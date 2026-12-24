@@ -1,1 +1,0 @@
-- A member command made right after a registry write is no longer refused `standing_unavailable` while the server waits for its next feed poll: the server reads the new signed feed entries at once, within the existing 5 s bound, and refuses only what is still unverified (aweb-adyx.43.1).

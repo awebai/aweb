@@ -67,6 +67,7 @@ import { bindRemote, packageProviding, readPackageManifests, validateLock } from
 import { APPROVED_HOOKS, settingValueProblems } from "./capability-contract.mjs";
 import { memberRowByKey } from "./workspace.mjs";
 import { currentRepoKey, sameRepo } from "./repo-moves.mjs";
+import { clientCommand } from "./framework-pair.mjs";
 
 export { compareVersions, parseVersion, satisfiesRange };
 
@@ -847,7 +848,7 @@ export async function resolveSoul(discovery, soulEntry, { local = null, lock = n
   for (const m of modules) {
     if (m.manifest?.agents === undefined) continue;
     const agents = Array.isArray(m.manifest.agents) ? m.manifest.agents.filter((a) => typeof a === "string") : [];
-    const how = "ship each agent as a soul — a package soul (`souls/<name>/` beside the package's capabilities, spawned as `oats spawn <package>/<name>`) or a member soul (`souls/<name>/` in a member) — and drop `agents:` from the manifest";
+    const how = `ship each agent as a soul — a package soul (\`souls/<name>/\` beside the package's capabilities, spawned as \`${clientCommand()} spawn <package>/<name>\`) or a member soul (\`souls/<name>/\` in a member) — and drop \`agents:\` from the manifest`;
     const remedy = m.from.kind === "package" ? `pin a release of ${m.from.package} without \`agents:\`, or ${how}` : `in ${m.from.repoKey}: ${how}`;
     throw fail("E_CAPABILITY_AGENTS_REMOVED", `${m.name} declares \`agents:\` (${agents.join(", ") || "…"}); capability-defined agents were removed in OATS 0.29.0 — ${remedy}`, { capability: m.name, agents, from: m.from });
   }

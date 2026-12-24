@@ -28,14 +28,21 @@ import (
 type statusAnywhere struct {
 	Person        *statusPerson `json:"person"`
 	Organizations []string      `json:"organizations"`
-	Machine       statusMachine `json:"machine"`
-	WakeService   statusService `json:"wake_service"`
-	Next          string        `json:"next"`
+	// OrganizationsUnread is why the person's organizations at their
+	// service could not be read: Organizations then holds only those this
+	// computer keeps.
+	OrganizationsUnread string        `json:"organizations_unread,omitempty"`
+	Machine             statusMachine `json:"machine"`
+	WakeService         statusService `json:"wake_service"`
+	Next                string        `json:"next"`
 
 	lines []string
 	step  string
 	login string // the aweb auth login command of a signed-out person
 	kept  string // where a damaged sign-in is kept
+	// undirected is the name of an organization the person has at their
+	// service that this computer keeps nothing of.
+	undirected string
 }
 
 // statusPerson is the person in use on this computer. signed_out is a
@@ -80,15 +87,22 @@ func statusHereIsOurs(args []string, globals dispatchGlobals) bool {
 // walking up, as its loadLocal finds one with existsSync
 // (framework/lib/workspace.mjs).
 func inOrganizationDirectory(dir string) bool {
+	_, in := organizationDirectoryOf(dir)
+	return in
+}
+
+// organizationDirectoryOf is the directory inOrganizationDirectory finds dir
+// in.
+func organizationDirectoryOf(dir string) (string, bool) {
 	for current := filepath.Clean(dir); ; current = filepath.Dir(current) {
 		for _, name := range []string{"aweb-org.yaml", "oats-local.yaml"} {
 			// existsSync follows a link, and a dangling one is no file.
 			if _, err := os.Stat(filepath.Join(current, name)); err == nil {
-				return true
+				return current, true
 			}
 		}
 		if filepath.Dir(current) == current {
-			return false
+			return "", false
 		}
 	}
 }
@@ -133,15 +147,44 @@ func readStatusAnywhere(cmd *cobra.Command) (statusAnywhere, error) {
 		if s.Organizations, err = organizationsOf(selected); err != nil {
 			return statusAnywhere{}, err
 		}
+		// A person signed in at a service is also in the organizations it
+		// knows: one made on the site, or on another computer.
+		if selected.Kind == "hosted" && session == "held" {
+			served, err := servedOrganizations(cmd.Context(), selected)
+			if err != nil {
+				s.OrganizationsUnread = err.Error()
+			}
+			for _, organization := range served {
+				// One this computer keeps nothing of may have no directory
+				// here: the first such is named, with the command that
+				// gives it one.
+				if slug := organization.Slug(selected.Domain); slug != "" && s.undirected == "" && !slices.Contains(s.Organizations, organization.Domain) {
+					s.undirected = slug
+				}
+				s.Organizations = append(s.Organizations, organization.Domain)
+			}
+			slices.Sort(s.Organizations)
+			s.Organizations = slices.Compact(s.Organizations)
+		}
 	case errors.Is(err, personlocal.ErrNoSelection):
 		s.lines = append(s.lines, "Nobody is signed in on this computer.")
 	default:
 		return statusAnywhere{}, err
 	}
-	if len(s.Organizations) == 0 {
+	switch {
+	case s.OrganizationsUnread != "":
+		known := "none on this computer"
+		if len(s.Organizations) > 0 {
+			known = strings.Join(s.Organizations, ", ")
+		}
+		s.lines = append(s.lines, "Organizations: "+known+". Those you have at aweb could not be read: "+strings.SplitN(s.OrganizationsUnread, "\n", 2)[0])
+	case len(s.Organizations) == 0:
 		s.lines = append(s.lines, "Organizations: none yet.")
-	} else {
+	default:
 		s.lines = append(s.lines, "Organizations: "+strings.Join(s.Organizations, ", ")+".")
+	}
+	if s.undirected != "" {
+		s.lines = append(s.lines, "If "+s.undirected+" has no directory on this computer yet, make an empty one and run in it: aweb org create "+s.undirected)
 	}
 
 	if s.Machine, err = thisMachine(); err != nil {
@@ -192,6 +235,8 @@ func nextStep(s statusAnywhere) (string, string) {
 		return "Restore " + s.kept + " from a backup. To see the other sign-ins on this computer, run", "aweb auth list"
 	case s.Person.SignedOut:
 		return "To sign in again as " + s.Person.Name + ", run", s.login
+	case len(s.Organizations) == 0 && s.OrganizationsUnread != "":
+		return "To read your organizations again, run", "aweb status"
 	case len(s.Organizations) == 0:
 		return "To make your organization, run", "aweb org create NAME"
 	case s.Machine.State == "other_person":

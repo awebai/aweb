@@ -253,37 +253,44 @@ type personEvents struct {
 	// opened is whether a stream has been, in what team from then on team
 	// says; asks is whether their key asks them for its passphrase each time.
 	opened, asks bool
-	// prepare, when set, is given each stream's client before it opens.
-	prepare func(*awid.Client)
-	// same, when set, refuses a stream whose client is of another membership
-	// than the process started with (mailSync.sameMembership).
-	same func(messaging) error
+	// adopt, when set, is given each stream's client before it opens, and may
+	// refuse it (mailSync.adopt).
+	adopt func(messaging) error
 	// noCursor: each stream starts with no retained cursor, and none is kept
-	// (this fork: `aweb mail sync`, whose catch-up is its own cursor). The
+	// (`aweb mail sync`, whose catch-up is its own cursor). The
 	// retained cursor is one file for the person, the team and the service,
 	// so a second process on it would skip what the first one read.
 	noCursor bool
 	cursor   eventBookmark
+	// client, when set, gives each stream's client in place of the person's
+	// own custody: a grant seat that reads for the person (mailSync.client).
+	client func(context.Context) (messaging, error)
 }
 
 func (s *personEvents) open(ctx context.Context) (*awid.AgentEventStream, func(), error) {
 	if os.Getppid() != s.startedBy {
 		return nil, nil, errEventsOver
 	}
-	m, err := personMessaging(ctx, s.person, s.team, s.operation)
+	open := s.client
+	if open == nil {
+		open = func(ctx context.Context) (messaging, error) {
+			return personMessaging(ctx, s.person, s.team, s.operation)
+		}
+	}
+	m, err := open(ctx)
 	if err != nil {
 		return nil, nil, err
 	}
 	defer m.Close()
-	if s.same != nil {
-		if err := s.same(m); err != nil {
+	if s.adopt != nil {
+		if err := s.adopt(m); err != nil {
 			return nil, nil, err
 		}
 	}
-	m.person.told = s.opened
-	asks := m.person.release == nil
-	if s.prepare != nil {
-		s.prepare(m.Client.Client)
+	asks := false
+	if m.person != nil {
+		m.person.told = s.opened
+		asks = m.person.release == nil
 	}
 	var stream *awid.AgentEventStream
 	var closeStream func()
@@ -327,17 +334,16 @@ func eventCursorFile(home, identity, issuer, team, service string) (eventBookmar
 	// Like the channel delivery store, cursor state is scoped to the identity
 	// home but lives outside its credential layout.
 	root := filepath.Join(userHome, ".config", "aweb-standing", "event-cursors", wake.HomeKey(home))
-	scope := mailSyncCursorScope(identity, issuer, team, service)
+	scope := eventCursorScope(identity, issuer, team, service)
 	return eventBookmark{file: awconfig.RecoveryFile{
 		Home: awconfig.IdentityHome{Root: root},
 		Name: scope,
 	}}, nil
 }
 
-// mailSyncCursorScope is upstream's, from their mail_sync.go: this fork's
-// `aweb mail sync` is its own (syncCursorScope), and only the retained event
-// cursor uses this scope.
-func mailSyncCursorScope(person, domain, team, service string) string {
+// eventCursorScope is what a retained event cursor belongs to: the person,
+// their team and its service.
+func eventCursorScope(person, domain, team, service string) string {
 	sum := sha256.Sum256([]byte(strings.Join([]string{person, domain, team, service}, "\x00")))
 	return fmt.Sprintf("%x", sum[:8])
 }
@@ -378,7 +384,7 @@ func (s *personEvents) retry(err error) bool {
 	if errors.As(err, &service) {
 		return !isFatalStreamOpenError(err)
 	}
-	return fetchUnavailable(err)
+	return registryUnavailable(err)
 }
 
 // defaultHealthyStreamDuration is how long a stream must last to count as
@@ -466,8 +472,9 @@ func openEventStreamFrom(ctx context.Context, client *awid.Client, after *string
 const eventsKeepaliveEvery = 25 * time.Second
 
 // eventOutput writes the JSON lines of a subscription and knows when the last
-// one was written. The stream's reader writes them, and with --local-drafts
-// so does each sender of a local draft: mu makes every line whole.
+// one was written. The stream's reader writes them, and so do each sender of
+// a local draft (--local-drafts) and each act of `aweb mail sync`: mu makes
+// every line whole.
 type eventOutput struct {
 	mu       sync.Mutex
 	out      io.Writer

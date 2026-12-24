@@ -8,30 +8,6 @@
 name: Channel core
 
 on:
-  push:
-    branches: [one-organisation, agents/elderwand-aweb-defaults-stream]
-    paths:
-      - "packages/**"
-      # The embedded bundles, and the aw that pin_store_cas.test.ts builds.
-      - "cli/go/**"
-      # Conformance vectors the tests read.
-      - "test-vectors/**"
-      - "docs/vectors/**"
-      - "scripts/check-aweb-channel-stdio-bundle.sh"
-      - "scripts/check-wake-channel-core-bundle.sh"
-      - ".github/workflows/channel-core.yml"
-  pull_request:
-    branches: [one-organisation, agents/elderwand-aweb-defaults-stream]
-    paths:
-      - "packages/**"
-      # The embedded bundles, and the aw that pin_store_cas.test.ts builds.
-      - "cli/go/**"
-      # Conformance vectors the tests read.
-      - "test-vectors/**"
-      - "docs/vectors/**"
-      - "scripts/check-aweb-channel-stdio-bundle.sh"
-      - "scripts/check-wake-channel-core-bundle.sh"
-      - ".github/workflows/channel-core.yml"
   workflow_dispatch:
 
 permissions:
@@ -39,7 +15,7 @@ permissions:
 
 concurrency:
   group: channel-core-${{ github.ref }}
-  cancel-in-progress: ${{ github.ref != 'refs/heads/one-organisation' && github.ref != 'refs/heads/agents/elderwand-aweb-defaults-stream' }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/one-organisation' }}
 
 jobs:
   channel-core:

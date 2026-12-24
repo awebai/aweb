@@ -351,9 +351,9 @@ An **address** is the stable handle for a global identity:
 - Address assignment is separate from delivery authorization; aweb delivery is
   controlled by `inbound_mode=open|team_and_contacts|contacts_only`
 
-### Lifecycle: Delete vs Self-retirement vs Archive vs Replace
+### Lifecycle: Delete vs Self-retirement vs Removal vs Archive vs Replace
 
-Four distinct lifecycle stories that must not be conflated:
+Five distinct lifecycle stories that must not be conflated:
 
 - **Delete**: local workspace-path teardown. It does not by itself retire the
   identity's team membership, revoke its certificate, or release its member
@@ -379,6 +379,37 @@ Four distinct lifecycle stories that must not be conflated:
   workspaces, and their names are released by team-authorized removal only.
   Retiring another member is also not this story; that requires an explicit
   team-authorized retirement operation.
+- **Removal**: when the team's authority revokes a member's certificate, the
+  member is retired at the team's server, at the latest when another key
+  connects with its name; its name is then reusable, under a new agent ID,
+  and nothing of the old member's mail, chats or tasks passes to the new
+  holder.
+  - The revocation is the authority, and the server applies it when the name
+    is contested. At that connect it reads the holder's certificates in the
+    team live at the registry. It retires the holder only when the holder's
+    key has at least one certificate there, every one is revoked, and the
+    row's own certificate is among them. The registry keeps one active
+    certificate per name in a team, but the new agent's certificate is not
+    the evidence: the holder's own revocation is.
+  - The holder and its workspaces are archived through the lifecycle
+    cascade, in the connect's own transaction, and the new agent gets a new
+    agent ID. A holder with a current certificate, with none in the
+    registry, or whose row records no certificate keeps the name: 409
+    `alias_active`. A holder that changed
+    between the read and the lock keeps it too. A registry that cannot be
+    read is 503 `evidence_unavailable`, never a free name.
+  - The name is free at the first connect after the revocation is in the
+    registry. Standing is per team: removal from one team frees the name
+    there only.
+  - A name identifies whoever holds it now; history is told apart by agent
+    ID. A member's own mail, chats, events and grants are keyed by agent ID
+    or DID, so the new holder reads none of the old member's. A third
+    party's views keyed by name or team address can show both holders'
+    history under that name, as can a free-text label such as a task's
+    assignee. They carry no authority: delivery policy is by DID.
+  - A thread with the removed member does not forward to the new holder.
+    Continuing it is refused 410 `participant_retired`: "The participant you
+    wrote to has left this team; X now names a different member".
 - **Archive**: global identity lifecycle cleanup with no continuity claim.
   Stops active participation, keeps history.
 - **Replace**: global identity continuity via owner-authorized replacement
@@ -1235,7 +1266,7 @@ transient `did:key`.
 | `GET /v1/events/stream` | Agent SSE. With `after=<cursor>`, replay the selected identity’s committed recipient changes. An empty cursor opens with state and a new position. Absent `after` uses the released stream form. |
 | `POST /v1/agents/heartbeat` | Keep-alive |
 | `POST /v1/agents/suggest-alias-prefix` | Suggest the next available classic alias prefix |
-| `GET /v1/agents/by-alias/{alias}`, `GET /v1/agents/by-did/{did}` | One current member of the caller's team by alias, or by `did:key` or verified `did:aw`: one keyed read. The answer is the member's roster entry plus `team_id` and `standing` (`active`, `inactive` or `unknown`: the `sender_membership` state for that member, certificate-checked) and its encryption-key assertion. No current member, and a member of another team, give one byte-identical 404 `{"detail":{"code":"member_not_found"}}`; a malformed DID gives 422. Every answer carries `Cache-Control: no-store`. The member row is read live. `standing` is current to the server's certificate cache: with `AWEB_MEMBER_STANDING` on, the certificate status cache (60 s); off (the default), the team revocations cache (60 s, 120 s at worst with stale-while-revalidate); in a registry outage, the last-known-good revocations for up to 15 minutes, then `unknown`. Team removal is live. A client maps only `member_not_found` to "not a member"; a 404 or 405 without that code is a server that predates the routes, and the client reads the roster instead. |
+| `GET /v1/agents/by-alias/{alias}`, `GET /v1/agents/by-did/{did}` | One current member of the caller's team by alias, or by `did:key` or verified `did:aw`: one keyed read. Unlike the roster, which lists agents only, it also finds a verified human member, with `agent_type: "human"`: a sender reads from it that its recipient is a person ([Mail with a person](e2e-messaging-contract.md#mail-with-a-person)). A member whose human label is not verified is found by neither. The answer is the member's roster entry plus `team_id` and `standing` (`active`, `inactive` or `unknown`: the `sender_membership` state for that member, certificate-checked) and its encryption-key assertion. No current member, and a member of another team, give one byte-identical 404 `{"detail":{"code":"member_not_found"}}`; a malformed DID gives 422. Every answer carries `Cache-Control: no-store`. The member row is read live. `standing` is current to the server's certificate cache: with `AWEB_MEMBER_STANDING` on, the certificate status cache (60 s); off (the default), the team revocations cache (60 s, 120 s at worst with stale-while-revalidate); in a registry outage, the last-known-good revocations for up to 15 minutes, then `unknown`. Team removal is live. A client maps only `member_not_found` to "not a member"; a 404 or 405 without that code is a server that predates the routes, and the client reads the roster instead. |
 | `GET /v1/agents?limit=N&cursor=C` | The team roster as a keyset page ordered by alias (unique among a team's live members). `N` is 1-200; `cursor` is the opaque `next_cursor` of the previous page. The answer adds `has_more` and `next_cursor`. A page may hold fewer than `N` entries while `has_more` holds, since a member whose certificate is out of standing is not listed. A cursor without `limit` is refused with 422. |
 | `GET /v1/agents` | The complete team roster, unchanged, for the released callers that read it: the frozen `aw` (`cli/go/awid/agents.go` ListAgents), the deployed aweb clients from `f37fdf17`, and the downstream client fork. It is removed in a later release once nothing calls it, theirs included, with its removal agreed with that fork's client owner. New clients pass `limit`. |
 | `PATCH /v1/agents/me` | Update workspace info |
@@ -2268,6 +2299,8 @@ AWEB_REDIS_URL=redis://localhost:6379/0
 AWEB_PRESENCE_TTL_SECONDS=1800
 AWEB_DATABASE_USES_TRANSACTION_POOLER=false
 AWEB_DATABASE_STATEMENT_CACHE_SIZE=
+AWEB_DATABASE_MIN_CONNECTIONS=
+AWEB_DATABASE_MAX_CONNECTIONS=
 
 # How long an app may reuse its grant answer (1-60 seconds)
 AWEB_APP_GRANT_MAX_AGE_SECONDS=60
@@ -2281,6 +2314,18 @@ file that holds the whole URL instead (never both); `AWEB_DATABASE_USES_TRANSACT
 falls back to `DATABASE_USES_TRANSACTION_POOLER`, and
 `AWEB_DATABASE_STATEMENT_CACHE_SIZE` falls back to
 `DATABASE_STATEMENT_CACHE_SIZE`.
+
+`AWEB_DATABASE_MIN_CONNECTIONS` and `AWEB_DATABASE_MAX_CONNECTIONS` size the
+standalone server's database pool (min at least 0, max at least 1), and change
+only the pool size, not the statement cache or `search_path`. An embedded
+server borrows its host's pool and reads neither.
+
+- On a direct connection the pool uses pgdbm's defaults (10 and 20) for a side
+  left unset, and the minimum must not exceed the maximum after that: a
+  maximum below 10 needs a minimum too, and a minimum above 20 needs a maximum.
+- With the transaction pooler the defaults are 1 and 5. A maximum above 5 is
+  cut to 5, and a minimum above the resulting maximum is cut to it, so either
+  side can be set alone.
 
 ---
 

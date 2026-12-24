@@ -537,6 +537,15 @@ func registeredMember(t *testing.T, ctx context.Context, w *teamWorld, alias, ki
 
 func registeredMemberUnder(t *testing.T, ctx context.Context, w *teamWorld, alias, kind string, owner *idHolder) (standinghome.Home, ed25519.PrivateKey, string) {
 	t.Helper()
+	return registeredMemberAt(t, ctx, w, alias, kind, owner, string(awid.AddressClaimCustodySelf))
+}
+
+// registeredMemberAt is registeredMemberUnder with the custody the member's
+// address is registered with: self, or hosted_custodial for a member whose
+// key a service holds. With none, the member has a registered did:aw and no
+// address at the registry or in their certificate.
+func registeredMemberAt(t *testing.T, ctx context.Context, w *teamWorld, alias, kind string, owner *idHolder, custody string) (standinghome.Home, ed25519.PrivateKey, string) {
+	t.Helper()
 	key := newKey(t)
 	didKey := didOf(key)
 	didAW := awid.ComputeStableID(key.Public().(ed25519.PublicKey))
@@ -566,9 +575,17 @@ func registeredMemberUnder(t *testing.T, ctx context.Context, w *teamWorld, alia
 	if _, err := w.registry.RegisterIDCertificateAt(ctx, url, bundle, awid.KeySigner(key), nil, nil); err != nil {
 		t.Fatalf("register %s's ID certificate: %v", alias, err)
 	}
-	address := w.domain + "/" + alias
-	if _, err := w.registry.RegisterAddressAt(ctx, url, w.domain, alias, didAW, didKey, w.namespaceKey); err != nil {
-		t.Fatalf("register %s's address: %v", alias, err)
+	address := ""
+	switch awid.AddressClaimCustody(custody) {
+	case "":
+	case awid.AddressClaimCustodySelf:
+		address = w.domain + "/" + alias
+		if _, err := w.registry.RegisterAddressAt(ctx, url, w.domain, alias, didAW, didKey, w.namespaceKey); err != nil {
+			t.Fatalf("register %s's address: %v", alias, err)
+		}
+	default:
+		address = w.domain + "/" + alias
+		registerAddressWithCustody(t, ctx, w, alias, didAW, didKey, custody)
 	}
 	cert, err := awid.SignTeamCertificate(w.teamKey, awid.TeamCertificateFields{
 		Team: w.teamID, MemberDIDKey: didKey, MemberDIDAW: didAW, MemberAddress: address, Alias: alias, IdentityScope: awid.IdentityModeGlobal,

@@ -55,12 +55,7 @@ from pydantic import (
     model_validator,
 )
 
-from awid_service.attestation_rotation import (
-    ResignedRecords,
-    SignedRecord,
-    apply_resigned_records,
-    record_member_records,
-)
+from awid_service.resigned_records import ResignedRecords, apply_resigned_records
 from awid_service.delivery_origin import validate_delivery_origin
 from awid_service.deps import get_db
 from awid_service.id_tree_clock import Clock, app_clock
@@ -527,14 +522,12 @@ class TeamCreateRequest(BaseModel):
 
 class MemberCertificateChange(BaseModel):
     """A kept member's certificate under the new key, replacing
-    ``old_certificate_id``, with the member's records for it."""
+    ``old_certificate_id``."""
 
     model_config = ConfigDict(extra="forbid")
 
     old_certificate_id: str = Field(..., min_length=1, max_length=256)
     certificate: str = Field(..., min_length=1, max_length=16384)
-    custody: SignedRecord | None = None
-    person: SignedRecord | None = None
 
 
 class TeamRotateKeyRequest(BaseModel):
@@ -1100,8 +1093,7 @@ async def _replace_member_certificates(
 ) -> list[bytes]:
     """In the rotation's transaction, revoke each named active certificate and
     register its replacement: the same member, alias and identity scope,
-    signed by the new key. Then record the member's records for it."""
-    now = datetime.now(timezone.utc)
+    signed by the new key."""
     ended_handles: list[bytes] = []
     for change in changes:
         old = await tx.fetch_one(
@@ -1174,17 +1166,6 @@ async def _replace_member_certificates(
             change.certificate,
             new_handle(),
             bool(old["standing_handle_ended"]),
-        )
-        await record_member_records(
-            tx,
-            team_uuid=team_uuid,
-            team_id=team_id,
-            new_team_did_key=new_team_did_key,
-            certificate_id=replacement.certificate_id,
-            member_did_key=replacement.member_did_key,
-            custody=change.custody,
-            person=change.person,
-            now=now,
         )
         if old["standing_handle"] is not None and not old["standing_handle_ended"]:
             ended_handles.append(old["standing_handle"])

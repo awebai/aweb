@@ -3,16 +3,13 @@ package main
 import (
 	"encoding/json"
 	"errors"
-	"fmt"
-	"net"
-	"net/url"
 	"os"
 	"path/filepath"
-	"regexp"
 	"strings"
 
 	"github.com/awebai/aw/aweb/internal/appmanifest"
 	"github.com/awebai/aw/aweb/internal/atomicfile"
+	"github.com/awebai/aw/aweb/internal/grantapps"
 	"github.com/awebai/aw/aweb/internal/pathpreflight"
 	"github.com/awebai/aw/aweb/internal/standinghome"
 )
@@ -78,7 +75,7 @@ func loadAppApprovals(home string) (*appApprovalCatalog, error) {
 		if validAppName(name) != nil {
 			return nil, refuse("app_approval_invalid", "app_approval_invalid: invalid app id")
 		}
-		canonical, err := canonicalAppOrigin(origin)
+		canonical, err := grantapps.CanonicalOrigin(origin)
 		if err != nil || canonical != origin {
 			return nil, refuse("app_approval_invalid", "app_approval_invalid: invalid origin for %s", name)
 		}
@@ -88,7 +85,7 @@ func loadAppApprovals(home string) (*appApprovalCatalog, error) {
 			return nil, refuse("app_approval_invalid", "app_approval_invalid: missing team")
 		}
 		for name, approval := range apps {
-			origin, originErr := canonicalAppOrigin(approval.Origin)
+			origin, originErr := grantapps.CanonicalOrigin(approval.Origin)
 			if validAppName(name) != nil || originErr != nil || origin != approval.Origin || strings.TrimSpace(approval.InstallationID) == "" {
 				return nil, refuse("app_approval_invalid", "app_approval_invalid: invalid installation binding")
 			}
@@ -152,118 +149,6 @@ func validAppName(name string) error {
 		}
 	}
 	return nil
-}
-
-// canonicalAppOrigin is aw's (cli/go/cmd/aw/grant_app_tools.go:222-246):
-// scheme://host[:port], lower-cased, the default port dropped.
-func canonicalAppOrigin(raw string) (string, error) {
-	u, err := url.Parse(strings.TrimSpace(raw))
-	if err != nil {
-		return "", err
-	}
-	scheme := strings.ToLower(u.Scheme)
-	if scheme != "https" && scheme != "http" {
-		return "", fmt.Errorf("unsupported origin scheme %q", u.Scheme)
-	}
-	if u.User != nil || u.Host == "" {
-		return "", fmt.Errorf("invalid origin %q", raw)
-	}
-	host := strings.TrimSuffix(strings.ToLower(u.Hostname()), ".")
-	port := u.Port()
-	if (scheme == "https" && port == "443") || (scheme == "http" && port == "80") {
-		port = ""
-	}
-	if port != "" {
-		host = net.JoinHostPort(host, port)
-	} else if strings.Contains(host, ":") {
-		host = "[" + host + "]"
-	}
-	return scheme + "://" + host, nil
-}
-
-// The per-grant app-tool snapshot is aw's (cli/go/cmd/aw/grant_app_tools.go:
-// 22-55, 177-220). A grant calls an installed app tool only from the
-// resident-approved catalog for the selected team and installation, and
-// explicit app:verb selections only narrow it. The tool definitions are
-// snapshotted at mint and custody signs only from that snapshot, so an edited
-// or updated manifest can never widen or redirect a grant. It is stable
-// authority, not a sandbox: it does not defend against hostile processes
-// running as the resident's own user.
-
-const grantAppToolsSnapshotVersion = 1
-
-var grantIDPattern = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`)
-
-type grantAppToolsSnapshot struct {
-	Version int                         `json:"version"`
-	GrantID string                      `json:"grant_id"`
-	TeamID  string                      `json:"team_id"`
-	Apps    map[string]grantAppSnapshot `json:"apps"`
-}
-
-type grantAppSnapshot struct {
-	InstallationID  string             `json:"installation_id"`
-	ManifestVersion int                `json:"manifest_version"`
-	ManifestSHA256  string             `json:"manifest_sha256"`
-	App             appmanifest.App    `json:"app"`
-	Tools           []appmanifest.Tool `json:"tools"`
-}
-
-func grantAppToolsPath(residentHome, grantID string) (string, error) {
-	id := strings.ToLower(strings.TrimSpace(grantID))
-	if !grantIDPattern.MatchString(id) {
-		return "", fmt.Errorf("invalid grant id")
-	}
-	return filepath.Join(residentHome, grantsDir, id, "app-tools.json"), nil
-}
-
-// saveGrantAppToolsSnapshot creates the grant's snapshot exclusively: a
-// grant's app authority is fixed once and never replaced.
-func saveGrantAppToolsSnapshot(residentHome string, snap *grantAppToolsSnapshot) error {
-	path, err := grantAppToolsPath(residentHome, snap.GrantID)
-	if err != nil {
-		return err
-	}
-	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
-		return err
-	}
-	data, err := json.MarshalIndent(snap, "", "  ")
-	if err != nil {
-		return err
-	}
-	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
-	if err != nil {
-		return err
-	}
-	if _, err := f.Write(data); err != nil {
-		_ = f.Close()
-		return err
-	}
-	return f.Close()
-}
-
-func loadGrantAppToolsSnapshot(residentHome, grantID string) (*grantAppToolsSnapshot, error) {
-	path, err := grantAppToolsPath(residentHome, grantID)
-	if err != nil {
-		return nil, err
-	}
-	if err := pathpreflight.PreflightFile(path, "grant app tools", pathpreflight.AllowTempAmbientSymlinkPrefix()); err != nil {
-		return nil, err
-	}
-	data, err := readFileBounded(path, maxManifestBytes*8)
-	if err != nil {
-		return nil, err
-	}
-	var snap grantAppToolsSnapshot
-	dec := json.NewDecoder(strings.NewReader(string(data)))
-	dec.DisallowUnknownFields()
-	if err := dec.Decode(&snap); err != nil {
-		return nil, err
-	}
-	if snap.Version != grantAppToolsSnapshotVersion || strings.TrimSpace(snap.GrantID) != strings.TrimSpace(grantID) {
-		return nil, fmt.Errorf("grant app tool snapshot does not match grant")
-	}
-	return &snap, nil
 }
 
 // requireSelectedResident refuses unless home still holds the credential

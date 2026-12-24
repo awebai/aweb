@@ -50,6 +50,9 @@ type Variant struct {
 	URL             string
 	Digest          string
 	Bytes           []byte
+	// CatalogDigest is the SHA-256 of the catalog document the variant was
+	// selected from, and empty for the legacy manifest.
+	CatalogDigest string
 }
 
 type catalogDocument struct {
@@ -81,6 +84,7 @@ func SelectVariant(origin string, supported []int, fetch Fetch) (*Variant, error
 	if status != 200 {
 		return nil, codedf(CodeCatalogUnavailable, "manifest catalog answered HTTP %d", status)
 	}
+	catalogDigest := ManifestDigest(body)
 	catalog, err := parseCatalog(body)
 	if err != nil {
 		return nil, err
@@ -102,7 +106,7 @@ func SelectVariant(origin string, supported []int, fetch Fetch) (*Variant, error
 	if status != 200 {
 		return nil, codedf(CodeVariantUnavailable, "manifest variant %s answered HTTP %d", chosen.URL, status)
 	}
-	digest := manifestDigest(body)
+	digest := ManifestDigest(body)
 	if digest != chosen.Digest {
 		return nil, codedf(CodeVariantDigestMismatch, "manifest variant %s has digest %s, catalog says %s", chosen.URL, digest, chosen.Digest)
 	}
@@ -110,7 +114,7 @@ func SelectVariant(origin string, supported []int, fetch Fetch) (*Variant, error
 	if version != chosen.ManifestVersion || appID != catalog.AppID {
 		return nil, codedf(CodeVariantMismatch, "manifest variant %s is not version %d of app %q", chosen.URL, chosen.ManifestVersion, catalog.AppID)
 	}
-	return &Variant{Source: "catalog", ManifestVersion: version, URL: origin + chosen.URL, Digest: digest, Bytes: body}, nil
+	return &Variant{Source: "catalog", ManifestVersion: version, URL: origin + chosen.URL, Digest: digest, Bytes: body, CatalogDigest: catalogDigest}, nil
 }
 
 func selectLegacy(origin string, fetch Fetch) (*Variant, error) {
@@ -122,7 +126,7 @@ func selectLegacy(origin string, fetch Fetch) (*Variant, error) {
 		return nil, codedf(CodeLegacyUnavailable, "legacy manifest answered HTTP %d", status)
 	}
 	version, _ := manifestIdentity(body)
-	return &Variant{Source: "legacy", ManifestVersion: version, URL: origin + LegacyManifestPath, Digest: manifestDigest(body), Bytes: body}, nil
+	return &Variant{Source: "legacy", ManifestVersion: version, URL: origin + LegacyManifestPath, Digest: ManifestDigest(body), Bytes: body}, nil
 }
 
 func parseCatalog(body []byte) (*catalogDocument, error) {
@@ -205,7 +209,8 @@ func supportsVersion(supported []int, version int) bool {
 	return false
 }
 
-func manifestDigest(body []byte) string {
+// ManifestDigest is the "sha256:<hex>" digest of exact document bytes.
+func ManifestDigest(body []byte) string {
 	sum := sha256.Sum256(body)
 	return "sha256:" + hex.EncodeToString(sum[:])
 }

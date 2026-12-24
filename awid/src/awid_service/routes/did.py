@@ -604,7 +604,7 @@ async def list_did_addresses(
     params.append(validated_limit + 1)
     query = (
         "SELECT pa.address_id, ns.domain, pa.name, pa.did_aw, m.current_did_key,"
-        " ns.default_delivery_origin, pa.created_at"
+        " ns.default_delivery_origin, pa.created_at, pa.identity_custody"
         " FROM {{tables.public_addresses}} pa"
         " JOIN {{tables.did_aw_mappings}} m ON m.did_aw = pa.did_aw"
         " JOIN {{tables.dns_namespaces}} ns ON ns.namespace_id = pa.namespace_id"
@@ -628,6 +628,7 @@ async def list_did_addresses(
                 name=row["name"],
                 did_aw=row["did_aw"],
                 current_did_key=row["current_did_key"],
+                identity_custody=row["identity_custody"],
                 delivery=AddressDeliveryResponse(
                     origin=row.get("default_delivery_origin"), source="namespace"
                 ),

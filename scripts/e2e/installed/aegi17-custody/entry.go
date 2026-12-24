@@ -10,6 +10,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"os/signal"
 	"path/filepath"
@@ -19,7 +20,9 @@ import (
 
 	"github.com/awebai/aw/awconfig"
 	native "github.com/awebai/aw/aweb"
+	nativeawid "github.com/awebai/aw/aweb/awid"
 	"github.com/awebai/aw/aweb/internal/custodypath"
+	"github.com/awebai/aw/aweb/internal/grantapps"
 	"github.com/awebai/aw/aweb/internal/standinghome"
 	"github.com/awebai/aw/awid"
 )
@@ -130,7 +133,7 @@ func serveResidentCustody(ctx context.Context, expected residentBinding) error {
 	mux := http.NewServeMux()
 	mux.HandleFunc("/status", func(out http.ResponseWriter, req *http.Request) {
 		status := custody.status(req.Context(), "running", nil)
-		status.Ops = []string{"status.v1", "sign_plain_message.v1", "grant_never_ttl.v1"}
+		status.Ops = []string{"status.v1", "sign_plain_message.v1", "sign_app_request.v1", "grant_never_ttl.v1"}
 		for _, team := range status.Teams {
 			if team["team_id"] == expected.Team {
 				status.Teams = []map[string]any{team}
@@ -141,6 +144,7 @@ func serveResidentCustody(ctx context.Context, expected residentBinding) error {
 		writeCustodyError(out, http.StatusServiceUnavailable, "custody_unavailable")
 	})
 	mux.HandleFunc("/sign_plain_message", custody.admitted(custody.handleSignPlainMessage))
+	mux.HandleFunc("/sign_app_request", custody.admitted(expected.handleSignAppRequest(custody)))
 	server := &http.Server{Handler: mux}
 	stop := context.AfterFunc(ctx, func() { _ = server.Close() })
 	defer stop()
@@ -229,4 +233,86 @@ func (b residentBinding) grantStatus(ctx context.Context, id string) (custodyGra
 	return custodyGrantStatus{Active: state.EffectiveStatus == "active", Status: state.Status,
 		EffectiveStatus: state.EffectiveStatus, GrantDIDKey: state.GrantDIDKey, TeamID: state.TeamID,
 		Scopes: state.Scopes, ExpiresAt: state.ExpiresAt, LastCheckedAt: state.LastCheckedAt}, nil
+}
+
+// handleSignAppRequest is aw's (cli/go/cmd/aw/custody_app.go:27-52) for the
+// native app signing of grantapps: an installation refusal carries its
+// recovery message, any other refusal only its code.
+func (b residentBinding) handleSignAppRequest(custody *custodyService) http.HandlerFunc {
+	return func(out http.ResponseWriter, req *http.Request) {
+		if req.Method != http.MethodPost {
+			http.Error(out, "unsupported_operation", http.StatusMethodNotAllowed)
+			return
+		}
+		var request nativeawid.AppRequestSignRequest
+		decoder := json.NewDecoder(http.MaxBytesReader(out, req.Body, 1<<20))
+		decoder.DisallowUnknownFields()
+		if err := decoder.Decode(&request); err != nil {
+			writeCustodyError(out, http.StatusBadRequest, "bad_request")
+			return
+		}
+		signed, err := b.signAppRequest(req.Context(), custody, &request)
+		if err != nil {
+			var refusal *grantapps.Refusal
+			if errors.As(err, &refusal) && refusal.Message != "" {
+				out.Header().Set("Content-Type", "application/json")
+				out.WriteHeader(http.StatusForbidden)
+				writeJSON(out, map[string]string{"error": refusal.Code, "message": refusal.Message})
+				return
+			}
+			writeCustodyError(out, http.StatusForbidden, err.Error())
+			return
+		}
+		writeJSON(out, signed)
+	}
+}
+
+// signAppRequest is aw's signAppRequest (cli/go/cmd/aw/custody_app.go:55-188)
+// in aw's order: the session proof, this service's admission of the grant, the
+// grant's snapshot and the team's current installation, the replay
+// reservation, then the request custody builds and signs as the bound resident
+// with its standing, as the resident's own app dispatch signs.
+func (b residentBinding) signAppRequest(ctx context.Context, custody *custodyService, req *nativeawid.AppRequestSignRequest) (*nativeawid.AppRequestSignResponse, error) {
+	if err := grantapps.Verify(req); err != nil {
+		return nil, err
+	}
+	if _, err := custody.admitCustodyRequest(ctx, custodyAdmission{grantID: req.GrantID, sessionDIDKey: req.SessionDIDKey, teamID: req.TeamID, subjectDIDAW: req.SubjectDIDAW, subjectDIDKey: req.SubjectDIDKey, audience: req.Audience, timestamp: req.Timestamp, scope: custodyAppSnapshot}); err != nil {
+		return nil, err
+	}
+	home, resident, err := b.read()
+	if err != nil {
+		return nil, errors.New("app_request_sign_failed")
+	}
+	client, err := b.client(ctx)
+	if err != nil {
+		return nil, errors.New("app_request_sign_failed")
+	}
+	app, err := grantapps.Authorize(ctx, b.Home, client, req)
+	if err != nil {
+		return nil, err
+	}
+	key, cached, err := reserveCustodyReplay[nativeawid.AppRequestSignResponse](custody, custodyReplayRequest{grantID: req.GrantID, sessionDIDKey: req.SessionDIDKey, nonce: req.Nonce, digest: req.RequestDigest})
+	if err != nil {
+		return nil, err
+	}
+	defer custody.releaseFailedCustodyReplay(key)
+	if cached != nil {
+		return cached, nil
+	}
+	resolver, err := privateStandingResolver()
+	if err != nil {
+		return nil, errors.New("app_request_sign_failed")
+	}
+	signed, err := grantapps.Request(app, req, grantapps.DeniedOrigins(b.Base, b.Registry), func(headers http.Header, method string, target *url.URL, body []byte) error {
+		standing, err := nativeawid.StandingClaims(ctx, selectedMemberStanding(home, resident, resolver))
+		if err != nil {
+			return err
+		}
+		return grantapps.SignResidentRequest(headers, method, target, resident, body, custody.now().UTC().Format(time.RFC3339), standing)
+	})
+	if err != nil {
+		return nil, err
+	}
+	custody.cacheCustodyReplayResult(key, signed)
+	return signed, nil
 }

@@ -79,7 +79,10 @@ func newTeamConnectCmd() *cobra.Command {
 				return err
 			}
 			if person != nil {
-				out, err := executePersonConnect(cmd.Context(), person, service, team, &awid.NetTXTResolver{})
+				// The team service commands' resolver, as the join's own
+				// connect uses (connectJoined), so the command a join
+				// prints to retry it reads the same records.
+				out, err := executePersonConnect(cmd.Context(), person, service, team, teamServiceResolver)
 				if err != nil {
 					return err
 				}
@@ -615,7 +618,9 @@ func attachConnectIDStanding(ctx context.Context, client *awid.Client, identity 
 		return err
 	}
 	if source, ok := identity.(*idStatementSource); ok && !required {
-		required = source.awaitMachineStatement(ctx, teamRegistry, os.Stderr)
+		if required, err = source.awaitMachineStatement(ctx, teamRegistry, os.Stderr); err != nil {
+			return err
+		}
 	}
 	if required {
 		client.SetConnectIDStandingSource(connectIDStanding{identity: identity, teamRegistry: teamRegistry})

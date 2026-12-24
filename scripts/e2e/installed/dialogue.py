@@ -7,7 +7,8 @@ Mailpit when its prompt appears; and the number of "Passphrase for that human ke
 test (Registry Proof ce0f38cc), so that answer repeats. Everything else is the E5 terminal's: the child runs with a
 PTY as its controlling terminal and echo off, nothing is sent before its prompt appears, the output kept is public
 and is discarded whole if a secret answer (a passphrase) ever echoes, and the same result shape is returned (exit,
-stdout, prompts, error), so the E5 json_answer() reads it.
+stdout, prompts, error), so the E5 json_answer() reads it, plus `echoed`: the names of the secret rules whose
+answers echoed, which the error also names.
 
 Not every answer is secret. A terminal echoes what a person types at an ordinary prompt (`docker exec -it` gives
 the container its own PTY, whose echo is on unless the program turns it off, as the native does for a passphrase),
@@ -138,9 +139,17 @@ def terminal(argv: list[str], rules: list[Rule], timeout: float = 120) -> dict:
             _, status = os.waitpid(pid, 0)
         os.close(fd)
     output = public + pending
-    if any(rule.secret and answer and answer in output for rule, answer in sent):
+    # The rules whose secret answers echoed, by their own fixed names, never by what echoed.
+    echoed = list(
+        dict.fromkeys(
+            rule.name
+            for rule, answer in sent
+            if rule.secret and answer and answer in output
+        )
+    )
+    if echoed:
         output = ""
-        discarded = "a secret answer echoed; output discarded"
+        discarded = f"a secret answer echoed ({', '.join(echoed)}); output discarded"
         error = discarded if error is None else f"{error}; {discarded}"
     for rule, answer in sent:
         if rule.redact and answer:
@@ -150,4 +159,5 @@ def terminal(argv: list[str], rules: list[Rule], timeout: float = 120) -> dict:
         "stdout": output,
         "prompts": matched,
         "error": error,
+        "echoed": echoed,
     }

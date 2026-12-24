@@ -30,7 +30,7 @@ var spawnValueFlags = map[string]bool{
 	"--for-thread": true, "--harness": true, "--herdr-socket": true,
 	"--idempotency-key": true, "--instance": true, "--launch-choice": true,
 	"--launch-config": true, "--made-by-automation": true, "--max-age": true,
-	"--model": true, "--name": true, "--parent": true, "--permanent": true, "--provider": true,
+	"--model": true, "--name": true, "--owner-act": true, "--parent": true, "--permanent": true, "--provider": true,
 	"--purpose": true, "--relation": true, "--relative-root": true,
 	"--relative-to": true, "--repo": true, "--runtime": true, "--server": true,
 	"--task": true, "--task-file": true, "--team": true, "--thread-title": true,
@@ -375,9 +375,10 @@ type spawnJSONResult struct {
 	Instance string `json:"instance"`
 	Agent    string `json:"agent"`
 	Home     string `json:"home"`
-	// Launched is false for an agent that the spawn made and did not start
-	// (--no-launch), and nil when the framework did not say.
-	Launched *bool `json:"launched"`
+	// Launched is true for an agent that runs, and false for one that the
+	// spawn made and did not start (--no-launch). Any other value, or none,
+	// does not say.
+	Launched any `json:"launched"`
 }
 
 // spawnWarning is what a spawn that succeeded could not do: `spawn --json`
@@ -397,10 +398,11 @@ func threadLineWarning(spawned spawnJSONResult, conversationID, kind, why string
 	if name == "" {
 		name = "the agent"
 	}
-	if spawned.Launched != nil {
-		if state = "runs"; !*spawned.Launched {
-			state = "is spawned and not started"
-		}
+	switch spawned.Launched {
+	case true:
+		state = "runs"
+	case false:
+		state = "is spawned and not started"
 	}
 	return &spawnWarning{Code: codeThreadLineNotSent, Message: fmt.Sprintf("%s %s, and its tie to thread %s holds, but its %s was not sent there: %s",
 		name, state, conversationID, kind, strings.Join(strings.Fields(why), " "))}
@@ -548,10 +550,6 @@ func runSpawnForThread(ctx context.Context, out, errOut io.Writer, p forThreadPa
 	var spawned spawnJSONResult
 	_ = json.Unmarshal(env.Result, &spawned)
 	instanceName := strings.TrimSpace(spawned.Instance)
-	kind := "starting line"
-	if p.doing != "" {
-		kind = "agent line"
-	}
 
 	if p.preview {
 		line := ""
@@ -576,6 +574,21 @@ func runSpawnForThread(ctx context.Context, out, errOut io.Writer, p forThreadPa
 		}
 		return nil
 	}
+	return p.report(ctx, out, errOut, env.Result)
+}
+
+// report sends the line of the agent that the framework spawned into the
+// thread, and says what was done. result is the framework's answer. The agent
+// is there whatever the send gives: a line that did not go is a warning
+// (threadLineWarning), and is not sent again.
+func (p forThreadParsed) report(ctx context.Context, out, errOut io.Writer, result json.RawMessage) error {
+	var spawned spawnJSONResult
+	_ = json.Unmarshal(result, &spawned)
+	instanceName := strings.TrimSpace(spawned.Instance)
+	kind := "starting line"
+	if p.doing != "" {
+		kind = "agent line"
+	}
 
 	line := ""
 	var warning *spawnWarning
@@ -597,7 +610,7 @@ func runSpawnForThread(ctx context.Context, out, errOut io.Writer, p forThreadPa
 	}
 
 	if p.jsonOutput {
-		answer := map[string]any{"spawn": env.Result, "for_thread": p.conversationID}
+		answer := map[string]any{"spawn": result, "for_thread": p.conversationID}
 		if p.doing != "" {
 			answer["doing"], answer["task"], answer["agent_line"], answer["agent_sent"] = p.doing, nullable(p.task), line, sent
 		} else {

@@ -17,6 +17,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/awebai/aw/aweb/awid"
 	"github.com/awebai/aw/aweb/internal/testhome"
 )
 
@@ -138,6 +139,53 @@ func (h *keyHolder) registerNamespace(t *testing.T, registry string) {
 	if _, err := h.run(t, request, h.runtime("registry")...); err != nil {
 		t.Fatal(err)
 	}
+}
+
+// provision runs one act of key-holder/tests/organisation_fixture.py on the
+// holder's state: it stands in for the offline founding, which publishes the
+// organisation record and admits its first people. It returns what the act
+// printed.
+func (h *keyHolder) provision(t *testing.T, instruction map[string]any) string {
+	t.Helper()
+	script, err := filepath.Abs("../../../../../key-holder/tests/organisation_fixture.py")
+	if err != nil {
+		t.Fatal(err)
+	}
+	in, err := json.Marshal(instruction)
+	if err != nil {
+		t.Fatal(err)
+	}
+	command := keyHolderPython(t, script, h.State, h.Registry)
+	command.Env = os.Environ()
+	command.Stdin = bytes.NewReader(in)
+	var stdout, stderr bytes.Buffer
+	command.Stdout, command.Stderr = &stdout, &stderr
+	if err := command.Run(); err != nil {
+		t.Fatalf("provision %s: %v: %s", in, err, stderr.String())
+	}
+	return strings.TrimSpace(stdout.String())
+}
+
+// publishOrganisation publishes the domain's organisation record with these
+// teams and the operations each holds; the first is the admin team.
+func (h *keyHolder) publishOrganisation(t *testing.T, teams ...[]string) {
+	t.Helper()
+	names, held := []string{}, map[string][]string{}
+	for _, team := range teams {
+		names, held[team[0]] = append(names, team[0]), team[1:]
+	}
+	h.provision(t, map[string]any{"teams": names, "operations": held})
+}
+
+// admit signs and registers person's certificate of team, and returns its ID.
+func (h *keyHolder) admit(t *testing.T, team, person, key, alias string) string {
+	t.Helper()
+	header := h.provision(t, map[string]any{"admit": map[string]string{"team": team, "person": person, "key": key, "alias": alias}})
+	certificate, err := awid.DecodeTeamCertificateHeader(header)
+	if err != nil {
+		t.Fatalf("the admitted certificate %q: %v", header, err)
+	}
+	return certificate.CertificateID
 }
 
 // trustVerifier pins an email verifier origin and its statement key, as the

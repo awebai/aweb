@@ -1,1 +1,0 @@
-- Tests: the channel-core pin-store compare-and-set race test watches both contenders from the start, so a refusal that lands before it awaits them no longer fails the run as an unhandled rejection.

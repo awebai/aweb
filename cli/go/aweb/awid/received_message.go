@@ -72,8 +72,30 @@ type receivedMessage struct {
 	decryptError string
 }
 
-func (r *receivedMessage) isEncrypted() bool {
-	return r.contentMode == ContentModeEncryptedV2 || r.messageVersion == E2EEMessageVersion || r.encrypted != nil
+// receivedForm is what a row is. A message is signed in exactly one way: a
+// plaintext one by the signature over its displayed fields, an encrypted one
+// by its envelope. The service stores no other row, so a row that carries
+// both forms is refused.
+type receivedForm int
+
+const (
+	receivedPlaintext receivedForm = iota
+	receivedEncrypted
+	receivedMixed
+)
+
+// form reads the row's kind from how the service presents it. Any encrypted
+// marker makes the row encrypted or nothing: its mode must then be the
+// encrypted one, and it carries no plaintext signature of its own.
+func (r *receivedMessage) form() receivedForm {
+	switch {
+	case !StoredRowEncrypted(r.contentMode, r.messageVersion, r.encrypted):
+		return receivedPlaintext
+	case r.contentMode == ContentModeEncryptedV2 && r.signedPayload == "" && r.signature == "":
+		return receivedEncrypted
+	default:
+		return receivedMixed
+	}
 }
 
 // verifyReceived sets a received message's verification status and its
@@ -89,6 +111,37 @@ func (c *Client) verifyReceived(ctx context.Context, r *receivedMessage) error {
 	r.attachments = nil
 	r.attachmentsAvailable = true
 	binding := ReceivedSenderBinding{ProjectedDID: r.fromDID}
+	proof, err := c.receivedProof(ctx, r)
+	if err != nil {
+		return err
+	}
+	binding.TeamID = proof.teamID
+	// The one place a received message gets its status: what its own
+	// signature proves, then who its sender is to this reader.
+	status := proof.status
+	if !proof.settled {
+		status = c.receivedSenderStatus(ctx, r, status, binding)
+	}
+	r.status = status
+	return nil
+}
+
+// receivedProof is what a row's own signature proves, before any question of
+// who its sender is to this reader. settled says the row failed in a way no
+// sender lookup can change: it is shown as failed, and nothing is looked up.
+type receivedProof struct {
+	status  VerificationStatus
+	teamID  string
+	settled bool
+}
+
+var receivedRefused = receivedProof{status: Failed, settled: true}
+
+// receivedProof checks a row by its form: a plaintext row by the signature
+// over its displayed fields, an encrypted row by its envelope. It sets the
+// row's content and signed identifiers, never its status.
+func (c *Client) receivedProof(ctx context.Context, r *receivedMessage) (receivedProof, error) {
+	form := r.form()
 	if r.requestedConversationID != "" {
 		// A message read from a conversation is checked against that
 		// conversation, not only the one its row names: a row from another
@@ -97,36 +150,51 @@ func (c *Client) verifyReceived(ctx context.Context, r *receivedMessage) error {
 		if r.conversationID == "" {
 			r.conversationID = r.requestedConversationID
 		} else if r.conversationID != r.requestedConversationID {
-			r.status = Failed
-			return nil
+			if form != receivedPlaintext {
+				r.withhold()
+			}
+			return receivedRefused, nil
 		}
 	}
-	if !r.isEncrypted() && r.signedPayload != "" && !c.receivedDisplayMatches(r) {
-		// Preserve the observed response so a mismatch cannot be hidden by
-		// metadata overlay or subsequently promoted by trust normalization.
-		r.status = Failed
-		return nil
-	}
-	if r.isEncrypted() {
+	switch form {
+	case receivedEncrypted:
 		teamID, ok, err := c.decryptReceived(ctx, r)
 		var undecryptable *DecryptionError
 		if err != nil && r.keepUndecryptable && errors.As(err, &undecryptable) {
 			r.keepAsUndecryptable(undecryptable.Code)
-			return nil
+			return receivedRefused, nil
 		}
-		if err != nil || !ok {
-			return err
+		if err != nil {
+			return receivedRefused, err
 		}
-		binding.TeamID = teamID
-	}
-	if r.contentMode != ContentModeEncryptedV2 {
+		if !ok {
+			r.withhold()
+			return receivedRefused, nil
+		}
+		// The v2 envelope signature was verified before decrypting.
+		return receivedProof{status: Verified, teamID: teamID}, nil
+	case receivedPlaintext:
+		if r.signedPayload != "" && !c.receivedDisplayMatches(r) {
+			// Preserve the observed response so a mismatch cannot be hidden by
+			// metadata overlay or subsequently promoted by trust normalization.
+			return receivedRefused, nil
+		}
 		r.applySignedMetadata()
-		r.status = r.signatureStatus()
+		return receivedProof{status: r.signatureStatus()}, nil
+	default:
+		// Neither opened nor read by its signed payload. Like any row that
+		// cannot be decrypted, it fails the read of that one message and is
+		// an empty placeholder in a listing.
+		if !r.keepUndecryptable {
+			return receivedRefused, &DecryptionError{Code: "decrypt_failed", err: errMixedRow}
+		}
+		r.withhold()
+		r.decryptError = "decrypt_failed"
+		return receivedRefused, nil
 	}
-	// The v2 envelope signature was verified before decrypting.
-	c.bindAndNormaliseReceived(ctx, r, binding)
-	return nil
 }
+
+var errMixedRow = errors.New("the message carries both an encrypted and a plaintext form, so it is refused")
 
 func (c *Client) receivedDisplayMatches(r *receivedMessage) bool {
 	if r.kind == receivedMail {
@@ -149,15 +217,26 @@ func (c *Client) receivedDisplayMatches(r *receivedMessage) bool {
 // its identifiers and position but no content, no attachments and no verified
 // sender, so it can be neither read nor acted on.
 func (r *receivedMessage) keepAsUndecryptable(code string) {
-	r.subject, r.body = "", ""
-	r.attachments, r.attachmentsAvailable = nil, false
-	r.isContact = nil
-	r.status = Failed
+	r.clearContent()
 	r.decryptError = code
 }
 
+// withhold empties a row with an encrypted marker that is refused: a row of
+// both forms, or one whose envelope is not this message's. It shows neither
+// text nor envelope nor signature.
+func (r *receivedMessage) withhold() {
+	r.clearContent()
+	r.encrypted, r.signature, r.signedPayload = nil, "", ""
+}
+
+func (r *receivedMessage) clearContent() {
+	r.subject, r.body = "", ""
+	r.attachments, r.attachmentsAvailable = nil, false
+	r.isContact = nil
+}
+
 // decryptReceived obtains readable encrypted content and authenticated
-// identifiers. A failed evidence check leaves the message unverified.
+// identifiers, and reports whether the envelope proved them.
 func (c *Client) decryptReceived(ctx context.Context, r *receivedMessage) (string, bool, error) {
 	if r.providerDecryptable != nil {
 		teamID, verified := c.verifyProviderOpenedMail(r)
@@ -171,7 +250,6 @@ func (c *Client) decryptReceived(ctx context.Context, r *receivedMessage) (strin
 		return "", false, err
 	}
 	if r.messageID != plain.MessageID || r.conversationID != plain.ConversationID {
-		r.status = Failed
 		return "", false, nil
 	}
 	if r.kind == receivedMail {
@@ -180,7 +258,6 @@ func (c *Client) decryptReceived(ctx context.Context, r *receivedMessage) (strin
 	r.body = plain.Body
 	r.attachments, r.attachmentsAvailable = DecodeAttachmentContent(plain.Attachments)
 	r.applyEncryptedIdentityMetadata(plain.From, plain.Recipients)
-	r.status = Verified
 	return plain.From.TeamID, true, nil
 }
 
@@ -188,7 +265,6 @@ func (c *Client) decryptReceived(ctx context.Context, r *receivedMessage) (strin
 // recipient key. The envelope independently authenticates the original sender
 // and binds that encrypted message to the gateway and requested conversation.
 func (c *Client) verifyProviderOpenedMail(r *receivedMessage) (string, bool) {
-	r.status = Failed
 	r.attachmentsAvailable = false
 	envelope := r.encrypted
 	if !*r.providerDecryptable || r.contentMode != ContentModeEncryptedV2 ||
@@ -204,7 +280,6 @@ func (c *Client) verifyProviderOpenedMail(r *receivedMessage) (string, bool) {
 	r.applyEncryptedIdentityMetadata(envelope.From, []E2EEIdentityRef{{
 		DID: recipient.DID, StableID: recipient.StableID, Address: recipient.Address,
 	}})
-	r.status = Verified
 	return envelope.From.TeamID, true
 }
 
@@ -301,28 +376,37 @@ func (r *receivedMessage) signatureStatus() VerificationStatus {
 	return status
 }
 
-func (c *Client) bindAndNormaliseReceived(ctx context.Context, r *receivedMessage, binding ReceivedSenderBinding) {
+// receivedSenderStatus is the status of a row whose own signature gave
+// status: bound to its signed recipient, and only then to who its sender is to
+// this reader.
+func (c *Client) receivedSenderStatus(ctx context.Context, r *receivedMessage, status VerificationStatus, binding ReceivedSenderBinding) VerificationStatus {
 	// Recipient binding is a receiver-side check. Sender-visible reads may establish
 	// authorship from the server-authorized stored routing DID before signed metadata
 	// restores a historical signing key after rotation or resident custody signing.
 	senderRead := r.authenticatedSenderRead &&
-		(r.status == Verified || r.status == VerifiedLegacy) &&
+		(status == Verified || status == VerifiedLegacy) &&
 		c.messageSignedByClientIdentity(r.fromDID, r.fromStableID)
 	if !senderRead && !c.messageAuthoredByClientDID(r.fromDID) {
-		r.status = c.checkRecipientBinding(r.status, r.toDID, r.toStableID)
+		status = c.checkRecipientBinding(status, r.toDID, r.toStableID)
 	}
 	// Own-sent reads establish authorship, not a received sender's team trust.
 	// Require the server-authorized sender view AND our stable ID AND a
 	// signature by our current resident key; a claimed stable ID is not enough.
-	ownAddressless := senderRead && strings.TrimSpace(r.fromAddress) == "" && c.stableID != "" &&
+	// The mail names no address, or this identity's own: its own address adds
+	// nothing to that proof, and asking the roster or the registry for
+	// oneself costs a request on every read of one's own mail.
+	named := strings.TrimSpace(r.fromAddress)
+	own := senderRead && (named == "" || named == strings.TrimSpace(c.address)) && c.stableID != "" &&
 		r.fromStableID == c.stableID && c.ParticipantDID() != "" && r.fromDID == c.ParticipantDID()
-	if !ownAddressless {
-		r.status, r.isContact = c.NormalizeReceivedSender(ctx, r.status, ReceivedSender{
-			Address: r.fromAddress, Alias: r.trustAlias, DID: r.fromDID, StableID: r.fromStableID,
-			Membership: r.senderMembership, Rotation: r.rotationAnnouncement, Replacement: r.replacementAnnouncement,
-			IsContact: r.isContact, Binding: &binding, IDChain: r.idChain, ReceivedAt: r.receivedAt,
-		})
+	if own {
+		return status
 	}
+	status, r.isContact = c.NormalizeReceivedSender(ctx, status, ReceivedSender{
+		Address: r.fromAddress, Alias: r.trustAlias, DID: r.fromDID, StableID: r.fromStableID,
+		Membership: r.senderMembership, Rotation: r.rotationAnnouncement, Replacement: r.replacementAnnouncement,
+		IsContact: r.isContact, Binding: &binding, IDChain: r.idChain, ReceivedAt: r.receivedAt,
+	})
+	return status
 }
 
 // signatureVerdict is the status a signature check concludes. Its error is

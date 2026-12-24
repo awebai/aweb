@@ -13,7 +13,7 @@ from conftest import (
     controller_keypair,
     send_controller_request,
 )
-from test_attestation_record_routes import BASE, register_certificate
+from test_team_server_rotation import BASE, register_certificate
 from test_namespaces import (
     _register_certificate,
     _register_namespace,

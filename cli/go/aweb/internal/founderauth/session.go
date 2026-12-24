@@ -729,6 +729,11 @@ func (p *Profile) LoginSession(ctx context.Context, readCode func(context.Contex
 		if errors.Is(err, ErrNoTerminal) {
 			return p.needsATerminal()
 		}
+		if errors.Is(err, context.DeadlineExceeded) {
+			// No code came before the command stopped waiting; the attempt
+			// is kept, so a rerun asks for it again.
+			return refusal("sign_in_out_of_time", "No code was entered before this command stopped waiting. Signing in again asks for the code from the email again while that code is valid, or sends a new one. "+p.rerun("Run", ""))
+		}
 		if err != nil {
 			return err
 		}

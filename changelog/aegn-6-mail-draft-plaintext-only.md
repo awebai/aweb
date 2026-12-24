@@ -1,1 +1,0 @@
-- `aweb mail draft` (and `--stdin`) sends no draft into a conversation that is end-to-end encrypted, or whose encryption cannot be read. It reads the conversation once for each message ID, as `mail send` does for a continuation, and refuses before the draft's request. Before, the draft's text reached the server, which then answered 409.

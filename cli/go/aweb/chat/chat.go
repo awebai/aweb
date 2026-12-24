@@ -242,6 +242,7 @@ func verifyStreamMessage(ctx context.Context, client *awid.Client, sessionID str
 	ev.FromAddress, ev.ToAddress = m.FromAddress, m.ToAddress
 	ev.Body = m.Body
 	ev.Attachments, ev.AttachmentsAvailable = m.Attachments, m.AttachmentsAvailable
+	ev.Encrypted, ev.Signature, ev.SignedPayload = m.Encrypted, m.Signature, m.SignedPayload
 	ev.VerificationStatus, ev.IsContact = m.VerificationStatus, m.IsContact
 	return nil
 }
@@ -687,7 +688,7 @@ func findSessionByTeamAlias(ctx context.Context, client *awid.Client, alias stri
 var ErrAmbiguousConversation = errors.New("multiple conversations match")
 
 func ambiguousConversation(target string) error {
-	return fmt.Errorf("%w %s; run `aw chat pending` to choose one", ErrAmbiguousConversation, target)
+	return fmt.Errorf("%w %s; name the session with --session-id (`aweb chat pending` lists the sessions with unread messages)", ErrAmbiguousConversation, target)
 }
 
 // sessionCandidate is one conversation a lookup may select: a pending item

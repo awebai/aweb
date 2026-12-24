@@ -6,7 +6,7 @@ import (
 )
 
 // ErrBootstrapTokensUnsupported names the recovery path for obsolete bootstrap tokens.
-var ErrBootstrapTokensUnsupported = errors.New("Bootstrap tokens are not supported; use a setup key from the dashboard or run `aw init --join-from`.")
+var ErrBootstrapTokensUnsupported = errors.New("Bootstrap tokens are not supported; use a setup key from the dashboard or join with an invitation (`aweb team join`).")
 
 // BootstrapRedeemRequest is retained for source compatibility with the retired token flow.
 type BootstrapRedeemRequest struct {
@@ -26,7 +26,7 @@ type BootstrapRedeemResponse struct {
 }
 
 // BootstrapRedeem retains source compatibility for callers of the retired token flow.
-// No server serves that route. Use a dashboard setup key or aw init --join-from.
+// No server serves that route. Use a dashboard setup key or an invitation (`aweb team join`).
 func (c *Client) BootstrapRedeem(_ context.Context, _ *BootstrapRedeemRequest) (*BootstrapRedeemResponse, error) {
 	return nil, ErrBootstrapTokensUnsupported
 }

@@ -119,9 +119,14 @@ test("a team starts only the souls it offers, and the file aweb org create write
   assert.equal(org.spawn("helper", "--team", "main").error.code, "E_SOUL_UNKNOWN");
   const souls = repository(org.base, "souls", { souls: ["helper", "other"] });
   org.write(`organization: acme.example\nrepositories: [${souls.ref}]\nteams:\n  admin: {}\n  product: { souls: [helper] }\n`);
+  // Before its first agent, status names the soul a team offers, in that team, not aweb-agent,
+  // which no team here offers (aweb-expert-reviewer's return of PR 581).
+  const status = spawnSync(process.execPath, [LAUNCHER, "status"], { cwd: org.dir, env: org.env, encoding: "utf8" });
+  assert.equal(status.stdout, "You have no agents yet.\nTo start your first one, run:\n\n  aweb spawn helper --team product\n", status.stdout + status.stderr);
   const { error } = org.spawn("helper", "--team", "admin");
   assert.equal(error.code, "E_TEAM_ADMIN");
-  assert.match(error.message, /aweb spawn helper --team product$/);
+  // The first-run analysis, J42.
+  assert.equal(error.message, "Agents do not start in the admin team, which only manages the organization. To start this one in product, run:\n\n  aweb spawn helper --team product");
   assert.equal(org.spawn("other", "--team", "product").error.code, "E_TEAM_NOT_ELIGIBLE");
   assert.equal(org.spawn("helper", "--team", "product").error, undefined);
 });
@@ -152,7 +157,7 @@ test("packages are locked by the start that needs them, and default capabilities
   const pkg = packageRepo({ souls: { keeper: { soul: { messaging: "none" } } } }); t.after(pkg.cleanup);
   const org = organisation(t);
   const souls = repository(org.base, "souls", { souls: ["helper"], capabilities: ["notes"] });
-  org.write(`organization: acme.example\nrepositories: [${souls.ref}]\npackages: { acme.pkg: "${pkg.ref}@v1.0.0" }\ndefaults: { capabilities: [notes, acme-tool] }\nteams:\n  product: { souls: [helper, acme.pkg/keeper] }\n`);
+  org.write(`organization: acme.example\nrepositories: [${souls.ref}]\npackages: { acme.pkg: "${pkg.ref}@${pkg.commit1}" }\ndefaults: { capabilities: [notes, acme-tool] }\nteams:\n  product: { souls: [helper, acme.pkg/keeper] }\n`);
   const { meta, error } = org.spawn("helper", "--team", "product");
   assert.equal(error, undefined, JSON.stringify(error));
   assert.deepEqual(Object.keys(meta.modules).sort(), ["acme-tool", "notes"]);
@@ -182,6 +187,33 @@ test("the file's session reader reaches aweb.memory, which a soul with knowledge
   assert.doesNotMatch(readFileSync(join(quiet.home, "TASK.md"), "utf8"), /Memory:/);
 });
 
+test("a package of an organisation's directory is pinned to a commit: a tag is refused, and two fresh machines run the same content after it moves (aweb-adyx.56)", (t) => {
+  const keeper = { keeper: { soul: { messaging: "none" } } };
+  const pkg = packageRepo({ souls: keeper }); t.after(pkg.cleanup);
+  const definition = (pin) => `organization: acme.example\nrepositories: []\npackages: { acme.pkg: "${pin}" }\nteams:\n  product: { souls: [acme.pkg/keeper] }\n`;
+  const lockedCommit = (org) => JSON.parse(readFileSync(join(org.dir, "oats-lock.json"), "utf8")).packages["acme.pkg"].commit;
+
+  // A tag, or a catalog version, can move: the definition that names one is refused before anything is locked.
+  for (const pin of [`${pkg.ref}@v1.0.0`, "v1.0.0"]) {
+    const org = organisation(t, definition(pin));
+    const { error } = org.spawn("acme.pkg/keeper", "--team", "product");
+    assert.equal(error?.code, "E_ORG_INVALID", `${pin}: ${JSON.stringify(error)}`);
+    assert.match(error.message, /full commit/, pin);
+    assert.equal(existsSync(join(org.dir, "oats-lock.json")), false, pin);
+  }
+
+  // Pinned to a commit, one fresh machine before the tag moves and one after lock the same commit.
+  const pinned = definition(`${pkg.ref}@${pkg.commit1}`);
+  const before = organisation(t, pinned);
+  assert.equal(before.spawn("acme.pkg/keeper", "--team", "product").error, undefined);
+  assert.equal(lockedCommit(before), pkg.commit1);
+  const moved = pkg.release("1.0.0", keeper, { force: true });
+  assert.notEqual(moved, pkg.commit1);
+  const after = organisation(t, pinned);
+  assert.equal(after.spawn("acme.pkg/keeper", "--team", "product").error, undefined);
+  assert.equal(lockedCommit(after), pkg.commit1);
+});
+
 test("every start takes the messaging that comes with aweb, which the file neither names nor changes", (t) => {
   const org = organisation(t);
   const souls = repository(org.base, "souls", { souls: ["helper"], messaging: true });
@@ -192,7 +224,7 @@ test("every start takes the messaging that comes with aweb, which the file neith
   assert.match(error.message, /start it with aweb spawn/);
   assert.equal(existsSync(join(org.dir, "agents", "helper", "instances", "helper-1")), false);
   assert.equal(JSON.parse(readFileSync(join(org.dir, "oats-lock.json"), "utf8")).packages["oats.framework"].commit, org.pair.commit);
-  org.write(`${text}packages: { oats.framework: v1.0.0 }\n`);
+  org.write(`${text}packages: { oats.framework: "git:github.com/awebai/aweb@${"0".repeat(40)}" }\n`);
   assert.match(org.spawn("helper", "--team", "product").error.message, /oats\.framework comes with aweb/);
 });
 
@@ -684,11 +716,31 @@ async function beside(t, { under = false } = {}) {
   };
 }
 const spawnHelper = (w, options) => w.aweb(["spawn", "helper", "--team", "product", "--no-launch"], options);
+// An agent the organisation does not offer is named, with the ones it does and the command (the first-run
+// analysis, J41).
+test("an agent the organisation does not offer says which it does, and how to start one", async (t) => {
+  const w = await beside(t);
+  const { error } = w.aweb(["spawn", "nope", "--team", "product", "--no-launch", "--harness", "claude"]);
+  assert.equal(error?.code, "E_SOUL_UNKNOWN", JSON.stringify(error));
+  assert.equal(error.message, 'No agent called "nope" can be started in this organization. The ones you can start are: helper. To start one, run:\n\n  aweb spawn helper --team product');
+  // A soul value no spawn can name is not offered, and no printed command carries it as shell words
+  // (aweb-expert-reviewer's third return of PR 581, item 1).
+  const file = join(w.dir, "aweb-org.yaml");
+  writeFileSync(file, readFileSync(file, "utf8").replace("souls: [helper]", 'souls: ["helper with spaces; touch pwned", helper]'));
+  const odd = w.aweb(["spawn", "nope", "--team", "product", "--no-launch", "--harness", "claude"]).error;
+  assert.equal(odd?.code, "E_SOUL_UNKNOWN", JSON.stringify(odd));
+  assert.equal(odd.message, 'No agent called "nope" can be started in this organization. The ones you can start are: helper. To start one, run:\n\n  aweb spawn helper --team product');
+  w.untouched();
+});
 const VERBS = [["status"], ["stop", "theirs"], ["start", "theirs"], ["retire", "theirs", "--force"], ["retire", "theirs", "--plan"]];
 
 test("an organisation's agents are its own directory's, not the nearest agents/ above it", async (t) => {
   const w = await beside(t, { under: true });
-  for (const args of VERBS) assert.equal(w.aweb(args).error?.code, "E_NO_DEPLOYMENT", args.join(" "));
+  // Before its first agent the organisation's roster is empty (the first-run analysis, T4c), and the
+  // commands that need an agent refuse.
+  const empty = w.aweb(["status"]);
+  assert.deepEqual([empty.error, empty.agents], [undefined, []], JSON.stringify(empty));
+  for (const args of VERBS.slice(1)) assert.equal(w.aweb(args).error?.code, "E_NO_DEPLOYMENT", args.join(" "));
   assert.equal(spawnHelper(w).error, undefined);
   for (const args of VERBS.slice(1)) assert.equal(w.aweb(args).error?.code, "E_SESSION_UNKNOWN", args.join(" "));
   // Nor the nearest below it, in an agent's own work.
@@ -707,7 +759,10 @@ test("status --watch says what status says, and again at each change, until who 
   const lines = createInterface({ input: app.stdout })[Symbol.asyncIterator]();
   const next = async () => JSON.parse((await lines.next()).value);
   await next(); // the pid the shell prints
-  assert.equal((await next()).error?.code, "E_NO_DEPLOYMENT");
+  // An organization with no agents yet is an answer, not a refusal.
+  const empty = await next();
+  assert.equal(empty.error, undefined, JSON.stringify(empty.error));
+  assert.deepEqual(empty.agents, []);
   assert.equal(spawnHelper(w).error, undefined);
   const names = (answer) => answer.agents?.flatMap((agent) => agent.instances.map((row) => row.instance));
   // The spawn makes its home in steps, each of which it may see.
@@ -744,7 +799,8 @@ test("where OATS runs, and where nothing does, every command refuses", async (t)
     for (const args of [...VERBS, ["spawn", "dev", "--no-launch", "--harness", "claude"]]) {
       const { error } = w.aweb(args, { cwd, env: { PI_AGENTS_ROOT: w.fx.root } });
       assert.equal(error?.code, "E_LOCAL_MISSING", `${args.join(" ")} in ${cwd}`);
-      assert.match(error.message, /your organisation's directory/);
+      // The first-run analysis, J40.
+      assert.equal(error.message, "This directory is not part of an organization. Go to your organization's directory, the one that holds aweb-org.yaml, and run the command again. If you have not made an organization yet, run:\n\n  aweb org create NAME");
     }
   }
   assert.equal(w.aweb(["stop", "theirs", "--server", "elsewhere"]).error.code, "E_BAD_ARGS");

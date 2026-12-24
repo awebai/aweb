@@ -203,10 +203,40 @@ only as a backup encrypted to a key the operator keeps offline. The key of a
 parent domain is kept in a key holder as well. It offers a closed list of operations. Each is either routine, signed
 without a person under a fixed rule, or requires a receipt.
 
+A key holder that issues an organisation's people holds that organisation's
+own namespace key: people are issued under the organisation's domain, with
+their addresses in it ([A person's address at issuance](id-certificates.md#a-persons-address-at-issuance)),
+and there is no separate domain for people. That key can do whatever a
+namespace controller can; what limits it on the server is the holder's closed
+list of operations, not the key's reach. An organisation that does not accept
+that keeps the key with its owner and issues people by hand.
+
+Such an organisation is founded through its holder, in one act. The holder
+makes the namespace key and the keys of the admin team and of `main`; the
+domain's `_awid` record names the namespace key; then the holder's founding
+operation, run by the operator on the holder's host, registers the namespace
+and signs the organisation record, the two teams, the founder's ID
+certificate, the founder's address and the founder's two team certificates,
+for the ID and key the founder's own client prepared. The founder's client
+completes it with the founder's key, as `aweb org create --root-domain` does
+for a founding whose keys are local, and ends with the same organisation and
+founder. The founding is for a domain with no registered namespace. It
+refuses a domain whose namespace is registered under any other key, with or
+without an organisation record: naming the holder's new key in that domain's
+`_awid` record would be a controller-key change, which invalidates every ID
+issued before ([Namespace continuity and replacement](id-certificates.md#namespace-continuity-and-replacement)).
+An organisation that already exists moves in by importing its keys and
+rotating each, as below. A retry of the same founding reconciles the same
+keys and state.
+It is the only way the holder signs an organisation record, and it has no
+HTTP route.
+
 Issuing a person without an approval service is supported and yields an ID
 without evidence. The deployment file configures `organisation.human.add`, not
-a separate holder switch. Only a current person may use the unconfigured public
-issuance route; the initial operator bootstrap remains private. Any activated,
+a separate holder switch. Only an inviter that
+["Who may invite"](id-certificates.md#a-persons-address-at-issuance) admits
+may use the unconfigured public issuance route; the first person is the
+founder, issued at the founding. Any activated,
 currently valid person of the organisation, enrolled at creation or later,
 may approve when the action requires it.
 

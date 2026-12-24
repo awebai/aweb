@@ -4,7 +4,7 @@
 // waits for that turn's end (docs/aweb-messaging.md, "The stream form", the limit "A mail does not
 // interrupt a turn"), which is the rest of this text. The bridge gives a message to Claude only between turns,
 // and a turn can last hours; without this an agent that asked a question and worked on did not
-// know that the answer was in (weasley-record-store, 20 December 2026: 54 minutes).
+// know that the answer was in (one answer waited 54 minutes so).
 //
 //   node bin/mail-waits.mjs <home>/.aweb-stream/waiting
 //
@@ -71,7 +71,7 @@ const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 const TIME = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,9})?Z$/;
 // A sender in aweb's address form, as aweb's channel itself shows a sender that it cannot verify
 // (packages/channel-core message_presentation.ts, claimedSenderIdentifier): an alias,
-// `<domain>/<alias>` (`reyero.io/luna-threads-rethink`), or a did:aw or did:key. Never spaces or
+// `<domain>/<alias>` (`acme.com/reviewer`), or a did:aw or did:key. Never spaces or
 // other words of the sender; an alias can still be words with dashes, as in the channel's own tag.
 const ALIAS = /^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/;
 const DOMAIN = /^(?=.{1,253}$)[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+$/;
@@ -253,4 +253,3 @@ export async function main(argv = process.argv.slice(2), out = process.stdout, i
     if (context) out.write(`${JSON.stringify({ hookSpecificOutput: { hookEventName, additionalContext: context } })}\n`);
   } catch { /* the hook never fails a tool call */ }
 }
-

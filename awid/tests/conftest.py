@@ -15,11 +15,9 @@ from datetime import datetime, timezone
 import pytest
 import pytest_asyncio
 from httpx import ASGITransport, AsyncClient
-from pgdbm import AsyncDatabaseManager
 
 from awid.did import did_from_public_key, generate_keypair
 from awid.signing import canonical_json_bytes, sign_message
-from awid.db_config import build_database_config
 from awid.dns_verify import DomainAuthority
 from awid.ratelimit import RedisFixedWindowRateLimiter
 
@@ -28,6 +26,7 @@ from awid_service.deps import get_domain_verifier
 from awid_service.main import create_app
 from awid_service.testing_templates import (
     AWID_MIGRATION_DIRECTORY,
+    fresh_test_database_pool,
     migrated_test_database,
 )
 
@@ -89,18 +88,9 @@ def fake_domain_verifier(controller_identity):
 
 
 @pytest_asyncio.fixture
-async def shared_test_pool(test_db_factory):
-    db_manager = await test_db_factory.create_db(suffix="awid_service")
-    config = build_database_config(
-        connection_string=db_manager.config.get_dsn(),
-        min_connections=2,
-        max_connections=5,
-    )
-    pool = await AsyncDatabaseManager.create_shared_pool(config)
-    try:
+async def shared_test_pool():
+    async with fresh_test_database_pool("awid_service") as (_, pool):
         yield pool
-    finally:
-        await pool.close()
 
 
 @asynccontextmanager

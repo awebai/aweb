@@ -98,12 +98,16 @@ def test_request_freezes_nested_input_and_returns_detached_parameters():
         "name": "team",
         "expected_team_did_key": KEY,
         "new_team_did_key": NEW_KEY,
-        "resigned_records": {"team_custodians": []},
+        "resigned_records": {
+            "team_server": {"record": {"nested": []}, "signature": "s"}
+        },
     }
     req = parse_controller_request(fields)
     before = req.parameters
-    fields["resigned_records"]["team_custodians"].append({"untrusted": True})
-    req.parameters["resigned_records"]["team_custodians"].append({"also": "detached"})
+    fields["resigned_records"]["team_server"]["record"]["nested"].append("untrusted")
+    req.parameters["resigned_records"]["team_server"]["record"]["nested"].append(
+        "also detached"
+    )
     assert req.parameters == before
 
 

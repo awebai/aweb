@@ -260,19 +260,26 @@ func (p *Profile) readTeam(ctx context.Context, c *awid.RegistryClient, original
 // creatorCertificateID is the one certificate team's roster holds for the
 // creator.
 func (p *Profile) creatorCertificateID(roster []awid.RegistryCertificate, team string) (string, error) {
-	var certID string
-	for _, row := range roster {
-		if row.TeamID == team && row.MemberDIDAW == p.ID() && row.MemberDIDKey == p.Key() && row.IdentityScope == "global" {
-			if certID != "" {
-				return "", refusal("admin_certificate_ambiguous", "Several certificates of the creator were returned for "+team+"; retain the original and ask the operator for its exact certificate.")
-			}
-			certID = row.CertificateID
-		}
+	held := p.ownCertificateIDs(roster, team)
+	if len(held) > 1 {
+		return "", refusal("admin_certificate_ambiguous", "Several certificates of the creator were returned for "+team+"; retain the original and ask the operator for its exact certificate.")
 	}
-	if certID == "" {
+	if len(held) == 0 {
 		return "", refusal("admin_membership_not_current", "The original creator has no current certificate of "+team+". No certificate was reissued.")
 	}
-	return certID, nil
+	return held[0], nil
+}
+
+// ownCertificateIDs is the certificates team's roster holds for the person
+// signed in, under their current key.
+func (p *Profile) ownCertificateIDs(roster []awid.RegistryCertificate, team string) []string {
+	var held []string
+	for _, row := range roster {
+		if row.TeamID == team && row.MemberDIDAW == p.ID() && row.MemberDIDKey == p.Key() && row.IdentityScope == "global" {
+			held = append(held, row.CertificateID)
+		}
+	}
+	return held
 }
 
 // checkOrganisation is the organisation's signed record, once read's evidence
@@ -395,7 +402,8 @@ func (p *Profile) CreateOrganisation(ctx context.Context, slug, directory, membe
 		return result, err
 	}
 	if !organisationSlug.MatchString(slug) {
-		return result, refusal("slug_invalid", "NAME must be one lowercase DNS label, with letters, digits and hyphens.")
+		// The first-run analysis, J12: the name given, and what a name is.
+		return result, refusal("slug_invalid", fmt.Sprintf("%q cannot be an organization name. Use lowercase letters, digits and hyphens, such as acme or my-company.", slug))
 	}
 	domain := slug + "." + p.state.IssuerDomain
 	result.Domain, result.AdminTeamID = domain, "admin:"+domain
@@ -464,7 +472,7 @@ func (p *Profile) CreateOrganisation(ctx context.Context, slug, directory, membe
 		if err := p.saveOrganisation(original); err != nil {
 			return result, err
 		}
-		return result, &Error{Status: 202, Code: "organisation_pending", Message: "The original organisation instruction is accepted. Run this same create to resume its current verification."}
+		return result, &Error{Status: 202, Code: "organisation_pending", Message: beingSetUp(slug)}
 	}
 	if err != nil {
 		return result, err
@@ -482,7 +490,7 @@ func (p *Profile) CreateOrganisation(ctx context.Context, slug, directory, membe
 		return result, refusal("organisation_frozen", "The organisation is frozen. Keep its original keys and ask its operator to resolve the recorded conflict.")
 	}
 	if coordinates.State == "creating" {
-		return result, &Error{Status: 202, Code: "organisation_pending", Message: "The original organisation is still creating. Resume the same command; no new creator is selected."}
+		return result, &Error{Status: 202, Code: "organisation_pending", Message: beingSetUp(slug)}
 	}
 	main := coordinates.MainTeam != nil
 	if _, err := checkDefinition(definitionPath, orgcreate.Definition(slug, domain, main)); err != nil {
@@ -493,7 +501,8 @@ func (p *Profile) CreateOrganisation(ctx context.Context, slug, directory, membe
 		return result, err
 	}
 	if asked && original.Certificate.Alias != memberName {
-		return result, refusal("organisation_original_conflict", "You are already in this organisation as "+original.Certificate.Alias+"; run the same command without --member-name.")
+		// The first-run analysis, J13.
+		return result, refusal("organisation_original_conflict", "You are already in "+slug+" as "+original.Certificate.Alias+". Run the same command without --member-name.")
 	}
 	memberships := []*awid.TeamCertificate{original.Certificate}
 	if main {
@@ -547,7 +556,14 @@ func checkDefinition(path string, definitions ...[]byte) (bool, error) {
 			return true, nil
 		}
 	}
-	return false, refusal("definition_conflict", "aweb-org.yaml holds another definition. Keep it and choose a fresh target directory.")
+	return false, refusal("definition_conflict", orgcreate.DefinitionConflict)
+}
+
+// beingSetUp is what an organization create says while the service is still
+// setting the organization up (the first-run analysis, J11): the same command
+// checks again, with nothing chosen anew.
+func beingSetUp(slug string) string {
+	return slug + " is being set up. This can take a minute. Run the same command again to check."
 }
 
 func (p *Profile) WaitOrganisation(ctx context.Context, slug, directory, memberName string, proveHuman bool) (orgcreate.Result, error) {

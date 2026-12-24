@@ -32,7 +32,7 @@ repositories:
   - github.com/oats/oats
   - git:github.com/oats/internal
 packages:
-  oats.okf: v6.0.0
+  oats.okf: git:github.com/oats/okf@0123456789abcdef0123456789abcdef01234567
 defaults:
   capabilities: [knowledge, tasks]
 teams:
@@ -60,7 +60,7 @@ teams:
   assert.equal(valid, true);
   assert.equal(definition.everyAgentAnswersToAPerson, true);
   assert.deepEqual(definition.repositories, ["git:github.com/oats/oats", "git:github.com/oats/internal"]);
-  assert.deepEqual(definition.packages, [{ id: "oats.okf", version: "v6.0.0" }]);
+  assert.deepEqual(definition.packages, [{ id: "oats.okf", version: "git:github.com/oats/okf@0123456789abcdef0123456789abcdef01234567" }]);
   assert.deepEqual(definition.defaultCapabilities, ["knowledge", "tasks"]);
   const [admin, release, product, design] = definition.teams;
   assert.equal(admin.name, "admin");
@@ -106,6 +106,9 @@ for (const [name, text, pointer] of [
   ["a machine name with a space", team('machines: { "m 1": {} }'), "/teams/product/machines/m 1"],
   ["a repository reference with a revision", team('repositories: ["github.com/acme/x@main"]'), "/teams/product/repositories/0"],
   ["a package that is not pinned", `packages: { oats.okf: newest }\n${team("")}`, "/packages/oats.okf"],
+  ["a package pinned to a catalog version (aweb-adyx.56)", `packages: { oats.okf: v6.0.0 }\n${team("")}`, "/packages/oats.okf"],
+  ["a package pinned to a tag (aweb-adyx.56)", `packages: { oats.okf: "git:github.com/oats/okf@v6.0.0" }\n${team("")}`, "/packages/oats.okf"],
+  ["a package pinned to a short commit (aweb-adyx.56)", `packages: { oats.okf: "git:github.com/oats/okf@0123456" }\n${team("")}`, "/packages/oats.okf"],
   ["a rule that is not true or false", withRule("maybe", ""), "/rules/every-agent-answers-to-a-person"],
   ["a rule left empty", withRule("", ""), "/rules/every-agent-answers-to-a-person"],
   ["the threads' rule that is not true or false", `rules: { threads-close-by-themselves: "yes" }\n${team("")}`, "/rules/threads-close-by-themselves"],

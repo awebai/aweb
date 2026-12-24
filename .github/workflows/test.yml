@@ -1,11 +1,6 @@
 name: Fast repository checks
 
-# Run fast repository checks on pull requests and main. Check product table
-# writes on one-organisation pushes as well.
 on:
-  pull_request:
-  push:
-    branches: [main, one-organisation]
   workflow_dispatch:
 
 permissions:

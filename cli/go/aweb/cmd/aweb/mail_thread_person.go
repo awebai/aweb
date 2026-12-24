@@ -96,7 +96,7 @@ func (m messaging) setPersonID(id string) {
 // this messaging client, or "" when none can be established. The result is
 // cached for the lifetime of m so executeWho runs at most once per command.
 func (m messaging) threadPersonID(ctx context.Context) string {
-	if m.person != nil {
+	if m.person != nil || m.seatPerson {
 		return m.identity().id()
 	}
 	if m.personCache != nil {

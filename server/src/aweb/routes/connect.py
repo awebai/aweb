@@ -14,6 +14,7 @@ import logging
 import uuid
 from dataclasses import dataclass, replace
 from enum import StrEnum
+from collections.abc import Awaitable, Callable
 from typing import Any
 
 import asyncpg
@@ -37,12 +38,18 @@ from aweb.certificate_auth import VerifiedCertificateGeneration
 from aweb.config import require_member_standing
 from aweb.controller_import import VerifiedControllerImportMember
 from aweb.coordination.workspace_registry import ensure_repo
-from aweb.deps import get_db
-from aweb.human_kind import IdentityKindObservation
+from aweb.deps import get_db, get_redis
+from aweb.human_kind import IdentityKindObservation, human_predicate_sql
 from aweb.identity_binding import IdentityBinding, refresh_projection_binding
 from aweb.live_authority import LiveAuthority
+from aweb.removed_member_name import removed_name_holder, retire_removed_name_holder
 from aweb.identity_scope import normalize_identity_scope
-from aweb.inbound_modes import effective_inbound_mode
+from aweb.inbound_modes import (
+    INBOUND_MODE_OPEN,
+    INBOUND_MODE_TEAM_AND_CONTACTS,
+    effective_inbound_mode,
+    set_identity_inbound_mode,
+)
 from aweb.service_errors import ServiceError, ValidationError
 from aweb.team_admission import admit_team
 from aweb.standing_admission import (
@@ -317,6 +324,37 @@ def _standing_columns(standing: _StandingRow | None) -> tuple:
     )
 
 
+async def _first_as_person(db, did_aw: str) -> bool:
+    """Whether no live row of this identity is a verified person's yet."""
+    if not str(did_aw or "").startswith("did:aw:"):
+        return False
+    return not await db.fetch_value(
+        f"""
+        SELECT EXISTS (
+            SELECT 1 FROM {{{{tables.agents}}}}
+            WHERE did_aw = $1 AND deleted_at IS NULL AND {human_predicate_sql()}
+        )
+        """,
+        did_aw,
+    )
+
+
+async def _close_unchosen_open_mode(db, did_aw: str) -> str:
+    """The identity's mode at its first connect verified as a person.
+
+    A row made before the person was verified got an agent's default, which
+    the person did not choose: `open` becomes `team_and_contacts` on every
+    live row. A stricter mode stays. Returns the mode a new row takes.
+    """
+    mode = await effective_inbound_mode(
+        db, did_aw, for_update=True, default=INBOUND_MODE_TEAM_AND_CONTACTS
+    )
+    if mode != INBOUND_MODE_OPEN:
+        return mode
+    await set_identity_inbound_mode(db, did_aw, INBOUND_MODE_TEAM_AND_CONTACTS)
+    return INBOUND_MODE_TEAM_AND_CONTACTS
+
+
 async def _ensure_agent(
     db: AsyncDatabaseManager | TransactionManager,
     team_id: str,
@@ -378,6 +416,9 @@ async def _ensure_agent(
         else:
             effective_name = human_name
             effective_type, effective_human_key = agent_type, human_verified_key
+        first_as_person = bool(effective_human_key) and await _first_as_person(
+            db, did_aw
+        )
         _recheck_id_standing(standing_credential)
         await db.execute(
             """
@@ -409,6 +450,8 @@ async def _ensure_agent(
             *standing_values,
             *person_values,
         )
+        if first_as_person:
+            await _close_unchosen_open_mode(db, did_aw)
         return str(existing_agent["agent_id"])
 
     existing_agent = await db.fetch_one(
@@ -436,11 +479,19 @@ async def _ensure_agent(
             code="alias_active",
         )
 
-    inbound_mode = "open"
+    # A person's address takes mail from their teams and contacts until they
+    # open it; an agent's is open (docs/mail-and-chat.md, "Who can write to a
+    # person"). The mode is the identity's: a later team keeps the one it has.
+    inbound_mode = (
+        INBOUND_MODE_TEAM_AND_CONTACTS if human_verified_key else INBOUND_MODE_OPEN
+    )
     if str(did_aw or "").startswith("did:aw:"):
-        inbound_mode = await effective_inbound_mode(
-            db, did_aw, for_share=True, default="open"
-        )
+        if human_verified_key and await _first_as_person(db, did_aw):
+            inbound_mode = await _close_unchosen_open_mode(db, did_aw)
+        else:
+            inbound_mode = await effective_inbound_mode(
+                db, did_aw, for_share=True, default=inbound_mode
+            )
     agent_id = planned_agent_id or uuid.uuid4()
     _recheck_id_standing(standing_credential)
     try:
@@ -717,6 +768,7 @@ async def connect_agent(
     standing_identity: StandingIdentityEvidence | None = None,
     live_authority: LiveAuthority | None = None,
     answers_to: AnsweringPerson | None = None,
+    release_name: Callable[[Any], Awaitable[bool]] | None = None,
 ) -> dict[str, Any]:
     """Auto-provision team + agent + workspace from certificate info.
 
@@ -894,6 +946,9 @@ async def connect_agent(
         await _lock_reconnecting_workspace(tx, team_id=team_id, alias=alias)
         if controller_import is not None:
             controller_import.require_freshness()
+        if release_name is not None:
+            # A removed member's name is reusable (aweb-aein.38).
+            await release_name(tx)
         profile_update = (
             _ProfileUpdate.IMPORT
             if controller_import is not None
@@ -1199,6 +1254,25 @@ async def connect_endpoint(
 
     answers_to = await _answering_person(request, cert_info)
 
+    release_name = None
+    holder = await removed_name_holder(
+        aweb_db,
+        application_registry_client(request.app.state),
+        team_id=cert_info["team_id"],
+        alias=cert_info["alias"],
+        did_key=cert_info["did_key"],
+    )
+    if holder is not None:
+
+        async def release_name(tx) -> bool:
+            return await retire_removed_name_holder(
+                tx,
+                get_redis(request),
+                holder,
+                team_id=cert_info["team_id"],
+                alias=cert_info["alias"],
+            )
+
     try:
         result = await connect_agent(
             db=aweb_db,
@@ -1216,6 +1290,7 @@ async def connect_endpoint(
             standing_identity=standing_identity,
             live_authority=cert_info["live_authority"],
             answers_to=answers_to,
+            release_name=release_name,
         )
     except AliasConflictError as exc:
         raise HTTPException(

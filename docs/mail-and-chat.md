@@ -526,7 +526,7 @@ the draft, not that a reader got it.
 | Refusal | When |
 | --- | --- |
 | `404` | The conversation does not exist, or the caller is not a participant. The answer is the same for both. |
-| `409` | The conversation is end-to-end encrypted (the server would read the text), or a mail with this `message_id` is stored in this conversation. |
+| `409` | The conversation is end-to-end encrypted (the server would read the text): `detail.code` is `encrypted_conversation_no_drafts`. Or a mail with this `message_id` is stored in this conversation: `detail.code` is `mail_already_sent`. `detail.message` is the sentence. A program matches the code. |
 | `429` | The same sender sent a draft of this `message_id` less than 100 ms ago, or more than 30 drafts across its mails in this second (with `Retry-After`). The server checks both before it reads anything. Wait, then send the newest draft. `aweb mail draft --stdin` starts each send 100 ms after the last one ended. On the server path, `aweb mail draft` paces its drafts by the server's window, and a `final` draft or a `step` that gets a `429` is sent one time again after the window. |
 | `422` | A field is malformed, the conversation is not a mail conversation, or `in_reply_to` is not a mail of this conversation. |
 | `503` | The server has no Redis, or Redis did not take the draft. Do not retry a draft: send the next one. |
@@ -585,8 +585,7 @@ text. The reply that replaces drafts is therefore never encrypted:
 `aweb mail reply --draft-message-id` refuses an encrypted reply (by `--e2ee`,
 or because its conversation is end-to-end encrypted) before any request, and
 says that nothing was sent.
-The server refuses a draft (409, "An encrypted conversation has no live
-drafts") when any mail of its conversation is end-to-end encrypted, whichever
+The server refuses a draft (409, code `encrypted_conversation_no_drafts`) when any mail of its conversation is end-to-end encrypted, whichever
 mail it answers, and checks again at each draft. So it never stores a
 plaintext draft of an encrypted thread or forwards one to the readers. It
 cannot stop a client from sending the text, which reaches the server in the
@@ -601,6 +600,13 @@ refuses the next draft; the client then reads the conversation again and
 stops that mail's drafts. Either way it says why once, and with `--stdin` it
 drops that mail's later drafts without another word. Drafts sent before the
 encrypted mail arrived were plaintext to the server, and cannot be recalled.
+
+Agreed and not built: a draft with text is sent encrypted into such a thread,
+and for a reply that will be encrypted, so the live answer stays
+([an encrypted draft](e2e-messaging-contract.md#an-encrypted-draft)). When it
+is built, this paragraph and the one above it change with it: the client
+encrypts instead of sending nothing, and `aweb mail reply --draft-message-id`
+takes an encrypted reply.
 
 #### The local path, a stopgap
 
@@ -643,303 +649,6 @@ Its limits:
   that is open, and the signed mail replaces it.
 - A stream prints the local drafts of every agent of the user, whatever the
   stream's own identity. It filters nothing: the reader does.
-
-### A program's copy of a person's mail
-
-An app that shows a person their mail keeps a copy of it, and shows that
-copy. `aweb mail sync` (this fork) keeps the copy current with one process, in
-the place of one command for each read and each send. It follows `aweb events
-stream` and does the reads and the sends itself. The service's passive stream
-of mail changes ("Passive participant mail changes", below) it follows only
-for what no event says: an agent's resolve and reopen of a thread, its quiet
-lines ("Thread lines", below), and what the person sent with another program.
-
-```text
-aweb mail sync --json --team T --human DID --human-domain D [--since CURSOR] [--keepalive] [--local-drafts]
-```
-
-It prints JSON lines on stdout and reads JSON lines on stdin. What it says to a
-person goes to stderr, in words. It needs a person who is signed in on the
-machine with a selected custody: it never asks for a passphrase. It ends when
-its stdin closes, on SIGTERM (or SIGINT, or SIGHUP), and with the process that
-started it, with exit status 0. It marks nothing read, and it sends plaintext
-only, as a person does.
-
-**At its end, each send that it took has its line first.** When stdin closes, it
-still sends what it took. At a signal it sends no other mail: a send that waits
-is answered `not_sent`. For the mail that it is sending at that moment it waits
-2 seconds for the service's answer, and says `unknown_outcome` when none comes.
-So a program gives it more than 2 seconds between SIGTERM and SIGKILL. A send
-with no line at all (the process was killed, or it did not read the op any more)
-may be sent: the next catch-up shows whether it is there.
-
-**The lines out, in their order:**
-
-1. `{"type":"ready","v":1,"team":"T"}`.
-2. A catch-up. For each thread that it reads, the newest activity first:
-   `{"type":"thread","thread":{…}}`, the row of `aweb mail threads --json`
-   without what nobody checked (below), and then
-   `{"type":"mail","mail":{…}}` for each of its mails, the oldest first:
-   the row of `aweb mail show --json` without `signed_payload`, `signature`
-   and `encrypted_envelope`, and `thread_line` beside it for a mail that signed
-   one (below). `conversation_id` is always set; a mail of before
-   conversations is not printed. Without `--since` it reads every thread
-   whole. With `--since` it prints a thread line for each row of the list
-   that it reads, and the mail lines only of what is newer. The list has the
-   newest activity first, so its first older row ends the read. After a list
-   of more than one page (100 threads), it reads the top of the list again, for
-   a thread that a new mail moved there meanwhile. A quiet line
-   does not move its thread in the list, so on a service that has them the
-   catch-up at the start, and one after the passive stream may have missed
-   some, read the list to its end. So does one that comes while that stream
-   is down. They also read each older thread whose
-   newest quiet line is newer than the cursor, or whose agent works. The
-   service points at no `starting:` line and no `state: read`, so in an older
-   thread with no other news, whose agent does not work, these are not found
-   after a time offline. A mail
-   that cannot be verified or read has a `withheld` line in the place of its `mail` line
-   (below).
-3. `{"type":"synced","cursor":"…"}`: the copy is whole up to here. The cursor
-   is at most 200 characters, and means something only to this command, for
-   this person in this team on its service. A cursor of an earlier client
-   (`s1.` or `s3.`) names no service and is taken as it is: after a move of the
-   team to another service, start with no `--since`. A start with the newest
-   cursor (the newest activity in the list when its catch-up began) reads
-   again from
-   2 minutes before it, so a mail line can come two times. After the cursor
-   of a client of before the quiet lines (6), the first catch-up also reads
-   each thread that has one whole, because that client printed none of them.
-   **`{"type":"replay"}`** comes first, before the first line of a catch-up,
-   in these cases:
-   - a start with no `--since`, or with one that is not a cursor of this
-     command for this person in this team on its service: every thread
-     follows, whole;
-   - a start with a cursor that holds nothing, which a `synced` line gives
-     when there was no mail yet, and when a mail that waits for its evidence
-     (below) has no time that the client can read: every thread follows, whole;
-   - a start with the cursor of a client of before the quiet lines: each
-     thread that has one follows, whole;
-   - in a process that runs, when the passive stream (5) skipped changes after
-     its own cursor (the service keeps them for 7 days): what is newer than the
-     last `synced` cursor follows, and the quiet lines since then, so mail that
-     the program does not have yet comes there too.
-
-   What follows, up to the next `synced` line, can be mail that the program
-   has, so it takes each line by its ID, as always (below). A replay whose read
-   fails goes on with the next catch-up: it has one line, also when the stream
-   skips changes again meanwhile, and no `synced` line comes before its own.
-4. Then it goes on: every line of `aweb events stream --json` as that command
-   prints it (`connected`, `actionable_mail`, `message_draft`, `keepalive`,
-   …), except what nobody checked of an `actionable_mail` line (below), and
-   after a mail's event the mail's own `mail` line (or its
-   `withheld` line), read with one request. The `thread` line comes first
-   when the mail starts a thread that was not printed yet. A catch-up comes
-   again after the service was not reached, and each one ends with a new
-   `synced` line.
-5. Beside the event stream, a resolve or reopen of a thread, by its agent or
-   by the person, which no event says (a thread-state notice is never
-   unread): the notice's `mail` line, and then the thread's `thread` line,
-   without what nobody checked as every `thread` line (below), which here
-   also has `thread`, the thread's state as
-   `aweb mail threads --state --json` prints it (`resolved`, `resolved_by`,
-   `questions`, `parent_conversation_id`, `parent_source_id`,
-   `parent_check`, …). The process follows the person's passive stream of
-   mail changes for this. Its first stream opens before the first catch-up,
-   which waits up to 0.5 s for the stream's first position, and its hints
-   are handled after it, so a resolve while the catch-up reads is not lost.
-   A first position that comes later (a slow open, or a first open that
-   failed) asks for one more catch-up. A hint of a mail that was printed, that the event stream
-   said, or that the process sent is dropped; any other waits for the event
-   stream until 300 ms after the hint came, and only then is the mail read, and
-   its line printed (6). Only for a verified resolve or reopen notice (the
-   signed act, and the body `Resolved.` or `Reopened.`) is the thread read. A
-   notice
-   whose evidence cannot be read for now is held as every such mail (below),
-   and when its `mail` line is printed, its thread's line with `thread`
-   follows. A hint whose read fails is read again, three times in a row at
-   most: then a notice whose thread's state was not read prints its `mail`
-   line alone, and any other mail is left to a catch-up, which the process
-   asks for. A mail that this client cannot decrypt is left to a catch-up too. A stream
-   that skipped changes (a `reset` after a cursor) asks for a catch-up, which
-   is a replay (3).
-   That stream renews at each deadline, and one that fails opens again after
-   1 s, twice as long each time, up to 1 minute: the rest goes on without it.
-   One that ended by itself less than 1 s after it opened is renewed only 1 s
-   after it opened.
-   An older service checks the person's membership at the registry for each
-   hint of that stream, at most once a second in a team, so there, after a
-   burst of mail in the person's threads, a resolve's lines come after the
-   burst's hints, one a second. A catch-up's thread lines have no `thread`.
-6. From the same stream, the two other mails that no event says. One is what
-   the person sent with another program. The other is a quiet line of a thread,
-   on a service that has these lines: a mail with the signed
-   field `thread_line`, such as an agent's state, points or thinking. The `mail` line is printed
-   as after an event: a `withheld` line in its place when it cannot be
-   verified, and the `thread` line first only when the thread was not printed
-   yet. The service goes by the field alone, so a mail
-   whose body says something else than its field comes here too. On an older
-   service the event stream brings the quiet line, and the hint is dropped.
-
-A program takes a `mail` line as "this is the mail now", by `message_id`, and a
-`thread` line the same way by `conversation_id`. It never removes a mail or a
-thread because a catch-up did not print it.
-
-**A mail that signed a thread line** ([Thread lines](#thread-lines)) has it
-beside `mail`, with the keys and the values that its sender signed:
-
-```json
-{"type":"mail","mail":{…},"thread_line":{"key":"state","value":"working"}}
-```
-
-The key has three forms, on each `mail` line, of a catch-up and live. With them
-a program follows the reader's rule of [Thread lines](#thread-lines):
-
-- **An object:** the signed field is a line that this client knows, and the body
-  says the same. The program reads the fact there and does not split the body.
-  It says what the sender signed, and not that the line counts: the program
-  checks the mail's sender first, as for a line that only the body says.
-- **`null`:** the mail has the field, but it is no line that this client knows,
-  or the body says something else. It is ordinary mail: the program reads no
-  line from its body, whatever the body says.
-- **No key:** the mail has no such field, for example because an older client
-  sent it, or because it is end-to-end encrypted. Its line, if any, is the one
-  that its body says, and the program reads it there, as before.
-
-A `withheld` line never has the key.
-
-**A mail that cannot be verified or read** has, in the place of its `mail`
-line:
-
-```json
-{"type":"withheld","message_id":"…","conversation_id":"…","created_at":"…","code":"…"}
-```
-
-Nothing of the mail's content, its subject or its sender is in it: the client
-could not check that the sender wrote it, or cannot open it, so a program must
-not show it as the sender's words. `created_at` is the service's time of the
-mail, for the program to place the row. The program takes it by `message_id`,
-as a `mail` line, and the sync goes on past it: the next mail comes, and the
-cursor moves. `code` has the words of upstream's sync (the same rule as its
-`withheld` line):
-
-| `code` | The mail |
-|---|---|
-| `failed` | Its signature or its signed fields do not check: changed after it was signed, not signed by its sender, or signed for another thread than the one that the service gives it in. |
-| `identity_mismatch` | Its sender's or its recipient's identity conflicts with the registry or with the pinned key ([trust model](trust-model.md)). |
-| `unverified` | No signature or identity to check. |
-| `verified_legacy` | Signed, with no signed conversation, in a thread. |
-| `encryption_key_missing` | End-to-end encrypted to a key that this client does not have. |
-| `decrypt_failed` | End-to-end encrypted, and it does not open for this client. |
-
-`verified` and `verified_custodial` are printed as `mail` lines. A mail whose
-evidence cannot be read for now (`verification_stale`: the registry was not
-reached) has no line yet. The process holds it and reads it again by itself,
-after 1 second, and after twice the last wait each time that nothing came of
-it, up to 1 minute (upstream's waits for the same mails); at most 20 of them
-in one retry, first those that the fewest retries read, and of these the
-oldest. So a mail whose read keeps failing keeps no other back. Until its line is printed, the cursor of a
-`synced` line does not pass its time, so a start with that cursor reads it
-again; when its line is printed, a `synced` line with the cursor that moved
-follows. A mail that the service no longer gives is held no more, and stderr
-says so. At most 10 000 mails are held: a mail past that is not read again in
-this process, stderr says so, and the cursor of every later `synced` line
-stays at its time, so the next start reads it again.
-
-**What nobody checked stays out of the other lines too**, so that a mail's
-content reaches the program only on its `mail` line:
-
-- A `thread` line has no `last_message_preview`, `last_message_from` and
-  `subject`: the service's words for the thread's newest mail, which the
-  client does not check. The program takes them from its `mail` lines.
-- A `thread` line has a `title` only when the client checked it: the subject
-  of the thread's first mail (`first_message_id`), when the client verified
-  that mail. The check uses the mails that were just read, or else one read of
-  that mail. The process remembers each title that it checked. A thread whose
-  first mail is withheld has no title. For an end-to-end encrypted first mail,
-  the title is the subject that the client decrypted. **A `thread` line
-  without `title` means that the title is not known: the program keeps the
-  one that it has.**
-- An `actionable_mail` line has no `subject`, `from_address`, `from_did` or
-  `from_stable_id`. Its `raw` keeps only `type`, `message_id`,
-  `conversation_id`, `from_alias`, `priority`, `content_mode`,
-  `message_version`, `encrypted`, `unread_count`, `wake_mode`, `channel` and
-  `created_at`. Its `from_alias` is the service's word, not checked: it is a
-  hint of who wakes, and a program never shows it. The mail's own line, which
-  the client checked, follows.
-
-**The lines in:**
-
-- `{"op":"send","id":"ID","to":"NAME","subject":"TEXT","body":"TEXT"}` starts
-  a thread with NAME, as `aweb mail send --to`.
-- `{"op":"send","id":"ID","conversation_id":"C","body":"TEXT"}` continues a
-  thread. The sync sends plaintext only, so it first asks the service whether
-  the thread is end-to-end encrypted. Unless the thread reads as plaintext, the
-  send is answered `not_sent`, and nothing goes.
-- `{"op":"sync"}` asks for a catch-up now, at most one in 10 seconds.
-- A send may have `"message_id":"ID"`: the mail's message ID, chosen by the
-  program, as `--message-id` ([A send that never makes a second
-  message](#a-send-that-never-makes-a-second-message)). Sent again under the
-  same `message_id`, it never makes a second mail.
-
-`id` is the program's own name for the send, at most 64 bytes; a line in is at
-most 256 KiB. Each send is answered with one line:
-`{"type":"sent","id":"ID","message_id":"…","conversation_id":"…","delivered_at":"…"}`,
-and then the `mail` line of the sent mail (after its `thread` line for a new
-thread); or `{"type":"error","id":"ID","code":"…","message":"…"}`. For a send
-with a `message_id`, the sent line has `result` (`sent`, `sent_before` or
-`sent_before_body_not_compared`), and a `conflict` or an `unknown` is an error
-line with `result`, `message_id` and, when it is known, `conversation_id`.
-`id` is always the op's own. An error line may have a `reason`, one word for a
-program beside the `code`:
-
-- `encrypted_conversation_needs_key`: the thread is end-to-end encrypted, and
-  the sync sends plaintext only.
-- `selected_person_mismatch`: another person is selected on this machine now,
-  or the person's membership is not the one of the sync's start: its team, its
-  service, its registries or its certificate. Each act of the sync compares
-  them. It does not go on as another person or with another service: it prints
-  one `read_failed` line with this reason and ends, with exit status 2, and the
-  program starts a new one. A send that met it has its own `not_sent` line with
-  the same reason.
-- Of `notices_stopped`: the word with which the service closed the stream, such
-  as `team_membership_not_current`. When the service refused to open it, the
-  line has no `reason`, and `status` is the HTTP status, a number.
-
-| `code` | Meaning |
-|---|---|
-| `bad_line` | The line is not an op of this command: not one JSON object, a field that is unknown or given two times, a `sync` op with another field, a `conversation_id` or `message_id` that is no lowercase UUID, a send without what it needs. Nothing was sent. `id` is there when the line gave one. |
-| `not_sent` | The send failed before the mail went to the service, also when nobody has the recipient's address. The `reason`, or else the `message`, says why. |
-| `refused` | The service refused the mail (it answered 4xx). |
-| `unknown_outcome` | The service did not answer, or it failed (5xx): the mail may be sent. The command never sends it again; the next catch-up shows whether it is there. A send with a `message_id` may be sent again under the same `message_id` (`result` `unknown`). |
-| `message_id_conflict` | Another message has the send's `message_id` (`result` `conflict`). Nothing was sent. |
-| `read_failed` | No `id`: a read failed. The command tries again by itself, but not after the `reason` `selected_person_mismatch`. |
-| `notices_stopped` | No `id`: the service refused the passive stream of mail changes for good (401, 403, 404, or closed for the person's authority). An agent's resolve, reopen and quiet lines, and what the person sent with another program, now come only with a catch-up, and each catch-up looks for the quiet lines in the whole list; everything else goes on. An older service that runs without `AWEB_MEMBER_STANDING` refuses it to every person (403). |
-
-**What it asks the service** (counted in the command's own test, with 2
-threads, and by hand with 50):
-
-| Act | Requests |
-|---|---|
-| A first start with N threads | 1 list, N thread reads, 1 stream (50 threads: 52) |
-| A catch-up whose list has more than one page | 1 list for each 100 threads, and at least 1 more, of the top again |
-| A later start with the cursor, nothing new in the last 2 minutes | 1 list, 1 thread read, 1 stream |
-| A catch-up that looks for quiet lines (2, above), on a service that has them | 1 list for each 100 threads, and 1 read of each older thread whose newest quiet line is newer than the cursor, or whose agent works |
-| A start whose passive stream takes its first position more than 0.5 s after it opened | 1 more catch-up: 1 list, and a read of each thread with activity in the 2 minutes before the first catch-up |
-| A mail comes in | 1, and 1 more when its thread is new. The passive stream's hint reads nothing when the event stream says the mail within 300 ms |
-| A resolve or reopen | 1 for the mail, 1 list of the newest 20 threads, the thread whole (and the thread of each parent above it) |
-| A quiet line of an agent, or a mail that the person sent with another program | 1 for the mail, and 1 more when its thread is new |
-| A send into a printed thread | 1 of one row for its encryption, 1 for the send, 1 for the mail's line |
-| A send that starts a thread | 4 |
-| The title of a thread whose first mail a catch-up does not read (with `--since`) | 1, once in a process |
-| A mail whose evidence cannot be read for now | 1 for each retry of it, at most 20 in one retry |
-| An hour with no mail | 1 for each stream that the service ends (12 where a stream lasts 5 minutes), and 12 for the passive stream |
-
-Every read and every send goes on the stream's own connection where the
-service speaks HTTP/2. A new process also asks once which compression the
-service takes. Its sender checks are those of any command
-([trust model](trust-model.md)): it runs for hours, so it keeps its one read
-of the team roster, and a sender that the read lacks gets one more read of its
-own.
 
 ### Parent threads
 
@@ -1245,11 +954,18 @@ nothing that needs a person's own confirmation.
 
 `aweb mail show --conversation-id ID` shows the oldest `--limit` mails (200
 by default, at most 500), as `aw` does. `--newest N` shows the newest N of
-the whole conversation instead, still oldest first, with `has_more: true`
-when older mails exist. The client reuses the complete conversation read
-that computes thread state, following the service's opaque cursors in
-pages of up to 500. Pass a positive `N`. `--newest` cannot be used with
-`--limit` or `--message-id`.
+the whole conversation instead, still oldest first. `--before MESSAGE_ID`
+with it shows the N mails before that mail, to read on from the oldest one
+shown; a `MESSAGE_ID` that is no mail of the conversation is refused. The
+client reuses the complete conversation read that computes thread state,
+following the service's opaque cursors in pages of up to 500. Pass a
+positive `N`. `--newest` cannot be used with `--limit` or `--message-id`,
+and `--before` needs `--newest`.
+
+No thread read ends without saying whether mail was left out: every answer
+has `has_more`, from the service for `--limit` and from the whole read for
+`--newest`, and the note the client prints follows it. A window that the
+thread exactly fills has `has_more: false` and no note.
 
 `aweb mail show --conversation-id ID --json` answers the thread's state as
 `thread`, whatever part of its mail it shows. `resolved_by` names the mail
@@ -1268,7 +984,9 @@ the original mail and signed choices are still available. Read `unknown`
 first. When it is set, keep the mail visible and withhold actions that depend
 on the thread's state. `aweb mail threads --state --json` answers the same
 state for each thread. Thread actions in encrypted conversations are
-currently refused before sending.
+currently refused before sending. Agreed and not built: an act and a quiet
+line go inside the encrypted mail, with their kind in the clear beside it
+([lines and acts in encrypted mail](e2e-messaging-contract.md#lines-and-acts-in-encrypted-mail)).
 
 An agent can also attach a thread to a parent thread with `--parent <conversation_id|none>`
 on `aweb mail send` (with `--to`/`--subject` or `--conversation-id`, with or without a body
@@ -1552,14 +1270,17 @@ line stale: the matter is open again.
 <why>`, and then the resolve. The reason is trimmed, one line with no control character, and
 at most 120 characters: else `dropped_reason_invalid`, before anything is read. When the
 line's send fails, no resolve is sent. On a thread that is resolved already, it sends the
-line and no second resolve, and the thread stays resolved: so a thread that was resolved over
-open work, with no line, gets its line this way. `--json` then gives the line's `message_id`,
-which is the one in the thread state's `dropped`. With no `--dropped`, a resolve of a
-resolved thread sends nothing. The app checks the person's resolve, and the client
-does not: a person's resolve is not checked here, and takes no `--dropped` (a person's mail
-that starts with `dropped: ` is a message; exit 2, nothing sent, nothing resolved). That
-holds for the person that `--human` names, and for the person signed in on this machine who
-gives no flag. A thread between two agents is not checked.
+line and no second resolve, and the thread stays resolved: so a thread that was resolved
+over open work, with no line, gets its line this way. `--json` then gives the line's
+`message_id`, which is the one in the thread state's `dropped`. When the thread's newest
+dropped line has the same reason already, as after a command whose answer was lost, nothing
+is sent. With no `--dropped`, a resolve of a resolved thread sends nothing. The app checks
+the person's resolve, and the client does not: a person's resolve is not checked here, and
+takes no `--dropped` (a person's mail that starts with `dropped: ` is a message; exit 2,
+nothing sent, nothing resolved). That holds for the person that `--human` names, and for the
+person signed in on this machine who gives no flag. A thread between two agents is not
+checked, and neither is a thread whose person the client cannot tell (`aweb who` names none
+and the thread holds no verified question): the check lets the resolve through there.
 
 **The dropped line.** A mail of an agent whose body, after any white space at its start,
 begins with `dropped: `. The reason is the rest of the first line, with the white space at
@@ -1980,9 +1701,10 @@ is retained as the message target so ordinary readers still verify its bytes.
 Historical message DIDs, signatures and envelopes stay unchanged. The recorded
 thread-local predecessor mapping preserves read attribution. Hosted custodial
 readers can display old encrypted messages using retained predecessor decryption
-keys; this is server-readable custody, not end-to-end encryption. Succession
-adds no exception to the refusal of new encrypted sends to a custodial human,
-including messages encrypted to the predecessor key.
+keys; this is server-readable custody, not end-to-end encryption. New encrypted mail to a
+custodial human is encrypted to the successor's current key as
+[Mail with a person](e2e-messaging-contract.md#mail-with-a-person) describes;
+nothing new is encrypted to the predecessor key.
 
 Chat participant rows and read receipts stay unchanged. A continuation to a
 retired local chat participant refuses with HTTP 410 and
@@ -2031,6 +1753,15 @@ no mail: a hint carries no content. The stream ends with
 `verification_unavailable` when there is no evidence left to decide on; a
 client reopens after its last cursor on the second, and stops on the first.
 
+A session grant of a verified person that has `mail.read` opens the same
+stream ([a grant held by a service](identity.md#a-grant-held-by-a-service)).
+It carries no certificate and no standing statement: the grant's own validity
+admits it, in either mode, and is checked again at readiness, for each hint
+and at each heartbeat. The stream ends with the grant's own word, such as
+`grant_revoked` or `grant_expired`, and a change of the cutover mode does not
+end it. A grant of an agent, and a grant without
+`mail.read`, are refused.
+
 A `mail_change` frame carries the message and conversation IDs, its
 recipient key and sequence, and a cursor. The cursor authorizes no read.
 
@@ -2059,6 +1790,447 @@ follow changes after that head. Do not advance the cursor while the reset
 read or its verification is incomplete. Changes are retained for seven
 days. The stream does not acknowledge mail, change unread counts or wake
 an agent.
+
+### A program's copy of a person's mail
+
+`aweb mail sync --json --team T --human DID --human-domain D [--since CURSOR] [--keepalive] [--local-drafts]`
+runs one program stream for the retained signed-in person and their connected
+team. Mail comes from the event stream (`aweb events stream`) and the
+process's own verified reads. The passive participant mail-change watch above
+brings only what no event says: an agent's resolve and reopen of a thread, its
+quiet lines ("Thread lines"), and what the person sent with another program.
+Custody reopens for signatures, and the process refuses a change of
+person, membership, or service. It acknowledges no mail.
+
+The same command runs from a grant seat whose subject is a person,
+`aweb --identity-home DIR mail sync --json`, and prints the same lines for
+that person, read under the grant ([a grant held by a service](identity.md#a-grant-held-by-a-service);
+the seat's file is in [the client's design](design/aweb-cli.md), with the grant seat's files).
+There is no custody to reopen: each act's client is the seat's, and a grant
+that ends ends the reads. A seat that names no custody socket signs no message,
+so it answers a `send` with `not_sent` and reason `send_needs_own_client`.
+
+Stdout is JSON lines. A `ready` line names the team and format version `v: 1`.
+A `mail` line carries a verified conversation message under `mail`, without
+signed payload, signature, or encrypted envelope. Apply each row by
+`message_id` so replay is safe. A `mail` line has the key `thread_line` in one
+of three forms, live and in a history read alike, so that a program follows
+the reader's rule ("The reader's rule") without splitting a body that is no
+line:
+
+- An object, e.g. `{"type":"mail","mail":{…},"thread_line":{"key":"state",
+  "value":"read","answers":"…"}}`: the message's signed payload carries a
+  typed thread line that this client knows ("Thread lines"), and its body
+  says the same. It has the same JSON as the signed field. The program reads
+  the line there.
+- `null`: the message has the signed field, but its body says something else,
+  or the field is a line that this client does not know. It is ordinary mail:
+  the program reads no line from its body, whatever the body says.
+- No key: the message has no such field (an older client sent it, or it is
+  end-to-end encrypted). Its line, if any, is the one that its body says, and
+  the program reads it there, as before.
+
+A `withheld` line never has the key. The `mail` keeps its sender as on any
+other line: the object says what the sender signed, not that the line counts.
+Whether a line counts is the reader's rule, checked on that sender. A `withheld` line names a message that cannot
+be verified or read, by `message_id`, `conversation_id` and the service's
+`created_at`, with no content.
+Its `code` says why: a decryption error (`encryption_key_missing`, which
+restoring the identity's encryption keys can fix, or `decrypt_failed`), or the
+message's verification status (`failed`, `identity_mismatch`, `unverified`,
+`verified_legacy`). The sync goes on past it. A fresh history read (a sync
+without `--since`) evaluates it again, so a restored key recovers it. A
+message whose verification evidence is temporarily unreadable is not reported;
+the sync retries it, waiting longer after each attempt, up to a minute.
+Ignore any line type you do not know: later versions may add some within
+`v: 1`.
+
+Stdout has every line of `aweb events stream --json` too, such as `connected`,
+`actionable_mail` and `message_draft`. An `actionable_mail` line here has no
+`subject`, `from_address`, `from_did` or `from_stable_id`, also not in its
+`raw`, because the client did not check them: the mail's own line, which it
+checked, follows. Its `from_alias` is the service's word, a hint of who wakes.
+
+A `thread` line carries a thread's row under `thread`, as `aweb mail threads
+--json` lists it, for a program's list of threads: its `conversation_id`,
+`status`, participants, `first_message_id`, `last_message_at` and
+`unread_count`. It leaves out what the service says of the thread's mails and
+nobody checked: the preview, the last sender and the subject. It has a `title`
+only when this process holds the thread's first mail verified; with none, keep
+the title you have. A thread's line comes before the first `mail` or
+`withheld` line of a thread that the process has not printed. Apply each by
+`conversation_id`: a later line replaces an earlier one. After an agent's
+resolve or reopen, the notice's `mail` line comes, and then the thread's line
+with the thread's state under `thread`, as `aweb mail threads --state --json`
+prints it.
+
+A catch-up follows `ready`. It reads the list of threads, newest activity
+first, and prints a `thread` line and then that thread's `mail` lines, oldest
+first, thread by thread. With no cursor these are all of the person's threads,
+whole. With a cursor, the first row older than 2 minutes before it ends the
+read: a `thread` line comes for each row of the pages up to there, and `mail`
+lines only for what is newer. So a program keeps the rows that it has. A quiet
+line does not move its thread in the list, so the list at the start, after the
+passive watch skipped changes, and while that watch is down or stopped is read
+to its end: an older thread with a new quiet line, or whose agent works, has
+its lines there too, and any other row past that page has none. After a list of
+more than one page (100 threads), the catch-up reads the top of the list again,
+for a thread that a new mail moved there meanwhile. A list of
+threads that cannot be read is an `error` line with code `read_failed` and no
+`id`; the mail lines go on.
+
+**A `mail` line can come two times,** also with no `replay` line (below). The
+cursor of a catch-up is the newest activity in the list when the catch-up
+began, and the next one reads again from 2 minutes before it. So a mail that
+came while the catch-up read, or that was stored a moment late, is not lost,
+and one that the program has can come again. A reader keys on `message_id`, so
+a double changes nothing.
+
+A `synced` line carries a cursor after the
+preceding mail rows have been written to the program. Store it with those
+rows, then pass it as `--since` to resume for the same person, issuer, team
+and service. A cursor of an earlier client (`s1.` or `s3.`) names no service
+and is taken as it is: after a move of the team to another service, start with
+no `--since`.
+
+`{"type":"replay"}` comes first, before the first line of a catch-up, when
+the process reads again what the program may already have:
+
+- a start with no `--since`, or with one that is not a cursor of this command
+  for this person, team and service: every thread follows, whole;
+- a start with a cursor that holds nothing (a `synced` line gives one when
+  there was no mail yet, and when a mail that waits for its evidence has no
+  time that the client can read): every thread follows, whole;
+- a start with the cursor of a client of before the quiet lines ("Thread
+  lines"): each thread that has one follows, whole;
+- in a process that runs, when the passive watch skipped changes after its
+  own cursor (the service keeps them for 7 days): what is newer than the last
+  `synced` cursor follows, and the quiet lines since then.
+
+What follows, up to the next `synced` line, can be mail that the program has,
+and mail that it never had (after a reset the program may have missed some).
+So the program takes each `mail` and `withheld` line by its `message_id`, as
+always: one it has replaces the row, and one it lacks is added. It never
+removes a mail or a thread because a replay or a catch-up did not print it. A
+replay whose read fails goes on with the next catch-up: it has one line, also
+when the watch skips changes again meanwhile, and no `synced` line comes before
+its own.
+
+With `--keepalive`, the process prints `{"type":"keepalive"}` when it hears
+the server (a change, or the stream's heartbeat) and has printed no line for
+25 seconds, as `aweb events stream --json --keepalive` does. A program that
+reads no line for much longer knows that the process or its connection is
+stuck, and can start it again from its last cursor.
+
+Stdin accepts a JSON line for each send, and `{"op":"sync"}` to ask for a
+catch-up now.
+
+```json
+{"op":"send","id":"1","to":"NAME","subject":"TITLE","body":"TEXT"}
+{"op":"send","id":"2","conversation_id":"C","body":"TEXT"}
+{"op":"sync"}
+```
+
+A catch-up reads the list of threads again, and the mail newer than the last
+`synced` cursor, with the same checks of the selected person,
+membership and service as a send. It prints the lines that the catch-up after
+`ready` prints with that cursor, and ends with
+a new `synced` line. At most one starts in 10 seconds. A list that cannot be
+read is an `error` line with code
+`read_failed` and no `synced` line; the process tries again by itself. A
+`sync` op has no other field.
+
+The process replies with `sent` and the exact `id`, `message_id`, and
+`conversation_id`, or with `error`, `id` when available, and `code`.
+`bad_line` rejects invalid inputs, such as a field that is unknown or given two
+times, or an ID in another form, `not_sent` reports a local refusal,
+`refused` reports a service refusal (a 4xx answer), and `unknown_outcome` means
+the service did not confirm delivery (a 5xx answer, or none). Read the current
+conversation before retrying an
+uncertain send. A line is limited to 256 KiB and an ID to 64 bytes. After its
+`sent` line, a sent mail has its `mail` line, as any other.
+
+An `error` line may have a `reason`, one word for a program beside the `code`.
+`encrypted_conversation_needs_key`, on `not_sent`: the thread is end-to-end
+encrypted, and the sync sends plaintext only. `selected_person_mismatch`:
+another person is selected on this machine now, or the person's membership, its
+service or its registries are not those of the start. The process prints one
+`read_failed` line with this reason and ends with exit status 2; a send that
+met it has its own `not_sent` line.
+
+A send may choose the mail's message ID with `"message_id":"UUID"`, a
+lowercase UUID. Given again under that ID it never makes a second mail (see
+"A send that never makes a second message"): its `sent` line has a `result` of
+`sent`, `sent_before` or `sent_before_body_not_compared`, with the
+conversation the mail is in. Another mail under the ID is an `error` with code
+`message_id_conflict` and `result: conflict`; an outcome that cannot be told is
+`unknown_outcome` with `result: unknown`. Both carry the `message_id`, and the
+`conversation_id` when it is known.
+Stable-ID recipients use the verified sending-team binding from direct mail
+send. The process sends plaintext and refuses continuations where plaintext
+mode cannot be established. Stdin EOF and SIGTERM end the process, and so does
+the end of the process that started it. Each send that it took has its line
+first. After stdin EOF it still sends what it took. At SIGTERM it sends no
+other mail: a send that waits is `not_sent`, and the mail that it is sending
+has 2 seconds for the service's answer, and is `unknown_outcome` without one.
+So give it more than 2 seconds between SIGTERM and SIGKILL.
+
+When the service refuses the passive watch for good (it answers 401, 403 or
+404, or closes it for the person's authority), the process prints one `error`
+line with code `notices_stopped` and no `id`, and goes on. The line has
+`status`, the HTTP status, when the service refused to open the watch, or
+`reason`, the word of its close (such as `team_membership_not_current`):
+
+```json
+{"type":"error","code":"notices_stopped","status":403,"message":"..."}
+```
+
+No mail is lost while notices are stopped. Every mail still comes as its
+`mail` or `withheld` line, from the event stream and the catch-ups, and the
+`synced` cursor moves as before. An agent's resolve, reopen and quiet lines,
+and what the person sent with another program,
+now come only with a catch-up, which reads the whole list of threads for
+the quiet lines. No timer starts one: it comes after `ready`, when the event stream is
+back after a failure, and when the program asks for it with `{"op":"sync"}`.
+
+#### The command in detail
+
+With `--local-drafts` the command also prints the live drafts of this machine
+([The local path, a stopgap](#the-local-path-a-stopgap)). What it says to a
+person goes to stderr, in words. It needs a person who is signed in on the
+machine with a selected custody: it never asks for a passphrase. It ends when
+its stdin closes, on SIGTERM (or SIGINT, or SIGHUP), and with the process that
+started it, with exit status 0. It marks nothing read. A send with no line at
+all (the process was killed, or it did not read the op any more) may be sent:
+the next catch-up shows whether it is there. A mail of before conversations is
+not printed. A cursor is at most 200 characters, and means something only to
+this command.
+
+**The passive stream.** The process follows the person's passive stream of
+mail changes for a resolve or a reopen, a quiet line, and what the person
+sent with another program. Its first stream opens before the first catch-up,
+which waits up to 0.5 s for the stream's first position, and its hints
+are handled after it, so a resolve while the catch-up reads is not lost.
+A first position that comes later (a slow open, or a first open that
+failed) asks for one more catch-up. A hint of a mail that was printed, that the event stream
+said, or that the process sent is dropped; any other waits for the event
+stream until 300 ms after the hint came, and only then is the mail read, and
+its line printed. Only for a verified resolve or reopen notice (the
+signed act, and the body `Resolved.` or `Reopened.`) is the thread read. A
+notice
+whose evidence cannot be read for now is held as every such mail (below),
+and when its `mail` line is printed, its thread's line with `thread`
+follows. A hint whose read fails is read again, three times in a row at
+most: then a notice whose thread's state was not read prints its `mail`
+line alone, and any other mail is left to a catch-up, which the process
+asks for. A mail that this client cannot decrypt is left to a catch-up too. A stream
+that skipped changes (a `reset` after a cursor) asks for a catch-up, which
+is a replay.
+That stream renews at each deadline, and one that fails opens again after
+1 s, twice as long each time, up to 1 minute: the rest goes on without it.
+One that ended by itself less than 1 s after it opened is renewed only 1 s
+after it opened.
+An older service checks the person's membership at the registry for each
+hint of that stream, at most once a second in a team, so there, after a
+burst of mail in the person's threads, a resolve's lines come after the
+burst's hints, one a second. A catch-up's thread lines have no `thread`.
+
+The service points at no `starting:` line and no `state: read`, so in an older
+thread with no other news, whose agent does not work, these are not found
+after a time offline.
+
+**The words of a `withheld` line's `code`:**
+
+| `code` | The mail |
+|---|---|
+| `failed` | Its signature or its signed fields do not check: changed after it was signed, not signed by its sender, or signed for another thread than the one that the service gives it in. |
+| `identity_mismatch` | Its sender's or its recipient's identity conflicts with the registry or with the pinned key ([trust model](trust-model.md)). |
+| `unverified` | No signature or identity to check. |
+| `verified_legacy` | Signed, with no signed conversation, in a thread. |
+| `encryption_key_missing` | End-to-end encrypted to a key that this client does not have. |
+| `decrypt_failed` | End-to-end encrypted, and it does not open for this client. |
+
+`verified` and `verified_custodial` are printed as `mail` lines. A mail whose
+evidence cannot be read for now (`verification_stale`: the registry was not
+reached) has no line yet. The process holds it and reads it again by itself,
+after 1 second, and after twice the last wait each time that nothing came of
+it, up to 1 minute (upstream's waits for the same mails); at most 20 of them
+in one retry, first those that the fewest retries read, and of these the
+oldest. So a mail whose read keeps failing keeps no other back. Until its line is printed, the cursor of a
+`synced` line does not pass its time, so a start with that cursor reads it
+again; when its line is printed, a `synced` line with the cursor that moved
+follows. A mail that the service no longer gives is held no more, and stderr
+says so. At most 10 000 mails are held: a mail past that is not read again in
+this process, stderr says so, and the cursor of every later `synced` line
+stays at its time, so the next start reads it again.
+
+**What nobody checked stays out of the other lines**, so that a mail's
+content reaches the program only on its `mail` line:
+
+- A `thread` line has no `last_message_preview`, `last_message_from` and
+  `subject`: the service's words for the thread's newest mail, which the
+  client does not check. The program takes them from its `mail` lines.
+- A `thread` line has a `title` only when the client checked it: the subject
+  of the thread's first mail (`first_message_id`), when the client verified
+  that mail. The check uses the mails that were just read, or else one read of
+  that mail. The process remembers each title that it checked. A thread whose
+  first mail is withheld has no title. For an end-to-end encrypted first mail,
+  the title is the subject that the client decrypted. **A `thread` line
+  without `title` means that the title is not known: the program keeps the
+  one that it has.**
+- An `actionable_mail` line has no `subject`, `from_address`, `from_did` or
+  `from_stable_id`. Its `raw` keeps only `type`, `message_id`,
+  `conversation_id`, `from_alias`, `priority`, `content_mode`,
+  `message_version`, `encrypted`, `unread_count`, `wake_mode`, `channel` and
+  `created_at`. Its `from_alias` is the service's word, not checked: it is a
+  hint of who wakes, and a program never shows it. The mail's own line, which
+  the client checked, follows.
+
+**A send** into a thread that exists first asks the service whether the thread
+is end-to-end encrypted. Unless the thread reads as plaintext, the send is
+answered `not_sent`, and nothing goes. A `sent` line also has `delivered_at`.
+`selected_person_mismatch` covers the membership's certificate too, and each
+act of the sync compares it.
+
+| `code` | Meaning |
+|---|---|
+| `bad_line` | The line is not an op of this command: not one JSON object, a field that is unknown or given two times, a `sync` op with another field, a `conversation_id` or `message_id` that is no lowercase UUID, a send without what it needs. Nothing was sent. `id` is there when the line gave one. |
+| `not_sent` | The send failed before the mail went to the service, also when nobody has the recipient's address. The `reason`, or else the `message`, says why. |
+| `refused` | The service refused the mail (it answered 4xx). |
+| `unknown_outcome` | The service did not answer, or it failed (5xx): the mail may be sent. The command never sends it again; the next catch-up shows whether it is there. A send with a `message_id` may be sent again under the same `message_id` (`result` `unknown`). |
+| `message_id_conflict` | Another message has the send's `message_id` (`result` `conflict`). Nothing was sent. |
+| `read_failed` | No `id`: a read failed. The command tries again by itself, but not after the `reason` `selected_person_mismatch`. |
+| `notices_stopped` | No `id`: the service refused the passive stream of mail changes for good (401, 403, 404, or closed for the person's authority). An agent's resolve, reopen and quiet lines, and what the person sent with another program, now come only with a catch-up, and each catch-up looks for the quiet lines in the whole list; everything else goes on. An older service that runs without `AWEB_MEMBER_STANDING` refuses it to every person (403). |
+
+**What it asks the service** (counted in the command's own test, with 2
+threads, and by hand with 50):
+
+| Act | Requests |
+|---|---|
+| A first start with N threads | 1 list, N thread reads, 1 stream (50 threads: 52) |
+| A catch-up whose list has more than one page | 1 list for each 100 threads, and at least 1 more, of the top again |
+| A later start with the cursor, nothing new in the last 2 minutes | 1 list, 1 thread read, 1 stream |
+| A catch-up that looks for quiet lines, on a service that has them | 1 list for each 100 threads, and 1 read of each older thread whose newest quiet line is newer than the cursor, or whose agent works |
+| A start whose passive stream takes its first position more than 0.5 s after it opened | 1 more catch-up: 1 list, and a read of each thread with activity in the 2 minutes before the first catch-up |
+| A mail comes in | 1, and 1 more when its thread is new. The passive stream's hint reads nothing when the event stream says the mail within 300 ms |
+| A resolve or reopen | 1 for the mail, 1 list of the newest 20 threads, the thread whole (and the thread of each parent above it) |
+| A quiet line of an agent, or a mail that the person sent with another program | 1 for the mail, and 1 more when its thread is new |
+| A send into a printed thread | 1 of one row for its encryption, 1 for the send, 1 for the mail's line |
+| A send that starts a thread | 4 |
+| The title of a thread whose first mail a catch-up does not read (with `--since`) | 1, once in a process |
+| A mail whose evidence cannot be read for now | 1 for each retry of it, at most 20 in one retry |
+| An hour with no mail | 1 for each stream that the service ends (12 where a stream lasts 5 minutes), and 12 for the passive stream |
+
+Every read and every send goes on the stream's own connection where the
+service speaks HTTP/2. A new process also asks once which compression the
+service takes. Its sender checks are those of any command
+([trust model](trust-model.md)): it runs for hours, so it keeps its one read
+of the team roster, and a sender that the read lacks gets one more read of its
+own.
+
+### The same copy from a service
+
+A service that acts for a person serves the same stream to that person's
+signed-in browser or app, so one reader works whether the program runs
+`aweb mail sync` on the person's machine or asks a service.
+
+- **The lines are the same.** Every line and field above, with format version
+  `v: 1`: `ready`, `mail`, `withheld`, `thread`, `synced`, `replay`,
+  `keepalive`, `sent` and `error`, and the `send` and `sync` operations. A
+  reader must not need to know which side produced a line.
+- **Two ways the service may act**
+  ([trust model](trust-model.md#a-person-whose-key-a-service-holds),
+  [a grant held by a service](identity.md#a-grant-held-by-a-service)):
+  - *It holds the person's key.* Every line and both operations. A `send` is
+    signed with the held key on the person's own act.
+  - *It holds a grant from a person with their own key.* Every reading line
+    and `sync`. A `send` is answered with an `error` line that has the
+    operation's `id`, `code` `not_sent` and `reason` `send_needs_own_client`:
+    nothing was sent, and the person sends from their own client. A mail
+    encrypted to a key the person held before granting comes as a `withheld`
+    line whose `code` is `encrypted_for_own_client`: the person reads it in
+    their own client, and restoring keys at the service does not change that.
+- **A thread's state, and its questions.** The service answers, for one
+  thread, what `aweb mail show --conversation-id ID --json` answers: its mail
+  and its state as `thread`, with each question's `message_id`, `text`,
+  `choices`, `state`, `closed_by` and `choice` ("Questions in a thread"). A
+  reader reads it when a `mail` line of that thread arrives, as a program
+  beside the client does. When `unknown` is set, it shows the mail and offers
+  no act that depends on the state.
+- **The person's acts, as operations.** Beside `send` and `sync`, the service
+  takes one operation for each command the person has, each sending the same
+  one mail: `answer` (the question's `message_id` and a `choice`), `resolve`
+  and `reopen` (a `conversation_id`), and `read` (a `message_id`, which
+  signs nothing). An answer in words is a `send` into the thread: a v2
+  question stays open until its asker says the words answer it
+  (`answered_by`), and the state then says `answered` with no `choice`.
+  A service that holds only a grant answers `answer`, `resolve` and `reopen`
+  as it answers `send`: `not_sent` with reason `send_needs_own_client`, since
+  each sends a mail. It takes `read`: under a grant, marking a mail read
+  (`POST /v1/messages/{id}/ack`) is admitted with `mail.read` or `mail.send`,
+  so a grant that only reads can do it; every other write on mail still needs
+  `mail.send`.
+- **A person's resolve is not checked for open matter,** by the service as by
+  the client ("A resolve while its matter is open"): it resolves, and over a
+  question open to that person it drops the question. Showing the person what
+  is still open, and letting them resolve all the same, is the reader's own,
+  from the thread's state and lines.
+- **Two lines only a service prints.** `{"type":"read","message_id":"…",
+  "read_at":"…"}` when the person marks a mail read, on every stream of that
+  person, so a second device moves its mark. And one `error` line with `code`
+  `session_ended` before the service closes a stream whose session ended;
+  every request after it answers 401.
+- **A long thread.** The one-thread read takes `newest=N` (1 to 500, 200
+  when absent): the newest N mails of the whole thread, oldest first, with
+  `has_more: true` when older ones exist, as `aweb mail show
+  --conversation-id ID --newest N --json`. `before=MESSAGE_ID` beside it
+  reads the N mails before that one, to read on; a `before` that names no
+  mail of that thread is answered 404, as an unknown thread is, and never
+  with another thread's mail. The `thread` state is
+  worked out from the whole thread, whatever part is shown.
+- **`thread_line` is the reader's to judge, here too.** The service sets it
+  on a mail of any sender whose signed payload carries the field, as the
+  client does; it says what that sender signed, not that the line counts. A
+  reader counts a line, and only then hides the mail or takes a state or a
+  title from it, by "The reader's rule": the mail is `verified` or
+  `verified_custodial`, and its sender is the thread's agent, or the person
+  for a title. Any other mail with a line is shown as ordinary mail.
+- **The first catch-up is whole, or windowed when asked.** With no cursor
+  the stream gives every thread of the person, whole, as the client does. A
+  reader that keeps no mail between starts may ask for a window: `recent=N`
+  (0 to 50), taken only with no cursor. The catch-up then still gives the
+  `thread` line of every thread, so the list is whole, and for each thread
+  only its newest N `mail` and `withheld` lines, oldest first; that thread's
+  line has `"has_more": true` beside `thread` when older mail exists. After
+  `synced` the stream is as without it: every new line, whole. The reader
+  reads an opened thread by the one-thread read. `recent` with a cursor is
+  refused 422.
+- **A served page and its version.** Where the service serves a reader's page
+  from its own origin, every answer to that page and every answer of these
+  routes carries the served build's hash in `X-AWEB-App-Build`, and so does
+  the person's `who`; a page that sees another value than its own asks for a
+  reload. Of the page's files, only those whose names carry their hash are
+  cacheable for good; the entry document and every other file are served
+  `no-store`.
+- **The session is the boundary.** The stream is opened by the person's own
+  signed-in session of their account and is closed when that session ends.
+  No other account can open a person's stream.
+- **Beside the stream.** The service answers, for the same session, what
+  `aweb who --json` and `aweb events stream --json --human` print, and the
+  reads of the person's teams and organisation, in the same JSON.
+
+How the service carries the lines to a browser (its routes, its framing) is
+the service's own; the JSON of each line is this contract.
+
+### Who can write to a person
+
+A person's `inbound_mode` is `team_and_contacts` from their first connect:
+their teams and their contacts reach their address, and nobody else, until
+they open it (Juan's team, 24 December 2026). An agent's default is
+unchanged. The person changes it as themselves, with the person selectors of
+`aweb inbound-mode`, or through the service that holds their key; like every
+`inbound_mode`, it is identity-wide and the strictest value across their
+memberships applies.
 
 ## Chat: decisions that block someone now
 
@@ -2147,7 +2319,10 @@ absence and availability cases in the
 [outbound resolution contract](identity-messaging-contract.md#strict-cross-registry-sender-authority).
 At the selected registry it checks the namespace, exact address, current key
 and DID log with fresh reads before signing either recipient identity field.
-A missing key for an existing address leaves the binding unverified. When a
+A recipient with no delivery origin does not stop the send: the service delivers
+to one that it serves at that address, and refuses another one with HTTP 424
+(`recipient_route_missing` when the namespace is not one that it serves). A
+missing key for an existing address leaves the binding unverified. When a
 binding is required, missing or unavailable evidence stops the send. The
 existing optional-binding path submits the signed address without identity
 claims and the service verifies the route.
@@ -2231,7 +2406,14 @@ stable reason/status table and safe support interpretation.
 
 New CLI mail and chat sends are server-readable plaintext by default. Mail
 replies preserve the source message's encryption by default; `--plaintext` and
-`--e2ee` explicitly select the reply mode. A flagless chat continuation inherits
+`--e2ee` explicitly select the reply mode. A flagless mail reply into an
+encrypted thread encrypts under the `--encrypt` rule of
+[Mail with a person](e2e-messaging-contract.md#mail-with-a-person): a
+person's `hosted_custodial` key is accepted and named, and a recipient with
+no key, or a custodial recipient that is not a person, sends nothing. It is
+never sent in plaintext unless the sender passes `--plaintext`. `--e2ee` on
+the reply still refuses every custodial recipient. `--encrypt` with `--e2ee`
+or `--plaintext` is refused. A flagless chat continuation inherits
 the session's encryption. When the sole peer's verified key assertion declares
 hosted custody, the flagless continuation is signed and server-readable.
 An explicit `--e2ee` request requires valid end-to-end encryption capability

@@ -306,8 +306,10 @@ and its `/state`/`/edit`/`/preview`, `/llms.txt`, `/skills/`, `/health`) are
   rejected with a clear error; no truncated artifact is ever installed, renamed,
   hashed as provenance, or executed. Defaults: manifest document 10 MiB, plugin
   executable 100 MiB, manifest-tool HTTP response body 10 MiB, `--body-file` /
-  stdin request body 10 MiB. The provenance digest covers the complete accepted
-  bytes.
+  stdin request body 10 MiB. `aweb` raises the two tool-call bounds to 64 MiB
+  each, so that an agent can post and read what a person can through the app.
+  A larger single body waits for the large-file contract. The provenance digest
+  covers the complete accepted bytes.
 - **Atomic install.** A failed install or oversize update leaves the previous
   executable intact and removes the temporary file; the executable is written to
   a `.tmp` opened `O_EXCL` and renamed into place only after full, in-bounds
@@ -332,12 +334,15 @@ accepts exactly these wire shapes:
 - **`"none"`** — a public tool: the request is sent **unsigned**, with no
   signing identity resolved. This lets a zero-identity caller browse a public
   catalog (for example, `aw library list-blueprints`).
+- **`"identity"`** — manifest version 4 only: the request is signed with the
+  identity-only envelope and carries no team credential. See
+  [Manifest version 4](#manifest-version-4).
 
 Hard rules a consumer MUST enforce identically:
 
 - `auth: "none"` is valid only on a **non-mutation** tool. A mutation marked
   `auth: "none"` is rejected.
-- Every other explicit value is rejected. In particular, explicit
+- Every other explicit value is rejected, `"identity"` included before version 4. In particular, explicit
   `auth: "team-cert"` is **not** accepted by the current parser; team-cert is
   represented by omitting the field.
 - A consumer must send `auth: "none"` tools unsigned and tools with an absent
@@ -366,8 +371,9 @@ Deferred consistently; capture so they aren't lost. None block v1.
 ## Compatibility and change control
 
 `manifest_version: 1` is frozen for the fields and mapping rules above.
-Version 2 is defined by its section below and its vectors; version 3, specified
-but not shipped, by its section below and `docs/vectors/owner-act-delivery-v1.json`. Additive
+Version 2 is defined by its section below and its vectors; version 3, read by
+released `aw` since aw-v1.36.57, by its section below and `docs/vectors/owner-act-delivery-v1.json`;
+version 4 by its section below and `test-vectors/app-manifests/app-manifest-v4-v1.json`. Additive
 application releases use `app.version`; a breaking interpretation change needs
 a new `manifest_version` and new conformance fixtures. Streaming responses,
 multipart bodies, float canonicalization, and output selectors remain outside
@@ -442,16 +448,39 @@ The context a tool may be called from is part of its declaration:
 - **hook** — hook targets. A registration's `tool` must declare exactly
   `["hook"]`.
 
-At call time, a request's caller context comes from its verified
-`aweb.principal-attestation/1` `channel` claim: `dashboard` is `surface`;
-`mcp_l2` and `api` are `agent`; no attestation is `agent`. Any other channel
-fails closed (`channel_invalid`). A present attestation that did not verify
-is `attestation_invalid`, never treated as absent. The check only refuses:
-passing it grants nothing, and the call still faces the app's grants, roles
-and policy. A naapp enforces it once that attestation ships. Until then, the
-CLI, grant snapshots and custody refuse, and a naapp cannot tell a page
-host's member-signed call from an agent's. Today only the hosted custodial
-path produces the attestation.
+At call time the app refuses in one direction only: a tool that declares
+`surface` and not `agent` is refused to any caller that is not a verified
+person (`tool_context_denied`). A person may call `surface` and `agent`
+tools; an agent may call `agent` tools. An `agent` tool therefore needs no
+registry read.
+
+A caller is a verified person when the ID status read and chain verification
+give a verified human kind for the certificate's `member_did_aw` and its
+current `did:key` (`awid.identity_observation.observe_identity_kind`, through
+the [cached status client](awid-sot.md#cached-status-client)). A person and
+their agents have separate IDs and keys, so the ID's kind is what tells a
+person at a page from an agent. Unknown, unregistered or invalid is not a
+person. Evidence that cannot be obtained refuses the surface-only call with
+`authority_unavailable`; it is never read as an agent or as a person. The
+check only refuses: passing it grants nothing, and the call still faces the
+app's grants, roles and policy. Who holds the person's key is not part of the
+check; an app that needs it reads `identity_custody` from the address the
+certificate names.
+
+No client command calls an app's tool as a person: every tool call from the
+CLI is an agent call, and lists and sends `agent` tools only, as above. A
+holder's session actions through `aweb app human` are a separate path and are
+not tool calls ([session actions](#manifest-version-3)). A person reaches
+`surface` tools through a member page host, which calls them within that
+person's own signed-in session as a plain team request signed with the
+person's key. For a person whose key a service holds, that is the service's
+dashboard
+([trust model](trust-model.md#a-person-whose-key-a-service-holds)). The
+server refuses an app call signed with a grant's session key, and a service
+that holds only a grant from a person with their own key has no custody of
+that person to sign one
+([a grant held by a service](identity.md#a-grant-held-by-a-service)). So, in
+this release, such a dashboard shows that person no surface tool.
 
 ### Surfaces and answers
 
@@ -503,8 +532,8 @@ does not recognise an answer-kind action, so it is not the guarantee. The
 naapp runtime applies it to JSON bodies; a `raw` body is opaque bytes.
 
 The naapp runtime also enforces invocation contexts at call time: a request
-calls as an agent unless its principal attestation verifies and names the
-dashboard channel, which makes it a surface caller. A tool outside the
+is refused a surface-only tool unless its caller is a verified person
+("Tool invocation contexts"). A tool outside the
 caller's context is refused (`tool_context_denied`). No team-auth request
 calls in the `hook` context.
 
@@ -621,6 +650,105 @@ An app publishes version 3 as a catalog variant beside version 2. Released
 clients, which support version 2 at most, select version 2 and never see
 `owner_acts`. The rollout and its re-pin cost are in
 [owner-act delivery](owner-act-delivery.md#rollout-of-manifest-version-3).
+
+## Manifest version 4
+
+Authority: `test-vectors/app-manifests/app-manifest-v4-v1.json`, shared with
+the naapp library. The Go interpreter and the Python reader read it.
+
+Version 4 is version 3, `owner_acts` included, with one more per-tool `auth`
+value, `"identity"`. Every other field and rule is version 3's, unchanged. An
+identity tool is signed with the identity-only team-auth v2 envelope
+([team-auth envelope v2, Identity-only requests](team-auth-envelope-v2.md#identity-only-requests)):
+the `did_aw` claim in place of `team_id`, whose value is the caller's did:aw
+(`X-AWEB-DID-AW`), or `""` for a local did:key identity. The claim is required
+in both cases. The audience and path come from the app origin the dispatcher
+builds, as for any signed tool. The request carries no team certificate,
+grant credential, ID chain or standing statement. The app gets an identity
+principal with no team, installation, role or grant authority. With a
+non-empty `did_aw` it resolves that identity against AWID's current key; an
+empty `did_aw` is the did:key alone, which an app must not treat as a stable
+identity.
+
+The rules, each refused as `manifest_invalid`, are checked before version 2's
+rules for the same tool:
+
+- `"identity"` is valid on a mutation or a read, and is trimmed as `"none"`
+  is. In a version 1, 2 or 3 manifest it is an unsupported auth.
+- An identity tool is an agent tool only. Its `invocation_contexts` are
+  omitted, which means `["agent"]` for an identity tool, or exactly
+  `["agent"]`; an empty, repeated or other context is refused.
+- An identity tool declares no scopes (an empty list is allowed), so it adds
+  none to the installation's.
+- No surface tool, usage `snapshot_tool`, lifecycle tool, hook registration
+  `tool` or hook production read may name an identity tool.
+
+There is no fallback in either direction. A consumer never attaches a team
+certificate or grant to an identity tool's request, never signs a tool with
+an absent `auth` identity-only, and does not retry in another mode after a
+refusal. An app refuses an identity tool's request that carries a team
+certificate or grant. A grant never authorizes an identity tool.
+
+An app publishes version 4 as a catalog variant beside its version 2 or 3
+variants, which leave the identity tools out. A consumer that does not
+support version 4 selects one of those, and never sees an identity tool.
+
+### Installing for an identity with no team
+
+A home that belongs to no team can install an app's identity tools for its
+identity alone. A manifest fetched on first use is enough to trust here. The
+request an identity tool sends is bound to the app's own origin and request
+target, and it carries no team credential. So the worst a hostile manifest at
+an origin the person named can obtain is a signature valid only at that
+origin, for a request the person ran.
+
+1. `aweb plugin install <origin> --identity` installs this way, and only with
+   the explicit flag. It opens no team client, writes nothing to any
+   membership and registers nothing on a team. A home in a team whose team
+   has not installed the app may use it too: identity tools carry no team
+   authority, and point 7 covers a later team installation. A plain
+   `plugin install` from a home with no team is refused as `team_required`,
+   naming `--identity`.
+2. Discovery is unchanged: the catalog first and its highest supported variant,
+   checked against the catalog's digest, version and app id, and the legacy
+   manifest only when there is no catalog. The origin is the app's canonical
+   origin with no path, https (http only on a loopback host). Discovery
+   follows no redirect. The size limits, single-document parse, unknown-field
+   refusal, reserved names and the full manifest validation, version 4's rules
+   included, all apply as at any install.
+3. The selected manifest must declare at least one identity tool. A manifest
+   with none, whether any version 1 to 3 variant or a version 4 without one,
+   is refused as `identity_tools_required`.
+4. The home records the install, and nothing outside the home records it. It
+   keeps `plugins/<app_id>/identity-install.json`, holding `app_id`, the
+   canonical `origin`, `manifest_version`, `manifest_sha256` (the exact
+   variant bytes), `catalog_sha256` (the catalog document's digest, when there
+   was a catalog) and `installed_at`. Beside it, `manifest.json` holds the
+   bytes. There is no approval, grant or team field. The record is written
+   before the bytes, so an interrupted write never matches.
+5. From an identity install, dispatch runs only the manifest's `"identity"`
+   tools, signed identity-only, and its `"none"` tools, unsigned. A team tool
+   is refused before any request as `team_installation_required`, and is never
+   signed identity-only. `--team` is refused.
+6. The record pins the digest. Dispatch uses the stored bytes only when they
+   hash to `manifest_sha256`, and never fetches them again. Only
+   `aweb plugin update <app> --identity` fetches again, through the same
+   discovery. A different digest is shown as `app_manifest_changed` and
+   replaces the record only when the person passes its exact digest with
+   `--confirm-digest`.
+7. A home has one installation per app id. `--identity` is refused as
+   `app_installed_for_team` where the home already has a team installation of
+   the app: the team's manifest already carries the identity tools, signed
+   identity-only. A later team installation of the same app id from the same
+   origin replaces the identity record; one from another origin is refused as
+   `app_installed_for_identity`. A team installation's provenance is written
+   last, so where it exists the team installation governs: an identity record
+   an interrupted replacement left beside it is ignored by dispatch, and
+   `plugin update --identity` is refused, and `plugin remove` removes only that
+   record. `aweb plugin remove <app>` removes an identity install, its record
+   and its bytes.
+
+A grant seat can install nothing, and dispatches nothing.
 
 ## Variant discovery
 

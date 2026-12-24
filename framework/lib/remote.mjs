@@ -218,6 +218,7 @@ import { readOnlyGitEnv } from "./instance-git.mjs";
 import { identityHolderState, thisBoot, validPid } from "./session-seen.mjs";
 import { writeThroughPrivateFile } from "./write-through-private-file.mjs";
 import { processStartToken } from "./worktree-hooks.mjs";
+import { clientCommand } from "./framework-pair.mjs";
 
 export const FILE_BUDGET = 4 * 1024 * 1024;        // readRemoteFile: 4 MiB per file
 export const TREE_BUDGET = 64 * 1024 * 1024;       // fetchRemoteTree: 64 MiB per subtree
@@ -1253,7 +1254,7 @@ function damagedCache(ref, commit) {
   return fail("E_REMOTE_UNREADABLE", `cannot read ${displayRepoRef(ref.url)}: this host's cache of it is marked damaged, and a read-only read leaves it as it is`, { url: ref.url, key: ref.key, reason: "damaged", commit });
 }
 function notCached(ref, what, extra = {}) {
-  return fail("E_REMOTE_UNREADABLE", `cannot read ${displayRepoRef(ref.url)} without reaching it: ${what}. Any oats command that reads the workspace (oats status, oats spawn --preview) brings it to this host`, { url: ref.url, key: ref.key, reason: "not-cached", ...extra });
+  return fail("E_REMOTE_UNREADABLE", `cannot read ${displayRepoRef(ref.url)} without reaching it: ${what}. Any oats command that reads the workspace (${clientCommand()} status, ${clientCommand()} spawn --preview) brings it to this host`, { url: ref.url, key: ref.key, reason: "not-cached", ...extra });
 }
 /** An observation the command no longer wants (its session closed, or its prefetch abandoned): never adopted
  *  by a caller that is still reading, so its shape only has to be a typed remote failure. */

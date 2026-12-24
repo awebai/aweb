@@ -1,0 +1,15 @@
+# The walk's world around docker-compose.people.yml, once the guide adds it:
+# the people's sites with the walk's certificate, and the walk's DNS and CA for
+# the key holder and the mail check.
+x-world: &world
+  dns: ["${WALK_DNS}"]
+  environment:
+    SSL_CERT_FILE: /walk/ca.pem
+  volumes:
+    - ${WALK_DIR}/ca.pem:/walk/ca.pem:ro
+services:
+  front:
+    volumes:
+      - ${WALK_DIR}/Caddyfile.people:/etc/caddy/sites/people:ro
+  key-holder: *world
+  mailbox-verifier: *world

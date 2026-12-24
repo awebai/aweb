@@ -33,6 +33,21 @@ _LOCK_KEY = 815_004
 
 
 @pytest.mark.asyncio
+async def test_server_fixture_opens_only_its_shared_pool(shared_test_pool):
+    async with shared_test_pool.acquire() as conn:
+        clients = await conn.fetchval(
+            "SELECT count(*) FROM pg_stat_activity "
+            "WHERE datname = current_database() AND backend_type = 'client backend'"
+        )
+        assert clients == shared_test_pool.get_size()
+        assert await conn.fetchval("SHOW search_path") == "pg_catalog"
+        assert await conn.fetchval(
+            "SELECT extnamespace = 'public'::regnamespace "
+            "FROM pg_extension WHERE extname = 'pgcrypto'"
+        )
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("borrowed_timeout", "expected_timeout"),
     [(None, "5s"), ("0", "5s"), ("200ms", "200ms")],

@@ -5,11 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
-	"errors"
 	"io"
-	"net"
-	"net/http"
-	"net/url"
 
 	"github.com/awebai/aw/aweb/awid"
 	"github.com/awebai/aw/aweb/internal/standinghome"
@@ -105,19 +101,6 @@ func checkAdmittedCertificate(cert *awid.TeamCertificate, a seatBindingAdmission
 		return seatBindingMismatch("the registered certificate %s is not a local-scope membership: a seat's certificate names no did:aw and no address", a.CertificateID)
 	}
 	return nil
-}
-
-// fetchUnavailable reports whether a fetch failed without an answer: the
-// registry unreachable, overloaded or failing. Every answer the registry or
-// the fetched artifact gave is a refusal of this admission.
-func fetchUnavailable(err error) bool {
-	var registryErr *awid.RegistryError
-	if errors.As(err, &registryErr) {
-		return registryErr.StatusCode >= 500 || registryErr.StatusCode == http.StatusTooManyRequests
-	}
-	var transport *url.Error
-	var network net.Error
-	return errors.As(err, &transport) || errors.As(err, &network)
 }
 
 // readHandoffActivation is an activation's local precondition for a

@@ -6,6 +6,8 @@
 import { parseConfigData } from "./config-data.mjs";
 import { decodeUtf8, lineAt } from "./canonical-json.mjs";
 import { classifyPackageValue } from "./packages.mjs";
+
+const PACKAGE_COMMIT_RE = /^[0-9a-f]{40}$/;
 import { parseRepoRef } from "./remote.mjs";
 import { validateCron } from "./schedule-cron.mjs";
 
@@ -117,9 +119,13 @@ function readDefinition(root, refuse) {
     // "Threads that close by themselves"). It is local: `aweb org apply` sends it nowhere.
     threadsCloseByThemselves = rule("threads-close-by-themselves", false);
   }
+  // A tag or a catalog version can move, and the lock that records the commit is each machine's own, so a
+  // fresh machine would run whatever it points at then. The file is signed by its commit; its packages are
+  // pinned only when they name a commit too (aweb-adyx.56).
   const packages = entries(root.packages, "/packages").map(([id, version, where]) => {
-    const { problem } = classifyPackageValue(version);
-    if (problem) refuse(where, `package ${id} ${problem}.`);
+    const value = classifyPackageValue(version);
+    if (value.problem) refuse(where, `package ${id} ${value.problem}.`);
+    else if (value.kind !== "git" || !PACKAGE_COMMIT_RE.test(value.at)) refuse(where, `package ${id} must be pinned to a full commit: write git:<repository>@<40-hex commit>. A tag or a catalog version can move, and a machine that syncs later would run what it points at then.`);
     return { id, version };
   });
   const defaultCapabilities = root.defaults !== undefined && map(root.defaults, "/defaults", ["capabilities"])

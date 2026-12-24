@@ -48,12 +48,7 @@ func newMailSendCmd() *cobra.Command {
 			"of --parent: in a new thread, a parent line opens it and the task line comes before the\n" +
 			"mail, and with no parent the mail opens it and the task line follows; in a thread that\n" +
 			"exists the lines come before the mail, and with --conversation-id and no body they go\n" +
-			"alone. --json names the lines that went in lines_sent.\n\n" +
-			"An agent's body that is a waiting line (state: waiting) must name what the thread\n" +
-			"waits for, as aweb mail state waiting --on does, or it is refused and nothing is sent.\n" +
-			"An agent's body whose first line is a task line (task: ), a parent line (parent: ),\n" +
-			"state: working or state: read is refused, and nothing is sent: --task and --parent send\n" +
-			"the first two, aweb mail state working the third, and the stream bridge alone the last.",
+			"alone. --json names the lines that went in lines_sent.\n\n" + waitingLineHelp + "\n" + handLinesHelp,
 		Args: func(cmd *cobra.Command, args []string) error {
 			if len(args) != 0 {
 				return errors.New("mail send takes no arguments; name the recipient with --to, --to-did or --to-address")
@@ -164,8 +159,8 @@ func newMailSendCmd() *cobra.Command {
 			if err := checkMailStateLine(ctx, c, text, into); err != nil {
 				return err
 			}
-			// The send is a write that comes after reads: the question whether
-			// the service takes gzip is asked beside them, not after them.
+			// This command writes after its reads: whether the service takes gzip is
+			// asked beside them, not after them.
 			c.WarmRequestCompression(ctx)
 			c.describeMail(targetValue, f.subject, text)
 			req := &awid.SendMessageRequest{
@@ -464,7 +459,7 @@ func confirmTeamAlias(ctx context.Context, c messaging, target string, useLiveRo
 	}
 	agent, found, err := clientAgentForAlias(ctx, c.Client, target)
 	if err != nil {
-		return confirmedTeamAlias{}, recipientLookupError(target, "agent list", err)
+		return confirmedTeamAlias{}, recipientLookupError(c, target, "agent list", err)
 	}
 	if found {
 		recipient, err := agentListRecipient(target, agent)
@@ -479,7 +474,7 @@ func confirmTeamAlias(ctx context.Context, c messaging, target string, useLiveRo
 	}
 	live, liveFound, err := resolveLiveTeamMemberAliasTarget(ctx, c, target)
 	if err != nil {
-		return confirmedTeamAlias{}, recipientLookupError(target, "live roster", err)
+		return confirmedTeamAlias{}, recipientLookupError(c, target, "live roster", err)
 	}
 	if liveFound {
 		if _, value := live.identityTarget(); strings.TrimSpace(value) != "" {
@@ -504,10 +499,47 @@ func clientAgentForAlias(ctx context.Context, c *aweb.Client, targetAlias string
 	return c.Client.TeamMemberByAlias(ctx, targetAlias)
 }
 
-// recipientLookupError is aw's (cli/go/cmd/aw/helpers.go:596-598).
-func recipientLookupError(alias, source string, err error) error {
+// recipientLookupError is aw's (cli/go/cmd/aw/helpers.go:596-598), except
+// when the sender's own membership was removed: then no retry and no other
+// spelling of the recipient can help (aweb-aejm).
+func recipientLookupError(c messaging, alias, source string, err error) error {
+	if ownCertificateRevoked(err) {
+		return removedSenderError{team: c.Service.Team, person: c.person != nil, err: err}
+	}
 	return fmt.Errorf("cannot confirm recipient %q: %s lookup failed: %w; retry or use the recipient's full address or DID", alias, source, err)
 }
+
+// ownCertificateRevoked reports whether err is the team's registry refusing
+// the sender's own member standing because the team revoked the sender's
+// certificate: the sender was removed from the team.
+func ownCertificateRevoked(err error) bool {
+	var standing *awid.MemberStandingError
+	var registry *awid.RegistryError
+	return errors.As(err, &standing) && errors.As(standing.Err, &registry) &&
+		registry.StatusCode == http.StatusConflict && strings.TrimSpace(registry.Detail) == "Certificate has been revoked"
+}
+
+// removedSenderError says that the sender is no longer a member of the
+// team, and what can be done, in place of the registry's answer, which it
+// keeps as its cause.
+type removedSenderError struct {
+	team   string
+	person bool
+	err    error
+}
+
+func (e removedSenderError) Error() string {
+	team := "the team"
+	if strings.TrimSpace(e.team) != "" {
+		team = "the team " + e.team
+	}
+	if e.person {
+		return "You were removed from " + team + ", so nothing can be sent as its member. To take part in it again, ask one of its admins to invite you back."
+	}
+	return "This agent was removed from " + team + ", so nothing can be sent as its member. To take part in it again, one of the team's admins must add it back."
+}
+
+func (e removedSenderError) Unwrap() error { return e.err }
 
 // liveTeamMemberAliasTarget is aw's (cli/go/cmd/aw/helpers.go:622-640).
 type liveTeamMemberAliasTarget struct {

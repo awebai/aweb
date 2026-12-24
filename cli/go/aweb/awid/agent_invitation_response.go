@@ -26,6 +26,10 @@ type AgentInvitationCommitment struct {
 	IssuerKind, IssuerDIDKey, IssuerCertificateID            string
 	IssuerDIDAW, AliasHint, ForHuman                         NullableInvitationString
 	ExpiresAt                                                string
+	// ActRequestID is set only on the inspection of an invitation a service
+	// gave with a machine owner's act: the act's request_id. Such an
+	// invitation names no subject until a seat accepts it.
+	ActRequestID string
 }
 
 type AgentInvitationReplyKind uint8
@@ -80,6 +84,8 @@ const invitationCommitmentKeys = "invite_id team_id server_url subject_id subjec
 
 var invitationNullableKeys = []string{"issuer_did_aw", "alias_hint", "for_human"}
 
+var machineSeatSubjectKeys = []string{"subject_id", "subject_did_key", "subject_issuer_domain"}
+
 // DecodeAgentInvitationResponse handles only the new mint and inspect profile.
 // Actual HTTP status and the selected operation determine the closed variant.
 // It performs no I/O, current-authority/intent verification, local-clock expiry
@@ -89,11 +95,27 @@ func DecodeAgentInvitationResponse(operation AgentInvitationOperation, status in
 	if operation != AgentInvitationMint && operation != AgentInvitationInspect {
 		return invalid()
 	}
-	allowed := strings.Fields(invitationCommitmentKeys + " token token_prefix status code")
-	m, ok := flatResponseObject(body, allowed, invitationNullableKeys)
+	allowed := strings.Fields(invitationCommitmentKeys + " token token_prefix status code act_request_id")
+	m, ok := flatResponseObject(body, allowed, append(slices.Clone(invitationNullableKeys), machineSeatSubjectKeys...))
 	if !ok {
 		return invalid()
 	}
+	// A machine seat's invitation: it names its act, on an inspection only,
+	// and its subject is unnamed, whole, until it is accepted.
+	act, machineSeat := m["act_request_id"].(string)
+	if _, named := m["act_request_id"]; named && (!machineSeat || operation != AgentInvitationInspect || status != 200 || !ownerUUID.MatchString(act)) {
+		return invalid()
+	}
+	unnamed := 0
+	for _, key := range machineSeatSubjectKeys {
+		if value, present := m[key]; present && value == nil {
+			unnamed++
+		}
+	}
+	if unnamed != 0 && (!machineSeat || unnamed != len(machineSeatSubjectKeys) || m["status"] == "accepted") || (machineSeat && unnamed == 0 && m["status"] == "open") {
+		return invalid()
+	}
+	delete(m, "act_request_id")
 	if status != 200 {
 		code, stringCode := m["code"].(string)
 		if len(m) != 1 || !stringCode || !invitationRefusalAllowed(operation, status, code) {
@@ -116,7 +138,7 @@ func DecodeAgentInvitationResponse(operation AgentInvitationOperation, status in
 		if !present {
 			return invalid()
 		}
-		if value == nil && slices.Contains(invitationNullableKeys, key) {
+		if value == nil && (slices.Contains(invitationNullableKeys, key) || slices.Contains(machineSeatSubjectKeys, key)) {
 			continue
 		}
 		if text, isString := value.(string); !isString || text == "" {
@@ -131,7 +153,7 @@ func DecodeAgentInvitationResponse(operation AgentInvitationOperation, status in
 		InviteID: str("invite_id"), TeamID: str("team_id"), ServerURL: str("server_url"),
 		SubjectID: str("subject_id"), SubjectDIDKey: str("subject_did_key"), CreatorID: str("creator_id"), SubjectIssuerDomain: str("subject_issuer_domain"),
 		SubjectKind: str("subject_kind"), IdentityScope: str("identity_scope"), IssuerKind: str("issuer_kind"), IssuerDIDKey: str("issuer_did_key"), IssuerCertificateID: str("issuer_certificate_id"),
-		IssuerDIDAW: nullable("issuer_did_aw"), AliasHint: nullable("alias_hint"), ForHuman: nullable("for_human"), ExpiresAt: str("expires_at"),
+		IssuerDIDAW: nullable("issuer_did_aw"), AliasHint: nullable("alias_hint"), ForHuman: nullable("for_human"), ExpiresAt: str("expires_at"), ActRequestID: act,
 	}
 	if c.SubjectKind != "agent" || !slices.Contains([]string{"local", "global"}, c.IdentityScope) || !slices.Contains([]string{"agent", "person"}, c.IssuerKind) || (c.IssuerKind == "person" && c.IssuerDIDAW.Null) || !invitationUTCSpelling(c.ExpiresAt) {
 		return invalid()

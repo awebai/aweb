@@ -235,6 +235,46 @@ class CheckLandingTests(unittest.TestCase):
         self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
         self.assertIn("cli/go/cmd/aw/main.go", result.stdout.splitlines())
 
+    def test_a_frozen_change_passes_only_in_the_state_the_ordered_list_records(self):
+        self.aw_base()
+        tooling = self.origin.parent / "tooling"
+        tooling.mkdir()
+        checker = shutil.copy(CHECKER, tooling / CHECKER.name)
+        kept, gone = "cli/go/cmd/aw/kept_test.go", "cli/go/cmd/aw/gone_test.go"
+        self.commit(kept, "package main\n")
+        self.commit(gone, "package main\n")
+        self.git("-C", str(self.origin), "branch", "before")
+        self.commit(kept, "package main\n\n// ordered\n")
+        (self.origin / gone).unlink()
+        self.commit("README.md", "Ordered change.\n")
+        blob = self.git("-C", str(self.origin), "rev-parse", f"HEAD:{kept}")
+        command = [checker, "--frozen-aw-only", str(self.origin), "HEAD", "before"]
+
+        def run():
+            return subprocess.run(command, capture_output=True, text=True)
+
+        unlisted = run()
+        self.assertEqual(unlisted.returncode, 1, unlisted.stdout + unlisted.stderr)
+        self.assertEqual(unlisted.stdout.splitlines()[2:], [gone, kept])
+
+        ordered = tooling / "frozen-aw-ordered-changes.txt"
+        ordered.write_text(f"# reason\n100644 {blob} {kept}\ndeleted {gone}\n")
+        listed = run()
+        self.assertEqual(listed.returncode, 0, listed.stdout + listed.stderr)
+
+        (self.origin / kept).chmod(0o755)
+        self.commit("README.md", "Mode-only change.\n")
+        mode_only = run()
+        self.assertEqual(mode_only.returncode, 1, mode_only.stdout + mode_only.stderr)
+        self.assertEqual(mode_only.stdout.splitlines()[2:], [kept])
+        (self.origin / kept).chmod(0o644)
+
+        self.commit(kept, "package main\n\n// a later edit\n")
+        self.commit(gone, "package main\n\n// back\n")
+        later = run()
+        self.assertEqual(later.returncode, 1, later.stdout + later.stderr)
+        self.assertEqual(later.stdout.splitlines()[2:], [gone, kept])
+
     def test_clean_ref_ignores_the_pattern_catalog(self):
         result = self.check()
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)

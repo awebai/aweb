@@ -13,6 +13,9 @@ import (
 	"time"
 )
 
+// unknownAppContract is the refusal of `aweb app contract --json`.
+const unknownAppContract = `{"error":{"code":"error","message":"unknown command \"contract\" for \"aweb app\""}}` + "\n"
+
 func TestDesktopAppContractWithProductionBinary(t *testing.T) {
 	var requests atomic.Int32
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -41,10 +44,13 @@ func TestDesktopAppContractWithProductionBinary(t *testing.T) {
 			stdout: `{"app_contract_revision":6,"features":[]}` + "\n",
 		},
 		{
+			// aweb app is the owner's and holder's app commands
+			// (app_role_cmd.go), so the probe's words are an unknown
+			// subcommand of it, refused as JSON on stdout.
 			name:   "no positional fallback",
 			args:   []string{"app", "contract", "--json"},
 			exit:   2,
-			stderr: "unknown command \"app\" for \"aweb\"\n",
+			stdout: unknownAppContract,
 		},
 		{
 			name:   "unknown flag",
@@ -62,7 +68,7 @@ func TestDesktopAppContractWithProductionBinary(t *testing.T) {
 			name:   "extra arguments",
 			args:   []string{"--app-contract", "--json", "app", "contract"},
 			exit:   2,
-			stderr: "unknown command \"app\" for \"aweb\"\n",
+			stdout: unknownAppContract,
 		},
 		{
 			name:   "version metadata",

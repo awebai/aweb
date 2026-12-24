@@ -368,9 +368,10 @@ type stackRun struct {
 }
 
 // A fixture can open four two-connection pools (registry, team registry,
-// server and peer server) and at most one administrative connection. Three
-// live stacks per test process budget at most 27 connections, or 81 for
-// three processes on a 100-connection host. Most stacks have two pools.
+// server and peer server) plus one reserved teardown connection. Startup
+// uses at most two administrative connections, before the pools open.
+// Three live stacks per test process budget at most 27 connections.
+// Most stacks have two pools.
 // Count both leased and private stacks, and reclaim idle stacks first.
 const maxLiveStackRuns = 3
 

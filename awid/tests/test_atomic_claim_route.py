@@ -37,7 +37,7 @@ def _allow_static_atomic_claim_timestamp(monkeypatch):
 def test_atomic_claim_conflict_codes_match_shared_vector():
     vector = json.loads(
         (
-            _ROOT / "docs" / "vectors" / "atomic-address-claim-conflict-codes-v1.json"
+            _ROOT / "docs" / "vectors" / "atomic-address-claim-conflict-codes-v2.json"
         ).read_text(
             encoding="utf-8",
         )
@@ -592,6 +592,42 @@ async def test_atomic_claim_apply_is_idempotent_for_same_payload(
         1,
         1,
     )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("dry_run", [False, True])
+async def test_atomic_claim_of_a_held_address_with_another_custody_is_refused(
+    client, awid_db_infra, controller_identity, dry_run
+):
+    controller_signing_key, controller_did = controller_identity
+    await _register_namespace(client, controller_signing_key, controller_did)
+    identity_signing_key, identity_public_key = generate_keypair()
+    identity_did_key = did_from_public_key(identity_public_key)
+    keys = {
+        "identity_signing_key": identity_signing_key,
+        "identity_did_key": identity_did_key,
+        "controller_signing_key": controller_signing_key,
+    }
+    path = "/v1/namespaces/example.com/addresses/claims"
+    first = await client.post(path, json=_claim_body(**keys))
+    assert first.status_code == 200, first.text
+
+    other = await client.post(
+        path,
+        json=_claim_body(
+            **keys,
+            dry_run=dry_run,
+            identity_custody="hosted_custodial",
+            namespace_custody="hosted_custodial",
+        ),
+    )
+
+    assert other.status_code == 409, other.text
+    assert other.json()["detail"]["code"] == "address_custody_differs"
+    stored = await awid_db_infra.get_manager("aweb").fetch_value(
+        "SELECT identity_custody FROM {{tables.public_addresses}} WHERE name = 'alice'"
+    )
+    assert stored == "self"
 
 
 @pytest.mark.asyncio

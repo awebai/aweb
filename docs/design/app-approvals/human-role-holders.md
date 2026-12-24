@@ -445,7 +445,7 @@ comparison helps only under two conditions:
 
 aweb mail, a notice, or a second key under the same custodian is not such a
 channel. Two `did:aw` values do not prove two people. A custodial deployment
-that signs for the owner shows the same facts behind its step-up.
+that signs for the owner shows the same facts before the owner confirms the act.
 
 ## Why this keeps the boundaries
 

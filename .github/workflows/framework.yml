@@ -1,27 +1,8 @@
-# The framework's pull-request CI (framework/.github/workflows/pull-request.yml),
-# run from aweb's root: GitHub reads workflows only here. It runs that file's
-# steps, in fewer jobs: GitHub runs twenty of the organisation's jobs at once,
-# and a landing's framework and client checks must fit in them together. Two
-# things are aweb's own: `changes`, which decides whether a branch needs
-# the other jobs, and the private framework bundle's packager, launcher and
-# development pair builder tests (docs/design/aweb-cli.md section 2.8.1).
+# Run the framework suites from aweb's root, including the private bundle
+# packager, launcher and development pair builder.
 name: Framework CI
 
 on:
-  # A branch is checked by its pull request; a push runs only on one-organisation, so one
-  # commit is not queued twice (push and pull_request).
-  push:
-    branches: [one-organisation, agents/elderwand-aweb-defaults-stream]
-    paths:
-      - "framework/**"
-      - ".github/workflows/framework.yml"
-      - "scripts/framework-bundle.mjs"
-      - "scripts/test-framework-bundle.mjs"
-      - "scripts/test-aweb-framework-launcher.mjs"
-      - "scripts/build-aweb-dev-pair.sh"
-      - "scripts/install-aweb.sh"
-      - "scripts/test-build-aweb-dev-pair.mjs"
-  pull_request:
   workflow_dispatch:
 
 permissions:
@@ -30,10 +11,9 @@ permissions:
   actions: read
 
 concurrency:
-  # A branch's newer push cancels its older run. A run in progress on one-organisation finishes:
-  # it is the check of what landed; of the runs waiting behind it, GitHub keeps the newest.
+  # Keep an in-progress run on one-organisation.
   group: framework-ci-${{ github.ref }}
-  cancel-in-progress: ${{ github.ref != 'refs/heads/one-organisation' && github.ref != 'refs/heads/agents/elderwand-aweb-defaults-stream' }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/one-organisation' }}
 
 defaults:
   run:

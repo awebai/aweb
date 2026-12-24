@@ -11,9 +11,12 @@ package main
 //     not the per-machine plugin directory, and reserved names are aweb's own
 //     root commands (reservedRootCommandNames);
 //   - a signed tool is signed by the home's resident (standinghome
-//     LoadSignedService: key, certificate, selected team, did:aw), not aw's
-//     selected identity; a grant seat is refused as every resident command
-//     refuses one, since the seat's custody service does not exist yet;
+//     LoadSignedMember: key, certificate, selected team, did:aw), not aw's
+//     selected identity;
+//   - a grant seat holds no manifests, so it reads none: it sends the app,
+//     verb and arguments to its resident's custody, which signs from the
+//     grant's snapshot (aw's executeGrantManifestTool, plugin.go:1404-1465),
+//     and it has no help and no unsigned tools;
 //   - executable plugins are not carried (aweb-cli.md section 2.4), nor is
 //     Library's local-file materialize step: ordinary Library tools dispatch
 //     like any other.
@@ -36,13 +39,26 @@ import (
 
 	"github.com/awebai/aw/aweb/awid"
 	"github.com/awebai/aw/aweb/internal/appmanifest"
+	"github.com/awebai/aw/aweb/internal/grantapps"
 	"github.com/awebai/aw/aweb/internal/standinghome"
 	"github.com/spf13/cobra"
 )
 
-// maxResponseBytes bounds a manifest tool's HTTP response body, as aw's does
+// maxResponseBytes bounds the HTTP response of the services the identity
+// exchanges call (enrolment, invitations, human links), as aw's does
 // (cli/go/cmd/aw/plugin.go:949).
 var maxResponseBytes int64 = 10 << 20
+
+// A tool call's request body, from --body-file or stdin, and a tool's HTTP
+// response are each bounded at 64 MiB, so that an agent can post and read
+// what a person can through the app: a reply with a photo is about 11.7 MiB
+// as base64, an article about 43.7 MiB. The bound is the client's, not the
+// manifest's; a larger single body waits for the large-file contract
+// (aweb-aeke). Mail reply keeps maxBodyFileBytes.
+const (
+	maxToolRequestBytes  int64 = 64 << 20
+	maxToolResponseBytes int64 = 64 << 20
+)
 
 type installedManifestToolResult struct {
 	Status int
@@ -93,15 +109,17 @@ func dispatchInstalledApp(root *cobra.Command, args []string, stdout io.Writer) 
 	if err != nil {
 		return 0, false, nil
 	}
-	if home.State == standinghome.StateGrantSeat {
-		// The seat's refusal for every resident command (home.go selectedHome).
-		return 1, true, usage("this is a grant seat; run from the resident's own standing home")
-	}
-	if home.State != standinghome.StateStanding {
-		return 0, false, nil
-	}
-	result, exists, err := executeInstalledApp(home, globals.team, reserved, commandName, args[commandIndex+1:])
-	if !exists {
+	var result *installedManifestToolResult
+	switch home.State {
+	case standinghome.StateGrantSeat:
+		result, err = executeGrantSeatApp(home, globals.team, commandName, args[commandIndex+1:])
+	case standinghome.StateStanding:
+		var exists bool
+		result, exists, err = executeInstalledApp(home, globals.team, reserved, commandName, args[commandIndex+1:])
+		if !exists {
+			return 0, false, nil
+		}
+	default:
 		return 0, false, nil
 	}
 	if err != nil {
@@ -244,7 +262,7 @@ func installedAgentTool(resolved *appmanifest.Resolved, verb string) (*appmanife
 	if err != nil {
 		return nil, err
 	}
-	if err := resolved.CheckInvocationContext(verb, nil); err != nil {
+	if err := resolved.CheckAgentTool(verb); err != nil {
 		return nil, manifestError(err)
 	}
 	return tool, nil
@@ -326,6 +344,10 @@ func executeInstalledApp(home standinghome.Home, team string, reserved map[strin
 		}
 		return nil, true, err
 	}
+	identityInstalled, err := identityDispatchCheck(home, team, name, data)
+	if err != nil {
+		return nil, true, err
+	}
 	resolved, err := appmanifest.Load(data, reserved)
 	if err != nil {
 		return nil, true, fmt.Errorf("installed manifest %s: %w", manifestPath, manifestError(err))
@@ -361,6 +383,11 @@ func executeInstalledApp(home standinghome.Home, team string, reserved map[strin
 	if len(args) == 2 && isManifestHelpToken(args[1]) {
 		return &installedManifestToolResult{Status: http.StatusOK, Body: renderInstalledManifestVerbHelp(name, tool)}, true, nil
 	}
+	if identityInstalled != nil {
+		if err := refuseTeamToolOfIdentityInstall(name, tool); err != nil {
+			return nil, true, err
+		}
+	}
 	parsedArgs, rawBody, err := parseManifestDispatchArgs(args[1:])
 	if err != nil {
 		return nil, true, err
@@ -393,7 +420,25 @@ func executeInstalledApp(home standinghome.Home, team string, reserved map[strin
 		}
 		return result, true, nil
 	}
-	signed, err := standinghome.LoadSignedService(home, team)
+	if spec.Auth == "identity" {
+		// An identity tool carries the home's identity and nothing else: no
+		// team certificate, grant, ID chain or standing (aweb-aeiz item 4).
+		identity, err := standinghome.LoadSignedIdentity(home)
+		if err != nil {
+			return nil, true, err
+		}
+		if err := signIdentityRequestHeaders(headers, spec.Method, parsedURL, identity, spec.Body, time.Now().UTC().Format(time.RFC3339)); err != nil {
+			return nil, true, err
+		}
+		result, err := executeUnsignedManifestRequest(spec.Method, parsedURL, spec.Body, headers)
+		if err != nil {
+			return nil, true, err
+		}
+		return result, true, nil
+	}
+	// A team with no coordination server signs app calls too: its
+	// membership is read without a service (LoadSignedMember).
+	signed, err := standinghome.LoadSignedMember(home, team)
 	if err != nil {
 		return nil, true, err
 	}
@@ -403,7 +448,7 @@ func executeInstalledApp(home standinghome.Home, team string, reserved map[strin
 	if err != nil {
 		return nil, true, err
 	}
-	if err := signResidentRequestHeaders(headers, spec.Method, parsedURL, signed, spec.Body, time.Now().UTC().Format(time.RFC3339), standing); err != nil {
+	if err := grantapps.SignResidentRequest(headers, spec.Method, parsedURL, signed, spec.Body, time.Now().UTC().Format(time.RFC3339), standing); err != nil {
 		return nil, true, err
 	}
 	result, err := executeUnsignedManifestRequest(spec.Method, parsedURL, spec.Body, headers)
@@ -413,36 +458,81 @@ func executeInstalledApp(home standinghome.Home, team string, reserved map[strin
 	return result, true, nil
 }
 
-// signResidentRequestHeaders is aw's signIDRequestHeaders (id_request.go:242-296)
-// for a team-auth request, with teamRequestCertificate's checks (:371-403), from
-// the resident's one locked reading instead of aw's selected identity. custom
-// is the shared signer's standing claims (awid.StandingClaims).
-func signResidentRequestHeaders(headers http.Header, method string, parsedURL *url.URL, signed standinghome.SignedService, bodyBytes []byte, timestamp string, custom map[string]any) error {
-	if len(signed.SigningKey) != ed25519.PrivateKeySize || signed.Certificate == nil || signed.Identity == nil {
+// executeGrantSeatApp is aw's executeGrantManifestTool (plugin.go:1404-1465)
+// for a grant seat. The seat holds no manifest: custody re-interprets the call
+// against the grant's mint-time snapshot of the tool and returns the exact
+// signed request, which is sent as it is, never to a redirect target.
+func executeGrantSeatApp(home standinghome.Home, team, name string, args []string) (*installedManifestToolResult, error) {
+	for len(args) > 0 && (args[0] == "--json" || strings.HasPrefix(args[0], "--json=")) {
+		if _, _, err := parseManifestDispatchArgs(args[:1]); err != nil {
+			return nil, err
+		}
+		args = args[1:]
+	}
+	if len(args) == 0 || strings.TrimSpace(args[0]) == "" {
+		return nil, fmt.Errorf("missing verb for app %q", name)
+	}
+	if isManifestHelpToken(args[0]) || (len(args) == 2 && isManifestHelpToken(args[1])) {
+		return nil, usage("app help is read from the resident's standing home; a grant seat holds no manifests")
+	}
+	verb := strings.TrimSpace(args[0])
+	parsedArgs, rawBody, err := parseManifestDispatchArgs(args[1:])
+	if err != nil {
+		return nil, err
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), awid.APITimeout())
+	defer cancel()
+	client, _, err := grantSeatClient(ctx, home, team)
+	if err != nil {
+		return nil, err
+	}
+	signed, err := client.SignAppRequestViaCustody(ctx, name, verb, parsedArgs, rawBody)
+	if err != nil {
+		if errors.Is(err, awid.ErrAppToolDenied) {
+			return nil, withErrorCode(string(awid.CustodyRefusalAppToolDenied), fmt.Errorf("%w: %s %s is not delegated to this grant; installing an app does not update an existing grant's tool snapshot. Ask the resident to approve the app and mint a replacement grant, then restart this session using the new grant (see aweb id grant mint --help)", err, name, verb))
+		}
+		var refusal *awid.CustodyError
+		if errors.As(err, &refusal) {
+			return nil, withErrorCode(refusal.Code, err)
+		}
+		return nil, err
+	}
+	target, err := url.Parse(signed.URL)
+	if err != nil {
+		return nil, err
+	}
+	body, err := base64.StdEncoding.DecodeString(signed.Body)
+	if err != nil {
+		return nil, err
+	}
+	headers := make(http.Header)
+	for key, value := range signed.Headers {
+		headers.Set(key, value)
+	}
+	return executeUnsignedManifestRequest(signed.Method, target, body, headers)
+}
+
+// signIdentityRequestHeaders signs an identity tool's request with the
+// identity-only team-auth v2 envelope (team-auth-envelope-v2.md,
+// Identity-only requests), as the aweb client signs a request it makes with
+// no team certificate (awid Client.signRequest): the did_aw claim in place of
+// team_id, the identity's did:aw or "" for a local identity, and
+// X-AWEB-DID-AW only for a did:aw. No other credential is attached.
+func signIdentityRequestHeaders(headers http.Header, method string, parsedURL *url.URL, signed standinghome.SignedIdentity, bodyBytes []byte, timestamp string) error {
+	if len(signed.SigningKey) != ed25519.PrivateKeySize || signed.Identity == nil {
 		return fmt.Errorf("the resident's signing identity is required")
 	}
-	teamID := strings.TrimSpace(signed.Membership.TeamID)
-	cert := signed.Certificate
-	if strings.TrimSpace(cert.Team) != teamID {
-		return fmt.Errorf("active team certificate team_id %q does not match selected team %q", cert.Team, teamID)
-	}
-	didKey := awid.ComputeDIDKey(signed.SigningKey.Public().(ed25519.PublicKey))
-	if strings.TrimSpace(cert.MemberDIDKey) != didKey {
-		return fmt.Errorf("active team certificate member_did_key %q does not match local signing key %q", cert.MemberDIDKey, didKey)
-	}
-	certHeader, err := awid.EncodeTeamCertificateHeader(cert)
-	if err != nil {
-		return fmt.Errorf("encode team certificate header: %w", err)
-	}
-	headers.Set("X-AWID-Team-Certificate", certHeader)
-	didKey, signature, canonical, err := awid.SignRequestCredential(signed.SigningKey, method, parsedURL, "team_id", teamID, timestamp, bodyBytes, custom)
+	didAW := strings.TrimSpace(signed.Identity.StableID)
+	didKey, signature, canonical, err := awid.SignRequestCredential(signed.SigningKey, method, parsedURL, "did_aw", didAW, timestamp, bodyBytes, nil)
 	if err != nil {
 		return err
 	}
 	headers.Set("Authorization", fmt.Sprintf("DIDKey %s %s", didKey, signature))
 	headers.Set("X-AWEB-Timestamp", timestamp)
 	headers.Set("X-AWEB-Signed-Payload", base64.RawURLEncoding.EncodeToString([]byte(canonical)))
-	headers.Set("X-AWEB-DID-AW", strings.TrimSpace(signed.Identity.StableID))
+	if didAW != "" {
+		headers.Set("X-AWEB-DID-AW", didAW)
+	}
 	if len(bodyBytes) > 0 && strings.TrimSpace(headers.Get("Content-Type")) == "" {
 		headers.Set("Content-Type", "application/json")
 	}
@@ -475,7 +565,7 @@ func executeUnsignedManifestRequest(method string, parsedURL *url.URL, bodyBytes
 	if err := awid.TraceHTTPResponse(resp); err != nil {
 		return nil, err
 	}
-	responseBody, err := readAllBounded(resp.Body, maxResponseBytes)
+	responseBody, err := readAllBounded(resp.Body, maxToolResponseBytes)
 	if err != nil {
 		return nil, fmt.Errorf("read manifest tool response: %w", err)
 	}
@@ -535,9 +625,9 @@ func readManifestBodyFile(path string) ([]byte, error) {
 		return nil, usage("--body-file requires a path or -")
 	}
 	if path == "-" {
-		return readAllBounded(os.Stdin, maxBodyFileBytes)
+		return readAllBounded(os.Stdin, maxToolRequestBytes)
 	}
-	return readFileBounded(path, maxBodyFileBytes)
+	return readFileBounded(path, maxToolRequestBytes)
 }
 
 func addManifestArgValue(out map[string]any, name, value string) {

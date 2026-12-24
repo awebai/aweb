@@ -75,7 +75,7 @@ export const instanceColorRefusal = (value) => `${JSON.stringify(value)} is not 
 export function setInstanceColor(ctx, root, name, { home, color }) {
   if (color !== null && !INSTANCE_COLORS.includes(color)) throw oatsError("E_BAD_ARGS", instanceColorRefusal(color));
   const me = resolveTarget(ctx, root, name, { home });
-  if (existsSync(join(me.home, ".oats-rollback-incomplete.json"))) throw oatsError("E_INSTANCE_RETIRING", `${me.home} is a quarantined home (or a spawn still in progress); finish its retirement (oats retire); the colour was not changed`);
+  if (existsSync(join(me.home, ".oats-rollback-incomplete.json"))) throw oatsError("E_INSTANCE_RETIRING", `${me.home} is a quarantined home (or a spawn still in progress); finish its retirement (${clientCommand()} retire); the colour was not changed`);
   if (existsSync(retirePendingMarkerPath(me.home))) throw oatsError("E_INSTANCE_RETIRING", `${name} is being retired; the colour was not changed`);
   refuseBesideRetire("instance color", me.home);
   const { changed } = writeInstanceColor(me.home, color);
@@ -89,7 +89,7 @@ export function setInstanceColor(ctx, root, name, { home, color }) {
 export function setInstanceBackground(ctx, root, name, { home, background }) {
   if (typeof background !== "boolean") throw oatsError("E_BAD_ARGS", "background must be on or off");
   const me = resolveTarget(ctx, root, name, { home });
-  if (existsSync(join(me.home, ".oats-rollback-incomplete.json"))) throw oatsError("E_INSTANCE_RETIRING", `${me.home} is a quarantined home (or a spawn still in progress); finish its retirement (oats retire); the background was not changed`);
+  if (existsSync(join(me.home, ".oats-rollback-incomplete.json"))) throw oatsError("E_INSTANCE_RETIRING", `${me.home} is a quarantined home (or a spawn still in progress); finish its retirement (${clientCommand()} retire); the background was not changed`);
   if (existsSync(retirePendingMarkerPath(me.home))) throw oatsError("E_INSTANCE_RETIRING", `${name} is being retired; the background was not changed`);
   refuseBesideRetire("instance background", me.home);
   const { changed } = writeInstanceBackground(me.home, background);
@@ -104,7 +104,7 @@ export function setInstanceBackground(ctx, root, name, { home, background }) {
 export function setInstancePin(ctx, root, name, { home, pinned }) {
   if (typeof pinned !== "boolean") throw oatsError("E_BAD_ARGS", "pinned must be on or off");
   const me = resolveTarget(ctx, root, name, { home });
-  if (existsSync(join(me.home, ".oats-rollback-incomplete.json"))) throw oatsError("E_INSTANCE_RETIRING", `${me.home} is a quarantined home (or a spawn still in progress); finish its retirement (oats retire); the pin was not changed`);
+  if (existsSync(join(me.home, ".oats-rollback-incomplete.json"))) throw oatsError("E_INSTANCE_RETIRING", `${me.home} is a quarantined home (or a spawn still in progress); finish its retirement (${clientCommand()} retire); the pin was not changed`);
   if (existsSync(retirePendingMarkerPath(me.home))) throw oatsError("E_INSTANCE_RETIRING", `${name} is being retired; the pin was not changed`);
   refuseBesideRetire("instance pin", me.home);
   const { changed } = writeInstancePin(me.home, pinned);
@@ -123,7 +123,7 @@ export function setInstancePin(ctx, root, name, { home, pinned }) {
 export function setInstanceRelatedWork(ctx, root, name, { home, on }) {
   if (typeof on !== "boolean") throw oatsError("E_BAD_ARGS", "instance related-work takes on or off");
   const me = resolveTarget(ctx, root, name, { home });
-  if (existsSync(join(me.home, ".oats-rollback-incomplete.json"))) throw oatsError("E_INSTANCE_RETIRING", `${me.home} is a quarantined home (or a spawn still in progress); finish its retirement (oats retire); the flag was not changed`);
+  if (existsSync(join(me.home, ".oats-rollback-incomplete.json"))) throw oatsError("E_INSTANCE_RETIRING", `${me.home} is a quarantined home (or a spawn still in progress); finish its retirement (${clientCommand()} retire); the flag was not changed`);
   if (existsSync(retirePendingMarkerPath(me.home))) throw oatsError("E_INSTANCE_RETIRING", `${name} is being retired; the flag was not changed`);
   refuseBesideRetire("instance related-work", me.home);
   const lineage = targetRecord(me.home) ?? {};
