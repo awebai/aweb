@@ -9,16 +9,19 @@ import (
 
 // On the real service: no mail is lost while notices are stopped. The service
 // refuses the passive watch of mail changes, so the sync prints one
-// notices_stopped line and goes on. Each mail of an agent still comes once, at
-// once, by the event stream; a resolve and a quiet line, which no event says,
-// come with the next catch-up; the cursor moves; and a start from that cursor,
-// refused again, prints what came while no sync ran.
+// notices_stopped line and goes on. Each mail of an agent still comes at once,
+// by the event stream. What no event says comes with the next catch-up: a
+// resolve, the person's own mail from another program, and a quiet line, also
+// in a thread that is older than the cursor. The cursor moves; and a start
+// from it, refused again, prints what came while no sync ran.
 func TestMailSyncLosesNoMailWhileNoticesAreStopped(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Minute)
 	defer cancel()
-	every := mailSyncEvery
-	mailSyncEvery = 200 * time.Millisecond
-	t.Cleanup(func() { mailSyncEvery = every })
+	// With no overlap, a thread whose last activity is before the cursor is
+	// read for its quiet lines only.
+	every, overlap := mailSyncEvery, mailSyncOverlap
+	mailSyncEvery, mailSyncOverlap = 200*time.Millisecond, 0
+	t.Cleanup(func() { mailSyncEvery, mailSyncOverlap = every, overlap })
 	w := newSyncAgentWorld(t, ctx)
 	w.proxy.refused = map[string]int{"GET /api/v1/messages/changes": http.StatusForbidden}
 
@@ -84,8 +87,6 @@ func TestMailSyncLosesNoMailWhileNoticesAreStopped(t *testing.T) {
 	}
 
 	// ---- what no event says: with the next catch-up ----
-	agent("a quiet line", "state", "working", "--conversation-id", known)
-	agent("a resolve", "resolve", other)
 	missing := func() (lost []string) {
 		for id, what := range sent {
 			if printed[id] == 0 {
@@ -94,19 +95,27 @@ func TestMailSyncLosesNoMailWhileNoticesAreStopped(t *testing.T) {
 		}
 		return lost
 	}
-	sync.write(`{"op":"sync"}`)
-	cursor, _ := read(sync, "synced line of the catch-up", lineIs("synced"))["cursor"].(string)
-	if len(missing()) != 0 {
-		// That line was of the catch-up that the stopped notices asked for.
-		cursor, _ = read(sync, "synced line of the next catch-up", lineIs("synced"))["cursor"].(string)
+	catchUp := func(what string) (cursor string) {
+		t.Helper()
+		sync.write(`{"op":"sync"}`)
+		cursor, _ = read(sync, "synced line after "+what, lineIs("synced"))["cursor"].(string)
+		if lost := missing(); len(lost) != 0 {
+			t.Fatalf("after %s and a catch-up, these mails have no line: %v", what, lost)
+		}
+		return cursor
 	}
+	agent("a resolve", "resolve", other)
+	own := w.run(append([]string{"mail", "send", "--conversation-id", other, "--body", "From my other program"}, w.asFounder...)...).thread(t)
+	sent[own.MessageID] = "the person's own mail"
+	cursor := catchUp("a resolve and the person's own mail")
 	if cursor == "" || cursor == first {
 		t.Fatalf("the cursor did not move while notices are stopped: %q, then %q", first, cursor)
 	}
+	// The cursor is at the last mail of the other thread: the known one is
+	// older, and a quiet line does not move it.
+	agent("a quiet line in an older thread", "state", "working", "--conversation-id", known)
+	cursor = catchUp("a quiet line in an older thread")
 	sync.ends()
-	if lost := missing(); len(lost) != 0 {
-		t.Fatalf("these mails have no line: %v", lost)
-	}
 	if stopped != 1 {
 		t.Errorf("the sync said %d times that notices are stopped; want once", stopped)
 	}

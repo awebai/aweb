@@ -1050,6 +1050,15 @@ func (s *mailSync) syncedCursor() string {
 // lines, from where its last stream ended. After a cursor of a client that did
 // not know quiet lines (cursorBeforeLines), the first catch-up reads each
 // thread that has one whole.
+//
+// Mail comes in while the catch-up reads, and it loses none:
+//   - a thread of a later page that gets a mail moves to the top of the list,
+//     above the page to come. So after a list of several pages the top is read
+//     again, down to where it was, for the threads that no page gave, until
+//     none can have moved;
+//   - a thread that was read already can get a mail that is older than one in
+//     a thread that is read later. So the next cursor is the newest activity
+//     of the first page, and what came after it is read by the next catch-up.
 func (s *mailSync) readThreads(ctx context.Context, r syncReader, lines bool) (err error) {
 	defer func() {
 		if err != nil && lines {
@@ -1058,63 +1067,115 @@ func (s *mailSync) readThreads(ctx context.Context, r syncReader, lines bool) (e
 	}()
 	// The cursor of a catch-up is the newest one that this process printed,
 	// or else the program's.
-	var floor time.Time
+	list := syncListRead{lines: lines, listed: map[string]bool{}}
 	if !s.newest.IsZero() {
-		floor = s.newest.Add(-mailSyncOverlap)
+		list.floor = s.newest.Add(-mailSyncOverlap)
 	}
-	newest := s.newest
-	cursor := ""
-	older := false
+	first, err := s.readList(ctx, r, list)
+	if err != nil {
+		return err
+	}
+	for last := first; last.pages > 1; {
+		list.lines, list.end = false, last.top.Add(-mailSyncOverlap)
+		again, err := s.readList(ctx, r, list)
+		if err != nil {
+			return err
+		}
+		if again.threads == 0 && again.top.Equal(last.top) {
+			break
+		}
+		last = again
+	}
+	if first.top.After(s.newest) {
+		s.newest = first.top
+	}
+	s.beforeLines = false
+	return nil
+}
+
+// syncListRead is one read of the list of threads in a catch-up.
+type syncListRead struct {
+	// floor is the time that the program holds everything up to, zero for
+	// nothing: only newer mails are read.
+	floor time.Time
+	// lines has the list read to its end for quiet lines.
+	lines bool
+	// listed are the threads whose row the catch-up has had. The mail that
+	// one gets after it is the next catch-up's.
+	listed map[string]bool
+	// end, when set, is where the list read again ends: at the first row that
+	// is older.
+	end time.Time
+}
+
+// syncListEnd is what a read of the list came to.
+type syncListEnd struct {
+	// top is the time of the newest activity or quiet line on the first page:
+	// every mail that is not older than it was stored then, or comes later.
+	top time.Time
+	// pages and threads are how many pages it read, and how many threads that
+	// the catch-up had not had.
+	pages, threads int
+}
+
+// readList reads the list from its top, and prints what list asks for.
+func (s *mailSync) readList(ctx context.Context, r syncReader, list syncListRead) (syncListEnd, error) {
+	var done syncListEnd
+	floor, cursor, older := list.floor, "", false
 	for {
 		// past says that an earlier page came to a row older than the floor:
 		// this page is read only for its lines.
 		past := older
 		page, err := r.syncThreads(ctx, mailSyncListPage, cursor)
 		if err != nil {
-			return err
+			return done, err
 		}
+		done.pages++
 		for _, thread := range page.threads {
+			activity := syncTime(thread.LastMessageAt)
+			if !list.end.IsZero() && !activity.IsZero() && activity.Before(list.end) {
+				return done, nil
+			}
+			if done.pages == 1 {
+				for _, at := range []time.Time{activity, syncTime(thread.newestLineAt)} {
+					if at.After(done.top) {
+						done.top = at
+					}
+				}
+			}
 			conversationID := strings.TrimSpace(thread.ConversationID)
-			if conversationID == "" {
+			if conversationID == "" || list.listed[conversationID] {
 				// A legacy mail in no conversation is no thread.
 				continue
 			}
+			list.listed[conversationID] = true
+			done.threads++
 			// A client that did not know quiet lines printed none of this
 			// thread, whatever its cursor says: the thread is read whole.
 			from := floor
 			if s.beforeLines && thread.newestLineAt != "" {
 				from = time.Time{}
 			}
-			activity := syncTime(thread.LastMessageAt)
-			if activity.After(newest) {
-				newest = activity
-			}
 			if !floor.IsZero() && !activity.IsZero() && activity.Before(floor) {
 				older = true
-				if !from.IsZero() && (!lines || !lineNews(thread, floor)) {
+				if !from.IsZero() && (!list.lines || !lineNews(thread, floor)) {
 					// Its mails are not read: its title is the one that the
 					// process checked, or none.
 					if !past && !s.threadLine(thread.ConversationItem) {
-						return s.failed()
+						return done, s.failed()
 					}
 					continue
 				}
 			}
-			at, err := s.readThread(ctx, r, thread.ConversationItem, from)
-			if err != nil {
-				return err
-			}
-			if at.After(newest) {
-				newest = at
+			if err := s.readThread(ctx, r, thread.ConversationItem, from); err != nil {
+				return done, err
 			}
 		}
 		cursor = page.next
-		if cursor == "" || older && !(lines && page.quietLinesExcluded) {
-			break
+		if cursor == "" || older && !(list.lines && page.quietLinesExcluded) {
+			return done, nil
 		}
 	}
-	s.newest, s.beforeLines = newest, false
-	return nil
 }
 
 // lineNews says whether thread, whose last message is older than floor, may
@@ -1143,19 +1204,11 @@ func (s *mailSync) dueLines() {
 }
 
 // readThread prints the line of thread, and then its mails, oldest first: all
-// of them, or with a floor those that are not older than it. It returns the
-// time of the newest one. The title of the thread line is checked against the
-// mails that it read first (checkTitle).
-func (s *mailSync) readThread(ctx context.Context, r syncReader, thread awid.ConversationItem, floor time.Time) (time.Time, error) {
+// of them, or with a floor those that are not older than it. The title of the
+// thread line is checked against the mails that it read first (checkTitle).
+func (s *mailSync) readThread(ctx context.Context, r syncReader, thread awid.ConversationItem, floor time.Time) error {
 	conversationID := strings.TrimSpace(thread.ConversationID)
-	var newest time.Time
-	show := func(mail awid.InboxMessage) bool {
-		mail = rowOfThread(mail, conversationID)
-		if at := syncTime(mail.CreatedAt); at.After(newest) {
-			newest = at
-		}
-		return s.deliver(mail)
-	}
+	show := func(mail awid.InboxMessage) bool { return s.deliver(rowOfThread(mail, conversationID)) }
 	lined := false
 	line := func(read []awid.InboxMessage) bool {
 		if lined {
@@ -1176,20 +1229,20 @@ func (s *mailSync) readThread(ctx context.Context, r syncReader, thread awid.Con
 	for {
 		page, err := r.MailConversationWithParams(ctx, params)
 		if err != nil {
-			return newest, err
+			return err
 		}
 		if !floor.IsZero() {
 			read = append(read, page.Messages...)
 		}
 		if floor.IsZero() && !line(page.Messages) {
 			// Oldest first: the first page holds the first mail.
-			return newest, s.failed()
+			return s.failed()
 		}
 		reached := false
 		for _, mail := range page.Messages {
 			if floor.IsZero() {
 				if !show(mail) {
-					return newest, s.failed()
+					return s.failed()
 				}
 				continue
 			}
@@ -1205,14 +1258,14 @@ func (s *mailSync) readThread(ctx context.Context, r syncReader, thread awid.Con
 		}
 	}
 	if !line(read) {
-		return newest, s.failed()
+		return s.failed()
 	}
 	for i := len(newer) - 1; i >= 0; i-- {
 		if !show(newer[i]) {
-			return newest, s.failed()
+			return s.failed()
 		}
 	}
-	return newest, nil
+	return nil
 }
 
 // threadLine prints the line of a thread and remembers its row (lineRow).
@@ -1584,10 +1637,6 @@ func readSyncLine(reader *bufio.Reader) (line []byte, tooLong bool, err error) {
 
 func (s *mailSync) readLine(ctx context.Context, line []byte, sends chan<- syncOp) {
 	var op syncOp
-	if err := json.Unmarshal(line, &op); err != nil {
-		s.emit(syncErrorLine{Type: "error", Code: syncBadLine, Message: "a line in is not a JSON object with the fields of an op"})
-		return
-	}
 	bad := func(format string, args ...any) {
 		id := op.ID
 		if len(id) > mailSyncMaxID {
@@ -1595,18 +1644,32 @@ func (s *mailSync) readLine(ctx context.Context, line []byte, sends chan<- syncO
 		}
 		s.emit(syncErrorLine{Type: "error", ID: id, Code: syncBadLine, Message: fmt.Sprintf(format, args...)})
 	}
+	// A field that this client does not know may be a misspelled one, for
+	// example the message_id that a second try of a send goes by.
+	decoder := json.NewDecoder(bytes.NewReader(line))
+	decoder.DisallowUnknownFields()
+	if err := decoder.Decode(&op); err != nil || decoder.Decode(new(any)) != io.EOF || !uniqueExportMembers(line) {
+		bad("a line in is not one JSON object with the fields of an op, each at most one time")
+		return
+	}
 	switch op.Op {
 	case "sync":
+		if op != (syncOp{Op: "sync"}) {
+			bad("a sync op has no other field")
+			return
+		}
 		s.ask()
 	case "send":
 		newThread := strings.TrimSpace(op.To) != ""
 		switch {
-		case op.ID == "" || len(op.ID) > mailSyncMaxID:
+		case strings.TrimSpace(op.ID) == "" || len(op.ID) > mailSyncMaxID:
 			bad("a send needs an id of at most %d bytes", mailSyncMaxID)
 		case op.Body == "":
 			bad("a send needs a body")
 		case newThread == (strings.TrimSpace(op.ConversationID) != ""):
 			bad("a send names a recipient with to, or a thread with conversation_id, and not both")
+		case !newThread && !conversationUUID.MatchString(strings.TrimSpace(op.ConversationID)):
+			bad("a send's conversation_id is a lowercase UUID, as aweb prints one")
 		case newThread && strings.TrimSpace(op.Subject) == "":
 			bad("a new thread needs a subject")
 		case !newThread && op.Subject != "":

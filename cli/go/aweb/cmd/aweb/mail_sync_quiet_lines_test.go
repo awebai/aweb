@@ -201,9 +201,15 @@ func TestMailSyncCatchUpFindsQuietLinesOnBothServices(t *testing.T) {
 			t.Errorf("the mail lines differ between the two services:\n%v\n%v", before, texts)
 		}
 		before = texts
-		// The next cursor is at the newest line, so the next start does not
-		// print them all again.
-		if at, _ := parseSyncCursor(s.cursor, s.scope); !at.Equal(syncTime(syncTestTime(42))) {
+		// The next cursor is at the newest activity of the first page, which
+		// is what the service had when the catch-up began. So a quiet line of
+		// a later page can print again, and no mail that came meanwhile is
+		// passed.
+		top := 42
+		if threadLines {
+			top = 35
+		}
+		if at, _ := parseSyncCursor(s.cursor, s.scope); !at.Equal(syncTime(syncTestTime(top))) {
 			t.Errorf("thread lines %v: the cursor stands at %s", threadLines, at)
 		}
 	}
@@ -211,16 +217,18 @@ func TestMailSyncCatchUpFindsQuietLinesOnBothServices(t *testing.T) {
 
 // A service with thread lines is asked for the whole list only when lines are
 // due: at the start, and when the notice follower asks. A service with none
-// is asked as before, to the first row that is older than the cursor.
+// is asked as before, to the first row that is older than the cursor. After
+// more pages than one, the top is asked for again: two pages of it on the
+// service whose lines move their threads there, and else one.
 func TestMailSyncReadsTheWholeListOnlyForDueLines(t *testing.T) {
 	for _, tc := range []struct {
 		threadLines, due, always bool
 		lists                    int
 	}{
-		{threadLines: false, due: true, lists: 2},
+		{threadLines: false, due: true, lists: 2 + 2},
 		{threadLines: true, due: false, lists: 1},
-		{threadLines: true, due: true, lists: 2},
-		{threadLines: true, always: true, lists: 2},
+		{threadLines: true, due: true, lists: 2 + 1},
+		{threadLines: true, always: true, lists: 2 + 1},
 	} {
 		s, _, _ := testSync()
 		s.linesDue, s.linesAlways = tc.due, tc.always
@@ -259,7 +267,7 @@ func TestMailSyncLinesStayDueAfterAFailure(t *testing.T) {
 // Live, on a service with thread lines, no event says a quiet line, and the
 // follower prints its mail line: also when the body says something else than
 // the field, which the service does not read. A mail that the event stream
-// said is not read, and a mail with no field prints nothing.
+// said is not read.
 func TestMailSyncNoticeFollowerPrintsQuietLines(t *testing.T) {
 	shortNoticeWaits(t, 20*time.Millisecond)
 	const other, held = "a7777777-2222-4333-8444-555555555555", "a8888888-2222-4333-8444-555555555555"
@@ -311,7 +319,7 @@ func TestMailSyncNoticeFollowerPrintsQuietLines(t *testing.T) {
 		t.Fatalf("the follower asked for the lines of the threads %v; want only the one that was not printed", src.rows)
 	}
 	lines := linesOf(t, out)
-	if got, want := shape(lines), []string{"mail " + noticeResolve, "mail " + noticePrinted, "mail " + other}; !slices.Equal(got, want) {
+	if got, want := shape(lines), []string{"mail " + noticeResolve, "mail " + noticePrinted, "mail " + noticeOrdinary, "mail " + other}; !slices.Equal(got, want) {
 		t.Fatalf("the follower printed %v; want %v", got, want)
 	}
 	if !s.isHeld(held) {

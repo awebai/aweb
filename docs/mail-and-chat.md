@@ -1476,8 +1476,9 @@ an agent.
 runs one program stream for the retained signed-in person and their connected
 team. Mail comes from the event stream (`aweb events stream`) and the
 process's own verified reads. The passive participant mail-change watch above
-brings only what no event says: an agent's resolve and reopen of a thread, and
-its quiet lines ("Thread lines"). Custody reopens for signatures, and the process refuses a change of
+brings only what no event says: an agent's resolve and reopen of a thread, its
+quiet lines ("Thread lines"), and what the person sent with another program.
+Custody reopens for signatures, and the process refuses a change of
 person, membership, or service. It acknowledges no mail.
 
 Stdout is JSON lines. A `ready` line names the team and format version `v: 1`.
@@ -1543,13 +1544,17 @@ lines only for what is newer. So a program keeps the rows that it has. A quiet
 line does not move its thread in the list, so the list at the start, after the
 passive watch skipped changes, and while that watch is down or stopped is read
 to its end: an older thread with a new quiet line, or whose agent works, has
-its lines there too, and any other row past that page has none. A list of
+its lines there too, and any other row past that page has none. After a list of
+more than one page (100 threads), the catch-up reads the top of the list again,
+for a thread that a new mail moved there meanwhile. A list of
 threads that cannot be read is an `error` line with code `read_failed` and no
 `id`; the mail lines go on.
 
-**A `mail` line can come two times,** also with no `replay` line (below): a
-catch-up reads again from 2 minutes before its cursor, because a mail can be
-stored after the read that made the cursor. A reader keys on `message_id`, so
+**A `mail` line can come two times,** also with no `replay` line (below). The
+cursor of a catch-up is the newest activity in the list when the catch-up
+began, and the next one reads again from 2 minutes before it. So a mail that
+came while the catch-up read, or that was stored a moment late, is not lost,
+and one that the program has can come again. A reader keys on `message_id`, so
 a double changes nothing.
 
 A `synced` line carries a cursor after the
@@ -1608,7 +1613,8 @@ read is an `error` line with code
 
 The process replies with `sent` and the exact `id`, `message_id`, and
 `conversation_id`, or with `error`, `id` when available, and `code`.
-`bad_line` rejects invalid inputs, `not_sent` reports a local refusal,
+`bad_line` rejects invalid inputs, such as a field that is unknown or given two
+times, or an ID in another form, `not_sent` reports a local refusal,
 `refused` reports a service refusal (a 4xx answer), and `unknown_outcome` means
 the service did not confirm delivery (a 5xx answer, or none). Read the current
 conversation before retrying an
@@ -1652,9 +1658,10 @@ line with code `notices_stopped` and no `id`, and goes on. The line has
 
 No mail is lost while notices are stopped. Every mail still comes as its
 `mail` or `withheld` line, from the event stream and the catch-ups, and the
-`synced` cursor moves as before. An agent's resolve, reopen and quiet lines
+`synced` cursor moves as before. An agent's resolve, reopen and quiet lines,
+and what the person sent with another program,
 now come only with a catch-up, which reads the whole list of threads for
-them. No timer starts one: it comes after `ready`, when the event stream is
+the quiet lines. No timer starts one: it comes after `ready`, when the event stream is
 back after a failure, and when the program asks for it with `{"op":"sync"}`.
 
 ## Chat: decisions that block someone now
