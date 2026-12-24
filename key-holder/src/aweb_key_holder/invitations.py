@@ -29,8 +29,9 @@ import json
 import re
 import uuid
 from datetime import UTC, datetime
+from typing import NamedTuple
 
-from approval_service.public import public_errors
+from approval_service.public import PublicReader, public_errors
 from approval_service.requester import read_team_member
 from approval_service.verify import Refused as ApprovalRefused
 from awid.controller_signing import parse_controller_request
@@ -87,6 +88,19 @@ def _unb64(value):
         raise Refused("request_invalid") from error
 
 
+class Issued(NamedTuple):
+    """An ID this holder issued, and the row that keeps its one address: the
+    columns ``name``, ``registering`` and ``address`` of ``table`` where
+    ``key`` is ``value``. Both names are this package's own, never input."""
+
+    person: str
+    identity_key: str
+    certificates: list
+    table: str
+    key: str
+    value: object
+
+
 class IssuanceInvitations:
     """The holder's invitation routes; mixed into Holder, whose signer they use."""
 
@@ -114,15 +128,15 @@ class IssuanceInvitations:
             raise Refused("invitation_unknown")
         return row
 
-    def _published_record(self, root):
+    @public_errors
+    async def _published_record(self, root):
         """The organisation's published record, or None before its founding."""
-        return self.registry.get_public_organisation_record(
+        return await self.registry.get_public_organisation_record(
             root.domain,
             controller_did_key=root.did_key,
             registry_origin=self.registry.registry_url,
         )
 
-    @public_errors
     async def _issuing_team(self, root):
         """The team that holds `people.issue` in the published organisation."""
         record = await self._published_record(root)
@@ -223,7 +237,7 @@ class IssuanceInvitations:
             identity_key=caller.key,
             organisation=root.domain,
         )
-        team, certificate_id = await self._check_issuer(
+        team, _ = await self._check_issuer(
             root, person=caller.identity, key=caller.key, certificate=certificate
         )
         await self._check_name_free(root, name, actor=caller.key)
@@ -508,17 +522,8 @@ class IssuanceInvitations:
         """Register the issued person's address, once their ID is registered.
 
         The caller is the person the invitation issued, signing with the
-        identity key its request is bound to. The holder checks at the
-        registry that the ID is enrolled under the certificate it signed, with
-        that key, then signs `address_register` with the namespace key and
-        reads the address back. ``name`` replaces the name until a
-        registration has begun; after that the answer is the registered address.
-
-        One ID gets one address here. The name is committed to the row before
-        the registry is asked, and a call that finds a registration begun
-        finishes that name whatever it asks for: the registry may already hold
-        it from a call whose answer was lost. Only the registry's refusal of
-        the name releases it for another.
+        identity key its request is bound to. ``name`` replaces the
+        invitation's until a registration has begun (``_give_address``).
         """
         if type(value) is not dict or not set(value) <= {"name"}:
             raise Refused("request_invalid")
@@ -531,85 +536,118 @@ class IssuanceInvitations:
         if (caller.identity, caller.key) != (asked["id"], asked["subject_key"]):
             raise Refused("not_the_subject")
         caller.check_time()
-        if row["address"] is not None:
-            return {"address": row["address"]}
         if row["name"] is None:
             raise Refused("invitation_void")
+        response = parse_id_certificate_response(bytes(row["response"]), request=raw)
+        issued = Issued(
+            asked["id"],
+            asked["subject_key"],
+            response["chain"]["certificates"],
+            "issuance_invitations",
+            "invitation_id",
+            invitation_id,
+        )
         name = _name(value["name"]) if "name" in value else row["name"]
+        return {"address": await self._give_address(issued, name)}
+
+    def _address_row(self, db, issued):
+        return db.execute(
+            f"SELECT name, registering, address FROM {issued.table} "
+            f"WHERE {issued.key}=?",
+            (issued.value,),
+        ).fetchone()
+
+    async def _give_address(self, issued, name):
+        """The one address of an ID this holder issued, ``name`` if it has
+        none yet.
+
+        The holder checks at the registry that the ID is enrolled and current
+        under the certificate it signed, with that key, then signs
+        `address_register` with the namespace key and reads the address back.
+
+        The name is committed to the row before the registry is asked, and a
+        call that finds a registration begun finishes that name whatever it
+        asks for: the registry may already hold it from a call whose answer
+        was lost. Only the registry's refusal of the name releases it for
+        another.
+        """
+        with self.store._connection() as db:
+            row = self._address_row(db, issued)
+        if row["address"] is not None:
+            return row["address"]
         root = self.store.descriptor()
-        issued = parse_id_certificate_response(bytes(row["response"]), request=raw)
-        await self._check_registered(issued["chain"]["certificates"], asked, root)
+        await self._check_registered(issued, root)
         with self.store._connection() as db, db:
             db.execute("BEGIN IMMEDIATE")
-            row = self._invitation(db, invitation_id)
+            row = self._address_row(db, issued)
             if row["address"] is not None:
-                return {"address": row["address"]}
+                return row["address"]
             if row["registering"] is None:
                 db.execute(
-                    "UPDATE issuance_invitations SET registering=? "
-                    "WHERE invitation_id=?",
-                    (name, invitation_id),
+                    f"UPDATE {issued.table} SET registering=? WHERE {issued.key}=?",
+                    (name, issued.value),
                 )
             else:
                 name = row["registering"]
-        actor = asked["subject_key"]
+        actor = issued.identity_key
         try:
-            await self._check_name_free(root, name, actor=actor, holder=asked["id"])
-            address = await self._register_address(root, name, asked, actor=actor)
+            await self._check_name_free(root, name, actor=actor, holder=issued.person)
+            address = await self._register_address(root, name, issued)
         except Refused as error:
             if error.code == "name_taken":
                 # Another ID holds the name, so this one does not.
                 with self.store._connection() as db, db:
                     db.execute("BEGIN IMMEDIATE")
                     db.execute(
-                        "UPDATE issuance_invitations SET registering=NULL "
-                        "WHERE invitation_id=? AND registering=? AND address IS NULL",
-                        (invitation_id, name),
+                        f"UPDATE {issued.table} SET registering=NULL "
+                        f"WHERE {issued.key}=? AND registering=? AND address IS NULL",
+                        (issued.value, name),
                     )
             raise
         with self.store._connection() as db, db:
             db.execute("BEGIN IMMEDIATE")
             db.execute(
-                "UPDATE issuance_invitations SET name=?, address=? "
-                "WHERE invitation_id=? AND address IS NULL",
-                (name, address, invitation_id),
+                f"UPDATE {issued.table} SET name=?, address=? "
+                f"WHERE {issued.key}=? AND address IS NULL",
+                (name, address, issued.value),
             )
-            row = self._invitation(db, invitation_id)
-        return {"address": row["address"]}
+            return self._address_row(db, issued)["address"]
 
-    async def _check_registered(self, chain, asked, root):
-        """The registry holds the ID this invitation issued, under its key."""
+    async def _check_registered(self, issued, root):
+        """The registry holds the ID this holder issued, under its key, and it
+        is current now: not from an earlier read, so that the operator's
+        revocation counts from the next act."""
         try:
-            current = await self.registry.resolve_key_fresh(asked["id"])
+            current = await self.registry.resolve_key_fresh(issued.person)
         except DIDKeyNotFoundError as error:
             raise Refused("id_not_registered") from error
         except RegistryError as error:
             raise Refused("status_unavailable") from error
         if (
-            current.current_did_key != asked["subject_key"]
+            current.current_did_key != issued.identity_key
             or current.id_tree is None
             or not current.id_tree.enrolled
         ):
             raise Refused("id_not_registered")
-        trust = await self.public.person(
-            chain,
-            person=asked["id"],
-            identity_key=asked["subject_key"],
+        trust = await PublicReader(self.registry).person(
+            issued.certificates,
+            person=issued.person,
+            identity_key=issued.identity_key,
             organisation=root.domain,
         )
         if trust.namespace_issuer != root.did_key:
             raise Refused("id_not_registered")
 
     @public_errors
-    async def _register_address(self, root, name, asked, *, actor):
+    async def _register_address(self, root, name, issued):
         try:
             await self._controller(
                 root,
                 "address_register",
-                actor=actor,
+                actor=issued.identity_key,
                 name=name,
-                did_aw=asked["id"],
-                current_did_key=asked["subject_key"],
+                did_aw=issued.person,
+                current_did_key=issued.identity_key,
             )
         except RegistryError as error:
             if error.status_code == 409:
@@ -618,8 +656,8 @@ class IssuanceInvitations:
         held = await self.registry.resolve_address_fresh(root.domain, name)
         if (
             held is None
-            or held.did_aw != asked["id"]
-            or held.current_did_key != asked["subject_key"]
+            or held.did_aw != issued.person
+            or held.current_did_key != issued.identity_key
         ):
             raise Refused("status_unavailable")
         return f"{root.domain}/{name}"

@@ -14,10 +14,9 @@ import (
 	"github.com/awebai/aw/aweb/internal/standinghome"
 )
 
-// joinWithApp makes the standing home home a member of w's team bound to
-// its service, as connect leaves a member, and installs w's app in it: a
-// global member under its own did:aw id, or a local seat when id is empty.
-func (w *roleHolderWorld) joinWithApp(t *testing.T, ctx context.Context, home standinghome.Home, id, alias string) *awid.TeamCertificate {
+// joinTeam makes the standing home home a member of w's team bound to
+// its service, as connect leaves a member: a global member under its own did:aw id, or a local seat when id is empty.
+func (w *roleHolderWorld) joinTeam(t *testing.T, ctx context.Context, home standinghome.Home, id, alias string) *awid.TeamCertificate {
 	t.Helper()
 	key, err := awid.LoadSigningKey(filepath.Join(home.Root, "signing.key"))
 	if err != nil {
@@ -45,7 +44,6 @@ func (w *roleHolderWorld) joinWithApp(t *testing.T, ctx context.Context, home st
 	}
 	connectMember(t, ctx, w.stack.ServerURL, key, cert)
 	bindHome(t, home.Root, w.teamID, alias, w.stack.ServerURL)
-	w.run(t, home, "plugin", "install", w.appOrigin).must(t)
 	return cert
 }
 
@@ -62,7 +60,7 @@ func TestAnAgentRunsASessionActionForItsHumanOnTheRealStack(t *testing.T) {
 
 	machine, machineID, _ := w.person.machineUnderPerson(t, ctx)
 	machine = resolvedHome(t, machine.Root)
-	machineCert := w.joinWithApp(t, ctx, machine, machineID, "laptop")
+	machineCert := w.joinTeam(t, ctx, machine, machineID, "laptop")
 	installed, err := standinghome.LoadInstalledChain(machine.Root)
 	if err != nil || installed == nil {
 		t.Fatalf("the machine's installed chain: %v", err)
@@ -106,10 +104,10 @@ func TestAnAgentRunsASessionActionForItsHumanOnTheRealStack(t *testing.T) {
 	// An agent under the machine is an agent under an agent: it starts
 	// nothing for anybody.
 	seat := w.person.seatUnderMachine(t, ctx, machine, machineID)
-	w.joinWithApp(t, ctx, seat, "", "seat")
+	w.joinTeam(t, ctx, seat, "", "seat")
 	starts := len(w.app.starts)
 	out, code := run(seat)
-	if code != "requester_missing" || !strings.Contains(string(out.stdout), "run it as the holder yourself: aweb app human fixture --app-home") || len(w.app.starts) != starts {
+	if code != "requester_missing" || !strings.Contains(string(out.stdout), "run it as the holder yourself: aweb app human fixture, with --human") || len(w.app.starts) != starts {
 		t.Fatalf("an agent under an agent: code %q, %d starts\n%s", code, len(w.app.starts)-starts, out.stdout)
 	}
 }

@@ -9,6 +9,7 @@ from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict, Field, model_serializer, model_validator
 
 from awid_service.deps import get_db as get_db_infra
+from awid_service.did_log import append_entry, fresh_entry
 from awid_service.id_revocation import revoked_through_chain
 from awid_service.id_tree_clock import app_clock, serialization_time
 from awid_service.standing_feed import (
@@ -18,14 +19,7 @@ from awid_service.standing_feed import (
 )
 from awid.ratelimit import SignerCharge, rate_limit_dep, write_with_signer_charge
 from awid.did import (
-    public_key_from_did,
-    stable_id_from_public_key,
     validate_stable_id,
-)
-from awid.log import (
-    identity_state_hash as awid_identity_state_hash,
-    log_entry_payload as awid_log_entry_payload,
-    sha256_hex as awid_sha256_hex,
 )
 from awid.e2ee_keys import encryption_key_id, validate_encryption_key_assertion
 from awid.id_certificates import ID_CHAIN_MAX_DEPTH
@@ -261,30 +255,10 @@ async def _fetch_current_encryption_assertion(
 async def register_did(request: Request, req: DidRegisterRequest) -> dict:
     try:
         validate_stable_id(req.did_aw)
-        enforce_timestamp_skew(req.timestamp)
-        if req.prev_entry_hash is not None:
-            raise ValueError("prev_entry_hash must be null on register_did")
-        if req.authorized_by != req.new_did_key:
-            raise ValueError("authorized_by must equal new_did_key on register_did")
-        public_key = public_key_from_did(req.new_did_key)
     except Exception as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
-
-    entry_payload = awid_log_entry_payload(
-        did_aw=req.did_aw,
-        seq=req.seq,
-        operation=req.operation,
-        previous_did_key=req.previous_did_key,
-        new_did_key=req.new_did_key,
-        prev_entry_hash=req.prev_entry_hash,
-        state_hash=req.state_hash,
-        authorized_by=req.authorized_by,
-        timestamp=req.timestamp,
-    )
-    entry_hash = awid_sha256_hex(entry_payload)
-    state_hash = awid_identity_state_hash(
-        did_aw=req.did_aw, current_did_key=req.new_did_key
-    )
+    entry = req.model_dump(exclude={"proof"}) | {"signature": req.proof}
+    verified = fresh_entry(did_aw=req.did_aw, entry=entry)
 
     db = await _db(request)
     created_at = app_clock(request.app)()
@@ -308,23 +282,6 @@ async def register_did(request: Request, req: DidRegisterRequest) -> dict:
                 }
             raise HTTPException(status_code=409, detail="did_aw already registered")
 
-        derived = stable_id_from_public_key(public_key)
-        if derived != req.did_aw:
-            raise HTTPException(
-                status_code=400, detail="did_aw does not match new_did_key derivation"
-            )
-
-        try:
-            verify_did_key_signature(
-                did_key=req.new_did_key, payload=entry_payload, signature_b64=req.proof
-            )
-        except Exception as exc:
-            raise HTTPException(status_code=401, detail="invalid proof") from exc
-        # The signed entry must commit to this did:aw and key's own state: the
-        # row stores the canonical state_hash, and verifiers recompute
-        # entry_hash from the stored fields, as update_did already requires.
-        if req.state_hash != state_hash:
-            raise HTTPException(status_code=400, detail="state_hash mismatch")
         await tx.execute(
             """
             INSERT INTO {{tables.did_aw_mappings}}
@@ -337,26 +294,12 @@ async def register_did(request: Request, req: DidRegisterRequest) -> dict:
             updated_at,
         )
 
-        await tx.execute(
-            """
-            INSERT INTO {{tables.did_aw_log}}
-                (did_aw, seq, operation, previous_did_key, new_did_key,
-                 prev_entry_hash, entry_hash, state_hash, authorized_by, signature,
-                 timestamp, created_at)
-            VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)
-            """,
-            req.did_aw,
-            1,
-            "register_did",
-            None,
-            req.new_did_key,
-            None,
-            entry_hash,
-            state_hash,
-            req.new_did_key,
-            req.proof,
-            req.timestamp,
-            created_at,
+        await append_entry(
+            tx,
+            did_aw=req.did_aw,
+            entry=entry,
+            verified=verified,
+            created_at=created_at,
         )
 
     return {
@@ -860,10 +803,12 @@ async def get_log(request: Request, did_aw: str) -> list[DidLogEntry]:
 async def update_mapping(request: Request, did_aw: str, req: DidUpdateRequest) -> dict:
     try:
         did_aw = validate_stable_id(did_aw)
-        enforce_timestamp_skew(req.timestamp)
-        public_key_from_did(req.new_did_key)
     except Exception as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
+    # A rotation is authorized by the key it replaces, which the transaction
+    # below compares with the current one.
+    entry = req.model_dump() | {"previous_did_key": req.authorized_by}
+    verified = fresh_entry(did_aw=did_aw, entry=entry)
 
     db = await _db(request)
 
@@ -907,41 +852,11 @@ async def update_mapping(request: Request, did_aw: str, req: DidUpdateRequest) -
                 raise HTTPException(status_code=500, detail="missing audit log head")
 
             next_seq = last["seq"] + 1
-            prev_entry_hash = last["entry_hash"]
             if req.seq != next_seq:
                 raise HTTPException(status_code=409, detail="seq mismatch")
-            if req.prev_entry_hash != prev_entry_hash:
+            if req.prev_entry_hash != last["entry_hash"]:
                 raise HTTPException(status_code=409, detail="prev_entry_hash mismatch")
 
-            state_hash = awid_identity_state_hash(
-                did_aw=did_aw, current_did_key=req.new_did_key
-            )
-            if state_hash != req.state_hash:
-                raise HTTPException(status_code=400, detail="state_hash mismatch")
-
-            entry_payload = awid_log_entry_payload(
-                did_aw=did_aw,
-                seq=next_seq,
-                operation=req.operation,
-                previous_did_key=previous_did_key,
-                new_did_key=req.new_did_key,
-                prev_entry_hash=prev_entry_hash,
-                state_hash=state_hash,
-                authorized_by=req.authorized_by,
-                timestamp=req.timestamp,
-            )
-            entry_hash = awid_sha256_hex(entry_payload)
-
-            try:
-                verify_did_key_signature(
-                    did_key=req.authorized_by,
-                    payload=entry_payload,
-                    signature_b64=req.signature,
-                )
-            except Exception as exc:
-                raise HTTPException(
-                    status_code=401, detail="invalid signature"
-                ) from exc
             await charge(did_aw)
 
             rotated_at = serialization_time(
@@ -961,26 +876,12 @@ async def update_mapping(request: Request, did_aw: str, req: DidUpdateRequest) -
                 rotated_at,
             )
 
-            await tx.execute(
-                """
-                INSERT INTO {{tables.did_aw_log}}
-                    (did_aw, seq, operation, previous_did_key, new_did_key,
-                     prev_entry_hash, entry_hash, state_hash, authorized_by, signature,
-                     timestamp, created_at)
-                VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)
-                """,
-                did_aw,
-                next_seq,
-                req.operation,
-                previous_did_key,
-                req.new_did_key,
-                prev_entry_hash,
-                entry_hash,
-                state_hash,
-                req.authorized_by,
-                req.signature,
-                req.timestamp,
-                rotated_at,
+            await append_entry(
+                tx,
+                did_aw=did_aw,
+                entry=entry,
+                verified=verified,
+                created_at=rotated_at,
             )
 
         return {"updated": True}

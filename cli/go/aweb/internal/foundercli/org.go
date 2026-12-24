@@ -13,12 +13,20 @@ import (
 	"strings"
 )
 
+// endPersonCommand and nameFounderCommand are the key holder's own commands
+// (key-holder/README.md), which its operator runs on its host.
+const endPersonCommand = "aweb-key-holder revoke-person --person ITS-ID"
+
+func nameFounderCommand(person, identityKey string) string {
+	return "aweb-key-holder found --person " + person + " --identity-key " + identityKey
+}
+
 func AddFlags(cmd *cobra.Command, create bool) {
 	cmd.Flags().String("root-domain", "", "Your organization's own domain, exactly; no hosted sign-in is needed")
 	cmd.Flags().String("registry", "", "Registry origin (prepare defaults to "+orgcreate.DefaultFounderRegistry+"; create checks saved/DNS selection)")
 	cmd.Flags().String("home", "", "Protected founder setup directory (default: with your other keys, outside this directory)")
 	cmd.Flags().String("member-name", "", "Your name in the organisation's teams (default: yours from your email address, or your account on this computer)")
-	cmd.Flags().String("holder", "", "The key holder that keeps your organisation's key, by its address: your computer then keeps the keys of its teams only")
+	cmd.Flags().String("holder", "", "The address of the server that keeps your organization's key: your computer then keeps the keys of its teams only")
 	if create {
 		cmd.Flags().String("controller-key", "", "The organization's key, as a protected Ed25519 PEM file (direct create)")
 		cmd.Flags().String("founder-key", "", "Protected Ed25519 PEM founder-subject key file (direct create)")
@@ -61,7 +69,7 @@ func formatAnswer(out orgcreate.Result) string {
 		}
 		if out.KeysDirectory != "" && out.Holder != "" {
 			fmt.Fprintf(&b, "The keys of its teams are in %s. Back them up, and keep them private: whoever has them controls its teams.\n", out.KeysDirectory)
-			fmt.Fprintf(&b, "Its own key is kept by its key holder at %s. If the key of one of its people is stolen or lost, whoever runs the holder ends that ID there: aweb-key-holder revoke-person --person ITS-ID.\n", out.Holder)
+			fmt.Fprintf(&b, "Its own key is kept on the server at %s. If the key of one of its people is stolen or lost, whoever runs that server ends that ID there, with: %s\n", out.Holder, endPersonCommand)
 		} else if out.KeysDirectory != "" {
 			fmt.Fprintf(&b, "Its keys are in %s. Back them up, and keep them private: whoever has them controls it.\n", out.KeysDirectory)
 			fmt.Fprintf(&b, "If the key of one of its people or agents is stolen or lost, end that ID: run aweb id revoke ITS-ID --domain %s, with that directory as --founder-home.\n", out.Domain)
@@ -88,10 +96,10 @@ func formatAnswer(out orgcreate.Result) string {
 		if out.Name != "" {
 			fmt.Fprintf(&b, "%s is not ready: the DNS record is not there yet.\n\n", out.Name)
 		}
-		fmt.Fprintf(&b, "The key of %s is kept by its key holder at %s. Whoever runs that holder does two things before you go on.\n\n", out.Domain, out.Holder)
+		fmt.Fprintf(&b, "The key of %s is kept on the server at %s. Whoever runs it does two things before you go on.\n\n", out.Domain, out.Holder)
 		fmt.Fprintf(&b, "They add this record to the DNS of %s:\n\n", out.Domain)
 		fmt.Fprintf(&b, "  Type:   TXT\n  Name:   %s\n  Value:  %s\n\n", out.DNS.Name, out.DNS.Value)
-		fmt.Fprintf(&b, "And they name you as its founder, on the holder's computer:\n\n  aweb-key-holder found --person %s --identity-key %s\n\n", out.FounderID, out.FounderKey)
+		fmt.Fprintf(&b, "And they name you as its founder, on that server:\n\n  %s\n\n", nameFounderCommand(out.FounderID, out.FounderKey))
 		fmt.Fprintf(&b, "Once both are done, run:\n\n  %s\n", out.FinishCommand)
 		if out.Name == "" {
 			b.WriteString("\nNAME is what to call your organisation, in lowercase letters, digits and hyphens.\n")

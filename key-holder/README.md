@@ -73,7 +73,7 @@ answers what the registry answered. No signature is handed out.
 | --- | --- | --- |
 | `namespace_register` | none | Registers the domain under the holder's key. Founding only. |
 | `founder_certificate` | none | Signs the founder's ID certificate, once; the same bytes again. Founding only. |
-| `founder_address` | `name` | Registers the founder's address, once their own key registered their ID. Founding only. |
+| `founder_address` | `name` | Registers the founder's one address, once their own key registered their ID; the same address again, whatever name a later call gives. Founding only. |
 | `team_register` | `name`, `display_name`, `team_did_key` | Registers a team under the key its creator made and keeps. |
 | `organisation_record` | `record` | Signs the record and publishes it: the first one create-only, a later one in its place. |
 | `delivery_origin` | `origin` | Names where other servers deliver the domain's mail. |
@@ -89,6 +89,9 @@ Who may ask:
   the team the record gives `teams.create`, when it names one. Being the
   founder is then no authority, and the founding-only acts answer
   `organisation_already_founded`.
+- If the registry then has no record, as one restored from an older copy, it
+  serves nobody: `organisation_unpublished`. The holder keeps that it saw the
+  record published, so the founder's authority does not come back.
 
 It refuses:
 

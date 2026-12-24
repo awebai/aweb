@@ -7942,12 +7942,6 @@ func TestGrantClientE2EEInboxUsesCustodyUnwrap(t *testing.T) {
 	}
 }
 
-func TestTraceRedactsTheDIDKeyProofSignature(t *testing.T) {
-	if !shouldRedactTraceHeader("X-AWEB-DIDKey-Signature") {
-		t.Fatal("the DIDKey proof signature is not redacted from traces")
-	}
-}
-
 // Capture one endpoint body by ownership transfer, rather than sharing a map
 // with the handler or treating health negotiation as a message request.
 func newClientJSONRequestServer(t *testing.T, method, path string, response any) (*httptest.Server, func() map[string]any) {

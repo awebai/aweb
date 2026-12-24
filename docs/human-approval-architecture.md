@@ -221,7 +221,9 @@ registration of the two teams under the keys the client made, and the first
 organisation record. The holder performs each act at the registry itself; no
 signature is handed out. Until the record is published it answers one person:
 the founder its operator named on the holder's host, by ID and key, which is
-the operator's one act in a founding. The founding ends with the same
+the operator's one act in a founding. Once the founder has an ID, every
+further act needs it current, so an operator who revokes it ends the founding
+for that key. The founding ends with the same
 organisation and founder as one whose key is local (`aweb org create
 --root-domain`), with the team keys on the founder's computer, so teams are
 invited to, agents admitted and the definition applied from there. The
@@ -238,7 +240,9 @@ under the key its creator made, and the domain's delivery origin. The asker
 is a current identity of the organisation that presents its current
 certificate of the admin team, read at the registry as an invitation's
 inviter is; for a new team, of the team the record gives `teams.create`, when
-it names one. Being the founder is then no authority. A changed record can
+it names one. Being the founder is then no authority, and does not become one
+again if a registry loses the record: the holder keeps that it saw it
+published, and serves nobody until the record is back. A changed record can
 move the admin team and who issues people: that is the record's rule wherever
 the key is kept. The first record is published only in the founding. The
 holder never rotates, resets or deletes the namespace on a request, issues no
