@@ -115,6 +115,34 @@ e2e-folio-wakes-native:
 build: sync-doc-copies
 	cd cli/go && $(MAKE) build
 
+# Every check that needs no database, Redis, container, pinned release toolchain
+# or live advisory feed: the one list. Run `make -k check-static` before landing;
+# .github/workflows/test.yml runs the same target. Add a new such check here.
+# It is not an offline target: a check installs its own locked dependencies (uv,
+# npm, Go modules, uvx), so a clean machine needs the network the first time.
+STATIC_CHECKS := \
+	check-custody-companion check-aw-frozen check-product-table-writes \
+	test-identity-primitives test-sot-source-inventories test-vector-provenance \
+	check-private-boundary check-doc-links test-changelog-entries test-commit-hook \
+	check-aw-commit-repo-stamp check-cli-go-tidy test-python-locks \
+	check-generated-copies test-generated-copies _candidate-channel-version \
+	test-cli-reference test-mcp-tools-reference test-federation-error-reference \
+	test-federation-harness test-hermes-platform-source check-a2a-copy-guardrails \
+	test-wake-channel-core-bundle test-aweb-channel-stdio-bundle \
+	test-aweb-wake-runner-bundle test-go-vulnerability-audit test-egress-controls \
+	test-tmux-guard test-npm-exact-publish test-pypi-exact-publish \
+	test-oci-exact-publish
+
+.PHONY: check-static list-static-checks check-doc-links
+check-static: $(STATIC_CHECKS)
+
+list-static-checks:
+	@printf '%s\n' $(STATIC_CHECKS)
+
+check-doc-links:
+	python3 scripts/check-doc-links.py --self-test
+	python3 scripts/check-doc-links.py
+
 # ORDER IS LOAD-BEARING FOR THE FIRST FOUR - do not sort this list.
 #
 # These cheap committed-source controls run first on every ordinary test run.
