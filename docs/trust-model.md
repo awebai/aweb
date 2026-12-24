@@ -273,18 +273,33 @@ Every such signature is bound the same way:
   or job can cause a signature or a read.
 - **One act per confirmation.** One confirmation authorises one act; a set act
   counts as one.
-- **Custody builds the payload.** The service signs only payloads it builds
-  from the recorded act, naming that person as the signer. It never signs
-  bytes, digests or payloads a caller supplies.
+- **Custody builds the payload.** The payload is built from the recorded act
+  by the person's client, which the service itself runs for that person
+  (below). The signer signs only what it parses as one of three things: a
+  team-auth request of that person to that team's server; a read (`GET`) at
+  the registry as that person; or a mail that names that person as sender. It
+  signs a mail only against one recorded act of that person, once. It never signs bytes, digests or payloads that any
+  other caller supplies.
 - **Disclosed.** The person's address records `identity_custody:
-  hosted_custodial` ([AWID](awid-sot.md#addresses)), so their mail is shown as
+  hosted_custodial` ([AWID](https://github.com/awebai/aweb/blob/main/docs/awid-sot.md#addresses)), so their mail is shown as
   `verified_custodial`, never as plain `verified`. The service therefore signs
   no message for a person who has no registered address, inside their own
   team included. A call to an installed app is a plain team request
   signed with the person's key, as any person's; an app that needs to know who
   holds the key reads `identity_custody` from the address the certificate
   names. The person's encryption-key assertion says `custody:
-  "hosted_custodial"` ([E2E](e2e-messaging-contract.md#mail-with-a-person)).
+  "hosted_custodial"` ([E2E](https://github.com/awebai/aweb/blob/main/docs/e2e-messaging-contract.md#mail-with-a-person)).
+
+**The service runs the person's client.** Whoever holds the key runs the
+person's client: for a held person the service runs the same client a person
+with their own key runs, as that person, and passes its lines through
+([the same copy from a service](https://github.com/awebai/aweb/blob/main/docs/mail-and-chat.md#the-same-copy-from-a-service)).
+The client holds no key. It takes its signatures from a local socket the
+service serves, under the rules above, and keeps the person's record, key
+pins and registry checkpoints in a home the service keeps for that person.
+So a sender's status, a thread's state and an act's refusal are worked out by
+the one client, and the service has no copy of those rules and labels no
+mail itself.
 
 What a custodian does not do:
 
@@ -294,17 +309,17 @@ What a custodian does not do:
   proves nothing. A held person issues by verified email only.
 - **No release of the key.** The key is never exported. A held person who
   wants to hold their own key asks for a replacement with a key they generate
-  ([Human key lifecycle](id-certificates.md#human-key-lifecycle-and-two-machines)).
+  ([Human key lifecycle](https://github.com/awebai/aweb/blob/main/docs/id-certificates.md#human-key-lifecycle-and-two-machines)).
   A replacement is a new `did:aw`; the controller reassigns their address to
   it with `identity_custody: self` (`address_reassign`,
-  [AWID](awid-sot.md#addresses)).
+  [AWID](https://github.com/awebai/aweb/blob/main/docs/awid-sot.md#addresses)).
 - **No standing in for a receipt.** Where the organisation requires a receipt
   the held key cannot give, such as a hardware approval, the act is signable
   and still waits for that receipt.
 
 An `aweb.owner-act/1` is not one of these signatures: it is signed with the
 team's controller key on the owner's act, under
-[owner-act.md](owner-act.md).
+[owner-act.md](https://github.com/awebai/aweb/blob/main/docs/owner-act.md).
 
 ---
 
