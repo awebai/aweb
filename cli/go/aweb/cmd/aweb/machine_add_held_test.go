@@ -57,6 +57,20 @@ type heldPersonService struct {
 	// memberships is the person's certificate of each team, by team ID, as
 	// the service answers the session's read of it.
 	memberships map[string]string
+	// rosters is each team's members as the registry lists them to one, by
+	// team ID.
+	rosters map[string][]awid.RegistryCertificate
+	// minted is the team server's answer to the mint the service signs as
+	// the person, less its token, for the body asked; mintToken is the token
+	// the service draws; mintRefusal, when set, is why the mint is refused.
+	// mints are the bodies asked, and mintSettled whether the last one has
+	// been answered.
+	minted      func(asked map[string]any) map[string]any
+	mintToken   string
+	mintRefusal string
+	mints       []map[string]any
+	mintReads   int
+	mintSettled bool
 }
 
 const heldApproveURL = "https://dashboard.example.test/machines/approve/7f3a"
@@ -189,6 +203,9 @@ func (h *heldPersonService) serve(w http.ResponseWriter, r *http.Request) {
 		h.approvals++
 		reply(http.StatusOK, map[string]any{"state": "issued", "response_b64url": base64.RawURLEncoding.EncodeToString(response)})
 	default:
+		if h.serveTeam(r, raw, sessionPath, reply) {
+			return
+		}
 		if team, found := strings.CutPrefix(r.URL.Path, sessionPath+"/teams/"); found && r.Method == http.MethodGet && strings.HasSuffix(team, "/membership") {
 			certificate, member := h.memberships[strings.TrimSuffix(team, "/membership")]
 			if !member {
@@ -201,6 +218,49 @@ func (h *heldPersonService) serve(w http.ResponseWriter, r *http.Request) {
 		h.t.Errorf("unexpected request to the service %s %s", r.Method, r.URL.Path)
 		reply(http.StatusInternalServerError, nil)
 	}
+}
+
+// serveTeam answers what the service does as the held person in a team of
+// theirs: its roster, and the invitation of an agent of theirs, asked for
+// and then read until it is made.
+func (h *heldPersonService) serveTeam(r *http.Request, raw []byte, sessionPath string, reply func(int, any)) bool {
+	rest, found := strings.CutPrefix(r.URL.Path, sessionPath+"/teams/")
+	if !found {
+		return false
+	}
+	team, what, _ := strings.Cut(rest, "/")
+	if _, member := h.memberships[team]; !member {
+		reply(http.StatusNotFound, map[string]any{"code": "not_a_member"})
+		return true
+	}
+	switch r.Method + " " + what {
+	case "GET members":
+		reply(http.StatusOK, map[string]any{"members": h.rosters[team]})
+	case "POST agent-invitations":
+		if len(h.mints) > 0 && !h.mintSettled {
+			reply(http.StatusConflict, map[string]any{"code": "already_asking", "id": "asking-1"})
+			return true
+		}
+		var asked map[string]any
+		_ = json.Unmarshal(raw, &asked)
+		h.mints, h.mintReads, h.mintSettled = append(h.mints, asked), 0, false
+		reply(http.StatusAccepted, map[string]any{"state": "pending", "id": "asking-1", "token": h.mintToken})
+	case "GET agent-invitations/asking-1":
+		// The worker signs between the first read and the second.
+		if h.mintReads++; h.mintReads < 2 {
+			reply(http.StatusOK, map[string]any{"state": "pending"})
+			return true
+		}
+		h.mintSettled = true
+		if h.mintRefusal != "" {
+			reply(http.StatusOK, map[string]any{"state": "refused", "code": h.mintRefusal})
+			return true
+		}
+		reply(http.StatusOK, map[string]any{"state": "issued", "invitation": h.minted(h.mints[len(h.mints)-1])})
+	default:
+		return false
+	}
+	return true
 }
 
 // signInHeld signs the held person in, as aweb auth login does for an ID

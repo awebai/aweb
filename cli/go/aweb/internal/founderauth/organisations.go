@@ -105,16 +105,12 @@ func (p *Profile) StartedHere(domain string) (bool, error) {
 
 // ConnectOrganisation gives o, an organisation the person already has at
 // the service, its directory on this computer: the aweb-org.yaml `aweb org
-// create` writes, once o is read at its own registry. The service's list
-// only says where to look. Here the organisation's domain must name the
-// registry, its namespace must be under the controller its DNS establishes,
-// each team the person is in must hold a key that controller signed for it,
-// and the person's certificate of each team must be registered and current
-// under that key. A person whose key is on this computer reads their
-// certificates there themselves, and they are installed in their record, as
-// CreateOrganisation installs its creator's. One whose key the service
-// holds is given them by the service, checked the same way, and keeps
-// nothing here, where nothing can sign as them. An aweb-org.yaml with other
+// create` writes, once the person's membership of each of its teams is
+// proved current at its own registry (CurrentMembership). The service's
+// list only says where to look. A person whose key is on this computer has
+// those certificates installed in their record, as CreateOrganisation
+// installs its creator's. One whose key the service holds keeps nothing
+// here, where nothing can sign as them. An aweb-org.yaml with other
 // content is the person's and is never overwritten.
 func (p *Profile) ConnectOrganisation(ctx context.Context, o Organisation, directory string) (orgcreate.Result, error) {
 	slug := o.Slug(p.state.IssuerDomain)
@@ -157,55 +153,10 @@ func (p *Profile) ConnectOrganisation(ctx context.Context, o Organisation, direc
 		return result, err
 	}
 
-	authority, err := registryselection.CheckPin(ctx, p.options.Resolver, o.Domain, o.Registry)
-	if err != nil {
-		return result, err
-	}
-	c := p.options.RegistryClient
-	if c == nil {
-		c = awid.NewAWIDRegistryClient(nil, p.options.Resolver)
-	}
-	if err := c.TrustRegistryOrigin(o.Registry); err != nil {
-		return result, err
-	}
-	namespace, _, err := c.GetNamespaceAt(ctx, o.Registry, o.Domain)
-	if err != nil {
-		return result, err
-	}
-	// The controller is the one the domain's DNS establishes, as for a
-	// creation (checkOrganisation), never one the service names.
-	controller, err := awid.IDNamespaceControllerOf(o.Domain, authority, namespace)
-	if err != nil {
-		return result, err
-	}
 	certificates := make([]*awid.TeamCertificate, 0, len(o.Teams))
 	for _, team := range o.Teams {
-		_, name, _ := awid.ParseTeamID(team)
-		// The team's key is the one its controller last signed for it.
-		act, err := c.GetTeamKeyAct(ctx, o.Registry, o.Domain, name)
+		certificate, _, err := p.CurrentMembership(ctx, o.Registry, team)
 		if err != nil {
-			return result, err
-		}
-		signed, err := awid.VerifyTeamKeyAct(*act, o.Domain, name, act.TeamDIDKey)
-		if err != nil {
-			return result, err
-		}
-		if act.TeamID != team || signed.SignerDIDKey != controller {
-			return result, refusal("team_key_unproved", "The key of "+team+" is not one its organization's controller signed for it; nothing was written.")
-		}
-		var certificate *awid.TeamCertificate
-		if held != nil {
-			certificate, _, err = p.HeldMembership(ctx, team)
-		} else {
-			certificate, err = p.ownCertificate(ctx, c, o, name)
-		}
-		if err != nil {
-			return result, err
-		}
-		if certificate.Team != team || certificate.TeamDIDKey != act.TeamDIDKey || certificate.MemberDIDAW != o.PersonID {
-			return result, refusal("membership_not_current", "Your certificate of "+team+" is not under the team's current key; ask one of its admins for a current one.")
-		}
-		if err := c.CheckCurrentTeamCertificate(ctx, awid.CurrentTeamCertificateCheck{RegistryURL: o.Registry, Certificate: certificate}); err != nil {
 			return result, err
 		}
 		certificates = append(certificates, certificate)
@@ -240,25 +191,99 @@ func (p *Profile) ConnectOrganisation(ctx context.Context, o Organisation, direc
 	return result, nil
 }
 
-// ownCertificate is the certificate of o's team name that the registry
-// holds for the person signed in, read as that member with their own key.
-func (p *Profile) ownCertificate(ctx context.Context, c *awid.RegistryClient, o Organisation, name string) (*awid.TeamCertificate, error) {
-	team := awid.BuildTeamID(o.Domain, name)
-	roster, err := c.ListCertificates(ctx, o.Registry, o.Domain, name, true, p.key)
+// CurrentMembership is the signed-in person's certificate of teamID, and the
+// bytes it is served in, once it is proved current at pin, the team's
+// registry. The team's domain must name pin; its namespace must be under the
+// controller its DNS establishes, as for a creation (checkOrganisation),
+// never one the service names; the team's key must be the one that
+// controller last signed for it; and the certificate must be the person's,
+// under that key, registered and not revoked. A person whose key is on this
+// computer reads the certificate at the registry as the member they are. One
+// whose key the service holds is given it by the service (HeldMembership),
+// which is believed for nothing: the same checks decide.
+func (p *Profile) CurrentMembership(ctx context.Context, pin, teamID string) (*awid.TeamCertificate, string, error) {
+	domain, name, err := awid.ParseTeamID(teamID)
+	if err != nil || awid.BuildTeamID(domain, name) != teamID {
+		return nil, "", refusal("team_id_invalid", "The team must be named by its canonical ID, name:domain.")
+	}
+	person := p.ID()
+	held := p.Held()
+	if held != nil {
+		person = held.ID
+	} else if err := p.requireOwnedKey(); err != nil {
+		return nil, "", err
+	}
+	authority, err := registryselection.CheckPin(ctx, p.options.Resolver, domain, pin)
 	if err != nil {
-		return nil, err
+		return nil, "", err
+	}
+	c := p.options.RegistryClient
+	if c == nil {
+		c = awid.NewAWIDRegistryClient(nil, p.options.Resolver)
+	}
+	if err := c.TrustRegistryOrigin(pin); err != nil {
+		return nil, "", err
+	}
+	namespace, _, err := c.GetNamespaceAt(ctx, pin, domain)
+	if err != nil {
+		return nil, "", err
+	}
+	controller, err := awid.IDNamespaceControllerOf(domain, authority, namespace)
+	if err != nil {
+		return nil, "", err
+	}
+	act, err := c.GetTeamKeyAct(ctx, pin, domain, name)
+	if err != nil {
+		return nil, "", err
+	}
+	signed, err := awid.VerifyTeamKeyAct(*act, domain, name, act.TeamDIDKey)
+	if err != nil {
+		return nil, "", err
+	}
+	if act.TeamID != teamID || signed.SignerDIDKey != controller {
+		return nil, "", refusal("team_key_unproved", "The key of "+teamID+" is not one its organization's controller signed for it; nothing was changed.")
+	}
+	var certificate *awid.TeamCertificate
+	var served string
+	if held != nil {
+		certificate, served, err = p.HeldMembership(ctx, teamID)
+	} else {
+		certificate, served, err = p.ownCertificate(ctx, c, pin, domain, name)
+	}
+	if err != nil {
+		return nil, "", err
+	}
+	if certificate.Team != teamID || certificate.TeamDIDKey != act.TeamDIDKey || certificate.MemberDIDAW != person {
+		return nil, "", refusal("membership_not_current", "Your certificate of "+teamID+" is not under the team's current key; ask one of its admins for a current one.")
+	}
+	if err := c.CheckCurrentTeamCertificate(ctx, awid.CurrentTeamCertificateCheck{RegistryURL: pin, Certificate: certificate}); err != nil {
+		return nil, "", err
+	}
+	return certificate, served, nil
+}
+
+// ownCertificate is the certificate of domain's team name that the registry
+// at pin holds for the person signed in, read as that member with their own
+// key, and the bytes the registry served it in.
+func (p *Profile) ownCertificate(ctx context.Context, c *awid.RegistryClient, pin, domain, name string) (*awid.TeamCertificate, string, error) {
+	team := awid.BuildTeamID(domain, name)
+	roster, err := c.ListCertificates(ctx, pin, domain, name, true, p.key)
+	if err != nil {
+		return nil, "", err
 	}
 	id := ""
 	for _, row := range roster {
 		if row.TeamID == team && row.MemberDIDAW == p.ID() && row.MemberDIDKey == p.Key() {
 			if id != "" {
-				return nil, refusal("membership_ambiguous", "The registry holds several current certificates of yours for "+team+"; ask one of its admins which one stands.")
+				return nil, "", refusal("membership_ambiguous", "The registry holds several current certificates of yours for "+team+"; ask one of its admins which one stands.")
 			}
 			id = row.CertificateID
 		}
 	}
 	if id == "" {
-		return nil, refusal("membership_not_current", "The registry holds no current certificate of yours for "+team+"; nothing was written.")
+		return nil, "", refusal("membership_not_current", "The registry holds no current certificate of yours for "+team+"; nothing was changed.")
 	}
-	return c.FetchTeamCertificate(ctx, o.Registry, o.Domain, name, id, p.key)
+	return c.FetchTeamCertificateHeaderWithSigner(ctx, pin, domain, name, id, p.Key(), func(payload []byte, _ string) (string, []byte, error) {
+		return awid.KeySigner(p.key)(payload)
+	})
 }

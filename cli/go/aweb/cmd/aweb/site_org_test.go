@@ -4,7 +4,10 @@ import (
 	"bytes"
 	"context"
 	"crypto/ed25519"
+	"encoding/base64"
 	"encoding/json"
+	"errors"
+	"net/url"
 	"os"
 	"path/filepath"
 	"slices"
@@ -14,6 +17,7 @@ import (
 
 	"github.com/awebai/aw/aweb/awid"
 	"github.com/awebai/aw/aweb/internal/orgcreate"
+	"github.com/awebai/aw/aweb/internal/registrysel"
 	"github.com/awebai/aw/aweb/internal/standingregistry"
 )
 
@@ -89,10 +93,11 @@ func TestStatusNamesAnOrganizationMadeOnTheSite(t *testing.T) {
 // admin team and its first team, each under a key the service keeps, and
 // the person's certificate of each, registered.
 type madeOnSite struct {
-	domain   string
-	registry *awid.RegistryClient
-	pin      string
-	keys     map[string]ed25519.PrivateKey
+	domain     string
+	registry   *awid.RegistryClient
+	pin        string
+	controller ed25519.PrivateKey
+	keys       map[string]ed25519.PrivateKey
 }
 
 func makeOnSite(t *testing.T, ctx context.Context, w foundedWorld, h *heldPersonService, slug string) madeOnSite {
@@ -103,6 +108,7 @@ func makeOnSite(t *testing.T, ctx context.Context, w foundedWorld, h *heldPerson
 		t.Fatal(err)
 	}
 	controller := newKey(t)
+	m.controller = controller
 	registerHostedNamespace(t, w.stack, m.pin, m.domain, controller, h.person.NamespaceKey)
 	h.memberships = map[string]string{}
 	for _, team := range []string{"admin", orgcreate.MainTeam} {
@@ -215,5 +221,180 @@ func TestOrgCreateGivesAnOrganizationMadeOnTheSiteItsDirectory(t *testing.T) {
 	// The same command again changes nothing and says the same.
 	if exit, again := create(directory); exit != 0 || again != want {
 		t.Fatalf("aweb org create acme again: exit %d\n%s", exit, again)
+	}
+}
+
+// A person whose key their service holds starts an agent in a team of an
+// organization made on the site. What `aweb spawn` reads and does as the
+// person, a member of that team, it does through their signed-in session,
+// with no key or record of theirs on the computer: their certificate of
+// the team, proved current at the registry; the names taken in the team;
+// the team's service, read at the registry with nobody's signature; and
+// the invitation of the agent their machine issued, minted by the service
+// as them (person-model build plan, C5).
+func TestAHeldPersonStartsAnAgentThroughTheirService(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Minute)
+	defer cancel()
+	w := newFoundedWorld(t, ctx)
+	resolver := w.stack.TXTResolver()
+	h := &heldPersonService{t: t, person: w.person, resolver: resolver}
+	selection := signInHeld(t, ctx, h)
+	m := makeOnSite(t, ctx, w, h, "acme")
+	mainID := awid.BuildTeamID(m.domain, orgcreate.MainTeam)
+	person := func() *personSelection { return noKeychain(t, selection.ID, selection.Domain, &bytes.Buffer{}) }
+	coded := func(err error) string {
+		var coded *codedError
+		if errors.As(err, &coded) {
+			return coded.code
+		}
+		var refused *refusal
+		if errors.As(err, &refused) {
+			return refused.code
+		}
+		return ""
+	}
+	kept := canonicalDir(t)
+
+	// Their certificate of the team, as a start that names nobody asks.
+	certificateID, named, err := selectedExport(ctx, noKeychain(t, "", "", &bytes.Buffer{}), m.domain, orgcreate.MainTeam, "")
+	if err != nil || certificateID != "" || named == nil || named.ID != selection.ID || !named.HostedTeam {
+		t.Fatalf("the person a start reads as: %q, %+v, %v", certificateID, named, err)
+	}
+	membership := filepath.Join(kept, "membership.json")
+	exported, err := executeTeamExportCert(ctx, noKeychain(t, named.ID, named.Domain, &bytes.Buffer{}), m.domain, orgcreate.MainTeam, "", "", membership, resolver, exportWrite)
+	if err != nil || exported.Status != "exported" || exported.TeamID != mainID {
+		t.Fatalf("export the held person's membership: %+v, %v", exported, err)
+	}
+	raw, err := os.ReadFile(membership)
+	if err != nil {
+		t.Fatal(err)
+	}
+	handback, err := parseMembershipHandback(raw)
+	if err != nil || handback.Certificate != h.memberships[mainID] || handback.CertificateID != exported.CertificateID {
+		t.Fatalf("the exported membership: %+v, %v", handback, err)
+	}
+	// It proves what a start holds it to: the person's current membership
+	// of the team at the team's registry.
+	if _, err := m.registry.CheckMembershipHandback(ctx, handback, awid.ExpectedMembership{RegistryURL: m.pin, TeamID: mainID, PersonDIDAW: selection.ID, PersonDIDKey: h.person.Person.DIDKey}); err != nil {
+		t.Fatalf("the exported membership proves no membership: %v", err)
+	}
+	// A team of the organization they are not in.
+	if _, err := standingregistry.CreateTeam(ctx, resolver, m.pin, m.domain, "product", "", didOf(newKey(t)), m.controller); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := executeTeamExportCert(ctx, person(), m.domain, "product", "", "", filepath.Join(kept, "product.json"), resolver, exportWrite); coded(err) != noTeamMembership {
+		t.Fatalf("export the membership of a team they are not in: %v", err)
+	}
+
+	// The names taken in the team.
+	rows, err := m.registry.ListCertificates(ctx, m.pin, m.domain, orgcreate.MainTeam, false, m.keys[orgcreate.MainTeam])
+	if err != nil {
+		t.Fatal(err)
+	}
+	h.rosters = map[string][]awid.RegistryCertificate{mainID: rows}
+	listed, err := executePersonTeamMembers(ctx, person(), mainID, "", true, resolver)
+	if err != nil || len(listed.Members) != 1 || listed.Members[0].Alias != "bea" || listed.Members[0].MemberDIDAW != selection.ID {
+		t.Fatalf("the members of %s: %+v, %v", mainID, listed, err)
+	}
+
+	// The team's service, which its key signs at the registry.
+	served, err := url.Parse(h.origin)
+	if err != nil {
+		t.Fatal(err)
+	}
+	base := "http://localhost:" + served.Port() + "/api"
+	registry, err := registrysel.Client(resolver, m.pin)
+	if err != nil {
+		t.Fatal(err)
+	}
+	record := awid.NewTeamServerRecord(mainID, didOf(m.keys[orgcreate.MainTeam]), base, time.Now().UTC())
+	signature, err := awid.SignTeamServerRecord(m.keys[orgcreate.MainTeam], record)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := registry.PublishTeamServerRecord(ctx, m.pin, m.domain, orgcreate.MainTeam, record, signature); err != nil {
+		t.Fatalf("the service publishes the team's server: %v", err)
+	}
+	shown, err := executePersonTeamShowServer(ctx, person(), orgcreate.MainTeam, m.domain, resolver)
+	if err != nil || shown.Status != "verified" || shown.TeamID != mainID || shown.ServerURL != base {
+		t.Fatalf("the team's server record: %+v, %v", shown, err)
+	}
+
+	// Their machine, added through the service, issues the agent.
+	added, err := executeHeldMachineAdd(ctx, selection, resolver, &bytes.Buffer{}, 10*time.Millisecond)
+	if err != nil || added.Status != "added" {
+		t.Fatalf("add the held person's machine: %+v, %v", added, err)
+	}
+	root, err := machineHomePath()
+	if err != nil {
+		t.Fatal(err)
+	}
+	machine := resolvedHome(t, root)
+	seat, seatKey := localSeat(t, ctx)
+	invitation, err := executeIDChildInvite(ctx, issuerSelection{Home: machine}, idChildInviteRequest{Kind: "agent", Recipient: "seat", Expires: time.Hour, Resolver: resolver})
+	if err != nil {
+		t.Fatalf("the machine invites its seat: %v", err)
+	}
+	requested, request, err := executeIDParentRequest(seat, idParentRequestInput{InvitationID: invitation.InvitationID, Parent: added.ID, Domain: selection.Domain})
+	if err != nil {
+		t.Fatalf("the seat requests: %v", err)
+	}
+	if _, err := executeIDChildReceive(ctx, issuerSelection{Home: machine}, request, resolver); err != nil {
+		t.Fatalf("the machine receives: %v", err)
+	}
+	response, err := executeIDChildApprove(ctx, issuerSelection{Home: machine}, requested.RequestID, resolver)
+	if err != nil {
+		t.Fatalf("the machine approves its seat: %v", err)
+	}
+	requestFile, responseFile := filepath.Join(kept, "seat-request.json"), filepath.Join(kept, "seat-response.json")
+	for path, raw := range map[string][]byte{requestFile: request, responseFile: response} {
+		if err := os.WriteFile(path, raw, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	// The service mints the invitation as the person.
+	envelope, _ := json.Marshal(map[string]any{"v": 1, "t": "aw_inv_seatMintBearerSecret", "a": base})
+	h.mintToken = "aw_inv_v1_" + base64.RawURLEncoding.EncodeToString(envelope)
+	h.minted = func(asked map[string]any) map[string]any {
+		return map[string]any{
+			"invite_id": "7d3c8a50-0000-4000-8000-000000000005", "team_id": mainID, "server_url": base,
+			"subject_id": asked["subject_id"], "subject_did_key": asked["subject_did_key"], "creator_id": added.ID, "subject_issuer_domain": selection.Domain,
+			"subject_kind": "agent", "identity_scope": "local", "issuer_kind": "agent", "issuer_did_key": "did:key:z6MkIssuer",
+			"issuer_certificate_id": "issuer-certificate", "issuer_did_aw": nil, "alias_hint": nil, "for_human": nil,
+			"expires_at": "2026-12-31T00:00:00Z",
+		}
+	}
+	poll := heldInvitePoll
+	heldInvitePoll = 10 * time.Millisecond
+	t.Cleanup(func() { heldInvitePoll = poll })
+	invite := func(out string) (agentInviteOutput, error) {
+		return executeAgentInvite(ctx, person(), agentInviteRequest{Service: base, Team: mainID, Request: requestFile, Response: responseFile, Out: out}, resolver)
+	}
+	// The service refuses: nothing is written.
+	h.mintRefusal = "agent_not_under_own_computer"
+	refusedFile := filepath.Join(kept, "refused-invitation")
+	if _, err := invite(refusedFile); coded(err) != "agent_not_under_own_computer" {
+		t.Fatalf("a mint the service refuses: %v", err)
+	}
+	if _, err := os.Lstat(refusedFile); !os.IsNotExist(err) {
+		t.Fatalf("a refused mint left its file: %v", err)
+	}
+	h.mintRefusal = ""
+	out := filepath.Join(kept, "invitation")
+	invited, err := invite(out)
+	if err != nil || invited.Status != "invited" || invited.TeamID != mainID || invited.SubjectID != seatKey || invited.InvitationFile != out {
+		t.Fatalf("the held person's invitation of their agent: %+v, %v", invited, err)
+	}
+	asked := h.mints[len(h.mints)-1]
+	if asked["subject_id"] != seatKey || asked["subject_did_key"] != seatKey || asked["subject_id_chain"] == nil {
+		t.Fatalf("the service was asked to mint %v", asked)
+	}
+	info, err := os.Stat(out)
+	if err != nil || info.Mode().Perm() != 0o600 {
+		t.Fatalf("the invitation file: %v, %v", info, err)
+	}
+	if raw, err := os.ReadFile(out); err != nil || strings.TrimSpace(string(raw)) != h.mintToken {
+		t.Fatalf("the invitation file holds another token (%v)", err)
 	}
 }

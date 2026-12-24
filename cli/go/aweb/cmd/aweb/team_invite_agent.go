@@ -84,9 +84,17 @@ func newTeamInviteAgentCmd() *cobra.Command {
 // checking that the team's server record names exactly the service. The
 // answer must be the invitation of exactly that agent, its creator and
 // issuer domain, to that team at that service. The token is written to a
-// new file at req.Out, mode 0600, and never printed. Nothing is retried.
+// new file at req.Out, mode 0600, and never printed. Nothing is retried. For
+// a person whose key their service holds, the service signs the mint
+// (heldAgentInvite).
 func executeAgentInvite(ctx context.Context, p *personSelection, req agentInviteRequest, resolver awid.TXTResolver) (agentInviteOutput, error) {
 	var none agentInviteOutput
+	if held, selection, err := heldSignIn(ctx, p.ID, p.Domain, resolver); err != nil {
+		return none, err
+	} else if held != nil {
+		defer held.Close()
+		return heldAgentInvite(ctx, held, selection, req, resolver)
+	}
 	teamID := strings.TrimSpace(req.Team)
 	teamDomain, _, err := awid.ParseTeamID(teamID)
 	if err != nil {
@@ -173,8 +181,17 @@ func executeAgentInvite(ctx context.Context, p *personSelection, req agentInvite
 		}
 		return none, refuse(fields.Code, "the service refused the agent invitation (HTTP %d)", fields.HTTPStatus)
 	}
+	return commitAgentInvitation(file, reply, req, prepared, teamID, base, out)
+}
+
+// commitAgentInvitation writes the token of reply, a mint's answer, to file
+// once it is the invitation of exactly prepared's agent, its creator and
+// issuer domain, to teamID at base, under the name req fixed.
+func commitAgentInvitation(file *invitationFile, reply awid.AgentInvitationReply, req agentInviteRequest, prepared idexchange.AdmissionSubject, teamID, base, out string) (agentInviteOutput, error) {
+	var none agentInviteOutput
+	subject := prepared.Subject()
 	token, ok := reply.MintToken()
-	c := fields.Commitment
+	c := reply.Fields().Commitment
 	if !ok || c.TeamID != teamID || c.ServerURL != base || c.SubjectID != subject.ID || c.SubjectDIDKey != subject.DIDKey ||
 		c.CreatorID != prepared.Creator() || c.SubjectIssuerDomain != prepared.Domain() || !token.MatchesService(base) {
 		return none, refuse("invitation_answer_invalid", "the service's answer is not an invitation of agent %s to %s at %s; nothing was written", subject.ID, teamID, base)

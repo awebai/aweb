@@ -154,6 +154,20 @@ func invitationServiceURL(raw string) (string, error) {
 	return strings.TrimSuffix(u.String(), "/"), nil
 }
 
+// DiagnosticPrefix is the serving encoder's public eight-character prefix of
+// the token, which names it in listings and opens nothing.
+func (t HostedInvitationToken) DiagnosticPrefix() string {
+	if t.fields == nil {
+		return ""
+	}
+	_, _, inner := t.fields()
+	prefix, found := strings.CutPrefix(inner, "aw_inv_")
+	if !found || len(prefix) < 8 {
+		return ""
+	}
+	return prefix[:8]
+}
+
 // Match the serving encoder's public eight-character diagnostic prefix without
 // exposing or separately forwarding the inner bearer.
 func (t HostedInvitationToken) hasDiagnosticPrefix(prefix string) bool {

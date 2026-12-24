@@ -59,7 +59,7 @@ func bindPersonExportSelection(p *personSelection) (*exportedPerson, error) {
 // selectedExport makes p the retained selected person and answers them, with
 // the certificate of domain/team their record on this machine holds when
 // certificateID names none.
-func selectedExport(p *personSelection, domain, team, certificateID string) (string, *exportedPerson, error) {
+func selectedExport(ctx context.Context, p *personSelection, domain, team, certificateID string) (string, *exportedPerson, error) {
 	selection, err := personlocal.Selected()
 	if err != nil {
 		return "", nil, err
@@ -81,13 +81,19 @@ func selectedExport(p *personSelection, domain, team, certificateID string) (str
 		}
 	}
 	// A hosted service holds the keys of the teams of the organisations it
-	// made, each one label under the domain it issues IDs under.
-	if label, hosted := strings.CutSuffix(domain, "."+awconfig.NormalizeDomain(selection.Domain)); selection.Kind == "hosted" && hosted && label != "" && !strings.Contains(label, ".") {
-		person.HostedTeam = true
-	}
+	// made.
+	person.HostedTeam = hostedTeam(selection, domain)
 	// A missing team or namespace is executeTeamExportCert's to refuse.
 	if strings.TrimSpace(certificateID) != "" || team == "" || domain == "" {
 		return certificateID, person, nil
+	}
+	// A person whose key the service holds has no record here: the service
+	// gives their certificate (heldTeamExport).
+	if held, _, err := heldSignIn(ctx, selection.ID, selection.Domain, nil); err != nil {
+		return "", nil, err
+	} else if held != nil {
+		held.Close()
+		return "", person, nil
 	}
 	selected, err := loadHumanParent(awconfig.NormalizeDomain(selection.Domain), selection.ID)
 	if err != nil {
@@ -114,10 +120,17 @@ func formatTeamExportCert(v any) string {
 // executeTeamExportCert is `fetch-cert --human DID --human-domain D --export
 // FILE`: the self-held person's member read of their own certificate
 // certificateID of domain/team (fetchPersonCertificate), written to path as
-// the membership artifact, with nothing installed and no home written. It is
+// the membership artifact, with nothing installed and no home written. A
+// person whose key their service holds is given it there (heldTeamExport). It is
 // runHumanFetchCert's read (cmd/aw/human_participation.go:338-404) without
 // its install. The file is created exclusively, by write.
 func executeTeamExportCert(ctx context.Context, p *personSelection, domain, team, certificateID, registry, path string, resolver awid.TXTResolver, write func(string, []byte) error) (teamExportCertOutput, error) {
+	if held, selection, err := heldSignIn(ctx, p.ID, p.Domain, resolver); err != nil {
+		return teamExportCertOutput{}, err
+	} else if held != nil {
+		defer held.Close()
+		return heldTeamExport(ctx, held, selection, domain, team, certificateID, registry, path, resolver, write)
+	}
 	request, err := checkMembershipRequest(domain, team, certificateID, registry)
 	if err != nil {
 		return teamExportCertOutput{}, err
