@@ -311,11 +311,11 @@ func buildMessagingClient(ctx context.Context, cmd *cobra.Command, use keyUse, b
 	if home.State == standinghome.StateGrantSeat {
 		// A seat holds no keyring: it would encrypt and decrypt through its
 		// resident's custody, never with keys of its own.
-		c, service, err := grantSeatClient(ctx, home, selectedTeam(cmd))
+		c, seat, err := grantSeat(ctx, home, selectedTeam(cmd))
 		if err != nil {
 			return messaging{}, err
 		}
-		return messaging{Client: c, Service: service, Home: home, parentStatus: &parentStatus{}}, nil
+		return seatMessaging(c, seat, home), nil
 	}
 	var keys *standinghome.EncryptionKey
 	keyring := false
@@ -340,6 +340,11 @@ func buildMessagingClient(ctx context.Context, cmd *cobra.Command, use keyUse, b
 	return m, nil
 }
 
+// seatMessaging is the messaging client of a grant seat.
+func seatMessaging(c *aweb.Client, seat standinghome.GrantSeat, home standinghome.Home) messaging {
+	return messaging{Client: c, Service: seat.Service, Home: home, seatPerson: seatOfPerson(seat), parentStatus: &parentStatus{}}
+}
+
 // messaging is a team client with the home's keys set, the keys, nil when the
 // home has none or the command reads none, and the checked service binding
 // the client was built for. For a person (newPersonMessaging) there is no
@@ -355,6 +360,9 @@ type messaging struct {
 	personKeys  *personKeys
 	standing    *teamStandingSource
 	personCache *personIDCache
+	// seatPerson: the client is a grant seat whose subject is a person, so
+	// the reader of a thread is that person (seatOfPerson).
+	seatPerson bool
 	// parentStatus is the status evidence of this command's parent checks.
 	parentStatus *parentStatus
 }
