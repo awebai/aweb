@@ -11,7 +11,7 @@ import (
 
 func TestHumanAliasScopedEncryptionDiscovery(t *testing.T) {
 	for _, kind := range []string{"mail", "chat"} {
-		for _, scenario := range []string{"valid", "missing", "invalid", "wrong-team"} {
+		for _, scenario := range []string{"valid", "missing", "invalid", "wrong-team", "earlier"} {
 			t.Run(kind+"/"+scenario, func(t *testing.T) {
 				pub, priv, _ := ed25519.GenerateKey(nil)
 				did, stable := ComputeDIDKey(pub), ComputeStableID(pub)
@@ -21,6 +21,12 @@ func TestHumanAliasScopedEncryptionDiscovery(t *testing.T) {
 				}
 				if scenario == "invalid" {
 					assertion.Signature = "invalid"
+				}
+				// The registry says which key is current: a key that only the
+				// service answers with is an earlier one.
+				current := assertion
+				if scenario == "earlier" {
+					current = nil
 				}
 				team := "backend:example.test"
 				returnedTeam := team
@@ -37,7 +43,7 @@ func TestHumanAliasScopedEncryptionDiscovery(t *testing.T) {
 					case "/v1/messaging/participants/juan":
 						_ = json.NewEncoder(w).Encode(map[string]any{"alias": "juan", "team_id": returnedTeam, "did_key": did, "did_aw": stable, "agent_type": "human", "status": "active", "encryption_key": assertion})
 					case "/v1/did/" + stable + "/key":
-						_ = json.NewEncoder(w).Encode(map[string]any{"did_aw": stable, "current_did_key": did})
+						_ = json.NewEncoder(w).Encode(map[string]any{"did_aw": stable, "current_did_key": did, "encryption_key": current})
 					default:
 						t.Errorf("unexpected path %s", r.URL.Path)
 						http.NotFound(w, r)

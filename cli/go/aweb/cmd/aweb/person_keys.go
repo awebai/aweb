@@ -3,7 +3,8 @@ package main
 // A person's encryption keys (docs/e2e-messaging-contract.md, "Mail with a
 // person" and "A person's own encryption keys"). A person who holds their own
 // signing key holds no stored encryption key: key number n is derived from
-// the signing key (awid.DerivePersonEncryptionKey), so every machine that
+// the signing key (awid.DerivePersonEncryptionKey), and the key a service is
+// given is another than the person's own of that number. So every machine that
 // holds the signing key reads the same mail with nothing copied. The counter
 // only goes up: a new key, at a grant or a revoke, is the next n.
 //
@@ -33,55 +34,70 @@ const personKeyCounters = 1024
 type personKeys struct {
 	// stableID and did are the person's did:aw and current did:key.
 	stableID, did string
-	derive        func(counter uint32) (*ecdh.PrivateKey, error)
+	derive        func(custody string, counter uint32) (*ecdh.PrivateKey, error)
 	mu            sync.Mutex
-	keys          []*ecdh.PrivateKey
-	ids           []string
+	keys          map[personKeyNumber]derivedPersonKey
 	// ready says that the client holds the person's current key, published:
 	// one command prepares it once.
 	ready bool
 }
 
-// at is the key of counter and its ID. The caller holds mu.
-func (k *personKeys) at(counter uint32) (*ecdh.PrivateKey, string, error) {
-	for uint32(len(k.keys)) <= counter {
-		key, err := k.derive(uint32(len(k.keys)))
-		if err != nil {
-			return nil, "", err
-		}
-		id, err := awid.ComputeEncryptionKeyID(key.PublicKey().Bytes())
-		if err != nil {
-			return nil, "", err
-		}
-		k.keys, k.ids = append(k.keys, key), append(k.ids, id)
-	}
-	return k.keys[counter], k.ids[counter], nil
+// personKeyNumber names one of a person's keys.
+type personKeyNumber struct {
+	custody string
+	counter uint32
 }
 
-// errNotAPersonKey is a key ID that no counter of this signing key gives.
+type derivedPersonKey struct {
+	private *ecdh.PrivateKey
+	id      string
+}
+
+// at is the key number. The caller holds mu.
+func (k *personKeys) at(number personKeyNumber) (derivedPersonKey, error) {
+	if key, derived := k.keys[number]; derived {
+		return key, nil
+	}
+	private, err := k.derive(number.custody, number.counter)
+	if err != nil {
+		return derivedPersonKey{}, err
+	}
+	id, err := awid.ComputeEncryptionKeyID(private.PublicKey().Bytes())
+	if err != nil {
+		return derivedPersonKey{}, err
+	}
+	key := derivedPersonKey{private, id}
+	k.keys[number] = key
+	return key, nil
+}
+
+// errNotAPersonKey is a key ID that no number of this signing key gives.
 var errNotAPersonKey = errors.New("this encryption key is not one of the keys of the person's signing key")
 
-// byID is the key with keyID and its counter.
-func (k *personKeys) byID(keyID string) (*ecdh.PrivateKey, uint32, error) {
+// byID is the key with keyID and its number.
+func (k *personKeys) byID(keyID string) (*ecdh.PrivateKey, personKeyNumber, error) {
 	keyID = strings.TrimSpace(keyID)
 	k.mu.Lock()
 	defer k.mu.Unlock()
 	for counter := uint32(0); counter < personKeyCounters; counter++ {
-		key, id, err := k.at(counter)
-		if err != nil {
-			return nil, 0, err
-		}
-		if id == keyID {
-			return key, counter, nil
+		for _, custody := range []string{awid.EncryptionKeyCustodySelf, awid.EncryptionKeyCustodyHosted} {
+			number := personKeyNumber{custody, counter}
+			key, err := k.at(number)
+			if err != nil {
+				return nil, personKeyNumber{}, err
+			}
+			if key.id == keyID {
+				return key.private, number, nil
+			}
 		}
 	}
-	return nil, 0, errNotAPersonKey
+	return nil, personKeyNumber{}, errNotAPersonKey
 }
 
 // readWithPersonKeys lets the client of the person stableID, whose current
 // key is did, open mail wrapped to any key of theirs, current or earlier.
 func (c *messaging) readWithPersonKeys(stableID, did string) {
-	keys := &personKeys{stableID: strings.TrimSpace(stableID), did: strings.TrimSpace(did), derive: c.person.encryptionKey}
+	keys := &personKeys{stableID: strings.TrimSpace(stableID), did: strings.TrimSpace(did), derive: c.person.encryptionKey, keys: map[personKeyNumber]derivedPersonKey{}}
 	c.personKeys = keys
 	c.Client.Client.SetE2EEArchivedKeyLoader(func(keyID string) (*ecdh.PrivateKey, error) {
 		key, _, err := keys.byID(keyID)
@@ -113,21 +129,23 @@ func (c *messaging) publishedPersonKey(ctx context.Context, registry *awid.Regis
 	if err := awid.VerifyEncryptionKeyAssertion(published, did, stableID, at); err != nil {
 		return nil, nil, 0, fmt.Errorf("the encryption key published for %s does not verify: %w", stableID, err)
 	}
-	key, counter, err := c.personKeys.byID(published.EncryptionKeyID)
-	if errors.Is(err, errNotAPersonKey) {
+	key, number, err := c.personKeys.byID(published.EncryptionKeyID)
+	// A key published with another custody than it was derived with was not
+	// published by this client: one that a service has is never the person's own.
+	if errors.Is(err, errNotAPersonKey) || err == nil && number.custody != published.Custody {
 		return nil, nil, 0, refuse("person_key_unknown", "the encryption key published for %s is not one of this signing key's own: another program published it. Nothing was sent or published", stableID)
 	}
 	if err != nil {
 		return nil, nil, 0, err
 	}
-	return published, key, counter, nil
+	return published, key, number.counter, nil
 }
 
 // signPersonKey signs the assertion of the person's key number counter, with
 // custody, naming previous as the key before it.
 func (c *messaging) signPersonKey(counter uint32, custody, previous string, now time.Time) (*awid.EncryptionKeyAssertion, *ecdh.PrivateKey, error) {
 	c.personKeys.mu.Lock()
-	key, _, err := c.personKeys.at(counter)
+	key, err := c.personKeys.at(personKeyNumber{custody, counter})
 	c.personKeys.mu.Unlock()
 	if err != nil {
 		return nil, nil, err
@@ -138,11 +156,11 @@ func (c *messaging) signPersonKey(counter uint32, custody, previous string, now 
 	}
 	assertion, err := awid.BuildEncryptionKeyAssertionWith(
 		c.person.certificateSigner(fmt.Sprintf("publish your encryption key number %d; %s", counter, reads)),
-		c.personKeys.did, c.personKeys.stableID, custody, key.PublicKey().Bytes(), previous, now)
+		c.personKeys.did, c.personKeys.stableID, custody, key.private.PublicKey().Bytes(), previous, now)
 	if err != nil {
 		return nil, nil, err
 	}
-	return assertion, key, nil
+	return assertion, key.private, nil
 }
 
 // publishPersonKey publishes assertion at the person's registry, unless the

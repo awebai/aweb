@@ -321,6 +321,10 @@ a sender asks for, not yet the default.
   `hosted_custodial` recipient is accepted under `--encrypt`. A sender who
   must not depend on the service uses `--e2ee`, which refuses every custodial
   recipient.
+- **Which key is current.** The person's registry says it, as it says their
+  current signing key: the sender's client reads both there. An encryption key
+  that only the team's service answers with is not used, since it can be an
+  earlier one, still signed, that a service the person left still holds.
 - **What it is called.** A wrap to a `hosted_custodial` key is hosted managed
   encryption, as [below](#hosted-custody-interoperability): the operator can
   decrypt it. Clients and pages show a thread with such a participant as
@@ -344,24 +348,32 @@ encryption keys are derived from it, so every machine that has the signing key
 has the same encryption keys, and a second machine reads the mail of the
 first.
 
-- **Derivation.** Key number `n` (0, 1, 2, …) is the X25519 private key whose
-  32 bytes are `HKDF-SHA256(ikm = the 32-byte Ed25519 seed, salt = none,
-  info = "aweb person encryption key v1\n" + n in decimal)`. One derived key
-  says nothing about the seed or about another number's key.
+- **Derivation.** A person has two keys for each number `n` (0, 1, 2, …): one
+  that only they hold and one to share. The X25519 private key is the 32 bytes
+  `HKDF-SHA256(ikm = the 32-byte Ed25519 seed, salt = none, info = "aweb person
+  encryption key v1\n" + custody + "\n" + n in decimal)`, where `custody` is
+  the `custody` that its assertion says, `self` or `hosted_custodial`. One
+  derived key says nothing about the seed or about another key.
 - **The current key.** A person publishes key 0, with `custody: "self"`, when
-  they connect to a team, and each later key is the next number, published
-  with `previous_encryption_key_id` naming the one before. The number only
-  goes up. A client finds the current number from the published assertion's
-  `encryption_key_id`, deriving from 0, and the key of an older mail from the
-  key ID its wrap names; it tries at most 1024 numbers, and refuses with
-  `person_key_unknown` when the published key is none of them.
+  they connect to a team, and each later key has the next number, whatever its
+  custody, published with `previous_encryption_key_id` naming the one before.
+  The number only goes up. A client finds the current number from the published
+  assertion's `encryption_key_id`, deriving both keys of each number from 0, and
+  the key of an older mail from the key ID its wrap names; it tries at most 1024
+  numbers. It refuses with `person_key_unknown` when the published key is none
+  of them, or is published with another custody than it is derived with.
 - **Granting a service.** A person who lets a service read and answer their
-  mail moves to the next number, publishes it with
-  `custody: "hosted_custodial"`, and gives the service that one private key
+  mail moves to the next number, publishes its `hosted_custodial` key, and gives
+  the service that one private key
   ([below](#the-key-a-person-shares-with-a-service)). Ending the grant moves
-  to the next number again, with `custody: "self"`: the service keeps what it
+  to the next number again, with the `self` key: the service keeps what it
   could already read, and reads nothing after. The service never has the
-  signing key, nor a key of another number.
+  signing key, nor another key.
+- **Two machines at once.** Two of a person's machines that read the same
+  current key take the same next number. When one grants a service and the
+  other takes the key back, they make two different keys, so a key published as
+  `self` was never given to anybody. When both grant a service, both services
+  can get the same shared key, published as `hosted_custodial`.
 - **The cost.** The keys follow the signing key's seed. A person who rotates
   their signing key must keep the old seed to read the mail encrypted to its
   keys; the registry's chain of `previous_encryption_key_id` says which mail
@@ -370,11 +382,14 @@ first.
 Vector: the seed is the bytes `00`…`1f`
 (`did:key:z6MkehRgf7yJbgaGfYsdoAsKdBPE3dj2CYhowQdcjqSJgvVd`).
 
-| `n` | private key (hex) | `encryption_key_id` |
-| --- | --- | --- |
-| 0 | `a7b6727cd6274686ea8bff4ce6cfca5d27adfdf8e342328f0e21b8e0284a3ba5` | `sha256:Nukf9RkG1oCYQjbX4Ur9JfAKzsBlXBVUqCkkcxxAR60` |
-| 1 | `f80f126255b8f622b80add72e67a9fadc0383292805e7ff05ae1814673e1da14` | `sha256:ZwsfgbyKxCzfKO5o7EYca6622eVpVNquBCSZfkD21V0` |
-| 2 | `de46cd0b5442850775ad11bd795cc7f50d9a30c2979cb652db093a7a84b4abec` | `sha256:lJjZfEMtcupg2O7xGZSoP4AER6SuzNgw72TMJiqqyHU` |
+| `custody` | `n` | private key (hex) | `encryption_key_id` |
+| --- | --- | --- | --- |
+| `self` | 0 | `2eae3bdbcdd5b22b609f161409cd46cf7f91dda41cb005a3c5638e89438fec93` | `sha256:A0J1U3cmQQs8v4kl8NCrjYCCkZkSMc+iK60wppEuYEs` |
+| `self` | 1 | `76f98895dbaa427ce73c53e92bb62531d04aa6189f2f1a86f9664552125245b3` | `sha256:C6twTOjTmCb5S6AYxRPY4+QdGx0P5jnXTONnl804JW8` |
+| `self` | 2 | `4575418a5fc9f33815dd26c71f2e55f05f55853f32d9c4dcda98b88b80335d0d` | `sha256:3b0vvP8if2LHBkAeWUSWmfTGUYldfNLx9yyStQRxIiw` |
+| `hosted_custodial` | 0 | `bd1b8af3883f8f6ac65946d78815a978af17e867ac8fce9b551600152ed0db06` | `sha256:cjWTxsklkVUdtg1mD+Ph9BQg9lDCQw18ulbhs7+o7q8` |
+| `hosted_custodial` | 1 | `3d3ede7279aa25c0369b2a9a284c5f2d066978dca695d772ed6f79bbf9e264ba` | `sha256:f9UqWkAzD9s71TYeo4rvg1e2Bx86QmQu4gdNTVGjV9c` |
+| `hosted_custodial` | 2 | `89808b24b0a78d7907dece33016e726507be346314f9dd00147ec562042645f1` | `sha256:dwOCYzyilALN3WedthkUQ3ztTyif9Jxd6I5NKHmt5b0` |
 
 ### The key a person shares with a service
 
@@ -409,12 +424,12 @@ purpose, so that only that service opens it:
   `encryption_key_id` names, and checks that ID against the assertion the
   person published.
 
-Vector: the person and key 1 above, `identity_stable_id`
+Vector: the person and the `hosted_custodial` key 1 above, `identity_stable_id`
 `did:aw:2CiZ88Jyb5nFcG9cdRhGyp9aJ6G`, and a service whose private key is the
-bytes `40`…`5f`. This copy opens to key 1:
+bytes `40`…`5f`. This copy opens to that key:
 
 ```json
-{"v":1,"identity_stable_id":"did:aw:2CiZ88Jyb5nFcG9cdRhGyp9aJ6G","identity_did":"did:key:z6MkehRgf7yJbgaGfYsdoAsKdBPE3dj2CYhowQdcjqSJgvVd","encryption_key_id":"sha256:ZwsfgbyKxCzfKO5o7EYca6622eVpVNquBCSZfkD21V0","service_key_id":"sha256:MjWSGnQM6t4I1ZyXrmhEBKfFR8kSZi0zgMffd8zwDhc","enc":"K9Cm9YvxNqZSpVzVpEO15RWM4cgiXxh1Cb8kcJG34Do","ciphertext":"9IhHpsbnVv2gqoCWkZg100m9warZq/suWKO0QcS97FbA98QchbLx5TuALjiv2BHv"}
+{"v":1,"identity_stable_id":"did:aw:2CiZ88Jyb5nFcG9cdRhGyp9aJ6G","identity_did":"did:key:z6MkehRgf7yJbgaGfYsdoAsKdBPE3dj2CYhowQdcjqSJgvVd","encryption_key_id":"sha256:f9UqWkAzD9s71TYeo4rvg1e2Bx86QmQu4gdNTVGjV9c","service_key_id":"sha256:MjWSGnQM6t4I1ZyXrmhEBKfFR8kSZi0zgMffd8zwDhc","enc":"WGn/kRMNkxIJVaA7LXXVwV9QzrxWQDxzDcMSIC/DDjE","ciphertext":"RwNmj/yKMzwn60X304KZsXmG3QaGinWGcctRXA9+I6BTvvOjOoqx1UJRbA/uHEqJ"}
 ```
 
 ### Hosted-custody interoperability

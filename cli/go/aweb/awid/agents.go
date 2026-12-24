@@ -87,10 +87,6 @@ func (c *Client) e2eeRecipientKeyOfAgent(ctx context.Context, agent AgentView) (
 	// A person has no address to discover a key by: theirs is checked, as a
 	// participant's is, against the registry of the selected membership.
 	if agent.sameServiceParticipant || agent.IsPerson() {
-		assertion, err := agent.RequireEncryptionKey(time.Now().UTC())
-		if err != nil {
-			return E2EERecipientKey{}, err
-		}
 		if stableID := strings.TrimSpace(agent.DIDAW); stableID != "" {
 			chain, ok := c.resolver.(*ChainResolver)
 			if !ok || chain.DeliveryTeamRegistry == nil || chain.Team == nil {
@@ -108,6 +104,14 @@ func (c *Client) e2eeRecipientKeyOfAgent(ctx context.Context, agent AgentView) (
 			if binding.DIDAW != stableID || binding.CurrentDIDKey != strings.TrimSpace(agent.DIDKey) {
 				return E2EERecipientKey{}, errors.New("recipient current registry key does not match participant")
 			}
+			// Which of the identity's keys is current is the registry's to say
+			// too: the service could answer an earlier one, still signed, that
+			// another party holds.
+			agent.EncryptionKey = binding.EncryptionKey
+		}
+		assertion, err := agent.RequireEncryptionKey(time.Now().UTC())
+		if err != nil {
+			return E2EERecipientKey{}, err
 		}
 		return E2EERecipientKey{DID: strings.TrimSpace(agent.DIDKey), StableID: strings.TrimSpace(agent.DIDAW),
 			Address: strings.TrimSpace(agent.Address), EncryptionKey: assertion,

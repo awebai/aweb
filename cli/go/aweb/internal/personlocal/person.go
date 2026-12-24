@@ -26,10 +26,10 @@ type PersonSigner struct {
 	ID, Domain, DIDKey, Registry, RecordDir string
 	Chain                                   map[string]any
 	Sign                                    awid.InteractiveSigner
-	// EncryptionKey derives the person's encryption key of a counter from
+	// EncryptionKey derives the person's encryption key of a custody and counter from
 	// the signing key, under the same checks as Sign
 	// (awid.DerivePersonEncryptionKey).
-	EncryptionKey func(counter uint32) (*ecdh.PrivateKey, error)
+	EncryptionKey func(custody string, counter uint32) (*ecdh.PrivateKey, error)
 	Close         func()
 }
 
@@ -63,9 +63,9 @@ func (s *PersonSigner) HoldKey(ctx context.Context, mu *sync.Mutex, ended *bool,
 		})
 		return did, signature, err
 	}
-	s.EncryptionKey = func(counter uint32) (derived *ecdh.PrivateKey, err error) {
+	s.EncryptionKey = func(custody string, counter uint32) (derived *ecdh.PrivateKey, err error) {
 		err = withKey(func(key ed25519.PrivateKey) error {
-			derived, err = awid.DerivePersonEncryptionKey(key, counter)
+			derived, err = awid.DerivePersonEncryptionKey(key, custody, counter)
 			return err
 		})
 		return derived, err

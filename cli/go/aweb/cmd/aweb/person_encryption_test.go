@@ -5,6 +5,9 @@ import (
 	"context"
 	"crypto/ecdh"
 	"crypto/rand"
+	"encoding/json"
+	"errors"
+	"io"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -13,6 +16,7 @@ import (
 	"time"
 
 	"github.com/awebai/aw/aweb/awid"
+	"github.com/awebai/aw/aweb/internal/standinghome"
 )
 
 // publishedKey is the encryption key that the person's registry holds as
@@ -256,11 +260,27 @@ func TestPersonSharesAndTakesBackTheirEncryptionKey(t *testing.T) {
 	// Once it is theirs alone, no mail goes to the key that the service had,
 	// though the thread's last mail carries it: also where the service lists
 	// no such thread, and the recipient is read from that last mail.
-	unlistedID := w.agentSendsUnlisted(t, ctx, thread, "Naming the thread, unlisted")
+	unlistedID := w.agentSendsWhere(t, ctx, thread, "Naming the thread, unlisted", "/v1/conversations", func(resp *http.Response) {
+		resp.StatusCode, resp.Body = http.StatusNotFound, http.NoBody
+	})
+	// Nor when the team's service answers with the earlier key, still signed
+	// and not expired: the person's registry says which one is current.
+	earlierID := w.agentSendsWhere(t, ctx, thread, "Naming the thread, earlier key", "/v1/agents/by-did/", func(resp *http.Response) {
+		var member map[string]any
+		if err := json.NewDecoder(resp.Body).Decode(&member); err != nil {
+			t.Error(err)
+		}
+		member["encryption_key"] = held
+		body, err := json.Marshal(member)
+		if err != nil {
+			t.Error(err)
+		}
+		resp.Body, resp.ContentLength = io.NopCloser(bytes.NewReader(body)), int64(len(body))
+	})
 	alone := w.agentRun(t, "mail", "send", "--conversation-id", thread, "--body", "Naming the thread, taken back")
 	aloneID, _ := alone.answer(t, "conversation_id", "delivered_at", "message_id", "status")["message_id"].(string)
 	received := w.personRun(t, &prompts, "mail", "inbox", "--show-all").inbox(t)
-	for _, id := range []string{aloneID, unlistedID} {
+	for _, id := range []string{aloneID, unlistedID, earlierID} {
 		mail := message(t, received, id)
 		if len(mail.Encrypted.Recipients) != 1 || mail.Encrypted.Recipients[0].EncryptionKeyID != back.EncryptionKeyID {
 			t.Fatalf("mail %s, sent after the person took their key back, is encrypted to %+v, want their current key %s alone", id, mail.Encrypted.Recipients, back.EncryptionKeyID)
@@ -272,7 +292,7 @@ func TestPersonSharesAndTakesBackTheirEncryptionKey(t *testing.T) {
 	if mail := message(t, history, answerID); mail.Body != "To your first key" || mail.ContentMode != awid.ContentModeEncryptedV2 || mail.DecryptError != "" {
 		t.Fatalf("the mail to the person's first key reads %+v after two new keys", mail)
 	}
-	for id, body := range map[string]string{heldID: "To the held key", inheritedID: "Into the thread, held", continuedID: "Naming the thread, held", aloneID: "Naming the thread, taken back", unlistedID: "Naming the thread, unlisted"} {
+	for id, body := range map[string]string{heldID: "To the held key", inheritedID: "Into the thread, held", continuedID: "Naming the thread, held", aloneID: "Naming the thread, taken back", unlistedID: "Naming the thread, unlisted", earlierID: "Naming the thread, earlier key"} {
 		if mail := message(t, history, id); mail.Body != body || mail.ContentMode != awid.ContentModeEncryptedV2 || mail.DecryptError != "" || mail.VerificationStatus != awid.Verified {
 			t.Fatalf("the mail reads %+v, want %q encrypted", mail, body)
 		}
@@ -355,9 +375,10 @@ func TestMailSyncSendsAPersonsMailEncrypted(t *testing.T) {
 	received(t, newID, "A new thread", false)
 }
 
-// agentSendsUnlisted sends body into the encrypted thread as the agent, whose
-// client gets no list of conversations, and gives the mail's ID.
-func (w personTeamWorld) agentSendsUnlisted(t *testing.T, ctx context.Context, thread, body string) string {
+// agentSendsWhere sends body into the encrypted thread as the agent, whose
+// service's answer to every GET whose path holds path is changed by answer,
+// and gives the mail's ID.
+func (w personTeamWorld) agentSendsWhere(t *testing.T, ctx context.Context, thread, body, path string, answer func(*http.Response)) string {
 	t.Helper()
 	previous := teamServiceResolver
 	teamServiceResolver = w.op.stack.TXTResolver()
@@ -369,24 +390,115 @@ func (w personTeamWorld) agentSendsUnlisted(t *testing.T, ctx context.Context, t
 	}
 	c := messaging{Client: client, Service: service, Home: home}
 	defer c.Close()
-	c.Client.Client.SetHTTPClient(&http.Client{Transport: noConversationList{http.DefaultTransport}})
+	changed := &changedAnswer{RoundTripper: http.DefaultTransport, path: path, answer: answer}
+	c.Client.Client.SetHTTPClient(&http.Client{Transport: changed})
 	if err := c.prepareToEncrypt(ctx); err != nil {
 		t.Fatal(err)
 	}
 	sent, err := c.SendMessageByIdentity(ctx, &awid.SendMessageRequest{ConversationID: thread, Body: body, EncryptE2EE: true, E2EEInherited: true})
-	if err != nil {
-		t.Fatalf("a mail into a thread that the service does not list: %v", err)
+	if err != nil || changed.times == 0 {
+		t.Fatalf("a mail with %s changed %d times: %v", path, changed.times, err)
 	}
 	return sent.MessageID
 }
 
-// noConversationList answers the list of conversations as a service without
-// one, and passes every other request on.
-type noConversationList struct{ http.RoundTripper }
+// changedAnswer passes every request on, and changes the answers of a path.
+type changedAnswer struct {
+	http.RoundTripper
+	path   string
+	answer func(*http.Response)
+	times  int
+}
 
-func (n noConversationList) RoundTrip(r *http.Request) (*http.Response, error) {
-	if strings.HasSuffix(r.URL.Path, "/v1/conversations") {
-		return &http.Response{StatusCode: http.StatusNotFound, Header: http.Header{}, Body: http.NoBody, Request: r}, nil
+func (c *changedAnswer) RoundTrip(r *http.Request) (*http.Response, error) {
+	resp, err := c.RoundTripper.RoundTrip(r)
+	if err == nil && r.Method == http.MethodGet && strings.Contains(r.URL.Path, c.path) {
+		c.times++
+		c.answer(resp)
 	}
-	return n.RoundTripper.RoundTrip(r)
+	return resp, err
+}
+
+// A key that a person publishes as their own was never given to a service,
+// whatever two of their machines read at one time; and one that is published
+// so over a shared key is refused.
+func TestAPersonsOwnKeyIsNeverOneThatAServiceHas(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Minute)
+	defer cancel()
+	w := newPersonTeamWorld(t, ctx).connected(t, ctx)
+	prompts := 0
+	service, err := ecdh.X25519().GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	machine := func() (messaging, *awid.RegistryClient) {
+		t.Helper()
+		m, err := personMessaging(ctx, w.atTerminal(&prompts, &bytes.Buffer{}), "", "grant a service")
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { m.Close() })
+		registry, err := m.identityRegistry()
+		if err != nil {
+			t.Fatal(err)
+		}
+		return m, registry
+	}
+
+	// Both machines read the person's first key; one grants a service, and
+	// the other takes the key back from what it read.
+	one, _ := machine()
+	other, registry := machine()
+	published, _, counter, err := other.publishedPersonKey(ctx, registry)
+	if err != nil {
+		t.Fatal(err)
+	}
+	shared, err := one.sharePersonEncryptionKey(ctx, service.PublicKey().Bytes())
+	if err != nil {
+		t.Fatal(err)
+	}
+	created, err := time.Parse(time.RFC3339Nano, shared.Assertion.CreatedAt)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The registry's current key is the latest: the other machine is.
+	if _, err := standinghome.RotationTime(ctx, created, time.Now); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := other.nextPersonKey(ctx, registry, published, counter, awid.EncryptionKeyCustodySelf); err != nil {
+		t.Fatal(err)
+	}
+	given, err := awid.OpenPersonKeyCopy(shared.Copy, service)
+	if err != nil {
+		t.Fatal(err)
+	}
+	givenID, err := awid.ComputeEncryptionKeyID(given.PublicKey().Bytes())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if current := w.publishedKey(t, ctx); current.Custody != awid.EncryptionKeyCustodySelf || current.EncryptionKeyID == givenID {
+		t.Fatalf("the published key is %+v, and the service has key %s; want a key with custody self that it does not have", current, givenID)
+	}
+
+	// Another program publishes the shared key as the person's own.
+	third, registry := machine()
+	created, err = time.Parse(time.RFC3339Nano, w.publishedKey(t, ctx).CreatedAt)
+	if err != nil {
+		t.Fatal(err)
+	}
+	now, err := standinghome.RotationTime(ctx, created, time.Now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	mislabelled, err := awid.BuildEncryptionKeyAssertionWith(third.person.certificateSigner("test"), third.personKeys.did, third.personKeys.stableID, awid.EncryptionKeyCustodySelf, given.PublicKey().Bytes(), "", now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := registry.PublishEncryptionKey(ctx, third.Service.IdentityRegistry, third.personKeys.stableID, mislabelled); err != nil {
+		t.Fatal(err)
+	}
+	var refused *refusal
+	if err := third.preparePersonKey(ctx); !errors.As(err, &refused) || refused.code != "person_key_unknown" {
+		t.Fatalf("a shared key published with custody self: %v, want person_key_unknown", err)
+	}
 }

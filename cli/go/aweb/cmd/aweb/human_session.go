@@ -63,9 +63,9 @@ type humanSigningSession struct {
 	told   bool
 	record *awconfig.HumanRecord
 	sign   func(payload []byte, description string) (string, []byte, error)
-	// encryptionKey derives the person's encryption key of a counter from
+	// encryptionKey derives the person's encryption key of a custody and counter from
 	// their signing key, which it never yields (awid.DerivePersonEncryptionKey).
-	encryptionKey func(counter uint32) (*ecdh.PrivateKey, error)
+	encryptionKey func(custody string, counter uint32) (*ecdh.PrivateKey, error)
 	output        io.Writer
 	signMu        sync.Mutex
 	keyMu         sync.Mutex
@@ -215,9 +215,9 @@ func newHumanSigningSession(rec *awconfig.HumanRecord, store awid.HumanKeyStore,
 		})
 		return signer, signature, err
 	}
-	h.encryptionKey = func(counter uint32) (derived *ecdh.PrivateKey, err error) {
+	h.encryptionKey = func(custody string, counter uint32) (derived *ecdh.PrivateKey, err error) {
 		err = unlocked(nil, func(key ed25519.PrivateKey) error {
-			derived, err = awid.DerivePersonEncryptionKey(key, counter)
+			derived, err = awid.DerivePersonEncryptionKey(key, custody, counter)
 			return err
 		})
 		return derived, err
@@ -260,13 +260,13 @@ func newSelectedSigningSession(rec *awconfig.HumanRecord, signer founderauth.Per
 		}
 		return signer.Sign(payload, description)
 	}
-	h.encryptionKey = func(counter uint32) (*ecdh.PrivateKey, error) {
+	h.encryptionKey = func(custody string, counter uint32) (*ecdh.PrivateKey, error) {
 		done, err := whileOpen()
 		if err != nil {
 			return nil, err
 		}
 		defer done()
-		return signer.EncryptionKey(counter)
+		return signer.EncryptionKey(custody, counter)
 	}
 	return h
 }

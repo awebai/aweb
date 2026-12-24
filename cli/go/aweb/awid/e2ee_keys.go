@@ -128,21 +128,34 @@ func BuildEncryptionKeyAssertion(
 // keys (docs/e2e-messaging-contract.md, "A person's own encryption keys").
 const personEncryptionKeyInfo = "aweb person encryption key v1"
 
-// DerivePersonEncryptionKey is the X25519 key number counter of the person
-// whose Ed25519 signing key is signing: HKDF-SHA256 of the key's 32-byte seed,
-// with no salt and the info "aweb person encryption key v1", a newline and
-// the counter in decimal. A person's encryption keys are not stored: every
-// machine that holds the signing key derives the same ones, and one derived
-// key says nothing about the seed or about another counter's key.
-func DerivePersonEncryptionKey(signing ed25519.PrivateKey, counter uint32) (*ecdh.PrivateKey, error) {
+// DerivePersonEncryptionKey is the X25519 key number counter, with custody, of
+// the person whose Ed25519 signing key is signing: HKDF-SHA256 of the key's
+// 32-byte seed, with no salt and the info "aweb person encryption key v1", a
+// newline, the custody, a newline and the counter in decimal. A person's
+// encryption keys are not stored: every machine that holds the signing key
+// derives the same ones, and one derived key says nothing about the seed or
+// about another key. A key that only the person holds ("self") and one that
+// they share with a service ("hosted_custodial") are different keys for every
+// number, so no machine publishes as the person's own a key that a service has.
+func DerivePersonEncryptionKey(signing ed25519.PrivateKey, custody string, counter uint32) (*ecdh.PrivateKey, error) {
 	if len(signing) != ed25519.PrivateKeySize {
 		return nil, fmt.Errorf("a person's encryption key is derived from their Ed25519 signing key")
 	}
-	raw, err := hkdf.Key(sha256.New, signing.Seed(), nil, personEncryptionKeyInfo+"\n"+strconv.FormatUint(uint64(counter), 10), 32)
+	if err := requireEncryptionKeyCustody(custody); err != nil {
+		return nil, err
+	}
+	raw, err := hkdf.Key(sha256.New, signing.Seed(), nil, personEncryptionKeyInfo+"\n"+custody+"\n"+strconv.FormatUint(uint64(counter), 10), 32)
 	if err != nil {
 		return nil, fmt.Errorf("derive a person's encryption key: %w", err)
 	}
 	return ecdh.X25519().NewPrivateKey(raw)
+}
+
+func requireEncryptionKeyCustody(custody string) error {
+	if custody != EncryptionKeyCustodySelf && custody != EncryptionKeyCustodyHosted {
+		return fmt.Errorf("unsupported encryption key custody %q", custody)
+	}
+	return nil
 }
 
 // BuildEncryptionKeyAssertionWith is BuildEncryptionKeyAssertion for a key
@@ -166,8 +179,8 @@ func BuildEncryptionKeyAssertionWith(
 	if identityDID == "" {
 		return nil, fmt.Errorf("identity did:key is required")
 	}
-	if custody != EncryptionKeyCustodySelf && custody != EncryptionKeyCustodyHosted {
-		return nil, fmt.Errorf("unsupported encryption key custody %q", custody)
+	if err := requireEncryptionKeyCustody(custody); err != nil {
+		return nil, err
 	}
 	if now.IsZero() {
 		now = time.Now().UTC()
