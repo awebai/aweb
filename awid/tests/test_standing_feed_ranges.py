@@ -13,7 +13,7 @@ from awid.did import generate_keypair, public_key_from_did
 from awid.signing import canonical_json_bytes
 from awid_service import standing_feed
 from conftest import controller_keypair, send_controller_request
-from rotation_race_harness import _blocked_backend
+from rotation_race_harness import blocked_backend
 from test_team_server_rotation import register_certificate
 from test_standing_feed_transactions import (
     _APPEND_LOCK,
@@ -117,7 +117,7 @@ async def test_signed_head_stays_at_the_visible_prefix_while_append_is_held(
             )
             gate_pid = await gate.fetch_value("SELECT pg_backend_pid()")
             revoke = tasks.create_task(_revoke(env, certificate))
-            await _blocked_backend(env.db, blocked_by=gate_pid, request=revoke)
+            await blocked_backend(env.db, blocked_by=gate_pid, request=revoke)
             # A reader can finish while the actual writer holds the head.
             async with asyncio.timeout(5):
                 held = _claims(await read(), public)

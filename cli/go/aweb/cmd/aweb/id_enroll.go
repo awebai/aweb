@@ -84,13 +84,32 @@ type idEnrollOutput struct {
 	// Address is the person's address, as the issuer read it back from the
 	// registry.
 	Address string `json:"address,omitempty"`
+	// Team is the team the inviter asked their computer to admit them to.
+	Team *idEnrollTeam `json:"team,omitempty"`
+}
+
+type idEnrollTeam struct {
+	TeamID    string `json:"team_id"`
+	Joined    bool   `json:"joined"`
+	Connected bool   `json:"connected"`
 }
 
 func formatIDEnroll(v any) string {
 	out := v.(idEnrollOutput)
 	switch {
 	case out.Status == "registered":
-		return fmt.Sprintf("Registered your ID %s under %s with your own key (fingerprint %s).\nYour address is %s. It grants no team access.\n", out.ID, out.Domain, out.Fingerprint, out.Address)
+		team := " It grants no team access."
+		if t := out.Team; t != nil {
+			switch {
+			case t.Connected:
+				team = "\nYou are in " + t.TeamID + ", and connected."
+			case t.Joined:
+				team = "\nYou are in " + t.TeamID + "."
+			default:
+				team = "\nYou are not in " + t.TeamID + " yet: the computer of the person who invited you admits you while it runs. Run `aweb id enroll` again with the same invitation, or ask them."
+			}
+		}
+		return fmt.Sprintf("Registered your ID %s under %s with your own key (fingerprint %s).\nYour address is %s.%s\n", out.ID, out.Domain, out.Fingerprint, out.Address, team)
 	case out.WaitingFor == "address":
 		return fmt.Sprintf("Pending: your ID %s is registered, but the issuer %s could not be reached to register your address.\nRun `aweb id enroll` again with the same invitation.\n", out.ID, out.Issuer)
 	case out.WaitingFor == "inviter_comparison":
@@ -119,11 +138,14 @@ func newIDEnrollCommand() *cobra.Command {
 			"one, and this command prints it. A forwarded invitation, another mailbox or\n" +
 			"another key cannot complete it. If the issuer is unavailable, approval is\n" +
 			"pending or the name was taken meanwhile, run this command again. The ID grants\n" +
-			"no team access." + humanSigningHelp,
+			"no team access.\n\n" +
+			"When the person who invited you also asked for you to join a team, this command\n" +
+			"waits for their computer to admit you, and then joins and connects you." + humanSigningHelp,
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			person := &personSelection{Show: cmd.ErrOrStderr()}
 			personAt(person)
+			defer askPassphraseOnce(person)()
 			out, err := executeIDEnroll(cmd.Context(), idEnrollInput{
 				ReadInvitation: awid.TerminalTextPrompt(),
 				ReadCode:       awid.TerminalTextPrompt(),
@@ -318,7 +340,11 @@ func registerAddress(ctx context.Context, in idEnrollInput, p *personSelection, 
 		return idEnrollOutput{}, refuse("issuer_failed", "%s answered with an address that is not under %s", inv.Issuer, inv.Domain)
 	}
 	out.Status, out.Address = "registered", registered.Address
-	return out, nil
+	if inv.Team == "" {
+		return out, nil
+	}
+	request.close()
+	return joinInvitedTeam(ctx, in, p, inv, out)
 }
 
 // checkEnrolledCurrent reads, outside the person's lock, the registered
