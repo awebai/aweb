@@ -1610,16 +1610,18 @@ older service and says nothing of the team.
   from any stream.
 - *The team of a send.* An operation that sends a mail may carry `team_id`, the
   team it acts in. Without it, the team is the one the process runs for, or
-  the one the service's route names, and the operation is taken as before. A
-  `team_id` that is not the process's or the route's team is a `bad_line`. One
-  that is not the thread's own `team_id` is `not_sent` with `reason`
-  `thread_in_other_team`.
+  the one the service's route names, and the operation is taken as before, also
+  into a thread of another team. Only a `team_id` that the operation names is
+  refused: as a `bad_line` when it is not the process's or the route's team,
+  and as `not_sent` with `reason` `thread_in_other_team` when the thread has
+  another `team_id`.
 - *Which team a program with several connected teams sends in.* Into a thread
   with a `team_id`, that team. Into a thread whose `team_id` is `null`, the
   team the person chose or, where the program offers no choice, the first of
   the connected teams by `team_id` in byte order: the same one on every device.
-  Into a thread with no `team_id` at all, none: the program sends nothing,
-  since the thread may be another team's. A new thread is in the team whose
+  Into a thread with no `team_id` at all, a page that a service serves sends
+  nothing, since the thread may be another team's; a program that runs `aweb
+  mail sync` on the person's machine sends as before. A new thread is in the team whose
   members list the recipient was chosen from.
 
 A catch-up follows `ready`. It reads the list of threads, newest activity
