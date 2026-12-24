@@ -26,8 +26,10 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[3]
 HERE = Path(__file__).resolve().parent
-sys.path.insert(0, str(HERE.parent / "installed"))
+sys.path[:0] = [str(HERE.parent / "installed"), str(HERE.parent)]
 from dialogue import Rule, terminal  # noqa: E402
+
+import guide  # noqa: E402
 
 NAME, DOMAIN = "own-servers-walk", "own.test"
 SUBNET, DNS = "10.87.53.0/24", "10.87.53.53"
@@ -58,14 +60,9 @@ def run(*argv, check=True, **kw):
     return done.stdout
 
 
-def block(containing, guide="own-servers-install.md"):
-    """The guide's one command block that contains a text, or is exactly it."""
-    blocks = re.findall(r"```sh\n(.*?)```", GUIDES[guide], re.S)
-    found = [b for b in blocks if b == containing + "\n"] or [
-        b for b in blocks if containing in b
-    ]
-    assert len(found) == 1, (containing, found)
-    return found[0]
+def block(containing, page="own-servers-install.md"):
+    """The command block of one of this walk's guides that contains a text, or is exactly it."""
+    return guide.block(GUIDES[page], containing)
 
 
 class Walk:

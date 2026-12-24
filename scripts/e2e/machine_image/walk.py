@@ -36,6 +36,9 @@ from functools import partial
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[3]
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+import guide  # noqa: E402
+
 GUIDE = (ROOT / "docs" / "machine-install.md").read_text()
 SCRIPT = (ROOT / "scripts" / "aweb-machine.sh").read_bytes()
 
@@ -83,11 +86,8 @@ def say(text):
 
 
 def block(containing):
-    """The guide's one command block that contains a text, as scripts/e2e/own_servers/walk.py reads its guide."""
-    blocks = re.findall(r"```sh\n(.*?)```", GUIDE, re.S)
-    found = [b for b in blocks if containing in b]
-    assert len(found) == 1, (containing, found)
-    return found[0]
+    """The command block of the machine guide that contains a text."""
+    return guide.block(GUIDE, containing)
 
 
 def pin(name):
