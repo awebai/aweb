@@ -113,11 +113,15 @@ type mailServer struct {
 
 // reserve takes a place for one more sync connection, when there is one.
 func (p *mailServer) reserve() bool {
-	if p.readers.Add(1) > p.maxReaders {
-		p.readers.Add(-1)
-		return false
+	for {
+		open := p.readers.Load()
+		if open >= p.maxReaders {
+			return false
+		}
+		if p.readers.CompareAndSwap(open, open+1) {
+			return true
+		}
 	}
-	return true
 }
 
 func serveMail(ctx context.Context, socket string, maxReaders int) error {

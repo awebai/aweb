@@ -2113,7 +2113,10 @@ one process and a mailbox of 40 threads: about 0.4 MiB of memory for each open
 resumes from its cursor asks the service for its two streams and one page of the
 thread list, and one alone was up to date in 84 ms. One that starts with no
 cursor also reads each thread, about two requests for each: give the last cursor
-where there is one, above all when many people reconnect at once.
+where there is one, above all when many people reconnect at once. After a restart
+of a full process, expect that to take a while: 200 connections that resumed at
+once were all up to date after 35 s, waiting on one test server whose database
+pool ran out meanwhile.
 
 A `state` value grows with the number of senders the person has had mail from:
 343 KB with 1000 of them. A request's line is at most 12 MiB, and a pin store
