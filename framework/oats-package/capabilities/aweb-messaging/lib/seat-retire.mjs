@@ -4,7 +4,7 @@
 // the kernel then removes the home with the seat's key. Each may run again, so a retire that stops
 // keeps the home and the next one goes on.
 import { createHash } from "node:crypto";
-import { existsSync, readFileSync, realpathSync } from "node:fs";
+import { existsSync, readFileSync, realpathSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { runNative } from "./native.mjs";
 import { SEAT_HOME, STEPS, artifactRefs } from "./receipt.mjs";
@@ -116,6 +116,34 @@ function undo(receipt, home, env, run) {
     // registry settles it: an earlier retire removed the member, and nothing is left to remove.
     else if (admitted.refusal && answer.json.status === "not_current" && answer.json.registration === "revoked") return { meta: { retired: true } };
     else return unsettled(admitted.refusal?.message ?? `the admission answered ${admitted.why ?? "with no certificate"}`);
+  } else if (steps.admit.state === "intended" && binding.team.admission === "hosted" && s.owner_act_file !== undefined) {
+    // A seat a machine started on its owner's act, whose accept at the team's service did not end.
+    // The seat's own record of that accept says whether it became a member: the client reads it and
+    // sends nothing (`aweb id team accept-invitation --outcome`, the same intent). Not admitted, there
+    // is no member to remove, and the home goes, so the owner's next start of the name is a new one.
+    // Admitted, the member it names is removed below. A record that cannot say keeps the home.
+    const unsettled = (said) => incomplete("seat_admission_unsettled", `whether this agent became a member of ${binding.team.id} is not known (${said}); the home is kept`);
+    const intent = pinnedArtifact(home, "admit", "intent", steps.admit.intent);
+    const a = intent?.call?.arguments;
+    if (a?.team !== binding.team.name || a?.namespace !== binding.team.namespace || a?.api_base !== binding.team.api_base ||
+        typeof a.name !== "string" || typeof a.invitation_file !== "string") {
+      return incomplete("seat_admission_unreadable", "the original admission intent could not be verified; the home is kept");
+    }
+    const answer = run([binding.client.path, "--identity-home", join(home, SEAT_HOME), "id", "team", "accept-invitation", "--team", a.team, "--namespace", a.namespace, "--name", a.name, "--service", a.api_base, "--invitation-file", a.invitation_file, "--expected-binding-file", steps.admit.intent.path, "--outcome", "--json"], { timeoutMs: NATIVE_TIMEOUT_MS });
+    const said = answer.json;
+    if (answer.status !== 0 || said?.binding_id !== binding.binding_id || said.attempt_key !== steps.admit.attempt_key || said.intent_sha256 !== steps.admit.intent.sha256) {
+      return unsettled(said?.error?.message ?? `aweb id team accept-invitation --outcome exited ${answer.status}`);
+    }
+    if (said.status === "not_admitted") {
+      // The invitation the start had written for this seat, at the path its pinned intent names,
+      // is outside the home and may never have been sent: it goes with the home.
+      rmSync(a.invitation_file, { force: true });
+      return { meta: { retired: true } };
+    }
+    const named = said.status === "admitted" ? said.admission : null;
+    if (named?.team_id !== binding.team.id || typeof named.certificate_id !== "string" || !named.certificate_id ||
+        typeof named.member_did_key !== "string" || !named.member_did_key) return unsettled("the seat's record of its accept does not say");
+    member = named;
   } else if (steps.admit.state === "intended") {
     return incomplete("seat_admission_unsettled", `whether this agent became a member of ${binding.team.id} is not known; the home is kept`);
   }
