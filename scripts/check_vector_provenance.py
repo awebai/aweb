@@ -102,6 +102,10 @@ ROOT_CONSUMERS = {
         "identity-log-v1.json",
         'loadFederationVector(t, "identity-log-v1.json"',
     ),
+    PurePosixPath("cli/go/aweb/awid/owneract_set_test.go"): _consumer(
+        "owner-act-set-v1.json",
+        '"../../../../docs/vectors/owner-act-set-v1.json"',
+    ),
     PurePosixPath("cli/go/aweb/awid/retired_key_test.go"): _consumer(
         "registry-rotation-v1.json",
         'loadFederationVector(t, "registry-rotation-v1.json"',
