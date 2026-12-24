@@ -192,7 +192,7 @@ _REQUESTS = {
     ),
     "namespace_update": (
         "",
-        "default_delivery_origin organisation_record",
+        "default_delivery_origin organisation_record organisation_record_create_only",
         "namespace",
     ),
     "namespace_delete": ("", "reason", "namespace"),
@@ -321,6 +321,12 @@ def _validate(operation, domain, parameters, definitions):
             _require(value is None or type(value) is str)
     if operation == "namespace_update":
         _require(bool(parameters))
+        if "organisation_record_create_only" in parameters:
+            # Fresh founding: the registry refuses a record already published.
+            _require(
+                parameters["organisation_record_create_only"] is True
+                and "organisation_record" in parameters
+            )
         if "organisation_record" in parameters:
             validate_signed_organisation_record(
                 parameters["organisation_record"], domain=domain
