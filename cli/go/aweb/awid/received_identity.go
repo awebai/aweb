@@ -225,13 +225,19 @@ func (c *Client) receivedLocalSenderTrust(status VerificationStatus, address, di
 	if member == nil {
 		return VerificationStale, true
 	}
+	memberTeam := member.TeamID
+	if member.State == "unknown" {
+		// The server does not know the sender's membership, so the team that it
+		// names, which can be the reader's own, contradicts nothing.
+		memberTeam = binding.TeamID
+	}
 	if member.MemberDIDAW != "" || member.State == "inactive" ||
 		// The member's current key, when the server sends it, must be the
 		// signing key: mail signed before a replace-key does not verify
 		// (aweb-aegm.11). A server without the field leaves today's check.
 		(member.MemberDIDKey != "" && member.MemberDIDKey != did) ||
-		(binding.TeamID != "" && member.TeamID != "" && binding.TeamID != member.TeamID) ||
-		(addressNamespace != "" && member.TeamID != "" && !referenceMatches(member.TeamID)) ||
+		(binding.TeamID != "" && memberTeam != "" && binding.TeamID != memberTeam) ||
+		(addressNamespace != "" && memberTeam != "" && !referenceMatches(memberTeam)) ||
 		(binding.ProjectedDID != "" && binding.ProjectedDID != did) {
 		return IdentityMismatch, true
 	}

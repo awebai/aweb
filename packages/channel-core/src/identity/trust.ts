@@ -648,13 +648,16 @@ export class SenderTrustManager {
     if (!isTrustedVerificationStatus(result.status)) return result;
     result.status = "verification_stale";
     if (!member) return result;
+    // The server does not know an unknown membership, so the team that it
+    // names, which can be the reader's own, contradicts nothing.
+    const memberTeam = member.state === "unknown" ? protectedTeam : member.team_id;
     if (member.member_did_aw || member.state === "inactive"
       // The member's current key, when the server sends it, must be the
       // signing key: mail signed before a replace-key does not verify
       // (aweb-aegm.11). A server without the field leaves today's check.
       || (member.member_did_key && member.member_did_key !== context.fromDID)
-      || (protectedTeam && member.team_id && protectedTeam !== member.team_id)
-      || (addressNamespace && member.team_id && !referenceMatches(member.team_id))
+      || (protectedTeam && memberTeam && protectedTeam !== memberTeam)
+      || (addressNamespace && memberTeam && !referenceMatches(memberTeam))
       || (context.projectedSenderDID && context.projectedSenderDID !== context.fromDID)) {
       result.status = "identity_mismatch";
       return result;
