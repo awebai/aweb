@@ -2180,8 +2180,8 @@ hosted's pins.
   home's approval and manifest stay.
 - `aweb plugin update <app> [--grant-scope S]` refetches an installed app's
   manifest from where it was installed and confirms it on the same team
-  installation. It needs this home's approval of that installation, checked
-  before anything is fetched (`app_not_approved`). It refuses a manifest
+  installation. It checks for this home's recorded approval of that
+  installation before it fetches the manifest (`app_not_approved`). It refuses a manifest
   with another app id or origin, and an installation that was uninstalled
   or replaced (`app_installation_changed`).
 - A grant seat is refused all three with `app_management_denied`, as for
