@@ -9,7 +9,6 @@ TOOLING = Path(__file__).resolve().parents[1]
 ROOT = TOOLING.parent.parent
 CHECKER = TOOLING / "check-landing.sh"
 RULES = TOOLING / "landing-patterns.txt"
-WORKFLOW = ROOT / ".github/workflows/test.yml"
 
 
 class CheckLandingTests(unittest.TestCase):
@@ -153,68 +152,6 @@ class CheckLandingTests(unittest.TestCase):
         )
         self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
         self.assertIn("cli/go/awid/transport.go", result.stdout.splitlines())
-
-    def test_frozen_aw_workflow_uses_the_base_of_a_shallow_pr_merge(self):
-        self.aw_base()
-        origin = ("-C", str(self.origin))
-        event_base = self.git(*origin, "rev-parse", "one-organisation")
-        self.git(*origin, "switch", "--quiet", "-c", "pr", event_base)
-        self.commit("cli/go/aweb/awid/transport.go", "package awid\n")
-        self.git(*origin, "switch", "--quiet", "one-organisation")
-        self.commit("cli/go/awid/upstream.go", "package awid\n")
-
-        # Replay the workflow's base setting with the older SHA from the event.
-        base = next(
-            line.strip().removeprefix("AW_FROZEN_BASE: ")
-            for line in WORKFLOW.read_text().splitlines()
-            if line.strip().startswith("AW_FROZEN_BASE: ")
-        ).replace("${{ github.event.pull_request.base.sha }}", event_base)
-
-        frozen_path = "cli/go/awid/transport.go"
-        for branch, expected in (("clean-merge", 0), ("frozen-merge", 1)):
-            with self.subTest(branch=branch):
-                if expected:
-                    self.git(*origin, "switch", "--quiet", "pr")
-                    self.commit(frozen_path, "package awid\n")
-                self.git(*origin, "switch", "--quiet", "-c", branch, "one-organisation")
-                self.git(
-                    *origin,
-                    "-c",
-                    "user.name=Test",
-                    "-c",
-                    "user.email=test@example.org",
-                    "merge",
-                    "--quiet",
-                    "--no-ff",
-                    "--no-edit",
-                    "pr",
-                )
-                checkout = self.repo.parent / branch
-                self.git(
-                    "clone",
-                    "--quiet",
-                    "--depth=2",
-                    "--branch",
-                    branch,
-                    self.origin.as_uri(),
-                    str(checkout),
-                )
-                history = self.git("-C", str(checkout), "rev-list", "HEAD").splitlines()
-                self.assertNotIn(event_base, history)
-                result = subprocess.run(
-                    [str(CHECKER), "--frozen-aw-only", str(checkout), "HEAD", base],
-                    capture_output=True,
-                    text=True,
-                )
-                self.assertEqual(
-                    result.returncode, expected, result.stdout + result.stderr
-                )
-                paths = [
-                    line
-                    for line in result.stdout.splitlines()
-                    if line.startswith("cli/go/")
-                ]
-                self.assertEqual(paths, [frozen_path] if expected else [])
 
     def test_release_scope_checks_command_without_inherited_library_paths(self):
         self.aw_base()

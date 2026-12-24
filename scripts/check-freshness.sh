@@ -148,7 +148,7 @@ fi
 #    map still documented them as existing. The self-test proves this check can
 #    still FAIL, so it cannot decay into an always-green no-op.
 section "documentation path references"
-if scripts/check-doc-paths.sh --self-test && scripts/check-doc-paths.sh; then
+if make check-doc-paths; then
   echo "documented paths are up to date"
 else
   echo "FAIL: documentation references a path that does not exist (or the checker's self-test failed)"
@@ -161,7 +161,7 @@ fi
 #    such prefix and is invisible to it. That gap let a deleted document leave a
 #    subordination claim pointing at a 404 through every other gate here.
 section "documentation cross-references"
-if scripts/check-doc-links.py --self-test && scripts/check-doc-links.py; then
+if make check-doc-links; then
   echo "documentation cross-references resolve"
 else
   echo "FAIL: a document links to a missing path (or the checker's self-test failed)"
