@@ -27,6 +27,8 @@ type teamLeaveRequest struct {
 	Team, Namespace, CertificateID, Service string
 }
 
+// serviceCodePattern is the shape of a code a service gives: this client
+// reads, keeps and passes on no other.
 var serviceCodePattern = regexp.MustCompile(`^[a-z][a-z0-9_]{0,63}$`)
 
 func newTeamLeaveCmd() *cobra.Command {

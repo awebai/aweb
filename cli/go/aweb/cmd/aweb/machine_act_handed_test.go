@@ -67,7 +67,7 @@ func TestAStartHandsItsActToTheFrameworkAndTheClientChecksItAgain(t *testing.T) 
 		signed.Invitation = "an-invitation"
 		w.did(w.asks(ctx, signed), awid.MachineActStarted,
 			"spawn developer --name dev-1 --harness codex --team crew --idempotency-key "+act["request_id"].(string)+" --owner-act HANDED --json")
-		var handed handedMachineAct
+		var handed signedMachineAct
 		data, err := os.ReadFile(filepath.Join(w.answers, "handed.json"))
 		if err != nil || json.Unmarshal(data, &handed) != nil {
 			t.Fatalf("what the framework was handed: %v %s", err, data)
