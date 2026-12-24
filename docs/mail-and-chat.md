@@ -1538,8 +1538,8 @@ The same command runs from a grant seat whose subject is a person,
 that person, read under the grant ([a grant held by a service](identity.md#a-grant-held-by-a-service);
 the seat's file is in [the client's design](design/aweb-cli.md), with the grant seat's files).
 There is no custody to reopen: each act's client is the seat's, and a grant
-that ends ends the reads. A seat that names no custody socket answers a `send`
-with `not_sent` and reason `send_needs_own_client`.
+that ends ends the reads. A seat that names no custody socket signs no message,
+so it answers a `send` with `not_sent` and reason `send_needs_own_client`.
 
 Stdout is JSON lines. A `ready` line names the team and format version `v: 1`.
 A `mail` line carries a verified conversation message under `mail`, without

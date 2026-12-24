@@ -300,9 +300,6 @@ func buildMessagingClient(ctx context.Context, cmd *cobra.Command, use keyUse, b
 		if err != nil {
 			return messaging{}, err
 		}
-		if err := personSeatSends(cmd, seat); err != nil {
-			return messaging{}, err
-		}
 		return seatMessaging(c, seat, home), nil
 	}
 	var keys *standinghome.EncryptionKey
@@ -330,32 +327,7 @@ func buildMessagingClient(ctx context.Context, cmd *cobra.Command, use keyUse, b
 
 // seatMessaging is the messaging client of a grant seat.
 func seatMessaging(c *aweb.Client, seat standinghome.GrantSeat, home standinghome.Home) messaging {
-	return messaging{Client: c, Service: seat.Service, Home: home, seatPerson: seatOfPerson(seat), seatSigns: seatSigns(seat), parentStatus: &parentStatus{}}
-}
-
-// codeSendNeedsOwnClient is the reason of a send that a person's reading seat
-// refuses: the seat holds no key of the person, so nothing is sent, and the
-// person sends from their own client (docs/mail-and-chat.md, "The same copy
-// from a service").
-const codeSendNeedsOwnClient = "send_needs_own_client"
-
-// personSeatSends refuses a command that sends mail from a person's seat that
-// cannot sign as the person. Nothing was read or sent.
-func personSeatSends(cmd *cobra.Command, seat standinghome.GrantSeat) error {
-	if !seatOfPerson(seat) || seatSigns(seat) || !sendsMail(cmd) {
-		return nil
-	}
-	return refuse(codeSendNeedsOwnClient, "this seat reads for %s and holds no key of theirs, so nothing was sent; send from your own client", strings.TrimSpace(seat.Grant.Subject.DIDAW))
-}
-
-// sendsMail reports whether cmd is a mail command that sends: a mail, an act
-// on a thread, a line or a draft. The others read.
-func sendsMail(cmd *cobra.Command) bool {
-	switch cmd.Name() {
-	case "send", "reply", "ask", "answer", "answered", "withdraw", "resolve", "reopen", "state", "draft":
-		return true
-	}
-	return false
+	return messaging{Client: c, Service: seat.Service, Home: home, seatPerson: seatOfPerson(seat), parentStatus: &parentStatus{}}
 }
 
 // messaging is a team client with the home's keys set, the keys, nil when the
@@ -374,8 +346,6 @@ type messaging struct {
 	// seatPerson: the client is a grant seat whose subject is a person, so
 	// the reader of a thread is that person (seatOfPerson).
 	seatPerson bool
-	// seatSigns: that seat signs mail through its resident's custody.
-	seatSigns bool
 	// parentStatus is the status evidence of this command's parent checks.
 	parentStatus *parentStatus
 }

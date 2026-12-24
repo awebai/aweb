@@ -1936,7 +1936,10 @@ member:
 ```
 
 `subject.kind` is `human` or `agent`; a person needs `did_aw`. `address`,
-`custody_socket` and `team_did_key` may be left out. DIR must be new or empty,
+`custody_socket` and `team_did_key` may be left out. `aweb_url` is a canonical
+service base and each registry a canonical registry origin, exactly as
+written; `subject.did_key` and `team_did_key` are `did:key`s; anything else is
+refused before a file is written. DIR must be new or empty,
 and the seat is read back as every seat is before the command answers. The
 file holds a secret, the session key: the caller keeps it private and removes
 it. What a holder must keep for the seat to go on reading as strongly: DIR, and
@@ -1949,12 +1952,16 @@ DIR mail sync --json` prints their copy, with the lines of a person's own
 each act's client, the event stream and the passive watch are the seat's grant
 client, and the reader of a thread is the person, so `aweb --identity-home DIR
 mail show --conversation-id ID --json` answers the thread's state as the
-person reads it. A person's seat that names no custody socket sends nothing:
-the stream answers a `send` with an `error` line, `code` `not_sent` and
-`reason` `send_needs_own_client`, and `mail send`, `reply`, `ask`, `answer`,
-`answered`, `withdraw`, `resolve`, `reopen`, `state` and `draft` are refused
-`send_needs_own_client` before anything is read. An agent's seat is not a
-person's: `aweb mail sync` from it is a usage error.
+person reads it. A person's seat that names no custody socket sends no
+message. The rule is in the seat's client: its message signer refuses every
+mail and chat message with `send_needs_own_client`, whatever command builds
+it, so nothing is posted unsigned in the person's name. The stream answers a
+`send` with an `error` line, `code` `not_sent` and `reason`
+`send_needs_own_client`; `mail send`, `mail reply` and the chat sends end with
+that code. An act on a thread (`mail answer`, `resolve`, `reopen`) is refused
+from every seat by the client's rule that an act is sent only in a mail the
+identity itself signs. An agent's seat is not a person's: `aweb mail sync` from
+it is a usage error.
 
 Mint writes the seat in one locked phase after the grant is minted: the
 marker, then the session key, the registry pin and `grant.yaml`, rechecking

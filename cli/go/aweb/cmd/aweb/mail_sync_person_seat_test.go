@@ -170,19 +170,78 @@ func TestMailSyncFromAPersonsGrantSeatReadsAsThePerson(t *testing.T) {
 		t.Fatalf("the thread from the seat\n%v\nas the person reads it\n%v", seatThread, ownThread)
 	}
 
-	// ---- the acts from the seat: refused before anything is read ----
+	// ---- sends from the seat: its client signs no message, so none goes ----
 	before := len(run(append([]string{"mail", "show", "--conversation-id", threadA, "--json"}, asFounder...)...).stdout)
-	for _, act := range [][]string{
+	for _, send := range [][]string{
 		{"mail", "send", "--to", "bob", "--subject", "S", "--body", "B"},
 		{"mail", "reply", a3, "--body", "B"},
-		{"mail", "reopen", threadA},
+		// The seat's client refuses every message, whatever command builds it.
+		{"chat", "send-and-leave", "bob", "From the seat"},
 	} {
-		out := run(append(act, fromSeat...)...)
+		out := run(append(send, fromSeat...)...)
 		if out.exit == 0 || !strings.Contains(string(out.stdout)+string(out.stderr), codeSendNeedsOwnClient) {
-			t.Fatalf("%v from a reading seat: exit %d, %s %s", act, out.exit, out.stdout, out.stderr)
+			t.Fatalf("%v from a reading seat: exit %d, %s %s", send, out.exit, out.stdout, out.stderr)
 		}
+	}
+	// An act on a thread is refused by the client's own rule for every seat:
+	// an act is sent only in a mail that the identity itself signs.
+	if out := run(append([]string{"mail", "reopen", threadA}, fromSeat...)...); out.exit == 0 || !strings.Contains(string(out.stdout)+string(out.stderr), "nothing was sent") {
+		t.Fatalf("mail reopen from a reading seat: exit %d, %s %s", out.exit, out.stdout, out.stderr)
 	}
 	if after := len(run(append([]string{"mail", "show", "--conversation-id", threadA, "--json"}, asFounder...)...).stdout); after != before {
 		t.Fatalf("an act from the seat changed the thread: %d bytes, before %d", after, before)
+	}
+}
+
+// The seat file names where the seat verifies senders and whose key signed
+// its team: each is checked before anything is written.
+func TestGrantSeatFileRefusesWhatIsNotCanonical(t *testing.T) {
+	_, session, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	subject, _, _ := ed25519.GenerateKey(rand.Reader)
+	good := map[string]any{
+		"v": 1, "grant_id": "5c4d9a52-9f0c-4f2f-8a53-0c1f6e6f7a10", "team_id": "work:acme.example",
+		"aweb_url": "https://mail.acme.example", "registry_url": "https://registry.acme.example",
+		"identity_registry_url": "https://ids.acme.example", "expires_at": "never", "scopes": []string{"mail.read"},
+		"subject":     map[string]any{"did_aw": "did:aw:2QNqRHZQVpyPjzabQQyKZQ5dVhg2", "did_key": awid.ComputeDIDKey(subject), "alias": "ana", "kind": "human"},
+		"session_key": base64.RawStdEncoding.EncodeToString(session.Seed()),
+	}
+	write := func(change func(map[string]any)) (string, error) {
+		file := map[string]any{}
+		for name, value := range good {
+			file[name] = value
+		}
+		change(file)
+		raw, _ := json.Marshal(file)
+		path := filepath.Join(t.TempDir(), "seat.json")
+		if err := os.WriteFile(path, raw, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		out := filepath.Join(t.TempDir(), "seat")
+		_, err := writeGrantSeatFromFile(path, out)
+		return out, err
+	}
+	if out, err := write(func(map[string]any) {}); err != nil {
+		t.Fatalf("the file as it should be: %v", err)
+	} else if _, err := os.Stat(filepath.Join(out, "grant.yaml")); err != nil {
+		t.Fatalf("no seat was written: %v", err)
+	}
+	for name, change := range map[string]func(map[string]any){
+		"a registry with a path":      func(f map[string]any) { f["registry_url"] = "https://registry.acme.example/v1" },
+		"a registry with a user":      func(f map[string]any) { f["identity_registry_url"] = "https://user@ids.acme.example" },
+		"a server that is not a base": func(f map[string]any) { f["aweb_url"] = "https://mail.acme.example/api/" },
+		"a team key that is no key":   func(f map[string]any) { f["team_did_key"] = "did:key:nothing" },
+		"a session key of wrong size": func(f map[string]any) { f["session_key"] = "AAAA" },
+		"a member the client has not": func(f map[string]any) { f["note"] = "x" },
+	} {
+		out, err := write(change)
+		if err == nil {
+			t.Errorf("%s was written", name)
+		}
+		if entries, _ := os.ReadDir(out); len(entries) != 0 {
+			t.Errorf("%s left %d entries in the seat directory", name, len(entries))
+		}
 	}
 }

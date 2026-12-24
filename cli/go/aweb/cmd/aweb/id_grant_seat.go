@@ -189,8 +189,17 @@ func readGrantSeatFile(path string) (grantSeatFile, error) {
 	case file.Subject.Kind == awconfig.GrantSubjectHuman && strings.TrimSpace(file.Subject.DIDAW) == "":
 		return file, usage("%s: a person's subject.did_aw is required", path)
 	}
-	if _, err := awid.ExtractPublicKey(file.Subject.DIDKey); err != nil {
-		return file, usage("%s: subject.did_key is not a did:key", path)
+	for _, key := range []struct{ name, value string }{{"subject.did_key", file.Subject.DIDKey}, {"team_did_key", file.TeamDIDKey}} {
+		if _, err := awid.ExtractPublicKey(key.value); key.value != "" && err != nil {
+			return file, usage("%s: %s is not a did:key", path, key.name)
+		}
+	}
+	// The pins are where the seat verifies senders and reads the subject's
+	// ID: each is a registry origin, stored exactly as its canonical form.
+	for _, pin := range []struct{ name, value string }{{"registry_url", file.RegistryURL}, {"identity_registry_url", file.IdentityRegistryURL}} {
+		if origin, err := awid.CanonicalRegistryServerOrigin(pin.value); err != nil || origin != pin.value {
+			return file, usage("%s: %s is not a canonical registry origin", path, pin.name)
+		}
 	}
 	if err := checkGrantExpiry(file.ExpiresAt, time.Now()); err != nil {
 		return file, usage("%s: expires_at: %v", path, err)

@@ -1798,10 +1798,6 @@ func (s *mailSync) send(ctx context.Context, op syncOp) {
 		return
 	}
 	defer m.Close()
-	if m.seatPerson && !m.seatSigns {
-		failed(syncNotSent, errSyncNeedsOwnClient)
-		return
-	}
 	m.describeMail(value, op.Subject, op.Body)
 	req := &awid.SendMessageRequest{Subject: op.Subject, Body: op.Body, Priority: awid.PriorityNormal, ConversationID: strings.TrimSpace(op.ConversationID)}
 	chooseMessageID(req, op.MessageID)
@@ -1895,15 +1891,11 @@ func syncErrorReason(err error) string {
 		return encryptedNeedsKeyCode
 	case isOtherPerson(err):
 		return otherPersonCode
-	case errors.Is(err, errSyncNeedsOwnClient):
+	case errors.Is(err, errReadingSeat):
 		return codeSendNeedsOwnClient
 	}
 	return ""
 }
-
-// errSyncNeedsOwnClient refuses a send of a stream that reads for a person
-// under a grant and holds no key of theirs: nothing was sent.
-var errSyncNeedsOwnClient = errors.New("this stream reads for the person and holds no key of theirs, so nothing was sent; send from your own client")
 
 // continueThread refuses a mail into the existing thread conversationID unless
 // the thread reads as plaintext: the sync sends plaintext only. The send then
@@ -1937,7 +1929,7 @@ func syncSendFailure(err error) string {
 	var unresolved *awid.RecipientResolutionError
 	var standing *awid.MemberStandingError
 	var registry *awid.RegistryError
-	if errors.As(err, &unresolved) || errors.As(err, &standing) || errors.As(err, &registry) {
+	if errors.As(err, &unresolved) || errors.As(err, &standing) || errors.As(err, &registry) || errors.Is(err, errReadingSeat) {
 		return syncNotSent
 	}
 	if status, answered := awid.HTTPStatusCode(err); answered && status >= http.StatusBadRequest && status < http.StatusInternalServerError {

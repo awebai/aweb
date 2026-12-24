@@ -47,10 +47,22 @@ func seatOfPerson(seat standinghome.GrantSeat) bool {
 	return strings.TrimSpace(seat.Grant.Subject.Kind) == awconfig.GrantSubjectHuman
 }
 
-// seatSigns reports whether the seat can sign mail as its subject: only
-// through its resident's custody, when the grant names its socket.
-func seatSigns(seat standinghome.GrantSeat) bool {
-	return strings.TrimSpace(seat.Grant.Custody.SocketPath) != ""
+// codeSendNeedsOwnClient is the code of a message that a person's reading seat
+// does not send: the seat holds no key of the person, so nothing is sent, and
+// the person sends from their own client (docs/mail-and-chat.md, "The same
+// copy from a service").
+const codeSendNeedsOwnClient = "send_needs_own_client"
+
+var errReadingSeat = refuse(codeSendNeedsOwnClient, "this seat reads for a person and holds no key of theirs, so nothing was sent; send from your own client")
+
+// readingSeat is the message signer of a person's seat that names no custody.
+// The client asks its signer for every mail and chat message before it posts
+// one (awid.Client.signEnvelope), so no command sends as the person from such
+// a seat: without this signer the client would post the message unsigned.
+type readingSeat struct{}
+
+func (readingSeat) SignPlainMessage(context.Context, *awid.PlainMessageSignRequest) (*awid.PlainMessageSignResponse, error) {
+	return nil, errReadingSeat
 }
 
 // seatClientOf is the grant client of a loaded seat.
@@ -87,6 +99,8 @@ func seatClientOf(ctx context.Context, seat standinghome.GrantSeat) (*aweb.Clien
 			}
 		}
 		c.SetPlainMessageSigner(custody)
+	} else if seatOfPerson(seat) {
+		c.SetPlainMessageSigner(readingSeat{})
 	}
 	c.SetAddress(address)
 	// A grant subject signs no E2EE sender address of its own, as in aw.
