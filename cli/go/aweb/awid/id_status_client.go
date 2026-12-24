@@ -72,6 +72,10 @@ type idStatusStore struct {
 	mu       sync.Mutex
 	entries  map[string]*idStatusEntry
 	inflight map[string]*idStatusAttempt
+	// ended is, by key, when the fetch began whose malformed answer ended
+	// the key's entries: one a share's directory holds from before then is
+	// not taken.
+	ended map[string]int64
 }
 
 // idStatusShared is this process's shared cache, keyed by share and request.
@@ -269,6 +273,9 @@ func (c *IDStatusClient) cachedEntry(key string, now int64) *idStatusEntry {
 	}
 	store.mu.Lock()
 	defer store.mu.Unlock()
+	if ended, ok := store.ended[key]; ok && entry.fetchedAt <= ended {
+		return nil
+	}
 	if kept := store.entries[key]; kept != nil && kept.fetchedAt >= entry.fetchedAt {
 		return kept
 	}
@@ -332,6 +339,15 @@ func (c *IDStatusClient) refresh(key, domain string, request map[string]any, a *
 			c.Share.keepFile(key, entry)
 		}
 	}
+	// The older tree a malformed answer ends is also the one the share's
+	// directory holds: the file is removed, by a client that writes there.
+	// What was fetched after this fetch began is newer than its answer.
+	endsFile := errors.Is(err, ErrMalformedIDStatus) && c.Share != nil && c.Share.Dir != ""
+	if endsFile && !c.Share.LeaveNothing {
+		if kept := c.Share.fileEntry(key); kept != nil && kept.fetchedAt <= started {
+			c.Share.dropFile(key)
+		}
+	}
 	store := c.store()
 	store.mu.Lock()
 	defer func() {
@@ -343,7 +359,15 @@ func (c *IDStatusClient) refresh(key, domain string, request map[string]any, a *
 	}()
 	switch {
 	case errors.Is(err, ErrMalformedIDStatus):
-		delete(store.entries, key)
+		if kept := store.entries[key]; kept != nil && kept.fetchedAt <= started {
+			delete(store.entries, key)
+		}
+		if endsFile {
+			if store.ended == nil {
+				store.ended = map[string]int64{}
+			}
+			store.ended[key] = started
+		}
 	case err == nil:
 		if store.entries == nil {
 			store.entries = map[string]*idStatusEntry{}

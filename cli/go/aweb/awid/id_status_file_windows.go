@@ -11,3 +11,5 @@ var errIDStatusFileUnsupported = errors.New("the shared status cache is not supp
 func readIDStatusFile(dir, path string) ([]byte, error) { return nil, errIDStatusFileUnsupported }
 
 func writeIDStatusFile(dir, path string, raw []byte) error { return errIDStatusFileUnsupported }
+
+func removeIDStatusFile(dir, path string) error { return errIDStatusFileUnsupported }

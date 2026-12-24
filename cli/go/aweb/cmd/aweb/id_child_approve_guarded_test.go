@@ -247,3 +247,45 @@ func contains(names []string, name string) bool {
 	}
 	return false
 }
+
+// TestGuardedApproveReadsItsStatusItselfWithAFreshEntryPresent: the machine's
+// signature for a seat creates authority, so it reads the machine's status
+// at the registry itself (docs/id-certificates.md §4). An ordinary read of
+// the same status a moment before left a fresh entry, in this process and
+// in the machine's home, and the machine was revoked since: the ordinary
+// read is still served that entry, and the approval signs nothing.
+func TestGuardedApproveReadsItsStatusItselfWithAFreshEntryPresent(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Minute)
+	defer cancel()
+	w := newSeatBindingMembershipWorld(t, ctx)
+	resolver := w.op.stack.TXTResolver()
+	binding, key, _, q, requestID := w.receivedFromSeat(t, "c3d4e5f6-0718-4c9d-8eb0-2a3b4c5d6e7f")
+	file := w.approveEffect(t, binding, key, approveAttempt, requestID, q, true)
+	machine, err := readBoundMachine(w.binding.Issuer, w.binding.Person)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ordinary := func() error {
+		status, err := readSeatStatus(ctx, w.binding.Issuer, machine.self.chain, machine.subject(), resolver, seatStatusOrdinary)
+		if err != nil {
+			return err
+		}
+		_, err = machine.check(w.binding.Issuer, w.binding.Person, status)
+		return err
+	}
+	if err := ordinary(); err != nil {
+		t.Fatalf("the machine before it is revoked: %v", err)
+	}
+	w.revokeMachine(t, ctx)
+	if err := ordinary(); err != nil {
+		t.Fatalf("an ordinary read is no longer served the entry of a moment ago, so this test shows nothing: %v", err)
+	}
+	before := issuanceEntries(t, w.machine.Root)
+	run := w.guardedApprove(t, resolver, w.machine.Root, requestID, file)
+	if run.exit == 0 {
+		t.Fatalf("a revoked machine signed for a seat on an entry read before its revocation: %s", run.stdout)
+	}
+	if after := issuanceEntries(t, w.machine.Root); !reflect.DeepEqual(after, before) {
+		t.Fatalf("the refused approval issued: %v after %v", after, before)
+	}
+}

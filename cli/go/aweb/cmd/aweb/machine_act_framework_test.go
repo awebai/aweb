@@ -843,8 +843,11 @@ func TestHostedStartsShareTheirReadsOfIdentityStatus(t *testing.T) {
 			t.Fatalf("%d starts in %s read identity status %d times, want at most %d that create authority, %d of the team's server and %d others:\n%s",
 				starts, time.Since(began).Round(time.Second), reads, starts*live, starts*server, ordinary, counted(asked.since(t, before)))
 		}
-		if reads < starts*live {
-			t.Fatalf("%d starts read identity status %d times: a decision that creates authority did not read it for itself", starts, reads)
+		// Never fewer: each start's two decisions and its seat's connect
+		// read for themselves, and the first read of all had no entry.
+		if reads < starts*(live+server)+1 {
+			t.Fatalf("%d starts read identity status %d times, want at least %d: a decision that creates authority did not read it for itself:\n%s",
+				starts, reads, starts*(live+server)+1, counted(asked.since(t, before)))
 		}
 	}
 }

@@ -5,5 +5,5 @@ package awid
 func forgetSharedIDStatus() {
 	idStatusShared.mu.Lock()
 	defer idStatusShared.mu.Unlock()
-	idStatusShared.entries, idStatusShared.inflight = nil, nil
+	idStatusShared.entries, idStatusShared.inflight, idStatusShared.ended = nil, nil, nil
 }

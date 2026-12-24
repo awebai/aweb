@@ -273,3 +273,92 @@ func TestStatusClientACommandThatWritesNothingReadsTheDirectoryOnly(t *testing.T
 		t.Fatalf("requests=%d", r)
 	}
 }
+
+// TestStatusClientAMalformedAnswerEndsTheDirectorysEntry: a malformed
+// successful answer removes the entry so that no older tree outlives it
+// (TestStatusClientAMalformedSuccessfulAnswerIsUnavailableAndEndsTheOldTree),
+// and the entry another process left in the directory is that older tree
+// too. A client that leaves its reads removes the file; one that writes
+// nothing leaves the file and takes it no more.
+func TestStatusClientAMalformedAnswerEndsTheDirectorysEntry(t *testing.T) {
+	for name, writesNothing := range map[string]bool{"a client that leaves its reads": false, "a client that writes nothing": true} {
+		t.Run(name, func(t *testing.T) {
+			env := newStatusEnv(t)
+			t.Cleanup(forgetSharedIDStatus)
+			anotherProcess()
+			dir := filepath.Join(t.TempDir(), "id-status")
+			share := statusDirShare(env, dir)
+			env.evidence(env.shared(share))
+			kept := onlyStatusFile(t, dir)
+
+			// Only a read that asks the registry can be answered: a live one.
+			anotherProcess()
+			env.clock.Add(5)
+			env.set(func() { env.rawBody = []byte("[]") })
+			live := share
+			live.Live, live.LeaveNothing = true, writesNothing
+			if e := env.evidence(env.shared(live)); e.AgeSeconds != nil {
+				t.Fatalf("a malformed answer was evidence: age %v", ageOf(e))
+			}
+			env.set(func() { env.rawBody = nil })
+			if _, err := os.Lstat(kept); writesNothing != (err == nil) {
+				t.Fatalf("the directory's entry after the malformed answer: %v", err)
+			}
+
+			// The next ordinary read of this process asks the registry.
+			env.clock.Add(5)
+			ordinary := share
+			ordinary.LeaveNothing = writesNothing
+			if e := env.evidence(env.shared(ordinary)); ageOf(e) != 0.0 {
+				t.Fatalf("the older tree outlived a malformed answer: age %v", ageOf(e))
+			}
+			if r, _ := env.counts(); r != 3 {
+				t.Fatalf("requests=%d", r)
+			}
+			if writesNothing {
+				return
+			}
+			// And so does another process's: the file it would have read
+			// was removed, and the one there now is the read just made.
+			anotherProcess()
+			env.clock.Add(5)
+			if e := env.evidence(env.shared(share)); ageOf(e) != 5.0 {
+				t.Fatalf("another process after the malformed answer: age %v", ageOf(e))
+			}
+		})
+	}
+}
+
+// TestStatusClientAMalformedAnswerLeavesANewerObservation: the tree a
+// malformed answer ends is the one from before its fetch began. What another
+// read fetched after that, in the directory or in this process, is newer
+// than the malformed answer and stays.
+func TestStatusClientAMalformedAnswerLeavesANewerObservation(t *testing.T) {
+	env := newStatusEnv(t)
+	t.Cleanup(forgetSharedIDStatus)
+	anotherProcess()
+	dir := filepath.Join(t.TempDir(), "id-status")
+	share := statusDirShare(env, dir)
+	live := share
+	live.Live = true
+	// A read that began 5 seconds after the one that will be malformed.
+	env.clock.Add(5)
+	env.evidence(env.shared(share))
+	env.clock.Add(-5)
+	env.set(func() { env.rawBody = []byte("[]") })
+	if e := env.evidence(env.shared(live)); e.AgeSeconds != nil {
+		t.Fatalf("a malformed answer was evidence: age %v", ageOf(e))
+	}
+	env.set(func() { env.rawBody = nil })
+	env.clock.Add(10)
+	// In this process, and in another.
+	for _, where := range []string{"this process", "another process"} {
+		if e := env.evidence(env.shared(share)); ageOf(e) != 5.0 {
+			t.Fatalf("%s: the newer observation did not stay: age %v", where, ageOf(e))
+		}
+		anotherProcess()
+	}
+	if r, _ := env.counts(); r != 2 {
+		t.Fatalf("requests=%d", r)
+	}
+}

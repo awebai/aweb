@@ -76,3 +76,8 @@ func (share *IDStatusShare) keepFile(key string, entry *idStatusEntry) {
 	}
 	_ = writeIDStatusFile(share.Dir, idStatusFilePath(share.Dir, key), raw)
 }
+
+// dropFile removes key's entry from the share's directory.
+func (share *IDStatusShare) dropFile(key string) {
+	_ = removeIDStatusFile(share.Dir, idStatusFilePath(share.Dir, key))
+}

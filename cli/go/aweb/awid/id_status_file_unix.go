@@ -72,3 +72,12 @@ func writeIDStatusFile(dir, path string, raw []byte) error {
 	}
 	return atomicfile.Write(path, raw, 0o600)
 }
+
+// removeIDStatusFile removes path from dir, when dir is this OS user's own
+// and private.
+func removeIDStatusFile(dir, path string) error {
+	if err := ownIDStatusDir(dir); err != nil {
+		return err
+	}
+	return os.Remove(path)
+}
