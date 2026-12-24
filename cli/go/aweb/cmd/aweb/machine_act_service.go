@@ -66,12 +66,8 @@ type actService struct {
 }
 
 // readActService is the record of the machine whose home is root, or nil
-// when there is none. It is kept beside the home (standinghome.BesidePath);
-// one an earlier build left in the home is moved there first.
+// when there is none. It is kept beside the home (standinghome.BesidePath).
 func readActService(root string) (*actService, error) {
-	if err := standinghome.MoveBeside(root, standinghome.ActServiceFile, func(data []byte) bool { return actServiceRecord(data) != nil }); err != nil {
-		return nil, err
-	}
 	path := standinghome.BesidePath(root, standinghome.ActServiceFile)
 	data, err := os.ReadFile(path)
 	if errors.Is(err, fs.ErrNotExist) {
