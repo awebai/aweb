@@ -21,6 +21,7 @@ from aweb.messaging.refusals import (
     RecipientIdentityBindingError,
     MailConversationExists,
     RecipientAddressNotFound,
+    PersonGrantSendsNoChat,
     PersonSignatureRequired,
     SelfSendRefused,
 )

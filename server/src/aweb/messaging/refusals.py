@@ -29,6 +29,7 @@ class DeliveryRefusalCode(StrEnum):
     REQUEST_INVALID = "request_invalid"
     SELF_SEND = "self_send"
     PERSON_SIGNATURE_REQUIRED = "person_signature_required"
+    PERSON_GRANT_NO_CHAT = "person_grant_no_chat"
 
 
 CONTACT_REBIND_ACTION = "This address now belongs to a different identity. Check the contact and explicitly bind it again before sending."
@@ -106,6 +107,25 @@ class PersonSignatureRequired(DeliveryRefusal):
                 "own home."
             ),
             code=DeliveryRefusalCode.PERSON_SIGNATURE_REQUIRED,
+        )
+
+
+class PersonGrantSendsNoChat(DeliveryRefusal):
+    """A chat send under a person's grant: chat is between agents.
+
+    docs/identity.md, "The server's rule for a person's grant".
+    """
+
+    code: DeliveryRefusalCode
+
+    def __init__(self) -> None:
+        super().__init__(
+            status_code=HTTPStatus.FORBIDDEN,
+            detail=(
+                "A person's session grant sends no chat: chat is between agents. "
+                "Send a mail that the person's own key signed."
+            ),
+            code=DeliveryRefusalCode.PERSON_GRANT_NO_CHAT,
         )
 
 

@@ -1108,14 +1108,17 @@ differs is who mints and what the grant may post.
   `mail.send`.
 - **The server's rule for a person's grant.** Under a grant whose subject is a
   verified person, the server refuses a mail that does not carry a signature
-  under that person's current key, and refuses a draft. So a session key can
-  post only what the person's key signed, and can put nothing else in the
-  person's name. The rule covers every person's grant, in either custody. A
+  under that person's current key, and refuses a draft and every chat send,
+  whatever the grant's scopes: chat is between agents
+  ([mail and chat](mail-and-chat.md#chat-decisions-that-block-someone-now)). So a
+  session key can post only mail that the person's key signed, and can send
+  nothing else in the person's name. The rule covers every person's grant, in either custody. A
   person with their own key who mints a grant with `mail.send` and sends from
   the grant home is therefore refused unless their mail is signed through
   their resident custody (above); without it they send from their own home.
   A mail with no signature is refused with `403` and `reason`
-  `person_signature_required`, and a draft with `403` and `detail.code`
+  `person_signature_required`, a chat send with `403` and `reason`
+  `person_grant_no_chat`, and a draft with `403` and `detail.code`
   `person_grant_no_drafts`.
 - **The rule comes first.** A server announces that it enforces the rule in
   its messaging capabilities (`GET /v1/messaging/capabilities`):

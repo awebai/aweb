@@ -14,6 +14,7 @@ import pytest
 from awid.identity_observation import IdentityKind
 from awid.signing import canonical_payload, sign_message
 from messaging_actor_support import admit_privacy_actor
+from test_coordination_state_http import request_as
 from test_dashboard_privacy import TEAM
 from test_events_http import privacy_app
 from test_identity_grants import _grant_headers
@@ -120,13 +121,26 @@ async def test_a_persons_grant_posts_only_what_the_persons_key_signed(privacy_ap
     assert await _stored(env, "more") == []
 
 
-def _custody_mail(person, route, message_id, **said):
+def _team_auth(actor, alias, *, did_aw=None):
+    return MessagingAuth(
+        did_key=actor.did,
+        did_aw=did_aw,
+        address=None,
+        team_id=TEAM,
+        alias=alias,
+        agent_id=str(actor.id),
+        verified_team_id=TEAM,
+    )
+
+
+def _custody_mail(auth, signing_key, route, **said):
     """What custody signs, from the route and the recorded act alone."""
+    message_id = str(uuid4())
     timestamp = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
     fields = mail_fields(
         sender=route.sender,
-        sender_did_key=person.did,
-        sender_did_aw=person.stable_id,
+        sender_did_key=auth.did_key,
+        sender_did_aw=auth.did_aw,
         to=route.to,
         to_did=route.to_did,
         to_stable_id=route.to_stable_id,
@@ -143,54 +157,84 @@ def _custody_mail(person, route, message_id, **said):
         "message_id": message_id,
         "conversation_id": fields["conversation_id"],
         "timestamp": timestamp,
-        "from_did": person.did,
-        "signature": sign_message(person.sk, signed_payload),
+        "from_did": auth.did_key,
+        "signature": sign_message(signing_key, signed_payload),
         "signed_payload": signed_payload.decode(),
     }
 
 
 @pytest.mark.asyncio
-async def test_custody_builds_a_persons_mail_and_act_from_the_record(privacy_app):
+async def test_a_held_persons_acts_from_the_record_move_the_thread(privacy_app):
     env = privacy_app
-    person = await admit_privacy_actor(env, "bob", kind=IdentityKind.HUMAN)
-    grant = await _mint(env, person, ["mail.read", "mail.send"])
-    sender = MessagingAuth(
-        did_key=person.did,
-        did_aw=person.stable_id,
-        address=None,
-        team_id=TEAM,
-        alias="bob",
-        agent_id=str(person.id),
-        verified_team_id=TEAM,
-    )
+    bob = await admit_privacy_actor(env, "bob", kind=IdentityKind.HUMAN)
+    grant = await _mint(env, bob, ["mail.read", "mail.send"])
+    person = _team_auth(bob, "bob", did_aw=bob.stable_id)
+    # An agent under a machine: its did:key is its only identity.
+    alice = env.actors["alice"]
+    agent = _team_auth(alice, "alice")
     runtime = messaging_runtime(env.app.state)
 
-    first = await resolve_mail_route(
-        env.infra, sender, runtime, source="test", to="alice"
-    )
-    mail = _custody_mail(person, first, str(uuid4()), body="Which one?")
-    sent = await _under_grant(
-        env, grant, "POST", "/v1/messages", {"to_alias": "alice", **mail}
-    )
-    assert sent.status_code == 200, sent.text
-    assert sent.json()["conversation_id"] == first.conversation_id
+    async def route(auth, **to):
+        return await resolve_mail_route(env.infra, auth, runtime, source="test", **to)
 
-    # The act goes to the other participant of the conversation, and the
-    # stored mail carries it as signed.
-    thread = await resolve_mail_route(
-        env.infra, sender, runtime, source="test", conversation_id=first.conversation_id
+    async def person_sends(mail, **to):
+        sent = await _under_grant(env, grant, "POST", "/v1/messages", {**to, **mail})
+        assert sent.status_code == 200, sent.text
+        return mail["message_id"]
+
+    async def thread_state(conversation_id):
+        row = await env.db.fetch_one(
+            "SELECT state_answer_message_id, state_resolve_message_id"
+            " FROM {{tables.conversations}} WHERE conversation_id = $1::uuid",
+            conversation_id,
+        )
+        return tuple(value and str(value) for value in row.values())
+
+    first = await route(person, to="alice")
+    thread = {"conversation_id": first.conversation_id}
+    await person_sends(
+        _custody_mail(person, bob.sk, first, body="Pick a colour."), to_alias="alice"
     )
-    act = _custody_mail(person, thread, str(uuid4()), thread_act={"act": "resolve"})
-    sent = await _under_grant(env, grant, "POST", "/v1/messages", act)
-    assert sent.status_code == 200, sent.text
-    stored = await env.db.fetch_one(
-        "SELECT body, signed_payload, signature FROM {{tables.messages}}"
-        " WHERE message_id = $1::uuid",
-        act["message_id"],
+
+    async def person_acts(act):
+        return await person_sends(
+            _custody_mail(person, bob.sk, await route(person, **thread), thread_act=act)
+        )
+
+    async def agent_asks():
+        ask = _custody_mail(
+            agent,
+            alice.sk,
+            await route(agent, **thread),
+            body="Which one?",
+            thread_act={"act": "ask", "v": 2, "choices": ["Red", "Blue"]},
+        )
+        asked = await request_as(
+            env, alias="alice", method="POST", path="/v1/messages", payload=ask
+        )
+        assert asked.status_code == 200, asked.text
+        return ask["message_id"]
+
+    async def state():
+        return await thread_state(first.conversation_id)
+
+    # Before any question, and over an open one, a resolve counts only when the
+    # mail names the other party as its recipient.
+    resolve = await person_acts({"act": "resolve"})
+    assert await state() == (None, resolve)
+    await person_acts({"act": "reopen"})
+    await agent_asks()
+    assert await state() == (None, None)
+    dropped = await person_acts({"act": "resolve"})
+    assert await state() == (dropped, dropped)
+    await person_acts({"act": "reopen"})
+
+    question = await agent_asks()
+    assert await state() == (None, None)
+    answer = await person_acts(
+        {"act": "answer", "question": question, "choice": 2, "text": "Blue"}
     )
-    assert stored["body"] == "Resolved."
-    assert stored["signature"] == act["signature"]
-    assert json.loads(stored["signed_payload"])["thread_act"] == {"act": "resolve"}
+    assert await state() == (answer, None)
 
 
 def _draft(mail):
@@ -217,6 +261,45 @@ async def test_a_persons_grant_sends_no_draft(privacy_app):
     refused = await _under_grant(env, grant, "POST", path, draft)
     assert refused.status_code == 403, refused.text
     assert refused.json()["detail"]["code"] == "person_grant_no_drafts"
+
+
+@pytest.mark.asyncio
+async def test_a_persons_grant_sends_no_chat(privacy_app):
+    env = privacy_app
+    member = await admit_privacy_actor(env, "bob", kind=IdentityKind.AGENT)
+    grant = await _mint(env, member, ["chat.read", "chat.send"])
+    opening = {"to_aliases": ["alice"], "message": "hello"}
+    # An agent's grant opens a session, as before.
+    opened = await _under_grant(env, grant, "POST", "/v1/chat/sessions", opening)
+    assert opened.status_code == 200, opened.text
+    session = f"/v1/chat/sessions/{opened.json()['session_id']}"
+
+    # The same member as a person: the server's verified record says so.
+    await env.db.execute(
+        "UPDATE {{tables.agents}} SET agent_type = 'human',"
+        " human_verified_key = did_key WHERE agent_id = $1",
+        member.id,
+    )
+    for path, message in (
+        ("/v1/chat/sessions", opening),
+        (f"{session}/messages", {"body": "more"}),
+        (f"{session}/messages", {"body": "wait", "hang_on": True}),
+    ):
+        refused = await _under_grant(env, grant, "POST", path, message)
+        assert refused.status_code == 403, refused.text
+        assert refused.json()["reason"] == "person_grant_no_chat"
+    stored = await env.db.fetch_all("SELECT body FROM {{tables.chat_messages}}")
+    assert [row["body"] for row in stored] == ["hello"]
+
+    # Reading one's chats sends nothing.
+    read = await _under_grant(
+        env,
+        grant,
+        "POST",
+        f"{session}/read",
+        {"up_to_message_id": opened.json()["message_id"]},
+    )
+    assert read.status_code == 200, read.text
 
 
 @pytest.mark.asyncio

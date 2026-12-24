@@ -2,9 +2,9 @@
 
 docs/identity.md, "For a person whose key the service holds": under a grant
 whose subject is a verified person, the server refuses a mail that does not
-carry a signature under that person's current key, and refuses a draft. So a
-session key can put nothing in the person's name that their own key did not
-sign. The rule covers every person's grant, in either custody.
+carry a signature under that person's current key, and refuses a draft and every
+chat send. So a session key can put nothing in the person's name that their own
+key did not sign. The rule covers every person's grant, in either custody.
 """
 
 from __future__ import annotations

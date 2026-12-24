@@ -119,13 +119,15 @@ async def resolve_mail_route(
             selector=selector,
             target=target,
         )
-    # A reply on a stored local route signs the participant's stable identity
-    # and no current key.
+    # A reply on a stored local route signs the identity the thread names: the
+    # stable one with no current key, or the did:key of a participant that has
+    # no other. A thread counts an act only when it names its recipient.
+    stable = did.startswith("did:aw:")
     return MailRoute(
         sender=own_name,
         to="",
-        to_did="",
-        to_stable_id=did if did.startswith("did:aw:") else "",
+        to_did="" if stable else did,
+        to_stable_id=did if stable else "",
         conversation_id=conversation_id,
         sent_to=sent_to,
         recipient=await recipient_for_conversation_participant(db, participant),
