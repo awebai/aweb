@@ -360,7 +360,8 @@ const replies = (r) => r.client.filter((c) => c.args[1] === "reply").map((c) => 
 
 // `dir`: a run of an earlier bridge whose home this one starts in, as a stop and a start of the
 // same agent do; its records are cleared, its home is kept. `stopAfterMs`: the bridge is told to
-// stop (SIGTERM) after that time, as `aweb stop` and a refresh do. `own`: a turn of Claude's own
+// stop (SIGTERM) after that time, as `aweb stop` and a refresh do, or with `stopWhen` as soon as its
+// terminal shows that (`stopAfterMs` is then the longest wait). `own`: a turn of Claude's own
 // at its start (the stand-in's own.json). `awakeningsAfterMs`: the channel hands the awakenings
 // over after that time, and `later` after `laterAfterMs`, or with `laterWhen` as soon as the
 // bridge's terminal shows it. `shows`: the answers of the client's `mail show`, in order.
@@ -369,7 +370,7 @@ const replies = (r) => r.client.filter((c) => c.args[1] === "reply").map((c) => 
 // a message that it reads again (the stand-in's again.json). `killWhen`: the bridge runs as a
 // program of its own, and is killed (SIGKILL) as soon as the home and the stand-ins' records say so
 // (`{ dir, home }`), as a machine that ends or the kernel's OOM killer does.
-async function bridge(t, { turns, awakenings = [], prompt = "", files = [], typed = "", env: more = {}, receivedWaitMs = undefined, dir: earlier = null, stopAfterMs = 0, ackRetryMs = undefined, askRetryMs = undefined, own = null, awakeningsAfterMs = 0, later = [], laterAfterMs = 0, laterWhen = null, shows = null, workingEveryMs = undefined, clientTimeoutMs = undefined, again = null, killWhen = null, launchArgs = ["--model", "opus"] }) {
+async function bridge(t, { turns, awakenings = [], prompt = "", files = [], typed = "", env: more = {}, receivedWaitMs = undefined, dir: earlier = null, stopAfterMs = 0, stopWhen = null, ackRetryMs = undefined, askRetryMs = undefined, own = null, awakeningsAfterMs = 0, later = [], laterAfterMs = 0, laterWhen = null, shows = null, workingEveryMs = undefined, clientTimeoutMs = undefined, again = null, killWhen = null, launchArgs = ["--model", "opus"] }) {
   const dir = earlier ?? realpathSync(mkdtempSync(join(tmpdir(), "stream-bridge-")));
   if (!earlier) t.after(() => rmSync(dir, { recursive: true, force: true }));
   const home = join(dir, "home"), bin = join(dir, "bin");
@@ -389,8 +390,13 @@ async function bridge(t, { turns, awakenings = [], prompt = "", files = [], type
   writeFileSync(join(dir, "later-after"), String(laterAfterMs));
   if (laterWhen) writeFileSync(join(dir, "later-when"), "");
   const stdin = new PassThrough(), stdout = new PassThrough(), stderr = new PassThrough();
-  let shown = "";
-  const onShown = (chunk) => { shown += chunk; if (laterWhen?.test(shown)) writeFileSync(join(dir, "later-now"), ""); };
+  const signals = new EventEmitter();
+  let shown = "", stopped = false;
+  const onShown = (chunk) => {
+    shown += chunk;
+    if (laterWhen?.test(shown)) writeFileSync(join(dir, "later-now"), "");
+    if (!stopped && stopWhen?.test(shown)) { stopped = true; setImmediate(() => signals.emit("SIGTERM")); }
+  };
   stdout.on("data", onShown);
   stderr.on("data", onShown);
   if (typed) stdin.write(typed);
@@ -399,7 +405,6 @@ async function bridge(t, { turns, awakenings = [], prompt = "", files = [], type
   let status = null;
   if (killWhen) await killedBridge({ argv, env, dir, home, stdout, stderr, killWhen });
   else {
-    const signals = new EventEmitter();
     const stop = stopAfterMs ? setTimeout(() => signals.emit("SIGTERM"), stopAfterMs) : null;
     status = await runBridge({ argv, env, cwd: home, io: { stdin, stdout, stderr }, signals, receivedWaitMs, ackRetryMs, askRetryMs, workingEveryMs, clientTimeoutMs });
     if (stop) clearTimeout(stop);
@@ -1397,7 +1402,7 @@ test("a mail that the channel hands over again while it waits is one turn", asyn
 // A service can answer 503 `database_unavailable` for some minutes. A mail
 // that is not marked read stays "Not picked up yet" for its sender, though the agent has it.
 test("marking a mail read is tried again when the service fails, and across a stop", async (t) => {
-  const once = await bridge(t, { awakenings: [mail()], turns: [[START, { wait: 400 }, text(0, "Yes.")]], files: ["fail-ack-once"], ackRetryMs: [50] });
+  const once = await bridge(t, { awakenings: [mail()], turns: [[START, { ran: "ack", times: 2 }, text(0, "Yes.")]], files: ["fail-ack-once"], ackRetryMs: [50] });
   assert.deepEqual(acts(once), [`ack ${MAIL}`, `ack ${MAIL}`, `reply ${MAIL}`], once.shown);
   assert.equal(once.given.length, 1);
 
@@ -1550,8 +1555,8 @@ test("a turn on a mail of the person that ends in an error sends no quiet line a
 });
 
 test("the quiet line is sent again when the service fails", async (t) => {
-  // A second scripted turn that no message starts keeps Claude running after the first: the bridge stops by time.
-  const r = await bridge(t, { awakenings: [mail(FROM_PERSON, "Ok.")], turns: [[START, text(0, "[no reply]")], []], files: ["fail-reply-once"], ackRetryMs: [50], stopAfterMs: 1500 });
+  // A second scripted turn that no message starts keeps Claude running after the first: the bridge is stopped when the line went.
+  const r = await bridge(t, { awakenings: [mail(FROM_PERSON, "Ok.")], turns: [[START, text(0, "[no reply]")], []], files: ["fail-reply-once"], ackRetryMs: [50], stopWhen: /the read line went to/, stopAfterMs: 20_000 });
   assert.deepEqual(replies(r), [[MAIL, "state: read\n"], [MAIL, "state: read\n"]], r.shown);
   const ids = r.client.filter((c) => c.args[1] === "reply").map((c) => c.args[c.args.indexOf("--message-id") + 1]);
   assert.match(ids[0], UUID_RE);
@@ -1621,7 +1626,7 @@ test("a bridge that stops gives Claude nothing more: a mail that waits stays in 
 test("one time: a mail that Claude read and did not take before a stop is given again; a mail it took is not", async (t) => {
   // Claude is in a turn of its own that the bridge does not know of yet when the mail is given, and
   // it is stopped before it takes the mail.
-  const stopped = await bridge(t, { own: { initAfter: 300, steps: [START, { wait: 5000 }, text(0, "Still mine.")] }, awakenings: [mail()], turns: [[START, text(0, "Lost?")]], stopAfterMs: 800 });
+  const stopped = await bridge(t, { own: { initAfterRead: true, steps: [START, text(0, "Still mine.\n"), { wait: 60_000 }] }, awakenings: [mail()], turns: [[START, text(0, "Lost?")]], stopWhen: /Still mine/, stopAfterMs: 20_000 });
   assert.equal(stopped.given.length, 1, "Claude read the mail");
   assert.deepEqual(acts(stopped), [], "it is not marked read: Claude did not take it");
   assert.match(stopped.shown, new RegExp(`Claude did not take the mail ${MAIL}: the next start gives it again`));
