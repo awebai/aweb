@@ -243,13 +243,22 @@ type personEvents struct {
 	// so a second process on it would skip what the first one read.
 	noCursor bool
 	cursor   eventBookmark
+	// client, when set, gives each stream's client in place of the person's
+	// own custody: a grant seat that reads for the person (mailSync.client).
+	client func(context.Context) (messaging, error)
 }
 
 func (s *personEvents) open(ctx context.Context) (*awid.AgentEventStream, func(), error) {
 	if os.Getppid() != s.startedBy {
 		return nil, nil, errEventsOver
 	}
-	m, err := personMessaging(ctx, s.person, s.team, s.operation)
+	open := s.client
+	if open == nil {
+		open = func(ctx context.Context) (messaging, error) {
+			return personMessaging(ctx, s.person, s.team, s.operation)
+		}
+	}
+	m, err := open(ctx)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -259,8 +268,11 @@ func (s *personEvents) open(ctx context.Context) (*awid.AgentEventStream, func()
 			return nil, nil, err
 		}
 	}
-	m.person.told = s.opened
-	asks := m.person.release == nil
+	asks := false
+	if m.person != nil {
+		m.person.told = s.opened
+		asks = m.person.release == nil
+	}
 	var stream *awid.AgentEventStream
 	var closeStream func()
 	if s.noCursor {

@@ -7,6 +7,7 @@ import (
 	"time"
 
 	aweb "github.com/awebai/aw/aweb"
+	"github.com/awebai/aw/aweb/awconfig"
 	"github.com/awebai/aw/aweb/awid"
 	"github.com/awebai/aw/aweb/internal/standinghome"
 )
@@ -26,23 +27,47 @@ func teamOrSeatClient(ctx context.Context, home standinghome.Home, team string, 
 // binding mint verified (standinghome.LoadGrantSeat); senders are verified
 // as the resident verifies them, at that pinned registry.
 func grantSeatClient(ctx context.Context, home standinghome.Home, team string) (*aweb.Client, standinghome.Service, error) {
+	c, seat, err := grantSeat(ctx, home, team)
+	return c, seat.Service, err
+}
+
+// grantSeat is grantSeatClient with the seat it was built from.
+func grantSeat(ctx context.Context, home standinghome.Home, team string) (*aweb.Client, standinghome.GrantSeat, error) {
 	seat, err := standinghome.LoadGrantSeat(home, team)
 	if err != nil {
-		return nil, standinghome.Service{}, err
+		return nil, standinghome.GrantSeat{}, err
 	}
+	c, err := seatClientOf(ctx, seat)
+	return c, seat, err
+}
+
+// seatOfPerson reports whether the seat's grant is a person's: the seat then
+// reads as that person.
+func seatOfPerson(seat standinghome.GrantSeat) bool {
+	return strings.TrimSpace(seat.Grant.Subject.Kind) == awconfig.GrantSubjectHuman
+}
+
+// seatSigns reports whether the seat can sign mail as its subject: only
+// through its resident's custody, when the grant names its socket.
+func seatSigns(seat standinghome.GrantSeat) bool {
+	return strings.TrimSpace(seat.Grant.Custody.SocketPath) != ""
+}
+
+// seatClientOf is the grant client of a loaded seat.
+func seatClientOf(ctx context.Context, seat standinghome.GrantSeat) (*aweb.Client, error) {
 	grant := seat.Grant
 	if err := checkGrantExpiry(grant.ExpiresAt, time.Now()); err != nil {
 		// The check's error is its code (grant_expired or
 		// grant_freshness_unavailable), which --json reports as the code.
-		return nil, standinghome.Service{}, withErrorCode(err.Error(), fmt.Errorf("identity grant %s: %w (expires_at=%s)", grant.GrantID, err, grant.ExpiresAt))
+		return nil, withErrorCode(err.Error(), fmt.Errorf("identity grant %s: %w (expires_at=%s)", grant.GrantID, err, grant.ExpiresAt))
 	}
 	pins, pinPath, err := loadTrustPins()
 	if err != nil {
-		return nil, standinghome.Service{}, err
+		return nil, err
 	}
 	c, err := aweb.NewWithGrant(seat.Service.Base, seat.SessionKey, strings.TrimSpace(grant.GrantID))
 	if err != nil {
-		return nil, standinghome.Service{}, err
+		return nil, err
 	}
 	subject := grant.Subject
 	stableID, address := strings.TrimSpace(subject.DIDAW), strings.TrimSpace(subject.Address)
@@ -55,10 +80,10 @@ func grantSeatClient(ctx context.Context, home standinghome.Home, team string) (
 			defer cancel()
 			ops, err := custody.Ops(probe)
 			if err != nil {
-				return nil, standinghome.Service{}, fmt.Errorf("never-grant custody status: %w", err)
+				return nil, fmt.Errorf("never-grant custody status: %w", err)
 			}
 			if err := requireNeverGrantCustody(ops); err != nil {
-				return nil, standinghome.Service{}, err
+				return nil, err
 			}
 		}
 		c.SetPlainMessageSigner(custody)
@@ -71,9 +96,9 @@ func grantSeatClient(ctx context.Context, home standinghome.Home, team string) (
 	}
 	c.SetRequireRecipientBindingForDirectAddresses(stableID != "")
 	if err := configureSenderResolution(c, pins, pinPath, seat.Service, address); err != nil {
-		return nil, standinghome.Service{}, err
+		return nil, err
 	}
-	return c, seat.Service, nil
+	return c, nil
 }
 
 // checkGrantExpiry is aw's (cli/go/cmd/aw/id_grant.go:76-89): never is an

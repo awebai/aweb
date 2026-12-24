@@ -19,7 +19,14 @@ type GrantSubject struct {
 	DIDKey  string `yaml:"did_key,omitempty"`
 	Address string `yaml:"address,omitempty"`
 	Alias   string `yaml:"alias,omitempty"`
+	// Kind is "human" when the grant's subject is a person: the seat then
+	// reads as that person (docs/identity.md, "A grant held by a service").
+	// Empty for an agent.
+	Kind string `yaml:"kind,omitempty"`
 }
+
+// GrantSubjectHuman is the Kind of a grant whose subject is a person.
+const GrantSubjectHuman = "human"
 
 // GrantHome is the grant.yaml state of a self-contained grant home: a scoped,
 // expiring, revocable session credential derived from a durable identity. A

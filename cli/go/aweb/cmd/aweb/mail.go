@@ -296,11 +296,14 @@ func buildMessagingClient(ctx context.Context, cmd *cobra.Command, use keyUse, b
 	if home.State == standinghome.StateGrantSeat {
 		// A seat holds no keyring: it would encrypt and decrypt through its
 		// resident's custody, never with keys of its own.
-		c, service, err := grantSeatClient(ctx, home, selectedTeam(cmd))
+		c, seat, err := grantSeat(ctx, home, selectedTeam(cmd))
 		if err != nil {
 			return messaging{}, err
 		}
-		return messaging{Client: c, Service: service, Home: home, parentStatus: &parentStatus{}}, nil
+		if err := personSeatSends(cmd, seat); err != nil {
+			return messaging{}, err
+		}
+		return seatMessaging(c, seat, home), nil
 	}
 	var keys *standinghome.EncryptionKey
 	keyring := false
@@ -325,6 +328,30 @@ func buildMessagingClient(ctx context.Context, cmd *cobra.Command, use keyUse, b
 	return m, nil
 }
 
+// seatMessaging is the messaging client of a grant seat.
+func seatMessaging(c *aweb.Client, seat standinghome.GrantSeat, home standinghome.Home) messaging {
+	return messaging{Client: c, Service: seat.Service, Home: home, seatPerson: seatOfPerson(seat), seatSigns: seatSigns(seat), parentStatus: &parentStatus{}}
+}
+
+// codeSendNeedsOwnClient is the reason of a send that a person's reading seat
+// refuses: the seat holds no key of the person, so nothing is sent, and the
+// person sends from their own client (docs/mail-and-chat.md, "The same copy
+// from a service").
+const codeSendNeedsOwnClient = "send_needs_own_client"
+
+// personSeatSends refuses a command that sends mail from a person's seat that
+// cannot sign as the person. Nothing was read or sent.
+func personSeatSends(cmd *cobra.Command, seat standinghome.GrantSeat) error {
+	if !seatOfPerson(seat) || seatSigns(seat) {
+		return nil
+	}
+	switch cmd.Name() {
+	case "send", "reply", "ask", "answer", "answered", "withdraw", "resolve", "reopen", "state", "draft":
+		return refuse(codeSendNeedsOwnClient, "this seat reads for %s and holds no key of theirs, so nothing was sent; send from your own client", strings.TrimSpace(seat.Grant.Subject.DIDAW))
+	}
+	return nil
+}
+
 // messaging is a team client with the home's keys set, the keys, nil when the
 // home has none or the command reads none, and the checked service binding
 // the client was built for. For a person (newPersonMessaging) there is no
@@ -338,6 +365,11 @@ type messaging struct {
 	person      *humanSigningSession
 	standing    *teamStandingSource
 	personCache *personIDCache
+	// seatPerson: the client is a grant seat whose subject is a person, so
+	// the reader of a thread is that person (seatOfPerson).
+	seatPerson bool
+	// seatSigns: that seat signs mail through its resident's custody.
+	seatSigns bool
 	// parentStatus is the status evidence of this command's parent checks.
 	parentStatus *parentStatus
 }
