@@ -448,16 +448,27 @@ The context a tool may be called from is part of its declaration:
 - **hook** — hook targets. A registration's `tool` must declare exactly
   `["hook"]`.
 
-At call time, a request's caller context comes from who the caller is: a
-request whose verified certificate names a `did:aw` that is a registered human
-ID at the registry ([AWID](awid-sot.md#addresses), `kind = human`) calls in
-the `surface` context; every other request calls as an `agent`. A person and
+At call time the app refuses in one direction only: a tool that declares
+`surface` and not `agent` is refused to any caller that is not a verified
+person (`tool_context_denied`). A person may call `surface` and `agent`
+tools; an agent may call `agent` tools. An `agent` tool therefore needs no
+registry read.
+
+A caller is a verified person when the ID status read and chain verification
+give a verified human kind for the certificate's `member_did_aw` and its
+current `did:key` (`awid.identity_observation.observe_identity_kind`, through
+the [cached status client](awid-sot.md#cached-status-client)). A person and
 their agents have separate IDs and keys, so the ID's kind is what tells a
-person at a page from an agent. A registry that cannot be asked refuses the
-`surface` call; it is never read as an agent. The check only refuses: passing
-it grants nothing, and the call still faces the app's grants, roles and
-policy. Who holds the person's key is not part of the context; an app that
-needs it reads `identity_custody` from the address the certificate names.
+person at a page from an agent. Unknown, unregistered or invalid is not a
+person. Evidence that cannot be obtained refuses the surface-only call with
+`authority_unavailable`; it is never read as an agent or as a person. The
+check only refuses: passing it grants nothing, and the call still faces the
+app's grants, roles and policy. Who holds the person's key is not part of the
+check; an app that needs it reads `identity_custody` from the address the
+certificate names.
+
+A client run by a person as themselves lists and sends `agent` and `surface`
+tools; run as an agent it lists and sends `agent` tools only, as above.
 
 ### Surfaces and answers
 
@@ -509,8 +520,8 @@ does not recognise an answer-kind action, so it is not the guarantee. The
 naapp runtime applies it to JSON bodies; a `raw` body is opaque bytes.
 
 The naapp runtime also enforces invocation contexts at call time: a request
-calls as an agent unless its verified certificate names a registered human
-ID, which makes it a surface caller. A tool outside the
+is refused a surface-only tool unless its caller is a verified person
+("Tool invocation contexts"). A tool outside the
 caller's context is refused (`tool_context_denied`). No team-auth request
 calls in the `hook` context.
 

@@ -480,12 +480,15 @@ returns partial evidence:
 
 1. **Team-auth v2** verifies the confirm request and yields the member's
    certificate.
-2. **A person.** The certificate's `member_did_aw` is a registered human ID
-   at the registry, current and not revoked. A human ID means one natural
-   person, and its issuer vouches for that ([id-certificates.md](id-certificates.md),
-   "What the tree proves"). A person and their agents have separate IDs, so
-   this is what tells a person at the surface from an agent. Any other
-   caller fails. A registry failure is `authority_unavailable`.
+2. **A person.** The ID status read and chain verification give a verified
+   human kind for the certificate's `member_did_aw` and its current `did:key`
+   (`awid.identity_observation.observe_identity_kind`, through the
+   [cached status client](awid-sot.md#cached-status-client)). A human ID
+   means one natural person, and its issuer vouches for that
+   ([id-certificates.md](id-certificates.md), "What the tree proves"). A
+   person and their agents have separate IDs, so this is what tells a person
+   at the surface from an agent. Unknown, unregistered or invalid fails.
+   Evidence that cannot be obtained is `authority_unavailable`.
 3. **Stable subject.** The certificate carries `member_did_aw`. A member
    without one cannot give a `member_session` approval, because a `did:key`
    rotation would orphan pending approvals.
