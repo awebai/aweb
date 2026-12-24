@@ -92,8 +92,10 @@ func TestEncryptedDisplayBinding(t *testing.T) {
 						t.Fatalf("authenticated projection lost: %+v", got)
 					}
 				} else {
-					if got.VerificationStatus != Failed || got.Body != raw.Body || got.FromDID != raw.FromDID || got.ToDID != raw.ToDID {
-						t.Fatalf("mismatch must fail and preserve raw display: %+v", got)
+					// The text beside an envelope that is not this row's is the
+					// service's: neither is shown.
+					if got.VerificationStatus != Failed || got.Subject != "" || got.Body != "" || got.Encrypted != nil || got.FromDID != raw.FromDID || got.ToDID != raw.ToDID {
+						t.Fatalf("mismatch must fail with neither text nor envelope: %+v", got)
 					}
 				}
 			})

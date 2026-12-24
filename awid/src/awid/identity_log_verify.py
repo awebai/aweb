@@ -43,6 +43,18 @@ class VerifiedIdentityLog:
     contains_checkpoint: bool
 
 
+class IdentityLogEntryError(ValueError):
+    """The entry is not one its identity's DID log may hold."""
+
+
+class MalformedLogEntryError(IdentityLogEntryError):
+    """A field is not spelled as the log's grammar requires."""
+
+
+class LogEntrySignatureError(IdentityLogEntryError):
+    """The signature does not verify under ``authorized_by``."""
+
+
 def _invalid(
     *, did_aw: str | None = None, seq: int | None = None
 ) -> FederationAuthorityError:
@@ -59,138 +71,158 @@ def _require_sequence(value: object, *, did_aw: str | None = None) -> int:
     return value
 
 
-def _require_text(
-    entry: Mapping[str, object], name: str, *, did_aw: str, seq: int
-) -> str:
+def _entry_text(entry: Mapping[str, object], name: str) -> str:
     value = entry.get(name)
     if not isinstance(value, str) or not value or value != value.strip():
-        raise _invalid(did_aw=did_aw, seq=seq)
+        raise MalformedLogEntryError(
+            f"{name} must be non-empty text without surrounding whitespace"
+        )
     return value
 
 
-def _require_hash(value: object, *, did_aw: str, seq: int) -> str:
+def _entry_hash_text(value: object, name: str) -> str:
     if not isinstance(value, str) or not _HEX_256.fullmatch(value):
-        raise _invalid(did_aw=did_aw, seq=seq)
+        raise MalformedLogEntryError(f"{name} must be 64 lowercase hex characters")
     return value
 
 
-def _verify_signature(
-    *, did_key: str, payload: bytes, signature: object, did_aw: str, seq: int
-) -> None:
-    if not isinstance(signature, str) or not signature or "=" in signature:
-        raise _invalid(did_aw=did_aw, seq=seq)
+def _entry_timestamp(entry: Mapping[str, object]) -> str:
+    timestamp = _entry_text(entry, "timestamp")
     try:
+        if not _TIMESTAMP.fullmatch(timestamp):
+            raise ValueError
+        datetime.fromisoformat(timestamp.replace("Z", "+00:00"))
+    except ValueError as exc:
+        raise MalformedLogEntryError(
+            "timestamp must be RFC 3339 with second precision and Z or an offset"
+        ) from exc
+    return timestamp
+
+
+def _entry_signature(entry: Mapping[str, object]) -> str:
+    signature = entry.get("signature")
+    try:
+        if not isinstance(signature, str):
+            raise ValueError
         decoded = decode_base64(signature, profile=Base64Profile.UNPADDED_STANDARD)
+        if len(decoded) != 64:
+            raise ValueError
     except (binascii.Error, ValueError) as exc:
-        raise _invalid(did_aw=did_aw, seq=seq) from exc
-    if len(decoded) != 64:
-        raise _invalid(did_aw=did_aw, seq=seq)
+        raise MalformedLogEntryError(
+            "signature must be 64 bytes in unpadded standard base64"
+        ) from exc
+    return signature
+
+
+def verify_log_entry(
+    *,
+    did_aw: str,
+    entry: Mapping[str, object],
+    previous: IdentityCheckpoint | None = None,
+) -> VerifiedIdentityLog:
+    """Check one signed DID-log entry: its grammar, its signature, its content.
+
+    The registry stores no entry this refuses, and every verifier of a log
+    applies it, so a stored log stays verifiable. ``previous`` is the entry
+    before this one; without it a rotation is checked only within itself and
+    does not show that it extends the identity's log.
+    """
+    seq = entry.get("seq")
+    if type(seq) is not int or seq < 1 or seq > MAX_SAFE_SEQUENCE:
+        raise MalformedLogEntryError("seq must be a positive integer")
+    operation = _entry_text(entry, "operation")
+    new_did_key = _entry_text(entry, "new_did_key")
+    authorized_by = _entry_text(entry, "authorized_by")
+    timestamp = _entry_timestamp(entry)
+    state_hash = _entry_hash_text(entry.get("state_hash"), "state_hash")
+    previous_key = entry.get("previous_did_key")
+    if previous_key is not None:
+        previous_key = _entry_text(entry, "previous_did_key")
+    previous_hash = entry.get("prev_entry_hash")
+    if previous_hash is not None:
+        previous_hash = _entry_hash_text(previous_hash, "prev_entry_hash")
+    signature = _entry_signature(entry)
+    try:
+        for did_key in (new_did_key, authorized_by, previous_key):
+            if did_key is not None:
+                public_key_from_did(did_key)
+    except ValueError as exc:
+        raise IdentityLogEntryError(str(exc)) from exc
+
+    payload = log_entry_payload(
+        did_aw=did_aw,
+        seq=seq,
+        operation=operation,
+        previous_did_key=previous_key,
+        new_did_key=new_did_key,
+        prev_entry_hash=previous_hash,
+        state_hash=state_hash,
+        authorized_by=authorized_by,
+        timestamp=timestamp,
+    )
     try:
         verify_did_key_signature(
-            did_key=did_key, payload=payload, signature_b64=signature
+            did_key=authorized_by, payload=payload, signature_b64=signature
         )
     except ValueError as exc:
-        raise _invalid(did_aw=did_aw, seq=seq) from exc
+        raise LogEntrySignatureError("invalid proof") from exc
+
+    if state_hash != identity_state_hash(did_aw=did_aw, current_did_key=new_did_key):
+        raise IdentityLogEntryError("state_hash mismatch")
+    if seq == 1:
+        if operation not in {"create", "register_did"}:
+            raise IdentityLogEntryError("the first entry must register the identity")
+        if previous_key is not None or previous_hash is not None:
+            raise IdentityLogEntryError("the first entry has no previous key or entry")
+        if authorized_by != new_did_key:
+            raise IdentityLogEntryError("authorized_by must equal new_did_key")
+        if stable_id_from_did_key(new_did_key) != did_aw:
+            raise IdentityLogEntryError("did_aw does not match new_did_key derivation")
+    else:
+        if operation != "rotate_key":
+            raise IdentityLogEntryError("an entry after the first must rotate the key")
+        if previous_key is None or previous_hash is None:
+            raise IdentityLogEntryError("a rotation names its previous key and entry")
+        if authorized_by != previous_key:
+            raise IdentityLogEntryError("a rotation is authorized by the previous key")
+        if previous is not None and (
+            previous_key != previous.current_did_key
+            or previous_hash != previous.entry_hash
+        ):
+            raise IdentityLogEntryError("the entry does not follow the previous one")
+    return VerifiedIdentityLog(
+        seq=seq,
+        entry_hash=hashlib.sha256(payload).hexdigest(),
+        state_hash=state_hash,
+        current_did_key=new_did_key,
+        contains_checkpoint=previous is not None,
+    )
 
 
 def _verify_entry(
     *,
     did_aw: str,
-    current_did_key: str,
+    current_did_key: object,
     entry: Mapping[str, object],
     previous: IdentityCheckpoint | None,
 ) -> VerifiedIdentityLog:
+    """An entry as a registry serves it, with the hash it states."""
     seq = _require_sequence(entry.get("seq"), did_aw=did_aw)
-    entry_did = entry.get("did_aw")
-    if entry_did is not None and entry_did != did_aw:
-        raise _invalid(did_aw=did_aw, seq=seq)
-    operation = _require_text(entry, "operation", did_aw=did_aw, seq=seq)
-    new_did_key = _require_text(entry, "new_did_key", did_aw=did_aw, seq=seq)
-    authorized_by = _require_text(entry, "authorized_by", did_aw=did_aw, seq=seq)
-    timestamp = _require_text(entry, "timestamp", did_aw=did_aw, seq=seq)
-    if not _TIMESTAMP.fullmatch(timestamp):
+    if entry.get("did_aw") not in (None, did_aw):
         raise _invalid(did_aw=did_aw, seq=seq)
     try:
-        datetime.fromisoformat(timestamp.replace("Z", "+00:00"))
-    except ValueError as exc:
+        verified = verify_log_entry(did_aw=did_aw, entry=entry, previous=previous)
+    except IdentityLogEntryError as exc:
         raise _invalid(did_aw=did_aw, seq=seq) from exc
-    try:
-        public_key_from_did(new_did_key)
-        public_key_from_did(authorized_by)
-    except ValueError as exc:
-        raise _invalid(did_aw=did_aw, seq=seq) from exc
-
-    previous_key = entry.get("previous_did_key")
-    previous_hash = entry.get("prev_entry_hash")
-    if seq == 1:
-        if (
-            operation not in {"create", "register_did"}
-            or previous_key is not None
-            or previous_hash is not None
-            or authorized_by != new_did_key
-        ):
-            raise _invalid(did_aw=did_aw, seq=seq)
-        try:
-            if stable_id_from_did_key(new_did_key) != did_aw:
-                raise _invalid(did_aw=did_aw, seq=seq)
-        except ValueError as exc:
-            raise _invalid(did_aw=did_aw, seq=seq) from exc
-    else:
-        if operation != "rotate_key" or not isinstance(previous_key, str):
-            raise _invalid(did_aw=did_aw, seq=seq)
-        previous_hash = _require_hash(previous_hash, did_aw=did_aw, seq=seq)
-        try:
-            public_key_from_did(previous_key)
-        except ValueError as exc:
-            raise _invalid(did_aw=did_aw, seq=seq) from exc
-        if authorized_by != previous_key:
-            raise _invalid(did_aw=did_aw, seq=seq)
-        if previous is None:
-            # Internally valid unanchored heads still cannot authorize.
-            pass
-        elif (
-            previous_key != previous.current_did_key
-            or previous_hash != previous.entry_hash
-        ):
-            raise _invalid(did_aw=did_aw, seq=seq)
-
-    state_hash = _require_hash(entry.get("state_hash"), did_aw=did_aw, seq=seq)
-    if state_hash != identity_state_hash(did_aw=did_aw, current_did_key=new_did_key):
+    if entry.get("entry_hash") != verified.entry_hash:
         raise _invalid(did_aw=did_aw, seq=seq)
-    entry_hash = _require_hash(entry.get("entry_hash"), did_aw=did_aw, seq=seq)
-    payload = log_entry_payload(
-        did_aw=did_aw,
-        seq=seq,
-        operation=operation,
-        previous_did_key=previous_key if isinstance(previous_key, str) else None,
-        new_did_key=new_did_key,
-        prev_entry_hash=previous_hash if isinstance(previous_hash, str) else None,
-        state_hash=state_hash,
-        authorized_by=authorized_by,
-        timestamp=timestamp,
-    )
-    if hashlib.sha256(payload).hexdigest() != entry_hash:
-        raise _invalid(did_aw=did_aw, seq=seq)
-    _verify_signature(
-        did_key=authorized_by,
-        payload=payload,
-        signature=entry.get("signature"),
-        did_aw=did_aw,
-        seq=seq,
-    )
-    if new_did_key != current_did_key:
+    if verified.current_did_key != current_did_key:
         raise FederationAuthorityError(
             "sender_current_key_mismatch",
             did_aw=did_aw,
             observed_sequence=seq,
         )
-    return VerifiedIdentityLog(
-        seq=seq,
-        entry_hash=entry_hash,
-        state_hash=state_hash,
-        current_did_key=new_did_key,
-        contains_checkpoint=previous is not None,
-    )
+    return verified
 
 
 def verify_identity_head(
@@ -295,10 +327,9 @@ def verify_identity_log(
         seq = _require_sequence(entry.get("seq"), did_aw=did_aw)
         if seq != index + 1:
             raise _invalid(did_aw=did_aw, seq=seq)
-        current_key = _require_text(entry, "new_did_key", did_aw=did_aw, seq=seq)
         verified = _verify_entry(
             did_aw=did_aw,
-            current_did_key=current_key,
+            current_did_key=entry.get("new_did_key"),
             entry=entry,
             previous=previous,
         )
