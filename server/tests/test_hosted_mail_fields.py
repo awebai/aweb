@@ -11,14 +11,8 @@ from awid.signing import sign_message
 from aweb.mcp.signing import HostedMessageSigningResult, sign_hosted_message
 from aweb.messaging.mail_fields import MailFieldsRefused, mail_fields
 
-VECTORS = json.loads(
-    (
-        Path(__file__).resolve().parents[2]
-        / "docs"
-        / "vectors"
-        / "hosted-mail-fields-v1.json"
-    ).read_text()
-)
+_VECTORS = Path(__file__).resolve().parents[2] / "docs" / "vectors"
+VECTORS = json.loads((_VECTORS / "hosted-mail-fields-v1.json").read_text())
 PERSON = VECTORS["person"]
 
 
@@ -56,14 +50,7 @@ def test_fields_that_no_reader_would_read_are_refused(vector):
 
 
 def test_the_words_of_every_line_vector_are_the_clients():
-    lines = json.loads(
-        (
-            Path(__file__).resolve().parents[2]
-            / "docs"
-            / "vectors"
-            / "thread-line-v1.json"
-        ).read_text()
-    )
+    lines = json.loads((_VECTORS / "thread-line-v1.json").read_text())
     from aweb.messaging.thread_lines import line_begins
 
     read = [v for v in lines["messages"] if v["line"] is not None]

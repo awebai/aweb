@@ -6,7 +6,7 @@ person's mail from its record of the act with this function
 tool builds every mail with it. What it returns is what
 ``awid.signing.canonical_payload`` writes and the key signs, the same bytes
 that the aweb client signs for the same mail
-(docs/vectors/hosted-mail-fields-v1.json).
+(the hosted mail fields in docs/vectors/README.md).
 """
 
 from __future__ import annotations

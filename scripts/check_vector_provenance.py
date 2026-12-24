@@ -367,6 +367,15 @@ ROOT_CONSUMERS = {
     PurePosixPath("cli/go/aweb/awid/thread_line_test.go"): _consumer(
         "thread-line-v1.json", '"../../../../docs/vectors/thread-line-v1.json"'
     ),
+    PurePosixPath("cli/go/aweb/awid/hosted_mail_fields_test.go"): _consumer(
+        "hosted-mail-fields-v1.json",
+        '"../../../../docs/vectors/hosted-mail-fields-v1.json"',
+    ),
+    PurePosixPath("server/tests/test_hosted_mail_fields.py"): _consumer(
+        ("hosted-mail-fields-v1.json", "thread-line-v1.json"),
+        '_VECTORS / "hosted-mail-fields-v1.json"',
+        '_VECTORS / "thread-line-v1.json"',
+    ),
     PurePosixPath("server/tests/test_thread_lines.py"): _consumer(
         "thread-line-v1.json",
         '"docs" / "vectors" / "thread-line-v1.json"',
