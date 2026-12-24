@@ -53,7 +53,7 @@ func DescribeHolder(ctx context.Context, origin string) (HolderDescription, erro
 }
 
 func holderDo(request *http.Request) (int, []byte, error) {
-	response, err := awid.NewNoRedirectClient().Do(request)
+	response, err := awid.DoNoRedirect(awid.NewNoRedirectClient(), request)
 	if err != nil {
 		return 0, nil, err
 	}
