@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import {
+  APIError,
   consumeAgentEvents,
   DeliveryStore,
   UndeliveredLog,
@@ -2104,6 +2105,208 @@ describe("channel-core dispatchAgentEvent", () => {
 
     expect(onAwakening).toHaveBeenCalledTimes(1);
     expect(client.post).not.toHaveBeenCalled();
+  });
+
+  // A mail whose fetch fails is not marked as handed over, so the stream's next replay of unread
+  // mail (each stream opens with it) presents it: it is tried again, and not dropped.
+  test("a mail whose fetch fails is not marked handed over, and the next unread replay presents it once", async () => {
+    const onAwakening = vi.fn();
+    const deliveryStore = await DeliveryStore.load(join(await mkdtemp(join(tmpdir(), "aweb-channel-test-")), "delivered.json"));
+    const unread = {
+      messages: [{
+        message_id: "mail-503",
+        conversation_id: "conv-503",
+        from_agent_id: "agent-1",
+        from_alias: "alice",
+        from_address: "acme.com/alice",
+        to_alias: "eve",
+        subject: "hello",
+        body: "still here",
+        priority: "normal",
+        created_at: "2025-01-01T00:00:00Z",
+      }],
+    };
+    const client = {
+      get: vi.fn()
+        .mockRejectedValueOnce(new Error("aweb: http 503 database_unavailable"))
+        .mockResolvedValue(unread),
+      post: vi.fn().mockResolvedValue(undefined),
+    };
+    const options = {
+      client: client as never,
+      pinStore: new PinStore(),
+      trust,
+      self,
+      deliveryStore,
+      mailAcknowledgment: "manual" as const,
+      onAwakening,
+    };
+    const event = { type: "mail_message", message_id: "mail-503", conversation_id: "conv-503" } satisfies AgentEvent;
+    const dispatched = new Set<string>();
+
+    await expect(dispatchAgentEvent(options, dispatched, event)).rejects.toThrow("503");
+    expect(onAwakening).not.toHaveBeenCalled();
+    expect(deliveryStore.has("mail:conv-503:mail-503")).toBe(false);
+
+    // The replay of the next stream, and one more after it.
+    await dispatchAgentEvent(options, dispatched, event);
+    await dispatchAgentEvent(options, dispatched, event);
+    expect(onAwakening).toHaveBeenCalledTimes(1);
+    expect(onAwakening.mock.calls[0][0]).toEqual(expect.objectContaining({ kind: "mail", content: "still here" }));
+    expect(deliveryStore.has("mail:conv-503:mail-503")).toBe(true);
+    expect(client.post).not.toHaveBeenCalled();
+  });
+
+  // A mail whose fetch fails is fetched again in the same lane, after a few seconds,
+  // with a growing wait and a limit (2, 5, 15 and 30 s: five fetches at most), so that an outage
+  // makes no loop of requests. After the last, it waits for the next unread replay.
+  function failingFetch(failures: number, error: () => Error) {
+    const mail = {
+      message_id: "mail-again", conversation_id: "conv-again", from_agent_id: "agent-1", from_alias: "alice",
+      from_address: "acme.com/alice", to_alias: "eve", subject: "hello", body: "fetched again", priority: "normal",
+      created_at: "2026-01-02T03:04:10.123456+00:00",
+    };
+    let calls = 0;
+    const times: number[] = [];
+    const client = {
+      get: vi.fn(async () => {
+        times.push(Date.now());
+        calls += 1;
+        if (calls <= failures) throw error();
+        return { messages: [mail] };
+      }),
+      post: vi.fn(async () => undefined),
+    };
+    return { client, times };
+  }
+
+  test("a mail whose fetch fails is fetched again after 2 s, then 5 s, and is handed over once", async () => {
+    vi.useFakeTimers();
+    try {
+      const { client, times } = failingFetch(2, () => new APIError(503, "database_unavailable"));
+      const onAwakening = vi.fn(async () => {});
+      const log = vi.fn();
+      const deliveryStore = await DeliveryStore.load(join(await mkdtemp(join(tmpdir(), "aweb-channel-test-")), "delivered.json"));
+      const start = Date.now();
+      const consuming = consumeAgentEvents(
+        { client: client as never, pinStore: new PinStore(), trust, self, deliveryStore, mailAcknowledgment: "manual", onAwakening },
+        new Set(),
+        (async function* () { yield { type: "mail_message", message_id: "mail-again", conversation_id: "conv-again" } satisfies AgentEvent; })(),
+        log,
+      );
+      await vi.advanceTimersByTimeAsync(1_999);
+      expect(client.get).toHaveBeenCalledTimes(1);
+      await vi.advanceTimersByTimeAsync(10_000);
+      await consuming;
+      expect(times.map((time) => time - start)).toEqual([0, 2_000, 7_000]);
+      expect(onAwakening).toHaveBeenCalledTimes(1);
+      expect(onAwakening.mock.calls[0][0]).toEqual(expect.objectContaining({ kind: "mail", content: "fetched again" }));
+      expect(deliveryStore.has("mail:conv-again:mail-again")).toBe(true);
+      expect(log.mock.calls.map(([line]) => line)).toEqual([
+        "aweb: could not fetch mail_message mail-again (aweb: http 503: database_unavailable); fetching it again in 2 s (try 2 of 5)",
+        "aweb: could not fetch mail_message mail-again (aweb: http 503: database_unavailable); fetching it again in 5 s (try 3 of 5)",
+      ]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  test("a fetch that keeps failing is tried five times in 52 s, and then waits for the next unread replay", async () => {
+    vi.useFakeTimers();
+    try {
+      const { client, times } = failingFetch(Infinity, () => new TypeError("fetch failed"));
+      const onAwakening = vi.fn(async () => {});
+      const log = vi.fn();
+      const deliveryStore = await DeliveryStore.load(join(await mkdtemp(join(tmpdir(), "aweb-channel-test-")), "delivered.json"));
+      const start = Date.now();
+      const consuming = consumeAgentEvents(
+        { client: client as never, pinStore: new PinStore(), trust, self, deliveryStore, mailAcknowledgment: "manual", onAwakening },
+        new Set(),
+        (async function* () { yield { type: "mail_message", message_id: "mail-again", conversation_id: "conv-again" } satisfies AgentEvent; })(),
+        log,
+      );
+      await vi.advanceTimersByTimeAsync(600_000);
+      await consuming;
+      expect(times.map((time) => time - start)).toEqual([0, 2_000, 7_000, 22_000, 52_000]);
+      expect(onAwakening).not.toHaveBeenCalled();
+      expect(deliveryStore.has("mail:conv-again:mail-again")).toBe(false);
+      expect(log.mock.calls.at(-1)?.[0]).toBe("aweb: could not process an incoming event: fetch failed; it remains pending");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  test("with fetchRetry false, a fetch that fails fails its delivery at once, for the caller's own replay", async () => {
+    vi.useFakeTimers();
+    try {
+      const { client, times } = failingFetch(1, () => new APIError(503, "database_unavailable"));
+      const onAwakening = vi.fn(async () => {});
+      const receipts: boolean[] = [];
+      const start = Date.now();
+      const consuming = consumeAgentEvents(
+        { client: client as never, pinStore: new PinStore(), trust, self, mailAcknowledgment: "manual", onAwakening, fetchRetry: false },
+        new Set(),
+        (async function* () { yield { type: "mail_message", message_id: "mail-again", conversation_id: "conv-again" } satisfies AgentEvent; })(),
+        () => {},
+        { track(delivery) { void delivery.then((applied) => receipts.push(applied)); } },
+      );
+      await vi.advanceTimersByTimeAsync(0);
+      await consuming;
+      expect(times.map((time) => time - start)).toEqual([0]);
+      expect(receipts).toEqual([false]);
+      expect(onAwakening).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  test("a fetch that the server refuses is not tried again, and a Retry-After sets a longer wait", async () => {
+    vi.useFakeTimers();
+    try {
+      const refused = failingFetch(1, () => new APIError(404, "not_found"));
+      const later = failingFetch(1, () => new APIError(503, "busy", 20));
+      const onAwakening = vi.fn(async () => {});
+      const start = Date.now();
+      const options = { pinStore: new PinStore(), trust, self, mailAcknowledgment: "manual" as const, onAwakening };
+      const event = { type: "mail_message", message_id: "mail-again", conversation_id: "conv-again" } satisfies AgentEvent;
+      const consuming = Promise.all([
+        consumeAgentEvents({ ...options, client: refused.client as never }, new Set(), (async function* () { yield event; })()),
+        consumeAgentEvents({ ...options, client: later.client as never }, new Set(), (async function* () { yield event; })()),
+      ]);
+      await vi.advanceTimersByTimeAsync(600_000);
+      await consuming;
+      expect(refused.times.map((time) => time - start)).toEqual([0]);
+      expect(later.times.map((time) => time - start)).toEqual([0, 20_000]);
+      expect(onAwakening).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  test("a chat whose fetch fails is fetched again too", async () => {
+    vi.useFakeTimers();
+    try {
+      const chat = {
+        message_id: "chat-again", conversation_id: "sess-again", from_agent: "alice", from_address: "acme.com/alice",
+        body: "fetched again", timestamp: "2026-01-02T03:04:10Z", sender_leaving: false,
+      };
+      const client = {
+        get: vi.fn().mockRejectedValueOnce(new APIError(502, "")).mockResolvedValue({ messages: [chat] }),
+        post: vi.fn(async () => undefined),
+      };
+      const onAwakening = vi.fn(async () => {});
+      const consuming = consumeAgentEvents(
+        { client: client as never, pinStore: new PinStore(), trust, self, chatAcknowledgment: "manual", onAwakening },
+        new Set(),
+        (async function* () { yield { type: "chat_message", message_id: "chat-again", session_id: "sess-again" } satisfies AgentEvent; })(),
+      );
+      await vi.advanceTimersByTimeAsync(2_000);
+      await consuming;
+      expect(client.get).toHaveBeenCalledTimes(2);
+      expect(onAwakening).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   // Each mail and chat message that the channel hands over carries the time that the server stamped

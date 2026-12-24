@@ -8870,6 +8870,8 @@ var IdStatusClient = class {
   cache = /* @__PURE__ */ new Map();
   inflight = /* @__PURE__ */ new Map();
   enrollment = /* @__PURE__ */ new Map();
+  /** The status request that each subject's last message needed. */
+  lastRequest = /* @__PURE__ */ new Map();
   async authority(domain) {
     const defaultRegistryURL = this.options.defaultRegistryURL === void 0 ? DEFAULT_AWID_REGISTRY_URL : this.options.defaultRegistryURL;
     const authority = await discoverAuthoritativeRegistry(domain, this.resolveTxt, defaultRegistryURL);
@@ -8899,6 +8901,8 @@ var IdStatusClient = class {
     const plan = idStatusRequest(chain, subject, domain);
     if (plan.lookup !== "status") return null;
     const key = canonicalJSONValue(plan.request, "invalid status request");
+    if (!this.lastRequest.has(subject.id)) this.trim(this.lastRequest);
+    this.lastRequest.set(subject.id, { key, request: plan.request });
     const cached = this.cache.get(key);
     if (cached && this.fresh(cached.at)) return { ...cached.evidence, age_seconds: (this.now() - cached.at) / 1e3 };
     const pending = this.inflight.get(key);
@@ -8910,6 +8914,24 @@ var IdStatusClient = class {
     } finally {
       this.inflight.delete(key);
     }
+  }
+  /**
+   * At a mail's event, beside the inbox read: when the status that this
+   * subject's last message needed is past its 60 s, read it again now. It is the
+   * read that evidence() makes for that request, begun sooner; evidence() joins
+   * it, or finds its answer, by the same request and the same 60 s. A message
+   * that needs another request reads its own.
+   */
+  refreshIfStale(subjectID) {
+    const last = this.lastRequest.get(subjectID);
+    if (!last) return;
+    const cached = this.cache.get(last.key);
+    if (cached && this.fresh(cached.at) || this.inflight.has(last.key)) return;
+    const attempt = this.refresh(last.key, last.request);
+    this.inflight.set(last.key, attempt);
+    void attempt.finally(() => {
+      if (this.inflight.get(last.key) === attempt) this.inflight.delete(last.key);
+    });
   }
   fresh(at) {
     const age = this.now() - at;
@@ -8969,6 +8991,30 @@ var REGISTRY_DISCOVERY_TTL_MS = 15 * 60 * 1e3;
 var REGISTRY_ADDRESS_TTL_MS = 5 * 60 * 1e3;
 var REGISTRY_KEY_TTL_MS = 15 * 60 * 1e3;
 var REGISTRY_FORCED_READ_INTERVAL_MS = 30 * 1e3;
+var EARLY_KEY_READ_MAX_AGE_MS = 5 * 1e3;
+var EarlyReceivedKeyRead = class {
+  constructor(teamID, stableID, startedAt, answer) {
+    this.teamID = teamID;
+    this.stableID = stableID;
+    this.startedAt = startedAt;
+    this.answer = answer;
+  }
+  teamID;
+  stableID;
+  startedAt;
+  answer;
+  taken = false;
+  /**
+   * The read, for the first check that asks, when it is that check's own: the
+   * same team and sender, begun at most EARLY_KEY_READ_MAX_AGE_MS before.
+   */
+  take(teamID, stableID, now) {
+    if (this.taken) return void 0;
+    this.taken = true;
+    const age = now - this.startedAt;
+    return teamID === this.teamID && stableID === this.stableID && age >= 0 && age <= EARLY_KEY_READ_MAX_AGE_MS ? this.answer : void 0;
+  }
+};
 function headCacheKey(registryURL, stableID) {
   return `${registryURL.trim().replace(/\/+$/, "")}|${stableID.trim()}`;
 }
@@ -9090,7 +9136,7 @@ var RegistryResolver = class _RegistryResolver {
    * address"; aweb-adyx.43.2). Each registry has independent key/log caches;
    * no address is manufactured. An ID the team's registry already verified
    * (checkpointHeldAt) is not moved to another registry by a chain. */
-  async verifyReceivedIdentity(teamID, stableID, did, checkpointFor, idChain, checkpointHeldAt) {
+  async verifyReceivedIdentity(teamID, stableID, did, checkpointFor, idChain, checkpointHeldAt, early) {
     try {
       const separator = teamID.indexOf(":");
       if (separator < 1 || teamID.indexOf(":", separator + 1) !== -1) throw new Error("invalid delivery team");
@@ -9107,10 +9153,32 @@ var RegistryResolver = class _RegistryResolver {
       }
       const checkpoint = checkpointFor?.(registryURL);
       if (checkpoint) scoped.seedVerifiedHead(registryURL, stableID, checkpoint);
-      return { registryURL, result: await scoped.verifyStableIdentityAtRegistry(registryURL, stableID, did, true) };
+      const taken = early?.take(teamID, stableID, this.now());
+      const answer = registryURL === teamRegistryURL ? taken : void 0;
+      return { registryURL, result: await scoped.verifyStableIdentityAtRegistry(registryURL, stableID, did, true, answer) };
     } catch (error) {
       return { registryURL: "", result: { outcome: "OK_DEGRADED", error: String(error) } };
     }
+  }
+  /**
+   * Begin, at a mail's event, the fresh key read that verifyReceivedIdentity
+   * makes for that mail's sender, so that it runs beside the inbox read and not
+   * after it. The same request to the same registry, with no cache; it writes
+   * nothing here. The event that names the sender is not authority: the check
+   * still runs on the message, and takes this read only for that sender.
+   */
+  startReceivedKeyRead(teamID, stableID) {
+    const separator = teamID.indexOf(":");
+    if (!stableID.startsWith("did:aw:") || separator < 1 || teamID.indexOf(":", separator + 1) !== -1) return void 0;
+    const startedAt = this.now();
+    const answer = (async () => {
+      const registryURL = (await this.discoverRegistry(teamID.slice(separator + 1))).replace(/\/+$/, "");
+      const response = await this.getJSON(registryURL, `/v1/did/${pathSafeSegment(stableID)}/key`, true);
+      return { registryURL, response, readAt: this.now() };
+    })();
+    answer.catch(() => {
+    });
+    return new EarlyReceivedKeyRead(teamID, stableID, startedAt, answer);
   }
   /** The registry a presented ID chain selects for an addressless sender, the
    * team's registry when it selects none, or null when the selection decides
@@ -9190,10 +9258,10 @@ var RegistryResolver = class _RegistryResolver {
       return unknown;
     }
   }
-  async verifyStableIdentityAtRegistry(registryURL, stableID, expectedCurrentDidKey, fresh = false) {
+  async verifyStableIdentityAtRegistry(registryURL, stableID, expectedCurrentDidKey, fresh = false, early) {
     let resolution;
     try {
-      resolution = await this.resolveDidKey(registryURL, stableID, fresh);
+      resolution = await this.resolveDidKey(registryURL, stableID, fresh, early);
     } catch (error) {
       return { outcome: "OK_DEGRADED", error: String(error) };
     }
@@ -9394,10 +9462,17 @@ var RegistryResolver = class _RegistryResolver {
     this.addressCache.set(key, { value, expiresAt: this.now() + REGISTRY_ADDRESS_TTL_MS });
     return value;
   }
-  async resolveDidKey(registryURL, stableID, fresh = false) {
+  async resolveDidKey(registryURL, stableID, fresh = false, early) {
     const cached = this.keyCache.get(stableID);
     if (!fresh && cached && this.now() <= cached.expiresAt) {
       return cached.value;
+    }
+    if (fresh && early) {
+      const answer = await early;
+      if (answer.registryURL === registryURL) {
+        this.keyCache.set(stableID, { value: answer.response, expiresAt: answer.readAt + REGISTRY_KEY_TTL_MS });
+        return answer.response;
+      }
     }
     const response = await this.getJSON(
       registryURL,
@@ -10389,6 +10464,18 @@ var SenderTrustManager = class {
   renewSelfDID(did) {
     this.selfDid = did;
   }
+  /**
+   * At a mail's event, beside the inbox read: begin the registry reads that the
+   * checks of this mail make for the sender that the event names. They are the
+   * checks' own requests, begun sooner; the checks still run on the message, and
+   * the event is not authority. Only for a sender with no address: it is the one
+   * whose key the delivery team's registry is asked for at every message.
+   */
+  startEarlySenderReads(stableID, address) {
+    if (!this.teamID || !stableID.startsWith("did:aw:") || address.includes("/")) return void 0;
+    this.registry.idStatus.refreshIfStale(stableID);
+    return this.registry.startReceivedKeyRead(this.teamID, stableID);
+  }
   verifyResponsibility(message, authenticated) {
     return readReceivedIdChain(message, authenticated, {
       evidence: (chain, subject, domain) => this.registry.idStatus.evidence(chain, subject, domain),
@@ -10704,11 +10791,19 @@ var SenderTrustManager = class {
       return check;
     }
     if (!this.teamID || membership.team_id !== this.teamID) return check;
-    const verified = await this.registry.verifyReceivedIdentity(this.teamID, stableID, context.fromDID, (registryURL) => {
-      const head = context.pinStore.receivedIdentityCheckpoint(registryURL, stableID);
-      check.checkpoint = head;
-      return head;
-    }, context.senderIdChain, (registryURL) => context.pinStore.receivedIdentityCheckpoint(registryURL, stableID) !== void 0);
+    const verified = await this.registry.verifyReceivedIdentity(
+      this.teamID,
+      stableID,
+      context.fromDID,
+      (registryURL) => {
+        const head = context.pinStore.receivedIdentityCheckpoint(registryURL, stableID);
+        check.checkpoint = head;
+        return head;
+      },
+      context.senderIdChain,
+      (registryURL) => context.pinStore.receivedIdentityCheckpoint(registryURL, stableID) !== void 0,
+      context.earlyKeyRead
+    );
     if (verified.result.error) console.error("aweb: received sender identity verification:", verified.result.error);
     if (verified.result.outcome === "HARD_ERROR") check.status = "identity_mismatch";
     if (verified.result.outcome === "OK_VERIFIED" && verified.result.currentDidKey === context.fromDID && verified.result.verifiedHead) {
@@ -11467,6 +11562,8 @@ var APP_EVENT_SUMMARY_SEPARATOR = " \u2014 ";
 var MAX_APP_EVENT_VALUE_LENGTH = 160;
 var MAX_APP_EVENT_PAYLOAD_LENGTH = 500;
 var LANE_RETRY_DELAYS_MS = [100, 250, 500];
+var FETCH_RETRY_DELAYS_MS = [2e3, 5e3, 15e3, 3e4];
+var FETCH_RETRY_AFTER_MAX_MS = 6e4;
 async function loadPinStore(path = DEFAULT_PIN_STORE_PATH) {
   let content;
   try {
@@ -11840,6 +11937,21 @@ function announceMailEvent(options, dispatched, event) {
   } catch {
   }
 }
+function startEarlySenderReads(options, dispatched, event) {
+  const start = options.trust.startEarlySenderReads;
+  if (typeof start !== "function") return void 0;
+  const messageID = typeof event.message_id === "string" ? event.message_id.trim() : "";
+  const stableID = typeof event.from_stable_id === "string" ? event.from_stable_id.trim() : "";
+  if (!messageID || !stableID || stableID === options.self.stableID.trim()) return void 0;
+  const conversationID = typeof event.conversation_id === "string" ? event.conversation_id.trim() : "";
+  const key = dispatchKey("mail", conversationID, messageID);
+  if (dispatched.has(key) || options.deliveryStore?.has(key)) return void 0;
+  try {
+    return start.call(options.trust, stableID, typeof event.from_address === "string" ? event.from_address : "");
+  } catch {
+    return void 0;
+  }
+}
 function eventDeliveryIntent(event) {
   switch (event.type) {
     case "mail_message":
@@ -11896,6 +12008,28 @@ function eventDispatchLane(event) {
       return "";
   }
 }
+var FetchFailedError = class extends Error {
+  constructor(cause) {
+    const detail = cause instanceof Error ? cause.message : String(cause);
+    super(detail, { cause });
+    this.name = "FetchFailedError";
+  }
+};
+async function fetchForDelivery(fetch2) {
+  try {
+    return await fetch2();
+  } catch (error) {
+    throw new FetchFailedError(error);
+  }
+}
+function fetchRetryWait(error, attempt) {
+  if (attempt >= FETCH_RETRY_DELAYS_MS.length) return void 0;
+  const cause = error.cause;
+  if (!(cause instanceof APIError)) return FETCH_RETRY_DELAYS_MS[attempt];
+  if (cause.statusCode < 500 && cause.statusCode !== 408 && cause.statusCode !== 429) return void 0;
+  const after = Math.min((cause.retryAfterSeconds ?? 0) * 1e3, FETCH_RETRY_AFTER_MAX_MS);
+  return Math.max(FETCH_RETRY_DELAYS_MS[attempt], after);
+}
 var RetryableAwakeningError = class extends Error {
   constructor(cause) {
     const detail = cause instanceof Error ? cause.message : String(cause);
@@ -11912,11 +12046,20 @@ async function deliverAwakening(options, awakening) {
 }
 async function dispatchAgentEventWithRetry(options, dispatched, event, log) {
   let attempt = 0;
+  let fetchAttempt = 0;
   while (true) {
     throwIfAborted(options.signal);
     try {
       return await applyAgentEvent(options, dispatched, event, log);
     } catch (error) {
+      const wait = error instanceof FetchFailedError && options.fetchRetry !== false && shouldRetryEvent(event) ? fetchRetryWait(error, fetchAttempt) : void 0;
+      if (wait !== void 0) {
+        fetchAttempt += 1;
+        const id = typeof event.message_id === "string" && event.message_id ? ` ${event.message_id}` : "";
+        log(`aweb: could not fetch ${event.type}${id} (${error.message}); fetching it again in ${Math.round(wait / 1e3)} s (try ${fetchAttempt + 1} of ${FETCH_RETRY_DELAYS_MS.length + 1})`);
+        await abortableDelay(wait, options.signal);
+        continue;
+      }
       if (!(error instanceof RetryableAwakeningError) || !shouldRetryEvent(event) || attempt >= LANE_RETRY_DELAYS_MS.length) throw error;
       const detail = error.message;
       log(`aweb: delivery failed for ${event.type}; retrying after re-fetch (${detail})`);
@@ -11982,8 +12125,9 @@ async function dispatchAppEvent(options, dispatched, event) {
 async function dispatchMailEvent(options, dispatched, event, log) {
   if (options.cursorPresentation && !event.message_id?.trim()) return false;
   let applied = true;
+  const earlyKeyRead = startEarlySenderReads(options, dispatched, event);
   emitTrace(options, "exact_fetch_started", event, "mail");
-  const messages = await fetchInbox(options.client, true, MAIL_FETCH_LIMIT, event.message_id, log, options.self, options.signal);
+  const messages = await fetchForDelivery(() => fetchInbox(options.client, true, MAIL_FETCH_LIMIT, event.message_id, log, options.self, options.signal));
   emitTrace(options, "exact_fetch_completed", event, "mail");
   const presentationRoster = options.trust.newPresentationRoster?.();
   for (const msg of messages) {
@@ -12040,7 +12184,8 @@ async function dispatchMailEvent(options, dispatched, event, log) {
       msg.to_stable_id,
       messageEvent,
       "mail",
-      presentationRoster
+      presentationRoster,
+      msg.message_id === event.message_id ? earlyKeyRead : void 0
     );
     emitTrace(options, "trust_completed", messageEvent, "mail");
     msg.verification_status = trust.status;
@@ -12106,7 +12251,7 @@ async function dispatchChatEvent(options, dispatched, event) {
   let applied = true;
   const lane = eventDispatchLane(event);
   emitTrace(options, "exact_fetch_started", event, lane);
-  const messages = await fetchHistory(options.client, event.session_id, true, CHAT_FETCH_LIMIT, event.message_id, options.signal);
+  const messages = await fetchForDelivery(() => fetchHistory(options.client, event.session_id, true, CHAT_FETCH_LIMIT, event.message_id, options.signal));
   emitTrace(options, "exact_fetch_completed", event, lane);
   const presentationRoster = options.trust.newPresentationRoster?.();
   const presentedMessageIds = [];
@@ -12196,7 +12341,7 @@ async function commitPinStore(options) {
     throw error;
   }
 }
-async function normalizeAndPersistMessageTrust(options, msg, fromAlias, fromAddress, toDID, toStableID, event, lane, presentationRoster) {
+async function normalizeAndPersistMessageTrust(options, msg, fromAlias, fromAddress, toDID, toStableID, event, lane, presentationRoster, earlyKeyRead) {
   const trustAddress = senderTrustAddress(fromAlias, fromAddress);
   const resolveTrustMetadata = options.trust.resolveTrustMetadata;
   let attempt = 0;
@@ -12220,7 +12365,9 @@ async function normalizeAndPersistMessageTrust(options, msg, fromAlias, fromAddr
         projectedSenderDID: msg.projected_from_did,
         pinStore: options.pinStore,
         fromDID: msg.from_did,
-        verificationAddress: msg.signed_from || fromAddress || fromAlias || ""
+        verificationAddress: msg.signed_from || fromAddress || fromAlias || "",
+        // One check takes it: a second attempt reads again.
+        earlyKeyRead
       }
     ) : void 0;
     try {

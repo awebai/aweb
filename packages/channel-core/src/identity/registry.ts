@@ -20,6 +20,9 @@ const REGISTRY_KEY_TTL_MS = 15 * 60 * 1000;
 /** One read per sender per interval that a disagreeing cached answer may
  * force (docs/trust-model.md, bounded refetch). */
 const REGISTRY_FORCED_READ_INTERVAL_MS = 30 * 1000;
+/** How long before its use a key read that began at a mail's event may have
+ * begun. An older one is dropped, and the mail's own read runs. */
+const EARLY_KEY_READ_MAX_AGE_MS = 5 * 1000;
 
 export interface DomainAuthority {
   controllerDid: string;
@@ -46,6 +49,45 @@ export interface DidKeyResolution {
   did_aw: string;
   current_did_key: string;
   log_head?: DidKeyEvidence | null;
+}
+
+/**
+ * The key read of one mail's sender, begun at the mail's event, beside the
+ * inbox read (RegistryResolver.startReceivedKeyRead). It is the request that
+ * verifyReceivedIdentity makes for that mail, begun sooner, and no other.
+ * Nothing of it reaches a cache before a check takes it, and one check takes it:
+ * a second check reads again.
+ */
+export class EarlyReceivedKeyRead {
+  private taken = false;
+  constructor(
+    private readonly teamID: string,
+    private readonly stableID: string,
+    /** When the request began, by the resolver's clock. */
+    private readonly startedAt: number,
+    /** It rejects when the read fails, as the read in the check does. */
+    private readonly answer: Promise<EarlyKeyAnswer>,
+  ) {}
+
+  /**
+   * The read, for the first check that asks, when it is that check's own: the
+   * same team and sender, begun at most EARLY_KEY_READ_MAX_AGE_MS before.
+   */
+  take(teamID: string, stableID: string, now: number): Promise<EarlyKeyAnswer> | undefined {
+    if (this.taken) return undefined;
+    this.taken = true;
+    const age = now - this.startedAt;
+    return teamID === this.teamID && stableID === this.stableID && age >= 0 && age <= EARLY_KEY_READ_MAX_AGE_MS
+      ? this.answer
+      : undefined;
+  }
+}
+
+interface EarlyKeyAnswer {
+  registryURL: string;
+  response: DidKeyResolution;
+  /** When the registry's answer was read. */
+  readAt: number;
 }
 
 export type StableIdentityOutcome =
@@ -268,6 +310,7 @@ export class RegistryResolver {
   async verifyReceivedIdentity(
     teamID: string, stableID: string, did: string, checkpointFor?: (registryURL: string) => VerifiedLogHead | undefined,
     idChain?: unknown, checkpointHeldAt?: (registryURL: string) => boolean,
+    early?: EarlyReceivedKeyRead,
   ): Promise<{ registryURL: string; result: StableIdentityVerification }> {
     try {
       const separator = teamID.indexOf(":");
@@ -285,10 +328,38 @@ export class RegistryResolver {
       }
       const checkpoint = checkpointFor?.(registryURL);
       if (checkpoint) scoped.seedVerifiedHead(registryURL, stableID, checkpoint);
-      return { registryURL, result: await scoped.verifyStableIdentityAtRegistry(registryURL, stableID, did, true) };
+      // A read that began at this mail's event is this check's own fresh read.
+      // One for another sender or team, or one that began too long ago, is not.
+      // It was read at the team's registry, so only a check that reads there
+      // takes it: a registry the sender's ID chain selects is read anew, and
+      // the team's read, also one that failed, decides nothing there.
+      const taken = early?.take(teamID, stableID, this.now());
+      const answer = registryURL === teamRegistryURL ? taken : undefined;
+      return { registryURL, result: await scoped.verifyStableIdentityAtRegistry(registryURL, stableID, did, true, answer) };
     } catch (error) {
       return { registryURL: "", result: { outcome: "OK_DEGRADED", error: String(error) } };
     }
+  }
+
+  /**
+   * Begin, at a mail's event, the fresh key read that verifyReceivedIdentity
+   * makes for that mail's sender, so that it runs beside the inbox read and not
+   * after it. The same request to the same registry, with no cache; it writes
+   * nothing here. The event that names the sender is not authority: the check
+   * still runs on the message, and takes this read only for that sender.
+   */
+  startReceivedKeyRead(teamID: string, stableID: string): EarlyReceivedKeyRead | undefined {
+    const separator = teamID.indexOf(":");
+    if (!stableID.startsWith("did:aw:") || separator < 1 || teamID.indexOf(":", separator + 1) !== -1) return undefined;
+    const startedAt = this.now();
+    const answer = (async (): Promise<EarlyKeyAnswer> => {
+      const registryURL = (await this.discoverRegistry(teamID.slice(separator + 1))).replace(/\/+$/, "");
+      const response = await this.getJSON<DidKeyResolution>(registryURL, `/v1/did/${pathSafeSegment(stableID)}/key`, true);
+      return { registryURL, response, readAt: this.now() };
+    })();
+    // A read that no check takes must not end the process when it fails.
+    answer.catch(() => {});
+    return new EarlyReceivedKeyRead(teamID, stableID, startedAt, answer);
   }
 
   /** The registry a presented ID chain selects for an addressless sender, the
@@ -360,10 +431,11 @@ export class RegistryResolver {
 
   private async verifyStableIdentityAtRegistry(
     registryURL: string, stableID: string, expectedCurrentDidKey: string, fresh = false,
+    early?: Promise<EarlyKeyAnswer>,
   ): Promise<StableIdentityVerification> {
     let resolution: DidKeyResolution;
     try {
-      resolution = await this.resolveDidKey(registryURL, stableID, fresh);
+      resolution = await this.resolveDidKey(registryURL, stableID, fresh, early);
     } catch (error) {
       return { outcome: "OK_DEGRADED", error: String(error) };
     }
@@ -592,10 +664,22 @@ export class RegistryResolver {
     return value;
   }
 
-  private async resolveDidKey(registryURL: string, stableID: string, fresh = false): Promise<DidKeyResolution> {
+  private async resolveDidKey(
+    registryURL: string, stableID: string, fresh = false, early?: Promise<EarlyKeyAnswer>,
+  ): Promise<DidKeyResolution> {
     const cached = this.keyCache.get(stableID);
     if (!fresh && cached && this.now() <= cached.expiresAt) {
       return cached.value;
+    }
+    if (fresh && early) {
+      // The fresh read of this check, begun at the mail's event. Its failure is
+      // this read's failure. Its answer enters the cache with the time at which
+      // the registry gave it, so its age is its true age.
+      const answer = await early;
+      if (answer.registryURL === registryURL) {
+        this.keyCache.set(stableID, { value: answer.response, expiresAt: answer.readAt + REGISTRY_KEY_TTL_MS });
+        return answer.response;
+      }
     }
     const response = await this.getJSON<DidKeyResolution>(
       registryURL,

@@ -167,6 +167,17 @@ agent is not re-notified for mail it has already been shown.
 The failure mode is a rare host-drop between transport-send and presentation,
 and the two sub-cases recover differently:
 
+- **The fetch fails** (the event arrived, but reading the message did not: no
+  answer, any 5xx, 408 or 429): the channel reads it again, in the same lane,
+  after 2 s, 5 s, 15 s and 30 s, or after a longer `Retry-After`, up to 60 s,
+  with one `aweb:` line for each wait. The later events of that lane wait
+  behind it, so they keep their order. The wait grows and the tries end, so an
+  outage makes no loop of requests: after the fifth read the message stays
+  unread, and the next stream's snapshot of unread mail presents it (each
+  stream is reopened within 4 minutes). Another 4xx is not read again. A chat
+  message's fetch is read again the same way. The native `aweb wake` broker's
+  worker does not read it again: its failed receipt makes the broker replay
+  it from its cursor ([reconnect and crash windows](terminal-wake-broker.md#reconnect-and-crash-windows)).
 - **Transport send fails** (the notification never reaches the host): the ack is
   skipped, so the message stays unread and the next reconnect re-fetches it (the
   inbox pulls unread only). Auto-recovered.
