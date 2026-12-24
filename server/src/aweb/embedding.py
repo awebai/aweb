@@ -27,6 +27,11 @@ from aweb.federation.activation import (
     FederationAuthorityActivation,
     build_federation_authority_activation,
 )
+from aweb.app_manifests import ManifestFetcher
+from aweb.hook_binding_subject import (
+    BindingSubjectRefused as BindingSubjectRefused,
+    owner_act_subject,
+)
 from aweb.hook_bindings import (
     HookBinding,
     # Raised by the owner-act calls below; hosts catch them from here.
@@ -34,6 +39,7 @@ from aweb.hook_bindings import (
     activate_binding,
     binding_team,
     core_owner_act_verifier,
+    list_app_bindings,
     revoke_binding,
 )
 from aweb.hooks import MutationCallback
@@ -417,4 +423,40 @@ async def _deliver_owner_act(
         binding_id=binding_id,
         signing=act,
         signature=signature,
+    )
+
+
+async def list_hook_bindings(
+    *, db: AsyncDatabaseManager, team_id: str, app_id: str
+) -> list[HookBinding]:
+    """One app's hook bindings in a team, as ``GET /v1/apps/hook-bindings``
+    lists them. A read: the host names the team its own session is for."""
+    return await list_app_bindings(db, team_id=team_id, app_id=app_id)
+
+
+async def hook_binding_owner_act_subject(
+    *,
+    db: AsyncDatabaseManager,
+    team_id: str,
+    binding_id: str,
+    act: str,
+    fetcher: ManifestFetcher | None = None,
+) -> dict:
+    """The subject an owner signs for ``act`` (``hook-binding.activate`` or
+    ``hook-binding.revoke``) on one of the team's bindings, checked as the
+    client checks it before it shows the owner anything.
+
+    For activation the manifest is fetched at the binding's origin, with
+    ``fetcher`` or the server's default, and must have the binding's pinned
+    digest and declare exactly that binding. Revocation names the stored
+    binding and never contacts the origin. A binding of another team is not
+    found (``ServiceError``, 404). ``BindingSubjectRefused`` carries the
+    client's code as ``code``: ``binding_not_live``,
+    ``installation_identity_required`` or ``binding_manifest_mismatch``. A
+    manifest that cannot be fetched or read raises ``ManifestFetchError`` with
+    its own ``code``. The server verifies the signed act again when it is
+    delivered; this call grants nothing.
+    """
+    return await owner_act_subject(
+        db, team_id=team_id, binding_id=binding_id, act=act, fetcher=fetcher
     )
