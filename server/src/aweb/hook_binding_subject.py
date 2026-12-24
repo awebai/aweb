@@ -2,9 +2,10 @@
 the client derives it before it shows the owner anything (docs/owner-act.md,
 "`hook-binding.activate` and `hook-binding.revoke`").
 
-Activation grants only what the app declares now: the manifest fetched at the
-binding's origin must have the binding's pinned digest and declare exactly
-that binding. Revocation only takes authority away, so it names the stored
+Activation grants only what the app declares now: the manifest version the
+team installed, fetched at the binding's origin, must have the binding's
+pinned digest and declare exactly that binding. A newer version the app also
+offers is not asked for. Revocation only takes authority away, so it names the stored
 binding and never contacts the origin.
 """
 
@@ -14,7 +15,7 @@ from typing import Any
 from uuid import UUID
 
 from aweb.app_manifests import ManifestFetcher
-from aweb.app_registry import validate_team_id
+from aweb.app_registry import get_installation_on, validate_team_id
 from aweb.hook_bindings import (
     ACTIVATE,
     PRODUCTION,
@@ -63,17 +64,26 @@ async def owner_act_subject(
     if refusal is not None:
         raise BindingSubjectRefused(*refusal)
     if act == ACTIVATE:
-        await _require_declared(binding, fetcher or ManifestFetcher())
+        installed = await get_installation_on(
+            db, team_id=binding.team_id, app_id=binding.app_id
+        )
+        await _require_declared(
+            binding,
+            fetcher or ManifestFetcher(),
+            manifest_version=installed["manifest_version"] if installed else None,
+        )
     return binding_subject(binding)
 
 
-async def _require_declared(binding: HookBinding, fetcher: ManifestFetcher) -> None:
+async def _require_declared(
+    binding: HookBinding, fetcher: ManifestFetcher, *, manifest_version: int | None
+) -> None:
     def mismatch(message: str) -> BindingSubjectRefused:
         return BindingSubjectRefused(
             "binding_manifest_mismatch", f"binding {binding.binding_id}: {message}"
         )
 
-    fetched = await fetcher.fetch(binding.origin)
+    fetched = await fetcher.fetch(binding.origin, manifest_version=manifest_version)
     if fetched.digest != binding.digest:
         raise mismatch(
             f"{binding.origin} serves manifest {fetched.digest}, not the "

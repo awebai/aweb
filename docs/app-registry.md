@@ -121,7 +121,8 @@ through two more calls of `aweb.embedding`:
   so a host can tell whether its own act did.
 - `hook_binding_owner_act_subject` gives the subject to sign for one of the
   team's bindings. For `hook-binding.activate` it fetches the manifest at the
-  binding's origin, requires the binding's pinned digest, and requires the
+  binding's origin, at the version the team installed whatever newer one the
+  app also offers, requires the binding's pinned digest, and requires the
   manifest to declare exactly that binding (`binding_manifest_mismatch`
   otherwise). For `hook-binding.revoke` it names the stored binding and never
   contacts the origin. A binding that is not pending, or for revocation not
