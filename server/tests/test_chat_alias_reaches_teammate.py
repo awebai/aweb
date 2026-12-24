@@ -12,9 +12,10 @@ import json
 import os
 from pathlib import Path
 
+from request_signing import team_auth
 import pytest
 
-from chat_pair_support import route_pair, _actor, _send, _signed_team_headers  # noqa: F401
+from chat_pair_support import route_pair, _actor, _send  # noqa: F401
 from test_cli_human_reply import _cli, _pem
 
 __all__ = ["route_pair"]
@@ -113,8 +114,8 @@ async def _participants(node, session_id):
 async def _read_as(actor, session_id):
     response = await actor.node.client.get(
         f"/v1/chat/sessions/{session_id}/messages",
-        headers=_signed_team_headers(
-            actor.sk, actor.did, actor.node.team_id, actor.encoded_certificate, b""
+        auth=team_auth(
+            actor.sk, actor.did, actor.node.team_id, actor.encoded_certificate
         ),
     )
     assert response.status_code == 200, response.text

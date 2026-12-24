@@ -4,6 +4,7 @@ import asyncio
 from types import SimpleNamespace
 from uuid import UUID
 
+from request_signing import signed_request_headers, team_auth
 import pytest
 from fastapi import HTTPException
 from starlette.requests import Request
@@ -26,7 +27,6 @@ from test_current_member_selector_surfaces import (
 from test_dashboard_privacy import TEAM, _next_event
 from test_dashboard_privacy import privacy_app as privacy_app
 from test_member_team_key import _change_key
-from test_messages_http import _signed_identity_headers, _signed_team_headers
 from test_service_registration_team_key import SERVICE, _register
 from test_team_key_pinning import pinning as pinning
 
@@ -43,8 +43,13 @@ def _request(env, actor):
             "app": env.app,
             "headers": [
                 (key.lower().encode(), value.encode())
-                for key, value in _signed_team_headers(
-                    actor.sk, actor.did, TEAM, actor.certificate
+                for key, value in signed_request_headers(
+                    actor.sk,
+                    actor.did,
+                    audience=env.app.state.public_origin,
+                    path="/v1/agents",
+                    team_id=TEAM,
+                    certificate=actor.certificate,
                 ).items()
             ],
         }
@@ -441,7 +446,13 @@ async def test_address_discovery_programming_error_is_not_stored_binding_authori
 
     env = pinning
     actor = await _admit(env, "discoveryerror", global_identity=True)
-    headers = _signed_identity_headers(actor.sk, actor.did, actor.stable)
+    headers = signed_request_headers(
+        actor.sk,
+        actor.did,
+        audience=env.app.state.public_origin,
+        path="/v1/agents",
+        did_aw=actor.stable,
+    )
     request = Request(
         {
             **_request(env, actor).scope,
@@ -535,7 +546,7 @@ async def test_an_open_certificate_event_stream_reuses_admission_and_rechecks(
 
     env = pinning
     actor = await _admit(env, "eventstreamoriginal")
-    headers = _signed_team_headers(actor.sk, actor.did, TEAM, actor.certificate)
+    auth = team_auth(actor.sk, actor.did, TEAM, actor.certificate)
     member_reads, standing_checks = [], []
     read_member = grant_streams.read_member_projection
     current_membership = grant_streams.current_membership
@@ -561,7 +572,7 @@ async def test_an_open_certificate_event_stream_reuses_admission_and_rechecks(
     async with env.client.stream(
         "GET",
         "/v1/events/stream",
-        headers=headers,
+        auth=auth,
         params={"deadline": deadline.isoformat()},
     ) as response:
         assert response.status_code == 200

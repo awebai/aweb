@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 
+from request_signing import team_auth
 import pytest
 from nacl.signing import SigningKey
 
@@ -22,7 +23,6 @@ from messaging_actor_support import (
     set_messaging_inbound_mode,
 )
 from test_dashboard_privacy import TEAM, privacy_app  # noqa: F401
-from test_messages_http import _signed_team_headers
 
 __all__ = ["privacy_app"]
 
@@ -38,12 +38,8 @@ async def _mail(env, sender, team, payload):
     return await env.client.post(
         "/v1/messages",
         content=body,
-        headers={
-            **_signed_team_headers(
-                sender.sk, sender.did, team, sender.certificate, body
-            ),
-            "Content-Type": "application/json",
-        },
+        auth=team_auth(sender.sk, sender.did, team, sender.certificate),
+        headers={"Content-Type": "application/json"},
     )
 
 
@@ -124,10 +120,8 @@ async def _connect_again(env, actor, team=TEAM):
     response = await env.client.post(
         "/v1/connect",
         content=body,
-        headers={
-            **_signed_team_headers(actor.sk, actor.did, team, actor.certificate, body),
-            "Content-Type": "application/json",
-        },
+        auth=team_auth(actor.sk, actor.did, team, actor.certificate),
+        headers={"Content-Type": "application/json"},
     )
     assert response.status_code == 200, response.text
     return response.json()

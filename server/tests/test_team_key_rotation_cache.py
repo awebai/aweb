@@ -9,18 +9,17 @@ test_team_key_pinning.py and test_admitted_team_key_cache.py.
 from __future__ import annotations
 
 import asyncio
-import hashlib
 import json
-from datetime import datetime, timezone
 from types import SimpleNamespace
 
 import awid.registry as registry_module
 import httpx
+from request_signing import signed_request_headers
 import pytest
 import pytest_asyncio
 from aweb.team_auth_deps import verify_request_certificate
 from awid.registry import CachedRegistryClient
-from awid.signing import canonical_json_bytes, sign_message
+from awid.signing import sign_message
 from fastapi import HTTPException
 from team_facts_fixtures import LegacyTeamFacts
 from test_team_auth_deps import (
@@ -175,20 +174,14 @@ async def _verify(
         team_id=f"{name}:acme.com",
     )
     cert.update(cert_patch or {})
-    timestamp = datetime.now(timezone.utc).isoformat()
-    body_hash = hashlib.sha256(b"").hexdigest()
-    payload = canonical_json_bytes(
-        {
-            "team_id": cert["team_id"],
-            "timestamp": timestamp,
-            "body_sha256": body_hash,
-        }
+    headers = signed_request_headers(
+        env.member,
+        env.member_did,
+        audience="https://local.example",
+        path="/v1/tasks",
+        team_id=cert["team_id"],
+        certificate=_encode_certificate(cert),
     )
-    headers = {
-        "Authorization": f"DIDKey {env.member_did} {sign_message(env.member, payload)}",
-        "X-AWEB-Timestamp": timestamp,
-        "X-AWID-Team-Certificate": _encode_certificate(cert),
-    }
     headers.update(headers_patch or {})
     request = _request_with_app_state(headers)
     request.app.state.awid_registry_client = registry or env.registry

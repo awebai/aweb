@@ -476,10 +476,11 @@ the [server embedding guidance](../server/README.md#http-request-compression).
 aweb has three authentication classes:
 
 - **Team-certificate auth** for coordination and team-scoped routes:
-  `Authorization`, `X-AWEB-Timestamp`, `X-AWID-Team-Certificate`, and,
-  for request-bound v2, `X-AWEB-Signed-Payload`.
+  `Authorization`, `X-AWEB-Timestamp`, `X-AWEB-Signed-Payload` and
+  `X-AWID-Team-Certificate`.
 - **Identity-only auth** for identity-scoped messaging routes:
-  `Authorization`, `X-AWEB-Timestamp`, and optional `X-AWEB-DID-AW`. A
+  `Authorization`, `X-AWEB-Timestamp`, `X-AWEB-Signed-Payload`, and optional
+  `X-AWEB-DID-AW`. A
   global caller must send its `did:aw`; a local caller omits the header.
 - **Identity-grant auth** for messaging routes only: a session key acting
   as a durable identity under a scoped, expiring, revocable grant.
@@ -504,7 +505,7 @@ aweb has three authentication classes:
 Authorization: DIDKey <did:key:z6Mk...> <base64-signature>
 X-AWEB-Timestamp: <RFC 3339 UTC timestamp, e.g. 2026-04-09T08:47:23Z>
 X-AWID-Team-Certificate: <base64-encoded certificate JSON; team auth only>
-X-AWEB-Signed-Payload: <optional base64url canonical JSON for team-auth v2>
+X-AWEB-Signed-Payload: <base64url canonical JSON, request-bound v2>
 X-AWEB-DID-AW: <optional did:aw; global identity-only auth only>
 ```
 
@@ -515,22 +516,19 @@ answer (`{"detail":"Not Found"}`) supports the minimum-server diagnostic; that
 diagnostic ends with an action to upgrade the server or select the intended
 service URL.
 
-Team-certificate routes accept two signed envelopes:
+Both forms of auth sign one envelope, the request-bound v2 of
+[team-auth-envelope-v2](team-auth-envelope-v2.md): canonical JSON containing
+`v: 2`, `aud`, `method`, the raw request `path` including query, `body_sha256`,
+`timestamp`, and `team_id` for a team certificate or `did_aw` for an identity
+alone, carried byte-for-byte in `X-AWEB-Signed-Payload`. A request without that
+header is refused with HTTP 401.
 
-- **Compact v1 compatibility:** canonical JSON of `{team_id, timestamp,
-  body_sha256}`.
-- **Request-bound v2:** canonical JSON containing `v: 2`, `aud`, `method`,
-  the raw request `path` including query, `team_id`, `body_sha256`, and
-  `timestamp`, carried byte-for-byte in `X-AWEB-Signed-Payload`.
+The server verifies every one of those values against the live request. The
+signed timestamp has a 300-second skew window and there is no nonce store, so
+this is a request-integrity envelope, not a replay-proof one: an identical
+signed request can be replayed inside the accepted window.
 
-The server verifies v2's audience, method, path, team, timestamp, and body hash
-against the live request. Both versions use the signed timestamp's 300-second
-skew window and have no nonce store, so they are request-integrity envelopes,
-not replay-proof envelopes: an identical signed request can be replayed inside
-the accepted window.
-
-For identity-only auth, the signed canonical JSON is
-`{did_aw, timestamp, body_sha256}`. `did_aw` is exactly the trimmed
+For identity-only auth, `did_aw` is exactly the trimmed
 `X-AWEB-DID-AW` value, or the empty string when the header is absent. A global
 caller sends the header; the server resolves that DID through AWID and requires
 its current `did:key` to match `Authorization`. A local caller omits it, signs
@@ -573,17 +571,15 @@ remains the canonical credential.
 1. Parse `Authorization` → extract did:key and signature, then enforce the
    signed timestamp's ±300-second skew.
 2. Compute the request-body SHA256 digest.
-3. For team-certificate auth, select compact v1 when
-   `X-AWEB-Signed-Payload` is absent; otherwise decode canonical v2 and bind all
-   request fields listed above. Verify the Ed25519 signature over the selected
-   canonical bytes.
+3. Decode `X-AWEB-Signed-Payload` as canonical v2 (a missing header is
+   refused) and bind all request fields listed above. Verify the Ed25519
+   signature over the presented canonical bytes.
 4. Decode `X-AWID-Team-Certificate`; resolve the current team public key from
    AWID; verify the controller signature; require
    `certificate.member_did_key` to match the signing did:key; and reject a
    certificate listed in AWID revocations.
-5. For identity-only auth, verify canonical JSON of `{did_aw, timestamp,
-   body_sha256}`. A non-empty `did_aw` must resolve to the signing key and binds
-   a global caller; an empty value binds a local caller by `did:key`, with local
+5. For identity-only auth, a non-empty signed `did_aw` must resolve to the
+   signing key and binds a global caller; an empty value binds a local caller by `did:key`, with local
    projection lookup required to be unambiguous. No team certificate is
    required for that path.
 6. Team-certificate routes extract coordination `team_id`, alias, identity
@@ -1181,9 +1177,9 @@ reassignment or remove/recreate never silently transfers the old contact or
 conversation.
 
 **Auth for messaging endpoints:** the sender authenticates with a
-DIDKey signature over `{body_sha256, did_aw, timestamp}`. A global sender puts
-its `did:aw` in `X-AWEB-DID-AW`; a local sender omits the header and signs an
-empty `did_aw`. A team certificate is not required for messaging. The server
+DIDKey signature over the request-bound envelope, which names its `did_aw`. A
+global sender puts its `did:aw` in `X-AWEB-DID-AW`; a local sender omits the
+header and signs an empty `did_aw`. A team certificate is not required for messaging. The server
 resolves a supplied global identity through AWID; local identity-only auth
 requires an unambiguous active local projection. Delivery then evaluates the
 recipient's `inbound_mode` against the verified sender identity/address and any
@@ -1987,15 +1983,15 @@ order:
    trusted when the opt-in is off, and an enabled proxy without the shared
    secret fails closed.
 2. **Identity-only DIDKey auth.** A DIDKey request without
-   `X-AWID-Team-Certificate` uses the same `{body_sha256, did_aw, timestamp}`
-   contract as identity-scoped REST messaging. A global caller supplies
+   `X-AWID-Team-Certificate` uses the same request-bound contract as
+   identity-scoped REST messaging. A global caller supplies
    `X-AWEB-DID-AW`; a local caller omits it. The middleware may enrich the
    context from one matching active local agent row. No matching row leaves the
    team/agent/workspace fields empty; more than one matching row is ambiguous
    and returns HTTP 409 rather than choosing a team.
 3. **Team-certificate DIDKey auth.** A DIDKey request with
-   `X-AWID-Team-Certificate` uses compact v1 or request-bound v2 team auth,
-   verifies the certificate against current AWID team key/revocation state,
+   `X-AWID-Team-Certificate` uses request-bound team auth, verifies
+   the certificate against current AWID team key/revocation state,
    requires a connected active agent projection, and resolves its latest
    team-scoped workspace when one exists.
 
@@ -2004,6 +2000,7 @@ Identity-only request headers are:
 ```
 Authorization: DIDKey <did:key:z6Mk...> <base64-signature>
 X-AWEB-Timestamp: <RFC 3339 UTC timestamp>
+X-AWEB-Signed-Payload: <base64url canonical JSON, request-bound v2>
 X-AWEB-DID-AW: <required for a global caller; omitted for local>
 ```
 
@@ -2012,7 +2009,7 @@ Team-certificate request headers are:
 ```
 Authorization: DIDKey <member did:key> <signature>
 X-AWEB-Timestamp: <RFC 3339 UTC timestamp>
-X-AWEB-Signed-Payload: <optional base64url canonical JSON for v2>
+X-AWEB-Signed-Payload: <base64url canonical JSON, request-bound v2>
 X-AWID-Team-Certificate: <base64-encoded certificate JSON>
 ```
 

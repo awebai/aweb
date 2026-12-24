@@ -22,6 +22,7 @@ from contextlib import asynccontextmanager
 from datetime import datetime, timedelta, timezone
 from uuid import UUID
 
+from request_signing import team_auth
 import pytest
 
 import aweb.messaging.chat as chat_service
@@ -38,7 +39,6 @@ from test_federation_activation_delivery import (
     _seed_sender_authority,
     _seed_stored_route,
 )
-from test_messages_http import _signed_team_headers
 
 __all__ = ["mcp_call", "privacy_app", "wake_app"]
 
@@ -179,7 +179,7 @@ def _bob_stream(env, session_id, **params):
         "GET",
         f"/v1/chat/sessions/{session_id}/stream",
         params={"deadline": deadline, **params},
-        headers=_signed_team_headers(bob.sk, bob.did, TEAM, bob.certificate),
+        auth=team_auth(bob.sk, bob.did, TEAM, bob.certificate),
         timeout=None,
     )
 
