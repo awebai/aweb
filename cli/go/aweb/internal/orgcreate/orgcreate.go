@@ -100,6 +100,14 @@ type Error struct {
 	Cause         error
 }
 
+// DefinitionConflict is what an organization create says in a directory
+// whose aweb-org.yaml is not the one it writes, here and at a hosted service
+// (founderauth): the file is kept (the first-run analysis, J14). The bytes
+// differ; that does not show the organization is another, as a comment
+// added to the same one would differ too (aweb-expert-reviewer's return of
+// PR 594, item 1).
+const DefinitionConflict = "This directory already holds an aweb-org.yaml that is not the one this command writes, and it is kept as it is. Make an empty directory, go to it, and run the same command there."
+
 func (e *Error) Unwrap() error          { return e.Cause }
 func (e *Error) Error() string          { return e.Code + ": " + e.Message }
 func refuse(code, message string) error { return &Error{Code: code, Message: message} }
@@ -119,15 +127,13 @@ type state struct {
 	FounderID        string                `json:"founder_id"`
 	ProofRequested   bool                  `json:"proof_requested"`
 	AdminCertificate *awid.TeamCertificate `json:"admin_certificate"`
-	// A founding set up without a first team has none of these three, and
-	// finishes without one: its record and certificate were already signed.
-	MemberName      string                `json:"member_name,omitempty"`
-	MainDID         string                `json:"main_did,omitempty"`
-	MainCertificate *awid.TeamCertificate `json:"main_certificate,omitempty"`
-	Chain           map[string]any        `json:"chain"`
-	Organisation    map[string]any        `json:"organisation"`
-	WritesStarted   bool                  `json:"writes_started"`
-	Completed       bool                  `json:"completed"`
+	MemberName       string                `json:"member_name"`
+	MainDID          string                `json:"main_did"`
+	MainCertificate  *awid.TeamCertificate `json:"main_certificate"`
+	Chain            map[string]any        `json:"chain"`
+	Organisation     map[string]any        `json:"organisation"`
+	WritesStarted    bool                  `json:"writes_started"`
+	Completed        bool                  `json:"completed"`
 }
 
 type operation struct {
@@ -416,7 +422,10 @@ func (op *operation) initial(prepare bool) (*state, error) {
 	if s.MemberName == "" {
 		s.MemberName = accountMemberName()
 	}
-	member := awid.TeamCertificateFields{MemberDIDKey: s.FounderDID, MemberDIDAW: s.FounderID, Alias: s.MemberName, IdentityScope: "global"}
+	// The founder's name is their address in the organisation and their name
+	// in each of its teams (docs/id-certificates.md: a person's address is
+	// registered when their ID is issued, and admission carries it).
+	member := awid.TeamCertificateFields{MemberDIDKey: s.FounderDID, MemberDIDAW: s.FounderID, MemberAddress: s.Domain + "/" + s.MemberName, Alias: s.MemberName, IdentityScope: "global"}
 	member.Team = "admin:" + s.Domain
 	if s.AdminCertificate, err = awid.SignTeamCertificate(keys[2], member); err != nil {
 		return nil, err
@@ -458,7 +467,16 @@ func Definition(name, domain string, main bool) []byte {
 // it names the admin team, and theirs, which offers the soul that ships
 // with aweb.
 func TeamDefinition(name, domain, team string) []byte {
-	return definition(name, domain, "  "+team+": {souls: ["+FirstSoul+"]}\n")
+	return TeamsDefinition(name, domain, team)
+}
+
+// TeamsDefinition is TeamDefinition for each of teams, in their order.
+func TeamsDefinition(name, domain string, teams ...string) []byte {
+	lines := ""
+	for _, team := range teams {
+		lines += "  " + team + ": {souls: [" + FirstSoul + "]}\n"
+	}
+	return definition(name, domain, lines)
 }
 
 func definition(name, domain, teams string) []byte {
@@ -494,19 +512,17 @@ func (op *operation) keys() ([]ed25519.PrivateKey, error) {
 		keys = append(keys, key)
 	}
 	wants := []string{s.ControllerDID, s.FounderDID, s.AdminDID}
-	if s.MainDID != "" {
-		key, err := standinghome.LoadTeamKey(op.home, s.Domain, MainTeam)
-		if err == nil {
-			err = protected(standinghome.TeamKeyPath(op.home, s.Domain, MainTeam), false)
-		}
-		if err != nil {
-			for _, k := range append(keys, key) {
-				clear(k)
-			}
-			return nil, err
-		}
-		keys, wants = append(keys, key), append(wants, s.MainDID)
+	main, err := standinghome.LoadTeamKey(op.home, s.Domain, MainTeam)
+	if err == nil {
+		err = protected(standinghome.TeamKeyPath(op.home, s.Domain, MainTeam), false)
 	}
+	if err != nil {
+		for _, k := range append(keys, main) {
+			clear(k)
+		}
+		return nil, err
+	}
+	keys, wants = append(keys, main), append(wants, s.MainDID)
 	for i, want := range wants {
 		if did(keys[i]) != want {
 			for _, k := range keys {
@@ -694,13 +710,13 @@ func (op *operation) finish(ctx context.Context, c *awid.RegistryClient, authori
 	if err := op.checkArtifacts(keys); err != nil {
 		return result, err
 	}
-	definition := Definition(s.Name, s.Domain, s.MainDID != "")
+	definition := Definition(s.Name, s.Domain, true)
 	definitionPath := filepath.Join(op.options.Directory, "aweb-org.yaml")
 	if err := pathpreflight.PreflightFile(definitionPath, "organisation definition", pathpreflight.AllowTempAmbientSymlinkPrefix()); err != nil {
 		return result, err
 	}
 	if raw, err := os.ReadFile(definitionPath); err == nil && !s.Completed && !bytesEqual(raw, definition) {
-		return result, refuse("definition_conflict", "aweb-org.yaml already holds another definition; keep it unchanged and choose a fresh target directory.")
+		return result, refuse("definition_conflict", DefinitionConflict)
 	} else if err != nil && !errors.Is(err, os.ErrNotExist) {
 		return result, err
 	}
@@ -779,6 +795,19 @@ func (op *operation) finish(ctx context.Context, c *awid.RegistryClient, authori
 			return result, err
 		}
 	}
+	// The order is the ID, its address read back, then admission with the
+	// address: no membership of a person exists without it.
+	if err := op.founderAddress(ctx, c); err != nil {
+		if !absent(err) {
+			return result, err
+		}
+		if _, err := c.RegisterAddressAt(ctx, s.Registry, s.Domain, op.memberName(), s.FounderID, s.FounderDID, keys[0]); err != nil {
+			return result, err
+		}
+		if err := op.founderAddress(ctx, c); err != nil {
+			return result, err
+		}
+	}
 	for _, team := range op.teams() {
 		if err := op.establish(ctx, c, authority, team, keys); err != nil {
 			return result, err
@@ -806,6 +835,9 @@ func (op *operation) finish(ctx context.Context, c *awid.RegistryClient, authori
 		return result, err
 	}
 	if err := op.currentFounder(ctx, c); err != nil {
+		return result, err
+	}
+	if err := op.founderAddress(ctx, c); err != nil {
 		return result, err
 	}
 	for _, team := range op.teams() {
@@ -896,7 +928,7 @@ func (op *operation) checkArtifacts(keys []ed25519.PrivateKey) error {
 	s := op.state
 	for _, team := range op.teams() {
 		cert := team.certificate
-		if cert == nil || cert.Team != team.id || cert.TeamDIDKey != team.did || cert.MemberDIDKey != s.FounderDID || cert.MemberDIDAW != s.FounderID || cert.Alias != op.memberName() || cert.IdentityScope != "global" {
+		if cert == nil || cert.Team != team.id || cert.TeamDIDKey != team.did || cert.MemberDIDKey != s.FounderDID || cert.MemberDIDAW != s.FounderID || cert.MemberAddress != s.Domain+"/"+op.memberName() || cert.Alias != op.memberName() || cert.IdentityScope != "global" {
 			return refuse("founder_setup_invalid", "The retained initial "+team.name+" certificate changed; restore the original setup.")
 		}
 		if err := awid.VerifyTeamCertificate(cert, keys[team.key].Public().(ed25519.PublicKey)); err != nil {
@@ -932,6 +964,22 @@ func (op *operation) status(c *awid.RegistryClient) *awid.IDStatusClient {
 		return op.state.Registry, nil
 	}
 	return status
+}
+
+// founderAddress reads the founder's address at the registry: the
+// organisation's domain and the founder's name, bound to the founder's ID and
+// current key. An address that is not registered is the registry's 404; one
+// bound to another identity is a conflict, never replaced.
+func (op *operation) founderAddress(ctx context.Context, c *awid.RegistryClient) error {
+	s := op.state
+	address, _, err := c.GetNamespaceAddressAt(ctx, s.Registry, s.Domain, op.memberName())
+	if err != nil {
+		return err
+	}
+	if address.DIDAW != s.FounderID || address.CurrentDIDKey != s.FounderDID {
+		return refuse("founder_address_conflict", "The address "+s.Domain+"/"+op.memberName()+" is registered to another identity; the founder was not admitted. Choose another name with --member-name in a fresh founding.")
+	}
+	return nil
 }
 
 type unregisteredFounder struct{}

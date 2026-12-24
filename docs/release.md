@@ -366,7 +366,9 @@ tagged commit:
 - the archive;
 - that platform's `aweb-release-pair` installer;
 - the pair's build receipt.
-It writes `checksums.txt` over every file. It then writes
+
+It adds `install-aweb.sh`, the tagged commit's `scripts/install-aweb.sh`, once
+for the release, and writes `checksums.txt` over every file. It then writes
 `release-manifest.json`, which lists those files and `checksums.txt` with
 their sha256 and size, and `release-statement.txt`, the statement the release
 key signs (`scripts/aweb-release-manifest.mjs create`).
@@ -385,9 +387,10 @@ which the installer built from the same pins also asks:
 
 A release is never public before its read-back passes. `--verify` refuses
 unless:
-- the directory holds exactly the nine files of that version, `checksums.txt`,
-  the manifest and the statement;
+- the directory holds exactly the nine files of that version, `install-aweb.sh`,
+  `checksums.txt`, the manifest and the statement;
 - each file matches;
+- `install-aweb.sh` is `scripts/install-aweb.sh` at the commit;
 - every receipt names that version, its platform and the commit;
 - the manifest and statement are those files', that version's and that
   commit's.
@@ -401,6 +404,34 @@ scripts/build-aweb-release.sh --verify "$HOME/aweb-release" --version 1.2.3 --co
 
 The output's parent directories must be writable only by you, because each pair
 is installed there once. A shared `/tmp` is refused.
+
+### The stable install line
+
+From the first published client release that carries `install-aweb.sh`, this
+line runs the installer of the release GitHub marks Latest, which installs the
+newest aweb release:
+
+```sh
+curl -fsSLo install-aweb.sh https://github.com/awebai/aweb/releases/latest/download/install-aweb.sh && sh install-aweb.sh
+```
+
+It runs the installer only after the download succeeded. Don't pipe `curl`
+into `sh`: when the download fails, `sh` runs nothing and the pipeline still
+exits 0, so the person sees no error and gets no install.
+
+It stays right only while an aweb client release is the repository's Latest.
+`aweb-release.yml` is the only workflow that creates GitHub Releases here. A
+final client release becomes Latest; an `-rc` is a prerelease and never does.
+No other release on `awebai/aweb` made by hand (`awid-service-v*`,
+`server-v*` or another product's) may take that mark:
+- create it with `gh release create ... --latest=false`;
+- when it starts as a draft, publish it with
+  `gh release edit TAG --repo awebai/aweb --draft=false --latest=false`,
+  because publishing a draft makes it Latest unless told otherwise.
+
+If one did take the mark, put it back at once with
+`gh release edit aweb-vX.Y.Z --repo awebai/aweb --latest`, naming the newest
+client release.
 
 ### Signing the aweb client
 

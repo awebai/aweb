@@ -56,21 +56,7 @@ func executeHeldMachineAdd(ctx context.Context, selection personlocal.Selection,
 	if err != nil {
 		return machineAddOutput{}, err
 	}
-	// The same invitation's outstanding request is kept, so a rerun presents
-	// the same bytes and the service answers the same request.
-	keep := func(store awconfig.IDRequestFileStore, made *awconfig.IDOutgoingRequest) (*awconfig.IDOutgoingRequest, error) {
-		requests, err := store.Requests()
-		if err != nil {
-			return nil, err
-		}
-		for _, r := range requests {
-			if r.InvitationID == made.InvitationID && r.State == awconfig.IDRequestOutstanding {
-				return r, nil
-			}
-		}
-		return nil, nil
-	}
-	_, request, err := executeIDParentRequest(machine, idParentRequestInput{InvitationID: invitation.ID, Parent: selection.ID, Domain: selection.Domain, Retain: keep})
+	_, request, err := executeIDParentRequest(machine, idParentRequestInput{InvitationID: invitation.ID, Parent: selection.ID, Domain: selection.Domain, Retain: keptMachineRequest})
 	if err != nil {
 		return machineAddOutput{}, err
 	}
@@ -109,4 +95,20 @@ func executeHeldMachineAdd(ctx context.Context, selection personlocal.Selection,
 		return machineAddOutput{}, err
 	}
 	return machineAddOutput{Status: "added", ID: machineID, HumanID: selection.ID}, nil
+}
+
+// keptMachineRequest answers the outstanding request the machine already
+// keeps for the same invitation, so a rerun presents the same bytes and the
+// service answers the same request.
+func keptMachineRequest(store awconfig.IDRequestFileStore, made *awconfig.IDOutgoingRequest) (*awconfig.IDOutgoingRequest, error) {
+	requests, err := store.Requests()
+	if err != nil {
+		return nil, err
+	}
+	for _, r := range requests {
+		if r.InvitationID == made.InvitationID && r.State == awconfig.IDRequestOutstanding {
+			return r, nil
+		}
+	}
+	return nil, nil
 }

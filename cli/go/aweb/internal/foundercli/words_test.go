@@ -2,8 +2,11 @@ package foundercli
 
 import (
 	"bytes"
+	"context"
 	"errors"
+	"io"
 	"testing"
+	"time"
 
 	"github.com/awebai/aw/aweb/internal/founderauth"
 	"github.com/awebai/aw/aweb/internal/orgcreate"
@@ -113,5 +116,21 @@ func TestTheCodePromptInWords(t *testing.T) {
 				t.Fatalf("read %q, %v", code, err)
 			}
 		})
+	}
+}
+
+// Input that stays open, such as a terminal the person walked away from,
+// ends with the command's deadline instead of holding the sign-in past it.
+func TestTheCodeReadEndsWithTheDeadline(t *testing.T) {
+	open, writer := io.Pipe()
+	t.Cleanup(func() { writer.Close() })
+	cmd := &cobra.Command{}
+	cmd.SetIn(open)
+	cmd.SetErr(io.Discard)
+	ctx, cancel := context.WithTimeout(t.Context(), 50*time.Millisecond)
+	defer cancel()
+	code, err := codeReader(cmd, "alice@example.com")(ctx)
+	if code != "" || !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("read %q, %v", code, err)
 	}
 }

@@ -37,7 +37,12 @@ import httpx
 import dns.asyncresolver
 from aweb.config import enforce_team_key_pins, require_registered_certificates
 from aweb.testing import running_server
-from aweb_naapp_testing.network import Certificates, DnsServer, make_certificates
+from aweb_naapp_testing.network import (
+    Certificates,
+    DnsServer,
+    local_address,
+    make_certificates,
+)
 from awid import id_certificates, registry as awid_registry
 from awid.ratelimit import MemoryFixedWindowRateLimiter
 from awid_service.testing import REGISTRY_URL, SERVICE_TOKEN, running_registry
@@ -383,7 +388,9 @@ async def administrator(connect):
         await admin.close()
 
 
-async def create_owned_database(connect, name: str, resources: AsyncExitStack) -> None:
+async def create_owned_database(
+    connect, drop_admin: asyncpg.Connection, name: str, resources: AsyncExitStack
+) -> None:
     """Create a database this process owns, with its drop registered first.
 
     A CREATE that commits without its answer reaching this process is still
@@ -391,8 +398,13 @@ async def create_owned_database(connect, name: str, resources: AsyncExitStack) -
     """
 
     async def drop() -> None:
-        async with administrator(connect) as admin:
-            await admin.execute(f'DROP DATABASE IF EXISTS "{name}" WITH (FORCE)')
+        try:
+            await drop_admin.execute(f'DROP DATABASE IF EXISTS "{name}" WITH (FORCE)')
+        except Exception as exc:
+            raise RuntimeError(
+                f'fixture could not drop owned PostgreSQL database "{name}"; '
+                "it may be left behind"
+            ) from exc
 
     resources.push_async_callback(drop)
     async with administrator(connect) as admin:
@@ -427,7 +439,23 @@ async def main(stop: asyncio.Event) -> None:
             password=password,
             database=os.environ.get("PGDATABASE", "postgres"),
         )
-        await create_owned_database(admin, database, resources)
+        # Reserve cleanup capacity before making anything. All DROP callbacks
+        # run after the service pools close and before this connection closes.
+        # A separate startup connection keeps cleanup independent of the
+        # session that created a database. Only our own maintenance session
+        # is exempt from the server's idle timeout.
+        drop_admin = await resources.enter_async_context(
+            administrator(
+                partial(
+                    admin,
+                    server_settings={
+                        "application_name": "aweb_command_fixture_teardown",
+                        "idle_session_timeout": "0",
+                    },
+                )
+            )
+        )
+        await create_owned_database(admin, drop_admin, database, resources)
         dsn = f"postgresql://{quote(user, safe='')}:{quote(password, safe='')}@{host}:{port}/{database}"
         standing = os.environ.get("AW_COMMAND_STANDING") == "true"
         certificates = None
@@ -441,7 +469,7 @@ async def main(stop: asyncio.Event) -> None:
                 )
                 if not certificates.ca_file.exists():
                     certificates = make_certificates(
-                        directory, ["localhost", TEAM_REGISTRY_HOST], []
+                        directory, ["localhost", TEAM_REGISTRY_HOST], [local_address()]
                     )
             else:
                 directory = Path(
@@ -450,7 +478,7 @@ async def main(stop: asyncio.Event) -> None:
                     )
                 )
                 certificates = make_certificates(
-                    directory, ["localhost", TEAM_REGISTRY_HOST], []
+                    directory, ["localhost", TEAM_REGISTRY_HOST], [local_address()]
                 )
         registry_sock, registry_url = bind_loopback_listener()
         resources.callback(registry_sock.close)
@@ -472,7 +500,7 @@ async def main(stop: asyncio.Event) -> None:
         team_database = ""
         if team_domain:
             team_database = "aw_command_" + uuid4().hex
-            await create_owned_database(admin, team_database, resources)
+            await create_owned_database(admin, drop_admin, team_database, resources)
             team_dsn = f"postgresql://{quote(user, safe='')}:{quote(password, safe='')}@{host}:{port}/{team_database}"
             team_registry_sock, team_registry_url = bind_loopback_listener()
             resources.callback(team_registry_sock.close)
@@ -507,7 +535,7 @@ async def main(stop: asyncio.Event) -> None:
             resources.callback(peer_sock.close)
             peer_origin = peer_listener.replace("127.0.0.1", "localhost", 1)
             peer_database = "aw_command_" + uuid4().hex
-            await create_owned_database(admin, peer_database, resources)
+            await create_owned_database(admin, drop_admin, peer_database, resources)
             peer_dsn = dsn.rsplit("/", 1)[0] + "/" + peer_database
         domain = os.environ["AW_COMMAND_DOMAIN"]
         # Real DNS packets pass through the production domain verifier.

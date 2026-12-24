@@ -13,12 +13,13 @@ import pytest
 import pytest_asyncio
 from pgdbm import AsyncDatabaseManager
 
-from awid.identity_observation import IdentityBinding
+from awid.identity_observation import IdentityBinding, IdentityKind
 
 from aweb.embedding import OutboxRecoveryOwnership
 from aweb.identity_binding import refresh_projection_binding
 from aweb.lifecycle_agent import AgentDisposition, apply_agent_disposition_on
 from aweb.routes.agents import _member_rows_sql
+from messaging_actor_support import admit_privacy_actor
 from team_member_http import admit_team_member
 from test_dashboard_privacy import TEAM, privacy_stack
 from test_messages_http import _signed_team_headers
@@ -128,6 +129,32 @@ async def test_no_current_member_is_one_member_not_found(lookup_stack):
     assert {a.headers["cache-control"] for a in answers} == {"no-store"}
     malformed = await _get(env, "/v1/agents/by-did/alice")
     assert malformed.status_code == 422, malformed.text
+
+
+@pytest.mark.asyncio
+async def test_a_lookup_finds_a_verified_person_and_the_roster_lists_none(
+    lookup_stack,
+):
+    """A sender tells that its recipient is a person from the keyed lookup.
+    The roster lists agents only."""
+    env = lookup_stack
+    # dana connects with a verified human ID, as the product connects a person.
+    dana = await admit_privacy_actor(
+        env,
+        "bob",
+        member_alias="dana",
+        address="example.test/dana",
+        kind=IdentityKind.HUMAN,
+        new_identity=True,
+    )
+    roster = await _get(env, "/v1/agents")
+    assert roster.status_code == 200, roster.text
+    assert "dana" not in {a["alias"] for a in roster.json()["agents"]}
+    for path in ("/v1/agents/by-alias/dana", f"/v1/agents/by-did/{dana.did}"):
+        found = await _get(env, path)
+        assert found.status_code == 200, found.text
+        assert (found.json()["alias"], found.json()["agent_type"]) == ("dana", "human")
+        assert found.json()["standing"] == "active"
 
 
 @pytest.mark.asyncio

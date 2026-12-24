@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"syscall"
 	"time"
 
@@ -136,6 +137,18 @@ func newWakeRunCommand(stateDir *string, stateDirFlag func(*cobra.Command), noAr
 				runMachineStatementKeeper(ctx, teamServiceResolver, logf)
 			}()
 			defer func() { <-kept }()
+			// And it takes the acts of the machine's owner from the service
+			// the machine's home names, when it names one (aweb-aein.5).
+			acted := make(chan struct{})
+			go func() {
+				defer close(acted)
+				loop := &machineActLoop{
+					home: machineStatementHome, seen: filepath.Join(store.Dir(), "machine-acts"), resolver: teamServiceResolver,
+					framework: framework, now: time.Now, logf: logf, report: broker.SetMachineActs,
+				}
+				loop.run(ctx)
+			}()
+			defer func() { <-acted }()
 			runErr := make(chan error, 1)
 			go func() { runErr <- broker.Run(ctx) }()
 			select {

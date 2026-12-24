@@ -1,1 +1,0 @@
-- Mail thread pages and unread totals read maintained state, so large mailboxes do not load more history for the same page.

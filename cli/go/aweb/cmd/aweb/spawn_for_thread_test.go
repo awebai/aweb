@@ -616,3 +616,47 @@ echo '{"ok":true,"result":{"instance":"weasley-fix","agent":"weasley","home":"/h
 		})
 	}
 }
+
+// A spawn's answer with no agent's name has no line to send: the report says
+// so, and exits 0 as the spawn succeeded.
+func TestSpawnReportWithNoName(t *testing.T) {
+	var out, errOut bytes.Buffer
+	p := forThreadParsed{conversationID: testParentConvID, title: "Threads", jsonOutput: true}
+	if err := p.report(t.Context(), &out, &errOut, json.RawMessage(`{"agent":"weasley"}`)); err != nil {
+		t.Fatal(err)
+	}
+	var answer struct {
+		Sent    *bool         `json:"starting_sent"`
+		Line    string        `json:"starting_line"`
+		Warning *spawnWarning `json:"warning"`
+	}
+	if err := json.Unmarshal(out.Bytes(), &answer); err != nil || answer.Sent == nil || *answer.Sent || answer.Line != "" || answer.Warning == nil ||
+		answer.Warning.Code != "thread_line_not_sent" || !strings.HasSuffix(answer.Warning.Message, "its starting line was not sent there: the spawn's answer does not name the agent") {
+		t.Fatalf("the report: %v: %s", err, out.String())
+	}
+	if want := "warning: thread_line_not_sent: " + answer.Warning.Message + "\n"; errOut.String() != want {
+		t.Fatalf("stderr %q; want %q", errOut.String(), want)
+	}
+}
+
+// The warning of a line that was not sent says on one line what is true of the
+// agent, by the framework's answer, and why the line did not go.
+func TestThreadLineWarning(t *testing.T) {
+	const why = "mail: http 404: {\"detail\":\"Conversation not found\"}\nCheck the conversation."
+	for _, tc := range []struct{ name, result, says string }{
+		{"started", `{"instance":"weasley-fix","launched":true}`, "weasley-fix runs"},
+		{"not started", `{"instance":"weasley-fix","launched":false}`, "weasley-fix is spawned and not started"},
+		{"the framework does not say", `{"instance":"weasley-fix"}`, "weasley-fix is spawned"},
+		{"the framework says it is not known", `{"launched":"unknown","instance":"weasley-fix"}`, "weasley-fix is spawned"},
+		{"no name", `{}`, "the agent is spawned"},
+	} {
+		var spawned spawnJSONResult
+		_ = json.Unmarshal([]byte(tc.result), &spawned)
+		got := threadLineWarning(spawned, testParentConvID, "agent line", why)
+		want := tc.says + ", and its tie to thread " + testParentConvID +
+			" holds, but its agent line was not sent there: mail: http 404: {\"detail\":\"Conversation not found\"} Check the conversation."
+		if got.Code != "thread_line_not_sent" || got.Message != want {
+			t.Errorf("%s: %s: %q; want %q", tc.name, got.Code, got.Message, want)
+		}
+	}
+}

@@ -6,6 +6,7 @@ import (
 	"slices"
 	"testing"
 
+	"github.com/awebai/aw/aweb/internal/grantapps"
 	"github.com/awebai/aw/aweb/internal/olderclient"
 )
 
@@ -17,7 +18,7 @@ func TestAnOlderClientReadsTheRecordsOfAHome(t *testing.T) {
 		"admissions/BINDING.json":          admissionRecord{},
 		"admissions/hosted/BINDING.json":   hostedAcceptDisk{},
 		"app-approvals.json":               appApprovalCatalog{},
-		"grants/GRANT/app-tools.json":      grantAppToolsSnapshot{},
+		"grants/GRANT/app-tools.json":      grantapps.Snapshot{},
 		"grants/permanent-runs/RUN.json":   permanentRunIntent{},
 		"hosted-join/INVITATION/join.json": hostedJoinContext{},
 		"team-creates/DOMAIN/NAME.json":    hostedTeamCreateAttempt{},

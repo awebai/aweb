@@ -43,6 +43,7 @@ _GENERIC_DETAIL = "identity grant rejected"
 _OUT_OF_SCOPE_DETAIL = "outside grant scope"
 _SUBJECT_INACTIVE_DETAIL = "grant subject identity is not active"
 _READ_METHODS = {"GET", "HEAD"}
+_MARK_MAIL_READ_SCOPES = ("mail.read", "mail.send")
 
 
 def _grant_allowed_audiences(request: Request) -> set[str]:
@@ -58,8 +59,10 @@ def _app_relative_path(request: Request) -> str:
     return path
 
 
-def required_grant_scope(method: str, path: str) -> str | None:
+def required_grant_scope(method: str, path: str) -> str | tuple[str, ...] | None:
     """Map a request to the scope it needs, or None for any-grant paths.
+
+    A tuple names scopes of which any one admits the request.
 
     Raises HTTPException(403) for every path outside the grant surface.
     """
@@ -100,7 +103,13 @@ def required_grant_scope(method: str, path: str) -> str | None:
         # type-specific read scopes after it validates the requested type.
         return None
     if path == "/v1/messages" or path.startswith("/v1/messages/"):
-        return "mail.read" if method in _READ_METHODS else "mail.send"
+        if method in _READ_METHODS:
+            return "mail.read"
+        if method == "POST" and path.endswith("/ack"):
+            # Marking a mail read sends nothing, so a grant that reads mail
+            # may; a grant that sends always could.
+            return _MARK_MAIL_READ_SCOPES
+        return "mail.send"
     if path == "/v1/chat" or path.startswith("/v1/chat/"):
         if method in _READ_METHODS:
             return "chat.read"
@@ -215,8 +224,10 @@ async def _verify_identity_grant_row(
     scopes = tuple(
         str(scope).strip() for scope in (row["scopes"] or []) if str(scope).strip()
     )
-    if required != GRANT_SCOPE_ANY and required is not None and required not in scopes:
-        raise HTTPException(status_code=403, detail=_OUT_OF_SCOPE_DETAIL)
+    if required != GRANT_SCOPE_ANY and required is not None:
+        any_of = (required,) if isinstance(required, str) else required
+        if not set(any_of) & set(scopes):
+            raise HTTPException(status_code=403, detail=_OUT_OF_SCOPE_DETAIL)
 
     binding = await verify_identity_binding(
         request,

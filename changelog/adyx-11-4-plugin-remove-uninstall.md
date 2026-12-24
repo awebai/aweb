@@ -1,0 +1,1 @@
+- `aweb plugin remove <app>` withdraws this home's approval of an app and keeps the team's installation, and `aweb plugin uninstall <app-id> [--expected-generation N]` removes the team's installation, as `aw plugin remove` and `aw plugin uninstall` do (aweb-adyx.11.4).

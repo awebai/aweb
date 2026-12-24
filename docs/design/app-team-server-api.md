@@ -87,7 +87,7 @@ record = {
   rotation carries the record re-signed with the new key in
   `resigned_records.team_server`, and AWID replaces it in the rotation's own
   transaction under the
-  [team-key rotation contract](../principal-attestation.md#5-team-key-rotation). Verifiers never
+  [team-key rotation contract](../awid-sot.md#team-key-rotation-and-the-team-server-record). Verifiers never
   see the new key next to an old-key record. `aw id team rotate-key` always
   takes this path (`cli/go/cmd/aw/id_team_rotate_key.go`), and a custodial
   deployment takes the same path. A rotation sent without `resigned_records`

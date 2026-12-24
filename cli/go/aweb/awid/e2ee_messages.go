@@ -315,7 +315,7 @@ func (s *SignedE2EEEnvelope) Open(identity E2EEDecryptIdentity, archived E2EEArc
 // verified envelope, as OpenE2EEMessage describes.
 func e2eeDecryptKeyFor(envelope *E2EEMessageEnvelope, identity E2EEDecryptIdentity, archived E2EEArchivedKeyLoader) (E2EEDecryptIdentity, error) {
 	if identity.PrivateKey == nil && archived == nil {
-		return E2EEDecryptIdentity{}, &DecryptionError{Code: "encryption_key_missing", err: errors.New("encrypted message requires local encryption private key; restore .aw/encryption-keys or run `aw id encryption-key setup` for future messages")}
+		return E2EEDecryptIdentity{}, &DecryptionError{Code: "encryption_key_missing", err: errors.New("encrypted message requires local encryption private key; restore .aw/encryption-keys or run `aweb id encryption-key setup` for future messages")}
 	}
 	activeKeyID := strings.TrimSpace(identity.EncryptionKeyID)
 	if activeKeyID == "" && identity.PrivateKey != nil {
@@ -755,7 +755,7 @@ func E2EERecipientFromEnvelopeSender(envelope *E2EEMessageEnvelope, now time.Tim
 	}
 	assertion := envelope.SenderEncryptionKey
 	if assertion == nil {
-		return E2EERecipientKey{}, fmt.Errorf("encrypted conversation does not include the sender E2E key assertion; ask the sender to upgrade aw/Pi/channel, or explicitly send a server-readable upgrade note with --plaintext")
+		return E2EERecipientKey{}, fmt.Errorf("encrypted conversation does not include the sender E2E key assertion; ask the sender to update their client so that its encrypted messages carry it, or explicitly send a server-readable upgrade note with --plaintext")
 	}
 	from := envelope.From
 	if strings.TrimSpace(from.DID) == "" {

@@ -9,6 +9,7 @@ import { parseStrictJson } from "./canonical-json.mjs";
 import { readPortableBytes } from "./bounded-read.mjs";
 import { canonicalHomePath } from "./real-path.mjs";
 import { providerHomeTrust } from "./home-integrity.mjs";
+import { clientCommand } from "./framework-pair.mjs";
 
 export const UPGRADE_RECEIPT_NAME_RE = /^upgrade-receipt\.[A-Za-z0-9][A-Za-z0-9._:-]{0,127}\.json$/;
 const object = (value) => value !== null && typeof value === "object" && !Array.isArray(value);
@@ -77,7 +78,7 @@ export function assertNoPartialUpgrade(home) {
     // (A provider home's upgrade is not resumed, its journal being in the home: lib/instance-upgrade.mjs.)
     const trust = providerHomeTrust(home);
     // (With no composition in its receipt, the home's retire hooks cannot be identified: only --force removes it.)
-    const remedy = trust ? `${instance} is on a session provider, whose interrupted upgrade is not resumed: retire the instance (oats retire ${instance}${trust.problem ? " --force" : ""}) and spawn it again` : `Retry ${command} to finish it; if it cannot finish, respawn the instance`;
+    const remedy = trust ? `${instance} is on a session provider, whose interrupted upgrade is not resumed: retire the instance (${clientCommand()} retire ${instance}${trust.problem ? " --force" : ""}) and spawn it again` : `Retry ${command} to finish it; if it cannot finish, respawn the instance`;
     throw Object.assign(oatsError("E_UPGRADE_PARTIAL", `the package upgrade of ${instance} is partial (${path}); nothing was stopped or started. ${remedy}`), {
       details: { home, receipt: path, instance, idempotencyKey: receipt.idempotencyKey },
     });

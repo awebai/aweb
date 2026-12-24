@@ -5,3 +5,6 @@
 {$REGISTRY_HOSTNAME} {
 	reverse_proxy awid:8010
 }
+
+# The people's ID services, when docker-compose.people.yml mounts them here.
+import /etc/caddy/sites/*

@@ -1,1 +1,0 @@
-- docs: docs/awid-sot.md says where a reader of an organisation definition gets the repository location, and that it checks out exactly the record's definition_commit or refuses.

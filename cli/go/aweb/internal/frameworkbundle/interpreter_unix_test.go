@@ -299,6 +299,7 @@ func TestCheckNodeAdmitsAReplacementAtTheSamePath(t *testing.T) {
 }
 
 func TestCheckNodeRefusesUnsafeOwnershipOrPermissions(t *testing.T) {
+	sharedGroup(t)
 	t.Run("group-writable interpreter", func(t *testing.T) {
 		node := fakeNode(t, canonicalTempDir(t), "v22.13.0")
 		chmod(t, node, 0o775)
@@ -436,10 +437,10 @@ func TestTheNodeFixClearsOnlyTheRefusedBits(t *testing.T) {
 	var found nodeProblems
 	admin := syscall.Stat_t{Uid: operator, Gid: macOSAdminGroup}
 	admin.Mode = typedMode(admin.Mode, syscall.S_IFDIR|0o777)
-	found.add("/opt/homebrew", admin, nodeDirectoryMode("darwin", admin), operator)
+	found.add("/opt/homebrew", admin, darwinMode(admin, operator), operator)
 	plain := syscall.Stat_t{Uid: operator}
 	plain.Mode = typedMode(plain.Mode, syscall.S_IFDIR|0o777)
-	found.add("/opt/other", plain, nodeDirectoryMode("darwin", plain), operator)
+	found.add("/opt/other", plain, darwinMode(plain, operator), operator)
 	if commands := found.commands(); strings.Join(commands, "|") != "chmod o-w /opt/homebrew|chmod go-w /opt/other" {
 		t.Fatalf("commands: %q", commands)
 	}

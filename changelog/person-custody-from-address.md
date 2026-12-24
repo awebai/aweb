@@ -1,0 +1,1 @@
+- aweb client: a mail from an identity whose key a service holds reads `verified_custodial`. The client reads `identity_custody` from the sender's registry address, when the sender is reached by address and when a teammate is reached by name; it no longer assumes every registry identity holds its own key.

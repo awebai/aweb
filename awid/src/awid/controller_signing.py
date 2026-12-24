@@ -207,10 +207,19 @@ _REQUESTS = {
     "team_delete": ("name", "", "namespace"),
     "certificate_register": ("name certificate", "", "team"),
     "certificate_revoke": ("name certificate_id", "", "team"),
-    "address_register": ("name did_aw current_did_key", "", "namespace"),
+    "address_register": (
+        "name did_aw current_did_key",
+        "identity_custody",
+        "namespace",
+    ),
+    "address_holders_read": ("name", "", "namespace"),
     "address_update": ("name", "", "namespace"),
     "address_delete": ("name", "", "namespace"),
-    "address_reassign": ("name did_aw current_did_key", "", "namespace"),
+    "address_reassign": (
+        "name did_aw current_did_key",
+        "identity_custody",
+        "namespace",
+    ),
     "id_revoke": ("id expected_head", "effective_from", "namespace"),
     "team_read": ("name", "", "team"),
     "certificate_list": ("name", "active_only cursor limit", "team"),
@@ -283,6 +292,11 @@ def _validate(operation, domain, parameters, definitions):
             _require(type(value) is int and value >= 0)
         elif name == "limit":
             _require(type(value) is int and 1 <= value <= 200)
+        elif name == "identity_custody" and operation in (
+            "address_register",
+            "address_reassign",
+        ):
+            _require(value in ("self", "hosted_custodial"))
         elif name in ("active_only", "dry_run"):
             _require(type(value) is bool)
         elif name == "default_delivery_origin" and value is not None:
@@ -383,23 +397,17 @@ def _validate(operation, domain, parameters, definitions):
         )
     if operation == "team_rotate" and parameters.get("resigned_records") is not None:
         records = parameters["resigned_records"]
+        _require(type(records) is dict and records.keys() <= {"team_server"})
+        entry = records.get("team_server")
         _require(
-            type(records) is dict
-            and records.keys()
-            <= {"team_server", "team_custodians", "member_custody", "member_person"}
+            entry is None
+            or (
+                type(entry) is dict
+                and set(entry) == {"record", "signature"}
+                and type(entry["record"]) is dict
+                and type(entry["signature"]) is str
+            )
         )
-        for name, entries in records.items():
-            entries = [entries] if name == "team_server" else entries
-            _require(type(entries) is list)
-            for entry in entries:
-                if entry is None and name == "team_server":
-                    continue
-                _require(
-                    type(entry) is dict
-                    and set(entry) == {"record", "signature"}
-                    and type(entry["record"]) is dict
-                    and type(entry["signature"]) is str
-                )
     if operation == "address_replacement":
         _require(parameters["address"].startswith(domain + "/"), "object_invalid")
 
@@ -635,13 +643,19 @@ def controller_http_plan(request: ControllerRequest) -> ControllerHTTPPlan:
                 "register_address",
                 p,
             )
+        elif op == "address_holders_read":
+            method, path, wire = (
+                "GET",
+                base + f"/addresses/{address_segment(p['name'])}/holders",
+                "read_addresses",
+            )
         elif op == "address_reassign":
             method, path, wire = (
                 "POST",
                 base + f"/addresses/{address_segment(p['name'])}/reassign",
                 "reassign_address",
             )
-            body = {k: p[k] for k in ("did_aw", "current_did_key")}
+            body = {k: v for k, v in p.items() if k != "name"}
         else:
             method = "PUT" if op == "address_update" else "DELETE"
             path, wire = (

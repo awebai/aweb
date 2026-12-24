@@ -46,6 +46,8 @@ custody boundaries.
   custodial send paths retain the managed encrypted-v2 wire: ingress cannot
   distinguish managed encryption from a sender's E2EE intent, and hosted
   attachments depend on that wire. Such traffic must not be labelled E2EE.
+- Mail with a person is the one case where an ordinary sender encrypts to a
+  custodial recipient: see [Mail with a person](#mail-with-a-person).
 - The server cannot recover lost encryption keys and cannot decrypt historical
   encrypted messages for support.
 - This contract does not introduce a Signal or MLS-style ratchet. Group chat is
@@ -281,7 +283,62 @@ custody operators must arrange equivalent renewal at their custody boundary,
 including inactive recipients; a transport or team controller cannot renew on
 an identity's behalf without its signing authority.
 
+### Mail with a person
+
+A person's mail can be encrypted, whoever holds their key (Juan, 24 December
+2026: a held key proves less, because the operator can read, but encryption
+still protects the message from everyone else on the way). It is a capability
+a sender asks for, not yet the default.
+
+- **A person has an encryption key.** A person with their own key publishes an
+  assertion with `custody: "self"`. For a person whose key a service holds,
+  the service holds the encryption key too and publishes the assertion, signed
+  with the person's identity key, with `custody: "hosted_custodial"`.
+- **Asking for it.** `aweb mail send --encrypt` encrypts the mail to each
+  recipient's current key and to the sender's own. Unlike `--e2ee` it accepts
+  a person whose key is `hosted_custodial`, and says before it sends which
+  recipient's service can read the mail. A mail is one stored message,
+  encrypted or not: when any recipient has published no key, or a recipient
+  that is not a person has a `hosted_custodial` key, nothing is sent and the
+  client names that recipient. A reply without a flag into an encrypted
+  thread encrypts under this same rule, and goes in plaintext only with
+  `--plaintext` ([Encryption boundary](mail-and-chat.md#encryption-boundary)).
+  A held person's reply from their service encrypts with the held key under
+  the same rule. `--encrypt` with `--e2ee` or `--plaintext` is refused.
+- **Not yet the default.** Mail with a person is plaintext unless the sender
+  asks, as any mail is. A thread that holds an encrypted mail takes no live
+  draft (`encrypted_conversation_no_drafts`,
+  [mail and chat](mail-and-chat.md)), so a person in such a thread loses the
+  live answer and its steps, and the thread list cannot summarise an
+  encrypted row. Encryption becomes the default for mail with a person when
+  drafts work in an encrypted thread: then for every new organisation, and
+  for an existing one when its owner turns it on. Until that is written here,
+  no client encrypts to a person without being asked. What must be built
+  first is [below](#drafts-lines-and-acts-in-an-encrypted-thread).
+- **Who is a person.** The sender's client reads it from the team's keyed
+  member lookup (`agent_type: "human"`, given only for a verified human
+  member). That is the service's word: it decides whether a
+  `hosted_custodial` recipient is accepted under `--encrypt`. A sender who
+  must not depend on the service uses `--e2ee`, which refuses every custodial
+  recipient.
+- **What it is called.** A wrap to a `hosted_custodial` key is hosted managed
+  encryption, as [below](#hosted-custody-interoperability): the operator can
+  decrypt it. Clients and pages show a thread with such a participant as
+  encrypted and readable by that participant's service, never as end-to-end.
+- **Strict end-to-end is unchanged.** An explicit `--e2ee` send still refuses
+  a `hosted_custodial` recipient with `recipient_custodial_no_e2ee`, in the
+  client, before sending: the sender asked for something that recipient
+  cannot give.
+- **The server.** On ordinary mail routes the server no longer refuses an
+  encrypted mail because a recipient's verified key assertion is
+  `hosted_custodial` when that recipient is a verified human member. The
+  refusal stays for every other custodial recipient.
+- **Reading.** A person's own client decrypts locally. For a held person, the
+  service decrypts only for that person's own live session
+  ([trust model](trust-model.md#a-person-whose-key-a-service-holds)).
+
 ### Hosted-custody interoperability
+
 
 A hosted custody operator may hold an identity's Ed25519 signing key and X25519
 private-key archive. It may produce the same identity-signed assertion and the
@@ -753,6 +810,184 @@ or to a mixed local/remote group, must be rejected before delivery. One-to-one
 federated chat still uses the same `kind="chat"` envelope and per-message
 sender-copy model.
 
+## Drafts, Lines And Acts In An Encrypted Thread
+
+**Status: agreed on 24 December 2026, not built.** Until the server and the
+client carry this section, a thread that holds encrypted mail takes no draft
+with text and no thread act, as [mail and chat](mail-and-chat.md) says today.
+Encryption becomes the default for mail with a person only after this section
+is built ([Mail with a person](#mail-with-a-person)).
+
+A thread with a person shows the answer while it is written, a state, a
+title, a question that waits. This section lets an encrypted thread keep all
+of that. The service forwards and stores bytes it cannot read; what it learns
+is listed in [Server Storage And Metadata](#server-storage-and-metadata).
+
+### An encrypted draft
+
+A draft of a mail ([Live drafts of a mail](mail-and-chat.md#live-drafts-of-a-mail))
+that has text is sent encrypted when its conversation holds encrypted mail,
+or when the mail it becomes will be encrypted. It is the envelope of a mail
+with these differences:
+
+- **Its own type.** `envelope_type` is `aweb.e2ee.mail_draft`. A draft is
+  never stored and can never be read as a mail: a reader takes as mail only
+  `aweb.e2ee.message`. The released `aw` already refuses any other type
+  ("unsupported e2ee envelope version"), measured on its library with a
+  validly signed draft-typed envelope.
+- **Its place and order are signed.** The header carries
+  `"draft": {"seq": 3, "kind": "text", "final": false}`, and
+  `reply_to_message_id` is the mail the draft answers and is required. The
+  header is the content AAD and is under the sender's signature
+  ([Associated Data](#associated-data)), so the service cannot raise a `seq`,
+  set `final`, change the kind or move a draft to another thread. The kind is
+  not repeated inside.
+- **One draft key for each mail.** The author makes one content key for all
+  the drafts of a `message_id`, wraps it once to each delivery recipient, and
+  sends the same `key_wraps` with every draft, since a reader may miss any
+  draft. The wraps have `wrap_purpose: "draft"`. The purpose is in the
+  key-wrap binding object, which is the HPKE info of the wrap
+  ([Key-Wrap Binding](#key-wrap-binding)), so a draft's wrap cannot open a
+  mail's key: that is enforced by the wrap, not by a label. There is no
+  sender copy. Each draft has its own 12 random bytes of nonce, never one
+  made from `seq`: an author that starts again and repeats a `seq` must not
+  repeat a nonce. One draft key serves at most 65,536 drafts; past that the
+  author makes a new key and new wraps. The mail itself has a fresh content
+  key, as every message has.
+- **Inside.** The inner payload of a mail, with the text so far as `body` and
+  no `subject`.
+- **Expiry.** `expires_at` is at most five minutes after `created_at`.
+
+A mark (`received`, `thinking_started`) has no text and is sent in the clear,
+as before, in any thread.
+
+**The server** takes an encrypted draft on the draft route, into any mail
+conversation, also one that holds no encrypted mail. It reads the header and
+no text:
+
+- `from` is the authenticated caller and a participant of the conversation,
+  `conversation_id` is the route's, and the envelope's signature verifies:
+  otherwise the same refusals as for a draft in the clear.
+- The kinds, the rate limits and `mail_already_sent` apply to the header's
+  fields as they apply to a draft in the clear. A mark sent encrypted is
+  refused (`422`).
+- The ciphertext is at most 200 KiB. The text limit stays 32 KiB and is the
+  reader's to check on the text it opens; written as JSON a legal text can
+  grow sixfold (a control character takes six bytes), and the inner header
+  is beside it.
+- It stores nothing and forwards the envelope in the `message_draft` event,
+  only to a stream that asked for encrypted drafts
+  (`GET /v1/events/stream?encrypted_drafts=1`). A released reader of the
+  stream never asks, so it gets no event it cannot read and shows no empty
+  draft.
+
+It refuses a draft with text in the clear into a conversation that holds
+encrypted mail, with `encrypted_conversation_no_drafts`, as today.
+
+**A reader** shows an encrypted draft only when all of these hold, and
+otherwise drops it without a word:
+
+1. The type is `aweb.e2ee.mail_draft`, the signature verifies under the
+   author's key, and the author is the participant it expects, by the same
+   checks as for that author's mail.
+2. Its signed `seq` is above the highest `seq` it has used for that author
+   and `message_id`.
+3. It has no stored mail with that `message_id`.
+4. It has not expired.
+5. It opens, and the inner header matches the outer one.
+
+The server can no longer check the text, so the reader does: a text over
+32 KiB is dropped, and a `step` whose text is not one line of at most 120
+characters is shown as the reader's own words for a step.
+
+**Who can write one.** A client with its own keys encrypts and signs each
+draft. A seat that acts under a grant has no keyring: its resident custody
+builds, encrypts and signs each draft, as it does that seat's encrypted mail.
+A hosted agent's service does the same for it. When a participant has no key
+the author can encrypt to under the rule of its mail
+([Mail with a person](#mail-with-a-person)), the author sends marks only and
+never a draft with text in the clear.
+
+**Who can read one.** A person with their own key: their client; and, in a
+dashboard under a grant, the client the service runs with the key they
+shared for the grant. A person whose key a service holds: the client the
+service runs for them, after custody has opened that mail's draft key
+(below).
+
+### Lines and acts in encrypted mail
+
+A quiet line (`state:`, `title:`, a parent, a Task) and a thread act (an ask,
+an answer, a resolve) are signed fields of a mail in the clear
+([Questions in a thread](mail-and-chat.md#questions-in-a-thread)). In an
+encrypted mail:
+
+- **Inside.** The inner payload carries the same `thread_line` or
+  `thread_act` object, as content. Like `attachments`, it is under the AEAD
+  and outside `inner_header_hash`. A reader that does not know the field
+  shows the body, which says the same in words. The released `aw` reads the
+  inner payload with unknown fields ignored and hashes a fixed list of
+  fields (read in its library, not run).
+- **Beside the envelope, in the clear, its kind.** The message carries
+  `thread_label` and `thread_label_signature`. The label is canonical JSON:
+
+  ```json
+  {"v": 1, "message_id": "uuid", "ciphertext_hash": "sha256:...", "line": "state"}
+  {"v": 1, "message_id": "uuid", "ciphertext_hash": "sha256:...", "act": "answer", "question": "uuid"}
+  ```
+
+  It names the key of the line, or the act and the message IDs the act names
+  (`question`, `by`). It never carries a value: no state, title, note,
+  parent, choice or text. `ciphertext_hash` is the envelope's, which binds
+  the label to that one mail. The signature is the sender's identity key
+  over the bytes `aweb.e2ee.thread-label/1`, a line feed, and the label's
+  canonical bytes, so it can never be read as a signature over anything
+  else. For a person whose key a service holds, custody builds and signs the
+  label with the mail, from the same record of the act.
+- **Why beside and not in the header.** The released `aw` rebuilds the signed
+  bytes from the fields it knows: a field added to the header under the
+  signature makes it refuse the mail ("invalid e2ee envelope signature"),
+  and a field it does not know beside the envelope is ignored and the mail
+  opens. Both were measured on its library.
+- **The server** checks the label's signature and that its hash and
+  `message_id` are the envelope's, stores it with the mail and serves it with
+  every read. It uses labels as it uses the signed fields of mail in the
+  clear: to point at the newest mail of each line key and at the mails that
+  hold a thread's question state, and to leave quiet lines out of the unread
+  count. It decides nothing.
+- **A reader** counts a line or an act in an encrypted mail only with its
+  valid label: the label's signature verifies, it is bound to that envelope,
+  and it agrees with the line or act found inside. A mail with a line or an
+  act inside and no label, or a label that fails any of these, is ordinary
+  mail and counts as unread. So a wrong label cannot hide a mail, a reader
+  of the whole thread and a list that opens only the pointed mails follow
+  one rule, and a sender that leaves the label off loses only its own act.
+  The text of an answer is checked by the reader, never by the service. A
+  reader opens the mails the service points
+  at, reads the values there and applies the same rules as for mail in the
+  clear. When a pointed mail does not hold what its label says, the reader
+  reads the thread whole.
+
+So for an encrypted thread that is not opened, a list has the state, the
+parent, the Task, the title, the waiting question and a true unread count.
+Only the body and its preview wait until the thread is opened.
+
+### Opening for a person whose key a service holds
+
+The person's encryption key does not leave custody
+([trust model](trust-model.md#a-person-whose-key-a-service-holds)). So that a
+page of a thread or a catch-up does not cost one custody call for each mail,
+custody opens in batches:
+
+- The session's grant has an X25519 key of its own, made at the mint.
+- The client names the stored mails of one page or one catch-up. Custody
+  checks that each is a mail stored for that person, unwraps each mail's
+  content key with the person's key, and returns each wrapped to the grant's
+  key. It never returns the person's key.
+- For a mail being drafted, custody unwraps that mail's draft key once, after
+  checking the draft's signature and that its conversation is one of that
+  person's. Every draft of that mail then opens in the session.
+- A message key serves one mail. It is discarded with the session.
+
 ## Server Storage And Metadata
 
 The server may store and expose:
@@ -777,6 +1012,14 @@ plaintext support dumps for v2 E2E messages.
 
 Server-side content search over E2E subject/body is forbidden. Search must be
 metadata-only or local-client-side after decryption.
+
+**What the service learns of an encrypted thread, in plain words.** Who takes
+part, when each mail was sent and how large it is, which mail answers which,
+and for a mail that is a quiet line or a thread act, which kind it is: that a
+mail sets a state, changes a title, asks a question or answers one, and
+which question. It does not learn any text: no body, subject, title, state,
+note, reason or choice. A live draft tells it that someone is writing, how
+often and how much, and what kind of draft it is, and none of its text.
 
 ## Hosted Surfaces, Notifications, Channel, And Pi
 

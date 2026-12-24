@@ -43,6 +43,7 @@ func plainMailOf(id string, from, to threadIdentity, body string) awid.InboxMess
 func everyLine(conversation string) []string {
 	return []string{
 		"parent: " + conversation,
+		"view:\ngoal: Fix the unread count\nTwo of three steps are done.",
 		"thinking: Let me look at the thread.",
 		"points: Two to go\n<items boxes>\n  <item>One</item>\n  <item done>Two</item>\n</items>",
 		"state: waiting for the review\non: task:fix-the-count",
@@ -67,6 +68,13 @@ func TestThreadLineKey(t *testing.T) {
 		"agent: scratch-b | Review":                "agent",
 		"task: task-d13-21":                        "task",
 		"dropped: Another fix was chosen.":         "dropped",
+		"view:\ngoal: Ship it":                     "view",
+		"view:\r\nThe body.":                       "view",
+		"view:":                                    "view",
+		"view: on the same line":                   "",
+		"view:no space":                            "",
+		"View:\nA capital":                         "",
+		"views:\nmore letters":                     "",
 		" \r\n\tthinking: after white space":       "thinking",
 		"thinking: ":                               "thinking",
 		"thinking:no space":                        "",
@@ -360,9 +368,9 @@ type helperWorld struct {
 	newSeat func(name string) (seat standinghome.Home, mail func(...string) commandRun)
 }
 
-func newHelperWorld(t *testing.T, ctx context.Context) helperWorld {
+func newHelperWorld(t *testing.T, ctx context.Context, serviceEnv ...string) helperWorld {
 	t.Helper()
-	w := newPersonTeamWorld(t, ctx).connected(t, ctx)
+	w := newPersonTeamWorldWith(t, ctx, false, serviceEnv...).connected(t, ctx)
 	prompts := new(int)
 	w.asPerson(t, prompts)
 	t.Chdir(canonicalDir(t))

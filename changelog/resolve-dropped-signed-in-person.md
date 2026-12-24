@@ -1,1 +1,0 @@
-- `aweb mail resolve <id> --dropped "<why>"` is refused for the person signed in on this machine who gives no flag, as it is with `--human`: exit 2, nothing sent, nothing resolved. A dropped line is a line of the thread's agent. Before, the command looked at the flags only, so it sent `dropped: <why>` as the person's own mail, a message in the thread, and then resolved.

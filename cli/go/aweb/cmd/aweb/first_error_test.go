@@ -73,7 +73,7 @@ func TestAnEmptyHomeSaysHowToSignIn(t *testing.T) {
 				continue // who answers for the signed-in person
 			}
 			got := run(args...)
-			if !strings.Contains(got, "if you have no organization yet, make one with: aweb org create <name>") || !strings.Contains(got, "aweb machine add") ||
+			if !strings.Contains(got, "see your organizations with: aweb status; make one, or give one you already have a directory, with: aweb org create <name>") || !strings.Contains(got, "aweb machine add") ||
 				strings.Contains(got, "standing") || strings.Contains(got, notSignedIn) {
 				t.Fatalf("%v: %q", args, got)
 			}
@@ -372,7 +372,8 @@ func TestPrintedCommandsAreChecked(t *testing.T) {
 // a retired word. A file may only go down: a new message keeps the standard
 // from its first line, and a head that fixes messages lowers its number.
 var journeyMessageCeilings = map[string]int{
-	"../../internal/founderauth/organization.go":     23,
+	"../../internal/founderauth/organisations.go":    3,
+	"../../internal/founderauth/organization.go":     20,
 	"../../internal/founderauth/person.go":           11,
 	"../../internal/founderauth/selected.go":         4,
 	"../../internal/founderauth/session.go":          22,

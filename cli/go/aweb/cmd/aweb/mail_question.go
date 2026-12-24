@@ -476,8 +476,9 @@ func readConversation(ctx context.Context, c messaging, conversationID string) (
 // fetchedConversation is the whole mail of a conversation as the service sent
 // it, with no sender checked (check does), or the error of its read.
 type fetchedConversation struct {
-	unchecked awid.InboxResponse
-	err       error
+	conversationID string
+	unchecked      awid.InboxResponse
+	err            error
 }
 
 // check is the mail with each sender checked. It can write the client's pins:
@@ -486,7 +487,7 @@ func (f fetchedConversation) check(ctx context.Context, c messaging) ([]awid.Inb
 	if f.err != nil {
 		return nil, f.err
 	}
-	checked, err := c.CheckMailConversation(ctx, &f.unchecked, true)
+	checked, err := c.CheckMailConversation(ctx, &f.unchecked, f.conversationID, true)
 	if err != nil {
 		return nil, err
 	}
@@ -508,7 +509,7 @@ func fetchConversation(ctx context.Context, c messaging, conversationID string) 
 		}
 		all.Messages = append(all.Messages, page.Messages...)
 		if !page.HasMore {
-			return fetchedConversation{unchecked: all}
+			return fetchedConversation{conversationID: conversationID, unchecked: all}
 		}
 		cursor = strings.TrimSpace(page.NextCursor)
 		if cursor == "" || seen[cursor] {
@@ -698,10 +699,7 @@ func newMailAskCmd() *cobra.Command {
 			"line of --parent: in a new thread, a parent line opens it and the task line comes before\n" +
 			"the question, and with no parent the question opens it and the task line follows; in a\n" +
 			"thread that exists the lines come before the question. --json names the lines that went\n" +
-			"in lines_sent.\n\n" +
-			"A question whose first line is a task line (task: ), a parent line (parent: ),\n" +
-			"state: working or state: read is refused, and nothing is sent: --task and --parent send\n" +
-			"the first two, aweb mail state working the third, and the stream bridge alone the last.",
+			"in lines_sent.\n\n" + handLinesHelp,
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			messageID, err := chosenMessageID(cmd, chosenID)
@@ -1191,7 +1189,8 @@ func newMailResolveCmd(reopen bool) *cobra.Command {
 		"dropped, --dropped \"<why>\" first sends the line `dropped: <why>`, and then\n" +
 		"resolves. A `dropped: ` or `moved: ` line of the thread's agent that is newer\n" +
 		"than the person's newest message lets the resolve pass too.\n" +
-		"On a thread that is resolved already, --dropped sends the line and no resolve."
+		"On a thread that is resolved already, --dropped sends the line and no resolve,\n" +
+		"and nothing when the thread's newest dropped line has the same reason."
 	if reopen {
 		use, short, long, act, body = "reopen", "Reopen a resolved thread", "", awid.ThreadReopen, "Reopened."
 	}
@@ -1251,9 +1250,10 @@ func newMailResolveCmd(reopen bool) *cobra.Command {
 				return refuse("thread_participants_unknown", "the two participants in this thread could not be established for this identity; nothing was sent")
 			}
 			if state.Resolved != reopen {
-				if droppedSet {
+				if droppedSet && (state.Dropped == nil || state.Dropped.Reason != reason) {
 					// A thread resolved over open work with no line gets its line
-					// this way; there is nothing more to resolve.
+					// this way; there is nothing more to resolve. The same command
+					// again, as after a lost answer, sends no second line.
 					resp, err := sendThreadLine(ctx, cmd, c, conversationID, droppedLinePrefix+reason)
 					if err != nil {
 						return fmt.Errorf("the dropped line was not sent; the thread was resolved already: %w", err)

@@ -357,6 +357,7 @@ func TestDigestRefusesAControllingDirectoryOwnedByAnotherUser(t *testing.T) {
 }
 
 func TestDigestRefusesAWritableControllingDirectory(t *testing.T) {
+	sharedGroup(t)
 	vector := loadDigestVector(t)
 	cases := []struct {
 		name string

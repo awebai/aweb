@@ -10,12 +10,14 @@ stored chain and its signed artefacts.
 
 The layer that effects an action supplies its record. An app attests to its
 own actions, including external calls it mediates. A producer signature
-identifies the signing key. Custody and human attribution require their own
-[verified evidence](../principal-attestation.md).
+identifies the signing key. Custody is read from the address the signer's
+certificate names (`identity_custody`, [awid-sot.md](../awid-sot.md#addresses)),
+and a person is told from an agent by the kind of their registered ID.
 
 The current AWID team key authorizes an [owner act](../owner-act.md). A BYOT
 owner signs with their controller key. A custodian who holds that key signs
-only after the owner's own interactive step-up. Binding activation can send
+only on the owner's own confirmation of that exact act, as
+[Who signs](../owner-act.md#who-signs) sets out. Binding activation can send
 sensitive activity to a new destination, so installation and member authority
 are insufficient. Production activation also requires an owner act because
 it lets an app contribute records to the log.
@@ -303,9 +305,9 @@ chain. A producer with signing authority can still report a false effect.
 
 Read projections select identifiers, timestamps, event and result types,
 trace, actor and operation references from the verified envelope. Mediation
-is derived from verified producer evidence. The event carries custody or
-principal evidence only where the verifier can establish it under the
-[principal attestation contract](../principal-attestation.md). A member
+is derived from verified producer evidence. The event carries custody only
+where the verifier read it from the registry
+(`identity_custody`, [awid-sot.md](../awid-sot.md#addresses)). A member
 signature alone cannot establish who holds its key.
 
 ### B5. Owner-gated reads

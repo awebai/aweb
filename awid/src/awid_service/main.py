@@ -14,13 +14,12 @@ from redis.asyncio import from_url as async_redis_from_url
 from awid.log_config import configure_logging
 from awid.ratelimit import build_rate_limiter as _shared_build_rate_limiter
 from awid.request_body_limit import RequestBodyLimitMiddleware
-from .attestation_rotation import (
+from .resigned_records import (
     DEFAULT_ROTATE_MAX_BODY_BYTES,
     rotate_max_body_bytes_from_env,
 )
 from .config import get_settings, served_namespaces_from_env
 from .routes.a2a_publications import router as a2a_publications_router
-from .routes.attestation_records import router as attestation_records_router
 from .routes.did import router as did_router
 from .routes.dns_addresses import router as dns_addresses_router
 from .routes.dns_namespaces import router as dns_namespaces_router
@@ -97,10 +96,12 @@ def _make_standalone_lifespan():
             app.state.db_schema = settings.db_schema
             yield
         finally:
-            if redis is not None:
-                await redis.aclose()
-            await db_infra.close()
-            logger.info("Awid registry service stopped")
+            try:
+                if redis is not None:
+                    await redis.aclose()
+            finally:
+                await db_infra.close()
+                logger.info("Awid registry service stopped")
 
     return lifespan
 
@@ -268,7 +269,6 @@ def mount_registry(app: FastAPI) -> None:
     app.include_router(dns_addresses_router)
     app.include_router(a2a_publications_router)
     app.include_router(teams_router)
-    app.include_router(attestation_records_router)
     app.include_router(id_certificates_router)
     app.include_router(revocation_feed_router)
 

@@ -82,6 +82,8 @@ func runCLIContext(ctx context.Context, args []string, out, errOut io.Writer) in
 		}
 		return 0
 	}
+	// The commands dispatched before cobra runs read the same context.
+	root.SetContext(ctx)
 	if code, dispatched, err := dispatchFrameworkCommand(root, args); dispatched {
 		if err == nil {
 			return code
@@ -131,7 +133,8 @@ func newRootCommand(out, errOut io.Writer) *cobra.Command {
 			}
 			if ms, err := strconv.ParseUint(os.Getenv(stepLimitEnvVar), 10, 31); err == nil {
 				limit := time.Duration(ms) * time.Millisecond
-				cmd.SetContext(awid.WithRegistryReadWait(cmd.Context(), time.Now().Add(limit-stepReserve)))
+				until := time.Now().Add(limit - stepReserve)
+				cmd.SetContext(context.WithValue(awid.WithRegistryReadWait(cmd.Context(), until), stepDeadlineKey{}, until))
 			}
 		},
 	}
@@ -181,6 +184,8 @@ func newRootCommand(out, errOut io.Writer) *cobra.Command {
 	root.AddCommand(newContactsCmd())
 	root.AddCommand(newEventsCommand())
 	root.AddCommand(newPluginCommand())
+	root.AddCommand(newHooksCommand())
+	root.AddCommand(newAppCommand())
 	for verb := range frameworkVerbs {
 		root.AddCommand(newFrameworkCommand(verb))
 	}

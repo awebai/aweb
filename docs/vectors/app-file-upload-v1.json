@@ -1,0 +1,675 @@
+{
+  "version": 1,
+  "member_key_source": {
+    "vector": "team-auth-envelope-v2.json",
+    "case": "oss_task_create_without_operation"
+  },
+  "now": "2026-06-12T10:00:30Z",
+  "team": {
+    "id": "engineering:example.com",
+    "did_key": "did:key:z6MkrsqopE15tExXC16bzZEW7kJ93ZuMmzgAApHNaQVumsn6",
+    "active_certificate_id": "a7ce0000-0000-4000-8000-000000000001"
+  },
+  "route": {
+    "origin": "https://coordination.example.com",
+    "method": "POST",
+    "target": "/v1/uploads/articles?caption=exact%20bytes",
+    "body": {
+      "mode": "file",
+      "raw_param": "file",
+      "content_types": [
+        "application/zip",
+        "application/octet-stream"
+      ],
+      "max_bytes": 16
+    }
+  },
+  "cases": [
+    {
+      "name": "file_at_limit",
+      "headers": [
+        [
+          "Authorization",
+          "DIDKey did:key:z6MkhFwXNFWosLeugvSf4wcL9t3uuRXueGSFTRgSvHhWj5G2 7NEeH4pMhOPqhd7oNOv7VCq2vE6++ptwlRdWvR98yT8wJHEbV8eSorUpTnenSlMFSqdZlbaB8aEPsZPuh1SeCw"
+        ],
+        [
+          "X-AWEB-Timestamp",
+          "2026-06-12T10:00:00Z"
+        ],
+        [
+          "X-AWEB-Signed-Payload",
+          "eyJhdWQiOiJodHRwczovL2Nvb3JkaW5hdGlvbi5leGFtcGxlLmNvbSIsImJvZHlfY29udGVudF90eXBlIjoiYXBwbGljYXRpb24vemlwIiwiYm9keV9sZW5ndGgiOjE2LCJib2R5X3NoYTI1NiI6IjcwMTg4YzZkNTcyNzI1OGJjMzkwNmFlZDBjNWU4OTgwZTVjMjU3ZWY5YTE4ZDczMzRmN2UwNDI5ODYzYjIxOTMiLCJtZXRob2QiOiJQT1NUIiwicGF0aCI6Ii92MS91cGxvYWRzL2FydGljbGVzP2NhcHRpb249ZXhhY3QlMjBieXRlcyIsInRlYW1faWQiOiJlbmdpbmVlcmluZzpleGFtcGxlLmNvbSIsInRpbWVzdGFtcCI6IjIwMjYtMDYtMTJUMTA6MDA6MDBaIiwidiI6Mn0"
+        ],
+        [
+          "X-AWID-Team-Certificate",
+          "eyJhbGlhcyI6InVwbG9hZC12ZWN0b3IiLCJjZXJ0aWZpY2F0ZV9pZCI6ImE3Y2UwMDAwLTAwMDAtNDAwMC04MDAwLTAwMDAwMDAwMDAwMSIsImlkZW50aXR5X3Njb3BlIjoibG9jYWwiLCJpc3N1ZWRfYXQiOiIyMDI2LTA2LTEyVDEwOjAwOjAwWiIsIm1lbWJlcl9kaWRfa2V5IjoiZGlkOmtleTp6Nk1raEZ3WE5GV29zTGV1Z3ZTZjR3Y0w5dDN1dVJYdWVHU0ZUUmdTdkhoV2o1RzIiLCJzaWduYXR1cmUiOiJSeE0xeSt0WklCWTA1enFWV0l5TVB1U2R2OW8yVGJUS3RWUWZXQ1Q5RENCR3Z3Ri92N09OckpLL0cxSWdTcnQwSFR6RldKMWExM1ZyNkdoMnBma3pDZyIsInRlYW1fZGlkX2tleSI6ImRpZDprZXk6ejZNa3JzcW9wRTE1dEV4WEMxNmJ6WkVXN2tKOTNadU1temdBQXBITmFRVnVtc242IiwidGVhbV9pZCI6ImVuZ2luZWVyaW5nOmV4YW1wbGUuY29tIiwidmVyc2lvbiI6MX0="
+        ],
+        [
+          "Content-Length",
+          "16"
+        ],
+        [
+          "Content-Type",
+          "application/zip"
+        ],
+        [
+          "Expect",
+          "100-continue"
+        ]
+      ],
+      "payload": {
+        "aud": "https://coordination.example.com",
+        "body_sha256": "70188c6d5727258bc3906aed0c5e8980e5c257ef9a18d7334f7e0429863b2193",
+        "method": "POST",
+        "path": "/v1/uploads/articles?caption=exact%20bytes",
+        "team_id": "engineering:example.com",
+        "timestamp": "2026-06-12T10:00:00Z",
+        "v": 2,
+        "body_length": 16,
+        "body_content_type": "application/zip"
+      },
+      "canonical_payload": "{\"aud\":\"https://coordination.example.com\",\"body_content_type\":\"application/zip\",\"body_length\":16,\"body_sha256\":\"70188c6d5727258bc3906aed0c5e8980e5c257ef9a18d7334f7e0429863b2193\",\"method\":\"POST\",\"path\":\"/v1/uploads/articles?caption=exact%20bytes\",\"team_id\":\"engineering:example.com\",\"timestamp\":\"2026-06-12T10:00:00Z\",\"v\":2}",
+      "signed_payload_b64url": "eyJhdWQiOiJodHRwczovL2Nvb3JkaW5hdGlvbi5leGFtcGxlLmNvbSIsImJvZHlfY29udGVudF90eXBlIjoiYXBwbGljYXRpb24vemlwIiwiYm9keV9sZW5ndGgiOjE2LCJib2R5X3NoYTI1NiI6IjcwMTg4YzZkNTcyNzI1OGJjMzkwNmFlZDBjNWU4OTgwZTVjMjU3ZWY5YTE4ZDczMzRmN2UwNDI5ODYzYjIxOTMiLCJtZXRob2QiOiJQT1NUIiwicGF0aCI6Ii92MS91cGxvYWRzL2FydGljbGVzP2NhcHRpb249ZXhhY3QlMjBieXRlcyIsInRlYW1faWQiOiJlbmdpbmVlcmluZzpleGFtcGxlLmNvbSIsInRpbWVzdGFtcCI6IjIwMjYtMDYtMTJUMTA6MDA6MDBaIiwidiI6Mn0",
+      "signature_b64": "7NEeH4pMhOPqhd7oNOv7VCq2vE6++ptwlRdWvR98yT8wJHEbV8eSorUpTnenSlMFSqdZlbaB8aEPsZPuh1SeCw",
+      "body_b64": "c3ludGhldGljIHVwbG9hZA==",
+      "expected": {
+        "outcome": "accepted",
+        "sha256": "70188c6d5727258bc3906aed0c5e8980e5c257ef9a18d7334f7e0429863b2193",
+        "length": 16,
+        "content_type": "application/zip"
+      }
+    },
+    {
+      "name": "no_content_length",
+      "headers": [
+        [
+          "Authorization",
+          "DIDKey did:key:z6MkhFwXNFWosLeugvSf4wcL9t3uuRXueGSFTRgSvHhWj5G2 7NEeH4pMhOPqhd7oNOv7VCq2vE6++ptwlRdWvR98yT8wJHEbV8eSorUpTnenSlMFSqdZlbaB8aEPsZPuh1SeCw"
+        ],
+        [
+          "X-AWEB-Timestamp",
+          "2026-06-12T10:00:00Z"
+        ],
+        [
+          "X-AWEB-Signed-Payload",
+          "eyJhdWQiOiJodHRwczovL2Nvb3JkaW5hdGlvbi5leGFtcGxlLmNvbSIsImJvZHlfY29udGVudF90eXBlIjoiYXBwbGljYXRpb24vemlwIiwiYm9keV9sZW5ndGgiOjE2LCJib2R5X3NoYTI1NiI6IjcwMTg4YzZkNTcyNzI1OGJjMzkwNmFlZDBjNWU4OTgwZTVjMjU3ZWY5YTE4ZDczMzRmN2UwNDI5ODYzYjIxOTMiLCJtZXRob2QiOiJQT1NUIiwicGF0aCI6Ii92MS91cGxvYWRzL2FydGljbGVzP2NhcHRpb249ZXhhY3QlMjBieXRlcyIsInRlYW1faWQiOiJlbmdpbmVlcmluZzpleGFtcGxlLmNvbSIsInRpbWVzdGFtcCI6IjIwMjYtMDYtMTJUMTA6MDA6MDBaIiwidiI6Mn0"
+        ],
+        [
+          "X-AWID-Team-Certificate",
+          "eyJhbGlhcyI6InVwbG9hZC12ZWN0b3IiLCJjZXJ0aWZpY2F0ZV9pZCI6ImE3Y2UwMDAwLTAwMDAtNDAwMC04MDAwLTAwMDAwMDAwMDAwMSIsImlkZW50aXR5X3Njb3BlIjoibG9jYWwiLCJpc3N1ZWRfYXQiOiIyMDI2LTA2LTEyVDEwOjAwOjAwWiIsIm1lbWJlcl9kaWRfa2V5IjoiZGlkOmtleTp6Nk1raEZ3WE5GV29zTGV1Z3ZTZjR3Y0w5dDN1dVJYdWVHU0ZUUmdTdkhoV2o1RzIiLCJzaWduYXR1cmUiOiJSeE0xeSt0WklCWTA1enFWV0l5TVB1U2R2OW8yVGJUS3RWUWZXQ1Q5RENCR3Z3Ri92N09OckpLL0cxSWdTcnQwSFR6RldKMWExM1ZyNkdoMnBma3pDZyIsInRlYW1fZGlkX2tleSI6ImRpZDprZXk6ejZNa3JzcW9wRTE1dEV4WEMxNmJ6WkVXN2tKOTNadU1temdBQXBITmFRVnVtc242IiwidGVhbV9pZCI6ImVuZ2luZWVyaW5nOmV4YW1wbGUuY29tIiwidmVyc2lvbiI6MX0="
+        ],
+        [
+          "Content-Type",
+          "application/zip"
+        ],
+        [
+          "Expect",
+          "100-continue"
+        ]
+      ],
+      "payload": {
+        "aud": "https://coordination.example.com",
+        "body_sha256": "70188c6d5727258bc3906aed0c5e8980e5c257ef9a18d7334f7e0429863b2193",
+        "method": "POST",
+        "path": "/v1/uploads/articles?caption=exact%20bytes",
+        "team_id": "engineering:example.com",
+        "timestamp": "2026-06-12T10:00:00Z",
+        "v": 2,
+        "body_length": 16,
+        "body_content_type": "application/zip"
+      },
+      "canonical_payload": "{\"aud\":\"https://coordination.example.com\",\"body_content_type\":\"application/zip\",\"body_length\":16,\"body_sha256\":\"70188c6d5727258bc3906aed0c5e8980e5c257ef9a18d7334f7e0429863b2193\",\"method\":\"POST\",\"path\":\"/v1/uploads/articles?caption=exact%20bytes\",\"team_id\":\"engineering:example.com\",\"timestamp\":\"2026-06-12T10:00:00Z\",\"v\":2}",
+      "signed_payload_b64url": "eyJhdWQiOiJodHRwczovL2Nvb3JkaW5hdGlvbi5leGFtcGxlLmNvbSIsImJvZHlfY29udGVudF90eXBlIjoiYXBwbGljYXRpb24vemlwIiwiYm9keV9sZW5ndGgiOjE2LCJib2R5X3NoYTI1NiI6IjcwMTg4YzZkNTcyNzI1OGJjMzkwNmFlZDBjNWU4OTgwZTVjMjU3ZWY5YTE4ZDczMzRmN2UwNDI5ODYzYjIxOTMiLCJtZXRob2QiOiJQT1NUIiwicGF0aCI6Ii92MS91cGxvYWRzL2FydGljbGVzP2NhcHRpb249ZXhhY3QlMjBieXRlcyIsInRlYW1faWQiOiJlbmdpbmVlcmluZzpleGFtcGxlLmNvbSIsInRpbWVzdGFtcCI6IjIwMjYtMDYtMTJUMTA6MDA6MDBaIiwidiI6Mn0",
+      "signature_b64": "7NEeH4pMhOPqhd7oNOv7VCq2vE6++ptwlRdWvR98yT8wJHEbV8eSorUpTnenSlMFSqdZlbaB8aEPsZPuh1SeCw",
+      "body_b64": "c3ludGhldGljIHVwbG9hZA==",
+      "expected": {
+        "outcome": "refused",
+        "status": 411,
+        "code": "length_required",
+        "stage": "before_body"
+      }
+    },
+    {
+      "name": "chunked",
+      "headers": [
+        [
+          "Authorization",
+          "DIDKey did:key:z6MkhFwXNFWosLeugvSf4wcL9t3uuRXueGSFTRgSvHhWj5G2 7NEeH4pMhOPqhd7oNOv7VCq2vE6++ptwlRdWvR98yT8wJHEbV8eSorUpTnenSlMFSqdZlbaB8aEPsZPuh1SeCw"
+        ],
+        [
+          "X-AWEB-Timestamp",
+          "2026-06-12T10:00:00Z"
+        ],
+        [
+          "X-AWEB-Signed-Payload",
+          "eyJhdWQiOiJodHRwczovL2Nvb3JkaW5hdGlvbi5leGFtcGxlLmNvbSIsImJvZHlfY29udGVudF90eXBlIjoiYXBwbGljYXRpb24vemlwIiwiYm9keV9sZW5ndGgiOjE2LCJib2R5X3NoYTI1NiI6IjcwMTg4YzZkNTcyNzI1OGJjMzkwNmFlZDBjNWU4OTgwZTVjMjU3ZWY5YTE4ZDczMzRmN2UwNDI5ODYzYjIxOTMiLCJtZXRob2QiOiJQT1NUIiwicGF0aCI6Ii92MS91cGxvYWRzL2FydGljbGVzP2NhcHRpb249ZXhhY3QlMjBieXRlcyIsInRlYW1faWQiOiJlbmdpbmVlcmluZzpleGFtcGxlLmNvbSIsInRpbWVzdGFtcCI6IjIwMjYtMDYtMTJUMTA6MDA6MDBaIiwidiI6Mn0"
+        ],
+        [
+          "X-AWID-Team-Certificate",
+          "eyJhbGlhcyI6InVwbG9hZC12ZWN0b3IiLCJjZXJ0aWZpY2F0ZV9pZCI6ImE3Y2UwMDAwLTAwMDAtNDAwMC04MDAwLTAwMDAwMDAwMDAwMSIsImlkZW50aXR5X3Njb3BlIjoibG9jYWwiLCJpc3N1ZWRfYXQiOiIyMDI2LTA2LTEyVDEwOjAwOjAwWiIsIm1lbWJlcl9kaWRfa2V5IjoiZGlkOmtleTp6Nk1raEZ3WE5GV29zTGV1Z3ZTZjR3Y0w5dDN1dVJYdWVHU0ZUUmdTdkhoV2o1RzIiLCJzaWduYXR1cmUiOiJSeE0xeSt0WklCWTA1enFWV0l5TVB1U2R2OW8yVGJUS3RWUWZXQ1Q5RENCR3Z3Ri92N09OckpLL0cxSWdTcnQwSFR6RldKMWExM1ZyNkdoMnBma3pDZyIsInRlYW1fZGlkX2tleSI6ImRpZDprZXk6ejZNa3JzcW9wRTE1dEV4WEMxNmJ6WkVXN2tKOTNadU1temdBQXBITmFRVnVtc242IiwidGVhbV9pZCI6ImVuZ2luZWVyaW5nOmV4YW1wbGUuY29tIiwidmVyc2lvbiI6MX0="
+        ],
+        [
+          "Content-Type",
+          "application/zip"
+        ],
+        [
+          "Expect",
+          "100-continue"
+        ],
+        [
+          "Transfer-Encoding",
+          "chunked"
+        ]
+      ],
+      "payload": {
+        "aud": "https://coordination.example.com",
+        "body_sha256": "70188c6d5727258bc3906aed0c5e8980e5c257ef9a18d7334f7e0429863b2193",
+        "method": "POST",
+        "path": "/v1/uploads/articles?caption=exact%20bytes",
+        "team_id": "engineering:example.com",
+        "timestamp": "2026-06-12T10:00:00Z",
+        "v": 2,
+        "body_length": 16,
+        "body_content_type": "application/zip"
+      },
+      "canonical_payload": "{\"aud\":\"https://coordination.example.com\",\"body_content_type\":\"application/zip\",\"body_length\":16,\"body_sha256\":\"70188c6d5727258bc3906aed0c5e8980e5c257ef9a18d7334f7e0429863b2193\",\"method\":\"POST\",\"path\":\"/v1/uploads/articles?caption=exact%20bytes\",\"team_id\":\"engineering:example.com\",\"timestamp\":\"2026-06-12T10:00:00Z\",\"v\":2}",
+      "signed_payload_b64url": "eyJhdWQiOiJodHRwczovL2Nvb3JkaW5hdGlvbi5leGFtcGxlLmNvbSIsImJvZHlfY29udGVudF90eXBlIjoiYXBwbGljYXRpb24vemlwIiwiYm9keV9sZW5ndGgiOjE2LCJib2R5X3NoYTI1NiI6IjcwMTg4YzZkNTcyNzI1OGJjMzkwNmFlZDBjNWU4OTgwZTVjMjU3ZWY5YTE4ZDczMzRmN2UwNDI5ODYzYjIxOTMiLCJtZXRob2QiOiJQT1NUIiwicGF0aCI6Ii92MS91cGxvYWRzL2FydGljbGVzP2NhcHRpb249ZXhhY3QlMjBieXRlcyIsInRlYW1faWQiOiJlbmdpbmVlcmluZzpleGFtcGxlLmNvbSIsInRpbWVzdGFtcCI6IjIwMjYtMDYtMTJUMTA6MDA6MDBaIiwidiI6Mn0",
+      "signature_b64": "7NEeH4pMhOPqhd7oNOv7VCq2vE6++ptwlRdWvR98yT8wJHEbV8eSorUpTnenSlMFSqdZlbaB8aEPsZPuh1SeCw",
+      "body_b64": "c3ludGhldGljIHVwbG9hZA==",
+      "expected": {
+        "outcome": "refused",
+        "status": 411,
+        "code": "length_required",
+        "stage": "before_body"
+      }
+    },
+    {
+      "name": "content_encoding",
+      "headers": [
+        [
+          "Authorization",
+          "DIDKey did:key:z6MkhFwXNFWosLeugvSf4wcL9t3uuRXueGSFTRgSvHhWj5G2 7NEeH4pMhOPqhd7oNOv7VCq2vE6++ptwlRdWvR98yT8wJHEbV8eSorUpTnenSlMFSqdZlbaB8aEPsZPuh1SeCw"
+        ],
+        [
+          "X-AWEB-Timestamp",
+          "2026-06-12T10:00:00Z"
+        ],
+        [
+          "X-AWEB-Signed-Payload",
+          "eyJhdWQiOiJodHRwczovL2Nvb3JkaW5hdGlvbi5leGFtcGxlLmNvbSIsImJvZHlfY29udGVudF90eXBlIjoiYXBwbGljYXRpb24vemlwIiwiYm9keV9sZW5ndGgiOjE2LCJib2R5X3NoYTI1NiI6IjcwMTg4YzZkNTcyNzI1OGJjMzkwNmFlZDBjNWU4OTgwZTVjMjU3ZWY5YTE4ZDczMzRmN2UwNDI5ODYzYjIxOTMiLCJtZXRob2QiOiJQT1NUIiwicGF0aCI6Ii92MS91cGxvYWRzL2FydGljbGVzP2NhcHRpb249ZXhhY3QlMjBieXRlcyIsInRlYW1faWQiOiJlbmdpbmVlcmluZzpleGFtcGxlLmNvbSIsInRpbWVzdGFtcCI6IjIwMjYtMDYtMTJUMTA6MDA6MDBaIiwidiI6Mn0"
+        ],
+        [
+          "X-AWID-Team-Certificate",
+          "eyJhbGlhcyI6InVwbG9hZC12ZWN0b3IiLCJjZXJ0aWZpY2F0ZV9pZCI6ImE3Y2UwMDAwLTAwMDAtNDAwMC04MDAwLTAwMDAwMDAwMDAwMSIsImlkZW50aXR5X3Njb3BlIjoibG9jYWwiLCJpc3N1ZWRfYXQiOiIyMDI2LTA2LTEyVDEwOjAwOjAwWiIsIm1lbWJlcl9kaWRfa2V5IjoiZGlkOmtleTp6Nk1raEZ3WE5GV29zTGV1Z3ZTZjR3Y0w5dDN1dVJYdWVHU0ZUUmdTdkhoV2o1RzIiLCJzaWduYXR1cmUiOiJSeE0xeSt0WklCWTA1enFWV0l5TVB1U2R2OW8yVGJUS3RWUWZXQ1Q5RENCR3Z3Ri92N09OckpLL0cxSWdTcnQwSFR6RldKMWExM1ZyNkdoMnBma3pDZyIsInRlYW1fZGlkX2tleSI6ImRpZDprZXk6ejZNa3JzcW9wRTE1dEV4WEMxNmJ6WkVXN2tKOTNadU1temdBQXBITmFRVnVtc242IiwidGVhbV9pZCI6ImVuZ2luZWVyaW5nOmV4YW1wbGUuY29tIiwidmVyc2lvbiI6MX0="
+        ],
+        [
+          "Content-Length",
+          "16"
+        ],
+        [
+          "Content-Type",
+          "application/zip"
+        ],
+        [
+          "Expect",
+          "100-continue"
+        ],
+        [
+          "Content-Encoding",
+          "gzip"
+        ]
+      ],
+      "payload": {
+        "aud": "https://coordination.example.com",
+        "body_sha256": "70188c6d5727258bc3906aed0c5e8980e5c257ef9a18d7334f7e0429863b2193",
+        "method": "POST",
+        "path": "/v1/uploads/articles?caption=exact%20bytes",
+        "team_id": "engineering:example.com",
+        "timestamp": "2026-06-12T10:00:00Z",
+        "v": 2,
+        "body_length": 16,
+        "body_content_type": "application/zip"
+      },
+      "canonical_payload": "{\"aud\":\"https://coordination.example.com\",\"body_content_type\":\"application/zip\",\"body_length\":16,\"body_sha256\":\"70188c6d5727258bc3906aed0c5e8980e5c257ef9a18d7334f7e0429863b2193\",\"method\":\"POST\",\"path\":\"/v1/uploads/articles?caption=exact%20bytes\",\"team_id\":\"engineering:example.com\",\"timestamp\":\"2026-06-12T10:00:00Z\",\"v\":2}",
+      "signed_payload_b64url": "eyJhdWQiOiJodHRwczovL2Nvb3JkaW5hdGlvbi5leGFtcGxlLmNvbSIsImJvZHlfY29udGVudF90eXBlIjoiYXBwbGljYXRpb24vemlwIiwiYm9keV9sZW5ndGgiOjE2LCJib2R5X3NoYTI1NiI6IjcwMTg4YzZkNTcyNzI1OGJjMzkwNmFlZDBjNWU4OTgwZTVjMjU3ZWY5YTE4ZDczMzRmN2UwNDI5ODYzYjIxOTMiLCJtZXRob2QiOiJQT1NUIiwicGF0aCI6Ii92MS91cGxvYWRzL2FydGljbGVzP2NhcHRpb249ZXhhY3QlMjBieXRlcyIsInRlYW1faWQiOiJlbmdpbmVlcmluZzpleGFtcGxlLmNvbSIsInRpbWVzdGFtcCI6IjIwMjYtMDYtMTJUMTA6MDA6MDBaIiwidiI6Mn0",
+      "signature_b64": "7NEeH4pMhOPqhd7oNOv7VCq2vE6++ptwlRdWvR98yT8wJHEbV8eSorUpTnenSlMFSqdZlbaB8aEPsZPuh1SeCw",
+      "body_b64": "c3ludGhldGljIHVwbG9hZA==",
+      "expected": {
+        "outcome": "refused",
+        "status": 415,
+        "code": "content_encoding_unsupported",
+        "stage": "before_body"
+      }
+    },
+    {
+      "name": "file_claims_missing",
+      "headers": [
+        [
+          "Authorization",
+          "DIDKey did:key:z6MkhFwXNFWosLeugvSf4wcL9t3uuRXueGSFTRgSvHhWj5G2 MOZEzr03K53jkC30rM3mXr4lWABiNyr3tkIv7cdRWHtOPuzRLFbAYalGEgcE9hMQMsnUi4kbmOLAHiO+7lllAQ"
+        ],
+        [
+          "X-AWEB-Timestamp",
+          "2026-06-12T10:00:00Z"
+        ],
+        [
+          "X-AWEB-Signed-Payload",
+          "eyJhdWQiOiJodHRwczovL2Nvb3JkaW5hdGlvbi5leGFtcGxlLmNvbSIsImJvZHlfc2hhMjU2IjoiNzAxODhjNmQ1NzI3MjU4YmMzOTA2YWVkMGM1ZTg5ODBlNWMyNTdlZjlhMThkNzMzNGY3ZTA0Mjk4NjNiMjE5MyIsIm1ldGhvZCI6IlBPU1QiLCJwYXRoIjoiL3YxL3VwbG9hZHMvYXJ0aWNsZXM_Y2FwdGlvbj1leGFjdCUyMGJ5dGVzIiwidGVhbV9pZCI6ImVuZ2luZWVyaW5nOmV4YW1wbGUuY29tIiwidGltZXN0YW1wIjoiMjAyNi0wNi0xMlQxMDowMDowMFoiLCJ2IjoyfQ"
+        ],
+        [
+          "X-AWID-Team-Certificate",
+          "eyJhbGlhcyI6InVwbG9hZC12ZWN0b3IiLCJjZXJ0aWZpY2F0ZV9pZCI6ImE3Y2UwMDAwLTAwMDAtNDAwMC04MDAwLTAwMDAwMDAwMDAwMSIsImlkZW50aXR5X3Njb3BlIjoibG9jYWwiLCJpc3N1ZWRfYXQiOiIyMDI2LTA2LTEyVDEwOjAwOjAwWiIsIm1lbWJlcl9kaWRfa2V5IjoiZGlkOmtleTp6Nk1raEZ3WE5GV29zTGV1Z3ZTZjR3Y0w5dDN1dVJYdWVHU0ZUUmdTdkhoV2o1RzIiLCJzaWduYXR1cmUiOiJSeE0xeSt0WklCWTA1enFWV0l5TVB1U2R2OW8yVGJUS3RWUWZXQ1Q5RENCR3Z3Ri92N09OckpLL0cxSWdTcnQwSFR6RldKMWExM1ZyNkdoMnBma3pDZyIsInRlYW1fZGlkX2tleSI6ImRpZDprZXk6ejZNa3JzcW9wRTE1dEV4WEMxNmJ6WkVXN2tKOTNadU1temdBQXBITmFRVnVtc242IiwidGVhbV9pZCI6ImVuZ2luZWVyaW5nOmV4YW1wbGUuY29tIiwidmVyc2lvbiI6MX0="
+        ],
+        [
+          "Content-Length",
+          "16"
+        ],
+        [
+          "Content-Type",
+          "application/zip"
+        ],
+        [
+          "Expect",
+          "100-continue"
+        ]
+      ],
+      "payload": {
+        "aud": "https://coordination.example.com",
+        "body_sha256": "70188c6d5727258bc3906aed0c5e8980e5c257ef9a18d7334f7e0429863b2193",
+        "method": "POST",
+        "path": "/v1/uploads/articles?caption=exact%20bytes",
+        "team_id": "engineering:example.com",
+        "timestamp": "2026-06-12T10:00:00Z",
+        "v": 2
+      },
+      "canonical_payload": "{\"aud\":\"https://coordination.example.com\",\"body_sha256\":\"70188c6d5727258bc3906aed0c5e8980e5c257ef9a18d7334f7e0429863b2193\",\"method\":\"POST\",\"path\":\"/v1/uploads/articles?caption=exact%20bytes\",\"team_id\":\"engineering:example.com\",\"timestamp\":\"2026-06-12T10:00:00Z\",\"v\":2}",
+      "signed_payload_b64url": "eyJhdWQiOiJodHRwczovL2Nvb3JkaW5hdGlvbi5leGFtcGxlLmNvbSIsImJvZHlfc2hhMjU2IjoiNzAxODhjNmQ1NzI3MjU4YmMzOTA2YWVkMGM1ZTg5ODBlNWMyNTdlZjlhMThkNzMzNGY3ZTA0Mjk4NjNiMjE5MyIsIm1ldGhvZCI6IlBPU1QiLCJwYXRoIjoiL3YxL3VwbG9hZHMvYXJ0aWNsZXM_Y2FwdGlvbj1leGFjdCUyMGJ5dGVzIiwidGVhbV9pZCI6ImVuZ2luZWVyaW5nOmV4YW1wbGUuY29tIiwidGltZXN0YW1wIjoiMjAyNi0wNi0xMlQxMDowMDowMFoiLCJ2IjoyfQ",
+      "signature_b64": "MOZEzr03K53jkC30rM3mXr4lWABiNyr3tkIv7cdRWHtOPuzRLFbAYalGEgcE9hMQMsnUi4kbmOLAHiO+7lllAQ",
+      "body_b64": "c3ludGhldGljIHVwbG9hZA==",
+      "expected": {
+        "outcome": "refused",
+        "status": 400,
+        "code": "file_claims_missing",
+        "stage": "before_body"
+      }
+    },
+    {
+      "name": "signed_length_differs",
+      "headers": [
+        [
+          "Authorization",
+          "DIDKey did:key:z6MkhFwXNFWosLeugvSf4wcL9t3uuRXueGSFTRgSvHhWj5G2 7NEeH4pMhOPqhd7oNOv7VCq2vE6++ptwlRdWvR98yT8wJHEbV8eSorUpTnenSlMFSqdZlbaB8aEPsZPuh1SeCw"
+        ],
+        [
+          "X-AWEB-Timestamp",
+          "2026-06-12T10:00:00Z"
+        ],
+        [
+          "X-AWEB-Signed-Payload",
+          "eyJhdWQiOiJodHRwczovL2Nvb3JkaW5hdGlvbi5leGFtcGxlLmNvbSIsImJvZHlfY29udGVudF90eXBlIjoiYXBwbGljYXRpb24vemlwIiwiYm9keV9sZW5ndGgiOjE2LCJib2R5X3NoYTI1NiI6IjcwMTg4YzZkNTcyNzI1OGJjMzkwNmFlZDBjNWU4OTgwZTVjMjU3ZWY5YTE4ZDczMzRmN2UwNDI5ODYzYjIxOTMiLCJtZXRob2QiOiJQT1NUIiwicGF0aCI6Ii92MS91cGxvYWRzL2FydGljbGVzP2NhcHRpb249ZXhhY3QlMjBieXRlcyIsInRlYW1faWQiOiJlbmdpbmVlcmluZzpleGFtcGxlLmNvbSIsInRpbWVzdGFtcCI6IjIwMjYtMDYtMTJUMTA6MDA6MDBaIiwidiI6Mn0"
+        ],
+        [
+          "X-AWID-Team-Certificate",
+          "eyJhbGlhcyI6InVwbG9hZC12ZWN0b3IiLCJjZXJ0aWZpY2F0ZV9pZCI6ImE3Y2UwMDAwLTAwMDAtNDAwMC04MDAwLTAwMDAwMDAwMDAwMSIsImlkZW50aXR5X3Njb3BlIjoibG9jYWwiLCJpc3N1ZWRfYXQiOiIyMDI2LTA2LTEyVDEwOjAwOjAwWiIsIm1lbWJlcl9kaWRfa2V5IjoiZGlkOmtleTp6Nk1raEZ3WE5GV29zTGV1Z3ZTZjR3Y0w5dDN1dVJYdWVHU0ZUUmdTdkhoV2o1RzIiLCJzaWduYXR1cmUiOiJSeE0xeSt0WklCWTA1enFWV0l5TVB1U2R2OW8yVGJUS3RWUWZXQ1Q5RENCR3Z3Ri92N09OckpLL0cxSWdTcnQwSFR6RldKMWExM1ZyNkdoMnBma3pDZyIsInRlYW1fZGlkX2tleSI6ImRpZDprZXk6ejZNa3JzcW9wRTE1dEV4WEMxNmJ6WkVXN2tKOTNadU1temdBQXBITmFRVnVtc242IiwidGVhbV9pZCI6ImVuZ2luZWVyaW5nOmV4YW1wbGUuY29tIiwidmVyc2lvbiI6MX0="
+        ],
+        [
+          "Content-Length",
+          "15"
+        ],
+        [
+          "Content-Type",
+          "application/zip"
+        ],
+        [
+          "Expect",
+          "100-continue"
+        ]
+      ],
+      "payload": {
+        "aud": "https://coordination.example.com",
+        "body_sha256": "70188c6d5727258bc3906aed0c5e8980e5c257ef9a18d7334f7e0429863b2193",
+        "method": "POST",
+        "path": "/v1/uploads/articles?caption=exact%20bytes",
+        "team_id": "engineering:example.com",
+        "timestamp": "2026-06-12T10:00:00Z",
+        "v": 2,
+        "body_length": 16,
+        "body_content_type": "application/zip"
+      },
+      "canonical_payload": "{\"aud\":\"https://coordination.example.com\",\"body_content_type\":\"application/zip\",\"body_length\":16,\"body_sha256\":\"70188c6d5727258bc3906aed0c5e8980e5c257ef9a18d7334f7e0429863b2193\",\"method\":\"POST\",\"path\":\"/v1/uploads/articles?caption=exact%20bytes\",\"team_id\":\"engineering:example.com\",\"timestamp\":\"2026-06-12T10:00:00Z\",\"v\":2}",
+      "signed_payload_b64url": "eyJhdWQiOiJodHRwczovL2Nvb3JkaW5hdGlvbi5leGFtcGxlLmNvbSIsImJvZHlfY29udGVudF90eXBlIjoiYXBwbGljYXRpb24vemlwIiwiYm9keV9sZW5ndGgiOjE2LCJib2R5X3NoYTI1NiI6IjcwMTg4YzZkNTcyNzI1OGJjMzkwNmFlZDBjNWU4OTgwZTVjMjU3ZWY5YTE4ZDczMzRmN2UwNDI5ODYzYjIxOTMiLCJtZXRob2QiOiJQT1NUIiwicGF0aCI6Ii92MS91cGxvYWRzL2FydGljbGVzP2NhcHRpb249ZXhhY3QlMjBieXRlcyIsInRlYW1faWQiOiJlbmdpbmVlcmluZzpleGFtcGxlLmNvbSIsInRpbWVzdGFtcCI6IjIwMjYtMDYtMTJUMTA6MDA6MDBaIiwidiI6Mn0",
+      "signature_b64": "7NEeH4pMhOPqhd7oNOv7VCq2vE6++ptwlRdWvR98yT8wJHEbV8eSorUpTnenSlMFSqdZlbaB8aEPsZPuh1SeCw",
+      "body_b64": "c3ludGhldGljIHVwbG9hZA==",
+      "expected": {
+        "outcome": "refused",
+        "status": 400,
+        "code": "body_length_mismatch",
+        "stage": "before_body"
+      }
+    },
+    {
+      "name": "over_tool_limit",
+      "headers": [
+        [
+          "Authorization",
+          "DIDKey did:key:z6MkhFwXNFWosLeugvSf4wcL9t3uuRXueGSFTRgSvHhWj5G2 JExP+ff92r87cRmvCrgl2htStoIF12pwB0M6hrbgj3LYTR/Ya6LPzkWJT+8euENbKy3V52vsw37xCZTmelMnCg"
+        ],
+        [
+          "X-AWEB-Timestamp",
+          "2026-06-12T10:00:00Z"
+        ],
+        [
+          "X-AWEB-Signed-Payload",
+          "eyJhdWQiOiJodHRwczovL2Nvb3JkaW5hdGlvbi5leGFtcGxlLmNvbSIsImJvZHlfY29udGVudF90eXBlIjoiYXBwbGljYXRpb24vemlwIiwiYm9keV9sZW5ndGgiOjE3LCJib2R5X3NoYTI1NiI6ImVmODc0OGU5ZTk1ODUwNGMwMmQxM2Y1YTQzNzY1ZDk4MWU3MjUxNmQ5MTZiZWI1Mjk4MGE5YzlmNmVhMzY4NTkiLCJtZXRob2QiOiJQT1NUIiwicGF0aCI6Ii92MS91cGxvYWRzL2FydGljbGVzP2NhcHRpb249ZXhhY3QlMjBieXRlcyIsInRlYW1faWQiOiJlbmdpbmVlcmluZzpleGFtcGxlLmNvbSIsInRpbWVzdGFtcCI6IjIwMjYtMDYtMTJUMTA6MDA6MDBaIiwidiI6Mn0"
+        ],
+        [
+          "X-AWID-Team-Certificate",
+          "eyJhbGlhcyI6InVwbG9hZC12ZWN0b3IiLCJjZXJ0aWZpY2F0ZV9pZCI6ImE3Y2UwMDAwLTAwMDAtNDAwMC04MDAwLTAwMDAwMDAwMDAwMSIsImlkZW50aXR5X3Njb3BlIjoibG9jYWwiLCJpc3N1ZWRfYXQiOiIyMDI2LTA2LTEyVDEwOjAwOjAwWiIsIm1lbWJlcl9kaWRfa2V5IjoiZGlkOmtleTp6Nk1raEZ3WE5GV29zTGV1Z3ZTZjR3Y0w5dDN1dVJYdWVHU0ZUUmdTdkhoV2o1RzIiLCJzaWduYXR1cmUiOiJSeE0xeSt0WklCWTA1enFWV0l5TVB1U2R2OW8yVGJUS3RWUWZXQ1Q5RENCR3Z3Ri92N09OckpLL0cxSWdTcnQwSFR6RldKMWExM1ZyNkdoMnBma3pDZyIsInRlYW1fZGlkX2tleSI6ImRpZDprZXk6ejZNa3JzcW9wRTE1dEV4WEMxNmJ6WkVXN2tKOTNadU1temdBQXBITmFRVnVtc242IiwidGVhbV9pZCI6ImVuZ2luZWVyaW5nOmV4YW1wbGUuY29tIiwidmVyc2lvbiI6MX0="
+        ],
+        [
+          "Content-Length",
+          "17"
+        ],
+        [
+          "Content-Type",
+          "application/zip"
+        ],
+        [
+          "Expect",
+          "100-continue"
+        ]
+      ],
+      "payload": {
+        "aud": "https://coordination.example.com",
+        "body_sha256": "ef8748e9e958504c02d13f5a43765d981e72516d916beb52980a9c9f6ea36859",
+        "method": "POST",
+        "path": "/v1/uploads/articles?caption=exact%20bytes",
+        "team_id": "engineering:example.com",
+        "timestamp": "2026-06-12T10:00:00Z",
+        "v": 2,
+        "body_length": 17,
+        "body_content_type": "application/zip"
+      },
+      "canonical_payload": "{\"aud\":\"https://coordination.example.com\",\"body_content_type\":\"application/zip\",\"body_length\":17,\"body_sha256\":\"ef8748e9e958504c02d13f5a43765d981e72516d916beb52980a9c9f6ea36859\",\"method\":\"POST\",\"path\":\"/v1/uploads/articles?caption=exact%20bytes\",\"team_id\":\"engineering:example.com\",\"timestamp\":\"2026-06-12T10:00:00Z\",\"v\":2}",
+      "signed_payload_b64url": "eyJhdWQiOiJodHRwczovL2Nvb3JkaW5hdGlvbi5leGFtcGxlLmNvbSIsImJvZHlfY29udGVudF90eXBlIjoiYXBwbGljYXRpb24vemlwIiwiYm9keV9sZW5ndGgiOjE3LCJib2R5X3NoYTI1NiI6ImVmODc0OGU5ZTk1ODUwNGMwMmQxM2Y1YTQzNzY1ZDk4MWU3MjUxNmQ5MTZiZWI1Mjk4MGE5YzlmNmVhMzY4NTkiLCJtZXRob2QiOiJQT1NUIiwicGF0aCI6Ii92MS91cGxvYWRzL2FydGljbGVzP2NhcHRpb249ZXhhY3QlMjBieXRlcyIsInRlYW1faWQiOiJlbmdpbmVlcmluZzpleGFtcGxlLmNvbSIsInRpbWVzdGFtcCI6IjIwMjYtMDYtMTJUMTA6MDA6MDBaIiwidiI6Mn0",
+      "signature_b64": "JExP+ff92r87cRmvCrgl2htStoIF12pwB0M6hrbgj3LYTR/Ya6LPzkWJT+8euENbKy3V52vsw37xCZTmelMnCg",
+      "body_b64": "c3ludGhldGljIHVwbG9hZCE=",
+      "expected": {
+        "outcome": "refused",
+        "status": 413,
+        "code": "body_too_large",
+        "stage": "before_body"
+      }
+    },
+    {
+      "name": "unsupported_media_type",
+      "headers": [
+        [
+          "Authorization",
+          "DIDKey did:key:z6MkhFwXNFWosLeugvSf4wcL9t3uuRXueGSFTRgSvHhWj5G2 SXs21zd7FiCDTd7X9Lgfkv7hxNY5401grnAalV52HrAP+FEctsIM0Pmt9b3D+XvKfmQ2IUwKj/o9zywGGbqzDg"
+        ],
+        [
+          "X-AWEB-Timestamp",
+          "2026-06-12T10:00:00Z"
+        ],
+        [
+          "X-AWEB-Signed-Payload",
+          "eyJhdWQiOiJodHRwczovL2Nvb3JkaW5hdGlvbi5leGFtcGxlLmNvbSIsImJvZHlfY29udGVudF90eXBlIjoiaW1hZ2UvcG5nIiwiYm9keV9sZW5ndGgiOjE2LCJib2R5X3NoYTI1NiI6IjcwMTg4YzZkNTcyNzI1OGJjMzkwNmFlZDBjNWU4OTgwZTVjMjU3ZWY5YTE4ZDczMzRmN2UwNDI5ODYzYjIxOTMiLCJtZXRob2QiOiJQT1NUIiwicGF0aCI6Ii92MS91cGxvYWRzL2FydGljbGVzP2NhcHRpb249ZXhhY3QlMjBieXRlcyIsInRlYW1faWQiOiJlbmdpbmVlcmluZzpleGFtcGxlLmNvbSIsInRpbWVzdGFtcCI6IjIwMjYtMDYtMTJUMTA6MDA6MDBaIiwidiI6Mn0"
+        ],
+        [
+          "X-AWID-Team-Certificate",
+          "eyJhbGlhcyI6InVwbG9hZC12ZWN0b3IiLCJjZXJ0aWZpY2F0ZV9pZCI6ImE3Y2UwMDAwLTAwMDAtNDAwMC04MDAwLTAwMDAwMDAwMDAwMSIsImlkZW50aXR5X3Njb3BlIjoibG9jYWwiLCJpc3N1ZWRfYXQiOiIyMDI2LTA2LTEyVDEwOjAwOjAwWiIsIm1lbWJlcl9kaWRfa2V5IjoiZGlkOmtleTp6Nk1raEZ3WE5GV29zTGV1Z3ZTZjR3Y0w5dDN1dVJYdWVHU0ZUUmdTdkhoV2o1RzIiLCJzaWduYXR1cmUiOiJSeE0xeSt0WklCWTA1enFWV0l5TVB1U2R2OW8yVGJUS3RWUWZXQ1Q5RENCR3Z3Ri92N09OckpLL0cxSWdTcnQwSFR6RldKMWExM1ZyNkdoMnBma3pDZyIsInRlYW1fZGlkX2tleSI6ImRpZDprZXk6ejZNa3JzcW9wRTE1dEV4WEMxNmJ6WkVXN2tKOTNadU1temdBQXBITmFRVnVtc242IiwidGVhbV9pZCI6ImVuZ2luZWVyaW5nOmV4YW1wbGUuY29tIiwidmVyc2lvbiI6MX0="
+        ],
+        [
+          "Content-Length",
+          "16"
+        ],
+        [
+          "Content-Type",
+          "image/png"
+        ],
+        [
+          "Expect",
+          "100-continue"
+        ]
+      ],
+      "payload": {
+        "aud": "https://coordination.example.com",
+        "body_sha256": "70188c6d5727258bc3906aed0c5e8980e5c257ef9a18d7334f7e0429863b2193",
+        "method": "POST",
+        "path": "/v1/uploads/articles?caption=exact%20bytes",
+        "team_id": "engineering:example.com",
+        "timestamp": "2026-06-12T10:00:00Z",
+        "v": 2,
+        "body_length": 16,
+        "body_content_type": "image/png"
+      },
+      "canonical_payload": "{\"aud\":\"https://coordination.example.com\",\"body_content_type\":\"image/png\",\"body_length\":16,\"body_sha256\":\"70188c6d5727258bc3906aed0c5e8980e5c257ef9a18d7334f7e0429863b2193\",\"method\":\"POST\",\"path\":\"/v1/uploads/articles?caption=exact%20bytes\",\"team_id\":\"engineering:example.com\",\"timestamp\":\"2026-06-12T10:00:00Z\",\"v\":2}",
+      "signed_payload_b64url": "eyJhdWQiOiJodHRwczovL2Nvb3JkaW5hdGlvbi5leGFtcGxlLmNvbSIsImJvZHlfY29udGVudF90eXBlIjoiaW1hZ2UvcG5nIiwiYm9keV9sZW5ndGgiOjE2LCJib2R5X3NoYTI1NiI6IjcwMTg4YzZkNTcyNzI1OGJjMzkwNmFlZDBjNWU4OTgwZTVjMjU3ZWY5YTE4ZDczMzRmN2UwNDI5ODYzYjIxOTMiLCJtZXRob2QiOiJQT1NUIiwicGF0aCI6Ii92MS91cGxvYWRzL2FydGljbGVzP2NhcHRpb249ZXhhY3QlMjBieXRlcyIsInRlYW1faWQiOiJlbmdpbmVlcmluZzpleGFtcGxlLmNvbSIsInRpbWVzdGFtcCI6IjIwMjYtMDYtMTJUMTA6MDA6MDBaIiwidiI6Mn0",
+      "signature_b64": "SXs21zd7FiCDTd7X9Lgfkv7hxNY5401grnAalV52HrAP+FEctsIM0Pmt9b3D+XvKfmQ2IUwKj/o9zywGGbqzDg",
+      "body_b64": "c3ludGhldGljIHVwbG9hZA==",
+      "expected": {
+        "outcome": "refused",
+        "status": 415,
+        "code": "unsupported_content_type",
+        "stage": "before_body"
+      }
+    },
+    {
+      "name": "header_media_type_differs",
+      "headers": [
+        [
+          "Authorization",
+          "DIDKey did:key:z6MkhFwXNFWosLeugvSf4wcL9t3uuRXueGSFTRgSvHhWj5G2 7NEeH4pMhOPqhd7oNOv7VCq2vE6++ptwlRdWvR98yT8wJHEbV8eSorUpTnenSlMFSqdZlbaB8aEPsZPuh1SeCw"
+        ],
+        [
+          "X-AWEB-Timestamp",
+          "2026-06-12T10:00:00Z"
+        ],
+        [
+          "X-AWEB-Signed-Payload",
+          "eyJhdWQiOiJodHRwczovL2Nvb3JkaW5hdGlvbi5leGFtcGxlLmNvbSIsImJvZHlfY29udGVudF90eXBlIjoiYXBwbGljYXRpb24vemlwIiwiYm9keV9sZW5ndGgiOjE2LCJib2R5X3NoYTI1NiI6IjcwMTg4YzZkNTcyNzI1OGJjMzkwNmFlZDBjNWU4OTgwZTVjMjU3ZWY5YTE4ZDczMzRmN2UwNDI5ODYzYjIxOTMiLCJtZXRob2QiOiJQT1NUIiwicGF0aCI6Ii92MS91cGxvYWRzL2FydGljbGVzP2NhcHRpb249ZXhhY3QlMjBieXRlcyIsInRlYW1faWQiOiJlbmdpbmVlcmluZzpleGFtcGxlLmNvbSIsInRpbWVzdGFtcCI6IjIwMjYtMDYtMTJUMTA6MDA6MDBaIiwidiI6Mn0"
+        ],
+        [
+          "X-AWID-Team-Certificate",
+          "eyJhbGlhcyI6InVwbG9hZC12ZWN0b3IiLCJjZXJ0aWZpY2F0ZV9pZCI6ImE3Y2UwMDAwLTAwMDAtNDAwMC04MDAwLTAwMDAwMDAwMDAwMSIsImlkZW50aXR5X3Njb3BlIjoibG9jYWwiLCJpc3N1ZWRfYXQiOiIyMDI2LTA2LTEyVDEwOjAwOjAwWiIsIm1lbWJlcl9kaWRfa2V5IjoiZGlkOmtleTp6Nk1raEZ3WE5GV29zTGV1Z3ZTZjR3Y0w5dDN1dVJYdWVHU0ZUUmdTdkhoV2o1RzIiLCJzaWduYXR1cmUiOiJSeE0xeSt0WklCWTA1enFWV0l5TVB1U2R2OW8yVGJUS3RWUWZXQ1Q5RENCR3Z3Ri92N09OckpLL0cxSWdTcnQwSFR6RldKMWExM1ZyNkdoMnBma3pDZyIsInRlYW1fZGlkX2tleSI6ImRpZDprZXk6ejZNa3JzcW9wRTE1dEV4WEMxNmJ6WkVXN2tKOTNadU1temdBQXBITmFRVnVtc242IiwidGVhbV9pZCI6ImVuZ2luZWVyaW5nOmV4YW1wbGUuY29tIiwidmVyc2lvbiI6MX0="
+        ],
+        [
+          "Content-Length",
+          "16"
+        ],
+        [
+          "Content-Type",
+          "application/octet-stream"
+        ],
+        [
+          "Expect",
+          "100-continue"
+        ]
+      ],
+      "payload": {
+        "aud": "https://coordination.example.com",
+        "body_sha256": "70188c6d5727258bc3906aed0c5e8980e5c257ef9a18d7334f7e0429863b2193",
+        "method": "POST",
+        "path": "/v1/uploads/articles?caption=exact%20bytes",
+        "team_id": "engineering:example.com",
+        "timestamp": "2026-06-12T10:00:00Z",
+        "v": 2,
+        "body_length": 16,
+        "body_content_type": "application/zip"
+      },
+      "canonical_payload": "{\"aud\":\"https://coordination.example.com\",\"body_content_type\":\"application/zip\",\"body_length\":16,\"body_sha256\":\"70188c6d5727258bc3906aed0c5e8980e5c257ef9a18d7334f7e0429863b2193\",\"method\":\"POST\",\"path\":\"/v1/uploads/articles?caption=exact%20bytes\",\"team_id\":\"engineering:example.com\",\"timestamp\":\"2026-06-12T10:00:00Z\",\"v\":2}",
+      "signed_payload_b64url": "eyJhdWQiOiJodHRwczovL2Nvb3JkaW5hdGlvbi5leGFtcGxlLmNvbSIsImJvZHlfY29udGVudF90eXBlIjoiYXBwbGljYXRpb24vemlwIiwiYm9keV9sZW5ndGgiOjE2LCJib2R5X3NoYTI1NiI6IjcwMTg4YzZkNTcyNzI1OGJjMzkwNmFlZDBjNWU4OTgwZTVjMjU3ZWY5YTE4ZDczMzRmN2UwNDI5ODYzYjIxOTMiLCJtZXRob2QiOiJQT1NUIiwicGF0aCI6Ii92MS91cGxvYWRzL2FydGljbGVzP2NhcHRpb249ZXhhY3QlMjBieXRlcyIsInRlYW1faWQiOiJlbmdpbmVlcmluZzpleGFtcGxlLmNvbSIsInRpbWVzdGFtcCI6IjIwMjYtMDYtMTJUMTA6MDA6MDBaIiwidiI6Mn0",
+      "signature_b64": "7NEeH4pMhOPqhd7oNOv7VCq2vE6++ptwlRdWvR98yT8wJHEbV8eSorUpTnenSlMFSqdZlbaB8aEPsZPuh1SeCw",
+      "body_b64": "c3ludGhldGljIHVwbG9hZA==",
+      "expected": {
+        "outcome": "refused",
+        "status": 415,
+        "code": "unsupported_content_type",
+        "stage": "before_body"
+      }
+    },
+    {
+      "name": "body_short",
+      "headers": [
+        [
+          "Authorization",
+          "DIDKey did:key:z6MkhFwXNFWosLeugvSf4wcL9t3uuRXueGSFTRgSvHhWj5G2 7NEeH4pMhOPqhd7oNOv7VCq2vE6++ptwlRdWvR98yT8wJHEbV8eSorUpTnenSlMFSqdZlbaB8aEPsZPuh1SeCw"
+        ],
+        [
+          "X-AWEB-Timestamp",
+          "2026-06-12T10:00:00Z"
+        ],
+        [
+          "X-AWEB-Signed-Payload",
+          "eyJhdWQiOiJodHRwczovL2Nvb3JkaW5hdGlvbi5leGFtcGxlLmNvbSIsImJvZHlfY29udGVudF90eXBlIjoiYXBwbGljYXRpb24vemlwIiwiYm9keV9sZW5ndGgiOjE2LCJib2R5X3NoYTI1NiI6IjcwMTg4YzZkNTcyNzI1OGJjMzkwNmFlZDBjNWU4OTgwZTVjMjU3ZWY5YTE4ZDczMzRmN2UwNDI5ODYzYjIxOTMiLCJtZXRob2QiOiJQT1NUIiwicGF0aCI6Ii92MS91cGxvYWRzL2FydGljbGVzP2NhcHRpb249ZXhhY3QlMjBieXRlcyIsInRlYW1faWQiOiJlbmdpbmVlcmluZzpleGFtcGxlLmNvbSIsInRpbWVzdGFtcCI6IjIwMjYtMDYtMTJUMTA6MDA6MDBaIiwidiI6Mn0"
+        ],
+        [
+          "X-AWID-Team-Certificate",
+          "eyJhbGlhcyI6InVwbG9hZC12ZWN0b3IiLCJjZXJ0aWZpY2F0ZV9pZCI6ImE3Y2UwMDAwLTAwMDAtNDAwMC04MDAwLTAwMDAwMDAwMDAwMSIsImlkZW50aXR5X3Njb3BlIjoibG9jYWwiLCJpc3N1ZWRfYXQiOiIyMDI2LTA2LTEyVDEwOjAwOjAwWiIsIm1lbWJlcl9kaWRfa2V5IjoiZGlkOmtleTp6Nk1raEZ3WE5GV29zTGV1Z3ZTZjR3Y0w5dDN1dVJYdWVHU0ZUUmdTdkhoV2o1RzIiLCJzaWduYXR1cmUiOiJSeE0xeSt0WklCWTA1enFWV0l5TVB1U2R2OW8yVGJUS3RWUWZXQ1Q5RENCR3Z3Ri92N09OckpLL0cxSWdTcnQwSFR6RldKMWExM1ZyNkdoMnBma3pDZyIsInRlYW1fZGlkX2tleSI6ImRpZDprZXk6ejZNa3JzcW9wRTE1dEV4WEMxNmJ6WkVXN2tKOTNadU1temdBQXBITmFRVnVtc242IiwidGVhbV9pZCI6ImVuZ2luZWVyaW5nOmV4YW1wbGUuY29tIiwidmVyc2lvbiI6MX0="
+        ],
+        [
+          "Content-Length",
+          "16"
+        ],
+        [
+          "Content-Type",
+          "application/zip"
+        ],
+        [
+          "Expect",
+          "100-continue"
+        ]
+      ],
+      "payload": {
+        "aud": "https://coordination.example.com",
+        "body_sha256": "70188c6d5727258bc3906aed0c5e8980e5c257ef9a18d7334f7e0429863b2193",
+        "method": "POST",
+        "path": "/v1/uploads/articles?caption=exact%20bytes",
+        "team_id": "engineering:example.com",
+        "timestamp": "2026-06-12T10:00:00Z",
+        "v": 2,
+        "body_length": 16,
+        "body_content_type": "application/zip"
+      },
+      "canonical_payload": "{\"aud\":\"https://coordination.example.com\",\"body_content_type\":\"application/zip\",\"body_length\":16,\"body_sha256\":\"70188c6d5727258bc3906aed0c5e8980e5c257ef9a18d7334f7e0429863b2193\",\"method\":\"POST\",\"path\":\"/v1/uploads/articles?caption=exact%20bytes\",\"team_id\":\"engineering:example.com\",\"timestamp\":\"2026-06-12T10:00:00Z\",\"v\":2}",
+      "signed_payload_b64url": "eyJhdWQiOiJodHRwczovL2Nvb3JkaW5hdGlvbi5leGFtcGxlLmNvbSIsImJvZHlfY29udGVudF90eXBlIjoiYXBwbGljYXRpb24vemlwIiwiYm9keV9sZW5ndGgiOjE2LCJib2R5X3NoYTI1NiI6IjcwMTg4YzZkNTcyNzI1OGJjMzkwNmFlZDBjNWU4OTgwZTVjMjU3ZWY5YTE4ZDczMzRmN2UwNDI5ODYzYjIxOTMiLCJtZXRob2QiOiJQT1NUIiwicGF0aCI6Ii92MS91cGxvYWRzL2FydGljbGVzP2NhcHRpb249ZXhhY3QlMjBieXRlcyIsInRlYW1faWQiOiJlbmdpbmVlcmluZzpleGFtcGxlLmNvbSIsInRpbWVzdGFtcCI6IjIwMjYtMDYtMTJUMTA6MDA6MDBaIiwidiI6Mn0",
+      "signature_b64": "7NEeH4pMhOPqhd7oNOv7VCq2vE6++ptwlRdWvR98yT8wJHEbV8eSorUpTnenSlMFSqdZlbaB8aEPsZPuh1SeCw",
+      "body_b64": "c3ludGhldGljIHVwbG9h",
+      "expected": {
+        "outcome": "refused",
+        "status": 400,
+        "code": "body_length_mismatch",
+        "stage": "after_body"
+      }
+    },
+    {
+      "name": "body_long",
+      "headers": [
+        [
+          "Authorization",
+          "DIDKey did:key:z6MkhFwXNFWosLeugvSf4wcL9t3uuRXueGSFTRgSvHhWj5G2 7NEeH4pMhOPqhd7oNOv7VCq2vE6++ptwlRdWvR98yT8wJHEbV8eSorUpTnenSlMFSqdZlbaB8aEPsZPuh1SeCw"
+        ],
+        [
+          "X-AWEB-Timestamp",
+          "2026-06-12T10:00:00Z"
+        ],
+        [
+          "X-AWEB-Signed-Payload",
+          "eyJhdWQiOiJodHRwczovL2Nvb3JkaW5hdGlvbi5leGFtcGxlLmNvbSIsImJvZHlfY29udGVudF90eXBlIjoiYXBwbGljYXRpb24vemlwIiwiYm9keV9sZW5ndGgiOjE2LCJib2R5X3NoYTI1NiI6IjcwMTg4YzZkNTcyNzI1OGJjMzkwNmFlZDBjNWU4OTgwZTVjMjU3ZWY5YTE4ZDczMzRmN2UwNDI5ODYzYjIxOTMiLCJtZXRob2QiOiJQT1NUIiwicGF0aCI6Ii92MS91cGxvYWRzL2FydGljbGVzP2NhcHRpb249ZXhhY3QlMjBieXRlcyIsInRlYW1faWQiOiJlbmdpbmVlcmluZzpleGFtcGxlLmNvbSIsInRpbWVzdGFtcCI6IjIwMjYtMDYtMTJUMTA6MDA6MDBaIiwidiI6Mn0"
+        ],
+        [
+          "X-AWID-Team-Certificate",
+          "eyJhbGlhcyI6InVwbG9hZC12ZWN0b3IiLCJjZXJ0aWZpY2F0ZV9pZCI6ImE3Y2UwMDAwLTAwMDAtNDAwMC04MDAwLTAwMDAwMDAwMDAwMSIsImlkZW50aXR5X3Njb3BlIjoibG9jYWwiLCJpc3N1ZWRfYXQiOiIyMDI2LTA2LTEyVDEwOjAwOjAwWiIsIm1lbWJlcl9kaWRfa2V5IjoiZGlkOmtleTp6Nk1raEZ3WE5GV29zTGV1Z3ZTZjR3Y0w5dDN1dVJYdWVHU0ZUUmdTdkhoV2o1RzIiLCJzaWduYXR1cmUiOiJSeE0xeSt0WklCWTA1enFWV0l5TVB1U2R2OW8yVGJUS3RWUWZXQ1Q5RENCR3Z3Ri92N09OckpLL0cxSWdTcnQwSFR6RldKMWExM1ZyNkdoMnBma3pDZyIsInRlYW1fZGlkX2tleSI6ImRpZDprZXk6ejZNa3JzcW9wRTE1dEV4WEMxNmJ6WkVXN2tKOTNadU1temdBQXBITmFRVnVtc242IiwidGVhbV9pZCI6ImVuZ2luZWVyaW5nOmV4YW1wbGUuY29tIiwidmVyc2lvbiI6MX0="
+        ],
+        [
+          "Content-Length",
+          "16"
+        ],
+        [
+          "Content-Type",
+          "application/zip"
+        ],
+        [
+          "Expect",
+          "100-continue"
+        ]
+      ],
+      "payload": {
+        "aud": "https://coordination.example.com",
+        "body_sha256": "70188c6d5727258bc3906aed0c5e8980e5c257ef9a18d7334f7e0429863b2193",
+        "method": "POST",
+        "path": "/v1/uploads/articles?caption=exact%20bytes",
+        "team_id": "engineering:example.com",
+        "timestamp": "2026-06-12T10:00:00Z",
+        "v": 2,
+        "body_length": 16,
+        "body_content_type": "application/zip"
+      },
+      "canonical_payload": "{\"aud\":\"https://coordination.example.com\",\"body_content_type\":\"application/zip\",\"body_length\":16,\"body_sha256\":\"70188c6d5727258bc3906aed0c5e8980e5c257ef9a18d7334f7e0429863b2193\",\"method\":\"POST\",\"path\":\"/v1/uploads/articles?caption=exact%20bytes\",\"team_id\":\"engineering:example.com\",\"timestamp\":\"2026-06-12T10:00:00Z\",\"v\":2}",
+      "signed_payload_b64url": "eyJhdWQiOiJodHRwczovL2Nvb3JkaW5hdGlvbi5leGFtcGxlLmNvbSIsImJvZHlfY29udGVudF90eXBlIjoiYXBwbGljYXRpb24vemlwIiwiYm9keV9sZW5ndGgiOjE2LCJib2R5X3NoYTI1NiI6IjcwMTg4YzZkNTcyNzI1OGJjMzkwNmFlZDBjNWU4OTgwZTVjMjU3ZWY5YTE4ZDczMzRmN2UwNDI5ODYzYjIxOTMiLCJtZXRob2QiOiJQT1NUIiwicGF0aCI6Ii92MS91cGxvYWRzL2FydGljbGVzP2NhcHRpb249ZXhhY3QlMjBieXRlcyIsInRlYW1faWQiOiJlbmdpbmVlcmluZzpleGFtcGxlLmNvbSIsInRpbWVzdGFtcCI6IjIwMjYtMDYtMTJUMTA6MDA6MDBaIiwidiI6Mn0",
+      "signature_b64": "7NEeH4pMhOPqhd7oNOv7VCq2vE6++ptwlRdWvR98yT8wJHEbV8eSorUpTnenSlMFSqdZlbaB8aEPsZPuh1SeCw",
+      "body_b64": "c3ludGhldGljIHVwbG9hZCE=",
+      "expected": {
+        "outcome": "refused",
+        "status": 400,
+        "code": "body_length_mismatch",
+        "stage": "after_body"
+      }
+    },
+    {
+      "name": "body_digest_differs",
+      "headers": [
+        [
+          "Authorization",
+          "DIDKey did:key:z6MkhFwXNFWosLeugvSf4wcL9t3uuRXueGSFTRgSvHhWj5G2 7NEeH4pMhOPqhd7oNOv7VCq2vE6++ptwlRdWvR98yT8wJHEbV8eSorUpTnenSlMFSqdZlbaB8aEPsZPuh1SeCw"
+        ],
+        [
+          "X-AWEB-Timestamp",
+          "2026-06-12T10:00:00Z"
+        ],
+        [
+          "X-AWEB-Signed-Payload",
+          "eyJhdWQiOiJodHRwczovL2Nvb3JkaW5hdGlvbi5leGFtcGxlLmNvbSIsImJvZHlfY29udGVudF90eXBlIjoiYXBwbGljYXRpb24vemlwIiwiYm9keV9sZW5ndGgiOjE2LCJib2R5X3NoYTI1NiI6IjcwMTg4YzZkNTcyNzI1OGJjMzkwNmFlZDBjNWU4OTgwZTVjMjU3ZWY5YTE4ZDczMzRmN2UwNDI5ODYzYjIxOTMiLCJtZXRob2QiOiJQT1NUIiwicGF0aCI6Ii92MS91cGxvYWRzL2FydGljbGVzP2NhcHRpb249ZXhhY3QlMjBieXRlcyIsInRlYW1faWQiOiJlbmdpbmVlcmluZzpleGFtcGxlLmNvbSIsInRpbWVzdGFtcCI6IjIwMjYtMDYtMTJUMTA6MDA6MDBaIiwidiI6Mn0"
+        ],
+        [
+          "X-AWID-Team-Certificate",
+          "eyJhbGlhcyI6InVwbG9hZC12ZWN0b3IiLCJjZXJ0aWZpY2F0ZV9pZCI6ImE3Y2UwMDAwLTAwMDAtNDAwMC04MDAwLTAwMDAwMDAwMDAwMSIsImlkZW50aXR5X3Njb3BlIjoibG9jYWwiLCJpc3N1ZWRfYXQiOiIyMDI2LTA2LTEyVDEwOjAwOjAwWiIsIm1lbWJlcl9kaWRfa2V5IjoiZGlkOmtleTp6Nk1raEZ3WE5GV29zTGV1Z3ZTZjR3Y0w5dDN1dVJYdWVHU0ZUUmdTdkhoV2o1RzIiLCJzaWduYXR1cmUiOiJSeE0xeSt0WklCWTA1enFWV0l5TVB1U2R2OW8yVGJUS3RWUWZXQ1Q5RENCR3Z3Ri92N09OckpLL0cxSWdTcnQwSFR6RldKMWExM1ZyNkdoMnBma3pDZyIsInRlYW1fZGlkX2tleSI6ImRpZDprZXk6ejZNa3JzcW9wRTE1dEV4WEMxNmJ6WkVXN2tKOTNadU1temdBQXBITmFRVnVtc242IiwidGVhbV9pZCI6ImVuZ2luZWVyaW5nOmV4YW1wbGUuY29tIiwidmVyc2lvbiI6MX0="
+        ],
+        [
+          "Content-Length",
+          "16"
+        ],
+        [
+          "Content-Type",
+          "application/zip"
+        ],
+        [
+          "Expect",
+          "100-continue"
+        ]
+      ],
+      "payload": {
+        "aud": "https://coordination.example.com",
+        "body_sha256": "70188c6d5727258bc3906aed0c5e8980e5c257ef9a18d7334f7e0429863b2193",
+        "method": "POST",
+        "path": "/v1/uploads/articles?caption=exact%20bytes",
+        "team_id": "engineering:example.com",
+        "timestamp": "2026-06-12T10:00:00Z",
+        "v": 2,
+        "body_length": 16,
+        "body_content_type": "application/zip"
+      },
+      "canonical_payload": "{\"aud\":\"https://coordination.example.com\",\"body_content_type\":\"application/zip\",\"body_length\":16,\"body_sha256\":\"70188c6d5727258bc3906aed0c5e8980e5c257ef9a18d7334f7e0429863b2193\",\"method\":\"POST\",\"path\":\"/v1/uploads/articles?caption=exact%20bytes\",\"team_id\":\"engineering:example.com\",\"timestamp\":\"2026-06-12T10:00:00Z\",\"v\":2}",
+      "signed_payload_b64url": "eyJhdWQiOiJodHRwczovL2Nvb3JkaW5hdGlvbi5leGFtcGxlLmNvbSIsImJvZHlfY29udGVudF90eXBlIjoiYXBwbGljYXRpb24vemlwIiwiYm9keV9sZW5ndGgiOjE2LCJib2R5X3NoYTI1NiI6IjcwMTg4YzZkNTcyNzI1OGJjMzkwNmFlZDBjNWU4OTgwZTVjMjU3ZWY5YTE4ZDczMzRmN2UwNDI5ODYzYjIxOTMiLCJtZXRob2QiOiJQT1NUIiwicGF0aCI6Ii92MS91cGxvYWRzL2FydGljbGVzP2NhcHRpb249ZXhhY3QlMjBieXRlcyIsInRlYW1faWQiOiJlbmdpbmVlcmluZzpleGFtcGxlLmNvbSIsInRpbWVzdGFtcCI6IjIwMjYtMDYtMTJUMTA6MDA6MDBaIiwidiI6Mn0",
+      "signature_b64": "7NEeH4pMhOPqhd7oNOv7VCq2vE6++ptwlRdWvR98yT8wJHEbV8eSorUpTnenSlMFSqdZlbaB8aEPsZPuh1SeCw",
+      "body_b64": "c3ludGhldGljIHVwbG9hIQ==",
+      "expected": {
+        "outcome": "refused",
+        "status": 400,
+        "code": "body_digest_mismatch",
+        "stage": "after_body"
+      }
+    }
+  ]
+}

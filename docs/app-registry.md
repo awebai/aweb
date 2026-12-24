@@ -104,6 +104,30 @@ base64, no padding>"}`, with no other field. The signed bytes are
 team-certificate auth; the caller's team scopes which bindings the request can
 name, and the owner act is the authority for the change.
 
+An embedding host that holds the team's controller key may deliver the same
+act in process, with `aweb.embedding.activate_hook_binding` or
+`revoke_hook_binding`, giving the server's database, registry client, TXT
+resolver and public origin, and the binding ID, the signed bytes and the
+signature. The act is verified as on these routes and is the only authority.
+The team is the binding's own, read from its row; the host names none, and the
+refusals below apply with the same codes. The calls add no HTTP route.
+
+Such a host does for the owner what `aweb hooks` does before it shows an act,
+through two more calls of `aweb.embedding`:
+
+- `list_hook_bindings` gives an app's bindings in a team, as the `GET` route
+  lists them. Each binding carries `activation_act_sha256` and
+  `revocation_act_sha256`, the SHA-256 of the signed act that made the change,
+  so a host can tell whether its own act did.
+- `hook_binding_owner_act_subject` gives the subject to sign for one of the
+  team's bindings. For `hook-binding.activate` it fetches the manifest at the
+  binding's origin, requires the binding's pinned digest, and requires the
+  manifest to declare exactly that binding (`binding_manifest_mismatch`
+  otherwise). For `hook-binding.revoke` it names the stored binding and never
+  contacts the origin. A binding that is not pending, or for revocation not
+  pending or active, is `binding_not_live`; one whose install has no
+  installation identity is `installation_identity_required`.
+
 - The act's `act` is `hook-binding.activate` or `hook-binding.revoke` for the
   matching route, its `aud` is the server's public origin, and its signature
   verifies against the team's controller key read fresh from AWID. It is

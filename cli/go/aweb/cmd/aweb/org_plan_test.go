@@ -106,11 +106,31 @@ func hostedOrg(t *testing.T, o foundedOrg) hostedOrganization {
 		t.Fatal(err)
 	}
 
-	body, err := json.Marshal(map[string]string{"controller_did": didOf(key), "domain": hosted.domain})
+	registerHostedNamespace(t, o.stack, o.pin, hosted.domain, key, parent.Key)
+	if _, err := standingregistry.CreateTeam(ctx, o.stack.TXTResolver(), o.pin, hosted.domain, "admin", "", didOf(hosted.teamKey), key); err != nil {
+		t.Fatal(err)
+	}
+	signed, err := awid.SignOrganisationRecord(orgcreate.InitialOrganisationRecord(hosted.domain, o.pin, false), hosted.domain, o.pin, key)
 	if err != nil {
 		t.Fatal(err)
 	}
-	request, err := http.NewRequestWithContext(ctx, http.MethodPost, o.pin+"/v1/namespaces", bytes.NewReader(body))
+	if _, err := client.CreateOrganisationRecordAt(ctx, o.pin, hosted.domain, signed, key); err != nil {
+		t.Fatal(err)
+	}
+	return hosted
+}
+
+// registerHostedNamespace registers domain at pin the way a hosted service
+// registers an organisation's: under its parent domain, with the parent's
+// controller authorising key as its controller.
+func registerHostedNamespace(t *testing.T, stack realStack, pin, domain string, key, parentKey ed25519.PrivateKey) {
+	t.Helper()
+	ctx := t.Context()
+	body, err := json.Marshal(map[string]string{"controller_did": didOf(key), "domain": domain})
+	if err != nil {
+		t.Fatal(err)
+	}
+	request, err := http.NewRequestWithContext(ctx, http.MethodPost, pin+"/v1/namespaces", bytes.NewReader(body))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -122,9 +142,9 @@ func hostedOrg(t *testing.T, o foundedOrg) hostedOrganization {
 		signer            ed25519.PrivateKey
 	}{
 		{"", "register", nil, key},
-		{"Parent-", "authorize_subdomain_registration", map[string]any{"child_domain": hosted.domain, "controller_did": didOf(key)}, parent.Key},
+		{"Parent-", "authorize_subdomain_registration", map[string]any{"child_domain": domain, "controller_did": didOf(key)}, parentKey},
 	} {
-		payload, err := awid.ControllerRequestPayload(o.pin, http.MethodPost, "/v1/namespaces", body, timestamp, hosted.domain, proof.operation, proof.claims)
+		payload, err := awid.ControllerRequestPayload(pin, http.MethodPost, "/v1/namespaces", body, timestamp, domain, proof.operation, proof.claims)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -137,25 +157,14 @@ func hostedOrg(t *testing.T, o foundedOrg) hostedOrganization {
 		request.Header.Set("X-AWEB-"+proof.prefix+"Timestamp", timestamp)
 		request.Header.Set("X-AWEB-"+proof.prefix+"Signed-Payload", base64.RawURLEncoding.EncodeToString(payload))
 	}
-	answer, err := o.stack.RegistryHTTPClient(t).Do(request)
+	answer, err := stack.RegistryHTTPClient(t).Do(request)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer answer.Body.Close()
 	if text, _ := io.ReadAll(answer.Body); answer.StatusCode != http.StatusOK {
-		t.Fatalf("register %s: %d %s", hosted.domain, answer.StatusCode, text)
+		t.Fatalf("register %s: %d %s", domain, answer.StatusCode, text)
 	}
-	if _, err := standingregistry.CreateTeam(ctx, o.stack.TXTResolver(), o.pin, hosted.domain, "admin", "", didOf(hosted.teamKey), key); err != nil {
-		t.Fatal(err)
-	}
-	signed, err := awid.SignOrganisationRecord(orgcreate.InitialOrganisationRecord(hosted.domain, o.pin, false), hosted.domain, o.pin, key)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := client.CreateOrganisationRecordAt(ctx, o.pin, hosted.domain, signed, key); err != nil {
-		t.Fatal(err)
-	}
-	return hosted
 }
 
 func checkHostedOrgPlan(t *testing.T, hosted hostedOrganization) {

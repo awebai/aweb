@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/awebai/aw/aweb/awid"
+	"github.com/awebai/aw/aweb/internal/standinghome"
 )
 
 // threadRun is a run's answer that has a thread.
@@ -924,4 +925,19 @@ func said(state threadState) string {
 		parts = append(parts, "unknown")
 	}
 	return strings.Join(parts, " ")
+}
+
+// The person that a command found already (mail ask) is the person of its
+// threads, with no second read of who the agent answers to: this home cannot
+// be read, and with no person set there is none.
+func TestThePersonOfACommandIsReadOnce(t *testing.T) {
+	c := messaging{Home: standinghome.Home{Root: filepath.Join(t.TempDir(), "none")}, personCache: &personIDCache{}}
+	c.setPersonID(" did:aw:person ")
+	if got := c.threadPersonID(t.Context()); got != "did:aw:person" {
+		t.Fatalf("the person %q; want the one that the command found", got)
+	}
+	c.personCache = &personIDCache{}
+	if got := c.threadPersonID(t.Context()); got != "" {
+		t.Fatalf("the person %q of a home that cannot be read; want none", got)
+	}
 }

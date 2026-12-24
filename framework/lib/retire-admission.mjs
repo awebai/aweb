@@ -9,6 +9,7 @@ import { providerHomeTrust } from "./home-integrity.mjs";
 import { processLiveness } from "./worktree-hooks.mjs";
 import { lifecycleBusy, oatsError } from "./errors.mjs";
 import { WORK_MODES } from "./work-briefing.mjs";
+import { clientCommand } from "./framework-pair.mjs";
 
 /** The work modes spawn accepts (lib/work-briefing.mjs) — also the enum a quarantine cleanup descriptor
  * must satisfy, so the retry cannot skip Git cleanup on an unrecognised value. */
@@ -139,7 +140,7 @@ export function retireCleanupAdmission(home, name, { force = false } = {}, readW
     if (live.state === "alive") throw lifecycleBusy("running", `${name} is still being spawned (pid ${p.pid}, running its hooks since ${p.startedAt ?? "?"}); nothing was retired`, "wait for the spawn to end, or stop that process, then retire");
     if (live.state === "unknown") {
       if (!force) throw lifecycleBusy("unknown", `${name}: whether its spawn (pid ${p.pid}, recorded start ${p.processStart ?? "none"}, running its hooks since ${p.startedAt ?? "?"}) still runs cannot be read (${live.reason}); nothing was retired`,
-        `check that pid by hand, and if it is not that spawn, run \`oats retire ${name} --force\``, { pid: p.pid, processStart: p.processStart ?? null, unknown: live.reason, remedy: `oats retire ${name} --force` });
+        `check that pid by hand, and if it is not that spawn, run \`${clientCommand()} retire ${name} --force\``, { pid: p.pid, processStart: p.processStart ?? null, unknown: live.reason, remedy: `${clientCommand()} retire ${name} --force` });
       inProgressUnverified = true;
       spawnGroupWarnings.push(`retired with --force although whether its spawn (pid ${p.pid}) still runs could not be read (${live.reason}); its branch is kept`);
     }
@@ -221,7 +222,7 @@ export function retireCleanupAdmission(home, name, { force = false } = {}, readW
     const named = [...new Set([...capturedHomeCapabilities(meta),
       ...(Array.isArray(bindings) ? bindings.map(cap => cap?.id).filter(nonEmptyString) : [])])];
     const capabilities = named.length ? `Capabilities that may have left state: ${named.join(", ")}. ` : "";
-    throw oatsError("E_UNIDENTIFIED_INSTANCE_HOME", `${metaPath} ${cause}. ${capabilities}External identities or memberships may still depend on this home. Nothing was stopped, run or removed, including children. Inspect the home and clean up that state with the provider's tooling, then remove it with \`oats retire ${name} --force\`; --force removes the home without revoking state whose retire hooks cannot run.`);
+    throw oatsError("E_UNIDENTIFIED_INSTANCE_HOME", `${metaPath} ${cause}. ${capabilities}External identities or memberships may still depend on this home. Nothing was stopped, run or removed, including children. Inspect the home and clean up that state with the provider's tooling, then remove it with \`${clientCommand()} retire ${name} --force\`; --force removes the home without revoking state whose retire hooks cannot run.`);
   }
   return { meta, liveMeta, liveIsSpawnRecord, workIs, repoFromGit, hookRepo, directoryFallbackPath, quarantinePath, quarantine, hooksKnown: knownBindings, spawnGroupWarnings, inProgressUnverified };
 }

@@ -11,9 +11,11 @@ from uuid import uuid4
 import pytest
 
 from awid.e2ee_keys import build_encryption_key_assertion, encryption_assertion_payload
+from awid.identity_observation import IdentityKind
 from awid.signing import canonical_json_bytes, sign_message
 from aweb.e2ee_messages import encrypt_e2ee_message, generate_x25519_keypair
 from aweb.federation.delivery import deliver_federated_phase_b
+from messaging_actor_support import admit_privacy_actor
 from test_dashboard_privacy import TEAM, _request, privacy_app  # noqa: F401
 from test_federation_activation_delivery import (
     _DB,
@@ -166,6 +168,44 @@ async def test_exact_recipient_key_custody_controls_encrypted_delivery(
         assert (
             after[0 if kind == "mail" else 1] == before[0 if kind == "mail" else 1] + 1
         )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("kind", ["mail", "chat"])
+@pytest.mark.parametrize("continuation", [False, True])
+@pytest.mark.parametrize("recipient_kind", [IdentityKind.HUMAN, IdentityKind.UNKNOWN])
+async def test_encrypted_mail_reaches_a_verified_human_whose_key_is_hosted(
+    privacy_app, kind, continuation, recipient_kind
+):
+    """A person's mail is encrypted in either custody. A recipient that is
+    not verified as a person is refused, and chat keeps the refusal for the
+    same held person."""
+    env = privacy_app
+    # The recipient connects with its verified ID kind, as the product does.
+    await admit_privacy_actor(env, "bob", kind=recipient_kind)
+    person = recipient_kind is IdentityKind.HUMAN
+    alice = _identity(env.actors["alice"])
+    bob = _identity(
+        env.actors["bob"],
+        "hosted_custodial",
+        stable_id=env.actors["bob"].stable_id or "",
+        address=env.actors["bob"].address or "",
+    )
+    await _publish(env, "bob", bob)
+    response, before, mutations = await _send(
+        env, alice, bob, kind=kind, continuation=continuation
+    )
+    if person and kind == "mail":
+        assert response.status_code == 200, response.text
+        assert (await _counts(env))[0] == before[0] + 1
+    else:
+        assert response.status_code == 422, response.text
+        # Chat does not reach a person at all, so that refusal comes first.
+        assert response.json()["reason"] == (
+            "recipient_human_mail_only" if person else "recipient_custodial_no_e2ee"
+        )
+        assert await _counts(env) == before
+        assert len(env.dispatched) == mutations
 
 
 @pytest.mark.asyncio

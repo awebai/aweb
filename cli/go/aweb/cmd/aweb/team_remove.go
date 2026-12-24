@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	"github.com/awebai/aw/aweb/awid"
+	"github.com/awebai/aw/aweb/internal/orgcreate"
 	"github.com/spf13/cobra"
 )
 
@@ -27,8 +28,9 @@ func newTeamRemoveCmd() *cobra.Command {
 			"removed too. A person who still owns one of the team's permanent agents is\n" +
 			"not removed until the team names another owner.\n\n" +
 			"On your own domain, on the machine you made your organization on, you remove\n" +
-			"as its founder, from the main team unless --team names another. In the home\n" +
-			"that holds the team's key, --team names the team. A team on aweb.ai is\n" +
+			"as its founder, from the main team unless --team names another; so does\n" +
+			"--founder-home, from its founding's main team. In the home that holds the\n" +
+			"team's key, --team names the team. A team on aweb.ai is\n" +
 			"refused: its members are removed through its service.\n\n" +
 			"An agent or a machine is not removed here: remove it alone with\n" +
 			"aweb id team remove-member --cert-id. When a name has had more than one\n" +
@@ -55,6 +57,20 @@ func newTeamRemoveCmd() *cobra.Command {
 				if home != "" {
 					founderHome, team = home, founded
 				}
+			}
+			if strings.TrimSpace(team) == "" && cmd.Flags().Changed("founder-home") {
+				// The founder home's main team, as with no --founder-home.
+				if err := founderHomeSelection(cmd); err != nil {
+					return err
+				}
+				main, err := orgcreate.FoundedMainTeam(founderHome)
+				if err != nil {
+					return err
+				}
+				if main == "" {
+					return usage("%s holds no main team: name the team, with --team NAME:DOMAIN", founderHome)
+				}
+				team = main
 			}
 			if strings.TrimSpace(team) == "" {
 				return usage("--team is required: the team, as name:domain")
@@ -83,7 +99,7 @@ func newTeamRemoveCmd() *cobra.Command {
 			return printOutput(cmd, out, formatTeamRemoveMember)
 		},
 	}
-	cmd.Flags().StringVar(&team, "team", "", "The team, as name:domain (on the machine you made your organization on, its main team by default)")
+	cmd.Flags().StringVar(&team, "team", "", "The team, as name:domain (on the machine you made your organization on, or with --founder-home, its main team by default)")
 	cmd.Flags().StringVar(&request.CertificateID, "cert-id", "", "The person's team certificate, when their name has had more than one holder or a removal stopped part way")
 	cmd.Flags().StringVar(&request.Registry, "registry", "", "The team's registry, when this home records none for it")
 	cmd.Flags().StringVar(&founderHome, "founder-home", "", "Remove from an own-domain founding's team with the key its founder home keeps")

@@ -129,7 +129,17 @@ func (r *hostedAcceptRecord) check(bindingID string) error {
 	if err != nil {
 		return errors.New("original request shape")
 	}
-	if err := closedMembers(body, "retained hosted request", "token", "subject_id", "subject_did_key", "subject_id_chain", "identity_scope", "alias"); err != nil {
+	// A machine seat's request also carries its machine's statement and that
+	// statement's signature (agentinvitation.BuildMachineSeatAccept).
+	members := []string{"token", "subject_id", "subject_did_key", "subject_id_chain", "identity_scope", "alias"}
+	if _, stated := body["machine_statement"]; stated {
+		members = append(members, "machine_statement", "machine_signature")
+		statement, _ := body["machine_statement"].(string)
+		if signature, _ := body["machine_signature"].(string); statement == "" || len(signature) != 86 {
+			return errors.New("original machine statement")
+		}
+	}
+	if err := closedMembers(body, "retained hosted request", members...); err != nil {
 		return errors.New("original request shape")
 	}
 	if body["subject_id"] != m.MemberDIDKey || body["subject_did_key"] != m.MemberDIDKey || body["identity_scope"] != awid.IdentityModeLocal || body["alias"] != m.Alias {

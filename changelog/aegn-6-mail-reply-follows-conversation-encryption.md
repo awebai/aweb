@@ -1,1 +1,0 @@
-- **Security:** `aweb mail reply` takes its encryption from the conversation, as `mail send --conversation-id` does. A reply to a plaintext mail in a conversation that holds an end-to-end encrypted mail is now encrypted; before, it was plaintext. Under `--draft-message-id` such a reply is refused before any request, and the refusal says nothing was sent.

@@ -163,8 +163,9 @@ function bytesOf(dir) {
   return out;
 }
 
+// Codex: a harness that loads no channel of aweb's, so its seat has a wake registration to keep and to end.
 async function spawnSeat(fx) {
-  const { home } = await fx.spawn("dev", { name: "seat", noLaunch: true });
+  const { home } = await fx.spawn("dev", { name: "seat", harness: "codex", noLaunch: true });
   const real = realpathSync(home);
   return { home: real, seat: join(real, ".aweb-standing-seat"), artifacts: join(real, ".aweb-seat-binding-v1") };
 }

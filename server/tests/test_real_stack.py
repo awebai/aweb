@@ -7,9 +7,21 @@ import pytest
 from awid.registry import RegistryClient
 
 from aweb_naapp.runtime.team_server import TeamServerUnavailable
-from tests.real_stack import AWEB_URL, REGISTRY_URL
+from tests.real_stack import REGISTRY_URL
 
 TEAM = "ops:stack.example"
+
+
+@pytest.mark.asyncio
+async def test_real_stack_registry_opens_one_small_pool(real_stack):
+    db = real_stack.awid_db
+    stats = await db.get_pool_stats()
+    clients = await db.fetch_value(
+        "SELECT count(*) FROM pg_stat_activity "
+        "WHERE datname = current_database() AND backend_type = 'client backend'"
+    )
+    assert clients == stats["size"]
+    assert (stats["min_size"], stats["max_size"]) == (2, 5)
 
 
 @pytest.mark.asyncio
@@ -32,7 +44,10 @@ async def test_a_team_discovers_this_server_and_reaches_its_routes(real_stack):
     await real_stack.publish_server(TEAM, team_key)
 
     server = await real_stack.directory().resolve(TEAM)
-    assert (server.server_url, server.audience) == (AWEB_URL, AWEB_URL)
+    assert (server.server_url, server.audience) == (
+        real_stack.aweb_url,
+        real_stack.aweb_url,
+    )
 
     async with httpx.AsyncClient(transport=real_stack.aweb) as client:
         response = await client.get(f"{server.server_url}/v1/hooks/producer-keys")

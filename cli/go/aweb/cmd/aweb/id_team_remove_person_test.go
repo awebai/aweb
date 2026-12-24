@@ -76,7 +76,7 @@ func removingAPersonStopsTheirAgents(t *testing.T, standing string) {
 	}
 	text := formatTeamRemoveMember(out)
 	wants := []string{"Also revoked, as it answers to this person: laptop", "helper (", "Removal:     partial",
-		"Still in the team, as the registry does not tie them to this person. Only once you have confirmed one is theirs, remove it from the same home, with the --founder-home or --registry you gave here, if any:"}
+		"These members' certificates stay active, as the registry does not tie them to this person. Any of them that answers to this person is no longer accepted by the team: its requests are refused once the team's service sees the removal. Once you have confirmed one is theirs, remove it from the same home, with the --founder-home or --registry you gave here, if any:"}
 	for _, member := range out.Unattributed {
 		wants = append(wants, "    aweb id team remove-member --team crew --namespace "+w.op.domain+" --cert-id "+member.CertificateID+"\n")
 	}

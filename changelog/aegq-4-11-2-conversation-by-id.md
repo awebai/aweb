@@ -1,2 +1,0 @@
-- server: `GET /v1/conversations/{id}` returns one item of the conversation list by conversation, chat session or legacy message ID, with keyed reads only. Participant only: unknown, not a participant, and a grant without `mail.read`/`chat.read` for the item's type all answer the same 404 `conversation_not_found` (aweb-aegq.4.11.2).
-  The aweb client's `awid.Client.GetConversation` reads it and verifies its state evidence and thread lines as the list does (aweb-aegq.4.11.2).

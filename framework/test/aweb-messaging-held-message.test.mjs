@@ -9,8 +9,8 @@ import { awakeningAgain, heldMessage, messageAgain, needsVerdict, readAgainArgs,
 
 const MAIL = "11111111-1111-4111-8111-111111111111", THREAD = "22222222-2222-4222-8222-222222222222";
 const PERSON = "did:aw:SeatsOwnPerson", AGENT = "did:aw:AnAgent", LOCAL = "did:key:z6MkLocalAgent";
-const held = { kind: "mail", meta: { from: "acme.com/joan", message_id: MAIL, conversation_id: THREAD, sent_at: "2026-12-23T10:00:00Z" } };
-const message = (more = {}) => ({ message_id: MAIL, conversation_id: THREAD, from_address: "acme.com/joan", from_did: LOCAL, subject: "The count", body: "What is 2 + 2?", created_at: "2026-12-23T10:00:00Z", verification_status: "verified", ...more });
+const held = { kind: "mail", meta: { from: "acme.com/ana", message_id: MAIL, conversation_id: THREAD, sent_at: "2026-12-23T10:00:00Z" } };
+const message = (more = {}) => ({ message_id: MAIL, conversation_id: THREAD, from_address: "acme.com/ana", from_did: LOCAL, subject: "The count", body: "What is 2 + 2?", created_at: "2026-12-23T10:00:00Z", verification_status: "verified", ...more });
 const verdict = (id, reason, more = {}) => ({ id, responsibility: { outcome: "unknown", human_id: null, identity_valid: null, kind: null, reason, ...more } });
 const again = (of, chain = null) => awakeningAgain(held, of, { humanId: PERSON, verdict: chain, client: "aweb" });
 

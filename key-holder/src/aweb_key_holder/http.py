@@ -47,6 +47,7 @@ def create_app(holder):
             "address_invalid",
             "request_binding_mismatch",
             "policy_requires_comparison",
+            "name_invalid",
         }:
             status = 400
         elif code in {
@@ -73,6 +74,9 @@ def create_app(holder):
             "invitation_consumed",
             "request_conflict",
             "policy_not_comparison",
+            "name_taken",
+            "id_not_registered",
+            "organisation_unpublished",
         }:
             status = 409
         elif code in {"enrollment_unknown", "invitation_unknown"}:
@@ -90,6 +94,8 @@ def create_app(holder):
             "approval_not_configured",
             "human_approval_required",
             "not_the_inviter",
+            "not_the_subject",
+            "issuing_team_required",
         }:
             status = 403
         else:
@@ -194,7 +200,12 @@ def create_app(holder):
     async def issuance_invitation(request: Request):
         caller, value, chain = await input_for(request)
         await holder.admit(caller, chain)
-        status, result = await holder.create_invitation(caller, value, chain=chain)
+        status, result = await holder.create_invitation(
+            caller,
+            value,
+            chain=chain,
+            certificate=request.headers.get("X-AWID-Team-Certificate", ""),
+        )
         return JSONResponse(
             result, status_code=status, headers={"Cache-Control": "no-store"}
         )
@@ -230,11 +241,26 @@ def create_app(holder):
             result, status_code=status, headers={"Cache-Control": "no-store"}
         )
 
+    @app.post("/v1/issuance-invitations/{invitation_id}/address")
+    async def issuance_address(invitation_id: str, request: Request):
+        # Signed by the issued person's own identity key. The holder admits no
+        # one here: it checks that the caller is the ID and key the
+        # invitation's request is bound to.
+        caller, value, _chain = await input_for(request)
+        result = await holder.register_address(caller, invitation_id, value)
+        return JSONResponse(result, headers={"Cache-Control": "no-store"})
+
     @app.post("/v1/issuance-invitations/{invitation_id}/approve")
     async def issuance_approve(invitation_id: str, request: Request):
         caller, value, chain = await input_for(request)
         await holder.admit(caller, chain)
-        result = await holder.approve_request(caller, invitation_id, value, chain=chain)
+        result = await holder.approve_request(
+            caller,
+            invitation_id,
+            value,
+            chain=chain,
+            certificate=request.headers.get("X-AWID-Team-Certificate", ""),
+        )
         return JSONResponse(result, headers={"Cache-Control": "no-store"})
 
     return app

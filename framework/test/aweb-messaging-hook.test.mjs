@@ -8,7 +8,7 @@ import { spawn, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { join } from "node:path";
 import { STANDING_PLUGIN } from "../lib/launch-prompt-fixtures.mjs";
 
@@ -135,6 +135,33 @@ test("on Claude behind the stream bridge the launch loads no channel: the bridge
   // Any other executable is Claude itself, with its channel.
   const plain = await runSpawnHook({ ...world(t).env, OATS_HARNESS: "claude", OATS_HARNESS_EXECUTABLE: BIN });
   assert.equal(JSON.parse(plain.out).env.AWEB_DELIVERY, "channel");
+});
+
+test("on pi the start ends at the connect: its launch loads the capability's pi extension (@awebai/pi-standing), and no wake is registered", async (t) => {
+  const w = world(t);
+  const r = await runSpawnHook({ ...w.env, OATS_HARNESS: "pi" });
+  assert.equal(r.code, 0, r.err);
+  const { env, launch } = JSON.parse(r.out);
+  const extension = fileURLToPath(new URL("../oats-package/capabilities/aweb-messaging/pi-extension/index.js", import.meta.url));
+  // The launch names its copy: pi also loads any copy its own settings install, and only this one serves the seat.
+  assert.deepEqual(env, { AWEB_STANDING_CLIENT: join(w.root, "aweb"), AWEB_STANDING_IDENTITY_HOME: join(w.home, ".aweb-standing-seat"), AWEB_STANDING_PI_EXTENSION: extension, AWEB_DELIVERY: "channel" });
+  assert.deepEqual(launch, { pi: `--extension '${extension}'` });
+  // What pi loads there: an extension, a default export pi calls with its API.
+  assert.equal(typeof (await import(pathToFileURL(extension).href)).default, "function");
+  const { binding, steps } = r.frames.at(-1).receipt;
+  assert.deepEqual([binding.team.delivery.mode, binding.team.delivery.runtime_owner], ["native-pi", "native-pi"]);
+  assert.deepEqual([steps.connect.state, steps.wake.state], ["done", "unstarted"]);
+  assert.doesNotMatch(readFileSync(w.env.CLIENT_LOG, "utf8"), /"wake"/);
+});
+
+test("a harness with no extension of aweb's (Codex) is woken by the broker: its seat is registered and its launch loads nothing", async (t) => {
+  const w = world(t);
+  const r = await runSpawnHook({ ...w.env, OATS_HARNESS: "codex" });
+  assert.equal(r.code, 0, r.err);
+  assert.deepEqual(JSON.parse(r.out), { env: { AWEB_STANDING_CLIENT: join(w.root, "aweb"), AWEB_STANDING_IDENTITY_HOME: join(w.home, ".aweb-standing-seat") } });
+  const { binding, steps } = r.frames.at(-1).receipt;
+  assert.deepEqual([binding.team.delivery.mode, binding.team.delivery.runtime_owner], ["session", "external-session"]);
+  assert.equal(steps.wake.state, "done");
 });
 
 test("the retire hook answers its outcome as the last JSON line", (t) => {

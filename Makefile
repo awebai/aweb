@@ -545,7 +545,7 @@ test-channel:
 # channel: its own package, plugin ID and MCP server.
 test-channel-standing:
 	cd packages/channel-standing && $(TEST_EGRESS_RUNNER) npm test
-	bash scripts/check-aweb-channel-plugin.sh
+	bash scripts/check-aweb-channel-plugin.sh channel-standing
 
 # packages/channel/package.json excludes test/integration.test.ts from `npm test`, so
 # `make test` never ran the one test that drives Channel against a REAL aweb
@@ -574,6 +574,7 @@ test-pi-extension:
 
 test-pi-standing:
 	cd packages/pi-standing && $(TEST_EGRESS_RUNNER) npm test
+	bash scripts/check-aweb-channel-plugin.sh pi-standing
 
 prepare-oats-test-root:
 	@if [ "$(abspath $(OATS_TEST_ROOT))" = "$(abspath $(OATS_PINNED_ROOT))" ]; then \

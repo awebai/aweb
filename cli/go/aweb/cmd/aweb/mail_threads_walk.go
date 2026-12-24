@@ -2,7 +2,6 @@ package main
 
 import (
 	"context"
-	"net/url"
 	"strings"
 
 	"github.com/awebai/aw/aweb/awid"
@@ -31,14 +30,15 @@ const threadNewestReads = 8
 //   - its unread lines are counted from one walk of the reader's unread
 //     inbox, read as rows (walkUnreadRows), which stops when each row's
 //     unread_count is accounted for;
-//   - a last line that looks like a line is replaced from the thread's
-//     newest mails, read as rows, newest first, threadNewestReads threads at
-//     a time;
+//   - a thread with an unread row or a last line that may be a line has its
+//     newest mails read once, threadNewestReads threads at a time, with no
+//     identity check (fetchNewestSideBySide);
+//   - a last line that looks like a line is replaced from that page, read as
+//     rows, newest first;
 //   - a row that may be a line (lineClass: candidate) is taken as one only
 //     when the reader's checked copy of its mail counts as a line
-//     (lineCounts, by the row's pair): one checked read of the thread's
-//     newest mails (lineChecks), after the walk and after the side-by-side
-//     reads, one thread at a time;
+//     (lineCounts, by the row's pair): the same page, checked after the
+//     side-by-side reads, one thread at a time (lineChecks);
 //   - a thread is read whole, as before, when the person cannot be known
 //     without it, the walk did not see all its unread mail, a mail of it is
 //     encrypted (a row cannot be read), its last line is empty, a row read
@@ -63,17 +63,27 @@ func adjustVisibleThreadSummaries(ctx context.Context, c messaging, resp *awid.C
 		return
 	}
 	checks := newLineChecks(c)
-	walked := walkUnreadLines(ctx, c, checks, rows, personID, c.identity(), resp.QuietLinesExcluded)
-	var newest []int
-	for i, row := range rows {
-		if walkSettles(row, walked[row.ConversationID]) && threadLineKey(row.LastMessagePreview) != "" {
-			newest = append(newest, i)
+	walked := walkUnreadLines(ctx, c, rows, personID, c.identity(), resp.QuietLinesExcluded)
+	// A row that the walk does not settle has its thread read whole below, and
+	// needs no other read.
+	var settled []*awid.ConversationItem
+	for _, row := range rows {
+		if walkSettles(row, walked[row.ConversationID]) {
+			settled = append(settled, row)
 		}
 	}
-	lasts := readNewestSideBySide(ctx, c, rows, newest, personID)
-	for _, i := range newest {
-		if lasts[i].ok {
-			lasts[i].last, lasts[i].ok = settleLastMessage(ctx, checks, rows[i], lasts[i].rows, personID)
+	fetchNewestSideBySide(ctx, checks, settled, walked)
+	// The rows of each last line are taken before a check changes their page.
+	lasts := make([]newestRead, len(rows))
+	for i, row := range rows {
+		if fetched := checks.fetched[row.ConversationID]; fetched != nil && fetched.err == nil && threadLineKey(row.LastMessagePreview) != "" {
+			lasts[i].rows, lasts[i].ok = lastMessageRowsOf(fetched.page, personID)
+		}
+	}
+	checkUnreadLines(ctx, checks, settled, walked, personID)
+	for i, row := range rows {
+		if lasts[i].ok && walkSettles(row, walked[row.ConversationID]) {
+			lasts[i].last, lasts[i].ok = settleLastMessage(ctx, checks, row, lasts[i].rows, personID)
 		}
 	}
 	var whole []*awid.ConversationItem
@@ -117,25 +127,34 @@ func walkSettles(row *awid.ConversationItem, counted *unreadLines) bool {
 	return counted == nil || !counted.undecided
 }
 
-// newestRead is one thread's newest mails, read as rows (readLastMessageRows),
-// and then what their checks settle of its last line (settleLastMessage); ok
-// is false when they cannot settle it.
+// newestRead is what one thread's newest page says of its last line: its rows
+// (lastMessageRowsOf), and then what their checks settle (settleLastMessage);
+// ok is false when they cannot settle it.
 type newestRead struct {
 	rows []awid.InboxMessage
 	last *lastMessageRows
 	ok   bool
 }
 
-// readNewestSideBySide reads the newest mails of rows[i] for each i in which,
-// threadNewestReads threads at a time. Each read writes only its own entry of
-// the answer.
-func readNewestSideBySide(ctx context.Context, c messaging, rows []*awid.ConversationItem, which []int, personID string) []newestRead {
-	reads := make([]newestRead, len(rows))
-	sideBySide(len(which), threadNewestReads, func(n int) {
-		i := which[n]
-		reads[i].rows, reads[i].ok = readLastMessageRows(ctx, c, rows[i].ConversationID, personID)
+// fetchNewestSideBySide reads, threadNewestReads threads at a time, the newest
+// page of each thread of rows that has an unread row or a last line that may
+// be a line. It is that thread's one read: its last line is taken from the
+// page, and checks checks the same page.
+func fetchNewestSideBySide(ctx context.Context, checks *lineChecks, rows []*awid.ConversationItem, walked map[string]*unreadLines) {
+	var which []string
+	for _, row := range rows {
+		counted := walked[row.ConversationID]
+		if threadLineKey(row.LastMessagePreview) != "" || (counted != nil && len(counted.candidates) > 0) {
+			which = append(which, row.ConversationID)
+		}
+	}
+	pages := make([]fetchedPage, len(which))
+	sideBySide(len(which), threadNewestReads, func(i int) {
+		pages[i].page, pages[i].err = fetchNewest(ctx, checks.c, which[i])
 	})
-	return reads
+	for i, conversationID := range which {
+		checks.fetched[conversationID] = &pages[i]
+	}
 }
 
 // rowsToAdjust are the rows of a page that plain `mail threads` adjusts:
@@ -219,7 +238,7 @@ type unreadLines struct {
 // an error nothing is. With quietExcluded, the list's quiet_lines_excluded, an
 // unread typed line is one that the service counts: it stays counted, as in
 // applyVisibleThreadSummary.
-func walkUnreadLines(ctx context.Context, c messaging, checks *lineChecks, rows []*awid.ConversationItem, personID string, reader threadIdentity, quietExcluded bool) map[string]*unreadLines {
+func walkUnreadLines(ctx context.Context, c messaging, rows []*awid.ConversationItem, personID string, reader threadIdentity, quietExcluded bool) map[string]*unreadLines {
 	want := map[string]int{}
 	for _, row := range rows {
 		if row.UnreadCount > 0 {
@@ -263,7 +282,6 @@ func walkUnreadLines(ctx context.Context, c messaging, checks *lineChecks, rows 
 	if err != nil {
 		return map[string]*unreadLines{}
 	}
-	checkUnreadLines(ctx, checks, rows, walked, personID)
 	return walked
 }
 
@@ -299,54 +317,32 @@ type lastMessageRows struct {
 	message *awid.InboxMessage
 }
 
-// readLastMessageRows reads a thread's mail as rows, newest first, in pages
-// of 50, until its newest mail that is a message by its row alone (lineClass:
-// shown), and gives the rows read, newest first, that one included. ok is
-// false when they cannot settle the last line: the thread cannot be read, a
-// row on the way is encrypted or undecided, or more than
-// lineChecksPerThread rows on the way would need a check. It checks no
-// sender: settleLastMessage checks the rows that may be lines, one thread at
-// a time.
-func readLastMessageRows(ctx context.Context, c messaging, conversationID, personID string) ([]awid.InboxMessage, bool) {
-	cursor := ""
-	seen := map[string]bool{}
-	var out []awid.InboxMessage
+// lastMessageRowsOf gives the rows of page, a thread's newest mails as the
+// service sent them (fetchNewest), newest first, until its newest mail that is
+// a message by its row alone (lineClass: shown), that one included. ok is
+// false when they cannot settle the last line: a row on the way is encrypted
+// or undecided, more than lineChecksPerThread rows on the way would need a
+// check, or the page ends before a message while the thread has older mail. It
+// checks no sender: settleLastMessage checks the rows that may be lines.
+func lastMessageRowsOf(page *awid.InboxResponse, personID string) (rows []awid.InboxMessage, ok bool) {
 	checks := 0
-	for {
-		path := "/v1/messages/conversations/" + url.PathEscape(conversationID) + "?limit=50&order=desc"
-		if cursor != "" {
-			path += "&cursor=" + url.QueryEscape(cursor)
-		}
-		var page awid.InboxResponse
-		if err := c.Get(ctx, path, &page); err != nil {
+	for _, msg := range page.Messages {
+		if awid.StoredRowEncrypted(msg.ContentMode, msg.MessageVersion, msg.Encrypted) {
 			return nil, false
 		}
-		for i := range page.Messages {
-			msg := page.Messages[i]
-			if awid.StoredRowEncrypted(msg.ContentMode, msg.MessageVersion, msg.Encrypted) {
-				return nil, false
-			}
-			out = append(out, msg)
-			switch lineClass(msg, personID) {
-			case undecided:
-				return nil, false
-			case shown:
-				return out, true
-			}
-			if checks++; checks > lineChecksPerThread {
-				return nil, false
-			}
+		rows = append(rows, msg)
+		switch lineClass(msg, personID) {
+		case undecided:
+			return nil, false
+		case shown:
+			return rows, true
 		}
-		if !page.HasMore {
-			// Every mail may be a line, or there is none.
-			return out, true
-		}
-		cursor = strings.TrimSpace(page.NextCursor)
-		if cursor == "" || seen[cursor] {
+		if checks++; checks > lineChecksPerThread {
 			return nil, false
 		}
-		seen[cursor] = true
 	}
+	// Every mail may be a line, or there is none.
+	return rows, !page.HasMore
 }
 
 // settleLastMessage is what newest, a thread's newest rows

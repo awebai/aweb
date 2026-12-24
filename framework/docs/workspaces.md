@@ -118,6 +118,10 @@ below it, reads the organisation from it:
   know the key refuses the file;
 - a default capability comes from the first of the organisation's repositories
   that has it, else from a package;
+- a package is pinned to a full commit, `git:<repository>@<40-hex commit>`. A
+  tag or a catalog version is refused (`E_ORG_INVALID`): `oats-lock.json` is
+  each machine's own, so a machine that syncs after a tag moves would run other
+  content under the same signed definition (aweb-adyx.56);
 - every soul takes the `aweb.messaging` that comes with aweb, at aweb's own
   version, unless its `soul.yaml` says `messaging: none`. The file does not name
   its package, `oats.framework`, and is refused if it does;
@@ -161,7 +165,16 @@ act on those alone, on this machine. They refuse a directory whose nearest
 file is an `oats-local.yaml`, or that has neither (`E_LOCAL_MISSING`), and
 `--server` (`E_BAD_ARGS`). `stop`, `start` and `retire` refuse an agent whose
 record is not of an organisation's directory, such as one OATS made there
-before it became one (`E_HOME_MISMATCH`).
+before it became one (`E_HOME_MISMATCH`). Before its first agent the
+directory has no `agents/`: `aweb status` answers that there are no agents yet,
+and exits 0, and its `--json` lists none. With it comes the `aweb spawn`
+command for the first soul a team other than admin offers, in that team, as
+shell words; a soul value that is not a name or `repository/name` is not
+offered. When no team offers one it says to add a soul to the souls of a team
+the file already has, or, when there is none, as in the file `aweb org create`
+writes, to add a team that offers one. `stop`, `start` and `retire` say there are no agents yet,
+point to `aweb status`, and refuse (`E_NO_DEPLOYMENT`). A spawn of a soul no team offers names the ones the teams
+do, and the command that starts one (`E_SOUL_UNKNOWN`).
 
 `aweb session input --home <home> --text-file <file>` types a line into the
 session of an organisation's agent, and `aweb session inspect --home <home>`

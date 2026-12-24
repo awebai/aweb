@@ -28,6 +28,24 @@ const bases = [];
 const base = (prefix) => { const b = fixtureBase(prefix); bases.push(b); return b; };
 test.after(() => { for (const b of bases) rmSync(b, { recursive: true, force: true }); });
 const endLeftover = (pid) => { if (pid) { try { process.kill(pid, "SIGKILL"); } catch { /* gone */ } } };
+// A sleep left working in "$1", not this process's child: the subshell is reparented when sh exits.
+// $! is known before the subshell has entered "$1", and sleep is exec'd after the cd, so sh prints the
+// pid only once ps names the process sleep: a scan run straight after finds it, however loaded the host.
+// A subshell that ends first (no "$1": gone, or a zombie on Linux) is reported as ended, with no
+// signal: it is not this sh's to signal any more. One still running but not sleep after $2 polls of
+// 10 ms (1000 by default) is killed only if ps still shows it, and waited for. Either way sh says so
+// on stderr and exits 1, which execFileSync throws, and no pid is published.
+const LEAVE_SLEEP = `d=$1; n=\${2:-1000}; (cd "$d" && exec sleep 600) >/dev/null 2>&1 & p=$!; i=0
+while [ $i -lt $n ]; do
+  case "$(ps -o stat=,comm= -p $p 2>/dev/null)" in
+    ""|*Z*) wait $p 2>/dev/null; echo "the leftover sleep ended before it started in $d" >&2; exit 1 ;;
+    *[[:space:]]sleep) echo $p; exit 0 ;;
+  esac
+  sleep 0.01; i=$((i+1))
+done
+case "$(ps -o stat= -p $p 2>/dev/null)" in ""|*Z*) ;; *) kill -9 $p 2>/dev/null ;; esac
+wait $p 2>/dev/null; echo "the leftover sleep did not start in $d within its polls" >&2; exit 1`;
+const leaveSleep = (cwd, polls) => Number(execFileSync("sh", ["-c", LEAVE_SLEEP, "sh", cwd, ...(polls === undefined ? [] : [String(polls)])], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim());
 
 test("#816 fixtureBase: under a long TMPDIR the base is a short /tmp directory, realpath'd once", () => {
   const long = realpathSync(mkdtempSync(join(tmpdir(), "oats-a-temporary-directory-longer-than-twenty-")));
@@ -124,16 +142,28 @@ test("#816 assertNoFixtureProcesses: fails naming a process left working in the 
   mkdirSync(join(b, "work"));
   assertNoFixtureProcesses(b);
   // Not this process's child: the scan, as the kernel's own, leaves out its caller and its children.
-  const pid = Number(execFileSync("sh", ["-c", `(cd "$1" && exec sleep 600) >/dev/null 2>&1 & echo $!`, "sh", join(b, "work")], { encoding: "utf8" }).trim());
+  const pid = leaveSleep(join(b, "work"));
   try {
     assert.throws(() => assertNoFixtureProcesses(b, { settleMs: 200 }), (e) => e.message.includes(`pid ${pid} sleep`) && e.message.includes(b));
   } finally { process.kill(pid, "SIGKILL"); }
   assertNoFixtureProcesses(b);
 });
 
+test("leaveSleep: a sleep that cannot start in its directory is a setup failure, and no pid is published", () => {
+  const b = base("oats-n-");
+  // The error path for a child that ended, which signals nothing: not the polls' path, which may kill.
+  assert.throws(() => leaveSleep(join(b, "missing")), (e) => e.status === 1 && e.stdout === "" && /ended before it started in/.test(e.stderr) && !/within its polls/.test(e.stderr));
+});
+
+test("leaveSleep: a sleep not seen running before the polls run out is a setup failure, and the child is ended", () => {
+  const b = base("oats-w-");
+  assert.throws(() => leaveSleep(b, 0), (e) => e.status === 1 && e.stdout === "" && /did not start in .* within its polls/.test(e.stderr));
+  assertNoFixtureProcesses(b);
+});
+
 test("#816 assertNoFixtureProcesses: works whatever PATH the test gives the kernel, one without lsof included", () => {
   const b = base("oats-q-");
-  const pid = Number(execFileSync("sh", ["-c", `(cd "$1" && exec sleep 600) >/dev/null 2>&1 & echo $!`, "sh", b], { encoding: "utf8" }).trim());
+  const pid = leaveSleep(b);
   const saved = process.env.PATH;
   process.env.PATH = join(b, "no-tools");
   try {
@@ -168,7 +198,7 @@ test("#816 v2Deployment: its base, its children's environment and its in-process
       assert.deepEqual(seen, { proxy: undefined, global: "/dev/null", first: join(fx.base, "fixture-bin") });
       assert.equal(process.env.HTTPS_PROXY, "http://proxy.invalid", "restored afterwards");
     } finally { if (saved === undefined) delete process.env.HTTPS_PROXY; else process.env.HTTPS_PROXY = saved; }
-    leftover = Number(execFileSync("sh", ["-c", `(cd "$1" && exec sleep 600) >/dev/null 2>&1 & echo $!`, "sh", fx.dep], { encoding: "utf8" }).trim());
+    leftover = leaveSleep(fx.dep);
     assert.throws(() => fx.cleanup(), (e) => e.message.includes(`pid ${leftover} sleep`));
     assert.equal(existsSync(fx.base), false, "the base is removed even when the check fails");
   } finally {
@@ -193,7 +223,7 @@ import { writeFileSync } from "node:fs";
 import { v2Deployment } from ${JSON.stringify(V2_DEPLOYMENT)};
 const record = (seen) => writeFileSync(${JSON.stringify(record)}, JSON.stringify(seen));
 // A process left working in \`cwd\`, not the test's child: the leftover check finds it.
-const leaveSleep = (cwd) => Number(execFileSync("sh", ["-c", '(cd "$1" && exec sleep 600) >/dev/null 2>&1 & echo $!', "sh", cwd], { encoding: "utf8" }).trim());
+const leaveSleep = (cwd) => Number(execFileSync("sh", ["-c", ${JSON.stringify(LEAVE_SLEEP)}, "sh", cwd], { encoding: "utf8" }).trim());
 test("nested", ${JSON.stringify(options)}, ${body});
 `);
   const env = { ...process.env };

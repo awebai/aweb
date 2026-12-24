@@ -66,6 +66,8 @@ async def test_registry_routes_read_from_awid_schema(client, awid_db_infra):
             "name": "support",
             "did_aw": did_aw,
             "current_did_key": did_key,
+            # A row written without a custody statement reads as self.
+            "identity_custody": "self",
             "delivery": {
                 "origin": None,
                 "source": "namespace",

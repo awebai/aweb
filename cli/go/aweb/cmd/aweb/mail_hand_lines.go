@@ -80,6 +80,18 @@ func handLineRefusal(body, conversationID string, bridge bool) *refusal {
 	return nil
 }
 
+// handLinesHelp and waitingLineHelp say in the help of `mail send`, `mail
+// reply` and `mail ask` which of an agent's bodies they refuse (checkHandLine,
+// checkMailStateLine). A question is no waiting line: ask has the first alone.
+const (
+	handLinesHelp = "An agent's body whose first line is one of these is refused, and nothing is sent, as\n" +
+		"another command sends it: task: (--task), parent: (--parent), state: working (aweb mail\n" +
+		"state working), agent: and starting: (aweb spawn --for-thread), and state: read (the\n" +
+		"stream bridge alone)."
+	waitingLineHelp = "An agent's body that is a waiting line (state: waiting) must name what the thread waits\n" +
+		"for, as aweb mail state waiting --on does, or it is refused and nothing is sent."
+)
+
 // checkHandLine refuses body, the text of a mail that `mail send`, `mail
 // reply` or `mail ask` sends into conversationID, when it is a line that a
 // command writes (handLineRefusal). Nothing is sent when it refuses. As for a

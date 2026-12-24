@@ -17,11 +17,14 @@ import (
 // forms on 19 December 2026, for the pins of task-d13-14). "dropped" (its
 // section "A resolve, and the line `dropped: `") says why a thread's matter
 // was dropped, so that a resolve passes over what is still open in it
-// (mail_resolve_open.go). A line is a mail whose body, after any white space
-// at its start, begins with its key, a colon and one space. This list is the
-// one place of them: a new line is one more key here.
+// (mail_resolve_open.go). "view" is the thread's view, which an app shows at
+// the top of the thread and never as a message. A line is a mail whose body,
+// after any white space at its start, begins with its key, a colon and one
+// space; the view's first line is "view:" alone (viewLineStart). This list is
+// the one place of them: a new line is one more key here.
 var threadLineKeys = []string{
 	"parent",
+	"view",
 	"thinking",
 	"points",
 	"state",
@@ -39,11 +42,23 @@ var threadLineKeys = []string{
 func threadLineKey(body string) string {
 	trimmed := strings.TrimLeftFunc(body, unicode.IsSpace)
 	for _, key := range threadLineKeys {
-		if strings.HasPrefix(trimmed, key+": ") {
+		if key == "view" {
+			if viewLineStart(trimmed) {
+				return key
+			}
+		} else if strings.HasPrefix(trimmed, key+": ") {
 			return key
 		}
 	}
 	return ""
+}
+
+// viewLineStart reports whether body begins with the view's first line:
+// "view:" and then the end of the line (lowercase, a colon, then the end of
+// the line). A CRLF counts as LF.
+func viewLineStart(body string) bool {
+	rest, ok := strings.CutPrefix(body, "view:")
+	return ok && (rest == "" || strings.HasPrefix(rest, "\n") || strings.HasPrefix(rest, "\r\n"))
 }
 
 // isPersonRename reports whether a person's mail body is a rename: its whole

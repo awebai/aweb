@@ -9,7 +9,6 @@ import { spawnSync } from "node:child_process";
 import { CLI, v2Deployment } from "./helpers/v2-deployment.mjs";
 import { briefingCore } from "./helpers/briefing-core.mjs";
 import { providerDeployment } from "./helpers/session-provider-fixture.mjs";
-import { startInstanceSession } from "../lib/core.mjs";
 import { readBridgeArgs } from "../oats-package/capabilities/aweb-messaging/lib/stream-bridge.mjs";
 import { nativeHistoryPath } from "../packages/record/lib/native-history.mjs";
 
@@ -83,6 +82,14 @@ test("session start --continue: continues a stopped pi home while --resume still
   assert.notEqual(noConv.status, 0);
   assert.equal(JSON.parse(noConv.stdout).error.code, "E_CONTINUE_UNAVAILABLE");
   assert.deepEqual(JSON.parse(noConv.stdout).error.details, { reason: "no-conversation", harness: "pi" });
+
+  // A lookup that fails is refused too, and the message says what failed.
+  const history = join(nativeHistoryPath(home), "history.json"), kept = readFileSync(history);
+  writeFileSync(history, "{");
+  const unread = spawnSync(process.execPath, [CLI, "session", "start", "--continue", "--home", home, "--json"], { cwd: fx.dep, env: fx.env, encoding: "utf8" });
+  writeFileSync(history, kept);
+  assert.equal(JSON.parse(unread.stdout).error.details?.reason, "no-conversation");
+  assert.match(JSON.parse(unread.stdout).error.message, /\(no-conversation\): the last conversation of seat could not be looked up \(.+\); nothing was started$/);
 
   // --resume on a stopped home STILL refuses with E_RESUME_NOT_LOST (contract unchanged).
   const resumeRefused = spawnSync(process.execPath, [CLI, "session", "start", "--resume", "--home", home, "--json"], { cwd: fx.dep, env: fx.env, encoding: "utf8" });
@@ -196,8 +203,8 @@ test("session start --continue: refuses a session-provider home with E_CONTINUE_
   const applied = fx.cli(["instance", "stop", "seat-prov", "--apply", "--plan-revision", plan.result.planRevision, "--idempotency-key", "stop-prov", "--json"]).json();
   assert.equal(applied.ok, true, JSON.stringify(applied));
 
-  await assert.rejects(
-    fx.inEnv(() => startInstanceSession(home, { continue: true })),
-    (e) => e.code === "E_CONTINUE_UNAVAILABLE" && /session provider/.test(e.message) && e.details?.reason === "provider-unsupported",
-  );
+  const { error } = fx.cli(["session", "start", "--continue", "--home", home, "--json"]).json();
+  assert.equal(error?.code, "E_CONTINUE_UNAVAILABLE");
+  assert.match(error.message, /session provider/);
+  assert.equal(error.details?.reason, "provider-unsupported");
 });

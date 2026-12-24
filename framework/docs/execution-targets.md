@@ -1224,6 +1224,7 @@ saved route that records `herdrPath` still loads; the field is ignored.
 | `oats spawn <soul> [--no-launch]` | Creates the home and launches the harness. `--no-launch` creates the home only. |
 | `oats session start --home <abs>` | Starts a stopped or never-launched instance again in its existing home. |
 | `oats session start --resume --home <abs>` | Starts an instance whose session was lost again, in its own last conversation ([Resume after a shutdown](#resume-after-a-shutdown)). |
+| `oats session start --continue --home <abs>` | Starts a stopped instance again in its own last conversation, or refuses ([Continuing a stopped home](#continuing-a-stopped-home---continue)). |
 | `oats session resume [--deployment <dir>] [--plan [--without-provider-inspect]]` | Resumes every lost session of this machine's deployments ([Resume after a shutdown](#resume-after-a-shutdown)). |
 | `oats session restart --home <abs>` | Stops the running harness and starts it again in place. |
 | `oats instance stop <instance> --plan` / `--apply` | Stops the harness and keeps home, work and launch recipe. |
@@ -1564,16 +1565,14 @@ a signed-in host.
 
 #### Continuing a stopped home (`--continue`)
 
-`oats start <instance> --continue` (and `oats session start --continue --home <abs>`)
-explicitly continues a stopped local tmux home's last recorded conversation
-(`--session <id>` for pi, `--resume <id>` for Claude and `claude-stream`),
-leaving `--resume` and `E_RESUME_NOT_LOST` strictly for lost-session recovery.
-Unlike `--resume`, if no conversation is recorded, the harness is unproven, or
-the home runs on a session provider, `--continue` refuses with
-`E_CONTINUE_UNAVAILABLE` and starts nothing. With `--json`, `error.details.reason`
-says which: `no-conversation` or `no-receipts`, `resume-unproven`, or
-`provider-unsupported`. It keeps the `E_LAUNCH_ENV_CHANGED` check so a changed
-launch environment is never silently applied to a continued conversation.
+`oats start <instance> --continue`, or `oats session start --continue --home
+<abs>`, starts a tmux home that does not run in its own last conversation, also
+when an operator stopped it. `--resume` stays for a lost session only
+(`E_RESUME_NOT_LOST`). With no conversation recorded, on Codex or Antigravity, and on a
+session provider, `--continue` is refused `E_CONTINUE_UNAVAILABLE` and starts
+nothing: it never opens a fresh conversation in place of the one that you asked
+for. It runs under the same launch environment check as a resume (below). A
+later ordinary start opens a fresh conversation.
 
 #### The launch environment a resume runs under
 

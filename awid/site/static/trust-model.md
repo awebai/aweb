@@ -254,6 +254,98 @@ namespaces under the operator's base domain, and those children may reuse the
 parent controller key. This custody does not extend to a customer-controlled
 BYOT namespace/team or make the aweb server key authority.
 
+#### A person whose key a service holds
+
+A person whose signing key a service holds takes part as any other person
+(Juan, 24 December 2026). The service is that key's holder, so it may do for
+the person whatever the person's own client does: connect them to a team's
+server, send and read their mail and act on their threads, accept and issue
+invitations, create a team, apply the organisation's definition, add and
+re-parent their machines and agents, call installed apps, keep their contacts
+and inbound mode, revoke their own ID, and ask for a key replacement. Chat has
+no person form in any custody.
+
+Every such signature is bound the same way:
+
+- **The person's own act.** It follows one act by that person in a live
+  signed-in session of their own account. Reads are served only within that
+  session and stop when it ends. No other account, administrator, support tool
+  or job can cause a signature or a read.
+- **One act per confirmation.** One confirmation authorises one act; a set act
+  counts as one.
+- **Custody builds the payload.** The service signs only payloads it builds
+  from the recorded act, naming that person as the signer. It never signs
+  bytes, digests or payloads a caller supplies. A mail is no exception:
+  custody builds it from the act's fields.
+- **Disclosed.** The person's address records `identity_custody:
+  hosted_custodial` ([AWID](https://github.com/awebai/aweb/blob/main/docs/awid-sot.md#addresses)), so their mail is shown as
+  `verified_custodial`, never as plain `verified`. The service therefore signs
+  no message for a person who has no registered address, inside their own
+  team included. A call to an installed app is a plain team request
+  signed with the person's key, as any person's; an app that needs to know who
+  holds the key reads `identity_custody` from the address the certificate
+  names. The person's encryption-key assertion says `custody:
+  "hosted_custodial"` ([E2E](https://github.com/awebai/aweb/blob/main/docs/e2e-messaging-contract.md#mail-with-a-person)).
+
+**The service runs the person's client.** For a held person's mail and
+threads the service runs the same client a person with their own key runs, as
+that person, and passes its lines through
+([the same copy from a service](https://github.com/awebai/aweb/blob/main/docs/mail-and-chat.md#the-same-copy-from-a-service)).
+So a sender's status, a thread's state and an act's refusal are worked out by
+the one client, and the service has no copy of those rules and labels no
+mail itself. The client holds no key of the person. It keeps the person's
+record, key pins and registry checkpoints in a home the service keeps for
+that person.
+
+- **Reading runs under a grant.** When the person signs in, custody mints one
+  session grant for them in each team they read
+  ([a grant held by a service](https://github.com/awebai/aweb/blob/main/docs/identity.md#a-grant-held-by-a-service)).
+  The sign-in is the act and the mint is its signature. Every read, the
+  stream and the mail watch are then requests signed with the grant's session
+  key. The person's key signs no read. The grant ends with the session.
+- **An act is one mail that custody builds.** For a send, a reply, an answer,
+  a resolve or a reopen, the client makes its checks under the grant (the
+  thread's state, the recipient). The act is then recorded with the fields
+  that will be signed: the recipient, the thread, the subject and body, and
+  the act or the line. Custody builds the mail, and for an encrypted mail
+  the [label](https://github.com/awebai/aweb/blob/main/docs/e2e-messaging-contract.md#lines-and-acts-in-encrypted-mail)
+  that names its kind, from that record, and from
+  nothing passed beside it, with the person as sender, and signs it once, in
+  the person's live session. It refuses when the session is not live or the
+  record has been used. The client posts the signed mail under the grant.
+  Custody signs no request for the client and nothing the client built, and
+  the record is what the service shows the person as that use of their key.
+- **Encrypted mail.** The person's encryption key does not leave custody,
+  and the session has no copy of it. Custody opens an encrypted mail for the
+  person in their live session: it checks that the mail is one stored for
+  that person and unwraps that mail's content key. That is one custody call
+  for each mail opened.
+
+Every other signature this section allows (the connect to a team, the grant's
+mint, an invitation, an acceptance, a certificate for a machine or an agent,
+a revocation, a replacement) is custody's own: it builds it from the recorded
+act, as above.
+
+What a custodian does not do:
+
+- **No independent comparison.** It does not approve an issuance under the
+  independent-comparison policy, and does not sign a human-role designation
+  whose owner is not the holder. A comparison the same party shows and signs
+  proves nothing. A held person issues by verified email only.
+- **No release of the key.** The key is never exported. A held person who
+  wants to hold their own key asks for a replacement with a key they generate
+  ([Human key lifecycle](https://github.com/awebai/aweb/blob/main/docs/id-certificates.md#human-key-lifecycle-and-two-machines)).
+  A replacement is a new `did:aw`; the controller reassigns their address to
+  it with `identity_custody: self` (`address_reassign`,
+  [AWID](https://github.com/awebai/aweb/blob/main/docs/awid-sot.md#addresses)).
+- **No standing in for a receipt.** Where the organisation requires a receipt
+  the held key cannot give, such as a hardware approval, the act is signable
+  and still waits for that receipt.
+
+An `aweb.owner-act/1` is not one of these signatures: it is signed with the
+team's controller key on the owner's act, under
+[owner-act.md](https://github.com/awebai/aweb/blob/main/docs/owner-act.md).
+
 ---
 
 ## Recovery and Replacement Paths
@@ -679,6 +771,48 @@ did:aw:abc → did:key:new  (rotation signed by old key)
 Recipients who trust the old key can follow the chain to trust the new
 key.  The `did:aw` is preserved.
 
+### Mail signed by a retired key
+
+A rotation does not turn the mail its owner signed before it into a mismatch.
+The new Go client keeps the status of a mail row whose signing key is no
+longer the identity's current key when, and only when, all of this holds
+(vectors: `docs/vectors/registry-rotation-v1.json`):
+
+- the identity's full log, read from the same registry, verifies from its
+  first entry to the current key and contains the reader's checkpoint. A log
+  that fails is an `identity_mismatch`; a log that cannot be read leaves the
+  row `verification_stale`, never verified;
+- the signing key entered that log and was retired by its owner's own
+  `rotate_key`, the entry the retiring key signs. A key retired by any other
+  act is never vouched for, before or after: such an act exists because the
+  key may be compromised;
+- the row's receipt time is inside the key's own interval: at or after the
+  entering entry's timestamp less 300 seconds, and strictly before the
+  retiring entry's timestamp.
+
+The receipt time is the row's own `created_at`: the time the reader's own
+service says it received the mail. It is unsigned; the rule trusts that
+service for time as the reader already trusts it to deliver. For federated
+mail it is the receiving service's receipt, never the sending service's, and
+never a value the message carries. The signer's own timestamp is never read:
+whoever holds a retired key can backdate it.
+
+Such a row never creates, moves or refreshes a pin, and is never the
+confirmation of a current key. A pin that holds the address for the same
+identity under its newer key is no mismatch for it; a pin that holds the
+address for another identity still is. Chat rows and callers that give no
+receipt time keep the `identity_mismatch`.
+
+Known limit: a log entry's timestamp is its signer's clock, which the
+registry accepts within 300 seconds of its own. An owner whose clock ran
+ahead leaves up to 300 seconds after their rotation in which the retired key
+still verifies, for someone who already held it. A margin was not taken: it
+would turn the honest mail of the last minutes before every rotation into a
+mismatch. The limit closes when the registry serves its own witness time for
+each log entry. A log entry's timestamp also has whole seconds, and a client
+signs a rotation with the second it began in: mail the service received
+earlier in that same second reads as a mismatch.
+
 ### Replacement (controller-authorized continuity)
 
 The namespace controller signs the address reassignment.  A new `did:aw`
@@ -759,6 +893,26 @@ already-open notification stream. Locally stored grant revocation does not add
 registry cache staleness. Once the adapter cannot supply sufficiently fresh
 revocation evidence, new streams fail closed and the next chat check terminates
 the stream. The wire protocol does not require a particular cache implementation.
+
+## One signed form for each row
+
+A message has one form: plaintext, signed over its displayed fields, or
+encrypted, signed by its envelope. The Go client and the channel client read
+which of the two a received mail or chat row is before they verify or open
+anything. A row with any encrypted marker (the `encrypted_v2` content mode,
+message version 2, or an envelope) is encrypted only when its content mode is
+`encrypted_v2` and it carries no `signed_payload` and no `signature` of its
+own. Any other row with an encrypted marker carries both forms and is refused:
+no envelope is opened and no signed payload is read. The service stores no such
+row.
+
+A read of that one message (`mail show --message-id`, `chat history
+--message-id`) fails with `decrypt_failed`. In a listing or a thread the row is
+`failed` with `decrypt_error: "decrypt_failed"`, and carries no content, no
+envelope and no signature. The channel presents it as a message that could not
+be decrypted. The channel also delivers no text of an encrypted message that
+the local client reports as `failed`. The cases are in
+`docs/vectors/message-row-form-v1.json`.
 
 ## Plaintext signed display binding
 

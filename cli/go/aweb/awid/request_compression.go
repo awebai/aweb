@@ -230,21 +230,21 @@ func compressionBase(serverBase string) *url.URL {
 	return base
 }
 
-// WarmServerCompression asks the server at serverBase now, without waiting,
+// WarmRequestCompression asks this client's server now, without waiting,
 // whether it takes gzip. A command that will write, and reads first, calls it
 // before its reads: the discovery then runs beside them, and the write does
 // not wait one more round trip for it. It changes no decision: discovery runs
 // once for a base in a process, and a write that comes before the answer
 // waits for it, as before.
-func WarmServerCompression(ctx context.Context, client *http.Client, serverBase string) {
+func (c *Client) WarmRequestCompression(ctx context.Context) {
 	// A transport that negotiates itself asks at its own send boundary.
-	if client != nil {
-		if owner, ok := client.Transport.(interface{ HandlesServerRequestCompression() bool }); ok && owner.HandlesServerRequestCompression() {
+	if c.httpClient != nil {
+		if owner, ok := c.httpClient.Transport.(interface{ HandlesServerRequestCompression() bool }); ok && owner.HandlesServerRequestCompression() {
 			return
 		}
 	}
-	if base := compressionBase(serverBase); base != nil {
-		go serverCompressionSupport(ctx, client, base)
+	if base := compressionBase(c.baseURL); base != nil {
+		go serverCompressionSupport(ctx, c.httpClient, base)
 	}
 }
 

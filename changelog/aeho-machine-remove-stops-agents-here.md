@@ -1,1 +1,0 @@
-- `aweb machine remove` now stops the running agents of the organisation directory it runs in, through the same stop as `aweb stop`, and names them; it no longer says the agents started on the machine "no longer run", and says instead that agents in other directories are refused by their team's service within a minute (aweb-aeho).
