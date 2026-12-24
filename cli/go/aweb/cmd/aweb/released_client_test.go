@@ -10,7 +10,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -60,18 +59,15 @@ func releasedArchive(t *testing.T, version string) []byte {
 	url := fmt.Sprintf("https://github.com/awebai/aweb/releases/download/aweb-v%s/aweb-%s-%s.tar.gz", version, version, platform)
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
 	defer cancel()
-	request, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
+	// In a process of its own: this one trusts its stack's certificate
+	// authority in place of the system's, and can trust only one of them.
+	fetch := exec.CommandContext(ctx, "curl", "--fail", "--silent", "--show-error", "--location", url)
+	fetch.Env = []string{"HOME=" + t.TempDir(), "PATH=" + os.Getenv("PATH")}
+	var said bytes.Buffer
+	fetch.Stderr = &said
+	archive, err := fetch.Output()
 	if err != nil {
-		t.Fatal(err)
-	}
-	response, err := http.DefaultClient.Do(request)
-	if err != nil {
-		t.Fatalf("the released aweb %s could not be fetched from %s: %v", version, url, err)
-	}
-	defer response.Body.Close()
-	archive, err := io.ReadAll(response.Body)
-	if err != nil || response.StatusCode != http.StatusOK {
-		t.Fatalf("the released aweb %s could not be fetched from %s: %s, %v", version, url, response.Status, err)
+		t.Fatalf("the released aweb %s could not be fetched from %s: %v: %s", version, url, err, strings.TrimSpace(said.String()))
 	}
 	if !released(archive) {
 		t.Fatalf("%s is not the released aweb %s: its SHA-256 is %x", url, version, sha256.Sum256(archive))
