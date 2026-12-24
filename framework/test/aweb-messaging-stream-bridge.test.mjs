@@ -1692,15 +1692,19 @@ test("an echo that comes late: the text of Claude's own turn is not sent, the ma
   // Claude takes the first mail only when the bridge waited for its echo and gave the notice.
   const r = await bridge(t, { own: { ...OWN_FIRST, after: [{ unread: 2 }] }, echoWaitMs: 1000, stopAfterMs: 20_000, askRetryMs: [50],
     awakenings: [EVENT, mail({ message_id: FIRST }, "First?"), mail({ message_id: SECOND }, "Second?"), mail({ message_id: THIRD }, "Third?")],
-    turns: [[START, text(0, "One.")], [START, text(0, "It went.")], [START, text(0, "Two.")], [START, text(0, "Three.")]] });
+    turns: [[START, text(0, "One.")], [START, { wait: 300 }, ...SENDS_IT(FIRST)], [START, text(0, "Two.")], [START, text(0, "Three.")]] });
   assert.equal(r.status, 0, r.shown);
   assert.equal(r.given.length, 4, r.shown);
   assert.match(r.given[1], NOT_TAKEN(FIRST));
   assert.deepEqual(acts(r), [`ack ${FIRST}`, `reply ${FIRST}`, `ack ${SECOND}`, `reply ${SECOND}`, `ack ${THIRD}`, `reply ${THIRD}`], r.shown);
   assert.deepEqual(replies(r), [[FIRST, "One.\n"], [SECOND, "Two.\n"], [THIRD, "Three.\n"]], r.shown);
+  // The next mail comes only after the turn on the notice, which Claude has already (a mail that is given
+  // before it would be taken in the middle of that turn).
+  const oneTurn = ["init", "result"];
+  assert.deepEqual(r.claudeOrder, ["read", ...oneTurn, "read", ...oneTurn, ...oneTurn, "read", ...oneTurn, "read", ...oneTurn], r.shown);
   // The notice asks for the reply under the ID that the bridge itself uses, so the two never make two mails.
   assert.equal(chosenIn(r.given[1]), chosenOf(r.client.find((c) => c.args[1] === "reply")));
-  assert.doesNotMatch(JSON.stringify(r.drafts), /background|It went/);
+  assert.doesNotMatch(JSON.stringify(r.drafts), /background|Sent\./);
   assert.match(r.shown, /Claude takes it late: mail from/);
   assert.deepEqual(waitingRecords(r), []);
 });
@@ -1737,6 +1741,48 @@ test("a mail that Claude takes in the middle of the turn of another message: its
   assert.equal(chat.given.length, 2, chat.shown);
   assert.equal(chat.client.length, 1, "it is marked read");
   assert.deepEqual(waitingRecords(chat), []);
+});
+
+// Two mails wait for their echo, with a turn of Claude's own between them. Then Claude takes the first one
+// late, and the second one in the middle of the first one's turn: one text, for two readers.
+const TWO_LATE = { own: { ...OWN_FIRST, after: [{ unread: 2 }, { line: INIT }, START, text(0, "Another own turn."), { line: RESULT }, { unread: 4 }] }, echoWaitMs: 300, stopAfterMs: 20_000 };
+test("a mail that Claude takes in the middle of another mail's turn: that turn's text goes to neither reader, and the agent is asked for both replies", async (t) => {
+  const mails = [mail({ ...FROM_PERSON, message_id: FIRST }, "First?"), mail({ message_id: SECOND }, "Second?")];
+  const one = [START, text(0, "One. "), { ran: "ack", times: 1 }, { absorb: true }, { absorb: true }], two = [START, ...command(1, "toolu_b", { input: { command: "true", description: "Look at the second" } }), START, text(0, "And for the second mail: Two.")];
+  const [r, sent, cut] = await Promise.all([
+    bridge(t, { ...TWO_LATE, awakenings: mails, turns: [one, [], two, SENDS_IT(SECOND), SENDS_IT(FIRST)] }),
+    bridge(t, { ...TWO_LATE, awakenings: mails, turns: [[...one, ...SENDS_IT(FIRST)], [], two, SENDS_IT(SECOND)], shows: [RESOLVED] }),
+    bridge(t, { ...TWO_LATE, awakenings: mails, turns: [one, [], [...two, { wait: 20_000 }]], stopWhen: /Two\./ }),
+  ]);
+  assert.equal(r.status, 0, r.shown);
+  assert.deepEqual(mailed(r), [], r.shown);
+  assert.equal(r.given.length, 5, r.shown);
+  const id = chosenIn(r.given[1]), file = join(unsentDir(r), `${FIRST}.${id}.md`);
+  assert.equal(r.given[4], `<channel source="aweb" type="channel" notice="reply_cut">\nYou took another message in the middle of your turn on the mail ${FIRST} (conversation ${THREAD}), so the text of that turn was not sent: it can hold words for another reader. Keep in the text only what is for the reader of this mail. The text that you wrote so far is in ${file}. Read the mail again (${CLIENT_CMD} mail show --message-id ${FIRST}), finish the reply in that file, and send it yourself under its message ID: ${CLIENT_CMD} mail reply ${FIRST} --body-file ${file} --message-id ${id}${UNCHOSEN}${NOTICE_END}`);
+  assert.deepEqual(runs(r).filter((run) => !run.startsWith("ack")), [WORKING], `no gate and no idle: the reply is owed\n${r.shown}`);
+  assert.deepEqual(runs(r).filter((run) => run.startsWith("ack")), [`ack ${FIRST}`, `ack ${SECOND}`]);
+  assert.doesNotMatch(JSON.stringify(r.drafts), /Two|second/, "the reader of the first mail sees nothing of the second one's");
+  assert.deepEqual(waitingRecords(r), []);
+  nothingKept(r);
+  // The agent sent the first reply by command in that turn: it is not asked for it again.
+  assert.deepEqual(mailed(sent), [], sent.shown);
+  assert.equal(sent.given.length, 4, sent.shown);
+  nothingKept(sent);
+  // A stop in that turn: the next start asks for the first reply with the same words, and gives the second mail again.
+  assert.deepEqual(records(cut).map((x) => [x.mail_id, x.why]), [[FIRST, "mixed"]], cut.shown);
+  const again = await bridge(t, { dir: cut.dir, prompt: "Go on.", turns: [[START, text(0, "Resumed.")], SENDS_IT(FIRST), [START, text(0, "Two.")]] });
+  assert.match(again.given[1], new RegExp(`You took another message in the middle of your turn on the mail ${FIRST} .* it can hold words for another reader`));
+  assert.equal(order(again.given)[2], SECOND);
+  assert.deepEqual(replies(again), [[SECOND, "Two.\n"]]);
+});
+
+test("a chat message whose echo is lost: the hook does not say that it comes when the turn ends, and the next start gives it again", async (t) => {
+  const chat = { kind: "chat", content: "Are you there?", deliveryIntent: "wake", meta: { from: "bea", message_id: FIRST, session_id: "s-1", trust_status: "verified" } };
+  const r = await bridge(t, { awakenings: [chat], later: [mail({ message_id: SECOND }, "Second?")], laterWhen: /did not say that it took/, echoWaitMs: 200, stopAfterMs: 20_000,
+    turns: [[{ unechoed: true }, START, text(0, "Lost.")], [{ hook: { hook_event_name: "PostToolUse", tool_name: "Bash" } }, START, text(0, "Two.")]] });
+  assert.deepEqual(replies(r), [[SECOND, "Two.\n"]], r.shown);
+  assert.deepEqual(r.hooks, [""], "nothing waits behind this turn");
+  assert.deepEqual(waitingRecords(r), [["waiting", FIRST]]);
 });
 
 test("a held reply whose extra turn Claude did not take: the agent is asked for the whole reply in its file", async (t) => {

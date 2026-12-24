@@ -4,4 +4,6 @@
   the reply. Now, after 2 minutes with no echo and no turn, nothing is sent: the
   agent gets a notice that names the mail and asks for the reply, and the mail
   stays unread until it is answered. An echo that comes late still gets the mail
-  its real answer.
+  its real answer. When Claude takes a second message in the middle of a mail's
+  turn, the text of that turn goes to no reader, and the agent is asked for the
+  reply.

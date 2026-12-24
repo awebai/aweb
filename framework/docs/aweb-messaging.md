@@ -703,7 +703,13 @@ Its limits:
   - When the echo comes after all, the mail's own turn starts there, and its
     text is the reply. The notice then asks for nothing more.
   - A mail that Claude takes in the middle of another message's turn gets the
-    notice too: its answer cannot be told apart from that turn's text.
+    notice too: its answer cannot be told apart from that turn's text. When that
+    turn is a mail's, no more of it is shown or sent, because it can hold words
+    for another reader. Its text stays in `.aweb-stream/unsent/`, and a notice
+    (`reply_cut`) asks the agent to send what is for that mail's reader.
+  - What is no mail (the start's prompt, a chat message, a typed line) gets no
+    notice, only the line on the terminal, and the bridge goes on when Claude ran
+    a turn since. A chat message stays unread, and the next start gives it again.
   - A Claude that does not know `--replay-user-messages` ends at once ("unknown
     option"), and the bridge says at its start when Claude's help does not list
     the flag. A Claude that takes the flag and never echoes answers no mail by
