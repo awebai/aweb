@@ -456,10 +456,16 @@ public registry and explicit `registry=` declarations.
 
 Cross-language canonical bytes, proofs, and digests for atomic address claims.
 
+### `atomic-address-claim-conflict-codes-v2.json`
+
+The complete stable conflict-code vocabulary shared by AWID route tests and the
+Go client mapping. It adds `address_custody_differs` (409): the address is held
+by the same ID and key with another `identity_custody`.
+
 ### `atomic-address-claim-conflict-codes-v1.json`
 
-The complete stable conflict-code vocabulary shared by AWID route tests and Go
-client mapping.
+The vocabulary before `address_custody_differs`, as the frozen aw mirrors it
+(`cli/go/awid/atomic_address_claim_test.go`).
 
 ### `e2ee-v2-cross-language.json`
 
@@ -1171,7 +1177,8 @@ reference duplication are mutation-tested failures.
 | `standing-integration-codes-v1.json` | none yet (requirements; its shape test lands with the clean client) |
 | `standing-addressed-create-delta-v1.json` | No direct consumer. Go CLI covers the command cases in `id_create_controller_home_test.go`, `id_create_founder_home_test.go` and `id_namespace_delivery_origin_test.go`. |
 | `standing-wake-delta-v1.json` | none yet (a proposed delta; its fixtures land with the client's wake step 1) |
-| `atomic-address-claim-conflict-codes-v1.json` | Python AWID `test_atomic_claim_route.py`; Go AWID `atomic_address_claim_test.go` |
+| `atomic-address-claim-conflict-codes-v2.json` | Python AWID `test_atomic_claim_route.py`; Go aweb client AWID `atomic_address_claim_test.go` |
+| `atomic-address-claim-conflict-codes-v1.json` | frozen Go AWID `atomic_address_claim_test.go` |
 | `atomic-address-claim-v1.json` | Python AWID `test_atomic_claim.py`; Go AWID `atomic_address_claim_test.go` |
 | `dns-txt-v1.json` | Python AWID `test_conformance_vectors.py`; Python aweb `test_identity_conformance_vectors.py`; TypeScript channel-core `registry.test.ts`; Go aweb client AWID `no_default_registry_test.go` |
 | `e2ee-v2-cross-language.json` | Python aweb `test_e2ee_crypto_helpers.py` and pre-activation federation harness; Go AWID `e2ee_cross_language_test.go`; TypeScript channel-core `encrypted_dispatch.test.ts` |
