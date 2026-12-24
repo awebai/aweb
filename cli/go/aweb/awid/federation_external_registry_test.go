@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"io"
+	"maps"
 	"net/http"
 	"net/netip"
 	"strings"
@@ -60,7 +61,7 @@ func TestStrictGoExternalRegistryFetchesGenesisVerifiedEvidence(t *testing.T) {
 	}
 	for _, test := range []struct {
 		name, missingPath, reason string
-		contact                   bool
+		contact, noRoute          bool
 	}{
 		{name: "verified_sender"},
 		{name: "verified_contact", contact: true},
@@ -68,6 +69,8 @@ func TestStrictGoExternalRegistryFetchesGenesisVerifiedEvidence(t *testing.T) {
 		{name: "missing_namespace_contact", missingPath: "/v1/namespaces/alpha.example.com", reason: "recipient_identity_not_found", contact: true},
 		{name: "missing_address_sender", missingPath: "/v1/namespaces/alpha.example.com/addresses/Alice", reason: "sender_identity_not_found", contact: false},
 		{name: "missing_address_contact", missingPath: "/v1/namespaces/alpha.example.com/addresses/Alice", reason: "recipient_identity_not_found", contact: true},
+		{name: "missing_route_sender", noRoute: true, reason: "sender_route_missing", contact: false},
+		{name: "missing_route_contact", noRoute: true, reason: "sender_route_missing", contact: true},
 		{name: "missing_key_sender", missingPath: "/key", reason: "sender_identity_not_found", contact: false},
 		{name: "missing_key_contact", missingPath: "/key", reason: "recipient_identity_not_found", contact: true},
 		{name: "missing_log_sender", missingPath: "/log", reason: "sender_identity_unverifiable", contact: false},
@@ -89,6 +92,11 @@ func TestStrictGoExternalRegistryFetchesGenesisVerifiedEvidence(t *testing.T) {
 				body, ok := responses[key]
 				if !ok {
 					t.Fatalf("unexpected path %s", request.URL.Path)
+				}
+				if address, isMap := body.(map[string]interface{}); isMap && test.noRoute && strings.HasSuffix(key, "/Alice") {
+					address = maps.Clone(address)
+					address["delivery"] = nil
+					body = address
 				}
 				encoded, _ := json.Marshal(body)
 				return &http.Response{
