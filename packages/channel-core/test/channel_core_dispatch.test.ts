@@ -153,6 +153,90 @@ describe("channel-core dispatchAgentEvent", () => {
     },
   );
 
+  // The next stream opens only when the deliveries of the last one are done, so a mail that waits to
+  // be fetched again must not hold it: a control and every other message would wait too.
+  test("with a cursor, mails that wait to be fetched again do not hold the next stream", async () => {
+    // The cursor and the delivery store are real files: their work goes on between the clock's steps.
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+    const root = await mkdtemp(join(tmpdir(), "aweb-fetch-wait-cursor-"));
+    const abort = new AbortController();
+    const mail = (id: string) => ({
+      message_id: id, conversation_id: `conversation-${id}`, from_agent_id: "agent-1", from_alias: "alice",
+      from_address: "acme.com/alice", to_alias: "eve", subject: "hello", body: id, priority: "normal",
+      created_at: "2026-01-02T03:04:05Z",
+    });
+    const ids = ["mail-1", "mail-2", "mail-3"];
+    const frame = (event: string, payload: Record<string, unknown>) => `event: ${event}\ndata: ${JSON.stringify(payload)}\n\n`;
+    const mails = ids.map((id, index) => frame("mail_message", { message_id: id, conversation_id: `conversation-${id}`, cursor: `cursor-${index}` })).join("");
+    let down = true;
+    const paths: string[] = [];
+    const client = {
+      eventCursorScope: () => "fixture identity team service presentation",
+      openSSE: vi.fn(async (path: string) => {
+        paths.push(path);
+        if (paths.length === 1) return new Response(frame("connected", {}) + mails);
+        const signal = paths.length === 2 ? frame("control_interrupt", { signal_id: "interrupt-1", cursor: "cursor-3" }) : "";
+        const replay = new TextEncoder().encode(frame("connected", {}) + mails + signal);
+        // It stays open, as a live stream does.
+        return new Response(new ReadableStream({ start: (controller) => controller.enqueue(replay) }));
+      }),
+      get: vi.fn(async (path: string) => {
+        if (down) throw new APIError(503, "unavailable", 60);
+        return { messages: ids.filter((id) => path.includes(id)).map(mail) };
+      }),
+      post: vi.fn(async () => undefined),
+    };
+    const start = Date.now();
+    const given: Array<{ what: string; at: number }> = [];
+    const log = vi.fn();
+    const loop = startChannelLoop({
+      client: client as never, pinStore: new PinStore(), trust, self, log, onStreamState: () => {},
+      onAwakening: (awakening: ChannelAwakening) => { given.push({ what: awakening.kind === "mail" ? awakening.content : awakening.kind, at: Date.now() - start }); },
+      signal: abort.signal, teamID: "fixture", cursorPresentation: "direct", mailAcknowledgment: "manual",
+      deliveryStorePath: join(root, "delivered.json"),
+    });
+    try {
+      for (let step = 0; step < 100 && given.length === 0; step += 1) {
+        await vi.advanceTimersByTimeAsync(100);
+        await new Promise((resolve) => setImmediate(resolve));
+      }
+      expect(given).toEqual([{ what: "control", at: expect.any(Number) }]);
+      expect(given[0].at).toBeLessThan(5_000);
+      // Nothing was applied, so the second stream asked for all of it again.
+      expect(paths[1]).toMatch(/&after=$/);
+      down = false;
+      for (let step = 0; step < 1_000 && given.length < 4; step += 1) {
+        await vi.advanceTimersByTimeAsync(100);
+        await new Promise((resolve) => setImmediate(resolve));
+      }
+      expect(given.map(({ what }) => what)).toEqual(["control", ...ids]);
+    } finally {
+      abort.abort();
+      await vi.advanceTimersByTimeAsync(1_000);
+      vi.useRealTimers();
+      await loop;
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
+  test("a channel that stops while it fetches says nothing of a next try", async () => {
+    const abort = new AbortController();
+    const log = vi.fn();
+    const client = {
+      get: vi.fn(async () => { abort.abort(); throw new TypeError("fetch failed"); }),
+      post: vi.fn(async () => undefined),
+    };
+    await consumeAgentEvents(
+      { client: client as never, pinStore: new PinStore(), trust, self, signal: abort.signal, onAwakening: () => {} },
+      new Set(),
+      (async function* () { yield { type: "mail_message", message_id: "mail-1" } satisfies AgentEvent; })(),
+      log,
+    );
+    expect(log.mock.calls.map(([line]) => line)).toEqual([
+      "aweb: could not process an incoming event: channel delivery aborted; it remains pending",
+    ]);
+  });
+
   test("applies overlapping app replays once while their first presentation settles", async () => {
     const first = Promise.withResolvers<void>();
     const onAwakening = vi.fn(() => first.promise);

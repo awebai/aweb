@@ -3917,7 +3917,17 @@ var EventCursor = class {
   current = "";
   applied = Promise.resolve(true);
   writing = Promise.resolve();
+  stream = new AbortController();
+  /**
+   * Aborts when the next connection is about to open. The replay brings back
+   * what this connection's deliveries leave, so none of them waits past this.
+   */
+  get streamEnd() {
+    return this.stream.signal;
+  }
   async resume(signal) {
+    this.stream.abort();
+    this.stream = new AbortController();
     await this.applied;
     await this.writing;
     signal.throwIfAborted();
@@ -11894,12 +11904,13 @@ async function consumeAgentEvents(options, dispatched, events, log = () => {
   const pending = /* @__PURE__ */ new Set();
   for await (const event of events) {
     const lane = eventDispatchLane(event);
+    const streamEnd = receipts?.streamEnd;
     emitTrace(options, "event_enqueued", event, lane);
     announceMailEvent(options, dispatched, event);
     const previous = lane ? lanes.get(lane) : void 0;
     const job = (previous || Promise.resolve()).then(async () => {
       emitTrace(options, "lane_job_started", event, lane);
-      const applied = await dispatchAgentEventWithRetry(options, dispatched, event, log);
+      const applied = await dispatchAgentEventWithRetry(options, dispatched, event, log, streamEnd);
       pruneDispatched(dispatched);
       emitTrace(options, "lane_job_completed", event, lane);
       return applied;
@@ -12044,7 +12055,7 @@ async function deliverAwakening(options, awakening) {
     throw new RetryableAwakeningError(error);
   }
 }
-async function dispatchAgentEventWithRetry(options, dispatched, event, log) {
+async function dispatchAgentEventWithRetry(options, dispatched, event, log, streamEnd) {
   let attempt = 0;
   let fetchAttempt = 0;
   while (true) {
@@ -12052,12 +12063,18 @@ async function dispatchAgentEventWithRetry(options, dispatched, event, log) {
     try {
       return await applyAgentEvent(options, dispatched, event, log);
     } catch (error) {
-      const wait = error instanceof FetchFailedError && options.fetchRetry !== false && shouldRetryEvent(event) ? fetchRetryWait(error, fetchAttempt) : void 0;
+      throwIfAborted(options.signal);
+      const wait = error instanceof FetchFailedError && options.fetchRetry !== false && !streamEnd?.aborted && shouldRetryEvent(event) ? fetchRetryWait(error, fetchAttempt) : void 0;
       if (wait !== void 0) {
         fetchAttempt += 1;
         const id = typeof event.message_id === "string" && event.message_id ? ` ${event.message_id}` : "";
         log(`aweb: could not fetch ${event.type}${id} (${error.message}); fetching it again in ${Math.round(wait / 1e3)} s (try ${fetchAttempt + 1} of ${FETCH_RETRY_DELAYS_MS.length + 1})`);
-        await abortableDelay(wait, options.signal);
+        const ends = [options.signal, streamEnd].filter((signal) => signal !== void 0);
+        try {
+          await abortableDelay(wait, AbortSignal.any(ends));
+        } catch (ended) {
+          throw options.signal?.aborted ? ended : error;
+        }
         continue;
       }
       if (!(error instanceof RetryableAwakeningError) || !shouldRetryEvent(event) || attempt >= LANE_RETRY_DELAYS_MS.length) throw error;

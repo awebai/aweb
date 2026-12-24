@@ -44,7 +44,9 @@ const LANE_RETRY_DELAYS_MS = [100, 250, 500];
 // A message's fetch that fails for a reason that may pass (no answer, a 5xx, a 408 or a 429) is
 // tried again in its lane after these waits; after the last, the message waits for the stream's
 // next unread replay. The wait grows and the tries end, so that an outage makes no loop of
-// requests. The lane waits too, so its later messages keep their order.
+// requests. The lane waits too, so its later messages keep their order. With an event cursor, the
+// waits also end when the next stream is about to open: it replays the message, and it opens only
+// when the deliveries of the last one are done.
 const FETCH_RETRY_DELAYS_MS = [2_000, 5_000, 15_000, 30_000];
 // A longer Retry-After of the server is waited for instead, up to this.
 const FETCH_RETRY_AFTER_MAX_MS = 60_000;
@@ -600,6 +602,8 @@ export async function consumeAgentEvents(
   receipts?: {
     track(delivery: Promise<boolean>, event: AgentEvent): void;
     flush?(): Promise<void>;
+    /** Of the stream that gives the event now: when it aborts, no fetch of that event waits any more. */
+    readonly streamEnd?: AbortSignal;
   },
 ): Promise<void> {
   const lanes = new Map<string, Promise<boolean>>();
@@ -607,13 +611,14 @@ export async function consumeAgentEvents(
 
   for await (const event of events) {
     const lane = eventDispatchLane(event);
+    const streamEnd = receipts?.streamEnd;
     emitTrace(options, "event_enqueued", event, lane);
     announceMailEvent(options, dispatched, event);
     const previous = lane ? lanes.get(lane) : undefined;
     const job = (previous || Promise.resolve())
       .then(async () => {
         emitTrace(options, "lane_job_started", event, lane);
-        const applied = await dispatchAgentEventWithRetry(options, dispatched, event, log);
+        const applied = await dispatchAgentEventWithRetry(options, dispatched, event, log, streamEnd);
         pruneDispatched(dispatched);
         emitTrace(options, "lane_job_completed", event, lane);
         return applied;
@@ -797,6 +802,7 @@ async function dispatchAgentEventWithRetry(
   dispatched: Set<string>,
   event: AgentEvent,
   log: (message: string) => void,
+  streamEnd?: AbortSignal,
 ): Promise<boolean> {
   let attempt = 0;
   let fetchAttempt = 0;
@@ -805,12 +811,18 @@ async function dispatchAgentEventWithRetry(
     try {
       return await applyAgentEvent(options, dispatched, event, log);
     } catch (error) {
-      const wait = error instanceof FetchFailedError && options.fetchRetry !== false && shouldRetryEvent(event) ? fetchRetryWait(error, fetchAttempt) : undefined;
+      throwIfAborted(options.signal);
+      const wait = error instanceof FetchFailedError && options.fetchRetry !== false && !streamEnd?.aborted && shouldRetryEvent(event) ? fetchRetryWait(error, fetchAttempt) : undefined;
       if (wait !== undefined) {
         fetchAttempt += 1;
         const id = typeof event.message_id === "string" && event.message_id ? ` ${event.message_id}` : "";
         log(`aweb: could not fetch ${event.type}${id} (${(error as Error).message}); fetching it again in ${Math.round(wait / 1000)} s (try ${fetchAttempt + 1} of ${FETCH_RETRY_DELAYS_MS.length + 1})`);
-        await abortableDelay(wait, options.signal);
+        const ends = [options.signal, streamEnd].filter((signal) => signal !== undefined);
+        try {
+          await abortableDelay(wait, AbortSignal.any(ends));
+        } catch (ended) {
+          throw options.signal?.aborted ? ended : error;
+        }
         continue;
       }
       if (!(error instanceof RetryableAwakeningError) || !shouldRetryEvent(event) || attempt >= LANE_RETRY_DELAYS_MS.length) throw error;

@@ -171,7 +171,11 @@ and the two sub-cases recover differently:
   answer, any 5xx, 408 or 429): the channel reads it again, in the same lane,
   after 2 s, 5 s, 15 s and 30 s, or after a longer `Retry-After`, up to 60 s,
   with one `aweb:` line for each wait. The later events of that lane wait
-  behind it, so they keep their order. The wait grows and the tries end, so an
+  behind it, so they keep their order: all mail is one lane, whoever sent it,
+  and each chat session is one. Controls and the other lanes do not wait. In a
+  host that keeps an event cursor (the Claude Code channel and the Pi
+  extension) the waits also end when the next stream is about to open, since
+  that stream replays the message. The wait grows and the tries end, so an
   outage makes no loop of requests: after the fifth read the message stays
   unread, and the next stream's snapshot of unread mail presents it (each
   stream is reopened within 4 minutes). Another 4xx is not read again. A chat
