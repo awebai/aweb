@@ -96,7 +96,8 @@ func (r *StrictFederationExternalResolver) FetchContactEvidence(ctx context.Cont
 
 // FetchContactEvidenceWithOrigin resolves a contact target via strict external
 // federation discovery and returns the authoritative registry origin when
-// discovery succeeds.
+// discovery succeeds. A target with no delivery origin is no error here, as in a
+// send: its evidence has an empty DeliveryOrigin.
 func (r *StrictFederationExternalResolver) FetchContactEvidenceWithOrigin(ctx context.Context, address string, generation int64, checkpoint *StrictFederationCheckpoint) (*StrictFederationExternalEvidence, string, error) {
 	return r.fetchEvidenceWithOrigin(ctx, address, generation, checkpoint, "recipient_identity_not_found", true, nil)
 }

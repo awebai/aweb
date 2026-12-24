@@ -282,7 +282,8 @@ is outbound address resolution policy only: explicit registry pins on
 namespace/team/address
 administrative operations always win and never consult DNS, while strict
 inbound federation authority retains its no-fallback rules above. First
-contact checks target address, DID, current key, and origin. Stored continuation
+contact checks target address, DID, current key, and origin; the client leaves a
+missing origin to its service. Stored continuation
 requires exact active conversation/session participants and target current-key
 compatibility. Local `did:key` continuation remains separate: it requires that
 exact learned participant route, and supplied address/origin fields may only
