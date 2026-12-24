@@ -54,6 +54,9 @@ type heldPersonService struct {
 	// person's organizations, and organizationsDown has it answer 503.
 	organizations     []map[string]any
 	organizationsDown bool
+	// memberships is the person's certificate of each team, by team ID, as
+	// the service answers the session's read of it.
+	memberships map[string]string
 }
 
 const heldApproveURL = "https://dashboard.example.test/machines/approve/7f3a"
@@ -186,6 +189,15 @@ func (h *heldPersonService) serve(w http.ResponseWriter, r *http.Request) {
 		h.approvals++
 		reply(http.StatusOK, map[string]any{"state": "issued", "response_b64url": base64.RawURLEncoding.EncodeToString(response)})
 	default:
+		if team, found := strings.CutPrefix(r.URL.Path, sessionPath+"/teams/"); found && r.Method == http.MethodGet && strings.HasSuffix(team, "/membership") {
+			certificate, member := h.memberships[strings.TrimSuffix(team, "/membership")]
+			if !member {
+				reply(http.StatusNotFound, map[string]any{"code": "not_a_member"})
+				return
+			}
+			reply(http.StatusOK, map[string]any{"certificate": certificate})
+			return
+		}
 		h.t.Errorf("unexpected request to the service %s %s", r.Method, r.URL.Path)
 		reply(http.StatusInternalServerError, nil)
 	}
