@@ -112,7 +112,9 @@ async def mail_server(shared_test_pool, monkeypatch):
             human_actor.did_key,
             human_actor.agent_id,
         )
-        custody = SimpleNamespace(payloads=[], wrong_conversation=False)
+        custody = SimpleNamespace(
+            payloads=[], wrong_conversation=False, sender_address=None
+        )
 
         async def signer(**kwargs):
             payload = dict(kwargs["payload"])
@@ -136,7 +138,7 @@ async def mail_server(shared_test_pool, monkeypatch):
                 sender_stable_id=pilot_actor.stable_id,
                 recipient_did=recipient["did_key"],
                 recipient_stable_id=recipient["did_aw"],
-                sender_address=payload["from"],
+                sender_address=custody.sender_address or payload["from"],
                 recipient_address=recipient.get("address") or "",
                 message_id=payload["message_id"],
                 conversation_id=payload["conversation_id"],
