@@ -16,10 +16,11 @@ import pytest_asyncio
 from nacl.signing import SigningKey
 
 from awid.controller_signing import ControllerDescriptor, parse_controller_request
-from awid.did import did_key_from_signing_key
+from awid.did import did_from_public_key, did_key_from_signing_key, generate_keypair
 from awid.registry import RegistryClient, RegistryError
 from awid_service.testing import REGISTRY_URL, running_registry
 from conftest import build_signed_headers
+from identity_support import register_identity
 from id_tree_support import DOMAIN, Tree, covering_headers, did_aw, did_key, seed
 
 ADDRESSES = f"/v1/namespaces/{DOMAIN}/addresses"
@@ -323,3 +324,40 @@ async def test_a_key_holder_reads_holders_through_the_typed_operation(registry):
     assert [
         (a["name"], a["did_aw"], a["identity_custody"]) for a in answer["addresses"]
     ] == [("Maria", identity, "hosted_custodial")]
+
+
+@pytest.mark.asyncio
+async def test_a_captured_reassign_cannot_move_the_address_elsewhere(tree):
+    held = await _register(tree, "alice", "alice")
+    assert held.status_code == 200, held.text
+    # The controller's own request, as anyone on its path sees it.
+    captured = build_signed_headers(
+        seed("root"),
+        did_key("root"),
+        domain=DOMAIN,
+        operation="reassign_address",
+        name="alice",
+    )
+    moved = await tree.client.post(
+        f"{ADDRESSES}/alice/reassign",
+        json={
+            "did_aw": did_aw("global_agent"),
+            "current_did_key": did_key("global_agent"),
+        },
+        headers=captured,
+    )
+    assert moved.status_code == 200, moved.text
+
+    # The same headers again, naming an identity the controller never named.
+    other_key, other_public_key = generate_keypair()
+    other_did_key = did_from_public_key(other_public_key)
+    other = await register_identity(tree.client, other_key, other_did_key)
+    replayed = await tree.client.post(
+        f"{ADDRESSES}/alice/reassign",
+        json={"did_aw": other["did_aw"], "current_did_key": other_did_key},
+        headers=captured,
+    )
+
+    resolved = await tree.client.get(f"{ADDRESSES}/alice")
+    assert resolved.json()["did_aw"] == did_aw("global_agent")
+    assert replayed.status_code == 401, replayed.text
