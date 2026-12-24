@@ -1,0 +1,1 @@
+- **Behaviour change:** a person's first connect to a team's server sets their `inbound_mode` to `team_and_contacts`: their teams and their contacts reach their address, and nobody else, until they open it. An agent's default stays `open`. A person who already has a row keeps the mode it has, and a later team takes the identity's mode, as before.

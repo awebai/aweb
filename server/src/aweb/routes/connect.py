@@ -44,7 +44,11 @@ from aweb.identity_binding import IdentityBinding, refresh_projection_binding
 from aweb.live_authority import LiveAuthority
 from aweb.removed_member_name import removed_name_holder, retire_removed_name_holder
 from aweb.identity_scope import normalize_identity_scope
-from aweb.inbound_modes import effective_inbound_mode
+from aweb.inbound_modes import (
+    INBOUND_MODE_OPEN,
+    INBOUND_MODE_TEAM_AND_CONTACTS,
+    effective_inbound_mode,
+)
 from aweb.service_errors import ServiceError, ValidationError
 from aweb.team_admission import admit_team
 from aweb.standing_admission import (
@@ -438,10 +442,15 @@ async def _ensure_agent(
             code="alias_active",
         )
 
-    inbound_mode = "open"
+    # A person's address takes mail from their teams and contacts until they
+    # open it; an agent's is open (docs/mail-and-chat.md, "Who can write to a
+    # person"). The mode is the identity's: a later team keeps the one it has.
+    inbound_mode = (
+        INBOUND_MODE_TEAM_AND_CONTACTS if human_verified_key else INBOUND_MODE_OPEN
+    )
     if str(did_aw or "").startswith("did:aw:"):
         inbound_mode = await effective_inbound_mode(
-            db, did_aw, for_share=True, default="open"
+            db, did_aw, for_share=True, default=inbound_mode
         )
     agent_id = planned_agent_id or uuid.uuid4()
     _recheck_id_standing(standing_credential)
