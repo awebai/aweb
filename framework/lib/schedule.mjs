@@ -47,6 +47,7 @@ import { childEnv, scopeAutomations } from "./automation-scope.mjs";
 import { ORG_FILE } from "./deployment-path.mjs";
 import { MACHINE_FILE, namesNoMachine } from "./org-machine.mjs";
 import { madeByAutomationFlag, parseMadeByAutomation, readAutomation } from "./made-by-automation.mjs";
+import { clientCommand } from "./framework-pair.mjs";
 export { SCHEDULE_API } from "./automation-api.mjs";
 export { childEnv, scopeAutomations } from "./automation-scope.mjs";
 
@@ -345,7 +346,7 @@ const shownScheduleId = (key) => key.replace("~", "/");
 function unreadableSlot(ws, key, dir = "") {
   if (!jobLockInfo(ws, key)?.unreadable) return null;
   const id = shownScheduleId(key);
-  return { said: `the slot ${lockDir(ws, key)} has no readable record`, remedy: `check oats schedule show ${id}${dir}; once its last run is not running, run oats schedule reconcile ${id} --clear${dir} to release the slot` };
+  return { said: `the slot ${lockDir(ws, key)} has no readable record`, remedy: `check ${clientCommand()} schedule show ${id}${dir}; once its last run is not running, run oats schedule reconcile ${id} --clear${dir} to release the slot` };
 }
 /** `oats doctor`'s problem for a slot whose schedule is not defined. */
 export const SCHEDULE_SLOT_ORPHANED = "schedule-slot-orphaned";
@@ -362,14 +363,14 @@ function orphanSlot(ws, key, dir = "", absent = "is not defined") {
   const record = jobLockInfo(ws, key);
   if (!record) return null;
   const id = shownScheduleId(key), release = `run oats schedule reconcile ${id} --clear${dir} to release the slot`;
-  const unnamed = `once no run of schedule ${id} is running (oats status lists the instances it started), ${release}`;
+  const unnamed = `once no run of schedule ${id} is running (${clientCommand()} status lists the instances it started), ${release}`;
   let found, remedy = unnamed;
   if (record.unreadable) found = "has no readable record";
   else {
     const due = typeof record.scheduledFor === "string" && ISO_INSTANT.test(record.scheduledFor) ? record.scheduledFor : "?";
     const home = typeof record.home === "string" && isAbsolute(record.home) && !/[\x00-\x1f\x7f]/.test(record.home) ? record.home : null;
     found = `holds the run due ${due} of ${home ? `the instance at ${home}` : "an instance its record does not name"}`;
-    if (home) remedy = `once oats status shows the instance at ${home} is not running, ${release}`;
+    if (home) remedy = `once ${clientCommand()} status shows the instance at ${home} is not running, ${release}`;
   }
   return { found, said: `the slot ${lockDir(ws, key)} of schedule ${id}, which ${absent}, ${found}`, remedy };
 }
@@ -410,7 +411,7 @@ function scheduleAbsence(key, { defs, snapshot }) {
   const hiding = (Array.isArray(snapshot.problems) ? snapshot.problems : []).find((p) => p && (p.kind === undefined || p.kind === "schedule")
     && (p.repoKey === memberKey || (file(p) === "" && !Object.hasOwn(members, p.repoKey))) && !listed(p));
   if (hiding) return { state: "member-problem", takenAt, member, path: file(hiding) === "" ? null : SHOWN_PATH.test(file(hiding)) ? file(hiding) : "a schedule file" };
-  return { state: "gone", takenAt, absent: `as of ${takenAt} is not in the workspace (run oats automations refresh if that is stale)` };
+  return { state: "gone", takenAt, absent: `as of ${takenAt} is not in the workspace (run ${clientCommand()} automations refresh if that is stale)` };
 }
 /** The attempt reconcile resolves for the job state `js`: its persisted attempt, or the unknown
  *  last run an earlier kernel kept in its place. */
@@ -424,7 +425,7 @@ function orphanState(key, js, absent, dir = "") {
   const id = shownScheduleId(key), attempt = attemptOf(js);
   const due = typeof attempt?.scheduledFor === "string" && ISO_INSTANT.test(attempt.scheduledFor) ? attempt.scheduledFor : "?";
   return { said: `schedule ${id}, which ${absent}, has retained state${attempt ? ` with a launch attempt for ${due} that has no recorded result` : ""}`,
-    remedy: `once no run of schedule ${id} is running (oats status lists the instances it started), run oats schedule reconcile ${id} --clear${dir} to clear its state` };
+    remedy: `once no run of schedule ${id} is running (${clientCommand()} status lists the instances it started), run oats schedule reconcile ${id} --clear${dir} to clear its state` };
 }
 const launchFailedRun = (js, attempt, kind, clear) => ({ scheduledFor: attempt.scheduledFor, startedAt: js.lastRun?.startedAt || attempt.startedAt, kind, launched: false, outcome: "launch-failed", error: clear ? "cleared by the operator after checking by hand" : "no instance found in the scope's roster for the unrecorded attempt" });
 /** Whether `key` names an entry directly among a scope's slots (lockDir), and nothing beyond them. */
@@ -483,7 +484,7 @@ export function validateDefinition(ws, def, { checkAgent = true, backendSource, 
       if (typeof def.agentsRoot !== "string" || !isAbsolute(def.agentsRoot) || !inside(ws, def.agentsRoot) || !known.includes(resolve(def.agentsRoot))) throw scheduleError("E_SCHEDULE_INVALID", `agentsRoot: must be one of this scope's agents roots (${known.join(", ") || "none"})`, { field: "agentsRoot" });
       out.agentsRoot = resolve(def.agentsRoot);
     }
-    if (def.repo !== undefined) { if (typeof def.repo !== "string" || !def.repo.trim() || def.repo.startsWith("-")) throw scheduleError("E_SCHEDULE_INVALID", "repo: the work repository path, as oats spawn --repo", { field: "repo" }); out.repo = def.repo; }
+    if (def.repo !== undefined) { if (typeof def.repo !== "string" || !def.repo.trim() || def.repo.startsWith("-")) throw scheduleError("E_SCHEDULE_INVALID", `repo: the work repository path, as ${clientCommand()} spawn --repo`, { field: "repo" }); out.repo = def.repo; }
     if (def.backend === "herdr") throw herdrBackendRefusal(backendSource ?? `${definitionsPath(ws)} sets jobs.${id}.backend`);
     // tmux, or a session provider of the soul's capabilities (lib/session-providers.mjs): a name here;
     // the run's spawn resolves it against the instance's modules (E_BACKEND_UNKNOWN, E_BACKEND_HARNESS).
@@ -694,7 +695,7 @@ export function findHomesInScope(ws, instance) {
 // --------------------------------------------------------------- runner
 
 function scheduleBlock(def, minute) {
-  return `\n\n## Scheduled run\n\nThis instance was launched by OATS schedule "${def.workspace?.qid ?? def.id}" for ${minute.toISOString()} (cron "${def.cron}" in ${def.tz}). It is disposable: finish the task above, bring your memory files up to date, and end with \`oats retire --self\`.\n`;
+  return `\n\n## Scheduled run\n\nThis instance was launched by OATS schedule "${def.workspace?.qid ?? def.id}" for ${minute.toISOString()} (cron "${def.cron}" in ${def.tz}). It is disposable: finish the task above, bring your memory files up to date, and end with \`${clientCommand()} retire --self\`.\n`;
 }
 /** The deployment a spawn job runs in (module contract §5, decision 7): the
  *  scope's oats-local.yaml. An unreadable one is reported (E_WORKSPACE_SCHEMA)
@@ -1081,7 +1082,7 @@ function observePrevious(ws, id, def, js, io, now, { mutate }) {
 function heldSlotReason(js, outcome) {
   if (outcome !== "stopped") return "still running";
   const { instance, home } = js.lastRun;
-  return `previous instance stopped: retire it (oats retire ${shellWord(instance || basename(home))}) or start it again (oats session start --home ${shellWord(home)})`;
+  return `previous instance stopped: retire it (${clientCommand()} retire ${shellWord(instance || basename(home))}) or start it again (oats session start --home ${shellWord(home)})`;
 }
 
 /** Evaluate every enabled job of `ws` for the current minute (or, with
@@ -1501,14 +1502,14 @@ export function unresolvedScheduleAttempts(dep, { now = new Date() } = {}) {
         message: `schedule ${id}${where}, which ${absence.absent}: ${counted}`, remedy: orphan.remedy });
       if (absence.state === "member-absent") problems.push({ code: SCHEDULE_SLOT_ORPHANED, severity: "warning", scope: ws, id,
         message: `schedule ${id}${where}, ${untold}: its member ${absence.member} is not in the workspace, or was not read, so whether the schedule is gone cannot be told; ${counted}`,
-        remedy: `check oats status for a run of schedule ${id}; once none is running, remove the slot by hand: rm -r -- ${shq(path)}` });
+        remedy: `check ${clientCommand()} status for a run of schedule ${id}; once none is running, remove the slot by hand: rm -r -- ${shq(path)}` });
       if (absence.state === "member-problem") problems.push({ code: SCHEDULE_SLOT_ORPHANED, severity: "warning", scope: ws, id,
         message: `schedule ${id}${where}, ${untold}: ${absence.path ? `member ${absence.member} has a schedule file that could not be read (${absence.path}), which could be this schedule` : `member ${absence.member} could not be listed`}, so whether it is gone cannot be told; ${counted}`,
-        remedy: `${absence.path ? `fix ${absence.path} in member ${absence.member}` : `make member ${absence.member} readable`} and run oats automations refresh; doctor then says whether schedule ${id} is gone` });
+        remedy: `${absence.path ? `fix ${absence.path} in member ${absence.member}` : `make member ${absence.member} readable`} and run ${clientCommand()} automations refresh; doctor then says whether schedule ${id} is gone` });
       // A workspace schedule this host does not run, or cannot tell it runs, is refused by reconcile
       // here: its slot is removed by hand once nothing of it runs.
       const placement = slot && key.includes("~") ? workspacePlacement(id, snapshot, local, localError) : {};
-      const byHand = `once oats status shows no run of schedule ${id} here, remove the slot by hand: rm -r -- ${shq(path)}`;
+      const byHand = `once ${clientCommand()} status shows no run of schedule ${id} here, remove the slot by hand: rm -r -- ${shq(path)}`;
       if (slot) problems.push({ code: SCHEDULE_SLOT_UNREADABLE, severity: "warning", scope: ws, id,
         message: placement.excluded ? `schedule ${id}${where}: its slot ${path} has no readable record, and the slot counts against maxConcurrent; this host does not run the schedule (${placement.excluded}), so reconcile here refuses it`
           : placement.unknown ? `schedule ${id}${where}: its slot ${path} has no readable record, and the slot counts against maxConcurrent; whether this host runs the schedule cannot be told offline (${placement.unknown})`
@@ -1634,7 +1635,7 @@ function projectHistory(js) {
  *  under its state key) plus the automations row (docs/desktop-cli-api.md "Automations"). A
  *  workspace schedule another host runs has no local facts: its definition and placement only. */
 export function describe(ws, qid, io, { defs, st, now = new Date(), ctx = null } = {}) {
-  if (typeof qid !== "string" || !qid) throw scheduleError("E_BAD_ARGS", `oats schedule show <id> (local/<id> or <member>/<id>)`);
+  if (typeof qid !== "string" || !qid) throw scheduleError("E_BAD_ARGS", `${clientCommand()} schedule show <id> (local/<id> or <member>/<id>)`);
   const { scope, name } = splitId(qid);
   if (scope !== "local" && (!/^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(scope) || !SCHEDULE_NAME_RE.test(name))) throw scheduleError("E_BAD_ARGS", `a workspace schedule id is <member>/<id> (got ${JSON.stringify(qid)})`);
   const entry = scope === "local" ? null : (ctx?.schedules || []).find((x) => x.id === `${scope}/${name}`);
@@ -1645,7 +1646,7 @@ export function describe(ws, qid, io, { defs, st, now = new Date(), ctx = null }
   defs ||= effectiveDefinitions(ws, ctx); st ||= readState(ws);
   const def = defs.jobs[id];
   if (!def) throw scheduleError("E_SCHEDULE_UNKNOWN", `no schedule ${JSON.stringify(qid)} in ${ws}`);
-  if (def.kind === "trigger") throw scheduleError("E_SCHEDULE_UNKNOWN", `${qid} is a trigger, not a schedule — use oats trigger show ${qid}`);
+  if (def.kind === "trigger") throw scheduleError("E_SCHEDULE_UNKNOWN", `${qid} is a trigger, not a schedule — use ${clientCommand()} trigger show ${qid}`);
   // Subject truth: the definition's own id must be the key it is stored under.
   if (def.id !== undefined && def.id !== id) throw scheduleError("E_SCHEDULE_IDENTITY", `schedule stored under ${JSON.stringify(id)} declares id ${JSON.stringify(def.id)}`, { key: id, declared: def.id });
   const js = st.jobs[id] || {};
@@ -1713,7 +1714,7 @@ export function listSchedules(ws, io, { now = new Date(), ctx = null } = {}) {
   const workspace = (ctx?.schedules || []).map((a) => row(a.id));
   // Triggers share the definitions file but not this listing: a pointer, so they are never invisible.
   const triggers = Object.values(defs.jobs).filter((d) => d?.kind === "trigger").length + (ctx?.triggers || []).length;
-  return { scope: ws, scheduleApi: 2, scheduleHistoryApi: SCHEDULE_HISTORY_API, integrity: scheduleIntegrity(ws), host: { name: ctx?.host?.name ?? null, ghUser: ctx?.ghUsers ? ctx.ghUsers() : {} }, schedules: [...local, ...workspace], triggers: { count: triggers, command: "oats trigger list" }, snapshot: ctx?.snapshot ? { takenAt: ctx.snapshot.takenAt, problems: (ctx.snapshot.problems || []).length } : null, scheduler: schedulerStatus(ws, io) };
+  return { scope: ws, scheduleApi: 2, scheduleHistoryApi: SCHEDULE_HISTORY_API, integrity: scheduleIntegrity(ws), host: { name: ctx?.host?.name ?? null, ghUser: ctx?.ghUsers ? ctx.ghUsers() : {} }, schedules: [...local, ...workspace], triggers: { count: triggers, command: `${clientCommand()} trigger list` }, snapshot: ctx?.snapshot ? { takenAt: ctx.snapshot.takenAt, problems: (ctx.snapshot.problems || []).length } : null, scheduler: schedulerStatus(ws, io) };
 }
 export function addSchedule(ws, spec, io) {
   const def = validateDefinition(ws, spec, { io });
