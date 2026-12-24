@@ -714,8 +714,9 @@ func (m *machineActs) startMembersAgent(ctx context.Context, act *awid.MachineAc
 		}
 	}
 	var started frameworkAnswer
+	spawned := existing == nil
 	switch {
-	case existing == nil:
+	case spawned:
 		// The request_id is the framework's idempotency key: a spawn
 		// interrupted before its answer is not made twice.
 		started = m.runFramework(ctx, "spawn", soul, "--name", name, "--harness", harness, "--team", label, "--idempotency-key", act.RequestID, "--owner-act", handed, "--json")
@@ -729,8 +730,12 @@ func (m *machineActs) startMembersAgent(ctx context.Context, act *awid.MachineAc
 	default:
 		started = m.runFramework(ctx, "start", name, "--json")
 	}
+	// What says the session runs: a spawn's answer says whether it launched
+	// what it made, and a start's, which is given only for a session it
+	// started, says when.
 	var result struct {
-		Launched bool `json:"launched"`
+		Launched  bool   `json:"launched"`
+		StartedAt string `json:"startedAt"`
 	}
 	// What a start that failed left: a home the framework kept is recorded
 	// as this start's, for the start of that name that clears it.
@@ -772,9 +777,9 @@ func (m *machineActs) startMembersAgent(ctx context.Context, act *awid.MachineAc
 		return awid.MachineActFailed, machineActStartLeftNothing
 	case started.Error != nil:
 		return failedBy(started.Error.Code)
-	case !started.OK || json.Unmarshal(started.Result, &result) != nil:
+	case !started.OK || json.Unmarshal(started.Result, &result) != nil || (!spawned && result.StartedAt == ""):
 		return awid.MachineActFailed, machineActUnanswered
-	case !result.Launched:
+	case spawned && !result.Launched:
 		return awid.MachineActFailed, machineActNotLaunched
 	}
 	return awid.MachineActStarted, ""
