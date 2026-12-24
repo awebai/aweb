@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"maps"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/awebai/aw/aweb/internal/grantapps"
@@ -26,6 +27,11 @@ func TestAnOlderClientReadsTheRecordsOfAHome(t *testing.T) {
 	} {
 		olderclient.CheckKeys(t, file, record)
 	}
+}
+
+// The request kept in a hosted admission record has its own list of members.
+func TestAnOlderClientReadsAKeptRequest(t *testing.T) {
+	olderclient.CheckMembers(t, "admissions/hosted/BINDING.json request", strings.Fields(hostedAcceptRequestMembers))
 }
 
 func TestAnOlderClientReadsAWakeRegistration(t *testing.T) {
