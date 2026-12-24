@@ -15,6 +15,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/awebai/aw/aweb/awconfig"
 	"github.com/awebai/aw/aweb/awid"
 	"github.com/awebai/aw/aweb/internal/orgcreate"
 	"github.com/awebai/aw/aweb/internal/registrysel"
@@ -87,50 +88,75 @@ func TestStatusNamesAnOrganizationMadeOnTheSite(t *testing.T) {
 	}
 }
 
-// madeOnSite is an organization the service made for the held person at the
-// real registry, as the site does: a namespace one label under the domain
-// the service issues under, whose controller authorises its own, with its
+// siteMember is the person an organization is made on the site for: their
+// ID and current key, the domain and registry the service issues under, and
+// the key of that domain's namespace.
+type siteMember struct {
+	id, key, issuer, pin string
+	namespaceKey         ed25519.PrivateKey
+	resolver             awid.TXTResolver
+}
+
+// heldMember is the person whose key h's service holds.
+func heldMember(h *heldPersonService) siteMember {
+	return siteMember{id: h.person.Person.StableID, key: h.person.Person.DIDKey, issuer: h.person.Domain,
+		pin: h.person.Person.RegistryURL, namespaceKey: h.person.NamespaceKey, resolver: h.resolver}
+}
+
+// madeOnSite is an organization the service made for a person at the real
+// registry, as the site does: a namespace one label under the domain the
+// service issues under, whose controller authorises its own, with its
 // admin team and its first team, each under a key the service keeps, and
 // the person's certificate of each, registered.
 type madeOnSite struct {
-	domain     string
-	registry   *awid.RegistryClient
-	pin        string
-	controller ed25519.PrivateKey
-	keys       map[string]ed25519.PrivateKey
+	domain       string
+	member       siteMember
+	registry     *awid.RegistryClient
+	pin          string
+	controller   ed25519.PrivateKey
+	keys         map[string]ed25519.PrivateKey
+	certificates map[string]string
 }
 
-func makeOnSite(t *testing.T, ctx context.Context, w foundedWorld, h *heldPersonService, slug string) madeOnSite {
+func makeOnSite(t *testing.T, ctx context.Context, w foundedWorld, member siteMember, slug string) madeOnSite {
 	t.Helper()
-	m := madeOnSite{domain: slug + "." + h.person.Domain, pin: h.person.Person.RegistryURL, keys: map[string]ed25519.PrivateKey{}}
-	m.registry = awid.NewAWIDRegistryClient(w.stack.RegistryHTTPClient(t), h.resolver)
+	m := madeOnSite{domain: slug + "." + member.issuer, member: member, pin: member.pin, keys: map[string]ed25519.PrivateKey{}, certificates: map[string]string{}}
+	m.registry = awid.NewAWIDRegistryClient(w.stack.RegistryHTTPClient(t), member.resolver)
 	if err := m.registry.Resolver.TrustRegistryOrigin(m.pin); err != nil {
 		t.Fatal(err)
 	}
 	controller := newKey(t)
 	m.controller = controller
-	registerHostedNamespace(t, w.stack, m.pin, m.domain, controller, h.person.NamespaceKey)
-	h.memberships = map[string]string{}
+	registerHostedNamespace(t, w.stack, m.pin, m.domain, controller, member.namespaceKey)
 	for _, team := range []string{"admin", orgcreate.MainTeam} {
 		m.keys[team] = newKey(t)
-		if _, err := standingregistry.CreateTeam(ctx, h.resolver, m.pin, m.domain, team, "", didOf(m.keys[team]), controller); err != nil {
+		if _, err := standingregistry.CreateTeam(ctx, member.resolver, m.pin, m.domain, team, "", didOf(m.keys[team]), controller); err != nil {
 			t.Fatalf("the service creates %s:%s: %v", team, m.domain, err)
 		}
-		certificate := m.certify(t, team, m.keys[team], h)
+		certificate := m.certify(t, team, m.keys[team])
 		if err := m.registry.RegisterCertificate(ctx, m.pin, m.domain, team, certificate, m.keys[team]); err != nil {
 			t.Fatalf("the service registers the person's certificate of %s: %v", team, err)
 		}
-		h.memberships[awid.BuildTeamID(m.domain, team)] = encodedCertificate(t, certificate)
+		m.certificates[awid.BuildTeamID(m.domain, team)] = encodedCertificate(t, certificate)
 	}
+	return m
+}
+
+// makeOnSiteHeld is makeOnSite for the person whose key h's service holds,
+// which then lists the organization and hands over their certificates.
+func makeOnSiteHeld(t *testing.T, ctx context.Context, w foundedWorld, h *heldPersonService, slug string) madeOnSite {
+	t.Helper()
+	m := makeOnSite(t, ctx, w, heldMember(h), slug)
+	h.memberships = m.certificates
 	h.organizations = []map[string]any{siteOrganization(h, slug)}
 	return m
 }
 
-// certify signs the held person's certificate of team with key.
-func (m madeOnSite) certify(t *testing.T, team string, key ed25519.PrivateKey, h *heldPersonService) *awid.TeamCertificate {
+// certify signs the person's certificate of team with key.
+func (m madeOnSite) certify(t *testing.T, team string, key ed25519.PrivateKey) *awid.TeamCertificate {
 	t.Helper()
 	certificate, err := awid.SignTeamCertificate(key, awid.TeamCertificateFields{
-		Team: awid.BuildTeamID(m.domain, team), MemberDIDKey: h.person.Person.DIDKey, MemberDIDAW: h.person.Person.StableID,
+		Team: awid.BuildTeamID(m.domain, team), MemberDIDKey: m.member.key, MemberDIDAW: m.member.id,
 		Alias: "bea", IdentityScope: "global",
 	})
 	if err != nil {
@@ -165,7 +191,7 @@ func TestOrgCreateGivesAnOrganizationMadeOnTheSiteItsDirectory(t *testing.T) {
 	t.Cleanup(func() { teamServiceResolver = previous })
 	h := &heldPersonService{t: t, person: w.person, resolver: teamServiceResolver}
 	signInHeld(t, ctx, h)
-	m := makeOnSite(t, ctx, w, h, "acme")
+	m := makeOnSiteHeld(t, ctx, w, h, "acme")
 	main, admin := awid.BuildTeamID(m.domain, orgcreate.MainTeam), awid.BuildTeamID(m.domain, "admin")
 	create := func(directory string) (int, string) {
 		t.Helper()
@@ -192,7 +218,7 @@ func TestOrgCreateGivesAnOrganizationMadeOnTheSiteItsDirectory(t *testing.T) {
 	}
 	// It hands over one the registry does not hold, under a key that is
 	// not the team's.
-	h.memberships[main] = encodedCertificate(t, m.certify(t, orgcreate.MainTeam, newKey(t), h))
+	h.memberships[main] = encodedCertificate(t, m.certify(t, orgcreate.MainTeam, newKey(t)))
 	if exit, said := create(refused); exit == 0 || settings(refused) != "" {
 		t.Fatalf("a certificate the registry does not hold: exit %d, settings %q\n%s", exit, settings(refused), said)
 	}
@@ -250,7 +276,7 @@ func TestAHeldPersonStartsAnAgentThroughTheirService(t *testing.T) {
 	resolver := w.stack.TXTResolver()
 	h := &heldPersonService{t: t, person: w.person, resolver: resolver}
 	selection := signInHeld(t, ctx, h)
-	m := makeOnSite(t, ctx, w, h, "acme")
+	m := makeOnSiteHeld(t, ctx, w, h, "acme")
 	mainID := awid.BuildTeamID(m.domain, orgcreate.MainTeam)
 	person := func() *personSelection { return noKeychain(t, selection.ID, selection.Domain, &bytes.Buffer{}) }
 	coded := func(err error) string {
@@ -413,5 +439,84 @@ func TestAHeldPersonStartsAnAgentThroughTheirService(t *testing.T) {
 	}
 	if raw, err := os.ReadFile(out); err != nil || strings.TrimSpace(string(raw)) != h.mintToken {
 		t.Fatalf("the invitation file holds another token (%v)", err)
+	}
+}
+
+// A person whose key is on this computer, in an organization they did not
+// make here (an admin added them on the site), gives it its directory the
+// same way. Their certificate of each team is the one the registry gives
+// their own key, and it is kept in their record on this computer, so that
+// they act in the team as after a creation (person-model build plan, C5).
+func TestOrgCreateGivesAPersonWithTheirOwnKeyTheirOrganizationsDirectory(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Minute)
+	defer cancel()
+	w := newFoundedWorld(t, ctx)
+	previous := teamServiceResolver
+	teamServiceResolver = w.stack.TXTResolver()
+	t.Cleanup(func() { teamServiceResolver = previous })
+	issuer, o := newHostedIssuer(t, w)
+	selection := signInAtHostedIssuer(t, ctx, w, o)
+	record, err := awconfig.LoadHumanRecord(selection.Domain, selection.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := makeOnSite(t, ctx, w, siteMember{id: selection.ID, key: record.DIDKey, issuer: selection.Domain, pin: w.pin,
+		namespaceKey: w.person.NamespaceKey, resolver: teamServiceResolver}, "acme")
+	main, admin := awid.BuildTeamID(m.domain, orgcreate.MainTeam), awid.BuildTeamID(m.domain, "admin")
+	listed := map[string]any{"domain": m.domain, "registry_origin": w.pin, "person_id": selection.ID,
+		"custody": "self", "admin_team_id": admin, "teams": []any{admin, main}}
+	create := func(directory string) (int, string) {
+		t.Helper()
+		t.Chdir(directory)
+		var stdout, stderr bytes.Buffer
+		exit := runCLI([]string{"org", "create", "acme"}, &stdout, &stderr)
+		return exit, stdout.String() + stderr.String()
+	}
+
+	// Listed for a person whose key the service holds, it is not theirs.
+	held := map[string]any{}
+	for k, v := range listed {
+		held[k] = v
+	}
+	held["custody"] = "service"
+	issuer.organizations = []map[string]any{held}
+	refused := canonicalDir(t)
+	if exit, said := create(refused); exit == 0 || !strings.Contains(said, "another person or custody") {
+		t.Fatalf("an organization listed in another custody: exit %d\n%s", exit, said)
+	}
+	if _, err := os.Stat(filepath.Join(refused, "aweb-org.yaml")); !os.IsNotExist(err) {
+		t.Fatalf("the refused directory's settings: %v", err)
+	}
+
+	issuer.organizations = []map[string]any{listed}
+	directory := canonicalDir(t)
+	exit, said := create(directory)
+	if exit != 0 || !strings.HasPrefix(said, "acme is ready, at "+m.domain+". Its settings are in aweb-org.yaml, in this directory.\n") {
+		t.Fatalf("aweb org create acme: exit %d\n%s", exit, said)
+	}
+	if got, err := os.ReadFile(filepath.Join(directory, "aweb-org.yaml")); err != nil || string(got) != string(orgcreate.Definition("acme", m.domain, true)) {
+		t.Fatalf("the directory's settings: %v\n%s", err, got)
+	}
+	// Their record holds the certificate of each team that the service
+	// registered, and it exports as current: what `aweb spawn` reads.
+	for _, team := range []string{"admin", orgcreate.MainTeam} {
+		teamID := awid.BuildTeamID(m.domain, team)
+		registered, err := awid.DecodeTeamCertificateHeader(m.certificates[teamID])
+		if err != nil {
+			t.Fatal(err)
+		}
+		p := noKeychain(t, "", "", &bytes.Buffer{})
+		kept, person, err := selectedExport(ctx, p, m.domain, team, "")
+		if err != nil || person == nil || person.ID != selection.ID || !person.HostedTeam || kept != registered.CertificateID {
+			t.Fatalf("their certificate of %s on this computer: %q, want %q; %+v, %v", team, kept, registered.CertificateID, person, err)
+		}
+		out, err := executeTeamExportCert(ctx, p, m.domain, team, kept, "", filepath.Join(canonicalDir(t), "membership.json"), teamServiceResolver, exportWrite)
+		if err != nil || out.Status != "exported" || out.TeamID != teamID || out.CertificateID != registered.CertificateID {
+			t.Fatalf("their export of %s: %+v, %v", team, out, err)
+		}
+	}
+	// The same command again changes nothing.
+	if exit, again := create(directory); exit != 0 || again != said {
+		t.Fatalf("aweb org create acme again: exit %d\n%s", exit, again)
 	}
 }
