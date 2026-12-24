@@ -58,6 +58,10 @@ type IDStatusShare struct {
 	// earlier refresh, and has no cached fallback. What it reads is kept
 	// for the ordinary reads of the share.
 	Live bool
+	// Dir, when set, is a private directory of the machine's identity home
+	// in which the share's entries are also kept, for the machine's other
+	// processes that name it (id_status_file.go).
+	Dir string
 }
 
 // idStatusStore is one cache: entries and the refreshes under way, by key.
@@ -217,8 +221,10 @@ func (c *IDStatusClient) evidence(ctx context.Context, request map[string]any) (
 	live := c.Share != nil && c.Share.Live
 	for n := 0; ; n++ {
 		readAt := c.now()
-		if cached := c.cachedEntry(key, readAt); cached != nil && !live {
-			return idStatusEvidence(cached, readAt-cached.fetchedAt), nil
+		if !live {
+			if cached := c.cachedEntry(key, readAt); cached != nil {
+				return idStatusEvidence(cached, readAt-cached.fetchedAt), nil
+			}
 		}
 		attempt := c.attempt(key, request, live)
 		select {
@@ -240,17 +246,33 @@ func (c *IDStatusClient) evidence(ctx context.Context, request map[string]any) (
 // cachedEntry returns the stored entry while it is fresh. An entry stamped
 // ahead of the clock has no known age, so it is never fresh.
 func (c *IDStatusClient) cachedEntry(key string, now int64) *idStatusEntry {
+	fresh := func(entry *idStatusEntry) bool {
+		return entry != nil && now >= entry.fetchedAt && now-entry.fetchedAt <= idStatusFreshSeconds
+	}
 	store := c.store()
 	store.mu.Lock()
-	defer store.mu.Unlock()
 	entry := store.entries[key]
-	if entry == nil {
-		return nil
-	}
-	if now < entry.fetchedAt || now-entry.fetchedAt > idStatusFreshSeconds {
+	if entry != nil && !fresh(entry) {
 		delete(store.entries, key)
+		entry = nil
+	}
+	store.mu.Unlock()
+	if entry != nil || c.Share == nil || c.Share.Dir == "" {
+		return entry
+	}
+	// What another process of the machine read.
+	if entry = c.Share.fileEntry(key); !fresh(entry) {
 		return nil
 	}
+	store.mu.Lock()
+	defer store.mu.Unlock()
+	if kept := store.entries[key]; kept != nil && kept.fetchedAt >= entry.fetchedAt {
+		return kept
+	}
+	if store.entries == nil {
+		store.entries = map[string]*idStatusEntry{}
+	}
+	store.entries[key] = entry
 	return entry
 }
 
@@ -296,6 +318,17 @@ func (c *IDStatusClient) refresh(key, domain string, request map[string]any, a *
 	if err == nil {
 		status, err = c.FetchIDCertificateStatus(ctx, domain, request)
 	}
+	var entry *idStatusEntry
+	if err == nil {
+		entry = &idStatusEntry{
+			fetchedAt: started,
+			status:    status,
+			authority: map[string]any{"domain": domain, "dns_name": authority.DNSName, "inherited": authority.Inherited, "controller_key": authority.ControllerDID},
+		}
+		if c.Share != nil && c.Share.Dir != "" {
+			c.Share.keepFile(key, entry)
+		}
+	}
 	store := c.store()
 	store.mu.Lock()
 	defer func() {
@@ -309,11 +342,6 @@ func (c *IDStatusClient) refresh(key, domain string, request map[string]any, a *
 	case errors.Is(err, ErrMalformedIDStatus):
 		delete(store.entries, key)
 	case err == nil:
-		entry := &idStatusEntry{
-			fetchedAt: started,
-			status:    status,
-			authority: map[string]any{"domain": domain, "dns_name": authority.DNSName, "inherited": authority.Inherited, "controller_key": authority.ControllerDID},
-		}
 		if store.entries == nil {
 			store.entries = map[string]*idStatusEntry{}
 		}
