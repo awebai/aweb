@@ -1474,23 +1474,35 @@ an agent.
 
 `aweb mail sync --json --team T --human DID --human-domain D [--since CURSOR] [--keepalive]`
 runs one program stream for the retained signed-in person and their connected
-team. It uses the passive participant mail-change watch above and its verified
-reads. Custody reopens for signatures, and the process refuses a change of
+team. Mail comes from the event stream (`aweb events stream`) and the
+process's own verified reads. The passive participant mail-change watch above
+brings only what no event says: an agent's resolve and reopen of a thread, and
+its quiet lines ("Thread lines"). Custody reopens for signatures, and the process refuses a change of
 person, membership, or service. It acknowledges no mail.
 
 Stdout is JSON lines. A `ready` line names the team and format version `v: 1`.
 A `mail` line carries a verified conversation message under `mail`, without
 signed payload, signature, or encrypted envelope. Apply each row by
-`message_id` so replay is safe. When the message's signed payload carries a
-typed thread line that is a line and that its body says ("Thread lines"), the
-`mail` line carries it beside `mail` as `thread_line`, with the same JSON as
-the signed field, e.g. `{"type":"mail","mail":{…},"thread_line":{"key":"state",
-"value":"read","answers":"…"}}`; live and in a history read alike (a start
-without `--since`, or after a reset); a catch-up prints no mail lines. It is absent for
-a message without the field, whose line, if any, a program reads from the body
-as before, so a signed line and a body line never look the same. The `mail`
-keeps its sender as on any other line: whether a line counts is the reader's
-rule ("The reader's rule"), checked on that sender. A `withheld` line names a message that cannot
+`message_id` so replay is safe. A `mail` line has the key `thread_line` in one
+of three forms, live and in a history read alike, so that a program follows
+the reader's rule ("The reader's rule") without splitting a body that is no
+line:
+
+- An object, e.g. `{"type":"mail","mail":{…},"thread_line":{"key":"state",
+  "value":"read","answers":"…"}}`: the message's signed payload carries a
+  typed thread line that this client knows ("Thread lines"), and its body
+  says the same. It has the same JSON as the signed field. The program reads
+  the line there.
+- `null`: the message has the signed field, but its body says something else,
+  or the field is a line that this client does not know. It is ordinary mail:
+  the program reads no line from its body, whatever the body says.
+- No key: the message has no such field (an older client sent it, or it is
+  end-to-end encrypted). Its line, if any, is the one that its body says, and
+  the program reads it there, as before.
+
+A `withheld` line never has the key. The `mail` keeps its sender as on any
+other line: the object says what the sender signed, not that the line counts.
+Whether a line counts is the reader's rule, checked on that sender. A `withheld` line names a message that cannot
 be verified or read, by `message_id`, `conversation_id` and the service's
 `created_at`, with no content.
 Its `code` says why: a decryption error (`encryption_key_missing`, which
@@ -1520,8 +1532,28 @@ one. A list of threads that cannot be read is an `error` line with code
 A `synced` line carries a cursor after the
 preceding mail rows have been written to the program. Store it with those
 rows, then pass it as `--since` to resume for the same person, issuer, team
-and service. A reset starts one authorized history read and can safely
-repeat if interrupted.
+and service.
+
+`{"type":"replay"}` comes first, before the first line of a catch-up, when
+the process reads again what the program may already have:
+
+- a start with no `--since`, or with one that is not a cursor of this command
+  for this person, team and service: every thread follows, whole;
+- a start with a cursor that holds nothing (a `synced` line gives one when
+  there was no mail yet): every thread follows, whole;
+- a start with the cursor of a client of before the quiet lines ("Thread
+  lines"): each thread that has one follows, whole;
+- in a process that runs, when the passive watch skipped changes after its
+  own cursor (the service keeps them for 7 days): what is newer than the last
+  `synced` cursor follows, and the quiet lines since then.
+
+What follows, up to the next `synced` line, can be mail that the program has,
+and mail that it never had (after a reset the program may have missed some).
+So the program takes each `mail` and `withheld` line by its `message_id`, as
+always: one it has replaces the row, and one it lacks is added. It never
+removes a mail or a thread because a replay or a catch-up did not print it. A
+replay whose read fails goes on with the next catch-up, and no `synced` line
+comes before its own.
 
 With `--keepalive`, the process prints `{"type":"keepalive"}` when it hears
 the server (a change, or the stream's heartbeat) and has printed no line for
@@ -1538,8 +1570,8 @@ catch-up now.
 {"op":"sync"}
 ```
 
-The change watch already brings every mail, so a catch-up reads only the
-list of threads again, with the same checks of the selected person,
+A catch-up reads the list of threads again, and the mail newer than the last
+`synced` cursor, with the same checks of the selected person,
 membership and service as a send. It prints a `thread` line for each thread
 whose row changed, then repeats the last `synced` line. Before the first
 `synced` line it repeats none; a list that cannot be read is an `error` line
@@ -1563,6 +1595,22 @@ conversation the mail is in. Another mail under the ID is an `error` with code
 Stable-ID recipients use the verified sending-team binding from direct mail
 send. The process sends plaintext and refuses continuations where plaintext
 mode cannot be established. Stdin EOF and SIGTERM end the process.
+
+When the service refuses the passive watch for good (it answers 401, 403 or
+404, or closes it for the person's authority), the process prints one `error`
+line with code `notices_stopped` and no `id`, and goes on. The line has
+`status`, the HTTP status, when the service refused to open the watch, or
+`reason`, the word of its close (such as `team_membership_not_current`):
+
+```json
+{"type":"error","code":"notices_stopped","status":403,"message":"..."}
+```
+
+No mail is lost while notices are stopped. Every mail still comes as its
+`mail` or `withheld` line, from the event stream and the catch-ups, and the
+`synced` cursor moves as before. An agent's resolve, reopen and quiet lines
+now come only with a catch-up, which reads the whole list of threads for
+them.
 
 ## Chat: decisions that block someone now
 
