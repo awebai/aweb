@@ -2,7 +2,6 @@ package main
 
 import (
 	"bytes"
-	"crypto/ed25519"
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
@@ -110,8 +109,12 @@ func writeGrantSeatFromFile(from, out string) (grantSeatOutput, error) {
 		return grantSeatOutput{}, usage("aweb_url %q is not a canonical service base", file.AwebURL)
 	}
 	seed, err := base64.RawStdEncoding.DecodeString(file.SessionKey)
-	if err != nil || len(seed) != ed25519.SeedSize {
+	if err != nil {
 		return grantSeatOutput{}, usage("session_key is not an Ed25519 seed in standard base64 without padding")
+	}
+	key, err := awid.SigningKeyFromSeed(seed)
+	if err != nil {
+		return grantSeatOutput{}, usage("session_key: %v", err)
 	}
 	socket := ""
 	if strings.TrimSpace(file.CustodySocket) != "" {
@@ -139,7 +142,7 @@ func writeGrantSeatFromFile(from, out string) (grantSeatOutput, error) {
 	}
 	state.Custody.SocketPath = socket
 	service := standinghome.Service{Base: base, Audience: audience, Registry: file.RegistryURL, IdentityRegistry: file.IdentityRegistryURL, Team: file.TeamID}
-	if err := writeGrantSeat(out, ed25519.NewKeyFromSeed(seed), service, state); err != nil {
+	if err := writeGrantSeat(out, key, service, state); err != nil {
 		return grantSeatOutput{}, err
 	}
 	// The seat must read back as this client reads every seat, or it is not one.
