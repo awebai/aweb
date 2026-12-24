@@ -163,7 +163,7 @@ func (h *heldPersonService) serve(w http.ResponseWriter, r *http.Request) {
 		}
 		_ = json.Unmarshal(raw, &body)
 		h.scopes = body.Scopes
-		reply(http.StatusAccepted, map[string]any{"attempt_id": hostedIssuerAttempt, "expires_at": time.Now().Add(time.Minute).UTC().Format(time.RFC3339), "code_digits": 8, "issuer_domain": h.person.Domain})
+		reply(http.StatusAccepted, map[string]any{"attempt_id": hostedIssuerAttempt, "expires_at": time.Now().Add(time.Minute).UTC().Format(time.RFC3339), "code_digits": 8, "issuer_domain": h.person.Domain, "permissions": []string{"This code lets the computer that asked add your agents to your teams."}})
 	case "POST /api/v1/cli/sign-in/complete", "GET " + sessionPath:
 		reply(http.StatusOK, map[string]any{
 			"session": map[string]any{"session_id": hostedIssuerSession, "account_id": hostedIssuerAccount, "scopes": h.scopes, "audience": h.origin, "expires_at": later, "idle_expires_at": later},

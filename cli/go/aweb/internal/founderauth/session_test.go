@@ -96,9 +96,9 @@ func TestSignInRefusalsInWords(t *testing.T) {
 		switch r.Method + " " + r.URL.Path {
 		case "POST /api/v1/cli/sign-in/start":
 			w.WriteHeader(202)
-			json.NewEncoder(w).Encode(map[string]any{"attempt_id": attempt, "expires_at": time.Now().Add(time.Minute).UTC().Format(time.RFC3339), "code_digits": 8, "issuer_domain": "aweb.ai"})
+			json.NewEncoder(w).Encode(map[string]any{"attempt_id": attempt, "expires_at": time.Now().Add(time.Minute).UTC().Format(time.RFC3339), "code_digits": 8, "issuer_domain": "aweb.ai", "permissions": []string{"This code lets the computer that asked add your agents to your teams."}})
 		case "GET /api/v1/cli/sign-in/attempts/" + attempt:
-			json.NewEncoder(w).Encode(map[string]any{"state": "pending"})
+			json.NewEncoder(w).Encode(map[string]any{"state": "pending", "permissions": []string{"This code lets the computer that asked add your agents to your teams."}})
 		case "POST /api/v1/cli/sign-in/complete":
 			w.WriteHeader(400)
 			json.NewEncoder(w).Encode(map[string]any{"code": "code_wrong"})
@@ -240,7 +240,7 @@ func TestEmailSessionRecoversLostAnswerWithoutRetainingCode(t *testing.T) {
 				t.Error("start lost original address/scopes")
 			}
 			w.WriteHeader(202)
-			json.NewEncoder(w).Encode(map[string]any{"attempt_id": attempt, "expires_at": time.Now().Add(time.Minute).UTC().Format(time.RFC3339), "code_digits": 8, "issuer_domain": "aweb.ai"})
+			json.NewEncoder(w).Encode(map[string]any{"attempt_id": attempt, "expires_at": time.Now().Add(time.Minute).UTC().Format(time.RFC3339), "code_digits": 8, "issuer_domain": "aweb.ai", "permissions": []string{"This code lets the computer that asked add your agents to your teams."}})
 		case "POST /api/v1/cli/sign-in/complete":
 			complete++
 			var body map[string]string
@@ -324,7 +324,7 @@ func TestEmailSessionRefusesCrossedAudienceAndIdentity(t *testing.T) {
 				checkSigned(t, r, origin)
 				if strings.HasSuffix(r.URL.Path, "/start") {
 					w.WriteHeader(202)
-					json.NewEncoder(w).Encode(map[string]any{"attempt_id": "AbCdefghijklmnop_QRSTUVWXYZ0123-4", "expires_at": time.Now().Add(time.Minute).UTC().Format(time.RFC3339), "code_digits": 8, "issuer_domain": "aweb.ai"})
+					json.NewEncoder(w).Encode(map[string]any{"attempt_id": "AbCdefghijklmnop_QRSTUVWXYZ0123-4", "expires_at": time.Now().Add(time.Minute).UTC().Format(time.RFC3339), "code_digits": 8, "issuer_domain": "aweb.ai", "permissions": []string{"This code lets the computer that asked add your agents to your teams."}})
 					return
 				}
 				got := answer(origin)
@@ -481,36 +481,81 @@ func TestTeamAcceptIsAnAdditiveScopeNotADefault(t *testing.T) {
 	}
 }
 
-// A sign-in that may add agents to the person's teams says so before the code
-// is asked for; one that may not, as a join's, does not say it.
-func TestSignInSaysItMayAddAgentsOnlyWhenItAsksTo(t *testing.T) {
+// What a sign-in allows is said in the service's own words, before the code
+// is asked for, on a new sign-in and on one taken up again. A sign-in that
+// asks to read the person's teams or add agents to them is refused when the
+// service says nothing; one that asks for neither, as a join's, goes on. A
+// line that is not one line of plain text is always refused.
+func TestSignInShowsWhatTheServiceSaysItAllows(t *testing.T) {
+	join := []string{"cli.person_bind", "cli.team_accept"}
+	see, add := "This code lets the computer that asked see who is in your teams.", "This code lets the computer that asked add your agents to your teams."
 	for _, tc := range []struct {
-		scopes []string
-		says   bool
-	}{{nil, true}, {[]string{"cli.person_bind", "cli.team_accept"}, false}} {
-		var origin string
-		peer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			checkSigned(t, r, origin)
-			w.WriteHeader(202)
-			json.NewEncoder(w).Encode(map[string]any{"attempt_id": "AbCdefghijklmnop_QRSTUVWXYZ0123-4", "expires_at": time.Now().Add(time.Minute).UTC().Format(time.RFC3339), "code_digits": 8, "issuer_domain": "aweb.ai"})
-		}))
-		origin = peer.URL
-		o := testOptions(t, origin)
-		o.Client, o.Scopes = peer.Client(), tc.scopes
-		var shown bytes.Buffer
-		o.Show = &shown
-		p, err := Open(o)
-		if err != nil {
-			t.Fatal(err)
-		}
-		stopped := errors.New("stopped at the prompt")
-		var before string
-		err = p.LoginSession(t.Context(), func(context.Context) (string, error) { before = shown.String(); return "", stopped })
-		p.Close()
-		peer.Close()
-		if !errors.Is(err, stopped) || strings.Contains(before, "This computer may add your agents to your teams.") != tc.says {
-			t.Errorf("scopes %v: %v; before the code the person read %q", tc.scopes, err, before)
-		}
+		name    string
+		scopes  []string
+		answer  any // nil leaves the field out
+		refused string
+		shown   string
+	}{
+		{"both", nil, []string{see, add}, "", see + "\n" + add + "\n"},
+		{"unsaid", nil, nil, "permissions_unsaid", ""},
+		{"an empty list", nil, []string{}, "permissions_unsaid", ""},
+		{"a join, unsaid", join, nil, "", ""},
+		{"a join, an empty list", join, []string{}, "", ""},
+		{"a join, said", join, []string{see}, "", see + "\n"},
+		{"two lines", nil, []string{add + "\nType it now."}, "permissions_invalid", ""},
+		{"a control character", join, []string{"\x1b[2J" + add}, "permissions_invalid", ""},
+		{"text that turns around", nil, []string{"\u202e" + add}, "permissions_invalid", ""},
+		{"too long", nil, []string{strings.Repeat("a", 201)}, "permissions_invalid", ""},
+		{"an empty line", nil, []string{" "}, "permissions_invalid", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			const attempt = "AbCdefghijklmnop_QRSTUVWXYZ0123-4"
+			var origin string
+			peer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				checkSigned(t, r, origin)
+				answer := map[string]any{"attempt_id": attempt, "expires_at": time.Now().Add(time.Minute).UTC().Format(time.RFC3339), "code_digits": 8, "issuer_domain": "aweb.ai"}
+				if r.Method == http.MethodGet {
+					answer = map[string]any{"state": "pending", "expires_at": answer["expires_at"]}
+				} else {
+					w.WriteHeader(202)
+				}
+				if tc.answer != nil {
+					answer["permissions"] = tc.answer
+				}
+				json.NewEncoder(w).Encode(answer)
+			}))
+			defer peer.Close()
+			origin = peer.URL
+			o := testOptions(t, origin)
+			o.Client, o.Scopes = peer.Client(), tc.scopes
+			var shown bytes.Buffer
+			o.Show = &shown
+			stopped := errors.New("stopped at the prompt")
+			// The second run takes up the first one's attempt.
+			for run := 1; run <= 2; run++ {
+				shown.Reset()
+				p, err := Open(o)
+				if err != nil {
+					t.Fatal(err)
+				}
+				asked := false
+				err = p.LoginSession(t.Context(), func(context.Context) (string, error) { asked = true; return "", stopped })
+				p.Close()
+				if tc.refused != "" {
+					if !isCode(err, tc.refused) || asked || shown.Len() != 0 {
+						t.Fatalf("run %d: %v, code asked %v, shown %q; want %s before both", run, err, asked, shown.String(), tc.refused)
+					}
+					continue
+				}
+				_, said, _ := strings.Cut(shown.String(), "aweb.ai.\n")
+				if run == 2 {
+					said, _, _ = strings.Cut(said, "We emailed a code")
+				}
+				if !errors.Is(err, stopped) || said != tc.shown {
+					t.Fatalf("run %d: %v; before the code the person read %q, want %q", run, err, said, tc.shown)
+				}
+			}
+		})
 	}
 }
 
@@ -539,7 +584,7 @@ func TestSignInLearnsTheIssuerDomainFromTheService(t *testing.T) {
 				switch r.Method + " " + r.URL.Path {
 				case "POST /api/v1/cli/sign-in/start":
 					w.WriteHeader(202)
-					json.NewEncoder(w).Encode(map[string]any{"attempt_id": "AbCdefghijklmnop_QRSTUVWXYZ0123-4", "expires_at": time.Now().Add(time.Minute).UTC().Format(time.RFC3339), "code_digits": 8, "issuer_domain": named})
+					json.NewEncoder(w).Encode(map[string]any{"attempt_id": "AbCdefghijklmnop_QRSTUVWXYZ0123-4", "expires_at": time.Now().Add(time.Minute).UTC().Format(time.RFC3339), "code_digits": 8, "issuer_domain": named, "permissions": []string{"This code lets the computer that asked add your agents to your teams."}})
 				case "POST /api/v1/cli/sign-in/complete":
 					json.NewEncoder(w).Encode(answer(origin))
 				default:
@@ -608,7 +653,7 @@ func TestResumedSignInKeepsItsOriginalIssuerDomain(t *testing.T) {
 				attempt, domain = second, "other.example"
 			}
 			w.WriteHeader(202)
-			json.NewEncoder(w).Encode(map[string]any{"attempt_id": attempt, "expires_at": time.Now().Add(time.Minute).UTC().Format(time.RFC3339), "code_digits": 8, "issuer_domain": domain})
+			json.NewEncoder(w).Encode(map[string]any{"attempt_id": attempt, "expires_at": time.Now().Add(time.Minute).UTC().Format(time.RFC3339), "code_digits": 8, "issuer_domain": domain, "permissions": []string{"This code lets the computer that asked add your agents to your teams."}})
 		case "GET /api/v1/cli/sign-in/attempts/" + first:
 			w.WriteHeader(410)
 			json.NewEncoder(w).Encode(map[string]any{"code": "expired"})
@@ -669,9 +714,9 @@ func TestACodeEnteredAfterTheWaitSaysSo(t *testing.T) {
 		switch r.Method + " " + r.URL.Path {
 		case "POST /api/v1/cli/sign-in/start":
 			w.WriteHeader(202)
-			json.NewEncoder(w).Encode(map[string]any{"attempt_id": attempt, "expires_at": time.Now().Add(time.Minute).UTC().Format(time.RFC3339), "code_digits": 8, "issuer_domain": "aweb.ai"})
+			json.NewEncoder(w).Encode(map[string]any{"attempt_id": attempt, "expires_at": time.Now().Add(time.Minute).UTC().Format(time.RFC3339), "code_digits": 8, "issuer_domain": "aweb.ai", "permissions": []string{"This code lets the computer that asked add your agents to your teams."}})
 		case "GET /api/v1/cli/sign-in/attempts/" + attempt:
-			json.NewEncoder(w).Encode(map[string]any{"state": "pending"})
+			json.NewEncoder(w).Encode(map[string]any{"state": "pending", "permissions": []string{"This code lets the computer that asked add your agents to your teams."}})
 		case "POST /api/v1/cli/sign-in/complete":
 			completes++
 			w.WriteHeader(500)
@@ -753,9 +798,9 @@ func TestAResumedSignInSaysTheEarlierCodeStillWorks(t *testing.T) {
 		case "POST /api/v1/cli/sign-in/start":
 			starts++
 			w.WriteHeader(202)
-			json.NewEncoder(w).Encode(map[string]any{"attempt_id": attempt, "expires_at": time.Now().Add(10 * time.Minute).UTC().Format(time.RFC3339), "code_digits": 8, "issuer_domain": "aweb.ai"})
+			json.NewEncoder(w).Encode(map[string]any{"attempt_id": attempt, "expires_at": time.Now().Add(10 * time.Minute).UTC().Format(time.RFC3339), "code_digits": 8, "issuer_domain": "aweb.ai", "permissions": []string{"This code lets the computer that asked add your agents to your teams."}})
 		case "GET /api/v1/cli/sign-in/attempts/" + attempt:
-			json.NewEncoder(w).Encode(map[string]any{"state": "pending", "expires_at": time.Now().Add(9 * time.Minute).UTC().Format(time.RFC3339)})
+			json.NewEncoder(w).Encode(map[string]any{"state": "pending", "expires_at": time.Now().Add(9 * time.Minute).UTC().Format(time.RFC3339), "permissions": []string{"This code lets the computer that asked add your agents to your teams."}})
 		default:
 			t.Errorf("unexpected operation: %s %s", r.Method, r.URL)
 			w.WriteHeader(500)

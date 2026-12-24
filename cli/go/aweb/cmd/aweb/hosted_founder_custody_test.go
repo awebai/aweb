@@ -229,13 +229,13 @@ func (h *hostedIssuer) serve(w http.ResponseWriter, r *http.Request) {
 		// new attempt, pending until its code is entered
 		// (aweb-expert-reviewer's return of PR 564, 368ee168).
 		h.completed = false
-		reply(http.StatusAccepted, map[string]any{"attempt_id": hostedIssuerAttempt, "expires_at": time.Now().Add(time.Minute).UTC().Format(time.RFC3339), "code_digits": 8, "issuer_domain": h.world.Domain})
+		reply(http.StatusAccepted, map[string]any{"attempt_id": hostedIssuerAttempt, "expires_at": time.Now().Add(time.Minute).UTC().Format(time.RFC3339), "code_digits": 8, "issuer_domain": h.world.Domain, "permissions": []string{"This code lets the computer that asked add your agents to your teams."}})
 	case "GET /api/v1/cli/sign-in/attempts/" + hostedIssuerAttempt:
 		// A sign-in reopened before its code was taken asks after its
 		// attempt, which is still pending; one again after aweb auth logout
 		// asks after the first attempt, which its completion consumed.
 		if !h.completed {
-			reply(http.StatusOK, map[string]any{"state": "pending", "expires_at": time.Now().Add(time.Minute).UTC().Format(time.RFC3339)})
+			reply(http.StatusOK, map[string]any{"permissions": []string{"This code lets the computer that asked add your agents to your teams."}, "state": "pending", "expires_at": time.Now().Add(time.Minute).UTC().Format(time.RFC3339)})
 			break
 		}
 		reply(http.StatusGone, map[string]any{"code": "consumed", "message": "This sign-in was completed."})

@@ -1262,9 +1262,17 @@ Hosted sign-in inputs and custody:
   A team the person is not in answers 404 `not_a_member`, which the client
   reports as `team_membership_missing`. The reads need the scope
   `cli.team_read` and the invitation `cli.agent_invite`; without it the
-  service answers 403 `scope_missing`. A sign-in asks for both, and tells the
-  person before it asks for the code: `This computer may add your agents to
-  your teams.` A `team join` sign-in asks for neither.
+  service answers 403 `scope_missing`. A sign-in asks for both; a `team join`
+  sign-in asks for neither.
+- What a sign-in allows is said in the service's words, the same as in its
+  email: `permissions` in the start answer, and in the attempt's answer while
+  it is pending, a list with one string for each thing the asked scopes allow
+  that the person should read. The client prints each on its own line before
+  it asks for the code, and has no words of its own. It refuses a string that
+  is not one line of at most 200 printable characters
+  (`permissions_invalid`). When the sign-in asks for `cli.team_read` or
+  `cli.agent_invite` and the field is missing or empty, it refuses
+  `permissions_unsaid`, so neither is allowed unread.
 - The issuer domain, the domain under which the hosted service creates
   organisations (`<name>.<issuer domain>`), is the service's, not the
   client's. A founder's ID is issued by their first organisation, under that
