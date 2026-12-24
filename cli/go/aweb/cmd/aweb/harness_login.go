@@ -9,11 +9,8 @@ import (
 	"io"
 	"os"
 	"os/exec"
-	"os/user"
 	"sync"
 	"time"
-
-	"github.com/creack/pty"
 
 	"github.com/awebai/aw/aweb/awid"
 	"github.com/awebai/aw/aweb/internal/strictjson"
@@ -38,9 +35,6 @@ const (
 	harnessOutputKept = awid.MachineActSealedMax
 	// harnessCommandLimit bounds a harness's status or sign-out command.
 	harnessCommandLimit = time.Minute
-	// A command given a pseudo-terminal sees one of this size: wide, so that
-	// a link it prints is not wrapped.
-	harnessTerminalRows, harnessTerminalColumns = 50, 200
 	// harnessStopGrace is how long a command asked to end is waited for.
 	harnessStopGrace = 5 * time.Second
 	// harnessStatusKept is how long a harness's status is answered again
@@ -57,14 +51,10 @@ const (
 
 // harnessMethod is one way of signing a harness in: the exact command, and
 // whether its standard input is a pipe its owner's typed line is written to.
-// A command that takes no line has its standard input closed. A command
-// that refuses to run without a terminal is given a pseudo-terminal, which
-// nothing is written to: what it prints there is carried byte for byte, as
-// any other command's text.
+// A command that takes no line has its standard input closed.
 type harnessMethod struct {
-	command  []string
-	typed    bool
-	terminal bool
+	command []string
+	typed   bool
 }
 
 // harnessCommands is a harness's own commands for signing in, by method,
@@ -153,10 +143,6 @@ type harnessLogin struct {
 	pid    int
 	output harnessOutput
 	typed  io.WriteCloser
-	// terminal is the pseudo-terminal of a command that was given one, and
-	// printed is closed once all the command printed there has been read.
-	terminal *os.File
-	printed  chan struct{}
 	// end asks the command to end, and running has ended once it was asked;
 	// done is closed once the command has ended and the harness's status
 	// was asked.
@@ -205,49 +191,18 @@ func (l *harnessLogin) takes(cancel bool) bool {
 	return true
 }
 
-// launch starts the sign-in's command: with a pseudo-terminal of
-// harnessTerminalColumns columns that nothing is written to, when its way
-// asks for one, and otherwise with its two outputs as one text and its
-// standard input a pipe for the typed line, or closed.
-func (l *harnessLogin) launch(command *exec.Cmd, way harnessMethod) error {
-	if way.terminal {
-		terminal, err := pty.StartWithSize(command, &pty.Winsize{Rows: harnessTerminalRows, Cols: harnessTerminalColumns})
-		if err != nil {
-			return err
-		}
-		l.terminal, l.printed = terminal, make(chan struct{})
-		go func() {
-			defer close(l.printed)
-			_, _ = io.Copy(&l.output, terminal)
-		}()
-		return nil
-	}
+// launch starts the sign-in's command, with its two outputs as one text and
+// its standard input a pipe for the typed line, or closed.
+func (l *harnessLogin) launch(command *exec.Cmd, typed bool) error {
 	command.Stdout, command.Stderr = &l.output, &l.output
-	if way.typed {
-		typed, err := command.StdinPipe()
+	if typed {
+		pipe, err := command.StdinPipe()
 		if err != nil {
 			return err
 		}
-		l.typed = typed
+		l.typed = pipe
 	}
 	return command.Start()
-}
-
-// ended closes what the sign-in's command was given, once the command has
-// ended. All a command printed to a pseudo-terminal has been read by then,
-// unless something it left behind still holds the terminal after the grace.
-func (l *harnessLogin) ended(grace time.Duration) {
-	if l.typed != nil {
-		_ = l.typed.Close()
-	}
-	if l.terminal != nil {
-		select {
-		case <-l.printed:
-		case <-time.After(grace):
-		}
-		_ = l.terminal.Close()
-		<-l.printed
-	}
 }
 
 // standing is the sign-in's state and, once its command has ended, whether
@@ -318,6 +273,21 @@ func (l *harnessLogins) runs(harness string) bool {
 	}
 }
 
+// hold takes harness's lock, for one of its commands to be run, and returns
+// what gives it back. It refuses while a sign-in of the harness runs, also
+// one that started while the lock was waited for.
+func (l *harnessLogins) hold(harness string) (func(), error) {
+	if l.runs(harness) {
+		return nil, strictjson.Refuse(awid.MachineActLoginInProgress, "a sign-in of %s runs", harness)
+	}
+	l.busy[harness].Lock()
+	if l.runs(harness) {
+		l.busy[harness].Unlock()
+		return nil, strictjson.Refuse(awid.MachineActLoginInProgress, "a sign-in of %s runs", harness)
+	}
+	return l.busy[harness].Unlock, nil
+}
+
 // said forgets what harness's status command last said: something may have
 // changed it.
 func (l *harnessLogins) said(harness string) {
@@ -332,8 +302,8 @@ func (l *harnessLogins) command(ctx context.Context, argv []string) *exec.Cmd {
 	command := exec.CommandContext(ctx, argv[0], argv[1:]...)
 	command.Dir = l.home
 	command.Env = []string{"HOME=" + l.home, "PATH=" + os.Getenv("PATH")}
-	if current, err := user.Current(); err == nil {
-		command.Env = append(command.Env, "USER="+current.Username)
+	if name := serviceUser(); name != "" {
+		command.Env = append(command.Env, "USER="+name)
 	}
 	// The command is asked to end by the PID that was started, and what it
 	// leaves holding its output is not waited for beyond the grace.
@@ -393,20 +363,17 @@ func (l *harnessLogins) signedIn(ctx context.Context, harness string) (string, e
 	if _, listed := l.commands[harness]; !listed {
 		return "", strictjson.Refuse(awid.MachineActHarnessUnsupported, "harness")
 	}
-	if l.runs(harness) {
+	release, err := l.hold(harness)
+	if err != nil {
+		// Refused because a sign-in of it runs: that is its state.
 		return awid.HarnessSigningIn, nil
 	}
-	l.busy[harness].Lock()
-	defer l.busy[harness].Unlock()
-	if l.runs(harness) {
-		return awid.HarnessSigningIn, nil
-	}
+	defer release()
 	l.mu.Lock()
 	last, kept := l.status[harness]
 	l.mu.Unlock()
 	signedIn := last.signedIn
 	if since := l.now().Sub(last.at); !kept || since < 0 || since >= harnessStatusKept {
-		var err error
 		if signedIn, err = l.asked(ctx, harness); err != nil {
 			return "", err
 		}
@@ -429,14 +396,11 @@ func (l *harnessLogins) start(ctx context.Context, owner, harness, method string
 	if !listed {
 		return nil, strictjson.Refuse(awid.MachineActMethodUnsupported, "method")
 	}
-	if l.runs(harness) {
-		return nil, strictjson.Refuse(awid.MachineActLoginInProgress, "a sign-in of %s runs", harness)
+	release, err := l.hold(harness)
+	if err != nil {
+		return nil, err
 	}
-	l.busy[harness].Lock()
-	defer l.busy[harness].Unlock()
-	if l.runs(harness) {
-		return nil, strictjson.Refuse(awid.MachineActLoginInProgress, "a sign-in of %s runs", harness)
-	}
+	defer release()
 	if !replace {
 		signedIn, err := l.asked(ctx, harness)
 		if err != nil {
@@ -461,14 +425,10 @@ func (l *harnessLogins) start(ctx context.Context, owner, harness, method string
 	// An installed command may be a wrapper whose child is what signs in.
 	// The sign-in's command leads a process group of its own, and is ended
 	// as that group: what this machine started, and nothing else.
-	// A command under a pseudo-terminal already leads a session, and so a
-	// group, of its own.
 	command := l.command(running, way.command)
-	if !way.terminal {
-		wake.OwnProcessGroup(command)
-	}
+	wake.OwnProcessGroup(command)
 	command.Cancel = func() error { return login.askToEnd(command) }
-	if err := login.launch(command, way); err != nil {
+	if err := login.launch(command, way.typed); err != nil {
 		end()
 		return nil, harnessFailure(machineActNotLaunched)
 	}
@@ -555,7 +515,9 @@ func (l *harnessLogins) wait(login *harnessLogin, command *exec.Cmd, started tim
 		gone.Stop()
 	}
 	login.end()
-	login.ended(l.grace)
+	if login.typed != nil {
+		_ = login.typed.Close()
+	}
 	l.busy[login.harness].Lock()
 	signedIn, asked := l.asked(context.Background(), login.harness)
 	l.busy[login.harness].Unlock()
@@ -657,14 +619,11 @@ func (l *harnessLogins) logout(ctx context.Context, harness string) (string, []b
 	if !listed {
 		return "", nil, strictjson.Refuse(awid.MachineActHarnessUnsupported, "harness")
 	}
-	if l.runs(harness) {
-		return "", nil, strictjson.Refuse(awid.MachineActLoginInProgress, "a sign-in of %s runs", harness)
+	release, err := l.hold(harness)
+	if err != nil {
+		return "", nil, err
 	}
-	l.busy[harness].Lock()
-	defer l.busy[harness].Unlock()
-	if l.runs(harness) {
-		return "", nil, strictjson.Refuse(awid.MachineActLoginInProgress, "a sign-in of %s runs", harness)
-	}
+	defer release()
 	text, ok, err := l.run(ctx, commands.logout)
 	// The sign-out may change what the harness's status says.
 	l.said(harness)

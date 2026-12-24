@@ -191,21 +191,26 @@ func wakeServiceOf(executable string, framework frameworkbundle.Framework) (wake
 	return service, nil
 }
 
+// serviceUser is the name of the person the service runs as: the system's
+// own answer, and USER where it has none.
+func serviceUser() string {
+	if current, err := user.Current(); err == nil {
+		return current.Username
+	}
+	return os.Getenv("USER")
+}
+
 // bareWakeService is the service to read or remove, which runs nothing.
 func bareWakeService() (wakeservice.Service, error) {
 	home, err := os.UserHomeDir()
 	if err != nil {
 		return wakeservice.Service{}, err
 	}
-	name := os.Getenv("USER")
-	if current, err := user.Current(); err == nil {
-		name = current.Username
-	}
 	// The harnesses a machine signs in for its owner, whose own commands
 	// the service must find.
 	harnesses := slices.Sorted(maps.Keys(harnessSignIns))
 	return wakeservice.Service{
-		Host:      wakeservice.Host{GOOS: runtime.GOOS, UID: os.Getuid(), User: name, Home: home, Systemd: wakeservice.SystemdRuns},
+		Host:      wakeservice.Host{GOOS: runtime.GOOS, UID: os.Getuid(), User: serviceUser(), Home: home, Systemd: wakeservice.SystemdRuns},
 		Version:   version,
 		Commit:    commit,
 		Harnesses: harnesses,
