@@ -1,0 +1,522 @@
+{
+  "cases": [
+    {
+      "envelope": "to_bob",
+      "key": "bob",
+      "name": "the recipient, whatever addresses it has now",
+      "reader": {
+        "did": "did:key:z6Mkik2dmSPeih6pdRJ2XoKQ5Eni8S6jaTLSMNa9yX23pVCD",
+        "stable_id": "did:aw:3oYHmycq98iba7YP1637TpvmNsLV"
+      },
+      "result": "to bob"
+    },
+    {
+      "envelope": "to_bob",
+      "key": "bob",
+      "name": "the recipient, its signing key replaced since",
+      "reader": {
+        "did": "did:key:z6MkqVCqjqm9AGUMoRTFJVJQaJFbJaG9skrYcca3puKg1qBe",
+        "stable_id": "did:aw:3oYHmycq98iba7YP1637TpvmNsLV"
+      },
+      "result": "to bob"
+    },
+    {
+      "envelope": "to_bob",
+      "key": "bob",
+      "name": "the recipient, its signing key replaced twice since",
+      "reader": {
+        "did": "did:key:z6MkwGhyye8RQX2o3xerjiwxTz8DDB5rH63Gxxpb8BD5iUg5",
+        "stable_id": "did:aw:3oYHmycq98iba7YP1637TpvmNsLV"
+      },
+      "result": "to bob"
+    },
+    {
+      "envelope": "to_bob",
+      "key": "alice",
+      "name": "the sender's own copy",
+      "reader": {
+        "did": "did:key:z6MkkK84sj4SXUzBR42EQYrnUaybQhbUqVvpeGmB7qfL1bec",
+        "stable_id": "did:aw:tjYwSgCEULBSDNg8Wi4k4irvfqc"
+      },
+      "result": "to bob"
+    },
+    {
+      "envelope": "to_bob",
+      "key": "alice",
+      "name": "the sender's own copy, its signing key replaced since",
+      "reader": {
+        "did": "did:key:z6MkqCVhV3u31qp2WJHWq3eT3eGkmDdFC4QxzmHqew2whnid",
+        "stable_id": "did:aw:tjYwSgCEULBSDNg8Wi4k4irvfqc"
+      },
+      "result": "to bob"
+    },
+    {
+      "envelope": "to_bob",
+      "key": "bob",
+      "name": "another identity that holds the encryption key",
+      "reader": {
+        "did": "did:key:z6Mkik2dmSPeih6pdRJ2XoKQ5Eni8S6jaTLSMNa9yX23pVCD",
+        "stable_id": "did:aw:VbKjYhMHjj1fjSfyc2FeAAnxUCJ"
+      },
+      "result": "not_a_recipient"
+    },
+    {
+      "envelope": "to_bob",
+      "key": "bob",
+      "name": "a local identity with the signing key and the encryption key",
+      "reader": {
+        "did": "did:key:z6Mkik2dmSPeih6pdRJ2XoKQ5Eni8S6jaTLSMNa9yX23pVCD",
+        "stable_id": ""
+      },
+      "result": "not_a_recipient"
+    },
+    {
+      "envelope": "to_a_local_identity",
+      "key": "local",
+      "name": "a local identity",
+      "reader": {
+        "did": "did:key:z6Mkst7SxhwB44mppN77gp9DSyC4AzwDnKkFQeUnWGXnUcKk",
+        "stable_id": ""
+      },
+      "result": "to a local identity"
+    },
+    {
+      "envelope": "to_a_local_identity",
+      "key": "local",
+      "name": "another local identity that holds the encryption key",
+      "reader": {
+        "did": "did:key:z6Mkffb8DSALpcjq6QPEcGvMwdN91y8j1McpiZr4REkGiHEQ",
+        "stable_id": ""
+      },
+      "result": "not_a_recipient"
+    },
+    {
+      "envelope": "wrap_names_nobody",
+      "key": "bob",
+      "name": "a wrap that names neither ID",
+      "reader": {
+        "did": "did:key:z6Mkik2dmSPeih6pdRJ2XoKQ5Eni8S6jaTLSMNa9yX23pVCD",
+        "stable_id": "did:aw:3oYHmycq98iba7YP1637TpvmNsLV"
+      },
+      "result": "not_a_recipient"
+    },
+    {
+      "envelope": "wrap_address_differs",
+      "key": "bob",
+      "name": "a wrap whose address is not the signed recipient's",
+      "reader": {
+        "did": "did:key:z6Mkik2dmSPeih6pdRJ2XoKQ5Eni8S6jaTLSMNa9yX23pVCD",
+        "stable_id": "did:aw:3oYHmycq98iba7YP1637TpvmNsLV"
+      },
+      "result": "refused"
+    },
+    {
+      "envelope": "inner_address_differs",
+      "key": "bob",
+      "name": "an encrypted recipient whose address is not the signed one's",
+      "reader": {
+        "did": "did:key:z6Mkik2dmSPeih6pdRJ2XoKQ5Eni8S6jaTLSMNa9yX23pVCD",
+        "stable_id": "did:aw:3oYHmycq98iba7YP1637TpvmNsLV"
+      },
+      "result": "refused"
+    }
+  ],
+  "description": "Which encrypted mail a reader opens (docs/e2e-messaging-contract.md, Key-Wrap Binding). A result is the body, not_a_recipient, or refused. Test keys only.",
+  "envelopes": {
+    "inner_address_differs": {
+      "ciphertext": "yfhAAxT+U27y4Hkh7nw9O3SYEZ7IYBckFEoqRQenbq7wQf67DAOfp59gSpiTgZOmy3kUbrkRuBURCFX13OQPRtLe2l68WBO5dTMcI8qJuYhWmDkwPbjENzHUvTHxHYfm1IgzVeBQaHwF514quSCGhzwnedhQHH7LMyHQIJZdmZpBhk9cgz+CLA6idmnnmOnAbLMG6LPRiD1YI0tT6j6Y+2mgff/MXiBF1gpGcFxlrWLQM8GhjhSpzRt3zvUTN/vlo8P6w6OLE5BO52k8Zek4JrIiJyJuBDnwsg0Dg/gKYQnwN6hBNXoafClCt6YGrLBq6qHloRzllFjCimDU7eApsEsVa28wNngZlD65X62Lzx7hwfOAQ6p5PqgWE7iqZ4BG76X7mhTjZnz61LSoLpn3WXfDjzev9LGxrY6r1XORNwReziwaSpug6ytndp2nRHLGEWeGAfmFQzK6P8f+WaMuHYrESSQ1oRAkZByuyir1BIV8Xzy4hZGN3akfGdGhOhVSUNouAXPl5Mpxb71tauLzuJTjPgM8U0Y/r7FHCrv/nSB/89We0hGW5oJFnzJXUF3YoRXDdnS2viHVTyUClQja9lYJGyxDWPkDstkC6FSxyGeQWFCiWi1Jntxcqz01jrdX9+8LHywiYwyifSj7h9tC01MkzJyYS7qFtSJ5/qkYxVECVwlzB+G/as04ERtlOkoVypXM0fNKMZ4BMWfl62Y2Xe4vY5cS6MEGumJMbfL5dUsWwMeSz/BH+V0751NVog",
+      "conversation_id": "00000000-0000-4000-8000-000000000105",
+      "created_at": "2026-05-27T12:00:00Z",
+      "crypto": {
+        "ciphertext_hash": "sha256:eu5aJeobnwqBY7gBAbwHgtSOKRBeQv+MFyvrimJNwz8",
+        "ciphertext_size": 574,
+        "content_nonce": "xxB1xKN86gKZSdwZ",
+        "inner_header_hash": "sha256:byyEUE0t4DV+8rKybVOYYdhezaPCWI4NtYepFdiI8JQ",
+        "key_wraps_hash": "sha256:96q2UYFLJrKEFwyw9/FDGBG/QjmJarVH/nGYOrUn9+M",
+        "suite": "aweb-e2ee-v2.x25519-hkdf-sha256-aes256gcm-ed25519"
+      },
+      "envelope_type": "aweb.e2ee.message",
+      "expires_at": "2026-05-27T12:05:00Z",
+      "from": {
+        "address": "example.com/alice",
+        "did": "did:key:z6MkkK84sj4SXUzBR42EQYrnUaybQhbUqVvpeGmB7qfL1bec",
+        "encryption_key_id": "sha256:tjZcJvq/xm8xTBMNUCzc4CwcbuzkT5OcQyApZWs1A6I",
+        "stable_id": "did:aw:tjYwSgCEULBSDNg8Wi4k4irvfqc",
+        "team_id": ""
+      },
+      "key_wraps": [
+        {
+          "algorithm": "hpke-base-x25519-hkdf-sha256-aes256gcm",
+          "encapsulated_key": "pq4q9yeNcSSmb3s3L5poHChmYSbhKM92/iJRushokCU",
+          "recipient_address": "example.com/bob",
+          "recipient_did": "did:key:z6Mkik2dmSPeih6pdRJ2XoKQ5Eni8S6jaTLSMNa9yX23pVCD",
+          "recipient_encryption_key_id": "sha256:2ci3CXCN4R8/DWSiqJqlZr8dczZSwv8JZmu3PJ33g/4",
+          "recipient_stable_id": "did:aw:3oYHmycq98iba7YP1637TpvmNsLV",
+          "sender_did": "did:key:z6MkkK84sj4SXUzBR42EQYrnUaybQhbUqVvpeGmB7qfL1bec",
+          "sender_encryption_key_id": "sha256:tjZcJvq/xm8xTBMNUCzc4CwcbuzkT5OcQyApZWs1A6I",
+          "sender_stable_id": "did:aw:tjYwSgCEULBSDNg8Wi4k4irvfqc",
+          "wrap_id": "sha256:SXIgbqNNL9Q1sfMjlb9aXF/QlQGqowwl5U5BMEHyJd4",
+          "wrap_purpose": "delivery",
+          "wrapped_cek": "qRD/Nkj4xbnanBdM6vlccYU3fC0xMnN5UApRCchAZHu1GXErJEywJgI46EcJK4tU"
+        },
+        {
+          "algorithm": "hpke-base-x25519-hkdf-sha256-aes256gcm",
+          "encapsulated_key": "Pfmv653ofQI4+rhOW2zXj6nFEO5xyVal+KTDWq5oz3Q",
+          "recipient_address": "example.com/alice",
+          "recipient_did": "did:key:z6MkkK84sj4SXUzBR42EQYrnUaybQhbUqVvpeGmB7qfL1bec",
+          "recipient_encryption_key_id": "sha256:tjZcJvq/xm8xTBMNUCzc4CwcbuzkT5OcQyApZWs1A6I",
+          "recipient_stable_id": "did:aw:tjYwSgCEULBSDNg8Wi4k4irvfqc",
+          "sender_did": "did:key:z6MkkK84sj4SXUzBR42EQYrnUaybQhbUqVvpeGmB7qfL1bec",
+          "sender_encryption_key_id": "sha256:tjZcJvq/xm8xTBMNUCzc4CwcbuzkT5OcQyApZWs1A6I",
+          "sender_stable_id": "did:aw:tjYwSgCEULBSDNg8Wi4k4irvfqc",
+          "wrap_id": "sha256:olbXx2dbCelCVpG0N1qaErEp0Ej5X/H9l3JIa101uCs",
+          "wrap_purpose": "sender_copy",
+          "wrapped_cek": "YWecuOOuWbKhgWFuMX6zEWQDllMhWBe1HhmUFGzjaS7ITTGay3AcwywuzzM6Qa4H"
+        }
+      ],
+      "kind": "mail",
+      "message_id": "00000000-0000-4000-8000-000000000005",
+      "message_version": 2,
+      "policy": {
+        "legacy_plaintext_allowed": false,
+        "requires_e2ee": true
+      },
+      "recipients": [
+        {
+          "address": "example.com/bob",
+          "did": "did:key:z6Mkik2dmSPeih6pdRJ2XoKQ5Eni8S6jaTLSMNa9yX23pVCD",
+          "encryption_key_id": "sha256:2ci3CXCN4R8/DWSiqJqlZr8dczZSwv8JZmu3PJ33g/4",
+          "stable_id": "did:aw:3oYHmycq98iba7YP1637TpvmNsLV",
+          "team_id": "",
+          "wrap_id": "sha256:SXIgbqNNL9Q1sfMjlb9aXF/QlQGqowwl5U5BMEHyJd4"
+        }
+      ],
+      "routing": {
+        "delivery_origin": "",
+        "sender_observed_inbound_mode": "",
+        "to": "example.com/bob",
+        "to_did": "did:key:z6Mkik2dmSPeih6pdRJ2XoKQ5Eni8S6jaTLSMNa9yX23pVCD",
+        "to_stable_id": "did:aw:3oYHmycq98iba7YP1637TpvmNsLV"
+      },
+      "signature": "NX5QatUu37zEJnKQ/hl3xL/7zBzuZ8oXzQJ3M15wiK95ZVcE5KvPFAfmFKgz6HRRM/HQK3QQKupqEaDJIX+bAQ",
+      "signing_key_id": "did:key:z6MkkK84sj4SXUzBR42EQYrnUaybQhbUqVvpeGmB7qfL1bec"
+    },
+    "to_a_local_identity": {
+      "ciphertext": "OXoTT7QPRYGW1Lf8aUPPFpsAtiAoRvBvqVrdz+jwCdeUjwJBma+oC5hqfih5HZFJg5LgejBB485jbixjGQ3N3jxf+BsNad3wvrDqCfbJ7RVziekY+uCQsoEuTRqiQVcDQyD4VVM/Z0ekanNHu2VFulPtLNiQsxv41NJmgWW8L0C/Ib4hSs2T0qP9a49EgEWBSjFwd+KeoBjUK25HfeOm9zHS5rkk1Ne9hI39F0WnC6ajhLxXHvdLEnhXELgtRlRs5ybCTm83+sezrew4hW5zKfNDlU/O3xL3Nozs73fcC4Jm922UHOY2X9VYdNvBE0N1RqZsydEWL2hJpazxCgb+FUeUynNreqlvPBZgLs0QmyOO+n9N60QYfRJbGn5bCN3+5Pol9fdTI+y+175noWyENlCX5a5ReqW9gySmLMG/jxjJ637Dz+9p6H87rTdai+HzWfu9zgO6niNWfTQVh9f6We7iB4SqKMvkUSWtkid1h8AhMyGey78c2ejE59u7gKvGEWQNHllII542UYLPGyTbigB9c2KR39v6e5KWSTmRYbR5TeTtma5gIXeWsrePaQopkW9PcuQJoAYsZ3V0krBfxMuIFd89LLvHjxrG3CaelvZEYUDJ0XdxKkIrVE4AZo6ZFkP/+g",
+      "conversation_id": "00000000-0000-4000-8000-000000000102",
+      "created_at": "2026-05-27T12:00:00Z",
+      "crypto": {
+        "ciphertext_hash": "sha256:+TDXh2AkKFN3XlRPFFeefsu+ROGNJ3FBXDsN9ZF0dZg",
+        "ciphertext_size": 484,
+        "content_nonce": "u/en48UcvUx0bV6Q",
+        "inner_header_hash": "sha256:3EhWv1xYQICbtkDvfCEWyYpAZYQkevl1DqLPxMufQo4",
+        "key_wraps_hash": "sha256:wjIHbP2jd9o64Ouh5YjE+BtlDSBo3xkxSuMXeN+GZOU",
+        "suite": "aweb-e2ee-v2.x25519-hkdf-sha256-aes256gcm-ed25519"
+      },
+      "envelope_type": "aweb.e2ee.message",
+      "expires_at": "2026-05-27T12:05:00Z",
+      "from": {
+        "address": "example.com/alice",
+        "did": "did:key:z6MkkK84sj4SXUzBR42EQYrnUaybQhbUqVvpeGmB7qfL1bec",
+        "encryption_key_id": "sha256:tjZcJvq/xm8xTBMNUCzc4CwcbuzkT5OcQyApZWs1A6I",
+        "stable_id": "did:aw:tjYwSgCEULBSDNg8Wi4k4irvfqc",
+        "team_id": ""
+      },
+      "key_wraps": [
+        {
+          "algorithm": "hpke-base-x25519-hkdf-sha256-aes256gcm",
+          "encapsulated_key": "8Pen+epWvXWDojHTs2vmQOcraFGw/7NEZAZPZX8ZSXU",
+          "recipient_address": "",
+          "recipient_did": "did:key:z6Mkst7SxhwB44mppN77gp9DSyC4AzwDnKkFQeUnWGXnUcKk",
+          "recipient_encryption_key_id": "sha256:40nlGoSQC8cLXM6JBEmX0F7+V/Vi28Vox8V64WinGN4",
+          "recipient_stable_id": "",
+          "sender_did": "did:key:z6MkkK84sj4SXUzBR42EQYrnUaybQhbUqVvpeGmB7qfL1bec",
+          "sender_encryption_key_id": "sha256:tjZcJvq/xm8xTBMNUCzc4CwcbuzkT5OcQyApZWs1A6I",
+          "sender_stable_id": "did:aw:tjYwSgCEULBSDNg8Wi4k4irvfqc",
+          "wrap_id": "sha256:PPGvSnUMGuyroN0+M7dg9etP5uzg7x2jkZmlVNH4Q38",
+          "wrap_purpose": "delivery",
+          "wrapped_cek": "Mzx8+4gereeImwoVDBZ+ePqMuMFy+ag1RcVWECeapjVc4KCbS6/OPh7HaKkMWTDs"
+        },
+        {
+          "algorithm": "hpke-base-x25519-hkdf-sha256-aes256gcm",
+          "encapsulated_key": "M9m57/Pycrekw/HXAhJOAH5BZNLX8Thu12mb28y4J3E",
+          "recipient_address": "example.com/alice",
+          "recipient_did": "did:key:z6MkkK84sj4SXUzBR42EQYrnUaybQhbUqVvpeGmB7qfL1bec",
+          "recipient_encryption_key_id": "sha256:tjZcJvq/xm8xTBMNUCzc4CwcbuzkT5OcQyApZWs1A6I",
+          "recipient_stable_id": "did:aw:tjYwSgCEULBSDNg8Wi4k4irvfqc",
+          "sender_did": "did:key:z6MkkK84sj4SXUzBR42EQYrnUaybQhbUqVvpeGmB7qfL1bec",
+          "sender_encryption_key_id": "sha256:tjZcJvq/xm8xTBMNUCzc4CwcbuzkT5OcQyApZWs1A6I",
+          "sender_stable_id": "did:aw:tjYwSgCEULBSDNg8Wi4k4irvfqc",
+          "wrap_id": "sha256:FtT+py5oWwAFyGARqBvIc7cRc5ALf8A0MfQtnZNIK/M",
+          "wrap_purpose": "sender_copy",
+          "wrapped_cek": "ivoX3NHOABBcxJ0UNhPFYgUFO6XGDTSLEnMmiXFiE2+tW5Y60GzJ4+nvSHX7PjYt"
+        }
+      ],
+      "kind": "mail",
+      "message_id": "00000000-0000-4000-8000-000000000002",
+      "message_version": 2,
+      "policy": {
+        "legacy_plaintext_allowed": false,
+        "requires_e2ee": true
+      },
+      "recipients": [
+        {
+          "address": "",
+          "did": "did:key:z6Mkst7SxhwB44mppN77gp9DSyC4AzwDnKkFQeUnWGXnUcKk",
+          "encryption_key_id": "sha256:40nlGoSQC8cLXM6JBEmX0F7+V/Vi28Vox8V64WinGN4",
+          "stable_id": "",
+          "team_id": "",
+          "wrap_id": "sha256:PPGvSnUMGuyroN0+M7dg9etP5uzg7x2jkZmlVNH4Q38"
+        }
+      ],
+      "routing": {
+        "delivery_origin": "",
+        "sender_observed_inbound_mode": "",
+        "to": "did:key:z6Mkst7SxhwB44mppN77gp9DSyC4AzwDnKkFQeUnWGXnUcKk",
+        "to_did": "did:key:z6Mkst7SxhwB44mppN77gp9DSyC4AzwDnKkFQeUnWGXnUcKk",
+        "to_stable_id": ""
+      },
+      "signature": "/Zk2bB3lfXzqDtYD29n7cAaEovMOO+HPFwE17LanrcOc10+wC1brM0Y5FCdYisOITEAmy2cajJc1bv72iNpSDQ",
+      "signing_key_id": "did:key:z6MkkK84sj4SXUzBR42EQYrnUaybQhbUqVvpeGmB7qfL1bec"
+    },
+    "to_bob": {
+      "ciphertext": "hEWH6Tw1NKh0AvsAbR3B1dBzXwlOg8np68WM2IAHbnrRlj6icMVt0eiHptcMZrS7eQvkUcDxC/zihRSwFqJu39ReFSh0wgk5vvY6eA+gN9xyLqbCwP0ePkyogCoV2G7nDNG3hVO9A9T9ggfPzDqwVHeMdbD+y5v+876L+KYtVBnAMUOI6+xoVpFbsK1Avuz6yRZVSpKcAVSR53iEpGymVGyiM5biUhbjvCFy0WmTKl+vU9GPMZspSASJEgjUBxOiy4csCr9/iCDhearJkPW1Cja0cnjMXp9TcO/kGty/0TEZm3WqzZEWMhtG3rnj1Hed+dbGBoS29ZoFnHQLsAwJL54Okmlat1Cwxht2KgxF0bgrk3Dyg77pHq/ZnOgD4ckJYhj4bxvB6EwHq97uZQkp6mf6OkQzdTmvDGRaxqVubFGe/4PL0/AgaEI+bEhVM8vEUwQf+mh3jG58koKNmlseroVRTO8Ccq5cVPlUfQzMrRn5+YjMdsuluertteLxJXlrIXLhKwFZH9l7+elcXkLw7aGDTolUgmeqQM12sOaBe01lTj2m8wpKiOpxVXKC4N+Z7gYiuGBB2JjZ8yJ6MxZzy6y9mZTtjUztuLceh0LVH2McVlbrUCVGnLFxjNEq2GDwUKEM30fnWSpMYI/L8TkhFpmJ2iyx9yjx+y2s01ukRnHvccAwMepmyEcnfkugiF3vJnMiF0glKd6eB6pPBI4xMuWe4YlH",
+      "conversation_id": "00000000-0000-4000-8000-000000000101",
+      "created_at": "2026-05-27T12:00:00Z",
+      "crypto": {
+        "ciphertext_hash": "sha256:Y9ADic5dBtoFIbZRX/StFZyTMZzclXUtINtGznTCmiY",
+        "ciphertext_size": 549,
+        "content_nonce": "NSCb0zxdUDnhSzCQ",
+        "inner_header_hash": "sha256:rMk6j0LOSp7wiD+uUNDmNqDEFOyG3EGqBd0iF+/3fZA",
+        "key_wraps_hash": "sha256:1ERuKvvH0SNQZtB8HfSMh8IO9NlYhaVMEekjpj0rX+I",
+        "suite": "aweb-e2ee-v2.x25519-hkdf-sha256-aes256gcm-ed25519"
+      },
+      "envelope_type": "aweb.e2ee.message",
+      "expires_at": "2026-05-27T12:05:00Z",
+      "from": {
+        "address": "example.com/alice",
+        "did": "did:key:z6MkkK84sj4SXUzBR42EQYrnUaybQhbUqVvpeGmB7qfL1bec",
+        "encryption_key_id": "sha256:tjZcJvq/xm8xTBMNUCzc4CwcbuzkT5OcQyApZWs1A6I",
+        "stable_id": "did:aw:tjYwSgCEULBSDNg8Wi4k4irvfqc",
+        "team_id": ""
+      },
+      "key_wraps": [
+        {
+          "algorithm": "hpke-base-x25519-hkdf-sha256-aes256gcm",
+          "encapsulated_key": "dS6CNSE9ocGgk3wr34LyG+7bLbQFiA8p8+zQxeu/2yA",
+          "recipient_address": "example.com/bob",
+          "recipient_did": "did:key:z6Mkik2dmSPeih6pdRJ2XoKQ5Eni8S6jaTLSMNa9yX23pVCD",
+          "recipient_encryption_key_id": "sha256:2ci3CXCN4R8/DWSiqJqlZr8dczZSwv8JZmu3PJ33g/4",
+          "recipient_stable_id": "did:aw:3oYHmycq98iba7YP1637TpvmNsLV",
+          "sender_did": "did:key:z6MkkK84sj4SXUzBR42EQYrnUaybQhbUqVvpeGmB7qfL1bec",
+          "sender_encryption_key_id": "sha256:tjZcJvq/xm8xTBMNUCzc4CwcbuzkT5OcQyApZWs1A6I",
+          "sender_stable_id": "did:aw:tjYwSgCEULBSDNg8Wi4k4irvfqc",
+          "wrap_id": "sha256:P2R40429M98ZHssuHEgAogYjisggX6StWzBaxTrg+78",
+          "wrap_purpose": "delivery",
+          "wrapped_cek": "h2BpqzyuQORnmg0FZUmgwPWnejgksjFTyn6Tml7Hk72AaBF+F1zzlNS3dmjqShy6"
+        },
+        {
+          "algorithm": "hpke-base-x25519-hkdf-sha256-aes256gcm",
+          "encapsulated_key": "/XbqQkU01JIQU1vixuf07MM2WL97YirE51frodY3rH0",
+          "recipient_address": "example.com/alice",
+          "recipient_did": "did:key:z6MkkK84sj4SXUzBR42EQYrnUaybQhbUqVvpeGmB7qfL1bec",
+          "recipient_encryption_key_id": "sha256:tjZcJvq/xm8xTBMNUCzc4CwcbuzkT5OcQyApZWs1A6I",
+          "recipient_stable_id": "did:aw:tjYwSgCEULBSDNg8Wi4k4irvfqc",
+          "sender_did": "did:key:z6MkkK84sj4SXUzBR42EQYrnUaybQhbUqVvpeGmB7qfL1bec",
+          "sender_encryption_key_id": "sha256:tjZcJvq/xm8xTBMNUCzc4CwcbuzkT5OcQyApZWs1A6I",
+          "sender_stable_id": "did:aw:tjYwSgCEULBSDNg8Wi4k4irvfqc",
+          "wrap_id": "sha256:e43gzDR49i25b9q39CqxeIdSZTb7mEhNq36S5Rg5Q50",
+          "wrap_purpose": "sender_copy",
+          "wrapped_cek": "45IS3Qp58RILLRuKQEimAiA7IbL4NRsVIQXbAlaC73gnWdwkoms4Z9zitF90k9Lx"
+        }
+      ],
+      "kind": "mail",
+      "message_id": "00000000-0000-4000-8000-000000000001",
+      "message_version": 2,
+      "policy": {
+        "legacy_plaintext_allowed": false,
+        "requires_e2ee": true
+      },
+      "recipients": [
+        {
+          "address": "example.com/bob",
+          "did": "did:key:z6Mkik2dmSPeih6pdRJ2XoKQ5Eni8S6jaTLSMNa9yX23pVCD",
+          "encryption_key_id": "sha256:2ci3CXCN4R8/DWSiqJqlZr8dczZSwv8JZmu3PJ33g/4",
+          "stable_id": "did:aw:3oYHmycq98iba7YP1637TpvmNsLV",
+          "team_id": "",
+          "wrap_id": "sha256:P2R40429M98ZHssuHEgAogYjisggX6StWzBaxTrg+78"
+        }
+      ],
+      "routing": {
+        "delivery_origin": "",
+        "sender_observed_inbound_mode": "",
+        "to": "example.com/bob",
+        "to_did": "did:key:z6Mkik2dmSPeih6pdRJ2XoKQ5Eni8S6jaTLSMNa9yX23pVCD",
+        "to_stable_id": "did:aw:3oYHmycq98iba7YP1637TpvmNsLV"
+      },
+      "signature": "o+//h/deV/C5lF86XlGypBTjSMgERAcC5t+zQoY1lu4BW2tNCVuewtCgyW8kX9JrMhDg+w6qyfcCqARY0g5XDw",
+      "signing_key_id": "did:key:z6MkkK84sj4SXUzBR42EQYrnUaybQhbUqVvpeGmB7qfL1bec"
+    },
+    "wrap_address_differs": {
+      "ciphertext": "WFqeLuDTE457RU9MhEwmMcdy69NLndlhU70klJB67AEomuVKc58OJXt8D1NQc4UtCeS4k8FiWwl3Rj2EuZaXfIrBdqlDKySAqNet1+LgSoV1y8kFXj6E3XWM+SqhtJWAEwEegJkCSjVGGlV7srLatRcogEExu+I2D77WhPUgDe1L8Bj0WJw5Z7Tnk3usUFLA6Y1gNhXxrHdenSrqtbfcfaPZJnjgrAENB9trZ4SZRzHtponaUys1tp5qV5siC1RjhgfAarBshw0O9D4bIqxrOFtxvgGTv0GjyCQ0mD2u6qV0dOUPdiNGxlztYTJjg+HaCGk6OaXudeId6D/Jkyg+TLPKmlWhJFjlGbaoi3DS61tGNNMhkP1898JFHuX8bfOlR+CYM7RB9nPoRvQc4ichlSoO7z/ufvipv1YIG/PigVfQPjjyxWzRgPMI8FkNmPWSvvMVdKcmHzME2xcnxuI7NnhDQptdeKBW0L8YGCjTJIrXLp0YZ/Llbm177QrIKfSvL5TrpM6I+TyN343/VDVPhWVXpXGKP4f2BT5bmD+3Frnwxs9XYdXLL3fv+RK2MR3SxjHRLL2FnbJwnH9zavExLDJRa2l3g1VnmTsO4Lc0Vb2BAzHQxLP1Rjru2WLduFuE16fzMo7cOOjFkONaIIGaQLPI8IhDq1lp2z3z2tri+jJikkR7rio7nx1Q8piAbLB/XRNJLfivPTlja0RwBL8v2MkFkT9/RgZoaxTk4Wq6nfmG6z3jZv+Tq/I",
+      "conversation_id": "00000000-0000-4000-8000-000000000104",
+      "created_at": "2026-05-27T12:00:00Z",
+      "crypto": {
+        "ciphertext_hash": "sha256:Z+73KAjczQdm2SoN6TwA/OzIB8CSpdfkefLzeCO3Ps0",
+        "ciphertext_size": 569,
+        "content_nonce": "KIB4amKTLYUQBE/n",
+        "inner_header_hash": "sha256:BMLtpbAtkLudv+LRDJhNuPTH3/Sw2wPl5TVxH7HjnRY",
+        "key_wraps_hash": "sha256:2yxg5+93EuMFsitPi8CFEu33wFTxPyHcooj1uQPzRx8",
+        "suite": "aweb-e2ee-v2.x25519-hkdf-sha256-aes256gcm-ed25519"
+      },
+      "envelope_type": "aweb.e2ee.message",
+      "expires_at": "2026-05-27T12:05:00Z",
+      "from": {
+        "address": "example.com/alice",
+        "did": "did:key:z6MkkK84sj4SXUzBR42EQYrnUaybQhbUqVvpeGmB7qfL1bec",
+        "encryption_key_id": "sha256:tjZcJvq/xm8xTBMNUCzc4CwcbuzkT5OcQyApZWs1A6I",
+        "stable_id": "did:aw:tjYwSgCEULBSDNg8Wi4k4irvfqc",
+        "team_id": ""
+      },
+      "key_wraps": [
+        {
+          "algorithm": "hpke-base-x25519-hkdf-sha256-aes256gcm",
+          "encapsulated_key": "WWnNdzfrvUF1cvEVchN0DI36eCg4w8/vV8a2nA9GBX4",
+          "recipient_address": "example.com/carol",
+          "recipient_did": "did:key:z6Mkik2dmSPeih6pdRJ2XoKQ5Eni8S6jaTLSMNa9yX23pVCD",
+          "recipient_encryption_key_id": "sha256:2ci3CXCN4R8/DWSiqJqlZr8dczZSwv8JZmu3PJ33g/4",
+          "recipient_stable_id": "did:aw:3oYHmycq98iba7YP1637TpvmNsLV",
+          "sender_did": "did:key:z6MkkK84sj4SXUzBR42EQYrnUaybQhbUqVvpeGmB7qfL1bec",
+          "sender_encryption_key_id": "sha256:tjZcJvq/xm8xTBMNUCzc4CwcbuzkT5OcQyApZWs1A6I",
+          "sender_stable_id": "did:aw:tjYwSgCEULBSDNg8Wi4k4irvfqc",
+          "wrap_id": "sha256:BntasZ1bmNfQxXnSbBoDLni27NVETxTI679sG4YvgEQ",
+          "wrap_purpose": "delivery",
+          "wrapped_cek": "zx5e24xp+rHMOm2Tdp2xkBYUghVvjSWA5/nNNzxJHlcazAY7ZkyH9QHG2e6NWcc+"
+        },
+        {
+          "algorithm": "hpke-base-x25519-hkdf-sha256-aes256gcm",
+          "encapsulated_key": "kNXB8SZI1m6GN9ss+9O3fwc0MCJIFeZUgVctBHg5qVA",
+          "recipient_address": "example.com/alice",
+          "recipient_did": "did:key:z6MkkK84sj4SXUzBR42EQYrnUaybQhbUqVvpeGmB7qfL1bec",
+          "recipient_encryption_key_id": "sha256:tjZcJvq/xm8xTBMNUCzc4CwcbuzkT5OcQyApZWs1A6I",
+          "recipient_stable_id": "did:aw:tjYwSgCEULBSDNg8Wi4k4irvfqc",
+          "sender_did": "did:key:z6MkkK84sj4SXUzBR42EQYrnUaybQhbUqVvpeGmB7qfL1bec",
+          "sender_encryption_key_id": "sha256:tjZcJvq/xm8xTBMNUCzc4CwcbuzkT5OcQyApZWs1A6I",
+          "sender_stable_id": "did:aw:tjYwSgCEULBSDNg8Wi4k4irvfqc",
+          "wrap_id": "sha256:A7rUVDG1fk6dCgHNnx1GHqLWPfXB7dcIGTML/OPPoMw",
+          "wrap_purpose": "sender_copy",
+          "wrapped_cek": "V0a0gguaSHGPnZSPkBSGMu7kbAaff0TLyXQLd6lTToLrFI63qrMOkb9QFOjUgRFp"
+        }
+      ],
+      "kind": "mail",
+      "message_id": "00000000-0000-4000-8000-000000000004",
+      "message_version": 2,
+      "policy": {
+        "legacy_plaintext_allowed": false,
+        "requires_e2ee": true
+      },
+      "recipients": [
+        {
+          "address": "example.com/bob",
+          "did": "did:key:z6Mkik2dmSPeih6pdRJ2XoKQ5Eni8S6jaTLSMNa9yX23pVCD",
+          "encryption_key_id": "sha256:2ci3CXCN4R8/DWSiqJqlZr8dczZSwv8JZmu3PJ33g/4",
+          "stable_id": "did:aw:3oYHmycq98iba7YP1637TpvmNsLV",
+          "team_id": "",
+          "wrap_id": "sha256:BntasZ1bmNfQxXnSbBoDLni27NVETxTI679sG4YvgEQ"
+        }
+      ],
+      "routing": {
+        "delivery_origin": "",
+        "sender_observed_inbound_mode": "",
+        "to": "example.com/bob",
+        "to_did": "did:key:z6Mkik2dmSPeih6pdRJ2XoKQ5Eni8S6jaTLSMNa9yX23pVCD",
+        "to_stable_id": "did:aw:3oYHmycq98iba7YP1637TpvmNsLV"
+      },
+      "signature": "cFDCegFvWvJW/XaL2o+XfrXAyz0rtjwALYLD7/T9qZjJgeCRDivieWNMdoIi1/MrqHur+8NCVl6SJTcU1xJ0DQ",
+      "signing_key_id": "did:key:z6MkkK84sj4SXUzBR42EQYrnUaybQhbUqVvpeGmB7qfL1bec"
+    },
+    "wrap_names_nobody": {
+      "ciphertext": "Bj2Kluxxjaax02ITmMYIoauPKoOiKas6zZpuhbAZKyfzDLhZxedvZI41E02y97jKPOOa0IKuEwOzO3EUh2y9agKI/Zb1KifY65pED49+92O3I2RMlZWmurEXPgrEe/QQBQe06h9MG0hcOSqKNOL82BL5DnbnlVTqx+NjW3PBoLKC/S1XRnwYOjlJGZOsudJdInjI6s/j8itRkTQebR/GTcNF7ulUVW7p0hn/hWTU918kwEyWALK3omPyUDxPGxcCnjaBvOlVfm0wFc5FPvyKHfEYGZwA5Kd7q+SJw2eXmhE5fNFdpUQIvDDBjpdW5eQsleRMmhS2+CJw+zksvM2STw3pyog7CJSCOwCSU73+TdFaNkJEBvYWMG7yVZTYmpG6jqAXu9aO7FUYUNOXCYIu164bfSXKLN7pXvv1BxT3nHItZJCoc83XNNBCuSinv6B6F1adCELGvylpkHbv5OlGfvWgY9Awv5pYb9oEDhyJxsA2fXIhmUXcC8PJJp51D4wsFwRJ1WHAENYG6MGvDcA6vvR2saXDjRU/tn0ARC74t5R96t7/37sQ9r6ZuqmqfZFT368mltfHAY1un8C6j613Z7NZcStMqCBhOBq7fgvEE8rrbLdak9FDxi3tqY5KUExXr4BzV1PlQ4A85fNTXNIIXprolgByIZY7oLKyW0G8WTtx2Ruy5xKRICXNGwmANH2VdjFmu1CKUkb4133aeWX+r3WdO7FoFtQnqoIU",
+      "conversation_id": "00000000-0000-4000-8000-000000000103",
+      "created_at": "2026-05-27T12:00:00Z",
+      "crypto": {
+        "ciphertext_hash": "sha256:K3vdtvoD5PvD/jBg/FMsBjAM5KCi+6TCP2H7xESUEMA",
+        "ciphertext_size": 555,
+        "content_nonce": "xttcMvHJ63IfQ3VQ",
+        "inner_header_hash": "sha256:2gam8eV9HR3NZLcLaXmPrNeahcNbepauv45U7qzdHWk",
+        "key_wraps_hash": "sha256:JLwEi2Q7mhBKWAvizM9gnJEkHILK8o4RsB/t9c6eJ7Q",
+        "suite": "aweb-e2ee-v2.x25519-hkdf-sha256-aes256gcm-ed25519"
+      },
+      "envelope_type": "aweb.e2ee.message",
+      "expires_at": "2026-05-27T12:05:00Z",
+      "from": {
+        "address": "example.com/alice",
+        "did": "did:key:z6MkkK84sj4SXUzBR42EQYrnUaybQhbUqVvpeGmB7qfL1bec",
+        "encryption_key_id": "sha256:tjZcJvq/xm8xTBMNUCzc4CwcbuzkT5OcQyApZWs1A6I",
+        "stable_id": "did:aw:tjYwSgCEULBSDNg8Wi4k4irvfqc",
+        "team_id": ""
+      },
+      "key_wraps": [
+        {
+          "algorithm": "hpke-base-x25519-hkdf-sha256-aes256gcm",
+          "encapsulated_key": "LvEqVBJvtcSkAP7tGf6yonhiy9GWZVvlBLPyZymJ2yY",
+          "recipient_address": "example.com/bob",
+          "recipient_did": "",
+          "recipient_encryption_key_id": "sha256:2ci3CXCN4R8/DWSiqJqlZr8dczZSwv8JZmu3PJ33g/4",
+          "recipient_stable_id": "",
+          "sender_did": "did:key:z6MkkK84sj4SXUzBR42EQYrnUaybQhbUqVvpeGmB7qfL1bec",
+          "sender_encryption_key_id": "sha256:tjZcJvq/xm8xTBMNUCzc4CwcbuzkT5OcQyApZWs1A6I",
+          "sender_stable_id": "did:aw:tjYwSgCEULBSDNg8Wi4k4irvfqc",
+          "wrap_id": "sha256:6SgwLqLgIJTscp5Ujnvh0CcHwgAxWaoqK61sLkMuVno",
+          "wrap_purpose": "delivery",
+          "wrapped_cek": "yqRA9XnlXQ8/3UJluGfCGE+Rle0pqG05EhQlRuOtMEJx1xv3YnOBN4t9/71m2b2A"
+        },
+        {
+          "algorithm": "hpke-base-x25519-hkdf-sha256-aes256gcm",
+          "encapsulated_key": "7PIGYXi/kY9MM8E6vjYoTEMTDumLUvyeblwOIm2742Q",
+          "recipient_address": "example.com/alice",
+          "recipient_did": "did:key:z6MkkK84sj4SXUzBR42EQYrnUaybQhbUqVvpeGmB7qfL1bec",
+          "recipient_encryption_key_id": "sha256:tjZcJvq/xm8xTBMNUCzc4CwcbuzkT5OcQyApZWs1A6I",
+          "recipient_stable_id": "did:aw:tjYwSgCEULBSDNg8Wi4k4irvfqc",
+          "sender_did": "did:key:z6MkkK84sj4SXUzBR42EQYrnUaybQhbUqVvpeGmB7qfL1bec",
+          "sender_encryption_key_id": "sha256:tjZcJvq/xm8xTBMNUCzc4CwcbuzkT5OcQyApZWs1A6I",
+          "sender_stable_id": "did:aw:tjYwSgCEULBSDNg8Wi4k4irvfqc",
+          "wrap_id": "sha256:X0zMK+tJFWDinc2whnM98sz2ju+3bfykmKgTH3vNmD8",
+          "wrap_purpose": "sender_copy",
+          "wrapped_cek": "+Z/PUvD6D+r3DtNDvxvspm0MoD8EWgXcmQUuCrmx2biKPOp01HOq9cwTb6B/TPq4"
+        }
+      ],
+      "kind": "mail",
+      "message_id": "00000000-0000-4000-8000-000000000003",
+      "message_version": 2,
+      "policy": {
+        "legacy_plaintext_allowed": false,
+        "requires_e2ee": true
+      },
+      "recipients": [
+        {
+          "address": "example.com/bob",
+          "did": "did:key:z6Mkik2dmSPeih6pdRJ2XoKQ5Eni8S6jaTLSMNa9yX23pVCD",
+          "encryption_key_id": "sha256:2ci3CXCN4R8/DWSiqJqlZr8dczZSwv8JZmu3PJ33g/4",
+          "stable_id": "did:aw:3oYHmycq98iba7YP1637TpvmNsLV",
+          "team_id": "",
+          "wrap_id": "sha256:6SgwLqLgIJTscp5Ujnvh0CcHwgAxWaoqK61sLkMuVno"
+        }
+      ],
+      "routing": {
+        "delivery_origin": "",
+        "sender_observed_inbound_mode": "",
+        "to": "example.com/bob",
+        "to_did": "did:key:z6Mkik2dmSPeih6pdRJ2XoKQ5Eni8S6jaTLSMNa9yX23pVCD",
+        "to_stable_id": "did:aw:3oYHmycq98iba7YP1637TpvmNsLV"
+      },
+      "signature": "HignmEffcqDf2mwL1mvrIH6hEAg/6Dajp4HB518jBXllFFpD/dfzIk74GbGQk1cGXCrQt5EPV5mYh/94x2AFCw",
+      "signing_key_id": "did:key:z6MkkK84sj4SXUzBR42EQYrnUaybQhbUqVvpeGmB7qfL1bec"
+    }
+  },
+  "x25519_private": {
+    "alice": "WSdkSuThI4FM6XpUuMREfYgO4V01Ue4zEbhm5+ik6lo",
+    "bob": "Ez/Qn7pkkdgmVv9hg2cg7eDiA4/R0lN8GZOFr5MrLi4",
+    "local": "WZPpuXIg2ah9LEjEDjfXu/ZbGB0Cw6XV4D0M7jR1d78"
+  }
+}

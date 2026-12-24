@@ -21,6 +21,9 @@ from aweb.e2ee_messages import (
 
 _ROOT = Path(__file__).resolve().parents[2]
 _CROSS_LANGUAGE_VECTOR = _ROOT / "docs" / "vectors" / "e2ee-v2-cross-language.json"
+_READER_VECTOR = json.loads(
+    (_ROOT / "docs" / "vectors" / "e2ee-key-wrap-reader-v1.json").read_text("utf-8")
+)
 
 
 def _raw_b64_decode(value: str) -> bytes:
@@ -64,7 +67,6 @@ def _recipient(identity: dict) -> dict:
 
 def _decrypt_identity(identity: dict) -> dict:
     return {
-        "address": identity["address"],
         "did": identity["did"],
         "stable_id": identity["stable_id"],
         "encryption_key_id": identity["encryption_key"]["encryption_key_id"],
@@ -113,7 +115,6 @@ def test_python_decrypts_go_encrypted_v2_fixture():
     plain = decrypt_e2ee_message(
         fixture["go_mail_envelope"],
         {
-            "address": bob["address"],
             "did": bob["did"],
             "stable_id": bob["stable_id"],
             "encryption_key_id": bob["encryption_key"]["encryption_key_id"],
@@ -125,6 +126,21 @@ def test_python_decrypts_go_encrypted_v2_fixture():
     assert plain["body"] == "go fixture body"
     assert "go fixture body" not in str(fixture["go_mail_envelope"])
     assert bob["encryption_key"]["custody"] == "self"
+
+
+@pytest.mark.parametrize("case", _READER_VECTOR["cases"], ids=lambda c: c["name"])
+def test_a_reader_opens_the_mail_its_identity_is_named_in(case):
+    """docs/e2e-messaging-contract.md, "Key-Wrap Binding"."""
+    key = _raw_b64_decode(_READER_VECTOR["x25519_private"][case["key"]])
+    envelope = _READER_VECTOR["envelopes"][case["envelope"]]
+    try:
+        result = decrypt_e2ee_message(envelope, {**case["reader"], "private_key": key})[
+            "body"
+        ]
+    except E2EEEnvelopeError as error:
+        refusal = str(error)
+        result = "not_a_recipient" if refusal == "not a recipient" else "refused"
+    assert result == case["result"]
 
 
 def test_python_encrypt_decrypt_e2ee_mail_round_trip():
