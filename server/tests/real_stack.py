@@ -29,7 +29,11 @@ from awid.signing import sign_message
 from awid.team_server_record import record_signing_bytes
 from awid_service.db import AwidDatabaseInfra
 from awid_service.main import mount_registry
-from awid_service.testing import Registry, ServiceTransport as ServiceTransport
+from awid_service.testing import (
+    Registry,
+    ServiceTransport as ServiceTransport,
+    TXTAnswers,
+)
 from awid_service.testing_templates import fresh_test_database_pool
 from redis.asyncio import Redis
 from fastapi import FastAPI
@@ -124,6 +128,8 @@ class RealStack:
             ttl_seconds=60,
             service_token=self.service_token,
             transport=self.awid,
+            # The stack's domains are in no DNS. This says so, with no network.
+            txt_resolver=TXTAnswers(),
         )
         options: dict = {} if clock is None else {"clock": clock}
         if ttl_seconds is not None:
