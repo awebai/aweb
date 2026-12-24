@@ -1413,7 +1413,7 @@ describe("channel-core dispatchAgentEvent", () => {
     expect(entries[0]).toMatchObject({
       message_id: "mail-unrecorded",
       reason: "verification_error",
-      from: "acme.com/alice",
+      from: "alice",
     });
     expect(Number.isFinite(Date.parse(entries[0].at))).toBe(true);
 

@@ -939,7 +939,7 @@ async function dispatchMailEvent(
       try {
         await options.undeliveredLog?.record({
           messageID: msg.message_id,
-          from: senderDisplayAddress(msg.from_alias, msg.from_address),
+          from: shownSender(msg, msg.from_alias).from,
           reason: "verification_error",
         });
       } catch (error) {
@@ -972,7 +972,7 @@ async function dispatchMailEvent(
       await deliverAwakening(options, presentMessageAwakening({
         kind: "mail",
         content: "",
-        meta: { ...transport, from: senderDisplayAddress(msg.from_alias, msg.from_address), decrypted: "false" },
+        meta: { ...transport, from: shownSender(msg, msg.from_alias).from, decrypted: "false" },
         deliveryIntent: "wake",
       }));
       continue;
@@ -995,13 +995,14 @@ async function dispatchMailEvent(
     const authenticated = isTrustedVerificationStatus(msg.verification_status);
     // What neither the row nor the registry confirmed is not shown.
     if (!authenticated) Object.assign(msg, msg.projected_sender);
-    const from = senderDisplayAddress(msg.from_alias, msg.from_address);
+    const from = shownSender(msg, msg.from_alias);
+    msg.from_address = from.address;
     const responsibility = typeof options.trust.verifyResponsibility === "function"
       ? await options.trust.verifyResponsibility(msg, authenticated)
       : await readReceivedIdChain(msg, authenticated, { evidence: async () => null });
     const meta: Record<string, string> = {
       type: "mail",
-      from,
+      from: from.from,
       ...transport,
       ...messageTrustMetadata({ status: msg.verification_status, subject: receivedIdSubject(msg), responsibility }),
     };
@@ -1100,7 +1101,7 @@ async function dispatchChatEvent(
       await deliverAwakening(options, presentMessageAwakening({
         kind: "chat",
         content: "",
-        meta: { ...transport, from: senderDisplayAddress(msg.from_agent, msg.from_address), decrypted: "false" },
+        meta: { ...transport, from: shownSender(msg, msg.from_agent).from, decrypted: "false" },
         deliveryIntent: event.sender_waiting ? "steer" : "wake",
       }));
       continue;
@@ -1121,13 +1122,14 @@ async function dispatchChatEvent(
     msg.verification_status = trust.status as ChatMessage["verification_status"];
     const authenticated = isTrustedVerificationStatus(msg.verification_status);
     if (!authenticated) Object.assign(msg, msg.projected_sender);
-    const from = senderDisplayAddress(msg.from_agent, msg.from_address);
+    const from = shownSender(msg, msg.from_agent);
+    msg.from_address = from.address;
     const responsibility = typeof options.trust.verifyResponsibility === "function"
       ? await options.trust.verifyResponsibility(msg, authenticated)
       : await readReceivedIdChain(msg, authenticated, { evidence: async () => null });
     const meta: Record<string, string> = {
       type: "chat",
-      from,
+      from: from.from,
       ...transport,
       ...messageTrustMetadata({ status: msg.verification_status, subject: receivedIdSubject(msg), responsibility }),
     };
@@ -1377,9 +1379,9 @@ function sentAtMetadata(stamp: string | undefined): Record<string, string> {
 // senderMembershipMetadata passes on the sender's membership as the server
 // reported it on the message (the same facts the trust check reads), so an
 // integration that admits only its own team's active members can apply its
-// rule. Absent when the server sent none.
+// rule. Absent when the server sent none, or holds no member for the sender.
 function senderMembershipMetadata(membership: SenderMembership | undefined): Record<string, string> {
-  if (!membership || typeof membership.team_id !== "string" || typeof membership.state !== "string") return {};
+  if (!membership || typeof membership.team_id !== "string" || !membership.team_id || typeof membership.state !== "string") return {};
   return { sender_team_id: membership.team_id, sender_membership_state: membership.state };
 }
 
@@ -1497,10 +1499,20 @@ function truncateText(value: string, maxLength: number): string {
   return `${value.slice(0, maxLength - 3)}...`;
 }
 
-function senderDisplayAddress(alias: string | undefined, address: string | undefined): string {
-  const qualified = (address || "").trim();
-  if (qualified) return qualified;
-  return (alias || "").trim();
+/**
+ * Who an agent is told a message is from. Only an identity with a permanent ID
+ * has an address (docs/identity.md, "Name and address rules"): any other sender
+ * is shown by the name of the server's member row, else by the row's own name,
+ * and an address that the message or its row gives is a label, not shown.
+ */
+function shownSender(
+  msg: Pick<InboxMessage | ChatMessage, "from_did" | "from_stable_id" | "from_address" | "sender_membership">,
+  name: string | undefined,
+): { from: string; address: string } {
+  const permanent = [msg.from_stable_id, msg.from_did, msg.sender_membership?.member_did_aw]
+    .some((id) => id?.trim().startsWith("did:aw:"));
+  const address = permanent ? (msg.from_address || "").trim() : "";
+  return { from: address || (msg.sender_membership?.member_alias || name || "").trim(), address };
 }
 
 function senderTrustAddress(alias: string | undefined, address: string | undefined): string {
@@ -1528,13 +1540,12 @@ function isSelfSender(
   const selfStableID = self.stableID.trim();
   const selfDID = self.did.trim();
 
-  if (selfAddress && msgAddress && selfAddress === msgAddress) return true;
-  if (selfStableID && (msgStableID === selfStableID || msgDID === selfStableID)) return true;
-  if (selfDID && (msgStableID === selfDID || msgDID === selfDID)) return true;
-
-  if ((selfAddress || selfStableID || selfDID) && (msgAddress || msgStableID || msgDID)) {
-    return false;
-  }
+  // The IDs decide whenever the message has one: an address or a name beside
+  // another's ID is a label.
+  const ids = [msgStableID, msgDID].filter(Boolean);
+  if (ids.length > 0 && (selfStableID || selfDID)) return ids.some((id) => id === selfStableID || id === selfDID);
+  if (selfAddress && msgAddress) return selfAddress === msgAddress;
+  if ((selfAddress || selfStableID || selfDID) && (msgAddress || ids.length > 0)) return false;
 
   const selfAlias = self.alias.trim();
   if (!selfAlias) return false;

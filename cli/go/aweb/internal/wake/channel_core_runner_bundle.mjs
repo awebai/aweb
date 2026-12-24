@@ -11503,7 +11503,7 @@ async function dispatchMailEvent(options, dispatched, event, log, firstTry) {
       try {
         await options.undeliveredLog?.record({
           messageID: msg.message_id,
-          from: senderDisplayAddress(msg.from_alias, msg.from_address),
+          from: shownSender(msg, msg.from_alias).from,
           reason: "verification_error"
         });
       } catch (error) {
@@ -11534,7 +11534,7 @@ async function dispatchMailEvent(options, dispatched, event, log, firstTry) {
       await deliverAwakening(options, presentMessageAwakening({
         kind: "mail",
         content: "",
-        meta: { ...transport, from: senderDisplayAddress(msg.from_alias, msg.from_address), decrypted: "false" },
+        meta: { ...transport, from: shownSender(msg, msg.from_alias).from, decrypted: "false" },
         deliveryIntent: "wake"
       }));
       continue;
@@ -11556,11 +11556,12 @@ async function dispatchMailEvent(options, dispatched, event, log, firstTry) {
     msg.verification_status = trust.status;
     const authenticated = isTrustedVerificationStatus(msg.verification_status);
     if (!authenticated) Object.assign(msg, msg.projected_sender);
-    const from = senderDisplayAddress(msg.from_alias, msg.from_address);
+    const from = shownSender(msg, msg.from_alias);
+    msg.from_address = from.address;
     const responsibility = typeof options.trust.verifyResponsibility === "function" ? await options.trust.verifyResponsibility(msg, authenticated) : await readReceivedIdChain(msg, authenticated, { evidence: async () => null });
     const meta = {
       type: "mail",
-      from,
+      from: from.from,
       ...transport,
       ...messageTrustMetadata({ status: msg.verification_status, subject: receivedIdSubject(msg), responsibility })
     };
@@ -11642,7 +11643,7 @@ async function dispatchChatEvent(options, dispatched, event) {
       await deliverAwakening(options, presentMessageAwakening({
         kind: "chat",
         content: "",
-        meta: { ...transport, from: senderDisplayAddress(msg.from_agent, msg.from_address), decrypted: "false" },
+        meta: { ...transport, from: shownSender(msg, msg.from_agent).from, decrypted: "false" },
         deliveryIntent: event.sender_waiting ? "steer" : "wake"
       }));
       continue;
@@ -11663,11 +11664,12 @@ async function dispatchChatEvent(options, dispatched, event) {
     msg.verification_status = trust.status;
     const authenticated = isTrustedVerificationStatus(msg.verification_status);
     if (!authenticated) Object.assign(msg, msg.projected_sender);
-    const from = senderDisplayAddress(msg.from_agent, msg.from_address);
+    const from = shownSender(msg, msg.from_agent);
+    msg.from_address = from.address;
     const responsibility = typeof options.trust.verifyResponsibility === "function" ? await options.trust.verifyResponsibility(msg, authenticated) : await readReceivedIdChain(msg, authenticated, { evidence: async () => null });
     const meta = {
       type: "chat",
-      from,
+      from: from.from,
       ...transport,
       ...messageTrustMetadata({ status: msg.verification_status, subject: receivedIdSubject(msg), responsibility })
     };
@@ -11855,7 +11857,7 @@ function sentAtMetadata(stamp) {
   return Number.isFinite(sent) ? { sent_at: new Date(sent).toISOString() } : {};
 }
 function senderMembershipMetadata(membership) {
-  if (!membership || typeof membership.team_id !== "string" || typeof membership.state !== "string") return {};
+  if (!membership || typeof membership.team_id !== "string" || !membership.team_id || typeof membership.state !== "string") return {};
   return { sender_team_id: membership.team_id, sender_membership_state: membership.state };
 }
 function roomReadInstruction(roomReader) {
@@ -11951,10 +11953,10 @@ function truncateText(value, maxLength) {
   if (maxLength <= 3) return value.slice(0, maxLength);
   return `${value.slice(0, maxLength - 3)}...`;
 }
-function senderDisplayAddress(alias, address) {
-  const qualified = (address || "").trim();
-  if (qualified) return qualified;
-  return (alias || "").trim();
+function shownSender(msg, name) {
+  const permanent = [msg.from_stable_id, msg.from_did, msg.sender_membership?.member_did_aw].some((id) => id?.trim().startsWith("did:aw:"));
+  const address = permanent ? (msg.from_address || "").trim() : "";
+  return { from: address || (msg.sender_membership?.member_alias || name || "").trim(), address };
 }
 function senderTrustAddress(alias, address) {
   const qualified = (address || "").trim();
@@ -11970,12 +11972,10 @@ function isSelfSender(alias, address, stableID, did, self) {
   const selfAddress = self.address.trim();
   const selfStableID = self.stableID.trim();
   const selfDID = self.did.trim();
-  if (selfAddress && msgAddress && selfAddress === msgAddress) return true;
-  if (selfStableID && (msgStableID === selfStableID || msgDID === selfStableID)) return true;
-  if (selfDID && (msgStableID === selfDID || msgDID === selfDID)) return true;
-  if ((selfAddress || selfStableID || selfDID) && (msgAddress || msgStableID || msgDID)) {
-    return false;
-  }
+  const ids = [msgStableID, msgDID].filter(Boolean);
+  if (ids.length > 0 && (selfStableID || selfDID)) return ids.some((id) => id === selfStableID || id === selfDID);
+  if (selfAddress && msgAddress) return selfAddress === msgAddress;
+  if ((selfAddress || selfStableID || selfDID) && (msgAddress || ids.length > 0)) return false;
   const selfAlias = self.alias.trim();
   if (!selfAlias) return false;
   return (alias || "").trim() === selfAlias;
