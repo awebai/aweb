@@ -501,7 +501,7 @@ func TestAStartSaysWhyItsSeatWasNotAdmitted(t *testing.T) {
 		t.Helper()
 		return started(func() { writeFileMode(t, entry, what, 0o600) })
 	}
-	for code := range machineActSeatRefusals {
+	for _, code := range append(awid.AgentAdmissionRefusalCodes(), seatAdmissionRefused) {
 		if answer := left(code + "\n"); answer.Outcome != awid.MachineActRefused || answer.Code != code {
 			t.Fatalf("a seat refused %s: answered %+v", code, answer)
 		}
