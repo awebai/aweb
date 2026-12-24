@@ -2,6 +2,7 @@
 
 from enum import StrEnum
 
+from request_signing import identity_auth
 import pytest
 from prometheus_client import REGISTRY
 
@@ -11,7 +12,6 @@ from aweb.member_team_key import read_certificate_standings
 from awid.team_certificate import decode_team_certificate
 from test_dashboard_privacy import TEAM, privacy_app
 from test_member_team_key import _connect
-from test_messages_http import _signed_identity_headers
 
 __all__ = ["privacy_app"]
 
@@ -51,7 +51,7 @@ async def test_off_mode_authentication_does_not_read_registration(
     else:
         response = await env.client.get(
             "/v1/messages/inbox",
-            headers=_signed_identity_headers(actor.sk, actor.did, ""),
+            auth=identity_auth(actor.sk, actor.did, ""),
         )
     assert response.status_code == 200, response.text
     registry_paths = [

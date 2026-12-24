@@ -5,6 +5,7 @@ from dataclasses import replace
 from types import SimpleNamespace
 from uuid import UUID, uuid4
 
+from request_signing import identity_auth, team_auth
 import pytest
 from fastapi import HTTPException, Request
 
@@ -16,8 +17,6 @@ from test_messages_http import (
     _encode_certificate,
     _make_certificate,
     _make_keypair,
-    _signed_identity_headers,
-    _signed_team_headers,
 )
 
 __all__ = ["mail_server"]
@@ -55,10 +54,8 @@ async def admitted_local_recipient(server, *, team="eng:acme.com", alias="local-
     connected = await env.client.post(
         "/v1/connect",
         content=body,
-        headers={
-            **_signed_team_headers(sk, did, team, certificate, body),
-            "Content-Type": "application/json",
-        },
+        auth=team_auth(sk, did, team, certificate),
+        headers={"Content-Type": "application/json"},
     )
     assert connected.status_code == 200, connected.text
     return SimpleNamespace(
@@ -106,13 +103,8 @@ async def test_http_local_agent_id_keeps_team_scoped_404_and_member_neighbor(
     refused = await env.client.post(
         "/v1/messages",
         content=body,
-        headers={
-            **_signed_identity_headers(
-                env.pilot_key, env.pilot_did, env.pilot_stable, body
-            ),
-            "X-Team-ID": bob.team,
-            "Content-Type": "application/json",
-        },
+        auth=identity_auth(env.pilot_key, env.pilot_did, env.pilot_stable),
+        headers={"X-Team-ID": bob.team, "Content-Type": "application/json"},
     )
     assert refused.status_code == 404, refused.text
     assert refused.json() == {
@@ -126,11 +118,8 @@ async def test_http_local_agent_id_keeps_team_scoped_404_and_member_neighbor(
     accepted = await env.client.post(
         "/v1/messages",
         content=body,
-        headers={
-            **_signed_identity_headers(carol.sk, carol.did, "", body),
-            "X-Team-ID": carol.team,
-            "Content-Type": "application/json",
-        },
+        auth=identity_auth(carol.sk, carol.did, ""),
+        headers={"X-Team-ID": carol.team, "Content-Type": "application/json"},
     )
     assert accepted.status_code == 200, accepted.text
     assert await env.db.fetch_value("SELECT count(*) FROM {{tables.messages}}") == 1

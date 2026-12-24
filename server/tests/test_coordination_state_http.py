@@ -2,6 +2,7 @@
 
 import json
 
+from request_signing import team_auth
 import pytest
 import pytest_asyncio
 
@@ -9,7 +10,6 @@ from aweb.mcp import create_mcp_app
 from aweb.internal_auth import application_proxy_verification
 from test_dashboard_privacy import TEAM
 from test_dashboard_privacy import privacy_app
-from test_messages_http import _signed_team_headers
 
 __all__ = ["privacy_app"]
 
@@ -21,8 +21,8 @@ async def request_as(env, *, alias, method, path, payload=None):
         method,
         path,
         content=body,
+        auth=team_auth(actor.sk, actor.did, TEAM, actor.certificate),
         headers={
-            **_signed_team_headers(actor.sk, actor.did, TEAM, actor.certificate, body),
             "Content-Type": "application/json",
             "Accept": "application/json, text/event-stream",
         },

@@ -13,6 +13,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	mathrand "math/rand/v2"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -407,12 +408,24 @@ func TestAMachineAsksItsServiceForItsActs(t *testing.T) {
 		t.Fatalf("an act listed again ran %q", ran)
 	}
 	// A service that fails: the answer is kept, and the machine asks again
-	// after one second, then twice as long each time, up to five minutes.
+	// after a wait drawn between one second and a bound that starts at five
+	// seconds and doubles with each failure, up to five minutes.
 	relay.set(func(r *actRelay) { r.fail = http.StatusServiceUnavailable })
-	for i, want := range []time.Duration{time.Second, 2 * time.Second, 4 * time.Second, 8 * time.Second, 16 * time.Second, 32 * time.Second, 64 * time.Second, 128 * time.Second, 256 * time.Second, 5 * time.Minute, 5 * time.Minute} {
-		if wait := loop.round(ctx); wait != want {
-			t.Fatalf("after %d failures asks again after %s, want %s", i+1, wait, want)
+	drawn := mathrand.New(mathrand.NewPCG(5, 30))
+	loop.draw = drawn.Float64
+	var waits []time.Duration
+	for i, bound := range []time.Duration{5 * time.Second, 10 * time.Second, 20 * time.Second, 40 * time.Second, 80 * time.Second, 160 * time.Second, 5 * time.Minute, 5 * time.Minute, 5 * time.Minute} {
+		wait := loop.round(ctx)
+		if wait < time.Second || wait > bound {
+			t.Fatalf("after %d failures asks again after %s, outside one second to %s", i+1, wait, bound)
 		}
+		waits = append(waits, wait)
+	}
+	// Drawn, not the bound: no two of these waits are the same, and the
+	// three under the last bound are not five minutes.
+	slices.Sort(waits)
+	if len(slices.Compact(slices.Clone(waits))) != len(waits) || waits[len(waits)-1] == 5*time.Minute {
+		t.Fatalf("a failing service was asked again after %v", waits)
 	}
 	if state.LastError == "" || state.LastErrorAt.IsZero() {
 		t.Fatalf("a failing service left the status %+v", state)
@@ -705,5 +718,39 @@ func TestAMachineGivesItsAnswersWithinTheCallsBound(t *testing.T) {
 	}
 	if ran := w.runs(); ran != nil {
 		t.Fatalf("describes and refused acts ran %q", ran)
+	}
+}
+
+// TestMachinesDroppedTogetherDoNotCallBackTogether: a thousand machines whose
+// calls fail in the same instant, as when a deploy drops every held call.
+// Their first waits fill the four seconds from one second to five evenly, a
+// quarter of them in each, where they were one instant; if the service is
+// still down, their next fill nine seconds; and none calls back sooner than
+// a second.
+func TestMachinesDroppedTogetherDoNotCallBackTogether(t *testing.T) {
+	drawn := mathrand.New(mathrand.NewPCG(5, 30))
+	const machines = 1000
+	for _, round := range []struct {
+		bound   time.Duration
+		seconds int
+	}{{machineActRetryFirst, 4}, {2 * machineActRetryFirst, 9}, {machineActAskLatest, 299}} {
+		within := make([]int, round.seconds)
+		for range machines {
+			wait := machineActRetryWait(round.bound, drawn.Float64())
+			if wait < machineActAskSoonest || wait >= round.bound {
+				t.Fatalf("a wait of %s under the bound %s", wait, round.bound)
+			}
+			within[int((wait-machineActAskSoonest)/time.Second)]++
+		}
+		even := machines / round.seconds
+		for second, calls := range within {
+			if calls > 2*even+8 || (even >= 100 && calls < even/2) {
+				t.Fatalf("under the bound %s, %d of %d machines call back in second %d: %v", round.bound, calls, machines, second+1, within)
+			}
+		}
+	}
+	// The ends of the range.
+	if low, high := machineActRetryWait(machineActRetryFirst, 0), machineActRetryWait(machineActRetryFirst, 0.999999); low != time.Second || high < 4999*time.Millisecond || high >= 5*time.Second {
+		t.Fatalf("the first wait runs from %s to %s", low, high)
 	}
 }

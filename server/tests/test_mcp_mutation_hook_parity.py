@@ -15,6 +15,7 @@ from types import SimpleNamespace
 from uuid import UUID, uuid4
 
 import httpx
+from request_signing import team_auth
 import pytest
 import pytest_asyncio
 from redis.asyncio import Redis
@@ -33,7 +34,6 @@ from test_messages_http import (
     _encode_certificate,
     _make_certificate,
     _make_keypair,
-    _signed_team_headers,
 )
 
 TEAM = "mutation-parity:local"
@@ -172,10 +172,8 @@ async def server(real_stack, shared_test_database, monkeypatch):
                 response = await connecting.post(
                     "/v1/connect",
                     content=body,
-                    headers={
-                        **_signed_team_headers(sk, did, TEAM, encoded, body),
-                        "Content-Type": "application/json",
-                    },
+                    auth=team_auth(sk, did, TEAM, encoded),
+                    headers={"Content-Type": "application/json"},
                 )
                 assert response.status_code == 200, response.text
                 connected = response.json()
@@ -287,12 +285,8 @@ async def server(real_stack, shared_test_database, monkeypatch):
                         method,
                         path,
                         content=content,
-                        headers={
-                            "Content-Type": "application/json",
-                            **_signed_team_headers(
-                                sk, did, TEAM, certificates[alias], content
-                            ),
-                        },
+                        auth=team_auth(sk, did, TEAM, certificates[alias]),
+                        headers={"Content-Type": "application/json"},
                     )
                     await collect_publications()
                     return response

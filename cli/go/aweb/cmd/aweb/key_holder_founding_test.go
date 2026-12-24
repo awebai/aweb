@@ -49,11 +49,16 @@ func prepareHeldFounding(t *testing.T, ctx context.Context, w *holderWorld, serv
 }
 
 // newHeldFounding founds the holder's organisation: the founder prepares,
-// the holder's operator names them, and the founder creates it.
-func newHeldFounding(t *testing.T, ctx context.Context, service string) *heldFounding {
+// the holder's operator names them, and the founder creates it, with its teams
+// at the world's service when served is set.
+func newHeldFounding(t *testing.T, ctx context.Context, served bool) *heldFounding {
 	t.Helper()
 	w := newHolderWorld(t, ctx)
 	w.Holder.serve(t)
+	service := ""
+	if served {
+		service = w.Stack.ServerURL
+	}
 	o, prepared := prepareHeldFounding(t, ctx, w, service)
 	w.Holder.nameFounder(t, prepared.FounderID, prepared.FounderKey)
 	created, err := orgcreate.Create(ctx, o)
@@ -164,7 +169,7 @@ func TestAnOrganisationIsFoundedThroughItsHolder(t *testing.T) {
 func TestAHeldOrganisationAppliesItsRecordThroughItsHolder(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Minute)
 	defer cancel()
-	w := newHeldFounding(t, ctx, "")
+	w := newHeldFounding(t, ctx, false)
 	registry := w.Stack.RegistryURL
 	changed := orgcreate.InitialOrganisationRecord(w.Domain, registry, true)
 	teams := changed["teams"].([]any)

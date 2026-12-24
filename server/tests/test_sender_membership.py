@@ -15,7 +15,7 @@ from starlette.requests import Request
 from test_cli_never_grants import registry_listener
 from test_current_member_review_regressions import _archive_global_member
 from test_dashboard_privacy import TEAM, TEAM_NAME, _request, _seed_mail, privacy_app  # noqa: F401
-from team_member_http import admit_team_member, headers
+from team_member_http import admit_team_member, member_auth
 
 __all__ = ["privacy_app"]
 
@@ -40,7 +40,10 @@ async def test_sender_standing_sees_registration_after_a_warm_list(
 
     async def assert_admission(alias, case):
         response = await env.client.post(
-            "/v1/connect", content=b"{}", headers=headers(env.actors[alias], b"{}")
+            "/v1/connect",
+            content=b"{}",
+            auth=member_auth(env.actors[alias]),
+            headers={"Content-Type": "application/json"},
         )
         refusal = case["certificate_refusal"]
         assert response.status_code == (200 if refusal is None else 401), response.text
@@ -55,19 +58,25 @@ async def test_sender_standing_sees_registration_after_a_warm_list(
     for alias in ("alice", "carol"):
         actor = env.actors[alias]
         connected = await env.client.post(
-            "/v1/connect", content=b"{}", headers=headers(actor, b"{}")
+            "/v1/connect",
+            content=b"{}",
+            auth=member_auth(actor),
+            headers={"Content-Type": "application/json"},
         )
         assert connected.status_code == 200, connected.text
         body = json.dumps(
             {"to_did": reader.did, "subject": "standing", "body": "one message"}
         ).encode()
         sent = await env.client.post(
-            "/v1/messages", content=body, headers=headers(actor, body)
+            "/v1/messages",
+            content=body,
+            auth=member_auth(actor),
+            headers={"Content-Type": "application/json"},
         )
         assert sent.status_code == 200, sent.text
         paths[alias] = f"/v1/messages/{sent.json()['message_id']}"
     message_path = paths["alice"]
-    initial = await env.client.get(message_path, headers=headers(reader))
+    initial = await env.client.get(message_path, auth=member_auth(reader))
     assert initial.status_code == 200, initial.text
     assert initial.json()["sender_membership"] == {
         "team_id": TEAM,
@@ -104,7 +113,7 @@ async def test_sender_standing_sees_registration_after_a_warm_list(
             assert still_cached == before
             monkeypatch.setenv("AWEB_REQUIRE_REGISTERED_CERTIFICATES", "true")
             env.app.state.awid_registry_client = cache
-            response = await env.client.get(message_path, headers=headers(reader))
+            response = await env.client.get(message_path, auth=member_auth(reader))
             assert response.status_code == 200, response.text
             registered_state = _REQUIRED_CASES["registered"]["state"]
             assert response.json()["sender_membership"] == {
@@ -115,7 +124,9 @@ async def test_sender_standing_sees_registration_after_a_warm_list(
                 "member_alias": "alice" if registered_state == "active" else None,
             }
             await assert_admission("alice", _REQUIRED_CASES["registered"])
-            unregistered = await env.client.get(paths["carol"], headers=headers(reader))
+            unregistered = await env.client.get(
+                paths["carol"], auth=member_auth(reader)
+            )
             assert unregistered.status_code == 200, unregistered.text
             assert (
                 unregistered.json()["sender_membership"]["state"]
@@ -130,7 +141,7 @@ async def test_sender_standing_sees_registration_after_a_warm_list(
                 certificate_id=certificate_id,
             )
             env.app.state.awid_registry_client = writer
-            revoked = await env.client.get(message_path, headers=headers(reader))
+            revoked = await env.client.get(message_path, auth=member_auth(reader))
             assert revoked.status_code == 200, revoked.text
             assert (
                 revoked.json()["sender_membership"]["state"]
