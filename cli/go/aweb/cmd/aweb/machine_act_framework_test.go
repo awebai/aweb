@@ -739,6 +739,7 @@ func TestAStartWhoseSeatIsNotAdmittedLeavesItsNameFree(t *testing.T) {
 		if _, err := os.Stat(filepath.Join(home(name), ".aweb-standing-seat", "team-certs", "product__"+w.domain+".pem")); err != nil {
 			t.Fatalf("the seat the service admitted holds no certificate of its team: %v", err)
 		}
+		releasedClientsReadTheAcceptOf(t, w.directory, name)
 		if running, there := agents()[name]; !there || running != (f.tmux != "") {
 			t.Fatalf("the next start of %s: the framework lists %v", name, agents())
 		}
