@@ -178,8 +178,7 @@ func newPersonMessaging(ctx context.Context, cmd *cobra.Command, p *personSelect
 		return messaging{}, err
 	}
 	verb := "Reading"
-	switch cmd.Name() {
-	case "send", "reply", "answer", "resolve", "reopen":
+	if sendsMail(cmd) {
 		verb = "Sending"
 	}
 	if _, err := fmt.Fprintf(cmd.ErrOrStderr(), "%s as %s in %s, at %s.\n", verb, m.Service.Alias, m.Service.Team, m.Service.Base); err != nil {

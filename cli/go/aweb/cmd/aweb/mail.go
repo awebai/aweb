@@ -342,14 +342,20 @@ const codeSendNeedsOwnClient = "send_needs_own_client"
 // personSeatSends refuses a command that sends mail from a person's seat that
 // cannot sign as the person. Nothing was read or sent.
 func personSeatSends(cmd *cobra.Command, seat standinghome.GrantSeat) error {
-	if !seatOfPerson(seat) || seatSigns(seat) {
+	if !seatOfPerson(seat) || seatSigns(seat) || !sendsMail(cmd) {
 		return nil
 	}
+	return refuse(codeSendNeedsOwnClient, "this seat reads for %s and holds no key of theirs, so nothing was sent; send from your own client", strings.TrimSpace(seat.Grant.Subject.DIDAW))
+}
+
+// sendsMail reports whether cmd is a mail command that sends: a mail, an act
+// on a thread, a line or a draft. The others read.
+func sendsMail(cmd *cobra.Command) bool {
 	switch cmd.Name() {
 	case "send", "reply", "ask", "answer", "answered", "withdraw", "resolve", "reopen", "state", "draft":
-		return refuse(codeSendNeedsOwnClient, "this seat reads for %s and holds no key of theirs, so nothing was sent; send from your own client", strings.TrimSpace(seat.Grant.Subject.DIDAW))
+		return true
 	}
-	return nil
+	return false
 }
 
 // messaging is a team client with the home's keys set, the keys, nil when the
