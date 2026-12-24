@@ -99,12 +99,16 @@ class HookBinding:
     activated_at: datetime | None
     active_from: datetime | None
     revoked_at: datetime | None
+    # SHA-256 of the signed owner act that activated or revoked the binding.
+    activation_act_sha256: str | None = None
+    revocation_act_sha256: str | None = None
 
 
 BINDING_COLUMNS = """
     binding_id, kind, team_id, installation_id, generation, app_id, origin, digest,
     catalog_id, catalog_version, hook, tool, method, path, scopes, reads, state,
-    ended_by, activated_at, active_from, revoked_at
+    ended_by, activated_at, active_from, revoked_at,
+    activation_act_sha256, revocation_act_sha256
 """
 
 
