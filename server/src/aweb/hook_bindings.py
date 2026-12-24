@@ -6,7 +6,9 @@ declared bindings as pending. A new generation supersedes every earlier
 binding, so an owner's activation is never inherited, and uninstall revokes the
 live ones. Only the team owner activates or revokes a binding, with an
 ``aweb.owner-act/1`` naming exactly the stored binding, verified by the hooks
-kit against the team's current controller key.
+kit against the team's current controller key. One ``hook-binding.activate-set``
+act activates every pending binding of the installations it lists, all or none
+(docs/owner-act.md).
 
 Binding times are stored at millisecond precision, the precision hook events
 spell them in, so a reader reports exactly what is stored.
@@ -15,13 +17,19 @@ spell them in, so a reader reports exactly what is stored.
 from __future__ import annotations
 
 import hashlib
+import json
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Any
 from uuid import UUID
 
-from aweb_naapp.hooks.owner_act import CORE_ACTS, hook_binding_subject
+from aweb_naapp.hooks.owner_act import (
+    CORE_ACTS,
+    PREFIX,
+    hook_binding_set_subject,
+    hook_binding_subject,
+)
 from aweb_naapp.hooks.owner_act_nonces import OwnerActVerifier
 from aweb_naapp.hooks.strictjson import Refused
 from awid.external_authority import TXTOutcomeResolver
@@ -50,6 +58,7 @@ REGISTRATION = "registration"
 PRODUCTION = "production"
 ACTIVATE = "hook-binding.activate"
 REVOKE = "hook-binding.revoke"
+ACTIVATE_SET = "hook-binding.activate-set"
 # The owner-act nonce scope of the coordination server's verifier.
 OWNER_ACT_SCOPE = "aweb"
 # The purpose a production's registered key must declare: consumers verify its
@@ -579,3 +588,95 @@ async def revoke_binding(
         signature=signature,
         in_transaction=in_transaction,
     )
+
+
+async def activate_binding_set(
+    db,
+    verifier: OwnerActVerifier,
+    *,
+    team_id: str,
+    signing: bytes,
+    signature: str,
+    in_transaction: Callable[[Any, list[HookBinding]], Awaitable[None]] | None = None,
+) -> list[HookBinding]:
+    """Activate every pending binding of the installations that the team
+    owner's ``hook-binding.activate-set`` act lists, all or none.
+
+    The expected subject is built from the stored rows with the function the
+    signer used, so a binding changed, added or gone since the owner saw the
+    set is ``subject_mismatch``. Each binding gets the act's SHA-256, and
+    applies from 60 s after activation. ``in_transaction`` runs in the
+    transaction that activates the bindings, with them, where each binding's
+    hook event is enqueued. Returns the bindings in ascending binding_id order."""
+    team_id = validate_team_id(team_id)
+    try:
+        prepared = await verifier.prepare(signing, signature, team_id=team_id)
+    except Refused as refused:
+        raise _service_error(refused) from refused
+    if prepared.act_name != ACTIVATE_SET:
+        raise ForbiddenError(
+            f"act_not_allowed: this change takes {ACTIVATE_SET}, not {prepared.act_name}"
+        )
+    # prepare checked these bytes, the subject's shape included. The list only
+    # selects the rows: the whole subject is compared when the act is consumed.
+    listed = json.loads(signing[len(PREFIX) :])["subject"]["installation_ids"]
+    act_sha256 = hashlib.sha256(signing).hexdigest()
+    async with db.transaction() as tx:
+        # Lock the install rows before the bindings, in the order installs write them.
+        held = await tx.fetch_all(
+            """
+            SELECT installation_id FROM {{tables.team_app_installs}}
+            WHERE team_id = $1 AND installation_id = ANY($2::TEXT[])
+            ORDER BY app_id
+            FOR UPDATE
+            """,
+            team_id,
+            listed,
+        )
+        if {row["installation_id"] for row in held} != set(listed):
+            # Another team's installation and one that does not exist read the same.
+            raise NotFoundError()
+        rows = await tx.fetch_all(
+            f"""
+            SELECT {BINDING_COLUMNS} FROM {{{{tables.app_hook_bindings}}}}
+            WHERE team_id = $1 AND installation_id = ANY($2::TEXT[]) AND state = 'pending'
+            FOR UPDATE
+            """,
+            team_id,
+            listed,
+        )
+        bindings = sorted(
+            (binding_from_row(row) for row in rows), key=lambda b: str(b.binding_id)
+        )
+        for binding in bindings:
+            if binding.kind == PRODUCTION:
+                await _require_production_keys(tx, binding)
+        try:
+            expected = hook_binding_set_subject([_subject(b) for b in bindings])
+        except Refused as refused:
+            # No act names what is stored: nothing pending, or more than a set holds.
+            raise ConflictError(
+                f"subject_mismatch: the listed installations' pending bindings are not a set: {refused}"
+            ) from refused
+        try:
+            await verifier.consume_in(tx, prepared, expected_subject=expected)
+        except Refused as refused:
+            raise _service_error(refused) from refused
+        rows = await tx.fetch_all(
+            f"""
+            UPDATE {{{{tables.app_hook_bindings}}}}
+            SET state = 'active', activated_at = date_trunc('milliseconds', NOW()),
+                active_from = date_trunc('milliseconds', NOW()) + INTERVAL '60 seconds',
+                activation_act_sha256 = $2
+            WHERE binding_id = ANY($1::UUID[])
+            RETURNING {BINDING_COLUMNS}
+            """,
+            [binding.binding_id for binding in bindings],
+            act_sha256,
+        )
+        activated = sorted(
+            (binding_from_row(row) for row in rows), key=lambda b: str(b.binding_id)
+        )
+        if in_transaction is not None:
+            await in_transaction(tx, activated)
+    return activated

@@ -133,7 +133,7 @@ audience or vocabulary is refused.
 
 | Verifier | Acts |
 | --- | --- |
-| The coordination server | `hook-binding.activate`, `hook-binding.revoke`; and `hook-binding.activate-set` once it serves it |
+| The coordination server | `hook-binding.activate`, `hook-binding.revoke`, `hook-binding.activate-set` |
 | Every naapp | `app-role.designate`, `app-role.revoke`, `app-credential.recover` |
 | A naapp that declares human roles ([owner-act delivery](owner-act-delivery.md)), on its delivery route | `human-role.designate`, `human-role.revoke`, `human-credential.replace`, `human-credential.cap-set` |
 | logs, in addition | `logs.retention.set`, `logs.erase`, `logs.legal-hold.set`, `logs.legal-hold.release` |

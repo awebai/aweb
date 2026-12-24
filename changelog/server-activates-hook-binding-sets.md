@@ -1,0 +1,1 @@
+- The coordination server serves `POST /v1/apps/hook-bindings/activate-set`: one `hook-binding.activate-set` owner act activates every pending hook binding of the installations it lists, all or none, so a team's owner approves an installation's hooks once.
