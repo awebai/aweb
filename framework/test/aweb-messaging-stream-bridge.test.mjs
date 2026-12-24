@@ -934,7 +934,7 @@ test("a reply of a seat that cannot choose a message ID is kept under the mail's
 // under one message ID in every try, and the agent's own send too.
 
 test("a reply whose outcome cannot be told is sent again under the same message ID, and the service keeps one mail", async (t) => {
-  // A second scripted turn that no message starts keeps Claude running after the first: the bridge stops by time.
+  // A second scripted turn that no message starts keeps Claude running after the first: the run stops at rest.
   const r = await bridge(t, { awakenings: [mail()], turns: [[START, text(0, "Yes.")], []], files: ["unknown-after-store-once"], ackRetryMs: [50], stopAtRest: true });
   const runs = replyRuns(r);
   assert.equal(runs.length, 2, r.shown);
@@ -975,7 +975,7 @@ test("a reply whose outcome stays unknown is tried at each retry step, then kept
 });
 
 test("a bridge that stops while a reply waits for its next try keeps the reply in the home, and ends", async (t) => {
-  // A second scripted turn that no message starts keeps Claude running after the first: the bridge stops by time.
+  // A second scripted turn that no message starts keeps Claude running after the first: the run stops at rest.
   const r = await bridge(t, { awakenings: [mail()], turns: [[START, text(0, "Yes.")], []], files: ["unknown-always"], ackRetryMs: [60_000], stopAtRest: true });
   // The bridge ended: its run returned, long before the next try was due.
   assert.equal(replyRuns(r).length, 1, r.shown);
