@@ -1595,6 +1595,30 @@ resolve or reopen, the notice's `mail` line comes, and then the thread's line
 with the thread's state under `thread`, as `aweb mail threads --state --json`
 prints it.
 
+**A thread's team** (agreed 24 December 2026, not built: until it is, no line
+has the field and no operation takes it). A thread's row has `team_id`: the
+team the thread was started in, when the person is a current member of it, else
+`null`. A row with no `team_id`, from an older service, reads as `null`. The
+service never names a team that the person is not in. The value is the same on
+every stream of that person.
+
+- *One row for a thread.* The list of threads is the person's, so with several
+  connected teams each team's stream brings a thread. The program keeps one row
+  for a `conversation_id`. It takes a thread's lines from the stream of the
+  thread's own team and drops them from its other streams. When `team_id` is
+  `null`, or the program has no stream of that team, it takes them from any
+  stream.
+- *The team of a send.* An operation that sends a mail may carry `team_id`, the
+  team it acts in. Without it, the team is the one the process runs for, or
+  the one the service's route names, and the operation is taken as before. A
+  `team_id` that is not the process's or the route's team is a `bad_line`. One
+  that is not the thread's own `team_id` is `not_sent` with `reason`
+  `thread_in_other_team`.
+- *Which team a program chooses.* A program with several connected teams sends
+  into a thread through the thread's own team. In a thread whose `team_id` is
+  `null` it uses the team the person chose. A new thread is started in the
+  team of the agent it goes to.
+
 A catch-up follows `ready`. It reads the list of threads, newest activity
 first, and prints a `thread` line and then that thread's `mail` lines, oldest
 first, thread by thread. With no cursor these are all of the person's threads,
@@ -1757,8 +1781,9 @@ signed-in browser or app, so one reader works whether the program runs
   takes one operation for each command the person has, each sending the same
   one mail: `answer` (the question's `message_id` and a `choice`), `resolve`
   and `reopen` (a `conversation_id`), and `read` (a `message_id`, which
-  signs nothing). An answer in words is a `send` into the thread: a v2
-  question stays open until its asker says the words answer it
+  signs nothing). Each that sends a mail may carry `team_id`, as a `send` does
+  ("A thread's team", above). An answer in words is a `send` into the thread:
+  a v2 question stays open until its asker says the words answer it
   (`answered_by`), and the state then says `answered` with no `choice`.
   A service that holds only a grant answers `answer`, `resolve` and `reopen`
   as it answers `send`: `not_sent` with reason `send_needs_own_client`, since
