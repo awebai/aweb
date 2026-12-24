@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import asyncio
 import json
 from pathlib import Path
 
@@ -20,7 +19,6 @@ from awid.log import identity_state_hash, log_entry_payload
 from awid.signing import sign_message
 
 from conftest import build_signed_headers
-from rotation_race_harness import blocked_backend
 
 
 _TS = "2026-06-06T09:30:00Z"
@@ -885,37 +883,3 @@ async def test_atomic_claim_refuses_a_genesis_entry_outside_the_log_grammar(
     assert resp.status_code == 422, resp.text
     assert resp.json()["detail"]["code"] == "did_log_proof_invalid"
     assert (await client.get(f"/v1/did/{did_aw}/key")).status_code == 404
-
-
-@pytest.mark.asyncio
-async def test_a_claim_in_flight_does_not_outlive_its_controller(
-    client, awid_db_infra, controller_identity
-):
-    controller_signing_key, controller_did = controller_identity
-    await _register_namespace(client, controller_signing_key, controller_did)
-    identity_signing_key, identity_public_key = generate_keypair()
-    body = _claim_body(
-        identity_signing_key=identity_signing_key,
-        identity_did_key=did_from_public_key(identity_public_key),
-        controller_signing_key=controller_signing_key,
-    )
-    db = awid_db_infra.get_manager("aweb")
-
-    async with asyncio.TaskGroup() as tasks:
-        async with db.transaction() as rotation:
-            await rotation.execute(
-                "UPDATE {{tables.dns_namespaces}} SET controller_did = $1 "
-                "WHERE domain = 'example.com'",
-                did_from_public_key(generate_keypair()[1]),
-            )
-            pid = await rotation.fetch_value("SELECT pg_backend_pid()")
-            claim = tasks.create_task(
-                client.post("/v1/namespaces/example.com/addresses/claims", json=body)
-            )
-            await blocked_backend(db, blocked_by=pid, request=claim)
-
-    refused = claim.result()
-    assert refused.status_code == 403, refused.text
-    assert refused.json()["detail"]["code"] == "namespace_authority_invalid"
-    address = await client.get("/v1/namespaces/example.com/addresses/alice")
-    assert address.status_code == 404

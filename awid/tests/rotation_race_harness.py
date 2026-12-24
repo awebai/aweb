@@ -72,12 +72,7 @@ async def paused_rotation(
     name: str,
     rotate: RequestOperation,
 ) -> AsyncIterator[RotationBarrier]:
-    """Hold a real route at its UPDATE after witnessing its prior row lock.
-
-    Removing rotation's SELECT FOR UPDATE fails the RowShareLock assertion;
-    removing a competing route's lock makes that request finish before the
-    correlated lock-wait witness. All effects still run through HTTP routes.
-    """
+    """Hold a real team-key rotation at its UPDATE of the team row."""
     team = await db.fetch_one(
         "SELECT team_uuid FROM {{tables.teams}} WHERE domain = $1 AND name = $2",
         domain,
@@ -85,13 +80,56 @@ async def paused_rotation(
     )
     if team is None:
         raise AssertionError("rotation fixture has no team")
-    team_uuid = UUID(str(team["team_uuid"]))
+    async with _paused_update(
+        db, table="teams", key="team_uuid", row=team["team_uuid"], rotate=rotate
+    ) as barrier:
+        yield barrier
+
+
+@asynccontextmanager
+async def paused_controller_rotation(
+    db: AsyncDatabaseManager, *, domain: str, rotate: RequestOperation
+) -> AsyncIterator[RotationBarrier]:
+    """Hold a real controller rotation at its UPDATE of the namespace row."""
+    namespace = await db.fetch_one(
+        "SELECT namespace_id FROM {{tables.dns_namespaces}} "
+        "WHERE domain = $1 AND deleted_at IS NULL",
+        domain,
+    )
+    if namespace is None:
+        raise AssertionError("rotation fixture has no namespace")
+    async with _paused_update(
+        db,
+        table="dns_namespaces",
+        key="namespace_id",
+        row=namespace["namespace_id"],
+        rotate=rotate,
+    ) as barrier:
+        yield barrier
+
+
+@asynccontextmanager
+async def _paused_update(
+    db: AsyncDatabaseManager,
+    *,
+    table: str,
+    key: str,
+    row: object,
+    rotate: RequestOperation,
+) -> AsyncIterator[RotationBarrier]:
+    """Hold a real route at its UPDATE after witnessing its prior row lock.
+
+    Removing rotation's SELECT FOR UPDATE fails the RowShareLock assertion;
+    removing a competing route's lock makes that request finish before the
+    correlated lock-wait witness. All effects still run through HTTP routes.
+    """
+    row_id = UUID(str(row))
     suffix = uuid4().hex
     function = f"r13_rotation_pause_{suffix}"
     trigger = f"r13_rotation_trigger_{suffix}"
     lock_id = uuid4().int & ((1 << 63) - 1)
     # Identifiers and trigger arguments are generated UUID/integer values;
-    # the domain and team selectors above remain bound parameters.
+    # the table and key names are this module's own.
     await db.execute(
         f"""
         CREATE FUNCTION {function}() RETURNS trigger LANGUAGE plpgsql AS $body$
@@ -105,8 +143,8 @@ async def paused_rotation(
     try:
         await db.execute(
             f"""
-            CREATE TRIGGER {trigger} BEFORE UPDATE ON {{{{tables.teams}}}}
-            FOR EACH ROW WHEN (OLD.team_uuid = '{team_uuid}'::uuid)
+            CREATE TRIGGER {trigger} BEFORE UPDATE ON {{{{tables.{table}}}}}
+            FOR EACH ROW WHEN (OLD.{key} = '{row_id}'::uuid)
             EXECUTE FUNCTION {function}('{lock_id}')
             """
         )
@@ -125,20 +163,21 @@ async def paused_rotation(
                         """
                         SELECT EXISTS (
                             SELECT 1 FROM pg_locks
-                             WHERE pid = $1 AND granted
-                               AND relation = '{{tables.teams}}'::regclass
+                              JOIN pg_class ON pg_class.oid = pg_locks.relation
+                             WHERE pid = $1 AND granted AND relname = $2
                                AND mode = 'RowShareLock'
                         ) AS row_lock_held
                         """,
                         pid,
+                        table,
                     )
                     if held is None or held["row_lock_held"] is not True:
                         raise AssertionError(
-                            "real rotation did not acquire its SELECT FOR UPDATE team lock"
+                            "real rotation did not acquire its SELECT FOR UPDATE row lock"
                         )
                     yield RotationBarrier(db, tasks, rotation, pid)
                 # Release the advisory barrier before TaskGroup joins requests.
         finally:
-            await db.execute(f"DROP TRIGGER {trigger} ON {{{{tables.teams}}}}")
+            await db.execute(f"DROP TRIGGER {trigger} ON {{{{tables.{table}}}}}")
     finally:
         await db.execute(f"DROP FUNCTION {function}()")
