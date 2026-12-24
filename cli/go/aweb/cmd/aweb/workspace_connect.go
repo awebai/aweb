@@ -72,11 +72,7 @@ func newTeamConnectCmd() *cobra.Command {
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			if cmd.Flags().Changed("expected-binding-file") {
-				err := runGuardedConnect(cmd, connectBinding, team, service)
-				if ownerAct != "" {
-					leaveConnectRefusal(ownerAct, err, teamServiceResolver)
-				}
-				return err
+				return runGuardedConnect(cmd, connectBinding, team, service, ownerAct)
 			}
 			if ownerAct != "" {
 				return usage("--owner-act is the guarded connect's: it needs --expected-binding-file")

@@ -381,22 +381,24 @@ func TestASeatsAcceptLeavesWhyItWasNotAdmitted(t *testing.T) {
 }
 
 // TestASeatsConnectLeavesThatItsNameIsHeld: the connect of a seat a machine's
-// start made, refused by the team's server because an agent of the team
-// holds the seat's name, leaves that code beside the act the machine handed
-// to the start. No other end of a connect leaves anything, or touches what
-// the seat's accept left.
+// start made, refused by the team's server because the server holds the
+// seat's name, leaves that code beside the act of that start, and of no
+// other: a connect given another act of the machine's leaves what is beside
+// that act as it is. No other end of a connect leaves anything, or touches
+// what the seat's accept left.
 func TestASeatsConnectLeavesThatItsNameIsHeld(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 	defer cancel()
 	w := newHandedWorld(t, ctx, nil)
-	left := func() string {
+	left := func(path string) string {
 		t.Helper()
-		data, err := os.ReadFile(seatRefusalPath(w.path))
+		data, err := os.ReadFile(seatRefusalPath(path))
 		if err != nil && !os.IsNotExist(err) {
 			t.Fatal(err)
 		}
 		return string(data)
 	}
+	start := w.act.RequestID
 	held := connectNameHeld{errors.New("POST /v1/connect returned 409")}
 	for what, err := range map[string]error{
 		"that succeeded":                     nil,
@@ -404,28 +406,60 @@ func TestASeatsConnectLeavesThatItsNameIsHeld(t *testing.T) {
 		"the server did not answer":          errors.New(`POST /v1/connect returned 503: {"detail":"down"}`),
 		"the client refused before any call": seatBindingMismatch("refused"),
 	} {
-		w.acts.leaveConnectRefusal(w.path, err)
-		if got := left(); got != "" {
+		w.acts.leaveConnectRefusal(w.path, start, err)
+		if got := left(w.path); got != "" {
 			t.Fatalf("a connect %s left %q", what, got)
 		}
 	}
-	w.acts.leaveConnectRefusal(w.path, fmt.Errorf("seat connect: %w", held))
-	if got := left(); got != machineActNameHeld+"\n" {
+	// Another act this machine handed to a start, with what its seat's
+	// accept left beside it.
+	next := w.actWorld.signed(w.ownerKey, w.start(func(act map[string]any) { act["name"] = "dev-2" }))
+	other, err := awid.ReadMachineAct([]byte(awid.MachineActPrefix + next.Act))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, fresh, err := w.acts.see(other); err != nil || !fresh {
+		t.Fatalf("see the other act: %v %v", fresh, err)
+	}
+	otherPath, err := w.acts.hand(other, next)
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeFileMode(t, seatRefusalPath(otherPath), "name_taken\n", 0o600)
+	// The seat's connect given that other act: the seat is of the first
+	// act's start, by its own record. Nothing is left beside either.
+	w.acts.leaveConnectRefusal(otherPath, start, held)
+	if a, b := left(w.path), left(otherPath); a != "" || b != "name_taken\n" {
+		t.Fatalf("a connect given another start's act left %q beside its own and %q beside the other", a, b)
+	}
+	// A seat whose record names no act's start, or another's.
+	for _, of := range []string{"", other.RequestID} {
+		w.acts.leaveConnectRefusal(w.path, of, held)
+		if got := left(w.path); got != "" {
+			t.Fatalf("a connect of a seat of the start %q, given this act, left %q", of, got)
+		}
+	}
+	w.acts.leaveConnectRefusal(w.path, start, fmt.Errorf("seat connect: %w", held))
+	if got := left(w.path); got != machineActNameHeld+"\n" {
 		t.Fatalf("a connect refused because the name is held left %q", got)
 	}
 	if code, ok := seatLeft(w.path); !ok || code != machineActNameHeld {
 		t.Fatalf("the machine reads %q %v", code, ok)
 	}
+	if got := left(otherPath); got != "name_taken\n" {
+		t.Fatalf("the other act's code is now %q", got)
+	}
 	// A later connect that ends otherwise leaves that as it is.
-	w.acts.leaveConnectRefusal(w.path, nil)
-	if got := left(); got != machineActNameHeld+"\n" {
+	w.acts.leaveConnectRefusal(w.path, start, nil)
+	if got := left(w.path); got != machineActNameHeld+"\n" {
 		t.Fatalf("a later connect removed what was left: %q", got)
 	}
-	// Only beside an act the machine handed: another file is not written beside.
-	other := filepath.Join(canonicalDir(t), "act.json")
-	writeFileMode(t, other, "{}", 0o600)
-	w.acts.leaveConnectRefusal(other, held)
-	if _, err := os.Lstat(seatRefusalPath(other)); !os.IsNotExist(err) {
+	// Only beside an act the machine handed: a file elsewhere of the same
+	// name is not written beside.
+	elsewhere := filepath.Join(canonicalDir(t), start+".json")
+	writeFileMode(t, elsewhere, "{}", 0o600)
+	w.acts.leaveConnectRefusal(elsewhere, start, held)
+	if _, err := os.Lstat(seatRefusalPath(elsewhere)); !os.IsNotExist(err) {
 		t.Fatalf("a code was left beside a file that is not the machine's handed act (%v)", err)
 	}
 }

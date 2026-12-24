@@ -141,19 +141,42 @@ func (m *machineActs) leaveCode(ownerAct, code string) {
 	_ = atomicfile.Write(seatRefusalPath(own), []byte(code+"\n"), 0o600)
 }
 
-// leaveConnectRefusal is the connect of a seat whose start this machine
-// handed the act in ownerAct, which ended with err. The team's server
-// refusing the connect because another agent of the team holds the seat's
-// name, 409 alias_active, leaves machineActNameHeld. Any other end leaves
-// what the seat's accept left as it is.
-func leaveConnectRefusal(ownerAct string, err error, resolver awid.TXTResolver) {
+// seatStartRequest is the request id of the owner's act whose start made
+// the seat of b: the one in the machine's statement the seat's accept sent
+// and kept, in the seat's own record of that accept. It is empty for a seat
+// no act's start made, or whose record does not say.
+func seatStartRequest(b seatBinding, seat seatBindingSeat) string {
+	kept, err := readHostedAcceptRecord(b.SeatHome, b.BindingID)
+	if err != nil || kept == nil || kept.meta.MemberDIDKey != seat.DIDKey {
+		return ""
+	}
+	var request struct {
+		Statement string `json:"machine_statement"`
+	}
+	var stated struct {
+		RequestID string `json:"request_id"`
+	}
+	if json.Unmarshal(kept.private().Request, &request) != nil || json.Unmarshal([]byte(request.Statement), &stated) != nil {
+		return ""
+	}
+	return stated.RequestID
+}
+
+// leaveConnectRefusal is the connect of a seat, which ended with err, given
+// the act in ownerAct; start is the request id of the act whose start made
+// that seat (seatStartRequest). The team's server refusing the connect
+// because it holds the seat's name for another agent, 409 alias_active,
+// leaves machineActNameHeld beside the act, when the act is that start's
+// and the file the machine's own of it. A connect given any other act
+// leaves nothing and touches nothing, and so does any other end.
+func leaveConnectRefusal(ownerAct, start string, err error, resolver awid.TXTResolver) {
 	if acts, actsErr := machineActsOfThisMachine(resolver); actsErr == nil {
-		acts.leaveConnectRefusal(ownerAct, err)
+		acts.leaveConnectRefusal(ownerAct, start, err)
 	}
 }
 
-func (m *machineActs) leaveConnectRefusal(ownerAct string, err error) {
-	if held := (connectNameHeld{}); errors.As(err, &held) {
+func (m *machineActs) leaveConnectRefusal(ownerAct, start string, err error) {
+	if held := (connectNameHeld{}); errors.As(err, &held) && start != "" && filepath.Base(ownerAct) == start+".json" {
 		m.leaveCode(ownerAct, machineActNameHeld)
 	}
 }

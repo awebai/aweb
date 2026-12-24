@@ -53,10 +53,10 @@ const (
 	// The start failed with its seat's request at the team's service and no
 	// final answer to it: the seat's home is kept, and holds its name.
 	machineActSeatUnsettled = "seat_admission_unsettled"
-	// The seat's connect was refused by the team's server because an agent
-	// of the team holds its name: the server's own code. The service
-	// admitted the seat, so no member with a certificate holds the name: an
-	// agent that was removed does, and starting again cannot help.
+	// The seat's connect was refused by the team's server because the team's
+	// server holds its name for another agent: the server's own code. While
+	// the server holds the name, starting again under it gives the same
+	// answer.
 	machineActNameHeld = "alias_active"
 	// The start failed and nothing of it is left: starting again can work.
 	machineActStartLeftNothing = "start_left_nothing"

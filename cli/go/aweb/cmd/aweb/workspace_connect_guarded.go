@@ -43,7 +43,10 @@ func connectEffectArguments(value any) (map[string]any, error) {
 }
 
 // runGuardedConnect is `team connect --expected-binding-file F`.
-func runGuardedConnect(cmd *cobra.Command, file, team, service string) error {
+// With ownerAct, a connect the service refuses because the seat's name is
+// held leaves that code beside the act, when the act is the one whose start
+// made this seat (leaveConnectRefusal).
+func runGuardedConnect(cmd *cobra.Command, file, team, service, ownerAct string) error {
 	if flag := cmd.Flag("json"); flag == nil || flag.Value.String() != "true" {
 		return usage("--expected-binding-file answers only as JSON: pass --json")
 	}
@@ -65,6 +68,9 @@ func runGuardedConnect(cmd *cobra.Command, file, team, service string) error {
 	}
 	out, err := executeGuardedConnect(cmd.Context(), home, effect, teamServiceResolver)
 	if err != nil {
+		if ownerAct != "" {
+			leaveConnectRefusal(ownerAct, seatStartRequest(effect.binding, effect.seat), err, teamServiceResolver)
+		}
 		return guardedLockRefusal(err)
 	}
 	raw, err := json.Marshal(out)

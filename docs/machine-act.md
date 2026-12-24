@@ -251,15 +251,17 @@ with what is there:
 | `start_home_kept` | the home, which holds the name, for a reason the machine has no code for | the same answer while the reason holds; the machine's log has the framework's words |
 
 One answer of the seat's goes before these. The service admitted the seat,
-and the team's server then refused its connect because an agent of the team
-holds its name (409 `alias_active`): the seat's connect leaves that code
-beside the act, as its accept leaves a refusal's, and the start answers
-`failed`, `alias_active`. No member of the team holds the name, or the
-service would have refused the seat `name_taken`: an agent that was removed
-does, at the team's server, which does not yet give up the name of an agent
-whose membership was revoked. Starting again under that name gives the same
-answer, and nothing on the machine frees it: the name to give is another
-one. What the start left on the machine is as above, and recorded as above.
+and the team's server then refused its connect because it holds the seat's
+name for another agent (409 `alias_active`). The seat's connect leaves that
+code beside the act of the start that made the seat, as its accept leaves a
+refusal's, and the start answers `failed`, `alias_active`. The code says
+that the server holds the name and nothing of why: an agent that was
+removed can hold it, since the server does not yet give up the name of an
+agent whose membership was revoked, and so can any other agent the server
+has under that name. While the server holds the name, starting again under
+it gives the same answer, and nothing on the machine frees it: the way
+forward is another name. What the start left on the machine is as above,
+and recorded as above.
 
 A framework's code other than `E_REQUIRED_HOOK_FAILED`, with nothing left,
 is the answer as before, and so is any code when the status could not be
