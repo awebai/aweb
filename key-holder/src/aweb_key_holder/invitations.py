@@ -417,10 +417,19 @@ class IssuanceInvitations:
             identity_key=caller.key,
             organisation=root.domain,
         )
-        await self._check_issuer(
+        team, _ = await self._check_issuer(
             root, person=caller.identity, key=caller.key, certificate=certificate
         )
         caller.check_time()
+        # The certificate presented now authorises the signing: the inviter's
+        # may have been reissued since the invitation.
+        with self.store._connection() as db, db:
+            db.execute("BEGIN IMMEDIATE")
+            db.execute(
+                "UPDATE issuance_invitations SET authorising_team=?, "
+                "inviter_certificate=? WHERE invitation_id=? AND response IS NULL",
+                (team, certificate, invitation_id),
+            )
         return await self._issue(invitation_id, raw, asked, trust, root)
 
     async def _issue(
@@ -493,8 +502,14 @@ class IssuanceInvitations:
         identity key its request is bound to. The holder checks at the
         registry that the ID is enrolled under the certificate it signed, with
         that key, then signs `address_register` with the namespace key and
-        reads the address back. ``name`` replaces the name until an address is
-        registered; after that the answer is the registered address.
+        reads the address back. ``name`` replaces the name until a
+        registration has begun; after that the answer is the registered address.
+
+        One ID gets one address here. The name is committed to the row before
+        the registry is asked, and a call that finds a registration begun
+        finishes that name whatever it asks for: the registry may already hold
+        it from a call whose answer was lost. Only the registry's refusal of
+        the name releases it for another.
         """
         if type(value) is not dict or not set(value) <= {"name"}:
             raise Refused("request_invalid")
@@ -515,9 +530,34 @@ class IssuanceInvitations:
         root = self.store.descriptor()
         issued = parse_id_certificate_response(bytes(row["response"]), request=raw)
         await self._check_registered(issued["chain"]["certificates"], asked, root)
+        with self.store._connection() as db, db:
+            db.execute("BEGIN IMMEDIATE")
+            row = self._invitation(db, invitation_id)
+            if row["address"] is not None:
+                return {"address": row["address"]}
+            if row["registering"] is None:
+                db.execute(
+                    "UPDATE issuance_invitations SET registering=? "
+                    "WHERE invitation_id=?",
+                    (name, invitation_id),
+                )
+            else:
+                name = row["registering"]
         actor = asked["subject_key"]
-        await self._check_name_free(root, name, actor=actor, holder=asked["id"])
-        address = await self._register_address(root, name, asked, actor=actor)
+        try:
+            await self._check_name_free(root, name, actor=actor, holder=asked["id"])
+            address = await self._register_address(root, name, asked, actor=actor)
+        except Refused as error:
+            if error.code == "name_taken":
+                # Another ID holds the name, so this one does not.
+                with self.store._connection() as db, db:
+                    db.execute("BEGIN IMMEDIATE")
+                    db.execute(
+                        "UPDATE issuance_invitations SET registering=NULL "
+                        "WHERE invitation_id=? AND registering=? AND address IS NULL",
+                        (invitation_id, name),
+                    )
+            raise
         with self.store._connection() as db, db:
             db.execute("BEGIN IMMEDIATE")
             db.execute(

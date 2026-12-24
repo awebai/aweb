@@ -263,6 +263,7 @@ func (r *personRequest) presentIssuingCertificate(ctx context.Context, resolver 
 		operations, _ := team["operations"].([]any)
 		if slices.Contains(operations, any(issuePeople)) {
 			teamID, _ = team["team_id"].(string)
+			break
 		}
 	}
 	membership, err := readPersonMembership(r.selected, teamID)

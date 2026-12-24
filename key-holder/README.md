@@ -220,7 +220,9 @@ pending registration" and "A person's address at issuance"):
 - `POST /v1/issuance-invitations/{id}/request` takes the recipient's own
   signed ID certificate request, `{"request", "statement"?, "name"?}`, the
   first two unpadded base64url; `name` replaces the invitation's name. It
-  needs no other authentication. The request must be a human
+  needs no other authentication, and `name` is outside the request's
+  signature: it is a proposal anyone holding the request bytes can send, and
+  the person's own choice is the one on the signed address step. The request must be a human
   issue request for this invitation, domain and namespace parent; otherwise
   `request_binding_mismatch`.
   - Under `verified_email`, the request must carry a mailbox-verification
@@ -240,7 +242,10 @@ pending registration" and "A person's address at issuance"):
 - `POST /v1/issuance-invitations/{id}/approve` lets the inviter approve, with
   `{"request_id", "subject_key"}`, the exact bound request of a comparison
   invitation, after comparing its fingerprint with the recipient. It carries
-  the inviter's certificate of the issuing team again.
+  the inviter's certificate of the issuing team again, and that certificate
+  becomes the one recorded and reread at signing. On the verified-email path
+  the inviter is absent at signing, so the certificate of the invitation is
+  reread: an inviter whose certificate was reissued since invites again.
 - `POST /v1/issuance-invitations/{id}/address` is signed by the issued person
   with the identity key the invitation's request is bound to; anyone else is
   refused `not_the_subject`. The body is `{"name"?}`. Until the ID is
@@ -248,8 +253,9 @@ pending registration" and "A person's address at issuance"):
   `id_not_registered`. The holder then signs `address_register` for
   `<domain>/<name>`, reads the address back from the registry and answers 200
   `{"address"}`; a name taken meanwhile refuses `name_taken` and a later call
-  with a free `name` completes. Once registered, every call answers the same
-  address.
+  with a free `name` completes. One ID gets one address here: once a
+  registration has begun for a name, every call finishes and answers that
+  name, whatever it asks for, unless the registry refused it.
 
 An invitation issues one ID and grants no team membership. A verifier is
 trusted by starting the holder with `--mailbox-verifier BASE_URL=DID_KEY`,

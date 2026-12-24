@@ -1000,6 +1000,85 @@ async def test_an_inviter_who_left_the_issuing_team_signs_nothing_more(world):
 
 
 @pytest.mark.asyncio
+async def test_a_registration_whose_answer_was_lost_is_the_only_address(world):
+    """The registry holds bob but the holder's row never learned it: a later
+    call asking for another name finishes bob, and the ID holds one address."""
+    holder, registry = world["holder"], world["registry"]
+    root = holder.store.descriptor()
+    invitation_id = (await invite(world)).json()["invitation_id"]
+    seed, key, raw, chain = await issued(world, invitation_id)
+    await register(registry, seed, key, chain)
+    identity = stable_id_from_did_key(key)
+    # The state a holder that stopped after the registry's write leaves.
+    await hold(world, "bob", identity, key)
+    with holder.store._connection() as db, db:
+        db.execute(
+            "UPDATE issuance_invitations SET registering='bob' WHERE invitation_id=?",
+            (invitation_id,),
+        )
+    done = await address(holder, invitation_id, seed, key, name="robert")
+    assert done.status_code == 200 and done.json() == {"address": f"{root.domain}/bob"}
+    assert await registry.resolve_address_fresh(root.domain, "robert") is None
+    held = await holder._controller(
+        root, "address_holders_read", actor="test", name="robert"
+    )
+    assert held["addresses"] == []
+
+
+@pytest.mark.asyncio
+async def test_a_refused_name_is_released_and_only_then_replaced(world):
+    holder, registry = world["holder"], world["registry"]
+    root = holder.store.descriptor()
+    invitation_id = (await invite(world)).json()["invitation_id"]
+    seed, key, raw, chain = await issued(world, invitation_id)
+    await register(registry, seed, key, chain)
+    other_seed, other_key = keypair()
+    await registry.register_did(other_key, other_seed)
+    await hold(world, "bob", stable_id_from_did_key(other_key), other_key)
+    refused = await address(holder, invitation_id, seed, key)
+    assert refused.status_code == 409 and code(refused) == "name_taken"
+    done = await address(holder, invitation_id, seed, key, name="robert")
+    assert done.json() == {"address": f"{root.domain}/robert"}
+    again = await address(holder, invitation_id, seed, key, name="bobby")
+    assert again.json() == {"address": f"{root.domain}/robert"}
+
+
+@pytest.mark.asyncio
+async def test_an_inviter_whose_certificate_was_reissued_approves_with_the_new_one(
+    world,
+):
+    holder, registry = world["holder"], world["registry"]
+    body = {"recipient": BOB, "policy": "independent_comparison"}
+    invitation_id = (await invite(world, body)).json()["invitation_id"]
+    _, key, raw = await bob_request(holder, invitation_id)
+    pending = await submit(holder, invitation_id, raw)
+    assert pending.status_code == 202
+    old = world["certificate"]
+    await revoke_certificate(
+        holder.store,
+        registry,
+        "admin",
+        decode_team_certificate(old)["certificate_id"],
+    )
+    new = await admin(holder, registry, world["alice"], "alice")
+    approval = {"request_id": pending.json()["request_id"], "subject_key": key}
+    path = f"/v1/issuance-invitations/{invitation_id}/approve"
+    async with client(holder) as c:
+        c.headers["X-AWID-Team-Certificate"] = old
+        refused = await call(c, path, approval, **world["alice"])
+        assert refused.status_code == 403 and code(refused) == "issuing_team_required"
+        c.headers["X-AWID-Team-Certificate"] = new
+        approved = await call(c, path, approval, **world["alice"])
+    assert approved.status_code == 200, approved.text
+    with holder.store._connection() as db:
+        row = db.execute(
+            "SELECT inviter_certificate FROM issuance_invitations WHERE invitation_id=?",
+            (invitation_id,),
+        ).fetchone()
+    assert row["inviter_certificate"] == new
+
+
+@pytest.mark.asyncio
 async def test_a_domain_with_no_published_organisation_issues_no_one(native_holder):
     verifier = keypair()
     holder = holder_with(native_holder, {VERIFIER: verifier[1]}, policy=None)
@@ -1016,7 +1095,13 @@ def test_a_version_7_store_gains_names_and_voids_its_open_invitations(tmp_path):
     from aweb_key_holder.keys import KeyStore, Refused
 
     store = KeyStore.create(tmp_path / "private", organisation="example.test")
-    columns = "name", "authorising_team", "inviter_certificate", "address"
+    columns = (
+        "name",
+        "authorising_team",
+        "inviter_certificate",
+        "address",
+        "registering",
+    )
     with sqlite3.connect(store.directory / "holder.sqlite") as db:
         for column in columns:
             db.execute(f"ALTER TABLE issuance_invitations DROP COLUMN {column}")
