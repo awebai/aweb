@@ -714,26 +714,49 @@ def _select_key_wrap(
         )
         key_id = encryption_key_id(_b64_raw_encode(public_key))
     for wrap in envelope.get("key_wraps") or []:
-        if _non_empty(wrap.get("recipient_encryption_key_id")) != key_id:
+        if _non_empty(
+            wrap.get("recipient_encryption_key_id")
+        ) != key_id or not _wrap_names(wrap, identity):
             continue
-        if not _identity_field_matches(wrap.get("recipient_did"), identity.get("did")):
-            continue
-        if not _identity_field_matches(
-            wrap.get("recipient_stable_id"), identity.get("stable_id")
-        ):
-            continue
-        if not _identity_field_matches(
-            wrap.get("recipient_address"), identity.get("address")
-        ):
-            continue
+        if not _envelope_lists(envelope, wrap):
+            raise E2EEEnvelopeError(
+                "key wrap does not match the envelope's sender or recipients"
+            )
         return wrap
     raise E2EEEnvelopeError("not a recipient")
 
 
-def _identity_field_matches(wrap_value: Any, local_value: Any) -> bool:
-    wrap_value = _non_empty(wrap_value)
-    local_value = _non_empty(local_value)
-    return not wrap_value or (bool(local_value) and wrap_value == local_value)
+def _wrap_names(wrap: dict[str, Any], identity: dict[str, Any]) -> bool:
+    """Whether the wrap is addressed to the identity
+    (docs/e2e-messaging-contract.md, "Key-Wrap Binding").
+
+    A stable ID decides alone: the signing key beside it may be one the
+    identity has since replaced. Without one the wrap names a local identity by
+    its signing key. The address is the sender's word and names nobody.
+    """
+    stable_id = _non_empty(wrap.get("recipient_stable_id"))
+    if stable_id:
+        return stable_id == _non_empty(identity.get("stable_id"))
+    did = _non_empty(wrap.get("recipient_did"))
+    return bool(did) and did == _non_empty(identity.get("did"))
+
+
+def _envelope_lists(envelope: dict[str, Any], wrap: dict[str, Any]) -> bool:
+    """Whether the envelope names the reader of the wrap as the wrap does: a
+    delivery wrap as one of its recipients, a sender copy as its sender."""
+    sender_copy = _non_empty(wrap.get("wrap_purpose")) == "sender_copy"
+    listed = (
+        [envelope.get("from") or {}]
+        if sender_copy
+        else envelope.get("recipients") or []
+    )
+    return any(
+        all(
+            _non_empty(ref.get(field)) == _non_empty(wrap.get(f"recipient_{field}"))
+            for field in ("address", "did", "stable_id", "encryption_key_id")
+        )
+        for ref in listed
+    )
 
 
 def _open_key_wrap(

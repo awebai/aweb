@@ -13,7 +13,7 @@ import (
 // nor what the snapshot reports.
 func TestSignedEnvelopeIsASnapshotOfWhatWasVerified(t *testing.T) {
 	recipient := newRotatedRecipient(t)
-	identity := E2EEDecryptIdentity{Address: "receiver.example/bob", DID: recipient.did, StableID: recipient.stableID, EncryptionKeyID: recipient.active.EncryptionKeyID, PrivateKey: recipient.activeKey}
+	identity := E2EEDecryptIdentity{DID: recipient.did, StableID: recipient.stableID, EncryptionKeyID: recipient.active.EncryptionKeyID, PrivateKey: recipient.activeKey}
 	original := sealedMailTo(t, recipient, recipient.active, "what the sender signed")
 	signed, err := VerifySignedE2EEEnvelope(original)
 	if err != nil {
@@ -98,7 +98,7 @@ func requireNoSharedStorage(t *testing.T, path string, original, clone reflect.V
 // value with another one cannot change what is opened.
 func TestSignedEnvelopeOpenIsNotRedirectedByTheArchiveLoader(t *testing.T) {
 	recipient := newRotatedRecipient(t)
-	identity := E2EEDecryptIdentity{Address: "receiver.example/bob", DID: recipient.did, StableID: recipient.stableID, EncryptionKeyID: recipient.active.EncryptionKeyID, PrivateKey: recipient.activeKey}
+	identity := E2EEDecryptIdentity{DID: recipient.did, StableID: recipient.stableID, EncryptionKeyID: recipient.active.EncryptionKeyID, PrivateKey: recipient.activeKey}
 	first, err := VerifySignedE2EEEnvelope(sealedMailTo(t, recipient, recipient.archived, "the first message"))
 	if err != nil {
 		t.Fatal(err)
