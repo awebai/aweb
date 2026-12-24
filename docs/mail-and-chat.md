@@ -1442,6 +1442,14 @@ no mail: a hint carries no content. The stream ends with
 `verification_unavailable` when there is no evidence left to decide on; a
 client reopens after its last cursor on the second, and stops on the first.
 
+A session grant of a verified person that has `mail.read` opens the same
+stream ([a grant held by a service](identity.md#a-grant-held-by-a-service)).
+It carries no certificate and no standing statement: the grant's own validity
+admits it, in either mode, and is checked again at readiness, for each hint
+and at each heartbeat. The stream ends with the grant's own word, such as
+`grant_revoked` or `grant_expired`. A grant of an agent, and a grant without
+`mail.read`, are refused.
+
 A `mail_change` frame carries the message and conversation IDs, its
 recipient key and sequence, and a cursor. The cursor authorizes no read.
 
