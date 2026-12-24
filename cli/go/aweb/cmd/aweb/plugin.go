@@ -15,6 +15,7 @@ import (
 	"time"
 
 	aweb "github.com/awebai/aw/aweb"
+	"github.com/awebai/aw/aweb/awconfig"
 	"github.com/awebai/aw/aweb/awid"
 	"github.com/awebai/aw/aweb/internal/appmanifest"
 	"github.com/awebai/aw/aweb/internal/atomicfile"
@@ -39,12 +40,13 @@ func newPluginCommand() *cobra.Command {
 		Use:   "plugin",
 		Short: "Install and list an agent's apps",
 	}
-	cmd.AddCommand(newPluginInstallCommand(), newPluginListCommand())
+	cmd.AddCommand(newPluginInstallCommand(), newPluginListCommand(), newPluginUpdateCommand(), newPluginRemoveCommand())
 	return cmd
 }
 
 func newPluginInstallCommand() *cobra.Command {
 	var grantScopes []string
+	var identity bool
 	cmd := &cobra.Command{
 		Use:   "install <origin>",
 		Short: "Install an app on the selected team and approve it for this resident",
@@ -54,10 +56,14 @@ func newPluginInstallCommand() *cobra.Command {
 			if cmd.Flags().Changed("grant-scope") {
 				selected = append([]string{}, grantScopes...)
 			}
+			if identity {
+				return runIdentityInstall(cmd, strings.TrimSpace(args[0]), selected)
+			}
 			return runPluginInstall(cmd, strings.TrimSpace(args[0]), selected)
 		},
 	}
 	cmd.Flags().StringSliceVar(&grantScopes, "grant-scope", nil, "Grant only these requested scopes (repeat or comma-separate; default: all requested scopes)")
+	cmd.Flags().BoolVar(&identity, "identity", false, "Install the app's identity tools for this identity, with no team")
 	return cmd
 }
 
@@ -142,7 +148,7 @@ func runPluginInstall(cmd *cobra.Command, source string, selectedScopes []string
 	if err != nil {
 		return err
 	}
-	variant, err := discoverManifest(cmd.Context(), base)
+	variant, err := discoverManifest(cmd.Context(), base, true)
 	if err != nil {
 		return manifestError(err)
 	}
@@ -167,7 +173,17 @@ func runPluginInstall(cmd *cobra.Command, source string, selectedScopes []string
 	if err != nil {
 		return err
 	}
+	// A team installation replaces an identity install of the same app from
+	// the same origin (recordInstalledApp), and is refused from another.
+	if identity, err := loadIdentityInstall(home.Root, name); err != nil {
+		return err
+	} else if identity != nil && identity.Origin != origin {
+		return refuse("app_installed_for_identity", "app_installed_for_identity: %s is installed for this identity from %s, not %s; nothing was registered", name, identity.Origin, origin)
+	}
 
+	if err := refuseTeamlessInstall(home, source); err != nil {
+		return err
+	}
 	client, signed, err := signedTeamClient(cmd.Context(), home, selectedTeam(cmd), nil)
 	if err != nil {
 		return err
@@ -240,8 +256,30 @@ func recordInstalledApp(home standinghome.Home, signed standinghome.SignedServic
 		if err := changeAppApproval(home.Root, name, origin, provenance.RegisteredTeam, provenance.RegisteredInstallationID); err != nil {
 			return err
 		}
-		return saveInstalledManifest(home.Root, name, manifestBytes, provenance)
+		if err := saveInstalledManifest(home.Root, name, manifestBytes, provenance); err != nil {
+			return err
+		}
+		// The team installation replaces an identity install of the app. Until
+		// the record is gone its digest no longer matches the stored
+		// manifest, so dispatch refuses rather than trusting either.
+		if err := os.Remove(identityInstallPath(home.Root, name)); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return err
+		}
+		return nil
 	})
+}
+
+// refuseTeamlessInstall refuses a plain install from a home that belongs to
+// no team, naming the identity install, before any request.
+func refuseTeamlessInstall(home standinghome.Home, source string) error {
+	state, err := awconfig.LoadTeamStateFromIdentityHome(home.Root)
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	if state == nil || len(state.Memberships) == 0 {
+		return refuse("team_required", "team_required: this home belongs to no team, so it cannot install an app for one; to install the app's identity tools for this identity alone, run aweb plugin install %s --identity", source)
+	}
+	return nil
 }
 
 // saveInstalledManifest writes the app's manifest and provenance into the
@@ -306,10 +344,11 @@ func manifestBaseForSource(source string) (string, error) {
 
 // discoverManifest is aw's (cli/go/cmd/aw/plugin.go:807-814): the catalog and
 // its variants are fetched without redirects; the legacy manifest keeps its
-// same-origin redirect tolerance.
-func discoverManifest(ctx context.Context, base string) (*appmanifest.Variant, error) {
+// same-origin redirect tolerance, unless legacyRedirects is false, as for an
+// identity install, which follows no redirect.
+func discoverManifest(ctx context.Context, base string, legacyRedirects bool) (*appmanifest.Variant, error) {
 	fetch := func(path string, maxBytes int64) (int, []byte, error) {
-		return fetchManifestURL(ctx, base+path, min(maxBytes, maxManifestBytes), path == appmanifest.LegacyManifestPath)
+		return fetchManifestURL(ctx, base+path, min(maxBytes, maxManifestBytes), legacyRedirects && path == appmanifest.LegacyManifestPath)
 	}
 	return appmanifest.SelectVariant(base, appmanifest.SupportedManifestVersions, fetch)
 }

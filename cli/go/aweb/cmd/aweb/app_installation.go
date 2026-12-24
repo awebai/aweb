@@ -82,6 +82,7 @@ type pluginListItem struct {
 	Path            string            `json:"path"`
 	ManifestPath    string            `json:"manifest_path,omitempty"`
 	Provenance      *pluginProvenance `json:"provenance,omitempty"`
+	IdentityInstall *identityInstall  `json:"identity_install,omitempty"`
 }
 
 type pluginListOutput struct {
@@ -149,7 +150,11 @@ func installedPlugins(home string) ([]pluginListItem, error) {
 		if err != nil {
 			return nil, err
 		}
-		plugins = append(plugins, pluginListItem{Name: name, Kind: "manifest", Path: manifestPluginDir(home, name), ManifestPath: manifestPath, Provenance: provenance})
+		identity, err := loadIdentityInstall(home, name)
+		if err != nil {
+			return nil, err
+		}
+		plugins = append(plugins, pluginListItem{Name: name, Kind: "manifest", Path: manifestPluginDir(home, name), ManifestPath: manifestPath, Provenance: provenance, IdentityInstall: identity})
 	}
 	sort.Slice(plugins, func(i, j int) bool { return plugins[i].Name < plugins[j].Name })
 	return plugins, nil
@@ -161,6 +166,11 @@ func installedPlugins(home string) ([]pluginListItem, error) {
 func annotateInstallationApprovals(ctx context.Context, client *aweb.Client, team, home string, catalog *appApprovalCatalog, plugins []pluginListItem) {
 	for i := range plugins {
 		plugin := &plugins[i]
+		if plugin.IdentityInstall != nil {
+			// An identity install needs no team approval.
+			plugin.ApprovalStatus = "identity"
+			continue
+		}
 		plugin.ApprovalStatus, plugin.ApprovalCode = "needs_approval", "app_installation_approval_required"
 		if team == "" {
 			continue

@@ -338,6 +338,10 @@ func executeInstalledApp(home standinghome.Home, team string, reserved map[strin
 		}
 		return nil, true, err
 	}
+	identityInstalled, err := identityDispatchCheck(home, team, name, data)
+	if err != nil {
+		return nil, true, err
+	}
 	resolved, err := appmanifest.Load(data, reserved)
 	if err != nil {
 		return nil, true, fmt.Errorf("installed manifest %s: %w", manifestPath, manifestError(err))
@@ -372,6 +376,11 @@ func executeInstalledApp(home standinghome.Home, team string, reserved map[strin
 	}
 	if len(args) == 2 && isManifestHelpToken(args[1]) {
 		return &installedManifestToolResult{Status: http.StatusOK, Body: renderInstalledManifestVerbHelp(name, tool)}, true, nil
+	}
+	if identityInstalled != nil {
+		if err := refuseTeamToolOfIdentityInstall(name, tool); err != nil {
+			return nil, true, err
+		}
 	}
 	parsedArgs, rawBody, err := parseManifestDispatchArgs(args[1:])
 	if err != nil {
