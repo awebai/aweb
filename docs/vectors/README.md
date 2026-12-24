@@ -496,6 +496,15 @@ suite, and channel-core request signer consume every case; the public naapp
 verifiers consume the certificate cases. See
 [`team-auth-envelope-v2.md`](../team-auth-envelope-v2.md).
 
+### `app-file-upload-v1.json`
+
+The signed upload verifier cases for [large files in signed app
+requests](../app-file-uploads.md). Each case records ordered HTTP headers, the
+canonical signed payload and the exact, base64-encoded body bytes. The accepted
+case is exactly at the declared tool limit. Refusal cases distinguish checks
+before the first body read from failures during or after streaming.
+Regenerate with `uv run --project awid python docs/vectors/generate_app_file_upload.py`.
+
 ### `federation-origin-ip-v1.json`
 
 Immutable pre-activation strict-registry origin, IP-class, all-answer,
