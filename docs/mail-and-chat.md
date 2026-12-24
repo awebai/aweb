@@ -1913,11 +1913,12 @@ absence and availability cases in the
 At the selected registry it checks the namespace, exact address, current key
 and DID log with fresh reads before signing either recipient identity field.
 A recipient with no delivery origin does not stop the send: the service delivers
-to a recipient of its own, and refuses another one with
-`recipient_route_missing`. A missing key for an existing address leaves the
-binding unverified. When a binding is required, missing or unavailable evidence
-stops the send. The existing optional-binding path submits the signed address
-without identity claims and the service verifies the route.
+to one that it serves at that address, and refuses another one with HTTP 424
+(`recipient_route_missing` when the namespace is not one that it serves). A
+missing key for an existing address leaves the binding unverified. When a
+binding is required, missing or unavailable evidence stops the send. The
+existing optional-binding path submits the signed address without identity
+claims and the service verifies the route.
 
 On the receiving side, the service verifies the sender through
 the registry selected by the client-signed sender address, independently of its

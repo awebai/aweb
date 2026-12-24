@@ -623,12 +623,18 @@ func TestCrossRegistryRecipientDistinguishesAddressAndKeyFailures(t *testing.T) 
 // takes the mail delivers it or refuses the route. An origin that is there must
 // be canonical.
 func TestCrossRegistryRecipientWithoutDeliveryOriginIsStillBound(t *testing.T) {
-	for _, tc := range []struct{ delivery, reason string }{
+	for _, tc := range []struct {
+		delivery, reason string
+		wrongKey, badLog bool
+	}{
 		{delivery: `null`},
 		{delivery: `{"origin":null,"source":"namespace"}`},
 		{delivery: `{"origin":"https://Mail.example.com/","source":"namespace"}`, reason: "sender_registry_protocol_invalid"},
+		{delivery: `{"origin":"  ","source":"namespace"}`, reason: "sender_route_missing"},
+		{delivery: `null`, wrongKey: true, reason: "sender_current_key_mismatch"},
+		{delivery: `null`, badLog: true, reason: "sender_identity_unverifiable"},
 	} {
-		fx := newCrossRegistryFixture(t, false, false)
+		fx := newCrossRegistryFixture(t, false, tc.wrongKey)
 		client, err := fx.resolver.External.HTTPFactory(fx.extOrigin, nil, 1)
 		if err != nil {
 			t.Fatal(err)
@@ -639,6 +645,11 @@ func TestCrossRegistryRecipientWithoutDeliveryOriginIsStillBound(t *testing.T) {
 				body := fmt.Sprintf(`{"domain":"alpha.example.com","name":"alice","did_aw":%q,"current_did_key":%q,"delivery":%s}`, fx.didAW, fx.rotatedDIDKey, tc.delivery)
 				return &http.Response{
 					StatusCode: http.StatusOK, Header: http.Header{"Content-Type": {"application/json"}}, Body: io.NopCloser(strings.NewReader(body)), Request: req,
+				}, nil
+			}
+			if tc.badLog && strings.HasSuffix(req.URL.Path, "/log") {
+				return &http.Response{
+					StatusCode: http.StatusOK, Header: http.Header{"Content-Type": {"application/json"}}, Body: io.NopCloser(strings.NewReader(`[]`)), Request: req,
 				}, nil
 			}
 			return transport.RoundTrip(req)

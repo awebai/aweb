@@ -215,17 +215,18 @@ func (r *StrictFederationExternalResolver) fetchEvidenceWithOrigin(ctx context.C
 	}
 	deliveryOrigin := ""
 	if addressRow.Delivery != nil {
-		deliveryOrigin = strings.TrimSpace(addressRow.Delivery.Origin)
+		deliveryOrigin = addressRow.Delivery.Origin
 	}
-	if deliveryOrigin != "" {
-		canonicalDelivery, err := canonicalServerOrigin(addressRow.Delivery.Origin)
-		if err != nil || canonicalDelivery != addressRow.Delivery.Origin {
+	// A recipient's missing route is its service's to judge: that service
+	// delivers to a recipient of its own, and refuses the route of another.
+	if deliveryOrigin != "" || !freshRecipient {
+		if strings.TrimSpace(deliveryOrigin) == "" {
+			return nil, registryOrigin, federationReason("sender_route_missing")
+		}
+		canonicalDelivery, err := canonicalServerOrigin(deliveryOrigin)
+		if err != nil || canonicalDelivery != deliveryOrigin {
 			return nil, registryOrigin, federationReason("sender_registry_protocol_invalid")
 		}
-	} else if !freshRecipient {
-		// A recipient's missing route is its service's to judge: that service
-		// delivers to a recipient of its own, and refuses the route of another.
-		return nil, registryOrigin, federationReason("sender_route_missing")
 	}
 
 	var keyRow strictKeyResponse
