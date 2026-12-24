@@ -2316,13 +2316,16 @@ falls back to `DATABASE_USES_TRANSACTION_POOLER`, and
 `DATABASE_STATEMENT_CACHE_SIZE`.
 
 `AWEB_DATABASE_MIN_CONNECTIONS` and `AWEB_DATABASE_MAX_CONNECTIONS` size the
-standalone server's database pool (min at least 0, max at least 1). Unset, the
-pool uses pgdbm's defaults (10 and 20), and a side left unset takes its
-default: the minimum must not exceed the maximum after that, so a maximum
-below 10 needs a minimum too, and a minimum above 20 needs a maximum. They
-change only the pool size, not the statement cache or `search_path`; with the
-transaction pooler the pool stays capped at 5. An embedded server borrows its
-host's pool and reads neither.
+standalone server's database pool (min at least 0, max at least 1), and change
+only the pool size, not the statement cache or `search_path`. An embedded
+server borrows its host's pool and reads neither.
+
+- On a direct connection the pool uses pgdbm's defaults (10 and 20) for a side
+  left unset, and the minimum must not exceed the maximum after that: a
+  maximum below 10 needs a minimum too, and a minimum above 20 needs a maximum.
+- With the transaction pooler the defaults are 1 and 5. A maximum above 5 is
+  cut to 5, and a minimum above the resulting maximum is cut to it, so either
+  side can be set alone.
 
 ---
 
