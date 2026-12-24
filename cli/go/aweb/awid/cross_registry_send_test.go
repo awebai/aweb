@@ -6,6 +6,7 @@ import (
 	"crypto/ed25519"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -614,6 +615,33 @@ func TestCrossRegistryRecipientDistinguishesAddressAndKeyFailures(t *testing.T) 
 				t.Fatalf("lookup failure = %v, want notFound %v with %s", err, tc.notFound, tc.reason)
 			}
 		})
+	}
+}
+
+// The registry says no delivery origin for a recipient whose namespace names no
+// service. The client still signs to the recipient's key, and the service that
+// takes the mail delivers it or refuses the route.
+func TestCrossRegistryRecipientWithoutDeliveryOriginIsStillBound(t *testing.T) {
+	for _, delivery := range []string{`null`, `{"origin":null,"source":"namespace"}`} {
+		fx := newCrossRegistryFixture(t, false, false)
+		client, err := fx.resolver.External.HTTPFactory(fx.extOrigin, nil, 1)
+		if err != nil {
+			t.Fatal(err)
+		}
+		transport := client.Transport
+		client.Transport = strictRoundTrip(func(req *http.Request) (*http.Response, error) {
+			if strings.HasSuffix(req.URL.Path, "/addresses/alice") {
+				body := fmt.Sprintf(`{"domain":"alpha.example.com","name":"alice","did_aw":%q,"current_did_key":%q,"delivery":%s}`, fx.didAW, fx.rotatedDIDKey, delivery)
+				return &http.Response{
+					StatusCode: http.StatusOK, Header: http.Header{"Content-Type": {"application/json"}}, Body: io.NopCloser(strings.NewReader(body)), Request: req,
+				}, nil
+			}
+			return transport.RoundTrip(req)
+		})
+		got, err := fx.resolver.ResolveRecipient(context.Background(), "alpha.example.com/alice")
+		if err != nil || got.DID != fx.rotatedDIDKey || got.StableID != fx.didAW || got.DeliveryOrigin != "" {
+			t.Fatalf("delivery %s: recipient = %+v, %v; want its identity with no origin", delivery, got, err)
+		}
 	}
 }
 

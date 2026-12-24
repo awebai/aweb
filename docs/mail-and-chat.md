@@ -1912,10 +1912,12 @@ absence and availability cases in the
 [outbound resolution contract](identity-messaging-contract.md#strict-cross-registry-sender-authority).
 At the selected registry it checks the namespace, exact address, current key
 and DID log with fresh reads before signing either recipient identity field.
-A missing key for an existing address leaves the binding unverified. When a
-binding is required, missing or unavailable evidence stops the send. The
-existing optional-binding path submits the signed address without identity
-claims and the service verifies the route.
+A recipient with no delivery origin does not stop the send: the service delivers
+to a recipient of its own, and refuses another one with
+`recipient_route_missing`. A missing key for an existing address leaves the
+binding unverified. When a binding is required, missing or unavailable evidence
+stops the send. The existing optional-binding path submits the signed address
+without identity claims and the service verifies the route.
 
 On the receiving side, the service verifies the sender through
 the registry selected by the client-signed sender address, independently of its

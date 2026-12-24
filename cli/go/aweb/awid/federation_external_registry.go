@@ -212,12 +212,19 @@ func (r *StrictFederationExternalResolver) fetchEvidenceWithOrigin(ctx context.C
 	if domainErr != nil || addressDomain != domain || addressRow.Name != name || addressRow.DIDAW == "" || addressRow.CurrentDIDKey == "" {
 		return nil, registryOrigin, federationReason("sender_address_did_mismatch")
 	}
-	if addressRow.Delivery == nil || strings.TrimSpace(addressRow.Delivery.Origin) == "" {
-		return nil, registryOrigin, federationReason("sender_route_missing")
+	deliveryOrigin := ""
+	if addressRow.Delivery != nil {
+		deliveryOrigin = strings.TrimSpace(addressRow.Delivery.Origin)
 	}
-	canonicalDelivery, err := canonicalServerOrigin(addressRow.Delivery.Origin)
-	if err != nil || canonicalDelivery != addressRow.Delivery.Origin {
-		return nil, registryOrigin, federationReason("sender_registry_protocol_invalid")
+	if deliveryOrigin != "" {
+		canonicalDelivery, err := canonicalServerOrigin(addressRow.Delivery.Origin)
+		if err != nil || canonicalDelivery != addressRow.Delivery.Origin {
+			return nil, registryOrigin, federationReason("sender_registry_protocol_invalid")
+		}
+	} else if !freshRecipient {
+		// A recipient's missing route is its service's to judge: that service
+		// delivers to a recipient of its own, and refuses the route of another.
+		return nil, registryOrigin, federationReason("sender_route_missing")
 	}
 
 	var keyRow strictKeyResponse
@@ -291,7 +298,7 @@ func (r *StrictFederationExternalResolver) fetchEvidenceWithOrigin(ctx context.C
 		AddressID:                 addressRow.AddressID,
 		DIDAW:                     addressRow.DIDAW,
 		CurrentDIDKey:             addressRow.CurrentDIDKey,
-		DeliveryOrigin:            addressRow.Delivery.Origin,
+		DeliveryOrigin:            deliveryOrigin,
 		AuthorityGeneration:       generation,
 		ApprovedIPs:               approved,
 		VerifiedLog:               verified,
