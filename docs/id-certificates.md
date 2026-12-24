@@ -1173,6 +1173,22 @@ certificate's parent does not grant or own it.
   write. The person then has an ID with no address and no membership until
   they send a free name and step 3 succeeds. No admission is ever signed
   without the address read back.
+- **Admission on the inviter's instruction.** An inviter whose computer holds a
+  team's key may say, when making the invitation, that the person it issues is
+  to be admitted to that team. The invitation itself still conveys no
+  membership, and the issuer is told nothing: the instruction stays on the
+  inviter's computer, and the inviter may withdraw it there. The code the
+  recipient is given then names the team, so that their client knows where to
+  look; that admits nobody. Once the invitation is issued and the address
+  registered, that computer admits that one ID, by the checks of an invitation
+  to a team. It first reads again that the inviter is current and may still
+  issue people, and that the organisation's record gives the team no operation
+  and does not make it the admin team. It keeps which ID it is before it signs,
+  and admits that ID or nobody, once, and not after the invitation expires. It
+  uses the inviter's own key, with nobody there, for one thing: to read their
+  invitation from the issuer. Where that key needs its person, the instruction
+  is refused when the invitation is made. A team with powers takes the separate
+  invitation.
 - **A person the organisation did not issue.** When an organisation first
   admits a person whose ID another issuer signed, and that ID is registered at
   the organisation's registry, its controller registers an address for it in

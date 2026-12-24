@@ -90,9 +90,9 @@ revocation-only retained continuation without parsing or verifying it again.
 from an explicit configured audience, actual uppercase method, external raw path
 and query, exact body bytes, team and timestamp. It returns Authorization,
 X-AWEB-Timestamp and X-AWEB-Signed-Payload. The audience never comes from Host.
-Certificate presentation remains the caller's job; the producer does not retry a
-refusal with compact v1. Existing compact, controller, onboarding and path-read
-formats remain accepted by their existing typed consumers.
+Certificate presentation remains the caller's job. Existing controller,
+onboarding and path-read formats remain accepted by their existing typed
+consumers.
 
 ## Local private keys
 

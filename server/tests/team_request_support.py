@@ -4,8 +4,8 @@ from __future__ import annotations
 
 import json
 
+from request_signing import team_auth
 from test_dashboard_privacy import TEAM
-from test_messages_http import _signed_team_headers
 
 
 async def _team_request(
@@ -13,12 +13,16 @@ async def _team_request(
 ):
     identity = env.actors[actor]
     content = json.dumps(body).encode() if body is not None else b""
-    headers = _signed_team_headers(
+    auth = team_auth(
         identity.sk,
         identity.did,
         team_id,
         identity.certificate if certificate is None else certificate,
-        content,
     )
-    headers["Content-Type"] = "application/json"
-    return await env.client.request(method, path, content=content, headers=headers)
+    return await env.client.request(
+        method,
+        path,
+        content=content,
+        auth=auth,
+        headers={"Content-Type": "application/json"},
+    )

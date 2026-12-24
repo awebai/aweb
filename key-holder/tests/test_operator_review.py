@@ -15,6 +15,7 @@ from aweb_key_holder.keys import KeyStore, Refused
 from awid.id_certificates import id_certificate_id
 from test_enrollment import creation, owner, person
 from policy_inputs import policy_file
+from organisation_fixture import issue_person
 
 
 def world(tmp_path, *, approved=True):
@@ -49,8 +50,8 @@ def test_bootstrap_audit_names_the_operator_not_the_pending_subject(tmp_path):
 
 def test_private_audit_reader_is_paged_and_needs_no_runtime_config(tmp_path):
     holder = world(tmp_path, approved=False)
-    holder.issue_person_certificate(*person())
-    holder.issue_person_certificate(*person())
+    issue_person(holder, *person())
+    issue_person(holder, *person())
     entries = holder.store.audit()
     result = subprocess.run(
         [

@@ -377,6 +377,48 @@ test("the repository the retire takes from Git because the record names none is 
  *  everything a plan shows. */
 const whole = (plan, line) => ({ ...plan, at: null, planRevision: null, line });
 
+/** The quarantine marker a rollback or a retire that did not finish leaves in a home
+ *  (buildQuarantineMarker), for a home made with `binding`. */
+const quarantine = (name, binding, createdAt) => ({
+  instance: name, agent: "dev", reason: "spawn rolled back and compensation did not complete", failed: [{ capability: CAPABILITY, event: "spawn" }],
+  incomplete: [`retire hook ${CAPABILITY}: reported incomplete cleanup`], retainedFor: "credentials/metadata needed to retry cleanup",
+  cleanup: { version: 1, repo: "/r", work: "directory", launched: false, outstanding: { hooks: [CAPABILITY], git: [] }, capabilityRuntime: [{ id: CAPABILITY }], capabilityMeta: { [CAPABILITY]: { binding } } },
+  createdAt,
+});
+
+test("a home's quarantine marker is a fact of its retire plan and part of the plan's revision: the plan shows the marker as status does, a home with none shows null and keeps the revision it had, and a guarded apply of a plan read for one quarantined home is refused E_PLAN_STALE, before any hook, once the marker is another home's", async (t) => {
+  const d = deployment(t);
+  const inst = await d.fx.spawn("dev", { instance: "dev-kept" });
+  const marker = join(inst.home, ".oats-rollback-incomplete.json");
+  const write = (value) => writeFileSync(marker, JSON.stringify(value, null, 2) + "\n");
+  // A home with no marker: null, and the revision is hashed without the fact, as before it was shown.
+  const plain = d.planTwice(inst.instance, undefined, "a home with no marker");
+  assert.equal(plain.facts.rollbackIncomplete, null);
+  // The marker of one failed start.
+  const first = quarantine(inst.instance, "binding-1", "2026-10-29T08:00:00.000Z");
+  write(first);
+  const kept = d.planTwice(inst.instance, undefined, "a quarantined home");
+  assert.deepEqual(kept.facts.rollbackIncomplete, first, "the plan shows the marker whole");
+  const listed = JSON.parse(d.fx.cli(["status", "--json"]).stdout).agents.flatMap((a) => a.instances).find((i) => i.instance === inst.instance);
+  assert.deepEqual(kept.facts.rollbackIncomplete, listed.rollbackIncomplete, "as the home's status row shows it");
+  assert.notEqual(kept.planRevision, plain.planRevision, "a quarantined home's plan is not the plan of the home without its marker");
+  // Another home's marker at the same name and path: the same facts otherwise, another revision.
+  const second = quarantine(inst.instance, "binding-2", "2026-10-29T08:00:05.000Z");
+  write(second);
+  const other = d.planTwice(inst.instance, undefined, "another quarantined home of the name");
+  assert.deepEqual({ ...whole(other), facts: { ...other.facts, rollbackIncomplete: null } }, { ...whole(kept), facts: { ...kept.facts, rollbackIncomplete: null } }, "fixture premise: the two plans differ in the marker alone");
+  assert.notEqual(other.planRevision, kept.planRevision, "two markers, two revisions");
+  // The apply of the first home's plan, on the second: stale, with the fresh plan, and nothing done.
+  const stale = d.apply(inst.instance, kept.planRevision, "kept-1");
+  assert.deepEqual([stale.ok, stale.error?.code, stale.error?.details?.plan?.planRevision], [false, "E_PLAN_STALE", other.planRevision], JSON.stringify(stale));
+  assert.equal(d.hookRan(inst.instance), false, "no retire hook ran");
+  assert.deepEqual(JSON.parse(readFileSync(marker, "utf8")), second, "the marker is as it was");
+  assert.equal(existsSync(inst.home), true, "the home is as it was");
+  // The first marker again: the plan read for it applies.
+  write(first);
+  assert.equal(d.plan(inst.instance).planRevision, kept.planRevision, "the same marker, the same revision");
+});
+
 test("a rewrite of any field of the record that a retire plan reads either leaves the plan as it was, whole, or gives it another revision, and a guarded apply with the first revision is then stale before any hook: work, repo, branch, launched, the session's endpoint and target fields, each in turn; the fields a plan reads and does not show leave plan and revision as they were (#1065)", async (t) => {
   const d = deployment(t);
   const inst = await d.fx.spawn("dev", { instance: "dev-fields" });
@@ -389,7 +431,7 @@ test("a rewrite of any field of the record that a retire plan reads either leave
   // the contract's paragraph of what is left out by decision (docs/desktop-cli-api.md).
   assert.deepEqual([Object.keys(first.plan).sort(), Object.keys(first.plan.facts).sort(), Object.keys(first.plan.facts.work).sort(), Object.keys(first.plan.facts.session).sort(), Object.keys(first.plan.defaults).sort()], [
     ["action", "at", "defaults", "facts", "home", "instance", "lifecycleApi", "notes", "planRevision"],
-    ["ambiguous", "children", "extraWorktrees", "ownWorktree", "pullRequest", "recordedBranch", "repo", "session", "work", "workMode"],
+    ["ambiguous", "children", "extraWorktrees", "ownWorktree", "pullRequest", "recordedBranch", "repo", "rollbackIncomplete", "session", "work", "workMode"],
     ["base", "branch", "changed", "detached", "drift", "observed", "remote", "revision", "untracked", "upstream"],
     ["backend", "established", "present", "state"],
     ["deleteBranch", "retainChildren", "retainWorktree", "stopChildren"],

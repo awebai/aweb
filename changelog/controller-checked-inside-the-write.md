@@ -1,0 +1,1 @@
+- awid: an address or team write signed by a controller key that is rotated out while the request is in flight is refused and changes nothing. The registry now checks the controller inside the transaction that writes, for address register, update, delete, reassign and atomic claim, and for team create, delete, key rotation and visibility.

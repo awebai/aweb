@@ -414,11 +414,14 @@ async def test_b1_maps_missing_to_403_and_unavailable_to_503(
     async def allow(*args):
         return True
 
+    async def not_a_person():
+        return False
+
     async def authorize():
         return await authorize_request(
             request,
             principal=principal,
-            caller="agent",
+            person=not_a_person,
             tools=tools,
             grants=source,
             policy=allow,

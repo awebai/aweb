@@ -2,13 +2,17 @@ package main
 
 import (
 	"context"
+	"crypto/ed25519"
 	"encoding/json"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/awebai/aw/aweb/awconfig"
 	"github.com/awebai/aw/aweb/awid"
+	"github.com/awebai/aw/aweb/internal/standinghome"
 )
 
 // A mail or chat row that carries both an encrypted and a plaintext form is
@@ -21,6 +25,7 @@ func TestARowThatCarriesBothFormsIsRefused(t *testing.T) {
 	bin := buildAweb(t, ctx)
 	const sealedText, plainText = "the sealed text", "the plaintext beside it"
 	var both sync.Map
+	var elsewhere atomic.Bool
 	w := newRewrittenWorld(t, ctx, "", func(answer any) bool {
 		page, _ := answer.(map[string]any)
 		listed, _ := page["messages"].([]any)
@@ -30,6 +35,9 @@ func TestARowThatCarriesBothFormsIsRefused(t *testing.T) {
 			if _, ok := both.Load(row["message_id"]); ok {
 				row["content_mode"], row["message_version"] = "legacy_plaintext_v1", 1
 				row["signed_payload"], row["signature"], row["body"] = "{}", "signature", plainText
+				if elsewhere.Load() {
+					row["conversation_id"] = "11111111-1111-4111-8111-111111111111"
+				}
 				changed = true
 			}
 		}
@@ -71,15 +79,22 @@ func TestARowThatCarriesBothFormsIsRefused(t *testing.T) {
 			}
 		}
 	}
-	for kind, args := range exact {
-		for _, form := range [][]string{nil, {"--json"}} {
-			got := run(append(append([]string{}, args...), form...)...)
-			silent("the exact read of one "+kind, got)
-			if got.exit == 0 {
-				t.Errorf("the exact read of one %s exits 0: stdout=%s", kind, got.stdout)
+	refusedAlone := func(what string) {
+		t.Helper()
+		for kind, args := range exact {
+			for _, form := range [][]string{nil, {"--json"}} {
+				got := run(append(append([]string{}, args...), form...)...)
+				silent("the exact read of one "+kind+what, got)
+				if got.exit == 0 {
+					t.Errorf("the exact read of one %s%s exits 0: stdout=%s", kind, what, got.stdout)
+				}
 			}
 		}
 	}
+	refusedAlone("")
+	elsewhere.Store(true)
+	refusedAlone(" that names another conversation")
+	elsewhere.Store(false)
 	for what, args := range map[string][]string{
 		"the inbox":        {"mail", "inbox", "--show-all"},
 		"the mail thread":  {"mail", "show", "--conversation-id", mail.ConversationID},
@@ -103,4 +118,248 @@ func TestARowThatCarriesBothFormsIsRefused(t *testing.T) {
 			t.Errorf("%s in JSON: %v: exit %d; stdout=%s stderr=%s", what, err, got.exit, got.stdout, got.stderr)
 		}
 	}
+}
+
+// chat pending shows an encrypted preview only when the row has the encrypted
+// form, its envelope is this session's, and every sender field the row gives is
+// the signer's. The sender beside it is the signer. Any other preview is empty
+// with its own error, and hides no other session.
+func TestAPendingPreviewIsItsSessionsAndItsSenders(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Minute)
+	defer cancel()
+	t.Setenv("HOME", canonicalDir(t))
+	bin := buildAweb(t, ctx)
+	type pendingRows map[string]map[string]any
+	var change atomic.Pointer[func(pendingRows)]
+	sessions := map[string]string{} // the sender's alias, by session ID
+	w := newRewrittenWorld(t, ctx, "", func(answer any) bool {
+		page, _ := answer.(map[string]any)
+		listed, _ := page["pending"].([]any)
+		changing := change.Load()
+		if changing == nil || len(listed) == 0 {
+			return false
+		}
+		rows := pendingRows{}
+		for _, value := range listed {
+			row := value.(map[string]any)
+			rows[sessions[row["session_id"].(string)]] = row
+		}
+		(*changing)(rows)
+		return true
+	})
+	_, yaraKey, yara := keyedMember(t, ctx, w, "yara")
+	_, _, carol := keyedMember(t, ctx, w, "carol")
+	home, _, _ := keyedMember(t, ctx, w, "bob")
+	dana, danaKey, _ := registeredMember(t, ctx, w, "dana", "agent")
+	danaStable, danaAddress := awid.ComputeStableID(danaKey.Public().(ed25519.PublicKey)), w.domain+"/dana"
+	yaraDID := didOf(yaraKey)
+	for alias, sender := range map[string]*awid.Client{"yara": yara, "carol": carol} {
+		session, err := sender.ChatCreateSession(ctx, &awid.ChatCreateSessionRequest{ToAliases: []string{"bob"}, Message: "from " + alias, EncryptE2EE: true})
+		if err != nil {
+			t.Fatal(err)
+		}
+		sessions[session.SessionID] = alias
+	}
+	var sent struct {
+		SessionID string `json:"session_id"`
+	}
+	got := runCommandLine(t, w.stack.TXTResolver(), dana.Root, "--team", w.teamID, "chat", "send-and-leave", "bob", "from dana", "--start-conversation", "--e2ee", "--json")
+	if err := json.Unmarshal(got.stdout, &sent); err != nil || got.exit != 0 || sent.SessionID == "" {
+		t.Fatalf("dana's chat: %v: exit %d; stdout=%s stderr=%s", err, got.exit, got.stdout, got.stderr)
+	}
+	sessions[sent.SessionID] = "dana"
+
+	senderFields := []string{"last_from", "last_from_did", "last_from_stable_id", "last_from_address"}
+	for name, c := range map[string]struct {
+		change  func(rows pendingRows)
+		refused string // whose preview is empty
+		named   string // whose last_from is not the alias, and what it is
+		as      string
+	}{
+		"as the service stores it": {change: func(pendingRows) {}},
+		"an envelope under the plaintext mode": {refused: "yara", change: func(rows pendingRows) {
+			rows["yara"]["last_message_content_mode"], rows["yara"]["last_message_version"] = "legacy_plaintext_v1", 1
+			rows["yara"]["last_message"] = "the plaintext beside it"
+		}},
+		"no envelope": {refused: "yara", change: func(rows pendingRows) {
+			rows["yara"]["last_encrypted_envelope"] = nil
+		}},
+		"the envelope of another session": {refused: "yara", change: func(rows pendingRows) {
+			rows["yara"]["last_encrypted_envelope"] = rows["carol"]["last_encrypted_envelope"]
+			for _, field := range senderFields {
+				rows["yara"][field] = rows["carol"][field]
+			}
+		}},
+		"another sender": {refused: "yara", change: func(rows pendingRows) {
+			for _, field := range senderFields {
+				rows["yara"][field] = rows["carol"][field]
+			}
+		}},
+		"another DID beside the signer's stable ID": {refused: "dana", change: func(rows pendingRows) {
+			rows["dana"]["last_from_did"] = rows["carol"]["last_from_did"]
+		}},
+		"another stable ID beside the signer's DID": {refused: "dana", change: func(rows pendingRows) {
+			rows["dana"]["last_from_stable_id"] = "did:aw:another"
+		}},
+		"another address": {refused: "dana", change: func(rows pendingRows) {
+			rows["dana"]["last_from_address"] = w.domain + "/carol"
+		}},
+		"no sender ID": {refused: "dana", change: func(rows pendingRows) {
+			rows["dana"]["last_from_did"], rows["dana"]["last_from_stable_id"] = "", ""
+		}},
+		"the stable ID alone": {change: func(rows pendingRows) {
+			rows["dana"]["last_from_did"] = ""
+		}},
+		"another alias of a sender with an address": {named: "dana", as: danaAddress, change: func(rows pendingRows) {
+			rows["dana"]["last_from"] = "carol"
+		}},
+		"another alias, stable ID and address of a sender who signs none": {named: "yara", as: yaraDID, change: func(rows pendingRows) {
+			rows["yara"]["last_from"] = "carol"
+			rows["yara"]["last_from_stable_id"], rows["yara"]["last_from_address"] = danaStable, danaAddress
+		}},
+	} {
+		change.Store(&c.change)
+		got := runAweb(t, ctx, bin, canonicalDir(t), "http://127.0.0.1:1", nil, "--identity-home", home.Root, "--team", w.teamID, "chat", "pending", "--json")
+		var answer chatPendingAnswer
+		if err := json.Unmarshal(got.stdout, &answer); err != nil || got.exit != 0 || len(answer.Pending) != len(sessions) {
+			t.Errorf("%s: %v: exit %d; stdout=%s stderr=%s", name, err, got.exit, got.stdout, got.stderr)
+			continue
+		}
+		for _, row := range answer.Pending {
+			sender := sessions[row.SessionID]
+			refused := row.LastDecryptError != nil && *row.LastDecryptError == "decrypt_failed"
+			if sender == c.refused {
+				if row.LastMessage != "" || !refused {
+					t.Errorf("%s: %s's preview shows %q (refused %v)", name, sender, row.LastMessage, refused)
+				}
+				continue
+			}
+			// The listing gives a teammate who signs no address the one it
+			// can be reached at.
+			from, stableID, address := sender, "", w.domain+"/"+sender
+			if sender == c.named {
+				from = c.as
+			}
+			if sender == "dana" {
+				stableID = danaStable
+			}
+			if row.LastMessage != "from "+sender || refused || row.LastFrom != from || row.LastFromStableID != stableID || row.LastFromAddress != address {
+				t.Errorf("%s: %s's preview shows %q (refused %v) from %q, %q, %q", name, sender, row.LastMessage, refused, row.LastFrom, row.LastFromStableID, row.LastFromAddress)
+			}
+		}
+	}
+}
+
+// On the real service, an envelope confirms the sender fields that the row
+// gives, and supplies none that the row leaves out.
+func TestAnEnvelopeSuppliesNoSenderFieldTheRowLeavesOut(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Minute)
+	defer cancel()
+	t.Setenv("HOME", canonicalDir(t))
+	bin := buildAweb(t, ctx)
+	var alias atomic.Pointer[string]
+	w := newRewrittenWorld(t, ctx, "", func(answer any) bool {
+		page, _ := answer.(map[string]any)
+		listed, _ := page["pending"].([]any)
+		named := alias.Load()
+		if named == nil || *named == "" {
+			return false
+		}
+		for _, row := range listed {
+			row.(map[string]any)["last_from"] = *named
+		}
+		return len(listed) > 0
+	})
+	home, _, _ := keyedMember(t, ctx, w, "bob")
+	_, carolKey, _ := registeredMember(t, ctx, w, "carol", "agent")
+	carolStable, carolAddress := awid.ComputeStableID(carolKey.Public().(ed25519.PublicKey)), w.domain+"/carol"
+
+	// Sam has a registered ID and no address, and Lena has no registered ID.
+	samHome, samKey, _ := registeredMemberAt(t, ctx, w, "sam", "agent", nil, "")
+	samStable := awid.ComputeStableID(samKey.Public().(ed25519.PublicKey))
+	cert, err := awconfig.LoadTeamCertificateForTeamFromIdentityHome(samHome.Root, w.teamID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sam, err := awid.NewWithCertificate(w.stack.ServerURL, samKey, cert)
+	if err != nil {
+		t.Fatal(err)
+	}
+	publishAtRegistry(t, ctx, w, samHome, samKey)
+	sam.SetStableID(samStable)
+	sam.SetE2EESenderAddress(carolAddress)
+	lenaHome, lenaKey, lena := member(t, ctx, w, "lena")
+	lena.SetStableID(carolStable)
+	lena.SetE2EESenderAddress(w.domain + "/lena")
+	if _, err := standinghome.AddEncryptionKey(ctx, lenaHome.Root, lenaKey, standinghome.Bound{DIDKey: didOf(lenaKey), DIDAW: carolStable}, time.Now); err != nil {
+		t.Fatal(err)
+	}
+	for home, client := range map[string]*awid.Client{samHome.Root: sam, lenaHome.Root: lena} {
+		active, err := standinghome.LoadActiveEncryptionKey(home)
+		if err != nil {
+			t.Fatal(err)
+		}
+		client.SetE2EEKey(active.Assertion, active.Private)
+	}
+
+	senders := map[string]string{} // the sender's alias, by session ID
+	for alias, sender := range map[string]*awid.Client{"sam": sam, "lena": lena} {
+		session, err := sender.ChatCreateSession(ctx, &awid.ChatCreateSessionRequest{ToAliases: []string{"bob"}, Message: "from " + alias, EncryptE2EE: true})
+		if err != nil {
+			t.Fatalf("%s's chat: %v", alias, err)
+		}
+		senders[session.SessionID] = alias
+	}
+	for name, c := range map[string]struct {
+		alias string // what the rows say in last_from
+		sam   string // whom sam's row then names
+		lena  string
+	}{
+		"as the service stores it": {sam: "sam", lena: "lena"},
+		"an alias of neither":      {alias: "carol", sam: samStable, lena: w.domain + "/lena"},
+	} {
+		alias.Store(&c.alias)
+		got := runAweb(t, ctx, bin, canonicalDir(t), "http://127.0.0.1:1", nil, "--identity-home", home.Root, "--team", w.teamID, "chat", "pending", "--json")
+		var answer chatPendingAnswer
+		if err := json.Unmarshal(got.stdout, &answer); err != nil || got.exit != 0 || len(answer.Pending) != len(senders) {
+			t.Fatalf("%s: %v: exit %d; stdout=%s stderr=%s", name, err, got.exit, got.stdout, got.stderr)
+		}
+		for _, row := range answer.Pending {
+			from, did, stableID, address := c.sam, didOf(samKey), samStable, ""
+			if senders[row.SessionID] == "lena" {
+				from, did, stableID, address = c.lena, didOf(lenaKey), "", w.domain+"/lena"
+			}
+			if row.LastMessage != "from "+senders[row.SessionID] || row.LastFrom != from || row.LastFromDID != did || row.LastFromStableID != stableID || row.LastFromAddress != address {
+				t.Errorf("%s: %s's preview shows %q from %q, %q, %q, %q", name, senders[row.SessionID], row.LastMessage, row.LastFrom, row.LastFromDID, row.LastFromStableID, row.LastFromAddress)
+			}
+		}
+	}
+}
+
+// A send repeated under its message ID is settled by the stored row. A row
+// that carries both forms proves nothing, so the outcome stays unknown.
+func TestARowThatCarriesBothFormsSettlesNoSend(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Minute)
+	defer cancel()
+	t.Setenv("HOME", canonicalDir(t))
+	id := newMessageID(t)
+	var both atomic.Bool
+	w := newRewrittenWorld(t, ctx, "", func(answer any) bool {
+		row, _ := answer.(map[string]any)
+		if !both.Load() || row["message_id"] != id || row["encrypted_envelope"] == nil {
+			return false
+		}
+		row["signed_payload"], row["signature"] = "{}", "signature"
+		return true
+	})
+	alice, _, _ := keyedMember(t, ctx, w, "alice")
+	keyedMember(t, ctx, w, "bob")
+	send := func() commandRun {
+		return runCommandLine(t, w.stack.TXTResolver(), alice.Root, "--team", w.teamID, "mail",
+			"send", "--to", "bob", "--subject", "Sealed", "--body", "A secret", "--e2ee", "--message-id", id)
+	}
+	result(t, send(), resultSent, id)
+	result(t, send(), resultSentBefore, id)
+	both.Store(true)
+	failure(t, send(), resultUnknown, id)
 }

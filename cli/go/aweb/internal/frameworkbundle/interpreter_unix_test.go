@@ -330,8 +330,12 @@ func TestCheckNodeRefusesUnsafeOwnershipOrPermissions(t *testing.T) {
 		}
 		chmod(t, dir, 0o775)
 		t.Cleanup(func() { _ = os.Chmod(dir, 0o755) })
+		notPrivate(t, dir)
 		_, err := CheckNode(node)
 		wantRefusal(t, err, StepInterpreter, dir+" is writable by another user")
+		private(t, dir)
+		_, err = CheckNode(node)
+		wantPrivateGroupAnswer(t, err, StepInterpreter, dir)
 	})
 	t.Run("owned by another user", func(t *testing.T) {
 		node := fakeNode(t, canonicalTempDir(t), "v22.13.0")
@@ -389,6 +393,7 @@ func TestCheckNodeRefusesUnsafeOwnershipOrPermissions(t *testing.T) {
 		if runtime.GOOS == "darwin" && os.Getegid() == macOSAdminGroup {
 			t.Skip("the operator's group is the admin group")
 		}
+		notPrivate(t, dir)
 		detail := nodeRefusal(t, checkNodeOwnership(node, uint32(os.Geteuid())))
 		if !strings.Contains(detail, "\n  chmod g-w "+dir+"\n") || strings.Contains(detail, "go-w") || strings.Contains(detail, "sudo") {
 			t.Fatalf("an operator's group-writable directory:\n%s", detail)

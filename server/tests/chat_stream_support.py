@@ -4,8 +4,8 @@ from __future__ import annotations
 
 from datetime import datetime, timedelta, timezone
 
+from request_signing import identity_auth
 from test_dashboard_privacy import _request
-from test_messages_http import _signed_identity_headers
 
 
 async def _session(env, sender, *recipients):
@@ -30,5 +30,5 @@ def _stream(env, viewer, session_id, *, seconds=8):
         "GET",
         f"/v1/chat/sessions/{session_id}/stream",
         params={"deadline": deadline},
-        headers=_signed_identity_headers(identity.sk, identity.did, "", b""),
+        auth=identity_auth(identity.sk, identity.did, ""),
     )

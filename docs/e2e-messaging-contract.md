@@ -336,7 +336,10 @@ a sender asks for, not yet the default.
 - **The server.** On ordinary mail routes the server no longer refuses an
   encrypted mail because a recipient's verified key assertion is
   `hosted_custodial` when that recipient is a verified human member. The
-  refusal stays for every other custodial recipient.
+  refusal stays for every other custodial recipient, and for a sender whose
+  own key, the one the envelope names, is not published at that server: what
+  is excused is the recipient's custody, and a person could not answer such a
+  sender encrypted.
 - **Reading.** A person's own client decrypts locally. For a held person, the
   service decrypts only for that person's own live session
   ([trust model](trust-model.md#a-person-whose-key-a-service-holds)).

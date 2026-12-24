@@ -1,9 +1,11 @@
-"""Migration 008: a schema 7 store gains invitation names."""
+"""Migrations 008 and 009: a schema 7 store gains invitation names and the
+founding's one row."""
 
 import sqlite3
 
 import pytest
 from aweb_key_holder.keys import KeyStore, Refused
+from legacy_schema import remove_founding
 
 
 def test_a_version_7_store_gains_names_and_voids_its_open_invitations(tmp_path):
@@ -16,6 +18,7 @@ def test_a_version_7_store_gains_names_and_voids_its_open_invitations(tmp_path):
         "registering",
     )
     with sqlite3.connect(store.directory / "holder.sqlite") as db:
+        remove_founding(db)
         for column in columns:
             db.execute(f"ALTER TABLE issuance_invitations DROP COLUMN {column}")
         for invitation_id, request, response in (
@@ -41,3 +44,5 @@ def test_a_version_7_store_gains_names_and_voids_its_open_invitations(tmp_path):
         }
     assert rows["open"]["void"] == 1 and rows["issued"]["void"] == 0
     assert all(rows["issued"][column] is None for column in columns)
+    with KeyStore.open(store.directory)._connection() as db:
+        assert db.execute("SELECT count(*) FROM founding").fetchone()[0] == 0
