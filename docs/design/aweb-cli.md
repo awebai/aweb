@@ -2003,6 +2003,30 @@ the table above, or a member home holding a seat's entry, is refused as mixed.
 absent for an agent. `aweb id grant mint` writes none; a person's seat is
 written by `aweb id grant seat`.
 
+`aweb id grant mint --service ORIGIN --service-code CODE [--ttl T] [--human ID
+--human-domain D] [--json]` is a person's: it lets a service read their mail in
+one team ([identity.md](../identity.md#a-grant-held-by-a-service)). The client
+asks the service what the code binds (`POST
+ORIGIN/api/v1/person/grant-codes/read`, signed as the person) and refuses,
+before anything is signed for the grant, a code of another origin or person,
+one that ran out, and any scope beyond `mail.read`, `events.read` and
+`contacts.read` (`grant_code_refused`, `wrong_identity`, `code_unknown`). It
+reads the person's grants at the server of each of their teams, and refuses
+while another service reads (`another_service_reads`) or while that cannot be
+told (`shared_key_unknown`). Then the person, at their terminal, is told who
+asks, for which account and team, until when, and is asked. The mint is the
+ordinary one, for the service's session key, labelled with its origin, for at
+most 720 hours and never without an end. The shared key's copy goes to
+`…/grant-codes/complete` with the grant's ID; the same bytes are sent again
+while the service does not answer. A final refusal ends the grant and takes the
+key back; no answer leaves both, says so and gives the command that ends it
+(`grant_unsettled`). An earlier grant to the same service in the team is then
+revoked. `--scope`, `--label`, `--out` and `--custody-socket` are refused beside
+it. `id grant list`, `show` and `revoke` act for a person as mail does, with
+`--human` or for whoever is signed in where no home is selected; the revoke that
+ends their last grant to a service publishes their next key with custody `self`
+and says that the service's deletion of its copy cannot be checked.
+
 `aweb id grant seat --from FILE --out DIR [--json]` writes the seat of a grant
 whose session key another program holds: a service that reads a person's mail
 under a grant ([a grant held by a service](../identity.md#a-grant-held-by-a-service)).

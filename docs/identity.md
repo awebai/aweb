@@ -1028,7 +1028,10 @@ makes at granting: an encryption key shared with the service.
   halves with the keys it holds for others. They are never sent to the person
   or to a browser.
 - **The person mints.** The signed-in service shows the person a one-time
-  code. The person runs `aweb id grant mint --service-code CODE` as
+  code, in the whole line to run: `aweb id grant mint --service ORIGIN
+  --service-code CODE`. The code does not say whose it is, so the line always
+  names the service's origin, and the client refuses a code whose origin is
+  another. The person runs it as
   themselves (the person selectors of the client), from a machine where their
   key is. The client asks the service for what the code binds: the two public
   keys, the service's origin, the account's sign-in address, the team and the
@@ -1041,6 +1044,15 @@ makes at granting: an encryption key shared with the service.
 - **The code.** Single use, short-lived, and bound to the signed-in session
   that made it and to the ID the account is linked to. The client refuses a
   code whose bound ID is not the minting person's own `did:aw`.
+- **One service at a time.** The person has one current encryption key, so
+  only one service can hold it. While a grant to another service stands in any
+  team, neither expired nor revoked, the client refuses the new one before
+  anything is signed. It names that service and the teams, and gives the
+  command that ends each grant. When the published key says `custody:
+  "hosted_custodial"` and the client cannot tell which service has it, or
+  whether its grants have ended, it refuses too and says what it could not
+  read. Once every grant to the first service has ended, the new service gets a
+  new key, never the first one's.
 - **What the client then does,** in this order, each signed with the person's
   key:
   1. Registers the session key with the team's server as an ordinary mint,

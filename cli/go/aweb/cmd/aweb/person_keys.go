@@ -289,6 +289,44 @@ func (c *messaging) sharePersonEncryptionKey(ctx context.Context, serviceKey []b
 	return sharedPersonKey{Assertion: assertion, Copy: sealed}, nil
 }
 
+// personKeyIsShared reports whether the person's published encryption key is
+// one that a service has.
+func (c *messaging) personKeyIsShared(ctx context.Context) (bool, error) {
+	registry, err := c.identityRegistry()
+	if err != nil {
+		return false, err
+	}
+	published, _, _, err := c.publishedPersonKey(ctx, registry)
+	return published != nil && published.Custody == awid.EncryptionKeyCustodyHosted, err
+}
+
+// copySharedPersonKey is sharePersonEncryptionKey for a service that already
+// has the person's current shared key, granted in another of their teams or
+// before: it gets a copy of that same key, sealed to serviceKey, and no new
+// one is made.
+func (c *messaging) copySharedPersonKey(ctx context.Context, serviceKey []byte) (sharedPersonKey, error) {
+	registry, err := c.identityRegistry()
+	if err != nil {
+		return sharedPersonKey{}, err
+	}
+	published, key, _, err := c.publishedPersonKey(ctx, registry)
+	if err != nil {
+		return sharedPersonKey{}, err
+	}
+	if published == nil || published.Custody != awid.EncryptionKeyCustodyHosted {
+		return sharedPersonKey{}, errors.New("the person's current encryption key is not one a service has")
+	}
+	// The team's service may not have it yet: the first grant was another's.
+	if err := c.publishPersonKey(ctx, registry, published, key, true); err != nil {
+		return sharedPersonKey{}, err
+	}
+	sealed, err := awid.SealPersonKeyCopy(key, c.personKeys.stableID, c.personKeys.did, serviceKey)
+	if err != nil {
+		return sharedPersonKey{}, err
+	}
+	return sharedPersonKey{Assertion: published, Copy: sealed}, nil
+}
+
 // reclaimPersonEncryptionKey is what the person's client does when a grant
 // held by a service ends: it makes the person's next encryption key current
 // with custody self, so that new mail is readable only in their own client.
