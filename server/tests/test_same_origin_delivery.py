@@ -360,6 +360,9 @@ async def same_origin(privacy_app, monkeypatch, same_origin_registry_socket):
             auth = team_auth(
                 actor.sk, actor.did, TEAM, _encode_certificate(certificate)
             )
+            # Signed for the server's public origin, which a test may set to
+            # another name than the address that its client calls.
+            auth.claims["aud"] = env.app.state.public_origin.rstrip("/")
             response = await env.client.post(
                 path,
                 content=raw,
