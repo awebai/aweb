@@ -960,7 +960,8 @@ Scopes are `mail.read`, `mail.send`, `chat.read`, `chat.send`,
 `events.read`, `coord.read`, `coord.write`, `presence.write`,
 `contacts.read`, and `contacts.write`. The `normal-agent` bundle expands to
 all of those scopes for ordinary worker operation; old grants keep exactly the
-scopes they were minted with. Grant requests outside their scopes, and root or
+scopes they were minted with. Marking a mail read needs `mail.read`, and
+marking a chat read `chat.read`; every other write needs the send scope. Grant requests outside their scopes, and root or
 admin surfaces such as team lifecycle, session leases, reservation revoke, and
 minting further grants, are refused server-side. A
 grant minted with `--ttl never` (the default) does not expire. Explicit finite

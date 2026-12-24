@@ -8,6 +8,7 @@ request under the grant is signed with the session key alone.
 from __future__ import annotations
 
 import json
+from uuid import UUID
 
 import pytest
 
@@ -128,6 +129,16 @@ async def test_a_persons_grant_reads_their_own_mail_only(privacy_app):
         await _signed(env, carol, "GET", "/v1/messages/" + others["message_id"])
     ).status_code == 200
 
+    # Marking a mail read sends nothing: the grant's mail.read is enough.
+    ack = await grant.request("POST", f"/v1/messages/{theirs['message_id']}/ack")
+    assert ack.status_code == 200, ack.text
+    unread = await grant.request("GET", "/v1/messages/inbox?unread_only=true")
+    assert unread.status_code == 200, unread.text
+    assert unread.json()["messages"] == []
+    # Not another member's mail.
+    other_ack = await grant.request("POST", f"/v1/messages/{others['message_id']}/ack")
+    assert other_ack.status_code == 404, other_ack.text
+
     # The grant reads and writes the person's contacts, as its scopes say.
     contacts = await grant.request("GET", "/v1/contacts")
     assert contacts.status_code == 200, contacts.text
@@ -193,3 +204,22 @@ async def test_the_person_ends_the_grant(privacy_app):
     ended = await grant.request("GET", "/v1/messages/inbox")
     assert ended.status_code == 403, ended.text
     assert "revoked" in ended.text
+
+
+@pytest.mark.asyncio
+async def test_a_grant_that_only_sends_marks_nothing_read(privacy_app):
+    # Under a grant, marking read needs mail.read; every other write on mail
+    # needs mail.send (docs/mail-and-chat.md, "The same copy from a service").
+    env = privacy_app
+    _, grant = await _person_with_grant(env, scopes=["mail.send"])
+    mail = await _mail(env, env.actors["alice"], "dana", "for the person")
+    refused = await grant.request("POST", f"/v1/messages/{mail['message_id']}/ack")
+    assert refused.status_code == 403, refused.text
+    assert "outside grant scope" in refused.text
+    assert (
+        await env.db.fetch_value(
+            "SELECT read_at FROM {{tables.messages}} WHERE message_id=$1",
+            UUID(mail["message_id"]),
+        )
+        is None
+    )

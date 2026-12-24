@@ -100,7 +100,12 @@ def required_grant_scope(method: str, path: str) -> str | None:
         # type-specific read scopes after it validates the requested type.
         return None
     if path == "/v1/messages" or path.startswith("/v1/messages/"):
-        return "mail.read" if method in _READ_METHODS else "mail.send"
+        if method in _READ_METHODS:
+            return "mail.read"
+        if method == "POST" and path.endswith("/ack"):
+            # Marking a mail read sends nothing, as marking a chat read.
+            return "mail.read"
+        return "mail.send"
     if path == "/v1/chat" or path.startswith("/v1/chat/"):
         if method in _READ_METHODS:
             return "chat.read"
