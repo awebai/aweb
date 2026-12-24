@@ -541,7 +541,6 @@ async def test_an_open_certificate_event_stream_reuses_admission_and_rechecks(
 
     from aweb import grant_streams
     from aweb.connection_scope import request_memo
-    from aweb.routes import events
     from awid.team_certificate import decode_team_certificate
 
     env = pinning
