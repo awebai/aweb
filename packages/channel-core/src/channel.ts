@@ -1188,7 +1188,9 @@ async function normalizeAndPersistMessageTrust(
   presentationRoster?: ReturnType<SenderTrustManager["newPresentationRoster"]>,
   earlyKeyRead?: EarlyReceivedKeyRead,
 ) {
-  const trustAddress = senderTrustAddress(fromAlias, fromAddress);
+  // The address of the row, or the one that the message signs: a claim, for the registry.
+  const senderAddress = fromAddress?.trim() || (msg.signed_from?.includes("/") ? msg.signed_from : "");
+  const trustAddress = senderTrustReference(senderAddress, msg.from_stable_id, msg.from_did);
   const resolveTrustMetadata = options.trust.resolveTrustMetadata;
   let attempt = 0;
   while (true) {
@@ -1204,13 +1206,14 @@ async function normalizeAndPersistMessageTrust(
         {
           // Read-time attestation stays on the HTTP record; local decrypt and
           // signed-envelope normalization cannot supply membership authority.
-          senderAddress: fromAddress?.trim() || (msg.signed_from?.includes("/") ? msg.signed_from : ""),
+          senderAddress,
           senderMembership: msg.sender_membership,
           senderIdChain: msg.id_chain,
           presentationRoster,
           senderTeamID: msg.signed_from_team_id,
           projectedSenderDID: msg.projected_from_did,
-          projectedSenderAddress: msg.projected_sender ? msg.projected_sender.from_address : fromAddress,
+          signedName: msg.signed_from,
+          senderName: fromAlias,
           pinStore: options.pinStore,
           fromDID: msg.from_did,
           verificationAddress: msg.signed_from || fromAddress || fromAlias || "",
@@ -1515,15 +1518,13 @@ function shownSender(
   return { from: address || (msg.sender_membership?.member_alias || name || "").trim(), address };
 }
 
-function senderTrustAddress(alias: string | undefined, address: string | undefined): string {
-  const qualified = (address || "").trim();
-  const localAlias = (alias || "").trim();
-  // Local self-custodial identities may expose only did:key as from_address.
-  // Resolve their team roster metadata by alias; did:key is the message's
-  // signing-key source, not a registry-address lookup key.
-  if (qualified.startsWith("did:key:") && localAlias) return localAlias;
-  if (qualified) return qualified;
-  return localAlias;
+/**
+ * What a sender's trust entry goes by: their address, which only a sender with a
+ * permanent ID has, else that ID, else the key that signed. Never a name: two
+ * senders of one name are two senders.
+ */
+function senderTrustReference(address: string, stableID: string | undefined, did: string | undefined): string {
+  return stableID ? address || stableID : did || "";
 }
 
 function isSelfSender(
