@@ -4,16 +4,12 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"net/http"
-	"net/url"
 	"os"
 	"sort"
 	"strings"
-	"time"
 
 	aweb "github.com/awebai/aw/aweb"
-	"github.com/awebai/aw/aweb/awid"
-	streampolicy "github.com/awebai/aw/aweb/run"
+	"github.com/awebai/aw/aweb/internal/grantapps"
 	"github.com/spf13/cobra"
 )
 
@@ -35,40 +31,6 @@ func installationApprovalError(code, origin, home, teamID string) error {
 		code,
 		shellCommand(installationRecovery(origin, home, teamID)...),
 		shellCommand(grantRefreshCommand(home, teamID)...))
-}
-
-// installationUnavailable is an installation the service could not report
-// now (aw: app_installation_approval.go:36-44).
-type installationUnavailable struct {
-	retryAfter time.Duration
-	hinted     bool
-}
-
-func (e *installationUnavailable) Error() string { return "app_installation_unavailable" }
-
-// activeInstallation is aw's (app_installation_approval.go:58-80). There is
-// no cache: a decision must observe the team's current installation.
-func activeInstallation(ctx context.Context, client *aweb.Client, teamID, appID string) (appInstallationReceipt, error) {
-	var current appInstallationReceipt
-	if client == nil {
-		return current, &installationUnavailable{}
-	}
-	err := client.Get(ctx, "/v1/apps/"+url.PathEscape(appID)+"/installation?team_id="+url.QueryEscape(teamID), &current)
-	if err != nil {
-		var apiErr *awid.APIError
-		if errors.As(err, &apiErr) && apiErr.StatusCode == http.StatusNotFound {
-			return current, fmt.Errorf("app_installation_inactive")
-		}
-		unavailable := &installationUnavailable{}
-		if errors.As(err, &apiErr) && apiErr.StatusCode == http.StatusServiceUnavailable {
-			unavailable.retryAfter, unavailable.hinted = streampolicy.RetryAfterWait(apiErr.RetryAfter, time.Now())
-		}
-		return current, unavailable
-	}
-	if current.State != "active" || !current.OriginVerified || strings.TrimSpace(current.InstallationID) == "" || current.Generation <= 0 {
-		return current, fmt.Errorf("app_installation_inactive")
-	}
-	return current, nil
 }
 
 // pluginListItem and pluginListOutput are aw's (cli/go/cmd/aw/plugin.go:85-98)
@@ -176,7 +138,7 @@ func annotateInstallationApprovals(ctx context.Context, client *aweb.Client, tea
 		if approval.InstallationID == "" {
 			continue
 		}
-		current, err := activeInstallation(ctx, client, team, plugin.Name)
+		current, err := grantapps.ActiveInstallation(ctx, client, team, plugin.Name)
 		if err != nil {
 			plugin.ApprovalCode = err.Error()
 			if plugin.ApprovalCode == "app_installation_unavailable" {

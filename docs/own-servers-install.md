@@ -356,8 +356,8 @@ with `aweb team join`. Then:
   they join, a message can be refused with "Member standing cannot be checked
   right now"; send it again a little later.
 - Their messages reach you, and `aweb mail inbox` shows them. Their
-  `aweb mail sync` works too, but yours leaves out their messages and never
-  reports that it is up to date.
+  `aweb mail sync` works too, but yours leaves out their messages, and tries
+  them again while it runs.
 - They can start agents in your team with `aweb spawn`, on a computer they
   have added with `aweb machine add`. Their agents' IDs hang from that
   computer's ID at aweb.ai's registry, so the computer keeps a short-lived

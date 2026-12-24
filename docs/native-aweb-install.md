@@ -96,9 +96,19 @@ aweb runs only a Node.js that nobody but you or root can change. If the
 installer stopped there, it named every file and directory in the way, with
 its owner.
 
-If it printed a `chmod` command for your own files, as Node.js installed with
-nvm on Ubuntu needs, run that command, then run the same command from step 1
-again.
+On Linux, a directory your own private group can write is fine. Ubuntu gives
+every user such a group and makes new directories group-writable, which is why
+Node.js from nvm and `~/.local` usually are. aweb accepts that group's write
+once it has checked that nobody else can be in the group: the group is yours,
+no other account has it, it lists no other member, and the system takes
+accounts, groups and group memberships only from its own files
+(`/etc/nsswitch.conf` naming `files`, or `files systemd`, for each). The
+installer then needs no `chmod`.
+
+If it printed a `chmod` command for your own files, run that command, then run
+the same command from step 1 again. When the group was not accepted, the line
+for that directory says why, such as another member in the group or accounts
+that come from a directory service.
 
 For files someone else owns, it prints no command: use a Node.js you installed
 yourself, such as the download from
@@ -108,8 +118,14 @@ yourself, the files it names there keep the owner of whoever built the
 download, and `sudo chown root` on each of those paths fixes them.
 `aweb machine add` applies the same rule and says the same.
 
-If it refused a directory because its group can write to it, as some Linux
-systems set up `~/.local`, run `chmod g-w` on that directory and try again.
+If it refused a directory because its group can write to it and the line says
+why that group was not accepted, run `chmod g-w` on that directory and try
+again.
+
+The check sees only memberships the system's accounts and groups list. One
+that root grants some other way, such as a group password, a PAM rule or a
+service's extra groups, is not seen. Only root can grant those, and aweb
+already trusts root.
 
 If it says aweb has no release for your machine, aweb runs on macOS with Apple
 silicon and on Linux (x86-64 or arm64) only.
