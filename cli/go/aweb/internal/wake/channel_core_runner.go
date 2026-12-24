@@ -395,7 +395,7 @@ func (c *ChannelCoreChild) runOnce(ctx context.Context) (runErr error) {
 	defer cancel()
 	cmd := exec.CommandContext(childCtx, node, bundle.Path)
 	cmd.Env = childenv.WithoutFrozenSelectors(os.Environ())
-	configureChildProcess(cmd)
+	OwnProcessGroup(cmd)
 	pipes, err := openChildPipes()
 	if err != nil {
 		return err
@@ -416,7 +416,7 @@ func (c *ChannelCoreChild) runOnce(ctx context.Context) (runErr error) {
 		_ = pipes.stdinWriter.SetWriteDeadline(time.Now().Add(100 * time.Millisecond))
 		stopWriter()
 		<-writerDone
-		return terminateChildProcess(cmd)
+		return TerminateProcess(cmd)
 	}
 	if err := cmd.Start(); err != nil {
 		pipes.closeAll()
@@ -429,7 +429,7 @@ func (c *ChannelCoreChild) runOnce(ctx context.Context) (runErr error) {
 	// local ownership accounting, not a scan for processes from an old daemon.
 	retained := c.ownedProcessGroups[:0]
 	for _, pgid := range c.ownedProcessGroups {
-		gone, err := managedProcessGroupGone(pgid)
+		gone, err := ProcessGroupGone(pgid)
 		if err != nil || !gone {
 			retained = append(retained, pgid)
 		}
@@ -493,14 +493,14 @@ func (c *ChannelCoreChild) runOnce(ctx context.Context) (runErr error) {
 		defer timer.Stop()
 		select {
 		case <-timer.C:
-			killChildProcessGroup(cmd)
+			KillProcessGroup(cmd)
 		case <-stopGroupWatch:
 		}
 	}()
 	finish := func(err error) error {
 		close(stopGroupWatch)
 		<-groupDone
-		killChildProcessGroup(cmd)
+		KillProcessGroup(cmd)
 		stopWriter()
 		_ = pipes.stdinWriter.Close()
 		<-writerDone
