@@ -235,6 +235,9 @@ func (c *Client) receivedLocalSenderTrust(status VerificationStatus, address, di
 		(binding.TeamID != "" && member.TeamID != "" && binding.TeamID != member.TeamID) ||
 		(addressNamespace != "" && member.TeamID != "" && !referenceMatches(member.TeamID)) ||
 		(addressed && member.MemberAlias != "" && member.MemberAlias != addressName) ||
+		// The signed name must name the mail's own team too: a server that
+		// holds no row for the sender names none.
+		(addressNamespace != "" && binding.TeamID != "" && !referenceMatches(binding.TeamID)) ||
 		(binding.ProjectedDID != "" && binding.ProjectedDID != did) {
 		return IdentityMismatch, true
 	}

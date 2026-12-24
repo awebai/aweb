@@ -92,3 +92,65 @@ func TestSenderRosterScopeReadsAgainOnceForASenderItLacks(t *testing.T) {
 	expect("dave", daveDID, VerificationStale, 4)
 	expect("carol", carolDID, Verified, 4)
 }
+
+// A sender for whom the server holds no row, and who signs a name of the
+// reader's own team, is a stranger or somebody else's name: the projection
+// says nothing (its team is empty), so the live roster decides. No such member,
+// or one with another key, is identity_mismatch; a roster that cannot be read
+// is verification_stale. Never verified, and nothing is pinned.
+func TestAStrangerUnderANameOfTheReadersTeamIsReadAgainstTheRoster(t *testing.T) {
+	_, selfKey, err := ed25519.GenerateKey(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	did := func() string {
+		_, key, err := ed25519.GenerateKey(nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return ComputeDIDKey(key.Public().(ed25519.PublicKey))
+	}
+	stranger, carol := did(), did()
+	for _, tc := range []struct {
+		name   string
+		status int
+		want   VerificationStatus
+	}{
+		{"no such member", http.StatusNotFound, IdentityMismatch},
+		{"a member with another key", http.StatusOK, IdentityMismatch},
+		{"the roster cannot be read", http.StatusInternalServerError, VerificationStale},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			reads := 0
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path != "/v1/agents/by-alias/carol" {
+					t.Errorf("path=%q, want one member by alias", r.URL.Path)
+				}
+				reads++
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(tc.status)
+				switch tc.status {
+				case http.StatusNotFound:
+					_, _ = w.Write([]byte(`{"detail":{"code":"member_not_found"}}`))
+				case http.StatusOK:
+					_ = json.NewEncoder(w).Encode(map[string]any{"team_id": "backend:acme.com", "standing": "active", "alias": "carol", "did_key": carol, "identity_scope": IdentityModeLocal})
+				}
+			}))
+			t.Cleanup(server.Close)
+			client, err := NewWithCertificate(server.URL, selfKey, testTeamCertificate(t, selfKey, "bob"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			client.SetAddress("backend:acme.com/bob")
+			client.SetPinStore(NewPinStore(), "")
+			client.SetResolver(&ChainResolver{Team: &TeamRosterResolver{Client: client, TeamID: "backend:acme.com"}})
+			got, _ := client.NormalizeReceivedSender(context.Background(), Verified, ReceivedSender{
+				Alias: "carol", DID: stranger, Membership: &SenderMembership{State: "unknown"},
+				Binding: &ReceivedSenderBinding{ProjectedDID: stranger, TeamID: "backend:acme.com"},
+			})
+			if got != tc.want || reads != 1 || len(client.pinStore.Pins) != 0 {
+				t.Fatalf("a stranger called carol reads %s after %d roster reads, with pins %v; want %s after 1, and none", got, reads, client.pinStore.Pins, tc.want)
+			}
+		})
+	}
+}
