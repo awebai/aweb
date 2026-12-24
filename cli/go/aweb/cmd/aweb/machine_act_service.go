@@ -14,7 +14,6 @@ import (
 	"time"
 
 	"github.com/awebai/aw/aweb/awid"
-	"github.com/awebai/aw/aweb/internal/atomicfile"
 	"github.com/awebai/aw/aweb/internal/frameworkbundle"
 	"github.com/awebai/aw/aweb/internal/registrysel"
 	"github.com/awebai/aw/aweb/internal/standinghome"
@@ -60,21 +59,35 @@ type actService struct {
 	Directory  string `json:"directory"`
 }
 
-// readActService is the record in the machine's home root, or nil when
-// there is none.
+// readActService is the record of the machine whose home is root, or nil
+// when there is none. It is kept beside the home (standinghome.BesidePath);
+// one an earlier build left in the home is moved there first.
 func readActService(root string) (*actService, error) {
-	data, err := os.ReadFile(filepath.Join(root, standinghome.ActServiceFile))
+	if err := standinghome.MoveBeside(root, standinghome.ActServiceFile, func(data []byte) bool { return actServiceRecord(data) != nil }); err != nil {
+		return nil, err
+	}
+	path := standinghome.BesidePath(root, standinghome.ActServiceFile)
+	data, err := os.ReadFile(path)
 	if errors.Is(err, fs.ErrNotExist) {
 		return nil, nil
 	}
 	if err != nil {
 		return nil, err
 	}
+	record := actServiceRecord(data)
+	if record == nil {
+		return nil, fmt.Errorf("%s is not a record of this machine's act service", path)
+	}
+	return record, nil
+}
+
+// actServiceRecord is the record data holds, or nil when it holds none.
+func actServiceRecord(data []byte) *actService {
 	var record actService
 	if err := json.Unmarshal(data, &record); err != nil || record.Version != 1 || record.ServiceURL == "" {
-		return nil, fmt.Errorf("%s is not a record of this machine's act service", filepath.Join(root, standinghome.ActServiceFile))
+		return nil
 	}
-	return &record, nil
+	return &record
 }
 
 // writeActService is the one writer of the record. url is an https origin
@@ -114,7 +127,7 @@ func writeActService(root, url, dir string, replace bool) (actService, error) {
 	if err != nil {
 		return actService{}, err
 	}
-	return record, atomicfile.Write(filepath.Join(root, standinghome.ActServiceFile), data, 0o600)
+	return record, standinghome.WriteBeside(root, standinghome.ActServiceFile, data)
 }
 
 // machineActServiceOutput is what a machine add says of the machine's act
@@ -234,6 +247,12 @@ type machineActLoop struct {
 // unchecked: its assertion's renewal is tried no more than hourly.
 const machineKeyChecked = time.Hour
 
+// machineActBackoff is the wait after one more failure in a row: twice the
+// wait before it, from first, and never past the latest the machine asks.
+func machineActBackoff(before, first time.Duration) time.Duration {
+	return min(max(2*before, first), machineActAskLatest)
+}
+
 // prepareKey makes the machine's own encryption key ready, to which its
 // owner's page seals a typed line: a machine made before machines had one is
 // given it, and it is published at the machine's registry and renewed, by
@@ -259,7 +278,7 @@ func (l *machineActLoop) prepareKey(ctx context.Context, home standinghome.Home)
 		return err
 	}()
 	if err != nil {
-		l.keyFailed = min(max(2*l.keyFailed, machineActAskSoonest), machineActAskLatest)
+		l.keyFailed = machineActBackoff(l.keyFailed, machineActAskSoonest)
 		l.keyAt, l.keyError = now.Add(l.keyFailed), err.Error()
 		l.logf("machine acts: this machine's encryption key is not published: %v", err)
 		return
@@ -332,7 +351,7 @@ func (l *machineActLoop) round(ctx context.Context) time.Duration {
 			state.LastErrorAt = l.now().UTC()
 		}
 		l.say(state)
-		l.failed = min(max(2*l.failed, machineActAskSoonest), machineActAskLatest)
+		l.failed = machineActBackoff(l.failed, machineActAskSoonest)
 		return l.failed
 	}
 	home, err := standinghome.Resolve(root, &root)
@@ -412,7 +431,7 @@ func (l *machineActLoop) ask(ctx context.Context, home standinghome.Home, servic
 		return out, nil, nil, false, err
 	}
 	statement, signature, err := awid.SignMachineActList(self.key, awid.MachineActList{
-		Machine: self.id, ServiceURL: service, MadeAt: l.now().UTC().Format("2006-01-02T15:04:05Z"), Nonce: nonce,
+		Machine: self.id, ServiceURL: service, MadeAt: awid.OwnerActTime(l.now()), Nonce: nonce,
 	})
 	if err != nil {
 		return out, nil, nil, false, err

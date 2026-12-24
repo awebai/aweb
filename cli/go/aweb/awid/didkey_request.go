@@ -12,30 +12,10 @@ import (
 	"github.com/awebai/aw/aweb/internal/signaturewire"
 )
 
-// onboardingDIDKeySignPayload builds the canonical JSON bytes for the shared
-// onboarding DIDKey auth envelope used by every onboarding endpoint that
-// accepts a DIDKey-signed request (cli-signup, claim-human):
-//
-//	{"body_sha256":"<hex>","method":"<METHOD>","path":"<PATH>","timestamp":"<ISO8601>"}
-//
-// Keys are in lexicographic order (body_sha256 < method < path < timestamp)
-// with no whitespace. The function is byte-for-byte compatible with Python's
-// canonical_json_bytes(..., ensure_ascii=False) on the verifier side —
-// it disables Go's default HTML escaping for <, >, and & so a future signed
-// field carrying those characters does not silently desync the Go and Python
-// envelopes.
-//
-// method is normalized to uppercase and path to a trimmed string, matching
-// the onboarding contract ("HTTP method in uppercase", "URL path, no query
-// string at MVP"). body is the exact raw HTTP request body bytes that will
-// be sent over the wire; empty body hashes the empty string.
-func onboardingDIDKeySignPayload(method, path, timestamp string, body []byte) []byte {
-	return onboardingDIDKeySignPayloadWithAudience("", method, path, timestamp, body)
-}
-
 // DIDKeyRequestHeadersForAudience signs an exact request body for a particular
-// service origin. The receiving endpoint must verify this variant and separately
-// establish the signer's authority. Legacy onboarding envelopes are unchanged.
+// service origin, so a request seen by one service cannot be replayed at
+// another, on another path or with another body. The receiving endpoint must
+// verify it and separately establish the signer's authority.
 func DIDKeyRequestHeadersForAudience(method, path, audience string, body []byte, signingKey ed25519.PrivateKey) (map[string]string, error) {
 	if len(signingKey) != ed25519.PrivateKeySize {
 		return nil, fmt.Errorf("a native signing key is required")
@@ -49,7 +29,7 @@ func DIDKeyRequestHeadersForAudience(method, path, audience string, body []byte,
 		return nil, fmt.Errorf("an HTTP method and exact URL path are required")
 	}
 	timestamp := time.Now().UTC().Format(time.RFC3339)
-	payload := onboardingDIDKeySignPayloadWithAudience(audience, method, path, timestamp, body)
+	payload := didKeyRequestPayload(audience, method, path, timestamp, body)
 	did := ComputeDIDKey(signingKey.Public().(ed25519.PublicKey))
 	return map[string]string{
 		"Authorization":    "DIDKey " + did + " " + signaturewire.SignStd(signingKey, payload),
@@ -57,7 +37,16 @@ func DIDKeyRequestHeadersForAudience(method, path, audience string, body []byte,
 	}, nil
 }
 
-func onboardingDIDKeySignPayloadWithAudience(audience, method, path, timestamp string, body []byte) []byte {
+// didKeyRequestPayload is the canonical JSON a DIDKey request credential signs:
+//
+//	{"aud":"<origin>","body_sha256":"<hex>","method":"<METHOD>","path":"<PATH>","timestamp":"<ISO8601>"}
+//
+// Keys are in lexicographic order with no whitespace, and <, >, & and
+// non-ASCII are written as themselves, as Python's canonical_json_bytes does
+// on the verifier's side. The method is written in upper case and the path
+// trimmed; body is the exact bytes sent, and an empty body hashes the empty
+// string.
+func didKeyRequestPayload(audience, method, path, timestamp string, body []byte) []byte {
 	normalizedMethod := strings.ToUpper(strings.TrimSpace(method))
 	normalizedPath := strings.TrimSpace(path)
 
@@ -65,13 +54,9 @@ func onboardingDIDKeySignPayloadWithAudience(audience, method, path, timestamp s
 	bodyHash := hex.EncodeToString(h[:])
 
 	var b strings.Builder
-	b.WriteByte('{')
-	if audience != "" {
-		b.WriteString(`"aud":`)
-		encodeJSONString(&b, audience)
-		b.WriteByte(',')
-	}
-	b.WriteString(`"body_sha256":`)
+	b.WriteString(`{"aud":`)
+	encodeJSONString(&b, audience)
+	b.WriteString(`,"body_sha256":`)
 	encodeJSONString(&b, bodyHash)
 	b.WriteString(`,"method":`)
 	encodeJSONString(&b, normalizedMethod)
@@ -85,7 +70,7 @@ func onboardingDIDKeySignPayloadWithAudience(audience, method, path, timestamp s
 
 // encodeJSONString writes s as a JSON string literal into b, with HTML
 // escaping disabled so the output matches Python's json.dumps(...,
-// ensure_ascii=False). Used by onboardingDIDKeySignPayload so signed envelope
+// ensure_ascii=False). Used by didKeyRequestPayload so signed envelope
 // bytes are byte-identical across the Go CLI and the Python verifier
 // even if a field value contains <, >, or &.
 func encodeJSONString(b *strings.Builder, s string) {
