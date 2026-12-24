@@ -901,6 +901,45 @@ func TestPersonRequestsCarryTheirMemberStanding(t *testing.T) {
 			t.Fatalf("after the lock: %d fetches, want 1", fetches)
 		}
 	})
+	t.Run("a statement is not kept with another certificate of the membership", func(t *testing.T) {
+		state, standing := kept(t)
+		membership := state.Membership(w.op.teamID)
+		certificate, err := personmembership.Certificate(w.recordDir(t), membership)
+		if err != nil {
+			t.Fatal(err)
+		}
+		path, err := awconfig.IdentityHomeStoredPath(awconfig.IdentityHome{Root: w.recordDir(t)}, membership.CertPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		save := func(certificate *awid.TeamCertificate, standing *awid.CachedMemberStanding) {
+			t.Helper()
+			membership.Standing = standing
+			if err := errors.Join(awid.SaveTeamCertificate(path, certificate), awconfig.SaveTeamStateToIdentityHome(w.recordDir(t), state)); err != nil {
+				t.Fatal(err)
+			}
+		}
+		// The same membership, issued again while the statement was read.
+		again, err := awid.SignTeamCertificate(w.op.teamKey(t), awid.TeamCertificateFields{
+			Team: certificate.Team, Alias: certificate.Alias, MemberDIDAW: certificate.MemberDIDAW, MemberDIDKey: certificate.MemberDIDKey,
+			MemberAddress: certificate.MemberAddress, IdentityScope: certificate.IdentityScope,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		save(again, nil)
+		if err := personmembership.KeepStanding(w.recordDir(t), w.op.teamID, membership.RegistryURL, certificate, standing); err == nil {
+			t.Error("a statement of one certificate was kept with another")
+		}
+		written, err := awconfig.LoadTeamStateFromIdentityHome(w.recordDir(t))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if standing := written.Membership(w.op.teamID).Standing; standing != nil {
+			t.Errorf("the certificate issued again has the other's statement: %+v", standing)
+		}
+		save(certificate, standing)
+	})
 	t.Run("a statement is not kept with a membership of another registry", func(t *testing.T) {
 		state, standing := kept(t)
 		membership := state.Membership(w.op.teamID)
