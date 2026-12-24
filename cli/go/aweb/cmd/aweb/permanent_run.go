@@ -224,7 +224,7 @@ func (o permanentRunOwner) currentResident(ctx context.Context, selection perman
 	if parent.Kind() != awid.IDParentKindIdentity || parent.ID() != binding.OwnerDID {
 		return nil, signed, "", refuse("permanent_owner_mismatch", "The declared person is not the resident's immediate parent.")
 	}
-	person, err := resolveInvitedPerson(ctx, o.resolver, binding.OwnerDID, issuer)
+	person, err := resolveInvitedPerson(ctx, o.resolver, binding.OwnerDID, issuer, "")
 	if err != nil {
 		return nil, signed, "", err
 	}

@@ -360,8 +360,14 @@ func checkTeamWithoutPowers(ctx context.Context, resolver awid.TXTResolver, team
 	if err != nil {
 		return &holderFault{fmt.Errorf("read the record of %s: %w", team.Namespace, err)}
 	}
+	return teamWithoutPowers(plan, team)
+}
+
+// teamWithoutPowers refuses a team that plan's published record gives a power
+// over its organisation, or does not name.
+func teamWithoutPowers(plan *orgPlan, team seatBindingTeam) error {
 	if team.ID == plan.current["admin_team_id"] {
-		return refuse(codePersonMustAdmit, "%s runs its organisation, so a person must let an agent in", team.ID)
+		return refuse(codePersonMustAdmit, "%s runs its organisation, so nobody is let in without a person there to do it", team.ID)
 	}
 	for _, entry := range plan.current["teams"].([]any) {
 		published := entry.(map[string]any)
@@ -369,7 +375,7 @@ func checkTeamWithoutPowers(ctx context.Context, resolver awid.TXTResolver, team
 			continue
 		}
 		if len(published["operations"].([]any)) > 0 {
-			return refuse(codePersonMustAdmit, "%s has powers over its organisation, so a person must let an agent in", team.ID)
+			return refuse(codePersonMustAdmit, "%s has powers over its organisation, so nobody is let in without a person there to do it", team.ID)
 		}
 		return nil
 	}

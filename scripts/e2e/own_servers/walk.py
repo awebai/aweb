@@ -535,6 +535,28 @@ class Walk:
             raise SystemExit(f"{command}: exit {answer['exit']}, {answer['error']}")
         return answer["stdout"]
 
+    def wake_running(self):
+        """The founder's background service, which lets an invited person into
+        the team. Her computer has no service manager, so it is the command
+        that machine add told her to leave running."""
+        command = 'aweb wake run --framework-node "$(command -v node)"'
+        WHERE["step"] = "founder: aweb wake run"
+        say(f"$ {command}")
+        run(
+            "docker", "exec", "-d", "-w", "/home/person", PERSON, "sh", "-c",
+            f"export PATH=$HOME/aweb:$PATH; exec {command} > wake.log 2>&1",
+        )  # fmt: skip
+        deadline = time.monotonic() + 60
+        while True:
+            log = self.person("cat", "wake.log", check=False)
+            if f"key holder: holds main:{DOMAIN}" in log:
+                return
+            if time.monotonic() > deadline:
+                raise SystemExit(
+                    f"the founder's wake service holds no team's key: {log}"
+                )
+            time.sleep(1)
+
     def bob(self, command, quiet=None, rules=()):
         return self.at_terminal(
             f"export PATH=$HOME/aweb:$PATH; {command}", "/home/person", who=BOB,
@@ -659,14 +681,19 @@ class Walk:
 
     def invite_bob(self, me):
         """The guide's "Invite someone" and "Remove someone": Bob invited by
-        the founder ME, given his ID by the code mailed to him, joined to the
-        team, mailing; then removed from the team and his ID ended."""
+        the founder ME into main, given his ID by the code mailed to him and
+        let into the team by the founder's computer, mailing; then removed
+        from the team and his ID ended."""
         invited = self.founder(
             block("aweb id invite").strip().replace("YOUR-ID", me),
             quiet="aweb id invite, which prints the invitation",
         )
         invitation = re.search(r"aw_id_invite_v1_[A-Za-z0-9_-]+", invited)
         assert invitation, "aweb id invite printed no invitation"
+        shows = re.search(
+            r"^  (aweb id invite show \S+ --issuer [^\r\n]+)\r?$", invited, re.M
+        )
+        assert shows, "aweb id invite printed no command that shows the invitation"
 
         section("Bob, on his own computer")
         self.start_person(BOB)
@@ -694,51 +721,15 @@ class Walk:
             "aweb id enroll did not give Bob his address"
         )
         bob = registered[1]
-        [form] = re.findall(
-            r"```\n(HIS-ID --human-domain [^\n]*)\n```",
-            GUIDES["own-servers-install.md"],
+        team = f"main:{DOMAIN}"
+        assert f"You are in {team}, and connected." in enrolled, (
+            "aweb id enroll did not end with Bob in the team"
         )
-        line = [form.replace("HIS-ID", bob)]
-        joining = self.founder(
-            block("aweb team invite BOBS-LINE", "own-domain-install.md").strip().replace("BOBS-LINE", line[0]),
-            quiet="aweb team invite, which prints the invitation",
-        )  # fmt: skip
-        invited_into = re.search(
-            rf"^Invited {re.escape(bob)} \(did:key:\S+, issued by {re.escape(DOMAIN)}\) into (\S+) as bob\.\r?$",
-            joining, re.M,
-        )  # fmt: skip
-        team_invitation = re.search(r"aweb_team_invitation_v1_[A-Za-z0-9_-]+", joining)
-        assert invited_into and team_invitation, (
-            "aweb team invite named no team for Bob, or no invitation"
+        shown = self.founder(shows[1])
+        certificate = re.search(r"^Certificate: (\S+)\r?$", shown, re.M)
+        assert certificate and f"admitted them to {team} as {DOMAIN}/bob." in shown, (
+            shown
         )
-        team = invited_into[1]
-        certificate = re.search(r"^Certificate: (\S+)\r?$", joining, re.M)
-        assert certificate, "aweb team invite printed no certificate for Bob"
-        # The guide's join, with the invitation from a file and the answer to one.
-        assert block("aweb team join --human").split() == [
-            "cd", "~", "aweb", "team", "join", "--human", "HIS-ID", "--human-domain", DOMAIN,
-        ]  # fmt: skip
-        # The invitation goes in on stdin from a file and the answer out to
-        # another, so neither passes through the terminal's output.
-        run("docker", "exec", "-i", "-w", "/home/person", BOB, "sh", "-c", "umask 077; cat > team.invitation",
-            input=team_invitation[0] + "\n", quiet="the team invitation, to Bob's computer")  # fmt: skip
-        self.bob(
-            f"aweb team join --human {bob} --human-domain {DOMAIN} --json < team.invitation > join.json",
-            quiet="aweb team join",
-        )
-        joined = json.loads(
-            self.person("cat", "join.json", who=BOB, quiet="Bob's join answer")
-        )
-        expected = {
-            "status": "joined",
-            "team_id": team,
-            "member_did_aw": bob,
-            "member_domain": DOMAIN,
-            "membership": "active",
-            "connected": True,
-        }
-        got = {name: joined.get(name) for name in expected}
-        assert got == expected, f"Bob's join answered {got}"
         self.founder(
             f"aweb mail send --team {team} --to bob --subject Welcome --body 'From the founder'"
         )
@@ -815,6 +806,7 @@ class Walk:
         self.founder("aweb who")
         self.founder("aweb mail inbox")
         section("Invite someone")
+        self.wake_running()
         self.invite_bob(me)
         say("\nWALKED")
 
