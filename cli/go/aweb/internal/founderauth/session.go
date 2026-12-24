@@ -43,7 +43,7 @@ func init() {
 	personlocal.HostedDefaults.Home = ProfileHome
 }
 
-const DefaultScope = "cli.machine_add cli.org_create cli.person_bind"
+const DefaultScope = "cli.machine_add cli.org_create cli.person_bind cli.team_accept"
 
 var uuid = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`)
 
@@ -195,6 +195,8 @@ type Error struct {
 	// Again replaces the command where the sign-in runs inside another
 	// command (Options.Again).
 	Again string
+	// RetryAfter is the answer's Retry-After header, as sent.
+	RetryAfter string
 }
 
 // ErrNoTerminal is what a code reader answers when there is no terminal to
@@ -225,6 +227,7 @@ func (e *Error) Error() string {
 	}
 	ended := "This sign-in has ended. " + rerun(e.Login, e.Again, "Run", " to start a new one")
 	elsewhere := "This email address already has an ID whose key is kept somewhere else: on another machine, or by the sign-in in your browser. Use it there; signing in here cannot make a second ID for the same address, and this cannot be changed from here yet."
+	closed := "This invitation is no longer open. Ask the person who invited you for another."
 	advice := map[string]string{
 		"code_wrong":      "That code was not accepted. A code expires after a few minutes, and a newer email replaces it. " + rerun(e.Login, e.Again, "Run", ", and enter the code from the newest email"),
 		"expired":         ended,
@@ -242,6 +245,11 @@ func (e *Error) Error() string {
 		"not_registered":                "The original human identity is not registered. Run the aweb org create that issues it again.",
 		"account_holds_an_id":           elsewhere,
 		"founding_another_organisation": "Your ID is being issued by an organization you began on another machine or in the browser. Finish that one before making another.",
+		"invitation_unknown":            "This invitation was not sent to the email address you signed in with, or there is no such invitation. Join with the address it was sent to, or ask the person who invited you for another.",
+		"invitation_expired":            closed,
+		"invitation_revoked":            closed,
+		"invitation_already_accepted":   "This invitation was already used. Ask the person who invited you for another.",
+		"issuer_unavailable":            "The organization that invited you cannot give you your ID now, and waiting will not change that. Tell the person who invited you.",
 		"id_bound_other":                "This ID belongs to another account. Sign in with that account's email address, in place of EMAIL:\n\n  aweb auth login EMAIL",
 		"evidence_unavailable":          "Current registry evidence is unavailable. Retry with the same original state when the registry is available.",
 		"request_unauthenticated":       "The service could not verify this exact signed request. Check the device clock, service origin and original key before retrying.",
@@ -433,7 +441,8 @@ func Open(o Options) (*Profile, error) {
 }
 
 // checkScopes sorts scopes in place and refuses an unsupported or repeated
-// one. cli.team_accept is requested only by team join. cli.machine_add lets
+// one. cli.team_accept lets a person accept a team invitation sent to their
+// address, with their own key. cli.machine_add lets
 // a person whose key the service holds add a machine (aweb-aeie).
 func checkScopes(scopes []string) error {
 	sort.Strings(scopes)
@@ -577,7 +586,7 @@ func (p *Profile) do(ctx context.Context, method, path string, body any, withID 
 		if !serviceCode.MatchString(problem.Code) {
 			problem.Code = "request_refused"
 		}
-		return &Error{Status: response.StatusCode, Code: awid.SanitizeErrorText(problem.Code), Login: p.login(), Again: p.options.Again}
+		return &Error{Status: response.StatusCode, Code: awid.SanitizeErrorText(problem.Code), Login: p.login(), Again: p.options.Again, RetryAfter: response.Header.Get("Retry-After")}
 	}
 	if out == nil {
 		return nil

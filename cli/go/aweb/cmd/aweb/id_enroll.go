@@ -463,25 +463,35 @@ func (w *issuerWait) ask(ctx context.Context, request func() (holderAnswer, erro
 		if err != nil || !issuerSigning(answer) {
 			return answer, err
 		}
-		wait, given := streampolicy.RetryAfterWait(answer.retryAfter, time.Now())
-		if !given {
+		if !w.pause(ctx, answer.retryAfter) {
 			return answer, nil
 		}
-		wait = max(wait, issuerSigningPause)
-		if w.until.IsZero() {
-			w.until = time.Now().Add(issuerSigningLimit)
-			fmt.Fprintf(w.show, "Waiting for %s to sign.\n", w.issuer)
-		}
-		if time.Until(w.until) <= wait {
-			return answer, nil
-		}
-		timer := time.NewTimer(wait)
-		select {
-		case <-ctx.Done():
-			timer.Stop()
-			return answer, nil
-		case <-timer.C:
-		}
+	}
+}
+
+// pause waits what an issuer that is still signing said, retryAfter, and
+// tells the person once. It reports false, and waits no more, when the
+// issuer named no time, the command's limit would pass, or ctx ends.
+func (w *issuerWait) pause(ctx context.Context, retryAfter string) bool {
+	wait, given := streampolicy.RetryAfterWait(retryAfter, time.Now())
+	if !given {
+		return false
+	}
+	wait = max(wait, issuerSigningPause)
+	if w.until.IsZero() {
+		w.until = time.Now().Add(issuerSigningLimit)
+		fmt.Fprintf(w.show, "Waiting for %s to sign.\n", w.issuer)
+	}
+	if time.Until(w.until) <= wait {
+		return false
+	}
+	timer := time.NewTimer(wait)
+	defer timer.Stop()
+	select {
+	case <-ctx.Done():
+		return false
+	case <-timer.C:
+		return true
 	}
 }
 

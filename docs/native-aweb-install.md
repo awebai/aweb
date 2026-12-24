@@ -191,22 +191,20 @@ aweb mail inbox
 
 ## Invite someone
 
-Bob needs an ID of his own before he can join your team, and signing in does
-not give him one: it comes with his first organization. He follows this guide
-as far as step 4, which makes his own. Then you invite him:
-
 ```sh
 aweb team invite bob@example.com
 ```
 
-Send Bob the invitation it prints, privately. Bob joins:
+Send Bob the invitation it prints, privately. Bob follows this guide as far as
+step 3, then joins:
 
 ```sh
 cd ~
-aweb team join
+aweb team join --address bob@example.com
 ```
 
-`team join` asks for the invitation. Then it makes a directory named after
+`team join` asks for the invitation, then for the code it emails him. If Bob
+has no ID yet, your organization gives him one. Then it makes a directory named after
 the organization, and prints the commands that start an agent of Bob's there.
 
 ## Later: a new version

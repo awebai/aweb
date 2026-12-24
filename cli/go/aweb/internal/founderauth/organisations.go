@@ -78,7 +78,7 @@ func (p *Profile) Organisations(ctx context.Context) ([]Organisation, error) {
 	if err := p.do(ctx, http.MethodGet, path, nil, withID, &answer); err != nil {
 		return nil, err
 	}
-	conflict := refusal("organisations_answer_invalid", "The service's list of your organizations could not be read; nothing was changed. Run the same command again, and tell whoever runs the service if it says this again.")
+	conflict := refusal("organisations_answer_invalid", "The service's list of your organizations could not be read; nothing was changed. Run the same command again, and tell the service's operator if it says this again.")
 	seen := map[string]bool{}
 	for i, o := range answer.Organisations {
 		answer.Organisations[i].Name = organisationSlugOf(o.Domain, p.state.IssuerDomain)
@@ -199,7 +199,7 @@ func (p *Profile) ConnectOrganisation(ctx context.Context, o Organisation, direc
 			return result, err
 		}
 	}
-	result.Status, result.Code, result.Message = "created", "organisation_ready", "The organization and your current membership of its teams are verified at its registry."
+	result.Status, result.Code, result.Message = "created", "organisation_ready", "The organisation and your current membership of its teams are verified at its registry."
 	if main {
 		result.MainTeamID = awid.BuildTeamID(o.Domain, orgcreate.MainTeam)
 	}
@@ -242,7 +242,7 @@ func (p *Profile) CurrentMembership(ctx context.Context, pin, teamID string) (*a
 	teamKey, err := c.CurrentTeamKey(ctx, pin, domain, name, authority)
 	var unproved *awid.TeamKeyUnprovedError
 	if errors.As(err, &unproved) {
-		return nil, "", refusal("team_key_unproved", "The key of "+teamID+" is not one its organization signed for it; nothing was changed.")
+		return nil, "", refusal("team_key_unproved", "The key of "+teamID+" is not one its organization's controller signed for it; nothing was changed.")
 	}
 	if err != nil {
 		return nil, "", err

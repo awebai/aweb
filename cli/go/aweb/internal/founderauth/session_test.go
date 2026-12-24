@@ -469,10 +469,7 @@ func TestSignInLockErrorsSayTheirCause(t *testing.T) {
 	}
 }
 
-func TestTeamAcceptIsAnAdditiveScopeNotADefault(t *testing.T) {
-	if strings.Contains(DefaultScope, "cli.team_accept") {
-		t.Fatal("the founder default scopes request team acceptance")
-	}
+func TestARepeatedScopeIsRefused(t *testing.T) {
 	o := testOptions(t, "https://cloud.example.test")
 	o.Scopes = []string{"cli.team_accept", "cli.team_accept"}
 	if p, err := Open(o); err == nil {

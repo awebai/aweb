@@ -14,8 +14,9 @@ import (
 )
 
 // hostedJoinContext is what a hosted team join pins, one per invitation:
-// before sign-in, the service, the signed-in address and the person's ID,
-// key, domain and custody; after inspection, the invitation's target and the digest of the
+// before sign-in, the service, the address and the person: their ID, key,
+// domain and custody, or, for one the invitation gives their ID, that ID and
+// the sign-in whose key it is; after inspection, the invitation's target and the digest of the
 // acceptance's exact bytes. A resume must present the same; nothing in it is
 // replaced.
 type hostedJoinContext struct {
@@ -30,9 +31,12 @@ type hostedJoinContext struct {
 type hostedJoinSubject struct {
 	ID     string `json:"did_aw"`
 	Key    string `json:"did_key"`
-	Domain string `json:"domain"`
+	Domain string `json:"domain,omitempty"`
 	// Custody is where the person's key is held: their record directory.
-	Custody string `json:"custody"`
+	Custody string `json:"custody,omitempty"`
+	// SignIn is, instead of Domain and Custody, the home of the sign-in whose
+	// key the ID is for, when the invitation issues it.
+	SignIn string `json:"sign_in,omitempty"`
 }
 
 type hostedJoinTarget struct {
