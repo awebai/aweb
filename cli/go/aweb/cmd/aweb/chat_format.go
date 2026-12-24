@@ -338,6 +338,11 @@ func preferredPendingSenderLabel(p chat.PendingConversation, selfAlias string, s
 		if participant == "" || identityutil.ValueMatchesSelf(participant, selfAlias, selfDIDs...) {
 			continue
 		}
+		// A participant gives the sender a better name only as the same
+		// identity, or when the row names no sender: the sender may have left.
+		if lastFrom != "" && (did == "" || did != strings.TrimSpace(p.LastFromDID) && did != strings.TrimSpace(p.LastFromStableID)) {
+			continue
+		}
 		if candidate != "" && !strings.EqualFold(candidate, participant) {
 			return lastFrom
 		}
