@@ -9,6 +9,7 @@ person is a human ID registered through the ID tree.
 
 from __future__ import annotations
 
+import asyncio
 import json
 
 import pytest
@@ -361,3 +362,36 @@ async def test_a_captured_reassign_cannot_move_the_address_elsewhere(tree):
     resolved = await tree.client.get(f"{ADDRESSES}/alice")
     assert resolved.json()["did_aw"] == did_aw("global_agent")
     assert replayed.status_code == 401, replayed.text
+
+
+@pytest.mark.asyncio
+async def test_a_reassign_in_flight_does_not_outlive_its_controller(
+    tree, awid_db_infra
+):
+    held = await _register(tree, "alice", "alice")
+    assert held.status_code == 200, held.text
+    db = awid_db_infra.get_manager("aweb")
+
+    async def waiting_on_a_lock() -> bool:
+        return await db.fetch_value(
+            "SELECT count(*) FROM pg_stat_activity "
+            "WHERE datname = current_database() AND wait_event_type = 'Lock'"
+        )
+
+    # The controller changes, as a rotation writes it, and the change commits
+    # while the old controller's reassign waits for the namespace row.
+    async with db.transaction() as rotation:
+        await rotation.execute(
+            "UPDATE {{tables.dns_namespaces}} SET controller_did = $2 WHERE domain = $1",
+            DOMAIN,
+            did_key("alice"),
+        )
+        reassign = asyncio.create_task(_reassign(tree, "alice", "global_agent"))
+        async with asyncio.timeout(10):
+            while not await waiting_on_a_lock():
+                await asyncio.sleep(0.01)
+    moved = await reassign
+
+    resolved = await tree.client.get(f"{ADDRESSES}/alice")
+    assert resolved.json()["did_aw"] == did_aw("alice")
+    assert moved.status_code == 403, moved.text
