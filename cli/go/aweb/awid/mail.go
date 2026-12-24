@@ -1104,7 +1104,7 @@ func (c *Client) normalizeMailRows(ctx context.Context, out *InboxResponse, conv
 	if out == nil {
 		return out, nil
 	}
-	ctx = WithSenderRosterRead(ctx)
+	ctx = withAddressReads(WithSenderRosterRead(ctx))
 	for i := range out.Messages {
 		m := &out.Messages[i]
 		r := receivedMailMessage(m)

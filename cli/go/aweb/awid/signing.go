@@ -164,9 +164,6 @@ func SignMessage(key ed25519.PrivateKey, env *MessageEnvelope) (string, error) {
 // too (rawLineSeparators). Other unicode is tested by
 // TestCanonicalJSONValuePreservesUnicode.
 //
-// This matches the shared onboardingDIDKeySignPayload helper used by the
-// onboarding signing family (cli-signup, claim-human).
-//
 // Struct fields are written in declaration order, so callers pass maps.
 func CanonicalJSONValue(v any) (string, error) { return canonicaljson.Marshal(v) }
 

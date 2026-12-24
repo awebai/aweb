@@ -106,6 +106,9 @@ func executeIDRevoke(ctx context.Context, home, domain, target string, effective
 		return idRevokeOutput{}, err
 	}
 	defer opened.Close()
+	if opened.Holder != nil {
+		return idRevokeOutput{}, refuse("namespace_key_at_holder", "the key of %s is kept by its key holder, whose operator ends an ID there: aweb-key-holder revoke-person --person %s; nothing was signed", domain, target)
+	}
 	if err := verifyIDCreateRecord(ctx, resolver, domain, opened.DID, opened.Registry); err != nil {
 		return idRevokeOutput{}, err
 	}

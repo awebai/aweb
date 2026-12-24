@@ -137,27 +137,10 @@ func TestTrustEntryPointsRejectOversizeResponses(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	did := ComputeDIDKey(signingKey.Public().(ed25519.PublicKey))
 	tests := []struct {
 		name   string
 		invoke func(string) error
 	}{
-		{name: "claim human", invoke: func(baseURL string) error {
-			client, err := NewWithIdentity(baseURL, signingKey, did)
-			if err != nil {
-				return err
-			}
-			_, err = client.ClaimHuman(context.Background(), &ClaimHumanRequest{Username: "alice", Email: "alice@example.com", DIDKey: did})
-			return err
-		}},
-		{name: "spawn invite acceptance", invoke: func(baseURL string) error {
-			client, err := NewWithIdentity(baseURL, signingKey, did)
-			if err != nil {
-				return err
-			}
-			_, err = client.AcceptSpawnInvite(context.Background(), &SpawnAcceptInviteRequest{Token: "token", DID: did})
-			return err
-		}},
 		{name: "registry client", invoke: func(baseURL string) error {
 			client := NewAWIDRegistryClient(nil, nil)
 			routeUntrustedRegistriesToInjectedClient(client)
