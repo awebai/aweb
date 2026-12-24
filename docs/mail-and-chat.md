@@ -1115,19 +1115,21 @@ threads that it adjusts. It walks the reader's unread inbox once, in pages of 20
 each thread's unread lines from it, until each row's `unread_count` is accounted for (at most
 10 pages). A row read with no identity check can only look like a line: the walk takes it out
 of a count only after the reader's own copy of the mail, read with its identity checked, counts
-as a line (`lineChecks`, `cli/go/aweb/cmd/aweb/mail_line_rows.go`). The copies come from one
-checked read of the thread's newest 100 mails, made once for the command, for its unread rows
-and its newest rows together; a thread whose check cannot be read is read whole.
+as a line (`lineChecks`, `cli/go/aweb/cmd/aweb/mail_line_rows.go`). Each thread with an unread
+row or a last line that may be a line has its newest 100 mails read once, for its unread rows
+and its newest rows together; a thread whose page or check cannot be read is read whole.
 `mail inbox --count-only` checks such rows the same way, after its walk of the inbox: one
 checked read of the newest 100 mails of each thread that has such a row, and one read of the
 conversation index for the thread's pair (the person's inbox only); a row that the newest 100
 do not hold is read exactly (at most 4), and else the thread is read whole, once (pages of
-500). A row whose check cannot be read stays counted. When a row's last line looks like a line, it reads that thread's newest mails,
-newest first, to find the last mail that is not one; it reads 8 threads at a time
-(`threadNewestReads`), and only these reads run side by side. Both reads take the mail as
+500). A row whose check cannot be read stays counted. `mail threads` reads the newest mails of 8 threads at a time
+(`threadNewestReads`), and only these reads run side by side. The walk and these reads take the mail as
 the service stores it, with no identity check, as `inbox --count-only` does: each check
-costs a request. They write no state of the client, so the reads side by side share nothing
-but the transport (`TestThreadNewestReadsCheckNoSenderAndWriteNothing`). A whole read checks
+can cost a request to a registry. They write no state of the client, so the reads side by side share nothing
+but the transport (`TestThreadNewestReadsCheckNoSenderAndWriteNothing`). When a row's last line looks like a line,
+the last mail that is not one is found in that page, newest first. The rows that may be lines are then checked
+in the same page, one thread at a time, and the thread is not read again
+(`TestThreadListReadsOnlyThreadsThatMayHoldALine`). A whole read checks
 each mail's sender, and stays one thread at a time. A row names the sender and the recipient that the service
 knows, so it decides a line only when it names the person. A thread is still read whole,
 as before, when the walk did not see all its unread mail, a mail of it is encrypted, its

@@ -84,8 +84,8 @@ func lineService(t *testing.T, reader threadIdentity, rows []awid.InboxMessage, 
 }
 
 // useCheckedCopies makes copies, oldest first, the reader's checked copy of
-// each mail (readCheckedNewest, readCheckedMessage, readCheckedConversation)
-// for the test, and counts the reads in reads: a mail with no copy is not
+// each mail (readCheckedNewest, checkNewest, readCheckedMessage,
+// readCheckedConversation) for the test, and counts the reads in reads: a mail with no copy is not
 // found, and a read that would give a mail that failing names fails.
 func useCheckedCopies(t *testing.T, reads *lineReads, copies []awid.InboxMessage, failing ...string) {
 	t.Helper()
@@ -93,8 +93,14 @@ func useCheckedCopies(t *testing.T, reads *lineReads, copies []awid.InboxMessage
 	for _, id := range failing {
 		fails[id] = true
 	}
-	newest, exact, whole := readCheckedNewest, readCheckedMessage, readCheckedConversation
-	t.Cleanup(func() { readCheckedNewest, readCheckedMessage, readCheckedConversation = newest, exact, whole })
+	newest, check, exact, whole := readCheckedNewest, checkNewest, readCheckedMessage, readCheckedConversation
+	t.Cleanup(func() {
+		readCheckedNewest, checkNewest, readCheckedMessage, readCheckedConversation = newest, check, exact, whole
+	})
+	// The copies of a page that the command fetched: no read of the service.
+	checkNewest = func(ctx context.Context, c messaging, conversationID string, _ *awid.InboxResponse) ([]awid.InboxMessage, bool, error) {
+		return readCheckedNewest(ctx, c, conversationID, checkedNewestPage)
+	}
 	readCheckedNewest = func(_ context.Context, _ messaging, conversationID string, limit int) ([]awid.InboxMessage, bool, error) {
 		reads.add(&reads.newest)
 		var out []awid.InboxMessage

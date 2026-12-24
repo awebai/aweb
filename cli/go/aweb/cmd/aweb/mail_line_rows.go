@@ -72,6 +72,24 @@ var readCheckedNewest = func(ctx context.Context, c messaging, conversationID st
 	return page.Messages, page.HasMore, nil
 }
 
+// fetchNewest is what readCheckedNewest reads, before its checks: the page as
+// the service sent it, which says nothing about who wrote a mail. It writes no
+// state of the client, so several can run at one time.
+func fetchNewest(ctx context.Context, c messaging, conversationID string) (*awid.InboxResponse, error) {
+	return c.UncheckedMailConversation(ctx, awid.MailConversationParams{ConversationID: conversationID, Limit: checkedNewestPage, Order: "desc"})
+}
+
+// checkNewest is readCheckedNewest of a page that fetchNewest read: it checks
+// each mail's identity and reads no thread again. It can write the client's
+// pins, so it runs one at a time, and it changes the page. A test sets it.
+var checkNewest = func(ctx context.Context, c messaging, conversationID string, fetched *awid.InboxResponse) (messages []awid.InboxMessage, more bool, err error) {
+	page, err := c.CheckMailConversation(ctx, fetched, conversationID, true)
+	if err != nil {
+		return nil, false, err
+	}
+	return page.Messages, page.HasMore, nil
+}
+
 // readCheckedMessage is the reader's own copy of the mail messageID of
 // conversationID, read with its identity checked (Client.Message); found is
 // false when the service gives no such mail. A test sets it.
@@ -96,10 +114,19 @@ var readCheckedConversation = func(ctx context.Context, c messaging, conversatio
 
 // lineChecks reads the reader's checked copies of the mails of one command's
 // threads, one thread at a time. It reads each thread's newest checked page
-// once for the command, when a row of the thread first needs a check.
+// once for the command, when a row of the thread first needs a check; a page
+// that the command already fetched (fetched) is checked, and not read again.
 type lineChecks struct {
-	c     messaging
-	pages map[string]*checkedPage
+	c       messaging
+	fetched map[string]*fetchedPage
+	pages   map[string]*checkedPage
+}
+
+// fetchedPage is a thread's newest page as the service sent it (fetchNewest),
+// or the error of its read.
+type fetchedPage struct {
+	page *awid.InboxResponse
+	err  error
 }
 
 // checkedPage is a thread's newest checked mails by message ID; more says
@@ -111,7 +138,21 @@ type checkedPage struct {
 }
 
 func newLineChecks(c messaging) *lineChecks {
-	return &lineChecks{c: c, pages: map[string]*checkedPage{}}
+	return &lineChecks{c: c, fetched: map[string]*fetchedPage{}, pages: map[string]*checkedPage{}}
+}
+
+// newestChecked is the thread's newest checked page: of the page that the
+// command fetched, or else read now.
+func (k *lineChecks) newestChecked(ctx context.Context, conversationID string) ([]awid.InboxMessage, bool, error) {
+	fetched := k.fetched[conversationID]
+	switch {
+	case fetched == nil:
+		return readCheckedNewest(ctx, k.c, conversationID, checkedNewestPage)
+	case fetched.err != nil:
+		return nil, false, fetched.err
+	default:
+		return checkNewest(ctx, k.c, conversationID, fetched.page)
+	}
 }
 
 // copies is the reader's checked copy of each mail of rows, all of
@@ -123,7 +164,7 @@ func newLineChecks(c messaging) *lineChecks {
 func (k *lineChecks) copies(ctx context.Context, conversationID string, rows []awid.InboxMessage) (map[string]awid.InboxMessage, error) {
 	page := k.pages[conversationID]
 	if page == nil {
-		messages, more, err := readCheckedNewest(ctx, k.c, conversationID, checkedNewestPage)
+		messages, more, err := k.newestChecked(ctx, conversationID)
 		page = &checkedPage{copies: map[string]awid.InboxMessage{}, more: more, err: err}
 		addCopies(page.copies, conversationID, messages)
 		k.pages[conversationID] = page

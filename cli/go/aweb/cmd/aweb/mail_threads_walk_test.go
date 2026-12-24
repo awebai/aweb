@@ -79,15 +79,26 @@ func (f *fakeMailService) toReader(msg awid.InboxMessage) bool {
 }
 
 // checkedCopies makes the service's mail the reader's checked copies for the
-// test (readCheckedNewest, readCheckedMessage, readCheckedConversation), as
-// the client would verify the signed mail of this fake, each verified: a read
-// of a thread's newest copies is counted as "checked newest", an exact read
-// as "exact", and a whole read is a read of the thread from the service,
-// counted there.
+// test (readCheckedNewest, checkNewest, readCheckedMessage,
+// readCheckedConversation), as the client would verify the signed mail of this
+// fake, each verified: a check of a page that the client fetched is counted as
+// "check of a page", which asks the service nothing, a read of a thread's
+// newest copies as "checked newest", an exact read as "exact", and a whole
+// read is a read of the thread from the service, counted there.
 func (f *fakeMailService) checkedCopies(t *testing.T) {
 	t.Helper()
-	newest, exact, whole := readCheckedNewest, readCheckedMessage, readCheckedConversation
-	t.Cleanup(func() { readCheckedNewest, readCheckedMessage, readCheckedConversation = newest, exact, whole })
+	newest, check, exact, whole := readCheckedNewest, checkNewest, readCheckedMessage, readCheckedConversation
+	t.Cleanup(func() {
+		readCheckedNewest, checkNewest, readCheckedMessage, readCheckedConversation = newest, check, exact, whole
+	})
+	checkNewest = func(_ context.Context, _ messaging, _ string, fetched *awid.InboxResponse) ([]awid.InboxMessage, bool, error) {
+		f.count("check of a page")
+		out := append([]awid.InboxMessage{}, fetched.Messages...)
+		for i := range out {
+			out[i].VerificationStatus = awid.Verified
+		}
+		return out, fetched.HasMore, nil
+	}
 	readCheckedNewest = func(_ context.Context, _ messaging, conversationID string, limit int) ([]awid.InboxMessage, bool, error) {
 		f.count("checked newest")
 		for _, thread := range f.threads {
@@ -205,9 +216,10 @@ func (f *fakeMailService) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 // The walk gives each row exactly the unread count and the last line that
 // the whole reads give, on the same threads, for the person and for an agent,
-// and makes far fewer requests: one walk of the unread inbox, the newest
-// mails of each thread whose last line looks like a line, and a whole read
-// only of what the walk cannot settle (Task task-hermione-86).
+// and makes far fewer requests: one walk of the unread inbox, one read of the
+// newest mails of each thread with an unread row or a last line that may be a
+// line, and a whole read only of what they cannot settle (Task
+// task-hermione-86).
 func TestThreadSummariesWalkMatchesWholeReads(t *testing.T) {
 	const person, agent, peer = "did:aw:person", "did:aw:agent", "did:aw:peer"
 	const personKey = "did:key:z6MkPerson"
@@ -356,13 +368,15 @@ func TestThreadSummariesWalkMatchesWholeReads(t *testing.T) {
 			"inbox": (unread + 199) / 200, // pages of 200
 			"newest mails": kinds["last is a parent line"] + kinds["the person's parent: words"] + kinds["every mail a line"] +
 				kinds["thinking lines to the person"] + kinds["between two agents"] + kinds["some lines read"] +
-				kinds["the person's rename"] + kinds["a row without the person"],
+				kinds["the person's rename"] + kinds["a row without the person"] +
+				// Only an unread row of these may be a line.
+				kinds["opened with a parent"] + kinds["many unread"],
 			"whole read": kinds["encrypted"] + kinds["encrypted first"] + kinds["between two agents"] + kinds["a row without the person"] +
 				kinds["an unread row without the person"],
-			// The checked copies: one read of the newest mails of each
-			// thread with a row that may be a line, for its unread rows and
-			// its newest rows together.
-			"checked newest": kinds["opened with a parent"] + kinds["last is a parent line"] + kinds["every mail a line"] +
+			// The checked copies: the same page of each thread with a row
+			// that may be a line, for its unread rows and its newest rows
+			// together. No thread is read for them again.
+			"check of a page": kinds["opened with a parent"] + kinds["last is a parent line"] + kinds["every mail a line"] +
 				kinds["many unread"] + kinds["thinking lines to the person"] + kinds["some lines read"] +
 				kinds["the person's rename"],
 		}
@@ -477,7 +491,8 @@ func (r *countingResolver) Resolve(_ context.Context, identifier string) (*awid.
 
 // The newest-mail reads run threadNewestReads at a time, and only they do.
 // They check no sender and write no state of the client (the checks of the
-// rows that may be lines come after them, one at a time: settleLastMessage): each request is a
+// rows that may be lines come after them, one at a time, on the same pages:
+// lineChecks): each request is a
 // read of a thread's newest mail, the client asks its resolver for no
 // identity and writes no pin, and a mail comes back as the service sent it,
 // its signature unchecked (a check would mark this one failed). So the reads
@@ -497,7 +512,7 @@ func TestThreadNewestReadsCheckNoSenderAndWriteNothing(t *testing.T) {
 		line.MessageID, line.Body, line.CreatedAt = fmt.Sprintf("p%02d", i), "parent: "+testParentUUID1, "2026-12-19T10:00:01Z"
 		newest[id] = []awid.InboxMessage{line, words}
 		// The reader's checked copy of the line: signed as sent, and
-		// verified (readCheckedMessage). The checks run after the reads side
+		// verified (checkNewest). The checks run after the reads side
 		// by side, one at a time, and are not what this test pins.
 		copied := line
 		copied.Signature, copied.VerificationStatus = "", awid.Verified
@@ -571,7 +586,11 @@ func TestThreadNewestReadsCheckNoSenderAndWriteNothing(t *testing.T) {
 
 	// The mail comes back as the service sent it.
 	id := rows[0].ConversationID
-	newestRows, ok := readLastMessageRows(context.Background(), c, id, person)
+	page, err := fetchNewest(context.Background(), c, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	newestRows, ok := lastMessageRowsOf(page, person)
 	var sent []awid.InboxMessage
 	if data, err := json.Marshal(newest[id]); err != nil || json.Unmarshal(data, &sent) != nil {
 		t.Fatal(err)
