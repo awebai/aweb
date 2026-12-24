@@ -18,7 +18,7 @@ from awid.controller_signing import (
 )
 from policy_inputs import policy_file
 from test_native_holder import call, commit_identity, register_identity
-from test_native_review import first_person, revoke
+from test_native_review import first_person
 from organisation_fixture import issue_person
 
 
