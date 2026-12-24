@@ -1472,6 +1472,12 @@ an agent.
 
 ### A program's copy of a person's mail
 
+This is the contract of the fork's sync (joanreyero/aweb pull request 95),
+which comes to one-organisation as its own pull requests. Until they land,
+`aweb mail sync` here is the earlier one: it follows the passive watch alone,
+and prints no `replay` line, no `null` `thread_line` and no `notices_stopped`
+line.
+
 `aweb mail sync --json --team T --human DID --human-domain D [--since CURSOR] [--keepalive]`
 runs one program stream for the retained signed-in person and their connected
 team. Mail comes from the event stream (`aweb events stream`) and the
@@ -1523,9 +1529,11 @@ nobody checked: the preview, the last sender and the subject. It has a `title`
 only when this process holds the thread's first mail verified; with none, keep
 the title you have. The process prints the person's threads after `ready`, and
 a thread's line before the first `mail` or `withheld` line of a thread it has
-not printed. Each list after the first reads the threads newest mail first,
-down to the newest mail of the list before, and prints those whose row
-changed; a row that changed with no new mail is printed when it is next read. Apply each by `conversation_id`: a later line replaces an earlier
+not printed. A later list reads the threads newest activity first, and its
+first row older than the last `synced` cursor ends the read. A quiet line does
+not move its thread in the list, so the list at the start, after the passive
+watch skipped changes, and while that watch is down or stopped is read to its
+end. Apply each by `conversation_id`: a later line replaces an earlier
 one. A list of threads that cannot be read is an `error` line with code
 `read_failed` and no `id`; the mail lines go on.
 
@@ -1572,10 +1580,11 @@ catch-up now.
 
 A catch-up reads the list of threads again, and the mail newer than the last
 `synced` cursor, with the same checks of the selected person,
-membership and service as a send. It prints a `thread` line for each thread
-whose row changed, then repeats the last `synced` line. Before the first
-`synced` line it repeats none; a list that cannot be read is an `error` line
-with code `read_failed` and no `synced` line. A `sync` op has no other field.
+membership and service as a send. It prints a `thread` line for each row of
+the list that it reads, then the `mail` lines of what is newer, and ends with
+a new `synced` line. A list that cannot be read is an `error` line with code
+`read_failed` and no `synced` line; the process tries again by itself. A
+`sync` op has no other field.
 
 The process replies with `sent` and the exact `id`, `message_id`, and
 `conversation_id`, or with `error`, `id` when available, and `code`.
