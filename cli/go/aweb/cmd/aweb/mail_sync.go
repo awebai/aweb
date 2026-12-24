@@ -423,10 +423,14 @@ type syncMembership struct {
 func membershipOf(m messaging) syncMembership {
 	membership := syncMembership{
 		team: m.Service.Team, base: m.Service.Base, registry: m.Service.Registry,
-		identityRegistry: m.Service.IdentityRegistry, grantID: m.GrantID(),
+		identityRegistry: m.Service.IdentityRegistry,
 	}
 	if m.standing != nil {
+		// A person's own client: their certificate of the team.
 		membership.certificateID = m.standing.signed.Certificate.CertificateID
+	} else if m.Client != nil {
+		// A grant seat: its grant.
+		membership.grantID = m.GrantID()
 	}
 	return membership
 }
