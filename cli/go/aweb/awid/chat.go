@@ -858,21 +858,21 @@ func (ref E2EEIdentityRef) is(did string) bool {
 // names another sender: by a DID that is not the signer's, by a stable ID that
 // is not when there is no DID, or by a stable ID or an address that differs
 // from the signed one.
-func (signer E2EEIdentityRef) confirms(row E2EEIdentityRef) (E2EEIdentityRef, bool) {
-	if row.DID == "" && row.StableID == "" || row.DID != "" && !signer.is(row.DID) || row.DID == "" && row.StableID != signer.StableID {
+func (ref E2EEIdentityRef) confirms(row E2EEIdentityRef) (E2EEIdentityRef, bool) {
+	if row.DID == "" && row.StableID == "" || row.DID != "" && !ref.is(row.DID) || row.DID == "" && row.StableID != ref.StableID {
 		return E2EEIdentityRef{}, false
 	}
 	differs := func(given, signed string) bool { return given != "" && signed != "" && given != signed }
-	if differs(row.StableID, signer.StableID) || differs(row.Address, signer.Address) {
+	if differs(row.StableID, ref.StableID) || differs(row.Address, ref.Address) {
 		return E2EEIdentityRef{}, false
 	}
-	sender := E2EEIdentityRef{DID: signer.DID}
+	sender := E2EEIdentityRef{DID: ref.DID}
 	// A row may give the stable ID in the place of its DID.
-	if signer.StableID == row.StableID || signer.StableID == row.DID {
-		sender.StableID = signer.StableID
+	if ref.StableID == row.StableID || ref.StableID == row.DID {
+		sender.StableID = ref.StableID
 	}
-	if signer.Address == row.Address {
-		sender.Address = signer.Address
+	if ref.Address == row.Address {
+		sender.Address = ref.Address
 	}
 	return sender, true
 }
