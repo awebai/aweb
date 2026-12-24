@@ -1140,6 +1140,15 @@ certificate's parent does not grant or own it.
   The same name is the `alias` of every team certificate the organisation
   signs for that person, so apps and audit records that show a member by alias
   show the one name.
+- **The domain.** The organisation's own: the one its organisation record is
+  published under. An organisation has no second domain for its people, so a
+  person's ID, its address and the organisation's agents' names are all under
+  the one namespace, and its controller signs the certificate and the address.
+  Where that controller's key is on a server, so that an invited person can be
+  issued while nobody is at a keyboard, it is the same key, held by the hosted
+  service or by the organisation's [key holder](human-approval-architecture.md#the-key-holder).
+  An organisation that keeps the key on its founder's computer issues by hand,
+  by the root's own exchange below.
 - **Custody.** The address records who holds the person's key
   (`identity_custody`, [Addresses](awid-sot.md#addresses)). Mail signed with a
   key a service holds is shown as custodial from that record, so a person
