@@ -148,7 +148,10 @@ and its grants. It holds only under these rules.
    legacy path is read only for a `manifest_version` 1 pin. If the pinned
    variant is missing or any check fails, it offers nothing for that app and
    says the installation changed. It never takes another variant, and never
-   uses a manifest the installation did not pin, newer or older.
+   uses a manifest the installation did not pin, newer or older. A client may
+   keep a manifest it checked, under its digest, and use it in place of the
+   fetch while the installation pins that digest and the kept bytes still hash
+   to it. The installation itself is read for every command.
 2. **Every manifest rule applies as at an install.** The size bounds, the
    single-document parse, refused unknown fields, reserved names and
    relative tool paths ([app-manifest.md](app-manifest.md#security-invariants))

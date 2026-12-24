@@ -138,7 +138,8 @@ func addGlobalSeat(t *testing.T, ctx context.Context, world *teamWorld, alias st
 // membership with no service, and `aweb --team NAME:DOMAIN <app> <tool>`
 // reaches the app as that member's verified team request (aweb-aeiz item 7):
 // from a home that holds only that team, and from one also connected to a
-// team with a service, whose own app calls are unchanged.
+// team with a service. That one's apps are its installations: the home's own
+// copy, which the hall's calls use, is not offered for it.
 func TestAMemberOfATeamWithNoServerSignsAnAppCall(t *testing.T) {
 	t.Setenv("HOME", canonicalDir(t))
 	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Minute)
@@ -200,5 +201,8 @@ func TestAMemberOfATeamWithNoServerSignsAnAppCall(t *testing.T) {
 		t.Fatalf("connect to the served team: %v", err)
 	}
 	call(hall.teamID, map[string]int{hall.teamID: 2})
-	call(served.teamID, map[string]int{hall.teamID: 2, served.teamID: 1})
+	run := runAweb(t, ctx, bin, canonicalDir(t), "https://unused.example", nil, "--json", "--identity-home", home, "--team", served.teamID, "folio", "present", "--slug", "pitch")
+	if run.exit != 2 || !strings.Contains(string(run.stderr), `unknown command "folio"`) || fmt.Sprint(app.accepted) != fmt.Sprint(map[string]int{hall.teamID: 2}) {
+		t.Fatalf("an app the served team has not installed: exit %d, accepted %v; stdout=%s stderr=%s", run.exit, app.accepted, run.stdout, run.stderr)
+	}
 }

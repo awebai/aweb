@@ -69,10 +69,7 @@ func assertReplacementKept(t *testing.T, home standinghome.Home, replaced map[st
 func TestASnapshotIsNotWrittenIntoAnotherResidentsHome(t *testing.T) {
 	g, signed := residentReading(t)
 	installForTest(t, g.resident.Root, folioManifest(t), g.w.teamID, "inst-folio")
-	apps, _, err := prepareGrantAppSnapshots(g.resident.Root, g.w.teamID, nil, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
+	apps, _ := prepareGrantAppSnapshots(approvedFor(g.w.teamID, "https://folio.aweb.ai", "inst-folio"), g.resident.Root, g.w.teamID, nil, teamFolio(t, folioManifest(t), "inst-folio"))
 	approvals, err := os.ReadFile(filepath.Join(g.resident.Root, appApprovalsFile))
 	if err != nil {
 		t.Fatal(err)

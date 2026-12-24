@@ -175,3 +175,15 @@ func (t *trackedWriter) Write(p []byte) (int, error) {
 func grantEndedText(code string, err error) string {
 	return code + ": " + awid.DescribeError(err).Detail
 }
+
+// errorCodeOf is the code a failed command reports under --json.
+func errorCodeOf(err error) string {
+	if err == nil {
+		return ""
+	}
+	var typed *refusal
+	if errors.As(err, &typed) {
+		return typed.code
+	}
+	return errorEnvelope(err, "").Error.Code
+}

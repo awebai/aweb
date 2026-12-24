@@ -17,6 +17,7 @@ import (
 // Installation is a team's installation of an app as the service reports it
 // (aw: cli/go/cmd/aw/app_events.go:86-93).
 type Installation struct {
+	AppID          string `json:"app_id"`
 	InstallationID string `json:"installation_id"`
 	Generation     int64  `json:"generation"`
 	State          string `json:"state"`
@@ -57,8 +58,30 @@ func ActiveInstallation(ctx context.Context, client *aweb.Client, teamID, appID 
 		}
 		return current, unavailable
 	}
-	if current.State != "active" || !current.OriginVerified || strings.TrimSpace(current.InstallationID) == "" || current.Generation <= 0 {
+	if !current.active() {
 		return current, fmt.Errorf("app_installation_inactive")
 	}
 	return current, nil
+}
+
+// active reports whether the installation is in force.
+func (i Installation) active() bool {
+	return i.State == "active" && i.OriginVerified && strings.TrimSpace(i.InstallationID) != "" && i.Generation > 0
+}
+
+// ActiveInstallations is every active installation of a team, by app.
+func ActiveInstallations(ctx context.Context, client *aweb.Client, teamID string) (map[string]Installation, error) {
+	var listed struct {
+		Installations []Installation `json:"installations"`
+	}
+	if err := client.Get(ctx, "/v1/apps/installations?team_id="+url.QueryEscape(teamID), &listed); err != nil {
+		return nil, err
+	}
+	active := map[string]Installation{}
+	for _, installation := range listed.Installations {
+		if installation.active() {
+			active[installation.AppID] = installation
+		}
+	}
+	return active, nil
 }
