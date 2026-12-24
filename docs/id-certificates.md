@@ -4,7 +4,7 @@ Status: **current contract**, implemented in AWID, `aw` and channel-core.
 [`vectors/id-certificates-v1.json`](vectors/id-certificates-v1.json) freezes the
 bytes and decisions below. This is the source of truth for the identity tree;
 it supersedes the earlier email-based member attribution proposal, not existing team
-certificates, `member_person`, `member_custody`, owner acts or membership auth.
+certificates, owner acts or membership auth.
 The identity-path change was approved on 2026-10-26: a namespace admits human
 and agent identities, humans can issue humans, and local agents need no registry
 registration.
@@ -90,8 +90,8 @@ and a missing controlling terminal refuse this path.
 Ordinary human mail carries its ID chain and no saved enrollment or creation
 evidence. `aw id proof` exports that evidence separately.
 
-A person holds an encryption key in either custody, and mail with a person is
-encrypted ([Mail with a person](e2e-messaging-contract.md#mail-with-a-person)).
+A person holds an encryption key in either custody, and mail with a person
+can be encrypted ([Mail with a person](e2e-messaging-contract.md#mail-with-a-person)).
 A person's own client keeps that key beside the signing key, under the same
 unlock, and it follows the signing key to a second machine. Chat, arbitrary `id sign`
 and executable plugins do not accept this participation selector. Existing
@@ -1047,7 +1047,7 @@ Servers derive verified human/agent kind from this result, never self-declared
 agent_type. Without proof that field may be shown only as unverified legacy
 information; human_name stays display-only. Routing changes must preserve the
 released legacy-human journeys without treating their labels as chain-backed
-authority. This does not convert existing member_person booleans into IDs.
+authority.
 
 ## 6. Invitations, adoption and migration
 
@@ -1140,6 +1140,15 @@ certificate's parent does not grant or own it.
   The same name is the `alias` of every team certificate the organisation
   signs for that person, so apps and audit records that show a member by alias
   show the one name.
+- **The domain.** The organisation's own: the one its organisation record is
+  published under. An organisation has no second domain for its people, so a
+  person's ID, its address and the organisation's agents' names are all under
+  the one namespace, and its controller signs the certificate and the address.
+  Where that controller's key is on a server, so that an invited person can be
+  issued while nobody is at a keyboard, it is the same key, held by the hosted
+  service or by the organisation's [key holder](human-approval-architecture.md#the-key-holder).
+  An organisation that keeps the key on its founder's computer issues by hand,
+  by the root's own exchange below.
 - **Custody.** The address records who holds the person's key
   (`identity_custody`, [Addresses](awid-sot.md#addresses)). Mail signed with a
   key a service holds is shown as custodial from that record, so a person
@@ -1703,8 +1712,8 @@ Released clients, team certificate bytes, membership/revocation, messages,
 custody and scoped grants continue. Old verifiers cannot enforce ID cascades
 and are not advertised as doing so. New human-required policies refuse unknown;
 ordinary legacy callers remain accepted until a separately measured removal.
-Keep existing member_person/member_custody and dashboard compatibility actors
-until their owning contracts are deliberately replaced. B3 passkey holders,
+Keep existing dashboard compatibility actors until their owning contracts are
+deliberately replaced. B3 passkey holders,
 secrets approvers and logs readers need no human ID/member DID; contacts
 outside the domain keep working. BYOT `aweb.owner-act/1` remains controller-key
 signed; no team-owner binding or human-signed owner act is added here.

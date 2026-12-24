@@ -12,11 +12,13 @@ import (
 )
 
 // ownTeamAddressFixture is a global sender in backend:acme.com whose team has
-// kestrel, a local member with no AWID address, and whose registry knows no
-// acme.com address.
+// kestrel, a local member with no AWID address, and heron, a member with a
+// registered did:aw and no AWID address, and whose registry knows no acme.com
+// address.
 type ownTeamAddressFixture struct {
 	client      *Client
 	kestrelDID  string
+	heronDID    string
 	sent        map[string]any
 	addressGets int
 }
@@ -29,6 +31,12 @@ func newOwnTeamAddressFixture(t *testing.T) *ownTeamAddressFixture {
 		t.Fatal(err)
 	}
 	f.kestrelDID = ComputeDIDKey(kestrelKey.Public().(ed25519.PublicKey))
+	_, heronKey, err := ed25519.GenerateKey(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.heronDID = ComputeDIDKey(heronKey.Public().(ed25519.PublicKey))
+	heronID := ComputeStableID(heronKey.Public().(ed25519.PublicKey))
 	registry := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if strings.HasPrefix(r.URL.Path, "/v1/namespaces/acme.com/addresses/") {
 			f.addressGets++
@@ -45,7 +53,10 @@ func newOwnTeamAddressFixture(t *testing.T) *ownTeamAddressFixture {
 		case "/v1/agents":
 			_ = json.NewEncoder(w).Encode(ListAgentsResponse{
 				TeamID: "backend:acme.com",
-				Agents: []AgentView{{Alias: "kestrel", DIDKey: f.kestrelDID, IdentityScope: IdentityModeLocal}},
+				Agents: []AgentView{
+					{Alias: "kestrel", DIDKey: f.kestrelDID, IdentityScope: IdentityModeLocal},
+					{Alias: "heron", DIDKey: f.heronDID, DIDAW: heronID, IdentityScope: IdentityModeGlobal},
+				},
 			})
 		case "/v1/messages", "/v1/chat/sessions":
 			if err := json.NewDecoder(r.Body).Decode(&f.sent); err != nil {
@@ -107,6 +118,23 @@ func TestGlobalSenderReachesOwnTeamLocalMemberByFullAddress(t *testing.T) {
 	}
 	if signed["to_did"] != chat.kestrelDID || chat.addressGets != 1 {
 		t.Fatalf("chat signed %v after %d AWID reads", signed, chat.addressGets)
+	}
+}
+
+// A member with a registered did:aw whose address AWID does not hold is
+// reached the same way: the 404 for their address is no custody statement,
+// so the roster's answer stands and they hold their own key.
+func TestGlobalSenderReachesOwnTeamMemberWithNoRegisteredAddress(t *testing.T) {
+	f := newOwnTeamAddressFixture(t)
+	if _, err := f.client.SendMessageByIdentity(context.Background(), &SendMessageRequest{ToAddress: "acme.com/heron", Body: "hi"}); err != nil {
+		t.Fatal(err)
+	}
+	if f.sent["to_did"] != f.heronDID || f.sent["to_address"] != "acme.com/heron" {
+		t.Fatalf("sent %v", f.sent)
+	}
+	identity, err := f.client.resolver.Resolve(context.Background(), "acme.com/heron")
+	if err != nil || identity.Custody != CustodySelf || identity.DID != f.heronDID {
+		t.Fatalf("heron resolves as %+v, %v; want their own key", identity, err)
 	}
 }
 

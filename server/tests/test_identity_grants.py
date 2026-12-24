@@ -1522,6 +1522,8 @@ def test_route_grant_scope_declarations_are_known_and_reviewable():
         ("GET", "/v1/agents/by-alias/{alias}", GRANT_SCOPE_ANY),
         ("GET", "/v1/agents/by-did/{did}", GRANT_SCOPE_ANY),
         ("GET", "/v1/events/stream", "events.read"),
+        # A person's grant alone: the route refuses an agent's (aweb-person S2).
+        ("GET", "/v1/messages/changes", "mail.read"),
         ("GET", "/v1/workspaces", "coord.read"),
         ("GET", "/v1/workspaces/online", "coord.read"),
         ("GET", "/v1/workspaces/team", "coord.read"),

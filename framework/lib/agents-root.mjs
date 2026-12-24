@@ -26,6 +26,13 @@ export function findRoot(cwd = process.cwd()) {
   }
 }
 
+/**
+ * Where a person learns how to start their organisation's first agent (the first-run analysis, T4c): which
+ * soul a team offers is in aweb-org.yaml, which status reads (lib/first-agent.mjs); this module, which
+ * every read loads, does not parse it.
+ */
+const NO_AGENTS_YET = "To see how to start the first one, run:\n\n  aweb status";
+
 /** The canonical deployment root — where instance homes belong. */
 export function canonicalAgentsRoot(root) { return canonicalDeploymentPath(root); }
 export function ensureRoot(cwd) {
@@ -36,7 +43,9 @@ export function ensureRoot(cwd) {
     // root (<deployment>/agents/) was never created — name that remedy, not a v1 verb.
     const localDeployment = deploymentAbove(from);
     if (localDeployment && existsSync(join(localDeployment, ORG_FILE))) {
-      throw oatsError("E_NO_DEPLOYMENT", `no agent has been started in ${localDeployment} yet: aweb spawn starts one`, { from, looked: ["agents/"], deployment: localDeployment });
+      // An organisation's directory before its first agent (the first-run analysis, T4c): the
+      // commands that need an agent say there is none and how to start one.
+      throw oatsError("E_NO_DEPLOYMENT", `You have no agents yet. ${NO_AGENTS_YET}`, { from, looked: ["agents/"], deployment: localDeployment, organisation: true });
     }
     if (localDeployment) {
       const file = join(localDeployment, "oats-local.yaml");

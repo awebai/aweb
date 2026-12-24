@@ -710,7 +710,8 @@ before it. An agent line is refused also with its second line `task: <slug>`, an
 stream bridge's mark. Spawn sends its own agent or starting line with `mail send` inside the
 same process, with that exact line in the command's context: no flag and no environment of a
 command can give that, so an agent's own `mail send` of the same line is refused ([An agent
-tied to a thread](#an-agent-tied-to-a-thread)). The other lines (`thinking: `, `points: `,
+tied to a thread](#an-agent-tied-to-a-thread), which also has `thread_line_not_sent`, for a
+line of spawn's own that did not go). The other lines (`thinking: `, `points: `,
 `title: `, `moved: `, `dropped: `,
 `view:`, a waiting or an idle line) are not this check's. The person's mail is a message and is
 never refused, nor is the mail of an agent that `aweb who` names as its own person. When that
@@ -1014,11 +1015,18 @@ nothing that needs a person's own confirmation.
 
 `aweb mail show --conversation-id ID` shows the oldest `--limit` mails (200
 by default, at most 500), as `aw` does. `--newest N` shows the newest N of
-the whole conversation instead, still oldest first, with `has_more: true`
-when older mails exist. The client reuses the complete conversation read
-that computes thread state, following the service's opaque cursors in
-pages of up to 500. Pass a positive `N`. `--newest` cannot be used with
-`--limit` or `--message-id`.
+the whole conversation instead, still oldest first. `--before MESSAGE_ID`
+with it shows the N mails before that mail, to read on from the oldest one
+shown; a `MESSAGE_ID` that is no mail of the conversation is refused. The
+client reuses the complete conversation read that computes thread state,
+following the service's opaque cursors in pages of up to 500. Pass a
+positive `N`. `--newest` cannot be used with `--limit` or `--message-id`,
+and `--before` needs `--newest`.
+
+No thread read ends without saying whether mail was left out: every answer
+has `has_more`, from the service for `--limit` and from the whole read for
+`--newest`, and the note the client prints follows it. A window that the
+thread exactly fills has `has_more: false` and no note.
 
 `aweb mail show --conversation-id ID --json` answers the thread's state as
 `thread`, whatever part of its mail it shows. `resolved_by` names the mail
@@ -1060,12 +1068,22 @@ The title and what the agent does are trimmed, made one line, and cut at 60 char
 With `--thread-title` it goes into the agent's task, not into the framework's record: the
 client hands the framework the title tie without it. Each other mix, and any of the three
 without `--for-thread`, is a usage error (exit 2), before the framework runs. A spawn that fails sends nothing;
-`--preview` shows the line and sends nothing; a line that cannot be sent is a warning, and the
-agent stays spawned. Only spawn sends these two lines: the same body from an agent's `mail
+`--preview` shows the line and sends nothing. Only spawn sends these two lines: the same body from an agent's `mail
 send`, `reply` or `ask` is refused (`agent_line_by_hand`, `starting_line_by_hand`, in
 "Lines that a command writes"). `--json` answers `{spawn, for_thread, title, starting_line,
 starting_sent}`, or, with `--doing`, `{spawn, for_thread, doing, task, agent_line,
 agent_sent}` (`task` is `null` with no `--for-task`).
+
+**A line that was not sent.** The line can fail after the agent is there: the service refuses
+it when the agent that spawns is not in the thread (404), for one. The spawn still succeeds
+(exit 0) and tries no second time: the agent and its tie are as they would be with the line.
+It says so in one line on stderr, `warning: thread_line_not_sent: <name> runs, and its tie to
+thread <id> holds, but its agent line was not sent there: <why>` (`starting line` with
+`--thread-title`; `is spawned and not started` in place of `runs` after `--no-launch`), and
+`--json` adds `warning: {code, message}` with the same code and words, beside `agent_sent` or
+`starting_sent` `false`. `<why>` is what `mail send` says of any refusal or failure; after a
+timeout, it says that the line may have arrived. A line that was sent adds no `warning`.
+Unlike the codes of "Lines that a command writes", this one refuses nothing.
 
 The framework records the tie in the agent's own record, the `instance.json` of its home,
 as `forThread`: `{conversationId, opensThread, title, doing, task}`. Only the spawn writes it,
@@ -1146,13 +1164,18 @@ line stale: the matter is open again.
 `aweb mail resolve <conversation_id> --dropped "<why>"` sends the dropped line, `dropped:
 <why>`, and then the resolve. The reason is trimmed, one line with no control character, and
 at most 120 characters: else `dropped_reason_invalid`, before anything is read. When the
-line's send fails, no resolve is sent. The app checks the person's resolve, and the client
-does not: a person's resolve is not checked here, and takes no `--dropped` (a person's mail
-that starts with `dropped: ` is a message; exit 2, nothing sent, nothing resolved). That
-holds for the person that `--human` names, and for the person signed in on this machine who
-gives no flag. A thread between two agents is not checked, and neither is a thread whose
-person the client cannot tell (`aweb who` names none and the thread holds no verified
-question): the check lets the resolve through there.
+line's send fails, no resolve is sent. On a thread that is resolved already, it sends the
+line and no second resolve, and the thread stays resolved: so a thread that was resolved
+over open work, with no line, gets its line this way. `--json` then gives the line's
+`message_id`, which is the one in the thread state's `dropped`. When the thread's newest
+dropped line has the same reason already, as after a command whose answer was lost, nothing
+is sent. With no `--dropped`, a resolve of a resolved thread sends nothing. The app checks
+the person's resolve, and the client does not: a person's resolve is not checked here, and
+takes no `--dropped` (a person's mail that starts with `dropped: ` is a message; exit 2,
+nothing sent, nothing resolved). That holds for the person that `--human` names, and for the
+person signed in on this machine who gives no flag. A thread between two agents is not
+checked, and neither is a thread whose person the client cannot tell (`aweb who` names none
+and the thread holds no verified question): the check lets the resolve through there.
 
 **The dropped line.** A mail of an agent whose body, after any white space at its start,
 begins with `dropped: `. The reason is the rest of the first line, with the white space at
@@ -1397,7 +1420,7 @@ is retained as the message target so ordinary readers still verify its bytes.
 Historical message DIDs, signatures and envelopes stay unchanged. The recorded
 thread-local predecessor mapping preserves read attribution. Hosted custodial
 readers can display old encrypted messages using retained predecessor decryption
-keys; this is server-readable custody, not end-to-end encryption. New mail to a
+keys; this is server-readable custody, not end-to-end encryption. New encrypted mail to a
 custodial human is encrypted to the successor's current key as
 [Mail with a person](e2e-messaging-contract.md#mail-with-a-person) describes;
 nothing new is encrypted to the predecessor key.
@@ -1441,6 +1464,15 @@ no mail: a hint carries no content. The stream ends with
 `team_membership_not_current` once the removal is seen, and with
 `verification_unavailable` when there is no evidence left to decide on; a
 client reopens after its last cursor on the second, and stops on the first.
+
+A session grant of a verified person that has `mail.read` opens the same
+stream ([a grant held by a service](identity.md#a-grant-held-by-a-service)).
+It carries no certificate and no standing statement: the grant's own validity
+admits it, in either mode, and is checked again at readiness, for each hint
+and at each heartbeat. The stream ends with the grant's own word, such as
+`grant_revoked` or `grant_expired`, and a change of the cutover mode does not
+end it. A grant of an agent, and a grant without
+`mail.read`, are refused.
 
 A `mail_change` frame carries the message and conversation IDs, its
 recipient key and sequence, and a cursor. The cursor authorizes no read.
@@ -1704,8 +1736,9 @@ signed-in browser or app, so one reader works whether the program runs
   A service that holds only a grant answers `answer`, `resolve` and `reopen`
   as it answers `send`: `not_sent` with reason `send_needs_own_client`, since
   each sends a mail. It takes `read`: under a grant, marking a mail read
-  (`POST /v1/messages/{id}/ack`) needs `mail.read`, as marking a chat read
-  needs only `chat.read`; every other write on mail still needs `mail.send`.
+  (`POST /v1/messages/{id}/ack`) is admitted with `mail.read` or `mail.send`,
+  so a grant that only reads can do it; every other write on mail still needs
+  `mail.send`.
 - **A person's resolve is not checked for open matter,** by the service as by
   the client ("A resolve while its matter is open"): it resolves, and over a
   question open to that person it drops the question. Showing the person what
@@ -1918,7 +1951,14 @@ stable reason/status table and safe support interpretation.
 
 New CLI mail and chat sends are server-readable plaintext by default. Mail
 replies preserve the source message's encryption by default; `--plaintext` and
-`--e2ee` explicitly select the reply mode. A flagless chat continuation inherits
+`--e2ee` explicitly select the reply mode. A flagless mail reply into an
+encrypted thread encrypts under the `--encrypt` rule of
+[Mail with a person](e2e-messaging-contract.md#mail-with-a-person): a
+person's `hosted_custodial` key is accepted and named, and a recipient with
+no key, or a custodial recipient that is not a person, sends nothing. It is
+never sent in plaintext unless the sender passes `--plaintext`. `--e2ee` on
+the reply still refuses every custodial recipient. `--encrypt` with `--e2ee`
+or `--plaintext` is refused. A flagless chat continuation inherits
 the session's encryption. When the sole peer's verified key assertion declares
 hosted custody, the flagless continuation is signed and server-readable.
 An explicit `--e2ee` request requires valid end-to-end encryption capability
