@@ -1598,26 +1598,29 @@ prints it.
 **A thread's team** (agreed 24 December 2026, not built: until it is, no line
 has the field and no operation takes it). A thread's row has `team_id`: the
 team the thread was started in, when the person is a current member of it, else
-`null`. A row with no `team_id`, from an older service, reads as `null`. The
-service never names a team that the person is not in. The value is the same on
-every stream of that person.
+`null`. The service never names a team that the person is not in. The value is
+the same on every stream of that person. A row with no `team_id` comes from an
+older service and says nothing of the team.
 
 - *One row for a thread.* The list of threads is the person's, so with several
   connected teams each team's stream brings a thread. The program keeps one row
   for a `conversation_id`. It takes a thread's lines from the stream of the
   thread's own team and drops them from its other streams. When `team_id` is
-  `null`, or the program has no stream of that team, it takes them from any
-  stream.
+  `null` or absent, or the program has no stream of that team, it takes them
+  from any stream.
 - *The team of a send.* An operation that sends a mail may carry `team_id`, the
   team it acts in. Without it, the team is the one the process runs for, or
   the one the service's route names, and the operation is taken as before. A
   `team_id` that is not the process's or the route's team is a `bad_line`. One
   that is not the thread's own `team_id` is `not_sent` with `reason`
   `thread_in_other_team`.
-- *Which team a program chooses.* A program with several connected teams sends
-  into a thread through the thread's own team. In a thread whose `team_id` is
-  `null` it uses the team the person chose. A new thread is started in the
-  team of the agent it goes to.
+- *Which team a program with several connected teams sends in.* Into a thread
+  with a `team_id`, that team. Into a thread whose `team_id` is `null`, the
+  team the person chose or, where the program offers no choice, the first of
+  the connected teams by `team_id` in byte order: the same one on every device.
+  Into a thread with no `team_id` at all, none: the program sends nothing,
+  since the thread may be another team's. A new thread is in the team whose
+  members list the recipient was chosen from.
 
 A catch-up follows `ready`. It reads the list of threads, newest activity
 first, and prints a `thread` line and then that thread's `mail` lines, oldest
