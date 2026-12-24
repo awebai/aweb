@@ -88,7 +88,8 @@ const KINDS = { mail: "Mail", chat: "A chat message" };
 
 /** The line that tells one waiting record, or null for a record that is not told. */
 export function waitingLine(record) {
-  if (!record || typeof record !== "object" || record.state !== "waiting") return null;
+  // `notice`: the bridge's own notice tells it (lib/stream-bridge.mjs, notTaken).
+  if (!record || typeof record !== "object" || record.state !== "waiting" || record.notice) return null;
   const awakening = record.awakening;
   const what = KINDS[awakening?.kind];
   const meta = awakening?.meta;

@@ -685,27 +685,29 @@ Its limits:
   before the bridge gives a message, Claude takes the message in the middle of
   that turn, at a tool's result; only what Claude writes after its echo of the
   message is the answer.
-- **A Claude that does not echo.** A Claude that does not know
-  `--replay-user-messages` ends at once ("unknown option"), and the bridge
-  says at its start when Claude's help does not list the flag. A Claude can
-  also take the flag and still not echo. The bridge cannot tell that at once
-  from a turn of Claude's own that runs before its first echo, right after a
-  start. So when a turn that ran after the bridge gave a message ends with no
-  echo, and this Claude never echoed a message before, the bridge sends
-  nothing yet and waits 30 s for the echo; a further turn that starts in that
-  time stops the clock until it ends. When the echo comes, the turns before it
-  were Claude's own and answer nobody. When none comes, the bridge takes the
-  first of those turns as the message's turn, says so on the terminal ("Claude
-  did not echo the message"), and from then on takes each turn after a message
-  as that message's turn, with no wait. So no mail waits for an echo that
-  never comes. The cost with such a Claude: a turn that it starts by itself at
-  that moment answers the message; a reply shows only when its turn has ended,
-  with no drafts before; and a stop in the middle of a turn gives the message
-  again at the next start, so the work is done two times. An echo that comes
-  later still ends this ("Claude echoed the message late"): the messages
-  answered by then can have the wrong text, and each message after them gets
-  its own answer. A Claude that echoes echoes every message that it takes, so
-  for it a turn with no echo is always one of its own.
+- **A mail that Claude did not say it took.** The bridge never guesses whose
+  turn a turn is: only an echo makes a turn the answer to a mail, so a text of
+  Claude's own never goes to a reader. When Claude runs no turn for 2 minutes
+  and did not echo what the bridge gave it, the bridge says so on the terminal
+  ("Claude did not say that it took what the bridge gave it") and goes on. That
+  wait sends nothing to a reader. For a mail, it gives Claude a notice
+  (`reply_cut`) that names the mail and asks for the reply by command, under
+  the message ID that the bridge itself would use, so that the two never make
+  two mails.
+  - Until that reply went, or the agent wrote `[no reply]`, the mail is not
+    marked read, its thread gets no `state: idle`, and its record stays in
+    `.aweb-stream/waiting/` (with `notice: true`, so that the hook does not say
+    that it comes when the turn ends). A turn on the notice that does neither
+    gets the notice again, 3 times in all. The next start gives the mail itself
+    again.
+  - When the echo comes after all, the mail's own turn starts there, and its
+    text is the reply. The notice then asks for nothing more.
+  - A mail that Claude takes in the middle of another message's turn gets the
+    notice too: its answer cannot be told apart from that turn's text.
+  - A Claude that does not know `--replay-user-messages` ends at once ("unknown
+    option"), and the bridge says at its start when Claude's help does not list
+    the flag. A Claude that takes the flag and never echoes answers no mail by
+    its text: the agent gets the notice for each one, and each stays unread.
 - **A message that waits is never lost when the bridge stops.** The seat's
   channel counts a mail or a chat message as handed over the moment the
   bridge has it, and does not present it again for 24 h; the service keeps it

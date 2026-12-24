@@ -45,7 +45,8 @@
 //   with `system/init` and ends with `result`. The bridge gives Claude nothing while any turn runs,
 //   and a turn of its own answers nobody. Claude echoes each message when it takes it
 //   (`--replay-user-messages`, with the message's `uuid`): the bridge's turn starts there, and
-//   only what Claude writes after it is the turn's text;
+//   only what Claude writes after it is the turn's text. The bridge never guesses: a turn with no
+//   echo answers nobody, and Claude is told of a mail that it did not say it took (notTaken);
 // - a turn on a mail of the seat's own person keeps that mail's thread's state: `state: working`
 //   while it runs, and at its end the thread must have an open question, a waiting state or be
 //   resolved; when it has none, the agent is asked one time, and then the bridge says `idle`
@@ -117,7 +118,8 @@ const lookFirst = (conversation) => `Look first whether it arrived${conversation
 /** The notice of a mail that a turn left without its reply (a record of `.aweb-stream/cut/`, owe): the
  *  mail, its conversation when it has one, the message ID to send the reply under, and the file that
  *  holds the text written so far, or "" when there is none. `why`: a stop `cut` the turn, an `error`
- *  ended it, or the bridge was `killed` in it, and then it could not keep what the turn wrote.
+ *  ended it, or the bridge was `killed` in it, and then it could not keep what the turn wrote; or Claude
+ *  never said that it took the turn (`untaken`, notTaken).
  *  `two`: the file holds a short reply that was held, and after it the whole answer as far as it came
  *  (shortNotice). `gone`: there was a file, and it is not there any more; then `why` can be `unsent` too.
  *  `replied`: the agent sent a reply by command in that turn ("yes"), and then none is asked for; or such
@@ -135,6 +137,7 @@ export const cutNotice = ({ mail, conversation, messageId, file, two = false, wh
   let words;
   if (replied === "yes") words = `${turn} after you sent a reply to it by command, so it needs no second reply.${file ? ` The text that you wrote in that turn is in ${file}, and was not sent.` : ""} If your work on the mail was not finished, go on with it. Only when the reader needs something that your reply did not say, send that: ${send("<a new file>")}`;
   else if (replied) words = `${turn}. A command of yours that sends a reply to it ran in that turn, and the bridge did not see that it was sent. ${lookFirst(conversation)} When it did not: ${answer}`;
+  else if (why === "untaken") words = `The bridge gave you a turn on the mail ${mail}${conversation ? ` (conversation ${conversation})` : ""} and did not see that you took it. What you wrote in it can have reached nobody, also when your own context shows it. ${lookFirst(conversation)} When it did not: ${answer}`;
   else if (why === "unsent") words = `The bridge stopped before the client said that your reply to the mail ${mail}${conversation ? ` (conversation ${conversation})` : ""} was sent, and its text is gone. ${lookFirst(conversation)} When it did not: ${answer}`;
   else if (why === "killed") words = `${turn}, and sent no reply to it. What you wrote as text in that turn reached nobody, also when your own context shows it. A command of yours can have sent a reply. ${lookFirst(conversation)} When it did not: ${answer}`;
   else words = `${turn} before ${gone ? "your reply was sent, and the text that you wrote so far is gone" : !file ? "you wrote any reply: nothing was sent" : why === "error" ? "your reply was whole, so it was not sent" : "your reply was sent"}. ${answer}`;
@@ -234,14 +237,10 @@ export const EXIT_OUTCOME_UNKNOWN = 75;
 const ID_TAKEN = /message ID \S+ is taken by another message/;
 // The client's words for a seat that cannot choose a message ID: the send goes with none.
 const ID_NOT_CHOSEN = /a message ID is chosen only for a plain mail this identity signs/;
-/** How long the bridge waits for the echo of a message after a turn that ended with none, while this
- *  Claude has echoed no message yet: the turn can be one of Claude's own, and the message's turn comes
- *  next. After it the bridge takes this Claude for one that never echoes. The wait is long, because a
- *  wrong answer goes to a reader, and a Claude that never echoes waits only one time. */
-export const ECHO_WAIT_MS = 30_000;
-/** How many messages whose turn was told with no echo the bridge remembers: a late echo can be of any
- *  of them, and a Claude that never echoes adds one for each message. */
-const REMEMBERED_GUESSES = 100;
+/** How long Claude can run no turn and not say that it took what the bridge gave it (its echo), before
+ *  the bridge goes on without it (notTaken). The wait decides nothing that a reader gets: only an echo
+ *  makes a turn the answer to a mail, also a late one. It is long, because Claude can start slowly. */
+export const ECHO_WAIT_MS = 120_000;
 const STOP_GRACE_MS = 5_000;
 /** How long the start waits for `aweb who` before it gives Claude anything, so that a message of
  *  the person that waited across a stop goes first. */
@@ -737,6 +736,10 @@ export class WaitingStore {
   /** The record's message is with Claude now. */
   give(record) { record.state = "given"; this.#write(record); }
 
+  /** Claude is told of the message in a notice (notTaken): it still waits for the next start, and the hook
+   *  does not say that it comes when the turn ends. */
+  notice(record) { record.notice = true; this.#write(record); }
+
   remove(record) {
     try { rmSync(record.file, { force: true }); } catch (error) { this.#say(`the record ${record.file} could not be removed: ${oneLine(error.message)}`); }
   }
@@ -746,7 +749,7 @@ export class WaitingStore {
     const tmp = `${record.file}.tmp`;
     try {
       mkdirSync(this.#dir, { recursive: true, mode: 0o700 });
-      writeFileSync(tmp, `${JSON.stringify({ state: record.state, since: new Date(record.since).toISOString(), awakening: { kind, meta } })}\n`, { mode: 0o600 });
+      writeFileSync(tmp, `${JSON.stringify({ state: record.state, ...(record.notice ? { notice: true } : {}), since: new Date(record.since).toISOString(), awakening: { kind, meta } })}\n`, { mode: 0o600 });
       renameSync(tmp, record.file);
     } catch (error) {
       rmSync(tmp, { force: true });
@@ -810,11 +813,9 @@ export function runBridge({ argv, env, cwd, io, spawnChild = spawn, now = Date.n
     // `claudeTurn`: a turn of Claude's runs, the bridge's or Claude's own (from `init` to `result`).
     // `humanId`: the seat's person, once `aweb who` said it; `asked`: its first answer came, or
     // the start stopped waiting for it (learnPerson).
-    // `echoes`: this Claude echoed a message it took; `noEcho`: it ran a turn after a message and no
-    // echo came, so each turn after a message is that message's until an echo comes (withNoEcho).
-    // `guessed`: the messages whose turn was told so, with no echo, from uuid to label.
-    let current = null, messages = 0, claudeTurn = false, humanId = "", asked = false, echoes = false, noEcho = false;
-    const guessed = new Map();
+    // `given`: what the bridge gave Claude, and Claude did not say yet that it took, from uuid to turn.
+    let current = null, messages = 0, claudeTurn = false, humanId = "", asked = false, echoTimer = null;
+    const given = new Map();
 
     // ---- Claude, warm ----
     const claude = spawnChild(claudePath, ["-p", "--input-format", "stream-json", "--output-format", "stream-json", "--include-partial-messages", "--verbose", "--replay-user-messages", ...launch.args, ...settingsOptions],
@@ -894,24 +895,83 @@ export function runBridge({ argv, env, cwd, io, spawnChild = spawn, now = Date.n
         }
       }
       // The turn's drafts go on under the ID of the mail's `received` mark, when it has one.
-      current = { ...turn, thread, workingTimer: null, uuid: randomUUID(), taken: false, initSeen: false, early: [], noEcho: null, echoTimer: null, text: new ReplyText(), lostText: looksForLost && turn.target ? lostText() : () => "", replyCalls: new Set(), byCommand: false, seq: turn.mark?.seq ?? 0, shown: turn.shown ?? (turn.mark ? { kind: "received", text: "" } : null), mailed: 0, draftId: turn.mark?.draftId ?? randomUUID(), lastDraft: 0, timer: null, sign: null, model: "", calls: new Set(), running: new Set(), calling: 0 };
+      current = { ...turn, thread, workingTimer: null, uuid: randomUUID(), taken: false, text: new ReplyText(), lostText: looksForLost && turn.target ? lostText() : () => "", replyCalls: new Set(), byCommand: false, seq: turn.mark?.seq ?? 0, shown: turn.shown ?? (turn.mark ? { kind: "received", text: "" } : null), mailed: 0, draftId: turn.mark?.draftId ?? randomUUID(), lastDraft: 0, timer: null, sign: null, model: "", calls: new Set(), running: new Set(), calling: 0 };
       messages = 0;
       say(current.label);
+      given.set(current.uuid, current);
       toClaude(current.input, current.uuid);
+      waitForEcho();
     };
     // Claude echoed the message: it took it, and the turn starts here. From here a later start of
     // the bridge never gives it again, and it is marked read.
     const took = (turn) => {
-      if (turn.echoTimer) { clearTimer(turn.echoTimer); turn.echoTimer = null; }
       turn.taken = true;
+      waitForEcho();
       messages = 0;
       losses.clear();
       // First what the turn owes, then that Claude took the mail: a crash between the two leaves both
       // records, and the mail is given again (loadCuts drops the other).
       if (turn.target && !turn.owed) owe(turn, { why: "killed" });
+      isRead(turn);
+      startWorking(turn);
+    };
+    const isRead = (turn) => {
       if (turn.record) store.give(turn.record);
       if (turn.read) markRead(turn.read, turn.record, turn.key);
-      startWorking(turn);
+    };
+
+    // ---- what the bridge gave Claude, until Claude echoes it. The bridge never guesses whose turn a turn
+    // with no echo is: a text of Claude's own must never go to a reader. ----
+    // Claude takes what it was given as soon as it runs no turn: from then the wait for the echo counts.
+    const waitForEcho = () => {
+      clearTimer(echoTimer);
+      const turn = current;
+      echoTimer = turn && !turn.taken && !claudeTurn ? setTimer(() => { echoTimer = null; notTaken(turn); }, echoWaitMs) : null;
+    };
+    // The echo did not come. The bridge goes on, and a mail is not lost in silence: Claude is told of it and
+    // asked for the reply. Until that reply went, the mail is not marked read, and it stays in the home for
+    // the next start. When the echo still comes, the mail's own turn starts there (echoed).
+    const notTaken = (turn) => {
+      if (ended || stopping) return;
+      say(`Claude did not say that it took what the bridge gave it (${turn.label}): no text of Claude's is taken for an answer to it`);
+      current = null;
+      if (turn.target) enqueue(untakenNotice(turn));
+      else startNext();
+    };
+    const untakenNotice = (turn) => {
+      if (turn.record) store.notice(turn.record);
+      const { record = "", file = "", id = turn.draftId, two = false, replied = "" } = turn.owed ?? {};
+      return noticeOf({ record, mail: turn.target.messageId, conversation: conversationId(turn), messageId: id, file, two, why: "untaken", replied, of: turn });
+    };
+    const echoed = (uuid) => {
+      const turn = given.get(uuid);
+      if (!turn) return;
+      // Claude takes messages in the order that it got them: one from before this one does not come any more.
+      for (const id of given.keys()) { given.delete(id); if (id === uuid) break; }
+      const notice = [...given.values()].find((next) => next.notice?.of === turn)?.notice;
+      if (current?.taken) {
+        // Claude took it in the middle of another message's turn, whose text is that one's: what is for
+        // this one cannot be told apart.
+        say(`Claude took this in the middle of another turn: ${turn.label}`);
+        if (turn.notice) { if (!turn.notice.late) enqueue(noticeOf(turn.notice)); }
+        else if (!turn.target) isRead(turn);
+        else if (!notice) enqueue(untakenNotice(turn));
+        return;
+      }
+      // The mail's own turn comes after all: the notice of it, which Claude reads next, asks for nothing.
+      if (notice) notice.late = true;
+      if (turn !== current) say(`Claude takes it late: ${turn.label}`);
+      current = turn;
+      took(turn);
+    };
+    // The agent answered a mail that Claude did not say it took, in the turn on the notice of it: by command,
+    // or with the word that it needs no reply.
+    const answered = (notice, byCommand) => {
+      const turn = notice.of;
+      if (!turn) return;
+      notice.of = null;
+      isRead(turn);
+      if (!byCommand) showDraft(turn, true, "");
     };
     // `at`: when the turn came, or, for a record that waited across a stop, when it came then.
     const enqueue = (turn) => { turn.at ??= turn.record?.since ?? now(); turns.push(turn); startNext(); };
@@ -1126,7 +1186,7 @@ export function runBridge({ argv, env, cwd, io, spawnChild = spawn, now = Date.n
         if (settled) return;
         settled = true;
         clearTimer(timer);
-        if (!ended && !help.includes("--replay-user-messages")) say("this Claude's help does not list --replay-user-messages: the bridge cannot see when Claude takes a message, and takes each turn after a message as that message's turn");
+        if (!ended && !help.includes("--replay-user-messages")) say("this Claude's help does not list --replay-user-messages: the bridge cannot see when Claude takes a message, so no mail is answered");
       };
       child.once("error", done);
       child.once("close", done);
@@ -1284,14 +1344,16 @@ export function runBridge({ argv, env, cwd, io, spawnChild = spawn, now = Date.n
     // stays, and Claude is asked again, UNSEEN_MAX times in all, and at the next start. A stop during the
     // turn leaves the record too, and so does an error: then the notice is given again after a wait. ----
     const finishNotice = (turn, result) => {
-      const { record, mail, file, replied, unseen = 0 } = turn.notice;
+      const { record, mail, file, replied, late = false, unseen = 0 } = turn.notice;
+      if (late) return;
       if (turn.byCommand || saidInstead(turn).none || (replied === "yes" && !result.is_error)) {
         // The text of a reply that went is not needed any more; else it stays for the agent (sweepUnsent).
         drop(record, turn.byCommand && file);
+        answered(turn.notice, turn.byCommand);
         return dropUnsentFolder();
       }
       if (result.is_error) {
-        say(`the notice of the cut turn ${record} ended in an error: the next start gives it again, if no try before it ends well`);
+        say(`the notice of ${record ? `the cut turn ${record}` : `the mail ${mail}`} ended in an error: the next start gives it again, if no try before it ends well`);
         return askLater(noticeOf(turn.notice), (turn.attempt ?? 0) + 1);
       }
       say(`the turn on the notice of the mail ${mail} sent no reply that the bridge saw${unseen + 1 < UNSEEN_MAX ? "" : `, and Claude was asked ${UNSEEN_MAX} times: the next start asks again`}`);
@@ -1300,7 +1362,9 @@ export function runBridge({ argv, env, cwd, io, spawnChild = spawn, now = Date.n
 
     const finishTurn = (result) => {
       const turn = current;
-      current = null;
+      // What Claude was given and did not take yet is its next turn.
+      current = [...given.values()].at(-1) ?? null;
+      waitForEcho();
       stopWorking(turn);
       losses.clear();
       io.stdout.write("\n");
@@ -1445,6 +1509,7 @@ export function runBridge({ argv, env, cwd, io, spawnChild = spawn, now = Date.n
               // After the extra turn on a held reply sent one, nothing is owed.
               if (turn.short) settle(turn);
               else if (turn.owed) owe(turn, { replied: "yes" });
+              else if (turn.notice) answered(turn.notice, true);
             }
           }
         }
@@ -1484,20 +1549,6 @@ export function runBridge({ argv, env, cwd, io, spawnChild = spawn, now = Date.n
       }
     };
 
-    // No echo came for the message, and this Claude has echoed none: it does not echo. The first turn
-    // that ran after the bridge gave the message (`turn.noEcho`) is the message's, as before the echo
-    // was read. A bridge that stops decides nothing: the message stays in the home.
-    const withNoEcho = (turn) => {
-      if (current !== turn || turn.taken || ended || stopping) return;
-      if (!noEcho) say(`Claude did not echo the message (${turn.label}): this Claude does not say when it takes a message (--replay-user-messages), so each turn that runs after a message is taken as that message's turn, as before; a turn that Claude starts by itself at that moment answers the message`);
-      noEcho = true;
-      guessed.set(turn.uuid, turn.label);
-      if (guessed.size > REMEMBERED_GUESSES) guessed.delete(guessed.keys().next().value);
-      took(turn);
-      for (const line of turn.noEcho.lines) turnLine(turn, line);
-      finishTurn(turn.noEcho.result);
-    };
-
     createInterface({ input: claude.stdout }).on("line", (line) => {
       let message;
       try { message = JSON.parse(line); } catch { return; }
@@ -1506,57 +1557,28 @@ export function runBridge({ argv, env, cwd, io, spawnChild = spawn, now = Date.n
       // that Claude starts by itself when a background task ends.
       if (message.type === "system" && message.subtype === "init") {
         claudeTurn = true;
+        waitForEcho();
         if (!current) say("Claude started a turn of its own: its text reaches nobody");
-        else if (!current.taken) {
-          // The echo can come in this turn: the wait for it goes on when the turn ends with none.
-          if (current.echoTimer) { clearTimer(current.echoTimer); current.echoTimer = null; }
-          current.initSeen = true;
-          current.early = [];
-        }
         return;
       }
       if (message.type === "result") {
         claudeTurn = false;
         if (current?.taken) { finishTurn(message); return; }
-        // A turn ran after the bridge gave its message, and Claude never echoed a message yet. It is
-        // a turn of Claude's own, and the message's turn comes next with its echo; or this Claude does
-        // not echo, and the turn is the message's. The bridge waits for the echo before it decides
-        // (withNoEcho). A Claude that echoed one message echoes every message it takes, so there a
-        // turn with no echo is one of Claude's own.
-        if (current?.initSeen && !echoes) {
-          const turn = current;
-          turn.noEcho ??= { lines: turn.early, result: message };
-          turn.early = [];
-          if (noEcho) return withNoEcho(turn);
-          io.stdout.write("\n");
-          turn.echoTimer = setTimer(() => { turn.echoTimer = null; withNoEcho(turn); }, echoWaitMs);
-          return;
-        }
         // A turn of Claude's own ended. A message that the bridge gave and Claude did not take yet
         // is Claude's next turn.
+        waitForEcho();
         io.stdout.write("\n");
         say("Claude's own turn ended");
         startNext();
         return;
       }
-      if (message.type === "user" && message.isReplay === true) {
-        if (current && !current.taken && message.uuid === current.uuid) { echoes = true; took(current); }
-        else if (!echoes && guessed.has(message.uuid)) {
-          // It was a turn of Claude's own that the bridge took for the message's: this one is.
-          echoes = true;
-          say(`Claude echoed the message late (${guessed.get(message.uuid)}): the reply to it was the text of a turn of Claude's own, and what Claude writes now reaches nobody; from now on only a turn with an echo is a message's`);
-        }
-        return;
-      }
+      if (message.type === "user" && message.isReplay === true) { echoed(message.uuid); return; }
       // Before Claude took the bridge's message, what it writes is of a turn of its own: shown
       // here, and sent nowhere. Where Claude takes the message in the middle of such a turn, only
-      // what follows is the answer. Until this Claude has echoed a message, the lines of a turn
-      // that ran after the bridge gave one are kept: it may be a Claude that does not echo. (Once it
-      // is known for one, its text is shown when the turn ends, by withNoEcho.)
+      // what follows is the answer.
       if (!current?.taken) {
-        if (current?.initSeen && !echoes) current.early.push(message);
         const event = message.type === "stream_event" && !message.parent_tool_use_id ? message.event : null;
-        if (event?.type === "content_block_delta" && event.delta?.type === "text_delta" && typeof event.delta.text === "string" && (echoes || !noEcho || !current)) io.stdout.write(event.delta.text);
+        if (event?.type === "content_block_delta" && event.delta?.type === "text_delta" && typeof event.delta.text === "string") io.stdout.write(event.delta.text);
         return;
       }
       turnLine(current, message);
@@ -1672,7 +1694,7 @@ export function runBridge({ argv, env, cwd, io, spawnChild = spawn, now = Date.n
      *  rest is cutNotice's or unsentNotice's. Its text reaches nobody (finishNotice). */
     const noticeOf = (notice) => {
       const { mail, conversation, why, file } = notice, whole = why === "unsent" && file;
-      return { label: whole ? `the reply to ${mail} was not sent: Claude is told; its text reaches nobody` : `the cut turn on the mail ${mail}: Claude is told; its text reaches nobody`,
+      return { label: whole ? `the reply to ${mail} was not sent: Claude is told; its text reaches nobody` : `${why === "untaken" ? "the turn that Claude did not take" : "the cut turn"} on the mail ${mail}: Claude is told; its text reaches nobody`,
         target: null, read: null, cut: true, notice, about: { messageId: mail, conversationId: conversation }, input: whole ? unsentNotice(notice) : cutNotice(notice) };
     };
     /** The name of the reply's file: `<mail id>.<message id>.md`, or `<mail id>.md` with no message ID. */
@@ -1788,7 +1810,7 @@ export function runBridge({ argv, env, cwd, io, spawnChild = spawn, now = Date.n
     const finish = (status) => {
       if (ended) return;
       ended = true;
-      for (const timer of [channelTimer, typedTimer, current?.timer, current?.workingTimer, current?.echoTimer, ...[...received.values()].map((mark) => mark.timer), ...retryTimers]) if (timer) clearTimer(timer);
+      for (const timer of [channelTimer, typedTimer, current?.timer, current?.workingTimer, echoTimer, ...[...received.values()].map((mark) => mark.timer), ...retryTimers]) if (timer) clearTimer(timer);
       // A reply that waits for its next try is kept in the home, and not tried again.
       for (const done of [...replyWaits]) done(false);
       typedLines.close();
