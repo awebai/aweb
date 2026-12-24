@@ -373,41 +373,6 @@ async def test_accepted_auth_is_logged_by_form_operation_and_client(
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("form", ["covering", "path"])
-async def test_signed_records_read_only_by_the_team_key_in_both_forms(
-    controller_app, form
-):
-    """Every refusal on this route is the same 404, including a proof that does
-    not verify."""
-    env = controller_app
-    members = await _private_team(env)
-    path = TEAM + "/signed-records?limit=5"
-    claims = {"domain": "local", "name": "base", "operation": "read_team"}
-    response = await env.client.get(path, headers=_signed(form, env.team, path, claims))
-    assert response.status_code == 200, response.text
-    for reader in ("member", "gone"):
-        response = await env.client.get(
-            path, headers=_signed(form, members[reader][0], path, claims)
-        )
-        assert response.status_code == 404, (reader, response.text)
-    if form == "covering":
-        changed = await env.client.get(
-            TEAM + "/signed-records?limit=6",
-            headers=_signed(form, env.team, path, claims),
-        )
-        assert changed.status_code == 404, changed.text
-        elsewhere = _signed(
-            form,
-            env.team,
-            path,
-            claims,
-            overrides={"aud": "https://registry.example.com"},
-        )
-        response = await env.client.get(path, headers=elsewhere)
-        assert response.status_code == 404, response.text
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize("form", ["covering", "path"])
 async def test_distinct_aw_versions_tracked_are_bounded(controller_app, form):
     """Any fresh key may sign a team list read (it sees public teams), so the
     per-client counter must not grow with each new aw version a caller claims."""

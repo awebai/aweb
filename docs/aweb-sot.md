@@ -301,6 +301,37 @@ own registry and apply its deny. The seat's next ordinary request refuses.
 A same-issuer ordinary request carries the team statement in a one-element
 array.
 
+#### A removed person's agents
+
+Removing a person from a team revokes their certificate, and their agents
+stop being accepted by the team. A local agent's team certificate names no
+person, so the service keeps the link itself. At live `/v1/connect`, when the
+member's verified ID chain names a nearest human other than the member, the
+service reads the team's certificates and records on the member's row that
+person and their active certificate in the team. A row whose recorded person
+is not the one its chain names resolves the same way, once, at its next
+ordinary request: this covers rows connected before the link was recorded.
+The link is recorded only from a verified chain, and a connect that names no
+person leaves it in place.
+
+- A person whose certificates in the team are all revoked refuses the
+  connect.
+- A person who never held a certificate in the team records no certificate,
+  and the agent is admitted as before.
+- Every ordinary request of a row with a recorded certificate checks it in
+  the team's cached revocation list, the read and bound the member's own
+  certificate has without member standing, and with member standing on or
+  off. A removal reaches a connected agent at its next request within 60
+  seconds, 120 at worst. A stream already open ends by its 300-second limit
+  and cannot be opened again.
+- The refusal is 403 `standing_denied`, "The person this agent answers to is
+  no longer a member of this team", distinct from the member's own
+  revocation. A revocation list that cannot be read past its outage grace is
+  a 503, never an admission.
+
+A revoked ID of the person needs no link: the member's chain no longer
+verifies.
+
 ### Alias vs Address
 
 An **alias** is the routing name for a local identity:
@@ -320,9 +351,9 @@ An **address** is the stable handle for a global identity:
 - Address assignment is separate from delivery authorization; aweb delivery is
   controlled by `inbound_mode=open|team_and_contacts|contacts_only`
 
-### Lifecycle: Delete vs Self-retirement vs Archive vs Replace
+### Lifecycle: Delete vs Self-retirement vs Removal vs Archive vs Replace
 
-Four distinct lifecycle stories that must not be conflated:
+Five distinct lifecycle stories that must not be conflated:
 
 - **Delete**: local workspace-path teardown. It does not by itself retire the
   identity's team membership, revoke its certificate, or release its member
@@ -348,6 +379,37 @@ Four distinct lifecycle stories that must not be conflated:
   workspaces, and their names are released by team-authorized removal only.
   Retiring another member is also not this story; that requires an explicit
   team-authorized retirement operation.
+- **Removal**: when the team's authority revokes a member's certificate, the
+  member is retired at the team's server, at the latest when another key
+  connects with its name; its name is then reusable, under a new agent ID,
+  and nothing of the old member's mail, chats or tasks passes to the new
+  holder.
+  - The revocation is the authority, and the server applies it when the name
+    is contested. At that connect it reads the holder's certificates in the
+    team live at the registry. It retires the holder only when the holder's
+    key has at least one certificate there, every one is revoked, and the
+    row's own certificate is among them. The registry keeps one active
+    certificate per name in a team, but the new agent's certificate is not
+    the evidence: the holder's own revocation is.
+  - The holder and its workspaces are archived through the lifecycle
+    cascade, in the connect's own transaction, and the new agent gets a new
+    agent ID. A holder with a current certificate, with none in the
+    registry, or whose row records no certificate keeps the name: 409
+    `alias_active`. A holder that changed
+    between the read and the lock keeps it too. A registry that cannot be
+    read is 503 `evidence_unavailable`, never a free name.
+  - The name is free at the first connect after the revocation is in the
+    registry. Standing is per team: removal from one team frees the name
+    there only.
+  - A name identifies whoever holds it now; history is told apart by agent
+    ID. A member's own mail, chats, events and grants are keyed by agent ID
+    or DID, so the new holder reads none of the old member's. A third
+    party's views keyed by name or team address can show both holders'
+    history under that name, as can a free-text label such as a task's
+    assignee. They carry no authority: delivery policy is by DID.
+  - A thread with the removed member does not forward to the new holder.
+    Continuing it is refused 410 `participant_retired`: "The participant you
+    wrote to has left this team; X now names a different member".
 - **Archive**: global identity lifecycle cleanup with no continuity claim.
   Stops active participation, keeps history.
 - **Replace**: global identity continuity via owner-authorized replacement
@@ -790,6 +852,7 @@ authority remains the ordered SQL itself; this SOT does not duplicate that DDL.
 - `chat_listener_horizons`
 - `replacement_announcements`
 - `mail_thread_state_backfill`
+- `conversation_thread_lines`
 <!-- END SOURCE INVENTORY: aweb-tables -->
 
 `maintenance_leases` holds one row per periodic
@@ -826,6 +889,9 @@ write so that reads take a page of rows instead of counting history:
 - `mail_thread_state_backfill` records the single bounded backfill of each mail
   thread's state pointers (migration 023) for threads stored before it;
   readiness waits until it is `done`.
+- `conversation_thread_lines` points, per mail thread and line key, at the
+  newest quiet thread line of the keys whose newest line holds (migration
+  024; [Thread lines](mail-and-chat.md#thread-lines)).
 - `recipient_change_heads` keeps each recipient's last change sequence number.
 - `recipient_changes` records each recipient's committed changes (mail, chat,
   reads, sessions, control signals, app events and subscriptions, and passive
@@ -1200,13 +1266,14 @@ transient `did:key`.
 | `GET /v1/events/stream` | Agent SSE. With `after=<cursor>`, replay the selected identity’s committed recipient changes. An empty cursor opens with state and a new position. Absent `after` uses the released stream form. |
 | `POST /v1/agents/heartbeat` | Keep-alive |
 | `POST /v1/agents/suggest-alias-prefix` | Suggest the next available classic alias prefix |
-| `GET /v1/agents/by-alias/{alias}`, `GET /v1/agents/by-did/{did}` | One current member of the caller's team by alias, or by `did:key` or verified `did:aw`: one keyed read. The answer is the member's roster entry plus `team_id` and `standing` (`active`, `inactive` or `unknown`: the `sender_membership` state for that member, certificate-checked) and its encryption-key assertion. No current member, and a member of another team, give one byte-identical 404 `{"detail":{"code":"member_not_found"}}`; a malformed DID gives 422. Every answer carries `Cache-Control: no-store`. The member row is read live. `standing` is current to the server's certificate cache: with `AWEB_MEMBER_STANDING` on, the certificate status cache (60 s); off (the default), the team revocations cache (60 s, 120 s at worst with stale-while-revalidate); in a registry outage, the last-known-good revocations for up to 15 minutes, then `unknown`. Team removal is live. A client maps only `member_not_found` to "not a member"; a 404 or 405 without that code is a server that predates the routes, and the client reads the roster instead. |
+| `GET /v1/agents/by-alias/{alias}`, `GET /v1/agents/by-did/{did}` | One current member of the caller's team by alias, or by `did:key` or verified `did:aw`: one keyed read. Unlike the roster, which lists agents only, it also finds a verified human member, with `agent_type: "human"`: a sender reads from it that its recipient is a person ([Mail with a person](e2e-messaging-contract.md#mail-with-a-person)). A member whose human label is not verified is found by neither. The answer is the member's roster entry plus `team_id` and `standing` (`active`, `inactive` or `unknown`: the `sender_membership` state for that member, certificate-checked) and its encryption-key assertion. No current member, and a member of another team, give one byte-identical 404 `{"detail":{"code":"member_not_found"}}`; a malformed DID gives 422. Every answer carries `Cache-Control: no-store`. The member row is read live. `standing` is current to the server's certificate cache: with `AWEB_MEMBER_STANDING` on, the certificate status cache (60 s); off (the default), the team revocations cache (60 s, 120 s at worst with stale-while-revalidate); in a registry outage, the last-known-good revocations for up to 15 minutes, then `unknown`. Team removal is live. A client maps only `member_not_found` to "not a member"; a 404 or 405 without that code is a server that predates the routes, and the client reads the roster instead. |
 | `GET /v1/agents?limit=N&cursor=C` | The team roster as a keyset page ordered by alias (unique among a team's live members). `N` is 1-200; `cursor` is the opaque `next_cursor` of the previous page. The answer adds `has_more` and `next_cursor`. A page may hold fewer than `N` entries while `has_more` holds, since a member whose certificate is out of standing is not listed. A cursor without `limit` is refused with 422. |
 | `GET /v1/agents` | The complete team roster, unchanged, for the released callers that read it: the frozen `aw` (`cli/go/awid/agents.go` ListAgents), the deployed aweb clients from `f37fdf17`, and the downstream client fork. It is removed in a later release once nothing calls it, theirs included, with its removal agreed with that fork's client owner. New clients pass `limit`. |
 | `PATCH /v1/agents/me` | Update workspace info |
 | `POST /v1/agents/{alias}/replace-key` | Compare-and-swap a local identity key and append the audit record; auth is a request signature by the team's controller `did:key`, not member team-cert auth |
 | `POST /v1/agents/{alias}/control` | Control signals |
 | `GET /v1/conversations` | List conversations visible to the authenticated identity across mail and chat. Auth: MessagingAuth (identity-scoped, not team-scoped). |
+| `GET /v1/conversations/{id}` | One item of that list by conversation, chat session or legacy message ID; the same 404 `conversation_not_found` for unknown, not a participant, or a grant without the item's read scope. Auth: MessagingAuth (identity-scoped). |
 | `GET /v1/contacts` | List contacts |
 | `POST /v1/contacts` | Add an identity-bound contact after strict resolution |
 | `POST /v1/contacts/{contact_id}/bind` | Bind an inert contact or explicitly accept a controller-proved reassignment |

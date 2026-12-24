@@ -42,18 +42,91 @@ Install a newer Node.js, such as the download from https://nodejs.org/en/downloa
 # under umask 002 and the nodejs.org download unpacked as root does not. Every
 # offending path is named at once, as aweb names them. Only your own paths get
 # a command, a chmod that clears just the refused write bits: whose any other
-# path should be is not the installer's to guess.
+# path should be is not the installer's to guess. On Linux a directory's group
+# write is excused when its group is proven to hold no member but you, as a
+# user-private group under umask 002 is (aweb's internal/privategroup, the
+# same proof): passwd and group come only from files (and systemd), and every
+# account and group entry with that gid is yours. Unproven, it stays refused
+# and the refusal says why.
 node -e '
-const fs = require("fs"), path = require("path");
+const fs = require("fs"), path = require("path"), { execFileSync } = require("child_process");
 const node = fs.realpathSync(process.argv[1]), euid = process.geteuid();
 const said = [], clear = { "o-w": [], "g-w": [], "go-w": [] }, others = [];
+const proofs = new Map();
+const privateGroup = gid => {
+  if (!proofs.has(gid)) proofs.set(gid, proveGroup(gid));
+  return proofs.get(gid);
+};
+// "" when gid can hold no member but the operator, else why not.
+function proveGroup(gid) {
+  let conf;
+  try { conf = fs.readFileSync("/etc/nsswitch.conf", "utf8"); } catch (e) { return "/etc/nsswitch.conf cannot be read: " + e.message; }
+  const seen = {};
+  for (const raw of conf.split("\n")) {
+    const m = /^\s*(passwd|group|initgroups)\s*:(.*)$/.exec(raw.replace(/#.*/, ""));
+    if (!m) continue;
+    if (m[1] in seen) return `/etc/nsswitch.conf names ${m[1]} twice`;
+    seen[m[1]] = m[2].trim().split(/\s+/).filter(Boolean).join(" ");
+  }
+  // initgroups, when present, decides the supplementary groups of a login in place
+  // of the group line, so it obeys the same rule.
+  for (const db of ["passwd", "group", "initgroups"]) {
+    if (!(db in seen) && db === "initgroups") continue;
+    if (!(db in seen)) return `/etc/nsswitch.conf names no ${db} sources`;
+    if (seen[db] !== "files" && seen[db] !== "files systemd") return `the name service reads ${db} from "${seen[db]}", not only files and systemd`;
+  }
+  const getent = db => {
+    const bin = ["/usr/bin/getent", "/bin/getent"].find(p => { try { return fs.statSync(p).isFile(); } catch (e) { return false; } });
+    if (!bin) throw new Error("getent is not installed");
+    return execFileSync(bin, [db], { encoding: "utf8", timeout: 5000, env: {}, cwd: "/", maxBuffer: 16 << 20, stdio: ["ignore", "pipe", "ignore"] });
+  };
+  const entries = text => text.split("\n").map(l => l.replace(/\r$/, "")).filter(l => l.trim()).map(l => l.split(":"));
+  let accounts, groups;
+  try { accounts = entries(getent("passwd")); } catch (e) { return "the accounts cannot be listed: " + e.message; }
+  const names = new Set();
+  let primary = false;
+  for (const [i, f] of accounts.entries()) {
+    if (f.length < 4 || !/^\d+$/.test(f[2]) || !/^\d+$/.test(f[3])) return `account entry ${i + 1} is not name:password:uid:gid`;
+    if (Number(f[2]) === euid) { names.add(f[0]); primary = primary || Number(f[3]) === gid; }
+    else if (Number(f[3]) === gid) return `the account ${f[0]} (uid ${f[2]}) also has group ${gid} as its primary group`;
+  }
+  if (!primary) return `group ${gid} is not your primary group`;
+  try { groups = entries(getent("group")); } catch (e) { return "the groups cannot be listed: " + e.message; }
+  const groupNames = new Set([String(gid)]);
+  for (const [i, f] of groups.entries()) {
+    if (f.length !== 4 || !/^\d+$/.test(f[2])) return `group entry ${i + 1} is not name:password:gid:members`;
+    if (Number(f[2]) !== gid) continue;
+    groupNames.add(f[0]);
+    for (const member of f[3].split(",").map(m => m.trim()).filter(Boolean)) {
+      if (!names.has(member)) return `the group ${f[0]} (gid ${gid}) also lists ${member} as a member`;
+    }
+  }
+  // A systemd userdb drop-in naming the group (NAME.group, GID.group or
+  // USER:NAME.membership) is not proven either way: getent did not show one.
+  for (const dir of ["/etc/userdb", "/run/userdb", "/run/host/userdb", "/usr/local/lib/userdb", "/usr/lib/userdb"]) {
+    let files;
+    try { files = fs.readdirSync(dir); } catch (e) { if (e.code === "ENOENT") continue; return `the userdb drop-ins in ${dir} cannot be read: ${e.message}`; }
+    for (const file of files) {
+      const m = /^(?:[^:]*:)?(.+)\.(group|membership)$/.exec(file);
+      const named = m && ((m[2] === "group" && !file.includes(":")) || (m[2] === "membership" && file.includes(":"))) ? m[1] : "";
+      if (named && groupNames.has(named)) return `the systemd userdb drop-in ${dir}/${file} names group ${gid}`;
+    }
+  }
+  return "";
+}
 for (let at = node; ; at = path.dirname(at)) {
   const { mode, gid, uid } = fs.lstatSync(at);
   const admin = process.platform === "darwin" && gid === 80 && at !== node;
-  const ownedBad = uid !== euid && uid !== 0, refused = mode & (admin ? 0o002 : 0o022);
+  let excused = admin, why = "";
+  if (process.platform === "linux" && at !== node && (mode & 0o020)) {
+    why = privateGroup(gid);
+    excused = why === "";
+  }
+  const ownedBad = uid !== euid && uid !== 0, refused = mode & (excused ? 0o002 : 0o022);
   if (ownedBad || refused) {
     if (ownedBad && refused) said.push(`${at} is owned by uid ${uid} and writable by another user`);
     else if (ownedBad) said.push(`${at} is owned by uid ${uid}`);
+    else if (refused === 0o020 && why) said.push(`${at} is writable by another user: its group (gid ${gid}) is not one only you are in: ${why}`);
     else said.push(`${at} is writable by another user`);
     // A sticky directory is shared by design: never the target of a command.
     if (uid !== euid || (mode & 0o1000)) others.push(at);

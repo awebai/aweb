@@ -17,6 +17,7 @@ import (
 
 	"github.com/awebai/aw/aweb/awconfig"
 	"github.com/awebai/aw/aweb/awid"
+	"github.com/awebai/aw/aweb/internal/registrysel"
 )
 
 const testVerifierOrigin = "https://verifier.example.test/api"
@@ -81,8 +82,9 @@ func (v *sdkVerifier) Statement(_ context.Context, inv idInvitation, _ *personSe
 	return statement, nil
 }
 
-// issuanceWorld is Acme's holder-signed domain with Alice, its registered
-// first person, on her machine, and Bob on his.
+// issuanceWorld is Acme's holder-signed domain with its published
+// organisation and Alice, its registered first person and a member of its
+// admin team, on her machine, and Bob on his.
 type issuanceWorld struct {
 	*holderWorld
 	Alice     *heldPerson
@@ -106,6 +108,8 @@ type bobAtTerminal struct {
 	Asked      int
 	// Passphrase, when set, is what Bob types instead of his own.
 	Passphrase string
+	// Name, when set, is the address name Bob asks for with --name.
+	Name string
 }
 
 func newIssuanceWorld(t *testing.T, ctx context.Context) *issuanceWorld {
@@ -151,7 +155,39 @@ func newPeopleWorld(t *testing.T, ctx context.Context) *issuanceWorld {
 	if _, err := w.Alice.register(ctx, hw.Holder.issuePerson(t, w.Alice.Prepared.ID, w.Alice.Prepared.DIDKey)); err != nil {
 		t.Fatalf("Alice registers: %v", err)
 	}
+	hw.Holder.publishOrganisation(t, []string{"admin"})
+	w.join(t, ctx, w.AliceHome, w.Alice, "admin", "alice")
 	return w
+}
+
+// join admits person to team and installs the certificate on their machine,
+// home.
+func (w *issuanceWorld) join(t *testing.T, ctx context.Context, home string, person *heldPerson, team, alias string) {
+	t.Helper()
+	w.at(t, home)
+	certificateID := w.Holder.admit(t, team, person.Prepared.ID, person.Prepared.DIDKey, alias)
+	if _, err := executePersonInstallCert(ctx, person.selection(), w.Domain, team, certificateID, w.Stack.RegistryURL, false, w.Stack.TXTResolver()); err != nil {
+		t.Fatalf("%s installs the %s certificate: %v", alias, team, err)
+	}
+}
+
+// addressHolder is the ID that holds domain/name at the registry, or "".
+func (w *issuanceWorld) addressHolder(t *testing.T, ctx context.Context, id, name string) string {
+	t.Helper()
+	client, err := registrysel.Client(w.Stack.TXTResolver(), w.Stack.RegistryURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	addresses, err := client.ListDIDAddressesAt(ctx, w.Stack.RegistryURL, id)
+	if err != nil {
+		t.Fatalf("read the addresses of %s: %v", id, err)
+	}
+	for _, address := range addresses {
+		if address.Domain == w.Domain && address.Name == name {
+			return address.DIDAW
+		}
+	}
+	return ""
 }
 
 // mailed is how many codes reached Bob's inbox.
@@ -170,19 +206,33 @@ func (w *issuanceWorld) at(t *testing.T, home string) {
 
 func (w *issuanceWorld) invite(t *testing.T, ctx context.Context, policy string) idInviteOutput {
 	t.Helper()
-	w.at(t, w.AliceHome)
-	out, err := executeIDInvite(ctx, w.Alice.selection(), idInviteRequest{
-		Address: "Bob@Example.com", Domain: w.Domain, Issuer: w.Holder.Origin, Policy: policy,
-	}, w.Stack.TXTResolver())
+	out, err := w.inviteAs(t, ctx, w.AliceHome, w.Alice, "bob", policy)
 	if err != nil {
 		t.Fatalf("Alice invites: %v", err)
 	}
 	return out
 }
 
+// inviteAs is inviter, on their machine home, inviting Bob's mailbox to name.
+func (w *issuanceWorld) inviteAs(t *testing.T, ctx context.Context, home string, inviter *heldPerson, name, policy string) (idInviteOutput, error) {
+	t.Helper()
+	w.at(t, home)
+	return executeIDInvite(ctx, inviter.selection(), idInviteRequest{
+		Address: "Bob@Example.com", Name: name, Domain: w.Domain, Issuer: w.Holder.Origin, Policy: policy,
+	}, w.Stack.TXTResolver())
+}
+
 func (w *issuanceWorld) enroll(t *testing.T, ctx context.Context, invitation, human string) (idEnrollOutput, error) {
 	t.Helper()
 	return w.enrollAt(t, ctx, invitation, human, w.Stack.RegistryURL, w.Stack.TXTResolver())
+}
+
+// enrollNamed is enroll asking for another address name.
+func (w *issuanceWorld) enrollNamed(t *testing.T, ctx context.Context, invitation, human, name string) (idEnrollOutput, error) {
+	t.Helper()
+	w.Bob.Name = name
+	defer func() { w.Bob.Name = "" }()
+	return w.enroll(t, ctx, invitation, human)
 }
 
 // enrollAt is enroll naming the registry and reading DNS through resolver.
@@ -197,6 +247,7 @@ func (w *issuanceWorld) enrollAt(t *testing.T, ctx context.Context, invitation, 
 	return executeIDEnroll(ctx, idEnrollInput{
 		ReadInvitation: func(string) (string, error) { return invitation, nil },
 		Human:          human,
+		Name:           bob.Name,
 		Person: &personSelection{Keychain: bob.Keychain,
 			Prompt: func(string) ([]byte, error) {
 				bob.Prompts++
@@ -226,14 +277,15 @@ func (w *issuanceWorld) enrollAt(t *testing.T, ctx context.Context, invitation, 
 
 // Alice authorises once; Bob verifies the invited mailbox through the
 // verifier the issuer trusts and proves his own key; the holder signs and
-// Bob registers with his key. Alice is asked nothing more, and running
-// enroll again changes nothing.
+// Bob registers with his key. The holder then registers the address Alice
+// named for him. Alice is asked nothing more, and running enroll again
+// changes nothing.
 func TestEnrollByVerifiedEmailRegistersBobWithHisKey(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Minute)
 	defer cancel()
 	w := newIssuanceWorld(t, ctx)
 	invited := w.invite(t, ctx, "verified-email")
-	if invited.Recipient != "bob@example.com" || invited.Verifier != w.Mailbox.BaseURL || invited.Policy != idPolicyVerifiedEmail {
+	if invited.Recipient != "bob@example.com" || invited.Name != "bob" || invited.Verifier != w.Mailbox.BaseURL || invited.Policy != idPolicyVerifiedEmail {
 		t.Fatalf("the invitation is %+v", invited.idInvitation)
 	}
 	alicePrompts := w.Alice.Prompts
@@ -247,6 +299,9 @@ func TestEnrollByVerifiedEmailRegistersBobWithHisKey(t *testing.T) {
 	}
 	if got := registeredKeyAt(t, ctx, w.holderWorld, out.ID); got != out.DIDKey {
 		t.Fatalf("the registry names key %q for Bob, want his own %q", got, out.DIDKey)
+	}
+	if out.Address != w.Domain+"/bob" || w.addressHolder(t, ctx, out.ID, "bob") != out.ID {
+		t.Fatalf("enroll answered the address %q; the registry names %q as its holder, want Bob %s", out.Address, w.addressHolder(t, ctx, out.ID, "bob"), out.ID)
 	}
 	if w.Alice.Prompts != alicePrompts {
 		t.Fatalf("Alice was asked to sign again after the invitation")
@@ -263,11 +318,101 @@ func TestEnrollByVerifiedEmailRegistersBobWithHisKey(t *testing.T) {
 	}
 
 	again, err := w.enroll(t, ctx, invited.Invitation, out.ID)
-	if err != nil || again.Status != "registered" || again.RequestID != out.RequestID {
+	if err != nil || again.Status != "registered" || again.RequestID != out.RequestID || again.Address != out.Address {
 		t.Fatalf("enroll again: %+v, %v", again, err)
 	}
 	if w.mailed() != 1 || w.Bob.Asked != 1 {
 		t.Fatalf("enrolling again asked the verifier again")
+	}
+	w.at(t, w.AliceHome)
+	shown, err := executeIDInviteShow(ctx, w.Alice.selection(), w.Holder.Origin, invited.InvitationID, w.Stack.TXTResolver())
+	if err != nil || shown.State != "issued" || shown.Address != out.Address {
+		t.Fatalf("Alice sees %+v, %v", shown, err)
+	}
+}
+
+// Only a member of the team that holds issuing invites. Dave is a registered
+// person of the domain and a member of another team: the holder refuses his
+// invitation, and his client refuses before sending once he holds no
+// certificate of the issuing team at all. Once the record gives his team
+// people.issue, he invites and Alice, in the admin team, no longer does.
+func TestOnlyTheIssuingTeamInvites(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Minute)
+	defer cancel()
+	w := newIssuanceWorld(t, ctx)
+	daveHome := canonicalDir(t)
+	w.at(t, daveHome)
+	dave := prepareHeldPerson(t, ctx, w.holderWorld)
+	if _, err := dave.register(ctx, w.Holder.issuePerson(t, dave.Prepared.ID, dave.Prepared.DIDKey)); err != nil {
+		t.Fatalf("Dave registers: %v", err)
+	}
+	if _, err := w.inviteAs(t, ctx, daveHome, dave, "bob", "independent-comparison"); refusalCode(err) != noTeamMembership {
+		t.Fatalf("Dave, in no team, invites: %v", err)
+	}
+	w.Holder.publishOrganisation(t, []string{"admin"}, []string{"people"})
+	w.join(t, ctx, daveHome, dave, "people", "dave")
+	if _, err := w.inviteAs(t, ctx, daveHome, dave, "bob", "independent-comparison"); refusalCode(err) != noTeamMembership {
+		t.Fatalf("Dave, in a team that does not hold issuing, invites: %v", err)
+	}
+	if _, err := w.inviteAs(t, ctx, w.AliceHome, w.Alice, "bob", "independent-comparison"); err != nil {
+		t.Fatalf("Alice, in the admin team, invites: %v", err)
+	}
+
+	w.Holder.publishOrganisation(t, []string{"admin"}, []string{"people", issuePeople})
+	invited, err := w.inviteAs(t, ctx, daveHome, dave, "bob", "independent-comparison")
+	if err != nil || invited.Name != "bob" {
+		t.Fatalf("Dave, in the team that holds issuing, invites: %+v, %v", invited, err)
+	}
+	if _, err := w.inviteAs(t, ctx, w.AliceHome, w.Alice, "bob", "independent-comparison"); refusalCode(err) != noTeamMembership {
+		t.Fatalf("Alice invites after issuing moved to another team: %v", err)
+	}
+}
+
+// A name someone holds is refused when Alice invites, before anything is
+// signed. A name taken between the invitation and the signing refuses the
+// signing, and Bob completes with another free name he asks for.
+func TestANameSomeoneHoldsIsRefusedAndBobChoosesAnother(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Minute)
+	defer cancel()
+	w := newIssuanceWorld(t, ctx)
+	if _, err := w.inviteAs(t, ctx, w.AliceHome, w.Alice, "Bob Smith", "verified-email"); refusalCode(err) != "name_invalid" {
+		t.Fatalf("Alice invites to a name outside the profile: %v", err)
+	}
+	if _, err := w.inviteAs(t, ctx, w.AliceHome, w.Alice, "", "verified-email"); refusalCode(err) != "error" {
+		t.Fatalf("Alice invites without a name: %v", err)
+	}
+	first := w.invite(t, ctx, "verified-email")
+	// A second invitation to the same free name is made before either is used.
+	second := w.invite(t, ctx, "verified-email")
+	out, err := w.enroll(t, ctx, first.Invitation, "")
+	if err != nil || out.Address != w.Domain+"/bob" {
+		t.Fatalf("Bob enrolls: %+v, %v", out, err)
+	}
+	if _, err := w.inviteAs(t, ctx, w.AliceHome, w.Alice, "bob", "verified-email"); refusalCode(err) != "name_taken" {
+		t.Fatalf("Alice invites to the name Bob holds: %v", err)
+	}
+
+	// Carol, on another machine, enrols with the second invitation: the name
+	// was taken since, so nothing is signed until she asks for another.
+	w.BobHome, w.Bob = canonicalDir(t), &bobAtTerminal{Keychain: &memoryKeychain{}, Shown: &strings.Builder{}}
+	if _, err := w.enroll(t, ctx, second.Invitation, ""); refusalCode(err) != "name_taken" {
+		t.Fatalf("Carol enrols to the name Bob holds: %v", err)
+	}
+	w.at(t, w.BobHome)
+	records, err := awconfig.HumanRecords(w.Domain)
+	if err != nil || len(records) != 1 {
+		t.Fatalf("Carol's prepared people: %v, %v", records, err)
+	}
+	carol := records[0].StableID
+	if got := registeredKeyAt(t, ctx, w.holderWorld, carol); got != "" {
+		t.Fatalf("Carol is registered with %q under a name she cannot hold", got)
+	}
+	named, err := w.enrollNamed(t, ctx, second.Invitation, carol, "carol")
+	if err != nil || named.Status != "registered" || named.Address != w.Domain+"/carol" {
+		t.Fatalf("Carol enrols as carol: %+v, %v", named, err)
+	}
+	if w.addressHolder(t, ctx, named.ID, "carol") != named.ID || w.addressHolder(t, ctx, out.ID, "bob") != out.ID {
+		t.Fatalf("the registry does not name Carol and Bob as the holders of their addresses")
 	}
 }
 
@@ -409,7 +554,7 @@ func TestEnrollByComparisonWaitsForTheInvitersApproval(t *testing.T) {
 	}
 
 	out, err := w.enroll(t, ctx, invited.Invitation, pending.ID)
-	if err != nil || out.Status != "registered" || out.RequestID != pending.RequestID {
+	if err != nil || out.Status != "registered" || out.RequestID != pending.RequestID || out.Address != w.Domain+"/bob" {
 		t.Fatalf("Bob enrolls after the approval: %+v, %v", out, err)
 	}
 	if got := registeredKeyAt(t, ctx, w.holderWorld, out.ID); got != out.DIDKey {

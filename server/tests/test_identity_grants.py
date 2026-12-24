@@ -689,8 +689,11 @@ def test_required_grant_scope_admits_conversation_index_read_only():
         required_grant_scope("POST", "/v1/conversations")
     assert getattr(exc_info.value, "status_code", None) == 403
     assert getattr(exc_info.value, "detail", None) == "outside grant scope"
+    # One conversation by ID: the route checks the scope by the item's type
+    # (aweb-aegq.4.11.2). Nothing below it is on the grant surface.
+    assert required_grant_scope("GET", "/v1/conversations/extra") is None
     with pytest.raises(Exception) as nested_exc_info:
-        required_grant_scope("GET", "/v1/conversations/extra")
+        required_grant_scope("GET", "/v1/conversations/extra/more")
     assert getattr(nested_exc_info.value, "status_code", None) == 403
     assert getattr(nested_exc_info.value, "detail", None) == "outside grant scope"
 
@@ -1519,6 +1522,8 @@ def test_route_grant_scope_declarations_are_known_and_reviewable():
         ("GET", "/v1/agents/by-alias/{alias}", GRANT_SCOPE_ANY),
         ("GET", "/v1/agents/by-did/{did}", GRANT_SCOPE_ANY),
         ("GET", "/v1/events/stream", "events.read"),
+        # A person's grant alone: the route refuses an agent's (aweb-person S2).
+        ("GET", "/v1/messages/changes", "mail.read"),
         ("GET", "/v1/workspaces", "coord.read"),
         ("GET", "/v1/workspaces/online", "coord.read"),
         ("GET", "/v1/workspaces/team", "coord.read"),

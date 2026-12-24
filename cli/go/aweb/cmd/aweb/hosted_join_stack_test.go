@@ -32,6 +32,8 @@ type hostedCloud struct {
 	// taken is a name another member of the team has.
 	taken   string
 	accepts int
+	// unsettled is an acceptance the service has not settled yet.
+	unsettled bool
 }
 
 func (c *hostedCloud) serve(w http.ResponseWriter, r *http.Request) {
@@ -78,6 +80,10 @@ func (c *hostedCloud) serve(w http.ResponseWriter, r *http.Request) {
 		json.Unmarshal(body, &accept)
 		if c.taken != "" && accept["name"] == c.taken {
 			reply(409, map[string]any{"code": "name_taken"})
+			return
+		}
+		if c.unsettled {
+			reply(200, map[string]any{"status": "unsettled", "invite_id": "7d3c8a50-0000-4000-8000-000000000001", "retry_after_seconds": 1})
 			return
 		}
 		if accept["subject_id"] != c.person || accept["subject_did_key"] != c.key || accept["identity_scope"] != "global" || accept["name"] != c.name {
@@ -151,8 +157,10 @@ func TestHostedJoinInstallsThroughTheSelectedCustodyItSignedWith(t *testing.T) {
 	root.SetIn(strings.NewReader(token + "\n12345678\n"))
 	root.SetArgs([]string{"team", "join", "--address", cert.Alias + "@example.test", "--name", "taken"})
 	atTerminal(t, nil)
-	if err := root.Execute(); err == nil || !strings.Contains(errOut.String(), "already has somebody called taken") || !strings.Contains(out.String(), "(name_taken)") {
-		t.Fatalf("joining under a taken name: %v\n%s%s", err, out.String(), errOut.String())
+	// The first-run analysis, J31 and J32: said once, with the command, and
+	// no code in the words.
+	if err := root.Execute(); err == nil || out.String() != "You were not let in to "+teamID+".\n"+teamID+" already has a member named taken. Run the same join again with --name and another name in place of that one, and paste the same invitation.\n" || strings.Contains(errOut.String(), "already has") {
+		t.Fatalf("joining under a taken name: %v\nOUT %q\nERR %q", err, out.String(), errOut.String())
 	}
 	// Where the invitation gives the name, another cannot be given.
 	cloud.unnamed, cloud.taken = false, cert.Alias
@@ -161,7 +169,7 @@ func TestHostedJoinInstallsThroughTheSelectedCustodyItSignedWith(t *testing.T) {
 	root = newRootCommand(&out, &errOut)
 	root.SetIn(strings.NewReader(token + "\n12345678\n"))
 	root.SetArgs([]string{"team", "join", "--address", cert.Alias + "@example.test"})
-	if err := root.Execute(); err == nil || !strings.Contains(errOut.String(), "ask who invited you") || strings.Contains(errOut.String(), "--name") {
+	if err := root.Execute(); err == nil || !strings.Contains(out.String(), "Ask the person who invited you for an invitation with another name.") || strings.Contains(out.String()+errOut.String(), "--name") {
 		t.Fatalf("an invitation under a taken name: %v\n%s%s", err, out.String(), errOut.String())
 	}
 	cloud.unnamed, cloud.taken, cloud.accepts = true, "", 0
@@ -169,7 +177,9 @@ func TestHostedJoinInstallsThroughTheSelectedCustodyItSignedWith(t *testing.T) {
 	errOut.Reset()
 	root = newRootCommand(&out, &errOut)
 	root.SetIn(strings.NewReader(token + "\n12345678\n"))
-	root.SetArgs([]string{"team", "join", "--address", cert.Alias + "@example.test", "--json"})
+	// The same join as the refused one, with only the name changed, as J32
+	// says, goes through.
+	root.SetArgs([]string{"team", "join", "--address", cert.Alias + "@example.test", "--name", cert.Alias, "--json"})
 	atTerminal(t, nil)
 	if err := root.Execute(); err != nil {
 		t.Fatalf("the hosted join: %v\n%s%s", err, out.String(), errOut.String())
@@ -188,5 +198,40 @@ func TestHostedJoinInstallsThroughTheSelectedCustodyItSignedWith(t *testing.T) {
 	}
 	if strings.Contains(out.String()+errOut.String(), "aw_inv_hostedJoinStackBearer") {
 		t.Fatal("the invitation's bearer was printed")
+	}
+}
+
+// A join the team has not approved yet says so and how to go on, and exits
+// 1, a step that ran and is not done (the first-run analysis, J30).
+func TestAHostedJoinWaitingForApprovalSaysSo(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Minute)
+	defer cancel()
+	w := newFoundedWorld(t, ctx)
+	selection, _ := selectedFounder(t, w)
+	record, err := awconfig.LoadHumanRecord(selection.Domain, selection.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	teamID := awid.BuildTeamID(w.domain, "admin")
+	cloud := &hostedCloud{t: t, person: selection.ID, key: record.DIDKey, team: teamID, certificateID: "c-1", name: "bob", unnamed: true, unsettled: true}
+	peer := httptest.NewServer(http.HandlerFunc(cloud.serve))
+	defer peer.Close()
+	cloud.origin = peer.URL
+	envelope, _ := json.Marshal(map[string]any{"v": 1, "t": "aw_inv_hostedJoinStackBearer", "a": peer.URL + "/api"})
+	token := "aw_inv_v1_" + base64.RawURLEncoding.EncodeToString(envelope)
+	previous := teamServiceResolver
+	teamServiceResolver = w.stack.TXTResolver()
+	t.Cleanup(func() { teamServiceResolver = previous })
+	noHomeSelected(t)
+
+	var out, errOut bytes.Buffer
+	root := newRootCommand(&out, &errOut)
+	root.SetIn(strings.NewReader(token + "\n12345678\n"))
+	root.SetArgs([]string{"team", "join", "--address", "bob@example.test", "--name", "bob", "--timeout", "3s"})
+	atTerminal(t, nil)
+	err = root.ExecuteContext(ctx)
+	if exit := reportCommandError(root, root.OutOrStdout().(*trackedWriter), err, false); exit != 1 ||
+		out.String() != "Your join to "+teamID+" is waiting for approval. In a minute, run the same command again, with the same invitation.\n" {
+		t.Fatalf("a join waiting for approval: exit %d, %v\n%s%s", exit, err, out.String(), errOut.String())
 	}
 }

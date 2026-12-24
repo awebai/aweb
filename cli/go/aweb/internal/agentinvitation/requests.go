@@ -153,17 +153,25 @@ func BuildInspect(token awid.HostedInvitationToken) (Request, error) {
 // labels in the frozen wire alphabet, trims them and lowercases global names
 // before snapshotting; it is not the service's full input validator.
 func BuildAccept(prepared idexchange.AdmissionSubject, token awid.HostedInvitationToken, label string) (Request, error) {
-	fields, err := subjectFields(prepared)
+	fields, err := acceptFields(prepared, token, label)
 	if err != nil {
 		return Request{}, err
+	}
+	return snapshot(awid.AgentInvitationAccept, fields)
+}
+
+func acceptFields(prepared idexchange.AdmissionSubject, token awid.HostedInvitationToken, label string) (map[string]any, error) {
+	fields, err := subjectFields(prepared)
+	if err != nil {
+		return nil, err
 	}
 	bearer, err := tokenFields(token)
 	if err != nil {
-		return Request{}, err
+		return nil, err
 	}
 	label = strings.TrimSpace(label)
 	if !memberLabel.MatchString(label) {
-		return Request{}, errors.New("select a member alias or name starting with an ASCII letter or digit and containing at most 64 letters, digits, underscores or hyphens")
+		return nil, errors.New("select a member alias or name starting with an ASCII letter or digit and containing at most 64 letters, digits, underscores or hyphens")
 	}
 	fields["token"] = bearer["token"]
 	if subject := prepared.Subject(); subject.ID == subject.DIDKey {
@@ -171,6 +179,26 @@ func BuildAccept(prepared idexchange.AdmissionSubject, token awid.HostedInvitati
 	} else {
 		fields["identity_scope"], fields["name"] = "global", strings.ToLower(label)
 	}
+	return fields, nil
+}
+
+// BuildMachineSeatAccept is BuildAccept for a seat a machine made on its
+// owner's act, accepting the invitation the service gave with that act. The
+// invitation names no subject; statement, the machine's canonical
+// aweb.machine-act-seat/1 text, and its signature fix it to this seat. The
+// seat is the local identity a start makes, never a registered one.
+func BuildMachineSeatAccept(prepared idexchange.AdmissionSubject, token awid.HostedInvitationToken, label, statement, signature string) (Request, error) {
+	if subject := prepared.Subject(); subject.ID != subject.DIDKey {
+		return Request{}, errors.New("a machine states only a local seat it made")
+	}
+	if statement == "" || len(signature) != 86 {
+		return Request{}, errors.New("a machine seat accepts with its machine's signed statement")
+	}
+	fields, err := acceptFields(prepared, token, label)
+	if err != nil {
+		return Request{}, err
+	}
+	fields["machine_statement"], fields["machine_signature"] = statement, signature
 	return snapshot(awid.AgentInvitationAccept, fields)
 }
 

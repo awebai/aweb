@@ -1,3 +1,4 @@
+import { clientCommand } from "./framework-pair.mjs";
 /** Kernel error with a stable machine-readable code (contract §4) and optional provenance. */
 export function oatsError(code, message, provenance) {
   const e = new Error(message);
@@ -217,7 +218,7 @@ LateRefusal.prototype.name = "LateRefusal";
  *  be late has a code of its own. */
 export function afterFirstEffect(e, verb, point) {
   if (!BEFORE_EFFECT_CODES[verb]?.includes(e?.code)) return e;
-  const late = new LateRefusal(`oats ${verb} answered ${e.code} after its first effect (${point}): ${e.message}`);
+  const late = new LateRefusal(`${clientCommand()} ${verb} answered ${e.code} after its first effect (${point}): ${e.message}`);
   const failed = asKernelError(late, "E_LIFECYCLE_FAILED");
   failed.details = { ...e.details, ...failed.details };
   return failed;
@@ -233,7 +234,7 @@ export function herdrSettingRemoved(what) {
 }
 /** A session operation on an instance OATS opened in Herdr. */
 export function herdrInstanceRemoved(name) {
-  return oatsError("E_HERDR_REMOVED", `${HERDR_REMOVED} ${name} was opened in Herdr. Retire it (\`oats retire ${name}\`) and spawn a new instance; it opens in tmux.`);
+  return oatsError("E_HERDR_REMOVED", `${HERDR_REMOVED} ${name} was opened in Herdr. Retire it (\`${clientCommand()} retire ${name}\`) and spawn a new instance; it opens in tmux.`);
 }
 /** Retiring an instance OATS opened in Herdr while processes still work in its home. */
 export function herdrInstanceBusy(name, pids) {

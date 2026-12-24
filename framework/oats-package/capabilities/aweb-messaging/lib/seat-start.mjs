@@ -22,6 +22,7 @@ import { fileURLToPath } from "node:url";
 import { UnsafeArtifacts, ensureArtifactDir, writeDurable } from "./artifacts.mjs";
 import { SEAT_HOME, artifactRefs, initialReceipt, receiptFits, withStep } from "./receipt.mjs";
 import { readHostSettings } from "./settings.mjs";
+import { isStreamBridge } from "./stream-bridge.mjs";
 
 // aweb's Claude Code plugin (packages/channel-standing), built into this capability, and so in every
 // home that has it. Claude names a plugin loaded from a directory `@inline`.
@@ -463,14 +464,19 @@ export function startSeat({ env, run, publish, now = () => performance.now(), sl
       const invitation = s.hosted_invitation_file;
       const late = outOfTime("before its invitation", NATIVE_TIMEOUT_MS + ACCEPT_TIMEOUT_MS, ISSUED_PARTIAL);
       if (late) return late;
-      const minted = native("the invitation", ["team", "invite-agent", "--service", binding.team.api_base, "--team", binding.team.id, "--request", q, "--response", approved.result.path, "--out", invitation, "--human", binding.person, "--human-domain", binding.issuer.domain, "--json"]);
+      // On an owner's act nobody is signed in to mint: the service gave the invitation with the act,
+      // and the client, proving the act again, writes that one. The machine then states the seat at the accept.
+      const act = s.owner_act_file;
+      const minted = act !== undefined
+        ? native("the invitation", ["team", "invite-agent", "--service", binding.team.api_base, "--team", binding.team.id, "--out", invitation, "--owner-act", act, "--json"])
+        : native("the invitation", ["team", "invite-agent", "--service", binding.team.api_base, "--team", binding.team.id, "--request", q, "--response", approved.result.path, "--out", invitation, "--human", binding.person, "--human-domain", binding.issuer.domain, "--json"]);
       if (!minted.ok) return refuse(minted.code, `${minted.message}: admit was not started. ${ISSUED_PARTIAL}`);
       // admit, as the seat's accept of that invitation from its own home, to the bound team at the
       // bound service, under the instance's name. A pending accept runs again with the same intent.
       const acceptArgs = { team: binding.team.name, namespace: binding.team.namespace, name: alias, api_base: binding.team.api_base, invitation_file: invitation };
       admitted = effect("admit", {
         operation: "accept", seat, args: acceptArgs, withMembership: true, limitMs: ACCEPT_TIMEOUT_MS, replays: true, read: acceptedSeat(binding, seat),
-        argv: (f) => ["--identity-home", seatHome, "id", "team", "accept-invitation", "--team", acceptArgs.team, "--namespace", acceptArgs.namespace, "--name", acceptArgs.name, "--service", acceptArgs.api_base, "--invitation-file", invitation, "--expected-binding-file", f, "--json"],
+        argv: (f) => ["--identity-home", seatHome, "id", "team", "accept-invitation", "--team", acceptArgs.team, "--namespace", acceptArgs.namespace, "--name", acceptArgs.name, "--service", acceptArgs.api_base, "--invitation-file", invitation, "--expected-binding-file", f, ...(act !== undefined ? ["--owner-act", act] : []), "--json"],
       });
     } else if (handoff || founder || keyHolder) {
       // admit, by the key's holder elsewhere: the request is the admit effect's input, handed off
@@ -547,6 +553,10 @@ export function startSeat({ env, run, publish, now = () => performance.now(), sl
     const agentEnv = { AWEB_STANDING_CLIENT: s.client_path, AWEB_STANDING_IDENTITY_HOME: seatHome };
     // Claude's channel holds the seat's own stream, so the broker has nothing to register: two
     // would deliver each message twice. (AWEB_DELIVERY: never another program's session setting.)
+    // Where the launch runs the stream bridge in place of Claude (bin/claude-stream.mjs, as a launch
+    // configuration's executable), the bridge holds that stream: Claude gets no channel, so the
+    // launcher waits for no development-channel prompt.
+    if (channel && isStreamBridge(env.OATS_HARNESS_EXECUTABLE)) return { ok: true, env: { ...agentEnv, AWEB_DELIVERY: "stream" } };
     if (channel) return { ok: true, env: { ...agentEnv, AWEB_DELIVERY: "channel" }, launch: CHANNEL_LAUNCH };
 
     // wake: W names the instance home, the seat as its primary and receiving identity, and the

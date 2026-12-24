@@ -159,6 +159,9 @@ type Broker struct {
 	registrationFaults []RegistrationFault
 	// keyHolder is the key holder's last report, nil until it reports.
 	keyHolder *KeyHolderStatus
+	// machineActs is the machine act loop's last report, nil until it
+	// reports.
+	machineActs *MachineActsStatus
 
 	ctx context.Context
 }
@@ -967,6 +970,11 @@ func (b *Broker) Status() Status {
 		copied.Teams = append([]KeyHolderTeam{}, b.keyHolder.Teams...)
 		holder = &copied
 	}
+	var acts *MachineActsStatus
+	if b.machineActs != nil {
+		copied := *b.machineActs
+		acts = &copied
+	}
 	b.mu.Unlock()
 
 	enrichInstancesWithStreamStatus(instances, streams)
@@ -986,6 +994,7 @@ func (b *Broker) Status() Status {
 
 		RegistrationFaults: faults,
 		KeyHolder:          holder,
+		MachineActs:        acts,
 	}
 }
 
@@ -995,6 +1004,15 @@ func (b *Broker) SetKeyHolder(state KeyHolderStatus) {
 	state.Teams = append([]KeyHolderTeam{}, state.Teams...)
 	b.mu.Lock()
 	b.keyHolder = &state
+	b.mu.Unlock()
+	b.writeStatus()
+}
+
+// SetMachineActs records the machine act loop's state and writes it into
+// status.json, as SetKeyHolder does the key holder's.
+func (b *Broker) SetMachineActs(state MachineActsStatus) {
+	b.mu.Lock()
+	b.machineActs = &state
 	b.mu.Unlock()
 	b.writeStatus()
 }

@@ -18,8 +18,13 @@ import (
 // The source never discovers a replacement service, registry or credential.
 //
 // For a person (sign set), the certificate's member key signs the fetch
-// through the person's command-scoped signing session, and the evidence is
-// kept for that command only: a person has no home to keep it in.
+// through the person's command-scoped signing session. The evidence is kept
+// with the person's membership (keep), so that the person's next command
+// within the statement's life asks the registry nothing: three requests less
+// in every command of a person. Keeping it is best effort: a statement that
+// could not be kept is still this process's, and a process that opens a
+// client for each act (mail sync) hands it from one client's source to the
+// next (held, start).
 type teamStandingSource struct {
 	mu       sync.Mutex
 	home     standinghome.Home
@@ -28,6 +33,7 @@ type teamStandingSource struct {
 	identity awid.IDStatementSource
 	registry *awid.RegistryClient
 	sign     awid.InteractiveSigner
+	keep     func(*awid.CachedMemberStanding) error
 }
 
 func (s *teamStandingSource) Statements(ctx context.Context) ([]json.RawMessage, error) {
@@ -89,6 +95,8 @@ func (s *teamStandingSource) Statements(ctx context.Context) ([]json.RawMessage,
 			if err := standinghome.StoreMemberStanding(s.home, s.signed, evidence); err != nil && !errors.Is(err, awconfig.ErrLockUnavailable) {
 				return nil, err
 			}
+		} else if s.keep != nil {
+			_ = s.keep(evidence)
 		}
 		s.cached = evidence
 	}
@@ -106,6 +114,22 @@ func (s *teamStandingSource) Statements(ctx context.Context) ([]json.RawMessage,
 		}
 	}
 	return statements, nil
+}
+
+// held is the statement this source last verified, nil after Renew.
+func (s *teamStandingSource) held() *awid.CachedMemberStanding {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.cached
+}
+
+// start gives the source a statement another source of the same process
+// verified. Statements checks it against this source's own credential and
+// registry before use, and fetches when it does not serve.
+func (s *teamStandingSource) start(cached *awid.CachedMemberStanding) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.cached = cached
 }
 
 func (s *teamStandingSource) Renew() {

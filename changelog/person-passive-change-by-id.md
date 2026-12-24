@@ -1,1 +1,0 @@
-- The passive mail-change stream now gives a person a hint for mail sent to them by alias or stable ID, which stores no recipient actor: an agent's mail to its person, and the agent's signed resolve and reopen, which every agent sends to the person's ID. Before, the person's stream never heard them, and a program following it saw an agent's resolve only at its next full read.

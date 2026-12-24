@@ -1,1 +1,0 @@
-- The aweb release now links its install page at the release's own tag (`https://github.com/awebai/aweb/blob/aweb-vX.Y.Z/docs/native-aweb-install.md`), instead of naming a path that is not on the default branch (aweb-aehm).

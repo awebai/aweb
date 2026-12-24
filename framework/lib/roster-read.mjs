@@ -15,6 +15,7 @@ import { lastObservedCommit, parseRepoRef, peekAtCommit } from "./remote.mjs";
 import { readSessionViewer } from "./session-viewer.mjs";
 import { teamModel } from "./teams.mjs";
 import { loadLocal, memberRowByKey } from "./workspace.mjs";
+import { clientCommand } from "./framework-pair.mjs";
 
 /** `oats status --json`: → `{ exit, answer, stderr }` (lib/read-call.mjs). `ctx.team`: `--team` was given. */
 export function statusAnswer(ctx) {
@@ -35,10 +36,17 @@ export function legacyLayoutProblems(root, { records } = {}) {
 }
 
 async function statusFacts(call, { dir, team = false }) {
-  if (team) refuse("E_BAD_ARGS", "status --team was removed with the classic team scope: `oats status` in the deployment lists every instance, and `oats workspace status` shows the members");
+  if (team) refuse("E_BAD_ARGS", `status --team was removed with the classic team scope: \`${clientCommand()} status\` in the deployment lists every instance, and \`oats workspace status\` shows the members`);
   let root;
   try { root = ensureRoot(dir); }
-  catch (e) { if (e?.code === "E_NO_DEPLOYMENT") refuse("E_NO_DEPLOYMENT", e.message, e.details ?? e.provenance); throw e; }
+  catch (e) {
+    // An organisation with no agent yet has an empty roster, not a missing one (the first-run
+    // analysis, T4c): its agents root is created by its first spawn.
+    const said = e?.details ?? e?.provenance;
+    if (e?.code === "E_NO_DEPLOYMENT" && said?.organisation) return { root: join(said.deployment, "agents"), agents: [], ws: undefined, problems: [] };
+    if (e?.code === "E_NO_DEPLOYMENT") refuse("E_NO_DEPLOYMENT", e.message, e.details ?? e.provenance);
+    throw e;
+  }
   // Each home's instance.json, as the listing read it: parsed once for the whole read.
   const records = new Map();
   // (`reportOutsideOats`: a provider home OATS stopped whose harness runs says so on its row; the
