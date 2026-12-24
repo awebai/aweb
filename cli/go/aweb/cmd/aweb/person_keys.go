@@ -23,20 +23,11 @@ import (
 	"time"
 
 	"github.com/awebai/aw/aweb/awid"
+	"github.com/awebai/aw/aweb/internal/standinghome"
 )
 
-const (
-	// personKeyCounters is how many counters the search for a key's ID tries.
-	personKeyCounters = 1024
-	// personKeyRenewal is how long before its expiry a person's assertion is
-	// signed again for the same key, as an agent's is
-	// (standinghome.PrepareRenewal).
-	personKeyRenewal = 14 * 24 * time.Hour
-	// personKeyClockBudget is how long a new key waits for the clock to pass
-	// the current key's second: the registry's current key is the latest by
-	// its creation time (standinghome's rotationClockBudget).
-	personKeyClockBudget = 3 * time.Second
-)
+// personKeyCounters is how many counters the search for a key's ID tries.
+const personKeyCounters = 1024
 
 // personKeys are the encryption keys derived in one command, by counter.
 type personKeys struct {
@@ -98,15 +89,6 @@ func (c *messaging) readWithPersonKeys(stableID, did string) {
 	})
 }
 
-// personRegistry is the person's own registry, where their key is published.
-func (c *messaging) personRegistry() (*awid.RegistryClient, error) {
-	registry := awid.NewAWIDRegistryClient(nil, nil)
-	if err := registry.Resolver.TrustRegistryOrigin(c.Service.IdentityRegistry); err != nil {
-		return nil, err
-	}
-	return registry, nil
-}
-
 // publishedPersonKey is the assertion that the person's registry holds as
 // current, nil when none is published, with its key and counter. A key that
 // this signing key does not give is refused: person_key_unknown.
@@ -123,10 +105,10 @@ func (c *messaging) publishedPersonKey(ctx context.Context, registry *awid.Regis
 	if published == nil {
 		return nil, nil, 0, nil
 	}
-	// As of just before its expiry, so that an expired key is renewed.
-	at := time.Now().UTC()
-	if expiry, err := time.Parse(time.RFC3339Nano, published.ExpiresAt); err == nil && !expiry.After(at) {
-		at = expiry.Add(-time.Nanosecond)
+	// As a home's renewal verifies it: an expired key of this person is renewed.
+	_, at, err := standinghome.RenewalDue(published, time.Now().UTC())
+	if err != nil {
+		return nil, nil, 0, fmt.Errorf("the encryption key published for %s has no readable expiry: %w", stableID, err)
 	}
 	if err := awid.VerifyEncryptionKeyAssertion(published, did, stableID, at); err != nil {
 		return nil, nil, 0, fmt.Errorf("the encryption key published for %s does not verify: %w", stableID, err)
@@ -163,17 +145,17 @@ func (c *messaging) signPersonKey(counter uint32, custody, previous string, now 
 	return assertion, key, nil
 }
 
-// publishPersonKey publishes assertion at the person's registry, unless it
-// is already there, and at the team's service, and makes it the key that the
-// client encrypts its own copy to.
+// publishPersonKey publishes assertion at the person's registry, unless the
+// read of this command found it there (atRegistry), and at the team's
+// service, and makes it the key that the client encrypts its own copy to.
 func (c *messaging) publishPersonKey(ctx context.Context, registry *awid.RegistryClient, assertion *awid.EncryptionKeyAssertion, key *ecdh.PrivateKey, atRegistry bool) error {
 	if !atRegistry {
-		if err := registry.PublishEncryptionKey(ctx, c.Service.IdentityRegistry, c.personKeys.stableID, assertion); err != nil {
-			return fmt.Errorf("publish the encryption key at the registry: %w", err)
+		if err := c.publishEncryptionKeyAtRegistry(ctx, registry, c.personKeys.stableID, assertion); err != nil {
+			return err
 		}
 	}
-	if _, err := c.Client.Client.PublishMyEncryptionKey(ctx, assertion); err != nil {
-		return fmt.Errorf("publish the encryption key at the team's service: %w", err)
+	if err := c.publishEncryptionKeyAtService(ctx, assertion); err != nil {
+		return err
 	}
 	c.Client.Client.SetE2EEKey(assertion, key)
 	c.personKeys.ready = true
@@ -182,12 +164,13 @@ func (c *messaging) publishPersonKey(ctx context.Context, registry *awid.Registr
 
 // preparePersonKey makes the person's current key ready for an encrypted
 // send: the first key, published with custody self, when none is published;
-// the published one otherwise, signed again when it expires soon.
+// the published one otherwise, signed again when a home's would be
+// (standinghome.RenewalDue).
 func (c *messaging) preparePersonKey(ctx context.Context) error {
 	if c.personKeys.ready {
 		return nil
 	}
-	registry, err := c.personRegistry()
+	registry, err := c.identityRegistry()
 	if err != nil {
 		return err
 	}
@@ -203,7 +186,9 @@ func (c *messaging) preparePersonKey(ctx context.Context) error {
 		}
 		return c.publishPersonKey(ctx, registry, assertion, key, false)
 	}
-	if expiry, err := time.Parse(time.RFC3339Nano, published.ExpiresAt); err == nil && expiry.After(now.Add(personKeyRenewal)) {
+	if due, _, err := standinghome.RenewalDue(published, now); err != nil {
+		return err
+	} else if !due {
 		return c.publishPersonKey(ctx, registry, published, key, true)
 	}
 	previous := ""
@@ -219,7 +204,8 @@ func (c *messaging) preparePersonKey(ctx context.Context) error {
 
 // nextPersonKey makes the person's next key current, with custody: the key
 // after the published one, or the first. Its creation time is later than the
-// published key's, which the clock is waited for.
+// published key's, as a home's rotation is (standinghome.RotationTime): the
+// registry's current key is the latest by its creation time.
 func (c *messaging) nextPersonKey(ctx context.Context, registry *awid.RegistryClient, published *awid.EncryptionKeyAssertion, counter uint32, custody string) (*awid.EncryptionKeyAssertion, *ecdh.PrivateKey, error) {
 	next, previous, now := uint32(0), "", time.Now().UTC()
 	if published != nil {
@@ -231,17 +217,8 @@ func (c *messaging) nextPersonKey(ctx context.Context, registry *awid.RegistryCl
 		if err != nil {
 			return nil, nil, err
 		}
-		if wait := created.Add(time.Second).Sub(now); wait > personKeyClockBudget {
-			return nil, nil, fmt.Errorf("the published encryption key was created at %s, after this machine's clock; nothing was published", published.CreatedAt)
-		} else if wait > 0 {
-			timer := time.NewTimer(wait)
-			select {
-			case <-ctx.Done():
-				timer.Stop()
-				return nil, nil, ctx.Err()
-			case <-timer.C:
-			}
-			now = time.Now().UTC()
+		if now, err = standinghome.RotationTime(ctx, created, time.Now); err != nil {
+			return nil, nil, err
 		}
 	}
 	assertion, key, err := c.signPersonKey(next, custody, previous, now)
@@ -275,7 +252,7 @@ func (c *messaging) sharePersonEncryptionKey(ctx context.Context, serviceKey []b
 	if len(serviceKey) != 32 {
 		return sharedPersonKey{}, usage("the service's key is %d bytes, not an X25519 key's 32", len(serviceKey))
 	}
-	registry, err := c.personRegistry()
+	registry, err := c.identityRegistry()
 	if err != nil {
 		return sharedPersonKey{}, err
 	}
@@ -304,7 +281,7 @@ func (c *messaging) reclaimPersonEncryptionKey(ctx context.Context) (*awid.Encry
 	if c.person == nil {
 		return nil, errors.New("only a person takes their encryption key back from a service")
 	}
-	registry, err := c.personRegistry()
+	registry, err := c.identityRegistry()
 	if err != nil {
 		return nil, err
 	}

@@ -228,22 +228,49 @@ func (c *messaging) publishEncryptionKey(ctx context.Context, assertion *awid.En
 	if stableID := strings.TrimSpace(c.StableID()); stableID == "" {
 		skipped = append(skipped, "awid: local identity has no did:aw")
 	} else {
-		registry := awid.NewAWIDRegistryClient(nil, nil)
-		if err := registry.Resolver.TrustRegistryOrigin(c.Service.IdentityRegistry); err != nil {
+		registry, err := c.identityRegistry()
+		if err != nil {
 			return nil, nil, false, err
 		}
 		if ifNeeded && c.registryHasCurrentEncryptionKey(ctx, registry, stableID, assertion.EncryptionKeyID) {
 			registryCurrent = true
-		} else if err := registry.PublishEncryptionKey(ctx, c.Service.IdentityRegistry, stableID, assertion); err != nil {
-			return nil, nil, false, fmt.Errorf("publish encryption key to awid: %w", err)
+		} else if err := c.publishEncryptionKeyAtRegistry(ctx, registry, stableID, assertion); err != nil {
+			return nil, nil, false, err
 		} else {
 			published = append(published, "awid:"+c.Service.IdentityRegistry)
 		}
 	}
-	if _, err := c.Client.Client.PublishMyEncryptionKey(ctx, assertion); err != nil {
-		return nil, nil, false, fmt.Errorf("publish encryption key to aweb service: %w", err)
+	if err := c.publishEncryptionKeyAtService(ctx, assertion); err != nil {
+		return nil, nil, false, err
 	}
 	return append(published, "aweb-service"), skipped, registryCurrent, nil
+}
+
+// identityRegistry is the registry of the identity this client acts as,
+// where its encryption key is published and read.
+func (c *messaging) identityRegistry() (*awid.RegistryClient, error) {
+	registry := awid.NewAWIDRegistryClient(nil, nil)
+	if err := registry.Resolver.TrustRegistryOrigin(c.Service.IdentityRegistry); err != nil {
+		return nil, err
+	}
+	return registry, nil
+}
+
+// The two places an encryption key is published at: the identity's registry,
+// for stableID, and the home's service. An agent's key and a person's go the
+// same way.
+func (c *messaging) publishEncryptionKeyAtRegistry(ctx context.Context, registry *awid.RegistryClient, stableID string, assertion *awid.EncryptionKeyAssertion) error {
+	if err := registry.PublishEncryptionKey(ctx, c.Service.IdentityRegistry, stableID, assertion); err != nil {
+		return fmt.Errorf("publish encryption key to awid: %w", err)
+	}
+	return nil
+}
+
+func (c *messaging) publishEncryptionKeyAtService(ctx context.Context, assertion *awid.EncryptionKeyAssertion) error {
+	if _, err := c.Client.Client.PublishMyEncryptionKey(ctx, assertion); err != nil {
+		return fmt.Errorf("publish encryption key to aweb service: %w", err)
+	}
+	return nil
 }
 
 // renewEncryptionKey is aw's renewIdentityEncryptionAssertionWithBackoff
