@@ -1521,6 +1521,90 @@ app's tests both read.
   white space at both ends taken off, is `false` in any letter case (`false`, `False`,
   `" false "`). Any other value, also `done` with no value, is done.
 
+### A thread's card
+
+`aweb thread card --conversation-id <id>` says what a thread of the caller's own is about,
+and what is owed in it now. It counts by one rule, in one place (`owedIn`,
+`cli/go/aweb/cmd/aweb/thread_card.go`): **a thread is open exactly while something is owed
+in it.** Owed is
+
+1. an open question to the person;
+2. the thread's Task, while it is in progress; or, where no Task is read, each open point of
+   the thread;
+3. an agent that was started for the thread, while it runs;
+4. a thread under this one, while it is open.
+
+It only reads. It sends nothing, marks no mail read, and refuses nothing for what it finds. A
+thread's state is still that of its last resolve or reopen ("The state of a thread"), and what
+a resolve is refused for is above: the card changes neither. `aweb --help` does not list it.
+
+`--json` gives one object:
+
+```json
+{
+  "conversation_id": "<this thread>",
+  "title": "Fix the count",
+  "resolved": false,
+  "parent_conversation_id": null,
+  "task": {"item": "acme-12", "read": "read", "name": "The count of open threads is right",
+           "state": "in_progress", "waits_for_person": false, "reason": null},
+  "question": {"message_id": "<the question's mail>", "text": "Which count?", "choices": ["Mine", "All"]},
+  "open_points": ["The app's part"],
+  "agents": [{"name": "builder-count", "state": "working", "runs": true}],
+  "threads": [{"conversation_id": "<a thread under it>", "title": "The app's part", "resolved": true}],
+  "owed": [
+    {"kind": "question", "id": "<the question's mail>"},
+    {"kind": "task", "id": "acme-12", "name": "The count of open threads is right"},
+    {"kind": "agent", "id": "builder-count"}
+  ],
+  "dropped_or_moved": null,
+  "cannot_tell": []
+}
+```
+
+- **`title`** is the thread's newest counted `title: ` line, of its agent or the person's
+  rename, cut at 60 characters; with none, the subject of its first mail. A thread in
+  `threads` has the title that `mail threads` gives it.
+- **`parent_conversation_id`** is that of the thread state, with its `parent_check` when it
+  has one ("Parent threads").
+- **`task`** is `null` when the thread names no Task ("Questions in a thread", the task line).
+  `read` says what came of asking the organisation's Task reader
+  ([The Task reader](task-reader.md)): `read`; `no_reader`, the organisation names none;
+  `not_found`, the Task system has no such item; or `failed`. Only with `read` are `name` and
+  `state` there.
+- **`open_points`** are the points that are not done of the list that the app's pin shows
+  ("Which list holds the thread's points"). They are owed when the thread names no Task, and
+  with `no_reader` and `not_found`. Beside a Task that was read, or whose read failed, they
+  are only shown.
+- **`agents`** are those that the framework's `status` of this agent's organisation folder, on
+  this machine, ties to the thread ("An agent tied to a thread"), but not the caller itself.
+  An agent runs when its `liveState` is `working` or `idle`.
+- **`threads`** are the threads under this one that the caller is in, open or resolved. A
+  thread under it between two others is not seen. They are found by the walk of a resolve
+  (`open_children`, above), in at most 20 pages of 100. It does not stop at the first thread
+  whose last mail is older than this thread's first one: `mail send --conversation-id <id>
+  --parent <this thread>` with no body puts such a thread under this one, and a quiet line
+  does not move its last mail ("Thread lines"). So the walk goes through the list to its end,
+  and reads an older thread only when it has a line since this thread's first mail. A card
+  takes longer with the number of the caller's threads, and with the activity since this one
+  began.
+- **`owed`** is in the order of the rule. `id` is the question's mail, the Task's item, the
+  agent's name or the thread's conversation; a point has only its `name`.
+- **`dropped_or_moved`** is the newest `dropped: ` or `moved: ` line of the thread's agent that
+  a resolve would look at, `{"line": "dropped", "value": ..., "message_id": ..., "holds": ...}`,
+  or `null`. `holds` is `false` when the person wrote after it, which makes the line stale. It
+  changes nothing in `owed`.
+- **`cannot_tell`** has an entry, `{"kind": ..., "why": ...}`, for what could not be read: the
+  question's state, the Task, whether an agent runs, or the threads under this one. For these
+  it counts each thread that could not be read, whose parent line could not be checked now
+  (`parent_check` is `unavailable`), or that is under this one with a state that could not be
+  told whole; and it says when the list was longer than the walk. A thread with nothing in `owed` and something in `cannot_tell` is not one in which
+  nothing is owed: a program must not take it as closed.
+
+The exit is 0 also when something could not be told. Only a thread that cannot be read is an
+error. For an identity with no record of an organisation folder (`instance.json` beside its
+seat), the Task of the thread and its agents cannot be told.
+
 ### Thread lines
 
 A thread line states one fact of a thread: its parent, its work state, its

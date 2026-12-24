@@ -45,7 +45,9 @@ type threadState struct {
 	threadParentCheck
 	// Unknown says why the thread's state cannot be told now: what is above
 	// is only as far as it could be read.
-	Unknown     string `json:"unknown,omitempty"`
+	Unknown string `json:"unknown,omitempty"`
+	// unread: the thread's mail could not be read at all (readThreads).
+	unread      bool
 	parties     [2]string
 	parentLines map[string]verifiedParentLine
 }
@@ -389,7 +391,7 @@ func readThreads(ctx context.Context, c messaging, page *awid.ConversationsRespo
 				return mailThreadsAnswer{}, ctx.Err()
 			}
 			if err != nil {
-				item.Thread.Unknown = err.Error()
+				item.Thread.Unknown, item.Thread.unread = err.Error(), true
 			} else {
 				item.Thread = state
 				knownParents[conversation.ConversationID] = state.ParentConversationID

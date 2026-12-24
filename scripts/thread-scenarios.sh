@@ -119,8 +119,8 @@ elif [[ -n $DIR || -n $SOUL || -n $LAUNCH_CONFIG ]]; then
   refuse "--dir, --soul and --launch-config are for --with-lifecycle"
 fi
 if [[ -n $ONLY ]]; then
-  [[ $ONLY =~ ^([1-9]|1[0-2])$ ]] || refuse "--only takes a scenario number, 1 to 12"
-  if ((ONLY >= 11 && !LIFECYCLE)); then refuse "scenarios 11 and 12 run only with --with-lifecycle"; fi
+  [[ $ONLY =~ ^([1-9]|1[0-2]|14)$ ]] || refuse "--only takes a scenario number, 1 to 12 or 14"
+  if ((ONLY >= 11 && ONLY <= 12 && !LIFECYCLE)); then refuse "scenarios 11 and 12 run only with --with-lifecycle"; fi
 fi
 command -v python3 >/dev/null || refuse "python3 is needed to read the client's JSON"
 command -v timeout >/dev/null || refuse "timeout (coreutils) is needed"
@@ -1364,6 +1364,51 @@ scenario_13() {
   covered "one time: a mail that the agent read and did not take before a stop is given again; a mail it took is not" "$BRIDGE_TEST, 'one time: a mail that Claude read and did not take before a stop is given again; a mail it took is not'"
 }
 
+# --- 14. The card of a thread ---------------------------------------------------------------------
+
+# card_of <conversation>: CARD is the file of A's `thread card --json`.
+CARD=''
+card_of() {
+  as_a thread card --conversation-id "$1" --json
+  CARD=$(keep "card-$RANDOM.json")
+}
+
+scenario_14() {
+  begin 14 "The card of a thread, and what is owed in it"
+  local s="scratch $RUN 14 card" c n0 list
+  open_thread "$B_NAME" "$s" "$(body "14, a thread with a card")"
+  c=$CONV
+  ran "open the thread" "$c"
+  is_uuid "$c" || return
+  card_of "$c"
+  ran "thread card" "$c"
+  eq "the card's thread" "$c" "$(q get "$CARD" conversation_id)" "$c"
+  eq "the card's title" "$s" "$(q get "$CARD" title)" "$c"
+  eq "nothing is owed in a thread with no question, Task, point, agent or child" "[]" "$(q get "$CARD" owed)" "$c"
+  eq "nothing that the card cannot tell" "[]" "$(q get "$CARD" cannot_tell)" "$c"
+
+  list=$'points: One to go\n<items boxes>\n<item>One</item>\n<item done>Two</item>\n</items>'
+  send_in "$c" "$list"
+  ran "send a list of points" "$c"
+  show_json A "$c"
+  n0=$(q msgcount "$SHOW")
+  card_of "$c"
+  eq "the open point is owed" '[{"kind": "point", "name": "One"}]' "$(q get "$CARD" owed)" "$c"
+  as_a thread card --conversation-id "$c"
+  ok "the card's text says what is owed" "$(grep -qF -- '- the point One' <<<"$OUT" && echo 1 || echo 0)" "the client: $(words)" "$c"
+  show_json A "$c"
+  eq "the card sends nothing" "$n0" "$(q msgcount "$SHOW")" "$c"
+
+  # A's organisation may name a Task reader or none, and no reader knows the
+  # item: so only the item is checked here. TestReadCardTask has the rest.
+  send_in "$c" "$(body "14, the thread has a Task")" --task "scratch-$RUN"
+  ran "name the thread's Task" "$c"
+  card_of "$c"
+  eq "the card's Task" "scratch-$RUN" "$(q get "$CARD" task.item)" "$c"
+  eq "the Task was not read as an item" "" "$(q get "$CARD" task.state)" "$c"
+  covered "an open question, a Task in progress, an agent that runs and an open child are owed, and at their end nothing is" "cli/go/aweb/cmd/aweb/thread_card_test.go, TestThreadCardOnTheService"
+}
+
 # --- The run ---------------------------------------------------------------------------------------
 
 if want 1; then scenario_1; fi
@@ -1377,6 +1422,7 @@ if want 8; then scenario_8; fi
 if want 9; then scenario_9; fi
 if want 10; then scenario_10; fi
 if want 13; then scenario_13; fi
+if want 14; then scenario_14; fi
 if ((LIFECYCLE)); then
   if want 11; then scenario_11; fi
   if want 12; then scenario_12; fi

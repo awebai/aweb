@@ -20,7 +20,7 @@ teams:
 `), {
     valid: true, problems: [],
     definition: {
-      organization: "acme.com", everyAgentAnswersToAPerson: true, repositories: [], packages: [], defaultCapabilities: [], sessionReader: null,
+      organization: "acme.com", everyAgentAnswersToAPerson: true, repositories: [], packages: [], defaultCapabilities: [], sessionReader: null, taskReader: null,
       teams: [{ name: "admin", teamId: "admin:acme.com", repositories: [], souls: [], machines: [], permanentAgents: [], automations: [], operations: [], warmCoordinator: null }],
     },
   });
@@ -123,25 +123,25 @@ for (const [name, text, pointer] of [
   ["an operation in two teams", "organization: acme.com\nteams:\n  admin: { operations: [teams.rotate] }\n  b: { operations: [teams.create, teams.rotate] }\n", "/teams/b/operations/1"],
 ]) test(`${name} is refused at its place`, () => assert.deepEqual(at(text), [pointer]));
 
-test("the session reader is one command of 1 to 8 plain words", () => {
-  const read = (memory) => parse(`organization: acme.com\nmemory: ${memory}\nteams: { admin: {} }\n`);
-  for (const [memory, reader] of [["{ reader: [sessions-of, the-log] }", ["sessions-of", "the-log"]], ["{ reader: [/opt/log/bin/read, --as=agent@acme.com, a:b, 5%] }", ["/opt/log/bin/read", "--as=agent@acme.com", "a:b", "5%"]],
+for (const [key, field] of [["memory", "sessionReader"], ["tasks", "taskReader"]]) test(`the reader of ${key} is one command of 1 to 8 plain words`, () => {
+  const read = (value) => parse(`organization: acme.com\n${key}: ${value}\nteams: { admin: {} }\n`);
+  for (const [value, reader] of [["{ reader: [sessions-of, the-log] }", ["sessions-of", "the-log"]], ["{ reader: [/opt/log/bin/read, --as=agent@acme.com, a:b, 5%] }", ["/opt/log/bin/read", "--as=agent@acme.com", "a:b", "5%"]],
     [`{ reader: [${Array(8).fill("w").join(", ")}] }`, Array(8).fill("w")]]) {
-    const { valid, problems, definition } = read(memory);
-    assert.deepEqual([valid, problems, definition?.sessionReader], [true, [], reader], memory);
+    const { valid, problems, definition } = read(value);
+    assert.deepEqual([valid, problems, definition?.[field]], [true, [], reader], value);
   }
-  for (const [memory, pointer, message] of [
-    ["{}", "/memory", /memory names no reader/], ["[sessions-of]", "/memory", /./], ["{ reader: [r], store: s }", "/memory/store", /store is not a field here/],
-    ["{ reader: sessions-of the-log }", "/memory/reader", /./], ["{ reader: [] }", "/memory/reader", /1 to 8 words/], [`{ reader: [${Array(9).fill("w").join(", ")}] }`, "/memory/reader", /1 to 8 words/],
-    ["{ reader: [sessions-of, 7] }", "/memory/reader/1", /plain word/], ['{ reader: [sessions-of, "the log"] }', "/memory/reader/1", /plain word/], ['{ reader: [sessions-of, "$(id)"] }', "/memory/reader/1", /plain word/],
-    ['{ reader: ["a;b"] }', "/memory/reader/0", /plain word/], ['{ reader: [""] }', "/memory/reader/0", /plain word/],
-    ["{ reader: [--help] }", "/memory/reader/0", /not a command/], ["{ reader: [bin/read] }", "/memory/reader/0", /not a command/], ["{ reader: [./read] }", "/memory/reader/0", /not a command/],
+  for (const [value, pointer, message] of [
+    ["{}", "", /names no reader/], ["[sessions-of]", "", /./], ["{ reader: [r], store: s }", "/store", /store is not a field here/],
+    ["{ reader: sessions-of the-log }", "/reader", /./], ["{ reader: [] }", "/reader", /1 to 8 words/], [`{ reader: [${Array(9).fill("w").join(", ")}] }`, "/reader", /1 to 8 words/],
+    ["{ reader: [sessions-of, 7] }", "/reader/1", /plain word/], ['{ reader: [sessions-of, "the log"] }', "/reader/1", /plain word/], ['{ reader: [sessions-of, "$(id)"] }', "/reader/1", /plain word/],
+    ['{ reader: ["a;b"] }', "/reader/0", /plain word/], ['{ reader: [""] }', "/reader/0", /plain word/],
+    ["{ reader: [--help] }", "/reader/0", /not a command/], ["{ reader: [bin/read] }", "/reader/0", /not a command/], ["{ reader: [./read] }", "/reader/0", /not a command/],
   ]) {
-    const { valid, problems, definition } = read(memory);
-    assert.equal(valid, false, memory);
-    assert.equal(definition, undefined, memory);
-    assert.equal(problems[0].pointer, pointer, `${memory}: ${JSON.stringify(problems)}`);
-    assert.match(problems[0].message, message, memory);
+    const { valid, problems, definition } = read(value);
+    assert.equal(valid, false, value);
+    assert.equal(definition, undefined, value);
+    assert.equal(problems[0].pointer, `/${key}${pointer}`, `${value}: ${JSON.stringify(problems)}`);
+    assert.match(problems[0].message, message, value);
   }
 });
 

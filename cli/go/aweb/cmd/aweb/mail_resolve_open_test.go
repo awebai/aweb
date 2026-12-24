@@ -343,7 +343,7 @@ func TestWalkChildren(t *testing.T) {
 		}
 		return answer, nil
 	}
-	got, err := walkChildren(parent, since, list, read)
+	got, err := walkChildren(parent, since, false, list, read)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -359,7 +359,7 @@ func TestWalkChildren(t *testing.T) {
 
 	// With no time to bound it, the walk reads every page, and at most 20.
 	cursors, reads = nil, nil
-	if got, err := walkChildren(parent, time.Time{}, list, read); err != nil || len(got) != 3 || len(cursors) != 3 {
+	if got, err := walkChildren(parent, time.Time{}, false, list, read); err != nil || len(got) != 3 || len(cursors) != 3 {
 		t.Fatalf("no bound: %+v %v, pages %q", got, err, cursors)
 	}
 	endless := func(cursor string) (*awid.ConversationsResponse, error) {
@@ -367,11 +367,11 @@ func TestWalkChildren(t *testing.T) {
 		return &awid.ConversationsResponse{Conversations: pages[0], NextCursor: "more"}, nil
 	}
 	cursors = nil
-	if _, err := walkChildren(parent, time.Time{}, endless, read); err != nil || len(cursors) != childPages {
+	if _, err := walkChildren(parent, time.Time{}, false, endless, read); err != nil || len(cursors) != childPages {
 		t.Fatalf("an endless list: %v, %d pages; want %d", err, len(cursors), childPages)
 	}
 	failed := errors.New("the read failed")
-	if _, err := walkChildren(parent, since, list, func(*awid.ConversationsResponse) (mailThreadsAnswer, error) { return mailThreadsAnswer{}, failed }); !errors.Is(err, failed) {
+	if _, err := walkChildren(parent, since, false, list, func(*awid.ConversationsResponse) (mailThreadsAnswer, error) { return mailThreadsAnswer{}, failed }); !errors.Is(err, failed) {
 		t.Fatalf("a failed read: %v", err)
 	}
 }

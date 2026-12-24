@@ -27,6 +27,7 @@ type orgDefinition struct {
 	Packages                   []json.RawMessage `json:"packages"`
 	DefaultCapabilities        []string          `json:"defaultCapabilities"`
 	SessionReader              []string          `json:"sessionReader"`
+	TaskReader                 []string          `json:"taskReader"`
 	Teams                      []orgTeam         `json:"teams"`
 	// source is the file's content.
 	source []byte
@@ -93,7 +94,7 @@ func newOrgCheckCommand() *cobra.Command {
 			warnings, threadsUnchecked := threads.said()
 			threadsUnchecked = append(threadsUnchecked, warmUnchecked...)
 			if asJSON {
-				return json.NewEncoder(out).Encode(map[string]any{"status": "valid", "organization": definition.Organization, "teams": definition.Teams, "not_checked": unchecked, "warnings": warnings, "top_level_threads": threads})
+				return json.NewEncoder(out).Encode(map[string]any{"status": "valid", "organization": definition.Organization, "teams": definition.Teams, "not_checked": unchecked, "warnings": warnings, "top_level_threads": threads, "task_reader": definition.TaskReader})
 			}
 			names := make([]string, len(definition.Teams))
 			for i, team := range definition.Teams {

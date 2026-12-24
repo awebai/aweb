@@ -107,6 +107,8 @@ authority.
 - [Teams](teams.md) — team membership, roster, and coordination concepts.
 - [The coordinators' channel](coordinators.md) — what each coordinator of an
   organization took, and the one that is kept warm: commands, setting and store.
+- [The Task reader](task-reader.md) — the contract for the command that tells aweb
+  how an item of an organization's Task system is now.
 - [Identity and teams guide](identity-guide.md) — practical identity, namespace,
   team, and trust operations.
 - [Invite inspection](invite-inspection.md) — inspect an invite without redeeming

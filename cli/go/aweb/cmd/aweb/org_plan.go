@@ -106,6 +106,7 @@ func (d *orgDefinition) uncompared() []string {
 	}{
 		{"souls", souls}, {"automations", automations}, {"default capabilities", len(d.DefaultCapabilities) > 0},
 		{"repositories", repositories}, {"packages", len(d.Packages) > 0}, {"session reader", len(d.SessionReader) > 0},
+		{"Task reader", len(d.TaskReader) > 0},
 	} {
 		if kind.declared {
 			found = append(found, kind.name)
