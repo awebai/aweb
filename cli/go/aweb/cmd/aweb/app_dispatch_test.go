@@ -33,9 +33,18 @@ func helpManifest(origin string) []byte {
 		`{"name":"present","description":"Present a deck.","method":"POST","path":"/v1/present","input_schema":{"type":"object","properties":{"slug":{"type":"string"},"ttl_seconds":{"type":"integer"},"editable":{"type":"boolean"}}},"params":[{"name":"slug","in":"body"},{"name":"ttl_seconds","in":"body"},{"name":"editable","in":"body"}],"body":{"mode":"json"},"mutation":true}]}`)
 }
 
-// signingResident is a bound resident home of dispatchTeam holding the
-// manifest, and its key.
+// signingResident is unservedResident bound to a team server.
 func signingResident(t *testing.T, origin string) (standinghome.Home, ed25519.PrivateKey) {
+	t.Helper()
+	home, key := unservedResident(t, origin)
+	bindHome(t, home.Root, dispatchTeam, "alice", "https://aweb.example")
+	return resolvedHome(t, home.Root), key
+}
+
+// unservedResident is a resident home of dispatchTeam, a team with no
+// coordination server, holding the manifest, and its key: the home whose own
+// copy of an app is what it calls (appOfHome).
+func unservedResident(t *testing.T, origin string) (standinghome.Home, ed25519.PrivateKey) {
 	t.Helper()
 	key, teamKey := newKey(t), newKey(t)
 	cert, err := awid.SignTeamCertificate(teamKey, awid.TeamCertificateFields{
@@ -45,17 +54,16 @@ func signingResident(t *testing.T, origin string) (standinghome.Home, ed25519.Pr
 		t.Fatal(err)
 	}
 	root := memberHome(t, "https://registry.example", dispatchTeam, "alice", key, cert)
-	bindHome(t, root, dispatchTeam, "alice", "https://aweb.example")
 	installForTest(t, root, helpManifest(origin), "", "")
 	return resolvedHome(t, root), key
 }
 
-// standingResident is signingResident holding a registry-signed member
+// standingResident is unservedResident holding a registry-signed member
 // statement for its exact certificate, as the home keeps one acquired from
 // its registry, and that statement.
 func standingResident(t *testing.T, origin string) (standinghome.Home, ed25519.PrivateKey, string) {
 	t.Helper()
-	home, key := signingResident(t, origin)
+	home, key := unservedResident(t, origin)
 	return home, key, keepStanding(t, home, dispatchTeam)
 }
 
@@ -63,7 +71,7 @@ func standingResident(t *testing.T, origin string) (standinghome.Home, ed25519.P
 // certificate in team, as one acquired from its registry, and answers it.
 func keepStanding(t *testing.T, home standinghome.Home, team string) string {
 	t.Helper()
-	signed, err := standinghome.LoadSignedService(home, team)
+	signed, err := standinghome.LoadSignedMember(home, team)
 	if err != nil {
 		t.Fatal(err)
 	}

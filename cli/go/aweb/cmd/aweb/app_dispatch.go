@@ -1,15 +1,15 @@
 package main
 
 // Installed app dispatch: `aweb <app> <verb> [flags]` runs an agent tool of an
-// app installed in the selected standing home. It is aw's manifest dispatch
+// app installed in the selected home's team. It is aw's manifest dispatch
 // (cli/go/cmd/aw/plugin.go:1042-1570 and id_request.go:204-297,371-403 at
 // 9e7304c45), with these move changes:
 //   - the global flags it skips and reads are aweb's (--json, --identity-home,
 //     --team), not aw's (--human, --human-domain, --server-name, --debug,
 //     --trace): aweb has no human participation and no trace flag;
-//   - the manifest is the home's plugins/<app>/manifest.json (app_store.go),
-//     not the per-machine plugin directory, and reserved names are aweb's own
-//     root commands (reservedRootCommandNames);
+//   - the app is the selected team's installation, with the manifest it pins
+//     (appOfHome), not one installed on the machine, and reserved names are
+//     aweb's own root commands (reservedRootCommandNames);
 //   - a signed tool is signed by the home's resident (standinghome
 //     LoadSignedMember: key, certificate, selected team, did:aw), not aw's
 //     selected identity;
@@ -333,25 +333,70 @@ func isManifestHelpToken(value string) bool {
 	}
 }
 
-// executeInstalledApp is aw's executeInstalledManifestTool (plugin.go:1316-1434)
-// over the home's installed manifest, signed by its resident.
-func executeInstalledApp(home standinghome.Home, team string, reserved map[string]bool, name string, args []string) (*installedManifestToolResult, bool, error) {
-	manifestPath := manifestPluginManifestPath(home.Root, name)
-	data, err := readFileBounded(manifestPath, maxManifestBytes)
-	if err != nil {
-		if errors.Is(err, os.ErrNotExist) {
-			return nil, false, nil
+// dispatchedApp is the app a home calls by its name, with the member who
+// signs its team tools, nil until one is needed.
+type dispatchedApp struct {
+	resolved *appmanifest.Resolved
+	// identity is set for an app installed for this identity alone: only its
+	// identity and unsigned tools run.
+	identity *identityInstall
+	signed   *standinghome.SignedService
+}
+
+// appOfHome is the app name in home, for team or the team the home acts in:
+// that team's installation, read at its server with the manifest it pins
+// (installedTeamApp), and never the home's own copy. The home's copy, which
+// aweb plugin install wrote, is read only where there is no installation to
+// read: for a team with no coordination server, and for an app installed for
+// this identity with no team. It answers nil where the home has no such app.
+func appOfHome(ctx context.Context, home standinghome.Home, team string, reserved map[string]bool, name string) (*dispatchedApp, error) {
+	kept, err := readFileBounded(manifestPluginManifestPath(home.Root, name), maxManifestBytes)
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return nil, err
+	}
+	var identity *identityInstall
+	if kept != nil {
+		if identity, err = identityDispatchCheck(home, team, name, kept); err != nil {
+			return nil, err
 		}
-		return nil, true, err
 	}
-	identityInstalled, err := identityDispatchCheck(home, team, name, data)
+	member, err := standinghome.LoadSignedMember(home, team)
+	if err == nil && member.Service.Base != "" {
+		client, signed, err := signedTeamClient(ctx, home, team, nil)
+		if err != nil {
+			return nil, err
+		}
+		app, err := installedTeamApp(ctx, client, signed.Service.Team, name, reserved)
+		if err == nil {
+			return &dispatchedApp{resolved: app.Resolved, signed: &signed}, nil
+		}
+		if errorCodeOf(err) != notInstalledInTeam {
+			return nil, err
+		}
+		if identity == nil {
+			return nil, nil
+		}
+	}
+	if kept == nil {
+		return nil, nil
+	}
+	resolved, err := appmanifest.Load(kept, reserved)
 	if err != nil {
-		return nil, true, err
+		return nil, fmt.Errorf("installed manifest of %s: %w", name, manifestError(err))
 	}
-	resolved, err := appmanifest.Load(data, reserved)
-	if err != nil {
-		return nil, true, fmt.Errorf("installed manifest %s: %w", manifestPath, manifestError(err))
+	return &dispatchedApp{resolved: resolved, identity: identity}, nil
+}
+
+// executeInstalledApp is aw's executeInstalledManifestTool (plugin.go:1316-1434)
+// over the app of the home's team, signed by its resident.
+func executeInstalledApp(home standinghome.Home, team string, reserved map[string]bool, name string, args []string) (*installedManifestToolResult, bool, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), awid.APITimeout())
+	defer cancel()
+	app, err := appOfHome(ctx, home, team, reserved, name)
+	if app == nil || err != nil {
+		return nil, err != nil, err
 	}
+	resolved := app.resolved
 	manifest := resolved.Manifest
 	for len(args) > 0 && (args[0] == "--json" || strings.HasPrefix(args[0], "--json=")) {
 		if _, _, err := parseManifestDispatchArgs(args[:1]); err != nil {
@@ -383,7 +428,7 @@ func executeInstalledApp(home standinghome.Home, team string, reserved map[strin
 	if len(args) == 2 && isManifestHelpToken(args[1]) {
 		return &installedManifestToolResult{Status: http.StatusOK, Body: renderInstalledManifestVerbHelp(name, tool)}, true, nil
 	}
-	if identityInstalled != nil {
+	if app.identity != nil {
 		if err := refuseTeamToolOfIdentityInstall(name, tool); err != nil {
 			return nil, true, err
 		}
@@ -436,12 +481,16 @@ func executeInstalledApp(home standinghome.Home, team string, reserved map[strin
 		}
 		return result, true, nil
 	}
-	// A team with no coordination server signs app calls too: its
-	// membership is read without a service (LoadSignedMember).
-	signed, err := standinghome.LoadSignedMember(home, team)
-	if err != nil {
-		return nil, true, err
+	if app.signed == nil {
+		// A team with no coordination server signs app calls too: its
+		// membership is read without a service (LoadSignedMember).
+		member, err := standinghome.LoadSignedMember(home, team)
+		if err != nil {
+			return nil, true, err
+		}
+		app.signed = &member
 	}
+	signed := *app.signed
 	// An installed app's tool call is an ordinary team request: it carries the
 	// resident's standing as the team client's requests do.
 	standing, err := awid.StandingClaims(context.Background(), ordinaryStandingSource(home, signed))

@@ -528,24 +528,22 @@ func executeGrantMint(ctx context.Context, home standinghome.Home, teamSelector 
 	}
 
 	// The grant's apps: the resident's approvals for this team, read under
-	// the home's lock from the home the signed reading named, then each
-	// checked against the team's current installation with no lock held.
-	var apps map[string]grantapps.App
-	var skipped []skippedGrantApp
+	// the home's lock from the home the signed reading named, then each app
+	// read from the team's current installation with no lock held.
+	var catalog *appApprovalCatalog
 	if err := withHomeLock(home, func() error {
 		if err := requireSelectedResident(home, signed, "no grant was minted"); err != nil {
 			return err
 		}
 		var err error
-		apps, skipped, err = prepareGrantAppSnapshots(home.Root, signed.Team, grantapps.DeniedOrigins(signed.Base, signed.Registry), req.ReservedNames)
+		catalog, err = loadAppApprovals(home.Root)
 		return err
 	}); err != nil {
 		return grantMintOutput{}, err
 	}
-	skipped, err = bindGrantInstallations(ctx, client, signed.Team, home.Root, apps, skipped)
-	if err != nil {
-		return grantMintOutput{}, err
-	}
+	apps, skipped := prepareGrantAppSnapshots(catalog, home.Root, signed.Team, grantapps.DeniedOrigins(signed.Base, signed.Registry), func(appID string) (*teamApp, error) {
+		return installedTeamApp(ctx, client, signed.Team, appID, req.ReservedNames)
+	})
 
 	pub, sessionKey, err := awid.GenerateKeypair()
 	if err != nil {

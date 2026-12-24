@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -52,6 +53,27 @@ func installForTest(t *testing.T, home string, manifest []byte, approveTeam, ins
 	}
 }
 
+// approvedFor is a catalog in which the resident approved folio's origin
+// for installation in team.
+func approvedFor(team, origin, installation string) *appApprovalCatalog {
+	return &appApprovalCatalog{Apps: map[string]string{"folio": origin}, Installations: map[string]map[string]appInstallationApproval{team: {"folio": {Origin: origin, InstallationID: installation}}}}
+}
+
+// teamFolio reads folio as a team's installation of manifest reads.
+func teamFolio(t *testing.T, manifest []byte, installation string) func(string) (*teamApp, error) {
+	t.Helper()
+	resolved, err := appmanifest.Load(manifest, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return func(appID string) (*teamApp, error) {
+		if appID != "folio" {
+			return nil, withErrorCode(notInstalledInTeam, errors.New("not installed"))
+		}
+		return &teamApp{Installation: grantapps.Installation{AppID: appID, InstallationID: installation, Digest: appmanifest.ManifestDigest(manifest)}, Resolved: resolved}, nil
+	}
+}
+
 func folioAgentTools(t *testing.T) []string {
 	t.Helper()
 	resolved, err := appmanifest.Load(folioManifest(t), nil)
@@ -76,75 +98,44 @@ func toolNames(app grantapps.App) []string {
 }
 
 func TestADefaultGrantTakesEveryApprovedAgentTool(t *testing.T) {
-	home := appStoreHome(t).Root
-	installForTest(t, home, folioManifest(t), testTeam, "inst-folio")
-	apps, skipped, err := prepareGrantAppSnapshots(home, testTeam, nil, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
+	apps, skipped := prepareGrantAppSnapshots(approvedFor(testTeam, "https://folio.aweb.ai", "inst-folio"), "home", testTeam, nil, teamFolio(t, folioManifest(t), "inst-folio"))
 	if len(skipped) != 0 {
 		t.Fatalf("skipped = %+v", skipped)
 	}
 	folio, ok := apps["folio"]
-	if !ok || folio.InstallationID != "inst-folio" || folio.App.Origin != "https://folio.aweb.ai" {
+	if !ok || folio.InstallationID != "inst-folio" || folio.App.Origin != "https://folio.aweb.ai" || folio.ManifestSHA256 != appmanifest.ManifestDigest(folioManifest(t)) {
 		t.Fatalf("folio snapshot = %+v", folio)
 	}
 	if got, want := toolNames(folio), folioAgentTools(t); !slices.Equal(got, want) || len(got) == 0 {
 		t.Fatalf("tools = %v, want every signed agent tool %v", got, want)
 	}
-}
-
-func TestADefaultGrantSkipsAnAppNotApprovedForThisTeam(t *testing.T) {
-	home := appStoreHome(t).Root
-	installForTest(t, home, folioManifest(t), "other:example.test", "inst-elsewhere")
-	apps, skipped, err := prepareGrantAppSnapshots(home, testTeam, nil, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(apps) != 0 {
-		t.Fatalf("apps = %v, want none for a team the resident did not approve", apps)
-	}
-	if len(skipped) != 1 || skipped[0].AppID != "folio" || skipped[0].Code != "app_installation_approval_required" {
-		t.Fatalf("skipped = %+v", skipped)
-	}
-}
-
-func TestADefaultGrantSkipsAnAppAtACoordinationOrigin(t *testing.T) {
-	home := appStoreHome(t).Root
-	installForTest(t, home, folioManifest(t), testTeam, "inst-folio")
-	_, skipped, err := prepareGrantAppSnapshots(home, testTeam, []string{"https://folio.aweb.ai"}, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(skipped) != 1 || skipped[0].Code != "app_origin_denied" {
-		t.Fatalf("skipped = %+v, want app_origin_denied", skipped)
-	}
-}
-
-func TestAnApprovalForAnotherOriginIsNotAdopted(t *testing.T) {
-	home := appStoreHome(t).Root
-	installForTest(t, home, folioManifest(t), testTeam, "inst-folio")
-	if err := changeAppApproval(home, "folio", "https://folio.elsewhere.test", testTeam, "inst-folio"); err != nil {
-		t.Fatal(err)
-	}
-	_, skipped, err := prepareGrantAppSnapshots(home, testTeam, nil, nil)
-	if err != nil || len(skipped) != 1 || skipped[0].Code != "app_origin_mismatch" {
-		t.Fatalf("skipped %+v, err %v; want app_origin_mismatch", skipped, err)
-	}
-}
-
-func TestTheInventoryNamesWhatTheSnapshotHolds(t *testing.T) {
-	home := appStoreHome(t).Root
-	installForTest(t, home, folioManifest(t), testTeam, "inst-folio")
-	apps, _, err := prepareGrantAppSnapshots(home, testTeam, nil, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
 	want := folioAgentTools(t)
 	slices.Sort(want)
-	inventory := grantAppInventory(apps)
-	if len(inventory) != 1 || inventory[0].AppID != "folio" || !slices.Equal(inventory[0].Tools, want) {
+	if inventory := grantAppInventory(apps); len(inventory) != 1 || inventory[0].AppID != "folio" || !slices.Equal(inventory[0].Tools, want) {
 		t.Fatalf("inventory = %+v", inventory)
+	}
+}
+
+// An app the team has is no authority for a grant by itself: only this
+// resident's approval of exactly that installation, at that origin, is.
+func TestADefaultGrantLeavesOutWhatTheResidentDidNotApprove(t *testing.T) {
+	const origin = "https://folio.aweb.ai"
+	for name, c := range map[string]struct {
+		catalog   *appApprovalCatalog
+		denied    []string
+		installed string
+		want      string
+	}{
+		"approved for another team": {approvedFor("other:example.test", origin, "inst-folio"), nil, "inst-folio", "app_installation_approval_required"},
+		"a replaced installation":   {approvedFor(testTeam, origin, "inst-old"), nil, "inst-folio", "app_installation_changed"},
+		"another origin":            {approvedFor(testTeam, "https://folio.elsewhere.test", "inst-folio"), nil, "inst-folio", "app_origin_mismatch"},
+		"a coordination origin":     {approvedFor(testTeam, origin, "inst-folio"), []string{origin}, "inst-folio", "app_origin_denied"},
+		"no longer the team's":      {&appApprovalCatalog{Apps: map[string]string{"gone": origin}, Installations: map[string]map[string]appInstallationApproval{testTeam: {"gone": {Origin: origin, InstallationID: "inst-gone"}}}}, nil, "inst-folio", notInstalledInTeam},
+	} {
+		apps, skipped := prepareGrantAppSnapshots(c.catalog, "home", testTeam, c.denied, teamFolio(t, folioManifest(t), c.installed))
+		if len(apps) != 0 || len(skipped) != 1 || skipped[0].Code != c.want || len(skipped[0].RecoveryCommand) == 0 {
+			t.Errorf("%s: apps %v, skipped %+v, want %s", name, apps, skipped, c.want)
+		}
 	}
 }
 
@@ -152,10 +143,7 @@ func TestASnapshotIsNotWrittenWhenTheApprovalChangedDuringTheMint(t *testing.T) 
 	g, signed := residentReading(t)
 	home := g.resident
 	installForTest(t, home.Root, folioManifest(t), g.w.teamID, "inst-folio")
-	apps, _, err := prepareGrantAppSnapshots(home.Root, g.w.teamID, nil, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
+	apps, _ := prepareGrantAppSnapshots(approvedFor(g.w.teamID, "https://folio.aweb.ai", "inst-folio"), home.Root, g.w.teamID, nil, teamFolio(t, folioManifest(t), "inst-folio"))
 	// The resident re-approves Folio for a replaced installation while the
 	// grant is being minted.
 	if err := changeAppApproval(home.Root, "folio", "https://folio.aweb.ai", g.w.teamID, "inst-replaced"); err != nil {
@@ -176,10 +164,7 @@ func TestASnapshotIsWrittenForAnUnchangedApproval(t *testing.T) {
 	g, signed := residentReading(t)
 	home := g.resident
 	installForTest(t, home.Root, folioManifest(t), g.w.teamID, "inst-folio")
-	apps, _, err := prepareGrantAppSnapshots(home.Root, g.w.teamID, nil, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
+	apps, _ := prepareGrantAppSnapshots(approvedFor(g.w.teamID, "https://folio.aweb.ai", "inst-folio"), home.Root, g.w.teamID, nil, teamFolio(t, folioManifest(t), "inst-folio"))
 	const grant = "2c2d3e4f-5a6b-4c7d-8e9f-0a1b2c3d4e5f"
 	if err := writeGrantAppSnapshot(home, signed, &grantapps.Snapshot{Version: grantapps.SnapshotVersion, GrantID: grant, TeamID: g.w.teamID, Apps: apps}); err != nil {
 		t.Fatal(err)

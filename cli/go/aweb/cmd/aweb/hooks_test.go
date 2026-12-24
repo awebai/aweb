@@ -297,11 +297,3 @@ func TestOwnerActsSignWithTheKeyAFoundingRetained(t *testing.T) {
 		t.Fatalf("a home without the team key: %v (code %q)", err, errorCodeOf(err))
 	}
 }
-
-// errorCodeOf is the code a failed command reports under --json.
-func errorCodeOf(err error) string {
-	if err == nil {
-		return ""
-	}
-	return errorEnvelope(err, "").Error.Code
-}

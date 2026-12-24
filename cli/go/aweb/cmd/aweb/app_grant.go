@@ -1,16 +1,10 @@
 package main
 
 import (
-	"context"
-	"crypto/sha256"
-	"encoding/hex"
-	"errors"
 	"fmt"
-	"os"
 	"sort"
 	"strings"
 
-	aweb "github.com/awebai/aw/aweb"
 	"github.com/awebai/aw/aweb/internal/appmanifest"
 	"github.com/awebai/aw/aweb/internal/grantapps"
 )
@@ -19,8 +13,7 @@ import (
 // (cli/go/cmd/aw/grant_app_tools.go:57-176, 248-264;
 // app_approvals.go:194-265; app_installation_approval.go:82-109). Only this
 // resident's binding to the selected team's installation supplies authority,
-// and each app is checked against the team's current installation before the
-// grant is minted. aw's --app-tool selection has no caller and is not carried
+// and each app is read from that installation before the grant is minted. aw's --app-tool selection has no caller and is not carried
 // (docs/design/aweb-cli.md section 2.4).
 
 // grantAppInventoryItem is what a mint answer reports: what was committed to
@@ -55,26 +48,15 @@ type skippedGrantApp struct {
 	RecoveryCommand []string `json:"recovery_command,omitempty"`
 }
 
-type appSnapshotFailure struct {
-	code string
-	err  error
-}
-
-func (e *appSnapshotFailure) Error() string { return e.err.Error() }
-func (e *appSnapshotFailure) Unwrap() error { return e.err }
-
-func snapshotFailure(code string, err error) error { return &appSnapshotFailure{code: code, err: err} }
-
 // prepareGrantAppSnapshots is aw's default selection
 // (cli/go/cmd/aw/app_approvals.go:194-265): every signed agent tool of each
 // app this resident approved for the team's installation, and the rest
-// skipped with a reason. A damaged catalog refuses.
-func prepareGrantAppSnapshots(home, teamID string, deniedOrigins []string, reserved map[string]bool) (map[string]grantapps.App, []skippedGrantApp, error) {
+// skipped with a reason and the command that recovers it. read reads an app
+// of the team (installedTeamApp): the snapshot holds the manifest the team's
+// installation pins, and an app counts only while that installation is the
+// one the resident approved in catalog.
+func prepareGrantAppSnapshots(catalog *appApprovalCatalog, home, teamID string, deniedOrigins []string, read func(appID string) (*teamApp, error)) (map[string]grantapps.App, []skippedGrantApp) {
 	skipped := []skippedGrantApp{}
-	catalog, err := loadAppApprovals(home)
-	if err != nil {
-		return nil, nil, err
-	}
 	names := make([]string, 0, len(catalog.Apps))
 	for name := range catalog.Apps {
 		names = append(names, name)
@@ -86,52 +68,57 @@ func prepareGrantAppSnapshots(home, teamID string, deniedOrigins []string, reser
 	}
 	sort.Strings(names)
 	apps := map[string]grantapps.App{}
+	skip := func(name, code, origin string) {
+		left := skippedGrantApp{AppID: name, Code: code, Origin: origin}
+		if origin != "" {
+			left.RecoveryCommand = installationRecovery(origin, home, teamID)
+		}
+		skipped = append(skipped, left)
+	}
 	for _, name := range names {
 		approval, bound := catalog.Installations[teamID][name]
 		if !bound {
-			skipped = append(skipped, skippedGrantApp{AppID: name, Code: "app_installation_approval_required", Origin: catalog.Apps[name]})
+			skip(name, "app_installation_approval_required", catalog.Apps[name])
 			continue
 		}
-		snapshot, err := buildGrantAppSnapshot(home, name, approval.Origin, deniedOrigins, reserved)
+		snapshot, err := grantAppSnapshot(name, approval, deniedOrigins, read)
 		if err != nil {
-			code := "app_manifest_invalid"
-			var failure *appSnapshotFailure
-			if errors.As(err, &failure) {
-				code = failure.code
+			code := errorCodeOf(err)
+			if code == "" || code == "error" {
+				code = "app_manifest_invalid"
 			}
-			skipped = append(skipped, skippedGrantApp{AppID: name, Code: code, Origin: approval.Origin})
+			skip(name, code, approval.Origin)
 			continue
 		}
-		snapshot.InstallationID = approval.InstallationID
 		apps[name] = snapshot
 	}
-	return apps, skipped, nil
+	return apps, skipped
 }
 
-// buildGrantAppSnapshot is aw's buildGrantAppSnapshotsWithApprovals
-// (cli/go/cmd/aw/grant_app_tools.go:94-175) for one approved app, reading the
-// home's own installed manifest. It fails closed on anything ambiguous: a
-// duplicate tool, a manifest naming another app, an origin other than the one
-// the resident approved, or a coordination or registry origin. Every signed
-// agent tool is taken.
-func buildGrantAppSnapshot(home, name, approvedOrigin string, deniedOrigins []string, reserved map[string]bool) (grantapps.App, error) {
-	if err := validAppName(name); err != nil {
+// grantAppSnapshot is aw's buildGrantAppSnapshotsWithApprovals
+// (cli/go/cmd/aw/grant_app_tools.go:94-175) for one approved app of the team.
+// It fails closed on anything ambiguous: another installation or origin than
+// the resident approved, a coordination or registry origin, or a duplicate
+// tool. Every signed agent tool is taken.
+func grantAppSnapshot(name string, approval appInstallationApproval, deniedOrigins []string, read func(appID string) (*teamApp, error)) (grantapps.App, error) {
+	app, err := read(name)
+	if err != nil {
 		return grantapps.App{}, err
 	}
-	data, err := readFileBounded(manifestPluginManifestPath(home, name), maxManifestBytes)
-	if err != nil {
-		if errors.Is(err, os.ErrNotExist) {
-			return grantapps.App{}, snapshotFailure("app_missing", usage("app %q is not installed", name))
-		}
-		return grantapps.App{}, err
+	if app.Installation.InstallationID != approval.InstallationID {
+		return grantapps.App{}, refuse("app_installation_changed", "app_installation_changed: the team replaced its installation of %s since the resident approved it", name)
 	}
-	resolved, err := appmanifest.Load(data, reserved)
-	if err != nil {
-		return grantapps.App{}, fmt.Errorf("installed manifest for %s: %w", name, manifestError(err))
-	}
+	resolved := app.Resolved
 	manifest := resolved.Manifest
-	if manifest.App.ID != name {
-		return grantapps.App{}, snapshotFailure("app_manifest_mismatch", refuse("app_manifest_mismatch", "app_manifest_mismatch: installed app id differs from %s", name))
+	origin, err := grantapps.CanonicalOrigin(manifest.App.Origin)
+	if err != nil {
+		return grantapps.App{}, fmt.Errorf("app %s origin: %w", name, err)
+	}
+	if approval.Origin != origin {
+		return grantapps.App{}, refuse("app_origin_mismatch", "app_origin_mismatch: %s differs from resident approval; reinstall to approve", name)
+	}
+	if grantapps.CanonicalOriginSet(deniedOrigins)[origin] {
+		return grantapps.App{}, refuse("app_origin_denied", "app %s origin %s is a coordination or registry origin; grants cannot sign app requests to it", name, origin)
 	}
 	counts := map[string]int{}
 	byName := map[string]appmanifest.Tool{}
@@ -139,18 +126,7 @@ func buildGrantAppSnapshot(home, name, approvedOrigin string, deniedOrigins []st
 		counts[strings.TrimSpace(tool.Name)]++
 		byName[strings.TrimSpace(tool.Name)] = tool
 	}
-	origin, err := grantapps.CanonicalOrigin(manifest.App.Origin)
-	if err != nil {
-		return grantapps.App{}, fmt.Errorf("app %s origin: %w", name, err)
-	}
-	if approvedOrigin != origin {
-		return grantapps.App{}, snapshotFailure("app_origin_mismatch", refuse("app_origin_mismatch", "app_origin_mismatch: %s differs from resident approval; reinstall to approve", name))
-	}
-	if grantapps.CanonicalOriginSet(deniedOrigins)[origin] {
-		return grantapps.App{}, snapshotFailure("app_origin_denied", refuse("app_origin_denied", "app %s origin %s is a coordination or registry origin; grants cannot sign app requests to it", name, origin))
-	}
-	sum := sha256.Sum256(data)
-	snap := grantapps.App{ManifestVersion: manifest.ManifestVersion, ManifestSHA256: "sha256:" + hex.EncodeToString(sum[:]), App: manifest.App}
+	snap := grantapps.App{InstallationID: app.Installation.InstallationID, ManifestVersion: manifest.ManifestVersion, ManifestSHA256: app.Installation.Digest, App: manifest.App}
 	for _, verb := range resolved.AgentTools {
 		tool := byName[verb]
 		// A grant carries team authority only: an unsigned tool needs none,
@@ -167,34 +143,4 @@ func buildGrantAppSnapshot(home, name, approvedOrigin string, deniedOrigins []st
 		snap.Tools = append(snap.Tools, tool)
 	}
 	return snap, nil
-}
-
-// bindGrantInstallations is aw's (cli/go/cmd/aw/app_installation_approval.go:
-// 82-109): each selected app must still be the team's current active
-// installation the resident approved; mint leaves any other app out, with
-// its recovery.
-func bindGrantInstallations(ctx context.Context, client *aweb.Client, teamID, home string, apps map[string]grantapps.App, skipped []skippedGrantApp) ([]skippedGrantApp, error) {
-	for name, app := range apps {
-		current, err := grantapps.ActiveInstallation(ctx, client, teamID, name)
-		code := ""
-		if err != nil {
-			code = err.Error()
-		} else if app.InstallationID != current.InstallationID {
-			code = "app_installation_changed"
-		}
-		if code != "" {
-			delete(apps, name)
-			skipped = append(skipped, skippedGrantApp{AppID: name, Code: code, Origin: app.App.Origin})
-			continue
-		}
-		app.InstallationID = current.InstallationID
-		apps[name] = app
-	}
-	sort.Slice(skipped, func(i, j int) bool { return skipped[i].AppID < skipped[j].AppID })
-	for i := range skipped {
-		if skipped[i].Origin != "" {
-			skipped[i].RecoveryCommand = installationRecovery(skipped[i].Origin, home, teamID)
-		}
-	}
-	return skipped, nil
 }

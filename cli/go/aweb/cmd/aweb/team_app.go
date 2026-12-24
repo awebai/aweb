@@ -20,6 +20,10 @@ type teamApp struct {
 	Resolved     *appmanifest.Resolved
 }
 
+// notInstalledInTeam is the code of a team with no active installation of an
+// app (grantapps.ActiveInstallation).
+const notInstalledInTeam = "app_installation_inactive"
+
 // installedTeamApp reads the app appID of team teamID with client, the
 // member's client of that team. Nothing is kept: a re-pin or a removal is
 // followed at the next read. The manifest is the pinned one or none.
@@ -35,7 +39,7 @@ func installedTeamApp(ctx context.Context, client *aweb.Client, teamID, appID st
 	case errors.As(err, &unavailable):
 		return nil, withErrorCode(err.Error(), fmt.Errorf("%s's installation in team %s could not be read now: %w", appID, teamID, err))
 	case err != nil:
-		return nil, withErrorCode(err.Error(), fmt.Errorf("%s is not installed in team %s. An agent of the team installs it with aweb plugin install", appID, teamID))
+		return nil, withErrorCode(notInstalledInTeam, fmt.Errorf("%s is not installed in team %s. An agent of the team installs it with aweb plugin install", appID, teamID))
 	}
 	base, err := manifestBaseForSource(installation.Origin)
 	if err != nil {
