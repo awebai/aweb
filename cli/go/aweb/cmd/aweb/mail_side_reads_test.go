@@ -70,3 +70,55 @@ func TestAMailIntoAConversationMakesItsTwoReadsTogether(t *testing.T) {
 		}
 	}
 }
+
+// For a sender that can encrypt, the encryption says how the recipient is
+// named. So who the conversation is with is asked after that answer, and the
+// reply in an encrypted conversation is encrypted.
+func TestASenderThatCanEncryptReadsTheEncryptionFirst(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Minute)
+	defer cancel()
+	w := newIDWorld(t, ctx)
+	alice, _, _ := keyedMember(t, ctx, w.teamWorld, "alice")
+	_, _, bob := keyedMember(t, ctx, w.teamWorld, "bob")
+	sealed, err := bob.SendMessage(ctx, &awid.SendMessageRequest{ToAlias: "alice", Subject: "sealed", Body: "secret", EncryptE2EE: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	plain, err := bob.SendMessage(ctx, &awid.SendMessageRequest{ConversationID: sealed.ConversationID, Body: "and this?"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, args := range [][]string{
+		{"reply", plain.MessageID, "--body", "so"},
+		{"send", "--conversation-id", sealed.ConversationID, "--body", "and so"},
+	} {
+		var asked, early atomic.Bool
+		recipient := make(chan struct{}, 1)
+		w.proxy.set(func(p *idProxy) {
+			p.before = func(r *http.Request, path string) {
+				switch {
+				case strings.HasPrefix(path, "/v1/messages/conversations/") && r.URL.Query().Get("limit") == "1":
+					asked.Store(true)
+					select {
+					case <-recipient:
+						early.Store(true)
+					case <-time.After(time.Second):
+					}
+				case path == "/v1/conversations" && asked.Load():
+					select {
+					case recipient <- struct{}{}:
+					default:
+					}
+				}
+			}
+		})
+		run := w.mail(t, alice, args...)
+		if run.exit != 0 || !asked.Load() || early.Load() {
+			t.Fatalf("%v: exit %d, encryption asked %v, recipient asked before its answer %v; stdout=%s stderr=%s", args, run.exit, asked.Load(), early.Load(), run.stdout, run.stderr)
+		}
+		id, _ := idAnswer(t, run)["message_id"].(string)
+		if got := received(t, ctx, bob, id); got.ContentMode != awid.ContentModeEncryptedV2 {
+			t.Fatalf("%v reached bob as %+v; want it encrypted", args, got)
+		}
+	}
+}
