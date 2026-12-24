@@ -12,7 +12,6 @@ from starlette.requests import Request
 
 from awid.signing import canonical_json_bytes, sign_message, verify_did_key_signature
 from aweb.team_auth_envelope import (
-    compact_team_auth_payload,
     identity_auth_signature_payload,
     raw_request_target,
     team_auth_signature_payload,
@@ -56,24 +55,15 @@ def _request(
     )
 
 
-def test_team_auth_envelope_compact_v1_without_signed_payload_header() -> None:
-    timestamp = datetime.now(timezone.utc).isoformat()
-    body_sha256 = hashlib.sha256(b"").hexdigest()
-
-    envelope = team_auth_signature_payload(
-        _request(method="GET"),
-        team_id="default:aweb.ai",
-        timestamp=timestamp,
-        body_sha256=body_sha256,
-        allowed_audiences=["https://app.aweb.ai"],
-    )
-
-    assert envelope.version == 1
-    assert envelope.canonical_payload == compact_team_auth_payload(
-        team_id="default:aweb.ai",
-        timestamp=timestamp,
-        body_sha256=body_sha256,
-    )
+def test_team_auth_envelope_requires_the_signed_payload_header() -> None:
+    with pytest.raises(ValueError, match="missing X-AWEB-Signed-Payload header"):
+        team_auth_signature_payload(
+            _request(method="GET"),
+            team_id="default:aweb.ai",
+            timestamp=datetime.now(timezone.utc).isoformat(),
+            body_sha256=hashlib.sha256(b"").hexdigest(),
+            allowed_audiences=["https://app.aweb.ai"],
+        )
 
 
 def test_team_auth_envelope_v2_binds_presented_payload_to_request() -> None:
@@ -104,7 +94,6 @@ def test_team_auth_envelope_v2_binds_presented_payload_to_request() -> None:
         allowed_audiences=["https://app.aweb.ai"],
     )
 
-    assert envelope.version == 2
     assert envelope.canonical_payload == canonical
     assert envelope.payload["operation"] == "a2a_route_create"
 
@@ -219,7 +208,6 @@ def test_team_auth_envelope_v2_conformance_vector() -> None:
             body_sha256=hashlib.sha256(case["body"].encode()).hexdigest(),
             allowed_audiences=[payload["aud"]],
         )
-        assert envelope.version == vector["version"]
         assert envelope.canonical_payload == canonical
 
 
@@ -257,7 +245,6 @@ def test_identity_auth_envelope_v2_conformance_vector() -> None:
             body_sha256=hashlib.sha256(case["body"].encode()).hexdigest(),
             allowed_audiences=[payload["aud"]],
         )
-        assert envelope.version == vector["version"]
         assert envelope.canonical_payload == canonical
         verify_did_key_signature(
             did_key=case["did_key"],

@@ -24,8 +24,6 @@ from test_e2ee_local_sender_read_trust import _local_sender_mail
 from test_messages_http import (
     _encode_certificate,
     _make_keypair,
-    _signed_identity_headers,
-    _signed_team_headers,
 )
 
 __all__ = ["privacy_app"]
@@ -33,9 +31,7 @@ __all__ = ["privacy_app"]
 
 @pytest.mark.usefixtures("source_cli_binary")
 @pytest.mark.asyncio
-@pytest.mark.parametrize(
-    "family", ["rotate_key", "team_v1", "identity_v1", "controller"]
-)
+@pytest.mark.parametrize("family", ["rotate_key", "team", "identity", "controller"])
 async def test_user_signature_cannot_authorize_protocol(privacy_app, tmp_path, family):
     env = privacy_app
     async with _local_sender_mail(env, tmp_path, False, False, False) as (
@@ -86,8 +82,12 @@ async def test_user_signature_cannot_authorize_protocol(privacy_app, tmp_path, f
             claims.pop("timestamp")
         else:
             claims = dict(
+                v=2,
+                aud=env.app.state.public_origin,
+                method="GET",
+                path="/v1/messages/inbox",
                 body_sha256=hashlib.sha256(b"").hexdigest(),
-                **({"team_id": TEAM} if family == "team_v1" else {"did_aw": ""}),
+                **({"team_id": TEAM} if family == "team" else {"did_aw": ""}),
             )
         signed = await _cli(
             binary,
@@ -105,7 +105,11 @@ async def test_user_signature_cannot_authorize_protocol(privacy_app, tmp_path, f
             "Authorization": f"DIDKey {actor.did} {signature}",
             "X-AWEB-Timestamp": timestamp,
         }
-        if family == "team_v1":
+        if family in ("team", "identity"):
+            headers["X-AWEB-Signed-Payload"] = (
+                base64.urlsafe_b64encode(canonical).rstrip(b"=").decode()
+            )
+        if family == "team":
             cert_path = next((tmp_path / ".aw" / "team-certs").glob("*.pem"))
             headers["X-AWID-Team-Certificate"] = _encode_certificate(
                 json.loads(cert_path.read_text())
@@ -149,15 +153,10 @@ async def test_user_signature_cannot_authorize_protocol(privacy_app, tmp_path, f
         else:
             response = await env.client.get("/v1/messages/inbox", headers=headers)
             assert response.status_code == 401, response.text
-            if family == "team_v1":
-                control_headers = _signed_team_headers(
-                    actor.sk, actor.did, TEAM, headers["X-AWID-Team-Certificate"]
-                )
-            else:
-                control_headers = _signed_identity_headers(actor.sk, actor.did, "")
-            control = await env.client.get(
-                "/v1/messages/inbox", headers=control_headers
+            headers["Authorization"] = (
+                f"DIDKey {actor.did} {sign_message(actor.sk, canonical)}"
             )
+            control = await env.client.get("/v1/messages/inbox", headers=headers)
             assert control.status_code == 200, control.text
         assert (
             verify_signature(

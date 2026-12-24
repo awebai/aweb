@@ -8,6 +8,7 @@ from datetime import datetime, timezone
 
 from aweb.messaging.conversations import create_conversation
 
+from request_signing import identity_auth
 import pytest
 import pytest_asyncio
 from awid.address_names import address_name_key
@@ -16,7 +17,7 @@ from identity_binding_support import register_global_identity
 from test_addressless_sender_cli import _registry_http
 from test_cli_human_reply import _cli, _pem
 from test_dashboard_privacy import TEAM, privacy_app  # noqa: F401
-from test_messages_http import _make_certificate, _signed_identity_headers
+from test_messages_http import _make_certificate
 from member_rows import member_name_prefix
 
 __all__ = ["privacy_app"]
@@ -273,10 +274,8 @@ async def test_address_binding_mismatch_still_refuses_without_writes(
     response = await env.client.post(
         "/v1/messages",
         content=raw,
-        headers={
-            "Content-Type": "application/json",
-            **_signed_identity_headers(bob.sk, bob.did, env.stable["bob"], raw),
-        },
+        auth=identity_auth(bob.sk, bob.did, env.stable["bob"]),
+        headers={"Content-Type": "application/json"},
     )
     assert response.status_code == 422, response.text
     assert (

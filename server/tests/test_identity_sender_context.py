@@ -6,6 +6,7 @@ import json
 from enum import StrEnum
 from uuid import UUID, uuid4
 
+from request_signing import identity_auth, team_auth
 import pytest
 from awid.dns_verify import DomainAuthority
 from awid_service.deps import get_domain_verifier
@@ -16,8 +17,6 @@ from test_dashboard_privacy import privacy_app as privacy_app
 from test_messages_http import (
     _encode_certificate,
     _make_certificate,
-    _signed_identity_headers,
-    _signed_team_headers,
 )
 
 __all__ = ["privacy_app"]
@@ -55,16 +54,16 @@ async def _send_response(
             },
         }
     body = json.dumps(payload).encode()
-    headers = (
-        _signed_team_headers(actor.sk, actor.did, TEAM, certificate, body)
+    auth = (
+        team_auth(actor.sk, actor.did, TEAM, certificate)
         if certificate is not None
-        else _signed_identity_headers(actor.sk, actor.did, stable_did, body)
+        else identity_auth(actor.sk, actor.did, stable_did)
     )
     response = await env.client.post(
         path,
         content=body,
+        auth=auth,
         headers={
-            **headers,
             "Content-Type": "application/json",
             "Accept": "application/json, text/event-stream",
         },
@@ -154,10 +153,8 @@ async def test_identity_sender_uses_its_single_current_context_not_first_registe
         admitted = await env.client.post(
             "/v1/connect",
             content=body,
-            headers={
-                **_signed_team_headers(actor.sk, actor.did, TEAM, certificate, body),
-                "Content-Type": "application/json",
-            },
+            auth=team_auth(actor.sk, actor.did, TEAM, certificate),
+            headers={"Content-Type": "application/json"},
         )
         assert admitted.status_code == 200, admitted.text
         async with mounted_mcp(
@@ -222,12 +219,8 @@ async def test_identity_sender_uses_its_single_current_context_not_first_registe
             connected = await env.client.post(
                 "/v1/connect",
                 content=b"{}",
-                headers={
-                    **_signed_team_headers(
-                        actor.sk, actor.did, second_team, second_certificate, b"{}"
-                    ),
-                    "Content-Type": "application/json",
-                },
+                auth=team_auth(actor.sk, actor.did, second_team, second_certificate),
+                headers={"Content-Type": "application/json"},
             )
             assert connected.status_code == 200, connected.text
             before = await env.db.fetch_value(

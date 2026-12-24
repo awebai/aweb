@@ -16,6 +16,7 @@ from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 
 import httpx
+from request_signing import team_auth
 import pytest
 from aweb.api import create_app
 from aweb.team_key_pins import AdmittedTeamKeys
@@ -28,7 +29,6 @@ from test_messages_http import (
     _encode_certificate,
     _make_certificate,
     _make_keypair,
-    _signed_team_headers,
 )
 
 __all__ = ["privacy_app"]
@@ -94,16 +94,20 @@ async def _connect(env, member):
             "agent_type": "agent",
         }
     ).encode()
-    headers = _signed_team_headers(agent_sk, agent_did, TEAM, certificate, body)
-    headers["Content-Type"] = "application/json"
-    return await env.client.post("/v1/connect", content=body, headers=headers)
+    auth = team_auth(agent_sk, agent_did, TEAM, certificate)
+    return await env.client.post(
+        "/v1/connect",
+        content=body,
+        auth=auth,
+        headers={"Content-Type": "application/json"},
+    )
 
 
 async def _roster(env, member):
     agent_sk, agent_did, certificate = member
     return await env.client.get(
         "/v1/agents",
-        headers=_signed_team_headers(agent_sk, agent_did, TEAM, certificate),
+        auth=team_auth(agent_sk, agent_did, TEAM, certificate),
     )
 
 
@@ -130,7 +134,7 @@ async def test_substituted_registry_team_key_does_not_admit_a_forged_member(pinn
     bob = env.actors["bob"]
     admitted = await env.client.get(
         "/v1/agents",
-        headers=_signed_team_headers(bob.sk, bob.did, TEAM, bob.certificate),
+        auth=team_auth(bob.sk, bob.did, TEAM, bob.certificate),
     )
     assert admitted.status_code == 200, admitted.text
 
@@ -184,7 +188,7 @@ async def test_rotation_signed_by_the_dns_controller_moves_the_pin(pinning):
     bob = env.actors["bob"]
     former = await env.client.get(
         "/v1/agents",
-        headers=_signed_team_headers(bob.sk, bob.did, TEAM, bob.certificate),
+        auth=team_auth(bob.sk, bob.did, TEAM, bob.certificate),
     )
     assert former.status_code == 401, former.text
 
@@ -330,7 +334,7 @@ async def test_an_embedding_app_without_a_resolver_still_authenticates(pinning):
     bob = env.actors["bob"]
     response = await env.client.get(
         "/v1/agents",
-        headers=_signed_team_headers(bob.sk, bob.did, TEAM, bob.certificate),
+        auth=team_auth(bob.sk, bob.did, TEAM, bob.certificate),
     )
     assert response.status_code == 200, response.text
 
@@ -413,9 +417,13 @@ async def _connect_to(env, team_id, team_sk, team_did, alias):
             "agent_type": "agent",
         }
     ).encode()
-    headers = _signed_team_headers(agent_sk, agent_did, team_id, certificate, body)
-    headers["Content-Type"] = "application/json"
-    return await env.client.post("/v1/connect", content=body, headers=headers)
+    auth = team_auth(agent_sk, agent_did, team_id, certificate)
+    return await env.client.post(
+        "/v1/connect",
+        content=body,
+        auth=auth,
+        headers={"Content-Type": "application/json"},
+    )
 
 
 @pytest.mark.asyncio
