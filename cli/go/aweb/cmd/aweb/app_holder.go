@@ -10,6 +10,7 @@ import (
 
 	aweb "github.com/awebai/aw/aweb"
 	"github.com/awebai/aw/aweb/internal/appmanifest"
+	"github.com/awebai/aw/aweb/internal/grantapps"
 	"github.com/awebai/aw/aweb/internal/standinghome"
 )
 
@@ -75,11 +76,11 @@ func (a *holderApp) role(name string) (appmanifest.OwnerActRole, error) {
 // installation is the app's active installation in the selected team, which
 // must be of the manifest this home pinned.
 func (a *holderApp) installation(ctx context.Context, client *aweb.Client, teamID string) (string, error) {
-	current, err := activeInstallation(ctx, client, teamID, a.AppID)
-	var unavailable *installationUnavailable
+	current, err := grantapps.ActiveInstallation(ctx, client, teamID, a.AppID)
+	var unavailable *grantapps.Unavailable
 	switch {
-	case errors.As(err, &unavailable) && unavailable.hinted:
-		return "", withErrorCode(err.Error(), fmt.Errorf("%s's installation in team %s could not be read now; the service asks to retry after %d seconds: %w", a.Name, teamID, int64(unavailable.retryAfter/time.Second), err))
+	case errors.As(err, &unavailable) && unavailable.Hinted:
+		return "", withErrorCode(err.Error(), fmt.Errorf("%s's installation in team %s could not be read now; the service asks to retry after %d seconds: %w", a.Name, teamID, int64(unavailable.RetryAfter/time.Second), err))
 	case errors.As(err, &unavailable):
 		return "", withErrorCode(err.Error(), fmt.Errorf("%s's installation in team %s could not be read now: %w", a.Name, teamID, err))
 	case err != nil:
