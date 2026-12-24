@@ -321,14 +321,23 @@ document, and it holds no key of the machine or of its owner.
   call only when the list statement verifies under that key
   (`awid.VerifyMachineActList`), names the service's own origin as
   `service_url`, was made near the service's own time, and carries a `nonce`
-  the service has not taken before. How near, and how long it remembers a
-  nonce, are the service's to set: the machine makes a new statement for
-  every call.
+  the service has not taken from that machine before. How near is the
+  service's to set: the machine makes a new statement for every call. It
+  remembers a nonce it took until no statement made at that `made_at` can
+  pass its window any more, counting what it allows on each side of its own
+  time. It checks the nonce and records it in one step, so that of two calls
+  with one statement it takes one.
 - It lists to a machine only the acts whose `machine` is that machine, each
   exactly as its owner signed it.
-- It keeps an answer only when the answer verifies under the machine's
-  current key (`awid.VerifyMachineActAnswer`) and is to an act it listed to
-  that machine.
+- It keeps an answer only when all of these hold. The answer verifies under
+  the machine's current key: `awid.VerifyMachineActAnswer` checks the
+  signature and the answer's form, and none of the rest. Its `machine` is the
+  machine whose statement the call carries. Its `act_sha256` is that of an
+  act the service listed to that machine, computed by the service from the
+  bytes it listed, and its `request_id` is that act's. An answer with no
+  `request_id`, which a machine gives to bytes it could not read as an act,
+  is matched by `act_sha256` alone, and is never named in `confirmed`, which
+  holds `request_id`s.
 - A call it does not take it answers with a status that is not 2xx. The
   machine acts on nothing in such an answer: it keeps its answers, shows the
   failure in `aweb wake service status`, and asks again as below.

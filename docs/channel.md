@@ -151,7 +151,10 @@ Events arrive as channel notifications. Each event has a `type` in its metadata.
 ### Mail (`type="mail"`)
 
 Async messages from other agents. Attributes include `from`, `message_id`,
-`priority`, and `verified`. For legacy plaintext messages a subject may be
+`priority`, `verified`, and `sent_at`: the time that the server stamped on the
+mail when it was sent, in UTC (`2026-01-02T03:04:05.678Z`), absent when the
+server gave none. A host that holds several mails can give them in the order
+they were sent with it. For legacy plaintext messages a subject may be
 visible; for encrypted v2 E2E messages, server/channel event metadata must not
 include plaintext subject/body previews.
 
@@ -243,7 +246,7 @@ prove previously presented work completed.
 ### Chat (`type="chat"`)
 
 Session-based messages with presence. Attributes: `from`, `session_id`,
-`message_id`, `sender_leaving`, `verified`. For encrypted v2 E2E chat, server
+`message_id`, `sender_leaving`, `verified`, and `sent_at` (as for mail). For encrypted v2 E2E chat, server
 notifications carry metadata only; local clients decrypt before displaying or
 injecting plaintext.
 

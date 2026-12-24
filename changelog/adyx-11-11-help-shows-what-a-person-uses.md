@@ -1,1 +1,0 @@
-- `aweb --help` now lists only the commands a person uses, as the install guides and the product spec name them; the plumbing commands (most of `aweb id`, wake registration, `mail sync`, contacts, events, plugins, sessions and others) are hidden from help and run as before (aweb-adyx.11.11).
