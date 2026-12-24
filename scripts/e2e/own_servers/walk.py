@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Walk docs/own-servers-install.md: its commands, read from the guide itself.
 
-    walk.py PAIR OUT
+    walk.py PAIR OUT [--from REF]
 
 PAIR is a directory scripts/build-aweb-dev-pair.sh made for this machine's
 architecture; OUT, which must not exist, gets the test CA and the services'
@@ -13,14 +13,28 @@ container with aweb installed. What differs from a real server: the domain is
 own.test, served by a DNS container; a test CA signs the certificate; and
 everything is one Docker network. It stops before `aweb spawn`, which needs a
 signed-in Claude Code.
+
+With --from REF, the walk starts the services at REF, the version a server
+already runs (the previous own-servers-v tag), from REF's own guide. Once the
+organization exists it follows this checkout's "Later: a new version" to this
+checkout, goes back to REF by "If the new version does not work", and moves
+forward again; the rest of the walk then runs on the upgraded server. A real
+server moves by `git checkout` in one directory. The walk has REF in a second
+directory with the same compose project, so the volumes are the same; it runs
+each of those blocks as written except its `git checkout` line, which it
+checks and replaces by moving to the other directory. It never runs a
+`git checkout` in this checkout: where a block returns to the copy's version,
+the walk reads back that `version` names the commit the directory is at.
 """
 
 import json
 import os
 import re
 import secrets
+import shutil
 import subprocess
 import sys
+import tempfile
 import time
 import traceback
 from pathlib import Path
@@ -36,13 +50,53 @@ NAME, DOMAIN = "own-servers-walk", "own.test"
 SUBNET, DNS = "10.87.53.0/24", "10.87.53.53"
 PERSON, RESOLVER, IMAGE = f"{NAME}-person", f"{NAME}-dns", f"{NAME}-person"
 BUS = "unix:path=/tmp/bus"
-GUIDES = {
-    name: (ROOT / "docs" / name)
-    .read_text()
-    .replace("acme.com", DOMAIN)
-    .replace("smtp.example.net", f"mail.{DOMAIN}")
-    for name in ("own-servers-install.md", "own-domain-install.md")
-}
+
+
+def guides(root):
+    """A tree's two guides, with the walk's names in place of the examples."""
+    return {
+        name: (root / "docs" / name)
+        .read_text()
+        .replace("acme.com", DOMAIN)
+        .replace("smtp.example.net", f"mail.{DOMAIN}")
+        for name in ("own-servers-install.md", "own-domain-install.md")
+    }
+
+
+GUIDES = guides(ROOT)
+# The files a server's directory holds besides the checkout: the settings, and
+# the copies the guide makes. Moving between versions carries them.
+KEPT = (".env", "copy", "smtp-username", "smtp-password", "issued.json",
+        "key-holder.tar")  # fmt: skip
+# The server's copy (the guide's "Keep a copy of the server"): one directory,
+# made whole beside the earlier one and renamed into place; the earlier one is
+# kept as copy.old, and a copy that failed part way leaves copy.new.
+COPY = "copy"
+COPIES = (COPY, "copy.old", "copy.new")
+# Everything the walk writes in a server directory, and removes at the end.
+GENERATED = tuple(dict.fromkeys((*KEPT, *COPIES)))
+
+
+def leftovers(server):
+    """The walk's own files that a server directory already holds: the walk
+    refuses to start over them, since its teardown removes them."""
+    return [
+        name
+        for name in GENERATED
+        if (server / name).exists() or (server / name).is_symlink()
+    ]
+
+
+# "Later: a new version" and its way back, around their git checkout lines.
+FORWARD = "git checkout NEW-TAG &&\ndocker compose up --build -d\n"
+# The line that returns a server to the version its copy came from.
+TO_COPYS_VERSION = 'git checkout "$(cat copy/version)" &&\n'
+# The way back first checks the copy, then stops the new version.
+CHECK_COPY = (
+    "grep -q '^-- PostgreSQL database dump complete' copy/aweb.sql &&\n"
+    "test -s copy/version &&\n"
+)
+BACK_STOP = "docker compose stop &&\n"
 # The people's IDs (the guide's "Give your people IDs"): their domain, Bob's own
 # computer, and the company's mail relay, Mailpit with the walk's certificate.
 PEOPLE, BOB, MAIL = f"people.{DOMAIN}", f"{NAME}-bob", f"{NAME}-mail"
@@ -261,6 +315,24 @@ def added_without_service(answer):
     )
 
 
+def copy_private(source, target):
+    """SOURCE's bytes and mode at TARGET, published in one step: written to a
+    file beside TARGET that only its owner can read, given SOURCE's mode, then
+    renamed over TARGET. A .env or standing.pem is never readable by others,
+    whatever the umask, and TARGET is never half written."""
+    descriptor, temporary = tempfile.mkstemp(
+        dir=target.parent, prefix=f".{target.name}."
+    )
+    try:
+        with os.fdopen(descriptor, "wb") as out:
+            out.write(source.read_bytes())
+            os.fchmod(out.fileno(), source.stat().st_mode & 0o777)
+        os.replace(temporary, target)
+    except BaseException:
+        Path(temporary).unlink(missing_ok=True)
+        raise
+
+
 def label(argv):
     """ARGV's first words, up to three, stopping at the first that is not a
     plain word: a script, a path with spaces, a value."""
@@ -323,9 +395,10 @@ def run(*argv, check=True, quiet=None, step=None, **kw):
     return done.stdout
 
 
-def block(containing, guide="own-servers-install.md"):
-    """The guide's one command block that contains a text, or is exactly it."""
-    blocks = re.findall(r"```sh\n(.*?)```", GUIDES[guide], re.S)
+def block(containing, guide="own-servers-install.md", texts=None):
+    """The guide's one command block that contains a text, or is exactly it.
+    TEXTS are the guides to read, by default this checkout's."""
+    blocks = re.findall(r"```sh\n(.*?)```", (texts or GUIDES)[guide], re.S)
     found = [b for b in blocks if b == containing + "\n"] or [
         b for b in blocks if containing in b
     ]
@@ -334,9 +407,12 @@ def block(containing, guide="own-servers-install.md"):
 
 
 class Walk:
-    def __init__(self, pair, out):
+    def __init__(self, pair, out, start=None):
         self.pair, self.out = pair, out
-        self.server = ROOT / "server"
+        # With --from, the walk starts at START, a tree of the version a server
+        # already runs; every server directory it used is cleaned at the end.
+        self.start, self.servers = start, set()
+        self.at(start or ROOT)
         self.passphrase = secrets.token_hex(16)
         # The volumes the walk's containers mounted, gathered before each
         # compose down and at teardown: what the walk removes and reads back.
@@ -350,10 +426,20 @@ class Walk:
             "WALK_DNS": DNS,
         }
 
-    def guide(self, containing, quiet=None, **values):
+    def at(self, root):
+        """Run the services, and read the guides, from ROOT's tree."""
+        self.root, self.server, self.guides = root, root / "server", guides(root)
+        self.servers.add(self.server)
+
+    def block(self, containing, guide="own-servers-install.md", texts=None):
+        """A block of the guide of the version the server runs, or of TEXTS."""
+        return block(containing, guide, texts or self.guides)
+
+    def guide(self, containing, quiet=None, texts=None, **values):
         """Run one of the guide's blocks on the server, as it is written, with
-        its placeholders (YOUR-ID, THE-KEY and the like) given VALUES."""
-        text = block(containing)
+        its placeholders (YOUR-ID, THE-KEY and the like) given VALUES. TEXTS
+        are the guides to read it from, by default the running version's."""
+        text = self.block(containing, texts=texts)
         for placeholder, value in values.items():
             assert placeholder in text, (placeholder, containing)
             text = text.replace(placeholder, value)
@@ -502,7 +588,7 @@ class Walk:
     def healthy(self, minutes=5):
         """The guide's step 3, until both services answer."""
         deadline = time.monotonic() + minutes * 60
-        urls = re.findall(r"https://\S+", block("/health"))
+        urls = re.findall(r"https://\S+", self.block("/health"))
         assert len(urls) == 2, urls
         for url in urls:
             while True:
@@ -769,15 +855,17 @@ class Walk:
         section("3. Check them")
         self.healthy()
         section("4. Make your organization")
-        prepared = self.founder(block("org prepare").strip())
+        prepared = self.founder(self.block("org prepare").strip())
         value = re.search(r"awid=v1;[^\n\"]*", prepared)
         assert value and f"registry=https://registry.{DOMAIN}" in value[0], prepared
         self.org_record = f"--txt-record=_awid.{DOMAIN},{value[0].strip()}"
         self.names(self.org_record)
-        self.founder(block("--service").strip())
-        self.machine_add(block("machine add", "own-domain-install.md").strip())
+        self.founder(self.block("--service").strip())
+        self.machine_add(self.block("machine add", "own-domain-install.md").strip())
         self.founder("aweb who")
         self.founder("aweb mail inbox")
+        if self.start:
+            self.upgrade()
         section("A restart, as when the machine restarts")
         key = self.compose(
             "exec", "-T", "awid", "sha256sum", "/run/registry-key/standing.pem"
@@ -795,15 +883,19 @@ class Walk:
         self.founder("aweb mail inbox")
         section("Keep a copy of the server")
         self.guide("pg_dump")
-        dump = (self.server / "aweb.sql").read_text()
+        dump = (self.server / COPY / "aweb.sql").read_text()
         assert DOMAIN in dump and "CREATE SCHEMA awid" in dump, (
             "the dump lacks the organization"
         )
-        assert "PRIVATE KEY" in (self.server / "standing.pem").read_text()
+        assert "PRIVATE KEY" in (self.server / COPY / "standing.pem").read_text()
         section("If you lose the server")
         self.own_mounts()
         self.compose("down", "-v")
-        self.guide("psql")
+        self.at_copys_version()
+        restoring = self.block("registry-key -c")
+        assert restoring.startswith(TO_COPYS_VERSION), restoring
+        run("bash", "-euc", restoring.removeprefix(TO_COPYS_VERSION), cwd=self.server,
+            env=self.env, step="guide block: put the copy back")  # fmt: skip
         self.healthy()
         restored = self.compose(
             "exec", "-T", "awid", "sha256sum", "/run/registry-key/standing.pem"
@@ -814,6 +906,117 @@ class Walk:
         section("Give your people IDs")
         self.people()
         say("\nWALKED")
+
+    def registry_key(self):
+        return self.compose(
+            "exec", "-T", "awid", "sha256sum", "/run/registry-key/standing.pem"
+        )
+
+    def database(self):
+        """What a version changes in the database: its schema, and the
+        migrations every module has applied, read in the running version."""
+        schema = self.compose(
+            "exec", "-T", "postgres", "pg_dump", "-h", "127.0.0.1", "-U", "aweb",
+            "--schema-only", "aweb",
+        )  # fmt: skip
+        # pg_dump's \restrict lines carry a fresh random key on every dump.
+        schema = "\n".join(
+            line for line in schema.splitlines()
+            if not line.startswith(("\\restrict", "\\unrestrict"))
+        )  # fmt: skip
+        psql = ("exec", "-T", "postgres", "psql", "-At", "-h", "127.0.0.1", "-U", "aweb", "aweb", "-c")  # fmt: skip
+        tables = self.compose(*psql, "select table_schema from information_schema.tables"
+                              " where table_name = 'schema_migrations' order by 1").split()  # fmt: skip
+        assert tables, "no module has a migrations table"
+        applied = [
+            self.compose(*psql, f'select module_name, filename from "{t}".schema_migrations order by 1, 2')
+            for t in tables
+        ]  # fmt: skip
+        return schema, tables, applied
+
+    def move(self, root):
+        """What `git checkout` does to a server's directory, done by moving to
+        ROOT's: the settings and copies come along, the volumes stay. ROOT's
+        server directory is the walk's from before the first write, so a move
+        that stops part way is cleaned up too."""
+        self.servers.add(root / "server")
+        for name in KEPT:
+            here, there = self.server / name, root / "server" / name
+            if here.is_dir():
+                shutil.rmtree(there, ignore_errors=True)
+                there.mkdir(mode=0o700)
+                for file in here.iterdir():
+                    copy_private(file, there / file.name)
+                there.chmod(here.stat().st_mode & 0o777)
+            elif here.exists():
+                copy_private(here, there)
+        self.at(root)
+
+    def at_copys_version(self):
+        """What `git checkout "$(cat copy/version)"` would do, read without doing
+        it: the copy's `version` must name the commit this directory is at.
+        On a tagged commit it is the own-servers-v tag, whatever other tags
+        the commit carries."""
+        named = (self.server / COPY / "version").read_text().strip()
+        assert named, "the copy names no version"
+
+        def commit(rev):
+            return run("git", "-C", self.root, "rev-parse", "--verify", f"{rev}^{{commit}}").strip()  # fmt: skip
+
+        assert commit(named) == commit("HEAD"), f"the copy's version is {named}"
+
+    def identity(self):
+        """The IDs `aweb who` names; its other words are the terminal's."""
+        ids = sorted(set(re.findall(r"did:aw:[A-Za-z0-9]+", self.founder("aweb who"))))
+        assert ids, "aweb who names no ID"
+        return ids
+
+    def forward(self, new):
+        """This checkout's "Later: a new version", against the version the
+        server runs: the copy, the move, the checks."""
+        self.guide("pg_dump", texts=new)
+        assert DOMAIN in (self.server / COPY / "aweb.sql").read_text(), (
+            "the copy lacks the organization"
+        )
+        self.at_copys_version()
+        moving = self.block("git checkout NEW-TAG", texts=new)
+        assert moving == FORWARD, moving
+        self.move(ROOT)
+        run("bash", "-euc", FORWARD.split("\n", 1)[1], cwd=self.server, env=self.env,
+            step="guide block: start the new version")  # fmt: skip
+        self.healthy()
+        assert "Member standing's clock is trusted" in self.compose("logs", "aweb")
+        self.founder("aweb mail inbox")
+
+    def upgrade(self):
+        """From the start version to this checkout, back, and forward again."""
+        new, start = guides(ROOT), self.root
+        key, who, before = self.registry_key(), self.identity(), self.database()
+        section("Later: a new version")
+        self.forward(new)
+        assert self.registry_key() == key
+        assert self.identity() == who
+        upgraded = self.database()
+        section("If the new version does not work")
+        back = self.block("dropdb", texts=new)
+        lead = CHECK_COPY + BACK_STOP + TO_COPYS_VERSION
+        assert back.startswith(lead), back
+        run("bash", "-euc", (CHECK_COPY + BACK_STOP).removesuffix(" &&\n"), cwd=self.server,
+            env=self.env, step="guide block: check the copy, stop the new version")  # fmt: skip
+        self.move(start)
+        self.at_copys_version()
+        run("bash", "-euc", back.removeprefix(lead), cwd=self.server,
+            env=self.env, step="guide block: back to the old version")  # fmt: skip
+        self.healthy()
+        assert self.database() == before, (
+            "going back did not bring back the old database"
+        )
+        assert self.registry_key() == key
+        assert self.identity() == who
+        self.founder("aweb mail inbox")
+        section("Later: a new version, again")
+        self.forward(new)
+        assert self.database() == upgraded, "the second move did not repeat the first"
 
     def remove(self):
         """Tear the walk down: every step is tried whatever the one before it
@@ -847,12 +1050,22 @@ class Walk:
         attempt(lambda: docker("rm", "-f", "-v", PERSON, BOB, MAIL, RESOLVER))
         attempt(lambda: docker("network", "rm", NAME))
         attempt(self.remove_owned_volumes)
-        for name in (".env", "aweb.sql", "standing.pem", "smtp-username", "smtp-password",
-                     "issued.json", "key-holder.tar"):  # fmt: skip
-            attempt(lambda name=name: (self.server / name).unlink(missing_ok=True))
+        self.remove_generated(attempt)
         attempt(lambda: self.gone(bool(inventoried)))
         if failures:
             raise failures[0]
+
+    def remove_generated(self, attempt):
+        """Remove what the walk wrote in each server directory it used: the
+        settings, the copies and their generations. main refused to start if
+        any of them was already there, so all of them are the walk's."""
+        for server in self.servers:
+            for name in GENERATED:
+                path = server / name
+                if path.is_dir() and not path.is_symlink():
+                    attempt(lambda path=path: shutil.rmtree(path))
+                else:
+                    attempt(lambda path=path: path.unlink(missing_ok=True))
 
     def walk_containers(self):
         """The ids of the walk's containers, its four by exact name and every
@@ -922,12 +1135,33 @@ class Walk:
             )
 
 
+def start_tree(ref, out):
+    """A clone of this checkout at REF in OUT/start, as `git clone -b REF`
+    gives a server: a git tree, so the guide's git commands run in it. The
+    checkout's own git state is not touched."""
+    tree = out / "start"
+    subprocess.run(
+        ["git", "clone", "-q", "--shared", "--no-checkout", ROOT, tree], check=True
+    )
+    subprocess.run(["git", "-C", tree, "checkout", "-q", "--detach", ref], check=True)
+    return tree
+
+
 def main():
-    pair, out = (Path(a).resolve() for a in sys.argv[1:])
-    if (ROOT / "server" / ".env").exists():
-        raise SystemExit("server/.env exists: the walk writes its own")
+    argv, ref = sys.argv[1:], None
+    if len(argv) == 4 and argv[2] == "--from":
+        argv, ref = argv[:2], argv[3]
+    if len(argv) != 2:
+        raise SystemExit(__doc__)
+    pair, out = (Path(a).resolve() for a in argv)
+    found = leftovers(ROOT / "server")
+    if found:
+        raise SystemExit(
+            f"server/ already holds {', '.join(found)}: the walk writes and removes its own, "
+            "so move them out of server/ first"
+        )
     out.mkdir()
-    walk = Walk(pair, out)
+    walk = Walk(pair, out, start_tree(ref, out) if ref else None)
     try:
         walk.walk()
     except BaseException as failed:
