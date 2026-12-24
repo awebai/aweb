@@ -415,7 +415,7 @@ func (r *personRequest) do(ctx context.Context, method string, target *url.URL, 
 	if len(body) > 0 {
 		request.Header.Set("Content-Type", "application/json")
 	}
-	response, err := awid.NewNoRedirectClient().Do(request)
+	response, err := awid.DoNoRedirect(awid.NewNoRedirectClient(), request)
 	if err != nil {
 		return 0, nil, err
 	}
