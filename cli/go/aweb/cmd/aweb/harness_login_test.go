@@ -501,7 +501,8 @@ func TestAHarnessThatIsNotInstalledIsSaidToBe(t *testing.T) {
 }
 
 // loginForked starts a sign-in whose command is a wrapper, and returns it
-// and the PID of the wrapper's child once the wrapper has said it.
+// and the PID of the wrapper's child once the wrapper has said it. Where the
+// wrapper then ends by itself, the machine may have ended the child already.
 func loginForked(t *testing.T, logins *harnessLogins, harness string, replace bool) (*harnessLogin, int) {
 	t.Helper()
 	said := filepath.Join(logins.home, ".standin-child")
@@ -517,7 +518,7 @@ func loginForked(t *testing.T, logins *harnessLogins, harness string, replace bo
 	}()
 	select {
 	case child := <-read:
-		if child <= 0 || child == login.pid || processGone(child) {
+		if child <= 0 || child == login.pid {
 			t.Fatalf("the wrapper's child is PID %d, beside the command's %d", child, login.pid)
 		}
 		return login, child
@@ -577,6 +578,9 @@ func TestAHarnessSignInIsEndedWithWhatItStarted(t *testing.T) {
 				}
 			}
 			login, child := loginForked(t, logins, c.harness, false)
+			if processGone(child) {
+				t.Fatalf("the wrapper waits for its child, PID %d, which is gone", child)
+			}
 			c.end(logins, login, limit)
 			if login.group.Lock(); !login.collected {
 				t.Error("the ended sign-in's group may still be signalled")
