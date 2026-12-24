@@ -1491,14 +1491,30 @@ func (r *Resolved) Tool(name string) (*Tool, bool) {
 // only refuses: passing grants nothing, and the call still faces the app's
 // grants, roles and policy.
 func (r *Resolved) CheckAgentTool(toolName string) error {
+	return r.checkToolCaller(toolName, "agent callers", ContextAgent)
+}
+
+// CheckPersonTool refuses a tool a person may not call: they may call an
+// app's surface tools and its agent tools, and never one that only a hook
+// calls. Like CheckAgentTool it only refuses.
+func (r *Resolved) CheckPersonTool(toolName string) error {
+	return r.checkToolCaller(toolName, "people", ContextAgent, ContextSurface)
+}
+
+// checkToolCaller refuses toolName unless it declares one of contexts, those
+// that callers call in.
+func (r *Resolved) checkToolCaller(toolName, callers string, contexts ...string) error {
 	tool, ok := r.Tool(toolName)
 	if !ok {
 		return codedf(CodeToolNotFound, "tool %q not found", toolName)
 	}
-	if !toolContexts(tool)[ContextAgent] {
-		return codedf(CodeToolContextDenied, "tool %q is not available to %s callers", toolName, ContextAgent)
+	declared := toolContexts(tool)
+	for _, context := range contexts {
+		if declared[context] {
+			return nil
+		}
 	}
-	return nil
+	return codedf(CodeToolContextDenied, "tool %q is not available to %s", toolName, callers)
 }
 
 // CheckAnswerPayload refuses a version 2 or later request body that carries an answer

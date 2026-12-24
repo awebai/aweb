@@ -441,7 +441,8 @@ The context a tool may be called from is part of its declaration:
 - **agent** — CLI verbs, hosted MCP tools and grant snapshots. The aw CLI is
   an agent caller: `aw <app> --help` lists only agent tools, and calling a
   surface-only or hook-only verb fails with `tool_context_denied` before
-  anything is signed or sent. Grant snapshots hold only agent tools, and
+  anything is signed or sent. The aweb CLI is one too, from an agent's home or
+  a grant seat; for a person it is a person's caller (below). Grant snapshots hold only agent tools, and
   custody refuses a snapshot tool outside the agent context.
 - **surface** — tools a member page host calls. Every surface reference must
   name a `surface` tool.
@@ -467,13 +468,18 @@ app's grants, roles and policy. Who holds the person's key is not part of the
 check; an app that needs it reads `identity_custody` from the address the
 certificate names.
 
-No client command calls an app's tool as a person: every tool call from the
-CLI is an agent call, and lists and sends `agent` tools only, as above. A
-holder's session actions through `aweb app human` are a separate path and are
-not tool calls ([session actions](#manifest-version-3)). A person reaches
-`surface` tools through a member page host, which calls them within that
-person's own signed-in session as a plain team request signed with the
-person's key. For a person whose key a service holds, that is the service's
+A person with their own key calls an app's tool as themselves with
+`aweb <app> <verb>`, at a terminal, where no agent's home is selected. The app
+is the one their team has installed, read at the team's server on each call
+([the team's installation](app-installation-api.md)); the team is `--team`,
+or the one they act in. The call is a plain team request with the person's own
+certificate, signature and standing. `aweb <app> --help` lists the `agent` and
+`surface` tools, and a hook-only verb fails with `tool_context_denied` before
+anything is sent. The `aw` CLI has no such call. A holder's session actions
+through `aweb app human` are a separate path and are not tool calls
+([session actions](#manifest-version-3)). A person also reaches `surface`
+tools through a member page host, which calls them within that person's own
+signed-in session as a plain team request signed with the person's key. For a person whose key a service holds, that is the service's
 dashboard
 ([trust model](trust-model.md#a-person-whose-key-a-service-holds)). The
 server refuses an app call signed with a grant's session key, and a service

@@ -81,8 +81,9 @@ type dispatchGlobals struct {
 }
 
 // dispatchInstalledApp runs args as an installed app's command when its first
-// non-flag argument names one in the selected home and no root command. It
-// reports whether it dispatched, the exit code, and an error for the caller to
+// non-flag argument names one in the selected home and no root command, or,
+// where no home is selected, for the person signed in here (executePersonApp).
+// It reports whether it dispatched, the exit code, and an error for the caller to
 // report as any command error. aw's dispatchPluginIfRequested and
 // dispatchInstalledManifestPlugin (plugin.go:1042-1111, 1297-1314).
 func dispatchInstalledApp(root *cobra.Command, args []string, stdout io.Writer) (int, bool, error) {
@@ -120,7 +121,11 @@ func dispatchInstalledApp(root *cobra.Command, args []string, stdout io.Writer) 
 			return 0, false, nil
 		}
 	default:
-		return 0, false, nil
+		p, asked := appCallingPerson(home, root.ErrOrStderr())
+		if !asked {
+			return 0, false, nil
+		}
+		result, err = executePersonApp(commandContext(root), p, globals.team, reserved, commandName, args[commandIndex+1:])
 	}
 	if err != nil {
 		return 1, true, err
@@ -245,27 +250,117 @@ func manifestToolParamInfos(tool *appmanifest.Tool) []manifestToolParamInfo {
 	return infos
 }
 
-func renderInstalledManifestAppHelp(name string, resolved *appmanifest.Resolved) []byte {
+// appToolCheck refuses the tools of an app that a caller may not call: an
+// agent's (appmanifest.CheckAgentTool) or a person's (CheckPersonTool).
+type appToolCheck func(resolved *appmanifest.Resolved, verb string) error
+
+func renderInstalledManifestAppHelp(name string, resolved *appmanifest.Resolved, mayCall appToolCheck) []byte {
 	var out strings.Builder
 	fmt.Fprintf(&out, "Usage:\n  aweb %s <verb> [flags]\n  aweb %s help [verb]\n\nAvailable verbs:\n", name, name)
-	for _, verb := range resolved.AgentTools {
-		tool, _ := resolved.Tool(verb)
-		fmt.Fprintf(&out, "  %-20s %s\n", verb, strings.TrimSpace(tool.Description))
+	for i := range resolved.Manifest.Tools {
+		tool := &resolved.Manifest.Tools[i]
+		if verb := strings.TrimSpace(tool.Name); mayCall(resolved, verb) == nil {
+			fmt.Fprintf(&out, "  %-20s %s\n", verb, strings.TrimSpace(tool.Description))
+		}
 	}
 	return []byte(out.String())
 }
 
-// installedAgentTool returns a declared tool an agent caller may invoke: the
-// CLI is an agent caller, so surface-only and hook-only tools are refused.
-func installedAgentTool(resolved *appmanifest.Resolved, verb string) (*appmanifest.Tool, error) {
+// callableTool returns a declared tool the caller may invoke.
+func callableTool(resolved *appmanifest.Resolved, verb string, mayCall appToolCheck) (*appmanifest.Tool, error) {
 	tool, err := installedManifestTool(resolved.Manifest, verb)
 	if err != nil {
 		return nil, err
 	}
-	if err := resolved.CheckAgentTool(verb); err != nil {
+	if err := mayCall(resolved, verb); err != nil {
 		return nil, manifestError(err)
 	}
 	return tool, nil
+}
+
+// appCall is one call of an app's tool, planned from its manifest and the
+// command line and not yet signed; or, when Help is set, what the command
+// line asked to read instead.
+type appCall struct {
+	Help    []byte
+	Auth    string
+	Method  string
+	URL     *url.URL
+	Body    []byte
+	Headers http.Header
+}
+
+// planAppCall reads args as a call of the app name, for a caller that
+// mayCall describes. refuse, when given, refuses a tool that this
+// installation cannot call, once its help could be read.
+func planAppCall(name string, resolved *appmanifest.Resolved, reserved map[string]bool, args []string, mayCall appToolCheck, refuse func(*appmanifest.Tool) error) (appCall, error) {
+	var none appCall
+	for len(args) > 0 && (args[0] == "--json" || strings.HasPrefix(args[0], "--json=")) {
+		if _, _, err := parseManifestDispatchArgs(args[:1]); err != nil {
+			return none, err
+		}
+		args = args[1:]
+	}
+	if len(args) == 0 || strings.TrimSpace(args[0]) == "" {
+		return none, fmt.Errorf("missing verb for app %q; run `aweb %s --help`", name, name)
+	}
+	if isManifestHelpToken(args[0]) {
+		if strings.TrimSpace(args[0]) == "help" && len(args) == 2 {
+			tool, err := callableTool(resolved, args[1], mayCall)
+			if err != nil {
+				return none, err
+			}
+			return appCall{Help: renderInstalledManifestVerbHelp(name, tool)}, nil
+		}
+		if len(args) != 1 {
+			return none, usage("help accepts at most one verb")
+		}
+		return appCall{Help: renderInstalledManifestAppHelp(name, resolved, mayCall)}, nil
+	}
+	verb := strings.TrimSpace(args[0])
+	tool, err := callableTool(resolved, verb, mayCall)
+	if err != nil {
+		return none, err
+	}
+	if len(args) == 2 && isManifestHelpToken(args[1]) {
+		return appCall{Help: renderInstalledManifestVerbHelp(name, tool)}, nil
+	}
+	if refuse != nil {
+		if err := refuse(tool); err != nil {
+			return none, err
+		}
+	}
+	parsedArgs, rawBody, err := parseManifestDispatchArgs(args[1:])
+	if err != nil {
+		return none, err
+	}
+	if err := validateManifestDispatchArgs(name, tool, parsedArgs); err != nil {
+		return none, err
+	}
+	spec, err := appmanifest.Interpret(appmanifest.InterpretRequest{
+		Manifest:      resolved.Manifest,
+		Verb:          verb,
+		Args:          parsedArgs,
+		RawBody:       rawBody,
+		ReservedNames: reserved,
+	})
+	if err != nil {
+		return none, err
+	}
+	target, err := url.Parse(spec.URL)
+	if err != nil {
+		return none, err
+	}
+	call := appCall{Auth: spec.Auth, Method: spec.Method, URL: target, Body: spec.Body, Headers: http.Header{}}
+	for key, value := range spec.Headers {
+		call.Headers.Set(key, value)
+	}
+	return call, nil
+}
+
+// send makes the call, with the headers its caller signed.
+func (c appCall) send() (*installedManifestToolResult, error) {
+	return executeUnsignedManifestRequest(c.Method, c.URL, c.Body, c.Headers)
 }
 
 func renderInstalledManifestVerbHelp(name string, tool *appmanifest.Tool) []byte {
@@ -352,110 +447,49 @@ func executeInstalledApp(home standinghome.Home, team string, reserved map[strin
 	if err != nil {
 		return nil, true, fmt.Errorf("installed manifest %s: %w", manifestPath, manifestError(err))
 	}
-	manifest := resolved.Manifest
-	for len(args) > 0 && (args[0] == "--json" || strings.HasPrefix(args[0], "--json=")) {
-		if _, _, err := parseManifestDispatchArgs(args[:1]); err != nil {
-			return nil, true, err
-		}
-		args = args[1:]
-	}
-	if len(args) == 0 || strings.TrimSpace(args[0]) == "" {
-		return nil, true, fmt.Errorf("missing verb for app %q; run `aweb %s --help`", name, name)
-	}
-	if isManifestHelpToken(args[0]) {
-		if strings.TrimSpace(args[0]) == "help" && len(args) == 2 {
-			tool, err := installedAgentTool(resolved, args[1])
-			if err != nil {
-				return nil, true, err
-			}
-			return &installedManifestToolResult{Status: http.StatusOK, Body: renderInstalledManifestVerbHelp(name, tool)}, true, nil
-		}
-		if len(args) != 1 {
-			return nil, true, usage("help accepts at most one verb")
-		}
-		return &installedManifestToolResult{Status: http.StatusOK, Body: renderInstalledManifestAppHelp(name, resolved)}, true, nil
-	}
-	verb := strings.TrimSpace(args[0])
-	tool, err := installedAgentTool(resolved, verb)
-	if err != nil {
-		return nil, true, err
-	}
-	if len(args) == 2 && isManifestHelpToken(args[1]) {
-		return &installedManifestToolResult{Status: http.StatusOK, Body: renderInstalledManifestVerbHelp(name, tool)}, true, nil
-	}
+	var refuse func(*appmanifest.Tool) error
 	if identityInstalled != nil {
-		if err := refuseTeamToolOfIdentityInstall(name, tool); err != nil {
-			return nil, true, err
-		}
+		refuse = func(tool *appmanifest.Tool) error { return refuseTeamToolOfIdentityInstall(name, tool) }
 	}
-	parsedArgs, rawBody, err := parseManifestDispatchArgs(args[1:])
+	call, err := planAppCall(name, resolved, reserved, args, (*appmanifest.Resolved).CheckAgentTool, refuse)
 	if err != nil {
 		return nil, true, err
 	}
-	if err := validateManifestDispatchArgs(name, tool, parsedArgs); err != nil {
-		return nil, true, err
+	if call.Help != nil {
+		return &installedManifestToolResult{Status: http.StatusOK, Body: call.Help}, true, nil
 	}
-	spec, err := appmanifest.Interpret(appmanifest.InterpretRequest{
-		Manifest:      manifest,
-		Verb:          verb,
-		Args:          parsedArgs,
-		RawBody:       rawBody,
-		ReservedNames: reserved,
-	})
-	if err != nil {
-		return nil, true, err
-	}
-	parsedURL, err := url.Parse(spec.URL)
-	if err != nil {
-		return nil, true, err
-	}
-	headers := make(http.Header)
-	for key, value := range spec.Headers {
-		headers.Set(key, value)
-	}
-	if spec.Auth == "none" {
-		result, err := executeUnsignedManifestRequest(spec.Method, parsedURL, spec.Body, headers)
-		if err != nil {
-			return nil, true, err
-		}
-		return result, true, nil
-	}
-	if spec.Auth == "identity" {
+	timestamp := time.Now().UTC().Format(time.RFC3339)
+	switch call.Auth {
+	case "none":
+	case "identity":
 		// An identity tool carries the home's identity and nothing else: no
 		// team certificate, grant, ID chain or standing (aweb-aeiz item 4).
 		identity, err := standinghome.LoadSignedIdentity(home)
 		if err != nil {
 			return nil, true, err
 		}
-		if err := signIdentityRequestHeaders(headers, spec.Method, parsedURL, identity, spec.Body, time.Now().UTC().Format(time.RFC3339)); err != nil {
+		if err := signIdentityRequestHeaders(call.Headers, call.Method, call.URL, identity, call.Body, timestamp); err != nil {
 			return nil, true, err
 		}
-		result, err := executeUnsignedManifestRequest(spec.Method, parsedURL, spec.Body, headers)
+	default:
+		// A team with no coordination server signs app calls too: its
+		// membership is read without a service (LoadSignedMember).
+		signed, err := standinghome.LoadSignedMember(home, team)
 		if err != nil {
 			return nil, true, err
 		}
-		return result, true, nil
+		// An installed app's tool call is an ordinary team request: it carries the
+		// resident's standing as the team client's requests do.
+		standing, err := awid.StandingClaims(context.Background(), ordinaryStandingSource(home, signed))
+		if err != nil {
+			return nil, true, err
+		}
+		if err := grantapps.SignResidentRequest(call.Headers, call.Method, call.URL, signed, call.Body, timestamp, standing); err != nil {
+			return nil, true, err
+		}
 	}
-	// A team with no coordination server signs app calls too: its
-	// membership is read without a service (LoadSignedMember).
-	signed, err := standinghome.LoadSignedMember(home, team)
-	if err != nil {
-		return nil, true, err
-	}
-	// An installed app's tool call is an ordinary team request: it carries the
-	// resident's standing as the team client's requests do.
-	standing, err := awid.StandingClaims(context.Background(), ordinaryStandingSource(home, signed))
-	if err != nil {
-		return nil, true, err
-	}
-	if err := grantapps.SignResidentRequest(headers, spec.Method, parsedURL, signed, spec.Body, time.Now().UTC().Format(time.RFC3339), standing); err != nil {
-		return nil, true, err
-	}
-	result, err := executeUnsignedManifestRequest(spec.Method, parsedURL, spec.Body, headers)
-	if err != nil {
-		return nil, true, err
-	}
-	return result, true, nil
+	result, err := call.send()
+	return result, true, err
 }
 
 // executeGrantSeatApp is aw's executeGrantManifestTool (plugin.go:1404-1465)
@@ -527,6 +561,13 @@ func signIdentityRequestHeaders(headers http.Header, method string, parsedURL *u
 	if err != nil {
 		return err
 	}
+	setIdentityRequestHeaders(headers, didKey, signature, canonical, didAW, bodyBytes, timestamp)
+	return nil
+}
+
+// setIdentityRequestHeaders sets the headers of an identity-only request
+// signed by didKey for didAW, "" for a local identity.
+func setIdentityRequestHeaders(headers http.Header, didKey, signature, canonical, didAW string, bodyBytes []byte, timestamp string) {
 	headers.Set("Authorization", fmt.Sprintf("DIDKey %s %s", didKey, signature))
 	headers.Set("X-AWEB-Timestamp", timestamp)
 	headers.Set("X-AWEB-Signed-Payload", base64.RawURLEncoding.EncodeToString([]byte(canonical)))
@@ -536,7 +577,6 @@ func signIdentityRequestHeaders(headers http.Header, method string, parsedURL *u
 	if len(bodyBytes) > 0 && strings.TrimSpace(headers.Get("Content-Type")) == "" {
 		headers.Set("Content-Type", "application/json")
 	}
-	return nil
 }
 
 // executeUnsignedManifestRequest is aw's (plugin.go:1467-1496): a request

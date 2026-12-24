@@ -202,9 +202,12 @@ func appOriginSigner(sign func(ctx context.Context, method string, target *url.U
 // personAppSigner signs as the person of m, with their standing as their
 // team requests carry it (grantapps.SignResidentRequest, for a person's
 // signing session in place of a home's key).
-func personAppSigner(m messaging) handoff.Signer {
+func personAppSigner(m messaging) handoff.Signer { return appOriginSigner(personAppHeaders(m)) }
+
+// personAppHeaders is the headers personAppSigner sends a request with.
+func personAppHeaders(m messaging) func(ctx context.Context, method string, target *url.URL, body []byte) (http.Header, error) {
 	signed := m.standing.signed
-	return appOriginSigner(func(ctx context.Context, method string, target *url.URL, body []byte) (http.Header, error) {
+	return func(ctx context.Context, method string, target *url.URL, body []byte) (http.Header, error) {
 		// grantapps.SignResidentRequest' checks, before the keychain is asked.
 		if signed.Certificate == nil || signed.Identity == nil {
 			return nil, fmt.Errorf("the person's signing identity is required")
@@ -247,7 +250,7 @@ func personAppSigner(m messaging) handoff.Signer {
 		headers.Set("X-AWEB-Signed-Payload", base64.RawURLEncoding.EncodeToString([]byte(canonical)))
 		headers.Set("X-AWEB-DID-AW", signed.Identity.StableID)
 		return headers, nil
-	})
+	}
 }
 
 // openBrowser opens target in the platform's browser
