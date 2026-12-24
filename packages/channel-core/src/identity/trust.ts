@@ -7,6 +7,7 @@ import { extractPublicKey } from "./did.js";
 import {
   RegistryResolver,
   isValidDidLogSequence,
+  type EarlyReceivedKeyRead,
   type StableIdentityVerification,
   type VerifiedLogHead,
 } from "./registry.js";
@@ -188,6 +189,8 @@ interface ResolveTrustContext {
   presentationRoster?: PresentationRoster;
   /** The ID chain the read presents for its sender, unverified: a lookup hint. */
   senderIdChain?: unknown;
+  /** The key read that began at this mail's event; for this check alone. */
+  earlyKeyRead?: EarlyReceivedKeyRead;
 }
 
 interface AgentMetaCacheEntry {
@@ -264,6 +267,19 @@ export class SenderTrustManager {
   /** A key rotation gave this identity another did:key; recipients are bound to it. */
   renewSelfDID(did: string): void {
     this.selfDid = did;
+  }
+
+  /**
+   * At a mail's event, beside the inbox read: begin the registry reads that the
+   * checks of this mail make for the sender that the event names. They are the
+   * checks' own requests, begun sooner; the checks still run on the message, and
+   * the event is not authority. Only for a sender with no address: it is the one
+   * whose key the delivery team's registry is asked for at every message.
+   */
+  startEarlySenderReads(stableID: string, address: string): EarlyReceivedKeyRead | undefined {
+    if (!this.teamID || !stableID.startsWith("did:aw:") || address.includes("/")) return undefined;
+    this.registry.idStatus.refreshIfStale(stableID);
+    return this.registry.startReceivedKeyRead(this.teamID, stableID);
   }
 
   verifyResponsibility(message: ReceivedIdChain, authenticated: boolean) {
@@ -706,7 +722,8 @@ export class SenderTrustManager {
       const head = context.pinStore.receivedIdentityCheckpoint(registryURL, stableID);
       check.checkpoint = head;
       return head;
-    }, context.senderIdChain, registryURL => context.pinStore.receivedIdentityCheckpoint(registryURL, stableID) !== undefined);
+    }, context.senderIdChain, registryURL => context.pinStore.receivedIdentityCheckpoint(registryURL, stableID) !== undefined,
+    context.earlyKeyRead);
     if (verified.result.error) console.error("aweb: received sender identity verification:", verified.result.error);
     if (verified.result.outcome === "HARD_ERROR") check.status = "identity_mismatch";
     if (verified.result.outcome === "OK_VERIFIED" && verified.result.currentDidKey === context.fromDID
