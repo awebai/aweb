@@ -255,6 +255,9 @@ type personEvents struct {
 	opened, asks bool
 	// prepare, when set, is given each stream's client before it opens.
 	prepare func(*awid.Client)
+	// same, when set, refuses a stream whose client is of another membership
+	// than the process started with (mailSync.sameMembership).
+	same func(messaging) error
 	// noCursor: each stream starts with no retained cursor, and none is kept
 	// (this fork: `aweb mail sync`, whose catch-up is its own cursor). The
 	// retained cursor is one file for the person, the team and the service,
@@ -272,6 +275,11 @@ func (s *personEvents) open(ctx context.Context) (*awid.AgentEventStream, func()
 		return nil, nil, err
 	}
 	defer m.Close()
+	if s.same != nil {
+		if err := s.same(m); err != nil {
+			return nil, nil, err
+		}
+	}
 	m.person.told = s.opened
 	asks := m.person.release == nil
 	if s.prepare != nil {

@@ -32,10 +32,13 @@ func (f *fakeThreadReader) AddressMailConversationFrom(*awid.SendMessageRequest,
 
 // A send of mail sync goes into a thread only when the service says that the
 // thread is plaintext, also when the process has seen no encrypted mail in it.
-// It asks once, and a thread that it printed costs no other read.
+// It asks once, and a thread that it printed costs no other read. A thread that
+// reads as encrypted is refused, and the reason is the code of `mail reply`
+// there.
 func TestMailSyncContinuesOnlyAPlaintextThread(t *testing.T) {
 	const thread = "e1111111-2222-4333-8444-555555555555"
 	unread := errors.New("the read did not reach the service")
+	reasonOf := map[string]string{"encrypted": encryptedNeedsKeyCode}
 	for _, tc := range []struct {
 		name    string
 		reading awid.ConversationEncryptionReading
@@ -43,7 +46,7 @@ func TestMailSyncContinuesOnlyAPlaintextThread(t *testing.T) {
 		want    error
 	}{
 		{name: "plaintext", reading: awid.ConversationEncryptionReading{State: awid.ConversationPlaintext}},
-		{name: "encrypted", reading: awid.ConversationEncryptionReading{State: awid.ConversationEncrypted}, want: errSyncNotPlaintext},
+		{name: "encrypted", reading: awid.ConversationEncryptionReading{State: awid.ConversationEncrypted}, want: errSyncEncrypted},
 		{name: "not told", reading: awid.ConversationEncryptionReading{State: awid.ConversationEncryptionUnknown, Reason: "longer than its page"}, want: errSyncNotPlaintext},
 		{name: "a failed read", err: unread, want: unread},
 	} {
@@ -58,6 +61,9 @@ func TestMailSyncContinuesOnlyAPlaintextThread(t *testing.T) {
 			err := s.continueThread(context.Background(), c, &awid.SendMessageRequest{ConversationID: thread, Body: "b"})
 			if !errors.Is(err, tc.want) || c.encryption != 1 || c.asked != asked {
 				t.Errorf("%s, printed %v: %v, %d reads of the encryption and %d of the thread; want %v, 1 and %d", tc.name, listed, err, c.encryption, c.asked, tc.want, asked)
+			}
+			if reason := syncErrorReason(err); reason != reasonOf[tc.name] {
+				t.Errorf("%s: the error line's reason is %q; want %q", tc.name, reason, reasonOf[tc.name])
 			}
 		}
 	}

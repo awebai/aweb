@@ -121,7 +121,7 @@ func testSync() (*mailSync, *syncBuffer, *syncBuffer) {
 	out, errOut := &syncBuffer{}, &syncBuffer{}
 	return &mailSync{
 		lines: &eventOutput{out: out, enc: json.NewEncoder(out)}, errOut: errOut,
-		cancel: func() {}, scope: "0123456789abcdef",
+		cancel: func() {}, scope: syncScope{current: "0123456789abcdef", older: "89abcdef01234567"},
 		arrived: make(chan syncArrival, 8), asked: make(chan struct{}, 1),
 		threads: map[string]awid.ConversationItem{}, seen: map[string]struct{}{},
 		held: map[string]syncArrival{}, heldMore: make(chan struct{}, 1), titles: map[string]syncTitle{},
@@ -427,6 +427,75 @@ func TestMailSyncRetriesABatchOfHeldMails(t *testing.T) {
 	}
 }
 
+// A held mail whose read keeps failing keeps no other held mail from the
+// program: the retry ends at it, and the next one starts with the others. So a
+// service that does not answer costs one read for each retry.
+func TestMailSyncRetriesPastAHeldMailThatFails(t *testing.T) {
+	fake := &syncReaderFake{exact: map[string]error{}}
+	for i := range 4 {
+		fake.mails = append(fake.mails, syncMailAt("m-"+strconv.Itoa(i), "c-1", i, awid.VerificationStale))
+	}
+	s, out, _ := testSync()
+	if err := s.catchUp(t.Context(), fake); err != nil {
+		t.Fatalf("catch-up: %v", err)
+	}
+	syncLinesOf(t, out)
+	for i := range fake.mails {
+		fake.mails[i].VerificationStatus = awid.Verified
+	}
+
+	gone := errors.New("no answer")
+	for i := range 4 {
+		fake.exact["m-"+strconv.Itoa(i)] = gone
+	}
+	fake.exactReads = 0
+	if progress, err := s.retryHeld(t.Context(), fake); !errors.Is(err, gone) || progress || fake.exactReads != 1 {
+		t.Fatalf("a service that does not answer: progress %v, %v, %d reads; want one", progress, err, fake.exactReads)
+	}
+
+	broken := &awid.APIError{StatusCode: http.StatusInternalServerError, Body: "no"}
+	// None was tried more than another: the first retry begins with m-0.
+	s.held["m-0"] = syncArrival{messageID: "m-0", conversationID: "c-1", createdAt: syncTestTime(0)}
+	fake.exact = map[string]error{"m-0": broken, "m-2": &awid.DecryptionError{Code: "decrypt_failed"}}
+	for range 2 {
+		progress, err := s.retryHeld(t.Context(), fake)
+		if !errors.Is(err, broken) {
+			t.Fatalf("a retry with a mail that fails: progress %v, %v", progress, err)
+		}
+	}
+	lines := syncLinesOf(t, out)
+	if got, want := withheldShape(lines), []string{"mail m-1", "withheld m-2 decrypt_failed", "mail m-3"}; !slices.Equal(got, want) {
+		t.Fatalf("the retries printed\n%v\nwant\n%v", got, want)
+	}
+	if !s.isHeld("m-0") || s.syncedCursor() != syncCursor(s.scope, syncTime(syncTestTime(0))) {
+		t.Fatal("the mail that fails is not held, or the cursor passed it")
+	}
+}
+
+// More held mails than one retry reads, of which the oldest never read, keep
+// no other from the program: a retry reads first what was tried the least.
+func TestMailSyncRetriesEachHeldMailInTurn(t *testing.T) {
+	fake := &syncReaderFake{}
+	for i := range mailSyncHeldBatch + 1 {
+		fake.mails = append(fake.mails, syncMailAt("m-"+strconv.Itoa(100+i), "c-1", i, awid.VerificationStale))
+	}
+	last := "m-" + strconv.Itoa(100+mailSyncHeldBatch)
+	s, out, _ := testSync()
+	if err := s.catchUp(t.Context(), fake); err != nil {
+		t.Fatalf("catch-up: %v", err)
+	}
+	syncLinesOf(t, out)
+	fake.set(last, func(m *awid.InboxMessage) { m.VerificationStatus = awid.Verified })
+	for range 2 {
+		if _, err := s.retryHeld(t.Context(), fake); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if got, want := withheldShape(syncLinesOf(t, out)), []string{"mail " + last}; !slices.Equal(got, want) {
+		t.Fatalf("two retries printed %v; want %v", got, want)
+	}
+}
+
 // The waits between two retries of the held mails: one second, twice as long
 // after each retry that printed nothing, at most a minute, and one second
 // again after one that printed a mail.
@@ -554,19 +623,22 @@ func TestMailSyncTitlesANewThreadFromItsFirstMail(t *testing.T) {
 }
 
 // An actionable_mail line of the sync leaves out the subject and the
-// sender's address, which nobody checked, and keeps of the raw event only
-// what is no content; from_alias stays, a hint of who wakes. Every other
-// event is printed as it is.
+// sender's address and identity, which nobody checked, and keeps of the raw
+// event only what is no content; from_alias stays, a hint of who wakes. Every
+// other event is printed as it is.
 func TestMailSyncEventLineLeavesOutWhatNobodyChecked(t *testing.T) {
 	raw := `{"type":"actionable_mail","message_id":"m-1","conversation_id":"c-1","from_alias":"bob","from_address":"acme.example/bob",` +
+		`"from_did":"did:key:zClaimed","from_stable_id":"did:aw:claimed",` +
 		`"subject":"Changed in transit","preview":"Tampered in transit","created_at":"` + syncTestTime(1) + `","unread_count":2}`
 	ev := &awid.AgentEvent{Type: awid.AgentEventActionableMail, Raw: json.RawMessage(raw), MessageID: "m-1", ConversationID: "c-1",
-		FromAlias: "bob", FromAddress: "acme.example/bob", Subject: "Changed in transit", UnreadCount: 2}
+		FromAlias: "bob", FromAddress: "acme.example/bob", FromDID: "did:key:zClaimed", FromStableID: "did:aw:claimed",
+		Subject: "Changed in transit", UnreadCount: 2}
 	line, err := json.Marshal(syncEventLine(ev))
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, unchecked := range []string{"Changed in transit", "Tampered in transit", "acme.example/bob", "from_address", "subject", "preview"} {
+	for _, unchecked := range []string{"Changed in transit", "Tampered in transit", "acme.example/bob", "from_address", "subject", "preview",
+		"did:key:zClaimed", "did:aw:claimed", "from_did", "from_stable_id"} {
 		if bytes.Contains(line, []byte(unchecked)) {
 			t.Fatalf("the line says %q: %s", unchecked, line)
 		}

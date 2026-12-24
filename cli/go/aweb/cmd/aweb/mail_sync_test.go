@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"crypto/ed25519"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -27,6 +28,9 @@ import (
 type syncProxy struct {
 	mu    sync.Mutex
 	asked []syncAsked
+	// refused are the requests that the proxy refuses, as asked has them,
+	// with the status of the refusal.
+	refused map[string]int
 }
 
 type syncAsked struct{ signer, request string }
@@ -40,9 +44,15 @@ func (p *syncProxy) serve(t *testing.T, backend *string) string {
 		if fields := strings.Fields(r.Header.Get("Authorization")); len(fields) == 3 && fields[0] == "DIDKey" {
 			signer = fields[1]
 		}
+		asked := r.Method + " " + syncIDInPath.ReplaceAllString(r.URL.Path, "{id}")
 		p.mu.Lock()
-		p.asked = append(p.asked, syncAsked{signer, r.Method + " " + syncIDInPath.ReplaceAllString(r.URL.Path, "{id}")})
+		p.asked = append(p.asked, syncAsked{signer, asked})
+		refused := p.refused[asked]
 		p.mu.Unlock()
+		if refused != 0 {
+			http.Error(w, `{"detail":"refused by the test"}`, refused)
+			return
+		}
 		request, err := http.NewRequestWithContext(r.Context(), r.Method, *backend+r.URL.RequestURI(), r.Body)
 		if err != nil {
 			http.Error(w, err.Error(), http.StatusBadGateway)
@@ -374,7 +384,7 @@ func TestMailSyncKeepsAProgramsCopyOfAPersonsMail(t *testing.T) {
 	first := startMailSync(t, asFounder...)
 	start := first.until("synced line", lineIs("synced"))
 	first.until("open stream", lineIs("connected"))
-	want := []string{"ready", "thread " + threadA, "mail " + a1, "mail " + a2, "thread " + threadB, "mail " + b1, "synced"}
+	want := []string{"ready", "replay", "thread " + threadA, "mail " + a1, "mail " + a2, "thread " + threadB, "mail " + b1, "synced"}
 	if got := shape(start); !slices.Equal(got, want) {
 		t.Fatalf("the first start printed\n%v\nwant\n%v", got, want)
 	}
@@ -466,6 +476,9 @@ func TestMailSyncKeepsAProgramsCopyOfAPersonsMail(t *testing.T) {
 	if got := shape(sent); !slices.Equal(got, want) || sent[0]["id"] != "n-1" || threadD == "" {
 		t.Fatalf("a send that starts a thread printed\n%v\nwant\n%v", shape(sent), want)
 	}
+	if mine := mailOf(t, sent, d1); mine["to_did"] != bob || mine["to_stable_id"] != w.person.Person.StableID || mine["verification_status"] != string(awid.Verified) {
+		t.Fatalf("the line of the mail to Bob does not say whom it is to: %v", mine)
+	}
 	asked = proxy.since(mark, bob)
 	t.Logf("a send that starts a thread asked the service %d times:\n%s", len(asked), counted(asked))
 	if posts := countOf(asked, "POST /api/v1/messages"); posts != 1 || len(asked) > 4 {
@@ -480,6 +493,8 @@ func TestMailSyncKeepsAProgramsCopyOfAPersonsMail(t *testing.T) {
 		`{"op":"send","id":"x-3","to":"bob","body":"no subject"}`:                                          "x-3",
 		`{"op":"send","id":"x-4","to":"bob","conversation_id":"` + threadA + `","subject":"s","body":"b"}`: "x-4",
 		`{"op":"dance","id":"x-5"}`: "x-5",
+		`{"op":"sync","id":"x-6"}`:  "x-6",
+		`{"op":"send","id":"x-7","conversation_id":"` + threadA + `","body":"b","mesage_id":"m"}`: "x-7",
 	} {
 		first.write(line)
 		refused := first.until("error line", lineIs("error"))
@@ -492,6 +507,18 @@ func TestMailSyncKeepsAProgramsCopyOfAPersonsMail(t *testing.T) {
 	first.write(`{"op":"send","id":"long","conversation_id":"` + threadA + `","body":"` + strings.Repeat("x", mailSyncMaxLineIn) + `"}`)
 	if long := first.until("error line of a long line", lineIs("error")); long[len(long)-1]["code"] != syncBadLine {
 		t.Fatalf("a line that is too long was answered %v", long[len(long)-1])
+	}
+
+	// A recipient that is not in the team is refused before a mail goes.
+	mark = proxy.mark()
+	stranger := awid.ComputeStableID(newKey(t).Public().(ed25519.PublicKey))
+	first.write(`{"op":"send","id":"x-8","to":"` + stranger + `","subject":"Must refuse","body":"b"}`)
+	unmatched := first.until("answer to a send to a stranger", lineIs("error"))
+	if last := unmatched[len(unmatched)-1]; last["id"] != "x-8" || last["code"] != syncNotSent || !strings.Contains(fmt.Sprint(last["message"]), "not a current member") {
+		t.Fatalf("a send to a stranger was answered %v", last)
+	}
+	if posts := countOf(proxy.since(mark, bob), "POST /api/v1/messages"); posts != 0 {
+		t.Fatalf("lines that were refused sent %d mails", posts)
 	}
 
 	// ---- a catch-up on demand, and the end ----
@@ -543,17 +570,28 @@ func TestMailSyncKeepsAProgramsCopyOfAPersonsMail(t *testing.T) {
 	start = fourth.until("synced line", lineIs("synced"))
 	mailOf(t, start, a1)
 	mailOf(t, start, e1)
+	if got := shape(start); !slices.Equal(got[:2], []string{"ready", "replay"}) || countIn(got, "replay") != 1 {
+		t.Fatalf("a start with a cursor of another copy printed %v; want one replay line after the ready line", got)
+	}
 	if said := fourth.stderr.String(); !strings.Contains(said, "cursor") {
 		t.Fatalf("a cursor of another copy was taken in silence: %q", said)
 	}
 	fourth.ends()
+
+	// ---- with --keepalive, the server heard in silence is a line ----
+	fifth := startMailSync(t, append([]string{"--since", later, "--keepalive"}, asFounder...)...)
+	quiet := fifth.until("keepalive line", lineIs("keepalive"))
+	if last := quiet[len(quiet)-1]; len(last) != 1 {
+		t.Fatalf("the keepalive line: %v", last)
+	}
+	fifth.ends()
 }
 
 // A cursor is for one person in one team, and says the time of the newest
 // activity that the program holds.
 func TestMailSyncCursor(t *testing.T) {
-	scope := syncCursorScope("did:aw:person", "acme.example", "main:acme.example")
-	at := time.Date(2026, 12, 13, 22, 59, 1, 47531000, time.UTC)
+	scope := syncCursorScope("did:aw:person", "acme.example", "main:acme.example", "https://aweb.example")
+	at := time.Date(2026, 1, 2, 3, 4, 5, 6000, time.UTC)
 	cursor := syncCursor(scope, at)
 	if got, ok := parseSyncCursor(cursor, scope); !ok || !got.Equal(at) {
 		t.Fatalf("the cursor %q is read as %v, %v; want %v", cursor, got, ok, at)
@@ -561,14 +599,22 @@ func TestMailSyncCursor(t *testing.T) {
 	if got, ok := parseSyncCursor(syncCursor(scope, time.Time{}), scope); !ok || !got.IsZero() {
 		t.Fatalf("the cursor of an empty copy is read as %v, %v", got, ok)
 	}
+	// The cursor of a client that did not name the service in it.
+	if got, ok := parseSyncCursor(strings.Replace(oldClientCursor, "s1.", "s3.", 1), syncCursorScope("did:aw:person", "example.com", "admin:example.com", "https://aweb.example")); !ok || !got.Equal(syncTime(syncTestTime(41))) {
+		t.Fatalf("the cursor that names no service is read as %v, %v", got, ok)
+	}
 	for name, other := range map[string]string{
-		"another person": syncCursor(syncCursorScope("did:aw:other", "acme.example", "main:acme.example"), at),
-		"another team":   syncCursor(syncCursorScope("did:aw:person", "acme.example", "crew:acme.example"), at),
-		"another form":   "s2." + scope + ".abc",
-		"no time":        "s1." + scope + ".",
-		"a negative":     "s1." + scope + ".-5",
-		"too long":       "s1." + scope + "." + strings.Repeat("1", mailSyncMaxCursor),
-		"nothing":        "",
+		"another person":  syncCursor(syncCursorScope("did:aw:other", "acme.example", "main:acme.example", "https://aweb.example"), at),
+		"another team":    syncCursor(syncCursorScope("did:aw:person", "acme.example", "crew:acme.example", "https://aweb.example"), at),
+		"another service": syncCursor(syncCursorScope("did:aw:person", "acme.example", "main:acme.example", "https://other.example"), at),
+		"another form":    "s2." + scope.current + ".abc",
+		"an older scope":  "s4." + scope.older + ".1",
+		"no form":         "." + scope.current + ".1",
+		"no scope":        "s2..1",
+		"no time":         "s4." + scope.current + ".",
+		"a negative":      "s4." + scope.current + ".-5",
+		"too long":        "s4." + scope.current + "." + strings.Repeat("1", mailSyncMaxCursor),
+		"nothing":         "",
 	} {
 		if got, ok := parseSyncCursor(other, scope); ok {
 			t.Errorf("the cursor of %s was read as %v", name, got)
@@ -609,6 +655,81 @@ func TestMailSyncReadsLinesOfABoundedLength(t *testing.T) {
 	}
 }
 
+// The sync is for a program, and says so.
+func TestMailSyncRequiresProgramOutput(t *testing.T) {
+	var stdout, stderr bytes.Buffer
+	root := newRootCommand(&stdout, &stderr)
+	root.SetArgs([]string{"mail", "sync"})
+	if err := root.Execute(); err == nil || !strings.Contains(err.Error(), "add --json") {
+		t.Fatalf("mail sync without --json = %v, want the refusal", err)
+	}
+	if stdout.Len() != 0 {
+		t.Fatalf("the refusal printed lines: %q", stdout.String())
+	}
+}
+
+// A line in that is no op, whole and exact, is answered bad_line, with the id
+// that it gave, and does nothing. A field that the client does not know may be
+// a misspelled one: a send whose message_id was dropped would make a second
+// mail when it is tried again.
+func TestMailSyncRefusesALineThatIsNoOp(t *testing.T) {
+	const thread, message = "c1111111-2222-4333-8444-555555555555", "a1111111-2222-4333-8444-555555555555"
+	send := func(rest string) string {
+		return `{"op":"send","id":"s","conversation_id":"` + thread + `",` + rest + `}`
+	}
+	for line, id := range map[string]string{
+		`not json`: "", `[]`: "", `null`: "", `"send"`: "", `{"op":"send"`: "",
+		`{"op":"sync"} {"op":"sync"}`:                                      "",
+		`{"op":"dance","id":"s"}`:                                          "s",
+		`{"id":"s"}`:                                                       "s",
+		`{"op":"sync","id":"s"}`:                                           "s",
+		`{"op":"sync","body":"b"}`:                                         "",
+		`{"op":"sync","since":"s4.0.0"}`:                                   "",
+		`{"op":"sync","op":"sync"}`:                                        "",
+		send(`"body":"b","mesage_id":"` + message + `"`):                   "s",
+		send(`"body":"b","body":"c"`):                                      "s",
+		send(`"body":"b","Body":"c"`):                                      "s",
+		send(`"body":7`):                                                   "s",
+		send(`"body":""`):                                                  "s",
+		send(`"body":"b","subject":"A title"`):                             "s",
+		send(`"body":"b","to":"bob"`):                                      "s",
+		send(`"body":"b","message_id":"A1111111"`):                         "s",
+		`{"op":"send","id":"s","to":"bob","body":"b"}`:                     "s",
+		`{"op":"send","id":"s","body":"b"}`:                                "s",
+		`{"op":"send","id":" ","to":"b","subject":"s","body":"b"}`:         " ",
+		`{"op":"send","to":"bob","subject":"s","body":"b"}`:                "",
+		`{"op":"send","id":"s","conversation_id":"the thread","body":"b"}`: "s",
+		`{"op":"send","id":"s","conversation_id":"` + strings.ToUpper(thread) + `","body":"b"}`:                 "s",
+		`{"op":"send","id":"` + strings.Repeat("i", mailSyncMaxID+1) + `","to":"bob","subject":"s","body":"b"}`: "",
+	} {
+		s, out, _ := testSync()
+		sends := make(chan syncOp, 1)
+		s.readLine(t.Context(), []byte(line), sends)
+		lines := syncLinesOf(t, out)
+		if len(lines) != 1 || lines[0]["type"] != "error" || lines[0]["code"] != syncBadLine || lines[0]["message"] == "" {
+			t.Errorf("the line %s was answered %v", line, lines)
+			continue
+		}
+		if got, _ := lines[0]["id"].(string); got != id {
+			t.Errorf("the line %s was answered with the id %q; want %q", line, got, id)
+		}
+		if len(sends) != 0 || len(s.asked) != 0 {
+			t.Errorf("the line %s was refused, and did something", line)
+		}
+	}
+	for _, line := range []string{
+		`{"op":"sync"}`, ` {"op":"sync"} `, send(`"body":"b"`), send(`"body":"b","message_id":"` + message + `"`),
+		`{"op":"send","id":"s","to":"bob","subject":"s","body":"b"}`,
+	} {
+		s, out, _ := testSync()
+		sends := make(chan syncOp, 1)
+		s.readLine(t.Context(), []byte(line), sends)
+		if out.String() != "" || len(sends)+len(s.asked) != 1 {
+			t.Errorf("the line %s was answered %q, with %d sends and %d catch-ups", line, out.String(), len(sends), len(s.asked))
+		}
+	}
+}
+
 // Only an answer of the service says that a mail was not sent.
 func TestMailSyncNamesASendThatFailed(t *testing.T) {
 	for name, c := range map[string]struct {
@@ -616,6 +737,9 @@ func TestMailSyncNamesASendThatFailed(t *testing.T) {
 		code string
 	}{
 		"the service refused it":       {fmt.Errorf("send: %w", &awid.APIError{StatusCode: 403, Body: "no"}), syncRefused},
+		"the service failed":           {fmt.Errorf("send: %w", &awid.APIError{StatusCode: 500}), syncUnknownOutcome},
+		"a proxy answered for it":      {&awid.APIError{StatusCode: 502, Body: "bad gateway"}, syncUnknownOutcome},
+		"nobody has the address":       {fmt.Errorf("send: %w", &awid.RecipientResolutionError{}), syncNotSent},
 		"the registry was not reached": {fmt.Errorf("standing: %w", &awid.RegistryError{}), syncNotSent},
 		"nothing answered":             {&awid.OutcomeUnknownError{}, syncUnknownOutcome},
 		"the connection broke":         {io.ErrUnexpectedEOF, syncUnknownOutcome},

@@ -21,9 +21,13 @@ The first-line conventions in this document apply only to mail whose
 signature verifies and whose sender is the conversation's agent
 participant. This rule applies to `parent:`, `view:`, `thinking:`,
 `points:`, `state:`, `starting:`, `agent:`, `task:`, `title:`, `moved:` and
-`dropped:`. An app shows mail as an ordinary message when either check
-fails. It cannot change the thread's title, parent, view, points, work
-state, agents, Task or move target on the strength of that mail.
+`dropped:`. It applies to a line's second line in the same way: `on:` below
+a waiting `state:` line, and `task:` below an `agent:` line. A second line
+says nothing without a first line that passed both checks. An app shows mail
+as an ordinary message when either check fails. On the strength of that mail
+it changes nothing of the thread: not its title, parent, view, points, work
+state, what it waits for, its agents, its Task or its move target, and not
+whether its matter was dropped.
 The one exception is the person's rename: a verified mail of the person
 whose whole body, trimmed, is one `title: ` line ("The quiet lines").
 

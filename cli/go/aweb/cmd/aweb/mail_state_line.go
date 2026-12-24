@@ -180,6 +180,10 @@ func foldThreadStateLine(conversationID string, rows []awid.InboxMessage, person
 		if !ok || (word != "waiting" && word != "idle") || rowLineKey(row) != "state" {
 			continue
 		}
+		if line, source := typedThreadLine(row); source == lineTyped && line.On == "" {
+			// The field says what the state waits on, and not the body.
+			on = nil
+		}
 		if row.VerificationStatus == awid.VerificationStale {
 			// The parties that the mail claims: its structure, checked as for
 			// a verified line, with no trust in its signature.

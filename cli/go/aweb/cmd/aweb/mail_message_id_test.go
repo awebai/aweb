@@ -86,6 +86,12 @@ type idProxy struct {
 	long bool
 	// sends are the bodies of the sends that reached the proxy.
 	sends [][]byte
+	// hold, when set, is told each send that the service has answered, and
+	// keeps the answer until the function that it gives returns.
+	hold func() (answer func())
+	// clientEnv is what a client that is a process of its own needs in its
+	// environment to reach the service.
+	clientEnv []string
 	// encryptionReads counts the reads that awid.MailConversationEncryption
 	// makes first: one row, with the server's `encrypted` field.
 	encryptionReads int
@@ -122,6 +128,7 @@ func (p *idProxy) serve(w http.ResponseWriter, r *http.Request) {
 	read := r.Method == http.MethodGet && idProxyRead.MatchString(path)
 	p.mu.Lock()
 	lose, unanswered, failReads, refusal, refusalStatus := false, p.unanswered, p.failReads, p.refusal, p.refusalStatus
+	hold := p.hold
 	long := p.long && r.Method == http.MethodGet && strings.HasPrefix(path, "/v1/messages/conversations/")
 	if r.Method == http.MethodGet && strings.HasPrefix(path, "/v1/messages/conversations/") && r.URL.RawQuery == "order=desc&limit=1" {
 		p.encryptionReads++
@@ -171,6 +178,9 @@ func (p *idProxy) serve(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer response.Body.Close()
+	if send && hold != nil {
+		hold()()
+	}
 	if lose {
 		// The service stored the mail; its answer is lost on the way back.
 		_, _ = io.Copy(io.Discard, response.Body)
@@ -810,6 +820,7 @@ func syncBehindIDProxy(t *testing.T, ctx context.Context) (proxy *idProxy, threa
 	origin := eventsProxyServing(t, proxy.serve)
 	w := newFoundedWorld(t, ctx, "AW_COMMAND_SERVER_PUBLIC_ORIGIN="+strings.Replace(origin, "127.0.0.1", "localhost", 1))
 	proxy.backend = strings.TrimSuffix(w.stack.ServerListenerURL, "/api")
+	proxy.clientEnv = []string{clientZoneEnv + "=" + w.stack.zoneAddress(), "SSL_CERT_FILE=" + w.stack.RegistryCAFile}
 	founder, teamID, run := w.mailing(t, ctx)
 	resolver, base := w.stack.TXTResolver(), w.stack.ServerURL
 	invited, err := inviteToTeam(ctx, teamInviteRequest{

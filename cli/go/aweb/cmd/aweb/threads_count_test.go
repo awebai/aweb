@@ -151,6 +151,9 @@ func TestPersonSide(t *testing.T) {
 	hidden := func(row *awid.InboxMessage) { row.DecryptError, row.Body = "no key", "" }
 	unchecked := func(row *awid.InboxMessage) { row.VerificationStatus = awid.VerificationStale }
 	failed := func(row *awid.InboxMessage) { row.VerificationStatus = awid.Failed }
+	renames := func(title string) awid.ThreadLine {
+		return awid.ThreadLine{Key: awid.LineTitle, Value: awid.LineValue(title)}
+	}
 	resolved := act("r", person, agent, awid.ThreadResolve)
 	at := time.Date(2026, 12, 19, 10, 1, 0, 0, time.UTC)
 	for name, c := range map[string]struct {
@@ -163,6 +166,8 @@ func TestPersonSide(t *testing.T) {
 		"its answer":                                                    {rows: []awid.InboxMessage{answers("m2", "Done.")}},
 		"a message after the answer":                                    {rows: []awid.InboxMessage{answers("m2", "Done."), says("m3", "And this?")}, want: personSide{message: "m3"}},
 		"a rename after the answer":                                     {rows: []awid.InboxMessage{answers("m2", "Done."), says("m3", "title: My count")}},
+		"a rename that its signed field names too":                      {rows: []awid.InboxMessage{answers("m2", "Done."), typedMailOf("m3", person, agent, renames("My count"), "title: My count")}},
+		"a body that reads as a rename, and a field that says no":       {rows: []awid.InboxMessage{answers("m2", "Done."), typedMailOf("m3", person, agent, renames("Something else"), "title: My count")}, want: personSide{message: "m3"}},
 		"a check mail after the answer":                                 {rows: []awid.InboxMessage{answers("m2", "Done."), says("m3", " [check] \r\nthree things")}},
 		"a message that starts as a link":                               {rows: []awid.InboxMessage{answers("m2", "Done."), says("m3", "[Check](https://example.com)")}, want: personSide{message: "m3"}},
 		"a choice":                                                      {rows: []awid.InboxMessage{answers("m2", "Done."), act("m3", person, agent, awid.ThreadAnswer)}, want: personSide{message: "m3"}},

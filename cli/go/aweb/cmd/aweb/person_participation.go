@@ -226,7 +226,9 @@ func personMessaging(ctx context.Context, p *personSelection, team, operation st
 	}
 	owned = true
 	session.operation = operation
-	session.watchSignals()
+	if !p.endsItself {
+		session.watchSignals()
+	}
 	sign := personSigner(session, personDomain, selected)
 	m, err := personMailClient(selected, membership, sign)
 	if err != nil {

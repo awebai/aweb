@@ -250,9 +250,11 @@ func waitFor(t *testing.T, what string, done func() bool) {
 
 // A hint for a mail that the process printed, or that the event stream said
 // waits, is dropped with no read. Any other mail is read after the hold, and
-// only a resolve or reopen notice prints: its mail line, and then its
-// thread's line with the thread's state and its parent.
-func TestMailSyncNoticeFollowerPrintsOnlyNotices(t *testing.T) {
+// prints its line, after its thread's when the process has not printed that
+// one: the person's own from another program. After the mail line of a resolve
+// or reopen notice comes its thread's line with the thread's state and its
+// parent.
+func TestMailSyncNoticeFollowerPrintsWhatNoEventSays(t *testing.T) {
 	shortNoticeWaits(t, 20*time.Millisecond)
 	s, out, _ := noticeSync()
 	s.deliver(noticeMailOf(noticePrinted, noticeParent, "Printed by a catch-up", "", awid.Verified))
@@ -282,7 +284,7 @@ func TestMailSyncNoticeFollowerPrintsOnlyNotices(t *testing.T) {
 			{frames: []string{noticeFrame("ready", map[string]any{})}, hold: true},
 		},
 		messages: map[string]awid.InboxMessage{
-			noticeOrdinary: noticeMailOf(noticeOrdinary, noticeParent, "An ordinary mail", "", awid.Verified),
+			noticeOrdinary: noticeMailOf(noticeOrdinary, noticeParent, "From my other program", "", awid.Verified),
 			noticeResolve:  noticeMailOf(noticeResolve, noticeThread, "Resolved.", awid.ThreadResolve, awid.Verified),
 		},
 		items: map[string]mailThreadItem{noticeThread: child},
@@ -301,26 +303,32 @@ func TestMailSyncNoticeFollowerPrintsOnlyNotices(t *testing.T) {
 	if !slices.Equal(threads, []string{noticeThread}) {
 		t.Fatalf("the follower read the state of %v; want only the notice's thread", threads)
 	}
+	if !slices.Equal(src.rows, []string{noticeParent}) {
+		t.Fatalf("the follower asked for the lines of the threads %v; want the one of the ordinary mail", src.rows)
+	}
 	lines := linesOf(t, out)
-	if got := shape(lines); !slices.Equal(got, []string{"mail " + noticeResolve, "thread " + noticeThread}) {
-		t.Fatalf("the follower printed %v; want the notice's mail line and then its thread's line", got)
+	if got := shape(lines); !slices.Equal(got, []string{"mail " + noticeOrdinary, "mail " + noticeResolve, "thread " + noticeThread}) {
+		t.Fatalf("the follower printed %v; want the ordinary mail's line, the notice's and then its thread's", got)
+	}
+	if own := mailOf(t, lines, noticeOrdinary); own["body"] != "From my other program" || own["verification_status"] != string(awid.Verified) {
+		t.Fatalf("the line of the ordinary mail: %v", own)
 	}
 	mail := mailOf(t, lines, noticeResolve)
 	if mail["body"] != "Resolved." || mail["conversation_id"] != noticeThread || mail["signed_payload"] != nil || mail["signature"] != nil {
 		t.Fatalf("the notice's mail line: %v", mail)
 	}
-	thread, _ := lines[1]["thread"].(map[string]any)
+	thread, _ := lines[2]["thread"].(map[string]any)
 	state, _ := thread["thread"].(map[string]any)
 	// As every thread line: nothing that nobody checked (lineRow), and no
 	// title, which this source did not check.
 	for _, unchecked := range []string{"subject", "last_message_preview", "last_message_from", "title"} {
 		if _, has := thread[unchecked]; has {
-			t.Fatalf("the thread line has %s, which nobody checked: %v", unchecked, lines[1])
+			t.Fatalf("the thread line has %s, which nobody checked: %v", unchecked, lines[2])
 		}
 	}
 	if state["resolved"] != true || state["resolved_by"] != noticeResolve ||
 		state["parent_conversation_id"] != noticeParent || state["parent_source_id"] != "a5555555-2222-4333-8444-555555555555" {
-		t.Fatalf("the thread line: %v", lines[1])
+		t.Fatalf("the thread line: %v", lines[2])
 	}
 	if !s.printed(noticeResolve) {
 		t.Fatal("the process does not remember the notice that it printed")
@@ -445,15 +453,18 @@ func TestMailSyncNoticeFollowerOpensAgain(t *testing.T) {
 	}
 }
 
-// On the real service: an agent's resolve and reopen of a child thread reach
-// the person's sync at once, as the notice's mail line and then the thread's
-// line with the state that `aweb mail threads --state --json` prints, its
-// parent too. The agent's ordinary mail comes once, by the event stream, and
-// the follower reads none of it.
-func TestMailSyncPrintsAnAgentsResolveAndReopenAtOnce(t *testing.T) {
-	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Minute)
-	defer cancel()
+// syncAgentWorld is a founded world whose service is behind a syncProxy, with
+// an agent of the founder in the team. asFounder are the flags of the
+// founder's commands, run runs one, and agent runs a mail command of the agent.
+type syncAgentWorld struct {
+	proxy              *syncProxy
+	founderID, seatKey string
+	asFounder          []string
+	run, agent         func(args ...string) commandRun
+}
 
+func newSyncAgentWorld(t *testing.T, ctx context.Context) syncAgentWorld {
+	t.Helper()
 	var backend string
 	proxy := &syncProxy{}
 	origin := proxy.serve(t, &backend)
@@ -490,9 +501,23 @@ func TestMailSyncPrintsAnAgentsResolveAndReopenAtOnce(t *testing.T) {
 	agent := func(args ...string) commandRun {
 		return run(append([]string{"--identity-home", seat.Root, "mail"}, args...)...)
 	}
+	return syncAgentWorld{proxy: proxy, founderID: founder.ID, seatKey: seatKey, asFounder: asFounder, run: run, agent: agent}
+}
 
-	parent := agent("send", "--to-did", founder.ID, "--subject", "Fix the count", "--body", "I start on the count.").thread(t).ConversationID
-	child := agent("send", "--to-did", founder.ID, "--subject", "Review of the fix", "--body", "The review starts.", "--parent", parent).thread(t).ConversationID
+// On the real service: an agent's resolve and reopen of a child thread reach
+// the person's sync at once, as the notice's mail line and then the thread's
+// line with the state that `aweb mail threads --state --json` prints, its
+// parent too. The agent's ordinary mail comes once, by the event stream, and
+// the follower reads none of it. What the person sends with another program
+// comes at once too.
+func TestMailSyncPrintsAnAgentsResolveAndReopenAtOnce(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Minute)
+	defer cancel()
+	w := newSyncAgentWorld(t, ctx)
+	proxy, seatKey, asFounder, run, agent := w.proxy, w.seatKey, w.asFounder, w.run, w.agent
+
+	parent := agent("send", "--to-did", w.founderID, "--subject", "Fix the count", "--body", "I start on the count.").thread(t).ConversationID
+	child := agent("send", "--to-did", w.founderID, "--subject", "Review of the fix", "--body", "The review starts.", "--parent", parent).thread(t).ConversationID
 
 	mark := proxy.mark()
 	sync := startMailSync(t, asFounder...)
@@ -595,6 +620,16 @@ func TestMailSyncPrintsAnAgentsResolveAndReopenAtOnce(t *testing.T) {
 			t.Fatalf("the thread line after the %s has the state\n%v\nand threads --state folds\n%v", act.verb, state, folded)
 		}
 	}
+
+	// ---- the person's own mail from another program, which no event says ----
+	own := run(append([]string{"mail", "send", "--conversation-id", parent, "--body", "From my other program"}, asFounder...)...).thread(t)
+	lines := sync.until("line of the person's own mail", func(line map[string]any) bool {
+		mail, _ := line["mail"].(map[string]any)
+		return line["type"] == "mail" && mail["message_id"] == own.MessageID
+	})
+	if mine := mailOf(t, lines, own.MessageID); mine["body"] != "From my other program" || mine["conversation_id"] != parent || mine["verification_status"] != string(awid.Verified) {
+		t.Fatalf("the line of the person's own mail: %v", mine)
+	}
 	sync.ends()
 }
 
@@ -689,8 +724,8 @@ func TestMailSyncNoticeWithAStateNotReadPrintsItsMailLineAlone(t *testing.T) {
 	}
 }
 
-// A mail that this client cannot decrypt is no notice that it can print: the
-// follower goes past it at once.
+// A mail that this client cannot decrypt prints with a catch-up, which knows
+// its time: the follower asks for one and goes past it at once.
 func TestMailSyncNoticeFollowerGoesPastAMailItCannotDecrypt(t *testing.T) {
 	shortNoticeWaits(t, 5*time.Millisecond)
 	s, out, _ := noticeSync()
@@ -704,8 +739,8 @@ func TestMailSyncNoticeFollowerGoesPastAMailItCannotDecrypt(t *testing.T) {
 	waitFor(t, "the resolve's lines", func() bool { return len(shape(linesOf(t, out))) >= 2 })
 	stop()
 	opened, reads, _ := src.asked()
-	if len(opened) != 1 || !slices.Equal(reads, []string{noticeOrdinary, noticeResolve}) || len(s.asked) != 0 {
-		t.Fatalf("streams %q, reads %v, catch-ups asked %d; want one stream, one read of each, no catch-up", opened, reads, len(s.asked))
+	if len(opened) != 1 || !slices.Equal(reads, []string{noticeOrdinary, noticeResolve}) || len(s.asked) != 1 {
+		t.Fatalf("streams %q, reads %v, catch-ups asked %d; want one stream, one read of each, one catch-up", opened, reads, len(s.asked))
 	}
 }
 
@@ -864,5 +899,34 @@ func TestMailSyncFirstCatchUpWaitsForTheFirstPosition(t *testing.T) {
 	s.firstPosition()
 	if len(s.asked) != 1 {
 		t.Fatalf("a position after the catch-up began asked %d catch-ups; want 1", len(s.asked))
+	}
+}
+
+// The refusal of the change stream says its facts for a program: the HTTP
+// status, or the word with which the service closed the stream.
+func TestMailSyncNoticesStoppedSaysWhy(t *testing.T) {
+	for _, c := range []struct {
+		name   string
+		err    error
+		status any
+		reason any
+	}{
+		{"refused", &awid.APIError{StatusCode: 403, Body: "not this person"}, 403.0, nil},
+		{"closed", &awid.AgentEventStreamClosedError{Event: "team_membership_not_current", Detail: "x"}, nil, "team_membership_not_current"},
+	} {
+		shortNoticeWaits(t, 5*time.Millisecond)
+		s, out, _ := noticeSync()
+		_, ended := follow(s, &fakeNotices{streams: []fakeNoticeStream{{err: c.err}}})
+		<-ended
+		lines := syncLinesOf(t, out)
+		if len(lines) != 1 || lines[0]["code"] != syncNoticesStopped || lines[0]["status"] != c.status || lines[0]["reason"] != c.reason {
+			t.Errorf("%s: printed %v; want status %v and reason %v", c.name, lines, c.status, c.reason)
+		}
+		if message, _ := lines[0]["message"].(string); !strings.HasPrefix(message, "an agent's resolve, reopen and quiet lines") {
+			t.Errorf("%s: the message is %q", c.name, message)
+		}
+	}
+	if line := noticesStoppedLine(errors.New("no answer")); line.Status != 0 || line.Reason != "" {
+		t.Errorf("an error with no facts gives %+v", line)
 	}
 }

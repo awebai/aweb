@@ -2,8 +2,10 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"reflect"
 	"slices"
 	"sort"
@@ -143,17 +145,23 @@ func TestMailSyncCatchUpFindsQuietLinesOnBothServices(t *testing.T) {
 			t.Fatalf("thread lines %v: the catch-up printed the mails %v; want %v\n%s", threadLines, printed, want, out)
 		}
 		for id, text := range texts {
-			if strings.Contains(text, `"thread_line"`) {
-				t.Errorf("thread lines %v: the mail line of %s says the field: %s", threadLines, id, text)
+			if signed := id != "recent-1"; strings.Contains(text, `},"thread_line":{"key":`) != signed {
+				t.Errorf("thread lines %v: the mail line of %s has the signed field %v: %s", threadLines, id, !signed, text)
 			}
 		}
 		if before != nil && !reflect.DeepEqual(texts, before) {
 			t.Errorf("the mail lines differ between the two services:\n%v\n%v", before, texts)
 		}
 		before = texts
-		// The next cursor is at the newest line, so the next start does not
-		// print them all again.
-		if at, _ := parseSyncCursor(s.cursor, s.scope); !at.Equal(syncTime(syncTestTime(42))) {
+		// The next cursor is at the newest activity of the first page, which
+		// is what the service had when the catch-up began. So a quiet line of
+		// a later page can print again, and no mail that came meanwhile is
+		// passed.
+		top := 42
+		if threadLines {
+			top = 35
+		}
+		if at, _ := parseSyncCursor(s.cursor, s.scope); !at.Equal(syncTime(syncTestTime(top))) {
 			t.Errorf("thread lines %v: the cursor stands at %s", threadLines, at)
 		}
 	}
@@ -161,16 +169,18 @@ func TestMailSyncCatchUpFindsQuietLinesOnBothServices(t *testing.T) {
 
 // A service with thread lines is asked for the whole list only when lines are
 // due: at the start, and when the notice follower asks. A service with none
-// is asked as before, to the first row that is older than the cursor.
+// is asked as before, to the first row that is older than the cursor. After
+// more pages than one, the top is asked for again: two pages of it on the
+// service whose lines move their threads there, and else one.
 func TestMailSyncReadsTheWholeListOnlyForDueLines(t *testing.T) {
 	for _, tc := range []struct {
 		threadLines, due, always bool
 		lists                    int
 	}{
-		{threadLines: false, due: true, lists: 2},
+		{threadLines: false, due: true, lists: 2 + 2},
 		{threadLines: true, due: false, lists: 1},
-		{threadLines: true, due: true, lists: 2},
-		{threadLines: true, always: true, lists: 2},
+		{threadLines: true, due: true, lists: 2 + 1},
+		{threadLines: true, always: true, lists: 2 + 1},
 	} {
 		s, _, _ := testSync()
 		s.linesDue, s.linesAlways = tc.due, tc.always
@@ -209,7 +219,7 @@ func TestMailSyncLinesStayDueAfterAFailure(t *testing.T) {
 // Live, on a service with thread lines, no event says a quiet line, and the
 // follower prints its mail line: also when the body says something else than
 // the field, which the service does not read. A mail that the event stream
-// said is not read, and a mail with no field prints nothing.
+// said is not read.
 func TestMailSyncNoticeFollowerPrintsQuietLines(t *testing.T) {
 	shortNoticeWaits(t, 20*time.Millisecond)
 	const other, held = "a7777777-2222-4333-8444-555555555555", "a8888888-2222-4333-8444-555555555555"
@@ -261,7 +271,7 @@ func TestMailSyncNoticeFollowerPrintsQuietLines(t *testing.T) {
 		t.Fatalf("the follower asked for the lines of the threads %v; want only the one that was not printed", src.rows)
 	}
 	lines := linesOf(t, out)
-	if got, want := shape(lines), []string{"mail " + noticeResolve, "mail " + noticePrinted, "mail " + other}; !slices.Equal(got, want) {
+	if got, want := shape(lines), []string{"mail " + noticeResolve, "mail " + noticePrinted, "mail " + noticeOrdinary, "mail " + other}; !slices.Equal(got, want) {
 		t.Fatalf("the follower printed %v; want %v", got, want)
 	}
 	if !s.isHeld(held) {
@@ -270,6 +280,70 @@ func TestMailSyncNoticeFollowerPrintsQuietLines(t *testing.T) {
 	mail := mailOf(t, lines, noticeResolve)
 	if mail["body"] != "state: working" || mail["thread_line"] != nil || mail["signed_payload"] != nil {
 		t.Fatalf("the mail line of a quiet line: %v", mail)
+	}
+	// Beside the mail, the line that it signed.
+	if want := map[string]any{"key": "state", "value": "working"}; !reflect.DeepEqual(lines[0]["thread_line"], want) {
+		t.Fatalf("the mail line has the thread_line %v; want %v", lines[0]["thread_line"], want)
+	}
+}
+
+// A mail line has the signed field thread_line beside its mail, as the sender
+// signed it, when it is a line and the body says the same. When the field is
+// there and is no line, or the body says something else, the mail is ordinary
+// mail and the field is null. Without a field, a line that only the body says
+// is the program's to read.
+func TestMailSyncMailLineCarriesTheSignedThreadLine(t *testing.T) {
+	waits := quietMailAt("m-waits", quietWaits, "state: waiting for the review\non: task:fix-the-count", 1)
+	parent := quietMailAt("m-parent", quietWaits, "parent: none", 2)
+	points := quietMailAt("m-points", quietWaits, "points: update\n\n- [x] The tests", 3)
+	disagrees := quietMailAt("m-disagrees", quietWaits, "title: One", 4)
+	disagrees.SignedPayload = strings.Replace(disagrees.SignedPayload, `"thread_line":{"key":"title","value":"One"}`, `"thread_line":{"key":"title","value":"Two"}`, 1)
+	if line := disagrees.ThreadLine(); line == nil || *line.Value != "Two" {
+		t.Fatalf("the mail that disagrees signed %+v", line)
+	}
+	unknown := quietMailAt("m-unknown", quietWaits, "title: One", 8)
+	unknown.SignedPayload = strings.Replace(unknown.SignedPayload, `"thread_line":{"key":"title","value":"One"}`, `"thread_line":{"key":"mood","value":"One"}`, 1)
+	if !unknown.CarriesThreadLine() || unknown.ThreadLine() != nil {
+		t.Fatalf("the mail with an unknown line signed %s", unknown.SignedPayload)
+	}
+	old := noticeMailOf("m-old", quietWaits, "state: idle", "", awid.Verified)
+	old.CreatedAt = syncTestTime(5)
+	plain := syncMailAt("m-plain", quietWaits, 6, awid.Verified)
+	withheld := quietMailAt("m-withheld", quietWaits, "state: idle", 7)
+	withheld.VerificationStatus = awid.Failed
+
+	s, out, _ := testSync()
+	if err := s.catchUp(t.Context(), &syncReaderFake{mails: []awid.InboxMessage{waits, parent, points, disagrees, old, plain, withheld, unknown}}); err != nil {
+		t.Fatal(err)
+	}
+	got := map[string]string{}
+	for _, text := range strings.Split(strings.TrimSpace(out.String()), "\n") {
+		var line struct {
+			Type       string            `json:"type"`
+			Mail       awid.InboxMessage `json:"mail"`
+			MessageID  string            `json:"message_id"`
+			ThreadLine json.RawMessage   `json:"thread_line"`
+		}
+		if err := json.Unmarshal([]byte(text), &line); err != nil {
+			t.Fatalf("%s: %v", text, err)
+		}
+		if line.Type != "mail" && line.Type != "withheld" {
+			continue
+		}
+		id := line.MessageID + line.Mail.MessageID
+		if got[id] = "none"; line.ThreadLine != nil {
+			got[id] = string(line.ThreadLine)
+		}
+	}
+	want := map[string]string{
+		"m-waits":     `{"key":"state","note":"for the review","on":"task:fix-the-count","value":"waiting"}`,
+		"m-parent":    `{"key":"parent","value":null}`,
+		"m-points":    `{"key":"points"}`,
+		"m-disagrees": "null", "m-unknown": "null",
+		"m-old": "none", "m-plain": "none", "m-withheld": "none",
+	}
+	if !maps.Equal(got, want) {
+		t.Fatalf("the thread_line of each mail line:\n%v\nwant\n%v", got, want)
 	}
 }
 
@@ -333,7 +407,7 @@ const oldClientCursor = "s1.b9e091518a4a462e.hpa8qcglxc"
 // from its cursor prints each quiet line that the old one did not see, however
 // long the two ran side by side; the next start reads nothing whole again.
 func TestMailSyncStartsFromAnOldClientsCursorWithItsMissedLines(t *testing.T) {
-	scope := syncCursorScope("did:aw:person", "example.com", "admin:example.com")
+	scope := syncCursorScope("did:aw:person", "example.com", "admin:example.com", "https://aweb.example")
 	at, ok := parseSyncCursor(oldClientCursor, scope)
 	if !ok || !at.Equal(syncTime(syncTestTime(41))) || !cursorBeforeLines(oldClientCursor) {
 		t.Fatalf("the old client's cursor reads as %s, %v", at, ok)

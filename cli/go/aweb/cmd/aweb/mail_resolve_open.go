@@ -165,8 +165,10 @@ func matterOf(conversationID string, rows []awid.InboxMessage, personID string, 
 		}
 		if isPersonSender(row, person) {
 			// A message of the person that this reader cannot decrypt still
-			// came after the agent's escape line: it counts.
-			if row.DecryptError != "" || (row.ThreadAct() == nil && !isPersonRename(row.Body)) {
+			// came after the agent's escape line: it counts. So does a mail
+			// whose signed field contradicts a body that reads as a rename.
+			rename := rowLineKey(row) != "" && isPersonRename(row.Body)
+			if row.DecryptError != "" || (row.ThreadAct() == nil && !rename) {
 				personSaid = i
 			}
 			continue

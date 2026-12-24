@@ -79,7 +79,8 @@ const checkMail = "[check]"
 
 // personSideOf reads rows, the whole mail of conversationID in the server's
 // order, as reader. A message of the person is one of theirs that is no rename,
-// no resolve and no check mail: their reopen and their answer are messages. The
+// no resolve and no check mail: their reopen and their answer are messages, and
+// so is a mail whose signed field contradicts a body that reads as a rename. The
 // agent's turn on it ends with the agent's next mail that is no line of the
 // thread and no act that it does while it works (endsNoTurn), or with the
 // stream bridge's `state: read`, which names the message that it ends. A
@@ -108,7 +109,7 @@ func personSideOf(conversationID string, rows []awid.InboxMessage, person string
 				if row.VerificationStatus == awid.Verified || row.VerificationStatus == awid.VerifiedCustodial {
 					archived = i
 				}
-			case act == nil && row.DecryptError == "" && (isPersonRename(row.Body) || firstLine(row.Body) == checkMail):
+			case act == nil && row.DecryptError == "" && (rowLineKey(row) != "" && isPersonRename(row.Body) || firstLine(row.Body) == checkMail):
 			default:
 				said, side.message, place[row.MessageID] = i, row.MessageID, i
 				side.reopened = act != nil && act.Act == awid.ThreadReopen

@@ -31,6 +31,10 @@ import (
 // service that has none. There the event says the mail first, and the
 // follower drops the hint.
 //
+// No event says the person's own mail either, when they sent it with another
+// program. The follower prints its line too (arrivedMail), as of any mail that
+// the process does not know.
+//
 // It asks the service little:
 //   - a hint for a mail that the process printed, or that the event stream
 //     said waits, or that the process sent, is dropped with no read;
@@ -40,9 +44,10 @@ import (
 //     arrival, so hints that come together wait once, and not one after the
 //     other. Only a mail that is still unknown after the hold is read, and
 //     only a resolve or reopen notice is read further: the newest threads, to
-//     find its row, and the whole thread, for its state.
+//     find its row, and the whole thread, for its state. Its event, when one
+//     comes later, reads nothing.
 //
-// It loses no resolve, reopen or quiet line, and no hint stops it:
+// It loses no such mail, and no hint stops it:
 //   - its first stream opens before the first catch-up, which waits for its
 //     first position up to mailSyncNoticeFirstWait, and its hints are
 //     handled after that catch-up: a notice stored between the catch-up's
@@ -50,8 +55,9 @@ import (
 //     position that comes after the catch-up began (a slow open, or a first
 //     open that failed) asks for one more catch-up (firstPosition);
 //   - a stream that skipped changes (a reset after a cursor) asks for a
-//     catch-up. Each catch-up that the follower asks for looks for quiet lines
-//     in the whole list (askLines);
+//     catch-up, which begins with a replay line (askReplay). Each catch-up
+//     that the follower asks for looks for quiet lines in the whole list
+//     (askLines);
 //   - a notice whose evidence cannot be read for now is held as every such
 //     mail (mailSync.hold), and when its line is printed, its thread's line
 //     with the state follows (heldNoticeStates);
@@ -186,8 +192,7 @@ func (s *mailSync) followNotices(ctx context.Context, src syncNoticeSource) {
 			s.mu.Lock()
 			s.linesAlways = true
 			s.mu.Unlock()
-			s.emit(syncErrorLine{Type: "error", Code: syncNoticesStopped,
-				Message: "an agent's resolve, reopen and quiet lines come only with a catch-up now: " + syncErrorText(err)})
+			s.emit(noticesStoppedLine(err))
 			return
 		}
 		if opened && moved {
@@ -203,6 +208,23 @@ func (s *mailSync) followNotices(ctx context.Context, src syncNoticeSource) {
 		}
 		wait = min(wait*2, mailSyncRetryMax)
 	}
+}
+
+// noticesStoppedLine is the error line of the refusal err, with its facts for
+// a program: the HTTP status, or as the reason the word with which the service
+// closed the stream.
+func noticesStoppedLine(err error) syncErrorLine {
+	line := syncErrorLine{Type: "error", Code: syncNoticesStopped,
+		Message: "an agent's resolve, reopen and quiet lines, and the person's own mail from another program, come only with a catch-up now: " + syncErrorText(err)}
+	var api *awid.APIError
+	var closed *awid.AgentEventStreamClosedError
+	switch {
+	case errors.As(err, &closed):
+		line.Reason = closed.Event
+	case errors.As(err, &api):
+		line.Status = api.StatusCode
+	}
+	return line
 }
 
 // noticeWait waits for d, and says false when ctx ended first.
@@ -363,7 +385,7 @@ func (s *mailSync) noticeStream(ctx context.Context, src syncNoticeSource, f *no
 				s.firstPosition()
 			case frame.Event == "reset":
 				fmt.Fprintln(s.errOut, "aweb mail sync: the stream of resolves and reopens skipped changes; a catch-up reads them")
-				s.askLines()
+				s.askReplay()
 			}
 		case "mail_change":
 			var hint awid.MailChange
@@ -446,11 +468,11 @@ func (s *mailSync) noticeTried(ctx context.Context, src syncNoticeSource, f *not
 }
 
 // notice handles the hint of one mail, which arrived at arrived: it prints
-// nothing for a mail that the process knows, or that is no resolve or reopen
-// notice and no thread line (quietLine). For a notice, it reads the thread, and then prints the notice's mail line and the thread's
-// line with its state, in that order: a program takes a thread's state for
-// the mails that it holds. A notice whose evidence cannot be read for now is
-// held (holdNotice).
+// nothing for a mail that the process knows, and the line of any other
+// (arrivedMail). For a verified resolve or reopen notice, it reads the thread,
+// and then prints the notice's mail line and the thread's line with its state,
+// in that order: a program takes a thread's state for the mails that it holds.
+// A notice whose evidence cannot be read for now is held (holdNotice).
 func (s *mailSync) notice(ctx context.Context, src syncNoticeSource, hint awid.MailChange, arrived time.Time) error {
 	if s.known(hint.MessageID) {
 		return nil
@@ -474,9 +496,13 @@ func (s *mailSync) notice(ctx context.Context, src syncNoticeSource, hint awid.M
 	mail, err := src.message(ctx, hint.MessageID)
 	var undecryptable *awid.DecryptionError
 	switch {
-	case errors.Is(err, errSyncNoticeGone), errors.As(err, &undecryptable):
-		// Gone, or end-to-end encrypted to a key that this client does not
-		// have: no notice that the follower can print.
+	case errors.Is(err, errSyncNoticeGone):
+		return nil
+	case errors.As(err, &undecryptable):
+		// End-to-end encrypted to a key that this client does not have. The
+		// hint says no time for its withheld line: a catch-up reads the mail in
+		// its thread, and prints it.
+		s.ask()
 		return nil
 	case err != nil:
 		return &syncNoticeReadError{error: err}
@@ -484,20 +510,12 @@ func (s *mailSync) notice(ctx context.Context, src syncNoticeSource, hint awid.M
 	if mail.ConversationID != hint.ConversationID || s.known(hint.MessageID) {
 		return nil
 	}
-	if mail.CarriesThreadLine() {
-		return s.quietLine(ctx, src, mail)
-	}
-	if !looksLikeThreadStateNotice(mail, hint.ConversationID) {
-		return nil
-	}
-	if mail.VerificationStatus == awid.VerificationStale {
+	if mail.VerificationStatus == awid.VerificationStale && looksLikeThreadStateNotice(mail, hint.ConversationID) {
 		s.holdNotice(mail)
 		return nil
 	}
 	if !isThreadStateNotice(mail, hint.ConversationID) {
-		// Its check failed, or it has none: no notice. A catch-up prints
-		// its withheld line.
-		return nil
+		return s.arrivedMail(ctx, src, mail)
 	}
 	item, found, err := src.thread(ctx, hint.ConversationID)
 	if err != nil {
@@ -512,14 +530,13 @@ func (s *mailSync) notice(ctx context.Context, src syncNoticeSource, hint awid.M
 	return nil
 }
 
-// quietLine prints the mail line of a mail with the signed field thread_line,
-// as the event stream's arrival does (printMail): after the line of its thread
-// when the process has not printed that thread, and as a withheld line or a
-// held mail by its check (deliver). It asks only for the field, and not
-// whether the client reads a line in it: the service goes by the field, so a
-// mail whose body says something else is on no event either, and is a message
-// to the person. The person's own, from another machine, print too.
-func (s *mailSync) quietLine(ctx context.Context, src syncNoticeSource, mail awid.InboxMessage) error {
+// arrivedMail prints the line of a mail that no event said, as the event
+// stream's arrival does (printMail): after the line of its thread when the
+// process has not printed that thread, and as a withheld line or a held mail
+// by its check (deliver). It is a quiet line of an agent, or a mail that the
+// person sent with another program; and an ordinary mail whose event is late,
+// which prints nothing then (fetch).
+func (s *mailSync) arrivedMail(ctx context.Context, src syncNoticeSource, mail awid.InboxMessage) error {
 	if _, listed := s.thread(mail.ConversationID); !listed {
 		if err := src.row(ctx, mail); err != nil {
 			return &syncNoticeReadError{error: err}
@@ -600,8 +617,7 @@ func (s *mailSync) heldNoticeStates(ctx context.Context, src syncNoticeSource) {
 
 // isThreadStateNotice says whether mail is a resolve or reopen notice of the
 // thread conversationID: a verified mail whose sender signed the act, with
-// the body that makes it a notice for the service (thread_notices.py). Any
-// other mail that the person gets comes on the event stream.
+// the body that makes it a notice for the service (thread_notices.py).
 func isThreadStateNotice(mail awid.InboxMessage, conversationID string) bool {
 	return (mail.VerificationStatus == awid.Verified || mail.VerificationStatus == awid.VerifiedCustodial) &&
 		looksLikeThreadStateNotice(mail, conversationID)
