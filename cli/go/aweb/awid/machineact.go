@@ -81,6 +81,9 @@ var (
 	machineActCode = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9_]{0,63}$`)
 )
 
+// ValidMachineActCode reports whether code is one an answer can carry.
+func ValidMachineActCode(code string) bool { return machineActCode.MatchString(code) }
+
 // machineActEnvelope are the fields every act carries.
 var machineActEnvelope = []string{"v", "type", "act", "machine", "owner", "request_id", "issued_at", "expires_at"}
 
