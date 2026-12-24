@@ -1,6 +1,9 @@
 package standinghome
 
 import (
+	"errors"
+	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 
@@ -37,4 +40,54 @@ func WriteBeside(root, name string, data []byte) error {
 // removes a home calls it.
 func RemoveBeside(root string) error {
 	return os.RemoveAll(besideDir(root))
+}
+
+// beforeBesideLink is a test's hook between MoveBeside's look at the home's
+// copy and its move.
+var beforeBesideLink func()
+
+// MoveBeside moves name out of the home in root to its place beside it, for
+// a home an unreleased build of this client wrote name in: no released
+// client wrote it there. It never replaces what is beside the home: when
+// that reads as name's own, by valid, the home's copy is removed, and when
+// it does not, the home's copy stays and the caller's read says what is
+// wrong. Two readers that move at once leave one copy, beside the home. It
+// goes, with name's line in entries, once the machines that ran such a
+// build have run this one.
+func MoveBeside(root, name string, valid func([]byte) bool) error {
+	inHome, beside := filepath.Join(root, name), BesidePath(root, name)
+	info, err := os.Lstat(inHome)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if !info.Mode().IsRegular() {
+		return fmt.Errorf("%s is not a regular file", inHome)
+	}
+	if err := os.MkdirAll(besideDir(root), 0o700); err != nil {
+		return err
+	}
+	if beforeBesideLink != nil {
+		beforeBesideLink()
+	}
+	// A link takes the place only when nothing holds it.
+	if err := os.Link(inHome, beside); errors.Is(err, fs.ErrNotExist) {
+		// The home's copy is gone since it was seen: another reader moved
+		// it, and what is beside the home is the caller's to read.
+		if _, gone := os.Lstat(inHome); errors.Is(gone, fs.ErrNotExist) {
+			return nil
+		}
+		return err
+	} else if err != nil && !errors.Is(err, fs.ErrExist) {
+		return err
+	}
+	if data, err := os.ReadFile(beside); err != nil || !valid(data) {
+		return nil
+	}
+	if err := os.Remove(inHome); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return err
+	}
+	return nil
 }

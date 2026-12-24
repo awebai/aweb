@@ -48,7 +48,9 @@ const (
 
 // ActServiceFile names the service a machine asks for the acts of its owner
 // (docs/machine-act.md). It is configuration, and no part of the identity:
-// it is kept beside the machine's home (BesidePath).
+// it is kept beside the machine's home (BesidePath). Its line in entries
+// admits a home an unreleased build left it in until that is moved
+// (MoveBeside), and goes with that function.
 const ActServiceFile = "act-service.json"
 
 // After checking the marker, check the files supported by the standing
@@ -59,6 +61,7 @@ var entries = map[string]bool{
 	CreateAttemptFile + ".lock": true,
 	SeatCreateFile:              true,
 	MachineStatementFile:        true,
+	ActServiceFile:              true,
 	AdmissionsDir:               true,
 	"signing.key":               true,
 	"identity.yaml":             true,
