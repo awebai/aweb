@@ -59,10 +59,15 @@ func TestAPersonFollowsMailChangesBeforeTheCutover(t *testing.T) {
 		t.Fatalf("the person's change stream did not open: %v", err)
 	}
 	defer changes.Close()
-	// The stream is ready before the mail is sent: from here a mail arrives
-	// as a live change.
-	if first, err := nextParticipantChange(t, changes); err != nil || first.Event != "ready" {
+	// The stream's first position follows its opening: a mail sent before it
+	// could be part of that position and have no change of its own, so the
+	// mail is sent after it, and arrives as a live change.
+	if first, err := changes.Next(); err != nil || first.Event != "ready" {
 		t.Fatalf("the person's change stream did not open: %+v, %v", first, err)
+	}
+	var position awid.MailChange
+	if reset, err := changes.Next(); err != nil || reset.Event != "reset" || json.Unmarshal([]byte(reset.Data), &position) != nil || position.Cursor == "" {
+		t.Fatalf("the person's change stream gave no first position: %+v, %v", reset, err)
 	}
 
 	asFounder := []string{"--team", team, "--human", founder.ID, "--human-domain", founder.Domain}
