@@ -424,6 +424,50 @@ func TestAHeldPersonStartsAnAgentThroughTheirService(t *testing.T) {
 		t.Fatalf("a refused mint left its file: %v", err)
 	}
 	h.mintRefusal = ""
+	unwritten := func(what, path string) {
+		t.Helper()
+		if _, err := os.Lstat(path); !os.IsNotExist(err) {
+			t.Fatalf("%s left its file: %v", what, err)
+		}
+		if left, _ := filepath.Glob(filepath.Join(kept, ".invitation-*")); len(left) != 0 {
+			t.Fatalf("%s left %v", what, left)
+		}
+	}
+	unwritten("a refused mint", refusedFile)
+	// The service does not settle the mint within the command's limit: the
+	// command stops asking, and writes nothing.
+	limit := heldInviteLimit
+	heldInviteLimit = 200 * time.Millisecond
+	t.Cleanup(func() { heldInviteLimit = limit })
+	h.mintStalls = true
+	lateFile := filepath.Join(kept, "late-invitation")
+	asks := len(h.mints)
+	if _, err := invite(lateFile); coded(err) != "invitation_pending" || len(h.mints) != asks+1 {
+		t.Fatalf("a mint the service does not settle: %v, after %d asks", err, len(h.mints)-asks)
+	}
+	unwritten("a mint not made in time", lateFile)
+	// Asked again while that one is unsettled, the service gives no second
+	// token.
+	if _, err := invite(lateFile); coded(err) != "already_asking" || len(h.mints) != asks+1 {
+		t.Fatalf("a second mint while the first is unsettled: %v, after %d asks", err, len(h.mints)-asks)
+	}
+	unwritten("a mint already asked", lateFile)
+	h.mintStalls, h.mintSettled = false, true
+	heldInviteLimit = limit
+	// An issued answer that carries a token of its own is not the team
+	// server's answer less its token.
+	minted := h.minted
+	h.minted = func(asked map[string]any) map[string]any {
+		answer := minted(asked)
+		answer["token"] = h.mintToken
+		return answer
+	}
+	tokenFile := filepath.Join(kept, "tokened-invitation")
+	if _, err := invite(tokenFile); coded(err) != "invitation_answer_invalid" {
+		t.Fatalf("an issued answer with a token of its own: %v", err)
+	}
+	unwritten("an answer with a token of its own", tokenFile)
+	h.minted = minted
 	out := filepath.Join(kept, "invitation")
 	invited, err := invite(out)
 	if err != nil || invited.Status != "invited" || invited.TeamID != mainID || invited.SubjectID != seatKey || invited.InvitationFile != out || invited.AliasHint != "dev-1" {

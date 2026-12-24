@@ -168,12 +168,8 @@ func (t HostedInvitationToken) DiagnosticPrefix() string {
 	return prefix[:8]
 }
 
-// Match the serving encoder's public eight-character diagnostic prefix without
-// exposing or separately forwarding the inner bearer.
+// hasDiagnosticPrefix reports whether prefix is the token's diagnostic
+// prefix, without exposing or separately forwarding the inner bearer.
 func (t HostedInvitationToken) hasDiagnosticPrefix(prefix string) bool {
-	if t.fields == nil || len(prefix) != 8 {
-		return false
-	}
-	_, _, inner := t.fields()
-	return strings.HasPrefix(inner, "aw_inv_"+prefix)
+	return prefix != "" && prefix == t.DiagnosticPrefix()
 }

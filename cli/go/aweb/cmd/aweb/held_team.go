@@ -166,8 +166,14 @@ func heldTeamShowServer(ctx context.Context, selection personlocal.Selection, na
 }
 
 // heldInvitePoll is how often a held person's invitation is read while the
-// service makes it.
-var heldInvitePoll = time.Second
+// service makes it, and heldInviteLimit how long in all: it leaves the
+// command's reads their share of the 30 s a start gives it (the framework's
+// NATIVE_TIMEOUT_MS). An invitation not made by then is refused as
+// invitation_pending, and the command asks nothing more.
+var (
+	heldInvitePoll  = time.Second
+	heldInviteLimit = 20 * time.Second
+)
 
 // heldAgentInvite is `team invite-agent` for the held person: the service
 // mints the invitation of the agent as them, a member of the team, where
@@ -202,15 +208,21 @@ func heldAgentInvite(ctx context.Context, held *founderauth.Profile, selection p
 		return none, heldRefusal(err)
 	}
 	token := asked.Token
+	waiting, done := context.WithTimeout(ctx, heldInviteLimit)
+	defer done()
+	late := refuse("invitation_pending", "the invitation of agent %s to %s was not made in time; run the same command again", subject.ID, m.teamID)
 	for asked.State == "pending" {
 		timer := time.NewTimer(heldInvitePoll)
 		select {
-		case <-ctx.Done():
+		case <-waiting.Done():
 			timer.Stop()
-			return none, refuse("invitation_pending", "the invitation of agent %s to %s was not made in time; run the same command again", subject.ID, m.teamID)
+			return none, late
 		case <-timer.C:
 		}
-		if asked, err = held.AgentInvitationAsked(ctx, m.teamID, asked.ID); err != nil {
+		if asked, err = held.AgentInvitationAsked(waiting, m.teamID, asked.ID); err != nil {
+			if waiting.Err() != nil {
+				return none, late
+			}
 			return none, heldRefusal(err)
 		}
 	}

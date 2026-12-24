@@ -1243,9 +1243,11 @@ Hosted sign-in inputs and custody:
     `pending`, `{"state": "issued", "invitation"}` with the team server's
     answer to the mint less its token, or `{"state": "refused", "code"}`. The
     token and the invitation together pass the checks of a mint the client
-    signs (`team invite-agent`, which needs `--name` here). An asking not yet
-    settled answers a second one 409 `already_asking`; the person runs the
-    command again.
+    signs (`team invite-agent`, which needs `--name` here). The client reads
+    once a second for at most 20 s, within the 30 s a start gives the
+    command, and then refuses `invitation_pending` and asks nothing more. An
+    asking not yet settled answers a second one 409 `already_asking`; the
+    person runs the command again.
   - The team's server record needs no service: it and the key act that proves
     the team's key are public registry reads (`id team show-server`).
   A team the person is not in answers 404 `not_a_member`, which the client

@@ -71,6 +71,8 @@ type heldPersonService struct {
 	mints       []map[string]any
 	mintReads   int
 	mintSettled bool
+	// mintStalls has the service never settle the mint it was asked.
+	mintStalls bool
 }
 
 const heldApproveURL = "https://dashboard.example.test/machines/approve/7f3a"
@@ -266,7 +268,7 @@ func (h *heldPersonService) serveTeam(r *http.Request, raw []byte, sessionPath s
 		reply(http.StatusAccepted, map[string]any{"state": "pending", "id": "asking-1", "token": h.mintToken})
 	case "GET agent-invitations/asking-1":
 		// The worker signs between the first read and the second.
-		if h.mintReads++; h.mintReads < 2 {
+		if h.mintReads++; h.mintReads < 2 || h.mintStalls {
 			reply(http.StatusOK, map[string]any{"state": "pending"})
 			return true
 		}
