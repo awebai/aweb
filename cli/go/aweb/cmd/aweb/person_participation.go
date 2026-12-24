@@ -9,8 +9,10 @@ package main
 // every signature, and wipes it on any exit (humanSigningSession). The person
 // is not a standing home: their membership is kept in their own record
 // (awconfig.HumanRecordDir), and no standing home is selected or written.
-// aw's app, manifest and team-auth participation is not carried, and the
-// person has no encryption keys here, so they send plaintext only.
+// aw's app, manifest and team-auth participation is not carried. The
+// person's encryption keys are derived from their signing key in the same
+// unlock (person_keys.go), so their mail is encrypted and nothing more is
+// kept.
 
 import (
 	"bytes"
@@ -152,27 +154,16 @@ var personAt = func(p *personSelection) {
 	p.Keychain, p.Prompt, p.Terminal = awconfig.HumanKeychain{}, awid.TerminalPassphrasePrompt(), humanAtTerminal
 }
 
-// personPlaintextOnly refuses an encrypted send for a person: their
-// encryption keys are not held on this machine, and nothing falls back to
-// plaintext.
-func personPlaintextOnly() error {
-	return refuse("e2ee_unavailable", "a person sends plaintext only: no encryption key of the person's is on this machine. Nothing was sent; without --e2ee the mail is server-readable")
-}
-
 // newPersonMessaging is the mail client of the person p, for cmd's team (the record's active team when
 // --team is not given), as aw's humanParticipation.client builds it
 // (cmd/aw/human_participation.go:261-284): their installed and connected
 // membership, signed through the command's one signing session with their
 // chain, at the service recorded for the membership, with the standing
 // client's trust pins and resolvers at the membership's team registry and the
-// person's own registry. It has no home and
-// no encryption keys: an encrypted send (use keysForSending) is refused
-// before anything is read. It says on stderr who the mail is sent or read as.
+// person's own registry. It has no home, and
+// reads encrypted mail with the person's derived keys. It says on stderr who the mail is sent or read as.
 // The caller closes it.
-func newPersonMessaging(ctx context.Context, cmd *cobra.Command, p *personSelection, use keyUse) (messaging, error) {
-	if use == keysForSending {
-		return messaging{}, personPlaintextOnly()
-	}
+func newPersonMessaging(ctx context.Context, cmd *cobra.Command, p *personSelection) (messaging, error) {
 	m, err := personMessaging(ctx, p, selectedTeam(cmd), cmd.CommandPath())
 	if err != nil {
 		return messaging{}, err
@@ -236,6 +227,7 @@ func personMessaging(ctx context.Context, p *personSelection, team, operation st
 		return messaging{}, err
 	}
 	m.person = session
+	m.readWithPersonKeys(record.StableID, record.DIDKey)
 	return m, nil
 }
 
@@ -578,6 +570,15 @@ func connectPerson(ctx context.Context, p *personSelection, serviceURL, teamID s
 	})
 	if err != nil {
 		return connectOutput{}, err
+	}
+	// A person has an encryption key from the moment a team can reach them
+	// (docs/e2e-messaging-contract.md, "Mail with a person"): their current
+	// key is published here, the first one when none is. Connecting again
+	// publishes it again.
+	keys := messaging{Client: &aweb.Client{Client: client}, Service: standinghome.Service{IdentityRegistry: membership.identityRegistry}, person: session}
+	keys.readWithPersonKeys(record.StableID, record.DIDKey)
+	if err := keys.preparePersonKey(ctx); err != nil {
+		return connectOutput{}, fmt.Errorf("%s is connected to %s, and their encryption key was not published; connect again: %w", record.StableID, membership.teamID, err)
 	}
 	return connectOutput{
 		Status:        "connected",

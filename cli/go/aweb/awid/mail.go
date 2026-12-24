@@ -2,6 +2,7 @@ package awid
 
 import (
 	"context"
+	"crypto/sha256"
 	"errors"
 	"fmt"
 	"net/http"
@@ -44,10 +45,15 @@ type SendMessageRequest struct {
 	SignedPayload    string               `json:"signed_payload,omitempty"`
 	ReplyToMessageID string               `json:"-"`
 	EncryptE2EE      bool                 `json:"-"`
-	// E2EEInherited marks EncryptE2EE as inherited from the message being
-	// replied to rather than requested: it does not apply to a recipient whose
-	// verified key assertion says aweb's hosted service holds the key.
+	// E2EEInherited marks EncryptE2EE as inherited from the thread rather
+	// than requested, and E2EEAsked as asked for with `--encrypt`. Neither is
+	// a request for end to end (docs/e2e-messaging-contract.md, "Mail with a
+	// person"): a person's key that a service holds is encrypted to, and
+	// named to the sender first (Client.SetHeldPersonNotice); a recipient
+	// with no key, or with a held key and not known to be a person, is
+	// refused. Nothing falls back to plaintext.
 	E2EEInherited bool              `json:"-"`
+	E2EEAsked     bool              `json:"-"`
 	E2EERecipient *E2EERecipientKey `json:"-"`
 	// ConfirmedRecipient is what the sender's team roster names for ToAlias;
 	// it is signed, never sent as a selector.
@@ -170,32 +176,6 @@ func (c *Client) sendMessage(ctx context.Context, req *SendMessageRequest, ident
 		return nil, err
 	}
 	hasRecipient := payload.namesRecipient()
-	if payload.EncryptE2EE && payload.E2EEInherited {
-		// Inherited encryption is not a request for end to end: to a recipient
-		// whose verified key says aweb's hosted service holds it, send the
-		// reply server-readable to that same recipient, decided before any
-		// request. Unknown custody keeps the inherited encryption.
-		recipient, err := c.e2eeMailRecipient(ctx, &payload)
-		if err != nil {
-			return nil, err
-		}
-		payload.E2EERecipient = &recipient
-		if recipientKeyIsHosted(recipient, time.Now().UTC()) {
-			payload.EncryptE2EE = false
-			payload.E2EERecipient = nil
-			if !hasRecipient {
-				switch {
-				case strings.TrimSpace(recipient.Address) != "":
-					payload.ToAddress = strings.TrimSpace(recipient.Address)
-				case strings.TrimSpace(recipient.StableID) != "":
-					payload.ToStableID = strings.TrimSpace(recipient.StableID)
-				default:
-					payload.ToDID = strings.TrimSpace(recipient.DID)
-				}
-				hasRecipient = true
-			}
-		}
-	}
 	initialConversationID := strings.TrimSpace(payload.ConversationID)
 	if c.canAttachPlainMessageSignature() && initialConversationID == "" && hasRecipient {
 		conversationID, err := GenerateUUID4()
@@ -357,8 +337,12 @@ func (c *Client) prepareE2EEMail(ctx context.Context, payload *SendMessageReques
 		return err
 	}
 	now := time.Now().UTC().Truncate(time.Second)
-	if err := refuseCustodialRecipients([]E2EERecipientKey{recipient}, now); err != nil {
+	managed := payload.E2EEInherited || payload.E2EEAsked
+	if err := refuseCustodialRecipients([]E2EERecipientKey{recipient}, now, managed); err != nil {
 		return err
+	}
+	if managed && c.heldPersonNotice != nil && recipientKeyIsHosted(recipient, now) {
+		c.heldPersonNotice(recipientName(recipient))
 	}
 	messageID := strings.TrimSpace(payload.MessageID)
 	if messageID == "" {
@@ -433,15 +417,27 @@ func (c *Client) prepareE2EEMail(ctx context.Context, payload *SendMessageReques
 		payload.SignedPayload = ""
 		return nil
 	}
+	sender := E2EESenderKey{
+		Address:       fromAddress,
+		DID:           c.did,
+		StableID:      c.stableID,
+		TeamID:        c.teamID,
+		EncryptionKey: c.e2eeEncryptionKey,
+		SigningKey:    c.signingKey,
+	}
+	if c.interactiveSigner != nil {
+		// A person's key signs through their session, which describes the
+		// signature to them; the body is not named, only its digest.
+		sum := sha256.Sum256([]byte(payload.Body))
+		c.interactiveMailContext = fmt.Sprintf("encrypted mail to %q; subject %q; body sha256 %.12x", recipientName(recipient), payload.Subject, sum)
+		sender.SigningKey = nil
+		sender.Sign = func(signed []byte) (string, []byte, error) {
+			return c.interactiveSigner(signed, c.interactiveMailContext+"; sign encrypted message")
+		}
+	}
 	envelope, err := EncryptE2EEMail(E2EEEncryptMailParams{
-		Sender: E2EESenderKey{
-			Address:       fromAddress,
-			DID:           c.did,
-			StableID:      c.stableID,
-			TeamID:        c.teamID,
-			EncryptionKey: c.e2eeEncryptionKey,
-			SigningKey:    c.signingKey,
-		},
+		Sender:              sender,
+		Managed:             managed,
 		Recipients:          []E2EERecipientKey{recipient},
 		Subject:             payload.Subject,
 		Body:                payload.Body,
@@ -471,6 +467,25 @@ func (c *Client) prepareE2EEMail(ctx context.Context, payload *SendMessageReques
 	return nil
 }
 
+// personRecipient is the key that mail to the person stableID is encrypted to
+// now, and whether the team says that stableID is a person's. A person has no
+// address to find a key by, and may have a later key than the one that their
+// mails carry, with another custody: the team's keyed lookup leads to the
+// current one. An identity with no stable ID is not a person's, and costs no
+// lookup.
+func (c *Client) personRecipient(ctx context.Context, stableID string) (E2EERecipientKey, bool, error) {
+	stableID = strings.TrimSpace(stableID)
+	if c.TeamID() == "" || stableID == "" {
+		return E2EERecipientKey{}, false, nil
+	}
+	member, found, err := c.TeamMemberByDID(ctx, stableID)
+	if err != nil || !found || !member.IsPerson() {
+		return E2EERecipientKey{}, false, err
+	}
+	recipient, err := c.e2eeRecipientFromAgent(ctx, member)
+	return recipient, true, err
+}
+
 // MailReplyRecipient binds an encrypted reply to this source message's sender.
 // Conversation participant lists and display aliases are not key authority.
 func (c *Client) MailReplyRecipient(ctx context.Context, source InboxMessage) (E2EERecipientKey, error) {
@@ -488,6 +503,9 @@ func (c *Client) MailReplyRecipient(ctx context.Context, source InboxMessage) (E
 	}
 	from := envelope.From
 	if strings.TrimSpace(from.Address) == "" {
+		if recipient, person, err := c.personRecipient(ctx, from.StableID); err != nil || person {
+			return recipient, err
+		}
 		recipient, err := E2EERecipientFromEnvelopeSender(envelope, time.Now())
 		if err != nil {
 			return E2EERecipientKey{}, fmt.Errorf("cannot reply: sender's key in the original message is missing, expired or invalid; ask them to send a new message before you reply: %w", err)
@@ -541,6 +559,10 @@ func (c *Client) e2eeMailRecipient(ctx context.Context, payload *SendMessageRequ
 	}
 	target := strings.TrimSpace(payload.ToAddress)
 	if target == "" {
+		// A continuation of a conversation with a person names them this way.
+		if recipient, person, err := c.personRecipient(ctx, payload.ToStableID); err != nil || person {
+			return recipient, err
+		}
 		target = strings.TrimSpace(payload.ToStableID)
 	}
 	if target == "" {
@@ -668,6 +690,16 @@ func (c *Client) targetForMailConversation(ctx context.Context, conversationID s
 			if target.err != nil {
 				return mailConversationTarget{}, target.err
 			}
+			if target.recipient != nil {
+				// A key learned from a mail is not a person's current one.
+				recipient, person, err := c.personRecipient(ctx, target.recipient.StableID)
+				if err != nil {
+					return mailConversationTarget{}, err
+				}
+				if person {
+					target.recipient = &recipient
+				}
+			}
 			return target, nil
 		}
 	} else if !httpStatusIs(err, http.StatusNotFound) && !httpStatusIs(err, http.StatusForbidden) {
@@ -687,7 +719,7 @@ func (c *Client) mailConversationItemTarget(item ConversationItem, preferAddress
 		item.ParticipantAddresses,
 		c.stableID,
 		c.did,
-		c.address,
+		c.listedAddress(),
 	)
 	if preferAddress && len(otherDIDs) == 1 && isLocalDIDKey(otherDIDs[0]) {
 		return mailConversationTarget{kind: "did", value: otherDIDs[0]}

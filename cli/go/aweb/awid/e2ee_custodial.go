@@ -27,6 +27,10 @@ type CustodialRecipientError struct {
 	// recipients: its reason says that at least one of them is hosted, not
 	// which, so none of them is named hosted.
 	Unverified bool
+	// Asked is set when the sender did not ask for end to end (`--encrypt`,
+	// or a reply into an encrypted thread): a person's held key would have
+	// been accepted, and these recipients are not known to be persons.
+	Asked bool
 	// err is the server's refusal, when the server refused the send.
 	err error
 }
@@ -34,6 +38,9 @@ type CustodialRecipientError struct {
 func (e *CustodialRecipientError) Unwrap() error { return e.err }
 
 func (e *CustodialRecipientError) Error() string {
+	if e.Asked {
+		return "The encryption key of " + joinRecipientNames(e.Recipients) + " is held by a service, and the team does not say that they are a person, so this mail cannot be encrypted to them. Nothing was sent; --plaintext sends server-readable text."
+	}
 	if e.Unverified && len(e.Recipients) > 1 {
 		return "At least one of " + joinRecipientNames(e.Recipients) + " uses aweb's hosted service, which reads its messages, so end-to-end encryption is not possible. Send it again without --e2ee."
 	}
@@ -55,9 +62,16 @@ func joinRecipientNames(names []string) string {
 // identity, says aweb's hosted service holds the key. Custody counts only
 // from a verified assertion; an assertion that does not verify is refused by
 // the envelope's own verification.
-func refuseCustodialRecipients(recipients []E2EERecipientKey, now time.Time) error {
+//
+// With managed (`--encrypt`, or a reply into an encrypted thread), a person's
+// hosted key is not refused: it is encrypted to as hosted managed encryption
+// (docs/e2e-messaging-contract.md, "Mail with a person").
+func refuseCustodialRecipients(recipients []E2EERecipientKey, now time.Time, managed bool) error {
 	var hosted []string
 	for _, recipient := range recipients {
+		if managed && recipient.Person {
+			continue
+		}
 		if recipientKeyIsHosted(recipient, now) {
 			hosted = append(hosted, recipientName(recipient))
 		}
@@ -65,7 +79,7 @@ func refuseCustodialRecipients(recipients []E2EERecipientKey, now time.Time) err
 	if len(hosted) == 0 {
 		return nil
 	}
-	return &CustodialRecipientError{Recipients: hosted}
+	return &CustodialRecipientError{Recipients: hosted, Asked: managed}
 }
 
 // recipientKeyIsHosted reports whether the recipient's encryption key

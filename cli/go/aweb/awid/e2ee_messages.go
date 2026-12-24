@@ -129,6 +129,11 @@ type E2EERecipientKey struct {
 	DeliveryOrigin string
 	InboundMode    string
 	EncryptionKey  *EncryptionKeyAssertion
+	// Person says that the team's service lists this recipient as a verified
+	// human member. Mail with a person is encrypted to the person's key
+	// whoever holds it (docs/e2e-messaging-contract.md, "Mail with a
+	// person"); it is never a wire claim.
+	Person bool
 }
 
 type E2EESenderKey struct {
@@ -137,7 +142,10 @@ type E2EESenderKey struct {
 	StableID      string
 	TeamID        string
 	EncryptionKey *EncryptionKeyAssertion
-	SigningKey    ed25519.PrivateKey
+	// SigningKey signs the envelope, or Sign does for a key that is not
+	// yielded (a person's): exactly one is set.
+	SigningKey ed25519.PrivateKey
+	Sign       IDCertificateSigner
 }
 
 type E2EEEncryptMessageParams struct {
@@ -153,6 +161,11 @@ type E2EEEncryptMessageParams struct {
 	CreatedAt           time.Time
 	DeliveryOrigin      string
 	ObservedInboundMode string
+	// Managed permits a wrap to a person's hosted_custodial key: hosted
+	// managed encryption, which the person's service can read, never called
+	// end to end. An explicit request for end to end leaves it unset, and any
+	// hosted_custodial recipient is then refused.
+	Managed bool
 }
 
 type E2EEEncryptMailParams = E2EEEncryptMessageParams
@@ -396,8 +409,12 @@ func EncryptE2EEMessage(params E2EEEncryptMessageParams) (*E2EEMessageEnvelope, 
 	if strings.TrimSpace(params.ConversationID) == "" {
 		return nil, fmt.Errorf("conversation_id is required")
 	}
-	if params.Sender.SigningKey == nil {
+	if (params.Sender.SigningKey == nil) == (params.Sender.Sign == nil) {
 		return nil, fmt.Errorf("sender signing key is required")
+	}
+	sign := params.Sender.Sign
+	if sign == nil {
+		sign = KeySigner(params.Sender.SigningKey)
 	}
 	if params.Sender.EncryptionKey == nil {
 		return nil, fmt.Errorf("sender encryption key is required")
@@ -420,14 +437,14 @@ func EncryptE2EEMessage(params E2EEEncryptMessageParams) (*E2EEMessageEnvelope, 
 	if from.DID == "" || from.EncryptionKeyID == "" {
 		return nil, fmt.Errorf("sender did and encryption key id are required")
 	}
-	if got := ComputeDIDKey(params.Sender.SigningKey.Public().(ed25519.PublicKey)); got != from.DID {
+	if params.Sender.SigningKey != nil && ComputeDIDKey(params.Sender.SigningKey.Public().(ed25519.PublicKey)) != from.DID {
 		return nil, fmt.Errorf("sender signing key does not match sender did")
 	}
 	if err := VerifyEncryptionKeyAssertion(params.Sender.EncryptionKey, from.DID, from.StableID, createdAt); err != nil {
 		return nil, fmt.Errorf("sender encryption key assertion: %w", err)
 	}
 
-	if err := refuseCustodialRecipients(params.Recipients, createdAt); err != nil {
+	if err := refuseCustodialRecipients(params.Recipients, createdAt, params.Managed); err != nil {
 		return nil, err
 	}
 	recipients := make([]E2EERecipientRef, 0, len(params.Recipients))
@@ -574,7 +591,17 @@ func EncryptE2EEMessage(params E2EEEncryptMessageParams) (*E2EEMessageEnvelope, 
 	if err != nil {
 		return nil, err
 	}
-	envelope.Signature = signaturewire.SignStd(params.Sender.SigningKey, []byte(signedPayload))
+	signer, signature, err := sign([]byte(signedPayload))
+	if err != nil {
+		return nil, fmt.Errorf("sign the encrypted message: %w", err)
+	}
+	if signer != from.DID {
+		return nil, fmt.Errorf("sender signing key does not match sender did")
+	}
+	envelope.Signature = base64.RawStdEncoding.EncodeToString(signature)
+	if err := VerifyE2EEMessageEnvelopeSignature(envelope); err != nil {
+		return nil, fmt.Errorf("the signed encrypted message does not verify: %w", err)
+	}
 	return envelope, nil
 }
 

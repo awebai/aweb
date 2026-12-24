@@ -143,10 +143,15 @@ func TestMailSyncFromAPersonsGrantSeatReadsAsThePerson(t *testing.T) {
 	}
 
 	// ---- a send from the stream: nothing is sent ----
-	theirs.write(`{"op":"send","id":"s-1","conversation_id":"` + threadA + `","body":"From the seat"}`)
-	refused := theirs.until("the answer to the send", func(line map[string]any) bool { return line["id"] == "s-1" })
-	if answer := refused[len(refused)-1]; answer["type"] != "error" || answer["code"] != syncNotSent || answer["reason"] != codeSendNeedsOwnClient {
-		t.Fatalf("a send from a reading seat answered %v", answer)
+	// Into an encrypted thread the answer is the same: the seat holds no key
+	// of the person's to encrypt with either.
+	_, encrypted := sends("Bob's encrypted mail", append([]string{"mail", "send", "--to", "founder", "--encrypt", "--subject", "Second matter", "--body", "Encrypted, from Bob"}, asBob...)...)
+	for id, thread := range map[string]string{"s-1": threadA, "s-2": encrypted} {
+		theirs.write(`{"op":"send","id":"` + id + `","conversation_id":"` + thread + `","body":"From the seat"}`)
+		refused := theirs.until("the answer to the send "+id, func(line map[string]any) bool { return line["id"] == id })
+		if answer := refused[len(refused)-1]; answer["type"] != "error" || answer["code"] != syncNotSent || answer["reason"] != codeSendNeedsOwnClient {
+			t.Fatalf("a send %s from a reading seat answered %v", id, answer)
+		}
 	}
 	theirs.ends()
 
@@ -175,6 +180,7 @@ func TestMailSyncFromAPersonsGrantSeatReadsAsThePerson(t *testing.T) {
 	for _, send := range [][]string{
 		{"mail", "send", "--to", "bob", "--subject", "S", "--body", "B"},
 		{"mail", "reply", a3, "--body", "B"},
+		{"mail", "send", "--conversation-id", encrypted, "--body", "B"},
 		// The seat's client refuses every message, whatever command builds it.
 		{"chat", "send-and-leave", "bob", "From the seat"},
 	} {

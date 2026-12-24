@@ -3,10 +3,12 @@ package awid
 import (
 	"crypto/ecdh"
 	"crypto/ed25519"
+	"crypto/hkdf"
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/base64"
 	"fmt"
+	"strconv"
 	"strings"
 	"time"
 
@@ -119,12 +121,66 @@ func BuildEncryptionKeyAssertion(
 	if signingKey == nil {
 		return nil, fmt.Errorf("signing key is required")
 	}
+	return BuildEncryptionKeyAssertionWith(KeySigner(signingKey), identityDID, identityStableID, EncryptionKeyCustodySelf, rawPublicKey, previousEncryptionKeyID, now)
+}
+
+// personEncryptionKeyInfo is the HKDF info of a person's derived encryption
+// keys (docs/e2e-messaging-contract.md, "A person's own encryption keys").
+const personEncryptionKeyInfo = "aweb person encryption key v1"
+
+// DerivePersonEncryptionKey is the X25519 key number counter, with custody, of
+// the person whose Ed25519 signing key is signing: HKDF-SHA256 of the key's
+// 32-byte seed, with no salt and the info "aweb person encryption key v1", a
+// newline, the custody, a newline and the counter in decimal. A person's
+// encryption keys are not stored: every machine that holds the signing key
+// derives the same ones, and one derived key says nothing about the seed or
+// about another key. A key that only the person holds ("self") and one that
+// they share with a service ("hosted_custodial") are different keys for every
+// number, so no machine publishes as the person's own a key that a service has.
+func DerivePersonEncryptionKey(signing ed25519.PrivateKey, custody string, counter uint32) (*ecdh.PrivateKey, error) {
+	if len(signing) != ed25519.PrivateKeySize {
+		return nil, fmt.Errorf("a person's encryption key is derived from their Ed25519 signing key")
+	}
+	if err := requireEncryptionKeyCustody(custody); err != nil {
+		return nil, err
+	}
+	raw, err := hkdf.Key(sha256.New, signing.Seed(), nil, personEncryptionKeyInfo+"\n"+custody+"\n"+strconv.FormatUint(uint64(counter), 10), 32)
+	if err != nil {
+		return nil, fmt.Errorf("derive a person's encryption key: %w", err)
+	}
+	return ecdh.X25519().NewPrivateKey(raw)
+}
+
+func requireEncryptionKeyCustody(custody string) error {
+	if custody != EncryptionKeyCustodySelf && custody != EncryptionKeyCustodyHosted {
+		return fmt.Errorf("unsupported encryption key custody %q", custody)
+	}
+	return nil
+}
+
+// BuildEncryptionKeyAssertionWith is BuildEncryptionKeyAssertion for a key
+// that signs through sign, which never yields it, and for the custody named:
+// a person's own client signs both a key that only it holds ("self") and the
+// key it shares with a service ("hosted_custodial"). The signature is
+// verified against identityDID before the assertion is returned.
+func BuildEncryptionKeyAssertionWith(
+	sign IDCertificateSigner,
+	identityDID string,
+	identityStableID string,
+	custody string,
+	rawPublicKey []byte,
+	previousEncryptionKeyID string,
+	now time.Time,
+) (*EncryptionKeyAssertion, error) {
+	if sign == nil {
+		return nil, fmt.Errorf("signing key is required")
+	}
 	identityDID = strings.TrimSpace(identityDID)
 	if identityDID == "" {
 		return nil, fmt.Errorf("identity did:key is required")
 	}
-	if got := ComputeDIDKey(signingKey.Public().(ed25519.PublicKey)); got != identityDID {
-		return nil, fmt.Errorf("identity did:key %s does not match signing key %s", identityDID, got)
+	if err := requireEncryptionKeyCustody(custody); err != nil {
+		return nil, err
 	}
 	if now.IsZero() {
 		now = time.Now().UTC()
@@ -138,7 +194,7 @@ func BuildEncryptionKeyAssertion(
 		Operation:           "publish_encryption_key",
 		Version:             EncryptionKeyAssertionVersion,
 		IdentityDID:         identityDID,
-		Custody:             EncryptionKeyCustodySelf,
+		Custody:             custody,
 		EncryptionKeyID:     keyID,
 		EncryptionPublicKey: base64.RawStdEncoding.EncodeToString(rawPublicKey),
 		Algorithm:           EncryptionKeyAlgorithmX25519,
@@ -154,8 +210,20 @@ func BuildEncryptionKeyAssertion(
 		prev := strings.TrimSpace(previousEncryptionKeyID)
 		assertion.PreviousEncryptionKeyID = &prev
 	}
-	if err := SignEncryptionKeyAssertion(assertion, signingKey); err != nil {
+	payload, err := encryptionAssertionSignedPayload(assertion)
+	if err != nil {
 		return nil, err
+	}
+	signer, signature, err := sign([]byte(payload))
+	if err != nil {
+		return nil, err
+	}
+	if signer != identityDID {
+		return nil, fmt.Errorf("identity did:key %s does not match signing key %s", identityDID, signer)
+	}
+	assertion.Signature = base64.RawStdEncoding.EncodeToString(signature)
+	if err := VerifyEncryptionKeyAssertion(assertion, identityDID, strings.TrimSpace(identityStableID), now); err != nil {
+		return nil, fmt.Errorf("the signed encryption key assertion does not verify: %w", err)
 	}
 	return assertion, nil
 }
