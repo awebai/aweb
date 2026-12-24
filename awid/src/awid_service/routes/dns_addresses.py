@@ -44,6 +44,7 @@ from awid_service.deps import get_db, get_domain_verifier
 from awid_service.routes.dns_namespace_reverify import reverify_namespace_row
 
 _ADDRESS_ALREADY_BOUND_DETAIL = "address already bound to a different did_aw"
+_CUSTODY_DIFFERS_DETAIL = "address already registered with a different identity_custody"
 _SIGNED_PAYLOAD_HEADER = "X-AWEB-Signed-Payload"
 _DID_CURRENT_KEY_MISMATCH_DETAIL = "did_aw current key does not match"
 router = APIRouter(
@@ -213,30 +214,27 @@ async def _fetch_active_address_for_registration(tx, *, namespace_id, name: str)
     )
 
 
-async def _record_identity_custody(tx, row, identity_custody: str):
-    """The exact address ``row`` with ``identity_custody``, updated if it differs.
-
-    Registering an existing address again for the same did:aw and key is how a
-    controller states a changed custody (docs/awid-sot.md, "Addresses").
-    """
-    if row["identity_custody"] == identity_custody:
-        return row
-    await tx.execute(
-        "UPDATE {{tables.public_addresses}} SET identity_custody = $1"
-        " WHERE address_id = $2",
-        identity_custody,
-        row["address_id"],
-    )
-    return {**row, "identity_custody": identity_custody}
-
-
 def _raise_address_registration_conflict(
-    row, *, did_aw: str, current_did_key: str
+    row, *, did_aw: str, current_did_key: str, identity_custody: str
 ) -> None:
     if row["did_aw"] != did_aw:
         raise HTTPException(status_code=409, detail=_ADDRESS_ALREADY_BOUND_DETAIL)
     if row["current_did_key"] != current_did_key:
         raise HTTPException(status_code=409, detail=_DID_CURRENT_KEY_MISMATCH_DETAIL)
+    if row["identity_custody"] != identity_custody:
+        raise HTTPException(status_code=409, detail=_CUSTODY_DIFFERS_DETAIL)
+
+
+def _require_covered_custody(request: Request, identity_custody: str) -> None:
+    """Only a covering envelope signs the body, so only it may state custody."""
+    if (
+        identity_custody != CUSTODY_SELF
+        and request.headers.get(_SIGNED_PAYLOAD_HEADER) is None
+    ):
+        raise HTTPException(
+            status_code=401,
+            detail="identity_custody needs a covering controller envelope",
+        )
 
 
 # ---------------------------------------------------------------------------
@@ -258,8 +256,7 @@ class AddressRegisterRequest(BaseModel):
     name: str = Field(..., min_length=1, max_length=256)
     did_aw: str = Field(..., min_length=1, max_length=256)
     current_did_key: str = Field(..., min_length=1, max_length=256)
-    # Who holds the identity's signing key. Only a covering controller
-    # envelope signs the body, so only it may state hosted_custodial.
+    # Who holds the identity's signing key.
     identity_custody: Literal["self", "hosted_custodial"] = CUSTODY_SELF
     # Deprecated compatibility fields. They are accepted but ignored; all new
     # address writes use neutral global metadata (public, visible_to_team_id=NULL).
@@ -284,6 +281,8 @@ class AddressReassignRequest(BaseModel):
 
     did_aw: str = Field(..., min_length=1, max_length=256)
     current_did_key: str = Field(..., min_length=1, max_length=256)
+    # Who holds the new identity's signing key; the address takes this value.
+    identity_custody: Literal["self", "hosted_custodial"] = CUSTODY_SELF
 
     _check_did_aw = field_validator("did_aw")(_validate_did_aw)
     _check_did_key = field_validator("current_did_key")(_validate_did_key)
@@ -676,14 +675,7 @@ async def register_address(
         name=body.name,
         operation="register_address",
     )
-    if (
-        body.identity_custody != CUSTODY_SELF
-        and request.headers.get(_SIGNED_PAYLOAD_HEADER) is None
-    ):
-        raise HTTPException(
-            status_code=401,
-            detail="identity_custody needs a covering controller envelope",
-        )
+    _require_covered_custody(request, body.identity_custody)
 
     # Verify namespace + controller outside transaction (read-only checks).
     # The namespace is re-fetched with FOR SHARE inside the transaction to
@@ -727,11 +719,9 @@ async def register_address(
                 existing,
                 did_aw=body.did_aw,
                 current_did_key=body.current_did_key,
+                identity_custody=body.identity_custody,
             )
-            return _address_response(
-                await _record_identity_custody(tx, existing, body.identity_custody),
-                domain,
-            )
+            return _address_response(existing, domain)
 
         addr_id = uuid.uuid4()
         now = datetime.now(timezone.utc)
@@ -961,10 +951,6 @@ async def claim_identity_address(
                     409,
                     _CLAIM_DID_TAKEN_DIFFERENT_KEY,
                     "address owner did:aw is registered to a different current did:key",
-                )
-            if not fields.dry_run:
-                existing = await _record_identity_custody(
-                    tx, existing, fields.identity_custody
                 )
             return AtomicAddressClaimResponse(
                 status="already_applied",
@@ -1509,6 +1495,7 @@ async def reassign_address(
         name=name,
         operation="reassign_address",
     )
+    _require_covered_custody(request, body.identity_custody)
 
     ns_row = await _require_namespace(db, domain)
     ns_row = await _ensure_fresh_verification(db, ns_row, domain, verify_domain)
@@ -1530,7 +1517,7 @@ async def reassign_address(
 
         row = await tx.fetch_one(
             """
-            SELECT address_id, name, identity_custody, created_at
+            SELECT address_id, name, created_at
             FROM {{tables.public_addresses}}
             WHERE namespace_id = $1 AND name = $2 AND deleted_at IS NULL
             FOR UPDATE
@@ -1551,10 +1538,11 @@ async def reassign_address(
             await tx.execute(
                 """
                 UPDATE {{tables.public_addresses}}
-                SET did_aw = $1
-                WHERE address_id = $2
+                SET did_aw = $1, identity_custody = $2
+                WHERE address_id = $3
                 """,
                 body.did_aw,
+                body.identity_custody,
                 row["address_id"],
             )
         except asyncpg.UniqueViolationError:
@@ -1569,7 +1557,7 @@ async def reassign_address(
         name=row["name"],
         did_aw=body.did_aw,
         current_did_key=body.current_did_key,
-        identity_custody=row["identity_custody"],
+        identity_custody=body.identity_custody,
         delivery=AddressDeliveryResponse(
             origin=ns_row.get("default_delivery_origin"), source="namespace"
         ),

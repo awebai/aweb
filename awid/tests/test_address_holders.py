@@ -15,6 +15,7 @@ import pytest
 import pytest_asyncio
 from nacl.signing import SigningKey
 
+from awid.controller_signing import ControllerDescriptor, parse_controller_request
 from awid.did import did_key_from_signing_key
 from awid.registry import RegistryClient, RegistryError
 from awid_service.testing import REGISTRY_URL, running_registry
@@ -142,11 +143,72 @@ async def test_a_persons_address_carries_its_identity_custody(tree):
     # An address registered without a statement is self-held.
     assert await served("helper") == ["self"] * 3
 
-    # Registering it again for the same identity and key records a new holder.
-    own_key = await _register(tree, "alice", "alice", custody="self")
-    assert own_key.status_code == 200, own_key.text
-    assert own_key.json()["address_id"] == held.json()["address_id"]
-    assert await served("alice") == ["self"] * 3
+    # The same address again is idempotent only with the same statement.
+    again = await _register(tree, "alice", "alice", custody="hosted_custodial")
+    assert again.status_code == 200, again.text
+    assert again.json()["address_id"] == held.json()["address_id"]
+    assert (await _register(tree, "alice", "alice")).status_code == 409
+    assert await served("alice") == ["hosted_custodial"] * 3
+
+
+async def _reassign(tree, name: str, owner: str, *, custody: str | None = None):
+    fields = {"did_aw": did_aw(owner), "current_did_key": did_key(owner)}
+    if custody is not None:
+        fields["identity_custody"] = custody
+    body = json.dumps(fields).encode()
+    path = f"{ADDRESSES}/{name}/reassign"
+    return await tree.client.post(
+        path,
+        content=body,
+        headers=covering_headers(
+            "root",
+            method="POST",
+            path=path,
+            body=body,
+            domain=DOMAIN,
+            operation="reassign_address",
+            name=name,
+        ),
+    )
+
+
+@pytest.mark.asyncio
+async def test_reassigning_an_address_states_the_new_holders_custody(tree):
+    held = await _register(tree, "alice", "alice", custody="hosted_custodial")
+    assert held.status_code == 200, held.text
+
+    # Absent means self: the address does not keep the old identity's custody.
+    moved = await _reassign(tree, "alice", "global_agent")
+    assert moved.status_code == 200, moved.text
+    assert moved.json()["identity_custody"] == "self"
+    resolved = await tree.client.get(f"{ADDRESSES}/alice")
+    assert resolved.json()["identity_custody"] == "self"
+
+    back = await _reassign(tree, "alice", "alice", custody="hosted_custodial")
+    assert back.status_code == 200, back.text
+    resolved = await tree.client.get(f"{ADDRESSES}/alice")
+    assert resolved.json()["did_aw"] == did_aw("alice")
+    assert resolved.json()["identity_custody"] == "hosted_custodial"
+
+    # The legacy signature does not cover the body, so it cannot state custody.
+    legacy = await tree.client.post(
+        f"{ADDRESSES}/alice/reassign",
+        json={
+            "did_aw": did_aw("global_agent"),
+            "current_did_key": did_key("global_agent"),
+            "identity_custody": "hosted_custodial",
+        },
+        headers=build_signed_headers(
+            seed("root"),
+            did_key("root"),
+            domain=DOMAIN,
+            operation="reassign_address",
+            name="alice",
+        ),
+    )
+    assert legacy.status_code == 401, legacy.text
+    resolved = await tree.client.get(f"{ADDRESSES}/alice")
+    assert resolved.json()["did_aw"] == did_aw("alice")
 
 
 @pytest.mark.asyncio
@@ -218,3 +280,46 @@ async def test_registry_client_reads_holders_and_states_custody(registry):
     with pytest.raises(RegistryError) as refused:
         await sdk.address_holders(domain, "maria", bytes(SigningKey.generate()))
     assert refused.value.status_code == 403
+
+
+@pytest.mark.asyncio
+async def test_a_key_holder_reads_holders_through_the_typed_operation(registry):
+    sdk, domain = registry.sdk, registry.domain
+    seed_bytes = bytes(SigningKey.generate())
+    key = did_key_from_signing_key(seed_bytes)
+    identity = (await sdk.register_did(key, seed_bytes)).did_aw
+    controller_key = did_key_from_signing_key(registry.controller)
+    controllers = {
+        "controller": ControllerDescriptor("namespace", domain, controller_key, "k", 0)
+    }
+
+    def signer(context):
+        signed = SigningKey(registry.controller).sign(context.signing_bytes())
+        return controller_key, signed.signature
+
+    registered = await sdk.controller_request(
+        parse_controller_request(
+            {
+                "operation": "address_register",
+                "domain": domain,
+                "name": "Maria",
+                "did_aw": identity,
+                "current_did_key": key,
+                "identity_custody": "hosted_custodial",
+            }
+        ),
+        controllers=controllers,
+        signer=signer,
+    )
+    assert registered["identity_custody"] == "hosted_custodial"
+
+    answer = await sdk.controller_request(
+        parse_controller_request(
+            {"operation": "address_holders_read", "domain": domain, "name": "MARIA"}
+        ),
+        controllers=controllers,
+        signer=signer,
+    )
+    assert [
+        (a["name"], a["did_aw"], a["identity_custody"]) for a in answer["addresses"]
+    ] == [("Maria", identity, "hosted_custodial")]
