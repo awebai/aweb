@@ -2305,16 +2305,19 @@ describe("channel-core dispatchAgentEvent", () => {
       const onAwakening = vi.fn(async () => {});
       const log = vi.fn();
       const deliveryStore = await DeliveryStore.load(join(await mkdtemp(join(tmpdir(), "aweb-channel-test-")), "delivered.json"));
+      const startEarlySenderReads = vi.fn();
       const start = Date.now();
       const consuming = consumeAgentEvents(
-        { client: client as never, pinStore: new PinStore(), trust, self, deliveryStore, mailAcknowledgment: "manual", onAwakening },
+        { client: client as never, pinStore: new PinStore(), trust: { ...trust, startEarlySenderReads } as never, self, deliveryStore, mailAcknowledgment: "manual", onAwakening },
         new Set(),
-        (async function* () { yield { type: "mail_message", message_id: "mail-again", conversation_id: "conv-again" } satisfies AgentEvent; })(),
+        (async function* () { yield { type: "mail_message", message_id: "mail-again", conversation_id: "conv-again", from_stable_id: "did:aw:alice" } satisfies AgentEvent; })(),
         log,
       );
       await vi.advanceTimersByTimeAsync(600_000);
       await consuming;
       expect(times.map((time) => time - start)).toEqual([0, 2_000, 7_000, 22_000, 52_000]);
+      // The registry reads of the sender begin with the first try only.
+      expect(startEarlySenderReads).toHaveBeenCalledTimes(1);
       expect(onAwakening).not.toHaveBeenCalled();
       expect(deliveryStore.has("mail:conv-again:mail-again")).toBe(false);
       expect(log.mock.calls.at(-1)?.[0]).toBe("aweb: could not process an incoming event: fetch failed; it remains pending");
@@ -2351,6 +2354,7 @@ describe("channel-core dispatchAgentEvent", () => {
     vi.useFakeTimers();
     try {
       const refused = failingFetch(1, () => new APIError(404, "not_found"));
+      const conflict = failingFetch(1, () => new APIError(409, "changing"));
       const later = failingFetch(1, () => new APIError(503, "busy", 20));
       const onAwakening = vi.fn(async () => {});
       const start = Date.now();
@@ -2358,13 +2362,15 @@ describe("channel-core dispatchAgentEvent", () => {
       const event = { type: "mail_message", message_id: "mail-again", conversation_id: "conv-again" } satisfies AgentEvent;
       const consuming = Promise.all([
         consumeAgentEvents({ ...options, client: refused.client as never }, new Set(), (async function* () { yield event; })()),
+        consumeAgentEvents({ ...options, client: conflict.client as never }, new Set(), (async function* () { yield event; })()),
         consumeAgentEvents({ ...options, client: later.client as never }, new Set(), (async function* () { yield event; })()),
       ]);
       await vi.advanceTimersByTimeAsync(600_000);
       await consuming;
       expect(refused.times.map((time) => time - start)).toEqual([0]);
+      expect(conflict.times.map((time) => time - start)).toEqual([0, 2_000]);
       expect(later.times.map((time) => time - start)).toEqual([0, 20_000]);
-      expect(onAwakening).toHaveBeenCalledTimes(1);
+      expect(onAwakening).toHaveBeenCalledTimes(2);
     } finally {
       vi.useRealTimers();
     }

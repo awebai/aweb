@@ -60,10 +60,7 @@ export class IdStatusClient {
     if (cached && this.fresh(cached.at)) return { ...cached.evidence, age_seconds: (this.now() - cached.at) / 1000 };
     const pending = this.inflight.get(key);
     if (pending) return pending;
-    const attempt = this.refresh(key, plan.request);
-    this.inflight.set(key, attempt);
-    try { return await attempt; }
-    finally { this.inflight.delete(key); }
+    return this.beginRefresh(key, plan.request);
   }
 
   /**
@@ -78,9 +75,14 @@ export class IdStatusClient {
     if (!last) return;
     const cached = this.cache.get(last.key);
     if ((cached && this.fresh(cached.at)) || this.inflight.has(last.key)) return;
-    const attempt = this.refresh(last.key, last.request);
-    this.inflight.set(last.key, attempt);
-    void attempt.finally(() => { if (this.inflight.get(last.key) === attempt) this.inflight.delete(last.key); });
+    void this.beginRefresh(last.key, last.request);
+  }
+
+  /** Reads the status for key, as the one read in flight for it. It never rejects. */
+  private beginRefresh(key: string, request: { domain: string }): Promise<IdStatusEvidence | null> {
+    const attempt = this.refresh(key, request).finally(() => { this.inflight.delete(key); });
+    this.inflight.set(key, attempt);
+    return attempt;
   }
 
   private fresh(at: number): boolean { const age = this.now() - at; return age >= 0 && age <= 60_000; }

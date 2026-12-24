@@ -8917,13 +8917,7 @@ var IdStatusClient = class {
     if (cached && this.fresh(cached.at)) return { ...cached.evidence, age_seconds: (this.now() - cached.at) / 1e3 };
     const pending = this.inflight.get(key);
     if (pending) return pending;
-    const attempt = this.refresh(key, plan.request);
-    this.inflight.set(key, attempt);
-    try {
-      return await attempt;
-    } finally {
-      this.inflight.delete(key);
-    }
+    return this.beginRefresh(key, plan.request);
   }
   /**
    * At a mail's event, beside the inbox read: when the status that this
@@ -8937,11 +8931,15 @@ var IdStatusClient = class {
     if (!last) return;
     const cached = this.cache.get(last.key);
     if (cached && this.fresh(cached.at) || this.inflight.has(last.key)) return;
-    const attempt = this.refresh(last.key, last.request);
-    this.inflight.set(last.key, attempt);
-    void attempt.finally(() => {
-      if (this.inflight.get(last.key) === attempt) this.inflight.delete(last.key);
+    void this.beginRefresh(last.key, last.request);
+  }
+  /** Reads the status for key, as the one read in flight for it. It never rejects. */
+  beginRefresh(key, request) {
+    const attempt = this.refresh(key, request).finally(() => {
+      this.inflight.delete(key);
     });
+    this.inflight.set(key, attempt);
+    return attempt;
   }
   fresh(at) {
     const age = this.now() - at;
@@ -9148,9 +9146,7 @@ var RegistryResolver = class _RegistryResolver {
    * (checkpointHeldAt) is not moved to another registry by a chain. */
   async verifyReceivedIdentity(teamID, stableID, did, checkpointFor, idChain, checkpointHeldAt, early) {
     try {
-      const separator = teamID.indexOf(":");
-      if (separator < 1 || teamID.indexOf(":", separator + 1) !== -1) throw new Error("invalid delivery team");
-      const teamRegistryURL = (await this.discoverRegistry(teamID.slice(separator + 1))).replace(/\/+$/, "");
+      const teamRegistryURL = await this.teamRegistry(teamID);
       const registryURL = await this.senderChainRegistry(teamRegistryURL, idChain, stableID, did);
       if (registryURL === null) throw new Error("the registry the sender's ID chain selects does not verify it");
       if (registryURL !== teamRegistryURL && checkpointHeldAt?.(teamRegistryURL)) {
@@ -9178,17 +9174,22 @@ var RegistryResolver = class _RegistryResolver {
    * still runs on the message, and takes this read only for that sender.
    */
   startReceivedKeyRead(teamID, stableID) {
-    const separator = teamID.indexOf(":");
-    if (!stableID.startsWith("did:aw:") || separator < 1 || teamID.indexOf(":", separator + 1) !== -1) return void 0;
+    if (!stableID.startsWith("did:aw:")) return void 0;
     const startedAt = this.now();
     const answer = (async () => {
-      const registryURL = (await this.discoverRegistry(teamID.slice(separator + 1))).replace(/\/+$/, "");
-      const response = await this.getJSON(registryURL, `/v1/did/${pathSafeSegment(stableID)}/key`, true);
+      const registryURL = await this.teamRegistry(teamID);
+      const response = await this.readDidKey(registryURL, stableID, true);
       return { registryURL, response, readAt: this.now() };
     })();
     answer.catch(() => {
     });
     return new EarlyReceivedKeyRead(teamID, stableID, startedAt, answer);
+  }
+  /** The registry of a delivery team, by its domain. */
+  async teamRegistry(teamID) {
+    const separator = teamID.indexOf(":");
+    if (separator < 1 || teamID.indexOf(":", separator + 1) !== -1) throw new Error("invalid delivery team");
+    return (await this.discoverRegistry(teamID.slice(separator + 1))).replace(/\/+$/, "");
   }
   /** The registry a presented ID chain selects for an addressless sender, the
    * team's registry when it selects none, or null when the selection decides
@@ -9255,10 +9256,8 @@ var RegistryResolver = class _RegistryResolver {
   /** Enrollment from the very key snapshot used to authenticate an addressless sender. */
   async receivedIdEnrollment(teamID, stableID, did) {
     const unknown = { state: "unknown", domain: null };
-    const separator = teamID.indexOf(":");
-    if (separator < 1 || teamID.indexOf(":", separator + 1) !== -1) return unknown;
     try {
-      const registryURL = (await this.discoverRegistry(teamID.slice(separator + 1))).replace(/\/+$/, "");
+      const registryURL = await this.teamRegistry(teamID);
       const cached = this.receivedRegistries.get(registryURL)?.keyCache.get(stableID);
       if (!cached) return unknown;
       const age = this.now() - (cached.expiresAt - REGISTRY_KEY_TTL_MS);
@@ -9484,16 +9483,15 @@ var RegistryResolver = class _RegistryResolver {
         return answer.response;
       }
     }
-    const response = await this.getJSON(
-      registryURL,
-      `/v1/did/${pathSafeSegment(stableID)}/key`,
-      fresh
-    );
+    const response = await this.readDidKey(registryURL, stableID, fresh);
     this.keyCache.set(stableID, {
       value: response,
       expiresAt: this.now() + REGISTRY_KEY_TTL_MS
     });
     return response;
+  }
+  readDidKey(registryURL, stableID, fresh) {
+    return this.getJSON(registryURL, `/v1/did/${pathSafeSegment(stableID)}/key`, fresh);
   }
   async getJSON(baseURL, path, bypassCache = false) {
     const response = await this.fetchImpl(`${baseURL.replace(/\/+$/, "")}${path}`, {
@@ -12036,9 +12034,8 @@ async function fetchForDelivery(fetch2) {
 function fetchRetryWait(error, attempt) {
   if (attempt >= FETCH_RETRY_DELAYS_MS.length) return void 0;
   const cause = error.cause;
-  if (!(cause instanceof APIError)) return FETCH_RETRY_DELAYS_MS[attempt];
-  if (cause.statusCode < 500 && cause.statusCode !== 408 && cause.statusCode !== 429) return void 0;
-  const after = Math.min((cause.retryAfterSeconds ?? 0) * 1e3, FETCH_RETRY_AFTER_MAX_MS);
+  if (classifyStreamFailure(cause).kind !== "transient") return void 0;
+  const after = Math.min((cause instanceof APIError ? cause.retryAfterSeconds ?? 0 : 0) * 1e3, FETCH_RETRY_AFTER_MAX_MS);
   return Math.max(FETCH_RETRY_DELAYS_MS[attempt], after);
 }
 var RetryableAwakeningError = class extends Error {
@@ -12061,7 +12058,7 @@ async function dispatchAgentEventWithRetry(options, dispatched, event, log, stre
   while (true) {
     throwIfAborted(options.signal);
     try {
-      return await applyAgentEvent(options, dispatched, event, log);
+      return await applyAgentEvent(options, dispatched, event, log, attempt + fetchAttempt === 0);
     } catch (error) {
       throwIfAborted(options.signal);
       const wait = error instanceof FetchFailedError && options.fetchRetry !== false && !streamEnd?.aborted && shouldRetryEvent(event) ? fetchRetryWait(error, fetchAttempt) : void 0;
@@ -12085,10 +12082,10 @@ async function dispatchAgentEventWithRetry(options, dispatched, event, log, stre
     }
   }
 }
-async function applyAgentEvent(options, dispatched, event, log) {
+async function applyAgentEvent(options, dispatched, event, log, firstTry = true) {
   switch (event.type) {
     case "mail_message":
-      return dispatchMailEvent(options, dispatched, event, log);
+      return dispatchMailEvent(options, dispatched, event, log, firstTry);
     case "chat_message":
       return dispatchChatEvent(options, dispatched, event);
     case "room_post":
@@ -12139,10 +12136,10 @@ async function dispatchAppEvent(options, dispatched, event) {
   await persistDeliveryMark(options, dispatched, key, event, eventDispatchLane(event));
   return true;
 }
-async function dispatchMailEvent(options, dispatched, event, log) {
+async function dispatchMailEvent(options, dispatched, event, log, firstTry) {
   if (options.cursorPresentation && !event.message_id?.trim()) return false;
   let applied = true;
-  const earlyKeyRead = startEarlySenderReads(options, dispatched, event);
+  const earlyKeyRead = firstTry ? startEarlySenderReads(options, dispatched, event) : void 0;
   emitTrace(options, "exact_fetch_started", event, "mail");
   const messages = await fetchForDelivery(() => fetchInbox(options.client, true, MAIL_FETCH_LIMIT, event.message_id, log, options.self, options.signal));
   emitTrace(options, "exact_fetch_completed", event, "mail");

@@ -313,9 +313,7 @@ export class RegistryResolver {
     early?: EarlyReceivedKeyRead,
   ): Promise<{ registryURL: string; result: StableIdentityVerification }> {
     try {
-      const separator = teamID.indexOf(":");
-      if (separator < 1 || teamID.indexOf(":", separator + 1) !== -1) throw new Error("invalid delivery team");
-      const teamRegistryURL = (await this.discoverRegistry(teamID.slice(separator + 1))).replace(/\/+$/, "");
+      const teamRegistryURL = await this.teamRegistry(teamID);
       const registryURL = await this.senderChainRegistry(teamRegistryURL, idChain, stableID, did);
       if (registryURL === null) throw new Error("the registry the sender's ID chain selects does not verify it");
       if (registryURL !== teamRegistryURL && checkpointHeldAt?.(teamRegistryURL)) {
@@ -349,17 +347,23 @@ export class RegistryResolver {
    * still runs on the message, and takes this read only for that sender.
    */
   startReceivedKeyRead(teamID: string, stableID: string): EarlyReceivedKeyRead | undefined {
-    const separator = teamID.indexOf(":");
-    if (!stableID.startsWith("did:aw:") || separator < 1 || teamID.indexOf(":", separator + 1) !== -1) return undefined;
+    if (!stableID.startsWith("did:aw:")) return undefined;
     const startedAt = this.now();
     const answer = (async (): Promise<EarlyKeyAnswer> => {
-      const registryURL = (await this.discoverRegistry(teamID.slice(separator + 1))).replace(/\/+$/, "");
-      const response = await this.getJSON<DidKeyResolution>(registryURL, `/v1/did/${pathSafeSegment(stableID)}/key`, true);
+      const registryURL = await this.teamRegistry(teamID);
+      const response = await this.readDidKey(registryURL, stableID, true);
       return { registryURL, response, readAt: this.now() };
     })();
     // A read that no check takes must not end the process when it fails.
     answer.catch(() => {});
     return new EarlyReceivedKeyRead(teamID, stableID, startedAt, answer);
+  }
+
+  /** The registry of a delivery team, by its domain. */
+  private async teamRegistry(teamID: string): Promise<string> {
+    const separator = teamID.indexOf(":");
+    if (separator < 1 || teamID.indexOf(":", separator + 1) !== -1) throw new Error("invalid delivery team");
+    return (await this.discoverRegistry(teamID.slice(separator + 1))).replace(/\/+$/, "");
   }
 
   /** The registry a presented ID chain selects for an addressless sender, the
@@ -417,10 +421,8 @@ export class RegistryResolver {
   /** Enrollment from the very key snapshot used to authenticate an addressless sender. */
   async receivedIdEnrollment(teamID: string, stableID: string, did: string): Promise<IdTreeEnrollment> {
     const unknown: IdTreeEnrollment = { state: "unknown", domain: null };
-    const separator = teamID.indexOf(":");
-    if (separator < 1 || teamID.indexOf(":", separator + 1) !== -1) return unknown;
     try {
-      const registryURL = (await this.discoverRegistry(teamID.slice(separator + 1))).replace(/\/+$/, "");
+      const registryURL = await this.teamRegistry(teamID);
       const cached = this.receivedRegistries.get(registryURL)?.keyCache.get(stableID);
       if (!cached) return unknown;
       const age = this.now() - (cached.expiresAt - REGISTRY_KEY_TTL_MS);
@@ -681,16 +683,16 @@ export class RegistryResolver {
         return answer.response;
       }
     }
-    const response = await this.getJSON<DidKeyResolution>(
-      registryURL,
-      `/v1/did/${pathSafeSegment(stableID)}/key`,
-      fresh,
-    );
+    const response = await this.readDidKey(registryURL, stableID, fresh);
     this.keyCache.set(stableID, {
       value: response,
       expiresAt: this.now() + REGISTRY_KEY_TTL_MS,
     });
     return response;
+  }
+
+  private readDidKey(registryURL: string, stableID: string, fresh: boolean): Promise<DidKeyResolution> {
+    return this.getJSON<DidKeyResolution>(registryURL, `/v1/did/${pathSafeSegment(stableID)}/key`, fresh);
   }
 
   private async getJSON<T>(baseURL: string, path: string, bypassCache = false): Promise<T> {

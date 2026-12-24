@@ -9,6 +9,7 @@ import { APIClient, APIError, type MemberStandingSource } from "./api/client.js"
 import type { AgentConfig } from "./config.js";
 import type { ReceiveStreamReceipt } from "./receive.js";
 import { streamAgentEvents, formatEventStreamState, localClockTime, type AgentEvent, type EventStreamOptions, type EventStreamState, type EventStreamObserver } from "./api/events.js";
+import { classifyStreamFailure } from "./api/stream_policy.js";
 import { ackMessage, fetchInbox, type InboxMessage } from "./api/mail.js";
 import { fetchHistory, markRead, type ChatMessage } from "./api/chat.js";
 import { fetchRoomMessage, ackRoomNotice } from "./api/room.js";
@@ -41,7 +42,7 @@ const APP_EVENT_SUMMARY_SEPARATOR = " — ";
 const MAX_APP_EVENT_VALUE_LENGTH = 160;
 const MAX_APP_EVENT_PAYLOAD_LENGTH = 500;
 const LANE_RETRY_DELAYS_MS = [100, 250, 500];
-// A message's fetch that fails for a reason that may pass (no answer, a 5xx, a 408 or a 429) is
+// A message's fetch that fails for a reason that may pass (classifyStreamFailure's transient) is
 // tried again in its lane after these waits; after the last, the message waits for the stream's
 // next unread replay. The wait grows and the tries end, so that an outage makes no loop of
 // requests. The lane waits too, so its later messages keep their order. With an event cursor, the
@@ -772,9 +773,8 @@ async function fetchForDelivery<T>(fetch: () => Promise<T>): Promise<T> {
 function fetchRetryWait(error: FetchFailedError, attempt: number): number | undefined {
   if (attempt >= FETCH_RETRY_DELAYS_MS.length) return undefined;
   const cause = error.cause;
-  if (!(cause instanceof APIError)) return FETCH_RETRY_DELAYS_MS[attempt];
-  if (cause.statusCode < 500 && cause.statusCode !== 408 && cause.statusCode !== 429) return undefined;
-  const after = Math.min((cause.retryAfterSeconds ?? 0) * 1000, FETCH_RETRY_AFTER_MAX_MS);
+  if (classifyStreamFailure(cause).kind !== "transient") return undefined;
+  const after = Math.min((cause instanceof APIError ? cause.retryAfterSeconds ?? 0 : 0) * 1000, FETCH_RETRY_AFTER_MAX_MS);
   return Math.max(FETCH_RETRY_DELAYS_MS[attempt], after);
 }
 
@@ -809,7 +809,7 @@ async function dispatchAgentEventWithRetry(
   while (true) {
     throwIfAborted(options.signal);
     try {
-      return await applyAgentEvent(options, dispatched, event, log);
+      return await applyAgentEvent(options, dispatched, event, log, attempt + fetchAttempt === 0);
     } catch (error) {
       throwIfAborted(options.signal);
       const wait = error instanceof FetchFailedError && options.fetchRetry !== false && !streamEnd?.aborted && shouldRetryEvent(event) ? fetchRetryWait(error, fetchAttempt) : undefined;
@@ -848,10 +848,11 @@ async function applyAgentEvent(
   dispatched: Set<string>,
   event: AgentEvent,
   log: (message: string) => void,
+  firstTry = true,
 ): Promise<boolean> {
   switch (event.type) {
     case "mail_message":
-      return dispatchMailEvent(options, dispatched, event, log);
+      return dispatchMailEvent(options, dispatched, event, log, firstTry);
     case "chat_message":
       return dispatchChatEvent(options, dispatched, event);
     case "room_post":
@@ -913,11 +914,13 @@ async function dispatchMailEvent(
   dispatched: Set<string>,
   event: AgentEvent,
   log: (message: string) => void,
+  firstTry: boolean,
 ): Promise<boolean> {
   if (options.cursorPresentation && !event.message_id?.trim()) return false;
   let applied = true;
-  // The registry reads of this mail's sender begin here, beside the inbox read.
-  const earlyKeyRead = startEarlySenderReads(options, dispatched, event);
+  // The registry reads of this mail's sender begin here, beside the inbox read. A later try
+  // begins none, so a service that fails does not cost the registry a read for each try.
+  const earlyKeyRead = firstTry ? startEarlySenderReads(options, dispatched, event) : undefined;
   emitTrace(options, "exact_fetch_started", event, "mail");
   const messages = await fetchForDelivery(() => fetchInbox(options.client, true, MAIL_FETCH_LIMIT, event.message_id, log, options.self, options.signal));
   emitTrace(options, "exact_fetch_completed", event, "mail");
