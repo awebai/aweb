@@ -278,7 +278,7 @@ function regularBytes(path) {
 }
 
 /** Block this thread for `ms` milliseconds. */
-function sleepFor(ms) {
+export function sleepFor(ms) {
   Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
 }
 
