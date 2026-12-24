@@ -26,7 +26,7 @@ from aweb.embedding import (
     revoke_hook_binding,
 )
 from aweb.hook_binding_subject import _require_declared
-from aweb.hook_bindings import _subject
+from aweb.hook_bindings import binding_subject
 from aweb.installation_hooks import write_manifest_bindings_on
 from aweb.service_errors import NotFoundError
 from aweb.team_key_pins import txt_resolver_for
@@ -116,8 +116,8 @@ async def test_the_subject_is_the_stored_binding_the_manifest_declares(env, orig
         production.binding_id,
     }
     # What the server compares a delivered act's subject with.
-    assert activates == _subject(registration)
-    assert produces == _subject(production)
+    assert activates == binding_subject(registration)
+    assert produces == binding_subject(production)
     assert activates["scopes"] == ["fixture:append", "fixture:write"]
     assert (activates["tool"], activates["method"]) == ("audit-ingest", "POST")
     assert produces["reads"] == ["workspace-list", "workspace-read"]
@@ -165,7 +165,7 @@ async def test_revocation_names_the_stored_binding_without_the_origin(env, origi
 
     subject = await _subject_of(env, origin, registration, REVOKE)
 
-    assert subject == _subject(registration)
+    assert subject == binding_subject(registration)
     assert len(origin.tls.seen) == seen
 
 
