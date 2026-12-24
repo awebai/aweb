@@ -414,3 +414,32 @@ func TestATeamInstallReplacesTheIdentityInstall(t *testing.T) {
 		t.Fatalf("the team installation's manifest is not stored: %v", err)
 	}
 }
+
+// A team installation that completed governs an identity record an
+// interrupted replacement left beside it: its provenance is written last.
+// Dispatch runs the team's tools, and update --identity refuses, changing
+// nothing.
+func TestACompletedTeamInstallGovernsAStaleIdentityRecord(t *testing.T) {
+	origin, v4, _ := hallOrigin(t)
+	home, _, _ := standingResident(t, origin.server.URL)
+	stale := identityInstall{AppID: "hall", Origin: origin.server.URL, ManifestVersion: 4,
+		ManifestSHA256: "sha256:" + strings.Repeat("0", 64), InstalledAt: "2026-12-23T00:00:00Z"}
+	if err := saveIdentityInstall(home.Root, "hall", stale, []byte(`{}`)); err != nil {
+		t.Fatal(err)
+	}
+	installForTest(t, home.Root, v4, "", "")
+
+	if _, _, err := executeInstalledApp(home, "", nil, "hall", []string{"present", "--slug", "pitch"}); err != nil {
+		t.Fatalf("the team tool of a completed team installation: %v", err)
+	}
+	if origin.request(t, "/v1/present").Header.Get("X-AWID-Team-Certificate") == "" {
+		t.Fatal("the team tool was not signed for the team")
+	}
+	got := awebFrom(t, home.Root, "plugin", "update", "hall", "--identity")
+	if got.exit == 0 || got.code != "app_installed_for_team" {
+		t.Fatalf("update --identity beside a team installation: exit %d code %q\n%s", got.exit, got.code, got.stdout)
+	}
+	if !bytes.Equal(storedHall(t, home.Root), v4) {
+		t.Fatal("update --identity replaced the team installation's manifest")
+	}
+}

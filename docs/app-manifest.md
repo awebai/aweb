@@ -681,8 +681,11 @@ origin, for a request the person ran.
 
 1. `aweb plugin install <origin> --identity` installs this way, and only with
    the explicit flag. It opens no team client, writes nothing to any
-   membership and registers nothing on a team. A plain `plugin install` from a
-   home with no team is refused as `team_required`, naming `--identity`.
+   membership and registers nothing on a team. A home in a team whose team
+   has not installed the app may use it too: identity tools carry no team
+   authority, and point 7 covers a later team installation. A plain
+   `plugin install` from a home with no team is refused as `team_required`,
+   naming `--identity`.
 2. Discovery is unchanged: the catalog first and its highest supported variant,
    checked against the catalog's digest, version and app id, and the legacy
    manifest only when there is no catalog. The origin is the app's canonical
@@ -715,8 +718,11 @@ origin, for a request the person ran.
    the app: the team's manifest already carries the identity tools, signed
    identity-only. A later team installation of the same app id from the same
    origin replaces the identity record; one from another origin is refused as
-   `app_installed_for_identity`. `aweb plugin remove <app>` removes an
-   identity install, its record and its bytes.
+   `app_installed_for_identity`. A team installation's provenance is written
+   last, so where it exists the team installation governs: an identity record
+   an interrupted replacement left beside it is ignored by dispatch, and
+   `plugin update --identity` is refused. `aweb plugin remove <app>` removes
+   an identity install, its record and its bytes.
 
 A grant seat can install nothing, and dispatches nothing.
 

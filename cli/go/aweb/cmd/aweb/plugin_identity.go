@@ -241,6 +241,13 @@ func runIdentityUpdate(cmd *cobra.Command, name, confirmDigest string) error {
 	if err != nil {
 		return err
 	}
+	provenance, err := loadPluginProvenanceAt(home.Root, name)
+	if err != nil {
+		return err
+	}
+	if provenance != nil {
+		return refuse("app_installed_for_team", "app_installed_for_team: %s is installed for team %s in this home; aweb plugin update --identity updates only an identity install, and nothing was changed", name, provenance.RegisteredTeam)
+	}
 	current, err := loadIdentityInstall(home.Root, name)
 	if err != nil {
 		return err
@@ -267,6 +274,11 @@ func runIdentityUpdate(cmd *cobra.Command, name, confirmDigest string) error {
 		again, err := loadIdentityInstall(home.Root, name)
 		if err != nil {
 			return err
+		}
+		if team, err := loadPluginProvenanceAt(home.Root, name); err != nil {
+			return err
+		} else if team != nil {
+			return refuse("app_installed_for_team", "app_installed_for_team: %s was installed for team %s while it was fetched; nothing was changed", name, team.RegisteredTeam)
 		}
 		if again == nil || *again != *current {
 			return refuse("identity_install_changed", "identity_install_changed: the identity install of %s changed while it was fetched; run the command again", name)
@@ -334,11 +346,21 @@ func runIdentityRemove(cmd *cobra.Command, name string) error {
 
 // identityDispatchCheck is dispatch's reading of an identity install: the
 // stored bytes must be the pinned ones, --team is refused, and only the
-// manifest's identity and none tools run.
+// manifest's identity and none tools run. A team installation's provenance
+// is written last (recordInstalledApp), so where it exists the team
+// installation completed and governs: an identity record left beside it by
+// an interrupted replacement is ignored.
 func identityDispatchCheck(home standinghome.Home, team, name string, manifestBytes []byte) (*identityInstall, error) {
 	record, err := loadIdentityInstall(home.Root, name)
 	if err != nil || record == nil {
 		return nil, err
+	}
+	provenance, err := loadPluginProvenanceAt(home.Root, name)
+	if err != nil {
+		return nil, err
+	}
+	if provenance != nil {
+		return nil, nil
 	}
 	if team != "" {
 		return nil, usage("--team has no part in calling %s: it is installed for this identity with no team", name)
