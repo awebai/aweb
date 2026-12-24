@@ -44,6 +44,7 @@ import {
   endOwnGroupSync, interruptExitStatus, isStartToken, outOfScopeGroupRemedy, processStartToken, recordedOutOfScope, runWorktreeHooks, scrubRemoteUrl, selfIdentity, signalGuard, terminateRecordedGroup, thisScope, treeStillThere,
   processLiveness, unknownGroupNote, unverifiedGroupWarning, verifiedAlive, worktreeHooksOf,
 } from "./worktree-hooks.mjs";
+import { clientCommand } from "./framework-pair.mjs";
 
 const PURPOSE_RE = /^[a-z0-9][a-z0-9-]*$/; // the instance-name grammar (lib/core.mjs INSTANCE_NAME_RE)
 const PURPOSE_MAX = 64;
@@ -181,7 +182,7 @@ export function readTreeHome(home) {
   catch { throw badArgs(`${home} is not an instance home (no readable instance.json); oats worktree runs from an instance home`); }
   if (isCapturedHome(meta)) throw capturedHomeRefusal(home, "no tree was made");
   if (!isWorkspaceHome(meta)) throw preWorkspaceHome(home, "no tree was made");
-  if (existsSync(join(home, ".oats-rollback-incomplete.json"))) throw oatsError("E_INSTANCE_RETIRING", `${home} is a quarantined home (or a spawn still in progress); finish its retirement (oats retire) before making trees in it`);
+  if (existsSync(join(home, ".oats-rollback-incomplete.json"))) throw oatsError("E_INSTANCE_RETIRING", `${home} is a quarantined home (or a spawn still in progress); finish its retirement (${clientCommand()} retire) before making trees in it`);
   if (existsSync(retirePendingMarkerPath(home))) throw oatsError("E_INSTANCE_RETIRING", `${basename(home)} is being retired; no tree was made`);
   // A retire in flight holds the home's lifecycle claim. Read, never taken: an add runs hooks for
   // minutes and has its purpose's claim.

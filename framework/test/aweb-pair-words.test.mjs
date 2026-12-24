@@ -45,6 +45,7 @@ test("a refusal of a handed command names the command that was run", (t) => {
     [["spawn", "aweb-agent", "--no-such-flag"], "CMD spawn: unknown flag --no-such-flag"],
     [["spawn", "aweb-agent", "--max-age", "5"], "not accepted by `CMD spawn` without --expect-decision"],
     [["schedule", "show"], "CMD schedule show <id>"],
+    [["stop", "x", "--no-such-flag"], "CMD stop: unknown flag --no-such-flag"],
   ];
   for (const [args, said] of cases) {
     const aweb = run(LAUNCHER, args);

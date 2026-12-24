@@ -1896,7 +1896,7 @@ function sayReadNotices() {
 const MAX_AGE_READS = "status, workspace status, souls, capabilities, capabilities show, inspect --soul|--home, spawn --preview, spawn --expect-decision <revision>, trigger poll, and the read forms of teams and soul teams";
 function maxAgeRefusal(command, head) {
   const word = (i) => (head[i] !== undefined && !head[i].startsWith("--") ? head[i] : undefined);
-  const refuse = (form) => `--max-age is not accepted by \`oats ${form}\`: only the read verbs and a preview-bound spawn apply reuse observations (${MAX_AGE_READS})`;
+  const refuse = (form) => `--max-age is not accepted by \`${clientCommand()} ${form}\`: only the read verbs and a preview-bound spawn apply reuse observations (${MAX_AGE_READS})`;
   if (head.includes("--server")) return "--max-age cannot be combined with --server: observation reuse is local to this machine";
   switch (command) {
     case "status": case "souls": case "capabilities": case "inspect": return null;
@@ -1905,7 +1905,7 @@ function maxAgeRefusal(command, head) {
     case "spawn": {
       const expected = flag("expect-decision");
       if (head.includes("--preview") || (expected !== undefined && expected !== true)) return null;
-      return "--max-age is not accepted by `oats spawn` without --expect-decision: a spawn apply reuses observations only with --expect-decision <revision>, which binds it to the decision a preview showed";
+      return `--max-age is not accepted by \`${clientCommand()} spawn\` without --expect-decision: a spawn apply reuses observations only with --expect-decision <revision>, which binds it to the decision a preview showed`;
     }
     case "workspace": return word(1) === "status" ? null : refuse(["workspace", word(1)].filter(Boolean).join(" "));
     case "teams": return word(1) === undefined ? null : refuse(`teams ${word(1)}`);
@@ -2205,7 +2205,7 @@ function printSyncReport(ctx, synced) {
   const sharedTeams = Object.keys(discovery.workspace?.teams || {}).sort();
   console.log(`teams      ${sharedTeams.length ? `${sharedTeams.join(", ")} (shared)` : "(no shared teams)"} · this deployment's: oats teams`);
   const ac = report.automations;
-  if (ac.triggers || ac.schedules) console.log(`automations ${ac.triggers} trigger${ac.triggers === 1 ? "" : "s"}, ${ac.schedules} schedule${ac.schedules === 1 ? "" : "s"} in the members (oats trigger list · oats schedule list)`);
+  if (ac.triggers || ac.schedules) console.log(`automations ${ac.triggers} trigger${ac.triggers === 1 ? "" : "s"}, ${ac.schedules} schedule${ac.schedules === 1 ? "" : "s"} in the members (${clientCommand()} trigger list · ${clientCommand()} schedule list)`);
   for (const p of synced.problems ?? discovery.problems) console.log(`problem    ${p.code}  ${p.repoKey ? `${memberLabel(p.repoKey)}:` : ""}${p.path}  ${p.message}`);
   for (const w of discovery.warnings ?? []) console.log(`warning    ${w.code}  ${w.message}`);
   if (plan) console.log(`\nplan       nothing written: \`oats sync\` would write ${shortPath(lockFile)} ${changes.length ? "with the changes above" : "(unchanged)"}${synced.snapshotDue ? " and the automations snapshot" : ""}`);
@@ -2248,7 +2248,7 @@ const automationCounts = (snap) => ({ triggers: snap.triggers.length, schedules:
  *  when the snapshot is ten minutes old. */
 async function automationsCmd() {
   const bail = (code, msg, details) => (JSON_MODE ? jsonFail(code, msg, details) : die(msg));
-  if (args[1] !== "refresh") return bail("E_USAGE", "usage: oats automations refresh [--dir <deployment>] [--json]");
+  if (args[1] !== "refresh") return bail("E_USAGE", `usage: ${clientCommand()} automations refresh [--dir <deployment>] [--json]`);
   const ctx = workspaceContext(bail);
   const discovery = await discoverForCli(ctx, bail);
   let lock;
@@ -2926,7 +2926,7 @@ async function watchStatus(ctx) {
   }
 }
 function printStatus({ root, agents: data, ws, problems }, verbose) {
-  if (!isFrameworkPair()) console.log(`oats status — agents root ${shortPath(root)}\n`);
+  if (!isFrameworkPair()) console.log(`${clientCommand()} status — agents root ${shortPath(root)}\n`);
   if (ws?.unreachable) console.log(`  workspace: unreachable (${ws.unreachable.reason}) — drift unknown\n`);
   for (const p of problems) console.log(`  ! ${p.code}: ${p.message}\n`);
   if (data.length === 0 && isFrameworkPair()) { console.log(`You have no agents yet.\n${firstAgentStep(join(dirname(root), ORG_FILE))}`); return; }
@@ -3450,7 +3450,7 @@ async function spawnCmd() {
   if (!r.launched) console.log(`  launch: oats session start --home ${shellQuote(r.home)}`);
   for (const w of r.warnings || []) console.log(`  WARNING: ${terminalText(w)}`);
   if (r.attach) console.log(`  attach: ${r.attach}`);
-  else if (r.session) console.log(`  open:   oats session inspect --home ${shellQuote(r.home)} --json (its \`open\` link; ${terminalText(r.backend)} has no terminal to attach to)`);
+  else if (r.session) console.log(`  open:   ${clientCommand()} session inspect --home ${shellQuote(r.home)} --json (its \`open\` link; ${terminalText(r.backend)} has no terminal to attach to)`);
 }
 
 /** The warnings of a start that its person is told under aweb. */
@@ -3547,7 +3547,7 @@ function retireCmd() {
   catch (e) {
     // The plan could not be read, or its revision is not the one shown: the answers they always had.
     if (e === planFailure) return lifecycleFail(e, "E_LIFECYCLE_FAILED", e.details);
-    if (e === stalePlan) return args.includes("--json") ? jsonFail(e.code, e.message, e.details) : die(`the retire plan changed since it was shown; re-run oats retire ${name} --plan`);
+    if (e === stalePlan) return args.includes("--json") ? jsonFail(e.code, e.message, e.details) : die(`the retire plan changed since it was shown; re-run ${clientCommand()} retire ${name} --plan`);
     // A child still running (or whose stop could not be established) refused the retirement: the
     // guarded apply returns the plan it acted on, and the text names each child's reason.
     if (e?.code === "E_CHILDREN_RUNNING") {
@@ -3638,7 +3638,7 @@ async function scheduleCmd() {
     if (!existsSync(f)) throw scheduleError("E_BAD_ARGS", `spec file not found: ${f}`);
     try { return JSON.parse(readFileSync(f, "utf8")); } catch (e) { throw scheduleError("E_SCHEDULE_INVALID", `${f} is not valid JSON: ${e.message}`, { field: "file" }); }
   };
-  const needId = () => { if (!id) throw scheduleError("E_BAD_ARGS", `oats schedule ${sub} <id>`); return id; };
+  const needId = () => { if (!id) throw scheduleError("E_BAD_ARGS", `${clientCommand()} schedule ${sub} <id>`); return id; };
   try {
     switch (sub) {
       case "list": { const r = listSchedules(ws(), io, { ctx: ctx() }); out(r); if (!JSON_MODE && r.triggers.count) console.log(`${r.triggers.count} trigger${r.triggers.count === 1 ? " is" : "s are"} not listed here: ${r.triggers.command}`); return; }
@@ -3723,7 +3723,7 @@ async function scheduleCmd() {
         if (op === "status") return out({ scheduler: schedulerStatus(ws(), io) });
         throw scheduleError("E_BAD_ARGS", "oats schedule host install [--register-only | --print [--os darwin|linux]]|uninstall|status");
       }
-      default: throw scheduleError("E_BAD_ARGS", "usage: oats schedule list|show <id>|test <id>|add <id> --file <spec.json> [--description=<text>] [--workspace <member> --runs-on <host> --owner <host>/<login>]|update <id> (--file <spec.json> [--description=<text>] | --description=<text>)|enable <id>|disable <id>|run <id> [--force]|remove <id> [--force]|reconcile <id> [--clear]|tick [--dry-run] [--host]|host install [--register-only] [--max-concurrent <N|default>] [--triggers-max-concurrent <N|none>] | host install --print [--os darwin|linux]|uninstall|status [--dir <workspace>|--server <id>] [--json]");
+      default: throw scheduleError("E_BAD_ARGS", `usage: ${clientCommand()} schedule list|show <id>|test <id>|add <id> --file <spec.json> [--description=<text>] [--workspace <member> --runs-on <host> --owner <host>/<login>]|update <id> (--file <spec.json> [--description=<text>] | --description=<text>)|enable <id>|disable <id>|run <id> [--force]|remove <id> [--force]|reconcile <id> [--clear]|tick [--dry-run] [--host]|host install [--register-only] [--max-concurrent <N|default>] [--triggers-max-concurrent <N|none>] | host install --print [--os darwin|linux]|uninstall|status [--dir <workspace>|--server <id>] [--json]`);
     }
   } catch (e) {
     // K8b: typed refusal details travel (identity mismatch: key/declared; a refused file: its integrity source).
@@ -3772,7 +3772,7 @@ async function triggerCmd() {
   const shown = (v, max) => safeText(typeof v === "string" ? v : JSON.stringify(v) ?? String(v), max);
   const escaped = (json) => json.replace(new RegExp(REFUSED_TEXT.source, "gu"), (c) => (c === "\n" ? c : Array.from({ length: c.length }, (_, i) => `\\u${c.charCodeAt(i).toString(16).padStart(4, "0")}`).join("")));
   const out = (result, text) => { if (JSON_MODE) jsonOk(result); else console.log(text ? text(result) : escaped(JSON.stringify(result, null, 2))); };
-  const needId = () => { if (!id) throw T.triggerError("E_BAD_ARGS", `oats trigger ${sub} <id>`); return id; };
+  const needId = () => { if (!id) throw T.triggerError("E_BAD_ARGS", `${clientCommand()} trigger ${sub} <id>`); return id; };
   const usage = "usage: oats trigger add (--file <trigger.json> | --from <package>:<template> [--set <name>=<value>]… [--id <id>]) [--description=<text>] [--workspace <member> --runs-on <host> --owner <host>/<login>] | update <id> --description=<text> | list | show <id> | enable <id> | disable <id> | remove <id> | test <id> [--run-source] | poll <id> --run-source [--max-age <s>] | status [<id>]  [--dir <deployment>] [--json]   (<id>: local/<id> or <member>/<id>; --run-source: run a capability source's command on this host, which test and poll do only when asked)";
   const where = (t) => (t.origin?.kind === "workspace" ? (t.runsHere ? `runs here as ${t.owner}` : `${t.reason === "assigned-elsewhere" ? `runs on ${t.runsOn}` : t.reason ?? "disabled here"}`) : t.enabledHere ? "local" : "local, disabled");
   // A capability source names its params where the built-in names its repository.
@@ -3903,7 +3903,7 @@ async function triggerCmd() {
         if (spec === undefined) spec = await triggerFromPackage(T, String(from), sets, idFlag);
         // A capability source's meaning needs the soul's resolution (asynchronous, so here, before the write).
         await T.checkAddMeaning(ws(), T.validateTrigger({ ...spec, kind: spec?.kind ?? "trigger" }), { remoteOptions: remoteOptionsFromEnv() });
-        return out({ trigger: T.addTrigger(ws(), withDescription(spec, description)) }, (r) => `added ${line(r.trigger)}\n(\`oats trigger test ${r.trigger.id}${T.isCapabilitySource(r.trigger.on?.source) ? ` ${T.RUN_SOURCE_FLAG}\` runs ${r.trigger.on.source}'s source command on this host and checks the soul and the teams)` : "` checks gh, the repository, the soul and the teams on this host)"}`);
+        return out({ trigger: T.addTrigger(ws(), withDescription(spec, description)) }, (r) => `added ${line(r.trigger)}\n(\`${clientCommand()} trigger test ${r.trigger.id}${T.isCapabilitySource(r.trigger.on?.source) ? ` ${T.RUN_SOURCE_FLAG}\` runs ${r.trigger.on.source}'s source command on this host and checks the soul and the teams)` : "` checks gh, the repository, the soul and the teams on this host)"}`);
       }
       default: throw T.triggerError("E_BAD_ARGS", usage);
     }
@@ -4005,7 +4005,7 @@ async function sessionCmd(home = flag("home")) {
       const file = flag("file");
       if (!file || file === true) throw Object.assign(new Error("session upload needs --file <local path>"), { code: "E_BAD_ARGS" });
       result = uploadAttachment({ file, home: home === true ? undefined : home });
-    } else throw Object.assign(new Error(usageOf("usage: oats session inspect|input|attach|start|restart|receive|upload --home /absolute/home [--text-file path] [--detach-key key] [--no-status-line] [--model id] [--launch-config name|none | --reselect-launch] [--harness pi|claude|codex|antigravity] [--yolo|--no-yolo] [--stop-grace seconds] [--name file] [--file path] [--json]")), { code: "E_BAD_ARGS" });
+    } else throw Object.assign(new Error(usageOf(`usage: ${clientCommand()} session inspect|input|attach|start|restart|receive|upload --home /absolute/home [--text-file path] [--detach-key key] [--no-status-line] [--model id] [--launch-config name|none | --reselect-launch] [--harness pi|claude|codex|antigravity] [--yolo|--no-yolo] [--stop-grace seconds] [--name file] [--file path] [--json]`)), { code: "E_BAD_ARGS" });
     if (JSON_MODE) jsonOk(result);
     else {
       console.log(cmd === "start" ? `${result.instance}: started` : JSON.stringify(result, null, 2));
@@ -4144,7 +4144,7 @@ async function paneCmd() {
  *  TUI cannot break another word, and no other word pays for loading it (test/tui-boundary.test.mjs).
  *  packages/tui parses process.argv itself, so the word is spliced out first, as for the record. */
 async function tuiCmd() {
-  if (args.includes("--json")) return cmdFail("E_BAD_ARGS", "oats tui is interactive and has no --json form; `oats status --json` is the machine view");
+  if (args.includes("--json")) return cmdFail("E_BAD_ARGS", `oats tui is interactive and has no --json form; \`${clientCommand()} status --json\` is the machine view`);
   process.argv.splice(2, 1);
   await import(new URL("../packages/tui/bin/tui.mjs", import.meta.url));
 }
@@ -4312,8 +4312,8 @@ async function onboardCmd() {
   const conventional = typeof wsName === "string" && wsName ? `${wsName}-oats-setup-expert` : null;
   const chosenExpert = setupExpertOf(synced.discovery, { conventional, workspaceName: wsName, capability: OPERATOR_CAPABILITY });
   const setupExpert = chosenExpert?.soul ?? null;
-  const spawnHint = setupExpert ? `oats spawn ${setupExpert} --dir ${shortPath(dir)}${chosenExpert.name ? ` --name ${chosenExpert.name}` : ""}` : null;
-  const anySoulHint = `oats spawn <soul> --dir ${shortPath(dir)}${soulNames.length ? ` (e.g. ${soulNames.slice(0, 3).join(", ")})` : ""}`;
+  const spawnHint = setupExpert ? `${clientCommand()} spawn ${setupExpert} --dir ${shortPath(dir)}${chosenExpert.name ? ` --name ${chosenExpert.name}` : ""}` : null;
+  const anySoulHint = `${clientCommand()} spawn <soul> --dir ${shortPath(dir)}${soulNames.length ? ` (e.g. ${soulNames.slice(0, 3).join(", ")})` : ""}`;
   // A member's clone goes beside oats-local.yaml under its repo name; `agents/` is the instance
   // homes, so a member called "agents" is cloned as `agents-repo/` (design doc §4). The HOST is
   // listed exactly like any other member when it is one: a clone of it is needed only if someone
@@ -4861,7 +4861,7 @@ async function serverCmd() {
     try { snap = forgetSnapshot(id, inst); } catch (e) { bail(e.code || "E_SNAPSHOT_UNKNOWN", e.message); }
     if (JSON_MODE) { jsonOk({ server: id, instance: inst, home: snap.home, target: snap.target, forgotten: true }); return; }
     console.log(`Forgot the saved route of ${inst} through ${id} (${snap.target?.sshHost}:${snap.home}).`);
-    console.log(`  if that home still exists on the host it is no longer managed from here: retire it there with oats retire ${inst} --home ${snap.home}`);
+    console.log(`  if that home still exists on the host it is no longer managed from here: retire it there with ${clientCommand()} retire ${inst} --home ${snap.home}`);
     return;
   }
   if (sub === "roster") {
@@ -4874,7 +4874,7 @@ async function serverCmd() {
     let workspaceKeys;
     for (let i = 0; i < args.length; i++) if (args[i] === "--workspace-key") {
       const v = args[i + 1];
-      if (!v || v.startsWith("--")) bail("E_BAD_ARGS", "--workspace-key needs a workspace key (as a host's oats status --json workspace.key reports it)");
+      if (!v || v.startsWith("--")) bail("E_BAD_ARGS", `--workspace-key needs a workspace key (as a host's ${clientCommand()} status --json workspace.key reports it)`);
       (workspaceKeys ||= []).push(v);
       i++;
     }
@@ -5031,7 +5031,7 @@ function serverConnectCmd(bail) {
   const { registeredAs, ...result } = res;
   if (JSON_MODE) { jsonOk(result); return; }
   printConnectSteps(id, sshHost, res.steps);
-  if (res.ready) console.log(`\n${registeredAs} is ready: oats spawn <soul> --server ${registeredAs}`);
+  if (res.ready) console.log(`\n${registeredAs} is ready: ${clientCommand()} spawn <soul> --server ${registeredAs}`);
   else { console.log(`\nnot ready yet; for a human, then re-run this command:`); for (const h of res.human) console.log(`  - ${h.split("\n").join("\n    ")}`); }
 }
 function printConnectSteps(id, sshHost, steps) {
@@ -5298,11 +5298,11 @@ async function serverRouteCmd() {
       for (const f of r.rollbackIncomplete) console.error(`  ${f}`);
       const branch = failedSpawnBranchLine(r, r.rollbackIncomplete, { host: target.sshHost });
       if (branch) console.error(branch);
-      console.error(`Fix the cause there and re-run \`oats retire ${r.retired} --server ${id}\`.`);
+      console.error(`Fix the cause there and re-run \`${clientCommand()} retire ${r.retired} --server ${id}\`.`);
       process.exit(1);
     }
   } else {
-    console.log(`oats status — server ${id} (ssh ${r.target.sshHost}, workspace ${r.target.workspace})\n`);
+    console.log(`${clientCommand()} status — server ${id} (ssh ${r.target.sshHost}, workspace ${r.target.workspace})\n`);
     for (const a of r.agents || []) {
       console.log(`  ${a.name}  [work: ${a.work || "checkout"}, repo: ${a.repo || "?"}]`);
       for (const i of a.instances || []) {
@@ -5330,7 +5330,7 @@ async function serverRouteCmd() {
 // blame` pointing at the commit that last changed each command.
 const TYPED_CLI_FAILURES = OWN_NAME_FAILURES; // one list: lib/errors.mjs
 /** Removed 0.24 verbs → their v2 replacement (workspace model v2, decision 5). Checked before capability dispatch. */
-const REMOVED_VERBS = { prepare: "`oats onboard` / `oats sync` to set up a workspace, and `oats spawn <soul> --preview` to see what a spawn would resolve (the captured/portable path was removed in 0.26)", create: "author souls/<name>/soul.yaml + AGENTS.md in a member repository, then `oats sync`", type: "the soul's own soul.yaml in its member repository (agent types were a classic config block)", install: "oats sync", restore: "oats sync", init: "oats-local.yaml + oats sync", use: "soul.yaml capabilities: { <cap>: { from } } + workspace defaults", trust: "declaring the package in packages: (package approval was removed; oats sync locks commit + integrity)", list: "oats workspace status | oats capabilities", catalog: "oats package add <id> <version> (bare versions resolve through package-catalog.json)", remove: "oats package remove <id>", migrate: "a rebuild (no migration: docs/design/2026-09-23-workspace-module-contracts.md)", config: "oats-local.yaml (host settings) and oats-workspace.yaml (shared)", inject: "injection overrides are not part of the workspace model yet; edit the capability inject in its member repo" };
+const REMOVED_VERBS = { prepare: `\`oats onboard\` / \`oats sync\` to set up a workspace, and \`${clientCommand()} spawn <soul> --preview\` to see what a spawn would resolve (the captured/portable path was removed in 0.26)`, create: "author souls/<name>/soul.yaml + AGENTS.md in a member repository, then `oats sync`", type: "the soul's own soul.yaml in its member repository (agent types were a classic config block)", install: "oats sync", restore: "oats sync", init: "oats-local.yaml + oats sync", use: "soul.yaml capabilities: { <cap>: { from } } + workspace defaults", trust: "declaring the package in packages: (package approval was removed; oats sync locks commit + integrity)", list: "oats workspace status | oats capabilities", catalog: "oats package add <id> <version> (bare versions resolve through package-catalog.json)", remove: "oats package remove <id>", migrate: "a rebuild (no migration: docs/design/2026-09-23-workspace-module-contracts.md)", config: "oats-local.yaml (host settings) and oats-workspace.yaml (shared)", inject: "injection overrides are not part of the workspace model yet; edit the capability inject in its member repo" };
 try {
 // The captured/portable path was removed in 0.26 (lead decisions on (e), D2/D3):
 // its selectors and an inherited captured context are refused, never quietly
@@ -5364,8 +5364,8 @@ try {
   const captured = cmd === "version" || cmd === "reader" ? null : inheritedContextRefusal(process.env);
   if (captured) refuse(captured.message, captured.details);
   if (cmd === "inspect" && head.includes("--request")) {
-    const message = "oats inspect --request (portable onboarding inspection) is gone (the captured/portable path was removed in 0.26); use `oats onboard` / `oats sync` to set up a workspace and `oats spawn <soul> --preview` to see what a spawn would resolve";
-    if (JSON_MODE) jsonFail("E_UNKNOWN_COMMAND", message, { removed: "inspect --request", replacement: "oats onboard / oats sync; oats spawn --preview" });
+    const message = `oats inspect --request (portable onboarding inspection) is gone (the captured/portable path was removed in 0.26); use \`oats onboard\` / \`oats sync\` to set up a workspace and \`${clientCommand()} spawn <soul> --preview\` to see what a spawn would resolve`;
+    if (JSON_MODE) jsonFail("E_UNKNOWN_COMMAND", message, { removed: "inspect --request", replacement: `oats onboard / oats sync; ${clientCommand()} spawn --preview` });
     die(message);
   }
 }
@@ -5503,7 +5503,7 @@ function usageText() {
 Usage:
   oats version [--json]                      kernel version; --json emits the
                                             Desktop CLI API v1 probe payload
-  oats status [--json [--watch]]             agents, souls, running instances; --watch: again at each change
+  ${clientCommand()} status [--json [--watch]]             agents, souls, running instances; --watch: again at each change
       [--max-age <s>]                        reuse head observations up to <s> s old (below)
   oats reader --stdio                        the warm reader: a client starts it as its child and
                                             asks it status and workspace status reads, one JSON
@@ -5527,7 +5527,7 @@ Usage:
       [--oats <p>] [--path <dir:dir>]       readiness, each re-checked every run; --install-oats
       [--label <t>] [--install-oats]        installs this version with npm there; human steps
       [--replace] [--json]                  come back with the exact remedy (docs/servers.md)
-  oats spawn|retire|status ... --server <id> run that command on the server's installed oats
+  ${clientCommand()} spawn|retire|status ... --server <id> run that command on the server's installed oats
                                             (same flags, same envelope; the saved route per
                                             remote instance lives under ~/.oats/remote/)
   oats <namespace> <command> ... --server <id>
@@ -5542,11 +5542,11 @@ Usage:
                                             or saved routes only (repeatable)
   oats server forget <id> --instance <name>  drop a saved route whose remote instance is gone
                                             (the roster shows it as missingRemotely)
-  oats retire <instance> --home <path>       retire exactly that home when two agents own an
+  ${clientCommand()} retire <instance> --home <path>       retire exactly that home when two agents own an
                                             instance of the same name (else refused)
   oats okf harvest --server <id>             run the knowledge harvest in a remote instance's
       --instance <name> [--json]            saved home on its host
-  oats session inspect|attach --server <id>  inspect (envelope) or attach a viewer (ssh PTY) for a
+  ${clientCommand()} session inspect|attach --server <id>  inspect (envelope) or attach a viewer (ssh PTY) for a
       --instance <name> | --home <abs>       remote instance, by its saved route or the server's
       [--detach-key <key>]                   roster (--print shows attach); oats 0.22.2 or later.
       [--no-status-line]                     attach --detach-key: as below; the server must
@@ -5587,7 +5587,7 @@ Usage:
                                             nothing lists it again but an explicit add or onboard
   oats deployments import --from desktop <path>... [--json]
                                             the Desktop's one-time import of its own lists
-  oats session inspect|input|attach --home <absolute-home> [--text-file <path>] [--json]
+  ${clientCommand()} session inspect|input|attach --home <absolute-home> [--text-file <path>] [--json]
   oats session attach --home <absolute-home> [--detach-key <key>] [--no-status-line]
                                             a viewer of one instance. <key> (C-<letter>, M-<letter
                                             or digit>, F1 to F12; 'C-\\' is the suggested one)
@@ -5597,7 +5597,7 @@ Usage:
                                             viewer without a key, whose status line says so
                                             (--no-status-line: none); every other key goes to
                                             the agent, C-b and the key after it included
-  oats schedule list|show <id>|test <id>|add <id> --file <spec.json>|update <id> --file <spec.json>
+  ${clientCommand()} schedule list|show <id>|test <id>|add <id> --file <spec.json>|update <id> --file <spec.json>
       enable|disable|run|remove|reconcile <id>   workspace-scoped, host-owned schedules (spawn,
       tick [--dry-run] [--host]                  command or wake jobs on a five-field cron with an
       host install|uninstall|status              explicit IANA tz; see docs/schedules.md); --server
@@ -5612,7 +5612,7 @@ Usage:
                                                 by the schedule tick: github.pull_request (the
                                                 host's gh) or a capability's <capability>:<source>;
                                                 see docs/schedules.md#triggers
-  oats trigger test|poll <id> --run-source   run a capability source's command on this host: by
+  ${clientCommand()} trigger test|poll <id> --run-source   run a capability source's command on this host: by
                                                 hand, test and poll do it only when asked
   oats trigger add … --description=<text>    a one-line summary (1-200 characters)
   oats trigger update <id> --description=<text>   change only it (--description= clears it)
@@ -5620,19 +5620,19 @@ Usage:
                                                 a trigger/schedule declared in Git (<member>/<id>):
                                                 writes oats-triggers|oats-schedules/<id>.yaml in a
                                                 checkout of the member, else prints it
-  oats automations refresh [--json]          re-discover the workspace triggers and schedules
+  ${clientCommand()} automations refresh [--json]          re-discover the workspace triggers and schedules
                                                 (the snapshot the host tick reads; oats sync does
                                                 it too)
-  oats spawn ... --wake-file <json> | --wake-every <N> --wake-message <text>  save a wake schedule
+  ${clientCommand()} spawn ... --wake-file <json> | --wake-every <N> --wake-message <text>  save a wake schedule
                                                 bound to the new instance's home (docs/schedules.md)
   oats session upload --file <path>          store a copy of a local file as a private attachment
       --home <absolute-home> [--json]         in the instance home (.oats-attachments/); answers
                                             {path, bytes, sha256}; never types into the session
   oats session receive --home <abs> --name   store attachment bytes read from stdin (the routed
       <file> [--json]                       upload's remote half)
-  oats start <instance> [--resume]          start a stopped agent again, by its name; the
+  ${clientCommand()} start <instance> [--resume]          start a stopped agent again, by its name; the
       [--home <abs>] [--dir <d>] [--json]    other flags of session start work here too
-  oats stop <instance> [--no-recursive]     stop an agent, and the agents it started
+  ${clientCommand()} stop <instance> [--no-recursive]     stop an agent, and the agents it started
       [--home <abs>] [--dir <d>] [--json]
   oats session start --home <absolute-home>  start a STOPPED instance again in its existing home
       [--model m] [--launch-config n|none]  (recorded recipe as is; a selection re-resolves it
@@ -5663,7 +5663,7 @@ Usage:
       [--model <m>] [--json]                 (same identity, worktree, notes and launch env; no
                                             spawn hooks); --model replaces the recorded model
                                             for this and later starts; a live harness is refused
-  oats spawn <agent> [<task> | --task <text> | --task-file <f>]  spawn an instance (tmux; --no-launch
+  ${clientCommand()} spawn <agent> [<task> | --task <text> | --task-file <f>]  spawn an instance (tmux; --no-launch
       [--purpose <slug> | --name <slug>]    = scaffold only); the agent is a workspace
       [--team <label>]                      the one team this start joins, of the soul's
                                             teams here (default: the soul's default team)
@@ -5751,9 +5751,9 @@ Usage:
                                             instance.json.automation when this deployment has it.
                                             A label, never proof or permission
       [--help|-h]                            global help switches: show usage and exit
-  oats spawn <agent> ... --server <id>        routed spawn on the server's installed oats;
+  ${clientCommand()} spawn <agent> ... --server <id>        routed spawn on the server's installed oats;
                                             --server is consumed before the local flag scanner
-  oats retire <instance> [--force]           retire an instance (window, hooks,
+  ${clientCommand()} retire <instance> [--force]           retire an instance (window, hooks,
       [--self]                              worktree, home); --self = retire the
       [--keep-dir] [--json]                 CALLING instance: the window dies, then
                                             a detached external retirement runs
@@ -5941,8 +5941,8 @@ Usage:
                                              --policy: enforced child-spawn / worktree policy
                                              with origins (captured homes refuse: the
                                              captured/portable path was removed in 0.26)
-  oats retire <instance> --plan [--json]     what Remove would touch, with retention defaults
-  oats retire <instance> [--plan-revision <rev> --idempotency-key <key>] [--discard-worktree]
+  ${clientCommand()} retire <instance> --plan [--json]     what Remove would touch, with retention defaults
+  ${clientCommand()} retire <instance> [--plan-revision <rev> --idempotency-key <key>] [--discard-worktree]
                                              with a plan revision: refuses E_PLAN_STALE (fresh plan
                                              attached) if facts moved; a repeated key replays
                                              retire; a worktree is RETAINED (re-homed under

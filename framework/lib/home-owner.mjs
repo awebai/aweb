@@ -1,6 +1,7 @@
 // The kernel acts on a home only as the home's owner (docs/trust-model.md, rule 3).
 import { statSync } from "node:fs";
 import { oatsError } from "./errors.mjs";
+import { clientCommand } from "./framework-pair.mjs";
 
 /** The `oats` command each claim verb is typed as. */
 const COMMAND = Object.freeze({ start: "session start", resume: "session start --resume", stop: "instance stop", retire: "retire", upgrade: "instance upgrade" });
@@ -20,6 +21,6 @@ export function refuseHomeOfAnotherUser(verb, name, home, { euid = process.geteu
   if (owner === euid) return;
   const message = `Nothing was done: ${home} belongs to uid ${owner}, and this ${verb} of ${name} runs as uid ${euid}${euid === 0 ? " (root)" : ""}. `
     + "OATS acts on a home only as its owner, because it runs what the home contains; root is no exception. "
-    + `Run the same command as that user, with that user's HOME: sudo -H -u '#${owner}' oats ${COMMAND[verb] ?? verb} …`;
+    + `Run the same command as that user, with that user's HOME: sudo -H -u '#${owner}' ${clientCommand()} ${COMMAND[verb] ?? verb} …`;
   throw Object.assign(oatsError("E_HOME_NOT_OWNED", message), { details: { instance: name, home, owner, user: euid } });
 }
