@@ -166,19 +166,12 @@ func TestAgentsOfARemovedMachineAreToldSo(t *testing.T) {
 	}
 }
 
-// What status, start and stop tell people to run works: once the machine is
-// removed, retiring an agent started on it ends its membership (Protocol
-// 326e09d1, point 3). The agent is a real seat, started and retired by the
-// aweb.messaging capability against a real stack.
-func TestRetireAfterMachineRemoveEndsTheMembership(t *testing.T) {
-	ctx, cancel := context.WithTimeout(context.Background(), 6*time.Minute)
-	defer cancel()
-	t.Setenv(standinghome.EnvVar, "")
-	t.Setenv("AWEB_IDENTITY_HOME", "")
-	const presenceTTL = 100 * time.Second
-	// Member standing off, as the hosted service runs today: the team refuses
-	// the removed machine's seat as revoked (walk 0.1.5).
-	founder := newFoundedWorld(t, ctx, "AWEB_PRESENCE_TTL_SECONDS=100", "AWEB_MEMBER_STANDING=false")
+// connectedFounderAgent starts an agent called name in the main team of a
+// founder on their own machine, connected to a service that runs with env:
+// the founder is a member of the team, and their key holder answers.
+func connectedFounderAgent(t *testing.T, ctx context.Context, name string, env ...string) (foundedWorld, string, firstFounderStart, time.Time) {
+	t.Helper()
+	founder := newFoundedWorld(t, ctx, env...)
 	resolver := founder.stack.TXTResolver()
 	previousTeam, previousIdentity := teamServiceResolver, identityPinResolver
 	teamServiceResolver, identityPinResolver = resolver, resolver
@@ -206,13 +199,30 @@ func TestRetireAfterMachineRemoveEndsTheMembership(t *testing.T) {
 	holderCtx, stop := context.WithCancel(ctx)
 	done := make(chan struct{})
 	go func() { defer close(done); newTeamKeyHolder(resolver, t.Logf).run(holderCtx) }()
-	defer func() { stop(); <-done }()
+	t.Cleanup(func() { stop(); <-done })
 
-	started := founderSeatStart(t, ctx, founder, team, nil)("on-removed", "false")
+	started := founderSeatStart(t, ctx, founder, team, nil)(name, "false")
 	connected := time.Now()
 	if !started.Result.OK || started.Receipt.Steps["connect"].State != "done" {
 		t.Fatalf("the agent's start: %+v", started)
 	}
+	return founder, team, started, connected
+}
+
+// What status, start and stop tell people to run works: once the machine is
+// removed, retiring an agent started on it ends its membership (Protocol
+// 326e09d1, point 3). The agent is a real seat, started and retired by the
+// aweb.messaging capability against a real stack.
+func TestRetireAfterMachineRemoveEndsTheMembership(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 6*time.Minute)
+	defer cancel()
+	t.Setenv(standinghome.EnvVar, "")
+	t.Setenv("AWEB_IDENTITY_HOME", "")
+	const presenceTTL = 100 * time.Second
+	// Member standing off, as the hosted service runs today: the team refuses
+	// the removed machine's seat as revoked (walk 0.1.5).
+	founder, team, started, connected := connectedFounderAgent(t, ctx, "on-removed", "AWEB_PRESENCE_TTL_SECONDS=100", "AWEB_MEMBER_STANDING=false")
+	resolver := founder.stack.TXTResolver()
 	certificate := admittedCertificate(t, started)
 	// The seat's settings as its start had them: the kernel hands retire the
 	// settings it recorded, and reading them again needs an added machine.
@@ -292,6 +302,59 @@ console.log(JSON.stringify(retireSeat({ OATS_SETTINGS: settings, OATS_INSTANCE_H
 	}
 }
 
+// An agent whose own key is lost is retired without it: the founder here
+// ends its membership, and releases its workspace once it is stale, and
+// retire says so. Its name is then free: the founder starts an agent under
+// it again.
+func TestRetireAnAgentWhoseKeyIsGone(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 6*time.Minute)
+	defer cancel()
+	t.Setenv(standinghome.EnvVar, "")
+	t.Setenv("AWEB_IDENTITY_HOME", "")
+	const presenceTTL = 60 * time.Second
+	founder, team, started, connected := connectedFounderAgent(t, ctx, "keyless", "AWEB_PRESENCE_TTL_SECONDS=60")
+	certificate := admittedCertificate(t, started)
+	seat, _ := started.Receipt.Binding["seat_home"].(string)
+	if err := os.Remove(filepath.Join(seat, "signing.key")); err != nil {
+		t.Fatal(err)
+	}
+	teamRegistry, err := registrysel.DomainRegistry(ctx, founder.stack.TXTResolver(), founder.domain, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	registry, err := registrysel.Client(founder.stack.TXTResolver(), teamRegistry)
+	if err != nil {
+		t.Fatal(err)
+	}
+	membership := func() string {
+		t.Helper()
+		status, err := registry.GetTeamCertificateStatus(ctx, teamRegistry, founder.domain, orgcreate.MainTeam, certificate)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return status.Status
+	}
+	if held := membership(); held != "active" {
+		t.Fatalf("the membership before retire: %s", held)
+	}
+
+	early := founderSeatRetire(t, ctx, founder, team, started)
+	if early.Meta.Retired || membership() != "revoked" ||
+		!regexp.MustCompile(`keyless's membership has ended\. Its key is gone, so its workspace can be released after \d\d:\d\d\. Run aweb retire keyless again then\.`).MatchString(early.Warning) {
+		t.Fatalf("retire within the TTL: %+v (membership %s)", early, membership())
+	}
+	time.Sleep(time.Until(connected.Add(presenceTTL + 3*time.Second)))
+	if retired := founderSeatRetire(t, ctx, founder, team, started); !retired.Meta.Retired ||
+		retired.Warning != "aweb.messaging: this agent's key was gone, so it was removed from the team with your authority" {
+		t.Fatalf("retire past the TTL: %+v", retired)
+	}
+
+	again := founderSeatStart(t, ctx, founder, team, nil)("keyless", "false")
+	if !again.Result.OK || again.Receipt.Steps["connect"].State != "done" || admittedCertificate(t, again) == certificate {
+		t.Fatalf("start an agent under the same name again: %+v", again)
+	}
+}
+
 // admittedCertificate is the team certificate the seat start's admit step
 // recorded, read from the result file its receipt pins.
 func admittedCertificate(t *testing.T, start firstFounderStart) string {
@@ -353,12 +416,12 @@ func TestTheWordsOfAWorkspaceNotYetReleasable(t *testing.T) {
 		{`,"stale_after":"2026-12-22T22:10:00+00:00"`, "on-removed's membership has ended. Its machine was removed, so its workspace can be released after 00:10 on 23 December. Run aweb retire on-removed again then."},
 		{``, "on-removed's membership has ended. Its machine was removed, so its workspace is released once it has been idle for the team service's presence window (30 minutes by default). Run aweb retire on-removed again then."},
 	} {
-		got, ok := workspaceNotYetReleasable(refusal(c.detail), "on-removed", now)
+		got, ok := workspaceNotYetReleasable(refusal(c.detail), "on-removed", false, now)
 		if !ok || got != c.want {
 			t.Errorf("detail %q: %q, %v\nwant %q", c.detail, got, ok, c.want)
 		}
 	}
-	if _, ok := workspaceNotYetReleasable(&awid.APIError{StatusCode: 409, Body: `{"detail":{"code":"other"}}`}, "on-removed", now); ok {
+	if _, ok := workspaceNotYetReleasable(&awid.APIError{StatusCode: 409, Body: `{"detail":{"code":"other"}}`}, "on-removed", false, now); ok {
 		t.Error("another refusal is not a workspace not yet releasable")
 	}
 }
