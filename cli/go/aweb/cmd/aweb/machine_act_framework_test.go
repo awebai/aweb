@@ -33,6 +33,25 @@ import (
 // (internal/testhome), and each start is expected to stop at the session.
 const machineActTmuxEnv = "AWEB_MACHINE_ACT_TMUX"
 
+// standInHarness is the harness the framework starts in a real tmux: what it
+// shows is what the framework's own stand-in shows
+// (framework/test/launch-prompt-integration.test.mjs), the confirmation of
+// the channel it was started with and, after the Enter the framework sends,
+// a session. A harness that shows nothing is one the framework reports as
+// not ready.
+const standInHarness = `const at = process.argv.indexOf('--dangerously-load-development-channels');
+const cols = process.stdout.columns || 80;
+const wrap = p => { const rows = []; let row = ''; for (const w of p.split(' ')) { if (row && row.length + 1 + w.length > cols - 2) { rows.push('  ' + row); row = w; } else row += (row ? ' ' : '') + w; } rows.push('  ' + row); return rows; };
+const session = () => process.stdout.write('\x1b[2J\x1b[HSYNTHETIC session ready\n> ');
+if (at < 0) session();
+else process.stdout.write(['─'.repeat(cols), ...['WARNING: Loading development channels',
+  '--dangerously-load-development-channels is for local channel development only. Do not use this option to run channels you have downloaded off the internet.',
+  'Please use --channels to run a list of approved channels.', 'Channels: ' + process.argv[at + 1],
+  '❯ 1. I am using this for local development', '  2. Exit', 'Enter to confirm · Esc to cancel'].flatMap(p => [...wrap(p), ''])].join('\n'));
+process.stdin.setRawMode(true); process.stdin.resume();
+process.stdin.on('data', d => { if (d.includes(13)) session(); });
+`
+
 // frameworkActs is a machine really added in a real organisation, with the
 // repository's own framework, the team's key holder answering a seat's
 // admission, and a stand-in for the service that holds a team's key.
@@ -107,7 +126,11 @@ func newFrameworkActs(t *testing.T) frameworkActs {
 
 	// The soul's harness, a stand-in that stays up.
 	harness := canonicalDir(t)
-	writeFileMode(t, filepath.Join(harness, "claude"), "#!/bin/sh\nexec sleep 300\n", 0o755)
+	node, err := exec.LookPath("node")
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeFileMode(t, filepath.Join(harness, "claude"), "#!"+node+"\n"+standInHarness, 0o755)
 	path := harness + ":" + os.Getenv("PATH")
 	tmux := os.Getenv(machineActTmuxEnv)
 	if tmux != "" {
