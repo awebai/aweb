@@ -683,6 +683,7 @@ async def deliver_remote_mail_and_project_locally(
             payload.encrypted_envelope or {},
             [recipient] if recipient else [],
             sender=auth,
+            mail=True,
         )
     prepared = _prepare_remote_mail_envelope(
         runtime=runtime,
@@ -1246,6 +1247,7 @@ async def send_mail_conversation_continuation(
             payload.encrypted_envelope or {},
             [recipient] if recipient else [],
             sender=auth,
+            mail=True,
         )
     # Admission comes before any replay, as for any send.
     await admit_message_delivery(
@@ -2063,6 +2065,7 @@ async def _send_mail_to_resolved_target(
                 payload.encrypted_envelope or {},
                 [recipient] if recipient else [],
                 sender=auth,
+                mail=True,
             )
         replay_lookup = await _stored_exact_send(
             db, payload=payload, sender_did=sender_did

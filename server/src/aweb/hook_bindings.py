@@ -99,12 +99,16 @@ class HookBinding:
     activated_at: datetime | None
     active_from: datetime | None
     revoked_at: datetime | None
+    # SHA-256 of the signed owner act that activated or revoked the binding.
+    activation_act_sha256: str | None = None
+    revocation_act_sha256: str | None = None
 
 
 BINDING_COLUMNS = """
     binding_id, kind, team_id, installation_id, generation, app_id, origin, digest,
     catalog_id, catalog_version, hook, tool, method, path, scopes, reads, state,
-    ended_by, activated_at, active_from, revoked_at
+    ended_by, activated_at, active_from, revoked_at,
+    activation_act_sha256, revocation_act_sha256
 """
 
 
@@ -421,6 +425,22 @@ async def _binding(
     if row is None:
         raise NotFoundError()
     return binding_from_row(row)
+
+
+async def binding_team(db, binding_id: UUID | str) -> str:
+    """The team that owns a binding, read from its row: the scope an owner act
+    delivered in process applies to. An unknown binding is not found."""
+    try:
+        binding_uuid = UUID(str(binding_id))
+    except ValueError as exc:
+        raise NotFoundError() from exc
+    team_id = await db.fetch_value(
+        "SELECT team_id FROM {{tables.app_hook_bindings}} WHERE binding_id = $1",
+        binding_uuid,
+    )
+    if team_id is None:
+        raise NotFoundError()
+    return team_id
 
 
 async def _require_production_keys(tx, binding: HookBinding) -> None:

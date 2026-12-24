@@ -9,13 +9,20 @@
 //   the fields of EventStreamState under the wire names below. Times are
 //   integers in milliseconds, named for their unit.
 //
+// - A mail's event, the moment it arrives and before the mail is fetched:
+//   `{"type":"mail_event","message_id":...,"conversation_id":...,"encrypted":...}`
+//   (mailEventLine). It is written only for a reader that asks for it
+//   (AWEB_CHANNEL_MAIL_EVENTS=1), and it says only that the seat has the
+//   event: the awakening with the mail follows on its own line, or never.
+//
 // A reader looks at a top-level `type` first. "stream_state" is operator
 // status, never presented to the agent: the refusal that starts an episode
 // already arrives as its own channel awakening (eventStreamRefusedAwakening).
 // Any other typed line, and any line that is not a well-formed awakening, is
-// ignored: it is never presented and never acknowledges mail.
+// ignored: it is never presented and never acknowledges mail. parseStdioLine
+// ignores "mail_event" too: only a reader that asked for it reads it.
 import type { EventStreamState } from "./api/events.js";
-import type { ChannelAwakening, ChannelAwakeningKind, ChannelDeliveryIntent } from "./channel.js";
+import type { ChannelAwakening, ChannelAwakeningKind, ChannelDeliveryIntent, MailEventNotice } from "./channel.js";
 import { withheldMessageNotice } from "./message_presentation.js";
 import { quotedAbsolutePath } from "./terminal.js";
 
@@ -50,6 +57,17 @@ export function streamStateLine(state: EventStreamState): StreamStateLine {
   if (state.endedRefusal !== undefined) line.ended_refusal = state.endedRefusal;
   if (state.startsEpisode) line.starts_episode = true;
   return line;
+}
+
+export interface MailEventLine {
+  type: "mail_event";
+  message_id: string;
+  conversation_id: string;
+  encrypted: boolean;
+}
+
+export function mailEventLine(event: MailEventNotice): MailEventLine {
+  return { type: "mail_event", message_id: event.messageID, conversation_id: event.conversationID, encrypted: event.encrypted };
 }
 
 export function parseStdioLine(line: string): StdioLine {

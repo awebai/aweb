@@ -1,1 +1,0 @@
-- When `aweb mail send` or `aweb mail reply` refuses a line that a command writes (`task_line_by_hand` and the others) and `aweb who` could not tell whether the sender is its own person, the message says so first: `could not establish whether you are your own person: <why>; ...`. The code and the exit stay. Before, the failed read was not shown.

@@ -46,7 +46,7 @@ func newMailSendCmd() *cobra.Command {
 			"of --parent: in a new thread, a parent line opens it and the task line comes before the\n" +
 			"mail, and with no parent the mail opens it and the task line follows; in a thread that\n" +
 			"exists the lines come before the mail, and with --conversation-id and no body they go\n" +
-			"alone. --json names the lines that went in lines_sent.",
+			"alone. --json names the lines that went in lines_sent.\n\n" + waitingLineHelp + "\n" + handLinesHelp,
 		Args: func(cmd *cobra.Command, args []string) error {
 			if len(args) != 0 {
 				return errors.New("mail send takes no arguments; name the recipient with --to, --to-did or --to-address")
@@ -172,43 +172,13 @@ func newMailSendCmd() *cobra.Command {
 				if encrypt, inherited, err = continueMailConversation(ctx, cmd, c, req, choice); err != nil {
 					return err
 				}
-			case "alias":
-				confirmed, err := confirmTeamAlias(ctx, c, targetValue, !encrypt)
-				if err != nil {
+			default:
+				if targetKind, targetValue, err = nameMailRecipient(ctx, c, req, targetKind, targetValue, !encrypt, byStableTeamID); err != nil {
 					return err
 				}
-				req.ToAlias = targetValue
-				switch confirmed.source {
-				case teamAliasFromAgentList:
-					// The agent list confirms the member: the signature binds
-					// it, and the server routes by the alias.
-					req.ConfirmedRecipient = confirmed.recipient
-				case teamAliasFromLiveRoster:
-					kind, value := confirmed.live.identityTarget()
-					req.ToAlias = ""
-					applyMailRecipientTarget(req, kind, value)
-					// The live team roster already binds the member's current
-					// key; keep it with the stable ID.
-					req.ToDID = strings.TrimSpace(confirmed.live.DIDKey)
-					targetKind, targetValue = kind, value
-				}
-			case "did":
-				if byStableTeamID {
-					key, err := mailTeamRecipientKey(ctx, c, targetValue, teamServiceResolver)
-					if err != nil {
-						return err
-					}
-					req.ToStableID, req.ToDID = targetValue, key
-				} else {
-					req.ToDID = targetValue
-				}
-			case "address":
-				req.ToAddress = targetValue
-			}
-			// A new thread with the person has its parent from its first
-			// mail, when the agent's record says so (docs/mail-and-chat.md,
-			// "A new thread with the person").
-			if targetKind != "conversation" {
+				// A new thread with the person has its parent from its
+				// first mail, when the agent's record says so
+				// (docs/mail-and-chat.md, "A new thread with the person").
 				if err := checkNewThreadParent(c, parent, func() (bool, error) {
 					return newThreadIsWithPerson(ctx, c, req)
 				}); err != nil {
@@ -258,7 +228,7 @@ func newMailSendCmd() *cobra.Command {
 	cmd.Flags().StringVar(&f.parent, "parent", "", "Parent conversation ID, or none to clear")
 	cmd.Flags().StringVar(&f.task, "task", "", "The thread's Task: its slug, or none (sends the thread's task line)")
 	cmd.Flags().StringVar(&f.conversationID, "conversation-id", "", "Existing mail conversation to continue (no recipient or --subject)")
-	cmd.Flags().BoolVar(&f.plaintext, "plaintext", false, "Send explicit server-readable plaintext mail (the default for a new conversation; --conversation-id inherits its conversation's encryption, and is plaintext, with a notice, when that cannot be read or this identity cannot encrypt)")
+	cmd.Flags().BoolVar(&f.plaintext, "plaintext", false, "Send explicit server-readable plaintext mail (the default for a new conversation; --conversation-id inherits its conversation's encryption, is plaintext, with a notice, when that cannot be read, and is refused when the conversation is encrypted and this identity cannot encrypt)")
 	cmd.Flags().BoolVar(&f.e2ee, "e2ee", false, "Send E2E encrypted mail; fails closed if encryption keys are missing")
 	addMessageIDFlag(cmd, &f.messageID)
 	addPersonFlags(cmd, &f.human, &f.humanDomain, "Send")
@@ -282,8 +252,56 @@ func continueMailConversation(ctx context.Context, cmd *cobra.Command, c messagi
 	if err != nil {
 		return false, false, fmt.Errorf("reading whether the conversation is end-to-end encrypted: %w", err)
 	}
-	decision := mailContinuation(cmd, c.Client, conversation, choice)
+	decision, err := mailContinuation(cmd, c.Client, conversation, choice)
+	if err != nil {
+		return false, false, err
+	}
 	return decision.Encrypt, decision.Inherited, nil
+}
+
+// nameMailRecipient gives req, a new thread's mail, the recipient that kind and
+// value name: a DID, an address, or a bare alias, which is first confirmed in
+// the selected team (confirmTeamAlias). It returns the kind and the value that
+// the mail is sent by: another identity than the alias when only the team's
+// live roster names the member. With byStableTeamID the DID is a teammate's
+// stable ID (did:aw), and its current key is the one that the team's roster
+// and the identity's own authority both establish (mailTeamRecipientKey).
+func nameMailRecipient(ctx context.Context, c messaging, req *awid.SendMessageRequest, kind, value string, useLiveRoster, byStableTeamID bool) (string, string, error) {
+	switch kind {
+	case "alias":
+		confirmed, err := confirmTeamAlias(ctx, c, value, useLiveRoster)
+		if err != nil {
+			return kind, value, err
+		}
+		req.ToAlias = value
+		switch confirmed.source {
+		case teamAliasFromAgentList:
+			// The agent list confirms the member: the signature binds
+			// it, and the server routes by the alias.
+			req.ConfirmedRecipient = confirmed.recipient
+		case teamAliasFromLiveRoster:
+			liveKind, liveValue := confirmed.live.identityTarget()
+			req.ToAlias = ""
+			applyMailRecipientTarget(req, liveKind, liveValue)
+			// The live team roster already binds the member's current
+			// key; keep it with the stable ID.
+			req.ToDID = strings.TrimSpace(confirmed.live.DIDKey)
+			kind, value = liveKind, liveValue
+		}
+	case "did":
+		if byStableTeamID {
+			key, err := mailTeamRecipientKey(ctx, c, value, teamServiceResolver)
+			if err != nil {
+				return kind, value, err
+			}
+			req.ToStableID, req.ToDID = value, key
+		} else {
+			req.ToDID = value
+		}
+	case "address":
+		req.ToAddress = value
+	}
+	return kind, value, nil
 }
 
 // resolveMailTarget is aw's (cli/go/cmd/aw/mail.go:518-556): exactly one of
@@ -392,7 +410,7 @@ func confirmTeamAlias(ctx context.Context, c messaging, target string, useLiveRo
 	}
 	agent, found, err := clientAgentForAlias(ctx, c.Client, target)
 	if err != nil {
-		return confirmedTeamAlias{}, recipientLookupError(target, "agent list", err)
+		return confirmedTeamAlias{}, recipientLookupError(c, target, "agent list", err)
 	}
 	if found {
 		recipient, err := agentListRecipient(target, agent)
@@ -407,7 +425,7 @@ func confirmTeamAlias(ctx context.Context, c messaging, target string, useLiveRo
 	}
 	live, liveFound, err := resolveLiveTeamMemberAliasTarget(ctx, c, target)
 	if err != nil {
-		return confirmedTeamAlias{}, recipientLookupError(target, "live roster", err)
+		return confirmedTeamAlias{}, recipientLookupError(c, target, "live roster", err)
 	}
 	if liveFound {
 		if _, value := live.identityTarget(); strings.TrimSpace(value) != "" {
@@ -432,10 +450,47 @@ func clientAgentForAlias(ctx context.Context, c *aweb.Client, targetAlias string
 	return c.Client.TeamMemberByAlias(ctx, targetAlias)
 }
 
-// recipientLookupError is aw's (cli/go/cmd/aw/helpers.go:596-598).
-func recipientLookupError(alias, source string, err error) error {
+// recipientLookupError is aw's (cli/go/cmd/aw/helpers.go:596-598), except
+// when the sender's own membership was removed: then no retry and no other
+// spelling of the recipient can help (aweb-aejm).
+func recipientLookupError(c messaging, alias, source string, err error) error {
+	if ownCertificateRevoked(err) {
+		return removedSenderError{team: c.Service.Team, person: c.person != nil, err: err}
+	}
 	return fmt.Errorf("cannot confirm recipient %q: %s lookup failed: %w; retry or use the recipient's full address or DID", alias, source, err)
 }
+
+// ownCertificateRevoked reports whether err is the team's registry refusing
+// the sender's own member standing because the team revoked the sender's
+// certificate: the sender was removed from the team.
+func ownCertificateRevoked(err error) bool {
+	var standing *awid.MemberStandingError
+	var registry *awid.RegistryError
+	return errors.As(err, &standing) && errors.As(standing.Err, &registry) &&
+		registry.StatusCode == http.StatusConflict && strings.TrimSpace(registry.Detail) == "Certificate has been revoked"
+}
+
+// removedSenderError says that the sender is no longer a member of the
+// team, and what can be done, in place of the registry's answer, which it
+// keeps as its cause.
+type removedSenderError struct {
+	team   string
+	person bool
+	err    error
+}
+
+func (e removedSenderError) Error() string {
+	team := "the team"
+	if strings.TrimSpace(e.team) != "" {
+		team = "the team " + e.team
+	}
+	if e.person {
+		return "You were removed from " + team + ", so nothing can be sent as its member. To take part in it again, ask one of its admins to invite you back."
+	}
+	return "This agent was removed from " + team + ", so nothing can be sent as its member. To take part in it again, one of the team's admins must add it back."
+}
+
+func (e removedSenderError) Unwrap() error { return e.err }
 
 // liveTeamMemberAliasTarget is aw's (cli/go/cmd/aw/helpers.go:622-640).
 type liveTeamMemberAliasTarget struct {

@@ -88,10 +88,10 @@ func EvaluateReadiness(input ReadinessInput) ReadinessVerdict {
 		return fail(ReadinessDaemonUnavailable, "Wake control is unavailable; inspect the control error and restore the wake service before retrying.")
 	}
 	if !input.Status.DaemonRunning {
-		return fail(ReadinessDaemonNotRunning, "Start the wake service, then rerun aw wake status.")
+		return fail(ReadinessDaemonNotRunning, "Start the wake service, then rerun aweb wake status.")
 	}
 	if input.Status.DaemonVersion == "" {
-		return fail(ReadinessVersionUnknown, "Restart the wake service with a supported aw version so it can report its version.")
+		return fail(ReadinessVersionUnknown, "Restart the wake service with a supported aweb version so it can report its version.")
 	}
 	if input.MinimumDaemonVersion != "" {
 		order, valid := releaseversion.Compare(input.Status.DaemonVersion, input.MinimumDaemonVersion)
@@ -113,7 +113,7 @@ func EvaluateReadiness(input ReadinessInput) ReadinessVerdict {
 		}
 	}
 	if input.Registration == nil || row == nil {
-		return fail(ReadinessHomeNotRegistered, "Register this home with aw wake register, then retry.")
+		return fail(ReadinessHomeNotRegistered, fmt.Sprintf("Register this home with `aweb wake register --home HOME` and its runtime's delivery (--delivery and --receive-identity-json, or the whole binding with --registration-json), then retry. HOME is this home's absolute path, given as one argument: %s", input.Home))
 	}
 	out.LastInspectAt = row.LastInspectAt
 	if input.ForeignGrantHome != "" {
@@ -133,7 +133,7 @@ func EvaluateReadiness(input ReadinessInput) ReadinessVerdict {
 		return fail(ReadinessObservationInvalid, "The wake observation time is in the future or after its snapshot; check the host clock and retry.")
 	}
 	if row.Paused || row.ChannelCore.Paused || row.ChannelCore.ReadinessPaused {
-		return fail(ReadinessPaused, "Resume this home with aw wake resume before expecting delivery.")
+		return fail(ReadinessPaused, fmt.Sprintf("Resume this home with `aweb wake resume --home HOME` before expecting delivery. HOME is this home's absolute path, given as one argument: %s", input.Home))
 	}
 	if !row.ChannelCore.Running {
 		return fail(ReadinessWorkerNotRunning, "The delivery worker is not running; inspect its status and restore the wake service.")

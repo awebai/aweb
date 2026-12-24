@@ -11,6 +11,10 @@
 #   aweb-VERSION-OS-ARCH.tar.gz   the archive aweb-release-pair installs
 #   aweb-release-pair-OS-ARCH     that platform's installer
 #   build-receipt-OS-ARCH.json    the pair's receipt, naming both
+# and once for the release:
+#   install-aweb.sh               scripts/install-aweb.sh at HEAD, so that
+#                                 releases/latest/download/install-aweb.sh is
+#                                 always the newest release's installer
 # checksums.txt is sha256sum's format, as goreleaser writes it for aw: one
 # "SHA256  NAME" line for each of those files, sorted by name.
 # release-manifest.json lists those files and checksums.txt, and
@@ -19,10 +23,11 @@
 # as docs/release.md says.
 #
 # --verify refuses unless DIR is exactly VERSION's release built from commit
-# SHA: checksums.txt lists exactly the three files of each platform, each
-# once, DIR holds exactly those files and checksums.txt, each matches its
-# digest, each receipt names VERSION, its platform and SHA, and the manifest
-# and statement are those files' and VERSION's, at SHA.
+# SHA: checksums.txt lists exactly the three files of each platform and
+# install-aweb.sh, each once, DIR holds exactly those files and checksums.txt,
+# each matches its digest, each receipt names VERSION, its platform and SHA,
+# install-aweb.sh is scripts/install-aweb.sh at SHA, and the manifest and
+# statement are those files' and VERSION's, at SHA.
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 PLATFORMS=(darwin/arm64 linux/amd64 linux/arm64)
@@ -30,14 +35,14 @@ PLATFORMS=(darwin/arm64 linux/amd64 linux/arm64)
 usage() { echo "usage: $0 --version VERSION --out DIR | --verify DIR --version VERSION --commit SHA" >&2; exit 2; }
 
 verify() {
-  AWEB_RELEASE_VERIFIER="$ROOT/scripts/aweb-release-verify.cjs" node - "$1" "$2" "$3" "${PLATFORMS[@]}" <<'EOF'
-const fs = require('fs'), path = require('path'), crypto = require('crypto');
+  AWEB_RELEASE_VERIFIER="$ROOT/scripts/aweb-release-verify.cjs" AWEB_RELEASE_ROOT="$ROOT" node - "$1" "$2" "$3" "${PLATFORMS[@]}" <<'EOF'
+const fs = require('fs'), path = require('path'), crypto = require('crypto'), { spawnSync } = require('child_process');
 const [dir, version, commit, ...platforms] = process.argv.slice(2);
 const refuse = (why) => { console.error(`${dir}: ${why}`); process.exit(1); };
 const expected = platforms.flatMap((target) => {
   const name = target.replace('/', '-');
   return [`aweb-${version}-${name}.tar.gz`, `aweb-release-pair-${name}`, `build-receipt-${name}.json`];
-});
+}).concat('install-aweb.sh');
 const list = path.join(dir, 'checksums.txt');
 if (!fs.existsSync(list)) refuse('checksums.txt is missing');
 const lines = fs.readFileSync(list, 'utf8').split('\n');
@@ -69,6 +74,10 @@ for (const target of platforms) {
   if (receipt.archive !== `aweb-${version}-${name}.tar.gz` || receipt.installer !== `aweb-release-pair-${name}`) refuse(`${file} names ${receipt.archive} and ${receipt.installer}`);
   if (receipt.framework?.source_revision !== commit) refuse(`${file} was built from ${receipt.framework?.source_revision}, not ${commit}`);
 }
+// The installer is the reviewed one: the commit's own scripts/install-aweb.sh.
+const installer = spawnSync('git', ['-C', process.env.AWEB_RELEASE_ROOT, 'show', `${commit}:scripts/install-aweb.sh`], { maxBuffer: 1 << 24 });
+if (installer.status !== 0) refuse(`cannot read scripts/install-aweb.sh at ${commit}`);
+if (!fs.readFileSync(path.join(dir, 'install-aweb.sh')).equals(installer.stdout)) refuse(`install-aweb.sh is not scripts/install-aweb.sh at ${commit}`);
 // The manifest and statement, before they are signed: the manifest lists
 // exactly these files and checksums.txt, and the statement names it.
 for (const name of own.slice(1)) if (!fs.existsSync(path.join(dir, name))) refuse(`${name} is missing`);
@@ -139,6 +148,7 @@ receipt.installer = installer;
 fs.writeFileSync(to, JSON.stringify(receipt, null, 2) + "\n", { flag: "wx" });
 ' "$pair/build-receipt.json" "$STAGE/build-receipt-$platform.json" "$archive" "aweb-release-pair-$platform"
 done
+git -C "$ROOT" show HEAD:scripts/install-aweb.sh > "$STAGE/install-aweb.sh"
 (cd "$STAGE" && for name in $(ls | LC_ALL=C sort); do
   printf '%s  %s\n' "$(shasum -a 256 "$name" | cut -d' ' -f1)" "$name"
 done) > "$WORK/checksums.txt"
