@@ -64,11 +64,13 @@ async def require_non_custodial_recipients(
     recipients: Sequence[Mapping[str, Any]],
     *,
     sender: MessagingAuth,
+    mail: bool = False,
 ) -> None:
     """Only a verified hosted sender key exempts managed encrypted-v2 sends.
 
-    A verified human recipient is not refused: mail with a person is encrypted
-    whoever holds their key. An unverified human label exempts nothing.
+    On mail (``mail=True``) a verified human recipient is not refused: mail
+    with a person is encrypted whoever holds their key. Chat keeps the
+    refusal. An unverified human label exempts nothing.
     Missing/null custody remains a client send, never proof of managed custody.
     Remote recipients without an assertion in hand remain the sending client's
     responsibility; federation ingress and MCP managed paths do not call here.
@@ -136,7 +138,7 @@ async def require_non_custodial_recipients(
             # Mail with a person is encrypted in either custody: a wrap to a
             # held person's key is hosted managed encryption, disclosed by the
             # sender's client (e2e-messaging-contract.md, "Mail with a person").
-            if is_verified_human(row):
+            if mail and is_verified_human(row):
                 continue
             if await _verified_hosted_key(
                 db,
