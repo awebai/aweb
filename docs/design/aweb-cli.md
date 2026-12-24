@@ -1205,6 +1205,11 @@ Hosted sign-in inputs and custody:
   that gives them one. The account is the one in use on this machine, and
   `aweb auth status`, `select` and `list` show it with no ID. A command that
   needs a person says the same and signs nothing; `aweb status` works.
+  A sign-in made by a client up to 0.1.9, which issued the ID under the
+  service's own domain, is read and used as it is; its next emailed code is for
+  the scopes of today. Such a client on the same machine also still reads it.
+  It refuses the sign-in of a person whose ID is under their organisation,
+  whom it cannot serve (`internal/olderclient/accepts.go`).
   A person who signed up in the browser has an ID whose key the service holds:
   the session answers `person` with `custody: "service"`, and the sign-in binds
   no key of this machine. Their current key is read at their registry, they

@@ -25,11 +25,11 @@ func (d dnsRecords) LookupTXT(_ context.Context, name string) ([]string, error) 
 	return nil, &net.DNSError{IsNotFound: true}
 }
 
-// retainRequest gives p the request for its own ID that its first
-// organisation, at the sign-in's issuer domain, was sent.
-func retainRequest(t *testing.T, p *Profile) {
+// retainRequest gives p the request for its own ID that the organisation at
+// domain was sent.
+func retainRequest(t *testing.T, p *Profile, domain string) {
 	t.Helper()
-	p.state.Domain = p.state.IssuerDomain
+	p.state.Domain = domain
 	raw, err := awid.SignIDCertificateRequest(map[string]any{"v": 1, "type": "aweb.id-certificate-request", "request_id": "20000000-0000-4000-8000-000000000001", "operation": "issue", "id": p.state.ID, "domain": p.state.Domain, "parent": map[string]any{"kind": "namespace", "id": p.state.Domain}, "kind": "human", "subject_key": p.state.Key, "invitation_id": "10000000-0000-4000-8000-000000000001", "old_certificate": nil}, awid.KeySigner(p.key))
 	if err != nil {
 		t.Fatal(err)
@@ -181,7 +181,7 @@ func TestReopenedProfilePreservesTheStrictOriginalChain(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	retainRequest(t, p)
+	retainRequest(t, p, "acme.aweb.ai")
 	request, err := p.checkRequest()
 	if err != nil {
 		t.Fatal(err)
