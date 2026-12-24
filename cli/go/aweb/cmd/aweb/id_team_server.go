@@ -579,7 +579,9 @@ func executeTeamShowServer(ctx context.Context, home standinghome.Home, nameFlag
 // which the team namespace's _awid record must allow, and the team is read
 // at it as its member, through p's custody, so a private team's key is read
 // too. The record is the registry's, verified under the team's current key;
-// no service is asked.
+// no service is asked. A person whose key their service holds signs nothing:
+// the record and the key act that proves the team's key are public
+// (heldTeamShowServer).
 func executePersonTeamShowServer(ctx context.Context, p *personSelection, nameFlag, namespace string, resolver awid.TXTResolver) (teamServerOutput, error) {
 	name, err := teamName(nameFlag)
 	if err != nil {
@@ -593,6 +595,12 @@ func executePersonTeamShowServer(ctx context.Context, p *personSelection, nameFl
 	id, personDomain := strings.TrimSpace(p.ID), awconfig.NormalizeDomain(p.Domain)
 	if id == "" || personDomain == "" {
 		return teamServerOutput{}, usage(personSelectorsRequired)
+	}
+	if held, selection, err := heldSignIn(ctx, id, personDomain, resolver); err != nil {
+		return teamServerOutput{}, err
+	} else if held != nil {
+		held.Close()
+		return heldTeamShowServer(ctx, selection, name, domain, resolver)
 	}
 	custody, err := openPersonCustody(ctx, p)
 	if err != nil {
