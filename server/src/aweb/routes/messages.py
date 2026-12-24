@@ -559,11 +559,21 @@ async def draft_message(
         # readers; it cannot keep a client from sending the text, which arrives
         # in the refused request (the client's own check does: aweb mail draft).
         raise HTTPException(
-            status_code=409, detail="An encrypted conversation has no live drafts"
+            status_code=409,
+            detail={
+                "code": "encrypted_conversation_no_drafts",
+                "message": "An encrypted conversation has no live drafts",
+            },
         )
     if conversation["sent"]:
+        # A program that streams drafts reads this refusal (a draft that left
+        # after its mail was sent), so it carries a code to match.
         raise HTTPException(
-            status_code=409, detail="This mail is sent: it has no more drafts"
+            status_code=409,
+            detail={
+                "code": "mail_already_sent",
+                "message": "This mail is sent: it has no more drafts",
+            },
         )
 
     own = set(auth_dids(auth))
