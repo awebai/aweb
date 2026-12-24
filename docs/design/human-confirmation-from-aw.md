@@ -75,13 +75,14 @@ on the same machine, as RFC 8252 describes for native apps:
    result URLs from the pinned human origin, never from the response. The app accepts only a redirect URI of the form
    `http://127.0.0.1:<port>/<path>` or `http://[::1]:<port>/<path>`, a
    literal loopback address; `localhost` and every other URI are refused
-   (RFC 8252 §8.3). It answers a handoff id and a ten-minute expiry. The
+   (RFC 8252 §8.3), except a `credential` handoff's
+   [custodial return](#the-handoff) below. It answers a handoff id and a ten-minute expiry. The
    handoff grants nothing.
 2. `aw` opens `<human origin>/handoff/{id}` in the local browser. The page names
    the purpose, the app and the installation.
 3. The browser runs the purpose's ceremony (below) with B3's existing
    routes, challenges and checks.
-4. The page then redirects the browser to the stored loopback URI, never to
+4. The page then redirects the browser to the stored redirect URI, never to
    one taken from a request, with a single-use code. That is a redirect the browser follows to `aw`, not one
    that `aw` follows.
 5. `aw` collects the result from `POST <human origin>/handoffs/{id}/result`
@@ -102,6 +103,43 @@ Each decision still needs its own assertion, but for `logs.reader` the
 session is the read boundary. With the loopback, a phished victim's browser
 delivers the code to the victim's own machine, where the attacker's `aw` is
 not listening, and the attacker's result request is refused without it.
+
+**Custodial return: `credential` only.** A person whose key a hosted
+custodian holds has no `aw` and no loopback listener. For a `credential`
+handoff, and no other purpose, the redirect URI in step 1 may instead be an
+`https` URI whose origin equals exactly the origin of the `server_url` in the
+`aweb.team-server/1` record the registry currently publishes for the
+installation's team ([AWID](../awid-sot.md), the team server record):
+
+- The app reads that record from the registry and verifies it itself, as
+  `aw id team show-server` does: signed by the team key the registry pins, for
+  this team. The app never takes the origin from the request. A record that
+  cannot be read or verified refuses the start.
+- The URI has no userinfo, query or fragment. The app compares origins byte
+  for byte after canonicalizing them, and the page redirects to the stored URI
+  as in step 4. The app follows no redirect.
+- The start is still signed with team-auth v2 by the principal's own `did:aw`
+  ([Membership evidence](#membership-evidence)), so only the holder of the
+  person's key can start one. Every other step, the code, the verifier and the
+  ephemeral key, is unchanged.
+- A `session` handoff never takes this return. Its result is a console
+  session, and for `logs.reader` that session is the read boundary.
+
+This adds no party and no power. Only the custodian can sign as the person,
+and a custodian of the controller key can already mint any owner act
+([owner-act.md](../owner-act.md#who-signs), Disclosure). The passkey is still
+created in the person's browser with user verification, and its private part
+stays in the authenticator. The custodian's own obligations are stated in its
+deployment design, not here. In outline:
+
+- it signs the start only on the person's own live session action, with the
+  principal that person;
+- it accepts the returned code only in the session that started that
+  handoff, and collects the result once;
+- it designates the credential only with the person as both owner and
+  holder, since it cannot give the independent channel the
+  [fingerprint comparison](app-approvals/human-role-holders.md#what-the-owners-client-shows-and-signs)
+  needs.
 
 **Fallback: no local browser** (`aw --no-browser`, for example over SSH). The
 app answers a short user code instead of a loopback. `aw` shows it, and the
@@ -572,3 +610,10 @@ unchanged in both profiles.
 
 The [owner-act delivery vector](../vectors/owner-act-delivery-v1.json)
 covers the manifest's `owner_acts.session_actions` declaration.
+
+The app's tests for the custodial return cover:
+- a `credential` start whose return origin equals the verified record's
+  origin, which is accepted;
+- a different origin, a URI with a query or userinfo, an unverifiable or
+  absent record, and a `session` start with an `https` return, each refused
+  before a handoff exists.
