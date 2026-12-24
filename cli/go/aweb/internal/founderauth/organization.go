@@ -16,7 +16,6 @@ import (
 
 	"github.com/awebai/aw/aweb/awconfig"
 	"github.com/awebai/aw/aweb/awid"
-	"github.com/awebai/aw/aweb/internal/agentinvitation"
 	"github.com/awebai/aw/aweb/internal/atomicfile"
 	"github.com/awebai/aw/aweb/internal/orgcreate"
 	"github.com/awebai/aw/aweb/internal/pathpreflight"
@@ -493,8 +492,8 @@ func (p *Profile) CreateOrganisation(ctx context.Context, slug, directory, membe
 		if err := p.CurrentIdentity(ctx); err != nil {
 			return result, err
 		}
-	} else if p.state.Domain != "" && p.state.Domain != domain {
-		return result, refusal("founding_in_progress", "Your ID is being issued by "+p.state.Domain+", the organization you began first. Finish that one before making another.")
+	} else if err := p.foundingElsewhere(domain); err != nil {
+		return result, err
 	}
 	err = p.creationProof(original, proveHuman)
 	result.ProofRequested = original.ProofRequested
@@ -509,8 +508,8 @@ func (p *Profile) CreateOrganisation(ctx context.Context, slug, directory, membe
 	if !asked {
 		memberName, _, _ = strings.Cut(p.state.Address, "@")
 		memberName = orgcreate.MemberName(memberName)
-	} else if name, ok := agentinvitation.GlobalName(memberName); !ok || name != memberName {
-		return result, refusal("member_name_invalid", "--member-name must start with a lowercase letter or a digit, and hold only lowercase letters, digits, underscores and hyphens.")
+	} else if !orgcreate.ValidMemberName(memberName) {
+		return result, refusal("member_name_invalid", orgcreate.MemberNameInvalid)
 	}
 	path, err := p.sessionPath("/organizations")
 	if err != nil {

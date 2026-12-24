@@ -39,8 +39,12 @@ var ErrNoSelection = errors.New("You are not signed in on this machine. Run this
 type NoIDError struct{ Address string }
 
 func (e *NoIDError) Error() string {
-	return "You are signed in as " + e.Address + ", and you have no ID yet: it comes with your first organization. To make one, in a new, empty directory, run this with a short name such as acme in place of NAME:\n\n  aweb org create NAME"
+	return "You are signed in as " + e.Address + ", and you have no ID yet: it comes with your first organization. " + MakeFirstOrganization
 }
+
+// MakeFirstOrganization is how a person with no ID gets one, in every
+// message that tells them: the command that makes their first organization.
+const MakeFirstOrganization = "To make one, in a new, empty directory, run this with a short name such as acme in place of NAME:\n\n  aweb org create NAME"
 
 // Selection is who is signed in on this machine. A person signed in by email
 // who has no ID yet has neither ID nor Domain (account).

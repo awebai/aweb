@@ -1378,7 +1378,8 @@ Hosted organisation creation:
   session that names nobody refuses as `no_bound_person`. (d) It reads the
   coordinates until `active` and verifies them as below. The person becomes
   the one in use on this machine. A second organisation of a person whose ID
-  is still being issued refuses as `founding_in_progress`.
+  is still being issued refuses as `founding_another_organisation`, the
+  service's code for the same refusal.
 - A person whose key the service holds cannot sign the instruction from this
   machine: `aweb org create` refuses `service_custody` and names the browser.
 - `--member-name` must be lower case as given (`member_name_invalid`), here

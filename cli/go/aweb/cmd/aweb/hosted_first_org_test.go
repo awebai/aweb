@@ -54,6 +54,17 @@ func TestAFirstOrganisationIssuesItsFoundersID(t *testing.T) {
 		t.Fatalf("a refused name left the sign-in as %+v, want the account %+v", selection, account)
 	}
 
+	// The first try asks the organisation for the ID and stops there. While
+	// it issues, no other organisation is begun: one ID, from one of them.
+	if _, err := p.CreateOrganisation(ctx, "alice", directory, "alice", false); !refusedWith(err, "organisation_pending") {
+		t.Fatalf("the first try: %v", err)
+	}
+	if _, err := p.CreateOrganisation(ctx, "another", canonicalDir(t), "alice", false); !refusedWith(err, "founding_another_organisation") {
+		t.Fatalf("a second organisation while the first issues the ID: %v", err)
+	}
+	if bare, asID := issuer.sent(); bare != 1 || asID != 0 {
+		t.Fatalf("the service took %d and %d instructions; want the first organisation's one", bare, asID)
+	}
 	created, err := p.WaitOrganisation(ctx, "alice", directory, "alice", false)
 	if err != nil || created.Status != "created" || created.Domain != domain || created.FounderID != p.ID() ||
 		created.AdminTeamID != awid.BuildTeamID(domain, "admin") || created.MainTeamID != awid.BuildTeamID(domain, "main") {

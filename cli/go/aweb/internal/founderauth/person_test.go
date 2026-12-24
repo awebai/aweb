@@ -96,7 +96,7 @@ func TestFounderRequestIsSignedOnceAndItsResponseIsBound(t *testing.T) {
 		t.Fatalf("a retry signed another request: %v", err)
 	}
 	var refused *Error
-	if err := p.founderRequest("other.example.com"); !errors.As(err, &refused) || refused.Code != "founding_in_progress" || string(p.state.Request) != string(original) {
+	if err := p.founderRequest("other.example.com"); !errors.As(err, &refused) || refused.Code != "founding_another_organisation" || string(p.state.Request) != string(original) {
 		t.Fatalf("a second organisation replaced the request: %v", err)
 	}
 

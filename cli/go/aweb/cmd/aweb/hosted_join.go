@@ -228,7 +228,7 @@ func hostedJoiner(cmd *cobra.Command, address string, pinned *hostedJoinContext)
 // joinNeedsAnID is what a join says to somebody who has no ID: a sign-in
 // gives none, and a team invitation admits a person who has one. What is
 // true, then the command to type, then the other way in.
-const joinNeedsAnID = "This invitation is for a person who has an ID, and nobody who has one is signed in on this machine. Your ID comes with your first organization. To make one, in a new, empty directory, run this with a short name such as acme in place of NAME:\n\n  aweb org create NAME\n\n" +
+const joinNeedsAnID = "This invitation is for a person who has an ID, and nobody who has one is signed in on this machine. Your ID comes with your first organization. " + personlocal.MakeFirstOrganization + "\n\n" +
 	"To join this team without making an organization, ask the person who invited you for an invitation that gives you an ID."
 
 // hostedJoinInstall installs an admitted certificate: the fixed-person

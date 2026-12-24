@@ -33,7 +33,7 @@ func (p *Profile) sessionPath(tail string) (string, error) {
 // registry, every time, and returns the command's reader of that registry.
 func (p *Profile) registry(ctx context.Context) (*awid.RegistryClient, *awid.IDStatusClient, error) {
 	if p.state.Domain == "" {
-		return nil, nil, errNoID
+		return nil, nil, &personlocal.NoIDError{Address: p.state.Address}
 	}
 	authority, err := registryselection.CheckPin(ctx, p.options.Resolver, p.state.Domain, p.state.Registry)
 	if err != nil {
@@ -106,8 +106,8 @@ func (p *Profile) checkRequest() (awid.IDCertificateRequestView, error) {
 // that organisation's root, for the key this sign-in made. Every retry sends
 // the same bytes.
 func (p *Profile) founderRequest(domain string) error {
-	if p.state.Domain != "" && p.state.Domain != domain {
-		return refusal("founding_in_progress", "Your ID is being issued by "+p.state.Domain+", the organization you began first. Finish that one before making another.")
+	if err := p.foundingElsewhere(domain); err != nil {
+		return err
 	}
 	if len(p.state.Request) > 0 {
 		_, err := p.checkRequest()
@@ -127,6 +127,16 @@ func (p *Profile) founderRequest(domain string) error {
 	}
 	p.state.Domain, p.state.Request = domain, raw
 	return p.save()
+}
+
+// foundingElsewhere refuses domain while another organisation is issuing
+// this sign-in's ID: one request, for one organisation, is kept. The code is
+// the service's for the same refusal.
+func (p *Profile) foundingElsewhere(domain string) error {
+	if p.state.Domain == "" || p.state.Domain == domain {
+		return nil
+	}
+	return refusal("founding_another_organisation", "Your ID is being issued by "+p.state.Domain+", the organization you began first. Finish that one before making another.")
 }
 
 // forgetFounderRequest drops the request for an ID that no organisation
@@ -171,10 +181,6 @@ func (p *Profile) checkResponse(raw []byte) error {
 	p.state.Chain = response.Chain().Bundle()
 	return nil
 }
-
-// errNoID is what a check of the person answers for an account that has no
-// ID yet.
-var errNoID = errors.New("this sign-in has no ID yet: it comes with your first organization (aweb org create NAME)")
 
 var errNoRetainedApproval = errors.New("what issued this ID is not kept on this machine: it is in the sign-in directory its organization was made from")
 

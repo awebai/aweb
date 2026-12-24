@@ -174,7 +174,7 @@ func writeAuth(cmd *cobra.Command, address string, result founderauth.IdentityRe
 // made an account only, and the person's ID comes with their first
 // organization, made here or the one that invited them. A sign-in that
 // another one outranks says how to switch instead, in its advisory.
-const afterSignIn = "You have no ID yet: it comes with your first organization. To make one, in a new, empty directory, run this with a short name such as acme in place of NAME:\n\n  aweb org create NAME\n\n" +
+const afterSignIn = "You have no ID yet: it comes with your first organization. " + personlocal.MakeFirstOrganization + "\n\n" +
 	"If you were invited to one instead, run the command your invitation gives.\n"
 
 func runEmailLogin(cmd *cobra.Command, address string, resolver awid.TXTResolver) error {
