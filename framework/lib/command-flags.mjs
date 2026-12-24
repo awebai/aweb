@@ -83,7 +83,7 @@ const SESSION_ADDRESS = Object.freeze(["--home", "--instance", "--server"]);
 export const NATIVE_RECORD_REFUSED = "--native-record outcome inspection is gone (the captured/portable path was removed in 0.26)";
 const NATIVE_RECORD_GONE = Object.freeze({ "--native-record": NATIVE_RECORD_REFUSED });
 /** A resume is this machine's (#1559, D1): a server resumes its own instances. */
-export const RESUME_LOCAL_ONLY = "session resume and session start --resume act on this machine's instances only; a server runs oats session resume itself";
+export const RESUME_LOCAL_ONLY = "session resume, and session start with --resume or --continue, act on this machine's instances only; a server runs oats session resume itself";
 const UPDATE_TAKES_NO_PACKAGE = "oats update takes no package: pin package versions in oats-workspace.yaml (`oats package add <id> <version>`), then `oats sync`; bare `oats update [--check] [--yes]` updates the kernel";
 const SPAWN_REMOVED_SOUL = (flag) => `${flag} created a local soul under local-agents/, which the workspace model removed — author souls/<name>/soul.yaml + AGENTS.md in a member repository, then \`oats sync\``;
 /** `oats teams` and `oats soul launch` answer a flag they do not take with E_USAGE in their own words
@@ -169,14 +169,14 @@ export const COMMAND_FLAGS = Object.freeze([
     usage: "usage: oats worktree add --purpose <p> --branch <b> --base <remote-branch> [--repo <member key|clone path>] [--preview] [--json]" },
   { command: "worktree remove", operands: [], values: ["--purpose"], switches: ["--json"], refused: WORKTREE_REFUSED,
     usage: "usage: oats worktree remove --purpose <p> [--json]" },
-  { command: "start", operands: ["instance"], values: ["--home", "--dir", "--launch-config", "--harness", "--model", "--launch-choice"], switches: [...SESSION_SWITCHES, "--resume"],
-    usage: `usage: ${clientCommand()} start <instance> [--resume | [--launch-config <name>|none | --reselect-launch] [--harness pi|claude|codex|antigravity] [--model <id>] [--yolo|--no-yolo]] [--home <abs>] [--dir <d>] [--json]` },
+  { command: "start", operands: ["instance"], values: ["--home", "--dir", "--launch-config", "--harness", "--model", "--launch-choice"], switches: [...SESSION_SWITCHES, "--resume", "--continue"],
+    usage: `usage: ${clientCommand()} start <instance> [--resume | --continue | [--launch-config <name>|none | --reselect-launch] [--harness pi|claude|codex|antigravity] [--model <id>] [--yolo|--no-yolo]] [--home <abs>] [--dir <d>] [--json]` },
   { command: "stop", operands: ["instance"], values: ["--home", "--dir"], switches: ["--no-recursive", "--json"],
     usage: `usage: ${clientCommand()} stop <instance> [--no-recursive] [--home <abs>] [--dir <d>] [--json]` },
-  { command: "session start", operands: [], refused: NATIVE_RECORD_GONE, values: [...SESSION_VALUES, "--launch-choice"], switches: [...SESSION_SWITCHES, "--resume"],
-    usage: "usage: oats session start (--home <abs> | --server <id> (--instance <name> | --home <abs>)) [--launch-config <name>|none | --reselect-launch] [--harness pi|claude|codex|antigravity] [--model <id>] [--yolo|--no-yolo] [--launch-choice <name>=<value>]… [--resume] [--json]" },
+  { command: "session start", operands: [], refused: NATIVE_RECORD_GONE, values: [...SESSION_VALUES, "--launch-choice"], switches: [...SESSION_SWITCHES, "--resume", "--continue"],
+    usage: "usage: oats session start (--home <abs> | --server <id> (--instance <name> | --home <abs>)) [--launch-config <name>|none | --reselect-launch] [--harness pi|claude|codex|antigravity] [--model <id>] [--yolo|--no-yolo] [--launch-choice <name>=<value>]… [--resume | --continue] [--json]" },
   { command: "session restart", operands: [], values: [...SESSION_VALUES, "--launch-choice", "--stop-grace"], switches: SESSION_SWITCHES,
-    refused: { ...NATIVE_RECORD_GONE, "--resume": "--resume exists on session start only: it brings back a session that was lost" },
+    refused: { ...NATIVE_RECORD_GONE, "--resume": "--resume exists on session start only: it brings back a session that was lost", "--continue": "--continue exists on session start only: it continues a stopped home's last conversation" },
     usage: "usage: oats session restart (--home <abs> | --server <id> (--instance <name> | --home <abs>)) [--launch-config <name>|none | --reselect-launch] [--harness pi|claude|codex|antigravity] [--model <id>] [--yolo|--no-yolo] [--launch-choice <name>=<value>]… [--stop-grace <seconds>] [--json]" },
   { command: "session resume", operands: [], values: ["--deployment"],
     refused: { ...NATIVE_RECORD_GONE, "--server": RESUME_LOCAL_ONLY }, switches: ["--plan", "--without-provider-inspect", "--json"], usage: "usage: oats session resume [--deployment <dir>] [--plan [--without-provider-inspect]] [--json]" },

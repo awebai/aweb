@@ -157,7 +157,7 @@ The service mints the seat's invitation for the key that create answered,
 so it can exist only after create. After import, the
 start mints it as the bound person, a member of the team, with `team
 invite-agent`: from the seat's request and response files, at the bound
-service. The client writes it to `hosted_invitation_file`, a new file at
+service, under the instance's name (`--name`), which the invitation fixes. The client writes it to `hosted_invitation_file`, a new file at
 mode 0600. The start never reads, digests or logs it, as its bytes are a
 bearer token, and removes it once the seat is admitted. A refused mint
 stops the start with the client's refusal, with admit unstarted.
@@ -990,6 +990,19 @@ seat identity home.
   requests leave through the team's service and retire keeps the home
   until that service confirms revocation.
 
+- A start a machine ran on its owner's act (`owner_act_file`) in a hosted
+  team, whose accept did not end (admit `intended`), is settled by the
+  seat's own record of that accept. Retire asks for it with
+  `aweb id team accept-invitation --outcome`, on the start's own intent,
+  which reads the record and sends nothing. `not_admitted` (the seat kept no
+  request, or the service refused the one it sent) leaves no member to
+  release: retire removes the invitation file the start wrote for the seat
+  (the path its pinned intent names, outside the home), retire is done and
+  the kernel removes the home, so the owner's next start of that name is a
+  new one. `admitted` names the member, which
+  is released as above. `unknown`, an answer that is not this attempt's, or
+  no answer keeps the home (`seat_admission_unsettled`). A hosted seat that
+  no act started is asked nothing and keeps its home, as before.
 - Retire retries the original request of a start that asked a key holder. A
   confirmed admission can proceed to cleanup. A pending native result keeps
   the home and its receipt (`seat_admission_unsettled`).

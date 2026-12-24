@@ -12,6 +12,7 @@ import (
 	"github.com/awebai/aw/aweb/awconfig"
 	"github.com/awebai/aw/aweb/internal/personlocal"
 	"github.com/awebai/aw/aweb/internal/registrysel"
+	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -78,14 +79,37 @@ appendFileSync(PI_PRESENTED + '.argv', JSON.stringify(process.argv.slice(2)) + '
 })().catch((error) => appendFileSync(PI_PRESENTED + '.argv', String(error && error.stack || error) + '\n'));
 `
 
-// TestAnOwnersActsRunTheRealFramework: the acts of a machine's owner, through
-// the repository's own framework in a real organisation, on a machine really
-// added, with the team's key holder answering the seat's admission. What the
-// framework's own spawn, start, stop and status say is what the machine
-// answers.
-func TestAnOwnersActsRunTheRealFramework(t *testing.T) {
+// frameworkActs is a machine really added in a real organisation, with the
+// repository's own framework, the team's key holder answering a seat's
+// admission, and a stand-in for the service that holds a team's key.
+type frameworkActs struct {
+	ctx       context.Context
+	w         foundedWorld
+	a         *actWorld
+	service   *hostedSeatService
+	framework frameworkbundle.Framework
+	ownerKey  ed25519.PrivateKey
+	// harness is the directory of the soul's harness, a stand-in that stays
+	// up; tmux that of a real tmux, or empty (machineActTmuxEnv).
+	harness, tmux string
+	// pair is the directory of the client and framework the machine runs;
+	// presented the file the soul's pi says what it was given in (standInPi).
+	pair, presented string
+
+	start     func(name, soul, harness string) awid.MachineActAnswer
+	stopAgent func(name string) awid.MachineActAnswer
+	is        func(what string, answer awid.MachineActAnswer, outcome, code string)
+	// agents is the instances the framework's status lists, by name.
+	agents func() map[string]bool
+	// hostedStart is a start of name in the team whose key the service
+	// holds, with the service's invitation.
+	hostedStart func(name string) signedMachineAct
+}
+
+func newFrameworkActs(t *testing.T) frameworkActs {
+	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Minute)
-	defer cancel()
+	t.Cleanup(cancel)
 	source, err := filepath.Abs("../../../../../framework")
 	if err != nil {
 		t.Fatal(err)
@@ -180,7 +204,7 @@ func TestAnOwnersActsRunTheRealFramework(t *testing.T) {
 	holderCtx, stop := context.WithCancel(ctx)
 	held := make(chan struct{})
 	go func() { defer close(held); newTeamKeyHolder(resolver, t.Logf).run(holderCtx) }()
-	defer func() { stop(); <-held }()
+	t.Cleanup(func() { stop(); <-held })
 
 	self, err := loadStandingIdentity(resolvedHome(t, root), resolver)
 	if err != nil {
@@ -247,7 +271,6 @@ func TestAnOwnersActsRunTheRealFramework(t *testing.T) {
 			t.Fatalf("%s: answered %s %s, want %s %s", what, answer.Outcome, answer.Code, outcome, code)
 		}
 	}
-	// agents is the instances the framework's status lists, by name.
 	agents := func() map[string]bool {
 		t.Helper()
 		out, _, _, err := captureFramework(ctx, framework, w.directory, nil, "status", "--json")
@@ -291,6 +314,20 @@ func TestAnOwnersActsRunTheRealFramework(t *testing.T) {
 		signed.Invitation = service.invite(act["request_id"].(string), name)
 		return signed
 	}
+	return frameworkActs{ctx: ctx, w: w, a: a, service: service, framework: framework, ownerKey: ownerKey, harness: harness, tmux: tmux, pair: pair, presented: presented,
+		start: start, stopAgent: stopAgent, is: is, agents: agents, hostedStart: hostedStart}
+}
+
+// TestAnOwnersActsRunTheRealFramework: the acts of a machine's owner, through
+// the repository's own framework in a real organisation, on a machine really
+// added, with the team's key holder answering the seat's admission. What the
+// framework's own spawn, start, stop and status say is what the machine
+// answers.
+func TestAnOwnersActsRunTheRealFramework(t *testing.T) {
+	f := newFrameworkActs(t)
+	ctx, w, a, service, framework, ownerKey, harness, tmux := f.ctx, f.w, f.a, f.service, f.framework, f.ownerKey, f.harness, f.tmux
+	pair, presented := f.pair, f.presented
+	start, stopAgent, is, agents, hostedStart := f.start, f.stopAgent, f.is, f.agents, f.hostedStart
 	// admittedSeat is that the service admitted name's seat, once, and its
 	// home holds the team's certificate.
 	admittedSeat := func(name string) {
@@ -301,6 +338,7 @@ func TestAnOwnersActsRunTheRealFramework(t *testing.T) {
 		if _, err := os.Stat(filepath.Join(w.directory, "agents", "reviewer", "instances", name, ".aweb-standing-seat", "team-certs", "product__"+w.domain+".pem")); err != nil {
 			t.Fatalf("the seat the service admitted holds no certificate of its team: %v", err)
 		}
+		releasedClientsOpenSeat(t, w.directory, name)
 	}
 
 	// What the framework itself refuses before it makes anything.
@@ -383,6 +421,7 @@ func TestAnOwnersActsRunTheRealFramework(t *testing.T) {
 		if _, err := os.Stat(filepath.Join(w.directory, "agents", "reviewer", "instances", "rev-2", ".aweb-standing-seat", "team-certs", "product__"+w.domain+".pem")); err != nil {
 			t.Fatalf("the seat holds no certificate of its team: %v", err)
 		}
+		releasedClientsOpenSeat(t, w.directory, "rev-2")
 		if running, there := agents()["rev-2"]; !there || running {
 			t.Fatalf("the stopped agent: %v", agents())
 		}
@@ -592,4 +631,131 @@ func TestAnOwnersActsRunTheRealFramework(t *testing.T) {
 		t.Fatalf("after a start in a team whose key a service holds the framework lists %v", agents())
 	}
 	is("a stop of the agent the service admitted", stopAgent("rev-3"), awid.MachineActStopped, "")
+}
+
+// TestAStartWhoseSeatIsNotAdmittedLeavesItsNameFree: a start in a team whose
+// key a service holds, whose seat that service does not admit. The seat's
+// accept leaves the service's code for the machine, which answers refused
+// with it; the start leaves no home, and the owner's next start of that name
+// is a new one, which the service admits. A seat whose request has no final
+// answer keeps its home, and the machine says that. In a world of its own: a
+// start reads the registry some eight times, and the registry counts an
+// address's reads by the minute.
+func TestAStartWhoseSeatIsNotAdmittedLeavesItsNameFree(t *testing.T) {
+	f := newFrameworkActs(t)
+	ctx, w, a, service, agents := f.ctx, f.w, f.a, f.service, f.agents
+	home := func(name string) string {
+		return filepath.Join(w.directory, "agents", "reviewer", "instances", name)
+	}
+	// spawnOn is the framework's spawn of name on a hosted start's act, as
+	// the machine hands it, up to the session: what it printed, its exit and
+	// what the seat's accept left beside the act.
+	spawnOn := func(name string) (out []byte, exit int, left string) {
+		t.Helper()
+		signed := f.hostedStart(name)
+		act, err := awid.ReadMachineAct([]byte(awid.MachineActPrefix + signed.Act))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, fresh, err := a.acts.see(act); err != nil || !fresh {
+			t.Fatalf("see the act: %v %v", fresh, err)
+		}
+		file, err := a.acts.hand(act, signed)
+		if err != nil {
+			t.Fatal(err)
+		}
+		out, errOut, exit, err := captureFramework(ctx, f.framework, w.directory, nil, "spawn", "reviewer", "--name", name, "--harness", "claude", "--team", "product", "--no-launch", "--owner-act", file, "--json")
+		if err != nil {
+			t.Fatalf("spawn %s: %v %s", name, err, errOut)
+		}
+		code, err := os.ReadFile(seatRefusalPath(file))
+		if err != nil && !os.IsNotExist(err) {
+			t.Fatal(err)
+		}
+		return out, exit, string(code)
+	}
+	for _, refused := range []struct {
+		name string
+		hostedSeatRefusal
+	}{
+		{"rev-4", hostedSeatRefusal{http.StatusConflict, "name_taken"}},
+		{"rev-5", hostedSeatRefusal{http.StatusGone, "invitation_expired"}},
+	} {
+		name, code := refused.name, refused.code
+		admitted := service.seats()
+		service.refuses(refused.status, code)
+		if f.tmux == "" {
+			// With no tmux the machine's own start stops at its session
+			// before any hook: the framework's spawn, to the session.
+			out, exit, left := spawnOn(name)
+			if exit == 0 || !strings.Contains(string(out), `"E_REQUIRED_HOOK_FAILED"`) || left != code+"\n" {
+				t.Fatalf("a seat refused %s: exit %d, left %q, %s", code, exit, left, out)
+			}
+		} else {
+			f.is("a start whose seat is refused "+code, a.asks(ctx, f.hostedStart(name)), awid.MachineActRefused, code)
+		}
+		if _, err := os.Stat(home(name)); !os.IsNotExist(err) {
+			t.Fatalf("a seat refused %s left its home (%v)", code, err)
+		}
+		if _, there := agents()[name]; there || !reflect.DeepEqual(service.seats(), admitted) {
+			t.Fatalf("a seat refused %s: the framework lists %v and the service admitted %v", code, agents(), service.seats())
+		}
+		if handed, err := os.ReadDir(a.acts.handedDir()); err != nil || (f.tmux != "" && len(handed) != 0) {
+			t.Fatalf("a seat refused %s: the machine still holds %v (%v)", code, handed, err)
+		}
+		// The invitation the start wrote for the seat, outside its home, went
+		// with the home.
+		if written, err := os.ReadDir(filepath.Join(filepath.Dir(a.acts.home.Root), "invitations")); err != nil || len(written) != 0 {
+			t.Fatalf("a seat refused %s: the invitations written for seats are %v (%v)", code, written, err)
+		}
+
+		// The owner's next start of that name.
+		if f.tmux == "" {
+			out, exit, left := spawnOn(name)
+			if exit != 0 || left != "" {
+				t.Fatalf("the next start of %s, refused %s before: exit %d, left %q, %s", name, code, exit, left, out)
+			}
+		} else {
+			began := time.Now()
+			f.is("the next start of "+name+", refused "+code+" before", a.asks(ctx, f.hostedStart(name)), awid.MachineActStarted, "")
+			t.Logf("agent.start of a name refused %s before answered started after %s", code, time.Since(began).Round(time.Millisecond))
+		}
+		if seats := service.seats(); !reflect.DeepEqual(seats, append(admitted, name)) {
+			t.Fatalf("the next start of %s: the service admitted %v", name, seats)
+		}
+		if _, err := os.Stat(filepath.Join(home(name), ".aweb-standing-seat", "team-certs", "product__"+w.domain+".pem")); err != nil {
+			t.Fatalf("the seat the service admitted holds no certificate of its team: %v", err)
+		}
+		if running, there := agents()[name]; !there || running != (f.tmux != "") {
+			t.Fatalf("the next start of %s: the framework lists %v", name, agents())
+		}
+		if f.tmux != "" {
+			f.is("a stop of "+name, f.stopAgent(name), awid.MachineActStopped, "")
+		}
+	}
+
+	// A seat whose accept the service answered with a wait, and then, the
+	// same request sent again, with a refusal. A refusal of a later send is
+	// no word on what the first did, so the seat's record cannot say whether
+	// it was admitted: the home is kept, as the framework keeps it, and the
+	// machine says so. It never says the code: that would promise a name
+	// that is free.
+	const name = "rev-6"
+	admitted := service.seats()
+	service.refuses(http.StatusServiceUnavailable, "evidence_unavailable")
+	service.refuses(http.StatusGone, "invitation_expired")
+	if f.tmux == "" {
+		out, exit, left := spawnOn(name)
+		if exit == 0 || !strings.Contains(string(out), `"E_REQUIRED_HOOK_FAILED"`) || left != machineActSeatUnsettled+"\n" {
+			t.Fatalf("a seat refused after a wait: exit %d, left %q, %s", exit, left, out)
+		}
+	} else {
+		f.is("a start whose seat is refused after a wait", a.asks(ctx, f.hostedStart(name)), awid.MachineActFailed, machineActSeatUnsettled)
+	}
+	if _, err := os.Stat(home(name)); err != nil {
+		t.Fatalf("a seat refused after a wait: its home is not kept (%v)", err)
+	}
+	if !reflect.DeepEqual(service.seats(), admitted) {
+		t.Fatalf("a seat refused after a wait: the service admitted %v", service.seats())
+	}
 }

@@ -321,7 +321,7 @@ func (c *Client) VerifyManagedMailConversation(ctx context.Context, out *InboxRe
 	if strings.TrimSpace(conversationID) == "" {
 		return nil, errors.New("aweb: managed mail verification requires the requested conversation ID")
 	}
-	return c.normalizeMailRows(ctx, out, conversationID, true, false)
+	return c.normalizeMailRows(ctx, out, conversationID, true, true)
 }
 
 func (c *Client) prepareE2EEMail(ctx context.Context, payload *SendMessageRequest, identityTarget bool, initialConversationID string, hasRecipient bool) error {
@@ -1136,7 +1136,7 @@ func (c *Client) normalizeMailRows(ctx context.Context, out *InboxResponse, conv
 	if out == nil {
 		return out, nil
 	}
-	ctx = WithSenderRosterRead(ctx)
+	ctx = withAddressReads(WithSenderRosterRead(ctx))
 	for i := range out.Messages {
 		m := &out.Messages[i]
 		r := receivedMailMessage(m)
@@ -1148,7 +1148,7 @@ func (c *Client) normalizeMailRows(ctx context.Context, out *InboxResponse, conv
 		if err := c.verifyReceived(ctx, &r); err != nil {
 			return nil, err
 		}
-		if managed && r.isEncrypted() && !r.status.Trusted() {
+		if managed && r.form() != receivedPlaintext && !r.status.Trusted() {
 			r.subject, r.body = "", ""
 		}
 		r.applyToMail(m)
@@ -1207,6 +1207,7 @@ func (r *receivedMessage) applyToMail(m *InboxMessage) {
 	m.VerificationStatus = r.status
 	m.IsContact = r.isContact
 	m.DecryptError = r.decryptError
+	m.Encrypted, m.Signature, m.SignedPayload = r.encrypted, r.signature, r.signedPayload
 }
 
 func (c *Client) messageAuthoredByClientDID(fromDID string) bool {
