@@ -368,10 +368,19 @@ the seat's invitation to a team whose key the service holds, which the
 start's seat accepts (above). Listing consumes
 nothing: an act is listed until the service holds its answer. An answer is
 given again until the service names its `request_id` in
-`confirmed`. `ask_again_in` is whole seconds, which the machine holds between 1
-and 300. The machine's limit for one call is 75 seconds. After any answer that
-is not 2xx it keeps its answers and asks again after 1 second, doubling to 5
-minutes.
+`confirmed`. `ask_again_in` is whole seconds: after a 2xx answer the machine
+waits that long before it calls again, held between 1 and 300, except where
+it calls again at once: to give an answer it has just made, and after a
+batch confirmed in part (below). The machine's limit for one call is 75
+seconds.
+After any answer that is not 2xx, and after a call that gave none, as one a
+deploy dropped, it keeps its answers and asks again after a wait drawn at
+random, evenly, between 1 second and a bound: 5 seconds after the first
+failure, doubling with each one more, to 5 minutes. So machines whose calls
+fail in the same instant do not call back together: a thousand of them make
+their first calls over four seconds, some 250 in each, and their next over
+nine. An answer that is 2xx resets the bound, and the machine waits as
+after any 2xx answer.
 
 One call's body, the bytes of the whole JSON object as sent, is at most
 1,048,576, and it carries at most 50 answers. Both numbers bind both sides.
