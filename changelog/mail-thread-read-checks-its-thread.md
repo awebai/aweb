@@ -1,0 +1,1 @@
+- Security: the new client's read of a mail thread now checks every mail against the thread that was asked for, so a signed mail of another thread is `failed` there, not `verified`. A signed payload that names a conversation is no longer `verified` when no conversation is asked. A mail whose signature names no thread keeps `verified_legacy`.

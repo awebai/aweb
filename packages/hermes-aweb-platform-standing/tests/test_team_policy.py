@@ -92,8 +92,13 @@ class TeamPolicyTests(HermesTestCase):
         )
         env.start()
         self.addCleanup(env.stop)
+        # Hermes writes gateway_state.json in its home on a thread of its own,
+        # which no test waits for: a disconnect at the end of a test would
+        # still write there while the home is removed. No test reads it.
+        status = patch("gateway.status.publish_runtime_status")
+        status.start()
+        self.addCleanup(status.stop)
         self.adapter = MemoryTransport()
-        self.adapter._write_runtime_status_safe = lambda *a, **k: None
         self.addAsyncCleanup(self.adapter.disconnect)
 
     async def deliver(self, kind, membership, message_id="input"):
@@ -214,7 +219,6 @@ class TeamPolicyTests(HermesTestCase):
         ):
             with self.subTest(settings=settings), patch.dict(os.environ, settings):
                 adapter = MemoryTransport()
-                adapter._write_runtime_status_safe = lambda *a, **k: None
                 try:
                     self.assertFalse(await adapter.connect())
                     self.assertEqual(adapter.fatal_error_code, "team_policy_conflict")
@@ -260,7 +264,6 @@ class TeamPolicyTests(HermesTestCase):
         for response in ({}, {"selected_team": ""}, {"selected_team": None}):
             with self.subTest(response=response):
                 adapter = MemoryTransport()
-                adapter._write_runtime_status_safe = lambda *a, **k: None
                 original = adapter._run_client_json
 
                 async def missing(*args, response=response, original=original):
@@ -453,7 +456,6 @@ class TeamPolicyTests(HermesTestCase):
                     _profile_runtime_scope(secondary),
                 ):
                     scoped_adapter = MemoryTransport()
-                    scoped_adapter._write_runtime_status_safe = lambda *a, **k: None
                     self.addAsyncCleanup(scoped_adapter.disconnect)
                     self.assertTrue(
                         scoped_adapter._allow_team,

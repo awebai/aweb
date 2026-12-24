@@ -28,6 +28,18 @@ from authenticator import Passkey
 from pending import expire_pending
 
 
+@pytest.mark.asyncio
+async def test_native_holder_registry_opens_one_small_pool(native_holder):
+    db = native_holder.app.state.db.get_manager()
+    stats = await db.get_pool_stats()
+    clients = await db.fetch_value(
+        "SELECT count(*) FROM pg_stat_activity "
+        "WHERE datname = current_database() AND backend_type = 'client backend'"
+    )
+    assert clients == stats["size"]
+    assert (stats["min_size"], stats["max_size"]) == (2, 5)
+
+
 def signature(seed, payload):
     return base64.b64decode(sign_message(seed, payload) + "==", validate=True)
 

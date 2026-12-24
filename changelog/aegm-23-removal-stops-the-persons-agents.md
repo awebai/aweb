@@ -1,1 +1,0 @@
-- Removing a person from an own-domain team (`aweb id team remove-member`) now also revokes the members that answer to them, lists the local members the registry cannot attribute and says the removal is partial, and refuses while the person still owns a permanent agent of the team (aweb-aegm.23).

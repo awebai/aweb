@@ -254,6 +254,58 @@ namespaces under the operator's base domain, and those children may reuse the
 parent controller key. This custody does not extend to a customer-controlled
 BYOT namespace/team or make the aweb server key authority.
 
+#### A person whose key a service holds
+
+A person whose signing key a service holds takes part as any other person
+(Juan, 24 December 2026). The service is that key's holder, so it may do for
+the person whatever the person's own client does: connect them to a team's
+server, send and read their mail and act on their threads, accept and issue
+invitations, create a team, apply the organisation's definition, add and
+re-parent their machines and agents, call installed apps, keep their contacts
+and inbound mode, revoke their own ID, and ask for a key replacement. Chat has
+no person form in any custody.
+
+Every such signature is bound the same way:
+
+- **The person's own act.** It follows one act by that person in a live
+  signed-in session of their own account. Reads are served only within that
+  session and stop when it ends. No other account, administrator, support tool
+  or job can cause a signature or a read.
+- **One act per confirmation.** One confirmation authorises one act; a set act
+  counts as one.
+- **Custody builds the payload.** The service signs only payloads it builds
+  from the recorded act, naming that person as the signer. It never signs
+  bytes, digests or payloads a caller supplies.
+- **Disclosed.** The person's address records `identity_custody:
+  hosted_custodial` ([AWID](awid-sot.md#addresses)), so their mail is shown as
+  `verified_custodial`, never as plain `verified`. The service therefore signs
+  no message for a person who has no registered address, inside their own
+  team included. A call to an installed app is a plain team request
+  signed with the person's key, as any person's; an app that needs to know who
+  holds the key reads `identity_custody` from the address the certificate
+  names. The person's encryption-key assertion says `custody:
+  "hosted_custodial"` ([E2E](e2e-messaging-contract.md#mail-with-a-person)).
+
+What a custodian does not do:
+
+- **No independent comparison.** It does not approve an issuance under the
+  independent-comparison policy, and does not sign a human-role designation
+  whose owner is not the holder. A comparison the same party shows and signs
+  proves nothing. A held person issues by verified email only.
+- **No release of the key.** The key is never exported. A held person who
+  wants to hold their own key asks for a replacement with a key they generate
+  ([Human key lifecycle](id-certificates.md#human-key-lifecycle-and-two-machines)).
+  A replacement is a new `did:aw`; the controller reassigns their address to
+  it with `identity_custody: self` (`address_reassign`,
+  [AWID](awid-sot.md#addresses)).
+- **No standing in for a receipt.** Where the organisation requires a receipt
+  the held key cannot give, such as a hardware approval, the act is signable
+  and still waits for that receipt.
+
+An `aweb.owner-act/1` is not one of these signatures: it is signed with the
+team's controller key on the owner's act, under
+[owner-act.md](owner-act.md).
+
 ---
 
 ## Recovery and Replacement Paths

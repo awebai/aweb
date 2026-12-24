@@ -1,6 +1,7 @@
 package main
 
 import (
+	"slices"
 	"strings"
 	"testing"
 
@@ -68,6 +69,117 @@ func TestRowParentLineFollowsTheField(t *testing.T) {
 		value, isLine := rowParentLine(c.mail)
 		if value != c.value || isLine != c.isLine {
 			t.Errorf("%s: %q %v, want %q %v", c.name, value, isLine, c.value, c.isLine)
+		}
+	}
+}
+
+// typedMailOf is plainMailOf with the signed field thread_line beside its body.
+func typedMailOf(id string, from, to threadIdentity, line awid.ThreadLine, body string) awid.InboxMessage {
+	mail := plainMailOf(id, from, to, body)
+	mail.SignedPayload = awid.CanonicalJSON(&awid.MessageEnvelope{
+		FromDID: from.did, FromStableID: from.stableID, ToDID: to.did, ToStableID: to.stableID,
+		Type: "mail", MessageID: id, ConversationID: "thread", Body: body, ThreadLine: &line,
+	})
+	return mail
+}
+
+// Every fold and count goes by typedThreadLine's rule. A body that is a line
+// is one with no field, as an older client sends it, and with the field that
+// says the same. With a field that says something else the mail is ordinary
+// mail to each of them: it changes nothing of the thread, and it is unread
+// mail.
+func TestEachFoldFollowsTheSignedField(t *testing.T) {
+	person, agent, _, binding := stateWorld()
+	question := plainMailOf("m0", person, agent, "Can you fix the count?")
+	list := plainMailOf("m1", agent, person, "points: One to go\n<items boxes>\n<item>One</item>\n</items>")
+	dropped := plainMailOf("m1", agent, person, "dropped: Another fix.")
+	matter := func(rows []awid.InboxMessage) threadMatter {
+		return matterOf("thread", rows, person.stableID, binding, agent)
+	}
+	contradiction := awid.ThreadLine{Key: awid.LineTitle, Value: awid.LineValue("Something else")}
+	for _, c := range []struct {
+		name, body string
+		from       threadIdentity
+		before     awid.InboxMessage
+		reads      func(rows []awid.InboxMessage) bool
+	}{
+		{"state", "state: waiting for the review", agent, question, func(rows []awid.InboxMessage) bool {
+			return foldState(rows, binding, person.stableID, person).State != nil
+		}},
+		{"dropped", "dropped: Another fix.", agent, question, func(rows []awid.InboxMessage) bool {
+			state := threadStateOfForPerson("thread", rows, binding, person.stableID)
+			foldThreadDropped("thread", rows, person.stableID, person, &state)
+			return state.Dropped != nil
+		}},
+		{"dropped, for a resolve", "dropped: Another fix.", agent, question, func(rows []awid.InboxMessage) bool { return matter(rows).escaped }},
+		{"moved, for a resolve", "moved: " + testParentUUID1, agent, question, func(rows []awid.InboxMessage) bool { return matter(rows).escaped }},
+		{"task, for a resolve", "task: fix-the-count", agent, question, func(rows []awid.InboxMessage) bool { return matter(rows).hasTask() }},
+		{"points, for a resolve", "points: None to go\n<items boxes>\n<item done>One</item>\n</items>", agent, list, func(rows []awid.InboxMessage) bool {
+			return len(matter(rows).openPoints()) == 0
+		}},
+		// The person's rename is no message after the agent's escape.
+		{"the person's rename, for a resolve", "title: A better title", person, dropped, func(rows []awid.InboxMessage) bool { return matter(rows).escaped }},
+		{"the person's rename, for a count", "title: A better title", person, question, func(rows []awid.InboxMessage) bool {
+			return threadLines(person.stableID, binding, agent)(rows[len(rows)-1])
+		}},
+		{"an agent's line, for a count", "thinking: Let me look.", agent, question, func(rows []awid.InboxMessage) bool {
+			return threadLines(person.stableID, binding, person)(rows[len(rows)-1])
+		}},
+		{"a row, before its check", "thinking: Let me look.", agent, question, func(rows []awid.InboxMessage) bool {
+			return lineClass(rows[len(rows)-1], person.stableID) != shown
+		}},
+		{"parent", "parent: " + testParentUUID1, agent, question, func(rows []awid.InboxMessage) bool {
+			_, isLine := rowParentLine(rows[len(rows)-1])
+			return isLine
+		}},
+	} {
+		to := person
+		if c.from == person {
+			to = agent
+		}
+		line, ok := awid.ThreadLineOfBody(c.body)
+		if !ok {
+			t.Fatalf("%s: %q is no line", c.name, c.body)
+		}
+		for _, mail := range []struct {
+			name string
+			row  awid.InboxMessage
+			want bool
+		}{
+			{"no field", plainMailOf("m2", c.from, to, c.body), true},
+			{"the field agrees", typedMailOf("m2", c.from, to, line, c.body), true},
+			{"the field says something else", typedMailOf("m2", c.from, to, contradiction, c.body), false},
+		} {
+			if got := c.reads(slices.Clone([]awid.InboxMessage{c.before, mail.row})); got != mail.want {
+				t.Errorf("%s, %s: read as a line %v; want %v", c.name, mail.name, got, mail.want)
+			}
+		}
+	}
+}
+
+// What a waiting state waits on is the field's to say, when the mail has the
+// field: a second line of the body that the field does not state is text.
+func TestAWaitingStateWaitsOnWhatItsFieldSays(t *testing.T) {
+	person, agent, _, binding := stateWorld()
+	body := "state: waiting for the review\non: task:fix-the-count"
+	line, ok := awid.ThreadLineOfBody(body)
+	if !ok || line.On != "task:fix-the-count" {
+		t.Fatalf("the line of %q: %+v", body, line)
+	}
+	without := line
+	without.On = ""
+	for _, c := range []struct {
+		name string
+		mail awid.InboxMessage
+		on   bool
+	}{
+		{"no field", plainMailOf("m1", agent, person, body), true},
+		{"the field says it", typedMailOf("m1", agent, person, line, body), true},
+		{"the field does not say it", typedMailOf("m1", agent, person, without, body), false},
+	} {
+		state := foldState([]awid.InboxMessage{plainMailOf("m0", person, agent, "Can you fix the count?"), c.mail}, binding, person.stableID, person).State
+		if state == nil || state.Word != "waiting" || (state.On != nil) != c.on {
+			t.Errorf("%s: %+v; want waiting, on something %v", c.name, state, c.on)
 		}
 	}
 }
