@@ -239,6 +239,9 @@ const ID_NOT_CHOSEN = /a message ID is chosen only for a plain mail this identit
  *  next. After it the bridge takes this Claude for one that never echoes. The wait is long, because a
  *  wrong answer goes to a reader, and a Claude that never echoes waits only one time. */
 export const ECHO_WAIT_MS = 30_000;
+/** How many messages whose turn was told with no echo the bridge remembers: a late echo can be of any
+ *  of them, and a Claude that never echoes adds one for each message. */
+const REMEMBERED_GUESSES = 100;
 const STOP_GRACE_MS = 5_000;
 /** How long the start waits for `aweb who` before it gives Claude anything, so that a message of
  *  the person that waited across a stop goes first. */
@@ -809,8 +812,9 @@ export function runBridge({ argv, env, cwd, io, spawnChild = spawn, now = Date.n
     // the start stopped waiting for it (learnPerson).
     // `echoes`: this Claude echoed a message it took; `noEcho`: it ran a turn after a message and no
     // echo came, so each turn after a message is that message's until an echo comes (withNoEcho).
-    // `guessed`: the last message whose turn was told so, with no echo.
-    let current = null, messages = 0, claudeTurn = false, humanId = "", asked = false, echoes = false, noEcho = false, guessed = null;
+    // `guessed`: the messages whose turn was told so, with no echo, from uuid to label.
+    let current = null, messages = 0, claudeTurn = false, humanId = "", asked = false, echoes = false, noEcho = false;
+    const guessed = new Map();
 
     // ---- Claude, warm ----
     const claude = spawnChild(claudePath, ["-p", "--input-format", "stream-json", "--output-format", "stream-json", "--include-partial-messages", "--verbose", "--replay-user-messages", ...launch.args, ...settingsOptions],
@@ -1487,7 +1491,8 @@ export function runBridge({ argv, env, cwd, io, spawnChild = spawn, now = Date.n
       if (current !== turn || turn.taken || ended || stopping) return;
       if (!noEcho) say(`Claude did not echo the message (${turn.label}): this Claude does not say when it takes a message (--replay-user-messages), so each turn that runs after a message is taken as that message's turn, as before; a turn that Claude starts by itself at that moment answers the message`);
       noEcho = true;
-      guessed = { uuid: turn.uuid, label: turn.label };
+      guessed.set(turn.uuid, turn.label);
+      if (guessed.size > REMEMBERED_GUESSES) guessed.delete(guessed.keys().next().value);
       took(turn);
       for (const line of turn.noEcho.lines) turnLine(turn, line);
       finishTurn(turn.noEcho.result);
@@ -1536,10 +1541,10 @@ export function runBridge({ argv, env, cwd, io, spawnChild = spawn, now = Date.n
       }
       if (message.type === "user" && message.isReplay === true) {
         if (current && !current.taken && message.uuid === current.uuid) { echoes = true; took(current); }
-        else if (!echoes && guessed && message.uuid === guessed.uuid) {
+        else if (!echoes && guessed.has(message.uuid)) {
           // It was a turn of Claude's own that the bridge took for the message's: this one is.
           echoes = true;
-          say(`Claude echoed the message late (${guessed.label}): the reply to it was the text of a turn of Claude's own, and what Claude writes now reaches nobody; from now on only a turn with an echo is a message's`);
+          say(`Claude echoed the message late (${guessed.get(message.uuid)}): the reply to it was the text of a turn of Claude's own, and what Claude writes now reaches nobody; from now on only a turn with an echo is a message's`);
         }
         return;
       }

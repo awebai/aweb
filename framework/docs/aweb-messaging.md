@@ -699,12 +699,13 @@ Its limits:
   did not echo the message"), and from then on takes each turn after a message
   as that message's turn, with no wait. So no mail waits for an echo that
   never comes. The cost with such a Claude: a turn that it starts by itself at
-  that moment answers the message, and a reply shows only when its turn has
-  ended, with no drafts before. An echo that comes later still ends this
-  ("Claude echoed the message late"): the message it names got the wrong text,
-  and each later message gets its own answer. A Claude that echoes echoes every
-  message that it takes, so for it a turn with no echo is always one of its
-  own.
+  that moment answers the message; a reply shows only when its turn has ended,
+  with no drafts before; and a stop in the middle of a turn gives the message
+  again at the next start, so the work is done two times. An echo that comes
+  later still ends this ("Claude echoed the message late"): the messages
+  answered by then can have the wrong text, and each message after them gets
+  its own answer. A Claude that echoes echoes every message that it takes, so
+  for it a turn with no echo is always one of its own.
 - **A message that waits is never lost when the bridge stops.** The seat's
   channel counts a mail or a chat message as handed over the moment the
   bridge has it, and does not present it again for 24 h; the service keeps it

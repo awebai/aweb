@@ -1654,6 +1654,18 @@ test("a first echo that comes after the bridge stopped waiting for it: each late
   assert.match(r.shown, /Claude echoed the message late/);
 });
 
+test("a late first echo is known also when the bridge guessed for a second mail before it", async (t) => {
+  // A second turn of Claude's own ends after the bridge decided, and before Claude takes the first mail.
+  const again = [{ ran: "reply", times: 1 }, { line: INIT }, START, text(0, "Another own turn."), { line: RESULT }, { ran: "reply", times: 2 }];
+  const FOURTH = "77777777-7777-4777-8777-777777777777";
+  const r = await bridge(t, { own: { ...OWN_FIRST, after: again }, echoWaitMs: 1,
+    awakenings: [mail({ message_id: FIRST }, "First?"), mail({ message_id: SECOND }, "Second?"), mail({ message_id: THIRD }, "Third?"), mail({ message_id: FOURTH }, "Fourth?")],
+    turns: [[START, text(0, "One.")], [START, text(0, "Two.")], [START, text(0, "Three.")], [START, text(0, "Four.")]] });
+  assert.equal(r.status, 0, r.shown);
+  assert.deepEqual(replies(r).slice(2), [[THIRD, "Three.\n"], [FOURTH, "Four.\n"]], r.shown);
+  assert.equal(r.shown.match(/Claude echoed the message late/g)?.length, 1, r.shown);
+});
+
 test("a bridge that stops gives Claude nothing more: a mail that waits stays in the home", async (t) => {
   // The stop comes while Claude answers the first mail; Claude ends that turn before it ends.
   const r = await bridge(t, { awakenings: [mail({ message_id: FIRST }, "First?"), mail({ message_id: SECOND }, "Second?")], turns: [[START, { waitsFor: SECOND }, text(0, "One. "), { term: true }, text(0, "Done.")], [START, text(0, "Two.")]], files: ["linger-on-term"], stopWhen: /One\. /, stopAfterMs: 20_000 });
