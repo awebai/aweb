@@ -2115,9 +2115,9 @@ thread list, and one alone was up to date in 84 ms. One that starts with no
 cursor also reads each thread, about two requests for each: give the last cursor
 where there is one, above all when many people reconnect at once.
 
-A `state` value grows with the number of senders the person has had mail from,
-by about 450 bytes for each. A request's line is at most 12 MiB, and a pin store
-8 MiB, some 18,000 senders.
+A `state` value grows with the number of senders the person has had mail from:
+343 KB with 1000 of them. A request's line is at most 12 MiB, and a pin store
+8 MiB.
 
 A request that fails is one line, `{"type":"error","code":CODE,"message":…}`, and
 the connection closes: `bad_request`, `bad_seat`, `readers_full`, or the client's own code, with
