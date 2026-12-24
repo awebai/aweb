@@ -12,6 +12,7 @@ import (
 	"github.com/awebai/aw/aweb/awid"
 	"github.com/awebai/aw/aweb/internal/appmanifest"
 	"github.com/awebai/aw/aweb/internal/atomicfile"
+	"github.com/awebai/aw/aweb/internal/grantapps"
 	"github.com/awebai/aw/aweb/internal/pathpreflight"
 	"github.com/awebai/aw/aweb/internal/standinghome"
 	"github.com/spf13/cobra"
@@ -106,7 +107,7 @@ func fetchIdentityApp(cmd *cobra.Command, origin string) (*fetchedIdentityApp, e
 		return nil, manifestError(err)
 	}
 	manifest := resolved.Manifest
-	claimed, err := canonicalAppOrigin(manifest.App.Origin)
+	claimed, err := grantapps.CanonicalOrigin(manifest.App.Origin)
 	if err != nil || claimed != origin {
 		return nil, refuse("origin_verification_required", "origin_verification_required: manifest fetched from %s claims origin %s; install from the app's served origin", variant.URL, manifest.App.Origin)
 	}

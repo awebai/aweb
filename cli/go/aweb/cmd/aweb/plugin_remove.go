@@ -85,7 +85,8 @@ func runPluginRemove(cmd *cobra.Command, name string) error {
 }
 
 // formatPluginRemove is aw's (cli/go/cmd/aw/plugin.go:503-512) for the two
-// outcomes a resident's remove has.
+// outcomes a resident's remove has there, and says first when an identity
+// install was removed whole.
 func formatPluginRemove(v any) string {
 	out := v.(pluginRemoveOutput)
 	if out.IdentityInstallRemoved != nil {
