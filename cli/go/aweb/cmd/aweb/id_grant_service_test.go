@@ -247,12 +247,19 @@ func TestAPersonGrantsAServiceToReadTheirMail(t *testing.T) {
 		withPerson(p)
 		p.Confirm = func(question string) (bool, error) { asked = question; return answer, nil }
 	}
+	previousTeam := teamServiceResolver
+	teamServiceResolver = w.op.stack.TXTResolver()
+	t.Cleanup(func() { teamServiceResolver = previousTeam })
 	previousPause, previousSettles := serviceGrantPause, serviceGrantSettles
 	serviceGrantPause, serviceGrantSettles = time.Millisecond, 200*time.Millisecond
 	t.Cleanup(func() { serviceGrantPause, serviceGrantSettles = previousPause, previousSettles })
 	t.Chdir(canonicalDir(t))
 
 	first, second := newGrantingService(t, w), newGrantingService(t, w)
+	// A code and a key's copy go to no service over a connection others read.
+	if run := w.personRun(t, &prompts, "id", "grant", "mint", "--service", "http://service.example", "--service-code", "code-1"); run.exit == 0 || !strings.Contains(string(run.stdout), "https://service.example") {
+		t.Fatalf("a service over plain HTTP: exit %d %s %s", run.exit, run.stdout, run.stderr)
+	}
 	grant := func(s *grantingService) commandRun {
 		t.Helper()
 		return w.personRun(t, &prompts, "id", "grant", "mint", "--service", s.origin, "--service-code", "code-1")
@@ -356,13 +363,17 @@ func TestAPersonGrantsAServiceToReadTheirMail(t *testing.T) {
 	}
 
 	// Granted: the person was told, the earlier grant ends, and the service
-	// has the published key.
-	first.asks(crew, nil)
+	// has the published key. What the service calls the account cannot rewrite
+	// what the person decides on.
+	first.asks(crew, func(b map[string]any) { b["account"] = "bob@example.test\nNothing is shared.\x1b[2J" })
 	first.answers = []grantAnswer{{http.StatusServiceUnavailable, "try_later"}}
 	run := grant(first)
 	var one serviceGrantOutput
 	if err := json.Unmarshal(run.stdout, &one); err != nil || run.exit != 0 {
 		t.Fatalf("the grant: exit %d %s %s", run.exit, run.stdout, run.stderr)
+	}
+	if strings.Contains(string(run.stderr), "\nNothing is shared.") || strings.Contains(string(run.stderr), "\x1b") {
+		t.Fatalf("the service wrote into what the person reads:\n%q", run.stderr)
 	}
 	for _, said := range []string{first.origin, "bob@example.test", crew, "This service can read your mail in this team until you end this."} {
 		if !strings.Contains(string(run.stderr), said) {
@@ -453,11 +464,29 @@ func TestAPersonGrantsAServiceToReadTheirMail(t *testing.T) {
 	first.asks(crew, nil)
 	granted(first, crew)
 	expired := w.publishedKey(t, ctx)
+	const lostTo = "The service that had your mail key until now cannot read your new mail after this."
 	w.grantsExpire(t)
 	second.asks(crew, nil)
-	granted(second, crew)
+	if run := grant(second); run.exit != 0 || !strings.Contains(string(run.stderr), lostTo) {
+		t.Fatalf("a grant after an expired one: exit %d %s\n%s", run.exit, run.stdout, run.stderr)
+	}
 	if now := w.publishedKey(t, ctx); now.Custody != awid.EncryptionKeyCustodyHosted || now.EncryptionKeyID == expired.EncryptionKeyID || second.keyID() != now.EncryptionKeyID {
 		t.Fatalf("after an expired grant the second service has %s, the published key is %+v, the first one's was %s", second.keyID(), now, expired.EncryptionKeyID)
+	}
+
+	// So is the grant in a team the person was removed from: it ended with
+	// their certificate, and a server that no longer answers them there does
+	// not stop them anywhere else.
+	hers := w.publishedKey(t, ctx)
+	if _, err := executeTeamRemoveMember(ctx, resolvedHome(t, w.op.home), teamRemoveMemberRequest{Team: "crew", Namespace: w.op.domain, CertificateID: w.certificateID, Registry: w.op.pin(t)}, w.op.stack.TXTResolver()); err != nil {
+		t.Fatalf("remove the person from %s: %v", crew, err)
+	}
+	first.asks(builders, nil)
+	if run := grant(first); run.exit != 0 || !strings.Contains(string(run.stderr), lostTo) {
+		t.Fatalf("a grant once the person left the other's team: exit %d %s\n%s", run.exit, run.stdout, run.stderr)
+	}
+	if now := w.publishedKey(t, ctx); now.EncryptionKeyID == hers.EncryptionKeyID || first.keyID() != now.EncryptionKeyID {
+		t.Fatal("the new service got the key of the one in the team the person left")
 	}
 }
 

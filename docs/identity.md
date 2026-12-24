@@ -1051,7 +1051,11 @@ makes at granting: an encryption key shared with the service.
   command that ends each grant. When the published key says `custody:
   "hosted_custodial"` and the client cannot tell which service has it, or
   whether its grants have ended, it refuses too and says what it could not
-  read. Once every grant to the first service has ended, the new service gets a
+  read. The registry lists no person's teams, so a grant in a team this computer
+  does not know cannot be seen. When the key is shared and the client sees no
+  standing grant, it says before it asks that the service that had the key
+  cannot read new mail after this. A team the person was removed from has no
+  standing grant: it ended with their certificate. Once every grant to the first service has ended, the new service gets a
   new key, never the first one's.
 - **What the client then does,** in this order, each signed with the person's
   key:
@@ -1066,6 +1070,58 @@ makes at granting: an encryption key shared with the service.
      service a copy wrapped to the service's X25519 key. The person's earlier
      key is archived, as in any rotation.
   3. Revokes any earlier grant it holds for the same service origin and team.
+
+**The exchange with the service**
+
+The client makes two calls to the service's origin, over HTTPS (HTTP on
+loopback only) and following no redirect. Each is a POST of one JSON object,
+signed as an identity-only request
+([team-auth-envelope-v2.md](team-auth-envelope-v2.md)) by the person's current
+key: `aud` is the origin, `path` the whole path below, `did_aw` the person's,
+and `X-AWID-ID-Chain` carries their chain. Any service that serves these two
+can be granted; the client knows nothing else of it.
+
+`POST /api/v1/person/grant-codes/read` with `{"code"}` answers 200 with what
+the code binds. It does not use the code up, since the person has not confirmed.
+
+| Field | Meaning |
+| --- | --- |
+| `connection_id` | the service's own ID for this grant; the client does not use it |
+| `origin` | the service's origin, equal to the one the person gave |
+| `account` | the account's sign-in address, shown to the person |
+| `did_aw` | the ID the account is linked to, equal to the person's |
+| `team_id` | the team the service will read in, `name:domain` |
+| `scopes` | exactly `mail.read`, `events.read` and `contacts.read`, in any order |
+| `session_public_key` | the grant's session key, a `did:key` |
+| `wrap_public_key` | the service's X25519 public key, 32 bytes in standard base64 without padding |
+| `expires_at` | when the code runs out, RFC 3339 |
+
+`POST /api/v1/person/grant-codes/complete` with `{"code", "grant_id",
+"encryption_key_copy"}` answers 200 `{"state": "active"}` and uses the code up.
+`grant_id` is the grant the person has just minted at the team's server, and
+`encryption_key_copy` is the object of
+[the key a person shares with a service](e2e-messaging-contract.md#the-key-a-person-shares-with-a-service),
+as it is. The service reads the grant at the team's server before it accepts:
+its subject, session key, scopes and expiry are those the code asked for. The
+same body sent again after it was accepted answers the same, also after the
+code's own time has run out, unless the person has discarded the connection.
+
+A refusal is `{"code"}` with its status:
+
+| Status and code | Meaning |
+| --- | --- |
+| 404 `code_unknown` | no such code: also one that was used, replaced or ran out |
+| 403 `wrong_identity` | the signer is not the ID the account is linked to |
+| 409 `grant_differs` | the grant at the server is not the one the code asked for, or another body completed this code |
+| 422 `key_copy_refused` | the copy fails a check of its contract |
+| 422, any other code | the body is malformed |
+
+These are final. After one from `complete` the client revokes the grant it
+minted and, unless another grant of the same service uses the shared key,
+takes the key back. Every other answer, and none, means ask again: the service
+may have accepted. The client sends the same bytes again for up to a minute,
+then changes nothing more, says that it does not know, and gives the person the
+command that ends the grant.
 
 **While the grant stands**
 

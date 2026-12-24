@@ -22,6 +22,7 @@ import (
 	aweb "github.com/awebai/aw/aweb"
 	"github.com/awebai/aw/aweb/awconfig"
 	"github.com/awebai/aw/aweb/awid"
+	"github.com/awebai/aw/aweb/internal/termtext"
 	"github.com/spf13/cobra"
 )
 
@@ -31,8 +32,12 @@ var serviceGrantScopes = []string{"contacts.read", "events.read", "mail.read"}
 // serviceGrantMaxTTL is the longest a service's grant lasts, and the default.
 const serviceGrantMaxTTL = 720 * time.Hour
 
-// personGrantCodes is the service's route for a grant's one-time code.
-const personGrantCodes = "/api/v1/person/grant-codes"
+// The two calls to the service (docs/identity.md, "The exchange with the
+// service").
+const (
+	readGrantCode     = "/api/v1/person/grant-codes/read"
+	completeGrantCode = "/api/v1/person/grant-codes/complete"
+)
 
 // The delivery of the shared key is asked again while the service has not
 // answered, for serviceGrantSettles in all, serviceGrantPause apart.
@@ -95,10 +100,10 @@ var serviceGrantSays = map[string]string{
 	"key_copy_refused": "%s could not open the key it was sent, so nothing was shared.",
 }
 
-// askGrantCode sends body to the code's route action at origin, signed as the
-// person of request, and decodes the answer into out.
-func askGrantCode(ctx context.Context, request *personRequest, origin, action string, body []byte, out any) error {
-	target, err := url.Parse(origin + personGrantCodes + "/" + action)
+// askGrantCode sends body to path at origin, signed as the person of request,
+// and decodes the answer into out.
+func askGrantCode(ctx context.Context, request *personRequest, origin, path string, body []byte, out any) error {
+	target, err := url.Parse(origin + path)
 	if err != nil {
 		return err
 	}
@@ -124,7 +129,7 @@ func askGrantCode(ctx context.Context, request *personRequest, origin, action st
 	if code == "" {
 		code = "service_failed"
 	}
-	return &grantCodeRefusal{refusal: refuse(code, "%s refused this (HTTP %d, %s).", origin, status, code), final: status == http.StatusUnprocessableEntity}
+	return &grantCodeRefusal{refusal: refuse(termtext.Line(code), "%s refused this (HTTP %d, %s).", origin, status, termtext.Line(code)), final: status == http.StatusUnprocessableEntity}
 }
 
 // check refuses a code that is not for this person, this service and only
@@ -134,7 +139,7 @@ func (c *serviceGrantCode) check(origin, personID string) error {
 		return refuse("grant_code_refused", "Nothing was granted: "+format, args...)
 	}
 	if at, err := awid.CanonicalRegistryServerOrigin(c.Origin); err != nil || at != origin {
-		return differs("%s says its code is for %s.", origin, c.Origin)
+		return differs("%s says its code is for %s.", origin, termtext.Line(c.Origin))
 	}
 	if c.DIDAW != personID {
 		return refuse("wrong_identity", serviceGrantSays["wrong_identity"], origin)
@@ -142,7 +147,7 @@ func (c *serviceGrantCode) check(origin, personID string) error {
 	scopes := slices.Clone(c.Scopes)
 	slices.Sort(scopes)
 	if !slices.Equal(scopes, serviceGrantScopes) {
-		return differs("%s asks for %s, and a service is granted only %s.", origin, strings.Join(c.Scopes, ", "), strings.Join(serviceGrantScopes, ", "))
+		return differs("%s asks for %s, and a service is granted only %s.", origin, termtext.Line(strings.Join(c.Scopes, ", ")), strings.Join(serviceGrantScopes, ", "))
 	}
 	if _, err := awid.ExtractPublicKey(c.SessionKey); err != nil {
 		return differs("the key %s sent cannot be read.", origin)
@@ -177,8 +182,11 @@ func serviceOf(grant aweb.IdentityGrantView) string {
 // standingServiceGrants are the person's grants to services that are neither
 // revoked nor expired, read at the server of each of their teams: the shared
 // key is the person's and a grant is one team's, and the grant may have been
-// made on another of their computers. unread are the teams that could not be
-// asked, each with why.
+// made on another of their computers. A team that they are no longer in counts
+// as read, with none standing: a grant ends with the certificate it was issued
+// under. Their registry says so, before a server has learned it and after it
+// answers them no more. unread are the teams that could not be asked, each
+// with why.
 func standingServiceGrants(ctx context.Context, selected *humanParent, sign awid.InteractiveSigner) (standing []heldGrant, unread []string, err error) {
 	state, err := awconfig.LoadTeamStateFromIdentityHome(selected.dir)
 	if errors.Is(err, os.ErrNotExist) {
@@ -189,13 +197,18 @@ func standingServiceGrants(ctx context.Context, selected *humanParent, sign awid
 	}
 	now := time.Now()
 	for _, kept := range state.Memberships {
+		membership, err := readPersonMembership(selected, kept.TeamID)
+		if err != nil {
+			unread = append(unread, fmt.Sprintf("%s (%v)", kept.TeamID, err))
+			continue
+		}
+		if err := checkMembershipActive(ctx, teamServiceResolver, teamInvitation{TeamID: membership.teamID, RegistryURL: membership.pin, CertificateID: membership.cert.CertificateID}, membership.domain, membership.team); failedWith(err, "membership_not_active") {
+			continue
+		}
 		grants, err := func() ([]aweb.IdentityGrantView, error) {
-			membership, err := readPersonMembership(selected, kept.TeamID)
-			if err != nil {
-				return nil, err
-			}
 			if membership.awebURL == "" {
-				return nil, errors.New("this computer is not connected to it")
+				return nil, fmt.Errorf("this computer is not connected to it; connect it with `%s`",
+					shellCommand("aweb", "team", "connect", "--team", kept.TeamID, "--human", selected.record.StableID, "--human-domain", selected.record.Domain))
 			}
 			client, err := personMailClient(selected, membership, sign)
 			if err != nil {
@@ -222,6 +235,12 @@ func standingServiceGrants(ctx context.Context, selected *humanParent, sign awid
 		}
 	}
 	return standing, unread, nil
+}
+
+// failedWith reports whether err is a refusal of code.
+func failedWith(err error, code string) bool {
+	var refused *refusal
+	return errors.As(err, &refused) && refused.code == code
 }
 
 // oneServiceAtATime refuses a grant to origin while another service has the
@@ -262,7 +281,7 @@ func mintServiceGrant(ctx context.Context, p *personSelection, origin, code, ope
 	if err != nil {
 		return none, err
 	}
-	err = askGrantCode(ctx, request, origin, "read", asked, &bound)
+	err = askGrantCode(ctx, request, origin, readGrantCode, asked, &bound)
 	personID := request.selected.record.StableID
 	request.close()
 	if err != nil {
@@ -301,7 +320,11 @@ func mintServiceGrant(ctx context.Context, p *personSelection, origin, code, ope
 	}
 
 	until := time.Now().Add(ttl)
-	fmt.Fprintf(p.Show, "%s, for the account %s, asks to read your mail in %s, until %s.\nThis service can read your mail in this team until you end this.\n", origin, bound.Account, bound.TeamID, until.Local().Format("2 January 2006"))
+	fmt.Fprintf(p.Show, "%s, for the account %s, asks to read your mail in %s, until %s.\nThis service can read your mail in this team until you end this.\n", origin, termtext.Line(bound.Account), bound.TeamID, until.Local().Format("2 January 2006"))
+	if held && len(standing) == 0 {
+		// Its grants are over, or in a team this computer does not know.
+		fmt.Fprintln(p.Show, "The service that had your mail key until now cannot read your new mail after this.")
+	}
 	if yes, err := p.Confirm("Allow it? [y/N] "); err != nil {
 		return none, err
 	} else if !yes {
@@ -362,7 +385,7 @@ func deliverSharedKey(ctx context.Context, request *personRequest, origin string
 		var answer struct {
 			State string `json:"state"`
 		}
-		err := askGrantCode(ctx, request, origin, "complete", body, &answer)
+		err := askGrantCode(ctx, request, origin, completeGrantCode, body, &answer)
 		if err == nil && answer.State != "active" {
 			err = refuse("grant_answer_invalid", "%s answered the state %q", origin, answer.State)
 		}
@@ -411,6 +434,11 @@ func mintForService(cmd *cobra.Command, human, humanDomain, service, code string
 	origin, err := awid.CanonicalRegistryServerOrigin(strings.TrimSpace(service))
 	if err != nil {
 		return usage("--service: %v", err)
+	}
+	// The one-time code and the key's copy travel to it: the rule a team
+	// server's address is held to.
+	if _, _, err := awid.CanonicalTeamServerURL(origin); err != nil {
+		return usage("--service %s is not over https: what you grant would travel where others can read it. Use %s if the service has it", origin, "https"+strings.TrimPrefix(origin, "http"))
 	}
 	p, err := selectedOrNamedPerson(cmd, human, humanDomain)
 	if err != nil {

@@ -2020,7 +2020,8 @@ most 720 hours and never without an end. The shared key's copy goes to
 `…/grant-codes/complete` with the grant's ID; the same bytes are sent again
 while the service does not answer. A final refusal ends the grant and takes the
 key back; no answer leaves both, says so and gives the command that ends it
-(`grant_unsettled`). An earlier grant to the same service in the team is then
+(`grant_unsettled`). Both calls are specified in identity.md, "The exchange with
+the service". An earlier grant to the same service in the team is then
 revoked. `--scope`, `--label`, `--out` and `--custody-socket` are refused beside
 it. `id grant list`, `show` and `revoke` act for a person as mail does, with
 `--human` or for whoever is signed in where no home is selected; the revoke that
