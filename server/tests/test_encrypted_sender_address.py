@@ -161,11 +161,12 @@ async def test_clients_send_with_their_own_address(
         send = _cli(
             binary, command_dir, command_env, *options, *command, mode, "--json"
         )
-        if (
-            client == "aw"
-            and sender == "home-names-an-address-the-certificate-does-not"
+        # Where the certificate names no address, aw names its home's, or in
+        # plaintext the one it derives from its team.
+        if client == "aw" and (
+            sender == "home-names-an-address-the-certificate-does-not"
+            or (sender == "no-address" and not encrypted)
         ):
-            # aw names its home's address where the certificate names none.
             refusal = "update aweb" if encrypted else "signed_payload from must match"
             with pytest.raises(AssertionError, match=refusal):
                 await send
