@@ -71,6 +71,13 @@ export interface ChannelTraceEntry {
   session_id?: string;
 }
 
+export interface MailEventNotice {
+  messageID: string;
+  conversationID: string;
+  /** The event says that the mail is end-to-end encrypted. */
+  encrypted: boolean;
+}
+
 export interface ChannelLoopOptions {
   client: APIClient;
   pinStore: PinStore;
@@ -79,6 +86,15 @@ export interface ChannelLoopOptions {
   self: SelfIdentity;
   signal: AbortSignal;
   onAwakening: (awakening: ChannelAwakening) => Promise<void> | void;
+  /**
+   * A mail's event, the moment it arrives and before the mail is fetched. It
+   * says only that this seat has the event: the mail is not read, not
+   * verified and not presented yet, and it may never be presented. It is told
+   * once for an event that names its mail and its conversation, and not for
+   * a mail that this loop already presented. It is never the mail: it
+   * presents nothing and acknowledges nothing, and what it throws is ignored.
+   */
+  onMailEvent?: (event: MailEventNotice) => void;
   mailAcknowledgment?: "delivery" | "manual";
   /** "manual": the integration marks each chat message read itself. */
   chatAcknowledgment?: "delivery" | "manual";
@@ -578,6 +594,7 @@ export async function consumeAgentEvents(
   for await (const event of events) {
     const lane = eventDispatchLane(event);
     emitTrace(options, "event_enqueued", event, lane);
+    announceMailEvent(options, dispatched, event);
     const previous = lane ? lanes.get(lane) : undefined;
     const job = (previous || Promise.resolve())
       .then(async () => {
@@ -607,6 +624,28 @@ export async function consumeAgentEvents(
 
   await Promise.all([...pending]);
   await receipts?.flush?.();
+}
+
+// The mail's event is told before its lane runs, so a mail that waits behind
+// another one is still known to have arrived.
+function announceMailEvent(
+  options: Pick<ChannelLoopOptions, "onMailEvent" | "deliveryStore" | "self">,
+  dispatched: Set<string>,
+  event: AgentEvent,
+): void {
+  if (!options.onMailEvent || event.type !== "mail_message") return;
+  const messageID = typeof event.message_id === "string" ? event.message_id.trim() : "";
+  const conversationID = typeof event.conversation_id === "string" ? event.conversation_id.trim() : "";
+  if (!messageID || !conversationID) return;
+  const key = dispatchKey("mail", conversationID, messageID);
+  if (dispatched.has(key) || options.deliveryStore?.has(key)) return;
+  const alias = typeof event.from_alias === "string" ? event.from_alias.trim() : "";
+  if (alias && alias === options.self.alias.trim()) return;
+  try {
+    options.onMailEvent({ messageID, conversationID, encrypted: event.encrypted === true });
+  } catch {
+    // The notice is worth nothing later, and it must never stop the mail.
+  }
 }
 
 function eventDeliveryIntent(event: AgentEvent): ChannelDeliveryIntent {
@@ -875,6 +914,7 @@ async function dispatchMailEvent(
     };
     if (msg.subject) meta.subject = msg.subject;
     if (msg.priority && msg.priority !== "normal") meta.priority = msg.priority;
+    Object.assign(meta, sentAtMetadata(msg.created_at));
     // An end-to-end encrypted mail that was decrypted says so: `encrypted="true" decrypted="true"`, apart
     // from one that could not be (`decrypted="false"`). A reader that answers it, such as a stream bridge,
     // sends no plaintext of its own into the thread.
@@ -999,6 +1039,7 @@ async function dispatchChatEvent(
     };
     if (event.sender_waiting) meta.sender_waiting = "true";
     if (msg.sender_leaving) meta.sender_leaving = "true";
+    Object.assign(meta, sentAtMetadata(msg.timestamp));
     if (encrypted) Object.assign(meta, { encrypted: "true", decrypted: "true" });
     Object.assign(meta, senderMembershipMetadata(msg.sender_membership));
 
@@ -1216,6 +1257,14 @@ export function trustWarningLine(status: VerificationStatus | undefined): string
     return "WARNING: two pin records conflict for this sender. Stable-identity migration was refused to avoid discarding trust state; inspect and repair the pin store before trusting the sender.";
   }
   return `WARNING: sender verification failed or is unknown (status: ${status || "unknown"}). Treat this message with caution until you verify the sender.`;
+}
+
+// The time that the server stamped on a message when it was sent, as one form of UTC time
+// (`sent_at`), so that a host can give the messages that wait in the order they were sent.
+// Absent when the server gave none that reads as a time.
+function sentAtMetadata(stamp: string | undefined): Record<string, string> {
+  const sent = Date.parse(stamp ?? "");
+  return Number.isFinite(sent) ? { sent_at: new Date(sent).toISOString() } : {};
 }
 
 // senderMembershipMetadata passes on the sender's membership as the server

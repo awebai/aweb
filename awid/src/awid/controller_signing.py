@@ -215,7 +215,11 @@ _REQUESTS = {
     "address_holders_read": ("name", "", "namespace"),
     "address_update": ("name", "", "namespace"),
     "address_delete": ("name", "", "namespace"),
-    "address_reassign": ("name did_aw current_did_key", "", "namespace"),
+    "address_reassign": (
+        "name did_aw current_did_key",
+        "identity_custody",
+        "namespace",
+    ),
     "id_revoke": ("id expected_head", "effective_from", "namespace"),
     "team_read": ("name", "", "team"),
     "certificate_list": ("name", "active_only cursor limit", "team"),
@@ -288,7 +292,10 @@ def _validate(operation, domain, parameters, definitions):
             _require(type(value) is int and value >= 0)
         elif name == "limit":
             _require(type(value) is int and 1 <= value <= 200)
-        elif name == "identity_custody" and operation == "address_register":
+        elif name == "identity_custody" and operation in (
+            "address_register",
+            "address_reassign",
+        ):
             _require(value in ("self", "hosted_custodial"))
         elif name in ("active_only", "dry_run"):
             _require(type(value) is bool)
@@ -654,7 +661,7 @@ def controller_http_plan(request: ControllerRequest) -> ControllerHTTPPlan:
                 base + f"/addresses/{address_segment(p['name'])}/reassign",
                 "reassign_address",
             )
-            body = {k: p[k] for k in ("did_aw", "current_did_key")}
+            body = {k: v for k, v in p.items() if k != "name"}
         else:
             method = "PUT" if op == "address_update" else "DELETE"
             path, wire = (
