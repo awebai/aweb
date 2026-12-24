@@ -1750,7 +1750,7 @@ test("a mail that Claude takes in the middle of another mail's turn: that turn's
   const mails = [mail({ ...FROM_PERSON, message_id: FIRST }, "First?"), mail({ message_id: SECOND }, "Second?")];
   const one = [START, text(0, "One. "), { ran: "ack", times: 1 }, { absorb: true }, { absorb: true }], two = [START, ...command(1, "toolu_b", { input: { command: "true", description: "Look at the second" } }), START, text(0, "And for the second mail: Two.")];
   const [r, sent, cut] = await Promise.all([
-    bridge(t, { ...TWO_LATE, awakenings: mails, turns: [one, [], two, SENDS_IT(SECOND), SENDS_IT(FIRST)] }),
+    bridge(t, { ...TWO_LATE, awakenings: mails, turns: [one, [], [...two, { wait: 250 }], SENDS_IT(SECOND), SENDS_IT(FIRST)] }),
     bridge(t, { ...TWO_LATE, awakenings: mails, turns: [[...one, ...SENDS_IT(FIRST)], [], two, SENDS_IT(SECOND)], shows: [RESOLVED] }),
     bridge(t, { ...TWO_LATE, awakenings: mails, turns: [one, [], [...two, { wait: 20_000 }]], stopWhen: /Two\./ }),
   ]);
