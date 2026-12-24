@@ -24,6 +24,7 @@ checks again that each value's origin (`OATS_SETTINGS_ORIGINS`) is `host`.
 | `enrollment_result`, `enrollment_result_sha256` | The retained enrollment result and the digest of its exact bytes. Only its bytes are checked: the machine's home, id, domain, registry and person come from the settings above, and nothing yet compares them with the result's contents |
 | `client_path`, `client_sha256` | The client executable and the digest of its bytes, checked before every run |
 | `team_reader_home` | Optional. The home authorized to read the team's signed server record. Without it, the bound person (`enrollment_person` at `enrollment_domain`) reads it as a member of the team, through their selected sign-in |
+| `owner_act_file` | Optional, and set only by a start a machine runs on its owner's signed act with nobody signed in (`oats spawn --owner-act`): the act's file. For a hosted team the start gives it to the client's `team invite-agent` and `id team accept-invitation` in place of the person: the invitation is the one the service gave with the act, and nobody mints one |
 | `team_admission_home` | The team key owner's home that admits a seat. It is never inferred from the machine |
 | `hosted_invitation_file` | For a hosted team, whose key stays with the service: a new file, where the start keeps the seat's invitation until the seat accepts it. Set it in place of `team_admission_home` |
 | `team_admission_handoff` | For a team whose key is held on another computer: a private directory, a real directory this operator owns at mode 0700, through which the start hands the seat's admit request to that key's holder and takes its admission. Set it in place of `team_admission_home`. A set with more than one of `team_admission_home`, `hosted_invitation_file`, `team_admission_handoff`, `team_founder_home` and `team_key_holder`, or none, is refused |
@@ -51,7 +52,13 @@ order:
    on its owner's signed act with nobody signed in, sets `team_reader_home`
    to the machine's home, and its membership artifact is the one the client
    wrote from the act (`id team fetch-cert --export --owner-act`), having
-   proved the act and the owner's membership itself.
+   proved the act and the owner's membership itself. It also sets
+   `owner_act_file`. For a hosted team the invitation is then not minted by
+   the person: `team invite-agent --owner-act` writes the one the service
+   gave with the act, and the seat's `accept-invitation --owner-act` carries
+   the machine's signed statement that the invitation is that seat's. The
+   act's file is not part of the accept's intent, so a later run of the same
+   accept is the same effect.
 3. It writes the expected binding under
    `<home>/.aweb-seat-binding-v1/` (mode 0700, every file synced and renamed
    into place) and runs `id seat-binding preflight` in mode `resolve`. The
@@ -708,7 +715,13 @@ Its limits:
   - When the echo comes after all, the mail's own turn starts there, and its
     text is the reply. The notice then asks for nothing more.
   - A mail that Claude takes in the middle of another message's turn gets the
-    notice too: its answer cannot be told apart from that turn's text.
+    notice too: its answer cannot be told apart from that turn's text. When that
+    turn is a mail's, no more of it is shown or sent, because it can hold words
+    for another reader. Its text stays in `.aweb-stream/unsent/`, and a notice
+    (`reply_cut`) asks the agent to send what is for that mail's reader.
+  - What is no mail (the start's prompt, a chat message, a typed line) gets no
+    notice, only the line on the terminal, and the bridge goes on when Claude ran
+    a turn since. A chat message stays unread, and the next start gives it again.
   - A Claude that does not know `--replay-user-messages` ends at once ("unknown
     option"), and the bridge says at its start when Claude's help does not list
     the flag. A Claude that takes the flag and never echoes answers no mail by

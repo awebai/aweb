@@ -369,3 +369,54 @@ func TestAgentInvitationCustodyRefusalDisclosesNoResult(t *testing.T) {
 		requireInvalidInvitationReply(t, awid.AgentInvitationMint, 409, invitationReplyJSON(t, fields))
 	}
 }
+
+// An invitation a service gave with a machine owner's act names the act and
+// no seat until a seat accepts it: the three subject members are null, all
+// or none, and only on an inspection that names the act.
+func TestAgentInvitationInspectOfAMachineSeatsInvitation(t *testing.T) {
+	const act = "0b3f4f0e-6f0f-4a3c-9d0a-2f1f6a1b9c11"
+	open := invitationReplyFixture(awid.AgentInvitationInspect)
+	open["act_request_id"], open["identity_scope"] = act, "local"
+	open["subject_id"], open["subject_did_key"], open["subject_issuer_domain"] = nil, nil, nil
+	reply, err := awid.DecodeAgentInvitationResponse(awid.AgentInvitationInspect, 200, invitationReplyJSON(t, open))
+	if err != nil || reply.Kind() != awid.AgentInvitationInspectClaim {
+		t.Fatalf("an open machine seat's invitation: %v", err)
+	}
+	if c := reply.Fields().Commitment; c.ActRequestID != act || c.SubjectID != "" || c.SubjectDIDKey != "" || c.SubjectIssuerDomain != "" {
+		t.Fatalf("read %+v", c)
+	}
+	taken := invitationReplyFixture(awid.AgentInvitationInspect)
+	taken["act_request_id"], taken["status"] = act, "accepted"
+	if reply, err := awid.DecodeAgentInvitationResponse(awid.AgentInvitationInspect, 200, invitationReplyJSON(t, taken)); err != nil || reply.Fields().Commitment.SubjectID == "" {
+		t.Fatalf("an accepted machine seat's invitation: %v", err)
+	}
+	plain, err := awid.DecodeAgentInvitationResponse(awid.AgentInvitationInspect, 200, invitationReplyJSON(t, invitationReplyFixture(awid.AgentInvitationInspect)))
+	if err != nil || plain.Fields().Commitment.ActRequestID != "" {
+		t.Fatalf("a person's invitation: %v", err)
+	}
+	for name, change := range map[string]func(map[string]any){
+		"a null subject with no act":   func(m map[string]any) { delete(m, "act_request_id") },
+		"one subject member set":       func(m map[string]any) { m["subject_did_key"] = "did:key:z6Mkexample" },
+		"an act that is no request id": func(m map[string]any) { m["act_request_id"] = "ACT" },
+		"a null act":                   func(m map[string]any) { m["act_request_id"] = nil },
+		"an open one with a subject": func(m map[string]any) {
+			for key, value := range invitationReplyFixture(awid.AgentInvitationInspect) {
+				if strings.HasPrefix(key, "subject_") {
+					m[key] = value
+				}
+			}
+		},
+	} {
+		m := map[string]any{}
+		for key, value := range open {
+			m[key] = value
+		}
+		change(m)
+		if _, err := awid.DecodeAgentInvitationResponse(awid.AgentInvitationInspect, 200, invitationReplyJSON(t, m)); err == nil {
+			t.Errorf("%s: read", name)
+		}
+	}
+	minted := invitationReplyFixture(awid.AgentInvitationMint)
+	minted["act_request_id"] = act
+	requireInvalidInvitationReply(t, awid.AgentInvitationMint, 200, invitationReplyJSON(t, minted))
+}
