@@ -6,18 +6,23 @@ carry a signature under that person's current key, and refuses a draft; and it
 announces that it does.
 """
 
-from datetime import datetime, timezone
 import json
+from datetime import datetime, timezone
 from uuid import uuid4
 
 import pytest
-
 from awid.identity_observation import IdentityKind
 from awid.signing import canonical_payload, sign_message
 from messaging_actor_support import admit_privacy_actor
+from test_dashboard_privacy import TEAM
 from test_events_http import privacy_app
 from test_identity_grants import _grant_headers
 from test_mail_changes_before_cutover import _mint
+
+from aweb.auth_context import MessagingAuth
+from aweb.messaging.mail_fields import mail_fields
+from aweb.messaging.mail_route import resolve_mail_route
+from aweb.messaging.runtime import messaging_runtime
 
 __all__ = ["privacy_app"]
 
@@ -113,6 +118,79 @@ async def test_a_persons_grant_posts_only_what_the_persons_key_signed(privacy_ap
     refused = await _under_grant(env, grant, "POST", "/v1/messages", unsigned)
     assert refused.status_code == 403, refused.text
     assert await _stored(env, "more") == []
+
+
+def _custody_mail(person, route, message_id, **said):
+    """What custody signs, from the route and the recorded act alone."""
+    timestamp = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    fields = mail_fields(
+        sender=route.sender,
+        sender_did_key=person.did,
+        sender_did_aw=person.stable_id,
+        to=route.to,
+        to_did=route.to_did,
+        to_stable_id=route.to_stable_id,
+        conversation_id=route.conversation_id,
+        message_id=message_id,
+        timestamp=timestamp,
+        subject="Colour",
+        **said,
+    )
+    signed_payload = canonical_payload(fields)
+    return {
+        "subject": fields["subject"],
+        "body": fields["body"],
+        "message_id": message_id,
+        "conversation_id": fields["conversation_id"],
+        "timestamp": timestamp,
+        "from_did": person.did,
+        "signature": sign_message(person.sk, signed_payload),
+        "signed_payload": signed_payload.decode(),
+    }
+
+
+@pytest.mark.asyncio
+async def test_custody_builds_a_persons_mail_and_act_from_the_record(privacy_app):
+    env = privacy_app
+    person = await admit_privacy_actor(env, "bob", kind=IdentityKind.HUMAN)
+    grant = await _mint(env, person, ["mail.read", "mail.send"])
+    sender = MessagingAuth(
+        did_key=person.did,
+        did_aw=person.stable_id,
+        address=None,
+        team_id=TEAM,
+        alias="bob",
+        agent_id=str(person.id),
+        verified_team_id=TEAM,
+    )
+    runtime = messaging_runtime(env.app.state)
+
+    first = await resolve_mail_route(
+        env.infra, sender, runtime, source="test", to="alice"
+    )
+    mail = _custody_mail(person, first, str(uuid4()), body="Which one?")
+    sent = await _under_grant(
+        env, grant, "POST", "/v1/messages", {"to_alias": "alice", **mail}
+    )
+    assert sent.status_code == 200, sent.text
+    assert sent.json()["conversation_id"] == first.conversation_id
+
+    # The act goes to the other participant of the conversation, and the
+    # stored mail carries it as signed.
+    thread = await resolve_mail_route(
+        env.infra, sender, runtime, source="test", conversation_id=first.conversation_id
+    )
+    act = _custody_mail(person, thread, str(uuid4()), thread_act={"act": "resolve"})
+    sent = await _under_grant(env, grant, "POST", "/v1/messages", act)
+    assert sent.status_code == 200, sent.text
+    stored = await env.db.fetch_one(
+        "SELECT body, signed_payload, signature FROM {{tables.messages}}"
+        " WHERE message_id = $1::uuid",
+        act["message_id"],
+    )
+    assert stored["body"] == "Resolved."
+    assert stored["signature"] == act["signature"]
+    assert json.loads(stored["signed_payload"])["thread_act"] == {"act": "resolve"}
 
 
 def _draft(mail):

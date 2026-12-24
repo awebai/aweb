@@ -22,6 +22,8 @@ from awid.registry import Address, Namespace
 from awid.signing import sign_message
 from aweb.internal_auth import build_internal_auth_header_value
 from aweb.messaging.address_auth import unreachable_address_refusal
+from aweb.messaging.mail_fields import mail_fields
+from aweb.messaging.mail_route import named_recipient
 from aweb.messaging.mail_send import _validate_signed_mail_payload
 from aweb.mcp.server import create_mcp_app
 from aweb.mcp.signing import HostedMessageSigningResult, canonical_signed_payload
@@ -885,23 +887,13 @@ SIGNED_SELECTORS = [
 def test_the_fields_mcp_signs_for_a_first_mail_satisfy_the_send_validation(
     named, field, recipient, priority
 ):
-    from aweb.mcp.auth import AuthContext
-    from aweb.mcp.tools.mail import _signed_mail_fields, _signed_recipient
-
     sender_key, _, sender_did = _make_keypair()
-    auth = AuthContext(
-        team_id="ops:acme.com",
-        agent_id=str(uuid4()),
-        alias="pilot",
-        did_key=sender_did,
-        did_aw="did:aw:pilot",
-        address="acme.com/pilot",
-    )
     message_id, conversation_id = str(uuid4()), str(uuid4())
-    fields = _signed_mail_fields(
-        auth,
-        signed_from="pilot",
-        to=_signed_recipient(named, recipient["alias"]),
+    fields = mail_fields(
+        sender="pilot",
+        sender_did_key=sender_did,
+        sender_did_aw="did:aw:pilot",
+        to=named_recipient(named, recipient["alias"]),
         to_did=recipient["did_key"],
         to_stable_id=recipient["did_aw"] or "",
         subject="status",
@@ -933,23 +925,13 @@ def test_the_fields_mcp_signs_for_a_first_mail_satisfy_the_send_validation(
 
 
 def test_the_fields_mcp_signs_for_a_reply_satisfy_the_send_validation():
-    from aweb.mcp.auth import AuthContext
-    from aweb.mcp.tools.mail import _signed_mail_fields
-
     sender_key, _, sender_did = _make_keypair()
-    auth = AuthContext(
-        team_id="ops:acme.com",
-        agent_id=str(uuid4()),
-        alias="pilot",
-        did_key=sender_did,
-        did_aw="did:aw:pilot",
-        address="acme.com/pilot",
-    )
     message_id, conversation_id = str(uuid4()), str(uuid4())
     # A reply to a local participant names its stable identity and no current key.
-    fields = _signed_mail_fields(
-        auth,
-        signed_from="pilot",
+    fields = mail_fields(
+        sender="pilot",
+        sender_did_key=sender_did,
+        sender_did_aw="did:aw:pilot",
         to="",
         to_did="",
         to_stable_id="did:aw:bob",
