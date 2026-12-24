@@ -3,7 +3,6 @@ package main
 import (
 	"encoding/base64"
 	"errors"
-	"path/filepath"
 	"strings"
 	"testing"
 
@@ -23,7 +22,8 @@ func TestTheInvitationRefusalsInWords(t *testing.T) {
 	}{
 		"J25, nothing given":                {"", nil, none},
 		"J25, nothing given, an email join": {"", []string{"--hosted", "--address", "bob@example.com"}, none},
-		"nobody who has an ID":              {hostedToken(t, "https://app.example.test/api") + "\n", []string{"--hosted"}, joinNeedsAnID},
+		"J28, no address": {hostedToken(t, "https://app.example.test/api") + "\n", []string{"--hosted"},
+			"This invitation is for an email address, and aweb needs to know which. Run the same command again with --address and the address it was sent to added, and paste the invitation again."},
 	} {
 		_, err := runJoin(t, c.stdin, c.args...)
 		var not *refusal
@@ -33,22 +33,6 @@ func TestTheInvitationRefusalsInWords(t *testing.T) {
 		}
 		keepsTheStandard(t, not.message)
 	}
-
-	// J28: somebody who signed in with no email address, the founder of their
-	// own domain, says which address the invitation was sent to.
-	if err := personlocal.Select(personlocal.Selection{Version: 1, Kind: "founder", Home: filepath.Join(hostedJoinHome(t), "founder"), Domain: "acme.example",
-		Registry: "https://registry.example.test", ID: "did:aw:alice"}); err != nil {
-		t.Fatal(err)
-	}
-	noHomeSelected(t)
-	atTerminal(t, nil)
-	const noAddress = "This invitation is for an email address, and aweb needs to know which. Run the same command again with --address and the address it was sent to added, and paste the invitation again."
-	_, err := runJoin(t, hostedToken(t, "https://app.example.test/api")+"\n", "--hosted")
-	var not *refusal
-	if !errors.As(err, &not) || not.message != noAddress {
-		t.Errorf("J28, no address: %v, want %q", err, noAddress)
-	}
-	keepsTheStandard(t, noAddress)
 
 	const again = ". Run the same command again and paste the whole line you were sent; if it was cut, ask the person who invited you to send it again."
 	encoded := func(body string) string {
@@ -85,4 +69,25 @@ func TestARefusedJoinIsSaidOnce(t *testing.T) {
 			t.Errorf("said %q, want %q", got, c.want)
 		}
 	}
+}
+
+// A join whose new ID cannot be let in while another person is in use gives
+// the exact command that switches to the join's sign-in: the invitation's
+// service, and the join's own home and registry, quoted (the first-run
+// analysis, J33). One whose ID is not signed yet says so.
+func TestANewcomersJoinSaysWhatIsLeft(t *testing.T) {
+	identity := hostedJoinIdentity{Status: "registered", ID: "did:aw:bob", signIn: personlocal.Selection{Version: 1, Kind: "hosted", ID: "did:aw:bob", Domain: "acme.aweb.ai",
+		Origin: "https://cloud.example.test", Home: "/tmp/a home", Registry: "https://registry.example.test", Address: "-bob@example.test"}}
+	const want = "This machine is set up for another person. To join as -bob@example.test, switch to them with this, then run the same join again:\n\n" +
+		"  aweb auth select --service https://cloud.example.test --auth-home '/tmp/a home' --registry https://registry.example.test -- -bob@example.test"
+	var not *refusal
+	if err := identity.anotherSelected(nil); !errors.As(err, &not) || not.code != "selected_person_conflict" || not.message != want {
+		t.Fatalf("said %v, want %q", err, want)
+	}
+	keepsTheStandard(t, not.message)
+	waiting := formatHostedJoin(hostedJoinOutput{Identity: hostedJoinIdentity{Status: "pending"}, Admission: hostedJoinAdmission{Status: "pending", TeamID: "builders:acme.aweb.ai"}})
+	if waiting != "acme.aweb.ai has not signed your ID yet. In a minute, run the same command again, with the same invitation.\n" {
+		t.Fatalf("a join whose ID is not signed yet says %q", waiting)
+	}
+	keepsTheStandard(t, waiting)
 }

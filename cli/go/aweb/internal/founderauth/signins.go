@@ -91,8 +91,8 @@ func readSignIn(home string) (personlocal.Selection, bool) {
 //     LoginSession refuses (an invalid ID, or another account), which only
 //     restoring the original state recovers.
 func SessionStateOf(home string) string {
-	s, err := retainedState(home)
-	if err != nil {
+	s, err := readState(home)
+	if err != nil || (s.AccountID != "" && !uuid.MatchString(s.AccountID)) {
 		return "damaged"
 	}
 	if s.Session == nil {
@@ -109,24 +109,12 @@ func SessionStateOf(home string) string {
 	return "held"
 }
 
-// IssuerDomainOf is the domain that the service of the sign-in kept at home
-// makes organisations under (Profile.IssuerDomain), read without opening the
-// sign-in.
-func IssuerDomainOf(home string) (string, error) {
-	s, err := retainedState(home)
-	if err != nil {
-		return "", err
-	}
-	return s.IssuerDomain, nil
-}
-
-// retainedState reads the sign-in kept at home, as Open would accept it.
-func retainedState(home string) (*state, error) {
-	file := filepath.Join(home, "login.json")
+// readState reads the sign-in kept in home, without its lock or its key.
+func readState(home string) (*state, error) {
 	if err := orgcreate.CheckProtectedPath(home, true); err != nil {
 		return nil, err
 	}
-	if err := orgcreate.CheckProtectedPath(file, false); err != nil {
+	if err := orgcreate.CheckProtectedPath(filepath.Join(home, "login.json"), false); err != nil {
 		return nil, err
 	}
 	store := awconfig.RecoveryFile{Home: awconfig.IdentityHome{Root: home, Source: awconfig.IdentityHomeFlag}, Name: "login.json"}
@@ -134,12 +122,5 @@ func retainedState(home string) (*state, error) {
 	if err != nil {
 		return nil, err
 	}
-	s, err := decodeState(raw)
-	if err != nil {
-		return nil, err
-	}
-	if s.AccountID != "" && !uuid.MatchString(s.AccountID) {
-		return nil, errors.New("the saved sign-in names an account that cannot be meant")
-	}
-	return s, nil
+	return decodeState(raw)
 }

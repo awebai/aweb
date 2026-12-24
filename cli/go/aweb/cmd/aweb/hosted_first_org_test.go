@@ -45,8 +45,12 @@ func TestAFirstOrganisationIssuesItsFoundersID(t *testing.T) {
 	if _, err := p.CreateOrganisation(ctx, "alice", directory, "Alice", false); !refusedWith(err, "member_name_invalid") {
 		t.Fatalf("--member-name Alice: %v", err)
 	}
-	if _, err := p.CreateOrganisation(ctx, hostedIssuerTakenSlug, directory, "alice", false); !refusedWith(err, "slug_taken") {
-		t.Fatalf("a name that is somebody else's: %v", err)
+	// An organisation the service does not begin will not issue the ID: the
+	// next name is tried as if this one had not been.
+	for slug, code := range hostedIssuerRefusals {
+		if _, err := p.CreateOrganisation(ctx, slug, directory, "alice", false); !refusedWith(err, code) {
+			t.Fatalf("a founding the service refuses %s: %v", code, err)
+		}
 	}
 	if bare, asID := issuer.sent(); bare != 0 || asID != 0 {
 		t.Fatalf("the service took %d and %d instructions for refused names", bare, asID)

@@ -16,6 +16,7 @@ import (
 
 	"github.com/awebai/aw/aweb/awconfig"
 	"github.com/awebai/aw/aweb/awid"
+	"github.com/awebai/aw/aweb/internal/founderauth"
 	"github.com/awebai/aw/aweb/internal/orgcreate"
 	"github.com/awebai/aw/aweb/internal/personlocal"
 	"github.com/awebai/aw/aweb/internal/registrysel"
@@ -283,23 +284,21 @@ func selectedFounder(t *testing.T, w foundedWorld) (personlocal.Selection, strin
 }
 
 // A team is hosted when the person signed in at a hosted service and the
-// team's organisation is one label under the domain that service makes
-// organisations under. The sign-in keeps that domain; the person's ID is
-// under another, their first organisation's.
+// team's organisation is one label under the domain it issues IDs under.
 func TestSelectedExportSaysAHostedServicesTeamIsHosted(t *testing.T) {
 	t.Setenv("HOME", canonicalDir(t))
-	home := canonicalDir(t)
-	if err := os.Chmod(home, 0o700); err != nil {
+	// The service makes organisations under hosted.example; hers is alice's.
+	signIn, err := founderauth.Open(founderauth.Options{Origin: "https://cloud.example.test", Address: "alice@example.test", Registry: "https://registry.example.test", IssuerDomain: "hosted.example"})
+	if err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(home, "login.json"), []byte(`{"v":1,"origin":"https://cloud.example.test","address":"alice@example.test","issuer_domain":"hosted.example","session":null}`), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	selection := personlocal.Selection{Version: 1, Kind: "hosted", ID: "did:aw:example", Home: home, Domain: "alice.hosted.example", Registry: "https://registry.example.test", Origin: "https://cloud.example.test", Address: "alice@example.test"}
+	selection := signIn.Selection()
+	signIn.Close()
+	selection.ID, selection.Domain = "did:aw:example", "alice.hosted.example"
 	if err := personlocal.Select(selection); err != nil {
 		t.Fatal(err)
 	}
-	for domain, hosted := range map[string]bool{"acme.hosted.example": true, "alice.hosted.example": true, "acme.alice.hosted.example": false, "hosted.example": false, "a.acme.hosted.example": false, "acme.example": false, "acmehosted.example": false} {
+	for domain, hosted := range map[string]bool{"acme.hosted.example": true, "hosted.example": false, "a.acme.hosted.example": false, "acme.example": false, "acmehosted.example": false} {
 		_, person, err := selectedExport(t.Context(), noKeychain(t, "", "", &bytes.Buffer{}), domain, "admin", "cert-1")
 		if err != nil || person == nil || person.HostedTeam != hosted || person.FounderHome != "" {
 			t.Errorf("%s: %+v, %v", domain, person, err)

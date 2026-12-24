@@ -88,8 +88,8 @@ func (p *Profile) reader() (*awid.RegistryClient, *awid.IDStatusClient, error) {
 	return c, status, nil
 }
 
-// checkRequest is the retained request for this sign-in's own ID: the one
-// its first organisation issues, for this key, under that organisation.
+// checkRequest is the retained request for this sign-in's own ID: the one an
+// organisation issues, the first it founds or one that invited it, for this key, under that organisation.
 func (p *Profile) checkRequest() (awid.IDCertificateRequestView, error) {
 	r, err := awid.DecodeIDCertificateRequest(p.state.Request)
 	if err != nil {
@@ -101,23 +101,39 @@ func (p *Profile) checkRequest() (awid.IDCertificateRequestView, error) {
 	return r, nil
 }
 
-// founderRequest makes, once, the request for this sign-in's own ID under
-// domain, the first organisation it founds: the person's ID is issued by
-// that organisation's root, for the key this sign-in made. Every retry sends
-// the same bytes.
+// founderRequest is ownRequest for domain, the first organisation this
+// sign-in founds: no invitation is behind it, so it names a new one.
 func (p *Profile) founderRequest(domain string) error {
+	if len(p.state.Request) > 0 {
+		if err := p.foundingElsewhere(domain); err != nil {
+			return err
+		}
+		_, err := p.checkRequest()
+		return err
+	}
+	invitation, err := awid.GenerateUUID4()
+	if err != nil {
+		return err
+	}
+	return p.ownRequest(domain, invitation)
+}
+
+// ownRequest makes, once, the request for this sign-in's own ID under
+// domain and invitation: the person's ID is issued by that organisation's
+// root, for the key this sign-in made. Every retry sends the same bytes. One
+// for another invitation of the same organisation replaces a request that
+// was not answered.
+func (p *Profile) ownRequest(domain, invitation string) error {
 	if err := p.foundingElsewhere(domain); err != nil {
 		return err
 	}
 	if len(p.state.Request) > 0 {
-		_, err := p.checkRequest()
-		return err
+		request, err := p.checkRequest()
+		if err != nil || request.InvitationID() == invitation || len(p.state.Response) > 0 {
+			return err
+		}
 	}
 	requestID, err := awid.GenerateUUID4()
-	if err != nil {
-		return err
-	}
-	invitation, err := awid.GenerateUUID4()
 	if err != nil {
 		return err
 	}
@@ -141,7 +157,7 @@ func (p *Profile) foundingElsewhere(domain string) error {
 
 // forgetFounderRequest drops the request for an ID that no organisation
 // accepted, so the person can make their first organisation under another
-// name.
+// name, or take their ID from another invitation.
 func (p *Profile) forgetFounderRequest() error {
 	if p.state.Registered || len(p.state.Response) > 0 || p.state.Person != nil {
 		return nil
@@ -204,7 +220,7 @@ func (p *Profile) registered(ctx context.Context, status *awid.IDStatusClient) e
 }
 
 // registerFounder registers this sign-in's own ID from raw, the response of
-// its first organisation to the original request: the response is retained
+// the organisation that issues it to the original request: the response is retained
 // and verified against the request and the organisation's controller, the
 // subject registers its own key and certificate, and current registration
 // is read back. It is safe to run again. It grants no team membership.

@@ -151,7 +151,7 @@ func readStatusAnywhere(cmd *cobra.Command) (statusAnywhere, error) {
 		// A person signed in at a service is also in the organizations it
 		// knows: one made on the site, or on another computer.
 		if selected.Kind == "hosted" && session == "held" {
-			served, issuer, err := servedOrganizations(cmd.Context(), selected)
+			served, err := servedOrganizations(cmd.Context(), selected)
 			if err != nil {
 				s.OrganizationsUnread = err.Error()
 			}
@@ -159,8 +159,8 @@ func readStatusAnywhere(cmd *cobra.Command) (statusAnywhere, error) {
 				// One this computer keeps nothing of may have no directory
 				// here: the first such is named, with the command that
 				// gives it one.
-				if slug := organization.Slug(issuer); slug != "" && s.undirected == "" && !slices.Contains(s.Organizations, organization.Domain) {
-					s.undirected = slug
+				if organization.Name != "" && s.undirected == "" && !slices.Contains(s.Organizations, organization.Domain) {
+					s.undirected = organization.Name
 				}
 				s.Organizations = append(s.Organizations, organization.Domain)
 			}

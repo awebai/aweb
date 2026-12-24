@@ -443,12 +443,17 @@ func founderResponse(c organisationCoordinates, domain string) ([]byte, error) {
 	if c.Founder.State != "issued" || c.Founder.Response == "" {
 		return nil, refusal("organisation_state_invalid", "The service gave an answer about your ID that this aweb does not know; nothing was changed. Run the same command again, or install the newest aweb.")
 	}
+	return decodeIssued(c.Founder.Response)
+}
+
+// decodeIssued decodes an issuer's response as the service carries it.
+func decodeIssued(encoded string) ([]byte, error) {
 	// The exchange caps request and response files at one shared bound
 	// (id_certificate_request.go).
-	if len(c.Founder.Response) > base64.RawURLEncoding.EncodedLen(awid.IDCertificateRequestMaxBytes) {
+	if len(encoded) > base64.RawURLEncoding.EncodedLen(awid.IDCertificateRequestMaxBytes) {
 		return nil, fmt.Errorf("the service's answer for your ID is too large")
 	}
-	raw, err := base64.RawURLEncoding.Strict().DecodeString(c.Founder.Response)
+	raw, err := base64.RawURLEncoding.Strict().DecodeString(encoded)
 	if err != nil {
 		return nil, fmt.Errorf("issued response is not unpadded base64url: %w", err)
 	}

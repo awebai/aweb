@@ -46,7 +46,12 @@ func init() {
 	personlocal.HostedDefaults.Home = ProfileHome
 }
 
-const DefaultScope = "cli.agent_invite cli.machine_add cli.org_create cli.person_bind cli.team_read"
+const DefaultScope = "cli.agent_invite cli.machine_add cli.org_create cli.person_bind cli.team_accept cli.team_read"
+
+// toldScopes are the scopes a person reads about before they type the code:
+// a sign-in that asks for one is refused when the service says nothing of
+// what it allows.
+var toldScopes = []string{"cli.agent_invite", "cli.team_accept", "cli.team_read"}
 
 var uuid = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`)
 
@@ -165,11 +170,6 @@ func (p *Profile) Key() string  { return p.state.Key }
 // has none.
 func (p *Profile) Domain() string { return p.state.Domain }
 
-// IssuerDomain is the domain the sign-in's service makes organisations
-// under. It is not the domain of the person's ID, which is their first
-// organisation's.
-func (p *Profile) IssuerDomain() string { return p.state.IssuerDomain }
-
 // Chain is the profile's retained person chain, parsed: the issued one for
 // an owned-key person, the verified current one for an existing subject.
 func (p *Profile) Chain() (awid.IDChain, error) {
@@ -203,6 +203,8 @@ type Error struct {
 	// Again replaces the command where the sign-in runs inside another
 	// command (Options.Again).
 	Again string
+	// RetryAfter is the answer's Retry-After header, as sent.
+	RetryAfter string
 }
 
 // ErrNoTerminal is what a code reader answers when there is no terminal to
@@ -233,6 +235,7 @@ func (e *Error) Error() string {
 	}
 	ended := "This sign-in has ended. " + rerun(e.Login, e.Again, "Run", " to start a new one")
 	elsewhere := "This email address already has an ID whose key is kept somewhere else: on another machine, or by the sign-in in your browser. Use it there; signing in here cannot make a second ID for the same address, and this cannot be changed from here yet."
+	closed := "This invitation is no longer open. Ask the person who invited you for another."
 	advice := map[string]string{
 		"code_wrong":      "That code was not accepted. A code expires after a few minutes, and a newer email replaces it. " + rerun(e.Login, e.Again, "Run", ", and enter the code from the newest email"),
 		"expired":         ended,
@@ -250,6 +253,11 @@ func (e *Error) Error() string {
 		"not_registered":                "The original human identity is not registered. Run the aweb org create that issues it again.",
 		"account_holds_an_id":           elsewhere,
 		"founding_another_organisation": "Your ID is being issued by an organization you began on another machine or in the browser. Finish that one before making another.",
+		"invitation_unknown":            "This invitation was not sent to the email address you signed in with, or there is no such invitation. Join with the address it was sent to, or ask the person who invited you for another.",
+		"invitation_expired":            closed,
+		"invitation_revoked":            closed,
+		"invitation_already_accepted":   "This invitation was already used. Ask the person who invited you for another.",
+		"issuer_unavailable":            "The organization that invited you cannot give you your ID now, and waiting will not change that. Tell the person who invited you.",
 		"id_bound_other":                "This ID belongs to another account. Sign in with that account's email address, in place of EMAIL:\n\n  aweb auth login EMAIL",
 		"evidence_unavailable":          "Current registry evidence is unavailable. Retry with the same original state when the registry is available.",
 		"request_unauthenticated":       "The service could not verify this exact signed request. Check the device clock, service origin and original key before retrying.",
@@ -441,7 +449,8 @@ func Open(o Options) (*Profile, error) {
 }
 
 // checkScopes sorts scopes in place and refuses an unsupported or repeated
-// one. cli.team_accept is requested only by team join. cli.machine_add lets
+// one. cli.team_accept lets a person accept a team invitation sent to their
+// address, with their own key. cli.machine_add lets
 // a person whose key the service holds add a machine (aweb-aeie).
 func checkScopes(scopes []string) error {
 	sort.Strings(scopes)
@@ -585,7 +594,7 @@ func (p *Profile) do(ctx context.Context, method, path string, body any, withID 
 		if !serviceCode.MatchString(problem.Code) {
 			problem.Code = "request_refused"
 		}
-		return &Error{Status: response.StatusCode, Code: awid.SanitizeErrorText(problem.Code), Login: p.login(), Again: p.options.Again}
+		return &Error{Status: response.StatusCode, Code: awid.SanitizeErrorText(problem.Code), Login: p.login(), Again: p.options.Again, RetryAfter: response.Header.Get("Retry-After")}
 	}
 	if out == nil {
 		return nil
@@ -825,13 +834,12 @@ const maxPermission = 200
 // checkPermissions checks what the service says this sign-in allows, before
 // the person is asked for the code. The words are the service's, the same as
 // in its email, and this client has none of its own: a line that is not
-// plain text of one line is refused, and so is a sign-in that asks to read
-// the person's teams or to add agents to them when the service says nothing
-// of it, since the person would allow it unread. An older service says
-// nothing and knows neither scope.
+// plain text of one line is refused, and so is a sign-in that asks for one of
+// toldScopes when the service says nothing, since the person would allow it
+// unread.
 func (p *Profile) checkPermissions(permissions *[]string) error {
 	if permissions == nil || len(*permissions) == 0 {
-		if slices.Contains(p.state.Scopes, "cli.team_read") || slices.Contains(p.state.Scopes, "cli.agent_invite") {
+		if slices.ContainsFunc(p.state.Scopes, func(scope string) bool { return slices.Contains(toldScopes, scope) }) {
 			return refusal("permissions_unsaid", "The service did not say what this sign-in allows, so the code was not asked for and you are not signed in.")
 		}
 		return nil

@@ -109,7 +109,7 @@ func TestSubjectProfileSignsThroughTheSubjectAndRefusesOwnedKeyWork(t *testing.T
 		}
 		starts++
 		w.WriteHeader(202)
-		json.NewEncoder(w).Encode(map[string]any{"attempt_id": "AbCdefghijklmnop_QRSTUVWXYZ0123-4", "expires_at": time.Now().Add(time.Minute).UTC().Format(time.RFC3339), "code_digits": 8})
+		json.NewEncoder(w).Encode(map[string]any{"attempt_id": "AbCdefghijklmnop_QRSTUVWXYZ0123-4", "expires_at": time.Now().Add(time.Minute).UTC().Format(time.RFC3339), "permissions": []string{"This code lets the computer that asked add your agents to your teams."}, "code_digits": 8})
 	}))
 	defer peer.Close()
 	origin = peer.URL

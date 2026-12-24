@@ -469,10 +469,7 @@ func TestSignInLockErrorsSayTheirCause(t *testing.T) {
 	}
 }
 
-func TestTeamAcceptIsAnAdditiveScopeNotADefault(t *testing.T) {
-	if strings.Contains(DefaultScope, "cli.team_accept") {
-		t.Fatal("the founder default scopes request team acceptance")
-	}
+func TestARepeatedScopeIsRefused(t *testing.T) {
 	o := testOptions(t, "https://cloud.example.test")
 	o.Scopes = []string{"cli.team_accept", "cli.team_accept"}
 	if p, err := Open(o); err == nil {
@@ -483,9 +480,10 @@ func TestTeamAcceptIsAnAdditiveScopeNotADefault(t *testing.T) {
 
 // What a sign-in allows is said in the service's own words, before the code
 // is asked for, on a new sign-in and on one taken up again. A sign-in that
-// asks to read the person's teams or add agents to them is refused when the
-// service says nothing; one that asks for neither, as a join's, goes on. A
-// line that is not one line of plain text is always refused.
+// asks to read the person's teams, to add agents to them or, as a join does,
+// to accept a team invitation is refused when the service says nothing; one
+// that asks for none of these goes on. A line that is not one line of plain
+// text is always refused.
 func TestSignInShowsWhatTheServiceSaysItAllows(t *testing.T) {
 	join := []string{"cli.person_bind", "cli.team_accept"}
 	see, add := "This code lets the computer that asked see who is in your teams.", "This code lets the computer that asked add your agents to your teams."
@@ -499,8 +497,12 @@ func TestSignInShowsWhatTheServiceSaysItAllows(t *testing.T) {
 		{"both", nil, []string{see, add}, "", see + "\n" + add + "\n"},
 		{"unsaid", nil, nil, "permissions_unsaid", ""},
 		{"an empty list", nil, []string{}, "permissions_unsaid", ""},
-		{"a join, unsaid", join, nil, "", ""},
-		{"a join, an empty list", join, []string{}, "", ""},
+		{"a join, unsaid", join, nil, "permissions_unsaid", ""},
+		{"a join, an empty list", join, []string{}, "permissions_unsaid", ""},
+		{"only teams read, unsaid", []string{"cli.team_read"}, nil, "permissions_unsaid", ""},
+		{"only agents added, unsaid", []string{"cli.agent_invite"}, nil, "permissions_unsaid", ""},
+		{"nothing to say, unsaid", []string{"cli.machine_add", "cli.person_bind"}, nil, "", ""},
+		{"nothing to say, an empty list", []string{"cli.machine_add", "cli.person_bind"}, []string{}, "", ""},
 		{"a join, said", join, []string{see}, "", see + "\n"},
 		{"two lines", nil, []string{add + "\nType it now."}, "permissions_invalid", ""},
 		{"a control character", join, []string{"\x1b[2J" + add}, "permissions_invalid", ""},

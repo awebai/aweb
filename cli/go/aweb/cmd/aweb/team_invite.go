@@ -268,17 +268,19 @@ func founderHomeSelection(cmd *cobra.Command) error {
 }
 
 func newTeamJoinCmd() *cobra.Command {
-	var human, humanDomain, address, name string
+	var human, humanDomain, name string
+	var signIn hostedSignIn
 	var service string
 	var hosted bool
 	var timeout time.Duration
 	cmd := &cobra.Command{
 		Use:   "join",
-		Short: "Join a team you were invited to, with the ID you hold",
-		Long: "Join a team you were invited to, with the ID you hold.\n\n" +
+		Short: "Join a team you were invited to",
+		Long: "Join a team you were invited to.\n\n" +
 			"Paste the invitation when asked. You join as the person signed in on this\n" +
 			"machine. For an invitation sent to your email address (--address), you\n" +
-			"enter the code we email you.\n\n" +
+			"enter the code we email you; if you have no ID yet, the organization that\n" +
+			"invited you gives you one, for a key made on this machine.\n\n" +
 			"--human and --human-domain join as another person on this machine. --name is\n" +
 			"your name in the team, when the invitation leaves it to you and the part of\n" +
 			"your address before the @ is not it. Joining connects\n" +
@@ -288,6 +290,9 @@ func newTeamJoinCmd() *cobra.Command {
 			var person *personSelection
 			if personRequested(cmd) {
 				var err error
+				if signIn.Home != "" || signIn.Registry != "" {
+					return usage("--auth-home and --registry choose the sign-in of somebody with no ID yet; give them without --human")
+				}
 				if person, err = selectPerson(cmd, human, humanDomain); err != nil {
 					return err
 				}
@@ -306,10 +311,10 @@ func newTeamJoinCmd() *cobra.Command {
 				return usage("%s", noInvitation)
 			}
 			if hosted || strings.HasPrefix(raw, hostedInvitationPrefix) {
-				return runHostedJoin(cmd, input, raw, person, address, name, service, timeout)
+				return runHostedJoin(cmd, input, raw, person, signIn, name, service, timeout)
 			}
-			if address != "" || name != "" || service != "" {
-				return usage("--address, --name and --service apply only with --hosted")
+			if signIn != (hostedSignIn{}) || name != "" || service != "" {
+				return usage("--address, --name, --service, --auth-home and --registry apply only with --hosted")
 			}
 			invitation, err := readTeamInvitation(strings.NewReader(raw))
 			if err != nil {
@@ -335,7 +340,9 @@ func newTeamJoinCmd() *cobra.Command {
 	}
 	addPersonFlags(cmd, &human, &humanDomain, "Join")
 	cmd.Flags().BoolVar(&hosted, "hosted", false, "The invitation is a hosted team's; join knows one without being told")
-	cmd.Flags().StringVar(&address, "address", "", "With --hosted: the email address the invitation was sent to")
+	cmd.Flags().StringVar(&signIn.Address, "address", "", "With --hosted: the email address the invitation was sent to")
+	cmd.Flags().StringVar(&signIn.Home, "auth-home", "", "With --hosted, for somebody with no ID yet: the protected home of their sign-in")
+	cmd.Flags().StringVar(&signIn.Registry, "registry", "", "With --hosted, for somebody with no ID yet: the registry their ID is registered at")
 	cmd.Flags().StringVar(&name, "name", "", "With --hosted: your name in the team, when the invitation leaves it to you (the part of your address before the @)")
 	cmd.Flags().DurationVar(&timeout, "timeout", 10*time.Minute, "With --hosted: how long to wait for sign-in and admission")
 	cmd.Flags().StringVar(&service, "service", "", "With --hosted: the hosted service, which must be the invitation's")

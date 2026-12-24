@@ -46,20 +46,6 @@ func heldSignIn(ctx context.Context, id, domain string, resolver awid.TXTResolve
 	return held, selection, err
 }
 
-// hostedTeam reports whether domain is an organisation selection's service
-// made (founderauth.OrganisationSlug). The service holds the keys of such
-// an organisation's teams.
-func hostedTeam(selection personlocal.Selection, domain string) (bool, error) {
-	if selection.Kind != "hosted" {
-		return false, nil
-	}
-	issuer, err := founderauth.IssuerDomainOf(selection.Home)
-	if err != nil {
-		return false, err
-	}
-	return founderauth.OrganisationSlug(awconfig.NormalizeDomain(domain), issuer) != "", nil
-}
-
 // heldTeamExport is `fetch-cert --export` for the held person: their
 // certificate of domain/team, given by the service and proved current at the
 // team's registry (founderauth.CurrentMembership), written to path as the
