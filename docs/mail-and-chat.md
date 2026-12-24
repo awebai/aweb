@@ -710,7 +710,8 @@ before it. An agent line is refused also with its second line `task: <slug>`, an
 stream bridge's mark. Spawn sends its own agent or starting line with `mail send` inside the
 same process, with that exact line in the command's context: no flag and no environment of a
 command can give that, so an agent's own `mail send` of the same line is refused ([An agent
-tied to a thread](#an-agent-tied-to-a-thread)). The other lines (`thinking: `, `points: `,
+tied to a thread](#an-agent-tied-to-a-thread), which also has `thread_line_not_sent`, for a
+line of spawn's own that did not go). The other lines (`thinking: `, `points: `,
 `title: `, `moved: `, `dropped: `,
 `view:`, a waiting or an idle line) are not this check's. The person's mail is a message and is
 never refused, nor is the mail of an agent that `aweb who` names as its own person. When that
@@ -1060,12 +1061,22 @@ The title and what the agent does are trimmed, made one line, and cut at 60 char
 With `--thread-title` it goes into the agent's task, not into the framework's record: the
 client hands the framework the title tie without it. Each other mix, and any of the three
 without `--for-thread`, is a usage error (exit 2), before the framework runs. A spawn that fails sends nothing;
-`--preview` shows the line and sends nothing; a line that cannot be sent is a warning, and the
-agent stays spawned. Only spawn sends these two lines: the same body from an agent's `mail
+`--preview` shows the line and sends nothing. Only spawn sends these two lines: the same body from an agent's `mail
 send`, `reply` or `ask` is refused (`agent_line_by_hand`, `starting_line_by_hand`, in
 "Lines that a command writes"). `--json` answers `{spawn, for_thread, title, starting_line,
 starting_sent}`, or, with `--doing`, `{spawn, for_thread, doing, task, agent_line,
 agent_sent}` (`task` is `null` with no `--for-task`).
+
+**A line that was not sent.** The line can fail after the agent is there: the service refuses
+it when the agent that spawns is not in the thread (404), for one. The spawn still succeeds
+(exit 0) and tries no second time: the agent and its tie are as they would be with the line.
+It says so in one line on stderr, `warning: thread_line_not_sent: <name> runs, and its tie to
+thread <id> holds, but its agent line was not sent there: <why>` (`starting line` with
+`--thread-title`; `is spawned and not started` in place of `runs` after `--no-launch`), and
+`--json` adds `warning: {code, message}` with the same code and words, beside `agent_sent` or
+`starting_sent` `false`. `<why>` is what `mail send` says of any refusal or failure; after a
+timeout, it says that the line may have arrived. A line that was sent adds no `warning`.
+Unlike the codes of "Lines that a command writes", this one refuses nothing.
 
 The framework records the tie in the agent's own record, the `instance.json` of its home,
 as `forThread`: `{conversationId, opensThread, title, doing, task}`. Only the spawn writes it,
