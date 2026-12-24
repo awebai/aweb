@@ -1132,6 +1132,13 @@ certificate's parent does not grant or own it.
   the controller registering a new address. Issuers register a person's name
   in lower case. People and permanent agents share one set of names per
   organisation: a name held by either refuses the other.
+  The same name is the `alias` of every team certificate the organisation
+  signs for that person, so apps and audit records that show a member by alias
+  show the one name.
+- **Custody.** The address records who holds the person's key
+  (`identity_custody`, [Addresses](awid-sot.md#addresses)). Mail signed with a
+  key a service holds is shown as custodial from that record, so a person
+  whose key is held has an address before any message is signed for them.
 - **The order.** The issuer registers the ID, then registers the address and
   reads it back, and only then signs any team admission. A team certificate
   for a person the organisation holds an address for carries that address as

@@ -537,10 +537,12 @@ DELETE /v1/namespaces/{domain}/addresses/{name}    Delete (controller auth)
 whose `did_aw` is a registered human ID (`id_identities.kind = 'human'`). A
 person's address is theirs to share: resolving an exact name someone was given
 is sharing and stays public, while enumerating the namespace would publish it.
-The namespace controller can ask whether a name is free of persons too:
-`POST …/addresses/occupancy` signed by the controller, with the same
-authentication as address creation, counts every address that is not deleted,
-persons included. An issuer asks it before proposing a name
+The namespace controller can read who holds a name, persons included:
+`GET /v1/namespaces/{domain}/addresses/{name}/holders`, with a covering-v2
+envelope only (operation `read_addresses`, claims `domain` and `name`), from
+the namespace controller only (401 unsigned, 403 from anyone else). It answers
+`{"addresses": [...]}`: every address that is not deleted whose `name_key`
+equals the name's key. An issuer asks it before proposing a name
 ([A person's address at issuance](id-certificates.md#a-persons-address-at-issuance)).
 An owner's complete listing is not part of the contract.
 
@@ -576,6 +578,16 @@ match the current key on record. The key is NOT stored on the
 address row — it is resolved at read time via JOIN on
 `did_aw_mappings`, so rotation is a single update without a cascade.
 This is Principle 5 enforced at the write path.
+
+**Custody.** An address records `identity_custody`, `self` or
+`hosted_custodial`: who holds the signing key of the identity it names. The
+controller states it when it creates the address (an optional field of the
+create request, covered by the controller's signature; absent means `self`),
+the atomic claim states it as before, and every address read serves it. A
+reader shows a verified sender whose resolved address says `hosted_custodial`
+as `verified_custodial` ([trust model](trust-model.md#hosted-authority-and-custodial-identity)).
+When a key replacement changes who holds the key, the controller registers the
+address again with the new value.
 
 **Authorization.** The namespace controller is the sole authority
 for addresses in its namespace. The identity holder's consent to hold
@@ -613,8 +625,7 @@ follows the collation provider and `btrim()` strips spaces only, so no SQL
 expression is the same key. `POST …/addresses/occupancy` takes
 `{"keys": [...]}`, 1 to 100 keys of 1 to 512 characters, and answers
 `{"occupied": [...]}`, one boolean per key in request order. A key is occupied
-when an address the list would show (for the controller's signed request, any
-address that is not deleted) has a byte-equal `name_key`: several
+when an address the list would show has a byte-equal `name_key`: several
 addresses can share a key ("Maria-Alice" and "maria-alice"), and a deleted
 address holds nothing. Names are still stored and resolved exactly as
 registered. An unknown namespace is 404 and a malformed batch is 422; a caller
