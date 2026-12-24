@@ -310,6 +310,33 @@ the machine's own (`interrupted`, `not_launched`, `framework_unanswered`,
 `E_SPAWN_INCOMPLETE`. An `act_malformed` answer to bytes the machine could not
 read has no `request_id`.
 
+## The service's part
+
+Any service may carry a machine's acts. What it has to do is all in this
+document, and it holds no key of the machine or of its owner.
+
+- It answers `POST <its origin>/api/v1/machine-acts`, as "The wire to the
+  service" says.
+- It reads the machine's current key at the machine's registry. It takes a
+  call only when the list statement verifies under that key
+  (`awid.VerifyMachineActList`), names the service's own origin as
+  `service_url`, was made near the service's own time, and carries a `nonce`
+  the service has not taken before. How near, and how long it remembers a
+  nonce, are the service's to set: the machine makes a new statement for
+  every call.
+- It lists to a machine only the acts whose `machine` is that machine, each
+  exactly as its owner signed it.
+- It keeps an answer only when the answer verifies under the machine's
+  current key (`awid.VerifyMachineActAnswer`) and is to an act it listed to
+  that machine.
+- A call it does not take it answers with a status that is not 2xx. The
+  machine acts on nothing in such an answer: it keeps its answers, shows the
+  failure in `aweb wake service status`, and asks again as below.
+
+What crosses is the machine's signed statement, its owner's signed acts and
+the machine's signed answers, with what "The wire to the service" names
+beside an act. No account of the service's is named by either side.
+
 ## The wire to the service
 
 The machine calls `POST <service>/api/v1/machine-acts` with
