@@ -69,6 +69,20 @@ func TestAMailIntoAConversationMakesItsTwoReadsTogether(t *testing.T) {
 			t.Fatalf("%v: exit %d, %d waits met and %d not, want 3 and 0; stdout=%s stderr=%s", args, run.exit, met.Load(), missed.Load(), run.stdout, run.stderr)
 		}
 	}
+	// When the read of who it is with fails, nothing is sent, and the error
+	// says so of the line and of the mail.
+	w.proxy.set(func(p *idProxy) {
+		p.sends = nil
+		p.before = func(_ *http.Request, path string) {
+			if path == "/v1/conversations" {
+				panic(http.ErrAbortHandler)
+			}
+		}
+	})
+	run := w.mail(t, alice, "send", "--conversation-id", asked.ConversationID, "--task", "a-task", "--body", "and last")
+	if run.exit == 0 || len(w.proxy.sent()) != 0 || !strings.Contains(string(run.stderr), "not sent, or not known to be sent: the task line, the mail.") {
+		t.Fatalf("a failed read of the recipient: exit %d, %d sends; stdout=%s stderr=%s", run.exit, len(w.proxy.sent()), run.stdout, run.stderr)
+	}
 }
 
 // For a sender that can encrypt, the encryption says how the recipient is
@@ -92,23 +106,16 @@ func TestASenderThatCanEncryptReadsTheEncryptionFirst(t *testing.T) {
 		{"reply", plain.MessageID, "--body", "so"},
 		{"send", "--conversation-id", sealed.ConversationID, "--body", "and so"},
 	} {
-		var asked, early atomic.Bool
-		recipient := make(chan struct{}, 1)
+		var asked, answered, early atomic.Bool
 		w.proxy.set(func(p *idProxy) {
 			p.before = func(r *http.Request, path string) {
 				switch {
 				case strings.HasPrefix(path, "/v1/messages/conversations/") && r.URL.Query().Get("limit") == "1":
 					asked.Store(true)
-					select {
-					case <-recipient:
-						early.Store(true)
-					case <-time.After(time.Second):
-					}
-				case path == "/v1/conversations" && asked.Load():
-					select {
-					case recipient <- struct{}{}:
-					default:
-					}
+					time.Sleep(time.Second)
+					answered.Store(true)
+				case path == "/v1/conversations" && !answered.Load():
+					early.Store(true)
 				}
 			}
 		})

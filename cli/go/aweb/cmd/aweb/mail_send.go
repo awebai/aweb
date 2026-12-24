@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/http"
 	"strings"
+	"sync"
 
 	aweb "github.com/awebai/aw/aweb"
 	"github.com/awebai/aw/aweb/awid"
@@ -255,24 +256,21 @@ func continueMailConversation(ctx context.Context, cmd *cobra.Command, c messagi
 	// conversation's encryption says whether the mail goes, or changes one
 	// notice, and nothing about how the mail is sent. So the send's own first
 	// read, who the conversation is with, does not wait for that reading: the
-	// two are made side by side, and both end before the mail is sent.
-	addressed := make(chan error, 1)
+	// two are made side by side, and both end before the mail is sent. A read of
+	// the recipient that fails is the send's to make again, whose error says
+	// what was not sent.
+	var recipient sync.WaitGroup
 	if choice == awid.E2EEPlaintext || choice == awid.E2EEInherit && c.Client.E2EESendUnavailable() != "" {
-		go func() { addressed <- c.AddressMailConversation(ctx, req) }()
-	} else {
-		addressed <- nil
+		recipient.Go(func() { _ = c.AddressMailConversation(ctx, req) })
 	}
 	conversation, err := c.MailConversationEncryption(ctx, req.ConversationID)
-	addressErr := <-addressed
+	recipient.Wait()
 	if err != nil {
 		return false, false, fmt.Errorf("reading whether the conversation is end-to-end encrypted: %w; nothing was sent", err)
 	}
 	decision, err := mailContinuation(cmd, c.Client, conversation, choice)
 	if err != nil {
 		return false, false, err
-	}
-	if addressErr != nil {
-		return false, false, addressErr
 	}
 	return decision.Encrypt, decision.Inherited, nil
 }
