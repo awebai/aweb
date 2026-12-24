@@ -19,7 +19,8 @@ var accepts = map[string]string{
 		creator_id intent_sha256 invitation_file invite_id member_did_key preparation_request_sha256
 		preparation_response_sha256 registry_url request request_sha256 state subject_issuer_domain
 		team_did_key team_id token_sha256 version`,
-	"app-approvals.json": "apps installations installations.*.*.installation_id installations.*.*.origin version",
+	"admissions/hosted/BINDING.json request": "alias identity_scope subject_did_key subject_id subject_id_chain token",
+	"app-approvals.json":                     "apps installations installations.*.*.installation_id installations.*.*.origin version",
 	"founder.json": `
 		admin_certificate admin_did admin_key_path chain completed controller_did controller_key_path domain
 		founder_did founder_id founder_key_path main_certificate main_did member_name name organisation
