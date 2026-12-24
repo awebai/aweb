@@ -416,6 +416,86 @@ func TestANameSomeoneHoldsIsRefusedAndBobChoosesAnother(t *testing.T) {
 	}
 }
 
+// newSigningIssuanceWorld is newIssuanceWorld with the holder behind a
+// signingFront, as an issuer whose worker signs after its route answers.
+func newSigningIssuanceWorld(t *testing.T, ctx context.Context) (*issuanceWorld, *signingFront) {
+	t.Helper()
+	w := newPeopleWorld(t, ctx)
+	w.Mailbox = newMailboxVerifier(t)
+	w.Mailbox.serve(t)
+	w.Holder.trustVerifier(w.Mailbox.BaseURL, w.Mailbox.DIDKey)
+	front := w.Holder.behindSigningFront(t)
+	w.Holder.serve(t)
+	return w, front
+}
+
+// An issuer whose worker has not signed yet answers 503 `issuer_pending`
+// with Retry-After. Bob's client waits by itself, asking the same request
+// again, tells him once, and registers him when the issuer has signed; the
+// same for his address. It waits about a minute and no longer: an issuer
+// still signing then leaves the request pending, said as that, and the
+// next run resumes it. An issuer that says it cannot sign is not waited on.
+func TestEnrollWaitsWhileTheIssuerSigns(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Minute)
+	defer cancel()
+	w, front := newSigningIssuanceWorld(t, ctx)
+	waiting := "Waiting for " + w.Holder.Origin + " to sign.\n"
+
+	// The issuer cannot sign, and says no time to come back: one ask.
+	unavailable := w.invite(t, ctx, "verified-email")
+	front.set(nil, true)
+	_, err := w.enroll(t, ctx, unavailable.Invitation, "")
+	var refused *refusal
+	if !errors.As(err, &refused) || refused.code != "issuer_unavailable" || front.asked("/request") != 1 || strings.Contains(w.Bob.Shown.String(), waiting) {
+		t.Fatalf("an issuer that cannot sign: %v, after %d asks\n%s", err, front.asked("/request"), w.Bob.Shown)
+	}
+
+	// The worker signs after two asks of each route.
+	front.set(map[string]int{"/request": 2, "/address": 2}, false)
+	w.Bob.Shown.Reset()
+	out, err := w.enroll(t, ctx, unavailable.Invitation, "")
+	if err != nil || out.Status != "registered" || out.Address != w.Domain+"/bob" || out.IssuerSigning {
+		t.Fatalf("Bob enrolls while the issuer signs: %+v, %v", out, err)
+	}
+	if front.asked("/request") != 3 || front.asked("/address") != 3 {
+		t.Fatalf("the issuer was asked %d and %d times, want 3 and 3", front.asked("/request"), front.asked("/address"))
+	}
+	if strings.Count(w.Bob.Shown.String(), waiting) != 1 {
+		t.Fatalf("Bob was told he is waiting %d times, want once:\n%s", strings.Count(w.Bob.Shown.String(), waiting), w.Bob.Shown)
+	}
+	if got := registeredKeyAt(t, ctx, w.holderWorld, out.ID); got != out.DIDKey {
+		t.Fatalf("the registry names key %q for Bob, want %q", got, out.DIDKey)
+	}
+
+	// An issuer still signing when the wait ends leaves the request
+	// pending; the next run resumes the same request.
+	limit := issuerSigningLimit
+	issuerSigningLimit = time.Second
+	t.Cleanup(func() { issuerSigningLimit = limit })
+	w.Bob = &bobAtTerminal{Keychain: &memoryKeychain{}, Shown: &strings.Builder{}}
+	w.BobHome = canonicalDir(t)
+	slow, err := w.inviteAs(t, ctx, w.AliceHome, w.Alice, "carol", "verified-email")
+	if err != nil {
+		t.Fatal(err)
+	}
+	front.set(map[string]int{"/request": 1 << 30}, false)
+	pending, err := w.enroll(t, ctx, slow.Invitation, "")
+	if err != nil || pending.Status != "pending" || pending.WaitingFor != "issuer" || !pending.IssuerSigning || front.asked("/request") < 2 {
+		t.Fatalf("an issuer still signing after the wait: %+v, %v, after %d asks", pending, err, front.asked("/request"))
+	}
+	if said := formatIDEnroll(pending); !strings.Contains(said, "has not signed request "+pending.RequestID+" yet") || strings.Contains(said, "could not be reached") {
+		t.Fatalf("what Bob is told:\n%s", said)
+	}
+	if got := registeredKeyAt(t, ctx, w.holderWorld, pending.ID); got != "" {
+		t.Fatalf("the person is registered with %q while the issuer signs", got)
+	}
+	front.set(nil, false)
+	resumed, err := w.enroll(t, ctx, slow.Invitation, pending.ID)
+	if err != nil || resumed.Status != "registered" || resumed.RequestID != pending.RequestID {
+		t.Fatalf("the resumed enroll: %+v, %v", resumed, err)
+	}
+}
+
 // With the holder's signer unavailable, Bob's verified request stays
 // pending; once it is back, the same request and statement complete while
 // the invitation is valid.

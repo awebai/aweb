@@ -312,22 +312,43 @@ func openPersonRequest(ctx context.Context, p *personSelection, operation string
 
 func (r *personRequest) close() { r.session.close() }
 
+// holderAnswer is one answer of a key holder: its status, its bounded body,
+// and its Retry-After header as sent.
+type holderAnswer struct {
+	status     int
+	body       []byte
+	retryAfter string
+}
+
+// readHolderAnswer reads response as a holderAnswer and closes it.
+func readHolderAnswer(response *http.Response) (holderAnswer, error) {
+	defer response.Body.Close()
+	body, err := awid.ReadAllBounded(response.Body, maxResponseBytes)
+	return holderAnswer{status: response.StatusCode, body: body, retryAfter: response.Header.Get("Retry-After")}, err
+}
+
 // do sends one v2 identity request, signed by the person's current key with
 // their chain, and returns the status and the bounded answer.
 func (r *personRequest) do(ctx context.Context, method string, target *url.URL, body []byte) (int, []byte, error) {
+	answer, err := r.ask(ctx, method, target, body)
+	return answer.status, answer.body, err
+}
+
+// ask is do with the whole answer.
+func (r *personRequest) ask(ctx context.Context, method string, target *url.URL, body []byte) (holderAnswer, error) {
 	record := r.selected.record
 	timestamp := time.Now().UTC().Format(time.RFC3339)
 	signature, payload, err := awid.SignRequestCredentialWithSigner(record.DIDKey, r.sign, method, target, "did_aw", record.StableID, timestamp, body, nil, method+" "+target.String())
 	if err != nil {
-		return 0, nil, err
+		return holderAnswer{}, err
 	}
 	header, err := r.chain.Header()
 	if err != nil {
-		return 0, nil, err
+		return holderAnswer{}, err
 	}
 	request, err := http.NewRequestWithContext(ctx, method, target.String(), bytes.NewReader(body))
 	if err != nil {
-		return 0, nil, err
+		return holderAnswer{}, err
 	}
 	request.Header.Set("Authorization", "DIDKey "+record.DIDKey+" "+signature)
 	request.Header.Set(awid.HeaderIdentityID, record.StableID)
@@ -342,11 +363,9 @@ func (r *personRequest) do(ctx context.Context, method string, target *url.URL, 
 	}
 	response, err := awid.NewNoRedirectClient().Do(request)
 	if err != nil {
-		return 0, nil, err
+		return holderAnswer{}, err
 	}
-	defer response.Body.Close()
-	answer, err := awid.ReadAllBounded(response.Body, maxResponseBytes)
-	return response.StatusCode, answer, err
+	return readHolderAnswer(response)
 }
 
 // issuerOrigin is --issuer as a canonical origin.
@@ -405,6 +424,7 @@ var holderSays = map[string]string{
 	"policy_requires_comparison":    "this invitation requires the inviter to compare fingerprints; mailbox evidence cannot replace that",
 	"policy_not_comparison":         "this invitation completes by verified email; there is nothing to approve",
 	"mailbox_verification_required": "this invitation requires mailbox verification through the issuer's verifier",
+	"issuer_unavailable":            "the issuer cannot sign now, and waiting will not change that; its operator has to look",
 }
 
 func executeIDInvite(ctx context.Context, p *personSelection, in idInviteRequest, resolver awid.TXTResolver) (idInviteOutput, error) {
