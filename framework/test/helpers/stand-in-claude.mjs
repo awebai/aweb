@@ -11,7 +11,8 @@
 // `{ term: true }` goes on when a SIGTERM came (with the file `linger-on-term`).
 // `own.json`: a turn of Claude's own, at its start, as when a background task ends; its `init`
 // comes after `initAfter` ms, or with `initAfterRead` when Claude has read a message and not taken
-// it, as a line that the bridge has not read yet. In such a turn,
+// it, as a line that the bridge has not read yet. `after`: steps between that turn's end and Claude's
+// next turn. In such a turn,
 // `{ absorb: true }` is where Claude takes a message that came meanwhile, in the middle of the
 // turn, as it does at a tool's result. `{ hook: <input> }` runs the settings' hook for the input's
 // event, as Claude does after a call, and records what it adds to the context (hooks.jsonl). With the file
@@ -61,7 +62,7 @@ const run = async (steps) => {
     else out(step.sub ? { type: "stream_event", parent_tool_use_id: "toolu_1", event: step.sub } : { type: "stream_event", parent_tool_use_id: null, event: step });
   }
 };
-const turn = (steps, { initAfter = 0, initAfterRead = false } = {}) => { chain = chain.then(async () => {
+const turn = (steps, { initAfter = 0, initAfterRead = false, after = [] } = {}) => { chain = chain.then(async () => {
   if (initAfter) await sleep(initAfter);
   while (initAfterRead && !read.length) await sleep(10);
   // A message's own turn; nothing when Claude took it already, in the middle of another.
@@ -71,6 +72,7 @@ const turn = (steps, { initAfter = 0, initAfterRead = false } = {}) => { chain =
   failed = false;
   await run(steps);
   out(failed ? { type: "result", subtype: "error_during_execution", is_error: true } : { type: "result", subtype: "success", is_error: false });
+  await run(after);
   if (term || (taken >= turns.length && !read.length)) setTimeout(() => process.exit(0), 50);
 }); };
 if (existsSync(dir + "/linger-on-term")) process.on("SIGTERM", () => { term = true; });
