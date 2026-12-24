@@ -27,7 +27,7 @@ from awid.registry import (
     CachedRegistryClient,
     RegistryClient,
 )
-from messaging_actor_support import admit_privacy_actor
+from messaging_actor_support import admit_privacy_actor, set_messaging_inbound_mode
 from test_coordination_state_http import request_as
 from test_dashboard_privacy import TEAM, TEAM_NAME
 from test_events_http import privacy_app
@@ -317,6 +317,10 @@ async def test_a_removed_person_stops_receiving_once_the_cached_list_is_refreshe
 ):
     env = stream_app
     person = await admit_privacy_actor(env, "bob", kind=IdentityKind.HUMAN)
+    # The person opened their address. With a person's default, a mail from
+    # the team they were removed from is refused by their delivery policy,
+    # and this test is about what the stream then does with a stored mail.
+    await set_messaging_inbound_mode(env, person.registered, "open")
     async with _changes(env, "bob") as response:
         lines = await _ready(response)
         await _revoke_at_the_registry(env, person)
