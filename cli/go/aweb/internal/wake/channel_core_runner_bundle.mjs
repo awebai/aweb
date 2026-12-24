@@ -3701,6 +3701,16 @@ function retryAfterSeconds(header) {
   return header !== null && /^\d+$/.test(header.trim()) ? Number(header.trim()) : void 0;
 }
 
+// packages/channel-core/src/api/user_agent.ts
+function nameRequests(userAgent) {
+  const send = globalThis.fetch;
+  globalThis.fetch = (input, init) => {
+    const headers = new Headers(init?.headers ?? (input instanceof Request ? input.headers : void 0));
+    headers.set("User-Agent", userAgent);
+    return send(input, { ...init, headers });
+  };
+}
+
 // packages/channel-core/src/presence.ts
 var PRESENCE_HEARTBEAT_INTERVAL_MS = 5 * 60 * 1e3;
 
@@ -10176,7 +10186,7 @@ var SenderTrustManager = class {
     if (!isTrustedVerificationStatus(result.status)) return result;
     result.status = "verification_stale";
     if (!member) return result;
-    if (member.member_did_aw || member.state === "inactive" || member.member_did_key && member.member_did_key !== context.fromDID || protectedTeam && member.team_id && protectedTeam !== member.team_id || addressNamespace && member.team_id && !referenceMatches(member.team_id) || context.projectedSenderDID && context.projectedSenderDID !== context.fromDID) {
+    if (member.member_did_aw || member.state === "inactive" || member.member_did_key && member.member_did_key !== context.fromDID || protectedTeam && member.team_id && protectedTeam !== member.team_id || addressNamespace && member.team_id && !referenceMatches(member.team_id) || addressNamespace && protectedTeam && !referenceMatches(protectedTeam) || context.projectedSenderDID && context.projectedSenderDID !== context.fromDID) {
       result.status = "identity_mismatch";
       return result;
     }
@@ -12264,6 +12274,7 @@ async function observeStartupPresence(observer) {
   }
 }
 async function start(init) {
+  if (init.userAgent) nameRequests(init.userAgent);
   paused = Boolean(init.paused);
   if (!init.node || !init.launcher) throw new Error("the init line names no proved framework launcher and interpreter, and the runner runs no other");
   const framework = { node: init.node, launcher: init.launcher };
