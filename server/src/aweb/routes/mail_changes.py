@@ -6,6 +6,7 @@ import asyncio
 from collections.abc import AsyncGenerator
 from contextlib import aclosing
 from datetime import datetime, timezone
+from enum import StrEnum
 import json
 from uuid import UUID
 
@@ -43,6 +44,23 @@ _RETRY = {"Retry-After": "5"}
 _REFUSED = "A current standing team person is required"
 # The person's own certificate, or a grant of theirs that reads mail.
 _person_or_mail_grant = team_identity_with_grant_scope("mail.read")
+
+
+class _Admission(StrEnum):
+    """What admitted a stream, and so what it is checked against while it is
+    open (docs/mail-and-chat.md, "Passive participant mail changes")."""
+
+    # The person's certificate, by the per-request check: before the cutover.
+    CERTIFICATE = "certificate"
+    # The person's certificate, by its standing statement: after the cutover.
+    STANDING = "standing"
+    # A grant of the person that reads mail, in either mode.
+    GRANT = "grant"
+
+
+def _certificate_admission() -> _Admission:
+    """The certificate check in force now (docs/team-auth-envelope-v2.md)."""
+    return _Admission.STANDING if require_member_standing() else _Admission.CERTIFICATE
 
 
 class _MailChangeDeadlineReached(Exception):
@@ -92,10 +110,13 @@ async def mail_changes(
 ):
     kind = getattr(request.state, "identity_kind", None)
     standing = getattr(request.state, "member_standing", None)
-    # The team-certificate check in force admitted this request: the standing
-    # statement after the cutover, the per-request check before it
-    # (docs/team-auth-envelope-v2.md). The mode is recorded for the stream.
-    by_standing = require_member_standing()
+    # A person's grant with mail.read already reads every mail a hint points
+    # at, and the stream ends with the grant (docs/identity.md, "A grant held
+    # by a service"). Otherwise the person's own certificate opens it, by the
+    # check in force; the admission is recorded for the stream.
+    admission = (
+        _Admission.GRANT if identity.grant is not None else _certificate_admission()
+    )
     person = (
         bool(identity.did_aw)
         and kind is not None
@@ -103,17 +124,12 @@ async def mail_changes(
         and kind.did_aw == identity.did_aw
         and kind.did_key == identity.did_key
     )
-    # A person's grant with mail.read already reads every mail a hint points
-    # at, and the stream ends with the grant (docs/identity.md, "A grant held
-    # by a service"). Otherwise the person's own certificate opens it.
-    by_grant = identity.grant is not None
-    by_certificate = (
-        not by_grant
-        and has_verified_team_certificate(identity)
+    certified = (
+        has_verified_team_certificate(identity)
         and bool(identity.certificate_id)
-        and not (by_standing and standing is None)
+        and not (admission is _Admission.STANDING and standing is None)
     )
-    if not person or not (by_grant or by_certificate):
+    if not person or not (admission is _Admission.GRANT or certified):
         raise HTTPException(403, _REFUSED)
     try:
         ends_at = datetime.fromisoformat(deadline)
@@ -129,7 +145,7 @@ async def mail_changes(
     hub = getattr(native_application_state(request.app.state), "agent_wake_hub", None)
     if hub is None:
         raise HTTPException(503, "Mail change listener unavailable", headers=_RETRY)
-    if by_standing and not by_grant:
+    if admission is _Admission.STANDING:
         _, admitted = standing
         if admitted.certificate.team_did_key != identity.verified_team_did_key:
             raise HTTPException(403, _REFUSED)
@@ -140,7 +156,7 @@ async def mail_changes(
         hub,
         identity,
         actor_id,
-        None if by_grant else by_standing,
+        admission,
         expires,
         after,
     )
@@ -158,7 +174,7 @@ async def _bounded_changes(stream, deadline: float):
             yield frame
 
 
-async def _local_reason(request, db, identity, by_standing):
+async def _local_reason(request, db, identity, admission: _Admission):
     """Why the stream ends now, or None: the membership rule of a signed request.
 
     Before the cutover that is the team's cached revocation list, as fresh as
@@ -168,8 +184,8 @@ async def _local_reason(request, db, identity, by_standing):
     """
     # A cutover change in either direction ends a certificate's stream: it does
     # not go on under the other mode's evidence. A grant's stream has neither
-    # mode's evidence (by_standing is None) and ends with the grant alone.
-    if by_standing is not None and require_member_standing() is not by_standing:
+    # mode's evidence and ends with the grant alone.
+    if admission is not _Admission.GRANT and admission is not _certificate_admission():
         return "team_membership_not_current"
     try:
         return await grant_terminal_reason(request, db, identity)
@@ -217,7 +233,7 @@ async def _changes(
     hub,
     identity: TeamIdentity,
     actor_id: UUID,
-    by_standing: bool | None,
+    admission: _Admission,
     ends_at: float,
     after: str,
 ):
@@ -231,7 +247,7 @@ async def _changes(
             conversation = await _attributed_conversation(
                 db, identity, actor_id, message_id
             )
-        reason = await _local_reason(request, db, identity, by_standing)
+        reason = await _local_reason(request, db, identity, admission)
         if reason:
             return None, reason
         return conversation, None
@@ -304,7 +320,7 @@ async def _changes(
                     subscription.wait(), min(_HEARTBEAT_SECONDS, remaining)
                 )
             except TimeoutError:
-                reason = await _local_reason(request, db, identity, by_standing)
+                reason = await _local_reason(request, db, identity, admission)
                 if reason:
                     yield grant_terminal_sse(reason)
                     return
