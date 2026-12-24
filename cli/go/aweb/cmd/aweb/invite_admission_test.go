@@ -2,8 +2,11 @@ package main
 
 import (
 	"context"
+	"net"
+	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -300,6 +303,105 @@ func TestAnInvitationAdmitsNobodyWhenWhatItStandsOnChanged(t *testing.T) {
 	nobody(ended, "not current")
 	if files, err := filepath.Glob(filepath.Join(home, inviteAdmissionsDir, "*.json")); err != nil || len(files) != 6 {
 		t.Fatalf("the instructions kept: %v, %v", files, err)
+	}
+}
+
+// What a round could not finish the next one does, once. A result that could
+// not be kept is not taken for done; somebody Alice took out since stays out;
+// and an issuer that does not answer is asked once in a round, however many
+// invitations wait there, as the same round answers machines.
+func TestAnInvitationsAdmissionIsFinishedOnce(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
+	defer cancel()
+	w := newIssuanceWorld(t, ctx)
+	home := w.Founding.Created.KeysDirectory
+	waitForAdmission(t, 0)
+	invited, err := w.inviteToTeam(t, ctx, "bob", "main")
+	if err != nil {
+		t.Fatal(err)
+	}
+	out, err := w.enroll(t, ctx, invited.Invitation, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// The person is kept, and then nothing more can be written.
+	w.at(t, w.AliceHome)
+	bound := w.admission(t, invited.InvitationID)
+	bound.PersonID = out.ID
+	if err := bound.keep(home); err != nil {
+		t.Fatal(err)
+	}
+	kept := filepath.Join(home, inviteAdmissionsDir)
+	if err := os.Chmod(kept, 0o500); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(kept, 0o700) })
+	holder := newTeamKeyHolder(w.Stack.TXTResolver(), t.Logf)
+	if err := holder.carryOutInvitations(ctx, home); err == nil || !holder.invited[invited.InvitationID].until.After(time.Now()) {
+		t.Fatalf("a round that could not keep its result: %v, and the pause %+v", err, holder.invited)
+	}
+	if err := os.Chmod(kept, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if a := w.admission(t, invited.InvitationID); a.State != inviteAdmissionWaiting {
+		t.Fatalf("the instruction is %+v", a)
+	}
+	w.round(t, ctx)
+	admitted := w.admission(t, invited.InvitationID)
+	if got := w.members(t, ctx, orgcreate.MainTeam); admitted.State != inviteAdmissionAdmitted || got["bob"] != out.ID {
+		t.Fatalf("the next round: %+v; main holds %v", admitted, got)
+	}
+
+	// Alice takes Bob out before the result of a round was kept.
+	source := founderTeamController(home, w.Stack.TXTResolver())
+	controller, _, release, err := source(ctx, w.Domain, orgcreate.MainTeam)
+	if err != nil {
+		t.Fatal(err)
+	}
+	err = controller.registry.RevokeCertificate(ctx, controller.pin, w.Domain, orgcreate.MainTeam, admitted.CertificateID, controller.key)
+	release()
+	if err != nil {
+		t.Fatal(err)
+	}
+	admitted.State, admitted.CertificateID = inviteAdmissionWaiting, ""
+	if err := admitted.keep(home); err != nil {
+		t.Fatal(err)
+	}
+	w.round(t, ctx)
+	if a, got := w.admission(t, invited.InvitationID), w.members(t, ctx, orgcreate.MainTeam); a.State != inviteAdmissionEnded || !strings.Contains(a.Reason, "taken out") || len(got) != 1 {
+		t.Fatalf("after Alice took Bob out: %+v; main holds %v", a, got)
+	}
+
+	// The issuer stops answering, with three invitations open.
+	for _, name := range []string{"carol", "dave", "erin"} {
+		if _, err := w.inviteToTeam(t, ctx, name, "main"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	w.Holder.stop(t)
+	listener, err := net.Listen("tcp", strings.TrimPrefix(w.Holder.Origin, "http://"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer listener.Close()
+	var asked atomic.Int32
+	go func() {
+		for {
+			conn, err := listener.Accept()
+			if err != nil {
+				return
+			}
+			asked.Add(1)
+			conn.Close()
+		}
+	}()
+	w.at(t, w.AliceHome)
+	holder = newTeamKeyHolder(w.Stack.TXTResolver(), t.Logf)
+	for range 2 {
+		if err := holder.carryOutInvitations(ctx, home); asked.Load() != 1 {
+			t.Fatalf("an issuer that does not answer was asked %d times: %v", asked.Load(), err)
+		}
 	}
 }
 

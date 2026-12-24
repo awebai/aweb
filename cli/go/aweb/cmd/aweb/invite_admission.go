@@ -2,12 +2,12 @@ package main
 
 import (
 	"context"
-	"crypto/ed25519"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -157,27 +157,37 @@ func teamToAdmitTo(ctx context.Context, p *personSelection, domain, team string,
 }
 
 // carryOutInvitations admits the people whose invitations home's founder made
-// for a team, once each is issued and has an address.
+// for a team, once each is issued and has an address. The round that calls it
+// also answers the machines that wait for the team's key, so an issuer or a
+// registry that does not answer is waited for once, and then left alone for
+// every invitation of that issuer.
 func (h *teamKeyHolder) carryOutInvitations(ctx context.Context, home string) error {
 	waiting, errs := waitingInviteAdmissions(home)
 	for _, a := range waiting {
-		pause := h.invited[a.InvitationID]
-		if time.Now().Before(pause.until) {
+		pause, away := h.invited[a.InvitationID], h.invited[a.Issuer]
+		if now := time.Now(); now.Before(pause.until) || now.Before(away.until) {
 			continue
 		}
 		done, err := h.carryOut(ctx, home, a.InvitationID)
+		errs = errors.Join(errs, err)
+		// A request that got no answer, the issuer's or the registry's.
+		var unanswered *url.Error
+		if errors.As(err, &unanswered) {
+			h.invited[a.Issuer] = away.longer()
+			continue
+		}
+		delete(h.invited, a.Issuer)
 		if done {
 			delete(h.invited, a.InvitationID)
 			continue
 		}
-		errs = errors.Join(errs, err)
 		h.invited[a.InvitationID] = pause.longer()
 	}
 	return errs
 }
 
 // carryOut takes one instruction as far as it goes now, and reports whether
-// it is over. The founder's key is used for one thing: reading their own
+// it is over, which it is only once that is kept. The founder's key is used for one thing: reading their own
 // invitation.
 func (h *teamKeyHolder) carryOut(ctx context.Context, home, invitationID string) (done bool, err error) {
 	lock, err := lockInviteAdmissions(home)
@@ -194,8 +204,11 @@ func (h *teamKeyHolder) carryOut(ctx context.Context, home, invitationID string)
 	}
 	end := func(reason string) (bool, error) {
 		a.State, a.Reason = inviteAdmissionEnded, reason
+		if err := a.keep(home); err != nil {
+			return false, err
+		}
 		h.logf("key holder: invitation %s admits nobody to %s: %s", a.InvitationID, a.TeamID, reason)
-		return true, a.keep(home)
+		return true, nil
 	}
 	expires, err := time.Parse(time.RFC3339, a.ExpiresAt)
 	if err != nil {
@@ -244,13 +257,15 @@ func (h *teamKeyHolder) carryOut(ctx context.Context, home, invitationID string)
 		}
 	}
 	source := founderTeamController(home, h.resolver)
-	admitted, err := teamMemberUnder(ctx, source, domain, team, shown.Address)
-	if err != nil {
+	before, err := certificateGiven(ctx, source, domain, team, a.PersonID)
+	switch {
+	case err != nil:
 		return false, err
-	}
-	if admitted != nil && admitted.MemberDIDAW == a.PersonID {
-		a.CertificateID = admitted.CertificateID
-	} else {
+	case before != nil && before.RevokedAt != "":
+		return end("they were already admitted, and taken out of the team since")
+	case before != nil:
+		a.CertificateID = before.CertificateID
+	default:
 		invited, err := inviteToTeam(ctx, teamInviteRequest{Recipient: a.PersonID, HumanDomain: a.Domain, Team: a.TeamID}, h.resolver, source)
 		if err != nil {
 			return false, err
@@ -258,8 +273,11 @@ func (h *teamKeyHolder) carryOut(ctx context.Context, home, invitationID string)
 		a.CertificateID = invited.CertificateID
 	}
 	a.State, a.Address = inviteAdmissionAdmitted, shown.Address
+	if err := a.keep(home); err != nil {
+		return false, err
+	}
 	h.logf("key holder: admitted %s to %s on invitation %s, made for %s", a.Address, a.TeamID, a.InvitationID, a.Name)
-	return true, a.keep(home)
+	return true, nil
 }
 
 // endOrAgain ends an instruction that a check refused, and leaves one whose
@@ -272,20 +290,27 @@ func endOrAgain(err error, end func(string) (bool, error)) (bool, error) {
 	return false, err
 }
 
-// teamMemberUnder is the current member of team at address's name, nil for
-// none, read with the team's key: a run that signed and did not get to keep
-// it finds its own certificate.
-func teamMemberUnder(ctx context.Context, source teamControllerSource, domain, team, address string) (*awid.TeamMemberReference, error) {
+// certificateGiven is the certificate that team gave the person id, current or
+// revoked, nil for none, read with the team's key. The issuer issued the ID on
+// the invitation, so one there is from this instruction, in a round that did
+// not get to keep it, or from the inviter's own hand since.
+func certificateGiven(ctx context.Context, source teamControllerSource, domain, team, id string) (*awid.RegistryCertificate, error) {
 	controller, _, release, err := source(ctx, domain, team)
 	if err != nil {
 		return nil, err
 	}
 	defer release()
-	_, name, err := parseAddress(address)
+	listed, err := controller.registry.ListCertificates(ctx, controller.pin, domain, team, false, controller.key)
 	if err != nil {
 		return nil, err
 	}
-	return memberOrNone(controller.registry.ResolveTeamMember(ctx, controller.pin, domain, team, name, ed25519.PrivateKey(controller.key)))
+	var found *awid.RegistryCertificate
+	for i, one := range listed {
+		if one.MemberDIDAW == id && (found == nil || one.RevokedAt == "") {
+			found = &listed[i]
+		}
+	}
+	return found, nil
 }
 
 // memberOrNone reads a registry's answer for one member: nobody of that name,

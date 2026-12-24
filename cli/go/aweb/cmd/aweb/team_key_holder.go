@@ -90,7 +90,8 @@ type teamKeyHolder struct {
 	services map[string]heldService
 	said     map[string]string
 	faults   map[string]holderPause
-	// invited is when to read each waiting invitation again (carryOut).
+	// invited is when to read each waiting invitation again, by its ID, and
+	// each issuer that did not answer, by its URL (carryOutInvitations).
 	invited map[string]holderPause
 }
 
