@@ -461,6 +461,18 @@ func (c *Client) MailReplyRecipient(ctx context.Context, source InboxMessage) (E
 	}
 	from := envelope.From
 	if strings.TrimSpace(from.Address) == "" {
+		// A person has no address, and may have a later key than the one
+		// their mail carries, with another custody: the reply is encrypted
+		// to the current one, which the team's keyed lookup leads to.
+		if c.TeamID() != "" {
+			member, found, err := c.TeamMemberByDID(ctx, strings.TrimSpace(from.DID))
+			if err != nil {
+				return E2EERecipientKey{}, err
+			}
+			if found && member.IsPerson() {
+				return c.e2eeRecipientFromAgent(ctx, member)
+			}
+		}
 		recipient, err := E2EERecipientFromEnvelopeSender(envelope, time.Now())
 		if err != nil {
 			return E2EERecipientKey{}, fmt.Errorf("cannot reply: sender's key in the original message is missing, expired or invalid; ask them to send a new message before you reply: %w", err)

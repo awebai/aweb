@@ -200,6 +200,22 @@ func TestPersonSharesAndTakesBackTheirEncryptionKey(t *testing.T) {
 		t.Fatalf("a strict --e2ee send to a person whose key a service holds: exit %d: %s %s", refused.exit, refused.stdout, refused.stderr)
 	}
 
+	// Asked for with --encrypt, or inherited by a reply into the encrypted
+	// thread, the mail is encrypted to the held key, and the sender is told
+	// first whose service can read it: the team's keyed lookup says that
+	// this member is a person.
+	const told = "can read this mail"
+	asked := w.agentRun(t, "mail", "send", "--to", "person", "--subject", "Held", "--body", "To the held key", "--encrypt")
+	heldID, _ := asked.answer(t, "conversation_id", "delivered_at", "message_id", "status")["message_id"].(string)
+	if !strings.Contains(string(asked.stderr), told) {
+		t.Fatalf("--encrypt to a person whose key a service holds did not say who can read it: %s", asked.stderr)
+	}
+	inherited := w.agentRun(t, "mail", "reply", firstID, "--body", "Into the thread, held")
+	inheritedID, _ := inherited.answer(t, "conversation_id", "delivered_at", "message_id", "status")["message_id"].(string)
+	if !strings.Contains(string(inherited.stderr), told) {
+		t.Fatalf("a reply into the encrypted thread of a person whose key a service holds did not say who can read it: %s", inherited.stderr)
+	}
+
 	var own *awid.EncryptionKeyAssertion
 	asPerson(t, func(m messaging) {
 		if own, err = m.reclaimPersonEncryptionKey(ctx); err != nil {
@@ -226,6 +242,11 @@ func TestPersonSharesAndTakesBackTheirEncryptionKey(t *testing.T) {
 	history := w.personRun(t, &prompts, "mail", "inbox", "--show-all").inbox(t)
 	if mail := message(t, history, answerID); mail.Body != "To your first key" || mail.ContentMode != awid.ContentModeEncryptedV2 || mail.DecryptError != "" {
 		t.Fatalf("the mail to the person's first key reads %+v after two new keys", mail)
+	}
+	for id, body := range map[string]string{heldID: "To the held key", inheritedID: "Into the thread, held"} {
+		if mail := message(t, history, id); mail.Body != body || mail.ContentMode != awid.ContentModeEncryptedV2 || mail.DecryptError != "" || mail.VerificationStatus != awid.Verified {
+			t.Fatalf("the mail to the held key reads %+v, want %q encrypted", mail, body)
+		}
 	}
 	laterID := w.personRun(t, &prompts, "mail", "send", "--to", "seat", "--subject", "Later", "--body", "After the grant", "--encrypt").answer(t, "conversation_id", "delivered_at", "message_id", "status")["message_id"].(string)
 	if mail := message(t, w.agentRun(t, "mail", "inbox").inbox(t), laterID); mail.Body != "After the grant" || mail.ContentMode != awid.ContentModeEncryptedV2 || mail.VerificationStatus != awid.Verified {

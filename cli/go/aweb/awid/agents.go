@@ -84,7 +84,9 @@ func (c *Client) e2eeRecipientFromAgent(ctx context.Context, agent AgentView) (E
 }
 
 func (c *Client) e2eeRecipientKeyOfAgent(ctx context.Context, agent AgentView) (E2EERecipientKey, error) {
-	if agent.sameServiceParticipant {
+	// A person has no address to discover a key by: theirs is checked, as a
+	// participant's is, against the registry of the selected membership.
+	if agent.sameServiceParticipant || agent.IsPerson() {
 		assertion, err := agent.RequireEncryptionKey(time.Now().UTC())
 		if err != nil {
 			return E2EERecipientKey{}, err
