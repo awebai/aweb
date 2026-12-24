@@ -56,6 +56,19 @@ type v2CallCase struct {
 	Expected    string          `json:"expected"`
 }
 
+// agentCalls are the vector's call cases of an agent caller, the only caller
+// this client is: the cases that carry a principal attestation are for a
+// consumer that reads one, and this client reads none.
+func (v v2VectorFile) agentCalls() []v2CallCase {
+	var calls []v2CallCase
+	for _, tc := range v.CallCases {
+		if len(tc.Attestation) == 0 || string(tc.Attestation) == "null" {
+			calls = append(calls, tc)
+		}
+	}
+	return calls
+}
+
 type v2AnswerCase struct {
 	Name     string          `json:"name"`
 	Base     string          `json:"base"`
@@ -218,21 +231,17 @@ func TestManifestV2LoadVectors(t *testing.T) {
 
 func TestManifestV2CallContextVectors(t *testing.T) {
 	vectors, reserved := loadV2Vectors(t)
-	for _, tc := range vectors.CallCases {
+	if calls := vectors.agentCalls(); len(calls) == 0 || len(calls) == len(vectors.CallCases) {
+		t.Fatalf("%d of the vector's %d call cases are an agent caller's", len(calls), len(vectors.CallCases))
+	}
+	for _, tc := range vectors.agentCalls() {
 		t.Run(tc.Name, func(t *testing.T) {
 			resolved, err := Load(mutatedManifest(t, vectors.BaseManifests[tc.Base], tc.Mutations), reserved)
 			if err != nil {
 				t.Fatal(err)
 			}
-			var attestation *Attestation
-			if len(tc.Attestation) > 0 && string(tc.Attestation) != "null" {
-				attestation = &Attestation{}
-				if err := json.Unmarshal(tc.Attestation, attestation); err != nil {
-					t.Fatal(err)
-				}
-			}
 			got := "context_allowed"
-			if err := resolved.CheckInvocationContext(tc.Tool, attestation); err != nil {
+			if err := resolved.CheckAgentTool(tc.Tool); err != nil {
 				got = ErrorCode(err)
 			}
 			if got != tc.Expected {

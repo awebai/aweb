@@ -182,7 +182,7 @@ func TestManifestV3KeepsEveryVersion2AnswerPayloadVerdict(t *testing.T) {
 
 func TestManifestV3KeepsEveryVersion2CallContextVerdict(t *testing.T) {
 	vectors, reserved := loadV2Vectors(t)
-	for _, tc := range vectors.CallCases {
+	for _, tc := range vectors.agentCalls() {
 		if strings.HasSuffix(tc.Base, "v1") {
 			continue
 		}
@@ -191,15 +191,8 @@ func TestManifestV3KeepsEveryVersion2CallContextVerdict(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			var attestation *Attestation
-			if len(tc.Attestation) > 0 && string(tc.Attestation) != "null" {
-				attestation = &Attestation{}
-				if err := json.Unmarshal(tc.Attestation, attestation); err != nil {
-					t.Fatal(err)
-				}
-			}
 			got := "context_allowed"
-			if err := resolved.CheckInvocationContext(tc.Tool, attestation); err != nil {
+			if err := resolved.CheckAgentTool(tc.Tool); err != nil {
 				got = ErrorCode(err)
 			}
 			if got != tc.Expected {

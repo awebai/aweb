@@ -499,7 +499,7 @@ returns partial evidence:
    the decision.
 
 Evidence: `subject` is the member's `did_aw`, `subject_type` is `member`, and
-`evidence_ref` references the stored request and attestation. The approver
+`evidence_ref` references the stored request. The approver
 directory returns the same pair for member approvers, so the candidate the
 primitive froze at mint and the `decided_by` it records match exactly.
 
@@ -572,7 +572,6 @@ Besides the refusals of the task service the naapp calls, these apply:
 
 | Status | Code | When |
 | --- | --- | --- |
-| 401 | `attestation_required`, `attestation_invalid` | The `member_session` caller-context check fails. |
 | 403 | `action_denied` | The action's policy refuses this member, or a requester tries to approve. |
 | 409 | `approval_changed` | The proposal digest or revision on the card is no longer current. |
 | 409 | `preparation_required` | An `intent` submit has no preparation for its key and identity (§3.1). |
