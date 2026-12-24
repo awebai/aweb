@@ -467,7 +467,16 @@ func Definition(name, domain string, main bool) []byte {
 // it names the admin team, and theirs, which offers the soul that ships
 // with aweb.
 func TeamDefinition(name, domain, team string) []byte {
-	return definition(name, domain, "  "+team+": {souls: ["+FirstSoul+"]}\n")
+	return TeamsDefinition(name, domain, team)
+}
+
+// TeamsDefinition is TeamDefinition for each of teams, in their order.
+func TeamsDefinition(name, domain string, teams ...string) []byte {
+	lines := ""
+	for _, team := range teams {
+		lines += "  " + team + ": {souls: [" + FirstSoul + "]}\n"
+	}
+	return definition(name, domain, lines)
 }
 
 func definition(name, domain, teams string) []byte {

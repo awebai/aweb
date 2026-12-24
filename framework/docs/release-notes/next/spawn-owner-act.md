@@ -1,0 +1,12 @@
+## Added
+
+- **`oats spawn --owner-act <file>`** (`aweb.messaging` seats). For a start
+  a machine runs on its owner's signed act, with nobody signed in on it:
+  the absolute path of the act's file, which the start passes to the
+  client's read of the person and their membership (`id team fetch-cert
+  --export --owner-act`). The framework reads nothing from the file; the
+  client proves the act, that its machine is running it now, and the
+  owner's membership, and names the owner as the person. With the flag the
+  team's server record is read from the machine's home (`team_reader_home`).
+  A spawn without it is unchanged. See
+  [the start's steps](../aweb-messaging.md).

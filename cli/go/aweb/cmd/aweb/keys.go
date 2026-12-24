@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"crypto/ed25519"
 	"errors"
 	"fmt"
 	"io"
@@ -120,14 +121,20 @@ func (c *messaging) prepareEncryptionKey(ctx context.Context, rotate, ifNeeded b
 // prepareLocalKey is the local half of prepareEncryptionKey, under the home
 // lock. Its status is aw's: created, rotated, rebound or published.
 func (c *messaging) prepareLocalKey(ctx context.Context, rotate bool) (string, *awid.EncryptionKeyAssertion, error) {
-	bound := standinghome.Bound{DIDKey: c.DID()}
-	if stableID := strings.TrimSpace(c.StableID()); strings.HasPrefix(stableID, "did:aw:") {
-		bound.DIDAW = stableID
+	return prepareLocalEncryptionKey(ctx, c.Home, c.SigningKey(), c.DID(), c.StableID(), rotate)
+}
+
+// prepareLocalEncryptionKey is prepareLocalKey for the identity of home that
+// signing, did and stableID are.
+func prepareLocalEncryptionKey(ctx context.Context, home standinghome.Home, signing ed25519.PrivateKey, did, stableID string, rotate bool) (string, *awid.EncryptionKeyAssertion, error) {
+	bound := standinghome.Bound{DIDKey: did}
+	if trimmed := strings.TrimSpace(stableID); strings.HasPrefix(trimmed, "did:aw:") {
+		bound.DIDAW = trimmed
 	}
 	status := "published"
 	var assertion *awid.EncryptionKeyAssertion
-	err := withHomeLock(c.Home, func() error {
-		state, err := awconfig.LoadEncryptionKeyStateFrom(filepath.Join(c.Home.Root, standinghome.KeyringFile))
+	err := withHomeLock(home, func() error {
+		state, err := awconfig.LoadEncryptionKeyStateFrom(filepath.Join(home.Root, standinghome.KeyringFile))
 		if err != nil && !errors.Is(err, fs.ErrNotExist) {
 			return err
 		}
@@ -140,25 +147,68 @@ func (c *messaging) prepareLocalKey(ctx context.Context, rotate bool) (string, *
 			if rotate {
 				status = "rotated"
 			}
-			assertion, err = standinghome.AddEncryptionKey(ctx, c.Home.Root, c.SigningKey(), bound, time.Now)
+			assertion, err = standinghome.AddEncryptionKey(ctx, home.Root, signing, bound, time.Now)
 			return err
 		}
-		active, err := standinghome.LoadActiveEncryptionKey(c.Home.Root)
+		active, err := standinghome.LoadActiveEncryptionKey(home.Root)
 		if err != nil {
 			return err
 		}
-		if err := awid.VerifyEncryptionKeyAssertion(active.Assertion, c.DID(), c.StableID(), time.Now().UTC()); err != nil {
+		if err := awid.VerifyEncryptionKeyAssertion(active.Assertion, did, stableID, time.Now().UTC()); err != nil {
 			if !shouldRefreshEncryptionKeyForIdentityBinding(err) {
 				return fmt.Errorf("local E2E encryption-key assertion is stale or mismatched: %w", err)
 			}
 			status = "rebound"
-			assertion, err = standinghome.RebindEncryptionKey(c.Home.Root, c.SigningKey(), bound, time.Now())
+			assertion, err = standinghome.RebindEncryptionKey(home.Root, signing, bound, time.Now())
 			return err
 		}
 		assertion = active.Assertion
 		return nil
 	})
 	return status, assertion, err
+}
+
+// prepareRegistryEncryptionKey is prepareEncryptionKey, in its
+// publish-if-needed mode, for an identity that has a registry and no aweb
+// service: a machine's (docs/identity.md). An assertion nearing its end is
+// renewed, a home with no key is given one, and the active assertion is
+// published at registryURL unless the home records it published there. A
+// publication that fails leaves the key and its assertion in the home, for
+// the next call to publish.
+func prepareRegistryEncryptionKey(ctx context.Context, home standinghome.Home, signing ed25519.PrivateKey, did, stableID string, registry *awid.RegistryClient, registryURL string) (*awid.EncryptionKeyAssertion, error) {
+	publish := func(assertion *awid.EncryptionKeyAssertion) error {
+		if err := registry.PublishEncryptionKey(ctx, registryURL, stableID, assertion); err != nil {
+			return fmt.Errorf("publish encryption key to awid: %w", err)
+		}
+		return nil
+	}
+	if _, err := renewEncryptionKeyOf(home, signing, did, stableID, false, publish); err != nil && !shouldRefreshEncryptionKeyForIdentityBinding(err) {
+		return nil, err
+	}
+	_, assertion, err := prepareLocalEncryptionKey(ctx, home, signing, did, stableID, false)
+	if err != nil {
+		return nil, err
+	}
+	if encryptionKeyPublished(home.Root, assertion) {
+		return assertion, nil
+	}
+	if err := publish(assertion); err != nil {
+		return assertion, err
+	}
+	return assertion, withHomeLock(home, func() error {
+		return standinghome.RecordEncryptionKeyPublished(home.Root, assertion, time.Now())
+	})
+}
+
+// encryptionKeyPublished reports whether root records assertion, its active
+// key's, as published.
+func encryptionKeyPublished(root string, assertion *awid.EncryptionKeyAssertion) bool {
+	state, err := awconfig.LoadEncryptionKeyStateFrom(filepath.Join(root, standinghome.KeyringFile))
+	if err != nil {
+		return false
+	}
+	active := state.ActiveRecord()
+	return active != nil && active.KeyID == assertion.EncryptionKeyID && active.PublishedAt != ""
 }
 
 // encryptionKeyBackupWarning is aw's (cli/go/cmd/aw/id_encryption_key.go:
@@ -203,32 +253,15 @@ func (c *messaging) publishEncryptionKey(ctx context.Context, assertion *awid.En
 // retried, and a home another writer holds is left for the next command. As
 // in prepareToEncrypt, the home lock is not held across the publication.
 func (c *messaging) renewEncryptionKey(ctx context.Context, force bool) error {
-	var renewal *standinghome.Renewal
-	err := withHomeLock(c.Home, func() error {
-		var err error
-		renewal, err = standinghome.PrepareRenewal(c.Home.Root, c.SigningKey(), c.DID(), c.StableID(), force, time.Now())
+	renewed, err := renewEncryptionKeyOf(c.Home, c.SigningKey(), c.DID(), c.StableID(), force, func(assertion *awid.EncryptionKeyAssertion) error {
+		published, _, _, err := c.publishEncryptionKey(ctx, assertion, false)
+		if err == nil && len(published) == 0 {
+			return errors.New("no public discovery target available")
+		}
 		return err
 	})
-	if errors.Is(err, awconfig.ErrLockUnavailable) || (err == nil && renewal == nil) {
-		return nil
-	}
-	if err != nil {
+	if err != nil || !renewed || c.Keys == nil {
 		return err
-	}
-	published, _, _, err := c.publishEncryptionKey(ctx, renewal.Assertion, false)
-	if err != nil {
-		return err
-	}
-	if len(published) == 0 {
-		return errors.New("no public discovery target available")
-	}
-	if err := withHomeLock(c.Home, func() error {
-		return standinghome.SaveRenewal(c.Home.Root, renewal, time.Now())
-	}); err != nil {
-		return err
-	}
-	if c.Keys == nil {
-		return nil
 	}
 	key, err := standinghome.LoadActiveEncryptionKey(c.Home.Root)
 	if err != nil {
@@ -237,6 +270,30 @@ func (c *messaging) renewEncryptionKey(ctx context.Context, force bool) error {
 	configureE2EEForRead(c.Client, c.Home, true, &key)
 	c.Keys = &key
 	return nil
+}
+
+// renewEncryptionKeyOf is renewEncryptionKey for the identity of home that
+// signing, did and stableID are, published by publish. It reports whether a
+// renewal was saved.
+func renewEncryptionKeyOf(home standinghome.Home, signing ed25519.PrivateKey, did, stableID string, force bool, publish func(*awid.EncryptionKeyAssertion) error) (bool, error) {
+	var renewal *standinghome.Renewal
+	err := withHomeLock(home, func() error {
+		var err error
+		renewal, err = standinghome.PrepareRenewal(home.Root, signing, did, stableID, force, time.Now())
+		return err
+	})
+	if errors.Is(err, awconfig.ErrLockUnavailable) || (err == nil && renewal == nil) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	if err := publish(renewal.Assertion); err != nil {
+		return false, err
+	}
+	return true, withHomeLock(home, func() error {
+		return standinghome.SaveRenewal(home.Root, renewal, time.Now())
+	})
 }
 
 // maybeRenewEncryptionKey is aw's best-effort renewal before a command that

@@ -1,0 +1,121 @@
+{
+ "cases": [
+  {
+   "binding": {
+    "act": "harness.login.start",
+    "dir": "to-page",
+    "login_id": "q83vEjRWeJCrze8SNFZ4kA",
+    "machine": "did:aw:2CiBHQTQi9JtNDjrBDWWzjkSfzsL",
+    "owner": "did:aw:2Tp8Fq3rYwLhJ6mVbNxKdS4uGeZa",
+    "request_id": "6f9619ff-8b86-4011-b42d-00c04fc964ff"
+   },
+   "context": "{\"act\":\"harness.login.start\",\"dir\":\"to-page\",\"login_id\":\"q83vEjRWeJCrze8SNFZ4kA\",\"machine\":\"did:aw:2CiBHQTQi9JtNDjrBDWWzjkSfzsL\",\"owner\":\"did:aw:2Tp8Fq3rYwLhJ6mVbNxKdS4uGeZa\",\"request_id\":\"6f9619ff-8b86-4011-b42d-00c04fc964ff\",\"type\":\"aweb.machine-act.seal/1\"}",
+   "name": "to the page: the answer to a start, which names the login_id the machine made",
+   "plaintext": "Opening browser to sign in...\nIf the browser didn't open, visit:\nhttps://vendor.example/authorize?standin\nPaste code here if prompted \u003e ",
+   "recipient_private_key_b64": "s6WNhyCf0UBZqEA7Hn0u2LWsmSvOItNfYOKaEgBwzhY",
+   "recipient_public_key_b64": "jkx0xYHzpBDYFNb6G8v9YU/AJF1JGhD/8035WWfkaAQ",
+   "sealed": "KkUMg7sXrZHBM2WR1LXwsElF1nf+HKfxtiN+5y/N9ln4JYr7KIeWzyqQi4NohZMfaLm7QKIa//HQBPAPHTgRs3Wbj5t/O6rxnasTZVEMLrTvINopW5h5l/GrEY6FFNr/n/G2umKKmJ9/TwIl9H2LpUlx4MQuDmlrYOCnmpUl1MnPhvavoZKzzI7aKLZn89o58NUNePVUByKN3E2t5r+epfjq+wHmxSQE3v5oY6EAats6eULhsMYkLg"
+  },
+  {
+   "binding": {
+    "act": "harness.login.status",
+    "after": 57,
+    "dir": "to-page",
+    "login_id": "q83vEjRWeJCrze8SNFZ4kA",
+    "machine": "did:aw:2CiBHQTQi9JtNDjrBDWWzjkSfzsL",
+    "owner": "did:aw:2Tp8Fq3rYwLhJ6mVbNxKdS4uGeZa",
+    "request_id": "0e4b6c1a-3d52-4f8e-9a77-5b1c2d3e4f60"
+   },
+   "context": "{\"act\":\"harness.login.status\",\"after\":57,\"dir\":\"to-page\",\"login_id\":\"q83vEjRWeJCrze8SNFZ4kA\",\"machine\":\"did:aw:2CiBHQTQi9JtNDjrBDWWzjkSfzsL\",\"owner\":\"did:aw:2Tp8Fq3rYwLhJ6mVbNxKdS4uGeZa\",\"request_id\":\"0e4b6c1a-3d52-4f8e-9a77-5b1c2d3e4f60\",\"type\":\"aweb.machine-act.seal/1\"}",
+   "name": "to the page: the answer to a status, which binds the act's after",
+   "plaintext": "Finishing sign-in...\n",
+   "recipient_private_key_b64": "s6WNhyCf0UBZqEA7Hn0u2LWsmSvOItNfYOKaEgBwzhY",
+   "recipient_public_key_b64": "jkx0xYHzpBDYFNb6G8v9YU/AJF1JGhD/8035WWfkaAQ",
+   "sealed": "ewWzLdxWE897In2A2kvpI9ffPEWPy8RQplVSxe7hVn0Ko7J3ny30ipca+in8USI2HmYYHXQZ2Y61n5LPYzXVowICYORH"
+  },
+  {
+   "binding": {
+    "act": "harness.login.status",
+    "after": 57,
+    "dir": "to-page",
+    "login_id": "q83vEjRWeJCrze8SNFZ4kA",
+    "machine": "did:aw:2CiBHQTQi9JtNDjrBDWWzjkSfzsL",
+    "owner": "did:aw:2Tp8Fq3rYwLhJ6mVbNxKdS4uGeZa",
+    "request_id": "0e4b6c1a-3d52-4f8e-9a77-5b1c2d3e4f60"
+   },
+   "context": "{\"act\":\"harness.login.status\",\"after\":57,\"dir\":\"to-page\",\"login_id\":\"q83vEjRWeJCrze8SNFZ4kA\",\"machine\":\"did:aw:2CiBHQTQi9JtNDjrBDWWzjkSfzsL\",\"owner\":\"did:aw:2Tp8Fq3rYwLhJ6mVbNxKdS4uGeZa\",\"request_id\":\"0e4b6c1a-3d52-4f8e-9a77-5b1c2d3e4f60\",\"type\":\"aweb.machine-act.seal/1\"}",
+   "name": "to the page: a text of no bytes",
+   "plaintext": "",
+   "recipient_private_key_b64": "s6WNhyCf0UBZqEA7Hn0u2LWsmSvOItNfYOKaEgBwzhY",
+   "recipient_public_key_b64": "jkx0xYHzpBDYFNb6G8v9YU/AJF1JGhD/8035WWfkaAQ",
+   "sealed": "GLoDUt9rkCeYYyRZYonDN8DQjKF/wY/ABUw+d3fm0FpkdMPv6ivjWJpnPqkFqsTA"
+  },
+  {
+   "binding": {
+    "act": "harness.logout",
+    "dir": "to-page",
+    "machine": "did:aw:2CiBHQTQi9JtNDjrBDWWzjkSfzsL",
+    "owner": "did:aw:2Tp8Fq3rYwLhJ6mVbNxKdS4uGeZa",
+    "request_id": "9c2f1d7e-6a40-4b93-8e15-7f3a2b1c0d9e"
+   },
+   "context": "{\"act\":\"harness.logout\",\"dir\":\"to-page\",\"machine\":\"did:aw:2CiBHQTQi9JtNDjrBDWWzjkSfzsL\",\"owner\":\"did:aw:2Tp8Fq3rYwLhJ6mVbNxKdS4uGeZa\",\"request_id\":\"9c2f1d7e-6a40-4b93-8e15-7f3a2b1c0d9e\",\"type\":\"aweb.machine-act.seal/1\"}",
+   "name": "to the page: the answer to a logout, which has no login_id",
+   "plaintext": "Signed out.\n",
+   "recipient_private_key_b64": "s6WNhyCf0UBZqEA7Hn0u2LWsmSvOItNfYOKaEgBwzhY",
+   "recipient_public_key_b64": "jkx0xYHzpBDYFNb6G8v9YU/AJF1JGhD/8035WWfkaAQ",
+   "sealed": "w6sCLPnIQ61jz2u8RaVslEz9Bi9JjD5NHNfBRTZ0jWK1F7i1L8Bx11b4TpPnh66zOZiHpBtYYrkQTxG5"
+  },
+  {
+   "binding": {
+    "act": "harness.login.input",
+    "dir": "to-machine",
+    "login_id": "q83vEjRWeJCrze8SNFZ4kA",
+    "machine": "did:aw:2CiBHQTQi9JtNDjrBDWWzjkSfzsL",
+    "owner": "did:aw:2Tp8Fq3rYwLhJ6mVbNxKdS4uGeZa",
+    "request_id": "3a7d9e21-5c64-4f0b-b8a2-1e6f4d2c9b70"
+   },
+   "context": "{\"act\":\"harness.login.input\",\"dir\":\"to-machine\",\"login_id\":\"q83vEjRWeJCrze8SNFZ4kA\",\"machine\":\"did:aw:2CiBHQTQi9JtNDjrBDWWzjkSfzsL\",\"owner\":\"did:aw:2Tp8Fq3rYwLhJ6mVbNxKdS4uGeZa\",\"request_id\":\"3a7d9e21-5c64-4f0b-b8a2-1e6f4d2c9b70\",\"type\":\"aweb.machine-act.seal/1\"}",
+   "name": "to the machine: the typed line of an input, with no newline",
+   "plaintext": "standin#code",
+   "recipient_private_key_b64": "ZDlTo5DH/GOn3wCbc/8W8NRDAmbMlMAOKx2muK9YqZE",
+   "recipient_public_key_b64": "IAMj9E8DluIIeUZboTH/r3wJ45dRsQcdzvzZ8eJ/XzU",
+   "sealed": "089zN9+qXg/rZFFZQur4WbE9NNzy6abRRTOkYi2fij2/cyK59OIvaGJOYD+RwCBWqm6a4q0jyUcIXLK+"
+  },
+  {
+   "binding": {
+    "act": "harness.login.status",
+    "after": 57,
+    "dir": "to-page",
+    "login_id": "q83vEjRWeJCrze8SNFZ4kA",
+    "machine": "did:aw:2CiBHQTQi9JtNDjrBDWWzjkSfzsL",
+    "owner": "did:aw:2Tp8Fq3rYwLhJ6mVbNxKdS4uGeZa",
+    "request_id": "11111111-2222-4333-8444-555555555555"
+   },
+   "code": "seal_invalid",
+   "context": "{\"act\":\"harness.login.status\",\"after\":57,\"dir\":\"to-page\",\"login_id\":\"q83vEjRWeJCrze8SNFZ4kA\",\"machine\":\"did:aw:2CiBHQTQi9JtNDjrBDWWzjkSfzsL\",\"owner\":\"did:aw:2Tp8Fq3rYwLhJ6mVbNxKdS4uGeZa\",\"request_id\":\"11111111-2222-4333-8444-555555555555\",\"type\":\"aweb.machine-act.seal/1\"}",
+   "name": "refused: the status answer above, moved to another request_id",
+   "recipient_private_key_b64": "s6WNhyCf0UBZqEA7Hn0u2LWsmSvOItNfYOKaEgBwzhY",
+   "recipient_public_key_b64": "jkx0xYHzpBDYFNb6G8v9YU/AJF1JGhD/8035WWfkaAQ",
+   "sealed": "yTGUNVPln46FVrGf5D1IBDdl/8QODENzeGycvkh3yWuL15XANNmdUy8+nzuV79yjBlMH8tzlzOhAF7x9rf4PPbsx0TPo"
+  },
+  {
+   "binding": {
+    "act": "harness.login.input",
+    "dir": "to-machine",
+    "login_id": "AAAAAAAAAAAAAAAAAAAAAA",
+    "machine": "did:aw:2CiBHQTQi9JtNDjrBDWWzjkSfzsL",
+    "owner": "did:aw:2Tp8Fq3rYwLhJ6mVbNxKdS4uGeZa",
+    "request_id": "3a7d9e21-5c64-4f0b-b8a2-1e6f4d2c9b70"
+   },
+   "code": "seal_invalid",
+   "context": "{\"act\":\"harness.login.input\",\"dir\":\"to-machine\",\"login_id\":\"AAAAAAAAAAAAAAAAAAAAAA\",\"machine\":\"did:aw:2CiBHQTQi9JtNDjrBDWWzjkSfzsL\",\"owner\":\"did:aw:2Tp8Fq3rYwLhJ6mVbNxKdS4uGeZa\",\"request_id\":\"3a7d9e21-5c64-4f0b-b8a2-1e6f4d2c9b70\",\"type\":\"aweb.machine-act.seal/1\"}",
+   "name": "refused: the typed line above, under another login_id",
+   "recipient_private_key_b64": "ZDlTo5DH/GOn3wCbc/8W8NRDAmbMlMAOKx2muK9YqZE",
+   "recipient_public_key_b64": "IAMj9E8DluIIeUZboTH/r3wJ45dRsQcdzvzZ8eJ/XzU",
+   "sealed": "70zjN6EIjt8YKkdvilLW2owekox3svSbWJjNBHlViRX628hmPkZTdfoKtw6SnD7Dx5ZvzVZIknRl/ZgG"
+  }
+ ],
+ "name": "aweb.machine-act.seal/1",
+ "scheme": "HPKE base mode (RFC 9180), DHKEM(X25519, HKDF-SHA256) 0x0020, HKDF-SHA256 0x0001, AES-256-GCM 0x0002, a single seal at sequence 0. `context` is the canonical JSON of the binding (keys sorted, no whitespace, `after` an integer, login_id and after only when the act has them) and is both info and associated data. `sealed` is the unpadded standard base64 of the sender's 32-byte encapsulated key followed by the ciphertext and its tag. The keys are unpadded standard base64 of the 32 raw bytes. The plaintext is the command's bytes, or the typed line, alone.",
+ "status": "test vector: the keys are published here and protect nothing"
+}
