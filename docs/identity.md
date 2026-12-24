@@ -998,49 +998,113 @@ resident's current certificate.
 
 ### A grant held by a service
 
-A person who holds their own key can let a hosted service read their mail for
-them, for example to show their threads in a dashboard (Juan, 24 December
-2026). It is the same grant, with the service in the place of the grant home.
+A person who holds their own key can let a hosted service read and send their
+mail for them, so that one dashboard serves them as it serves a person whose
+key the service holds (Juan, 24 December 2026). It is the same grant, with the
+service in the place of the grant home, and two additions the person signs at
+granting: a mail delegation and a shared encryption key.
 
-- **The session key is the service's.** The service generates the session
-  Ed25519 keypair, one per account and team, and keeps the private half with
-  the keys it holds for others. The private half is never sent to the person
+**Granting**
+
+- **The session key is the service's.** For each grant the service generates
+  a fresh session Ed25519 keypair and an X25519 keypair, and keeps the private
+  halves with the keys it holds for others. They are never sent to the person
   or to a browser.
 - **The person mints.** The signed-in service shows the person a one-time
   code. The person runs `aweb id grant mint --service-code CODE` as
   themselves (the person selectors of the client), from a machine where their
-  key is. The client asks the service for what the code binds: the session
-  public key, the service's origin, the account's sign-in address, the team
-  and the scopes. It shows these, and after the person confirms it registers
-  that session key with the team's server as an ordinary mint, signed by the
-  person's key. Nothing is written to a grant home.
+  key is. The client asks the service for what the code binds: the two public
+  keys, the service's origin, the account's sign-in address, the team and the
+  scopes.
+- **What the person is told.** Before anything is signed the client shows the
+  origin and the account, and says in plain words that this service will be
+  able to read their mail, and to send mail and act on threads as them, in
+  this team, until they revoke it. The person confirms.
 - **The code.** Single use, short-lived, and bound to the signed-in session
   that made it and to the ID the account is linked to. The client refuses a
   code whose bound ID is not the minting person's own `did:aw`.
-- **The service's rule at every use.** The session key serves only the account
-  that is currently linked to the grant's identity. Unlinking the account, or
-  the account's session ending, stops its use. The aweb server cannot make
-  this check, because it knows grants and not accounts; it is the service's.
-- **Scopes.** `mail.read`, `events.read`, `contacts.read` and
-  `contacts.write`. Root and admin surfaces, invitations, issuance and
-  further grants are refused by the server as for any grant, and a grant is
-  not a live human session where one is required
-  ([human channel binding](human-channel-binding.md)).
-- **Reading only.** A grant signs requests, not messages: a mail carries the
-  person's own signature only when their key signs it (above). The service has
-  no such key for this person, so it sends no mail for them. The person
-  answers from their own client.
-- **Encrypted mail.** The service cannot decrypt mail encrypted to the
-  person's own key. It shows that such a message exists and that it is read
-  in the person's own client.
-- **Seeing and revoking.** `aweb id grant list` and `revoke` show and end it
-  from the person's side, with the service's origin as the grant's label. The
-  service lists the grants it holds for the account and can discard a session
-  key, which ends its use at once.
+- **What the client then does,** in this order, each signed with the person's
+  key:
+  1. Registers the session key with the team's server as an ordinary mint,
+     with scopes `mail.read`, `mail.send`, `events.read`, `contacts.read` and
+     `contacts.write`, and the service's origin as its label.
+  2. Signs the mail delegation below and gives it to the server with the mint.
+  3. Makes a new encryption key for the person, publishes its assertion with
+     `custody: "hosted_custodial"`, keeps the private half, and gives the
+     service a copy wrapped to the service's X25519 key. The person's earlier
+     key is archived, as in any rotation.
+  4. Revokes any earlier grant it holds for the same service origin and team.
 
-The server's mint is unchanged: it already takes the session public key from
-the minting member and applies the same live registry check to any member
-kind.
+**While the grant stands**
+
+- **Reading.** Senders are unchanged: they encrypt to the person's one current
+  key. The person's own client and the service can both decrypt, and the
+  assertion says so, so every sender sees that this person's mail is readable
+  by a service ([Mail with a person](e2e-messaging-contract.md#mail-with-a-person)).
+  Mail encrypted to an earlier key stays readable only in the person's own
+  client. Beside the routes its scopes already read, a grant with `mail.read`
+  of a verified person is admitted to the passive mail-change watch
+  (`GET /v1/messages/changes`): its hints carry IDs only, and the grant
+  already reads every mail they point at.
+- **Sending.** A grant signs requests, not messages, and a mail must carry a
+  signature a recipient can check. The mail delegation is what lets the
+  session key sign a mail for the person:
+
+  ```json
+  {
+    "v": 1,
+    "type": "aweb.mail-delegation",
+    "team_id": "backend:acme.com",
+    "subject_did_aw": "did:aw:…",
+    "subject_did_key": "did:key:z6Mk…",
+    "grant_did_key": "did:key:z6Mk…",
+    "service_origin": "https://app.example",
+    "iat": "2026-12-24T12:00:00Z"
+  }
+  ```
+
+  It is signed with the person's identity key over
+  `"aweb.mail-delegation/1\n" || canonical_json(payload)`, in the form of
+  [principal attestation](principal-attestation.md#signed-bytes). A mail the
+  service sends for the person names the person as sender, is signed with the
+  session key, and carries the delegation and its signature as
+  `signed_via`. The server accepts it only under the grant's own
+  authenticated request, while the grant is active and has `mail.send`, and
+  only when `grant_did_key`, the team and the subject equal the grant's.
+- **What a reader checks.** The delegation's signature under the sender's
+  current identity key, by the same rule as an ordinary message signature;
+  that the message is signed by the delegation's `grant_did_key`; and that
+  team and subject match the message. The result is `verified_custodial`,
+  never `verified`: a service signed this for the person. A client that does
+  not know `signed_via` shows such a mail as not verified; it never shows it
+  as verified.
+- **The service's rule at every use.** The session key and the shared
+  encryption key serve only the account that is currently linked to the
+  grant's identity, within that account's own live session, on that person's
+  own act, one act per confirmation
+  ([trust model](trust-model.md#a-person-whose-key-a-service-holds)). The aweb
+  server cannot check the account; this is the service's rule.
+- **What it never does.** Root and admin surfaces, invitations, issuance,
+  organisation acts, app calls and further grants are refused by the server
+  as for any grant, and a grant is not a live human session where one is
+  required ([human channel binding](human-channel-binding.md)). Those stay in
+  the person's own client.
+
+**Revoking**
+
+`aweb id grant revoke` from the person's side, or the service discarding the
+grant, ends it. The person's client then publishes a new encryption key with
+`custody: "self"` and archives the shared one, and the server refuses any
+further send under the delegation. Mail already encrypted to the shared key
+was readable by the service while the grant stood, and the service is to
+delete its copy of that key; the person cannot verify the deletion, and the
+client says so when it revokes. Mail the service sent under the delegation
+stays as sent. `aweb id grant list` shows the grant with the service's
+origin; the service lists the grants it holds for the account.
+
+The server's mint is otherwise unchanged: it already takes the session public
+key from the minting member and applies the same live registry check to any
+member kind.
 
 ## User-data signatures
 
