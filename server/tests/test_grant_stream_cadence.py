@@ -9,6 +9,7 @@ from types import SimpleNamespace
 from uuid import uuid4
 
 import httpx
+from request_signing import team_auth
 import pytest
 import pytest_asyncio
 from fastapi import HTTPException, Request
@@ -18,7 +19,6 @@ from aweb.routes import chat, events
 from aweb.team_auth_deps import team_identity_with_grant_scope
 from test_dashboard_privacy import TEAM, privacy_app as privacy_app
 from test_identity_grants import _grant_headers, _session_keypair
-from test_messages_http import _signed_team_headers
 
 __all__ = ["privacy_app"]
 
@@ -45,10 +45,8 @@ async def authenticated_grant_member(env):
     connected = await env.client.post(
         "/v1/connect",
         content=body,
-        headers={
-            **_signed_team_headers(actor.sk, actor.did, TEAM, actor.certificate, body),
-            "Content-Type": "application/json",
-        },
+        auth=team_auth(actor.sk, actor.did, TEAM, actor.certificate),
+        headers={"Content-Type": "application/json"},
     )
     assert connected.status_code == 200, connected.text
     key, did = _session_keypair()
@@ -62,10 +60,8 @@ async def authenticated_grant_member(env):
     minted = await env.client.post(
         "/v1/identity-grants",
         content=body,
-        headers={
-            **_signed_team_headers(actor.sk, actor.did, TEAM, actor.certificate, body),
-            "Content-Type": "application/json",
-        },
+        auth=team_auth(actor.sk, actor.did, TEAM, actor.certificate),
+        headers={"Content-Type": "application/json"},
     )
     assert minted.status_code == 200, minted.text
     headers = _grant_headers(

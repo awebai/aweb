@@ -10,6 +10,7 @@ import os
 from types import SimpleNamespace
 from uuid import uuid4
 
+from request_signing import team_auth
 import pytest
 import pytest_asyncio
 from awid_service.testing import SERVICE_TOKEN, running_registry
@@ -20,7 +21,6 @@ from test_messages_http import (
     _encode_certificate,
     _make_certificate,
     _make_keypair,
-    _signed_team_headers,
 )
 
 # The AWID client caches team keys in Redis, which other runs share.
@@ -140,14 +140,13 @@ async def test_a_member_connects_through_the_servers_own_route(stack) -> None:
         team_sk, team_did, member_did, team_id=TEAM_ID, alias="alice"
     )
     body = json.dumps({"hostname": "test-host"}).encode()
-    headers = _signed_team_headers(
-        member_sk, member_did, TEAM_ID, _encode_certificate(cert), body
-    )
+    auth = team_auth(member_sk, member_did, TEAM_ID, _encode_certificate(cert))
     async with stack.server.client() as client:
         connected = await client.post(
             "/v1/connect",
             content=body,
-            headers={**headers, "Content-Type": "application/json"},
+            auth=auth,
+            headers={"Content-Type": "application/json"},
         )
     assert connected.status_code == 200, connected.text
     assert (connected.json()["team_id"], connected.json()["alias"]) == (

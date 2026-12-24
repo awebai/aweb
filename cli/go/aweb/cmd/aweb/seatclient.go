@@ -89,7 +89,8 @@ func seatClientOf(ctx context.Context, seat standinghome.GrantSeat, trust trustS
 	if err := checkGrantExpiry(grant.ExpiresAt, time.Now()); err != nil {
 		// The check's error is its code (grant_expired or
 		// grant_freshness_unavailable), which --json reports as the code.
-		return nil, withErrorCode(err.Error(), fmt.Errorf("identity grant %s: %w (expires_at=%s)", grant.GrantID, err, grant.ExpiresAt))
+		code := err.Error()
+		return nil, &seatGrantError{grantID: grant.GrantID, err: withErrorCode(code, fmt.Errorf("identity grant %s: %w (expires_at=%s)", grant.GrantID, err, grant.ExpiresAt))}
 	}
 	pins, pinPath, err := trust.load()
 	if err != nil {
@@ -133,6 +134,16 @@ func seatClientOf(ctx context.Context, seat standinghome.GrantSeat, trust trustS
 	c.SetPinStorePersister(trust.persist)
 	return c, nil
 }
+
+// seatGrantError is a grant that the client itself found ended, or could not
+// read the end of.
+type seatGrantError struct {
+	grantID string
+	err     error
+}
+
+func (e *seatGrantError) Error() string { return e.err.Error() }
+func (e *seatGrantError) Unwrap() error { return e.err }
 
 // checkGrantExpiry is aw's (cli/go/cmd/aw/id_grant.go:76-89): never is an
 // explicit duration, not a malformed timestamp or missing freshness.

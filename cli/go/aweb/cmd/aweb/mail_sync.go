@@ -418,7 +418,8 @@ type mailSync struct {
 	seat func(context.Context) (messaging, error)
 	// reader, when set, is the connection of `aweb mail serve` that this sync
 	// answers.
-	reader *mailReader
+	reader  *mailReader
+	stateMu sync.Mutex
 	// recent, when set, is how many of each thread's newest mails the first
 	// catch-up prints, in place of all.
 	recent *int
@@ -598,9 +599,9 @@ func (s *mailSync) run(ctx context.Context, in io.Reader, since string, keepaliv
 				out: s.lines.out, errOut: s.errOut, name: "aweb mail sync", printed: s.eventPrinted,
 				line: syncEventLine,
 			})
-			// A stream that ended with the grant that opened it opens again
-			// under the new one.
-			if grantEndReason(err) == "" || !s.reader.renewed() || !sleepUntil(ctx, mailSyncRetryInitial) {
+			// A stream that ended with a grant that was replaced opens again
+			// under the one that the reader has now.
+			if end := grantEndOf(err); end.reason == "" || s.reader.holds(end.grantID) || !sleepUntil(ctx, mailSyncRetryInitial) {
 				streamEnded <- err
 				return
 			}
@@ -786,49 +787,65 @@ func (s *mailSync) endForOtherPerson(err error) {
 	}
 	s.mu.Unlock()
 	if first {
-		s.emit(syncErrorLine{Type: "error", Code: syncReadFailed, Reason: otherPersonCode, Message: syncErrorText(err)})
+		s.endLine(syncErrorLine{Type: "error", Code: syncReadFailed, Reason: otherPersonCode, Message: syncErrorText(err)})
 	}
 	s.cancel()
 }
 
-// endForGrant ends a sync that reads under a grant when err says that the grant
-// ended: no later act can go under it. It prints the error line that says so,
-// one time, with the server's word for the end as its reason. A grant that was
-// just renewed is not ended by what an act of the old one met.
+// endForGrant ends a sync that reads under a grant when err says that this
+// grant ended: no later act can go under it. It prints the error line that says
+// so (endLine), with the server's word for the end as its reason.
+// The end of a grant that the reader was given another for ends nothing.
 func (s *mailSync) endForGrant(err error) bool {
-	reason := grantEndReason(err)
-	if reason == "" || s.seat == nil || s.reader.renewed() {
+	end := grantEndOf(err)
+	if end.reason == "" || s.seat == nil || !s.reader.holds(end.grantID) {
 		return false
 	}
 	s.mu.Lock()
-	first := s.grantEnded == nil
-	if first {
-		s.grantEnded = withErrorCode(reason, errors.New(syncErrorText(err)))
+	if s.grantEnded == nil {
+		s.grantEnded = withErrorCode(end.reason, errors.New(syncErrorText(err)))
 	}
 	s.mu.Unlock()
-	if first {
-		s.emit(syncErrorLine{Type: "error", Code: syncReadFailed, Reason: reason, Message: syncErrorText(err)})
-	}
+	s.endLine(syncErrorLine{Type: "error", Code: syncReadFailed, Reason: end.reason, Message: syncErrorText(err)})
 	s.cancel()
 	return true
 }
 
-// grantEndReason is the word for how the grant of err ended, empty when err
-// says no such thing: the client's own check, the server's refusal of a
-// request, or the event with which it closed a stream.
-func grantEndReason(err error) string {
+// endLine prints v as the line that says the sync's end: a catch-up or a stream
+// that still runs in another goroutine prints nothing after it. Only the
+// answers of the sends that the sync took come after it.
+func (s *mailSync) endLine(v any) {
+	if err := s.lines.end(v); err != nil {
+		s.mu.Lock()
+		if s.outErr == nil {
+			s.outErr = err
+		}
+		s.mu.Unlock()
+	}
+}
+
+// grantEnd is how a grant ended, and which.
+type grantEnd struct{ reason, grantID string }
+
+// grantEndOf is the end of a grant that err says, with no reason when it says
+// none: the client's own check, the server's refusal of a request, or the event
+// with which it closed a stream.
+func grantEndOf(err error) grantEnd {
 	if reason := awid.GrantRefusalCode(err); reason != "" {
-		return reason
+		var refused *awid.APIError
+		errors.As(err, &refused)
+		return grantEnd{reason, refused.GrantID}
 	}
 	var closed *awid.AgentEventStreamClosedError
 	if errors.As(err, &closed) && strings.HasPrefix(closed.Event, "grant_") {
-		return closed.Event
+		return grantEnd{closed.Event, closed.GrantID}
 	}
+	var seat *seatGrantError
 	var coded *codedError
-	if errors.As(err, &coded) && coded.code == "grant_expired" {
-		return coded.code
+	if errors.As(err, &seat) && errors.As(err, &coded) && coded.code == "grant_expired" {
+		return grantEnd{coded.code, seat.grantID}
 	}
-	return ""
+	return grantEnd{}
 }
 
 // otherPersonCode is the code of an act that is refused because the selected
@@ -856,9 +873,21 @@ func (s *mailSync) shareConnections(c *awid.Client) {
 // emit prints v as one line. An output that fails ends the process: nobody
 // reads it any more.
 func (s *mailSync) emit(v any) bool {
-	err := s.lines.line(v)
+	print := s.lines.line
+	switch line := v.(type) {
+	case syncSentLine:
+		print = s.lines.answer
+	case syncErrorLine:
+		if line.ID != "" {
+			print = s.lines.answer
+		}
+	}
+	err := print(v)
 	if err == nil {
 		return true
+	}
+	if errors.Is(err, errOutputEnded) {
+		return false
 	}
 	s.mu.Lock()
 	if s.outErr == nil {
@@ -895,6 +924,11 @@ func (s *mailSync) readError(err error) {
 		return
 	}
 	if s.endForGrant(err) {
+		return
+	}
+	if s.seat != nil && grantEndOf(err).reason != "" {
+		// An act of a grant that was replaced, which the next one makes good.
+		s.ask()
 		return
 	}
 	s.emit(syncErrorLine{Type: "error", Code: syncReadFailed, Reason: syncErrorReason(err), Message: syncErrorText(err)})
@@ -1145,6 +1179,10 @@ func (s *mailSync) synced() bool {
 // stateLine prints what the reader remembers of senders when it learned
 // something since the last such line (mailReader.state).
 func (s *mailSync) stateLine() bool {
+	// Taken and printed as one: the last such line is the newest state, and
+	// whoever finds no news knows that what it learned is printed.
+	s.stateMu.Lock()
+	defer s.stateMu.Unlock()
 	state, news, err := s.reader.state()
 	if err != nil {
 		s.readError(err)

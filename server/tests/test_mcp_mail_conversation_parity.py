@@ -8,6 +8,7 @@ from types import SimpleNamespace
 from uuid import UUID, uuid4
 
 import asyncpg
+from request_signing import identity_auth, team_auth
 import pytest
 
 from aweb.federation.errors import LocalRecipientNotFoundError
@@ -30,8 +31,6 @@ from test_messages_http import (
     _insert_agent,
     _insert_team,
     _make_keypair,
-    _signed_identity_headers,
-    _signed_team_headers,
 )
 
 REGISTRY_ORIGIN = "https://registry.test"
@@ -169,13 +168,8 @@ async def mail_server(shared_test_pool, monkeypatch):
                 response = await client.post(
                     "/v1/messages",
                     content=data,
-                    headers={
-                        "Content-Type": "application/json",
-                        "X-Team-ID": team,
-                        **_signed_identity_headers(
-                            human_key, human_did, human_actor.stable_id, data
-                        ),
-                    },
+                    auth=identity_auth(human_key, human_did, human_actor.stable_id),
+                    headers={"Content-Type": "application/json", "X-Team-ID": team},
                 )
                 assert response.status_code == 200, response.text
                 return response.json()
@@ -330,16 +324,10 @@ async def test_mcp_new_conversation_does_not_bypass_recipient_policy(mail_server
     changed = await server.client.patch(
         "/v1/agents/me/inbound-mode",
         content=raw,
-        headers={
-            **_signed_team_headers(
-                server.human_key,
-                server.human_did,
-                other.team_id,
-                other.certificate,
-                raw,
-            ),
-            "Content-Type": "application/json",
-        },
+        auth=team_auth(
+            server.human_key, server.human_did, other.team_id, other.certificate
+        ),
+        headers={"Content-Type": "application/json"},
     )
     assert changed.status_code == 200, changed.text
     result = await server.mcp_mail(to=server.human_stable, plaintext=True)
@@ -414,15 +402,17 @@ async def test_mcp_lookup_preserves_its_existing_selector_validation(mail_server
 async def test_http_selected_team_human_alias_and_discovery(mail_server):
     server = mail_server
     raw = json.dumps({"to_alias": "human", "body": "first contact"}).encode()
-    headers = {
-        "Content-Type": "application/json",
-        **_signed_identity_headers(server.pilot_key, server.pilot_did, "", raw),
-    }
-    sent = await server.client.post("/v1/messages", content=raw, headers=headers)
+    auth = identity_auth(server.pilot_key, server.pilot_did, "")
+    sent = await server.client.post(
+        "/v1/messages",
+        content=raw,
+        auth=auth,
+        headers={"Content-Type": "application/json"},
+    )
     assert sent.status_code == 200, sent.text
     found = await server.client.get(
         "/v1/messaging/participants/human",
-        headers=_signed_identity_headers(server.pilot_key, server.pilot_did, "", b""),
+        auth=identity_auth(server.pilot_key, server.pilot_did, ""),
     )
     assert found.status_code == 200, found.text
     assert found.json()["did_aw"] == server.human_stable
@@ -454,10 +444,8 @@ async def test_human_alias_refusal_has_no_message_or_mutation(mail_server, failu
     response = await server.client.post(
         "/v1/messages",
         content=raw,
-        headers={
-            "Content-Type": "application/json",
-            **_signed_identity_headers(server.pilot_key, server.pilot_did, "", raw),
-        },
+        auth=identity_auth(server.pilot_key, server.pilot_did, ""),
+        headers={"Content-Type": "application/json"},
     )
     assert response.status_code in (404, 422), response.text
     assert (await server.db.fetch_one("SELECT count(*) AS n FROM {{tables.messages}}"))[
@@ -506,7 +494,7 @@ async def test_mcp_lists_threads_from_the_participant_http_index_without_ack(
     response = await server.client.get(
         "/v1/conversations",
         params={"conversation_type": "mail", "participant_did": server.human_stable},
-        headers=_signed_identity_headers(server.pilot_key, server.pilot_did, "", b""),
+        auth=identity_auth(server.pilot_key, server.pilot_did, ""),
     )
     assert response.status_code == 200, response.text
     over_http = response.json()
@@ -625,12 +613,8 @@ async def test_a_failed_message_insert_leaves_no_conversation_through_either_ada
             response = await server.client.post(
                 "/v1/messages",
                 content=raw,
-                headers={
-                    "Content-Type": "application/json",
-                    **_signed_identity_headers(
-                        server.human_key, server.human_did, "", raw
-                    ),
-                },
+                auth=identity_auth(server.human_key, server.human_did, ""),
+                headers={"Content-Type": "application/json"},
             )
         except (QueryError, asyncpg.PostgresError):
             response = None
@@ -691,12 +675,8 @@ async def _publish_hosted_key(
     response = await server.client.put(
         "/v1/agents/me/encryption-key",
         content=raw,
-        headers={
-            **_signed_team_headers(
-                signing_key, did_key, actor.team_id, actor.certificate, raw
-            ),
-            "Content-Type": "application/json",
-        },
+        auth=team_auth(signing_key, did_key, actor.team_id, actor.certificate),
+        headers={"Content-Type": "application/json"},
     )
     assert response.status_code == 200, response.text
 

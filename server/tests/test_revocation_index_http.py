@@ -3,12 +3,12 @@
 import json
 
 import httpx
+from request_signing import team_auth
 import pytest
 
 from awid.registry import CachedRegistryClient, RegistryError
 from awid.team_certificate import decode_team_certificate
 from test_dashboard_privacy import TEAM, TEAM_NAME, registered_privacy_app  # noqa: F401
-from test_messages_http import _signed_team_headers
 
 __all__ = ["registered_privacy_app"]
 
@@ -97,9 +97,7 @@ async def test_warm_signed_auth_reads_no_full_crl_and_no_registry(
             )
             response = await client.get(
                 "/v1/agents",
-                headers=_signed_team_headers(
-                    actor.sk, actor.did, TEAM, actor.certificate
-                ),
+                auth=team_auth(actor.sk, actor.did, TEAM, actor.certificate),
             )
             assert response.status_code == 200, response.text
             assert all(method == "GET" for method, _ in requests)
@@ -107,9 +105,7 @@ async def test_warm_signed_auth_reads_no_full_crl_and_no_registry(
             redis_reads.clear()
             response = await client.get(
                 "/v1/agents",
-                headers=_signed_team_headers(
-                    actor.sk, actor.did, TEAM, actor.certificate
-                ),
+                auth=team_auth(actor.sk, actor.did, TEAM, actor.certificate),
             )
             assert response.status_code == 200, response.text
             assert requests == []
@@ -161,9 +157,7 @@ async def test_warm_signed_auth_reads_no_full_crl_and_no_registry(
             else:
                 response = await client.get(
                     "/v1/agents",
-                    headers=_signed_team_headers(
-                        actor.sk, actor.did, TEAM, actor.certificate
-                    ),
+                    auth=team_auth(actor.sk, actor.did, TEAM, actor.certificate),
                 )
                 assert response.status_code == 401, response.text
                 assert response.json()["detail"]["code"] == "certificate_revoked"

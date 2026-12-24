@@ -36,9 +36,6 @@ const (
 	mailServeNewest                        = 200
 	// mailServeMaxReaders is the cap of a process that is told none.
 	mailServeMaxReaders = 500
-	// grantRenewalGrace is how long after a renewal an act of the old grant
-	// may still meet that grant's end.
-	grantRenewalGrace = time.Minute
 )
 
 // mailServeRequestWait is how long a connection may take to give its request;
@@ -90,8 +87,12 @@ func newMailServeCmd() *cobra.Command {
 			if maxReaders < 1 {
 				return usage("--max-readers must be 1 or more")
 			}
-			ctx, stop := signal.NotifyContext(commandContext(cmd), os.Interrupt, syscall.SIGTERM, syscall.SIGHUP)
+			// Not the command's own context: that one keeps what one command
+			// reads of its team for as long as it runs, and this one runs for
+			// weeks and for many people.
+			ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM, syscall.SIGHUP)
 			defer stop()
+			defer context.AfterFunc(commandContext(cmd), stop)()
 			return serveMail(ctx, socket, maxReaders)
 		},
 	}
@@ -312,7 +313,7 @@ func readServeRequest(in *bufio.Reader) (mailServeRequest, error) {
 	if request.Op != "status" {
 		allowed.Seat, allowed.State, allowed.ConnectURL = request.Seat, request.State, request.ConnectURL
 		if len(request.Seat) == 0 {
-			return bad("%s needs a seat", awid.SanitizeErrorText(request.Op))
+			return bad("%s needs the grant to read under", awid.SanitizeErrorText(request.Op))
 		}
 	}
 	switch request.Op {
@@ -401,9 +402,8 @@ type mailReader struct {
 	trust     *memoryTrust
 	isLive    atomic.Bool
 
-	mu        sync.Mutex
-	seat      standinghome.GrantSeat
-	renewedAt time.Time
+	mu   sync.Mutex
+	seat standinghome.GrantSeat
 }
 
 func newMailReader(request mailServeRequest, transport http.RoundTripper) (*mailReader, error) {
@@ -438,7 +438,7 @@ func readServeSeat(raw json.RawMessage) (standinghome.GrantSeat, error) {
 		return seat, refuse(codeBadSeat, "%s", err)
 	}
 	if !seatOfPerson(seat) {
-		return seat, refuse(codeBadSeat, "the seat's subject is not a person")
+		return seat, refuse(codeBadSeat, "the grant is not a person's")
 	}
 	return seat, nil
 }
@@ -478,7 +478,7 @@ func (r *mailReader) renew(line []byte) error {
 	decoder := json.NewDecoder(bytes.NewReader(line))
 	decoder.DisallowUnknownFields()
 	if err := decoder.Decode(&op); err != nil || !uniqueExportMembers(line) {
-		return refuse(codeBadSeat, "a seat op has a seat and no other field")
+		return refuse(codeBadSeat, "a renewal has the new grant and no other field")
 	}
 	next, err := readServeSeat(op.Seat)
 	if err != nil {
@@ -487,21 +487,21 @@ func (r *mailReader) renew(line []byte) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if next.Service != r.seat.Service || next.Grant.Subject != r.seat.Grant.Subject {
-		return refuse(codeBadSeat, "the seat is of another person, team or service than the one this connection reads for")
+		return refuse(codeBadSeat, "the new grant is of another person, team or service than the one this connection reads for")
 	}
-	r.seat, r.renewedAt = next, time.Now()
+	r.seat = next
 	return nil
 }
 
-// renewed says that the grant was renewed so short a time ago that an act may
-// still meet the end of the one before it.
-func (r *mailReader) renewed() bool {
+// holds says whether grantID is the grant that the reader has now. A sync that
+// no connection asked for has one grant, and never another.
+func (r *mailReader) holds(grantID string) bool {
 	if r == nil {
-		return false
+		return true
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	return !r.renewedAt.IsZero() && time.Since(r.renewedAt) < grantRenewalGrace
+	return r.seat.Grant.GrantID == grantID
 }
 
 // live says that the first catch-up has its synced line.

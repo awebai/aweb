@@ -24,6 +24,12 @@ import (
 // reads it. revoke is the person's revocation of that grant.
 func mintReadingSeat(t *testing.T, ctx context.Context, personID, domain, alias, teamID string) (seat map[string]any, revoke func()) {
 	t.Helper()
+	return mintReadingSeatFor(t, ctx, personID, domain, alias, teamID, 600)
+}
+
+// mintReadingSeatFor is mintReadingSeat for a grant that ends after seconds.
+func mintReadingSeatFor(t *testing.T, ctx context.Context, personID, domain, alias, teamID string, seconds int) (seat map[string]any, revoke func()) {
+	t.Helper()
 	selected := &personSelection{ID: personID, Domain: domain, Show: &bytes.Buffer{}}
 	personAt(selected)
 	retainSelection(selected)
@@ -36,9 +42,9 @@ func mintReadingSeat(t *testing.T, ctx context.Context, personID, domain, alias,
 	if err != nil {
 		t.Fatal(err)
 	}
-	scopes := []string{"mail.read", "events.read", "contacts.read", "contacts.write"}
+	scopes := []string{"mail.read", "events.read", "contacts.read"}
 	grant, err := own.Client.MintIdentityGrant(ctx, &aweb.IdentityGrantMintRequest{
-		GrantDIDKey: awid.ComputeDIDKey(public), Scopes: scopes, TTLSeconds: 600, Label: "https://service.test",
+		GrantDIDKey: awid.ComputeDIDKey(public), Scopes: scopes, TTLSeconds: seconds, Label: "https://service.test",
 	})
 	if err != nil {
 		t.Fatalf("%s mints: %v", alias, err)

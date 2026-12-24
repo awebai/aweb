@@ -7,6 +7,7 @@ import json
 from datetime import datetime, timezone
 from uuid import uuid4
 
+from request_signing import team_auth
 import pytest
 from aweb.mcp.server import create_mcp_app
 from aweb.messaging.participant_succession import (
@@ -19,7 +20,6 @@ from chat_pair_support import (
     _actor,
     _effects,
     _encode_certificate,
-    _signed_team_headers,
     _submission,
     route_pair,  # noqa: F401
 )  # noqa: F401
@@ -277,10 +277,10 @@ async def test_retired_human_chat_continuation_has_mail_refusal(
         response = await node.client.post(
             "/succession-mcp/",
             content=raw,
+            auth=team_auth(
+                agent.sk, agent.did, node.team_id, agent.encoded_certificate
+            ),
             headers={
-                **_signed_team_headers(
-                    agent.sk, agent.did, node.team_id, agent.encoded_certificate, raw
-                ),
                 "Content-Type": "application/json",
                 "Accept": "application/json, text/event-stream",
             },
@@ -300,7 +300,7 @@ async def test_retired_human_chat_continuation_has_mail_refusal(
 async def _get(actor, path):
     return await actor.node.client.get(
         path,
-        headers=_signed_team_headers(
+        auth=team_auth(
             actor.sk, actor.did, actor.node.team_id, actor.encoded_certificate
         ),
     )
