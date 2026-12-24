@@ -6,7 +6,8 @@
 // own, and waits); it ends after the last. It records its arguments and each message it read.
 // `{ waitsFor: <message ID> }` is a turn that runs until that message waits in the bridge, and
 // `{ ran: <command>, times: <n> }` one that runs until the bridge ran that command of the client
-// n times.
+// n times. `{ drafts: <n> }` goes on when the bridge has shown n drafts: it shows a text at most
+// each DRAFT_INTERVAL_MS, so a text that comes too soon after a draft is a part of the next one.
 // `own.json`: a turn of Claude's own, at its start, as when a background task ends; its `init`
 // comes after `initAfter` ms, or with `initAfterRead` when Claude has read a message and not taken
 // it, as a line that the bridge has not read yet. In such a turn,
@@ -38,11 +39,13 @@ const take = () => {
 // A message with this ID waits in the bridge's store (Claude runs in the seat's home).
 const inStore = (id) => { try { return readdirSync(".aweb-stream/waiting").some((name) => readFileSync(".aweb-stream/waiting/" + name, "utf8").includes(id)); } catch { return false; } };
 const ran = (command) => { try { return readFileSync(dir + "/client.jsonl", "utf8").split("\\n").filter((line) => line && JSON.parse(line).args[1] === command).length; } catch { return 0; } };
+const drafts = () => existsSync(dir + "/drafts.jsonl") ? readFileSync(dir + "/drafts.jsonl", "utf8").split("\\n").length - 1 : 0;
 const run = async (steps) => {
   for (const step of steps) {
     if (step.wait) await sleep(step.wait);
     else if (step.waitsFor) for (let i = 0; i < 2000 && !inStore(step.waitsFor); i++) await sleep(10);
     else if (step.ran) for (let i = 0; i < 2000 && ran(step.ran) < step.times; i++) await sleep(10);
+    else if (step.drafts) for (let i = 0; i < 2000 && drafts() < step.drafts; i++) await sleep(10);
     else if (step.fails) failed = true;
     // The file that the turn's message names (--body-file), as a command of the agent's would read it.
     else if (step.copies) require("node:fs").copyFileSync(/ --body-file (\\S+)/.exec(last)[1], dir + "/copied");

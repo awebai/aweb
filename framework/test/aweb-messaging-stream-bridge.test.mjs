@@ -468,7 +468,7 @@ test("the first signs are two marks: `received` at the mail's event, `thinking_s
   const r = await bridge(t, {
     // The event comes two times (a stream that starts again tells it again): it is one mark.
     awakenings: [EVENT, EVENT, mail()],
-    turns: [[START, THINKS, thought(""), { wait: 150 }, THOUGHT, text(1, "Four.")]],
+    turns: [[START, THINKS, thought(""), { drafts: 2 }, THOUGHT, text(1, "Four."), { drafts: 3 }]],
   });
   assert.equal(r.status, 0, r.shown);
   const id = r.drafts[0].message_id;
@@ -486,7 +486,7 @@ test("the first signs are two marks: `received` at the mail's event, `thinking_s
 test("the model's thinking block is a sign only as the turn's first: after the agent's own line, the model's thinking of a later round does not replace it", async (t) => {
   const r = await bridge(t, {
     awakenings: [mail()],
-    turns: [[START, THINKS, thought(""), THOUGHT, { wait: 150 }, text(1, "thinking: I look\n"), { wait: 150 }, START, THINKS, thought(""), { wait: 150 }, THOUGHT, text(1, "Done.")]],
+    turns: [[START, THINKS, thought(""), THOUGHT, { drafts: 1 }, text(1, "thinking: I look\n"), { drafts: 2 }, START, THINKS, thought(""), { wait: 150 }, THOUGHT, text(1, "Done."), { drafts: 3 }]],
   });
   assert.equal(r.status, 0, r.shown);
   assert.deepEqual(r.drafts.map((d) => [d.seq, d.kind, d.text, d.final]), [[1, "thinking_started", "", false], [2, "thinking", "I look", false], [3, "text", "Done.", false], [4, "text", "Done.", true]]);
@@ -495,7 +495,7 @@ test("the model's thinking block is a sign only as the turn's first: after the a
 test("once the answer was shown, every later draft is the answer: an open tag does not bring a sign or a thinking line back", async (t) => {
   const r = await bridge(t, {
     awakenings: [EVENT, mail()],
-    turns: [[START, THINKS, thought(""), THOUGHT, { wait: 150 }, text(1, "thinking: I draw it\n"), { wait: 150 }, text(1, "<"), { wait: 150 }, text(1, "kit-note tone=\"go"), { wait: 150 }, text(1, "od\">Yes.</kit-note>")]],
+    turns: [[START, THINKS, thought(""), THOUGHT, { drafts: 2 }, text(1, "thinking: I draw it\n"), { drafts: 3 }, text(1, "<"), { drafts: 4 }, text(1, "kit-note tone=\"go"), { wait: 150 }, text(1, "od\">Yes.</kit-note>"), { drafts: 5 }]],
   });
   assert.equal(r.status, 0, r.shown);
   assert.deepEqual(r.drafts.map((d) => [d.seq, d.kind, d.text, d.final]), [
@@ -593,7 +593,7 @@ test("the answer so far is sent before a step: a text draft that waits never com
     awakenings: [mail()],
     // The second piece comes at once after the first draft, so its draft waits for the interval.
     turns: [[START, text(0, "I check.\n"), text(0, "More words.\n"), calls(1, "Bash", "toolu_a"), called("toolu_a", "Bash", { command: "a", description: "Check it" }), { wait: 250 }, result("toolu_a"), { wait: 80 },
-      START, text(0, "Fine.")]],
+      START, text(0, "Fine."), { drafts: 5 }]],
   });
   assert.equal(r.status, 0, r.shown);
   assert.deepEqual(signs(r), [
@@ -625,8 +625,8 @@ test("with AWEB_STREAM_MODEL_THINKING=on the model's thinking text is a draft of
   const r = await bridge(t, {
     awakenings: [mail(FROM_PERSON)],
     env: { AWEB_STREAM_MODEL_THINKING: "on" },
-    turns: [[START, THINKS, { wait: 150 }, thought("The user asks "), { wait: 150 }, thought("for a sum."), { wait: 150 }, THOUGHT, text(1, "thinking: I add\n"), { wait: 150 },
-      START, THINKS, { wait: 150 }, thought("Now the answer."), { wait: 150 }, THOUGHT, text(1, "Four.")]],
+    turns: [[START, THINKS, { drafts: 1 }, thought("The user asks "), { drafts: 2 }, thought("for a sum."), { drafts: 3 }, THOUGHT, text(1, "thinking: I add\n"), { drafts: 4 },
+      START, THINKS, { wait: 150 }, thought("Now the answer."), { drafts: 5 }, THOUGHT, text(1, "Four."), { drafts: 6 }]],
   });
   assert.equal(r.status, 0, r.shown);
   assert.deepEqual(r.claudeArgs[0].slice(-2), ["--settings", mailWaitsSettings(r.home, { showThinkingSummaries: true })]);
@@ -738,9 +738,10 @@ test("a mail of the person with no thread (an act of the person, a system messag
 test("a mail that the channel decrypted gets no draft of any kind, and its reply goes under its chosen message ID alone", async (t) => {
   // The mail's metadata, whole, as `aweb channel stdio` writes it. `turn` shows every kind of draft.
   const meta = { type: "mail", from: "acme.com/ana", message_id: MAIL, conversation_id: THREAD, trust_status: "verified", ...FROM_PERSON, subject: "A sum", sent_at: "2026-12-22T08:00:00.000Z" };
-  const turn = [START, THINKS, { wait: 150 }, thought("A sum."), { wait: 150 }, THOUGHT, text(1, "thinking: I add\n"), { wait: 150 },
-    calls(2, "Bash", "toolu_a"), called("toolu_a", "Bash", { command: "a", description: "Check it" }), { wait: 150 }, result("toolu_a"), START, text(0, "Yes."), { wait: 150 }];
-  const run = (encrypted, marks) => bridge(t, { env: { AWEB_STREAM_MODEL_THINKING: "on" }, turns: [turn],
+  // `shown(n)`: until the nth draft; on the decrypted mail none comes, so there it is a time.
+  const turn = (shown) => [START, THINKS, shown(2), thought("A sum."), shown(3), THOUGHT, text(1, "thinking: I add\n"), shown(4),
+    calls(2, "Bash", "toolu_a"), called("toolu_a", "Bash", { command: "a", description: "Check it" }), shown(5), result("toolu_a"), START, text(0, "Yes."), shown(7)];
+  const run = (encrypted, marks) => bridge(t, { env: { AWEB_STREAM_MODEL_THINKING: "on" }, turns: [turn((n) => (encrypted ? { wait: 150 } : { drafts: n }))],
     awakenings: [{ ...EVENT, encrypted }, { kind: "mail", content: "Is it 4?", deliveryIntent: "wake", meta: { ...meta, ...marks } }] });
 
   const r = await run(true, DECRYPTED);
