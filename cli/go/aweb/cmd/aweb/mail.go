@@ -262,9 +262,8 @@ const (
 	// keysForReading opens what the command reads, and lets a continuation
 	// inherit its conversation's encryption.
 	keysForReading
-	// keysForSending is an explicit --e2ee: as for reading, except that an
-	// assertion for another identity binding is left for prepareToEncrypt to
-	// re-sign, as aw does.
+	// keysForSending is an explicit --e2ee, which sets up a key where there is
+	// none.
 	keysForSending
 )
 
@@ -311,7 +310,10 @@ func buildMessagingClient(ctx context.Context, cmd *cobra.Command, use keyUse, b
 	}
 	c, service, err := build(ctx, home, selectedTeam(cmd), func(signingDID, stableID string) error {
 		err := verifyReadKey(cmd, keys, signingDID, stableID)
-		if use == keysForSending && shouldRefreshEncryptionKeyForIdentityBinding(err) {
+		if shouldRefreshEncryptionKeyForIdentityBinding(err) {
+			// Signed by a signing key the identity has since replaced. The
+			// encryption key still opens its mail, and a send signs it again
+			// first (prepareEncryptionKey).
 			return nil
 		}
 		return err
@@ -417,7 +419,8 @@ func loadReadKeys(cmd *cobra.Command, home standinghome.Home, warn bool) (active
 
 // verifyReadKey checks the active key's assertion, its signature and its
 // identity and stable ID, for the identity the team client was checked for,
-// before any network use. It is checked as of just before its expiry, so an
+// before any network use; a caller excuses one that an earlier signing key of
+// the identity signed. It is checked as of just before its expiry, so an
 // expired key still opens stored mail (docs/e2e-messaging-contract.md:223-230,
 // 256-268).
 func verifyReadKey(cmd *cobra.Command, active *standinghome.EncryptionKey, signingDID, stableID string) error {
