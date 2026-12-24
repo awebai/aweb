@@ -175,6 +175,7 @@ async def _resolve_address_identity(
                     "team_id": None,
                     "alias": name,
                     "address": address,
+                    "registered_address": address,
                     "did_aw": resolution.did_aw.strip(),
                     "did_key": (resolution.current_did_key or "").strip(),
                     "delivery_origin": origin,

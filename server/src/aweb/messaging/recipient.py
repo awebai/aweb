@@ -35,6 +35,11 @@ class Recipient(Mapping[str, Any]):
     team_id: str | None = None
     alias: str | None = None
     address: str | None = None
+    # The address the registry gave for this identity: the member row's
+    # verified address, or the address the registry resolved to it. `address`
+    # may instead be what the sender typed or a label of team and name, so only
+    # this field is bound into an encrypted envelope.
+    registered_address: str | None = None
     did_aw: str | None = None
     did_key: str | None = None
     identity_scope: str | None = None
@@ -107,6 +112,9 @@ class Recipient(Mapping[str, Any]):
         }
         values = {name: row[name] for name in names if name in row}
         values.setdefault("policy_did_aw", row.get("did_aw"))
+        if residence is RecipientResidence.LOCAL:
+            # A local projection's address is the member row's verified one.
+            values.setdefault("registered_address", row.get("address"))
         policies = tuple(
             item if isinstance(item, cls) else cls.from_local_projection(item)
             for item in row.get("_policy_recipients") or ()
@@ -140,6 +148,7 @@ class Recipient(Mapping[str, Any]):
             team_id=resident.team_id,
             alias=resident.alias,
             address=resident.address,
+            registered_address=resident.registered_address,
             did_aw=resident.did_aw,
             did_key=resident.did_key,
             identity_scope=resident.identity_scope,

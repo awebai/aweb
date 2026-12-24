@@ -486,6 +486,13 @@ func registeredMember(t *testing.T, ctx context.Context, w *teamWorld, alias, ki
 
 func registeredMemberUnder(t *testing.T, ctx context.Context, w *teamWorld, alias, kind string, owner *idHolder) (standinghome.Home, ed25519.PrivateKey, string) {
 	t.Helper()
+	return registeredIdentityMember(t, ctx, w, alias, kind, owner, true)
+}
+
+// registeredIdentityMember is registeredMemberUnder; without addressed, the
+// identity is registered and nobody registers an address for it.
+func registeredIdentityMember(t *testing.T, ctx context.Context, w *teamWorld, alias, kind string, owner *idHolder, addressed bool) (standinghome.Home, ed25519.PrivateKey, string) {
+	t.Helper()
 	key := newKey(t)
 	didKey := didOf(key)
 	didAW := awid.ComputeStableID(key.Public().(ed25519.PublicKey))
@@ -515,9 +522,12 @@ func registeredMemberUnder(t *testing.T, ctx context.Context, w *teamWorld, alia
 	if _, err := w.registry.RegisterIDCertificateAt(ctx, url, bundle, awid.KeySigner(key), nil, nil); err != nil {
 		t.Fatalf("register %s's ID certificate: %v", alias, err)
 	}
-	address := w.domain + "/" + alias
-	if _, err := w.registry.RegisterAddressAt(ctx, url, w.domain, alias, didAW, didKey, w.namespaceKey); err != nil {
-		t.Fatalf("register %s's address: %v", alias, err)
+	address := ""
+	if addressed {
+		address = w.domain + "/" + alias
+		if _, err := w.registry.RegisterAddressAt(ctx, url, w.domain, alias, didAW, didKey, w.namespaceKey); err != nil {
+			t.Fatalf("register %s's address: %v", alias, err)
+		}
 	}
 	cert, err := awid.SignTeamCertificate(w.teamKey, awid.TeamCertificateFields{
 		Team: w.teamID, MemberDIDKey: didKey, MemberDIDAW: didAW, MemberAddress: address, Alias: alias, IdentityScope: awid.IdentityModeGlobal,

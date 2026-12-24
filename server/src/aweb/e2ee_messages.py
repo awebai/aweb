@@ -1041,7 +1041,8 @@ def validate_e2ee_message_envelope(
         recipient = envelope_recipients_by_did[recipient_did]
         expected_stable_id = _non_empty(expected.get("stable_id"))
         expected_address = _non_empty(expected.get("address"))
-        if recipient_did.startswith("did:key:") and not expected_stable_id:
+        hints_only = recipient_did.startswith("did:key:") and not expected_stable_id
+        if hints_only:
             # A remote local-only did:key participant can carry server-visible
             # transport hints such as alias/address. Those hints are not AWID
             # identity authority and are intentionally omitted from the
@@ -1058,6 +1059,16 @@ def validate_e2ee_message_envelope(
             and _non_empty(recipient.get("address")) != expected_address
         ):
             raise E2EEEnvelopeError("encrypted envelope recipient address mismatch")
+        if (
+            not hints_only
+            and not expected_address
+            and _non_empty(recipient.get("address"))
+        ):
+            # The recipient opens a wrap only with every field it names, and
+            # holds no address the registry did not give it.
+            raise E2EEEnvelopeError(
+                "encrypted envelope recipient address not registered"
+            )
         recipient_key_id = _non_empty(recipient.get("encryption_key_id"))
         recipient_wrap_id = _non_empty(recipient.get("wrap_id"))
         if not recipient_key_id or not recipient_wrap_id:
@@ -1125,7 +1136,8 @@ def validate_e2ee_message_envelope(
         delivery_wrap = delivery_wraps_by_did[recipient_did]
         expected_stable_id = _non_empty(expected.get("stable_id"))
         expected_address = _non_empty(expected.get("address"))
-        if recipient_did.startswith("did:key:") and not expected_stable_id:
+        hints_only = recipient_did.startswith("did:key:") and not expected_stable_id
+        if hints_only:
             expected_stable_id = ""
             expected_address = ""
         recipient_key_id = _non_empty(recipient.get("encryption_key_id"))
@@ -1144,6 +1156,14 @@ def validate_e2ee_message_envelope(
         ):
             raise E2EEEnvelopeError(
                 "encrypted envelope delivery wrap recipient address mismatch"
+            )
+        if (
+            not hints_only
+            and not expected_address
+            and _non_empty(delivery_wrap.get("recipient_address"))
+        ):
+            raise E2EEEnvelopeError(
+                "encrypted envelope recipient address not registered"
             )
         if (
             _non_empty(delivery_wrap.get("recipient_encryption_key_id"))

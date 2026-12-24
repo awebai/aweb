@@ -174,6 +174,11 @@ def participant_recipient(participant: dict) -> Recipient:
             "team_id": None,
             "alias": participant.get("alias") or did,
             "address": participant.get("address"),
+            # Only a remote route's stored address came from the registry; a
+            # local participant's may be the label the thread was opened with.
+            "registered_address": participant.get("address")
+            if participant_is_remote(participant)
+            else None,
             "did_aw": did if did.startswith("did:aw:") else None,
             "did_key": did if did.startswith("did:key:") else None,
             "external": True,
@@ -244,6 +249,7 @@ async def remote_recipient_from_participant(
             "team_id": None,
             "alias": participant.get("alias") or name,
             "address": address or did_aw,
+            "registered_address": address or None,
             "did_aw": did_aw,
             "did_key": current_did,
             "delivery_origin": delivery_origin,

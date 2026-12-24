@@ -479,6 +479,15 @@ Omission rules:
   key-wrap binding objects, `stable_id` fields are omitted only when absent.
 - Address fields are omitted when the identity has no address or when the route
   is a stored local/team route that is not address-based.
+- A recipient's address is one the registry gave: the member's registered
+  address, or the address AWID resolved to the recipient. A string that reaches
+  a member only as team domain and name, such as `<team domain>/<name>`, is a
+  label and not an address. The service binds a recipient only to its
+  registered address. For a `did:aw` recipient with none registered it refuses
+  an envelope whose recipient or delivery wrap names an address, with
+  `encrypted envelope recipient address not registered`, and stores nothing:
+  the recipient could never open that wrap. This holds for the first mail of a
+  thread and for every later one.
 - `team_id` is included only when it is part of the sender or recipient routing
   context.
 - For local recipients, `routing.to_did` and recipient `did` carry the recipient

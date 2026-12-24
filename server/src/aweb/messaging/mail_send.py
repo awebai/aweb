@@ -397,14 +397,9 @@ def _validate_signed_mail_payload(
     )
 
 
-def _recipient_envelope_address(
-    recipient: Mapping[str, Any] | None, payload: SendMessageRequest
-) -> str | None:
-    address = str((recipient or {}).get("address") or "").strip()
-    if address:
-        return address
-    requested_address = str(payload.to_address or "").strip()
-    return requested_address or None
+def _recipient_envelope_address(recipient: Mapping[str, Any] | None) -> str | None:
+    """The address an encrypted envelope binds: only one the registry gave."""
+    return str((recipient or {}).get("registered_address") or "").strip() or None
 
 
 def _require_remote_mail_signature(payload: SendMessageRequest) -> None:
@@ -444,7 +439,7 @@ def _validate_encrypted_payload(
         (recipient or {}).get("did_key") or recipient_did
     ).strip()
     recipient_stable_id = str((recipient or {}).get("did_aw") or "").strip()
-    recipient_address = _recipient_envelope_address(recipient, payload)
+    recipient_address = _recipient_envelope_address(recipient)
     if expected_recipient_did.startswith(
         "did:key:"
     ) and not recipient_stable_id.startswith("did:aw:"):
