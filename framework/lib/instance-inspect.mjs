@@ -41,6 +41,7 @@ import { homeSandboxAllowances, sandboxWritePathsRefusal } from "./sandbox-allow
 import { sameRepo } from "./repo-moves.mjs";
 import { kernelNode } from "./stable-node.mjs";
 import { lastScreenRead } from "./session-input-lock.mjs";
+import { clientCommand } from "./framework-pair.mjs";
 
 export const INSPECT_OPERATIONS_API = 2;
 export const SOULS_API = 2;
@@ -912,7 +913,7 @@ export async function readinessDocument(t, { selector = null, remoteOptions, cat
   // A provider home whose receipt holds no composition (lib/home-integrity.mjs): the kernel runs
   // none of its capabilities, so it lists no module below. It is not ready, and says why.
   const untrusted = t.home ? providerHomeTrust(t.home)?.problem : null;
-  if (untrusted) installed.push(item(t.soul.name, "fail", { producer: "instance modules", code: "module-copy-untrusted", reason: untrusted, remedy: `oats retire ${t.subject.instance} --force, then spawn it again (its retire hooks cannot be identified, so --force removes the home without running them)` }));
+  if (untrusted) installed.push(item(t.soul.name, "fail", { producer: "instance modules", code: "module-copy-untrusted", reason: untrusted, remedy: `${clientCommand()} retire ${t.subject.instance} --force, then spawn it again (its retire hooks cannot be identified, so --force removes the home without running them)` }));
   const cap = (id) => ({ capability: { id } });
   if (t.resolutionError && !isTeamRefusal(t.resolutionError)) {
     installed.push(item(t.soul.name, "fail", { producer: "workspace resolution", code: t.resolutionError.code, reason: t.resolutionError.message, evidence: t.resolutionError.details, remedy: "oats sync (the lock must provide every package capability the soul resolves)" }));

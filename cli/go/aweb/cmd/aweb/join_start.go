@@ -166,14 +166,25 @@ func machineStartDirectory(teamID string) (directory string, own bool, err error
 	if directory, err = startDirectory(home, name); err != nil {
 		return "", false, err
 	}
+	// The directory is one of its own in the home: through a link there,
+	// the machine would make or write a definition somewhere else.
+	if at, err := os.Lstat(directory); err == nil && !at.IsDir() {
+		return "", false, refuse(codeMachineStartDirectory, "%s is a link or a file, not a directory of its own, so agents of %s are not started in it.", directory, domain)
+	} else if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return "", false, err
+	}
 	path := filepath.Join(directory, orgDefinitionFile)
-	held, err := os.ReadFile(path)
+	at, err := os.Lstat(path)
 	if errors.Is(err, os.ErrNotExist) {
 		if err := writeStart(directory, orgcreate.TeamsDefinition(name, domain, team)); err != nil {
 			return "", false, err
 		}
 		return directory, true, nil
 	}
+	if err != nil {
+		return "", false, err
+	}
+	held, err := os.ReadFile(path)
 	if err != nil {
 		return "", false, err
 	}
@@ -188,7 +199,8 @@ func machineStartDirectory(teamID string) (directory string, own bool, err error
 	// The machine's own file is the bytes it writes for the teams the file
 	// lists, in the file's order, and nothing else.
 	teams := machineDefinitionTeams(held)
-	own = teams != nil && bytes.Equal(held, orgcreate.TeamsDefinition(name, domain, teams...))
+	// A definition that is a link is never the machine's to write.
+	own = at.Mode().IsRegular() && teams != nil && bytes.Equal(held, orgcreate.TeamsDefinition(name, domain, teams...))
 	switch {
 	case listed:
 		return directory, own, nil
