@@ -24,10 +24,10 @@ from aweb.lifecycle import (
     apply_lifecycle_cascade,
 )
 from aweb.routes.connect import ConnectResponse
+from request_signing import identity_auth, team_auth
 from test_messages_http import (
     _encode_certificate,
     _make_certificate,
-    _signed_team_headers,
 )
 
 
@@ -176,10 +176,8 @@ async def admit_messaging_actor(
     response = await env.client.post(
         "/v1/connect",
         content=raw,
-        headers={
-            **_signed_team_headers(bytes(key), did_key, team_id, certificate, raw),
-            "Content-Type": "application/json",
-        },
+        auth=team_auth(bytes(key), did_key, team_id, certificate),
+        headers={"Content-Type": "application/json"},
     )
     assert response.status_code == 200, response.text
     connected = ConnectResponse.model_validate_json(response.content)
@@ -206,7 +204,8 @@ async def set_messaging_inbound_mode(
     response = await env.client.patch(
         "/v1/agents/me/inbound-mode",
         content=body,
-        headers=messaging_actor_headers(actor, body=body),
+        auth=messaging_actor_auth(actor),
+        headers={"Content-Type": "application/json"},
     )
     assert response.status_code == 200, response.text
     assert response.json()["inbound_mode"] == mode
@@ -344,20 +343,13 @@ async def issue_global_certificate_to_local_member(
     )
 
 
-def messaging_actor_headers(actor, *, body=b"", team=True):
-    """Sign exact request bytes with the actor's admitted certificate or identity."""
-    from test_messages_http import _signed_identity_headers
-
-    headers = (
-        _signed_team_headers(
-            actor.signing_key, actor.did_key, actor.team_id, actor.certificate, body
+def messaging_actor_auth(actor, *, team=True):
+    """Sign as the actor's admitted certificate, or as its identity alone."""
+    if team:
+        return team_auth(
+            actor.signing_key, actor.did_key, actor.team_id, actor.certificate
         )
-        if team
-        else _signed_identity_headers(
-            actor.signing_key, actor.did_key, actor.stable_id, body
-        )
-    )
-    return {**headers, "Content-Type": "application/json"}
+    return identity_auth(actor.signing_key, actor.did_key, actor.stable_id)
 
 
 async def add_messaging_contact(
@@ -388,7 +380,8 @@ async def send_messaging_mail(env, sender, *, payload):
     response = await env.client.post(
         "/v1/messages",
         content=raw,
-        headers=messaging_actor_headers(sender, body=raw),
+        auth=messaging_actor_auth(sender),
+        headers={"Content-Type": "application/json"},
     )
     assert response.status_code == 200, response.text
     return response

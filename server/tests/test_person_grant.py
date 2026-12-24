@@ -10,13 +10,13 @@ from __future__ import annotations
 import json
 from uuid import UUID
 
+from request_signing import team_auth
 import pytest
 
 from awid.identity_observation import IdentityKind
 from messaging_actor_support import admit_privacy_actor
 from test_dashboard_privacy import TEAM, privacy_app  # noqa: F401
 from test_identity_grants import _grant_headers, _session_keypair
-from test_messages_http import _signed_team_headers
 
 __all__ = ["privacy_app"]
 
@@ -29,10 +29,8 @@ async def _signed(env, actor, method, path, payload=None):
         method,
         path,
         content=body,
-        headers={
-            **_signed_team_headers(actor.sk, actor.did, TEAM, actor.certificate, body),
-            "Content-Type": "application/json",
-        },
+        auth=team_auth(actor.sk, actor.did, TEAM, actor.certificate),
+        headers={"Content-Type": "application/json"},
     )
 
 

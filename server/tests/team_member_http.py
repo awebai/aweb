@@ -5,15 +5,12 @@ from __future__ import annotations
 import base64
 import json
 
+from request_signing import team_auth
 from test_dashboard_privacy import TEAM
-from test_messages_http import _signed_team_headers
 
 
-def headers(actor, body=b""):
-    return {
-        **_signed_team_headers(actor.sk, actor.did, TEAM, actor.certificate, body),
-        "Content-Type": "application/json",
-    }
+def member_auth(actor):
+    return team_auth(actor.sk, actor.did, TEAM, actor.certificate)
 
 
 async def admit_team_member(env, *, alias):
@@ -35,7 +32,10 @@ async def admit_team_member(env, *, alias):
         certificate=actor.certificate,
     )
     connected = await env.client.post(
-        "/v1/connect", content=b"{}", headers=headers(actor, b"{}")
+        "/v1/connect",
+        content=b"{}",
+        auth=member_auth(actor),
+        headers={"Content-Type": "application/json"},
     )
     assert connected.status_code == 200, connected.text
     assert connected.json()["agent_id"] == str(actor.id)

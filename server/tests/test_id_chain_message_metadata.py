@@ -12,13 +12,13 @@ import json
 from datetime import datetime, timezone
 from uuid import UUID, uuid4
 
+from request_signing import identity_auth, team_auth
 import pytest
 from nacl.signing import SigningKey
 from awid.did import did_from_public_key
 from awid.id_certificates import encode_id_chain_header, id_certificate_signing_bytes
 from awid.signing import canonical_json_bytes, sign_message
 from test_dashboard_privacy import privacy_app, TEAM  # noqa: F401
-from test_messages_http import _signed_identity_headers, _signed_team_headers
 
 __all__ = ["privacy_app"]
 
@@ -48,13 +48,14 @@ def _bundle(subject):
     )
 
 
-def _headers(actor, body=b"", *, lane="identity", chain=None):
-    headers = (
-        _signed_team_headers(actor.sk, actor.did, TEAM, actor.certificate, body)
-        if lane == "team"
-        else _signed_identity_headers(actor.sk, actor.did, "", body)
-    )
-    headers["Content-Type"] = "application/json"
+def _auth(actor, lane="identity"):
+    if lane == "team":
+        return team_auth(actor.sk, actor.did, TEAM, actor.certificate)
+    return identity_auth(actor.sk, actor.did)
+
+
+def _headers(chain):
+    headers = {"Content-Type": "application/json"}
     if chain is not None:
         headers["X-AWID-ID-Chain"] = encode_id_chain_header(chain)
     return headers
@@ -104,7 +105,7 @@ async def test_message_chain_round_trips_without_altering_signed_message(
     )
     body = json.dumps(payload).encode()
     sent = await env.client.post(
-        endpoint, content=body, headers=_headers(sender, body, lane=lane, chain=chain)
+        endpoint, content=body, auth=_auth(sender, lane), headers=_headers(chain)
     )
     assert sent.status_code == 200, sent.text
     if kind == "mail":
@@ -112,14 +113,14 @@ async def test_message_chain_round_trips_without_altering_signed_message(
         index = "/v1/messages/inbox"
     else:
         exact = index = f"/v1/chat/sessions/{sent.json()['session_id']}/messages"
-    read = await env.client.get(exact, headers=_headers(recipient))
+    read = await env.client.get(exact, auth=_auth(recipient))
     assert read.status_code == 200, read.text
     item = read.json() if kind == "mail" else read.json()["messages"][0]
     assert item["id_chain"] == chain
     assert item["from_did"] == sender.did
     assert item["signed_payload"] == canonical
     assert item["signature"] == signature
-    indexed = await env.client.get(index, headers=_headers(recipient))
+    indexed = await env.client.get(index, auth=_auth(recipient))
     assert indexed.status_code == 200, indexed.text
     assert (
         next(m for m in indexed.json()["messages"] if m["message_id"] == message_id)[
@@ -144,7 +145,8 @@ async def test_another_authors_chain_refuses_before_message_storage(privacy_app,
     result = await env.client.post(
         "/v1/messages",
         content=body,
-        headers=_headers(sender, body, lane=lane, chain=_bundle(recipient.did)),
+        auth=_auth(sender, lane),
+        headers=_headers(_bundle(recipient.did)),
     )
     assert result.status_code == 403, result.text
     assert result.json()["detail"] == "subject_mismatch"
@@ -194,7 +196,7 @@ async def test_grant_carrier_is_bound_to_subject_not_session(
         assert response.json()["detail"] == "subject_mismatch"
     else:
         read = await env.client.get(
-            "/v1/messages/" + response.json()["message_id"], headers=_headers(recipient)
+            "/v1/messages/" + response.json()["message_id"], auth=_auth(recipient)
         )
         assert read.status_code == 200, read.text
         assert read.json()["from_did"] == sender.did

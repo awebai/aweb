@@ -4,12 +4,12 @@ import json
 from enum import StrEnum
 from uuid import uuid4
 
+from request_signing import identity_auth
 import pytest
 from aweb.internal_auth import build_internal_auth_header_value
 from test_dashboard_privacy import TEAM
 from test_dashboard_privacy import privacy_app as privacy_app
 from test_member_team_key import _certificate, _change_key, _connect, _new_member, _row
-from test_messages_http import _signed_identity_headers
 from test_team_key_pinning import pinning as pinning
 
 __all__ = ["pinning"]
@@ -70,9 +70,10 @@ async def _send(
         path = "/v1/chat/sessions"
         payload = {**target, "message": "membership test"}
     body = json.dumps(payload).encode()
-    headers = _signed_identity_headers(sender[0], sender[1], "", body)
-    headers["Content-Type"] = "application/json"
-    return await env.client.post(path, headers=headers, content=body)
+    auth = identity_auth(sender[0], sender[1], "")
+    return await env.client.post(
+        path, auth=auth, headers={"Content-Type": "application/json"}, content=body
+    )
 
 
 @pytest.mark.asyncio
@@ -143,9 +144,9 @@ async def test_every_local_selector_requires_current_membership(
         path = f"/v1/chat/sessions/{before.json()['session_id']}/messages"
         payload = {"body": "existing participant"}
     body = json.dumps(payload).encode()
-    headers = _signed_identity_headers(sender[0], sender[1], "", body)
+    auth = identity_auth(sender[0], sender[1], "")
     continued = await env.client.post(
-        path, content=body, headers={**headers, "Content-Type": "application/json"}
+        path, content=body, auth=auth, headers={"Content-Type": "application/json"}
     )
     assert continued.status_code == 200, continued.text
 

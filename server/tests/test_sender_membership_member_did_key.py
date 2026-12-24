@@ -8,12 +8,12 @@ projection, never from the message.
 
 import json
 
+from request_signing import team_auth
 import pytest
 
 from aweb.mcp.server import create_mcp_app
 from test_dashboard_privacy import TEAM, privacy_app as privacy_app
 from test_delivery_contract_regressions import _self_delete_workspace, _send
-from test_messages_http import _signed_team_headers
 
 __all__ = ["privacy_app"]
 
@@ -21,7 +21,7 @@ __all__ = ["privacy_app"]
 async def _inbox_membership(env, reader):
     inbox = await env.client.get(
         "/v1/messages/inbox",
-        headers=_signed_team_headers(reader.sk, reader.did, TEAM, reader.certificate),
+        auth=team_auth(reader.sk, reader.did, TEAM, reader.certificate),
     )
     assert inbox.status_code == 200, inbox.text
     return inbox.json()["messages"][0]["sender_membership"]
@@ -48,10 +48,8 @@ async def _mcp_membership(env, reader):
         response = await env.client.post(
             "/member-key-mcp/",
             content=body,
+            auth=team_auth(reader.sk, reader.did, TEAM, reader.certificate),
             headers={
-                **_signed_team_headers(
-                    reader.sk, reader.did, TEAM, reader.certificate, body
-                ),
                 "Content-Type": "application/json",
                 "Accept": "application/json, text/event-stream",
             },
