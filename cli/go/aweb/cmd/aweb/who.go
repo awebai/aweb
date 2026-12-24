@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"github.com/awebai/aw/aweb/awconfig"
@@ -23,6 +24,10 @@ type whoAnswer struct {
 	Domain string `json:"domain"`
 	awid.IDChainResult
 	Chain []idexchange.WhoLink `json:"chain,omitempty"`
+	// MachineMoved is set for a local agent whose carried chain was
+	// superseded because its machine, its immediate parent on this computer,
+	// has been moved to another person since (machineMovedSince).
+	MachineMoved bool `json:"-"`
 }
 
 // whoPerson is the person signed in on this machine.
@@ -109,7 +114,43 @@ func executeWhoReading(ctx context.Context, home standinghome.Home, registry str
 	if err != nil {
 		return whoAnswer{}, err
 	}
-	return whoAnswer{ID: result.ID, Domain: result.Domain, IDChainResult: result.IDChainResult, Chain: result.Chain}, nil
+	answer := whoAnswer{ID: result.ID, Domain: result.Domain, IDChainResult: result.IDChainResult, Chain: result.Chain}
+	if answer.Reason == string(awid.IDRefusalSupersededCertificate) && strings.HasPrefix(answer.ID, "did:key:") {
+		answer.MachineMoved = machineMovedSince(bundle)
+	}
+	return answer, nil
+}
+
+// machineMovedSince reports whether bundle, a local agent's carried chain,
+// names this computer's machine as its immediate parent under a person the
+// machine no longer answers to: the machine was moved (aweb machine
+// re-parent) after the agent started, and a restart gives the agent the
+// machine's current chain. A superseded certificate above the machine is not
+// this, and a restart would not fix it.
+func machineMovedSince(bundle map[string]any) bool {
+	carried, err := awid.IDChainFromBundle(bundle)
+	if err != nil {
+		return false
+	}
+	certificates := carried.Certificates()
+	if len(certificates) < 2 {
+		return false
+	}
+	parent := certificates[len(certificates)-2]
+	root, err := machineHomePath()
+	if err != nil {
+		return false
+	}
+	installed, err := standinghome.LoadInstalledChain(root)
+	if err != nil || installed == nil {
+		return false
+	}
+	current, err := awid.IDChainFromBundle(installed)
+	if err != nil {
+		return false
+	}
+	machine := current.Leaf()
+	return machine.ID() == parent.ID() && machine.Parent().ID() != parent.Parent().ID()
 }
 
 // verifyOwnIdentity verifies an identity's own installed chain, or its

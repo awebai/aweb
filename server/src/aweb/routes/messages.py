@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from aweb.identity_binding import IdentityProjectionField, verified_identity_field_sql
 
-from aweb.messaging.kinds import ContentMode
+from aweb.messaging.kinds import CONVERSATION_HOLDS_ENCRYPTED_MAIL_SQL, ContentMode
 
 from aweb.messaging.mail_models import SendMessageRequest as SendMessageRequest
 from aweb.client_address import request_client_address
@@ -25,6 +25,7 @@ from aweb.messaging.mail_attribution import (
     readable_mail_sql,
 )
 from aweb.messaging.mail_summary import mail_unread_total_sql
+from aweb.messaging.replacement_announcements import announcements_by_message
 from aweb.messaging.thread_notices import ACTIONABLE_MAIL_SQL, UNREAD_MAIL_SQL
 
 from aweb.identity_auth_deps import auth_dids, participant_dids
@@ -104,6 +105,7 @@ class InboxMessage(BaseModel):
     signature: Optional[str] = None
     signed_payload: Optional[str] = None
     verification_status: Optional[str] = None
+    replacement_announcement: dict | None = None
 
     @model_serializer(mode="wrap")
     def _serialize(self, handler):
@@ -122,6 +124,9 @@ class InboxResponse(BaseModel):
 
 class MailConversationResponse(InboxResponse):
     after_cursor: str | None = None
+    # Whether any mail of the conversation is end-to-end encrypted, read over
+    # all of it, not only the page returned.
+    encrypted: bool
 
 
 class AckResponse(BaseModel):
@@ -159,6 +164,25 @@ async def _inbox_response_from_rows(
             for r in rows
             if str(r.get("content_mode") or "") == ContentMode.ENCRYPTED
         ],
+    )
+    sender_addresses = {
+        str(r["message_id"]): stored_sender_address(
+            r.get("from_address"),
+            identity_map.get((r.get("from_did") or "").strip(), {}).get("address"),
+        )
+        or None
+        for r in rows
+    }
+    replacements = await announcements_by_message(
+        db,
+        (
+            (
+                str(r["message_id"]),
+                sender_addresses[str(r["message_id"])],
+                r.get("signed_payload"),
+            )
+            for r in rows
+        ),
     )
     messages = []
     for r in rows:
@@ -199,12 +223,9 @@ async def _inbox_response_from_rows(
                     identity_map.get(from_did, {}).get("stable_id") or None
                 ),
                 to_stable_id=(identity_map.get(to_did, {}).get("stable_id") or None),
-                from_address=stored_sender_address(
-                    r.get("from_address"),
-                    identity_map.get(from_did, {}).get("address"),
-                )
-                or None,
+                from_address=sender_addresses[str(r["message_id"])],
                 to_address=(identity_map.get(to_did, {}).get("address") or None),
+                replacement_announcement=replacements.get(str(r["message_id"])),
                 signature=r.get("signature"),
                 signed_payload=r.get("signed_payload"),
                 id_chain=stored_id_chain(r.get("id_chain")),
@@ -281,9 +302,12 @@ async def get_mail_conversation(
 
     conversation = await aweb_db.fetch_one(
         """
-        SELECT conversation_id, conversation_type
-        FROM {{tables.conversations}}
-        WHERE conversation_id = $1
+        SELECT c.conversation_id, c.conversation_type,
+               """
+        + CONVERSATION_HOLDS_ENCRYPTED_MAIL_SQL
+        + """ AS encrypted
+        FROM {{tables.conversations}} c
+        WHERE c.conversation_id = $1
         """,
         conv_uuid,
     )
@@ -355,6 +379,7 @@ async def get_mail_conversation(
             has_more=response.has_more,
             next_cursor=response.next_cursor,
             after_cursor=after_cursor,
+            encrypted=bool(conversation["encrypted"]),
         )
 
     legacy_rows = await aweb_db.fetch_all(
@@ -504,17 +529,15 @@ async def draft_message(
                    SELECT 1 FROM {{tables.messages}} m
                    WHERE m.message_id = $3 AND m.conversation_id = c.conversation_id
                ) AS sent,
-               EXISTS (
-                   SELECT 1 FROM {{tables.messages}} m
-                   WHERE m.conversation_id = c.conversation_id AND m.content_mode <> $4
-               ) AS encrypted
+               """
+        + CONVERSATION_HOLDS_ENCRYPTED_MAIL_SQL
+        + """ AS encrypted
         FROM {{tables.conversations}} c
         WHERE c.conversation_id = $1
         """,
         conv_uuid,
         payload.in_reply_to,
         payload.message_id,
-        ContentMode.PLAINTEXT,
     )
     participants = list(conversation["dids"]) if conversation else []
     if not set(participants) & set(actor_dids):

@@ -3,7 +3,8 @@ import "../scripts/test-file-tmpdir.mjs";
 // Real git remotes and the real CLI; the directory holds nothing but the file.
 import test from "node:test";
 import assert from "node:assert/strict";
-import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -29,6 +30,16 @@ test("organisation start admits from the founder home on this machine, and else 
   const founder = { founder_home: join(state, "founding") };
   assert.deepEqual(admissionSettings(founder, state), { team_founder_home: join(state, "founding") });
   assert.deepEqual(admissionSettings({ ...founder, hosted_team: true }, state), { team_founder_home: join(state, "founding") });
+  assert.deepEqual(admissionSettings({}, state), { team_key_holder: true });
+  assert.equal(existsSync(join(state, "invitations")), false);
+});
+
+// Upstream's test (1915daa8), as it stands there, out until this line takes its rule.
+test("organisation start selects delegated admission for an own-domain team", { skip: "this line still admits from a founder home on its machine; it moves to the team's key holder in a step of its own (lib/seat-settings.mjs, admissionSettings)" }, (t) => {
+  const state = mkdtempSync(join(tmpdir(), "admission-"));
+  t.after(() => rmSync(state, { recursive: true, force: true }));
+  const founder = { founder_home: join(state, "founding") };
+  assert.deepEqual(admissionSettings(founder, state), { team_key_holder: true });
   assert.deepEqual(admissionSettings({}, state), { team_key_holder: true });
   assert.equal(existsSync(join(state, "invitations")), false);
 });
@@ -838,8 +849,71 @@ test("aweb's agents have a tmux session of their own, whatever OATS's is", async
   const theirs = JSON.parse(readFileSync(join(w.theirs, "instance.json"), "utf8")).tmux.session;
   const { result, error } = spawnHelper(w, { env: { OATS_TMUX_SESSION: theirs, PI_AGENTS_TMUX_SESSION: theirs } });
   assert.equal(error, undefined, JSON.stringify(error));
-  assert.equal(JSON.parse(readFileSync(join(result.home, "instance.json"), "utf8")).tmux.session, "aweb-agents");
-  assert.notEqual(theirs, "aweb-agents");
+  const ours = `aweb-agents-${createHash("sha256").update(realpathSync(w.dir)).digest("hex").slice(0, 8)}`;
+  assert.equal(JSON.parse(readFileSync(join(result.home, "instance.json"), "utf8")).tmux.session, ours);
+  assert.notEqual(theirs, ours);
+});
+
+test("two organisations' directories on one machine each start their default-named agent, and a wake reaches the second's (aweb-aehu)", { timeout: 90_000 }, async (t) => {
+  const org = organisation(t);
+  const souls = repository(org.base, "souls", { souls: ["helper"], files: {
+    "souls/helper/soul.yaml": "schemaVersion: 2\nname: helper\ndescription: Test soul.\nwork: directory\nmessaging: none\nlaunch:\n  harness: antigravity\n  model: fixture-model\n",
+  } });
+  // A stand-in Antigravity: its trust question, then an input line; each line submitted is kept in its home.
+  writeFixtureExecutable(org.base, join(org.base, "agy"), `#!${process.execPath}
+const fs = require('node:fs');
+const draw = (text) => process.stdout.write('\\x1b[2J\\x1b[H' + text);
+const rule = '─'.repeat(40);
+const drawInput = (draft = '') => draw([rule, '> ' + draft, rule, '? for shortcuts'].join('\\n'));
+const home = process.env.OATS_INSTANCE_HOME, columns = process.stdout.columns - 3, rows = [];
+for (let offset = 0; offset < home.length; offset += columns) rows.push(home.slice(offset, offset + columns));
+draw(['Accessing workspace:', '', ...rows, '', 'Do you trust the contents of this project?',
+  'Antigravity CLI requires permission to read, edit, and execute files here.',
+  '> Yes, I trust this folder', '  No, exit', '  ↑/↓ Navigate · enter Confirm'].join('\\n'));
+let trusted = false, draft = '';
+process.stdin.setRawMode(true);
+process.stdin.resume();
+process.stdin.on('data', (keys) => {
+  for (const key of keys.toString()) {
+    if (key !== '\\r') { draft += key; continue; }
+    if (trusted) fs.appendFileSync('agy-submitted', JSON.stringify(draft) + '\\n');
+    trusted = true;
+    draft = '';
+  }
+  if (trusted) drawInput(draft);
+});
+`);
+  const env = { ...org.env, PATH: `${org.base}:${org.env.PATH}` };
+  const run = (cwd, ...args) => {
+    const r = spawnSync(process.execPath, [LAUNCHER, ...args], { cwd, env, encoding: "utf8", timeout: 45_000 });
+    assert.ifError(r.error);
+    return r;
+  };
+  const dirs = ["first", "second"].map((name) => {
+    const dir = join(org.base, name);
+    mkdirSync(dir);
+    writeFileSync(join(dir, "aweb-org.yaml"), `organization: ${name}.example\nrepositories: [${souls.ref}]\nteams:\n  product: { souls: [helper] }\n`);
+    return dir;
+  });
+  const homes = dirs.map((dir) => {
+    const started = run(dir, "spawn", "helper", "--team", "product", "--json");
+    assert.equal(started.status, 0, started.stdout + started.stderr);
+    return JSON.parse(started.stdout.trim().split("\n").at(-1)).result.home;
+  });
+  assert.deepEqual(homes, dirs.map((dir) => join(dir, "agents", "helper", "instances", "helper-1")));
+  const sessions = homes.map((home) => JSON.parse(readFileSync(join(home, "instance.json"), "utf8")).tmux.session);
+  for (const session of sessions) assert.match(session, /^aweb-agents-[0-9a-f]{8}$/);
+  assert.notEqual(sessions[0], sessions[1]);
+
+  // A wake for the second directory's helper-1, as the broker sends it: by home, from anywhere.
+  const mail = join(org.base, "wake.txt");
+  writeFileSync(mail, "Mail for the second organisation.");
+  const input = run(org.base, "session", "input", "--home", homes[1], "--text-file", mail, "--json");
+  assert.equal(input.status, 0, input.stdout + input.stderr);
+  assert.equal(JSON.parse(input.stdout).result.submitted, true);
+  await waitUntil(() => existsSync(join(homes[1], "agy-submitted")), "the second helper-1 to submit the wake");
+  assert.equal(readFileSync(join(homes[1], "agy-submitted"), "utf8"), `${JSON.stringify("Mail for the second organisation.")}\n`);
+  assert.equal(existsSync(join(homes[0], "agy-submitted")), false);
 });
 
 test("an agent whose spawn failed, and whose clean-up did too, reads FAILED, is not started, and is retired as both say", (t) => {
@@ -894,7 +968,8 @@ test("each start records with Claude that its agent's own folder is trusted, and
 test("spawn and status say nothing that means something only to OATS", async (t) => {
   const w = await beside(t);
   const run = (...args) => { const r = spawnSync(process.execPath, [LAUNCHER, ...args], { cwd: w.dir, env: w.fx.env, encoding: "utf8" }); assert.equal(r.status, 0, r.stderr); return r.stdout; };
-  assert.equal(run("spawn", "helper", "--team", "product", "--no-launch"), "helper-1 is ready. To start it: aweb start helper-1\n");
+  // The first-run analysis, T4f: each line ends in a command to paste.
+  assert.equal(run("spawn", "helper", "--team", "product", "--no-launch"), "helper-1 is ready but not running. To start it, run:\n\n  aweb start helper-1\n");
   assert.equal(run("status"), "  helper\n      helper in souls.\n      • helper-1  idle\n");
   const said = run("spawn", "helper", "--team", "product");
   const home = join(w.dir, "agents", "helper", "instances", "helper-2");
@@ -903,7 +978,18 @@ test("spawn and status say nothing that means something only to OATS", async (t)
   // inert harness finish before the fixture takes down tmux.
   await waitUntil(() => readStartExited(home) !== null, "the spawned fixture harness to exit");
   assert.deepEqual(readStartExited(home), { startId, status: 0 });
-  assert.equal(said, `helper-2 is running. To talk to it:\n\n  tmux -S ${tmux.socket} attach -t ${tmux.session}\n\nTo leave it running, press Ctrl-b, then d.\n`);
+  assert.equal(said, `helper-2 is running. To talk to it, run:\n\n  tmux -S ${tmux.socket} attach -t ${tmux.session}\n\n(To leave it running, press Ctrl-b, then d.)\nTo message it from here, run:\n\n  aweb mail send --team product:acme.example --to helper-2 --subject Hello --body "What can you do?"\n`);
+});
+
+test("a spawn that an agent runs does not tell it to mail the new agent", async (t) => {
+  const w = await beside(t);
+  const env = { ...w.fx.env, AWEB_STANDING_CLIENT: "/pinned/aweb" };
+  const r = spawnSync(process.execPath, [LAUNCHER, "spawn", "helper", "--team", "product"], { cwd: w.dir, env, encoding: "utf8" });
+  assert.equal(r.status, 0, r.stderr);
+  const home = join(w.dir, "agents", "helper", "instances", "helper-1");
+  await waitUntil(() => readStartExited(home) !== null, "the spawned fixture harness to exit");
+  const { tmux } = JSON.parse(readFileSync(join(home, "instance.json"), "utf8"));
+  assert.equal(r.stdout, `helper-1 is running. To talk to it, run:\n\n  tmux -S ${tmux.socket} attach -t ${tmux.session}\n\n(To leave it running, press Ctrl-b, then d.)\n`);
 });
 
 test("a start that loads aweb's channel, as each does, tells its person nothing of it", async (t) => {

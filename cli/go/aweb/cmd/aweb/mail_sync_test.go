@@ -449,8 +449,8 @@ func TestMailSyncKeepsAProgramsCopyOfAPersonsMail(t *testing.T) {
 	}
 	asked = proxy.since(mark, bob)
 	t.Logf("a send into a listed thread asked the service %d times:\n%s", len(asked), counted(asked))
-	if posts := countOf(asked, "POST /api/v1/messages"); posts != 1 || len(asked) != 2 {
-		t.Fatalf("a send into a listed thread sent %d times, of %d requests; it may ask 2:\n%s", posts, len(asked), counted(asked))
+	if posts := countOf(asked, "POST /api/v1/messages"); posts != 1 || len(asked) != 3 {
+		t.Fatalf("a send into a listed thread sent %d times, of %d requests; it may ask 3:\n%s", posts, len(asked), counted(asked))
 	}
 	inbox := run(append([]string{"mail", "inbox"}, asBob...)...).inbox(t)
 	if got := message(t, inbox, a4); got.Body != "Again, from the founder" || got.VerificationStatus != awid.Verified || got.FromStableID != founder.ID {

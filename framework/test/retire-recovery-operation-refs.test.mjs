@@ -79,6 +79,10 @@ if (existsSync(step)) execFileSync("git", ["-C", join(process.env.OATS_INSTANCE_
 console.log(JSON.stringify({ meta: { retired: true } }));
 `;
 
+/** A repository's ref format, from its config, which every Git answers (`rev-parse --show-ref-format`
+ *  is Git 2.44+, and Ubuntu's stock 2.43 echoes the option back): no `extensions.refStorage` is files. */
+const refFormat = (env, repo) => spawnSync("git", ["-C", repo, "config", "--get", "extensions.refStorage"], { encoding: "utf8", env }).stdout.trim() || "files";
+
 /** A deployment whose soul works in a worktree of a member clone whose refs are in `format`, and
  *  runs RETIRE_STEP as its retire hook. */
 function deployment(t, format) {
@@ -89,7 +93,7 @@ function deployment(t, format) {
   t.after(fx.cleanup);
   const g = gitWith(fx.env);
   if (format === "reftable") g(fx.member, "refs", "migrate", "--ref-format=reftable");
-  assert.equal(g(fx.member, "rev-parse", "--show-ref-format"), format, `premise: the clone's refs are in the ${format} format`);
+  assert.equal(refFormat(fx.env, fx.member), format, `premise: the clone's refs are in the ${format} format`);
   const hostPath = process.env.PATH; process.env.PATH = fx.env.PATH; t.after(() => { process.env.PATH = hostPath; });
   return {
     fx, g,
@@ -264,7 +268,7 @@ for (const format of ["files", "reftable"]) {
           writeFileSync(join(w, "wip.txt"), "uncommitted\n");
         }, { env: env(d.fx.base) });
         assert.equal(source.refs.CHERRY_PICK_HEAD, held, "premise: the source holds CHERRY_PICK_HEAD");
-        assert.equal(d.g(repo, "rev-parse", "--show-ref-format"), "files", "the recovery stores its refs as files");
+        assert.equal(refFormat(d.fx.env, repo), "files", "the recovery stores its refs as files");
         assert.equal(gitSays(d.g, repo).refs.CHERRY_PICK_HEAD, held, "and holds CHERRY_PICK_HEAD");
       });
     }

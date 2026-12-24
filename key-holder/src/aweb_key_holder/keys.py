@@ -35,6 +35,12 @@ class Refused(ApprovalRefused):
 
 
 HOLDER_REFUSAL_MESSAGES = {
+    "cutoff_invalid": (
+        "Give the cutoff as an ISO 8601 time with its zone, such as 2026-12-20T09:00:00Z."
+    ),
+    "person_not_in_organisation": (
+        "The registry holds no such ID under this organisation; nothing was signed."
+    ),
     "metadata_check_unavailable": (
         "Check the reviewed metadata pin, its private cache and the holder state."
     ),
@@ -81,6 +87,11 @@ ROUTINE = frozenset(
         "namespace_id_issue",
     }
 )
+# Root acts of the holder's own organisation that only its operator runs, at
+# the server's terminal: replacing a lost or stolen key and revoking a person
+# (docs/id-certificates.md:402-414, 639-648). They are never routine signing
+# and have no HTTP route (aweb-adyx.43.10).
+OPERATOR = frozenset({"namespace_reset", "id_revoke"})
 
 
 def _private(path, mode, *, directory=False):
@@ -362,6 +373,41 @@ class KeyStore:
                 operation=request.operation,
                 actor=actor,
                 before_sign=before_sign,
+            )
+        return expected.did_key, signature
+
+    def sign_operator(self, context):
+        """The operator's own signature for one OPERATOR act on the holder's
+        own organisation, with its current root key; audited before it leaves.
+
+        namespace_reset names only the holder's own current key, so a holder
+        can make its key the domain's again but never hand the domain to
+        another key; the registry accepts it only with exact DNS naming it.
+        """
+        if (
+            type(context) is not ControllerSigningContext
+            or type(context.request) is not ControllerRequest
+        ):
+            raise Refused("operation_invalid")
+        request = context.request
+        if request.operation not in OPERATOR:
+            raise Refused("operation_not_served")
+        with self._connection() as db, db:
+            db.execute("BEGIN IMMEDIATE")
+            expected = self._descriptor(db)
+            if context.controller != expected:
+                raise Refused("controller_mismatch")
+            if (
+                request.operation == "namespace_reset"
+                and request.parameters["new_controller_did"] != expected.did_key
+            ):
+                raise Refused("controller_mismatch")
+            signature = self._sign(
+                db,
+                expected,
+                context.signing_bytes(),
+                operation=request.operation,
+                actor="operator",
             )
         return expected.did_key, signature
 

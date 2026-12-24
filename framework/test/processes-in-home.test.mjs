@@ -162,7 +162,8 @@ test("/proc on this host (Linux): a reparented grandchild working in the home is
   assert.equal(processScanAvailability().mechanism, "proc", "a Linux host reads its own /proc");
   const pid = Number(execFileSync("sh", ["-c", '(cd "$1" && exec sleep 600) >/dev/null 2>&1 & echo $!', "sh", join(home, "work")], { encoding: "utf8" }).trim());
   try {
-    await waitUntil(() => processesInHome(home).processes?.some((p) => p.pid === pid), `pid ${pid} working in the home`);
+    // The shell is in the home before it becomes sleep: a scan between the two names it "sh".
+    await waitUntil(() => processesInHome(home).processes?.some((p) => p.pid === pid && p.command === "sleep"), `pid ${pid}, sleep, working in the home`);
     const scan = processesInHome(home);
     assert.equal(scan.ok, true);
     assert.deepEqual(scan.processes.filter((p) => p.pid === pid), [{ pid, command: "sleep" }]);

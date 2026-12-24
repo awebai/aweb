@@ -75,8 +75,9 @@ func TestThreadRowsReadNoThread(t *testing.T) {
 }
 
 // On the real service, the person lists a thread whose first mail is an
-// agent's parent line. The rows alone count that line as unread, as the
-// service does, and say so; plain `mail threads` leaves it out.
+// agent's parent line. The line has the signed field, so the service does not
+// count it as unread: the rows alone and plain `mail threads` give the same
+// count, and the rows alone say what they are.
 func TestPersonListsThreadRowsOnly(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Minute)
 	defer cancel()
@@ -106,8 +107,8 @@ func TestPersonListsThreadRowsOnly(t *testing.T) {
 		t.Fatalf("plain threads: unread %d, rows_only %v; want 1 (the message, not the parent line) and no rows_only", adjusted.UnreadCount, said)
 	}
 	rows, said := rowOf(person("threads", "--rows-only"))
-	if rows.UnreadCount != 2 || !said {
-		t.Fatalf("threads --rows-only: unread %d, rows_only %v; want the service's 2 and rows_only true", rows.UnreadCount, said)
+	if rows.UnreadCount != 1 || !said {
+		t.Fatalf("threads --rows-only: unread %d, rows_only %v; want the service's 1 and rows_only true", rows.UnreadCount, said)
 	}
 	if r := person("threads", "--rows-only", "--state"); r.exit == 0 || !strings.Contains(string(r.stdout), "--rows-only and --state") {
 		t.Fatalf("threads --rows-only --state: exit %d: %s; want a usage error", r.exit, r.stdout)

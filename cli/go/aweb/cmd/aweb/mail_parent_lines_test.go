@@ -237,14 +237,14 @@ func TestParentLineHiddenFromReaders(t *testing.T) {
 	}
 
 	// formatMailShowResponse hides agent parent lines and keeps person's line.
-	showText := formatMailShowResponse(&awid.InboxResponse{Messages: visible}, "")
+	showText := formatMailShowResponse(&awid.InboxResponse{Messages: visible}, "", mailSelection{})
 	if !strings.Contains(showText, "(2 messages)") || strings.Contains(showText, testParentUUID1) || strings.Contains(showText, "invalid-still-hidden") || !strings.Contains(showText, testParentUUID2) {
 		t.Fatalf("unexpected mail show text:\n%s", showText)
 	}
 
 	// formatMailInbox hides agent parent lines and counts only visible messages.
 	inboxText := formatMailInbox(&awid.InboxResponse{Messages: visible}, inboxContinuation{limit: 50})
-	if !strings.Contains(inboxText, "MAILS: 2") || strings.Contains(inboxText, testParentUUID1) || !strings.Contains(inboxText, testParentUUID2) {
+	if !strings.Contains(inboxText, "2 new messages:") || strings.Contains(inboxText, testParentUUID1) || !strings.Contains(inboxText, testParentUUID2) {
 		t.Fatalf("unexpected mail inbox text:\n%s", inboxText)
 	}
 
@@ -257,7 +257,7 @@ func TestParentLineHiddenFromReaders(t *testing.T) {
 		UnreadCount:        3,
 	}
 	read := []awid.InboxMessage{agentMsg, agentParent, agentBadParent}
-	applyVisibleThreadSummary(&item, read, threadLines(personID, pair, person), person)
+	applyVisibleThreadSummary(&item, read, threadLines(personID, pair, person), person, false)
 	if item.UnreadCount != 1 {
 		t.Fatalf("UnreadCount for person = %d, want 1", item.UnreadCount)
 	}
@@ -276,7 +276,7 @@ func TestParentLineHiddenFromReaders(t *testing.T) {
 		UnreadCount:        1,
 	}
 	read = []awid.InboxMessage{agentParent, personUnread}
-	applyVisibleThreadSummary(&agentItem, read, threadLines(personID, pair, agent), agent)
+	applyVisibleThreadSummary(&agentItem, read, threadLines(personID, pair, agent), agent, false)
 	if agentItem.UnreadCount != 1 {
 		t.Fatalf("agent's own outgoing parent line lowered UnreadCount to %d, want 1", agentItem.UnreadCount)
 	}

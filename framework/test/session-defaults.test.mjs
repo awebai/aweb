@@ -5,7 +5,7 @@ import "../scripts/test-file-tmpdir.mjs";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { createHash } from "node:crypto";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -147,6 +147,28 @@ test("real private default server: legacy and current sessions report live harne
     ["current-live", true, null], ["current-shell", false, "shell"],
     ["legacy-live", true, null], ["legacy-shell", false, "shell"],
   ]);
+});
+
+test("a retire of a home whose session has ended reads that session alone, not another organisation's whose name starts with it", async (t) => {
+  const fx = v2Deployment({ t }), privateDir = privateTmuxTmpdir(), socket = join(privateDir, "server");
+  const tmux = (...args) => execFileSync("tmux", ["-f", "/dev/null", "-u", "-S", socket, ...args], { env: fx.env, encoding: "utf8", timeout: 10000, stdio: ["ignore", "pipe", "pipe"] }).trim();
+  fx.beforeCleanup(() => {
+    try { tmux("kill-server"); } catch { /* absent */ }
+    rmSync(privateDir, { recursive: true, force: true });
+  });
+  // The one session of before an organisation's directory had its own has ended (a reboot, say). tmux
+  // finds a session by the start of its name, and another directory's agent has the same name.
+  tmux("new-session", "-d", "-s", "aweb-agents-0123abcd", "-n", "helper-1", "sleep 600");
+  const { home } = await fx.spawn("dev", { name: "helper-1" });
+  const recorded = { session: "aweb-agents", window: "helper-1", socket };
+  const receipt = join(dirname(home), ".oats-retirement", "baselines", `${createHash("sha256").update(home).digest("hex")}.json`);
+  for (const [file, more] of [[join(home, "instance.json"), { launched: true, tmux: recorded }], [receipt, { runtime: { launched: true, tmux: recorded } }]]) {
+    writeFileSync(file, JSON.stringify({ ...JSON.parse(readFileSync(file, "utf8")), ...more }, null, 2) + "\n", { mode: 0o600 });
+  }
+  const retired = fx.cli(["retire", "helper-1"]);
+  assert.equal(retired.status, 0, retired.stdout + retired.stderr);
+  assert.equal(existsSync(home), false);
+  assert.equal(tmux("list-windows", "-a", "-F", "#{session_name}:#{window_name}"), "aweb-agents-0123abcd:helper-1", "the other agent runs on");
 });
 
 test("a self-retire that keeps its directory kills the window the home recorded, not one in the new default session", async () => {

@@ -106,7 +106,7 @@ func TestNativeEntrypointPreparesFounderWithoutTerminal(t *testing.T) {
 	// The hosted route reaches account selection, rather than the old
 	// candidate-only placeholder or an acting agent's keys.
 	_, raw, err = run("org", "create", "acme", "--json")
-	if err == nil || !strings.Contains(raw, "auth login ADDRESS") || strings.Contains(raw, "not ready in this candidate") {
+	if err == nil || !strings.Contains(raw, "aweb auth login EMAIL") || strings.Contains(raw, "not ready in this candidate") {
 		t.Fatalf("hosted account selection: %v %s", err, raw)
 	}
 

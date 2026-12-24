@@ -109,15 +109,26 @@ func newMailReplyCmd() *cobra.Command {
 			if err := checkMailStateLine(ctx, c, text, conversationID); err != nil {
 				return err
 			}
+			req := &awid.SendMessageRequest{
+				ConversationID: conversationID,
+				Subject:        replySubject("", source.Subject),
+				Body:           text,
+				Priority:       awid.MessagePriority(priority),
+				// The mail that replaces its live drafts has their message ID.
+				MessageID: draftMessageID,
+			}
 			// A reply takes its encryption from its conversation, as mail send
 			// --conversation-id does: a plaintext mail in a conversation that
 			// holds an encrypted one is answered encrypted.
 			// An encrypted source says it by itself, with no read.
 			var decision awid.ContinuationDecision
 			if awid.StoredRowEncrypted(source.ContentMode, source.MessageVersion, source.Encrypted) {
-				decision = mailContinuation(cmd, c.Client, awid.ConversationEncryptionReading{State: awid.ConversationEncrypted}, choice)
-			} else if decision, err = mailContinuationIn(ctx, cmd, c, conversationID, choice); err != nil {
-				return fmt.Errorf("%w; nothing was sent", err)
+				decision, err = mailContinuation(cmd, c.Client, awid.ConversationEncryptionReading{State: awid.ConversationEncrypted}, choice)
+			} else {
+				decision.Encrypt, decision.Inherited, err = continueMailConversation(ctx, cmd, c, req, choice)
+			}
+			if err != nil {
+				return err
 			}
 			if draftMessageID != "" && decision.Encrypt {
 				return errors.New(draftsWerePlaintext)
@@ -127,17 +138,11 @@ func newMailReplyCmd() *cobra.Command {
 					return err
 				}
 			}
-			req := &awid.SendMessageRequest{
-				ConversationID: conversationID,
-				Subject:        replySubject("", source.Subject),
-				Body:           text,
-				Priority:       awid.MessagePriority(priority),
-				EncryptE2EE:    decision.Encrypt,
-				E2EEInherited:  decision.Inherited,
-				// The mail that replaces its live drafts has their message ID.
-				MessageID: draftMessageID,
-			}
+			req.EncryptE2EE, req.E2EEInherited = decision.Encrypt, decision.Inherited
 			chooseMessageID(req, messageIDChosen)
+			if !decision.Encrypt && c.SignsThreadLines() {
+				req.ThreadLine = readReceipt(text, source.MessageID)
+			}
 			if decision.Encrypt && source.Encrypted != nil {
 				if source.MessageID != messageID {
 					return fmt.Errorf("reply source does not match requested message %s", messageID)
@@ -157,6 +162,7 @@ func newMailReplyCmd() *cobra.Command {
 			}
 			// As in aw, a failed acknowledgement does not fail a sent reply.
 			_, _ = c.AckMessage(ctx, messageID)
+			warnBodyNotCompared(cmd, resp)
 			return printOutput(cmd, resp, func(any) string {
 				if line := sentBeforeLine(resp); line != "" {
 					return line
@@ -194,30 +200,39 @@ func e2eeFlagChoice(cmd *cobra.Command, e2ee, plaintext bool) awid.E2EEChoice {
 }
 
 // mailContinuation is aw's (cli/go/cmd/aw/mail.go:567-576): the one
-// continuation rule, with its notice on stderr.
-func mailContinuation(cmd *cobra.Command, c *aweb.Client, conversation awid.ConversationEncryptionReading, choice awid.E2EEChoice) awid.ContinuationDecision {
-	decision := awid.ContinuationEncryption(conversation, choice, c.Client.E2EESendUnavailable())
+// continuation rule, with its notice on stderr. A mail never falls back to
+// plaintext in a conversation known to be end-to-end encrypted
+// (docs/mail-and-chat.md, Wake, fetch, and reply): where the sender cannot
+// encrypt, the mail is refused, unless --plaintext asks for server-readable
+// text. Only a conversation whose encryption cannot be told is sent
+// plaintext with a notice.
+func mailContinuation(cmd *cobra.Command, c *aweb.Client, conversation awid.ConversationEncryptionReading, choice awid.E2EEChoice) (awid.ContinuationDecision, error) {
+	cannotEncrypt := c.Client.E2EESendUnavailable()
+	if conversation.State == awid.ConversationEncrypted && choice == awid.E2EEInherit && cannotEncrypt != "" {
+		return awid.ContinuationDecision{}, refuse("encrypted_conversation_needs_key", "this conversation is end-to-end encrypted, and %s, so this mail cannot be encrypted; nothing was sent. --plaintext sends server-readable text into it on purpose", cannotEncrypt)
+	}
+	decision := awid.ContinuationEncryption(conversation, choice, cannotEncrypt)
 	if decision.Notice != "" {
 		fmt.Fprintf(cmd.ErrOrStderr(), "Note: %s\n", decision.Notice)
 	}
-	return decision
+	return decision, nil
 }
 
 // mailContinuationIn is mailContinuation for a mail into the conversation
-// conversationID, whose encryption it reads from the service: up to 500 mails.
-// A seat that cannot encrypt (messaging.cannotEncrypt) sends plaintext
-// whatever that reading says, so for it nothing is read, and no notice is
-// shown. --e2ee asks for encryption, so there nothing is skipped, and
-// prepareToEncrypt then makes the seat's key or refuses the mail.
+// conversationID, whose encryption it reads from the service.
 func mailContinuationIn(ctx context.Context, cmd *cobra.Command, c messaging, conversationID string, choice awid.E2EEChoice) (awid.ContinuationDecision, error) {
-	if choice != awid.E2EERequired && c.cannotEncrypt() {
-		return awid.ContinuationDecision{}, nil
-	}
 	conversation, err := c.MailConversationEncryption(ctx, conversationID)
 	if err != nil {
-		return awid.ContinuationDecision{}, fmt.Errorf("reading whether the conversation is end-to-end encrypted: %w", err)
+		return awid.ContinuationDecision{}, fmt.Errorf("reading whether the conversation is end-to-end encrypted: %w; nothing was sent", err)
 	}
-	return mailContinuation(cmd, c.Client, conversation, choice), nil
+	return mailContinuation(cmd, c.Client, conversation, choice)
+}
+
+// sendsPlaintextOrNothing says that a mail into a conversation, as choice
+// asks, is plaintext when it is sent at all: this sender cannot encrypt, and
+// --e2ee does not make it a key.
+func sendsPlaintextOrNothing(c messaging, choice awid.E2EEChoice) bool {
+	return choice != awid.E2EERequired && c.Client.E2EESendUnavailable() != ""
 }
 
 // resolveMailBody is aw's (cli/go/cmd/aw/mail.go:495-516): --body or a

@@ -340,6 +340,13 @@ func TestCrossRegistryRefusesBeforeSendWhenNoRegistryHoldsAddress(t *testing.T) 
 		!strings.Contains(msg, "Nothing was sent") {
 		t.Fatalf("error = %q, want address, only the authoritative registry, and Nothing was sent", msg)
 	}
+	// A person has no address outside the teams that admit them (spec
+	// Appendix F): the refusal says so, and how to write to them instead
+	// (walk 0.1.4; Protocol 8ac4283a).
+	if !strings.HasPrefix(msg, `No one has the address "alpha.example.com/nobody" (asked: `) ||
+		!strings.HasSuffix(msg, "). A person has no address outside the teams that admit them: to write to them, be in a team with them (aweb team invite). Nothing was sent") {
+		t.Fatalf("error = %q, want the words for an address no one has", msg)
+	}
 }
 
 func TestCrossRegistryRefusesBeforeSendWhenExternalKeyMismatches(t *testing.T) {
@@ -610,19 +617,23 @@ func TestCrossRegistryRecipientDistinguishesAddressAndKeyFailures(t *testing.T) 
 	}
 }
 
-// TestCrossRegistryOptionalBindingRefusesAMiss pins this fork's rule (#17):
-// a cross-registry miss refuses also when the binding is optional, and
-// nothing is posted. Upstream (5d7290e2) routes such a mail by the server
-// instead; this fork keeps the refusal until that is decided.
-func TestCrossRegistryOptionalBindingRefusesAMiss(t *testing.T) {
+func TestCrossRegistryOptionalBindingRetainsServerRouting(t *testing.T) {
 	fx := newCrossRegistryFixture(t, true, false)
 	const address = "alpha.example.com/alice"
+	var posted map[string]any
 	var posts int
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Method == http.MethodPost && r.URL.Path == "/v1/messages" {
-			posts++
+		if r.Method != http.MethodPost || r.URL.Path != "/v1/messages" {
+			http.NotFound(w, r)
+			return
 		}
-		http.NotFound(w, r)
+		posts++
+		if err := json.NewDecoder(r.Body).Decode(&posted); err != nil {
+			t.Errorf("decode mail post: %v", err)
+		}
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusNotFound)
+		_ = json.NewEncoder(w).Encode(map[string]string{"detail": "fixture server rejected the address route"})
 	}))
 	defer server.Close()
 	pub, priv, err := ed25519.GenerateKey(nil)
@@ -636,10 +647,16 @@ func TestCrossRegistryOptionalBindingRefusesAMiss(t *testing.T) {
 	c.SetResolver(fx.resolver)
 	c.SetRequireRecipientBindingForDirectAddresses(false)
 	_, err = c.SendMessage(context.Background(), &SendMessageRequest{ToAddress: address, Body: "hello"})
-	var resolution *RecipientResolutionError
-	var miss *CrossRegistryNotFoundError
-	if posts != 0 || !errors.As(err, &resolution) || !errors.As(err, &miss) || !strings.Contains(err.Error(), address) || !strings.Contains(err.Error(), "Nothing was sent") {
-		t.Fatalf("optional binding, cross-registry miss: posts = %d, error = %v", posts, err)
+	if posts != 1 || posted["to_address"] != address || err == nil || !strings.Contains(err.Error(), "fixture server rejected the address route") {
+		t.Fatalf("server route decision: posts = %d, address = %v, error = %v", posts, posted["to_address"], err)
+	}
+	var envelope MessageEnvelope
+	signed, _ := posted["signed_payload"].(string)
+	if err := json.Unmarshal([]byte(signed), &envelope); err != nil {
+		t.Fatal(err)
+	}
+	if envelope.To != address || envelope.ToDID != "" || envelope.ToStableID != "" {
+		t.Fatalf("signed target = %q, binding = %q/%q", envelope.To, envelope.ToStableID, envelope.ToDID)
 	}
 }
 

@@ -34,9 +34,9 @@ import (
 //   - a catch-up reads the list of threads, newest activity first, and then
 //     only the threads that changed since the cursor that the program gave;
 //   - one event stream says that a mail came in, and one read brings it;
-//   - a resolve or reopen, which no event says, comes on the person's passive
-//     stream of mail changes, and only it is read from there
-//     (mail_sync_notices.go);
+//   - a resolve, a reopen or a quiet thread line, which no event says, comes
+//     on the person's passive stream of mail changes, and only these are read
+//     from there (mail_sync_notices.go);
 //   - a send into a thread that the process has listed is one request, on the
 //     connection of the open stream where the service speaks HTTP/2;
 //   - nothing is asked on a timer. A catch-up runs at the start, when the
@@ -108,7 +108,8 @@ func newMailSyncCmd() *cobra.Command {
 			"checked it; an actionable_mail line has no subject or sender address. A\n" +
 			"resolve or reopen of a thread, which no event says, prints its mail line and\n" +
 			"then the thread's line with the thread's state (thread), from the person's\n" +
-			"passive mail changes.\n\n" +
+			"passive mail changes. A quiet line of a thread (an agent's state, points or\n" +
+			"thinking), which no event says either, prints its mail line the same way.\n\n" +
 			"In: {\"op\":\"send\",\"id\":ID,\"to\":NAME,\"subject\":TEXT,\"body\":TEXT} starts a thread,\n" +
 			"{\"op\":\"send\",\"id\":ID,\"conversation_id\":C,\"body\":TEXT} continues one, and\n" +
 			"{\"op\":\"sync\"} asks for a catch-up now. Each send is answered with a sent line\n" +
@@ -249,6 +250,14 @@ type mailSync struct {
 	since, newest time.Time
 	caughtUp      bool
 	lastCatchUp   time.Time
+	// linesDue says that the next catch-up reads the list of threads to its
+	// end for quiet lines (readThreads): at the start, and when the notice
+	// follower may have missed some (askLines). linesAlways, that every
+	// catch-up does: the follower has stopped. Both under mu.
+	linesDue, linesAlways bool
+	// beforeLines says that the program's cursor is of a client that did not
+	// know quiet lines, until a catch-up has read them.
+	beforeLines bool
 
 	arrived chan syncArrival
 	asked   chan struct{}
@@ -257,10 +266,8 @@ type mailSync struct {
 
 	mu sync.Mutex
 	// threads are the rows of the threads that the process has printed;
-	// encrypted, the threads in which it saw an end-to-end encrypted mail;
 	// seen, the mails that it printed, the oldest forgotten first.
 	threads   map[string]awid.ConversationItem
-	encrypted map[string]bool
 	seen      map[string]struct{}
 	seenOrder []string
 	// expected are the mails that will be printed without the notice
@@ -298,6 +305,9 @@ type mailSync struct {
 	// (firstPosition).
 	positioned   chan struct{}
 	catchUpBegan bool
+	// standing is the member standing source of the last client that open
+	// made: its verified statement starts the next client's source.
+	standing *teamStandingSource
 }
 
 // syncTitle is a thread's title as the client checked it: the subject of its
@@ -335,9 +345,10 @@ func runMailSync(cmd *cobra.Command, since string) error {
 		api: &http.Client{Timeout: awid.APITimeout(), Transport: transport}, sse: &http.Client{Transport: transport},
 		cancel: cancel, done: ctx.Done(),
 		arrived: make(chan syncArrival, 256), asked: make(chan struct{}, 1),
-		threads: map[string]awid.ConversationItem{}, encrypted: map[string]bool{}, seen: map[string]struct{}{},
+		threads: map[string]awid.ConversationItem{}, seen: map[string]struct{}{},
 		expected: map[string]struct{}{},
 		held:     map[string]syncArrival{}, heldMore: make(chan struct{}, 1), titles: map[string]syncTitle{},
+		linesDue: true,
 	}
 	return s.run(ctx, cmd.InOrStdin(), since, keepalive, localDrafts)
 }
@@ -353,12 +364,8 @@ func (s *mailSync) run(ctx context.Context, in io.Reader, since string, keepaliv
 	}
 	s.team = m.Service.Team
 	s.scope = syncCursorScope(s.person.ID, s.person.Domain, s.team)
-	if since = strings.TrimSpace(since); since != "" {
-		at, ok := parseSyncCursor(since, s.scope)
-		if !ok {
-			fmt.Fprintln(s.errOut, "aweb mail sync: --since is not a cursor of this person and team; catching up on everything")
-		}
-		s.since, s.newest = at, at
+	if since = strings.TrimSpace(since); since != "" && !s.takeCursor(since) {
+		fmt.Fprintln(s.errOut, "aweb mail sync: --since is not a cursor of this person and team; catching up on everything")
 	}
 	if !s.emit(syncReadyLine{Type: "ready", V: mailSyncVersion, Team: s.team}) {
 		m.Close()
@@ -387,8 +394,8 @@ func (s *mailSync) run(ctx context.Context, in io.Reader, since string, keepaliv
 		}
 	}()
 
-	// The notice follower: an agent's resolve or reopen comes on no event
-	// (mail_sync_notices.go). Its stream opens before the first catch-up,
+	// The notice follower: an agent's resolve, reopen or quiet line comes on
+	// no event (mail_sync_notices.go). Its stream opens before the first catch-up,
 	// so that a notice stored while the catch-up reads is a hint, and it
 	// handles its hints after the catch-up.
 	firstDone := make(chan struct{})
@@ -539,6 +546,16 @@ func (s *mailSync) open(ctx context.Context) (messaging, error) {
 	// own on stderr for each act.
 	m.person.told = true
 	s.shareConnections(m.Client.Client)
+	// The acts of one process share the statement that the last client
+	// verified (teamStandingSource.held, start).
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.standing != nil {
+		if held := s.standing.held(); held != nil {
+			m.standing.start(held)
+		}
+	}
+	s.standing = m.standing
 	return m, nil
 }
 
@@ -800,7 +817,29 @@ func (s *mailSync) syncedCursor() string {
 	return syncCursor(s.scope, at)
 }
 
-func (s *mailSync) readThreads(ctx context.Context, r syncReader) error {
+// readThreads is the reads of a catch-up. The list is newest activity first,
+// so a row that is older than the floor ends it: every later row is older
+// too. On a service that leaves the quiet thread lines out of a thread's
+// activity (awid.ConversationsResponse.QuietLinesExcluded) that is not true
+// of a thread whose only news is such a line, for example an agent's state or
+// its points. So when lines are due, the list is read to its end, one request
+// for each mailSyncListPage threads, and each thread with news of that kind is
+// read (lineNews). Between two such catch-ups the notice follower prints the
+// lines, from where its last stream ended. After a cursor of a client that did
+// not know quiet lines (cursorBeforeLines), the first catch-up reads each
+// thread that has one whole.
+func (s *mailSync) readThreads(ctx context.Context, r syncReader) (err error) {
+	s.mu.Lock()
+	lines := s.linesDue || s.linesAlways
+	s.linesDue = false
+	s.mu.Unlock()
+	defer func() {
+		if err != nil && lines {
+			s.mu.Lock()
+			s.linesDue = true
+			s.mu.Unlock()
+		}
+	}()
 	// The cursor of a catch-up is the newest one that this process printed,
 	// or else the program's.
 	var floor time.Time
@@ -809,33 +848,43 @@ func (s *mailSync) readThreads(ctx context.Context, r syncReader) error {
 	}
 	newest := s.newest
 	cursor := ""
+	older := false
 	for {
+		// past says that an earlier page came to a row older than the floor:
+		// this page is read only for its lines.
+		past := older
 		page, err := r.ListConversationsWithParams(ctx, awid.ConversationListParams{Limit: mailSyncListPage, Cursor: cursor, ConversationType: "mail"})
 		if err != nil {
 			return err
 		}
-		older := false
 		for _, thread := range page.Conversations {
 			conversationID := strings.TrimSpace(thread.ConversationID)
 			if conversationID == "" {
 				// A legacy mail in no conversation is no thread.
 				continue
 			}
+			// A client that did not know quiet lines printed none of this
+			// thread, whatever its cursor says: the thread is read whole.
+			from := floor
+			if s.beforeLines && thread.NewestLineAt != "" {
+				from = time.Time{}
+			}
 			activity := syncTime(thread.LastMessageAt)
 			if activity.After(newest) {
 				newest = activity
 			}
 			if !floor.IsZero() && !activity.IsZero() && activity.Before(floor) {
-				// The list is newest activity first: every later row is
-				// older too. Its mails are not read: its title is the one
-				// that the process checked, or none.
-				if !s.threadLine(thread) {
-					return s.failed()
-				}
 				older = true
-				continue
+				if !from.IsZero() && (!lines || !lineNews(thread, floor)) {
+					// Its mails are not read: its title is the one that the
+					// process checked, or none.
+					if !past && !s.threadLine(thread) {
+						return s.failed()
+					}
+					continue
+				}
 			}
-			at, err := s.readThread(ctx, r, thread, floor)
+			at, err := s.readThread(ctx, r, thread, from)
 			if err != nil {
 				return err
 			}
@@ -844,12 +893,37 @@ func (s *mailSync) readThreads(ctx context.Context, r syncReader) error {
 			}
 		}
 		cursor = strings.TrimSpace(page.NextCursor)
-		if older || cursor == "" {
+		if cursor == "" || older && !(lines && page.QuietLinesExcluded) {
 			break
 		}
 	}
-	s.newest = newest
+	s.newest, s.beforeLines = newest, false
 	return nil
+}
+
+// lineNews says whether thread, whose last message is older than floor, may
+// have a quiet line that is not: its newest line of a key whose newest holds
+// is not older, or its agent works. The service points at no thinking line, no
+// starting line and no "state: read": they say nothing in the row. A thinking
+// line comes while the thread's state is working. The other two are not found
+// in a thread with no other news.
+func lineNews(thread awid.ConversationItem, floor time.Time) bool {
+	at := syncTime(thread.NewestLineAt)
+	return thread.Working || !at.IsZero() && !at.Before(floor)
+}
+
+// askLines asks for a catch-up that reads the list to its end for quiet lines
+// (readThreads): the notice follower may have missed some.
+func (s *mailSync) askLines() {
+	s.dueLines()
+	s.ask()
+}
+
+// dueLines has the next catch-up, whenever it comes, look for quiet lines too.
+func (s *mailSync) dueLines() {
+	s.mu.Lock()
+	s.linesDue = true
+	s.mu.Unlock()
 }
 
 // readThread prints the line of thread, and then its mails, oldest first: all
@@ -1068,9 +1142,6 @@ func (s *mailSync) remember(mail awid.InboxMessage) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	delete(s.held, mail.MessageID)
-	if mail.Encrypted != nil || mail.ContentMode == awid.ContentModeEncryptedV2 || mail.DecryptError != "" {
-		s.encrypted[mail.ConversationID] = true
-	}
 	if _, seen := s.seen[mail.MessageID]; !seen {
 		if len(s.seenOrder) >= mailSyncSeenLimit {
 			delete(s.seen, s.seenOrder[0])
@@ -1310,18 +1381,7 @@ func (s *mailSync) send(ctx context.Context, op syncOp) {
 	chooseMessageID(req, op.MessageID)
 	recipient := value
 	if kind == "conversation" {
-		// A thread that the process has listed says who it is with: nothing
-		// is read. Any other thread is asked for it.
-		addressed := false
-		if thread, listed := s.thread(req.ConversationID); listed {
-			addressed, err = m.AddressMailConversationFrom(req, thread)
-		}
-		if err == nil && !addressed {
-			err = m.AddressMailConversation(ctx, req)
-		}
-		if err == nil && s.isEncrypted(req.ConversationID) {
-			fmt.Fprintf(s.errOut, "Note: %s\n", awid.PlaintextIntoEncryptedNotice)
-		}
+		err = s.continueThread(ctx, m, req)
 	} else {
 		if err = startNewThread(req); err == nil {
 			// A stable ID takes the strict path of `mail send --to-did`; the
@@ -1388,10 +1448,45 @@ func (s *mailSync) send(ctx context.Context, op syncOp) {
 	}
 }
 
-func (s *mailSync) isEncrypted(conversationID string) bool {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return s.encrypted[conversationID]
+// syncThreadReader is what continueThread asks the service with.
+type syncThreadReader interface {
+	MailConversationEncryption(ctx context.Context, conversationID string) (awid.ConversationEncryptionReading, error)
+	AddressMailConversation(ctx context.Context, req *awid.SendMessageRequest) error
+	AddressMailConversationFrom(req *awid.SendMessageRequest, thread awid.ConversationItem) (bool, error)
+}
+
+// errSyncNotPlaintext is a send into a thread that is end-to-end encrypted, or
+// that the service does not say is plaintext.
+var errSyncNotPlaintext = errors.New("the conversation's plaintext mode could not be verified; no mail was sent")
+
+// continueThread names whom req, a mail into an existing thread, goes to, and
+// refuses it unless the thread reads as plaintext: the sync sends plaintext
+// only. A thread that the process has listed says who it is with, and any
+// other is asked for it beside the question of its encryption.
+func (s *mailSync) continueThread(ctx context.Context, c syncThreadReader, req *awid.SendMessageRequest) error {
+	var reading awid.ConversationEncryptionReading
+	read := make(chan error, 1)
+	conversationID := req.ConversationID
+	go func() {
+		var err error
+		reading, err = c.MailConversationEncryption(ctx, conversationID)
+		read <- err
+	}()
+	addressed := false
+	var addressErr error
+	if thread, listed := s.thread(conversationID); listed {
+		addressed, addressErr = c.AddressMailConversationFrom(req, thread)
+	}
+	if addressErr == nil && !addressed {
+		addressErr = c.AddressMailConversation(ctx, req)
+	}
+	if err := <-read; err != nil {
+		return err
+	}
+	if reading.State != awid.ConversationPlaintext {
+		return errSyncNotPlaintext
+	}
+	return addressErr
 }
 
 // syncSendFailure is the code of a send that the client gave to the service
@@ -1410,10 +1505,31 @@ func syncSendFailure(err error) string {
 	return syncUnknownOutcome
 }
 
-// A cursor is "s1.", the scope, ".", and a time: the microseconds since 1970
+// A cursor is "s3.", the scope, ".", and a time: the microseconds since 1970
 // of the newest activity that a catch-up printed, in base 36. The scope is 16
 // hexadecimal digits of the SHA-256 of the person's ID, their domain and the
-// team, so a cursor is used only for the copy that it was made for.
+// team, so a cursor is used only for the copy that it was made for. A client
+// that did not know quiet thread lines wrote "s1.": everything up to its time
+// is in the copy but such lines (cursorBeforeLines). "s2." is upstream's.
+
+const (
+	syncCursorForm            = "s3"
+	syncCursorFormBeforeLines = "s1"
+)
+
+// takeCursor starts the process from the program's cursor since. It returns
+// false for one that is not of this person and team, and starts from nothing.
+func (s *mailSync) takeCursor(since string) bool {
+	at, ok := parseSyncCursor(since, s.scope)
+	s.since, s.newest, s.beforeLines = at, at, ok && cursorBeforeLines(since)
+	return ok
+}
+
+// cursorBeforeLines says that a client that did not know quiet thread lines
+// made cursor, which parseSyncCursor took.
+func cursorBeforeLines(cursor string) bool {
+	return strings.HasPrefix(cursor, syncCursorFormBeforeLines+".")
+}
 
 func syncCursorScope(personID, personDomain, team string) string {
 	sum := sha256.Sum256([]byte(strings.TrimSpace(personID) + "\x00" + strings.TrimSpace(personDomain) + "\x00" + strings.TrimSpace(team)))
@@ -1425,7 +1541,7 @@ func syncCursor(scope string, newest time.Time) string {
 	if !newest.IsZero() {
 		micros = newest.UnixMicro()
 	}
-	return "s1." + scope + "." + strconv.FormatInt(micros, 36)
+	return syncCursorForm + "." + scope + "." + strconv.FormatInt(micros, 36)
 }
 
 // parseSyncCursor is the time of cursor, for scope. A cursor of another
@@ -1436,7 +1552,7 @@ func parseSyncCursor(cursor, scope string) (at time.Time, ok bool) {
 		return time.Time{}, false
 	}
 	parts := strings.Split(cursor, ".")
-	if len(parts) != 3 || parts[0] != "s1" || parts[1] != scope {
+	if len(parts) != 3 || (parts[0] != syncCursorForm && parts[0] != syncCursorFormBeforeLines) || parts[1] != scope {
 		return time.Time{}, false
 	}
 	micros, err := strconv.ParseInt(parts[2], 36, 64)

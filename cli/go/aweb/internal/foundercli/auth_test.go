@@ -166,7 +166,7 @@ func TestTheAdvisoryCommandParsesAsAuthSelect(t *testing.T) {
 		if err != nil || advisory == nil {
 			t.Fatalf("%s: %+v, %v", address, advisory, err)
 		}
-		_, printed, ok := strings.Cut(advisory.Message, "run: ")
+		_, printed, ok := strings.Cut(advisory.Message, "run:\n\n  ")
 		if !ok {
 			t.Fatalf("%s: no command in %q", address, advisory.Message)
 		}
@@ -191,5 +191,27 @@ func TestTheAdvisoryCommandParsesAsAuthSelect(t *testing.T) {
 			get("service") != hosted.Origin || get("auth-home") != hosted.Home || get("registry") != hosted.Registry {
 			t.Fatalf("%s: auth select parses %s as %q, service %q, home %q, registry %q", address, printed, args, get("service"), get("auth-home"), get("registry"))
 		}
+	}
+}
+
+// auth select with an address nobody signed in with on this machine says so
+// and names the command that lists who did, in place of the error of the file
+// it looked for (aweb-aehv (c); the 0.1.5 walk printed "lstat .../founder-auth/
+// <hash>: no such file or directory").
+func TestAuthSelectOfAnAddressNobodySavedSaysSo(t *testing.T) {
+	root, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("HOME", root)
+	t.Setenv("XDG_CONFIG_HOME", "")
+	auth := NewAuthCommand(nil)
+	auth.SetArgs([]string{"select", "pat@acme.example"})
+	auth.SetOut(io.Discard)
+	auth.SetErr(io.Discard)
+	err = auth.Execute()
+	want := "Nobody has signed in on this machine as pat@acme.example. To see who has, run:\n\n  aweb auth list"
+	if err == nil || err.Error() != want {
+		t.Fatalf("auth select of an unsaved address: %v, want %q", err, want)
 	}
 }

@@ -39,16 +39,16 @@ In a terminal, run this one command. It downloads the installer, checks it,
 and runs it only if the check passes. On macOS:
 
 ```sh
-curl -fsSLo install-aweb.sh https://raw.githubusercontent.com/awebai/aweb/94f70f4f25b339bd4e83482c3e19d6dfb5791862/scripts/install-aweb.sh &&
-  echo "ff281100d1c608a71db45419a9f16252608587bcb39d48024aee05d485dd59ce  install-aweb.sh" | shasum -a 256 -c &&
+curl -fsSLo install-aweb.sh https://raw.githubusercontent.com/awebai/aweb/3c3fd80c4aab4c27a48bb6783110fe62cd0c8f0e/scripts/install-aweb.sh &&
+  echo "9e9a045f7d683c3a4944ce10a8816eafebf9bb69363aa6cb41ffe21bd84d1d8f  install-aweb.sh" | shasum -a 256 -c &&
   sh install-aweb.sh
 ```
 
 On Linux:
 
 ```sh
-curl -fsSLo install-aweb.sh https://raw.githubusercontent.com/awebai/aweb/94f70f4f25b339bd4e83482c3e19d6dfb5791862/scripts/install-aweb.sh &&
-  echo "ff281100d1c608a71db45419a9f16252608587bcb39d48024aee05d485dd59ce  install-aweb.sh" | sha256sum -c &&
+curl -fsSLo install-aweb.sh https://raw.githubusercontent.com/awebai/aweb/3c3fd80c4aab4c27a48bb6783110fe62cd0c8f0e/scripts/install-aweb.sh &&
+  echo "9e9a045f7d683c3a4944ce10a8816eafebf9bb69363aa6cb41ffe21bd84d1d8f  install-aweb.sh" | sha256sum -c &&
   sh install-aweb.sh
 ```
 
@@ -74,16 +74,16 @@ gh attestation verify aweb-1.2.3-darwin-arm64.tar.gz --repo awebai/aweb --signer
 To install a particular release, name it in the last line. On macOS:
 
 ```sh
-curl -fsSLo install-aweb.sh https://raw.githubusercontent.com/awebai/aweb/94f70f4f25b339bd4e83482c3e19d6dfb5791862/scripts/install-aweb.sh &&
-  echo "ff281100d1c608a71db45419a9f16252608587bcb39d48024aee05d485dd59ce  install-aweb.sh" | shasum -a 256 -c &&
+curl -fsSLo install-aweb.sh https://raw.githubusercontent.com/awebai/aweb/3c3fd80c4aab4c27a48bb6783110fe62cd0c8f0e/scripts/install-aweb.sh &&
+  echo "9e9a045f7d683c3a4944ce10a8816eafebf9bb69363aa6cb41ffe21bd84d1d8f  install-aweb.sh" | shasum -a 256 -c &&
   AWEB_VERSION=1.2.3 sh install-aweb.sh
 ```
 
 On Linux:
 
 ```sh
-curl -fsSLo install-aweb.sh https://raw.githubusercontent.com/awebai/aweb/94f70f4f25b339bd4e83482c3e19d6dfb5791862/scripts/install-aweb.sh &&
-  echo "ff281100d1c608a71db45419a9f16252608587bcb39d48024aee05d485dd59ce  install-aweb.sh" | sha256sum -c &&
+curl -fsSLo install-aweb.sh https://raw.githubusercontent.com/awebai/aweb/3c3fd80c4aab4c27a48bb6783110fe62cd0c8f0e/scripts/install-aweb.sh &&
+  echo "9e9a045f7d683c3a4944ce10a8816eafebf9bb69363aa6cb41ffe21bd84d1d8f  install-aweb.sh" | sha256sum -c &&
   AWEB_VERSION=1.2.3 sh install-aweb.sh
 ```
 
@@ -193,6 +193,15 @@ the organization, and prints the commands that start an agent of Bob's there.
 
 ## Later: a new version
 
-Do steps 1 to 3 again, which installs the newest release, then run
+Do steps 1 to 3 again, which installs the newest release. When this machine
+runs the wake service, the install updates it to the new release too. If it
+cannot (for example, when it runs in an agent's shell rather than yours), it
+says so and prints the one command to run in your own terminal:
 `aweb wake service install`. Keep the old version's directory while any agent
 you started with it is still there.
+
+Upgrading Node.js does not stop the wake service when Node comes from
+Homebrew, or from fnm's default alias. With nvm or asdf, the wake service
+uses the version that was first on `PATH` when you installed it. After you
+remove that version, run `aweb wake service install` again with the version
+you want first on `PATH`.

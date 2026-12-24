@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"os"
 	"strings"
 
 	aweb "github.com/awebai/aw/aweb"
@@ -220,6 +221,7 @@ func newMailSendCmd() *cobra.Command {
 			if err := newThreadAnswered(req, resp); err != nil {
 				return err
 			}
+			warnBodyNotCompared(cmd, resp)
 			return printOutput(cmd, mailSendAnswer{SendMessageResponse: resp, LinesSent: linesSent}, func(any) string {
 				if line := sentBeforeLine(resp); line != "" {
 					return line
@@ -227,7 +229,7 @@ func newMailSendCmd() *cobra.Command {
 				if targetKind == "conversation" {
 					return fmt.Sprintf("Sent mail in conversation %s (message_id=%s)\n", targetValue, resp.MessageID)
 				}
-				return fmt.Sprintf("Started a new thread with %s: \"%s\" (conversation_id=%s, message_id=%s)\n", termtext.Line(recipientLabel), termtext.Line(strings.TrimSpace(f.subject)), resp.ConversationID, resp.MessageID)
+				return newThreadText(recipientLabel, f.subject, resp.ConversationID, resp.MessageID, mailSelectionOf(cmd))
 			})
 		},
 	}
@@ -241,11 +243,34 @@ func newMailSendCmd() *cobra.Command {
 	cmd.Flags().StringVar(&f.parent, "parent", "", "Parent conversation ID, or none to clear")
 	cmd.Flags().StringVar(&f.task, "task", "", "The thread's Task: its slug, or none (sends the thread's task line)")
 	cmd.Flags().StringVar(&f.conversationID, "conversation-id", "", "Existing mail conversation to continue (no recipient or --subject)")
-	cmd.Flags().BoolVar(&f.plaintext, "plaintext", false, "Send explicit server-readable plaintext mail (the default for a new conversation; --conversation-id inherits its conversation's encryption, and is plaintext when this identity cannot encrypt, or, with a notice, when that encryption cannot be read)")
+	cmd.Flags().BoolVar(&f.plaintext, "plaintext", false, "Send explicit server-readable plaintext mail (the default for a new conversation; --conversation-id inherits its conversation's encryption, is plaintext, with a notice, when that cannot be read, and is refused when the conversation is encrypted and this identity cannot encrypt)")
 	cmd.Flags().BoolVar(&f.e2ee, "e2ee", false, "Send E2E encrypted mail; fails closed if encryption keys are missing")
 	addMessageIDFlag(cmd, &f.messageID)
 	addPersonFlags(cmd, &f.human, &f.humanDomain, "Send")
 	return cmd
+}
+
+// newThreadText is newThreadSent, but for an agent (AWEB_STANDING_CLIENT is set
+// in its shell), in this fork: its answer comes to it as mail in its session,
+// and `mail inbox` would mark that mail read before it comes. So an agent is
+// told only that the thread is started.
+func newThreadText(recipient, subject, conversationID, messageID string, selection mailSelection) string {
+	if os.Getenv("AWEB_STANDING_CLIENT") == "" {
+		return newThreadSent(recipient, subject, conversationID, messageID, selection)
+	}
+	return fmt.Sprintf("Started a new thread with %s: \"%s\" (conversation_id=%s, message_id=%s)\n",
+		termtext.Line(recipient), termtext.Line(strings.TrimSpace(subject)), conversationID, messageID)
+}
+
+// newThreadSent is what a new thread's send says (the first-run analysis,
+// J35): to whom it went, where the answer comes and how to read it, and the
+// ids on a trailing Detail line; --json has them as fields. The inbox
+// command repeats the mailbox selection the send was made with, as the
+// answer comes to that mailbox (aweb-expert-reviewer's second return of
+// PR 565, item 2).
+func newThreadSent(recipient, subject, conversationID, messageID string, selection mailSelection) string {
+	return fmt.Sprintf("Sent to %s: \"%s\". The answer comes by mail; read it with:\n\n  aweb mail inbox%s\n\nDetail: conversation_id=%s, message_id=%s\n",
+		termtext.Line(recipient), termtext.Line(strings.TrimSpace(subject)), selection.flags(), conversationID, messageID)
 }
 
 // mailSendAnswer is `mail send --json`'s answer: the service's answer to the
@@ -259,14 +284,15 @@ type mailSendAnswer struct {
 // continueMailConversation is how a mail that continues req's conversation
 // is sent: whether it is encrypted, and whether that was inherited from the
 // conversation, as choice asks (mailContinuationIn). `mail send
-// --conversation-id` and `mail state` send by it.
+// --conversation-id`, `mail reply` and `mail state` send by it.
 func continueMailConversation(ctx context.Context, cmd *cobra.Command, c messaging, req *awid.SendMessageRequest, choice awid.E2EEChoice) (encrypt, inherited bool, err error) {
-	// With --plaintext the conversation's encryption changes one notice and
-	// nothing about how the mail is sent. So the send's own first read, who
-	// the conversation is with, does not wait for that reading: the two are
-	// made side by side, and both end before the mail is sent.
+	// With --plaintext, or for a sender that cannot encrypt, the
+	// conversation's encryption says whether the mail goes, or changes one
+	// notice, and nothing about how the mail is sent. So the send's own first
+	// read, who the conversation is with, does not wait for that reading: the
+	// two are made side by side, and both end before the mail is sent.
 	addressed := make(chan error, 1)
-	if choice == awid.E2EEPlaintext {
+	if choice == awid.E2EEPlaintext || sendsPlaintextOrNothing(c, choice) {
 		go func() { addressed <- c.AddressMailConversation(ctx, req) }()
 	} else {
 		addressed <- nil

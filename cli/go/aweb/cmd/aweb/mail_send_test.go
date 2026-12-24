@@ -727,3 +727,16 @@ func TestMessagingRenewsAnExpiringKey(t *testing.T) {
 	}
 	t.Fatal("alice is not on the roster")
 }
+
+// A new thread's send tells a person how to read the answer. An agent, whose
+// answer comes to it as mail, is not told to read its inbox.
+func TestANewThreadTellsAnAgentOfNoInbox(t *testing.T) {
+	t.Setenv("AWEB_STANDING_CLIENT", "")
+	if got := newThreadText("bob", " Hello ", "c-1", "m-1", mailSelection{}); got != newThreadSent("bob", " Hello ", "c-1", "m-1", mailSelection{}) || !strings.Contains(got, "\n  aweb mail inbox\n") {
+		t.Fatalf("a person is told %q", got)
+	}
+	t.Setenv("AWEB_STANDING_CLIENT", "/pinned/aweb")
+	if got, want := newThreadText("bob", " Hello ", "c-1", "m-1", mailSelection{}), "Started a new thread with bob: \"Hello\" (conversation_id=c-1, message_id=m-1)\n"; got != want {
+		t.Fatalf("an agent is told %q, want %q", got, want)
+	}
+}

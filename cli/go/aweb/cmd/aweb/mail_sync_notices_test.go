@@ -90,7 +90,9 @@ type fakeNotices struct {
 	items       map[string]mailThreadItem
 	reads       []string
 	threads     []string
-	openedCh    chan string
+	// rows are the threads whose line the follower asked for.
+	rows     []string
+	openedCh chan string
 }
 
 // fakeNoticeStream is one open: its refusal, or its frames, and then the end
@@ -174,6 +176,13 @@ func (f *fakeNotices) thread(_ context.Context, conversationID string) (mailThre
 	return item, ok, nil
 }
 
+func (f *fakeNotices) row(_ context.Context, mail awid.InboxMessage) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.rows = append(f.rows, mail.ConversationID)
+	return nil
+}
+
 func (f *fakeNotices) asked() (opened, reads, threads []string) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -185,7 +194,7 @@ func noticeSync() (*mailSync, *syncBuffer, *syncBuffer) {
 	out, errOut := &syncBuffer{}, &syncBuffer{}
 	return &mailSync{
 		lines: &eventOutput{out: out, enc: json.NewEncoder(out)}, errOut: errOut, cancel: func() {},
-		threads: map[string]awid.ConversationItem{}, encrypted: map[string]bool{}, seen: map[string]struct{}{},
+		threads: map[string]awid.ConversationItem{}, seen: map[string]struct{}{},
 		expected: map[string]struct{}{},
 		held:     map[string]syncArrival{}, heldMore: make(chan struct{}, 1), titles: map[string]syncTitle{},
 		asked: make(chan struct{}, 1),

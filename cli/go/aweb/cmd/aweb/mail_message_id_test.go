@@ -8,12 +8,15 @@ import (
 	"encoding/json"
 	"io"
 	"net/http"
+	"os"
+	"path/filepath"
 	"regexp"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
+	"github.com/awebai/aw/aweb/awconfig"
 	"github.com/awebai/aw/aweb/awid"
 	"github.com/awebai/aw/aweb/internal/standinghome"
 )
@@ -77,12 +80,14 @@ type idProxy struct {
 	refusal       string
 	refusalStatus int
 	// long answers each read of a conversation as one that holds more mails
-	// than the page has, as the service answers for a thread of more than 500.
+	// than the page has, as the service answers for a thread of more than 500,
+	// from a server that does not say whether the conversation holds an
+	// encrypted mail.
 	long bool
 	// sends are the bodies of the sends that reached the proxy.
 	sends [][]byte
 	// encryptionReads counts the reads that awid.MailConversationEncryption
-	// makes: a conversation's newest 500 mails.
+	// makes first: one row, with the server's `encrypted` field.
 	encryptionReads int
 }
 
@@ -118,7 +123,7 @@ func (p *idProxy) serve(w http.ResponseWriter, r *http.Request) {
 	p.mu.Lock()
 	lose, unanswered, failReads, refusal, refusalStatus := false, p.unanswered, p.failReads, p.refusal, p.refusalStatus
 	long := p.long && r.Method == http.MethodGet && strings.HasPrefix(path, "/v1/messages/conversations/")
-	if r.Method == http.MethodGet && strings.HasPrefix(path, "/v1/messages/conversations/") && r.URL.RawQuery == "order=desc&limit=500" {
+	if r.Method == http.MethodGet && strings.HasPrefix(path, "/v1/messages/conversations/") && r.URL.RawQuery == "order=desc&limit=1" {
 		p.encryptionReads++
 	}
 	if send {
@@ -179,6 +184,9 @@ func (p *idProxy) serve(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		page["has_more"] = true
+		// A server of before the conversation's `encrypted` field, which
+		// leaves the client its page to read.
+		delete(page, "encrypted")
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(response.StatusCode)
 		_ = json.NewEncoder(w).Encode(page)
@@ -602,7 +610,14 @@ func TestMailSendUnderAMessageIDEncrypted(t *testing.T) {
 	sealed := []string{"send", "--to", "bob", "--subject", "Sealed", "--body", "A secret", "--e2ee", "--message-id", id}
 	first := result(t, w.mail(t, alice, sealed...), resultSent, id)
 	conversation, _ := first["conversation_id"].(string)
-	if again := result(t, w.mail(t, alice, sealed...), resultSentBeforeBodyNotCompared, id); again["conversation_id"] != conversation {
+	// A retry is a fresh envelope, compared with the stored mail through the
+	// sender's own copy of it: another body is another message, and is not
+	// reported as sent (aweb-aegn.18).
+	other := []string{"send", "--to", "bob", "--subject", "Sealed", "--body", "Another secret", "--e2ee", "--message-id", id}
+	if conflict := failure(t, w.mail(t, alice, other...), resultConflict, id); conflict["conversation_id"] != conversation {
+		t.Fatalf("the conflict names %v; want %s", conflict["conversation_id"], conversation)
+	}
+	if again := result(t, w.mail(t, alice, sealed...), resultSentBefore, id); again["conversation_id"] != conversation {
 		t.Fatalf("sent before in %v; want %s", again["conversation_id"], conversation)
 	}
 	holdsOnce(t, ctx, bob, conversation, id, 1)
@@ -628,12 +643,14 @@ func TestMailSendUnderAMessageIDEncrypted(t *testing.T) {
 		t.Fatalf("the old artifact: %+v, %v", stored, err)
 	}
 	expires, _ := time.Parse(time.RFC3339, envelope.ExpiresAt)
-	time.Sleep(time.Until(expires) + 2*time.Second)
+	// The service refuses once its clock is past expires_at, which has
+	// whole seconds.
+	awaitSecondAfter(t, ctx, expires)
 	if err := aliceClient.Post(ctx, "/v1/messages", stale, &stored); err == nil || !strings.Contains(awid.DescribeError(err).Detail, "expired") {
 		t.Fatalf("the service replayed an expired artifact: %v", err)
 	}
 	retry := []string{"send", "--conversation-id", conversation, "--body", "An old secret", "--e2ee", "--message-id", old}
-	if again := result(t, w.mail(t, alice, retry...), resultSentBeforeBodyNotCompared, old); again["conversation_id"] != conversation {
+	if again := result(t, w.mail(t, alice, retry...), resultSentBefore, old); again["conversation_id"] != conversation {
 		t.Fatalf("the retry after expires_at: %v", again)
 	}
 	holdsOnce(t, ctx, bob, conversation, old, 2)
@@ -784,15 +801,12 @@ func TestParentLineUnderAMessageID(t *testing.T) {
 	}
 }
 
-// A send of mail sync with a message_id: its sent line or its error line
-// says the result, beside the op's own id. Sent, then sent before; another
-// body under the same ID is a conflict; a send whose answer is lost is
-// unknown, and again it was sent before; a message_id in another form is a
-// bad line. The thread holds each mail once.
-func TestMailSyncSendUnderAMessageID(t *testing.T) {
-	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Minute)
-	defer cancel()
-	proxy := &idProxy{mount: "/api"}
+// syncBehindIDProxy is a founded world whose service is behind an idProxy, and
+// a thread of Bob's with its founder. asBob and asFounder are the flags of
+// their commands, and run runs one.
+func syncBehindIDProxy(t *testing.T, ctx context.Context) (proxy *idProxy, thread string, asBob, asFounder []string, run func(args ...string) commandRun) {
+	t.Helper()
+	proxy = &idProxy{mount: "/api"}
 	origin := eventsProxyServing(t, proxy.serve)
 	w := newFoundedWorld(t, ctx, "AW_COMMAND_SERVER_PUBLIC_ORIGIN="+strings.Replace(origin, "127.0.0.1", "localhost", 1))
 	proxy.backend = strings.TrimSuffix(w.stack.ServerListenerURL, "/api")
@@ -810,13 +824,25 @@ func TestMailSyncSendUnderAMessageID(t *testing.T) {
 	if _, err := executePersonConnect(ctx, personTerminal(w.person), base, teamID, resolver); err != nil {
 		t.Fatalf("Bob connects: %v", err)
 	}
-	asBob := []string{"--team", teamID, "--human", w.person.Person.StableID, "--human-domain", w.person.Domain}
-	asFounder := []string{"--team", teamID, "--human", founder.ID, "--human-domain", founder.Domain}
+	asBob = []string{"--team", teamID, "--human", w.person.Person.StableID, "--human-domain", w.person.Domain}
+	asFounder = []string{"--team", teamID, "--human", founder.ID, "--human-domain", founder.Domain}
 	started := idAnswer(t, run(append([]string{"mail", "send", "--to", "founder", "--subject", "Plans", "--body", "From Bob"}, asBob...)...))
-	thread, _ := started["conversation_id"].(string)
+	thread, _ = started["conversation_id"].(string)
 	if thread == "" {
 		t.Fatalf("Bob's thread: %v", started)
 	}
+	return proxy, thread, asBob, asFounder, run
+}
+
+// A send of mail sync with a message_id: its sent line or its error line
+// says the result, beside the op's own id. Sent, then sent before; another
+// body under the same ID is a conflict; a send whose answer is lost is
+// unknown, and again it was sent before; a message_id in another form is a
+// bad line. The thread holds each mail once.
+func TestMailSyncSendUnderAMessageID(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Minute)
+	defer cancel()
+	proxy, thread, asBob, asFounder, run := syncBehindIDProxy(t, ctx)
 
 	sync := startMailSync(t, asFounder...)
 	sync.until("synced line", lineIs("synced"))
@@ -869,5 +895,120 @@ func TestMailSyncSendUnderAMessageID(t *testing.T) {
 	}
 	if seen[m] != 1 || seen[n] != 1 {
 		t.Fatalf("Bob received %s %d times and %s %d times; want each once", m, seen[m], n, seen[n])
+	}
+}
+
+// A federated send under a chosen ID is settled as a local one: the
+// recipient's service refuses another mail under the ID, the sender's service
+// relays that refusal, and the client says conflict, not the bare refusal
+// (aweb-aegn.18).
+func TestFederatedMailSendUnderAMessageID(t *testing.T) {
+	p := newPermanentMailWorld(t, true, admittedMailResident)
+	for who, at := range map[string]struct {
+		home standinghome.Home
+		team string
+	}{"sender": {p.sender, p.senderTeam.teamID}, "resident": {p.resident, p.w.teamID}} {
+		if r := p.runMailCLI(t, at.home.Root, at.team, "id", "encryption-key", "setup"); r.exit != 0 {
+			t.Fatalf("%s's encryption key: exit %d; stdout=%s stderr=%s", who, r.exit, r.stdout, r.stderr)
+		}
+	}
+	id := newMessageID(t)
+	send := func(body string) awebRun {
+		return p.runMailCLI(t, p.sender.Root, p.senderTeam.teamID, "mail", "send", "--e2ee",
+			"--to-address", p.target.Address, "--subject", "Sealed", "--body", body, "--message-id", id)
+	}
+	answer := func(r awebRun) map[string]any {
+		t.Helper()
+		var out map[string]any
+		if err := json.Unmarshal(r.stdout, &out); err != nil {
+			t.Fatalf("exit %d: stdout %q: %v; stderr %s", r.exit, r.stdout, err, r.stderr)
+		}
+		return out
+	}
+	first := send("A secret")
+	if got := answer(first); first.exit != 0 || got["result"] != resultSent {
+		t.Fatalf("the first send: exit %d %s; stderr %s", first.exit, first.stdout, first.stderr)
+	}
+	p.checkDeliveryRoute(t, "server")
+	other := send("Another secret")
+	refused, _ := answer(other)["error"].(map[string]any)
+	if got := answer(other); other.exit != 2 || got["result"] != resultConflict || refused["code"] != messageIDConflictCode {
+		t.Fatalf("another mail under the ID: exit %d %s; stderr %s", other.exit, other.stdout, other.stderr)
+	}
+	again := send("A secret")
+	if got := answer(again); again.exit != 0 || got["result"] != resultSentBefore {
+		t.Fatalf("the same mail again: exit %d %s; stderr %s", again.exit, again.stdout, again.stderr)
+	}
+}
+
+// A home that no longer holds the encryption key its mail was sealed to
+// cannot open its own stored copy: the retry is still a mail sent before,
+// exit 0, with the result that says the body was not compared, and one line
+// on stderr that says why (aweb-aegn.18).
+func TestMailSendUnderAMessageIDWhenTheStoredCopyCannotBeOpened(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Minute)
+	defer cancel()
+	w := newIDWorld(t, ctx)
+	early := func() time.Time { return time.Now().Add(-10 * time.Minute) }
+	alice, aliceKey, aliceClient := member(t, ctx, w.teamWorld, "alice")
+	publishKey(t, ctx, alice, aliceKey, aliceClient, early)
+	bobHome, bobKey, bob := member(t, ctx, w.teamWorld, "bob")
+	publishKey(t, ctx, bobHome, bobKey, bob, early)
+	id := newMessageID(t)
+	sealed := []string{"send", "--to", "bob", "--subject", "Sealed", "--body", "A secret", "--e2ee", "--message-id", id}
+	first := result(t, w.mail(t, alice, sealed...), resultSent, id)
+
+	// alice's home gets a new key and loses the one the mail was sealed to.
+	state, err := awconfig.LoadEncryptionKeyStateFrom(filepath.Join(alice.Root, standinghome.KeyringFile))
+	if err != nil {
+		t.Fatal(err)
+	}
+	sealedTo := filepath.Join(alice.Root, state.ActiveRecord().PrivateKeyPath)
+	publishKey(t, ctx, alice, aliceKey, aliceClient, time.Now)
+	if err := os.Remove(sealedTo); err != nil {
+		t.Fatal(err)
+	}
+
+	again := w.mail(t, alice, sealed...)
+	if got := result(t, again, resultSentBeforeBodyNotCompared, id); got["conversation_id"] != first["conversation_id"] {
+		t.Fatalf("sent before in %v; want %v", got["conversation_id"], first["conversation_id"])
+	}
+	said := strings.TrimSpace(string(again.stderr))
+	if strings.Count(said, "\n") != 0 || !strings.HasPrefix(said, "The body of encrypted message "+id+" was not compared with this one: this home cannot open its own copy of it (") {
+		t.Fatalf("stderr %q; want one line that says the body was not compared, and why", said)
+	}
+	conversation, _ := first["conversation_id"].(string)
+	holdsOnce(t, ctx, bob, conversation, id, 1)
+}
+
+// Sync sends into a thread only when it reads as plaintext. Where its
+// encryption cannot be told, `mail reply` and `mail send --conversation-id`
+// send plaintext with a notice; sync answers not_sent and sends nothing. The
+// service here is one of before the conversation's `encrypted` field, over a
+// thread longer than its page.
+func TestMailSyncSendsNothingWhereReplyWouldSendPlaintextWithANotice(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Minute)
+	defer cancel()
+	proxy, thread, _, asFounder, _ := syncBehindIDProxy(t, ctx)
+	sync := startMailSync(t, asFounder...)
+	sync.until("synced line", lineIs("synced"))
+	send := func(id string) map[string]any {
+		t.Helper()
+		sync.write(`{"op":"send","id":"` + id + `","conversation_id":"` + thread + `","body":"From the founder"}`)
+		lines := sync.until("answer of the send "+id, func(line map[string]any) bool { return line["id"] == id })
+		return lines[len(lines)-1]
+	}
+	if line := send("told"); line["type"] != "sent" {
+		t.Fatalf("a send into a plaintext thread was answered %v", line)
+	}
+	proxy.set(func(p *idProxy) { p.long = true })
+	sends := len(proxy.sent())
+	line := send("untold")
+	proxy.set(func(p *idProxy) { p.long = false })
+	if said, _ := line["message"].(string); line["type"] != "error" || line["code"] != syncNotSent || !strings.Contains(said, "plaintext mode could not be verified") {
+		t.Fatalf("a send into a thread that cannot be told was answered %v", line)
+	}
+	if got := len(proxy.sent()); got != sends {
+		t.Fatalf("%d mails went to the service", got-sends)
 	}
 }

@@ -238,8 +238,8 @@ own-domain team, and the service's invitation for a hosted team. With
 `team_key_holder`, the machine requests admission for its seat, and a refusal
 or unavailable holder ends the attempt through that route. Upstream aweb
 (1915daa8) uses `team_key_holder` for every own-domain start, also on the
-founder's computer; this fork keeps the local admission there, so a start on
-the founder's computer needs no holder that answers.
+founder's computer; this fork keeps the local admission there for now, so a
+start on the founder's computer needs no holder that answers.
 
 For the first own-domain start through the key holder, founding must be complete and the ordinary
 team's service and organisation record must be published. The person running the
@@ -921,6 +921,12 @@ seat identity home.
   team's registry shows revoked, from an earlier retire, leaves nothing to
   release. Any other answer keeps the home (`seat_admission_unsettled`), and
   the next retire asks again.
+  One such answer never changes: the founder home signed the seat's
+  certificate and kept it, but its one request to the team's registry never
+  arrived. The founder home never sends a kept certificate again, so the
+  request answers `pending` on every retire, and the home is kept each time.
+  The seat is no member of the team: the registry holds no certificate of
+  it. No command of this release settles that home.
 - A step that fails keeps the home, and the next retire goes on:
   `seat_wake_registered`, `seat_member`, or `seat_workspace_unsettled`.
   `seat_member` also reports a missing controller selector and names the

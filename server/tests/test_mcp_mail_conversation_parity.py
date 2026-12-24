@@ -509,7 +509,14 @@ async def test_mcp_lists_threads_from_the_participant_http_index_without_ack(
         headers=_signed_identity_headers(server.pilot_key, server.pilot_did, "", b""),
     )
     assert response.status_code == 200, response.text
-    assert listed == response.json()
+    over_http = response.json()
+    # Only the HTTP reader verifies signatures, so only it gets the evidence:
+    # none in a thread it can read, and no pointer into an encrypted one.
+    assert [item.pop("state_evidence") for item in over_http["conversations"]] == [
+        [] if plaintext else None
+    ]
+    assert [item.pop("thread_lines") for item in over_http["conversations"]] == [[]]
+    assert listed == over_http
     assert before == await server.db.fetch_all(
         "SELECT message_id,read_at FROM {{tables.messages}} ORDER BY message_id"
     )

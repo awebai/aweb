@@ -64,7 +64,7 @@ func adjustVisibleThreadSummaries(ctx context.Context, c messaging, resp *awid.C
 		return
 	}
 	checks := newLineChecks(c)
-	walked := walkUnreadLines(ctx, c, checks, rows, personID, c.identity())
+	walked := walkUnreadLines(ctx, c, checks, rows, personID, c.identity(), resp.QuietLinesExcluded)
 	var newest []int
 	for i, row := range rows {
 		if walkSettles(row, walked[row.ConversationID]) && threadLineKey(row.LastMessagePreview) != "" {
@@ -99,7 +99,7 @@ func adjustVisibleThreadSummaries(ctx context.Context, c messaging, resp *awid.C
 			setLastMessage(row, last.message)
 		}
 	}
-	adjustByWholeReads(ctx, c, whole)
+	adjustByWholeReads(ctx, c, whole, resp.QuietLinesExcluded)
 }
 
 // walkSettles reports whether what the walk counted of row's unread mail
@@ -173,7 +173,7 @@ func rowsToAdjust(resp *awid.ConversationsResponse) []*awid.ConversationItem {
 // what it still does for a row that the walk cannot settle. It reads the
 // mail only (readCheckedConversation), not the thread's state: the row needs no
 // parent, and checking who gave one can cost a read of the registry.
-func adjustByWholeReads(ctx context.Context, c messaging, rows []*awid.ConversationItem) {
+func adjustByWholeReads(ctx context.Context, c messaging, rows []*awid.ConversationItem, quietExcluded bool) {
 	reader := c.identity()
 	for _, row := range rows {
 		messages, err := readCheckedConversation(ctx, c, row.ConversationID)
@@ -181,7 +181,7 @@ func adjustByWholeReads(ctx context.Context, c messaging, rows []*awid.Conversat
 			continue
 		}
 		pair := nativeThreadPair(row, row.ConversationID, reader.id())
-		applyVisibleThreadSummary(row, messages, threadLines(c.threadPersonID(ctx), pair, reader), reader)
+		applyVisibleThreadSummary(row, messages, threadLines(c.threadPersonID(ctx), pair, reader), reader, quietExcluded)
 	}
 }
 
@@ -227,8 +227,10 @@ type unreadLines struct {
 // the lines among them, from one walk of the reader's unread inbox. It stops
 // when each row's unread_count is accounted for. A thread that is not in the
 // answer, or with fewer unread mails than its row says, was not all seen; on
-// an error nothing is.
-func walkUnreadLines(ctx context.Context, c messaging, checks *lineChecks, rows []*awid.ConversationItem, personID string, reader threadIdentity) map[string]*unreadLines {
+// an error nothing is. With quietExcluded, the list's quiet_lines_excluded, an
+// unread typed line is one that the service counts: it stays counted, as in
+// applyVisibleThreadSummary.
+func walkUnreadLines(ctx context.Context, c messaging, checks *lineChecks, rows []*awid.ConversationItem, personID string, reader threadIdentity, quietExcluded bool) map[string]*unreadLines {
 	want := map[string]int{}
 	for _, row := range rows {
 		if row.UnreadCount > 0 {
@@ -256,6 +258,9 @@ func walkUnreadLines(ctx context.Context, c messaging, checks *lineChecks, rows 
 		} else if msg.ReadAt == nil && !isMessageFrom(msg, reader) {
 			switch lineClass(msg, personID) {
 			case candidate:
+				if _, source := typedThreadLine(msg); quietExcluded && source == lineTyped {
+					break
+				}
 				counted.candidates = append(counted.candidates, msg)
 			case undecided:
 				counted.undecided = true

@@ -274,17 +274,6 @@ fixed seeds; sealed values were generated once and are checked by opening them.
 Credential plaintexts are fixtures. secrets' `test_runner_protocol_vectors.py`
 consumes every case.
 
-### `secrets-runner-http-v1.json`
-
-[Runner protocol §4](https://github.com/awebai/naapp/blob/main/docs/secrets-runner-protocol.md#4-http-bodies-reports-and-credential-fields)
-body bytes and their private request-binding hashes, six-field result refusals,
-combined UTF-8 bounds, declared env-field families and report-state expectations.
-No credential material is present. The contract reference reader in
-`test_runner_protocol_vectors.py` consumes every case. Mounted server/runner
-implementations still owe nonce, release, CAS, late-evidence and redaction-context
-proofs; these examples do not authorize a dispatch. The existing signed/sealed
-`secrets-runner-protocol-v1.json` bytes are unchanged.
-
 ### `canonical-json-v1.json`
 
 JSON values and the exact canonical bytes (`canonical_hex`) that signed and
@@ -426,6 +415,21 @@ logs to the genesis-anchored chain verifier. Go and TypeScript consume the bytes
 together and assert `OK_VERIFIED`, `OK_DEGRADED`, or `HARD_ERROR` so
 authorization, state-hash, and anchoring semantics cannot drift.
 
+### `registry-rotation-v1.json`
+
+Mail signed by a key its owner has since rotated
+([trust model](../trust-model.md#mail-signed-by-a-retired-key)). Each case
+names a full, really signed identity log, the key that signed a mail row and
+the row's `created_at`, the reader's own service's receipt time, and expects
+`verified` (the row keeps its status) or `identity_mismatch`. The cases pin
+the open end of the interval at the retiring entry, the `skew_seconds`
+allowance at the entering one, that only the owner's own `rotate_key` retires
+a key into history, that a key is vouched for only inside its own interval,
+and that neither the signed timestamp nor a sending service's receipt time is
+read. The new Go client (`cli/go/aweb`) implements the rule and consumes the
+file. The frozen `cli/go/awid` and the channel verifier do not: they report
+`identity_mismatch` for every such row.
+
 ### `identity-log-raw-wire-v1.json`
 
 Complete wire JSON for decoder-level sequence-number cases. Both runtimes reject
@@ -524,20 +528,6 @@ behavior by themselves.
 
 ## Agreed fixtures ahead of implementation
 
-### `page-format-v1.json`
-
-The frozen `aweb.page/1` page format (aweb-acgg.7): the host limits, named base
-pages, and positive and negative cases, each given as a base page plus a small
-patch, raw bytes, or a generated tree. Every case expects a verdict and, when
-invalid, at least the listed errors, each a layer (`limits`, `schema`, `lint`),
-a stable code and a JSON pointer. Limits run before the schema and the schema
-before lint, so a case reports only its first failing layer. Hostile-corpus
-cases that are structurally valid carry a `render` expectation for the shared
-renderer, which this file names but does not test. `bundle_hash` pins the
-bundle decision-card digest across languages. The reference consumer is
-`aweb_naapp.pages` in [`naapp-lib/tests/pages/`](https://github.com/awebai/naapp/tree/main/naapp-lib/tests/pages). See
-[the page format](../page-format.md).
-
 ### `app-task-authorization-v1.json`
 
 The member-signed `aweb.app-task-authorization/1` (aweb-acgg.8): task body
@@ -582,7 +572,7 @@ lockout cases are checked by `aweb_naapp.runtime.capability_links`. See
 digests over a record's collection, id and value, a bundle built from item
 digests, and value refusals. The reference consumers are `aweb_naapp.pages` in
 [`naapp-lib/tests/pages/`](https://github.com/awebai/naapp/tree/main/naapp-lib/tests/pages) and `cli/go/awid/`. See
-[the page format](../page-format.md) §5.
+[the page format](https://github.com/awebai/naapp/blob/main/docs/page-format.md) §5.
 
 ### `thread-act-v1.json`
 
@@ -615,6 +605,30 @@ question; it does not count to another recipient, on an unknown or closed
 question, after a withdraw, a second time, or when `by` names an act; and a
 `by` that cannot be checked stops the derivation. See
 [questions in a thread](../mail-and-chat.md#questions-in-a-thread), "Words and a question".
+
+### `thread-line-v1.json`
+
+Plain mails between an agent and its person whose signed payload carries a
+`thread_line`, each signed by its sender's key: one of each key and form,
+the person's rename, lines whose body says something else, and fields that
+are no line (an unknown key, another spelling, an extra or misplaced field,
+`on` with another state or `task:none`, an agent line with no value or the
+name alone, an agent's `task:none`, a task field on another key, an empty note, a value on points or
+none on title, an over-long or untrimmed title, a parent in capitals, a name
+that is no name, a control character, a line with an act, a line that is no
+object). Each gives the line a reader reads, whether the body says it, and
+the key the service records. See
+[thread lines](../mail-and-chat.md#thread-lines).
+
+### `thread-state-evidence-v1.json`
+
+For each thread of `thread-act-v2.json`: the mails a conversation summary
+carries as `state_evidence` once the thread's mail is stored, and whether
+their reader can tell the thread's state from them alone. The service points
+by the signed typed fields; the reader gives each carried mail the status the
+source thread gives it. A thread whose carried mail does not all count is
+`unknown`, and its reader reads the thread. See
+[a thread's state in the list](../mail-and-chat.md#a-threads-state-in-the-list).
 
 ### `decision-display-v1.json`
 
@@ -673,7 +687,7 @@ The `aweb.hooks` catalog, version 1 (aweb-acgh.16.1; contract in
 [`hook-events.md`](../hook-events.md)). It names the five hooks with their
 firing class, producer kinds, audit-critical rule and precedence. It holds each
 hook's flat payload allowlist: value types with patterns and bounds, required
-fields, enums (including the 33 `post-secret-use-hook` refusal codes), the
+fields, enums (including the 36 `post-secret-use-hook` refusal codes), the
 conditional rules, each `post-governance-hook` act's fixed direction, every
 `post-mutation-hook` type with its own fields, and the `post-command-hook`
 command classes with their local effects. Positive cases validate. Each
@@ -1091,25 +1105,27 @@ reference duplication are mutation-tested failures.
 | `standing-wake-delta-v1.json` | none yet (a proposed delta; its fixtures land with the client's wake step 1) |
 | `atomic-address-claim-conflict-codes-v1.json` | Python AWID `test_atomic_claim_route.py`; Go AWID `atomic_address_claim_test.go` |
 | `atomic-address-claim-v1.json` | Python AWID `test_atomic_claim.py`; Go AWID `atomic_address_claim_test.go` |
-| `dns-txt-v1.json` | Python AWID `test_conformance_vectors.py`; Python aweb `test_identity_conformance_vectors.py`; TypeScript channel-core `registry.test.ts` |
+| `dns-txt-v1.json` | Python AWID `test_conformance_vectors.py`; Python aweb `test_identity_conformance_vectors.py`; TypeScript channel-core `registry.test.ts`; Go aweb client AWID `no_default_registry_test.go` |
 | `e2ee-v2-cross-language.json` | Python aweb `test_e2ee_crypto_helpers.py` and pre-activation federation harness; Go AWID `e2ee_cross_language_test.go`; TypeScript channel-core `encrypted_dispatch.test.ts` |
 | `egress-address-v1.json` | vm-gate `test_merak.py`; awebai/naapp naapp-lib `test_addresses.py` |
 | `egress-url-v2.json` | awebai/naapp naapp-lib `test_url_vectors.py` |
-| `id-certificates-v1.json` | Python AWID `test_id_certificate_vectors.py`, `test_id_chain_vectors.py`, `test_id_key_response_vectors.py`; Go shared `id_certificates_test.go`, `id_chain_test.go`, `id_key_response_test.go`; Python AWID `id_tree_support.py`, read by the registry's operation-case and route tests; Python server `test_id_tree_contact_replacement.py` (contact-trust operation), `test_id_chain_request_auth.py` (enrollment carrier and identity-only requests) |
+| `id-certificates-v1.json` | Python AWID `test_id_certificate_vectors.py`, `test_id_chain_vectors.py`, `test_id_key_response_vectors.py`; Go shared `id_certificates_test.go`, `id_chain_test.go`, `id_key_response_test.go`; Python AWID `id_tree_support.py`, read by the registry's operation-case and route tests; Python server `test_id_tree_contact_replacement.py` (contact-trust operation), `test_id_chain_request_auth.py` (enrollment carrier and identity-only requests); TypeScript channel-core `received_sender_registry.test.ts` |
 | `identity-log-negative-v1.json` | Python AWID `test_identity_log_verify.py`; Go shared `identity_log_negative_test.go`; TypeScript channel-core `registry.test.ts` |
 | `identity-log-raw-wire-v1.json` | Python AWID `test_identity_log_verify.py` and `test_external_registry.py`; Go shared `identity_log_raw_wire_test.go`; TypeScript channel-core `registry.test.ts` |
-| `identity-log-v1.json` | Python AWID `test_conformance_vectors.py`, `test_did.py`, `test_external_registry.py`, and `test_identity_log_verify.py`; Python aweb `test_identity_conformance_vectors.py` and pre-activation federation harness; Go AWID `registry_register_test.go`, `federation_authority_test.go`, and `federation_external_registry_test.go`; Go shared `conformance_test.go`; TypeScript channel-core `registry.test.ts`, `log_rollback.test.ts`, and `received_sender_trust.test.ts` |
+| `identity-log-v1.json` | Python AWID `test_conformance_vectors.py`, `test_did.py`, `test_external_registry.py`, and `test_identity_log_verify.py`; Python aweb `test_identity_conformance_vectors.py` and pre-activation federation harness; Go AWID `registry_register_test.go`, `federation_authority_test.go`, and `federation_external_registry_test.go`; Go shared `conformance_test.go`; TypeScript channel-core `registry.test.ts`, `log_rollback.test.ts`, and `received_sender_trust.test.ts`; Go aweb client AWID `cross_registry_send_test.go` |
 | `message-display-binding-v1.json` | Go AWID `request_envelope_as_message_test.go`; TypeScript channel-core `request_envelope_as_message.test.ts` |
 | `message-signing-v1.json` | Python AWID and aweb conformance tests, including the pre-activation federation harness; Go shared `conformance_test.go` |
+| `registry-rotation-v1.json` | Go new client AWID `retired_key_test.go` |
 | `pin-store-raw-wire-v1.json` | Go shared `pin_store_raw_wire_test.go`; TypeScript channel-core `pin_store_raw_wire.test.ts` |
+| `points-v1.json` | Go aweb client `mail_points_test.go`; the aweb app's pin tests |
 | `rotation-announcements-v1.json` | Python AWID and aweb conformance tests; Go shared `conformance_test.go` |
 | `stable-id-v1.json` | Python AWID and aweb conformance tests; Go shared `conformance_test.go` |
 | `thread-act-v1.json` | Go AWID in the aweb client, `thread_act_test.go`; TypeScript channel-core `thread_act.test.ts` |
-| `points-v1.json` | Go aweb client `mail_points_test.go`; the aweb app's pin tests |
 | `thread-act-v2.json` | Go AWID in the aweb client, `thread_act_test.go`; the aweb client's thread state, `mail_question_test.go`; TypeScript channel-core `thread_act.test.ts` |
+| `thread-line-v1.json` | Go AWID in the aweb client, `thread_line_test.go`; Python aweb `test_thread_lines.py` |
+| `thread-state-evidence-v1.json` | Python aweb `test_thread_state_evidence.py`, which stores each thread through the real mail storage; the aweb client's summary fold, `mail_state_evidence_test.go` |
 | `trust-web-cases-v1.json` | Python aweb `trust_web_cases.py`, run by `test_trust_web_cases.py` against a real AWID and aweb server |
 | `secrets-runner-protocol-v1.json` | awebai/naapp secrets `test_runner_protocol_vectors.py` and production-server `test_runner_server_protocol.py` |
-| `secrets-runner-http-v1.json` | awebai/naapp secrets `test_runner_protocol_vectors.py` |
 | `team-auth-envelope-v2.json` | Python aweb `test_team_auth_envelope.py`; awebai/naapp naapp-lib `test_team_auth_vectors.py`; Go shared `conformance_test.go`, including its root-equality check for the managed embedded copy; TypeScript channel-core `request_auth_v2.test.ts`; Go AWID `request_envelope_as_message_test.go` and TypeScript channel-core `request_envelope_as_message.test.ts`, which present each signed request as a message |
 | `federation-origin-ip-v1.json` | Python AWID `test_external_authority.py`; Python aweb pre-activation federation harness; Go AWID `federation_authority_test.go`; Go shared `federation_authority_vectors_test.go` |
 | `federation-discovery-v1.json` | Python AWID `test_external_authority.py`; Python aweb pre-activation federation harness; Go AWID `federation_authority_test.go`; Go shared `federation_authority_vectors_test.go` |

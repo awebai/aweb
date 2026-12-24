@@ -617,6 +617,7 @@ async def running_registry(
     *,
     service_token: str | None = SERVICE_TOKEN,
     redis: Redis | None = None,
+    max_connections: int = 5,
 ) -> AsyncIterator[Registry]:
     """AWID, with its migrations applied, on the empty database at ``database_url``.
     Its health reports the ``redis`` it is given, and fails without one."""
@@ -627,7 +628,7 @@ async def running_registry(
             connection_string=database_url,
             schema=None,
             min_connections=1,
-            max_connections=5,
+            max_connections=max_connections,
             server_settings={"application_name": "awid_testing_running_registry"},
         )
     )
