@@ -137,6 +137,14 @@ HOSTED_ENDPOINT_BASELINE = {
     # No hosted account schema crosses.
     "/api/v1/machine-enrolments/prepare",
     "/api/v1/machine-enrolments/issue",
+    # A machine asks a service for its owner's signed requests (aweb-aein.5,
+    # servers 1abce6eb; docs/machine-act.md, "The service's part" and "The
+    # wire to the service"). Deliberate public operator interface: that
+    # document is the whole contract, and any service may implement it. The
+    # machine signs its list statement and its answers, the owner signs each
+    # act, and the machine proves every act itself at the registries before
+    # it runs one. No hosted account schema crosses.
+    "/api/v1/machine-acts",
     "/api/v1/teams/byoidt/projection-delete",
     # Public sibling-team creation (aweb-abkh.2): selected member certificate
     # authorizes a hosted service request; response is an ordinary invite plus
