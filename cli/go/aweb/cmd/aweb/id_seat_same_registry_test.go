@@ -16,7 +16,7 @@ import (
 func TestASameRegistrySeatIsRefusedOnceItsMachineIsRevoked(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
 	defer cancel()
-	w := newSeatBindingMembershipWorldWith(t, ctx, "AWEB_MEMBER_STANDING=true", "AW_COMMAND_STANDING=true")
+	w := newSeatBindingMembershipWorldWith(t, ctx, "AWEB_MEMBER_STANDING=true", "AW_COMMAND_STANDING=true", shortEvidenceSetting)
 	binding, _, _, _ := w.connectedByGuard(t, ctx, "4f506172-8394-4a5b-8c6d-7e8f90011223")
 	seat := binding["seat_home"].(string)
 	inbox := func() commandRun {
@@ -30,8 +30,10 @@ func TestASameRegistrySeatIsRefusedOnceItsMachineIsRevoked(t *testing.T) {
 	}
 
 	w.revokeMachine(t, ctx)
-	// Refused within the ID-tree status bound: 60 s fresh, read once more.
-	deadline := time.Now().Add(130 * time.Second)
+	// Refused within the ID-tree status bound: fresh for shortEvidence, read
+	// once more.
+	limit := 2*shortEvidence + slowMachine
+	deadline := time.Now().Add(limit)
 	for {
 		run := inbox()
 		if run.exit != 0 {
@@ -41,8 +43,8 @@ func TestASameRegistrySeatIsRefusedOnceItsMachineIsRevoked(t *testing.T) {
 			return
 		}
 		if time.Now().After(deadline) {
-			t.Fatalf("the seat of a revoked machine is still admitted after %s", 130*time.Second)
+			t.Fatalf("the seat of a revoked machine is still admitted after %s", limit)
 		}
-		time.Sleep(5 * time.Second)
+		time.Sleep(time.Second)
 	}
 }

@@ -175,10 +175,10 @@ func TestRetireAfterMachineRemoveEndsTheMembership(t *testing.T) {
 	defer cancel()
 	t.Setenv(standinghome.EnvVar, "")
 	t.Setenv("AWEB_IDENTITY_HOME", "")
-	const presenceTTL = 100 * time.Second
+	const presenceTTL = 40 * time.Second
 	// Member standing off, as the hosted service runs today: the team refuses
 	// the removed machine's seat as revoked (walk 0.1.5).
-	founder := newFoundedWorld(t, ctx, "AWEB_PRESENCE_TTL_SECONDS=100", "AWEB_MEMBER_STANDING=false")
+	founder := newFoundedWorld(t, ctx, "AWEB_PRESENCE_TTL_SECONDS=40", "AWEB_MEMBER_STANDING=false", shortEvidenceSetting)
 	resolver := founder.stack.TXTResolver()
 	previousTeam, previousIdentity := teamServiceResolver, identityPinResolver
 	teamServiceResolver, identityPinResolver = resolver, resolver
@@ -234,9 +234,9 @@ console.log(JSON.stringify(seatSettings({ slots: { messaging: "aweb.messaging" }
 	}
 	t.Chdir(pkg) // the capability's modules are found from the package
 	// With member standing off, the service checks a seat's chain on a
-	// status cached for 60 seconds: until then the seat's own delete still
+	// status cached for shortEvidence: until then the seat's own delete still
 	// passes. Past it, the team refuses the seat as revoked.
-	time.Sleep(65 * time.Second)
+	time.Sleep(shortEvidence + 2*time.Second)
 
 	module, err := filepath.Abs("../../../../../framework/oats-package/capabilities/aweb-messaging/lib/seat-retire.mjs")
 	if err != nil {

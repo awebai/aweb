@@ -25,7 +25,7 @@ func TestMailInboxVerifiesSameTeamSendersFromTheMembershipProjection(t *testing.
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
 	defer cancel()
 	receipts := filepath.Join(t.TempDir(), "requests.jsonl")
-	w := newTeamWorld(t, ctx, "AW_COMMAND_HTTP_RECEIPTS="+receipts)
+	w := newTeamWorld(t, ctx, "AW_COMMAND_HTTP_RECEIPTS="+receipts, shortEvidenceSetting)
 	bin := buildAweb(t, ctx)
 
 	aliceKey := newKey(t)
@@ -88,13 +88,13 @@ func TestMailInboxVerifiesSameTeamSendersFromTheMembershipProjection(t *testing.
 	}
 
 	// The server's revocation evidence for the team may be up to its cache
-	// life old (60 s, awid/registry.py _TEAM_REVOCATIONS_CACHE_TTL_SECONDS),
+	// life old (_TEAM_REVOCATIONS_CACHE_TTL_SECONDS, awid/src/awid/registry.py),
 	// and carol's send just read it; every read in the meantime still makes
 	// no roster read.
 	revokedAt := time.Now()
 	statuses := readInbox(50, "fifty same-team messages")
-	for len(statuses["carol"]) == 1 && statuses["carol"][0] == awid.Verified && time.Since(revokedAt) < 90*time.Second {
-		time.Sleep(3 * time.Second)
+	for len(statuses["carol"]) == 1 && statuses["carol"][0] == awid.Verified && time.Since(revokedAt) < w.stack.revocationWindow()+slowMachine {
+		time.Sleep(time.Second)
 		statuses = readInbox(50, "fifty same-team messages")
 	}
 	t.Logf("carol's revocation reached the projection after %s", time.Since(revokedAt).Round(time.Second))

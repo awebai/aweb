@@ -2,8 +2,10 @@
 
 Reuse the existing disposable resource fixture; replace its in-process registry
 transport with a real loopback listener. No authentication, signing, registry,
-grant status, stream, or clock behavior is mocked. SQL only provisions fixtures
-and injects the subject-inactive / past-storage-horizon conditions.
+grant status, stream, or clock behavior is mocked; the streams check a grant
+again after 1 second, not the 30 that test_current_member_review_regressions
+holds. SQL only provisions fixtures and injects the subject-inactive /
+past-storage-horizon conditions.
 """
 
 from __future__ import annotations
@@ -24,6 +26,8 @@ import pytest
 import uvicorn
 from nacl.signing import SigningKey
 
+from aweb import grant_streams
+from aweb.routes import chat as chat_routes, events
 from awid.did import did_from_public_key
 from awid.registry import RegistryClient
 from awid.signing import canonical_json_bytes, sign_message
@@ -111,8 +115,10 @@ def grant_headers(grant_home, grant_id, origin, path, method="GET"):
 
 @pytest.mark.usefixtures("source_cli_binary")
 @pytest.mark.asyncio
-async def test_cli_never_grants_real_stack(privacy_app, tmp_path):
+async def test_cli_never_grants_real_stack(privacy_app, tmp_path, monkeypatch):
     env = privacy_app
+    for module in (grant_streams, events, chat_routes):
+        monkeypatch.setattr(module, "STREAM_AUTHORITY_RECHECK_SECONDS", 1)
     binary = Path(os.environ["AW_TEST_CLI_BINARY"])
     actor = env.actors["bob"]
     team_sk, _, team_did = _make_keypair()
@@ -356,9 +362,9 @@ async def test_cli_never_grants_real_stack(privacy_app, tmp_path):
                         )
 
                     await asyncio.wait_for(
-                        asyncio.gather(*(terminal_event(r) for r in streams)), 35
+                        asyncio.gather(*(terminal_event(r) for r in streams)), 20
                     )
-                    assert time.monotonic() - start <= 35
+                    assert time.monotonic() - start <= 20
                 if cause == "subject":
                     await env.db.execute(
                         "UPDATE {{tables.agents}} SET status='active' WHERE agent_id=$1",

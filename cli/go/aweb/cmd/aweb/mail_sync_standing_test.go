@@ -71,6 +71,9 @@ func TestMailSyncSendsABurstOnOneStandingStatement(t *testing.T) {
 		}
 		sync.write(string(line))
 	}
+	// The first catch-up and the notice follower open clients of their own at
+	// the start: until one holds a statement, each fetches it.
+	sync.until("the first catch-up", func(line map[string]any) bool { return line["type"] == "synced" })
 	send(syncOp{Op: "send", ID: "open", To: recipient.StableID, Subject: "A busy thread", Body: "Opens it"})
 	thread := sent("open")
 	afterFirst := len(requests.since(t, 0))

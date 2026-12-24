@@ -38,7 +38,7 @@ import dns.asyncresolver
 from aweb.config import enforce_team_key_pins, require_registered_certificates
 from aweb.testing import running_server
 from aweb_naapp_testing.network import Certificates, DnsServer, make_certificates
-from awid import registry as awid_registry
+from awid import id_certificates, registry as awid_registry
 from awid.ratelimit import MemoryFixedWindowRateLimiter
 from awid_service.testing import REGISTRY_URL, SERVICE_TOKEN, running_registry
 from awid.did import did_key_from_signing_key, generate_keypair
@@ -223,7 +223,33 @@ LEASED = {
     "AW_COMMAND_TEAM_REGISTRY_DOMAIN",
     "AW_COMMAND_TEAM_REGISTRY_CONTROLLER",
     "AW_COMMAND_HTTP_RECEIPTS",
+    "AW_COMMAND_EVIDENCE_SECONDS",
 }
+
+# How long the services use what they read of a team's revocations and of an
+# ID's status before they read it again: the product's constants.
+EVIDENCE_WINDOWS = {
+    (module, name): getattr(module, name)
+    for module, name in (
+        (awid_registry, "_TEAM_REVOCATIONS_CACHE_TTL_SECONDS"),
+        (awid_registry, "_ID_STATUS_FRESH_SECONDS"),
+        (id_certificates, "_STATUS_FRESH_SECONDS"),
+    )
+}
+
+
+def set_evidence_windows(settings: Mapping[str, str]) -> int:
+    """Give the services AW_COMMAND_EVIDENCE_SECONDS for each of these windows,
+    for a test that waits for one to pass; unset, the product's own. Return the
+    longest a revocation may then take to reach the server: one fresh window of
+    the cached revocation list plus its stale-while-revalidate window."""
+    seconds = settings.get("AW_COMMAND_EVIDENCE_SECONDS", "")
+    for (module, name), own in EVIDENCE_WINDOWS.items():
+        setattr(module, name, int(seconds) if seconds else own)
+    return (
+        awid_registry._TEAM_REVOCATIONS_CACHE_TTL_SECONDS
+        * awid_registry._STALE_MULTIPLIER
+    )
 
 
 def awid_answers(
@@ -752,11 +778,7 @@ async def main(stop: asyncio.Event) -> None:
                     "registry_ca_file": str(certificates.ca_file)
                     if certificates
                     else "",
-                    # The longest a revocation may take to reach this server:
-                    # one fresh window of the cached revocation list plus its
-                    # stale-while-revalidate window.
-                    "revocation_window_seconds": awid_registry._TEAM_REVOCATIONS_CACHE_TTL_SECONDS
-                    * awid_registry._STALE_MULTIPLIER,
+                    "revocation_window_seconds": set_evidence_windows(os.environ),
                     # The databases this process created and drops when it
                     # stops; the second only with a second team registry.
                     "database": database,
@@ -780,7 +802,12 @@ async def main(stop: asyncio.Event) -> None:
             for app in registry_apps:
                 app.state.rate_limiter = MemoryFixedWindowRateLimiter()
             print(
-                json.dumps({"leased": settings.get("AW_COMMAND_DOMAIN", "")}),
+                json.dumps(
+                    {
+                        "leased": settings.get("AW_COMMAND_DOMAIN", ""),
+                        "revocation_window_seconds": set_evidence_windows(settings),
+                    }
+                ),
                 flush=True,
             )
 

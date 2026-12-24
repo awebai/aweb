@@ -1585,3 +1585,13 @@ def test_revocation_cache_ttl_stays_within_the_ruled_bound():
 
     assert _TEAM_REVOCATIONS_CACHE_TTL_SECONDS <= 60
     assert _TEAM_REVOCATIONS_CACHE_TTL_SECONDS * _STALE_MULTIPLIER <= 120
+
+
+def test_id_status_evidence_stays_within_the_ruled_bound():
+    """docs/id-certificates.md R-1: a revoked ID is refused once the status that
+    a server holds is 60 seconds old. The real-stack tests of the client run with
+    shorter windows, so the product's own are held here."""
+    from awid import id_certificates, registry
+
+    assert id_certificates._STATUS_FRESH_SECONDS <= 60
+    assert registry._ID_STATUS_FRESH_SECONDS <= 60

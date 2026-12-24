@@ -40,7 +40,7 @@ func TestMailReplyContinuesAfterTheIdentityKeyRotates(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Minute)
 	defer cancel()
 	bin := buildAweb(t, ctx)
-	w := newTeamWorld(t, ctx)
+	w := newTeamWorld(t, ctx, shortEvidenceSetting)
 	bobHome, _, bob := member(t, ctx, w, "bob")
 	pat, patKey, _ := registeredMember(t, ctx, w, "pat", "agent")
 	source, err := bob.SendMessage(ctx, &awid.SendMessageRequest{ToAlias: "pat", Subject: "before", Body: "to pat's old key"})
@@ -50,11 +50,11 @@ func TestMailReplyContinuesAfterTheIdentityKeyRotates(t *testing.T) {
 	rotateIdentityKey(t, ctx, w, pat, patKey, "pat")
 	rotated := time.Now()
 	// The service verified pat's ID chain when pat connected, under the old
-	// key, and keeps that registry status fresh for 60 seconds from when it
-	// was read (_STATUS_FRESH_SECONDS, awid/src/awid/id_certificates.py:43).
+	// key, and keeps that registry status fresh for shortEvidence from when it
+	// was read (_STATUS_FRESH_SECONDS, awid/src/awid/id_certificates.py).
 	// Within that window it refuses the rotated key with subject_mismatch,
 	// for aw as for aweb, so the reply waits it out from the rotation.
-	time.Sleep(time.Until(rotated.Add(61 * time.Second)))
+	time.Sleep(time.Until(rotated.Add(shortEvidence + time.Second)))
 
 	reply := decodeSend(t, runAweb(t, ctx, bin, canonicalDir(t), "http://127.0.0.1:1", nil,
 		"--identity-home", pat.Root, "mail", "reply", source.MessageID, "--body-file", bodyFile(t, "from pat's new key"), "--json"))
