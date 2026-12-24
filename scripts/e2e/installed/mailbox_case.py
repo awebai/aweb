@@ -28,6 +28,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import dialogue  # noqa: E402
 
 D = "alice-org.test"
+ORGANISATION = "alice-org"
 H = f"https://holder.{D}"
 B = f"https://verify.{D}/mailbox"
 MAIL_FROM = f"verify@{D}"
@@ -50,9 +51,10 @@ INVITATION_KEYS = {
     "policy",
     "verifier",
     "expires_at",
+    "name",
 }
-# id_enroll.go:66-78: the pending answer (:190-191, :216-217) has every field but the registration's two, and
-# waiting_for; the registered answer has no waiting_for.
+# id_enroll.go idEnrollOutput: the pending answer has every field but the registration's two and the address,
+# and waiting_for; the registered answer has no waiting_for.
 PENDING_KEYS = {
     "status",
     "waiting_for",
@@ -75,6 +77,7 @@ ENROLLED_KEYS = {
     "request_id",
     "registration",
     "registered_at",
+    "address",
 }
 PASTE = r"Paste the invitation you were sent: "
 CHOOSE = r"Choose a passphrase for your human key (did:aw:[1-9A-HJ-NP-Za-km-z]+) \(at least \d+ characters\): "
@@ -134,15 +137,37 @@ def awid_txt(controller: str, registry: str) -> str:
     return f"awid=v1; controller={controller}; registry={registry};"
 
 
-def check_registered_person(answer, exit_code: int, person: str, key: str) -> None:
+def check_founding_asked(answer, exit_code: int, controller: str, registry: str):
+    """`aweb org prepare --holder` (orgcreate.Result): the founding waits for D's record, which names the holder's
+    key and the registry, and for the operator to name this founder."""
     need(
         exit_code == 0
         and isinstance(answer, dict)
-        and answer.get("status") == "registered"
-        and answer.get("id") == person
-        and answer.get("did_key") == key
-        and answer.get("domain") == D,
-        f"Alice's register exited {exit_code} with {answer!r}",
+        and answer.get("status") == "pending"
+        and answer.get("code") == "dns_pending"
+        and answer.get("domain") == D
+        and answer.get("holder_url") == H
+        and answer.get("dns")
+        == {"name": f"_awid.{D}", "value": awid_txt(controller, registry)}
+        and str(answer.get("founder_id", "")).startswith("did:aw:")
+        and DID_KEY.fullmatch(str(answer.get("founder_key", ""))),
+        f"Alice's org prepare exited {exit_code} with {answer!r}",
+    )
+    return answer["founder_id"], answer["founder_key"]
+
+
+def check_founded(answer, exit_code: int, person: str, key: str) -> None:
+    need(
+        exit_code == 0
+        and isinstance(answer, dict)
+        and answer.get("status") == "created"
+        and answer.get("domain") == D
+        and answer.get("name") == ORGANISATION
+        and answer.get("holder_url") == H
+        and answer.get("founder_id") == person
+        and answer.get("founder_key") == key
+        and answer.get("admin_team_id") == f"admin:{D}",
+        f"Alice's org create exited {exit_code} with {answer!r}",
     )
 
 
@@ -157,6 +182,7 @@ def check_invitation(
         answer["issuer"] == H
         and answer["domain"] == D
         and answer["recipient"] == recipient
+        and answer["name"] == recipient.partition("@")[0]
         and answer["policy"] == "verified_email"
         and answer["verifier"] == verifier,
         f"the invitation names {answer!r}",
@@ -229,7 +255,8 @@ def check_enrolled(
         and answer["fingerprint"] == fingerprint
         and DID_KEY.fullmatch(answer["did_key"])
         and answer["request_id"]
-        and answer["registered_at"],
+        and answer["registered_at"]
+        and answer["address"].startswith(f"{D}/"),
         f"enroll answered {answer!r}",
     )
     return answer["request_id"]
@@ -309,12 +336,8 @@ def check_prompts(prompts: list[str], first: bool, codes: int, wrong: int = 0) -
 
 
 class Case:
-    def __init__(self, journey, operator_image: str, check_prepared):
-        self.j, self.image, self.check_prepared = (
-            journey,
-            operator_image,
-            check_prepared,
-        )
+    def __init__(self, journey, operator_image: str):
+        self.j, self.image = journey, operator_image
         self.state = journey.state
         self.services = self.state["services"]
         need(
@@ -691,70 +714,43 @@ class Case:
     def terminal_json(self, name: str, result: dict) -> dict:
         return self.j.terminal_answer(name, result)
 
-    def alice(self) -> str:
-        """Alice: her key prepared at her terminal, her certificate issued by the holder's operator command, and
-        registered by her with her own key."""
-        passphrase = secrets.token_urlsafe(32)
+    def alice(self, controller: str) -> str:
+        """Alice founds D from her own computer, its key with the holder (docs/human-approval-architecture.md,
+        "The key holder"): she prepares, the operator names her the founder, and her create asks the holder for
+        each act of D's key. Her directory is her HOME."""
         home = self.home("alice")
-        init = self.at_terminal(
-            "alice-init",
+        there = ["sh", "-c", 'cd "$HOME" && exec "$@"', "sh", "aweb"]
+        asked = self.at_terminal(
+            "alice-prepare",
             home,
-            ["aweb", "id", "human", "init", "--domain", D, "--json"],
-            [
-                dialogue.Rule("choose", CHOOSE, passphrase, secret=True),
-                dialogue.Rule("repeat", REPEAT, passphrase, secret=True),
-            ],
+            [*there, "org", "prepare", D, "--registry", self.registry, "--holder", H, "--json"],
+            [],
+        )  # fmt: skip
+        person, key = check_founding_asked(
+            self.terminal_json("alice-prepare", asked),
+            asked["exit"],
+            controller,
+            self.registry,
         )
-        person, key = self.check_prepared(
-            self.terminal_json("alice-init", init), init["exit"], D
-        )
-        issued = self.operator(
-            "alice-issue",
+        named = self.operator(
+            "alice-found",
             "holder",
-            [
-                *self.holder_runtime(f"{B}={self.kv}"),
-                "issue-person",
-                "--person",
-                person,
-                "--identity-key",
-                key,
-            ],
-        )
-        if issued.returncode:
+            [*HOLDER, "--state", "/holder/state", "found", "--person", person, "--identity-key", key],
+        )  # fmt: skip
+        if named.returncode:
             raise Refused(
-                f"alice-issue: exited {issued.returncode}: {issued.stderr.strip()[:400]}"
+                f"alice-found: exited {named.returncode}: {named.stderr.strip()[:400]}"
             )
-        (self.j.exchange / "alice-issued.json").write_text(
-            issued.stdout, encoding="utf-8"
-        )
-        registered = self.at_terminal(
-            "alice-register",
+        founded = self.at_terminal(
+            "alice-create",
             home,
-            [
-                "aweb",
-                "id",
-                "human",
-                "register",
-                "alice-issued.json",
-                "--human",
-                person,
-                "--human-domain",
-                D,
-                "--json",
-            ],
-            [dialogue.Rule("unlock", UNLOCK, passphrase, repeat=True, secret=True)],
+            [*there, "org", "create", "--root-domain", D, ORGANISATION, "--json"],
+            [],
         )
-        check_registered_person(
-            self.terminal_json("alice-register", registered),
-            registered["exit"],
-            person,
-            key,
+        check_founded(
+            self.terminal_json("alice-create", founded), founded["exit"], person, key
         )
-        self.passphrases[person], self.homes[person], self.alice_id = (
-            passphrase,
-            home,
-            person,
-        )
+        self.homes[person], self.alice_id = home, person
         return person
 
     def invite(
@@ -770,6 +766,8 @@ class Case:
             "id",
             "invite",
             recipient,
+            "--name",
+            recipient.partition("@")[0].lower(),
             "--domain",
             D,
             "--issuer",
@@ -784,15 +782,7 @@ class Case:
             name,
             self.homes[self.alice_id],
             argv,
-            [
-                dialogue.Rule(
-                    "unlock",
-                    UNLOCK,
-                    self.passphrases[self.alice_id],
-                    repeat=True,
-                    secret=True,
-                )
-            ],
+            [],
             succeed=refusal is None,
         )
         answer = self.terminal_json(name, result)
@@ -882,12 +872,12 @@ class Case:
         return answer
 
     def operator_up(self):
-        """The operator side of D, as case m starts it: the key holder initialised, its controller TXT published
-        and D registered, the verifier and the holder served, the person role started and Alice issued. Returns
-        the verifier and holder containers."""
+        """The operator side of D, as case m starts it: the key holder initialised and its controller TXT
+        published, the verifier and the holder served, the person role started and D founded by Alice through
+        the holder. Returns the verifier and holder containers."""
         j = self.j
         # The operator: both entry points run as the state's owner; the verifier's key, the holder's namespace key
-        # published as D's controller, registered.
+        # published as D's controller.
         self.preflight()
         self.kv = self.verifier_key("verifier")
         kh = check_holder_init(
@@ -907,31 +897,10 @@ class Case:
             f"_awid.{D}",
             awid_txt(kh, self.registry),
         )
-        registered = self.operator(
-            "holder-register",
-            "holder",
-            [
-                *HOLDER,
-                "--state",
-                "/holder/state",
-                "--registry-origin",
-                self.registry,
-                "--origin",
-                H,
-                "registry",
-            ],
-            stdin=json.dumps(
-                {"operation": "namespace_register", "domain": D, "controller_did": kh}
-            ),
-        )
-        if registered.returncode:
-            raise Refused(
-                f"holder-register: exited {registered.returncode}: {registered.stderr.strip()[:400]}"
-            )
         verifier = self.serve_verifier("verifier-serve", "verifier")
         holder = self.serve_holder("holder-serve", f"{B}={self.kv}")
         j.start_person()
-        self.alice()
+        self.alice(kh)
         return verifier, holder
 
     def bob_registered(self):

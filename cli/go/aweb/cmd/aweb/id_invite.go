@@ -27,7 +27,6 @@ import (
 	"io"
 	"net/http"
 	"net/url"
-	"slices"
 	"strings"
 	"time"
 
@@ -257,17 +256,7 @@ func (r *personRequest) presentIssuingCertificate(ctx context.Context, resolver 
 	if err != nil {
 		return err
 	}
-	teamID, _ := plan.current["admin_team_id"].(string)
-	teams, _ := plan.current["teams"].([]any)
-	for _, item := range teams {
-		team, _ := item.(map[string]any)
-		operations, _ := team["operations"].([]any)
-		if slices.Contains(operations, any(issuePeople)) {
-			teamID, _ = team["team_id"].(string)
-			break
-		}
-	}
-	membership, err := readPersonMembership(r.selected, teamID)
+	membership, err := readPersonMembership(r.selected, awid.OrganisationTeamHolding(plan.current, issuePeople))
 	if err != nil {
 		return err
 	}
@@ -363,7 +352,7 @@ func (r *personRequest) signed(ctx context.Context, method string, target *url.U
 	request.Header.Set(awid.HeaderSignedPayload, base64.RawURLEncoding.EncodeToString([]byte(payload)))
 	request.Header.Set(awid.HeaderIDChain, header)
 	if r.certificate != "" {
-		request.Header.Set("X-AWID-Team-Certificate", r.certificate)
+		request.Header.Set(awid.HeaderTeamCertificate, r.certificate)
 	}
 	if len(body) > 0 {
 		request.Header.Set("Content-Type", "application/json")

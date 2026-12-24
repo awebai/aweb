@@ -20,7 +20,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/awebai/aw/aweb/awid"
 	"github.com/awebai/aw/aweb/internal/testhome"
 )
 
@@ -130,24 +129,9 @@ func newKeyHolder(t *testing.T, domain string) *keyHolder {
 	return h
 }
 
-// registerNamespace registers the holder's domain at registry with the
-// holder's controller key, through its operator registry command.
-func (h *keyHolder) registerNamespace(t *testing.T, registry string) {
-	t.Helper()
-	h.Registry = registry
-	request, err := json.Marshal(map[string]any{"operation": "namespace_register", "domain": h.Domain, "controller_did": h.DIDKey})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := h.run(t, request, h.runtime("registry")...); err != nil {
-		t.Fatal(err)
-	}
-}
-
-// provision runs one act of key-holder/tests/organisation_fixture.py on the
-// holder's state: it stands in for the offline founding, which publishes the
-// organisation record and admits its first people. It returns what the act
-// printed.
+// provision runs key-holder/tests/organisation_fixture.py on the holder's
+// state, for what the holder has no operation for: a person issued before.
+// It returns what the fixture printed.
 func (h *keyHolder) provision(t *testing.T, instruction map[string]any) string {
 	t.Helper()
 	script, err := filepath.Abs("../../../../../key-holder/tests/organisation_fixture.py")
@@ -169,26 +153,13 @@ func (h *keyHolder) provision(t *testing.T, instruction map[string]any) string {
 	return strings.TrimSpace(stdout.String())
 }
 
-// publishOrganisation publishes the domain's organisation record with these
-// teams and the operations each holds; the first is the admin team.
-func (h *keyHolder) publishOrganisation(t *testing.T, teams ...[]string) {
+// nameFounder is the operator's found: person, with identityKey, is the one
+// who founds this holder's organisation.
+func (h *keyHolder) nameFounder(t *testing.T, person, identityKey string) {
 	t.Helper()
-	names, held := []string{}, map[string][]string{}
-	for _, team := range teams {
-		names, held[team[0]] = append(names, team[0]), team[1:]
+	if _, err := h.run(t, nil, h.runtime("found", "--person", person, "--identity-key", identityKey)...); err != nil {
+		t.Fatal(err)
 	}
-	h.provision(t, map[string]any{"teams": names, "operations": held})
-}
-
-// admit signs and registers person's certificate of team, and returns its ID.
-func (h *keyHolder) admit(t *testing.T, team, person, key, alias string) string {
-	t.Helper()
-	header := h.provision(t, map[string]any{"admit": map[string]string{"team": team, "person": person, "key": key, "alias": alias}})
-	certificate, err := awid.DecodeTeamCertificateHeader(header)
-	if err != nil {
-		t.Fatalf("the admitted certificate %q: %v", header, err)
-	}
-	return certificate.CertificateID
 }
 
 // trustVerifier pins an email verifier origin and its statement key, as the
@@ -197,14 +168,12 @@ func (h *keyHolder) trustVerifier(origin, didKey string) {
 	h.verifiers = append(h.verifiers, origin+"="+didKey)
 }
 
-// issuePerson is the operator's issue-person: the holder-issued file.
+// issuePerson is the file of an issued person, which they register: the
+// certificate the holder signs for a person, signed here by the fixture, in
+// a namespace the fixture registers if it is not.
 func (h *keyHolder) issuePerson(t *testing.T, person, identityKey string) []byte {
 	t.Helper()
-	out, err := h.run(t, nil, h.runtime("issue-person", "--person", person, "--identity-key", identityKey)...)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return out
+	return []byte(h.provision(t, map[string]any{"issue": map[string]string{"person": person, "key": identityKey}}))
 }
 
 // serve starts the holder's routes at its origin and waits until the holder
@@ -265,7 +234,11 @@ func (h *keyHolder) stop(t *testing.T) {
 	}
 }
 
-// holderWorld is one holder-signed domain on the real AWID stack.
+// holderWorld is one holder's domain on the real AWID stack, its `_awid`
+// record naming the holder's key and nothing registered yet: the founding
+// has the holder register the namespace. The record names no registry (the
+// stack's is a literal address, which a record may not name), so what reads
+// a person's registry from DNS alone is not run in this world.
 type holderWorld struct {
 	Stack  realStack
 	Holder *keyHolder
@@ -277,9 +250,10 @@ func newHolderWorld(t *testing.T, ctx context.Context) *holderWorld {
 	t.Setenv("HOME", canonicalDir(t))
 	domain := freshDomain(t)
 	holder := newKeyHolder(t, domain)
-	stack := startRealStack(t, ctx, domain, holder.DIDKey, "")
-	holder.DNSPort = stack.DNSPort
-	holder.registerNamespace(t, stack.RegistryURL)
+	// The server is named localhost: a team's server record may name that
+	// in development, and no literal address.
+	stack := startRealStack(t, ctx, domain, holder.DIDKey, "", "AW_COMMAND_SERVER_HOST=localhost")
+	holder.DNSPort, holder.Registry = stack.DNSPort, stack.RegistryURL
 	return &holderWorld{Stack: stack, Holder: holder, Domain: domain}
 }
 
