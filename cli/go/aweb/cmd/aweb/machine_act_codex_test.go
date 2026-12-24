@@ -22,12 +22,12 @@ import (
 // codexWorld is what TestAnOwnersActsRunTheRealFramework gives its Codex
 // part: the real Codex, the machine's framework and the owner's acts.
 type codexWorld struct {
-	codex, node, pair, directory string
-	framework                    frameworkbundle.Framework
-	start                        func(name, soul, harness string) awid.MachineActAnswer
-	stop                         func(name string) awid.MachineActAnswer
-	is                           func(what string, answer awid.MachineActAnswer, outcome, code string)
-	seatOf                       func(name string) string
+	codex, pair, directory string
+	framework              frameworkbundle.Framework
+	start                  func(name, soul, harness string) awid.MachineActAnswer
+	stop                   func(name string) awid.MachineActAnswer
+	is                     func(what string, answer awid.MachineActAnswer, outcome, code string)
+	seatOf                 func(name string) string
 }
 
 // codexWakes starts a Codex agent on the real Codex, whose model is the
@@ -39,6 +39,10 @@ type codexWorld struct {
 func codexWakes(t *testing.T, ctx context.Context, c codexWorld) {
 	t.Helper()
 	dir := canonicalDir(t)
+	node, err := exec.LookPath("node")
+	if err != nil {
+		t.Fatal(err)
+	}
 	// The repository's stand-in model, beside this file's module.
 	_, here, _, _ := runtime.Caller(0)
 	standInModel := filepath.Join(filepath.Dir(here), "..", "..", "..", "..", "..", "framework", "test", "helpers", "stand-in-model.mjs")
@@ -60,7 +64,7 @@ func codexWakes(t *testing.T, ctx context.Context, c codexWorld) {
 	})
 	turnsFile, modelLog := filepath.Join(dir, "turns.json"), filepath.Join(dir, "model.jsonl")
 	writeFileMode(t, turnsFile, string(turns), 0o600)
-	model := exec.CommandContext(ctx, c.node, standInModel, strconv.Itoa(port), turnsFile, modelLog)
+	model := exec.CommandContext(ctx, node, standInModel, strconv.Itoa(port), turnsFile, modelLog)
 	var modelOut bytes.Buffer
 	model.Stdout, model.Stderr = &modelOut, &modelOut
 	if err := model.Start(); err != nil {

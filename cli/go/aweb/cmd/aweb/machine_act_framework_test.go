@@ -626,7 +626,7 @@ func TestAnOwnersActsRunTheRealFramework(t *testing.T) {
 	is("a stop of that pi agent", stopAgent("rev-pi2"), awid.MachineActStopped, "")
 
 	if codex := os.Getenv(machineActCodexEnv); codex != "" {
-		codexWakes(t, ctx, codexWorld{codex: codex, node: node, pair: pair, directory: w.directory, framework: framework,
+		codexWakes(t, ctx, codexWorld{codex: codex, pair: pair, directory: w.directory, framework: framework,
 			start: start, stop: stopAgent, is: is, seatOf: seatOf})
 	}
 
