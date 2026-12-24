@@ -32,8 +32,22 @@ func TestAgentStartsAThreadWithItsPerson(t *testing.T) {
 	seat := w.person.seatUnderMachine(t, ctx, machine, machineID)
 	joined(t, ctx, w.op, seat, "helper")
 	person := w.person.Person
+	asked := registryRequests{receipts: receipts}
+	before := len(asked.since(t, 0))
 	sent := runCommandLine(t, w.op.stack.TXTResolver(), seat.Root, "mail", "send", "--to-did", person.StableID,
 		"--subject", "Here", "--body", "We are here.").thread(t)
+	// The agent's own chain names the person, so one status read answers for
+	// both.
+	status := 0
+	requests := asked.since(t, before)
+	for _, request := range requests {
+		if request == statusRead {
+			status++
+		}
+	}
+	if status != 1 {
+		t.Fatalf("a send to one's person asked the registry for status %d times, want once:\n%s", status, counted(requests))
+	}
 	wantOrdinaryMailWake(t, ctx, personTerminal(w.person), w.op.teamID, sent)
 	got := message(t, w.personRun(t, &prompts, "mail", "inbox").inbox(t), sent.MessageID)
 	if got.Body != "We are here." || got.Subject != "Here" || got.ConversationID != sent.ConversationID ||
@@ -108,6 +122,23 @@ func TestAgentStartsAThreadWithItsPerson(t *testing.T) {
 	if inbox := w.personRun(t, &prompts, "mail", "inbox", "--show-all").inbox(t); len(inbox.Messages) != 1 || inbox.Messages[0].MessageID != sent.MessageID {
 		t.Fatalf("a refused send changed the stored mail: %+v", inbox)
 	}
+
+	// The person is still the agent's own, but the team's certificate holds
+	// another key than their current one.
+	if err := team.registry.RevokeCertificate(ctx, w.op.pin(t), team.domain, team.team, w.certificateID, team.teamKey); err != nil {
+		t.Fatal(err)
+	}
+	stale, err := awid.SignTeamCertificate(team.teamKey, awid.TeamCertificateFields{
+		Team: team.teamID, Alias: "person", MemberDIDAW: person.StableID,
+		MemberDIDKey: didOf(newKey(t)), IdentityScope: awid.IdentityModeGlobal,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := team.registry.RegisterCertificate(ctx, w.op.pin(t), team.domain, team.team, stale, team.teamKey); err != nil {
+		t.Fatal(err)
+	}
+	refuses(person.StableID, "recipient_key_changed")
 }
 
 func TestMailSendToAnAddressedTeammateByStableID(t *testing.T) {

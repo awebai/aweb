@@ -353,7 +353,7 @@ func (s *personEvents) retry(err error) bool {
 	if errors.As(err, &service) {
 		return !isFatalStreamOpenError(err)
 	}
-	return fetchUnavailable(err)
+	return registryUnavailable(err)
 }
 
 // defaultHealthyStreamDuration is how long a stream must last to count as
