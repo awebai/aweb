@@ -2814,7 +2814,7 @@ async def test_create_chat_session_external_address_without_delivery_origin_fail
             headers={"Content-Type": "application/json"},
         )
         assert response.status_code == 424, response.text
-        assert "no federated delivery origin" in response.json()["detail"]
+        assert response.json()["reason"] == "recipient_route_missing"
         assert (
             await env.db.fetch_value("SELECT count(*) FROM {{tables.chat_sessions}}")
             == 0
@@ -2867,7 +2867,7 @@ async def test_create_chat_session_hosted_handle_without_delivery_origin_fails_c
             reads.count(("GET", "/v1/namespaces/jane.aweb.ai/addresses/c3po")) == 1
         ), reads
         assert response.status_code == 424, response.text
-        assert "no federated delivery origin" in response.json()["detail"]
+        assert response.json()["reason"] == "recipient_route_missing"
         assert (
             await env.db.fetch_value("SELECT count(*) FROM {{tables.chat_sessions}}")
             == 0

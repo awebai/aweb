@@ -29,6 +29,7 @@ from aweb.team_auth_deps import recheck_request_standing
 
 import asyncpg.exceptions
 from awid.federation_errors import FederationAuthorityError
+from aweb.federation.lookup_policy import RECIPIENT_ROUTE_MISSING
 from aweb.messaging.refusals import (
     encrypted_message_refusal,
     DeliveryRefusalCode,
@@ -956,10 +957,7 @@ async def _resolve_remote_chat_route(
     resolved_origin = resolved_recipient_delivery_origin(resolution)
     delivery_origin = resolved_origin or _target_delivery_origin(recipient)
     if not delivery_origin:
-        raise DeliveryRefusal(
-            status_code=HTTPStatus.FAILED_DEPENDENCY,
-            detail="Recipient address has no federated delivery origin",
-        )
+        raise FederationAuthorityError(RECIPIENT_ROUTE_MISSING.reason)
     local = await local_recipient_for_own_route(
         db,
         {
@@ -2019,10 +2017,7 @@ async def _send_to_remote_named_chat(
             detail="Federated chat currently requires exactly one remote address recipient",
         )
     if not _target_delivery_origin(external_targets[0]):
-        raise DeliveryRefusal(
-            status_code=HTTPStatus.FAILED_DEPENDENCY,
-            detail="Recipient address has no federated delivery origin",
-        )
+        raise FederationAuthorityError(RECIPIENT_ROUTE_MISSING.reason)
     if requested_session_id is None:
         raise DeliveryRefusal(
             status_code=HTTPStatus.UNPROCESSABLE_ENTITY,
