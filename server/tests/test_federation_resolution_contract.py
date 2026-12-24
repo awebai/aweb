@@ -366,8 +366,20 @@ async def test_a_sender_that_waited_for_the_evidence_publishes_no_refused_route(
         await authority.resolve_recipient("foreign.test/bob", source_ip="203.0.113.6")
         discovery = "discovery:foreign.test/bob"
         known = await authority.work.get_result(discovery)
-        await env.db.execute(
-            "DELETE FROM {{tables.federation_authority_results}} WHERE scope_key=$1",
+        # The discovery's result ends before the evidence's.
+        lease = await authority.work.acquire_lease(
+            discovery, owner_id=uuid4(), ttl_seconds=10
+        )
+        await authority.work.publish_result(
+            lease,
+            status=AuthorityResultState.VERIFIED,
+            evidence=known.evidence,
+            ttl_seconds=1,
+        )
+        await authority.work.release_lease(lease)
+        await env.db.fetch_value(
+            "SELECT pg_sleep(GREATEST(0, EXTRACT(EPOCH FROM expires_at - clock_timestamp()))) "
+            "FROM {{tables.federation_authority_results}} WHERE scope_key=$1",
             discovery,
         )
         evidence = await env.db.fetch_value(
