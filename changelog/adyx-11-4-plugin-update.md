@@ -1,1 +1,0 @@
-- `aweb plugin update <app> [--grant-scope S]` refetches an installed app's manifest and confirms it on the team's installation, as `aw plugin update` does (aweb-adyx.11.4).

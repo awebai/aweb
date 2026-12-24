@@ -5,6 +5,8 @@ New entries go in files of their own under `changelog/`; see
 
 ## Unreleased
 
+- `aweb plugin remove <app>` withdraws this home's approval of an app and keeps the team's installation, and `aweb plugin uninstall <app-id> [--expected-generation N]` removes the team's installation, as `aw plugin remove` and `aw plugin uninstall` do (aweb-adyx.11.4).
+- `aweb plugin update <app> [--grant-scope S]` refetches an installed app's manifest and confirms it on the team's installation, as `aw plugin update` does (aweb-adyx.11.4).
 - Mail to an address no registry holds now says "No one has the address X (asked: R). A person has no address outside the teams that admit them: to write to them, be in a team with them (aweb team invite). Nothing was sent", instead of "no registry holds address ... recipient_identity_not_found".
 - Automations: an automation that `aweb-org.yaml` declares under a team now
   runs. A soul's automation runs on a schedule, in the machine's own time zone,
@@ -2161,6 +2163,29 @@ New entries go in files of their own under `changelog/`; see
 
 
 ## Release preparations
+
+### Release preparation: aweb 0.1.9
+
+Client changes are since `aweb-v0.1.8`. No server change: the uninstall
+and installation routes these commands use were already in the server at
+hosted's pins.
+
+- `aweb plugin remove <app>` withdraws this home's approval of an app. The
+  team's installation and the installed manifest stay. Approving it again
+  is `aweb plugin install`.
+- `aweb plugin uninstall <app-id> [--expected-generation N]` removes the
+  selected team's installation of an app, at the installation's current
+  generation unless the flag names one. The server decides who may: a
+  member who is not an install admin is refused `admin_required`. This
+  home's approval and manifest stay.
+- `aweb plugin update <app> [--grant-scope S]` refetches an installed app's
+  manifest from where it was installed and confirms it on the same team
+  installation. It needs this home's approval of that installation, checked
+  before anything is fetched (`app_not_approved`). It refuses a manifest
+  with another app id or origin, and an installation that was uninstalled
+  or replaced (`app_installation_changed`).
+- A grant seat is refused all three with `app_management_denied`, as for
+  install.
 
 ### Release preparation: aweb 0.1.8
 
