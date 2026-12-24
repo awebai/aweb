@@ -1676,10 +1676,6 @@ its own beside the record, which it skips because they are not `.json`:
 - `admissions/hosted/<binding_id>.refused`, one code and a newline: the
   service's refusal, as below.
 
-A record that a build between 0.1.8 and 0.1.9 wrote with these in it is still
-read. The next accept, or the next step that checks the seat's admission,
-rewrites it.
-
 Each invocation makes at most one accept POST, with no transparent retry or
 fallback. Explicit invocation with the same F sends the retained original
 bytes to select/read the same service slot. It never rebuilds or mints. Once

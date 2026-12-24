@@ -661,6 +661,9 @@ export class SenderTrustManager {
       || (protectedTeam && member.team_id && protectedTeam !== member.team_id)
       || (addressNamespace && member.team_id && !referenceMatches(member.team_id))
       || (addressed && member.member_alias && member.member_alias !== addressName)
+      // The signed name must name the mail's own team too: a server that
+      // holds no row for the sender names none.
+      || (addressNamespace && protectedTeam && !referenceMatches(protectedTeam))
       || (context.projectedSenderDID && context.projectedSenderDID !== context.fromDID)) {
       result.status = "identity_mismatch";
       return result;

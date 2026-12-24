@@ -103,25 +103,36 @@ describe("cross-team received local sender", () => {
     ["failed-signature", "failed"], ["wrong-recipient", "identity_mismatch"],
     ["plaintext-label", "verified"], ["qualified-team-label", "verified"],
     ["row-address", "verified"], ["unconfirmed-address", "verification_stale"], ["another-member", "identity_mismatch"],
+    // No row for the sender: the server names no team, and nothing is
+    // contradicted but what the mail itself contradicts.
+    ["no-row", "verification_stale"], ["no-row-plaintext-label", "verification_stale"],
+    ["no-row-wrong-label", "identity_mismatch"],
+    // A row whose standing cannot be read keeps its team, which still
+    // contradicts a mail that names another.
+    ["unknown-in-a-third-team", "identity_mismatch"], ["unknown-in-a-third-team-plaintext-label", "identity_mismatch"],
+    ["unknown-in-the-readers-team", "identity_mismatch"], ["unknown-global-projection", "identity_mismatch"],
+    ["unknown-wrong-projected-key", "identity_mismatch"],
   ];
   test.each(cases)("%s => %s", async (variant, expected, standing) => {
     const env = setup();
     const member: SenderMembership | undefined = variant === "missing" ? undefined : {
-      team_id: variant === "empty-team" ? "" : variant === "wrong-team" ? "another:another.test" : "outbound:sender.test",
-      state: standing ?? (variant === "unknown" ? "unknown" : "active"),
-      member_did_aw: variant === "global-projection" ? stableID : "",
+      team_id: variant === "empty-team" || variant.startsWith("no-row") ? ""
+        : variant === "wrong-team" || variant.includes("third-team") ? "another:another.test"
+          : variant === "unknown-in-the-readers-team" ? team : "outbound:sender.test",
+      state: standing ?? (variant.startsWith("unknown") || variant.startsWith("no-row") ? "unknown" : "active"),
+      member_did_aw: variant.endsWith("global-projection") ? stableID : "",
       ...(variant.endsWith("-label") ? { member_alias: "alice" } : variant === "another-member" ? { member_alias: "bob" } : {}),
     };
-    const raw = ["plaintext-label", "row-address", "unconfirmed-address", "another-member"].includes(variant) ? "sender.test/alice"
+    const raw = variant.endsWith("plaintext-label") || ["row-address", "unconfirmed-address", "another-member"].includes(variant) ? "sender.test/alice"
       : variant === "qualified-team-label" ? "outbound:sender.test/alice" : "alice";
     const status = variant === "failed-signature" ? "failed" : "verified";
     const recipient = variant === "wrong-recipient" ? rotatedKey : initialKey;
     const prepared = await env.trust.resolveTrustMetadata(status, raw, undefined, recipient, undefined, {
       pinStore: env.store, fromDID: initialKey,
-      projectedSenderDID: variant === "wrong-projected-key" ? rotatedKey : variant === "missing-projected-key" ? undefined : initialKey,
+      projectedSenderDID: variant.endsWith("wrong-projected-key") ? rotatedKey : variant === "missing-projected-key" ? undefined : initialKey,
       projectedSenderAddress: variant === "row-address" ? raw : undefined,
-      verificationAddress: variant === "wrong-label" ? "wrong.test/alice" : raw,
-      senderTeamID: variant.includes("label") && variant !== "wrong-label" ? "" : "outbound:sender.test",
+      verificationAddress: variant.endsWith("wrong-label") ? "wrong.test/alice" : raw,
+      senderTeamID: variant.includes("label") && !variant.endsWith("wrong-label") ? "" : "outbound:sender.test",
       senderMembership: member,
     });
     const got = await env.trust.normalizeResolvedTrust(env.store, status, raw, initialKey, undefined, recipient, undefined,
@@ -130,6 +141,36 @@ describe("cross-team received local sender", () => {
     expect(env.client.get).not.toHaveBeenCalled();
     expect(env.requests).toEqual([]);
     expect(env.store.pins.size).toBe(0); expect(env.store.addresses.size).toBe(0);
+  });
+});
+
+
+// A sender for whom the server holds no row, and who signs a name of the
+// reader's own team: the projection says nothing (its team is empty), so the
+// live roster decides, as in Go (TestAStrangerUnderANameOfTheReadersTeamIsReadAgainstTheRoster).
+describe("a stranger under a name of the reader's own team", () => {
+  test.each([
+    ["no such member", 404, { detail: { code: "member_not_found" } }, "identity_mismatch"],
+    ["a member with another key", 200, { team_id: team, standing: "active", alias: "carol", did_key: rotatedKey, identity_scope: "local" }, "identity_mismatch"],
+    ["the roster cannot be read", 500, { detail: "unavailable" }, "verification_stale"],
+  ])("%s", async (_name, status, body, expected) => {
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    const reads: string[] = [];
+    vi.stubGlobal("fetch", vi.fn(async (input: unknown) => { reads.push(new URL(String(input)).pathname); return Response.json(body, { status }); }));
+    try {
+      const { registry, store } = setup();
+      const client = new APIClient("https://aweb.test", { did: initialKey, stableID: "", signingKey: new Uint8Array(32).fill(7), teamID: team, teamCertificateHeader: "certificate" });
+      const trust = new SenderTrustManager(client, registry, team, initialKey);
+      const prepared = await trust.resolveTrustMetadata("verified", "carol", undefined, initialKey, undefined, {
+        pinStore: store, fromDID: initialKey, projectedSenderDID: initialKey, verificationAddress: "carol", senderTeamID: team,
+        senderMembership: { team_id: "", state: "unknown" } });
+      const got = await trust.normalizeResolvedTrust(store, "verified", "carol", initialKey, undefined, initialKey, undefined, undefined, undefined, "carol", prepared);
+      expect(got.status).toBe(expected);
+      expect(reads).toEqual(["/v1/agents/by-alias/carol"]);
+      expect(store.pins.size).toBe(0);
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 });
 
