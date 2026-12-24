@@ -1014,11 +1014,18 @@ nothing that needs a person's own confirmation.
 
 `aweb mail show --conversation-id ID` shows the oldest `--limit` mails (200
 by default, at most 500), as `aw` does. `--newest N` shows the newest N of
-the whole conversation instead, still oldest first, with `has_more: true`
-when older mails exist. The client reuses the complete conversation read
-that computes thread state, following the service's opaque cursors in
-pages of up to 500. Pass a positive `N`. `--newest` cannot be used with
-`--limit` or `--message-id`.
+the whole conversation instead, still oldest first. `--before MESSAGE_ID`
+with it shows the N mails before that mail, to read on from the oldest one
+shown; a `MESSAGE_ID` that is no mail of the conversation is refused. The
+client reuses the complete conversation read that computes thread state,
+following the service's opaque cursors in pages of up to 500. Pass a
+positive `N`. `--newest` cannot be used with `--limit` or `--message-id`,
+and `--before` needs `--newest`.
+
+No thread read ends without saying whether mail was left out: every answer
+has `has_more`, from the service for `--limit` and from the whole read for
+`--newest`, and the note the client prints follows it. A window that the
+thread exactly fills has `has_more: false` and no note.
 
 `aweb mail show --conversation-id ID --json` answers the thread's state as
 `thread`, whatever part of its mail it shows. `resolved_by` names the mail
@@ -1397,7 +1404,7 @@ is retained as the message target so ordinary readers still verify its bytes.
 Historical message DIDs, signatures and envelopes stay unchanged. The recorded
 thread-local predecessor mapping preserves read attribution. Hosted custodial
 readers can display old encrypted messages using retained predecessor decryption
-keys; this is server-readable custody, not end-to-end encryption. New mail to a
+keys; this is server-readable custody, not end-to-end encryption. New encrypted mail to a
 custodial human is encrypted to the successor's current key as
 [Mail with a person](e2e-messaging-contract.md#mail-with-a-person) describes;
 nothing new is encrypted to the predecessor key.
@@ -1441,6 +1448,15 @@ no mail: a hint carries no content. The stream ends with
 `team_membership_not_current` once the removal is seen, and with
 `verification_unavailable` when there is no evidence left to decide on; a
 client reopens after its last cursor on the second, and stops on the first.
+
+A session grant of a verified person that has `mail.read` opens the same
+stream ([a grant held by a service](identity.md#a-grant-held-by-a-service)).
+It carries no certificate and no standing statement: the grant's own validity
+admits it, in either mode, and is checked again at readiness, for each hint
+and at each heartbeat. The stream ends with the grant's own word, such as
+`grant_revoked` or `grant_expired`, and a change of the cutover mode does not
+end it. A grant of an agent, and a grant without
+`mail.read`, are refused.
 
 A `mail_change` frame carries the message and conversation IDs, its
 recipient key and sequence, and a cursor. The cursor authorizes no read.
@@ -1704,8 +1720,9 @@ signed-in browser or app, so one reader works whether the program runs
   A service that holds only a grant answers `answer`, `resolve` and `reopen`
   as it answers `send`: `not_sent` with reason `send_needs_own_client`, since
   each sends a mail. It takes `read`: under a grant, marking a mail read
-  (`POST /v1/messages/{id}/ack`) needs `mail.read`, as marking a chat read
-  needs only `chat.read`; every other write on mail still needs `mail.send`.
+  (`POST /v1/messages/{id}/ack`) is admitted with `mail.read` or `mail.send`,
+  so a grant that only reads can do it; every other write on mail still needs
+  `mail.send`.
 - **A person's resolve is not checked for open matter,** by the service as by
   the client ("A resolve while its matter is open"): it resolves, and over a
   question open to that person it drops the question. Showing the person what
@@ -1918,7 +1935,14 @@ stable reason/status table and safe support interpretation.
 
 New CLI mail and chat sends are server-readable plaintext by default. Mail
 replies preserve the source message's encryption by default; `--plaintext` and
-`--e2ee` explicitly select the reply mode. A flagless chat continuation inherits
+`--e2ee` explicitly select the reply mode. A flagless mail reply into an
+encrypted thread encrypts under the `--encrypt` rule of
+[Mail with a person](e2e-messaging-contract.md#mail-with-a-person): a
+person's `hosted_custodial` key is accepted and named, and a recipient with
+no key, or a custodial recipient that is not a person, sends nothing. It is
+never sent in plaintext unless the sender passes `--plaintext`. `--e2ee` on
+the reply still refuses every custodial recipient. `--encrypt` with `--e2ee`
+or `--plaintext` is refused. A flagless chat continuation inherits
 the session's encryption. When the sole peer's verified key assertion declares
 hosted custody, the flagless continuation is signed and server-readable.
 An explicit `--e2ee` request requires valid end-to-end encryption capability

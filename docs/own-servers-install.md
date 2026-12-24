@@ -236,10 +236,11 @@ aweb id human register issued.json --human YOUR-ID --human-domain people.acme.co
 
 ### Invite someone
 
-On your own computer, with their mail address and your ID:
+On your own computer, with their mail address, the name of their address
+under `people.acme.com` in lower case, and your ID:
 
 ```sh
-aweb id invite bob@example.com --domain people.acme.com --issuer https://holder.acme.com --human YOUR-ID --human-domain people.acme.com
+aweb id invite bob@example.com --name bob --domain people.acme.com --issuer https://holder.acme.com --human YOUR-ID --human-domain people.acme.com
 ```
 
 Send Bob the invitation it prints, privately. Bob follows
@@ -251,7 +252,7 @@ aweb id enroll
 
 He pastes the invitation, chooses a passphrase, and types the code the mail
 check sends to his address. It ends with `Registered your ID did:aw:... under
-people.acme.com`. He sends you that ID in this form, his ID in place of
+people.acme.com` and his address, `people.acme.com/bob`. He sends you that ID in this form, his ID in place of
 `HIS-ID`:
 
 ```
