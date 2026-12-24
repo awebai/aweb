@@ -59,3 +59,6 @@ packages/pi-extension/skills/
 /agents/instances/release-review/
 /agents/instances/release-spec/
 /agents/instances/pgdbm-dev/
+
+# A `go build ./cmd/aweb` in the module leaves this binary beside the sources.
+/cli/go/aweb/aweb
