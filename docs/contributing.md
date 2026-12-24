@@ -22,6 +22,11 @@ maintainer or an external contributor. A change must receive maintainer review
 and pass the relevant automated and manual checks before merge. Review may ask
 for tests, documentation, compatibility evidence, or a smaller scope.
 
+The client's `olderclient` test package lists, in `accepts.go`, what the
+released clients accept in the files they share with this one. A change to
+that list says in its review request which client is the oldest still
+supported, and why the entry may be added or removed.
+
 ## License
 
 This repository is licensed under the [MIT License](../LICENSE). By submitting a
