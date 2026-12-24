@@ -118,7 +118,7 @@ func atHolder(cmd *cobra.Command, o orgcreate.Options) (orgcreate.Options, error
 	given, _ := cmd.Flags().GetString("holder")
 	origin, err := awid.CanonicalServerOrigin(strings.TrimSpace(given))
 	if err != nil {
-		return o, usage("--holder %q is not an address: %v", given, err)
+		return o, usage("the server that keeps your organization's key: %q is not an address: %v", given, err)
 	}
 	return orgcreate.AtHolder(cmd.Context(), o, origin)
 }
