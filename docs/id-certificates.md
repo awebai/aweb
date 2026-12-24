@@ -579,7 +579,9 @@ Every REGISTERED child, agent or human, uses the issuer key valid at its
 witnessed registration. Its historic signature survives an ordinary parent
 key rotation. Signature-key selection and cascade validity are separate:
 an agent still needs a CURRENTLY valid parent; a human uses parent validity
-at registration subject to effective_from. Existing DID continuity logs
+at registration subject to effective_from. A revoked ID does not rotate its key:
+`PUT /v1/did/{did_aw}` refuses with 409 `identity_revoked`, checked under the row
+lock that serializes a rotation with a revocation. Existing DID continuity logs
 authenticate identity key history; AWID additionally keeps
 witnessed namespace-controller epochs instead of overwriting the only evidence
 of an old root key. No pre-upgrade namespace history is guessed. A local
@@ -1701,7 +1703,8 @@ so AWID chooses its post-lock serialization time. Non-root signers always send
 null. The command uses the target's current head for `expected_head`, including
 on repeats, and preserves §3's idempotence and root-only earlier-cutoff rules.
 A human signature retains the existing keychain and terminal-passphrase rules.
-This revokes ID-tree authority, not team membership, addresses or DID key history.
+This revokes ID-tree authority and closes the ID's key history to further
+rotation; team membership and addresses are not changed by it.
 
 Adoption is explicit and prospective. Retain existing global ID, key, address,
 mailbox and ordinary member certificates when their bindings do not change.

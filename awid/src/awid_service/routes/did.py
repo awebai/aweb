@@ -857,6 +857,25 @@ async def update_mapping(request: Request, did_aw: str, req: DidUpdateRequest) -
             if req.prev_entry_hash != last["entry_hash"]:
                 raise HTTPException(status_code=409, detail="prev_entry_hash mismatch")
 
+            # A revocation holds this mapping row while it writes, so what is
+            # read here is what it left.
+            revoked = await tx.fetch_value(
+                """
+                SELECT revoked_at IS NOT NULL FROM {{tables.id_identities}}
+                WHERE id = $1
+                """,
+                did_aw,
+            )
+            if revoked:
+                raise HTTPException(
+                    status_code=409,
+                    detail={
+                        "code": "identity_revoked",
+                        "message": "This ID was revoked: its key history is closed. "
+                        "A replacement is a new ID.",
+                    },
+                )
+
             await charge(did_aw)
 
             rotated_at = serialization_time(

@@ -49,10 +49,11 @@ def _with_an_offset() -> str:
         {"timestamp": _microseconds},
         {"timestamp": lambda: f" {_seconds()} "},
         {"timestamp": lambda: _seconds().removesuffix("Z")},
+        {"timestamp": lambda: f"{_seconds()[:11]}24:00:00Z"},
         {"encode_proof": _padded},
         {"encode_proof": _url_safe},
     ],
-    ids=["microseconds", "whitespace", "no-zone", "padded", "url-safe"],
+    ids=["microseconds", "whitespace", "no-zone", "hour-24", "padded", "url-safe"],
 )
 @pytest.mark.asyncio
 async def test_a_registration_outside_the_log_grammar_stores_nothing(client, options):
