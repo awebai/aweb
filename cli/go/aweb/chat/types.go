@@ -60,8 +60,6 @@ const (
 	SendReplied = "replied"
 	// SendSenderLeft: the target replied and left the conversation.
 	SendSenderLeft = "sender_left"
-	// SendPending: an unread message is waiting in the conversation.
-	SendPending = "pending"
 	// SendTargetsLeft: the target had already left, so nothing waited.
 	SendTargetsLeft = "targets_left"
 	// SendTimeout: the wait ended with no reply.

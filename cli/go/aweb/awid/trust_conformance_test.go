@@ -354,7 +354,7 @@ func TestSenderLabelConformanceVectors(t *testing.T) {
 					_ = json.NewEncoder(w).Encode(map[string]any{"alias": vector.RowAlias, "did_key": vector.Roster.DIDKey, "identity_scope": "local", "team_id": file.SelectedTeam, "standing": "active"})
 				case "absent":
 					w.WriteHeader(http.StatusNotFound)
-					_, _ = w.Write([]byte(`{"detail":"No such member"}`))
+					_, _ = w.Write([]byte(`{"detail":{"code":"member_not_found"}}`))
 				case "unreadable":
 					w.WriteHeader(http.StatusInternalServerError)
 				default:

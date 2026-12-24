@@ -1734,56 +1734,6 @@ func ExtendWaitWithStatus(ctx context.Context, client *awid.Client, targetAlias 
 	}, nil
 }
 
-// ShowPending shows the pending conversation with a specific agent.
-func ShowPending(ctx context.Context, client *awid.Client, targetAlias string) (*SendResult, error) {
-	return ShowPendingConfirmed(ctx, client, targetAlias, "")
-}
-
-// ShowPendingConfirmed is ShowPending for the session selected by
-// confirmedDID, the DID the caller confirmed for targetAlias, when one is
-// given (lookupSession).
-func ShowPendingConfirmed(ctx context.Context, client *awid.Client, targetAlias string, confirmedDID string) (*SendResult, error) {
-	sessionID, _, err := lookupSession(ctx, client, targetAlias, confirmedDID, waitingSessionFirst)
-	if err != nil {
-		return nil, err
-	}
-
-	pendingResp, _, err := pendingPages(ctx, client, awid.ChatPendingParams{})
-	if err != nil {
-		return nil, err
-	}
-
-	for _, p := range pendingResp.Pending {
-		if p.SessionID != sessionID {
-			continue
-		}
-		fromAddress, fromStableID, fromDID := pendingSender(p)
-		if fromStableID == "" && strings.HasPrefix(fromDID, "did:aw:") {
-			fromStableID, fromDID = fromDID, ""
-		}
-		return &SendResult{
-			SessionID:     p.SessionID,
-			Status:        SendPending,
-			TargetAgent:   targetAlias,
-			Reply:         p.LastMessage,
-			SenderWaiting: p.SenderWaiting,
-			Events: []Event{
-				{
-					Type:         "message",
-					FromAgent:    p.LastFrom,
-					FromAddress:  fromAddress,
-					FromStableID: fromStableID,
-					FromDID:      fromDID,
-					Body:         p.LastMessage,
-					Timestamp:    p.LastActivity,
-				},
-			},
-		}, nil
-	}
-
-	return nil, fmt.Errorf("no pending conversation with %s", targetAlias)
-}
-
 func normalizedChatEventNames(ev Event, participants []awid.ChatParticipant) []string {
 	names := []string{}
 	appendUnique := func(value string) {
