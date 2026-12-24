@@ -237,7 +237,9 @@ if (argv[0] !== "--identity-home") { console.error("no identity home"); process.
 if (args[0] === "channel") {
   if (process.env.AWEB_CHANNEL_CHAT_READ !== "manual" || process.env.AWEB_CHANNEL_MAIL_EVENTS !== "1") process.exit(65);
   setTimeout(() => process.stdout.write(readFileSync(dir + "/awakenings.jsonl", "utf8")), Number(readFileSync(dir + "/awakenings-after", "utf8") || 0));
-  if (existsSync(dir + "/later.jsonl")) setTimeout(() => process.stdout.write(readFileSync(dir + "/later.jsonl", "utf8")), Number(readFileSync(dir + "/later-after", "utf8") || 0));
+  const later = () => process.stdout.write(readFileSync(dir + "/later.jsonl", "utf8"));
+  if (existsSync(dir + "/later-when")) { const look = setInterval(() => { if (existsSync(dir + "/later-now")) { clearInterval(look); later(); } }, 10); }
+  else if (existsSync(dir + "/later.jsonl")) setTimeout(later, Number(readFileSync(dir + "/later-after", "utf8") || 0));
   process.on("SIGTERM", () => process.exit(0));
   setInterval(() => {}, 1000);
 } else if (args[0] === "who") {
@@ -360,17 +362,18 @@ const replies = (r) => r.client.filter((c) => c.args[1] === "reply").map((c) => 
 // same agent do; its records are cleared, its home is kept. `stopAfterMs`: the bridge is told to
 // stop (SIGTERM) after that time, as `aweb stop` and a refresh do. `own`: a turn of Claude's own
 // at its start (the stand-in's own.json). `awakeningsAfterMs`: the channel hands the awakenings
-// over after that time, and `later` after `laterAfterMs`. `shows`: the answers of the client's
-// `mail show`, in order. `workingEveryMs`: how often a turn says again that it works.
+// over after that time, and `later` after `laterAfterMs`, or with `laterWhen` as soon as the
+// bridge's terminal shows it. `shows`: the answers of the client's `mail show`, in order.
+// `workingEveryMs`: how often a turn says again that it works.
 // `clientTimeoutMs`: how long a run of the client may take. `again`: what the client says otherwise of
 // a message that it reads again (the stand-in's again.json). `killWhen`: the bridge runs as a
 // program of its own, and is killed (SIGKILL) as soon as the home and the stand-ins' records say so
 // (`{ dir, home }`), as a machine that ends or the kernel's OOM killer does.
-async function bridge(t, { turns, awakenings = [], prompt = "", files = [], typed = "", env: more = {}, receivedWaitMs = undefined, dir: earlier = null, stopAfterMs = 0, ackRetryMs = undefined, askRetryMs = undefined, own = null, awakeningsAfterMs = 0, later = [], laterAfterMs = 0, shows = null, workingEveryMs = undefined, clientTimeoutMs = undefined, again = null, killWhen = null, launchArgs = ["--model", "opus"] }) {
+async function bridge(t, { turns, awakenings = [], prompt = "", files = [], typed = "", env: more = {}, receivedWaitMs = undefined, dir: earlier = null, stopAfterMs = 0, ackRetryMs = undefined, askRetryMs = undefined, own = null, awakeningsAfterMs = 0, later = [], laterAfterMs = 0, laterWhen = null, shows = null, workingEveryMs = undefined, clientTimeoutMs = undefined, again = null, killWhen = null, launchArgs = ["--model", "opus"] }) {
   const dir = earlier ?? realpathSync(mkdtempSync(join(tmpdir(), "stream-bridge-")));
   if (!earlier) t.after(() => rmSync(dir, { recursive: true, force: true }));
   const home = join(dir, "home"), bin = join(dir, "bin");
-  for (const name of ["claude-args.jsonl", "claude-turns.jsonl", "client.jsonl", "drafts.jsonl", "draft-args.jsonl", "own.json", "claude-order.jsonl", "shows.json", "shows-used", "later.jsonl", "stored.jsonl", "claude-bridge-send", "hooks.jsonl", "reads.jsonl", "again.json"]) rmSync(join(dir, name), { force: true });
+  for (const name of ["claude-args.jsonl", "claude-turns.jsonl", "client.jsonl", "drafts.jsonl", "draft-args.jsonl", "own.json", "claude-order.jsonl", "shows.json", "shows-used", "later.jsonl", "later-when", "later-now", "stored.jsonl", "claude-bridge-send", "hooks.jsonl", "reads.jsonl", "again.json"]) rmSync(join(dir, name), { force: true });
   mkdirSync(home, { recursive: true }); mkdirSync(bin, { recursive: true });
   for (const [name, source] of [["claude", CLAUDE], ["aweb", CLIENT]]) { writeFileSync(join(bin, name), source); chmodSync(join(bin, name), 0o755); }
   writeFileSync(join(dir, "turns.json"), JSON.stringify(turns));
@@ -384,10 +387,12 @@ async function bridge(t, { turns, awakenings = [], prompt = "", files = [], type
   if (shows) writeFileSync(join(dir, "shows.json"), JSON.stringify(shows));
   if (later.length) writeFileSync(join(dir, "later.jsonl"), later.map((a) => `${JSON.stringify(a)}\n`).join(""));
   writeFileSync(join(dir, "later-after"), String(laterAfterMs));
+  if (laterWhen) writeFileSync(join(dir, "later-when"), "");
   const stdin = new PassThrough(), stdout = new PassThrough(), stderr = new PassThrough();
   let shown = "";
-  stdout.on("data", (chunk) => { shown += chunk; });
-  stderr.on("data", (chunk) => { shown += chunk; });
+  const onShown = (chunk) => { shown += chunk; if (laterWhen?.test(shown)) writeFileSync(join(dir, "later-now"), ""); };
+  stdout.on("data", onShown);
+  stderr.on("data", onShown);
   if (typed) stdin.write(typed);
   const env = { PATH: bin, STAND_IN_DIR: dir, AWEB_STANDING_CLIENT: join(bin, "aweb"), AWEB_STANDING_IDENTITY_HOME: join(home, ".aweb-standing-seat"), ...more };
   const argv = [...launchArgs, "--", ...(prompt ? [prompt] : [])];
@@ -1822,8 +1827,8 @@ test("the extra turn is dropped when a turn on the same thread starts before it"
   // the person's second mail in the thread comes, and goes first: that turn has its own gate.
   const r = await bridge(t, {
     awakenings: [mail({ ...FROM_PERSON, message_id: FIRST }, "Can you fix the count?"), mail({ message_id: nth(1), verified: "true", responsibility: said(PERSON, "agent") }, "An agent's note.")],
-    later: [mail({ ...FROM_PERSON, message_id: SECOND }, "And the title?")], laterAfterMs: 500,
-    turns: [[START, text(0, "Fixed.")], [START, { wait: 1000 }, text(0, "[no reply]")], [START, text(0, "Done too.")]],
+    later: [mail({ ...FROM_PERSON, message_id: SECOND }, "And the title?")], laterWhen: /Claude is asked one time/,
+    turns: [[START, text(0, "Fixed.")], [START, { waitsFor: SECOND }, text(0, "[no reply]")], [START, text(0, "Done too.")]],
     shows: [OPEN, RESOLVED],
   });
   assert.equal(r.status, 0, r.shown);

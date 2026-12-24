@@ -4,6 +4,7 @@
 // echoes each message it takes, with its uuid, where it is asked to (`--replay-user-messages`).
 // It answers each message with the next scripted turn (lines of its stream, whole lines of its
 // own, and waits); it ends after the last. It records its arguments and each message it read.
+// `{ waitsFor: <message ID> }` is a turn that runs until that message waits in the bridge.
 // `own.json`: a turn of Claude's own, at its start, as when a background task ends; its `init`
 // comes after `initAfter` ms, as a line that the bridge has not read yet. In such a turn,
 // `{ absorb: true }` is where Claude takes a message that came meanwhile, in the middle of the
@@ -11,7 +12,7 @@
 // event, as Claude does after a call, and records what it adds to the context (hooks.jsonl). With the file
 // `linger-on-term`, a SIGTERM lets the turn that runs end before Claude does.
 export const CLAUDE = `#!${process.execPath}
-const { appendFileSync, existsSync, readFileSync } = require("node:fs");
+const { appendFileSync, existsSync, readdirSync, readFileSync } = require("node:fs");
 const dir = process.env.STAND_IN_DIR;
 if (process.argv.includes("--help")) { console.log(existsSync(dir + "/no-echo") ? "Usage: claude [options]" : "Usage: claude [options]\\n  --replay-user-messages  Re-emit user messages"); process.exit(0); }
 if (!process.argv.includes("-p")) { console.log("stand-in claude " + process.argv.slice(2).join(" ")); process.exit(0); }
@@ -31,9 +32,12 @@ const take = () => {
   if (replay) out({ type: "user", message: m.message, session_id: "s", parent_tool_use_id: null, uuid: m.uuid, timestamp: "", isReplay: true });
   return turns[taken++] || [];
 };
+// A message with this ID waits in the bridge's store (Claude runs in the seat's home).
+const inStore = (id) => { try { return readdirSync(".aweb-stream/waiting").some((name) => readFileSync(".aweb-stream/waiting/" + name, "utf8").includes(id)); } catch { return false; } };
 const run = async (steps) => {
   for (const step of steps) {
     if (step.wait) await sleep(step.wait);
+    else if (step.waitsFor) for (let i = 0; i < 2000 && !inStore(step.waitsFor); i++) await sleep(10);
     else if (step.fails) failed = true;
     // The file that the turn's message names (--body-file), as a command of the agent's would read it.
     else if (step.copies) require("node:fs").copyFileSync(/ --body-file (\\S+)/.exec(last)[1], dir + "/copied");
