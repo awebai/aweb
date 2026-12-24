@@ -947,6 +947,7 @@ func (r *receivedMessage) applyToChat(m *ChatMessage) {
 	m.VerificationStatus = r.status
 	m.IsContact = r.isContact
 	m.DecryptError = r.decryptError
+	m.Encrypted, m.Signature, m.SignedPayload = r.encrypted, r.signature, r.signedPayload
 }
 
 type ChatMarkReadRequest struct {

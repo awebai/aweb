@@ -176,9 +176,9 @@ For a send to a global address (`domain/name`):
 1. The client/server classifies the target as a registry address, not a local
    alias.
 2. AWID resolves the address to the target `did:aw`, current `did:key`, and
-   address-route delivery origin. Legacy reachability metadata is not consulted
-   as a resolver or authorization gate; non-neutral legacy rows are a migration
-   state and fail closed until explicitly normalized.
+   address-route delivery origin, which can be absent. Legacy reachability
+   metadata is not consulted as a resolver or authorization gate; non-neutral
+   legacy rows are a migration state and fail closed until explicitly normalized.
 3. The client signs the mail or chat payload, including the target address and
    resolved recipient identity binding (`to`, `to_stable_id`, `to_did`).
 4. The aweb server authenticates the sender and validates that behavior-shaping
@@ -282,7 +282,8 @@ is outbound address resolution policy only: explicit registry pins on
 namespace/team/address
 administrative operations always win and never consult DNS, while strict
 inbound federation authority retains its no-fallback rules above. First
-contact checks target address, DID, current key, and origin. Stored continuation
+contact checks target address, DID, current key, and origin. Of these, the client
+leaves only an absent recipient origin to its service. Stored continuation
 requires exact active conversation/session participants and target current-key
 compatibility. Local `did:key` continuation remains separate: it requires that
 exact learned participant route, and supplied address/origin fields may only

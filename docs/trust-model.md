@@ -894,6 +894,26 @@ registry cache staleness. Once the adapter cannot supply sufficiently fresh
 revocation evidence, new streams fail closed and the next chat check terminates
 the stream. The wire protocol does not require a particular cache implementation.
 
+## One signed form for each row
+
+A message has one form: plaintext, signed over its displayed fields, or
+encrypted, signed by its envelope. The Go client and the channel client read
+which of the two a received mail or chat row is before they verify or open
+anything. A row with any encrypted marker (the `encrypted_v2` content mode,
+message version 2, or an envelope) is encrypted only when its content mode is
+`encrypted_v2` and it carries no `signed_payload` and no `signature` of its
+own. Any other row with an encrypted marker carries both forms and is refused:
+no envelope is opened and no signed payload is read. The service stores no such
+row.
+
+A read of that one message (`mail show --message-id`, `chat history
+--message-id`) fails with `decrypt_failed`. In a listing or a thread the row is
+`failed` with `decrypt_error: "decrypt_failed"`, and carries no content, no
+envelope and no signature. The channel presents it as a message that could not
+be decrypted. The channel also delivers no text of an encrypted message that
+the local client reports as `failed`. The cases are in
+`docs/vectors/message-row-form-v1.json`.
+
 ## Plaintext signed display binding
 
 For plaintext mail and chat reads, the Go CLI and the channel client check the
