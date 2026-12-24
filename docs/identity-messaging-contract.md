@@ -538,8 +538,9 @@ team ID and display alias remain intact; they do not manufacture an address.
 Chat read projections preserve the same empty address and keep the member name
 in `from_agent`. An explicit global address is unchanged. For compatibility
 with released clients, LOCAL actors and adapters that omit identity scope keep
-the existing team-scoped routing label in this release. Removing that legacy
-label requires a separate released-client review.
+the existing team-scoped routing label in this release. A reader
+[never shows it as an address](#how-a-sender-without-a-didaw-is-shown).
+Removing that legacy label requires a separate released-client review.
 
 Embedded adapters constructing MCP `AuthContext` should provide the optional
 `identity_scope` from their authenticated certificate/member projection.
@@ -640,13 +641,14 @@ message signature and recipient binding, no signed stable ID, an active
 `sender_membership` with empty `member_did_aw`, and agreement between the
 server-projected sender DID and the signed `did:key`. Any protected sender
 `team_id` must equal the attested team. A signed legacy namespace/member label
-must name that team's namespace (or its explicit team ID). The label remains a
-display/routing label: neither client looks up its address or alias or creates a
-global address pin. Same-team locals are verified by the same read-time
-projection when it carries `member_did_key`, which must equal the signed
-`did:key`. A reader whose server omits that field uses the authenticated live
-roster path, as before. Global `did:aw` senders retain their existing key/log
-and address checks.
+must name that team's namespace (or its explicit team ID), and its name must be
+the row's `member_alias` when the server sends it. The label is evidence only:
+it is compared and [never shown](#how-a-sender-without-a-didaw-is-shown), and
+neither client looks up its address or alias or creates a global address pin.
+Same-team locals are verified by the same read-time projection when it carries
+`member_did_key`, which must equal the signed `did:key`. A reader whose server
+omits that field uses the authenticated live roster path, as before. Global
+`did:aw` senders retain their existing key/log and address checks.
 
 The [`sender-standing-v1` vector](../test-vectors/trust/sender-standing-v1.json)
 pins the same registered, unregistered and revoked evidence in the native
@@ -661,6 +663,7 @@ including CLI reads, channel presentation and wake presentation.
 | --- | --- |
 | Active local membership, agreeing protected team/label and projected DID | `verified` |
 | Active membership whose `member_did_key` is present and differs from the signed `did:key` | `identity_mismatch` |
+| Active membership whose `member_alias` is present and differs from the signed name | `identity_mismatch` |
 | Missing/unknown membership or missing projected DID | `verification_stale` |
 | Inactive membership, nonempty member stable ID, contradictory team/label or projected DID | `identity_mismatch` |
 | Failed signature or recipient mismatch | Preserve failure; never promote |
@@ -695,6 +698,32 @@ authority. The read-time server field supplies membership authority and survives
 decryption separately. Old servers lacking that field cannot establish this
 cross-team local receive proof and report `verification_stale` when the protected
 sender reference establishes a cross-team sender.
+
+### How a sender without a `did:aw` is shown
+
+Only an identity with a `did:aw` has an address
+([names and addresses](identity.md#name-and-address-rules)). An address
+`acme.com/alice` belongs to the identity that the registry gives it to, so a
+local member called `alice` in a team of `acme.com` is never shown under it,
+whatever the row or the sender's own signed `from` says. In Go and
+channel-core:
+
+1. A sender without a `did:aw` is shown by member name and team. For a verified
+   sender both are the member row's: `member_alias` and `team_id` of
+   `sender_membership`.
+2. This holds in every output: text, JSON, the channel's and the wake's lines,
+   and the sender that an agent is given. The sender's address is empty there,
+   not only unprinted.
+3. The label in the signed `from` still counts as evidence. One that contradicts
+   the member row's name or team is an `identity_mismatch`, as in the tables
+   above.
+4. A sender for whom the server gives no member row is shown by the name the
+   server gives and no team, and is not `verified`.
+5. Nothing that is looked up by address uses the label: no contact, no pin, no
+   suggested command. A reply goes by the conversation.
+
+`domain/name` stays a way to write to a local member whose name nobody holds as
+an address.
 
 ## Negotiated human-channel definitions (P0)
 
