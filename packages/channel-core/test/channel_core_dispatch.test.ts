@@ -1763,6 +1763,7 @@ describe("channel-core dispatchAgentEvent", () => {
         message_id: "mail-e2ee",
         subject: "decrypted subject",
         body: "decrypted mail body",
+        verification_status: "verified",
       })),
     };
     const client = {
@@ -1947,6 +1948,7 @@ describe("channel-core dispatchAgentEvent", () => {
         message_id: "chat-e2ee-trust-boundary",
         body: "decrypted chat body",
         verification_status: "verified",
+        verification_status: "verified",
         from_address: "attacker.example/mallory",
         from_did: "did:key:attacker",
         from_stable_id: "did:aw:attacker",
@@ -2016,6 +2018,7 @@ describe("channel-core dispatchAgentEvent", () => {
       chatMessage: vi.fn(async () => ({
         message_id: "chat-e2ee",
         body: "decrypted chat body",
+        verification_status: "verified",
       })),
     };
     const client = {

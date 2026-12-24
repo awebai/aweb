@@ -146,6 +146,17 @@ var receivedRefused = receivedProof{status: Failed, settled: true}
 // row's content and signed identifiers, never its status.
 func (c *Client) receivedProof(ctx context.Context, r *receivedMessage) (receivedProof, error) {
 	form := r.form()
+	if form == receivedMixed {
+		// Neither opened nor read by its signed payload, whatever else the row
+		// says. Like any row that cannot be decrypted, it fails the read of
+		// that one message and is an empty placeholder in a listing.
+		if !r.keepUndecryptable {
+			return receivedRefused, &DecryptionError{Code: "decrypt_failed", err: errMixedRow}
+		}
+		r.withhold()
+		r.decryptError = "decrypt_failed"
+		return receivedRefused, nil
+	}
 	if r.requestedConversationID != "" {
 		// A message read from a conversation is checked against that
 		// conversation, not only the one its row names: a row from another
@@ -154,14 +165,13 @@ func (c *Client) receivedProof(ctx context.Context, r *receivedMessage) (receive
 		if r.conversationID == "" {
 			r.conversationID = r.requestedConversationID
 		} else if r.conversationID != r.requestedConversationID {
-			if form != receivedPlaintext {
+			if form == receivedEncrypted {
 				r.withhold()
 			}
 			return receivedRefused, nil
 		}
 	}
-	switch form {
-	case receivedEncrypted:
+	if form == receivedEncrypted {
 		teamID, ok, err := c.decryptReceived(ctx, r)
 		var undecryptable *DecryptionError
 		if err != nil && r.keepUndecryptable && errors.As(err, &undecryptable) {
@@ -177,25 +187,14 @@ func (c *Client) receivedProof(ctx context.Context, r *receivedMessage) (receive
 		}
 		// The v2 envelope signature was verified before decrypting.
 		return receivedProof{status: Verified, teamID: teamID}, nil
-	case receivedPlaintext:
-		if r.signedPayload != "" && !c.receivedDisplayMatches(r) {
-			// Preserve the observed response so a mismatch cannot be hidden by
-			// metadata overlay or subsequently promoted by trust normalization.
-			return receivedRefused, nil
-		}
-		r.applySignedMetadata()
-		return receivedProof{status: r.signatureStatus()}, nil
-	default:
-		// Neither opened nor read by its signed payload. Like any row that
-		// cannot be decrypted, it fails the read of that one message and is
-		// an empty placeholder in a listing.
-		if !r.keepUndecryptable {
-			return receivedRefused, &DecryptionError{Code: "decrypt_failed", err: errMixedRow}
-		}
-		r.withhold()
-		r.decryptError = "decrypt_failed"
+	}
+	if r.signedPayload != "" && !c.receivedDisplayMatches(r) {
+		// Preserve the observed response so a mismatch cannot be hidden by
+		// metadata overlay or subsequently promoted by trust normalization.
 		return receivedRefused, nil
 	}
+	r.applySignedMetadata()
+	return receivedProof{status: r.signatureStatus()}, nil
 }
 
 var errMixedRow = errors.New("the message carries both an encrypted and a plaintext form, so it is refused")

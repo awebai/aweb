@@ -22,6 +22,7 @@ func TestARowThatCarriesBothFormsIsRefused(t *testing.T) {
 	bin := buildAweb(t, ctx)
 	const sealedText, plainText = "the sealed text", "the plaintext beside it"
 	var both sync.Map
+	var elsewhere atomic.Bool
 	w := newRewrittenWorld(t, ctx, "", func(answer any) bool {
 		page, _ := answer.(map[string]any)
 		listed, _ := page["messages"].([]any)
@@ -31,6 +32,9 @@ func TestARowThatCarriesBothFormsIsRefused(t *testing.T) {
 			if _, ok := both.Load(row["message_id"]); ok {
 				row["content_mode"], row["message_version"] = "legacy_plaintext_v1", 1
 				row["signed_payload"], row["signature"], row["body"] = "{}", "signature", plainText
+				if elsewhere.Load() {
+					row["conversation_id"] = "11111111-1111-4111-8111-111111111111"
+				}
 				changed = true
 			}
 		}
@@ -72,15 +76,22 @@ func TestARowThatCarriesBothFormsIsRefused(t *testing.T) {
 			}
 		}
 	}
-	for kind, args := range exact {
-		for _, form := range [][]string{nil, {"--json"}} {
-			got := run(append(append([]string{}, args...), form...)...)
-			silent("the exact read of one "+kind, got)
-			if got.exit == 0 {
-				t.Errorf("the exact read of one %s exits 0: stdout=%s", kind, got.stdout)
+	refusedAlone := func(what string) {
+		t.Helper()
+		for kind, args := range exact {
+			for _, form := range [][]string{nil, {"--json"}} {
+				got := run(append(append([]string{}, args...), form...)...)
+				silent("the exact read of one "+kind+what, got)
+				if got.exit == 0 {
+					t.Errorf("the exact read of one %s%s exits 0: stdout=%s", kind, what, got.stdout)
+				}
 			}
 		}
 	}
+	refusedAlone("")
+	elsewhere.Store(true)
+	refusedAlone(" that names another conversation")
+	elsewhere.Store(false)
 	for what, args := range map[string][]string{
 		"the inbox":        {"mail", "inbox", "--show-all"},
 		"the mail thread":  {"mail", "show", "--conversation-id", mail.ConversationID},

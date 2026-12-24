@@ -910,8 +910,9 @@ A read of that one message (`mail show --message-id`, `chat history
 --message-id`) fails with `decrypt_failed`. In a listing or a thread the row is
 `failed` with `decrypt_error: "decrypt_failed"`, and carries no content, no
 envelope and no signature. The channel presents it as a message that could not
-be decrypted. The channel also delivers no text of an encrypted message that
-the local client reports as `failed`. The cases are in
+be decrypted. The channel delivers the text of an encrypted message only beside
+a status that the local client gives a message it opened: any status except
+`failed`, from the closed list the channel knows. The cases are in
 `docs/vectors/message-row-form-v1.json`.
 
 The same rule holds for the preview in `chat pending` and for a send that is
