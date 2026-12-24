@@ -13,12 +13,14 @@ from dataclasses import dataclass
 from enum import StrEnum
 from typing import Protocol
 
+from awid.external_authority import TXTOutcomeResolver
 from awid.registry import RegistryClient
+from awid.team_key_acts import TeamKeyMemo
 from fastapi import FastAPI
+from pgdbm import AsyncDatabaseManager
 from redis.asyncio import Redis
 
 from aweb.agent_wake import AgentWakeHub, AgentWakePublisher
-from aweb.application_state import application_registry_client, native_application_state
 from aweb.attachments import AttachmentBackend
 from aweb.db import DatabaseInfrastructure
 from aweb.federation.activation import (
@@ -42,8 +44,6 @@ from aweb.mutation_hooks import create_mutation_handler
 from aweb.outbox_recovery import start_outbox_recovery, stop_outbox_recovery
 from aweb.standing_admission import build_standing_feeds
 from aweb.team_key_pins import TeamKeyUnverified as TeamKeyUnverified
-from aweb.team_key_pins import txt_resolver_for
-from aweb.team_registry import team_key_pin_memo_for
 from aweb.resource_startup import (
     start_agent_wakes,
     stop_agent_wakes,
@@ -325,49 +325,90 @@ async def embedded_aweb(
 
 
 async def activate_hook_binding(
-    resources: EmbeddedResources, *, binding_id: str, act: bytes, signature: str
+    *,
+    db: AsyncDatabaseManager,
+    registry_client: RegistryClient,
+    txt_resolver: TXTOutcomeResolver,
+    public_origin: str,
+    binding_id: str,
+    act: bytes,
+    signature: str,
+    pin_memo: TeamKeyMemo | None = None,
 ) -> HookBinding:
-    """Deliver a ``hook-binding.activate`` owner act in process, for an embedding
-    host that holds the team's controller key.
+    """Deliver a ``hook-binding.activate`` owner act in process, for a host
+    that holds the team's controller key.
 
-    ``act`` is the exact signed bytes (``aweb.owner-act/1\\n`` and the canonical
-    act); ``signature`` is standard base64 without padding. The act is verified
-    exactly as ``POST /v1/apps/hook-bindings/{binding_id}/activate`` verifies it:
-    the server's public origin as audience, the team's controller key read fresh
-    from AWID, the nonce consumed with the change. The act is the only
-    authority. The team is the binding's own, read from its row; the host names
-    none. Refusals raise ``ServiceError`` with the route's status and code; an
-    unverifiable team key raises ``TeamKeyUnverified``; an AWID failure reading
-    it raises ``OwnerActTeamKeyUnavailable``, with nothing written.
+    The host passes the handles the server itself uses: the aweb schema's
+    database manager, the AWID registry client, the ``_awid`` TXT resolver and
+    the server's public origin. ``act`` is the exact signed bytes
+    (``aweb.owner-act/1\n`` and the canonical act); ``signature`` is standard
+    base64 without padding. The act is verified exactly as
+    ``POST /v1/apps/hook-bindings/{binding_id}/activate`` verifies it: the
+    public origin as audience, the team's controller key read fresh from AWID,
+    the nonce consumed with the change. The act is the only authority. The team
+    is the binding's own, read from its row; the host names none. Refusals
+    raise ``ServiceError`` with the route's status and code; an unverifiable
+    team key raises ``TeamKeyUnverified``; an AWID failure reading it raises
+    ``OwnerActTeamKeyUnavailable``, with nothing written.
     """
     return await _deliver_owner_act(
-        resources, activate_binding, binding_id=binding_id, act=act, signature=signature
+        activate_binding,
+        db=db,
+        registry_client=registry_client,
+        txt_resolver=txt_resolver,
+        public_origin=public_origin,
+        binding_id=binding_id,
+        act=act,
+        signature=signature,
+        pin_memo=pin_memo,
     )
 
 
 async def revoke_hook_binding(
-    resources: EmbeddedResources, *, binding_id: str, act: bytes, signature: str
+    *,
+    db: AsyncDatabaseManager,
+    registry_client: RegistryClient,
+    txt_resolver: TXTOutcomeResolver,
+    public_origin: str,
+    binding_id: str,
+    act: bytes,
+    signature: str,
+    pin_memo: TeamKeyMemo | None = None,
 ) -> HookBinding:
     """Deliver a ``hook-binding.revoke`` owner act in process. The same rules as
     ``activate_hook_binding``, for
     ``POST /v1/apps/hook-bindings/{binding_id}/revoke``."""
     return await _deliver_owner_act(
-        resources, revoke_binding, binding_id=binding_id, act=act, signature=signature
+        revoke_binding,
+        db=db,
+        registry_client=registry_client,
+        txt_resolver=txt_resolver,
+        public_origin=public_origin,
+        binding_id=binding_id,
+        act=act,
+        signature=signature,
+        pin_memo=pin_memo,
     )
 
 
 async def _deliver_owner_act(
-    resources: EmbeddedResources, change, *, binding_id: str, act: bytes, signature: str
+    change,
+    *,
+    db,
+    registry_client,
+    txt_resolver,
+    public_origin,
+    binding_id,
+    act,
+    signature,
+    pin_memo,
 ) -> HookBinding:
-    app_state = resources.api_app.state
-    state = native_application_state(app_state)
-    db = app_state.db.get_manager("aweb")
     verifier = core_owner_act_verifier(
-        audience=app_state.public_origin,
+        audience=public_origin,
         db=db,
-        registry_client=application_registry_client(app_state),
-        txt_resolver=txt_resolver_for(state),
-        pin_memo=team_key_pin_memo_for(state),
+        registry_client=registry_client,
+        txt_resolver=txt_resolver,
+        pin_memo=pin_memo,
     )
     return await change(
         db,
