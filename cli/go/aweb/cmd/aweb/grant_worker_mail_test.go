@@ -84,16 +84,16 @@ func TestGrantWorkerReadsAndAcknowledgesResidentInbox(t *testing.T) {
 	if run := worker(readHome, w.teamID, "mail", "show", "--message-id", sent.MessageID); run.exit != 0 || !strings.Contains(string(run.stdout), sent.MessageID) {
 		t.Fatalf("grant message show: exit=%d stdout=%s stderr=%s", run.exit, run.stdout, run.stderr)
 	}
-	if run := worker(readHome, w.teamID, "mail", "ack", sent.MessageID); run.exit != 2 || !strings.Contains(string(run.stdout), `"detail":"outside grant scope"`) {
-		t.Fatalf("read-only acknowledgement: exit=%d stdout=%s stderr=%s", run.exit, run.stdout, run.stderr)
-	}
 	messages := inbox(readHome)
 	if len(messages) != 1 || messages[0].MessageID != sent.MessageID || messages[0].Body != "for the permanent mailbox" ||
 		messages[0].FromDID != didOf(senderKey) || messages[0].VerificationStatus != "verified" || messages[0].ToStableID != grant.Subject.DIDAW {
 		t.Fatalf("worker inbox did not present the exact verified resident mail: %+v", messages)
 	}
-	if stillUnread := inbox(writeHome); len(stillUnread) != 1 || stillUnread[0].MessageID != sent.MessageID {
-		t.Fatal("a read-only grant acknowledged mail")
+	// Marking a mail read sends nothing, so a grant that reads mail may
+	// (docs/identity.md, "Session grants"): the inbox marked what it
+	// presented, and an explicit acknowledgement is admitted too.
+	if run := worker(readHome, w.teamID, "mail", "ack", sent.MessageID); run.exit != 0 || !strings.Contains(string(run.stdout), sent.MessageID) {
+		t.Fatalf("a reading grant's acknowledgement: exit=%d stdout=%s stderr=%s", run.exit, run.stdout, run.stderr)
 	}
 	if remaining := inbox(writeHome); len(remaining) != 0 {
 		t.Fatal("presented mail is still unread")
