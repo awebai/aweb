@@ -1215,8 +1215,8 @@ Hosted sign-in inputs and custody:
 - The issuer domain, the domain under which the hosted service creates
   organisations (`<name>.<issuer domain>`), is the service's, not the
   client's. A founder's ID is issued by their first organisation, under that
-  organisation's own domain, never under the issuer domain itself: a new sign-in takes it from the `issuer_domain`
-  of the service's `POST /api/v1/cli/sign-in/start` answer, keeps it with
+  organisation's own domain, never under the issuer domain itself. A new
+  sign-in takes the issuer domain from the `issuer_domain` of the service's `POST /api/v1/cli/sign-in/start` answer, keeps it with
   the sign-in and shows it to the person before asking for the code, so before
   anything is signed under it. An answer naming none refuses as
   `issuer_domain_unavailable`, one that is not a canonical domain name as
@@ -1379,7 +1379,9 @@ Hosted organisation creation:
   coordinates until `active` and verifies them as below. The person becomes
   the one in use on this machine. A second organisation of a person whose ID
   is still being issued refuses as `founding_another_organisation`, the
-  service's code for the same refusal.
+  service's code for the same refusal. A request that no organisation
+  answered is dropped when the service refuses it, or names a person of the
+  account whose key it holds; one that was answered never is.
 - A person whose key the service holds cannot sign the instruction from this
   machine: `aweb org create` refuses `service_custody` and names the browser.
 - `--member-name` must be lower case as given (`member_name_invalid`), here

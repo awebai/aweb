@@ -129,6 +129,52 @@ func TestFounderRequestIsSignedOnceAndItsResponseIsBound(t *testing.T) {
 	}
 }
 
+// An account whose person the service holds has no use for an ID asked for
+// here: a request no organisation answered gives way to that person, as when
+// the instruction never arrived and they made their organisation in the
+// browser. An ID an organisation issued to this sign-in's key does not.
+func TestAnUnansweredFounderRequestGivesWayToTheAccountsPerson(t *testing.T) {
+	held := &Person{ID: "did:aw:held", Key: "did:key:held", Custody: CustodyService, Domain: "browser.example.com"}
+	for name, tc := range map[string]struct{ issued, registered bool }{
+		"unanswered": {}, "issued": {issued: true}, "registered": {issued: true, registered: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			o := testOptions(t, "https://cloud.example.test")
+			p, err := Open(o)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer p.Close()
+			if err := p.founderRequest("acme.example.com"); err != nil {
+				t.Fatal(err)
+			}
+			if tc.issued {
+				request, err := p.checkRequest()
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := p.acceptResponse(responseBytes(t, p, request.RequestID())); err != nil {
+					t.Fatal(err)
+				}
+			}
+			p.state.Registered = tc.registered
+			original := string(p.state.Request)
+			session := answer(o.Origin)
+			session.Person = held
+			err = p.accept(session)
+			if tc.issued {
+				if !isCode(err, "person_binding_conflict") || p.state.Person != nil || p.state.Domain != "acme.example.com" || string(p.state.Request) != original {
+					t.Fatalf("the ID issued here gave way: %v, %+v", err, p.state.Person)
+				}
+				return
+			}
+			if err != nil || len(p.state.Request) != 0 || p.Selection().ID != held.ID || p.Selection().Domain != held.Domain {
+				t.Fatalf("the account's person was refused: %v, %+v", err, p.Selection())
+			}
+		})
+	}
+}
+
 func TestReopenedProfilePreservesTheStrictOriginalChain(t *testing.T) {
 	o := testOptions(t, "https://cloud.example.test")
 	p, err := Open(o)

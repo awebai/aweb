@@ -234,21 +234,19 @@ func (e *Error) Error() string {
 		// The scopes a sign-in asks for are kept with it, through a sign-out
 		// and the next sign-in (retainedScopes), so signing in again does
 		// not add the one this step needs.
-		"scope_missing":           "This sign-in does not allow this step. It allows only what was asked for when it was started, and signing in again keeps that, so this cannot be done with it from here yet.",
-		"wrong_key":               "This sign-in was started with another key on this machine, and only that key can finish it, so this aweb cannot. Finish it where you started it.",
-		"subject_mismatch":        "This sign-in was started with another key on this machine, and only that key can finish it, so this aweb cannot. Finish it where you started it.",
-		"throttled":               "There have been too many sign-in attempts for this address. " + rerun(e.Login, e.Again, "Wait a minute, then run", ""),
-		"not_a_person":            "A currently registered human identity is required. Restore current registration before retrying.",
-		"not_registered":          "The original human identity is not registered. Run the aweb org create that issues it again.",
-		"already_bound":           elsewhere,
-		"slot_taken":              elsewhere,
-		"request_conflict":        elsewhere,
-		"issued_to_another_key":   elsewhere,
-		"id_bound_other":          "This ID belongs to another account. Sign in with that account's email address, in place of EMAIL:\n\n  aweb auth login EMAIL",
-		"evidence_unavailable":    "Current registry evidence is unavailable. Retry with the same original state when the registry is available.",
-		"request_unauthenticated": "The service could not verify this exact signed request. Check the device clock, service origin and original key before retrying.",
-		"malformed":               "The service refused the request shape. Keep the original state and use a client version paired with this service.",
-		"scope_unknown":           "The service does not support these founder scopes. Check the selected service and client version before retrying.",
+		"scope_missing":                 "This sign-in does not allow this step. It allows only what was asked for when it was started, and signing in again keeps that, so this cannot be done with it from here yet.",
+		"wrong_key":                     "This sign-in was started with another key on this machine, and only that key can finish it, so this aweb cannot. Finish it where you started it.",
+		"subject_mismatch":              "This sign-in was started with another key on this machine, and only that key can finish it, so this aweb cannot. Finish it where you started it.",
+		"throttled":                     "There have been too many sign-in attempts for this address. " + rerun(e.Login, e.Again, "Wait a minute, then run", ""),
+		"not_a_person":                  "A currently registered human identity is required. Restore current registration before retrying.",
+		"not_registered":                "The original human identity is not registered. Run the aweb org create that issues it again.",
+		"account_holds_an_id":           elsewhere,
+		"founding_another_organisation": "Your ID is being issued by an organization you began on another machine or in the browser. Finish that one before making another.",
+		"id_bound_other":                "This ID belongs to another account. Sign in with that account's email address, in place of EMAIL:\n\n  aweb auth login EMAIL",
+		"evidence_unavailable":          "Current registry evidence is unavailable. Retry with the same original state when the registry is available.",
+		"request_unauthenticated":       "The service could not verify this exact signed request. Check the device clock, service origin and original key before retrying.",
+		"malformed":                     "The service refused the request shape. Keep the original state and use a client version paired with this service.",
+		"scope_unknown":                 "The service does not support these founder scopes. Check the selected service and client version before retrying.",
 	}
 	if message := advice[e.Code]; message != "" {
 		return message
@@ -612,8 +610,13 @@ func (p *Profile) accept(answer sessionAnswer) error {
 			// The account's person is one whose key the service holds: this
 			// sign-in's own key binds nothing, and the person is read at
 			// their registry before they are selected (current).
-			if p.state.Registered || (p.state.Person != nil && (p.state.Person.ID != person.ID || p.state.Person.Custody != CustodyService)) {
+			if p.state.Registered || len(p.state.Response) > 0 || (p.state.Person != nil && (p.state.Person.ID != person.ID || p.state.Person.Custody != CustodyService)) {
 				return refusal("person_binding_conflict", "This session now names another person than the one who signed in; nothing was replaced.")
+			}
+			// An ID asked for here that no organisation issued will not be:
+			// the account has its person.
+			if err := p.forgetFounderRequest(); err != nil {
+				return err
 			}
 		case CustodySelf:
 			// The person this sign-in's key became at its first organisation.

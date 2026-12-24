@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/awebai/aw/aweb/awconfig"
 	"github.com/awebai/aw/aweb/awid"
 	"github.com/awebai/aw/aweb/internal/founderauth"
 	"github.com/awebai/aw/aweb/internal/personlocal"
@@ -64,6 +65,24 @@ func TestAFirstOrganisationIssuesItsFoundersID(t *testing.T) {
 	}
 	if bare, asID := issuer.sent(); bare != 1 || asID != 0 {
 		t.Fatalf("the service took %d and %d instructions; want the first organisation's one", bare, asID)
+	}
+	// The ID is registered and its record on this machine cannot be written:
+	// the person is not in use yet, and the same command finishes.
+	record, err := awconfig.HumanRecordDir(domain, p.ID())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Dir(record), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(record, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := p.CreateOrganisation(ctx, "alice", directory, "alice", false); err == nil || refusedWith(err, "organisation_pending") || p.Selection().ID != "" {
+		t.Fatalf("with no place for the person's record: %v, %+v", err, p.Selection())
+	}
+	if err := os.Remove(record); err != nil {
+		t.Fatal(err)
 	}
 	created, err := p.WaitOrganisation(ctx, "alice", directory, "alice", false)
 	if err != nil || created.Status != "created" || created.Domain != domain || created.FounderID != p.ID() ||

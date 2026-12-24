@@ -276,12 +276,13 @@ func (p *Profile) registerFounder(ctx context.Context, raw []byte) error {
 	if err != nil {
 		return err
 	}
-	p.state.Registered = true
-	if err := p.save(); err != nil {
+	if _, err := personlocal.Publish(p.state.ID, domain, p.state.Key, p.state.Registry, awconfig.HumanPathRequest, p.state.Chain, p.state.Receipt); err != nil {
 		return err
 	}
-	_, err = personlocal.Publish(p.state.ID, domain, p.state.Key, p.state.Registry, awconfig.HumanPathRequest, p.state.Chain, p.state.Receipt)
-	return err
+	// Last: a sign-in that is registered is not registered again, so its
+	// person must already be recorded on this machine.
+	p.state.Registered = true
+	return p.save()
 }
 
 // Selection is who this sign-in signs in: the person whose key the service

@@ -532,8 +532,8 @@ func (p *Profile) CreateOrganisation(ctx context.Context, slug, directory, membe
 			return result, err
 		}
 		if err := p.instruct(ctx, path, slug, domain, original); err != nil {
-			if isCode(err, "slug_taken") || isCode(err, "slug_invalid") {
-				// No organisation of that name will issue this ID.
+			if isCode(err, "slug_taken") || isCode(err, "slug_invalid") || isCode(err, "founding_another_organisation") || isCode(err, "account_holds_an_id") {
+				// This organisation will not issue this ID.
 				if e := p.forgetFounderRequest(); e != nil {
 					return result, e
 				}
