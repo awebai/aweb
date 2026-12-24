@@ -149,13 +149,19 @@ async def revoke_certificate(store, registry, team_name, certificate_id):
 async def _main(state, registry_origin, instruction):
     """One provisioning act from another process (the client's test world).
 
-    ``instruction`` is JSON: {"teams": {...}} publishes, and
+    ``instruction`` is JSON: {"teams": [names], "operations": {name: [...]}}
+    publishes, the first team the admin team, and
     {"admit": {"team", "person", "key", "alias"}} prints the certificate header.
     """
     store = KeyStore.open(state)
     async with aclosing(RegistryClient(registry_origin)) as registry:
         if "teams" in instruction:
-            await publish_organisation(store, registry, instruction["teams"])
+            operations = instruction.get("operations", {})
+            await publish_organisation(
+                store,
+                registry,
+                {name: operations.get(name, []) for name in instruction["teams"]},
+            )
         if "admit" in instruction:
             print(await admit_person(store, registry, **_admit(instruction["admit"])))
 
