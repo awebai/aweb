@@ -231,12 +231,12 @@ func appOriginSigner(sign func(ctx context.Context, method string, target *url.U
 }
 
 // personAppSigner signs as the person of m, with their standing as their
-// team requests carry it (signResidentRequestHeaders, for a person's
+// team requests carry it (grantapps.SignResidentRequest, for a person's
 // signing session in place of a home's key).
 func personAppSigner(m messaging) handoff.Signer {
 	signed := m.standing.signed
 	return appOriginSigner(func(ctx context.Context, method string, target *url.URL, body []byte) (http.Header, error) {
-		// signResidentRequestHeaders' checks, before the keychain is asked.
+		// grantapps.SignResidentRequest' checks, before the keychain is asked.
 		if signed.Certificate == nil || signed.Identity == nil {
 			return nil, fmt.Errorf("the person's signing identity is required")
 		}

@@ -18,6 +18,7 @@ import {
   formatEventStreamState,
   loadPinStore,
   loadSessionPinStore,
+  mailEventLine,
   resolveConfig,
   type SelfIdentity,
   SenderTrustManager,
@@ -110,6 +111,12 @@ async function main(): Promise<void> {
       process.stdout.write(`${JSON.stringify(streamStateLine(state))}\n`);
       if (state.state !== "connected") console.error(formatEventStreamState(state));
     },
+    // A reader that asked for it is told of a mail's event before the mail
+    // is fetched, so that it can show the sender that the mail arrived
+    // (packages/channel-core/src/stdio_wire.ts). The awakening follows.
+    onMailEvent: process.env.AWEB_CHANNEL_MAIL_EVENTS === "1"
+      ? (event) => { process.stdout.write(`${JSON.stringify(mailEventLine(event))}\n`); }
+      : undefined,
     // Writing the line is the presentation: the reader owns the agent. A
     // command the awakening teaches names this seat's client and home.
     onAwakening: (awakening) => new Promise<void>((resolve, reject) => {
