@@ -989,6 +989,13 @@ Old custody hosts cannot consume the new expiry value and fail closed; both the
 worker and running custody host must support the new contract. Malformed expiry
 values are not never-expiring grants.
 
+**A grant can end itself** (ordered 24 December 2026, not built). A revoke of a
+grant, signed with that grant's own session key, is accepted, whatever its
+scopes, and revokes it as its subject's revoke does. It is the one thing a grant
+may do to a grant: naming any other grant, minting and listing stay refused. So
+whoever holds a session key for someone can end it at the server without that
+person.
+
 Owner revocation, an inactive/deleted subject, and issuing-certificate revocation
 still end delegation. Revocation is enforced on the next authenticated request.
 Open never-grant mail/event, status and chat streams recheck within a 30-second
@@ -1025,8 +1032,9 @@ makes at granting: an encryption key shared with the service.
   keys, the service's origin, the account's sign-in address, the team and the
   scopes.
 - **What the person is told.** Before anything is signed the client shows the
-  origin and the account, and says in plain words that this service will be
-  able to read their mail in this team until they revoke it. The person
+  origin and the account, the date the grant ends, and in plain words: "This
+  service can read your mail in this team until you end this." The service's
+  own page says the same sentence before it shows the code. The person
   confirms.
 - **The code.** Single use, short-lived, and bound to the signed-in session
   that made it and to the ID the account is linked to. The client refuses a
@@ -1034,8 +1042,11 @@ makes at granting: an encryption key shared with the service.
 - **What the client then does,** in this order, each signed with the person's
   key:
   1. Registers the session key with the team's server as an ordinary mint,
-     with scopes `mail.read`, `events.read`, `contacts.read` and
-     `contacts.write`, and the service's origin as its label.
+     with scopes `mail.read`, `events.read` and `contacts.read`, and the
+     service's origin as its label. It always has an expiry, at most the
+     720 hours of any finite grant, and never `never`. The scopes only read:
+     the person changes their contacts, and so who can write to them, from
+     their own client.
   2. Makes a new encryption key for the person, publishes its assertion with
      `custody: "hosted_custodial"`, keeps the private half, and gives the
      service a copy wrapped to the service's X25519 key. The person's earlier
@@ -1060,6 +1071,21 @@ makes at granting: an encryption key shared with the service.
   their own client. Signing mail under a grant needs a delegation that every
   reader can check and that the person can end for every reader; it is not
   part of this contract.
+- **An expiry the person renews.** The service's page shows the date. Only the
+  person's own act, a new mint, goes on past it; the service refuses a grant
+  that has no expiry.
+- **The session key in use.** The service stores the session key encrypted. It
+  gives it to the process that runs the person's client sealed, for one open
+  stream, after it has checked the rule below; that process holds it in memory
+  only while the stream is open, and never on disk, in an argument, in the
+  environment, in a log or in a crash report. The seal protects the key at rest
+  and on the way: in the database, a backup, a queue or a log. It does not
+  protect it from someone who has taken over the service's running web or
+  reading process. They can read the mail of the people whose streams are open,
+  until those grants end. Encrypted mail stays closed to them, because the
+  shared encryption key never leaves custody, which opens each mail as it does
+  for a held person
+  ([trust model](trust-model.md#a-person-whose-key-a-service-holds)).
 - **The service's rule at every use.** The session key and the shared
   encryption key serve only the account that is currently linked to the
   grant's identity, within that account's own live session
@@ -1073,7 +1099,12 @@ makes at granting: an encryption key shared with the service.
 **Revoking**
 
 `aweb id grant revoke` from the person's side, or the service discarding the
-grant, ends it. The encryption key is the person's and a grant is one
+grant, ends it. When the service discards one, because the person ends it on
+the service's page, the account is unlinked or closed, or a break-in is
+suspected, it closes the grant's streams, ends the grant at the team's server
+with the grant's own key (above), and then deletes the key. Signing out closes
+the streams of that session and leaves the grant, which serves the account's
+next session. The encryption key is the person's and a grant is one
 team's, so a person in several teams of one service shares one key with it:
 a later grant to the same service gives it the current shared key, and the
 person's client publishes a new encryption key with `custody: "self"`, and
@@ -1102,7 +1133,7 @@ differs is who mints and what the grant may post.
 - **It ends with the session.** The grant has a finite expiry, no later than
   the session can last, and never `never`. At sign-out the service discards
   the session key and revokes the grant.
-- **Scopes.** Those above, and `mail.send`. The session key uses `mail.send`
+- **Scopes.** Those above, `contacts.write` and `mail.send`. The session key uses `mail.send`
   for one thing: to post a mail that custody built and signed with the
   person's key for one recorded act. An own-key person's grant has no
   `mail.send`.
