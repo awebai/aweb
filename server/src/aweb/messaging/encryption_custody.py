@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from aweb.human_kind import is_verified_human
 from aweb.identity_binding import verified_key_sql
 
 import json
@@ -66,6 +67,8 @@ async def require_non_custodial_recipients(
 ) -> None:
     """Only a verified hosted sender key exempts managed encrypted-v2 sends.
 
+    A verified human recipient is not refused: mail with a person is encrypted
+    whoever holds their key. An unverified human label exempts nothing.
     Missing/null custody remains a client send, never proof of managed custody.
     Remote recipients without an assertion in hand remain the sending client's
     responsibility; federation ingress and MCP managed paths do not call here.
@@ -121,7 +124,8 @@ async def require_non_custodial_recipients(
         # optional actor projection cannot select it or suppress this check.
         stable_id = str(recipient.get("did_aw") or "").strip()
         rows = await db.get_manager("aweb").fetch_all(
-            f"""SELECT agent_id FROM {{{{tables.agents}}}}
+            f"""SELECT agent_id, agent_type, did_key, human_verified_key
+               FROM {{{{tables.agents}}}}
                WHERE deleted_at IS NULL AND did_key=$1
                  AND ($2::text='' OR (did_aw=$2 AND {verified_key_sql()}))
                ORDER BY agent_id""",
@@ -129,6 +133,11 @@ async def require_non_custodial_recipients(
             stable_id,
         )
         for row in rows:
+            # Mail with a person is encrypted in either custody: a wrap to a
+            # held person's key is hosted managed encryption, disclosed by the
+            # sender's client (e2e-messaging-contract.md, "Mail with a person").
+            if is_verified_human(row):
+                continue
             if await _verified_hosted_key(
                 db,
                 agent_id=row["agent_id"],
