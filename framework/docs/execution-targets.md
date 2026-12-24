@@ -1568,7 +1568,7 @@ a signed-in host.
 `oats start <instance> --continue`, or `oats session start --continue --home
 <abs>`, starts a tmux home that does not run in its own last conversation, also
 when an operator stopped it. `--resume` stays for a lost session only
-(`E_RESUME_NOT_LOST`). With no conversation recorded, on Codex or agy, and on a
+(`E_RESUME_NOT_LOST`). With no conversation recorded, on Codex or Antigravity, and on a
 session provider, `--continue` is refused `E_CONTINUE_UNAVAILABLE` and starts
 nothing: it never opens a fresh conversation in place of the one that you asked
 for. It runs under the same launch environment check as a resume (below). A
