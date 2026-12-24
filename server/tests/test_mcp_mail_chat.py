@@ -9,6 +9,7 @@ from awid.registry import IDTreeEnrollment
 from datetime import datetime, timedelta, timezone
 from uuid import UUID, uuid4
 
+from request_signing import signed_request_headers
 import pytest
 from test_mcp_mail_conversation_parity import mail_server as mail_server
 import httpx
@@ -324,7 +325,6 @@ async def test_mcp_auth_accepts_raw_manager(aweb_cloud_db, monkeypatch):
 
 @pytest.mark.asyncio
 async def test_mcp_auth_retains_the_shared_identity_member_context(privacy_app):
-    from test_messages_http import _signed_identity_headers
 
     env = privacy_app
     actor = await admit_messaging_actor(
@@ -334,7 +334,12 @@ async def test_mcp_auth_retains_the_shared_identity_member_context(privacy_app):
         local=True,
     )
     request = _request_with_headers(
-        _signed_identity_headers(actor.signing_key, actor.did_key, "")
+        signed_request_headers(
+            actor.signing_key,
+            actor.did_key,
+            audience=env.app.state.public_origin,
+            path="/mcp",
+        )
     )
     request.scope["app"] = env.app
     middleware = mcp_auth.MCPAuthMiddleware(app=env.app, db_infra=env.infra)

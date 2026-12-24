@@ -3,12 +3,12 @@
 import json
 
 import httpx
+from request_signing import team_auth
 import pytest
 
 from awid.registry import RegistryError
 from aweb.messaging.refusals import registry_dependency_refusal
 from test_dashboard_privacy import TEAM, privacy_app as privacy_app
-from test_messages_http import _signed_team_headers
 
 __all__ = ["privacy_app"]
 
@@ -81,11 +81,15 @@ async def test_mail_send_returns_coded_422_for_an_unusable_registry_response(
     body = json.dumps(
         {"to_address": ".../bob", "subject": "Hello", "body": "Hello"}
     ).encode()
-    headers = _signed_team_headers(actor.sk, actor.did, TEAM, actor.certificate, body)
-    headers["Content-Type"] = "application/json"
+    auth = team_auth(actor.sk, actor.did, TEAM, actor.certificate)
     env.registry.transport.calls.clear()
 
-    response = await env.client.post("/v1/messages", content=body, headers=headers)
+    response = await env.client.post(
+        "/v1/messages",
+        content=body,
+        auth=auth,
+        headers={"Content-Type": "application/json"},
+    )
 
     assert response.status_code == 422, response.text
     assert response.json()["detail"] == {

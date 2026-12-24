@@ -57,6 +57,7 @@ from pydantic import (
 
 from awid_service.resigned_records import ResignedRecords, apply_resigned_records
 from awid_service.delivery_origin import validate_delivery_origin
+from awid_service.controller_authority import authorize_namespace_write
 from awid_service.deps import get_db
 from awid_service.id_tree_clock import Clock, app_clock
 from awid_service.standing_feed import (
@@ -94,34 +95,6 @@ async def _verify_signed_request(
     if extra_payload:
         payload.update(extra_payload)
     return await verify_controller_json_request(request, payload_dict=payload)
-
-
-async def _require_namespace_controller(
-    request: Request, db, *, domain: str, operation: str, **extra
-) -> str:
-    """Verify auth and check that the signer is the namespace controller. Returns caller DID."""
-    caller_did = await _verify_signed_request(
-        request,
-        domain=domain,
-        operation=operation,
-        extra_payload=extra or None,
-    )
-    row = await db.fetch_one(
-        """
-        SELECT controller_did
-        FROM {{tables.dns_namespaces}}
-        WHERE domain = $1 AND deleted_at IS NULL
-        """,
-        domain,
-    )
-    if row is None:
-        raise HTTPException(status_code=404, detail="Namespace not found")
-    if caller_did != row["controller_did"]:
-        raise HTTPException(
-            status_code=403, detail="Only the namespace controller can manage teams"
-        )
-    await count_signer(request, f"namespace:{domain}")
-    return caller_did
 
 
 async def _require_team_controller(
@@ -163,8 +136,8 @@ async def _require_team_controller(
     return caller_did, row
 
 
-async def _lock_certificate_authority(tx, team: dict) -> None:
-    """Keep the observed namespace and team live through the certificate write."""
+async def _lock_team_authority(tx, team: dict) -> None:
+    """Keep the observed namespace and team key current through the write."""
     # Retirement takes its exclusive namespace lock before checking for live
     # certificates. Take the shared lock before any team lock to order the
     # insert and the guard without reversing the cascade's lock order.
@@ -744,38 +717,50 @@ async def create_team(
     db_infra=Depends(get_db),
 ) -> TeamResponse:
     db = db_infra.get_manager("aweb")
-    caller_did = await _require_namespace_controller(
+    caller_did = await _verify_signed_request(
         request,
-        db,
         domain=domain,
         operation="create_team",
-        name=body.name,
-        team_did_key=body.team_did_key,
+        extra_payload={
+            "name": body.name,
+            "team_did_key": body.team_did_key,
+        },
     )
 
     now = datetime.now(timezone.utc)
-    async with db.transaction() as tx:
-        row = await tx.fetch_one(
-            """
-            INSERT INTO {{tables.teams}}
-                (domain, name, display_name, team_did_key, visibility, created_by, created_at)
-            VALUES ($1, $2, $3, $4, $5, $6, $7)
-            ON CONFLICT (domain, name) WHERE deleted_at IS NULL DO NOTHING
-            RETURNING team_uuid, domain, name, display_name, team_did_key, visibility, created_at
-            """,
-            domain,
-            body.name,
-            body.display_name,
-            body.team_did_key,
-            body.visibility,
-            caller_did,
-            now,
-        )
-        if row is None:
-            raise HTTPException(status_code=409, detail="Team already exists")
-        await _record_team_key_act(tx, request, row["team_uuid"], body.team_did_key)
 
-    return _team_response(row)
+    async def write(charge: SignerCharge) -> TeamResponse:
+        async with db.transaction() as tx:
+            await authorize_namespace_write(
+                tx,
+                charge,
+                domain=domain,
+                caller_did=caller_did,
+                managing="teams",
+            )
+            row = await tx.fetch_one(
+                """
+                INSERT INTO {{tables.teams}}
+                    (domain, name, display_name, team_did_key, visibility, created_by, created_at)
+                VALUES ($1, $2, $3, $4, $5, $6, $7)
+                ON CONFLICT (domain, name) WHERE deleted_at IS NULL DO NOTHING
+                RETURNING team_uuid, domain, name, display_name, team_did_key, visibility, created_at
+                """,
+                domain,
+                body.name,
+                body.display_name,
+                body.team_did_key,
+                body.visibility,
+                caller_did,
+                now,
+            )
+            if row is None:
+                raise HTTPException(status_code=409, detail="Team already exists")
+            await _record_team_key_act(tx, request, row["team_uuid"], body.team_did_key)
+
+        return _team_response(row)
+
+    return await write_with_signer_charge(request, write)
 
 
 class _TeamListingAccess(Enum):
@@ -1002,59 +987,72 @@ async def delete_team(
     db_infra=Depends(get_db),
 ) -> dict:
     db = db_infra.get_manager("aweb")
-    await _require_namespace_controller(
+    caller_did = await _verify_signed_request(
         request,
-        db,
         domain=domain,
         operation="delete_team",
-        team_name=name,
+        extra_payload={
+            "team_name": name,
+        },
     )
 
-    async with db.transaction() as tx:
-        row = await tx.fetch_one(
-            """
-            SELECT team_uuid
-            FROM {{tables.teams}}
-            WHERE domain = $1 AND name = $2 AND deleted_at IS NULL
-            FOR UPDATE
-            """,
-            domain,
-            name,
-        )
-        if row is None:
-            raise HTTPException(status_code=404, detail="Team not found")
+    async def write(charge: SignerCharge) -> dict:
+        async with db.transaction() as tx:
+            await authorize_namespace_write(
+                tx,
+                charge,
+                domain=domain,
+                caller_did=caller_did,
+                managing="teams",
+            )
+            row = await tx.fetch_one(
+                """
+                SELECT team_uuid
+                FROM {{tables.teams}}
+                WHERE domain = $1 AND name = $2 AND deleted_at IS NULL
+                FOR UPDATE
+                """,
+                domain,
+                name,
+            )
+            if row is None:
+                raise HTTPException(status_code=404, detail="Team not found")
 
-        active_cert = await tx.fetch_one(
-            """
-            SELECT certificate_id
-            FROM {{tables.team_certificates}}
-            WHERE team_uuid = $1 AND revoked_at IS NULL
-            LIMIT 1
-            """,
-            row["team_uuid"],
-        )
-        if active_cert is not None:
-            raise HTTPException(status_code=409, detail="Team has active certificates")
+            active_cert = await tx.fetch_one(
+                """
+                SELECT certificate_id
+                FROM {{tables.team_certificates}}
+                WHERE team_uuid = $1 AND revoked_at IS NULL
+                LIMIT 1
+                """,
+                row["team_uuid"],
+            )
+            if active_cert is not None:
+                raise HTTPException(
+                    status_code=409, detail="Team has active certificates"
+                )
 
-        # Every certificate is revoked by now, and the rows stay: the team's
-        # revocations outlive it (docs/awid-sot.md, revocations).
-        now = datetime.now(timezone.utc)
-        await tx.execute(
-            """
-            UPDATE {{tables.teams}}
-            SET deleted_at = $2
-            WHERE team_uuid = $1 AND deleted_at IS NULL
-            """,
-            row["team_uuid"],
-            now,
-        )
+            # Every certificate is revoked by now, and the rows stay: the team's
+            # revocations outlive it (docs/awid-sot.md, revocations).
+            now = datetime.now(timezone.utc)
+            await tx.execute(
+                """
+                UPDATE {{tables.teams}}
+                SET deleted_at = $2
+                WHERE team_uuid = $1 AND deleted_at IS NULL
+                """,
+                row["team_uuid"],
+                now,
+            )
 
-    return {
-        "deleted": True,
-        "team_id": build_team_id(domain, name),
-        "domain": domain,
-        "name": name,
-    }
+        return {
+            "deleted": True,
+            "team_id": build_team_id(domain, name),
+            "domain": domain,
+            "name": name,
+        }
+
+    return await write_with_signer_charge(request, write)
 
 
 async def _bounded_rotate_body(request: Request) -> TeamRotateKeyRequest:
@@ -1185,96 +1183,110 @@ async def rotate_team_key(
 ) -> TeamRotateResponse:
     body = await _bounded_rotate_body(request)
     db = db_infra.get_manager("aweb")
-    await _require_namespace_controller(
+    caller_did = await _verify_signed_request(
         request,
-        db,
         domain=domain,
         operation="rotate_team_key",
-        name=name,
-        expected_team_did_key=body.expected_team_did_key,
-        new_team_did_key=body.new_team_did_key,
+        extra_payload={
+            "name": name,
+            "expected_team_did_key": body.expected_team_did_key,
+            "new_team_did_key": body.new_team_did_key,
+        },
     )
 
-    async with db.transaction() as tx:
-        old_row = await tx.fetch_one(
-            """
-            SELECT team_uuid, team_did_key FROM {{tables.teams}}
-            WHERE domain = $1 AND name = $2 AND deleted_at IS NULL
-            FOR UPDATE
-            """,
-            domain,
-            name,
-        )
-        if old_row is None:
-            raise HTTPException(status_code=404, detail="Team not found")
-        if old_row["team_did_key"] != body.expected_team_did_key:
-            raise HTTPException(
-                status_code=409,
-                detail={"code": "team_key_not_current", "message": "Team key changed"},
+    async def write(charge: SignerCharge) -> TeamRotateResponse:
+        async with db.transaction() as tx:
+            await authorize_namespace_write(
+                tx,
+                charge,
+                domain=domain,
+                caller_did=caller_did,
+                managing="teams",
             )
-
-        key_changed = old_row["team_did_key"] != body.new_team_did_key
-        await apply_resigned_records(
-            tx,
-            team_uuid=old_row["team_uuid"],
-            team_id=build_team_id(domain, name),
-            new_team_did_key=body.new_team_did_key,
-            resigned=body.resigned_records,
-        )
-        row = await tx.fetch_one(
-            """
-            UPDATE {{tables.teams}}
-            SET team_did_key = $3, key_tenure = key_tenure + $4::bigint
-            WHERE domain = $1 AND name = $2 AND deleted_at IS NULL
-            RETURNING team_uuid, domain, name, display_name, team_did_key, visibility, created_at
-            """,
-            domain,
-            name,
-            body.new_team_did_key,
-            int(key_changed),
-        )
-        ended_handles: list[bytes] = []
-        if key_changed:
-            # Retained registrations signed under the old key lose standing.
-            # Keep their handles and legacy revocation state for exact readback.
-            omitted = await tx.fetch_all(
+            old_row = await tx.fetch_one(
                 """
-                UPDATE {{tables.team_certificates}}
-                SET standing_handle_ended = TRUE
-                WHERE team_uuid = $1 AND revoked_at IS NULL
-                  AND standing_handle IS NOT NULL AND NOT standing_handle_ended
-                  AND NOT (certificate_id = ANY($2::text[]))
-                RETURNING standing_handle
+                SELECT team_uuid, team_did_key FROM {{tables.teams}}
+                WHERE domain = $1 AND name = $2 AND deleted_at IS NULL
+                FOR UPDATE
                 """,
-                old_row["team_uuid"],
-                [change.old_certificate_id for change in body.member_certificates],
+                domain,
+                name,
             )
-            ended_handles.extend(member["standing_handle"] for member in omitted)
-        ended_handles.extend(
-            await _replace_member_certificates(
+            if old_row is None:
+                raise HTTPException(status_code=404, detail="Team not found")
+            if old_row["team_did_key"] != body.expected_team_did_key:
+                raise HTTPException(
+                    status_code=409,
+                    detail={
+                        "code": "team_key_not_current",
+                        "message": "Team key changed",
+                    },
+                )
+
+            key_changed = old_row["team_did_key"] != body.new_team_did_key
+            await apply_resigned_records(
                 tx,
                 team_uuid=old_row["team_uuid"],
                 team_id=build_team_id(domain, name),
                 new_team_did_key=body.new_team_did_key,
-                changes=body.member_certificates,
+                resigned=body.resigned_records,
             )
-        )
-        await _record_team_key_act(
-            tx, request, old_row["team_uuid"], body.new_team_did_key
-        )
-        # Take the feed head only after all certificate and record locks.
-        try:
-            await append_invalidations(tx, ended_handles)
-        except StandingFeedUnavailableError as exc:
-            raise HTTPException(
-                status_code=503, detail="Standing feed position unavailable"
-            ) from exc
+            row = await tx.fetch_one(
+                """
+                UPDATE {{tables.teams}}
+                SET team_did_key = $3, key_tenure = key_tenure + $4::bigint
+                WHERE domain = $1 AND name = $2 AND deleted_at IS NULL
+                RETURNING team_uuid, domain, name, display_name, team_did_key, visibility, created_at
+                """,
+                domain,
+                name,
+                body.new_team_did_key,
+                int(key_changed),
+            )
+            ended_handles: list[bytes] = []
+            if key_changed:
+                # Retained registrations signed under the old key lose standing.
+                # Keep their handles and legacy revocation state for exact readback.
+                omitted = await tx.fetch_all(
+                    """
+                    UPDATE {{tables.team_certificates}}
+                    SET standing_handle_ended = TRUE
+                    WHERE team_uuid = $1 AND revoked_at IS NULL
+                      AND standing_handle IS NOT NULL AND NOT standing_handle_ended
+                      AND NOT (certificate_id = ANY($2::text[]))
+                    RETURNING standing_handle
+                    """,
+                    old_row["team_uuid"],
+                    [change.old_certificate_id for change in body.member_certificates],
+                )
+                ended_handles.extend(member["standing_handle"] for member in omitted)
+            ended_handles.extend(
+                await _replace_member_certificates(
+                    tx,
+                    team_uuid=old_row["team_uuid"],
+                    team_id=build_team_id(domain, name),
+                    new_team_did_key=body.new_team_did_key,
+                    changes=body.member_certificates,
+                )
+            )
+            await _record_team_key_act(
+                tx, request, old_row["team_uuid"], body.new_team_did_key
+            )
+            # Take the feed head only after all certificate and record locks.
+            try:
+                await append_invalidations(tx, ended_handles)
+            except StandingFeedUnavailableError as exc:
+                raise HTTPException(
+                    status_code=503, detail="Standing feed position unavailable"
+                ) from exc
 
-    resp = _team_response(row)
-    return TeamRotateResponse(
-        **resp.model_dump(),
-        key_changed=key_changed,
-    )
+        resp = _team_response(row)
+        return TeamRotateResponse(
+            **resp.model_dump(),
+            key_changed=key_changed,
+        )
+
+    return await write_with_signer_charge(request, write)
 
 
 @router.post(
@@ -1318,7 +1330,7 @@ async def register_certificate(
         async with db.transaction() as tx:
             # A namespace or team retired while we waited must resolve as absent.
             await tx.execute("SET TRANSACTION ISOLATION LEVEL READ COMMITTED")
-            await _lock_certificate_authority(tx, team_row)
+            await _lock_team_authority(tx, team_row)
             await tx.execute(
                 """
                 INSERT INTO {{tables.team_certificates}}
@@ -1376,28 +1388,28 @@ async def set_team_visibility(
     db_infra=Depends(get_db),
 ) -> TeamResponse:
     db = db_infra.get_manager("aweb")
-    await _require_team_controller(
+    _, team_row = await _require_team_controller(
         request,
         db,
         domain=domain,
         name=name,
         operation="set_team_visibility",
+        capture_namespace=True,
         visibility=body.visibility,
     )
 
-    row = await db.fetch_one(
-        """
-        UPDATE {{tables.teams}}
-        SET visibility = $3
-        WHERE domain = $1 AND name = $2 AND deleted_at IS NULL
-        RETURNING team_uuid, domain, name, display_name, team_did_key, visibility, created_at
-        """,
-        domain,
-        name,
-        body.visibility,
-    )
-    if row is None:
-        raise HTTPException(status_code=404, detail="Team not found")
+    async with db.transaction() as tx:
+        await _lock_team_authority(tx, team_row)
+        row = await tx.fetch_one(
+            """
+            UPDATE {{tables.teams}}
+            SET visibility = $2
+            WHERE team_uuid = $1
+            RETURNING team_uuid, domain, name, display_name, team_did_key, visibility, created_at
+            """,
+            team_row["team_uuid"],
+            body.visibility,
+        )
     return _team_response(row)
 
 

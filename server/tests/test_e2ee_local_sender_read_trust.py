@@ -12,7 +12,8 @@ registry, and a registry front that answers an address lookup with a 503.
 
 from __future__ import annotations
 
-from messaging_actor_support import admit_privacy_actor, messaging_actor_headers
+from request_signing import team_auth
+from messaging_actor_support import admit_privacy_actor, messaging_actor_auth
 from aweb.application_state import application_registry_client
 from awid.identity_observation import IdentityKind
 import base64
@@ -45,7 +46,7 @@ from test_addressless_sender_cli import _registry_http
 from test_cli_human_reply import _cli, _pem, _reply_context
 import test_dashboard_privacy
 from test_dashboard_privacy import TEAM, _request
-from test_messages_http import _signed_team_headers, _encode_certificate
+from test_messages_http import _encode_certificate
 
 
 def _signed_plaintext_mail_request(
@@ -150,7 +151,8 @@ async def _local_sender_mail(
         published = await env.client.put(
             "/v1/agents/me/encryption-key",
             content=raw_assertion,
-            headers=messaging_actor_headers(actor.registered, body=raw_assertion),
+            auth=messaging_actor_auth(actor.registered),
+            headers={"Content-Type": "application/json"},
         )
         assert published.status_code == 200, published.text
         if stable_id:
@@ -212,7 +214,7 @@ async def _local_sender_mail(
         else:
             retired = await env.client.delete(
                 f"/v1/workspaces/{sender_actor.workspace}",
-                headers=_signed_team_headers(
+                auth=team_auth(
                     sender_actor.sk,
                     sender_actor.did,
                     sender_team,
@@ -1054,12 +1056,11 @@ async def test_channel_core_addressless_human_mail(
         )
         roster = await privacy_app.client.get(
             "/v1/agents",
-            headers=_signed_team_headers(
+            auth=team_auth(
                 roster_actor.sk,
                 roster_actor.did,
                 TEAM,
                 _encode_certificate(roster_cert),
-                b"",
             ),
         )
         assert roster.status_code == 200, roster.text
