@@ -194,13 +194,49 @@ service's description of the invitation to the team, the service, this
 machine as its creator, the owner, the act and its name. A later run of the
 same accept sends the same bytes, and the service answers it as the first.
 
-The service's refusals of such an accept, as the start reports them:
-`statement_stale` (the statement was too old when it arrived: check the
-machine's clock), `not_the_bound_machine`, `invitation_expired`,
-`name_taken`, `seat_key_already_a_member` (the seat's key already holds an
-invitation in the team: start the agent under a new name),
-`commitment_mismatch`, `human_condition_mismatch`. In each
-the owner starts the agent again; nothing on the machine is retried.
+#### Why a seat was not admitted
+
+When the service does not admit the seat, the seat's accept leaves a code
+for the machine: one line, the code, in a file of mode 0600 beside the act
+the machine handed to the start, in the same directory of the machine's own.
+The machine reads it only when the framework's start has failed, as its own
+private regular file and never through a link, and removes it with the act.
+A code in the list below is the answer's: `refused`, with that code.
+Anything else there is `failed`, `start_unexplained`: the machine passes on
+no text it does not know. With no file, the failure is the framework's own
+code, as before.
+
+The accept leaves a refusal's code only when the seat's own record has
+settled that the seat was not admitted: no request was kept, and so none
+sent, or the service refused the first send of it. A seat that was not
+admitted leaves no home on the machine: the framework's rollback asks the
+same record (`aweb id team accept-invitation --outcome`, which sends
+nothing) and removes the home, with the invitation written for it. So the
+owner's next start of that name is a new start, with a new seat, a new key
+and the invitation the service gives with it. Nothing on the machine is
+retried.
+
+A request that was sent and has no final answer settles nothing: the
+service answered it with a wait and the start gave up, or the same request
+sent again was refused, which says nothing of what the first send did. The
+start then answers `failed`, `seat_admission_unsettled`, whatever code the
+last answer carried. The seat's home is kept, as the framework keeps it,
+and holds its name on this machine: a start of that name is `name_taken`
+until the home is retired.
+
+| `code` | The service's reason | Starting again |
+| --- | --- | --- |
+| `invitation_expired` | the invitation expired before the seat accepted it | can succeed as it is |
+| `statement_stale` | the machine's statement was too old when it arrived | can succeed once the machine's clock is right |
+| `invitation_revoked`, `invitation_unknown`, `invitation_already_accepted` | the invitation given with the act is not one the service takes | can succeed: the next start comes with its own invitation |
+| `seat_key_already_a_member` | the seat's key already holds an invitation in the team | can succeed: the next start makes a new seat, with a new key |
+| `name_taken` | the team already has a member of this name | the same answer while that member holds the name: start the agent under another name |
+| `not_the_bound_machine` | the machine's statement is not under the key the registry shows now for the invitation's machine, or names another machine or act | the same answer unless what the registry shows of the machine has changed, as after its key was rotated |
+| `human_condition_mismatch` | the seat's nearest person, as the registry shows now, is not the act's owner | the same answer unless what the registry shows of the machine's person has changed |
+| `commitment_mismatch` | the seat the client built is not the one the invitation was made for | the same answer: a defect of the client, to report |
+| `team_not_in_service_custody` | the service does not hold the team's key | the same answer: the holder of the team's key admits its seats |
+| `malformed`, `possession_unproved` | the service could not accept what the seat's client sent it | the same answer: a defect of the client, to report |
+| `admission_refused` | the client's own code, not the service's: the service answered the seat's admission as refused, and the client does not pass its reason on | a new start is a new invitation and a new admission: the same answer while its cause holds |
 
 ### `agent.stop`
 
@@ -269,7 +305,8 @@ canonical JSON before sealing:
 
 `code` and `check` match `^[A-Za-z][A-Za-z0-9_]{0,63}$`. A failure's code is
 the machine's own (`interrupted`, `not_launched`, `framework_unanswered`,
-`status_unavailable`, `too_large`) or the framework's, as it gives it, such as
+`status_unavailable`, `too_large`, `start_unexplained`,
+`seat_admission_unsettled`) or the framework's, as it gives it, such as
 `E_SPAWN_INCOMPLETE`. An `act_malformed` answer to bytes the machine could not
 read has no `request_id`.
 
