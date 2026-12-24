@@ -13,6 +13,7 @@
  *  and offline, no claim taken, no file removed, nothing signalled. */
 import { openRetirements } from "./instance-listing.mjs";
 import { shellWord } from "./shell-word.mjs";
+import { clientCommand } from "./framework-pair.mjs";
 
 export const RETIRE_INCOMPLETE = "retire-incomplete";
 
@@ -74,7 +75,7 @@ function problemOf(row, failures) {
   // items do, else the hooks the quarantine owes.
   const named = failures.flatMap((f) => hooksNamedIn(f.incomplete)).filter((cap, i, all) => all.indexOf(cap) === i);
   const hooks = latest.length ? latest : named.length ? named : owed;
-  const command = `oats retire ${shellWord(row.instance)} --home ${shellWord(row.home)}`;
+  const command = `${clientCommand()} retire ${shellWord(row.instance)} --home ${shellWord(row.home)}`;
   const remedy = hooks.length
     ? `check the service of ${list(hooks)}, whose retire hook failed last, then run: ${command}`
     : `no failed retire hook is recorded; run: ${command}`;
