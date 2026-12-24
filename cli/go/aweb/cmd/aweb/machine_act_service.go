@@ -247,6 +247,12 @@ type machineActLoop struct {
 // unchecked: its assertion's renewal is tried no more than hourly.
 const machineKeyChecked = time.Hour
 
+// machineActBackoff is the wait after one more failure in a row: twice the
+// wait before it, from first, and never past the latest the machine asks.
+func machineActBackoff(before, first time.Duration) time.Duration {
+	return min(max(2*before, first), machineActAskLatest)
+}
+
 // prepareKey makes the machine's own encryption key ready, to which its
 // owner's page seals a typed line: a machine made before machines had one is
 // given it, and it is published at the machine's registry and renewed, by
@@ -272,7 +278,7 @@ func (l *machineActLoop) prepareKey(ctx context.Context, home standinghome.Home)
 		return err
 	}()
 	if err != nil {
-		l.keyFailed = min(max(2*l.keyFailed, machineActAskSoonest), machineActAskLatest)
+		l.keyFailed = machineActBackoff(l.keyFailed, machineActAskSoonest)
 		l.keyAt, l.keyError = now.Add(l.keyFailed), err.Error()
 		l.logf("machine acts: this machine's encryption key is not published: %v", err)
 		return
@@ -345,7 +351,7 @@ func (l *machineActLoop) round(ctx context.Context) time.Duration {
 			state.LastErrorAt = l.now().UTC()
 		}
 		l.say(state)
-		l.failed = min(max(2*l.failed, machineActAskSoonest), machineActAskLatest)
+		l.failed = machineActBackoff(l.failed, machineActAskSoonest)
 		return l.failed
 	}
 	home, err := standinghome.Resolve(root, &root)
@@ -425,7 +431,7 @@ func (l *machineActLoop) ask(ctx context.Context, home standinghome.Home, servic
 		return out, nil, nil, false, err
 	}
 	statement, signature, err := awid.SignMachineActList(self.key, awid.MachineActList{
-		Machine: self.id, ServiceURL: service, MadeAt: l.now().UTC().Format("2006-01-02T15:04:05Z"), Nonce: nonce,
+		Machine: self.id, ServiceURL: service, MadeAt: awid.OwnerActTime(l.now()), Nonce: nonce,
 	})
 	if err != nil {
 		return out, nil, nil, false, err
