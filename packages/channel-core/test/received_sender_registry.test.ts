@@ -122,3 +122,14 @@ test("a chain does not move an ID the team's registry verified; without a chain 
   await w.receive(null);
   expect(w.requests.at(-1)).toBe(keyRead(teamRegistry));
 });
+
+test("the key read begun at the mail's event is the team's registry's: a chain that selects another registry reads its key there anew", async () => {
+  vi.spyOn(console, "error").mockImplementation(() => {});
+  const w = world(selects);
+  // The team's registry answers no key here, so the early read fails.
+  const early = w.registry.startReceivedKeyRead(team, stableID);
+  const verified = await w.registry.verifyReceivedIdentity(team, stableID, signingKey, undefined, chain, undefined, early);
+  expect(verified.registryURL).toBe(selectedRegistry);
+  expect(w.requests).toContain(keyRead(teamRegistry));
+  expect(w.requests.at(-1)).toBe(keyRead(selectedRegistry));
+});
