@@ -97,6 +97,8 @@ class ContentBoundaryTests(HermesTestCase):
             "conversation_id": "conversation",
             "from_agent": "alice",
             "from_address": "team.example/alice",
+            "from_stable_id": "did:aw:sender",
+            "verification_status": "verified",
             "subject": subject,
             "body": body,
             "created_at": "2026-11-13T23:00:00Z",

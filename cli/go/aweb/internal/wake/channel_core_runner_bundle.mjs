@@ -10799,9 +10799,12 @@ function messageTrustMetadata({ status: status2, subject, responsibility }) {
     }
     status2 = "failed";
   }
+  const verified = isTrustedVerificationStatus(status2);
   return {
     trust_status: status2 || "unknown",
-    verified: String(isTrustedVerificationStatus(status2)),
+    verified: String(verified),
+    // Who sent it, to compare: `from` is for showing only. An unverified sender's ID is only a claim.
+    ...verified && subject.id ? { sender_id: subject.id } : {},
     responsibility: JSON.stringify(responsibility)
   };
 }

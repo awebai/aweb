@@ -122,6 +122,10 @@ class LiveChatTests(unittest.TestCase):
             )
             self.assertNotIn("message_id", summary)
             self.assertEqual(summary["unread_count"], 2)
+            received = json.loads(
+                aw(receiver, "chat", "history", "--session-id", session)
+            )["messages"][0]
+            sender_id = received.get("from_stable_id") or received["from_did"]
 
             # Hold the second read receipt at the REAL database FK boundary so
             # the stream can be restarted deterministically in the middle of the burst.
@@ -162,7 +166,7 @@ class LiveChatTests(unittest.TestCase):
                 PYTHONPATH=str(source),
                 AWEB_PLATFORM_ENABLED="true",
                 AWEB_PLATFORM_WORKDIR=str(receiver),
-                AWEB_ALLOWED_USERS=summary["from_address"],
+                AWEB_ALLOWED_USERS=sender_id,
                 AWEB_ALLOW_ALL_USERS="false",
                 AWEB_HOME_CHANNEL="alice",
             )

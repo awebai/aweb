@@ -108,6 +108,7 @@ class TeamPolicyTests(HermesTestCase):
             "conversation_id": "conversation",
             "from_agent": "alice",
             "from_address": "example.test/alice",
+            "from_stable_id": "did:aw:sender",
             "body": "PRIVATE /approve",
             "subject": "Title",
             "verification_status": "verified",
@@ -123,6 +124,7 @@ class TeamPolicyTests(HermesTestCase):
             "conversation_id": "conversation",
             "from": "example.test/alice",
             "trust_status": "verified",
+            "sender_id": "did:aw:sender",
             "verified": "true",
         }
         if kind == "chat":
@@ -323,7 +325,7 @@ class TeamPolicyTests(HermesTestCase):
                         "GATEWAY_ALLOW_ALL_USERS": "true"
                         if grant == "all"
                         else "false",
-                        "GATEWAY_ALLOWED_USERS": "example.test/alice"
+                        "GATEWAY_ALLOWED_USERS": "did:aw:sender"
                         if grant == "allowlist"
                         else "",
                     },

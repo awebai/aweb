@@ -98,13 +98,14 @@ class AwebAdapterTests(HermesTestCase):
                 **{"from": "team.example/alice"},
                 subject="Review",
                 trust_status="verified",
+                sender_id="did:aw:sender",
                 verified="true",
             )
         )
         await until(lambda: adapter.delivered)
         event = adapter.delivered[0]
         self.assertEqual(event.source.chat_id, "mail:conv-1")
-        self.assertEqual(event.source.user_id, "team.example/alice")
+        self.assertEqual(event.source.user_id, "did:aw:sender")
         self.assertEqual(
             event.text, adapter_mod.CONTENT_PREFIX + "Subject: Review\n\nplease review"
         )
@@ -125,13 +126,14 @@ class AwebAdapterTests(HermesTestCase):
                 conversation_id="sess-1",
                 **{"from": "team.example/alice"},
                 trust_status="verified",
+                sender_id="did:aw:sender",
                 verified="true",
             )
         )
         await until(lambda: adapter.delivered)
         event = adapter.delivered[0]
         self.assertEqual(event.source.chat_id, "chat:sess-1")
-        self.assertEqual(event.source.user_id, "team.example/alice")
+        self.assertEqual(event.source.user_id, "did:aw:sender")
         self.assertEqual(event.text, adapter_mod.CONTENT_PREFIX + "ping")
         self.assertEqual(adapter._route_for_event(event).message_id, "chat-1")
         self.assertEqual(adapter.commands, [])
@@ -317,6 +319,7 @@ class ReauthorizationTests(HermesTestCase):
                 "message_id": "mail-1",
                 "conversation_id": "conv-1",
                 "from_address": "team.example/alice",
+                "from_stable_id": "did:aw:sender",
                 "sender_membership": {"team_id": "team.example", "state": "active"},
             }
             if status is not None:
@@ -343,7 +346,7 @@ class ReauthorizationTests(HermesTestCase):
                 source = adapter.build_source(
                     chat_id="mail:conv-1",
                     chat_type="dm",
-                    user_id="team.example/alice",
+                    user_id="did:aw:sender",
                     message_id="mail-1",
                 )
                 self.assertIs(await adapter.reauthorize_native_roles(source), expected)

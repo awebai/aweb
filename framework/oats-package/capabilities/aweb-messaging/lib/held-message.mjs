@@ -73,7 +73,7 @@ export function uncheckedNow(message, humanId, verdict) {
 function trustOf(message, humanId, verdict) {
   const status = message.verification_status || "unknown";
   if (!TRUSTED.has(status)) return { trust_status: status, verified: "false" };
-  const proved = (responsibility) => ({ trust_status: status, verified: "true", responsibility: JSON.stringify(responsibility) });
+  const proved = (responsibility) => ({ trust_status: status, verified: "true", sender_id: senderOf(message), responsibility: JSON.stringify(responsibility) });
   if (!needsVerdict(message, humanId)) return proved({ outcome: "nearest_human", human_id: humanId, identity_valid: true, kind: "human", reason: "verified" });
   // The client has no such check for a chat message.
   const { id, responsibility } = verdict ?? { id: senderOf(message), responsibility: { outcome: "unavailable", human_id: null, identity_valid: null, kind: null, reason: "evidence_unavailable" } };

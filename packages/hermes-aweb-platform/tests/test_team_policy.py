@@ -103,6 +103,8 @@ class TeamPolicyTests(HermesTestCase):
             "conversation_id": "conversation",
             "from_agent": "alice",
             "from_address": "example.test/alice",
+            "from_stable_id": "did:aw:sender",
+            "verification_status": "verified",
             "body": "PRIVATE /approve",
             "subject": "Title",
         }
@@ -310,7 +312,7 @@ class TeamPolicyTests(HermesTestCase):
                         "GATEWAY_ALLOW_ALL_USERS": "true"
                         if grant == "all"
                         else "false",
-                        "GATEWAY_ALLOWED_USERS": "example.test/alice"
+                        "GATEWAY_ALLOWED_USERS": "did:aw:sender"
                         if grant == "allowlist"
                         else "",
                     },
