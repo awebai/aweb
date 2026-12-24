@@ -467,8 +467,20 @@ app's grants, roles and policy. Who holds the person's key is not part of the
 check; an app that needs it reads `identity_custody` from the address the
 certificate names.
 
-A client run by a person as themselves lists and sends `agent` and `surface`
-tools; run as an agent it lists and sends `agent` tools only, as above.
+No client command calls an app's tool as a person: every tool call from the
+CLI is an agent call, and lists and sends `agent` tools only, as above. A
+holder's session actions through `aweb app human` are a separate path and are
+not tool calls ([session actions](#manifest-version-3)). A person reaches
+`surface` tools through a member page host, which calls them within that
+person's own signed-in session as a plain team request signed with the
+person's key. For a person whose key a service holds, that is the service's
+dashboard
+([trust model](trust-model.md#a-person-whose-key-a-service-holds)). The
+server refuses an app call signed with a grant's session key, and a service
+that holds only a grant from a person with their own key has no custody of
+that person to sign one
+([a grant held by a service](identity.md#a-grant-held-by-a-service)). So, in
+this release, such a dashboard shows that person no surface tool.
 
 ### Surfaces and answers
 
