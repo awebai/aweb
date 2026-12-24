@@ -1,8 +1,6 @@
 package founderauth
 
 import (
-	"bytes"
-	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
@@ -54,19 +52,8 @@ func SignIns() ([]personlocal.Selection, error) {
 
 // readSignIn is the registered sign-in kept in home, as SignIns names it.
 func readSignIn(home string) (personlocal.Selection, bool) {
-	file := filepath.Join(home, "login.json")
-	if orgcreate.CheckProtectedPath(home, true) != nil || orgcreate.CheckProtectedPath(file, false) != nil {
-		return personlocal.Selection{}, false
-	}
-	store := awconfig.RecoveryFile{Home: awconfig.IdentityHome{Root: home, Source: awconfig.IdentityHomeFlag}, Name: "login.json"}
-	raw, err := store.ReadBounded(131072)
-	if err != nil {
-		return personlocal.Selection{}, false
-	}
-	var s state
-	decoder := json.NewDecoder(bytes.NewReader(raw))
-	decoder.UseNumber()
-	if decoder.Decode(&s) != nil || s.Version != 1 || s.Subject != nil || s.Address == "" {
+	s, err := readState(home)
+	if err != nil || s.Version != 1 || s.Subject != nil || s.Address == "" {
 		return personlocal.Selection{}, false
 	}
 	// A sign-in whose account was never proved is nobody's yet. One whose
