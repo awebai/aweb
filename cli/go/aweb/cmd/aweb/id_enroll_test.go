@@ -111,11 +111,29 @@ type bobAtTerminal struct {
 	Passphrase string
 	// Name, when set, is the address name Bob asks for with --name.
 	Name string
+	// OnWaiting runs once, when he is told that he waits for the computer of
+	// the person who invited him.
+	OnWaiting func()
+}
+
+// Write is his terminal: what he is shown.
+func (b *bobAtTerminal) Write(shown []byte) (int, error) {
+	n, err := b.Shown.Write(shown)
+	if run := b.OnWaiting; run != nil && strings.HasPrefix(string(shown), "Waiting for the computer") {
+		b.OnWaiting = nil
+		run()
+	}
+	return n, err
 }
 
 func newIssuanceWorld(t *testing.T, ctx context.Context) *issuanceWorld {
 	t.Helper()
-	w := newPeopleWorld(t, ctx)
+	return verifyingMailboxes(t, newPeopleWorld(t, ctx, false))
+}
+
+// verifyingMailboxes has w's holder trust a verifier of its own, and serve.
+func verifyingMailboxes(t *testing.T, w *issuanceWorld) *issuanceWorld {
+	t.Helper()
 	w.Mailbox = newMailboxVerifier(t)
 	w.Mailbox.serve(t)
 	w.Holder.trustVerifier(w.Mailbox.BaseURL, w.Mailbox.DIDKey)
@@ -127,7 +145,7 @@ func newIssuanceWorld(t *testing.T, ctx context.Context) *issuanceWorld {
 // reverse proxy, at the front's base URL.
 func newFrontedIssuanceWorld(t *testing.T, ctx context.Context) *issuanceWorld {
 	t.Helper()
-	w := newPeopleWorld(t, ctx)
+	w := newPeopleWorld(t, ctx, false)
 	w.Mailbox = newMailboxVerifier(t)
 	w.Mailbox.behindFront(t)
 	w.Mailbox.serve(t)
@@ -140,18 +158,18 @@ func newFrontedIssuanceWorld(t *testing.T, ctx context.Context) *issuanceWorld {
 // sdkVerifier at testVerifierOrigin instead.
 func newForgedIssuanceWorld(t *testing.T, ctx context.Context) *issuanceWorld {
 	t.Helper()
-	w := newPeopleWorld(t, ctx)
+	w := newPeopleWorld(t, ctx, false)
 	w.Forged = &sdkVerifier{t: t, Key: newKey(t)}
 	w.Holder.trustVerifier(testVerifierOrigin, didOf(w.Forged.Key))
 	w.Holder.serve(t)
 	return w
 }
 
-func newPeopleWorld(t *testing.T, ctx context.Context) *issuanceWorld {
+func newPeopleWorld(t *testing.T, ctx context.Context, served bool) *issuanceWorld {
 	t.Helper()
 	// Alice founds the organisation from her machine, its key with the
 	// holder; the holder stops until the world's verifier is pinned.
-	founded := newHeldFounding(t, ctx, "")
+	founded := newHeldFounding(t, ctx, served)
 	hw := founded.holderWorld
 	hw.Holder.stop(t)
 	w := &issuanceWorld{holderWorld: hw, AliceHome: os.Getenv("HOME"), BobHome: canonicalDir(t), Founding: founded,
@@ -245,7 +263,7 @@ func (w *issuanceWorld) enrollAt(t *testing.T, ctx context.Context, invitation, 
 				}
 				return []byte(personPassphrase), nil
 			},
-			Terminal: func() error { return nil }, Show: bob.Shown},
+			Terminal: func() error { return nil }, Show: bob},
 		Registry: registry,
 		Resolver: resolver,
 		ReadCode: func(string) (string, error) {
@@ -436,7 +454,7 @@ func TestANameSomeoneHoldsIsRefusedAndBobChoosesAnother(t *testing.T) {
 // signingFront, as an issuer whose worker signs after its route answers.
 func newSigningIssuanceWorld(t *testing.T, ctx context.Context) (*issuanceWorld, *signingFront) {
 	t.Helper()
-	w := newPeopleWorld(t, ctx)
+	w := newPeopleWorld(t, ctx, false)
 	w.Mailbox = newMailboxVerifier(t)
 	w.Mailbox.serve(t)
 	w.Holder.trustVerifier(w.Mailbox.BaseURL, w.Mailbox.DIDKey)

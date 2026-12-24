@@ -11,67 +11,14 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  custody-companion:
-    name: Custody companion overlay
+  static:
+    name: Static checks
     runs-on: ubuntu-latest
-    timeout-minutes: 2
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v7
         with:
-          # Keep the first parent of a PR merge or a normal one-commit push.
-          fetch-depth: 2
-      - uses: actions/setup-python@v6
-        with:
-          python-version: "3.12"
-      - name: Select the companion build
-        id: companion
-        env:
-          EVENT_NAME: ${{ github.event_name }}
-          PREVIOUS_TIP: ${{ github.event.before }}
-        run: |
-          case "$EVENT_NAME" in
-            pull_request) base=HEAD^1 ;;
-            push) base="$PREVIOUS_TIP" ;;
-            *) base= ;;
-          esac
-          build=true
-          if [ -n "$base" ]; then
-            build=$(python3 scripts/e2e/installed/aegi17-custody/build.py --managed-inputs-changed-since "$base")
-          fi
-          echo "build=$build" >> "$GITHUB_OUTPUT"
-      - uses: actions/setup-go@v6
-        if: steps.companion.outputs.build == 'true'
-        with:
-          go-version-file: cli/go/go.mod
-          cache-dependency-path: cli/go/go.sum
-      - name: Build the managed custody companion
-        if: steps.companion.outputs.build == 'true'
-        run: make check-custody-companion
-
-  frozen-aw:
-    name: Frozen aw client
-    if: github.event_name == 'pull_request' && github.base_ref == 'one-organisation'
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
-    steps:
-      - uses: actions/checkout@v7
-        with:
-          # Keep both parents of the proposed merge.
-          fetch-depth: 2
-      - name: Check frozen aw paths
-        env:
-          # Compare with the base used to construct this checkout.
-          AW_FROZEN_BASE: HEAD^1
-        run: make check-aw-frozen
-
-  product-table-writes:
-    name: Product table writes
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
-    steps:
-      - uses: actions/checkout@v7
-        with:
-          # Compare product-table ceilings with the reviewed main baseline.
+          # The frozen-path and product-table checks compare with other branches.
           fetch-depth: 0
       - uses: actions/setup-python@v6
         with:
@@ -79,67 +26,14 @@ jobs:
       - uses: astral-sh/setup-uv@v7
         with:
           enable-cache: true
-      - name: Check product table writes
-        run: make check-product-table-writes
-
-  sot-source-inventories:
-    name: SOT source inventories
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
-    steps:
-      - uses: actions/checkout@v7
-      - uses: actions/setup-python@v6
-        with:
-          python-version: "3.12"
-      # A migration that adds or drops a table, or a router mount, must update
-      # the inventories in docs/aweb-sot.md and docs/awid-sot.md in the same
-      # change. Standard library only; no database.
-      - name: Check the SOT inventories against source
-        run: make test-sot-source-inventories
-
-  vector-provenance:
-    name: Vector provenance
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
-    steps:
-      - uses: actions/checkout@v7
-      - uses: actions/setup-python@v6
-        with:
-          python-version: "3.12"
-      # Every reference to a public vector names a classified consumer or a
-      # non-consuming mention, and each failure mode is proven by the
-      # self-test. Standard library and git only.
-      - name: Check public-vector provenance
-        run: make test-vector-provenance
-
-  extension-docs:
-    name: Extension docs
-    if: github.event_name != 'push' || github.ref != 'refs/heads/one-organisation'
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
-    steps:
-      - uses: actions/checkout@v7
-      - uses: actions/setup-python@v6
-        with:
-          python-version: "3.12"
-      - name: Check the private-infrastructure boundary
-        run: make check-private-boundary
-      - name: Check the changelog entries
-        run: make test-changelog-entries
-
-  commit-hook:
-    name: Commit hook
-    if: github.event_name != 'push' || github.ref != 'refs/heads/one-organisation'
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
-    steps:
-      - uses: actions/checkout@v7
-      - uses: actions/setup-python@v6
-        with:
-          python-version: "3.12"
-      - uses: astral-sh/setup-uv@v7
       - uses: actions/setup-go@v6
         with:
           go-version-file: cli/go/go.mod
-      - name: Commit unformatted files through the pre-commit hook
-        run: make test-commit-hook
+          cache-dependency-path: cli/go/go.sum
+      - uses: actions/setup-node@v6
+        with:
+          node-version: "24"
+      - name: Install tmux for its guard's test
+        run: sudo apt-get update && sudo apt-get install -y tmux
+      - name: Run every static check (the list is STATIC_CHECKS in Makefile)
+        run: make -k check-static

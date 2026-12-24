@@ -261,7 +261,9 @@ A person the holder issues on an invitation has an ID and an address at once
 and no team membership: issuance ends before any admission is signed
 ([the order](id-certificates.md#a-persons-address-at-issuance), step 4), and
 the team's key is on an admin's computer. They become a member when an admin
-invites them to a team from there.
+invites them to a team from there, or when the inviter asked that computer, at
+the invitation, to admit them ([the same section](id-certificates.md#a-persons-address-at-issuance)).
+The holder is told nothing of that, and admits nobody.
 
 Issuing a person without an approval service is supported and yields an ID
 without evidence. The deployment file configures `organisation.human.add`, not

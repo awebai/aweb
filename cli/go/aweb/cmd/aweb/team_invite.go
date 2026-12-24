@@ -417,7 +417,11 @@ func inviteToTeam(ctx context.Context, request teamInviteRequest, resolver awid.
 		if personDomain == "" {
 			return teamInviteOutput{}, usage("--human-domain is required with a did:aw: the domain that issued it")
 		}
-		if person, err = resolveInvitedPerson(ctx, resolver, recipient, personDomain); err == nil {
+		pin := ""
+		if personDomain == domain {
+			pin = controller.pin
+		}
+		if person, err = resolveInvitedPerson(ctx, resolver, recipient, personDomain, pin); err == nil {
 			address, alias, err = organisationAddress(ctx, controller, domain, person, alias)
 		}
 	case strings.Contains(recipient, "/"):
@@ -507,13 +511,15 @@ type invitedPerson struct {
 }
 
 // resolveInvitedPerson reads id at the registry domain's _awid record names,
-// and verifies its registered chain there as a current human's of domain.
-func resolveInvitedPerson(ctx context.Context, resolver awid.TXTResolver, id, domain string) (invitedPerson, error) {
-	return resolveRegisteredPerson(ctx, resolver, id, domain, false)
+// or at pin where that record names none, and verifies its registered chain
+// there as a current human's of domain. pin is the domain's registry as the
+// asker already knows it, "" for none.
+func resolveInvitedPerson(ctx context.Context, resolver awid.TXTResolver, id, domain, pin string) (invitedPerson, error) {
+	return resolveRegisteredPerson(ctx, resolver, id, domain, pin, false)
 }
 
-func resolveRegisteredPerson(ctx context.Context, resolver awid.TXTResolver, id, domain string, reportOwnerStatus bool) (invitedPerson, error) {
-	registry, err := registrysel.DomainRegistry(ctx, resolver, domain, "")
+func resolveRegisteredPerson(ctx context.Context, resolver awid.TXTResolver, id, domain, pin string, reportOwnerStatus bool) (invitedPerson, error) {
+	registry, err := registrysel.DomainRegistry(ctx, resolver, domain, pin)
 	if err != nil {
 		return invitedPerson{}, fmt.Errorf("the person's issuer %s names no usable registry: %w", domain, err)
 	}
@@ -585,7 +591,7 @@ func resolveInvitedAddress(ctx context.Context, resolver awid.TXTResolver, contr
 	if err != nil {
 		return invitedPerson{}, "", fmt.Errorf("resolve %s: %w", address, err)
 	}
-	person, err := resolveInvitedPerson(ctx, resolver, strings.TrimSpace(read.DIDAW), domain)
+	person, err := resolveInvitedPerson(ctx, resolver, strings.TrimSpace(read.DIDAW), domain, "")
 	if err != nil {
 		return invitedPerson{}, "", err
 	}

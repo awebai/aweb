@@ -23,6 +23,7 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -32,6 +33,7 @@ import (
 
 	"github.com/awebai/aw/aweb/awconfig"
 	"github.com/awebai/aw/aweb/awid"
+	"github.com/awebai/aw/aweb/internal/orgcreate"
 	"github.com/awebai/aw/aweb/internal/registrysel"
 	"github.com/awebai/aw/aweb/internal/signaturewire"
 	"github.com/spf13/cobra"
@@ -47,8 +49,9 @@ const (
 
 // idInvitation is the private invitation Alice gives Bob: aw_id_invite_v1_
 // followed by unpadded base64url of exactly {"v":1,"issuer","invitation_id",
-// "domain","recipient","policy","verifier"}. It names where to enrol and what
-// the issuer fixed; it carries no authority of its own.
+// "domain","recipient","policy","verifier"}, and "team" when the inviter asked
+// their computer to admit the person there. It names where to enrol and what
+// the issuer fixed; it carries no authority of its own, and admits nobody.
 type idInvitation struct {
 	Issuer       string `json:"issuer"`
 	InvitationID string `json:"invitation_id"`
@@ -60,6 +63,9 @@ type idInvitation struct {
 	// Name is the address name the issuer holds for the recipient; it is not
 	// part of the invitation code.
 	Name string `json:"name,omitempty"`
+	// Team is where the recipient's client looks for their membership once
+	// they are enrolled. The issuer is not told it.
+	Team string `json:"team,omitempty"`
 }
 
 func (inv idInvitation) code() (string, error) {
@@ -67,10 +73,14 @@ func (inv idInvitation) code() (string, error) {
 	if inv.Verifier != "" {
 		verifier = inv.Verifier
 	}
-	raw, err := awid.CanonicalJSONValue(map[string]any{
+	fields := map[string]any{
 		"v": 1, "issuer": inv.Issuer, "invitation_id": inv.InvitationID, "domain": inv.Domain,
 		"recipient": inv.Recipient, "policy": inv.Policy, "verifier": verifier,
-	})
+	}
+	if inv.Team != "" {
+		fields["team"] = inv.Team
+	}
+	raw, err := awid.CanonicalJSONValue(fields)
 	if err != nil {
 		return "", err
 	}
@@ -97,9 +107,12 @@ func parseIDInvitation(text string) (idInvitation, error) {
 	if err != nil {
 		return idInvitation{}, invalidInvitation("it is not unpadded base64url")
 	}
-	fields, ok := closedObject(raw, "v", "issuer", "invitation_id", "domain", "recipient", "policy", "verifier")
+	names := []string{"v", "issuer", "invitation_id", "domain", "recipient", "policy", "verifier"}
+	fields, ok := closedObject(raw, names...)
 	if !ok {
-		return idInvitation{}, invalidInvitation("it is not one JSON object of exactly v, issuer, invitation_id, domain, recipient, policy and verifier")
+		if fields, ok = closedObject(raw, append(names, "team")...); !ok {
+			return idInvitation{}, invalidInvitation("it is not one JSON object of exactly v, issuer, invitation_id, domain, recipient, policy and verifier, and at most team")
+		}
 	}
 	var version int
 	if err := json.Unmarshal(fields["v"], &version); err != nil || version != 1 {
@@ -109,6 +122,14 @@ func parseIDInvitation(text string) (idInvitation, error) {
 	for name, into := range map[string]*string{"issuer": &inv.Issuer, "invitation_id": &inv.InvitationID, "domain": &inv.Domain, "recipient": &inv.Recipient, "policy": &inv.Policy} {
 		if err := json.Unmarshal(fields[name], into); err != nil || *into == "" {
 			return idInvitation{}, invalidInvitation("its %s is not a non-empty string", name)
+		}
+	}
+	if named, ok := fields["team"]; ok {
+		if err := json.Unmarshal(named, &inv.Team); err != nil {
+			return idInvitation{}, invalidInvitation("its team is not a string")
+		}
+		if domain, _, err := awid.ParseTeamID(inv.Team); err != nil || domain != inv.Domain {
+			return idInvitation{}, invalidInvitation("its team %q is not one of %s", inv.Team, inv.Domain)
 		}
 	}
 	if string(fields["verifier"]) != "null" {
@@ -146,7 +167,7 @@ func parseIDInvitation(text string) (idInvitation, error) {
 }
 
 func newIDInviteCommand() *cobra.Command {
-	var domain, issuer, name, policy, verifier, human, humanDomain string
+	var domain, issuer, name, policy, verifier, team, human, humanDomain string
 	cmd := &cobra.Command{
 		Use:   "invite ADDRESS",
 		Short: "Invite a person to an ID under your organisation's domain",
@@ -164,7 +185,13 @@ func newIDInviteCommand() *cobra.Command {
 			"and approve that exact request with `aweb id invite approve`. The issuer\n" +
 			"decides which policies it allows; the recipient cannot weaken the one you set.\n\n" +
 			"Give the printed invitation privately to the recipient; they run\n" +
-			"`aweb id enroll`. It expires after 7 days. Issuance grants no team access." + humanSigningHelp,
+			"`aweb id enroll`. It expires after 7 days. Issuance grants no team access.\n\n" +
+			"--team also has this computer admit them to that team once they have their ID\n" +
+			"and address, so that their `aweb id enroll` ends in the team. It takes the\n" +
+			"founder of --domain, on the computer that holds the team's key, with the wake\n" +
+			"service running there, and a team with no powers over the organisation. It\n" +
+			"admits one person, and nobody once the invitation expires. `aweb id invite\n" +
+			"show` says whether it did, and `aweb id invite withdraw-team` stops it." + humanSigningHelp,
 		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if strings.TrimSpace(humanDomain) == "" {
@@ -175,7 +202,7 @@ func newIDInviteCommand() *cobra.Command {
 				return err
 			}
 			out, err := executeIDInvite(cmd.Context(), person, idInviteRequest{
-				Address: args[0], Name: name, Domain: domain, Issuer: issuer, Policy: policy, Verifier: verifier,
+				Address: args[0], Name: name, Domain: domain, Issuer: issuer, Policy: policy, Verifier: verifier, Team: team,
 			}, &awid.NetTXTResolver{})
 			if err != nil {
 				return err
@@ -188,8 +215,9 @@ func newIDInviteCommand() *cobra.Command {
 	cmd.Flags().StringVar(&name, "name", "", "The name of the person's address under the domain")
 	cmd.Flags().StringVar(&policy, "policy", "verified-email", "verified-email or independent-comparison")
 	cmd.Flags().StringVar(&verifier, "verifier", "", "With verified-email: the base URL of the issuer's trusted verifier, when it trusts more than one")
+	cmd.Flags().StringVar(&team, "team", "", "Admit them to this team of --domain once they are enrolled")
 	addPersonFlags(cmd, &human, &humanDomain, "Invite")
-	cmd.AddCommand(newIDInviteShowCommand(), newIDInviteApproveCommand())
+	cmd.AddCommand(newIDInviteShowCommand(), newIDInviteApproveCommand(), newIDInviteWithdrawTeamCommand())
 	return cmd
 }
 
@@ -200,12 +228,15 @@ type idInviteRequest struct {
 	Issuer   string
 	Policy   string
 	Verifier string
+	Team     string
 }
 
 type idInviteOutput struct {
 	Status     string `json:"status"`
 	Invitation string `json:"invitation"`
 	idInvitation
+	// ShowCommand says, on this computer, what came of the invitation.
+	ShowCommand string `json:"show_command"`
 }
 
 func formatIDInvite(v any) string {
@@ -214,8 +245,12 @@ func formatIDInvite(v any) string {
 	if out.Policy == idPolicyComparison {
 		next = "When they have enrolled, compare their key's fingerprint with them by a separate channel and run `aweb id invite approve " + out.InvitationID + " --issuer " + out.Issuer + "`."
 	}
-	return fmt.Sprintf("Invited %s to an ID under %s, with the address %s/%s (%s, expires %s).\nGive them this invitation privately; they run `aweb id enroll`:\n\n%s\n\n%s\nIssuance grants no team access.\n",
-		out.Recipient, out.Domain, out.Domain, out.Name, strings.ReplaceAll(out.Policy, "_", " "), out.ExpiresAt, out.Invitation, next)
+	team := "Issuance grants no team access."
+	if out.Team != "" {
+		team = "Then this computer admits them to " + out.Team + ", while it is on. To see whether it did, and how to stop it, run:\n\n  " + out.ShowCommand
+	}
+	return fmt.Sprintf("Invited %s to an ID under %s, with the address %s/%s (%s, expires %s).\nGive them this invitation privately; they run `aweb id enroll`:\n\n%s\n\n%s\n%s\n",
+		out.Recipient, out.Domain, out.Domain, out.Name, strings.ReplaceAll(out.Policy, "_", " "), out.ExpiresAt, out.Invitation, next, team)
 }
 
 var idPolicies = map[string]string{"verified-email": idPolicyVerifiedEmail, "independent-comparison": idPolicyComparison}
@@ -232,6 +267,7 @@ type personRequest struct {
 	domain   string
 	// certificate, when set, is the team certificate the request presents.
 	certificate string
+	issuing     *awid.TeamCertificate
 }
 
 // issuePeople is the operation an organisation's record gives the team whose
@@ -243,16 +279,7 @@ const issuePeople = "people.issue"
 // organisation record.
 func (r *personRequest) presentIssuingCertificate(ctx context.Context, resolver awid.TXTResolver) error {
 	// The person is of the domain, so their pinned registry is the domain's.
-	pin := strings.TrimSpace(r.selected.record.RegistryURL)
-	client, err := registrysel.Client(resolver, pin)
-	if err != nil {
-		return err
-	}
-	authority, err := registrysel.CheckPin(ctx, resolver, r.domain, pin)
-	if err != nil {
-		return err
-	}
-	plan, err := orgRecordAt(ctx, client, authority, pin, r.domain)
+	plan, err := orgRecordAtPin(ctx, resolver, r.domain, r.selected.record.RegistryURL)
 	if err != nil {
 		return err
 	}
@@ -260,8 +287,46 @@ func (r *personRequest) presentIssuingCertificate(ctx context.Context, resolver 
 	if err != nil {
 		return err
 	}
+	r.issuing = membership.cert
 	r.certificate, err = awid.EncodeTeamCertificateHeader(membership.cert)
 	return err
+}
+
+// orgRecordAtPin is domain's published record at pin, its registry as the
+// asker already knows it, checked against the domain's _awid record.
+func orgRecordAtPin(ctx context.Context, resolver awid.TXTResolver, domain, pin string) (*orgPlan, error) {
+	pin = strings.TrimSpace(pin)
+	client, err := registrysel.Client(resolver, pin)
+	if err != nil {
+		return nil, err
+	}
+	authority, err := registrysel.CheckPin(ctx, resolver, domain, pin)
+	if err != nil {
+		return nil, err
+	}
+	return orgRecordAt(ctx, client, authority, pin, domain)
+}
+
+// checkMayStillInvite reads at the registry that the person is current and
+// holds a current certificate of the team that issues people. Its refusals
+// are the registry's answer; any other error is a read that was not made.
+func (r *personRequest) checkMayStillInvite(ctx context.Context, resolver awid.TXTResolver) error {
+	pin := strings.TrimSpace(r.selected.record.RegistryURL)
+	if err := checkPersonCurrent(ctx, resolver, r.domain, pin, r.selected); err != nil {
+		var ended *personNotCurrent
+		if errors.As(err, &ended) {
+			return refuse("inviter_not_current", "%v", err)
+		}
+		return err
+	}
+	if err := r.presentIssuingCertificate(ctx, resolver); err != nil {
+		return err
+	}
+	domain, team, err := awid.ParseTeamID(r.issuing.Team)
+	if err != nil {
+		return err
+	}
+	return checkMembershipActive(ctx, resolver, teamInvitation{TeamID: r.issuing.Team, RegistryURL: pin, CertificateID: r.issuing.CertificateID}, domain, team)
 }
 
 func openPersonRequest(ctx context.Context, p *personSelection, operation string) (*personRequest, error) {
@@ -274,6 +339,24 @@ func openPersonRequest(ctx context.Context, p *personSelection, operation string
 	if err != nil {
 		return nil, err
 	}
+	return requestAs(custody, p, id, personDomain, operation)
+}
+
+// openFounderRequest is openPersonRequest for the founder whose founding is
+// in home, whoever is signed in on this machine now.
+func openFounderRequest(ctx context.Context, home, domain, operation string) (*personRequest, error) {
+	signer, err := orgcreate.OpenFounderPerson(ctx, home, domain)
+	if err != nil {
+		return nil, err
+	}
+	// The process that asks this handles the signals that end it.
+	p := &personSelection{Show: io.Discard, endsItself: true}
+	return requestAs(&personCustody{selected: &signer}, p, signer.ID, domain, operation)
+}
+
+// requestAs is the person id of personDomain, signing with custody, which it
+// closes.
+func requestAs(custody *personCustody, p *personSelection, id, personDomain, operation string) (*personRequest, error) {
 	// The session owns the custody once it exists; until then a failure
 	// releases it here.
 	owned := false
@@ -296,7 +379,9 @@ func openPersonRequest(ctx context.Context, p *personSelection, operation string
 	}
 	owned = true
 	session.operation = operation
-	session.watchSignals()
+	if !p.endsItself {
+		session.watchSignals()
+	}
 	return &personRequest{selected: selected, session: session, sign: personSigner(session, personDomain, selected), chain: chain, domain: personDomain}, nil
 }
 
@@ -453,6 +538,12 @@ func executeIDInvite(ctx context.Context, p *personSelection, in idInviteRequest
 	if awconfig.NormalizeDomain(p.Domain) != domain {
 		return idInviteOutput{}, usage("you invite as a person of %s; --human-domain %s is another domain", domain, p.Domain)
 	}
+	var founding, teamID string
+	if strings.TrimSpace(in.Team) != "" {
+		if founding, teamID, err = teamToAdmitTo(ctx, p, domain, in.Team, resolver); err != nil {
+			return idInviteOutput{}, err
+		}
+	}
 	request, err := openPersonRequest(ctx, p, "invite "+in.Address+" to an ID under "+domain)
 	if err != nil {
 		return idInviteOutput{}, err
@@ -480,6 +571,7 @@ func executeIDInvite(ctx context.Context, p *personSelection, in idInviteRequest
 	if err := json.Unmarshal(answer, &inv); err != nil {
 		return idInviteOutput{}, refuse("issuer_failed", "%s answered the invitation with an unreadable body", issuer)
 	}
+	inv.Team = teamID
 	if inv.Issuer != issuer || inv.Domain != domain || inv.Policy != policy {
 		return idInviteOutput{}, refuse("issuer_failed", "%s answered with an invitation for %s at %s (%s), not the one asked for", issuer, inv.Domain, inv.Issuer, inv.Policy)
 	}
@@ -490,7 +582,14 @@ func executeIDInvite(ctx context.Context, p *personSelection, in idInviteRequest
 	if _, err := parseIDInvitation(code); err != nil {
 		return idInviteOutput{}, refuse("issuer_failed", "%s answered with an invitation this client cannot read back: %v", issuer, err)
 	}
-	return idInviteOutput{Status: "invited", Invitation: code, idInvitation: inv}, nil
+	if teamID != "" {
+		admission := inviteAdmission{InvitationID: inv.InvitationID, Issuer: issuer, Domain: domain, TeamID: teamID, Inviter: strings.TrimSpace(p.ID), Name: inv.Name, ExpiresAt: inv.ExpiresAt, State: inviteAdmissionWaiting}
+		if err := admission.keep(founding); err != nil {
+			return idInviteOutput{}, fmt.Errorf("invitation %s was made and this computer could not keep that it is for %s, so do not send it; make another: %w", inv.InvitationID, teamID, err)
+		}
+	}
+	return idInviteOutput{Status: "invited", Invitation: code, idInvitation: inv,
+		ShowCommand: "aweb id invite show " + inv.InvitationID + " --issuer " + issuer + " --human " + strings.TrimSpace(p.ID) + " --human-domain " + domain}, nil
 }
 
 // idInviteShown is the holder's view of one invitation for its inviter.
@@ -528,6 +627,8 @@ func showIssuanceInvitation(ctx context.Context, request *personRequest, issuer,
 type idInviteShowOutput struct {
 	idInviteShown
 	Fingerprint string `json:"fingerprint,omitempty"`
+	// Admission is what this computer was asked to do with the person.
+	Admission *inviteAdmission `json:"admission,omitempty"`
 }
 
 func formatIDInviteShow(v any) string {
@@ -538,6 +639,20 @@ func formatIDInviteShow(v any) string {
 	}
 	if out.Address != "" {
 		text += fmt.Sprintf("Their address is %s.\n", out.Address)
+	}
+	if a := out.Admission; a != nil {
+		switch a.State {
+		case inviteAdmissionAdmitted:
+			chosen := ""
+			if a.Address != out.Domain+"/"+a.Name {
+				chosen = ", the name they chose in place of " + a.Name
+			}
+			text += fmt.Sprintf("This computer admitted them to %s as %s%s.\nCertificate: %s\n", a.TeamID, a.Address, chosen, a.CertificateID)
+		case inviteAdmissionEnded:
+			text += fmt.Sprintf("This computer admits nobody to %s on it: %s.\n", a.TeamID, a.Reason)
+		default:
+			text += fmt.Sprintf("This computer admits them to %s once they are enrolled. To stop that, run:\n\n  aweb id invite withdraw-team %s --domain %s --human %s\n", a.TeamID, a.InvitationID, a.Domain, a.Inviter)
+		}
 	}
 	return text
 }
@@ -594,7 +709,11 @@ func executeIDInviteShow(ctx context.Context, p *personSelection, issuerFlag, in
 	if err != nil {
 		return idInviteShowOutput{}, err
 	}
-	return withFingerprint(shown)
+	out, err := withFingerprint(shown)
+	if home := foundingOf(p, shown.Domain); err == nil && home != "" {
+		out.Admission, err = readInviteAdmission(home, invitationID)
+	}
+	return out, err
 }
 
 func newIDInviteApproveCommand() *cobra.Command {
