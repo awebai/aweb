@@ -5,6 +5,9 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
+	"net/http"
+	"net/url"
 	"strings"
 
 	"github.com/awebai/aw/aweb/awid"
@@ -54,6 +57,19 @@ func errorEnvelope(err error, message string) cliErrorEnvelope {
 		body.Code = grant
 	}
 	return cliErrorEnvelope{Error: body}
+}
+
+// registryUnavailable reports whether a registry read failed without an
+// answer: the registry unreachable, overloaded or failing. Every other error is
+// about what the registry answered, which the caller refuses. The registry
+// client and its resolver give a status in two types; both count.
+func registryUnavailable(err error) bool {
+	if status, ok := awid.HTTPStatusCode(err); ok {
+		return status >= 500 || status == http.StatusTooManyRequests
+	}
+	var transport *url.Error
+	var network net.Error
+	return errors.As(err, &transport) || errors.As(err, &network)
 }
 
 // plainRefusal is aw's (cli/go/cmd/aw/errors.go:97-109): a refusal by an
