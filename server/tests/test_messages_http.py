@@ -15,6 +15,7 @@ from datetime import datetime, timedelta, timezone
 from unittest.mock import AsyncMock
 from uuid import UUID, uuid4
 
+from request_signing import identity_auth, signed_request_headers, team_auth
 import pytest
 import pytest_asyncio
 import httpx
@@ -51,7 +52,6 @@ from aweb.e2ee_messages import (
 )
 from aweb.federation.envelope import verify_federation_envelope
 from aweb.identity_auth_deps import (
-    IDENTITY_DID_AW_HEADER,
     IdentityAuth,
     MessagingAuth,
     get_messaging_auth,
@@ -95,42 +95,6 @@ def _make_certificate(team_sk, team_did_key, member_did_key, **kwargs):
 
 def _encode_certificate(cert):
     return base64.b64encode(json.dumps(cert).encode()).decode()
-
-
-def _signed_identity_headers(agent_sk, agent_did_key, did_aw: str, body_bytes=b""):
-    timestamp = datetime.now(timezone.utc).isoformat()
-    payload = canonical_json_bytes(
-        {
-            "body_sha256": hashlib.sha256(body_bytes).hexdigest(),
-            "did_aw": did_aw,
-            "timestamp": timestamp,
-        }
-    )
-    sig = sign_message(agent_sk, payload)
-    return {
-        "Authorization": f"DIDKey {agent_did_key} {sig}",
-        IDENTITY_DID_AW_HEADER: did_aw,
-        "X-AWEB-Timestamp": timestamp,
-    }
-
-
-def _signed_team_headers(
-    agent_sk, agent_did_key, team_id: str, cert_header: str, body_bytes=b""
-):
-    timestamp = datetime.now(timezone.utc).isoformat()
-    payload = canonical_json_bytes(
-        {
-            "body_sha256": hashlib.sha256(body_bytes).hexdigest(),
-            "team_id": team_id,
-            "timestamp": timestamp,
-        }
-    )
-    sig = sign_message(agent_sk, payload)
-    return {
-        "Authorization": f"DIDKey {agent_did_key} {sig}",
-        "X-AWEB-Timestamp": timestamp,
-        "X-AWID-Team-Certificate": cert_header,
-    }
 
 
 def _raw_b64(data: bytes) -> str:
@@ -536,12 +500,10 @@ async def _publish_registered_encryption_key(side, assertion):
     response = await side.node.client.put(
         "/v1/agents/me/encryption-key",
         content=raw,
-        headers={
-            "Content-Type": "application/json",
-            **_signed_team_headers(
-                actor.signing_key, actor.did_key, actor.team_id, actor.certificate, raw
-            ),
-        },
+        auth=team_auth(
+            actor.signing_key, actor.did_key, actor.team_id, actor.certificate
+        ),
+        headers={"Content-Type": "application/json"},
     )
     assert response.status_code == 200, response.text
 
@@ -555,12 +517,8 @@ async def _admit_registered_local(node):
     response = await node.client.post(
         "/v1/connect",
         content=raw,
-        headers={
-            "Content-Type": "application/json",
-            **_signed_team_headers(
-                local.sk, local.did, node.team_id, local.encoded_certificate, raw
-            ),
-        },
+        auth=team_auth(local.sk, local.did, node.team_id, local.encoded_certificate),
+        headers={"Content-Type": "application/json"},
     )
     assert response.status_code == 200, response.text
     assert response.json()["agent_id"] == str(local.id)
@@ -730,13 +688,6 @@ def _record_federation(node):
     return recorded.requests
 
 
-def _registered_identity_headers(actor, *, payload):
-    """Identity-only controls intentionally omit team selection."""
-    headers = _registered_actor_headers(actor, payload=payload)
-    headers.pop("X-Team-ID")
-    return headers
-
-
 async def _warm_team_revocations(node, team_id):
     """An ordinary cached revocation read for ``team_id``'s registry.
 
@@ -750,17 +701,6 @@ async def _warm_team_revocations(node, team_id):
     await application_registry_client(node.server.app.state).get_team_revocations(
         domain, name
     )
-
-
-def _registered_actor_headers(actor, *, payload):
-    body = httpx.Request("POST", "http://test", json=payload).content
-    return {
-        "Content-Type": "application/json",
-        "X-Team-ID": actor.team_id,
-        **_signed_identity_headers(
-            actor.signing_key, actor.did_key, actor.stable_id, body
-        ),
-    }
 
 
 @pytest.mark.asyncio
@@ -799,14 +739,16 @@ async def test_send_message_to_local_alias_creates_conversation(aweb_cloud_db):
     app.dependency_overrides[get_messaging_auth] = _auth
     payload = {"to_alias": "bob", "subject": "conversation local", "body": "hello"}
     body_bytes = json.dumps(payload).encode()
-    headers = {
-        **_signed_identity_headers(alice_sk, alice_did_key, "did:aw:alice", body_bytes),
-        "Content-Type": "application/json",
-    }
+    auth = identity_auth(alice_sk, alice_did_key, "did:aw:alice")
     async with AsyncClient(
         transport=ASGITransport(app=app), base_url="http://test"
     ) as client:
-        resp = await client.post("/v1/messages", content=body_bytes, headers=headers)
+        resp = await client.post(
+            "/v1/messages",
+            content=body_bytes,
+            auth=auth,
+            headers={"Content-Type": "application/json"},
+        )
 
     assert resp.status_code == 200, resp.text
     conversation_id = resp.json()["conversation_id"]
@@ -902,15 +844,16 @@ async def test_send_message_with_ingress_headers_is_an_ordinary_send(
     app.dependency_overrides[get_messaging_auth] = _auth
     payload = {"to_alias": "bob", "subject": "with ingress headers", "body": "hello"}
     body_bytes = json.dumps(payload).encode()
-    headers = {
-        **_signed_identity_headers(alice_sk, alice_did_key, "did:aw:alice", body_bytes),
-        **ingress_headers,
-        "Content-Type": "application/json",
-    }
+    auth = identity_auth(alice_sk, alice_did_key, "did:aw:alice")
     async with AsyncClient(
         transport=ASGITransport(app=app), base_url="http://test"
     ) as client:
-        resp = await client.post("/v1/messages", content=body_bytes, headers=headers)
+        resp = await client.post(
+            "/v1/messages",
+            content=body_bytes,
+            auth=auth,
+            headers={**ingress_headers, "Content-Type": "application/json"},
+        )
 
     assert resp.status_code == 200, resp.text
     row = await aweb_cloud_db.aweb_db.fetch_one(
@@ -1175,14 +1118,16 @@ async def test_send_encrypted_message_stores_opaque_envelope_only(aweb_cloud_db)
     }
     body_bytes = json.dumps(payload, separators=(",", ":")).encode()
     app.dependency_overrides[get_messaging_auth] = _auth
-    headers = {
-        **_signed_identity_headers(alice_sk, alice_did_key, alice_stable, body_bytes),
-        "Content-Type": "application/json",
-    }
+    auth = identity_auth(alice_sk, alice_did_key, alice_stable)
     async with AsyncClient(
         transport=ASGITransport(app=app), base_url="http://test"
     ) as client:
-        resp = await client.post("/v1/messages", content=body_bytes, headers=headers)
+        resp = await client.post(
+            "/v1/messages",
+            content=body_bytes,
+            auth=auth,
+            headers={"Content-Type": "application/json"},
+        )
 
     assert resp.status_code == 200, resp.text
     async with AsyncClient(
@@ -1191,12 +1136,8 @@ async def test_send_encrypted_message_stores_opaque_envelope_only(aweb_cloud_db)
         replay_resp = await client.post(
             "/v1/messages",
             content=body_bytes,
-            headers={
-                **_signed_identity_headers(
-                    alice_sk, alice_did_key, alice_stable, body_bytes
-                ),
-                "Content-Type": "application/json",
-            },
+            auth=identity_auth(alice_sk, alice_did_key, alice_stable),
+            headers={"Content-Type": "application/json"},
         )
     assert replay_resp.status_code == 200, replay_resp.text
 
@@ -1218,12 +1159,8 @@ async def test_send_encrypted_message_stores_opaque_envelope_only(aweb_cloud_db)
         mutation_resp = await client.post(
             "/v1/messages",
             content=different_body,
-            headers={
-                **_signed_identity_headers(
-                    alice_sk, alice_did_key, alice_stable, different_body
-                ),
-                "Content-Type": "application/json",
-            },
+            auth=identity_auth(alice_sk, alice_did_key, alice_stable),
+            headers={"Content-Type": "application/json"},
         )
     assert mutation_resp.status_code == 409, mutation_resp.text
 
@@ -1345,12 +1282,8 @@ async def test_send_encrypted_message_to_local_alias_without_address(aweb_cloud_
         resp = await client.post(
             "/v1/messages",
             content=body_bytes,
-            headers={
-                **_signed_identity_headers(
-                    alice_sk, alice_did_key, "did:aw:alice", body_bytes
-                ),
-                "Content-Type": "application/json",
-            },
+            auth=identity_auth(alice_sk, alice_did_key, "did:aw:alice"),
+            headers={"Content-Type": "application/json"},
         )
 
     assert resp.status_code == 200, resp.text
@@ -2207,7 +2140,7 @@ async def test_send_message_to_external_address_posts_federated_mail_and_project
         resp = await client.post(
             "/v1/messages",
             json=payload,
-            headers=_registered_actor_headers(alice, payload=payload),
+            auth=identity_auth(alice.signing_key, alice.did_key, alice.stable_id),
         )
     assert resp.status_code == 200, resp.text
     assert (
@@ -2264,7 +2197,7 @@ async def test_send_message_to_external_address_posts_federated_mail_and_project
         retry = await client.post(
             "/v1/messages",
             json=payload,
-            headers=_registered_actor_headers(alice, payload=payload),
+            auth=identity_auth(alice.signing_key, alice.did_key, alice.stable_id),
         )
     assert retry.status_code == 200, retry.text
     assert retry.json()["message_id"] == message_id
@@ -3035,14 +2968,16 @@ async def test_send_message_to_hosted_handle_alias_uses_canonical_address(
     app.dependency_overrides[get_messaging_auth] = _auth
     payload = {"to_alias": "@jane/c3po", "subject": "hosted handle", "body": "hello"}
     body = json.dumps(payload).encode()
-    headers = {
-        **_signed_identity_headers(alice_sk, alice_did_key, "did:aw:alice", body),
-        "Content-Type": "application/json",
-    }
+    auth = identity_auth(alice_sk, alice_did_key, "did:aw:alice")
     async with AsyncClient(
         transport=ASGITransport(app=app), base_url="http://test"
     ) as client:
-        resp = await client.post("/v1/messages", content=body, headers=headers)
+        resp = await client.post(
+            "/v1/messages",
+            content=body,
+            auth=auth,
+            headers={"Content-Type": "application/json"},
+        )
 
     assert resp.status_code == 200, resp.text
     registry.resolve_address.assert_awaited_once_with("jane.aweb.ai", "c3po")
@@ -4523,11 +4458,7 @@ async def test_messages_inbox_accepts_identity_auth(registered_mail_actors):
     )
     response = await env.client.get(
         "/v1/messages/inbox",
-        headers=_signed_identity_headers(
-            alice.signing_key,
-            alice.did_key,
-            alice.stable_id,
-        ),
+        auth=identity_auth(alice.signing_key, alice.did_key, alice.stable_id),
     )
     assert response.status_code == 200, response.text
     payload = response.json()
@@ -4552,11 +4483,7 @@ async def test_messages_inbox_includes_sender_stable_identity_for_current_key(
     )
     response = await env.client.get(
         "/v1/messages/inbox",
-        headers=_signed_identity_headers(
-            bob.signing_key,
-            bob.did_key,
-            bob.stable_id,
-        ),
+        auth=identity_auth(bob.signing_key, bob.did_key, bob.stable_id),
     )
     assert response.status_code == 200, response.text
     message = response.json()["messages"][0]
@@ -4583,11 +4510,7 @@ async def test_messages_inbox_prefers_stored_sender_address_without_local_metada
     )
     response = await env.client.get(
         "/v1/messages/inbox",
-        headers=_signed_identity_headers(
-            bob.signing_key,
-            bob.did_key,
-            bob.stable_id,
-        ),
+        auth=identity_auth(bob.signing_key, bob.did_key, bob.stable_id),
     )
     assert response.status_code == 200, response.text
     message = response.json()["messages"][0]
@@ -4610,9 +4533,7 @@ async def test_messages_inbox_filters_by_message_id(registered_mail_actors):
     )
     response = await env.client.get(
         "/v1/messages/inbox?unread_only=true&message_id=22222222-2222-2222-2222-222222222222",
-        headers=_signed_identity_headers(
-            alice.signing_key, alice.did_key, alice.stable_id
-        ),
+        auth=identity_auth(alice.signing_key, alice.did_key, alice.stable_id),
     )
     assert response.status_code == 200, response.text
     assert [message["message_id"] for message in response.json()["messages"]] == [
@@ -4649,14 +4570,16 @@ async def test_send_message_mutation_context_includes_from_did_aw(
     app.state.on_mutation = _capture
     payload = {"to_did": bob.stable_id, "subject": "hello", "body": "hi"}
     body = json.dumps(payload).encode()
-    headers = {
-        **_signed_identity_headers(alice_sk, alice_did_key, alice.stable_id, body),
-        "Content-Type": "application/json",
-    }
+    auth = identity_auth(alice_sk, alice_did_key, alice.stable_id)
     async with AsyncClient(
-        transport=ASGITransport(app=app), base_url="http://test"
+        transport=ASGITransport(app=app), base_url=app.state.public_origin
     ) as client:
-        resp = await client.post("/v1/messages", headers=headers, content=body)
+        resp = await client.post(
+            "/v1/messages",
+            auth=auth,
+            headers={"Content-Type": "application/json"},
+            content=body,
+        )
     assert resp.status_code == 200, resp.text
     assert captured["event_type"] == "message.sent"
     assert captured["context"]["from_did_aw"] == alice.stable_id
@@ -4673,11 +4596,11 @@ async def test_messages_inbox_rejects_invalid_identity_signature(aweb_cloud_db):
     registry.list_did_addresses = AsyncMock(return_value=[])
     app = _build_test_app(aweb_cloud_db.aweb_db, registry)
 
-    headers = _signed_identity_headers(other_sk, alice_did_key, "did:aw:alice")
+    auth = identity_auth(other_sk, alice_did_key, "did:aw:alice")
     async with AsyncClient(
         transport=ASGITransport(app=app), base_url="http://test"
     ) as client:
-        resp = await client.get("/v1/messages/inbox", headers=headers)
+        resp = await client.get("/v1/messages/inbox", auth=auth)
 
     assert resp.status_code == 401
     assert "Invalid DIDKey signature" in resp.text
@@ -4693,7 +4616,13 @@ async def test_messages_inbox_requires_timestamp(aweb_cloud_db):
     registry.list_did_addresses = AsyncMock(return_value=[])
     app = _build_test_app(aweb_cloud_db.aweb_db, registry)
 
-    headers = _signed_identity_headers(alice_sk, alice_did_key, "did:aw:alice")
+    headers = signed_request_headers(
+        alice_sk,
+        alice_did_key,
+        audience="http://test",
+        path="/v1/messages/inbox",
+        did_aw="did:aw:alice",
+    )
     headers.pop("X-AWEB-Timestamp")
     async with AsyncClient(
         transport=ASGITransport(app=app), base_url="http://test"
@@ -4725,16 +4654,16 @@ async def test_send_message_accepts_identity_auth(registered_mail_actors):
     alice_sk, alice_did_key = (alice.signing_key, alice.did_key)
     payload = {"to_did": bob.stable_id, "subject": "hello", "body": "hi"}
     body_bytes = json.dumps(payload).encode()
-    headers = {
-        **_signed_identity_headers(
-            alice_sk, alice_did_key, alice.stable_id, body_bytes
-        ),
-        "Content-Type": "application/json",
-    }
+    auth = identity_auth(alice_sk, alice_did_key, alice.stable_id)
     async with AsyncClient(
-        transport=ASGITransport(app=app), base_url="http://test"
+        transport=ASGITransport(app=app), base_url=app.state.public_origin
     ) as client:
-        resp = await client.post("/v1/messages", content=body_bytes, headers=headers)
+        resp = await client.post(
+            "/v1/messages",
+            content=body_bytes,
+            auth=auth,
+            headers={"Content-Type": "application/json"},
+        )
     assert resp.status_code == 200, resp.text
     row = await aweb_cloud_db.aweb_db.fetch_one(
         "SELECT from_did, from_address, to_did FROM {{tables.messages}} WHERE subject = 'hello'"
@@ -4796,17 +4725,15 @@ async def test_send_message_accepts_external_to_address_without_local_agent(rout
         "signed_payload": signed_payload,
     }
     body_bytes = json.dumps(payload).encode()
-    headers = {
-        **_signed_identity_headers(
-            alice_sk, alice_did_key, alice.stable_id, body_bytes
-        ),
-        "Content-Type": "application/json",
-    }
+    auth = identity_auth(alice_sk, alice_did_key, alice.stable_id)
     async with AsyncClient(
-        transport=ASGITransport(app=app), base_url="http://test"
+        transport=ASGITransport(app=app), base_url=app.state.public_origin
     ) as client:
         send_resp = await client.post(
-            "/v1/messages", content=body_bytes, headers=headers
+            "/v1/messages",
+            content=body_bytes,
+            auth=auth,
+            headers={"Content-Type": "application/json"},
         )
     assert send_resp.status_code == 200, send_resp.text
     row = await aweb_cloud_db.aweb_db.fetch_one("""
@@ -4819,13 +4746,11 @@ async def test_send_message_accepts_external_to_address_without_local_agent(rout
     assert row["to_agent_id"] is None
     assert row["to_alias"] == "bob"
     async with AsyncClient(
-        transport=ASGITransport(app=app), base_url="http://test"
+        transport=ASGITransport(app=app), base_url=app.state.public_origin
     ) as client:
         inbox_resp = await client.get(
             "/v1/messages/inbox",
-            headers=_signed_identity_headers(
-                bob.signing_key, bob.did_key, bob.stable_id
-            ),
+            auth=identity_auth(bob.signing_key, bob.did_key, bob.stable_id),
         )
     assert inbox_resp.status_code == 200, inbox_resp.text
     inbox = inbox_resp.json()
@@ -4890,17 +4815,15 @@ async def test_identity_scoped_send_by_address_allows_persistent_multi_membershi
         "signed_payload": signed_payload,
     }
     body_bytes = json.dumps(payload).encode()
-    headers = {
-        **_signed_identity_headers(
-            alice_sk, alice_did_key, alice.stable_id, body_bytes
-        ),
-        "Content-Type": "application/json",
-    }
+    auth = identity_auth(alice_sk, alice_did_key, alice.stable_id)
     async with AsyncClient(
-        transport=ASGITransport(app=app), base_url="http://test"
+        transport=ASGITransport(app=app), base_url=app.state.public_origin
     ) as client:
         send_resp = await client.post(
-            "/v1/messages", content=body_bytes, headers=headers
+            "/v1/messages",
+            content=body_bytes,
+            auth=auth,
+            headers={"Content-Type": "application/json"},
         )
     assert send_resp.status_code == 200, send_resp.text
     row = await aweb_cloud_db.aweb_db.fetch_one("""
@@ -4949,17 +4872,15 @@ async def test_team_auth_alias_send_resolves_active_team_with_persistent_multi_m
         "body": "hello",
     }
     body_bytes = json.dumps(payload).encode()
-    headers = {
-        **_signed_team_headers(
-            alice_sk, alice_did_key, alice.team_id, alice.certificate, body_bytes
-        ),
-        "Content-Type": "application/json",
-    }
+    auth = team_auth(alice_sk, alice_did_key, alice.team_id, alice.certificate)
     async with AsyncClient(
-        transport=ASGITransport(app=app), base_url="http://test"
+        transport=ASGITransport(app=app), base_url=app.state.public_origin
     ) as client:
         send_resp = await client.post(
-            "/v1/messages", content=body_bytes, headers=headers
+            "/v1/messages",
+            content=body_bytes,
+            auth=auth,
+            headers={"Content-Type": "application/json"},
         )
     assert send_resp.status_code == 200, send_resp.text
     row = await aweb_cloud_db.aweb_db.fetch_one("""
@@ -5004,16 +4925,16 @@ async def test_send_message_to_stable_id_transport_routes_stable_and_accepts_cur
         "body": "hi",
     }
     body_bytes = json.dumps(payload).encode()
-    headers = {
-        **_signed_identity_headers(
-            alice_sk, alice_did_key, alice.stable_id, body_bytes
-        ),
-        "Content-Type": "application/json",
-    }
+    auth = identity_auth(alice_sk, alice_did_key, alice.stable_id)
     async with AsyncClient(
-        transport=ASGITransport(app=app), base_url="http://test"
+        transport=ASGITransport(app=app), base_url=app.state.public_origin
     ) as client:
-        resp = await client.post("/v1/messages", content=body_bytes, headers=headers)
+        resp = await client.post(
+            "/v1/messages",
+            content=body_bytes,
+            auth=auth,
+            headers={"Content-Type": "application/json"},
+        )
     assert resp.status_code == 200, resp.text
     row = await aweb_cloud_db.aweb_db.fetch_one(
         "SELECT from_did, to_did FROM {{tables.messages}} WHERE subject = 'hello stable transport'"
@@ -5134,12 +5055,8 @@ async def test_send_message_rejects_unsigned_stable_id_address_binding_when_awid
         resp = await env.client.post(
             "/v1/messages",
             content=body,
-            headers={
-                "Content-Type": "application/json",
-                **_signed_identity_headers(
-                    alice.signing_key, alice.did_key, alice.stable_id, body
-                ),
-            },
+            auth=identity_auth(alice.signing_key, alice.did_key, alice.stable_id),
+            headers={"Content-Type": "application/json"},
         )
     assert resp.status_code == 404, resp.text
     assert "Recipient address not found" in resp.text
@@ -5482,21 +5399,7 @@ async def test_receive_federated_mail_existing_local_didkey_reply_succeeds(route
                 "signature": sign_message(local_sk, reply_signed_payload),
                 "signed_payload": reply_signed_payload.decode(),
             },
-            headers=_registered_actor_headers(
-                local,
-                payload={
-                    "conversation_id": conversation_id,
-                    "to_did": bob.stable_id,
-                    "to_stable_id": bob.stable_id,
-                    "subject": "Local reply",
-                    "body": "local continuation after backfill",
-                    "from_did": local_did_key,
-                    "message_id": reply_message_id,
-                    "timestamp": reply_timestamp,
-                    "signature": sign_message(local_sk, reply_signed_payload),
-                    "signed_payload": reply_signed_payload.decode(),
-                },
-            ),
+            auth=identity_auth(local.signing_key, local.did_key, local.stable_id),
         )
     assert reply.status_code == 200, reply.text
     assert len(remote_calls) == 1
@@ -6814,12 +6717,8 @@ async def test_receive_federated_mail_allows_explicit_inbound_mode_open(route_pa
     configured = await world.target.node.client.patch(
         "/v1/agents/me/inbound-mode",
         content=raw,
-        headers={
-            "Content-Type": "application/json",
-            **_signed_team_headers(
-                bob.signing_key, bob.did_key, bob.team_id, bob.certificate, raw
-            ),
-        },
+        auth=team_auth(bob.signing_key, bob.did_key, bob.team_id, bob.certificate),
+        headers={"Content-Type": "application/json"},
     )
     assert configured.status_code == 200, configured.text
     payload = _federated_mail_payload(
@@ -6869,16 +6768,10 @@ async def _send_registered_selector_mail(env, sender, payload):
     return await env.client.post(
         "/v1/messages",
         content=body,
-        headers={
-            **_signed_team_headers(
-                sender.signing_key,
-                sender.did_key,
-                sender.team_id,
-                sender.certificate,
-                body,
-            ),
-            "Content-Type": "application/json",
-        },
+        auth=team_auth(
+            sender.signing_key, sender.did_key, sender.team_id, sender.certificate
+        ),
+        headers={"Content-Type": "application/json"},
     )
 
 
@@ -6920,24 +6813,16 @@ async def test_send_message_accepts_to_stable_id_did_binding_with_duplicate_iden
     connected = await env.client.post(
         "/v1/connect",
         content=b"{}",
-        headers={
-            **_signed_team_headers(
-                current_key, current_did, secondary, certificate, b"{}"
-            ),
-            "Content-Type": "application/json",
-        },
+        auth=team_auth(current_key, current_did, secondary, certificate),
+        headers={"Content-Type": "application/json"},
     )
     assert connected.status_code == 200, connected.text
     policy = b'{"inbound_mode":"open"}'
     configured = await env.client.patch(
         "/v1/agents/me/inbound-mode",
         content=policy,
-        headers={
-            **_signed_team_headers(
-                current_key, current_did, secondary, certificate, policy
-            ),
-            "Content-Type": "application/json",
-        },
+        auth=team_auth(current_key, current_did, secondary, certificate),
+        headers={"Content-Type": "application/json"},
     )
     assert configured.status_code == 200, configured.text
     old = await env.db.fetch_one(
@@ -7334,16 +7219,16 @@ async def test_send_message_team_and_contacts_accepts_equivalent_owner_did(
         "body": "hi",
     }
     body_bytes = json.dumps(payload).encode()
-    headers = {
-        **_signed_identity_headers(
-            alice_sk, alice_did_key, alice.stable_id, body_bytes
-        ),
-        "Content-Type": "application/json",
-    }
+    auth = identity_auth(alice_sk, alice_did_key, alice.stable_id)
     async with AsyncClient(
-        transport=ASGITransport(app=app), base_url="http://test"
+        transport=ASGITransport(app=app), base_url=app.state.public_origin
     ) as client:
-        resp = await client.post("/v1/messages", content=body_bytes, headers=headers)
+        resp = await client.post(
+            "/v1/messages",
+            content=body_bytes,
+            auth=auth,
+            headers={"Content-Type": "application/json"},
+        )
     assert resp.status_code == 200, resp.text
     row = await aweb_cloud_db.aweb_db.fetch_one(
         "SELECT from_did, to_did FROM {{tables.messages}} WHERE subject = 'hello via legacy owner'"
@@ -7364,16 +7249,16 @@ async def test_send_message_accepts_team_auth(registered_mail_actors):
     cert_header = alice.certificate
     payload = {"to_alias": "bob", "subject": "hello", "body": "hi"}
     body_bytes = json.dumps(payload).encode()
-    headers = {
-        **_signed_team_headers(
-            alice_sk, alice_did_key, alice.team_id, cert_header, body_bytes
-        ),
-        "Content-Type": "application/json",
-    }
+    auth = team_auth(alice_sk, alice_did_key, alice.team_id, cert_header)
     async with AsyncClient(
-        transport=ASGITransport(app=app), base_url="http://test"
+        transport=ASGITransport(app=app), base_url=app.state.public_origin
     ) as client:
-        resp = await client.post("/v1/messages", content=body_bytes, headers=headers)
+        resp = await client.post(
+            "/v1/messages",
+            content=body_bytes,
+            auth=auth,
+            headers={"Content-Type": "application/json"},
+        )
     assert resp.status_code == 200, resp.text
 
 
@@ -7391,16 +7276,16 @@ async def test_send_message_team_and_contacts_accepts_verified_same_team_non_con
     cert_header = alice.certificate
     payload = {"to_alias": "bob", "subject": "team delivery", "body": "hi"}
     body_bytes = json.dumps(payload).encode()
-    headers = {
-        **_signed_team_headers(
-            alice_sk, alice_did_key, alice.team_id, cert_header, body_bytes
-        ),
-        "Content-Type": "application/json",
-    }
+    auth = team_auth(alice_sk, alice_did_key, alice.team_id, cert_header)
     async with AsyncClient(
-        transport=ASGITransport(app=app), base_url="http://test"
+        transport=ASGITransport(app=app), base_url=app.state.public_origin
     ) as client:
-        resp = await client.post("/v1/messages", content=body_bytes, headers=headers)
+        resp = await client.post(
+            "/v1/messages",
+            content=body_bytes,
+            auth=auth,
+            headers={"Content-Type": "application/json"},
+        )
     assert resp.status_code == 200, resp.text
 
 
@@ -7563,40 +7448,36 @@ async def test_ephemeral_team_auth_mail_routes_by_did_key_and_inboxes_by_identit
     bob_sk, bob_did_key = (bob.signing_key, bob.did_key)
     alice_payload = {"to_alias": "bob", "subject": "local to bob", "body": "hello bob"}
     alice_body = json.dumps(alice_payload).encode()
-    alice_headers = {
-        **_signed_team_headers(
-            alice_sk, alice_did_key, alice.team_id, alice.certificate, alice_body
-        ),
-        "Content-Type": "application/json",
-    }
+    alice_auth = team_auth(alice_sk, alice_did_key, alice.team_id, alice.certificate)
     bob_payload = {
         "to_alias": "alice",
         "subject": "local to alice",
         "body": "hello alice",
     }
     bob_body = json.dumps(bob_payload).encode()
-    bob_headers = {
-        **_signed_team_headers(
-            bob_sk, bob_did_key, alice.team_id, bob.certificate, bob_body
-        ),
-        "Content-Type": "application/json",
-    }
+    bob_auth = team_auth(bob_sk, bob_did_key, alice.team_id, bob.certificate)
     async with AsyncClient(
-        transport=ASGITransport(app=app), base_url="http://test"
+        transport=ASGITransport(app=app), base_url=app.state.public_origin
     ) as client:
         alice_send = await client.post(
-            "/v1/messages", content=alice_body, headers=alice_headers
+            "/v1/messages",
+            content=alice_body,
+            auth=alice_auth,
+            headers={"Content-Type": "application/json"},
         )
         bob_send = await client.post(
-            "/v1/messages", content=bob_body, headers=bob_headers
+            "/v1/messages",
+            content=bob_body,
+            auth=bob_auth,
+            headers={"Content-Type": "application/json"},
         )
         alice_inbox = await client.get(
             "/v1/messages/inbox",
-            headers=_signed_identity_headers(alice_sk, alice_did_key, ""),
+            auth=identity_auth(alice_sk, alice_did_key, ""),
         )
         bob_inbox = await client.get(
             "/v1/messages/inbox",
-            headers=_signed_identity_headers(bob_sk, bob_did_key, ""),
+            auth=identity_auth(bob_sk, bob_did_key, ""),
         )
     assert alice_send.status_code == 200, alice_send.text
     assert bob_send.status_code == 200, bob_send.text
@@ -7645,14 +7526,16 @@ async def test_identity_auth_mail_derives_sender_address_from_agent_row(
     bob_did_key = bob.did_key
     payload = {"to_did": bob_did_key, "subject": "identity sender", "body": "hello"}
     body_bytes = json.dumps(payload).encode()
-    headers = {
-        **_signed_identity_headers(alice_sk, alice_did_key, "", body_bytes),
-        "Content-Type": "application/json",
-    }
+    auth = identity_auth(alice_sk, alice_did_key, "")
     async with AsyncClient(
-        transport=ASGITransport(app=app), base_url="http://test"
+        transport=ASGITransport(app=app), base_url=app.state.public_origin
     ) as client:
-        resp = await client.post("/v1/messages", content=body_bytes, headers=headers)
+        resp = await client.post(
+            "/v1/messages",
+            content=body_bytes,
+            auth=auth,
+            headers={"Content-Type": "application/json"},
+        )
     assert resp.status_code == 200, resp.text
     row = await aweb_cloud_db.aweb_db.fetch_one("""
         SELECT from_did, from_alias, from_address, to_did
@@ -7698,13 +7581,13 @@ async def test_send_message_team_auth_uses_global_certificate_before_reconnect(
     )
     payload = {"to_alias": "bob", "subject": "hello partial", "body": "hi"}
     body_bytes = json.dumps(payload).encode()
-    headers = {
-        **_signed_team_headers(
-            alice.signing_key, alice.did_key, team_id, alice.certificate, body_bytes
-        ),
-        "Content-Type": "application/json",
-    }
-    resp = await env.client.post("/v1/messages", content=body_bytes, headers=headers)
+    auth = team_auth(alice.signing_key, alice.did_key, team_id, alice.certificate)
+    resp = await env.client.post(
+        "/v1/messages",
+        content=body_bytes,
+        auth=auth,
+        headers={"Content-Type": "application/json"},
+    )
     assert resp.status_code == 200, resp.text
     row = await env.db.fetch_one(
         "SELECT from_agent_id, from_did FROM {{tables.messages}} WHERE subject = 'hello partial'"
@@ -7741,13 +7624,13 @@ async def test_global_inbox_does_not_include_current_key_identity(
         )
         == 0
     )
-    headers = _signed_identity_headers(bob.signing_key, bob.did_key, mapping.did_aw)
-    resp = await env.client.get("/v1/messages/inbox", headers=headers)
+    auth = identity_auth(bob.signing_key, bob.did_key, mapping.did_aw)
+    resp = await env.client.get("/v1/messages/inbox", auth=auth)
     assert resp.status_code == 200, resp.text
     messages = resp.json()["messages"]
     assert messages == []
-    local_headers = _signed_identity_headers(bob.signing_key, bob.did_key, "")
-    local = await env.client.get("/v1/messages/inbox", headers=local_headers)
+    local_auth = identity_auth(bob.signing_key, bob.did_key, "")
+    local = await env.client.get("/v1/messages/inbox", auth=local_auth)
     assert local.status_code == 200, local.text
     assert [item["body"] for item in local.json()["messages"]] == ["hi"]
 
@@ -7779,10 +7662,8 @@ async def test_messages_inbox_and_ack_accept_persistent_cert_auth(
         connected = await env.client.post(
             "/v1/connect",
             content=raw,
-            headers={
-                **_signed_team_headers(alice.sk, alice.did, TEAM, cert, raw),
-                "Content-Type": "application/json",
-            },
+            auth=team_auth(alice.sk, alice.did, TEAM, cert),
+            headers={"Content-Type": "application/json"},
         )
         assert connected.status_code == 200, connected.text
         raw = json.dumps(
@@ -7791,20 +7672,18 @@ async def test_messages_inbox_and_ack_accept_persistent_cert_auth(
         sent = await env.client.post(
             "/v1/messages",
             content=raw,
-            headers={
-                **_signed_team_headers(bob.sk, bob.did, TEAM, bob.certificate, raw),
-                "Content-Type": "application/json",
-            },
+            auth=team_auth(bob.sk, bob.did, TEAM, bob.certificate),
+            headers={"Content-Type": "application/json"},
         )
         assert sent.status_code == 200, sent.text
         message_id = sent.json()["message_id"]
         inbox = await env.client.get(
             "/v1/messages/inbox",
-            headers=_signed_team_headers(alice.sk, alice.did, TEAM, cert),
+            auth=team_auth(alice.sk, alice.did, TEAM, cert),
         )
         acknowledged = await env.client.post(
             f"/v1/messages/{message_id}/ack",
-            headers=_signed_team_headers(alice.sk, alice.did, TEAM, cert),
+            auth=team_auth(alice.sk, alice.did, TEAM, cert),
         )
         assert inbox.status_code == 200, inbox.text
         assert [item["subject"] for item in inbox.json()["messages"]] == [
@@ -7824,7 +7703,7 @@ async def test_exact_message_read_is_participant_visible_side_effect_free_and_ce
 ):
     from types import SimpleNamespace
     from messaging_actor_support import (
-        messaging_actor_headers,
+        messaging_actor_auth,
         register_messaging_actors,
         send_messaging_mail,
     )
@@ -7898,38 +7777,51 @@ async def test_exact_message_read_is_participant_visible_side_effect_free_and_ce
             "encrypted_envelope": encrypted,
         },
     )
-    alice_headers = messaging_actor_headers(alice)
-    bob_headers = messaging_actor_headers(bob)
-    carol_headers = messaging_actor_headers(carol)
+    alice_auth = messaging_actor_auth(alice)
+    bob_auth = messaging_actor_auth(bob)
+    carol_auth = messaging_actor_auth(carol)
     absent_id = "99999999-9999-4999-8999-999999999999"
     async with AsyncClient(
-        transport=ASGITransport(app=app), base_url="http://test"
+        transport=ASGITransport(app=app), base_url=app.state.public_origin
     ) as client:
         sender_global = await client.get(
-            "/v1/messages/55555555-5555-4555-8555-555555555555", headers=alice_headers
+            "/v1/messages/55555555-5555-4555-8555-555555555555",
+            auth=alice_auth,
+            headers={"Content-Type": "application/json"},
         )
         recipient_local = await client.get(
-            "/v1/messages/88888888-8888-4888-8888-888888888888", headers=bob_headers
+            "/v1/messages/88888888-8888-4888-8888-888888888888",
+            auth=bob_auth,
+            headers={"Content-Type": "application/json"},
         )
         local_key_read = await client.get(
             "/v1/messages/88888888-8888-4888-8888-888888888888",
-            headers=_signed_identity_headers(
-                local_reader.signing_key, local_reader.did_key, ""
-            ),
+            auth=identity_auth(local_reader.signing_key, local_reader.did_key, ""),
         )
         sender_encrypted = await client.get(
-            f"/v1/messages/{encrypted_id}", headers=alice_headers
+            f"/v1/messages/{encrypted_id}",
+            auth=alice_auth,
+            headers={"Content-Type": "application/json"},
         )
         unrelated = await client.get(
-            "/v1/messages/55555555-5555-4555-8555-555555555555", headers=carol_headers
+            "/v1/messages/55555555-5555-4555-8555-555555555555",
+            auth=carol_auth,
+            headers={"Content-Type": "application/json"},
         )
-        absent = await client.get(f"/v1/messages/{absent_id}", headers=carol_headers)
+        absent = await client.get(
+            f"/v1/messages/{absent_id}",
+            auth=carol_auth,
+            headers={"Content-Type": "application/json"},
+        )
         sender_ack = await client.post(
             "/v1/messages/55555555-5555-4555-8555-555555555555/ack",
-            headers=alice_headers,
+            auth=alice_auth,
+            headers={"Content-Type": "application/json"},
         )
         recipient_ack = await client.post(
-            "/v1/messages/55555555-5555-4555-8555-555555555555/ack", headers=bob_headers
+            "/v1/messages/55555555-5555-4555-8555-555555555555/ack",
+            auth=bob_auth,
+            headers={"Content-Type": "application/json"},
         )
     assert sender_global.status_code == 200, sender_global.text
     assert sender_global.json()["subject"] == "global plaintext"
@@ -7978,13 +7870,13 @@ async def test_messages_inbox_and_ack_accept_ephemeral_cert_auth(
             "message_id": "44444444-4444-4444-4444-444444444444",
         },
     )
-    headers = _signed_team_headers(alice_sk, alice_did_key, alice.team_id, cert_header)
+    auth = team_auth(alice_sk, alice_did_key, alice.team_id, cert_header)
     async with AsyncClient(
-        transport=ASGITransport(app=app), base_url="http://test"
+        transport=ASGITransport(app=app), base_url=app.state.public_origin
     ) as client:
-        inbox_resp = await client.get("/v1/messages/inbox", headers=headers)
+        inbox_resp = await client.get("/v1/messages/inbox", auth=auth)
         ack_resp = await client.post(
-            "/v1/messages/44444444-4444-4444-4444-444444444444/ack", headers=headers
+            "/v1/messages/44444444-4444-4444-4444-444444444444/ack", auth=auth
         )
     assert inbox_resp.status_code == 200, inbox_resp.text
     assert [item["subject"] for item in inbox_resp.json()["messages"]] == [
@@ -8047,12 +7939,8 @@ async def _assert_registered_mail_field_refusal(
         return await env.client.post(
             "/v1/messages",
             content=raw,
-            headers={
-                **_signed_identity_headers(
-                    alice.signing_key, alice.did_key, alice.stable_id, raw
-                ),
-                "Content-Type": "application/json",
-            },
+            auth=identity_auth(alice.signing_key, alice.did_key, alice.stable_id),
+            headers={"Content-Type": "application/json"},
         )
 
     changed = request({**original, **(signed_changes or {})})
@@ -8226,7 +8114,7 @@ async def test_cross_team_same_registry_address_send_creates_bound_contact_witho
             response = await client.post(
                 "/v1/messages",
                 json=payload,
-                headers=_registered_actor_headers(alice, payload=payload),
+                auth=identity_auth(alice.signing_key, alice.did_key, alice.stable_id),
             )
     assert response.status_code == 200, response.text
     contact = await aweb_cloud_db.aweb_db.fetch_one(
@@ -8274,16 +8162,16 @@ async def test_send_message_to_did_does_not_create_unresolved_identity_contact(
     alice_sk, alice_did_key = (alice.signing_key, alice.did_key)
     payload = {"to_did": bob.stable_id, "subject": "allowed", "body": "hi"}
     body_bytes = json.dumps(payload).encode()
-    headers = {
-        **_signed_identity_headers(
-            alice_sk, alice_did_key, alice.stable_id, body_bytes
-        ),
-        "Content-Type": "application/json",
-    }
+    auth = identity_auth(alice_sk, alice_did_key, alice.stable_id)
     async with AsyncClient(
-        transport=ASGITransport(app=app), base_url="http://test"
+        transport=ASGITransport(app=app), base_url=app.state.public_origin
     ) as client:
-        resp = await client.post("/v1/messages", content=body_bytes, headers=headers)
+        resp = await client.post(
+            "/v1/messages",
+            content=body_bytes,
+            auth=auth,
+            headers={"Content-Type": "application/json"},
+        )
     assert resp.status_code == 200, resp.text
     contact_count = await aweb_cloud_db.aweb_db.fetch_value(
         """
@@ -8321,16 +8209,16 @@ async def test_send_message_to_global_address_team_and_contacts_rejects_non_cont
     alice_sk, alice_did_key = (alice.signing_key, alice.did_key)
     payload = {"to_address": bob.address, "subject": "blocked", "body": "hi"}
     body_bytes = json.dumps(payload).encode()
-    headers = {
-        **_signed_identity_headers(
-            alice_sk, alice_did_key, alice.stable_id, body_bytes
-        ),
-        "Content-Type": "application/json",
-    }
+    auth = identity_auth(alice_sk, alice_did_key, alice.stable_id)
     async with AsyncClient(
-        transport=ASGITransport(app=app), base_url="http://test"
+        transport=ASGITransport(app=app), base_url=app.state.public_origin
     ) as client:
-        resp = await client.post("/v1/messages", content=body_bytes, headers=headers)
+        resp = await client.post(
+            "/v1/messages",
+            content=body_bytes,
+            auth=auth,
+            headers={"Content-Type": "application/json"},
+        )
     assert resp.status_code == 403, resp.text
     assert "exact active contacts" in resp.text
     message_count = await aweb_cloud_db.aweb_db.fetch_value(
@@ -8363,12 +8251,8 @@ async def test_send_message_to_address_local_ephemeral_without_route_is_not_rout
     refused = await env.client.post(
         "/v1/messages",
         content=body,
-        headers={
-            **_signed_identity_headers(
-                alice.signing_key, alice.did_key, alice.stable_id, body
-            ),
-            "Content-Type": "application/json",
-        },
+        auth=identity_auth(alice.signing_key, alice.did_key, alice.stable_id),
+        headers={"Content-Type": "application/json"},
     )
     assert refused.status_code == 404, refused.text
     assert refused.json()["reason"] == "local_recipient_route_missing"
@@ -8389,12 +8273,8 @@ async def test_send_message_to_address_local_ephemeral_without_route_is_not_rout
     accepted = await env.client.post(
         "/v1/messages",
         content=member_body,
-        headers={
-            **_signed_team_headers(
-                carol.sk, carol.did, carol.team, carol.certificate, member_body
-            ),
-            "Content-Type": "application/json",
-        },
+        auth=team_auth(carol.sk, carol.did, carol.team, carol.certificate),
+        headers={"Content-Type": "application/json"},
     )
     assert accepted.status_code == 200, accepted.text
     assert await env.db.fetch_value("SELECT to_did FROM {{tables.messages}}") == bob.did
@@ -8435,7 +8315,7 @@ async def test_send_message_to_address_does_not_fall_back_to_local_persistent_ag
         resp = await env.client.post(
             "/v1/messages",
             json=payload,
-            headers=_registered_identity_headers(alice, payload=payload),
+            auth=identity_auth(alice.signing_key, alice.did_key, alice.stable_id),
         )
     assert resp.status_code == 404, resp.text
     assert "Recipient address not found" in resp.text
@@ -8534,7 +8414,7 @@ async def test_send_message_to_address_rejects_cross_team_local_persistent_when_
         resp = await env.client.post(
             "/v1/messages",
             json=payload,
-            headers=_registered_actor_headers(alice, payload=payload),
+            auth=identity_auth(alice.signing_key, alice.did_key, alice.stable_id),
         )
     assert resp.status_code == 404, resp.text
     assert "Recipient address not found" in resp.text
@@ -8642,7 +8522,7 @@ async def test_send_message_to_private_address_uses_client_recipient_binding(
     from types import SimpleNamespace
     from messaging_actor_support import (
         issue_global_certificate_to_local_member,
-        messaging_actor_headers,
+        messaging_actor_auth,
         register_messaging_actors,
         set_messaging_inbound_mode,
         record_registry_requests,
@@ -8668,7 +8548,7 @@ async def test_send_message_to_private_address_uses_client_recipient_binding(
     else:
         await set_messaging_inbound_mode(env, bob, mode="open")
     policy = await env.client.get(
-        "/v1/agents/me/inbound-mode", headers=messaging_actor_headers(bob)
+        "/v1/agents/me/inbound-mode", auth=messaging_actor_auth(bob)
     )
     assert policy.status_code == 200, policy.text
     assert policy.json()["identity_scope"] == recipient_identity_scope
@@ -8707,17 +8587,15 @@ async def test_send_message_to_private_address_uses_client_recipient_binding(
             "signed_payload": signed_payload.decode(),
         }
         body_bytes = json.dumps(payload).encode()
-        headers = {
-            **_signed_identity_headers(
-                alice_sk, alice_did_key, alice.stable_id, body_bytes
-            ),
-            "Content-Type": "application/json",
-        }
+        auth = identity_auth(alice_sk, alice_did_key, alice.stable_id)
         async with AsyncClient(
-            transport=ASGITransport(app=app), base_url="http://test"
+            transport=ASGITransport(app=app), base_url=app.state.public_origin
         ) as client:
             resp = await client.post(
-                "/v1/messages", content=body_bytes, headers=headers
+                "/v1/messages",
+                content=body_bytes,
+                auth=auth,
+                headers={"Content-Type": "application/json"},
             )
         assert resp.status_code == 200, resp.text
         row = await aweb_cloud_db.aweb_db.fetch_one(
@@ -8800,7 +8678,7 @@ async def test_send_message_to_private_address_rejects_unverified_client_recipie
     resp = await env.client.post(
         "/v1/messages",
         json=payload,
-        headers=_registered_identity_headers(alice, payload=payload),
+        auth=identity_auth(alice.signing_key, alice.did_key, alice.stable_id),
     )
     assert resp.status_code == 404, resp.text
     assert "Recipient address not found" in resp.text

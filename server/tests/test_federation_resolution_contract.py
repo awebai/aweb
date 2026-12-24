@@ -6,6 +6,7 @@ from contextlib import asynccontextmanager
 from types import SimpleNamespace
 from uuid import uuid4
 
+from request_signing import team_auth
 import pytest
 
 from awid.federation_errors import FederationAuthorityError
@@ -16,7 +17,7 @@ from identity_binding_support import register_global_identity
 from test_agents_suggest_alias_http import _global_actor
 from test_cli_never_grants import registry_listener
 from test_dashboard_privacy import TEAM, privacy_app as privacy_app
-from test_messages_http import _make_keypair, _signed_team_headers
+from test_messages_http import _make_keypair
 
 __all__ = ["privacy_app"]
 
@@ -191,10 +192,8 @@ async def test_outbound_budget_uses_the_same_configured_client_address(
             response = await env.client.post(
                 paths[surface],
                 content=body,
+                auth=team_auth(actor.sk, actor.did, TEAM, actor.certificate),
                 headers={
-                    **_signed_team_headers(
-                        actor.sk, actor.did, TEAM, actor.certificate, body
-                    ),
                     "Content-Type": "application/json",
                     "X-Client-IP": f"untrusted, 203.0.113.{index}",
                 },
@@ -250,10 +249,8 @@ async def test_mounted_mcp_budget_uses_authenticated_sender_regardless_of_proxy_
                 response = await env.client.post(
                     "/budget-mcp/",
                     content=body,
+                    auth=team_auth(actor.sk, actor.did, TEAM, actor.certificate),
                     headers={
-                        **_signed_team_headers(
-                            actor.sk, actor.did, TEAM, actor.certificate, body
-                        ),
                         "Content-Type": "application/json",
                         "Accept": "application/json, text/event-stream",
                         "X-Client-IP": f"untrusted, 203.0.113.{index}",
@@ -415,10 +412,8 @@ async def _alice_writes_to(env, address, channel):
     return await env.client.post(
         "/v1/chat/sessions" if channel == "chat" else "/v1/messages",
         content=raw,
-        headers={
-            **_signed_team_headers(alice.sk, alice.did, TEAM, alice.certificate, raw),
-            "Content-Type": "application/json",
-        },
+        auth=team_auth(alice.sk, alice.did, TEAM, alice.certificate),
+        headers={"Content-Type": "application/json"},
     )
 
 

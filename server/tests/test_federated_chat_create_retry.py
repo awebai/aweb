@@ -2,11 +2,11 @@
 
 import asyncio
 
+from request_signing import team_auth
 import pytest
 
 from chat_pair_support import route_pair as route_pair, _submission
 from test_actl_fresh_chat import _post
-from test_messages_http import _signed_team_headers
 
 __all__ = ["route_pair"]
 
@@ -17,12 +17,10 @@ async def connect_pair_actor(actor):
     response = await actor.node.client.post(
         "/v1/connect",
         content=raw,
-        headers={
-            **_signed_team_headers(
-                actor.sk, actor.did, actor.node.team_id, actor.encoded_certificate, raw
-            ),
-            "Content-Type": "application/json",
-        },
+        auth=team_auth(
+            actor.sk, actor.did, actor.node.team_id, actor.encoded_certificate
+        ),
+        headers={"Content-Type": "application/json"},
     )
     assert response.status_code == 200, response.text
     assert response.json()["agent_id"] == str(actor.id)

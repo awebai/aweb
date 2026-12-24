@@ -25,7 +25,7 @@ from aweb.messaging.chat import ensure_session
 from messaging_actor_support import (
     admit_messaging_actor,
     archive_messaging_actor,
-    messaging_actor_headers,
+    messaging_actor_auth,
     register_messaging_team,
     set_messaging_inbound_mode,
 )
@@ -123,7 +123,8 @@ async def _send(env, sender, session_id):
     return await env.client.post(
         f"/v1/chat/sessions/{session_id}/messages",
         content=raw,
-        headers=messaging_actor_headers(sender, body=raw),
+        auth=messaging_actor_auth(sender),
+        headers={"Content-Type": "application/json"},
     )
 
 

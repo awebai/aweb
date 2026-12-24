@@ -9,6 +9,7 @@ from enum import StrEnum
 from uuid import uuid4
 
 import httpx
+from request_signing import team_auth
 import pytest
 from awid.signing import canonical_json_bytes, sign_message
 from test_dashboard_privacy import privacy_app as privacy_app
@@ -16,7 +17,6 @@ from test_messages_http import (
     _encode_certificate,
     _make_certificate,
     _make_keypair,
-    _signed_team_headers,
 )
 from test_same_origin_delivery import (
     foreign_receiver as foreign_receiver,
@@ -84,16 +84,8 @@ async def _supersede_resident_membership(fixture, receiver) -> None:
         connected = await client.post(
             "/v1/connect",
             content=body,
-            headers={
-                **_signed_team_headers(
-                    member_sk,
-                    member_did,
-                    fixture.target_team,
-                    certificate,
-                    body,
-                ),
-                "Content-Type": "application/json",
-            },
+            auth=team_auth(member_sk, member_did, fixture.target_team, certificate),
+            headers={"Content-Type": "application/json"},
         )
     assert connected.status_code == 200, connected.text
     row = await receiver.db.fetch_one(
@@ -181,16 +173,8 @@ async def _publish_resident_encryption_key(fixture, receiver) -> dict:
         published = await client.put(
             "/v1/agents/me/encryption-key",
             content=body,
-            headers={
-                **_signed_team_headers(
-                    target.sk,
-                    target.did,
-                    fixture.target_team,
-                    certificate,
-                    body,
-                ),
-                "Content-Type": "application/json",
-            },
+            auth=team_auth(target.sk, target.did, fixture.target_team, certificate),
+            headers={"Content-Type": "application/json"},
         )
     assert published.status_code == 200, published.text
     return assertion
@@ -267,10 +251,8 @@ async def _send_encrypted_continuation(fixture, *, first, kind, assertion):
     response = await fixture.env.client.post(
         path,
         content=body,
-        headers={
-            **_signed_team_headers(actor.sk, actor.did, TEAM, certificate, body),
-            "Content-Type": "application/json",
-        },
+        auth=team_auth(actor.sk, actor.did, TEAM, certificate),
+        headers={"Content-Type": "application/json"},
     )
     return response, envelope
 
