@@ -117,7 +117,7 @@ audience or vocabulary is refused.
 Subjects are flat objects. A field marked "when" is required in that case and
 refused otherwise.
 
-- **`hook-binding.*`**:
+- **`hook-binding.activate` and `hook-binding.revoke`**:
   - always: `binding_id`, `installation_id`, `generation`, `app_id`, `origin`,
     `digest` (the binding's pinned `sha256:` manifest digest: for activation,
     the one the owner's client fetched and hashed; a revocation names the
@@ -146,8 +146,11 @@ refused otherwise.
   The signer builds it from the bindings it shows the owner, and the verifier
   from its own stored rows, with the same function (Go
   `HookBindingSetSubject`). Its stored row is every pending binding of the
-  listed installations. Any difference, a binding changed, added or gone, is
-  `subject_mismatch`. A set out of order, with a repeat, or with a binding a
+  listed installations, each of which must be an installation of the act's
+  team that the verifier holds; any other is refused. Any difference, a
+  binding changed, added or gone, is `subject_mismatch`. A set therefore
+  always covers every pending binding of its installations, never a subset:
+  after an update that adds one hook, the pending set is that one binding. A set out of order, with a repeat, or with a binding a
   `hook-binding.activate` would refuse is refused before signing. The
   verifier applies every binding's activation and consumes the nonce in one
   transaction, and emits each binding's `hook_binding.activated` with the

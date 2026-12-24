@@ -25,6 +25,54 @@
       "name": "stored_binding_changed",
       "signature_b64": "cx+0blwCwqd3TzARwPY1xrMZ3olGFeIu5IMNaa+UJizPc00KYCTt8DddjYMb5f6Uon8rJmDuTvMjnzrnGR8jBw",
       "signing_bytes_b64url": "YXdlYi5vd25lci1hY3QvMQp7ImFjdCI6Imhvb2stYmluZGluZy5hY3RpdmF0ZS1zZXQiLCJhdWQiOiJodHRwczovL2F3ZWIuZXhhbXBsZS5jb20iLCJleHBpcmVzX2F0IjoiMjAyNi0xMC0yMFQxMjowNTowMFoiLCJpc3N1ZWRfYXQiOiIyMDI2LTEwLTIwVDEyOjAwOjAwWiIsIm5vbmNlIjoiNmY2ZjZmNmY2ZjZmNmY2ZjZmNmY2ZjZmNmY2ZjZmNmYiLCJzdWJqZWN0Ijp7ImJpbmRpbmdfY291bnQiOjMsImJpbmRpbmdzX3NoYTI1NiI6IjZhOGM1MDkzZTg1NjljNTQwZjkxMjNmMjgzMjYxNGI4ZTMyYWViYTgxN2VjM2YzZjQ5MTk2OGM1OTUyMjM2OTAiLCJpbnN0YWxsYXRpb25faWRzIjpbIjFiNGUyOGJhLTJmYTEtNGQzYi1hM2Y1LWVmMTliNWE3NjMzYiIsIjlhMWMzZTVmLTJiNGQtNGY2MC04YTFiLWMyZDNlNGY1YTZiNyJdfSwidGVhbV9pZCI6ImRlbW86ZXhhbXBsZS5jb20iLCJ0ZWFtX2tleV9kaWQiOiJkaWQ6a2V5Ono2TWt0Rm92emNhcE5aeVpCV3pGSnBDWGYyNkI4WExLZFh0d2Z3blhYRmViUGd6TSIsInR5cGUiOiJhd2ViLm93bmVyLWFjdCIsInYiOjF9",
+      "stored_bindings": [
+        {
+          "app_id": "secrets",
+          "binding_id": "0192f0c4-6f1e-7c3a-9a51-3d2b8e0f4c11",
+          "catalog_id": "aweb.hooks",
+          "catalog_version": 1,
+          "digest": "sha256:9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08",
+          "generation": 2,
+          "hook": "post-secret-use-hook",
+          "installation_id": "1b4e28ba-2fa1-4d3b-a3f5-ef19b5a7633b",
+          "kind": "production",
+          "origin": "https://secrets.example.com",
+          "reads": []
+        },
+        {
+          "app_id": "logs",
+          "binding_id": "6f9619ff-8b86-4011-b42d-00c04fc964ff",
+          "catalog_id": "aweb.hooks",
+          "catalog_version": 1,
+          "digest": "sha256:9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08",
+          "generation": 3,
+          "hook": "post-secret-use-hook",
+          "installation_id": "1b4e28ba-2fa1-4d3b-a3f5-ef19b5a7633b",
+          "kind": "registration",
+          "method": "POST",
+          "origin": "https://logs.example.com",
+          "path": "/hooks/ingest",
+          "scopes": [
+            "logs:ingest"
+          ],
+          "tool": "ingest"
+        },
+        {
+          "app_id": "logs",
+          "binding_id": "c5e7a9b1-3d5f-4a7c-9e1b-2d4f6a8c0e2a",
+          "catalog_id": "aweb.hooks",
+          "catalog_version": 1,
+          "digest": "sha256:9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08",
+          "generation": 1,
+          "hook": "post-governance-hook",
+          "installation_id": "9a1c3e5f-2b4d-4f60-8a1b-c2d3e4f5a6b7",
+          "kind": "production",
+          "origin": "https://logs.example.com",
+          "reads": [
+            "query"
+          ]
+        }
+      ],
       "verify": {
         "acts": [
           "hook-binding.activate",
@@ -70,6 +118,67 @@
       "name": "stored_has_another_binding",
       "signature_b64": "cx+0blwCwqd3TzARwPY1xrMZ3olGFeIu5IMNaa+UJizPc00KYCTt8DddjYMb5f6Uon8rJmDuTvMjnzrnGR8jBw",
       "signing_bytes_b64url": "YXdlYi5vd25lci1hY3QvMQp7ImFjdCI6Imhvb2stYmluZGluZy5hY3RpdmF0ZS1zZXQiLCJhdWQiOiJodHRwczovL2F3ZWIuZXhhbXBsZS5jb20iLCJleHBpcmVzX2F0IjoiMjAyNi0xMC0yMFQxMjowNTowMFoiLCJpc3N1ZWRfYXQiOiIyMDI2LTEwLTIwVDEyOjAwOjAwWiIsIm5vbmNlIjoiNmY2ZjZmNmY2ZjZmNmY2ZjZmNmY2ZjZmNmY2ZjZmNmYiLCJzdWJqZWN0Ijp7ImJpbmRpbmdfY291bnQiOjMsImJpbmRpbmdzX3NoYTI1NiI6IjZhOGM1MDkzZTg1NjljNTQwZjkxMjNmMjgzMjYxNGI4ZTMyYWViYTgxN2VjM2YzZjQ5MTk2OGM1OTUyMjM2OTAiLCJpbnN0YWxsYXRpb25faWRzIjpbIjFiNGUyOGJhLTJmYTEtNGQzYi1hM2Y1LWVmMTliNWE3NjMzYiIsIjlhMWMzZTVmLTJiNGQtNGY2MC04YTFiLWMyZDNlNGY1YTZiNyJdfSwidGVhbV9pZCI6ImRlbW86ZXhhbXBsZS5jb20iLCJ0ZWFtX2tleV9kaWQiOiJkaWQ6a2V5Ono2TWt0Rm92emNhcE5aeVpCV3pGSnBDWGYyNkI4WExLZFh0d2Z3blhYRmViUGd6TSIsInR5cGUiOiJhd2ViLm93bmVyLWFjdCIsInYiOjF9",
+      "stored_bindings": [
+        {
+          "app_id": "secrets",
+          "binding_id": "0192f0c4-6f1e-7c3a-9a51-3d2b8e0f4c11",
+          "catalog_id": "aweb.hooks",
+          "catalog_version": 1,
+          "digest": "sha256:9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08",
+          "generation": 2,
+          "hook": "post-secret-use-hook",
+          "installation_id": "1b4e28ba-2fa1-4d3b-a3f5-ef19b5a7633b",
+          "kind": "production",
+          "origin": "https://secrets.example.com",
+          "reads": []
+        },
+        {
+          "app_id": "logs",
+          "binding_id": "6f9619ff-8b86-4011-b42d-00c04fc964ff",
+          "catalog_id": "aweb.hooks",
+          "catalog_version": 1,
+          "digest": "sha256:9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08",
+          "generation": 2,
+          "hook": "post-secret-use-hook",
+          "installation_id": "1b4e28ba-2fa1-4d3b-a3f5-ef19b5a7633b",
+          "kind": "registration",
+          "method": "POST",
+          "origin": "https://logs.example.com",
+          "path": "/hooks/ingest",
+          "scopes": [
+            "logs:ingest"
+          ],
+          "tool": "ingest"
+        },
+        {
+          "app_id": "logs",
+          "binding_id": "c5e7a9b1-3d5f-4a7c-9e1b-2d4f6a8c0e2a",
+          "catalog_id": "aweb.hooks",
+          "catalog_version": 1,
+          "digest": "sha256:9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08",
+          "generation": 1,
+          "hook": "post-governance-hook",
+          "installation_id": "9a1c3e5f-2b4d-4f60-8a1b-c2d3e4f5a6b7",
+          "kind": "production",
+          "origin": "https://logs.example.com",
+          "reads": [
+            "query"
+          ]
+        },
+        {
+          "app_id": "logs",
+          "binding_id": "f0e1d2c3-b4a5-4968-8776-655443322110",
+          "catalog_id": "aweb.hooks",
+          "catalog_version": 1,
+          "digest": "sha256:9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08",
+          "generation": 1,
+          "hook": "post-mutation-hook",
+          "installation_id": "9a1c3e5f-2b4d-4f60-8a1b-c2d3e4f5a6b7",
+          "kind": "production",
+          "origin": "https://logs.example.com",
+          "reads": []
+        }
+      ],
       "verify": {
         "acts": [
           "hook-binding.activate",
@@ -115,6 +224,39 @@
       "name": "stored_lacks_a_binding",
       "signature_b64": "cx+0blwCwqd3TzARwPY1xrMZ3olGFeIu5IMNaa+UJizPc00KYCTt8DddjYMb5f6Uon8rJmDuTvMjnzrnGR8jBw",
       "signing_bytes_b64url": "YXdlYi5vd25lci1hY3QvMQp7ImFjdCI6Imhvb2stYmluZGluZy5hY3RpdmF0ZS1zZXQiLCJhdWQiOiJodHRwczovL2F3ZWIuZXhhbXBsZS5jb20iLCJleHBpcmVzX2F0IjoiMjAyNi0xMC0yMFQxMjowNTowMFoiLCJpc3N1ZWRfYXQiOiIyMDI2LTEwLTIwVDEyOjAwOjAwWiIsIm5vbmNlIjoiNmY2ZjZmNmY2ZjZmNmY2ZjZmNmY2ZjZmNmY2ZjZmNmYiLCJzdWJqZWN0Ijp7ImJpbmRpbmdfY291bnQiOjMsImJpbmRpbmdzX3NoYTI1NiI6IjZhOGM1MDkzZTg1NjljNTQwZjkxMjNmMjgzMjYxNGI4ZTMyYWViYTgxN2VjM2YzZjQ5MTk2OGM1OTUyMjM2OTAiLCJpbnN0YWxsYXRpb25faWRzIjpbIjFiNGUyOGJhLTJmYTEtNGQzYi1hM2Y1LWVmMTliNWE3NjMzYiIsIjlhMWMzZTVmLTJiNGQtNGY2MC04YTFiLWMyZDNlNGY1YTZiNyJdfSwidGVhbV9pZCI6ImRlbW86ZXhhbXBsZS5jb20iLCJ0ZWFtX2tleV9kaWQiOiJkaWQ6a2V5Ono2TWt0Rm92emNhcE5aeVpCV3pGSnBDWGYyNkI4WExLZFh0d2Z3blhYRmViUGd6TSIsInR5cGUiOiJhd2ViLm93bmVyLWFjdCIsInYiOjF9",
+      "stored_bindings": [
+        {
+          "app_id": "secrets",
+          "binding_id": "0192f0c4-6f1e-7c3a-9a51-3d2b8e0f4c11",
+          "catalog_id": "aweb.hooks",
+          "catalog_version": 1,
+          "digest": "sha256:9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08",
+          "generation": 2,
+          "hook": "post-secret-use-hook",
+          "installation_id": "1b4e28ba-2fa1-4d3b-a3f5-ef19b5a7633b",
+          "kind": "production",
+          "origin": "https://secrets.example.com",
+          "reads": []
+        },
+        {
+          "app_id": "logs",
+          "binding_id": "6f9619ff-8b86-4011-b42d-00c04fc964ff",
+          "catalog_id": "aweb.hooks",
+          "catalog_version": 1,
+          "digest": "sha256:9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08",
+          "generation": 2,
+          "hook": "post-secret-use-hook",
+          "installation_id": "1b4e28ba-2fa1-4d3b-a3f5-ef19b5a7633b",
+          "kind": "registration",
+          "method": "POST",
+          "origin": "https://logs.example.com",
+          "path": "/hooks/ingest",
+          "scopes": [
+            "logs:ingest"
+          ],
+          "tool": "ingest"
+        }
+      ],
       "verify": {
         "acts": [
           "hook-binding.activate",
@@ -159,6 +301,54 @@
       "name": "vocabulary_without_set_act",
       "signature_b64": "cx+0blwCwqd3TzARwPY1xrMZ3olGFeIu5IMNaa+UJizPc00KYCTt8DddjYMb5f6Uon8rJmDuTvMjnzrnGR8jBw",
       "signing_bytes_b64url": "YXdlYi5vd25lci1hY3QvMQp7ImFjdCI6Imhvb2stYmluZGluZy5hY3RpdmF0ZS1zZXQiLCJhdWQiOiJodHRwczovL2F3ZWIuZXhhbXBsZS5jb20iLCJleHBpcmVzX2F0IjoiMjAyNi0xMC0yMFQxMjowNTowMFoiLCJpc3N1ZWRfYXQiOiIyMDI2LTEwLTIwVDEyOjAwOjAwWiIsIm5vbmNlIjoiNmY2ZjZmNmY2ZjZmNmY2ZjZmNmY2ZjZmNmY2ZjZmNmYiLCJzdWJqZWN0Ijp7ImJpbmRpbmdfY291bnQiOjMsImJpbmRpbmdzX3NoYTI1NiI6IjZhOGM1MDkzZTg1NjljNTQwZjkxMjNmMjgzMjYxNGI4ZTMyYWViYTgxN2VjM2YzZjQ5MTk2OGM1OTUyMjM2OTAiLCJpbnN0YWxsYXRpb25faWRzIjpbIjFiNGUyOGJhLTJmYTEtNGQzYi1hM2Y1LWVmMTliNWE3NjMzYiIsIjlhMWMzZTVmLTJiNGQtNGY2MC04YTFiLWMyZDNlNGY1YTZiNyJdfSwidGVhbV9pZCI6ImRlbW86ZXhhbXBsZS5jb20iLCJ0ZWFtX2tleV9kaWQiOiJkaWQ6a2V5Ono2TWt0Rm92emNhcE5aeVpCV3pGSnBDWGYyNkI4WExLZFh0d2Z3blhYRmViUGd6TSIsInR5cGUiOiJhd2ViLm93bmVyLWFjdCIsInYiOjF9",
+      "stored_bindings": [
+        {
+          "app_id": "secrets",
+          "binding_id": "0192f0c4-6f1e-7c3a-9a51-3d2b8e0f4c11",
+          "catalog_id": "aweb.hooks",
+          "catalog_version": 1,
+          "digest": "sha256:9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08",
+          "generation": 2,
+          "hook": "post-secret-use-hook",
+          "installation_id": "1b4e28ba-2fa1-4d3b-a3f5-ef19b5a7633b",
+          "kind": "production",
+          "origin": "https://secrets.example.com",
+          "reads": []
+        },
+        {
+          "app_id": "logs",
+          "binding_id": "6f9619ff-8b86-4011-b42d-00c04fc964ff",
+          "catalog_id": "aweb.hooks",
+          "catalog_version": 1,
+          "digest": "sha256:9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08",
+          "generation": 2,
+          "hook": "post-secret-use-hook",
+          "installation_id": "1b4e28ba-2fa1-4d3b-a3f5-ef19b5a7633b",
+          "kind": "registration",
+          "method": "POST",
+          "origin": "https://logs.example.com",
+          "path": "/hooks/ingest",
+          "scopes": [
+            "logs:ingest"
+          ],
+          "tool": "ingest"
+        },
+        {
+          "app_id": "logs",
+          "binding_id": "c5e7a9b1-3d5f-4a7c-9e1b-2d4f6a8c0e2a",
+          "catalog_id": "aweb.hooks",
+          "catalog_version": 1,
+          "digest": "sha256:9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08",
+          "generation": 1,
+          "hook": "post-governance-hook",
+          "installation_id": "9a1c3e5f-2b4d-4f60-8a1b-c2d3e4f5a6b7",
+          "kind": "production",
+          "origin": "https://logs.example.com",
+          "reads": [
+            "query"
+          ]
+        }
+      ],
       "verify": {
         "acts": [
           "hook-binding.activate",
@@ -613,6 +803,26 @@
         "subject": {
           "binding_count": 3,
           "bindings_sha256": "6a8c5093e8569c540f9123f2832614b8e32aeba817ec3f3f491968c595223690",
+          "installation_ids": []
+        },
+        "team_id": "demo:example.com",
+        "team_key_did": "did:key:z6MktFovzcapNZyZBWzFJpCXf26B8XLKdXtwfwnXXFebPgzM",
+        "type": "aweb.owner-act",
+        "v": 1
+      },
+      "error": "invalid_value",
+      "name": "installation_ids_empty"
+    },
+    {
+      "act": {
+        "act": "hook-binding.activate-set",
+        "aud": "https://aweb.example.com",
+        "expires_at": "2026-10-20T12:05:00Z",
+        "issued_at": "2026-10-20T12:00:00Z",
+        "nonce": "7b7b7b7b7b7b7b7b7b7b7b7b7b7b7b7b",
+        "subject": {
+          "binding_count": 3,
+          "bindings_sha256": "6a8c5093e8569c540f9123f2832614b8e32aeba817ec3f3f491968c595223690",
           "installation_ids": [
             "1b4e28ba-2fa1-4d3b-a3f5-ef19b5a7633b",
             "1b4e28ba-2fa1-4d3b-a3f5-ef19b5a7633b"
@@ -632,7 +842,7 @@
         "aud": "https://aweb.example.com",
         "expires_at": "2026-10-20T12:05:00Z",
         "issued_at": "2026-10-20T12:00:00Z",
-        "nonce": "7b7b7b7b7b7b7b7b7b7b7b7b7b7b7b7b",
+        "nonce": "7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c",
         "subject": {
           "binding_count": 0,
           "bindings_sha256": "6a8c5093e8569c540f9123f2832614b8e32aeba817ec3f3f491968c595223690",
@@ -655,7 +865,7 @@
         "aud": "https://aweb.example.com",
         "expires_at": "2026-10-20T12:05:00Z",
         "issued_at": "2026-10-20T12:00:00Z",
-        "nonce": "7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c",
+        "nonce": "7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d",
         "subject": {
           "binding_count": 257,
           "bindings_sha256": "6a8c5093e8569c540f9123f2832614b8e32aeba817ec3f3f491968c595223690",
@@ -678,7 +888,7 @@
         "aud": "https://aweb.example.com",
         "expires_at": "2026-10-20T12:05:00Z",
         "issued_at": "2026-10-20T12:00:00Z",
-        "nonce": "7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d",
+        "nonce": "7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e",
         "subject": {
           "binding_count": 3,
           "bindings_sha256": "ABCDEF0123456789ABCDEF0123456789ABCDEF0123456789ABCDEF0123456789",
@@ -701,7 +911,7 @@
         "aud": "https://aweb.example.com",
         "expires_at": "2026-10-20T12:05:00Z",
         "issued_at": "2026-10-20T12:00:00Z",
-        "nonce": "7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e",
+        "nonce": "7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f",
         "subject": {
           "binding_count": 3,
           "installation_ids": [
@@ -723,7 +933,7 @@
         "aud": "https://aweb.example.com",
         "expires_at": "2026-10-20T12:05:00Z",
         "issued_at": "2026-10-20T12:00:00Z",
-        "nonce": "7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f",
+        "nonce": "80808080808080808080808080808080",
         "subject": {
           "binding_count": 3,
           "binding_id": "6f9619ff-8b86-4011-b42d-00c04fc964ff",

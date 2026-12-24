@@ -12,7 +12,7 @@ import (
 )
 
 // The hook-binding.activate-set vector is generated here, by the aweb
-// client only; owner-act-v1.json stays frozen for the released client.
+// client only; the released client's owner-act vector stays frozen.
 const ownerActSetVectorPath = "../../../../docs/vectors/owner-act-set-v1.json"
 
 const ownerSecondInstall = "9a1c3e5f-2b4d-4f60-8a1b-c2d3e4f5a6b7"
@@ -113,7 +113,7 @@ func buildOwnerActSetVector(t *testing.T) map[string]any {
 		{"vocabulary_without_set_act", "act_not_allowed", CoreOwnerActs, twoInstallSet()},
 	} {
 		negatives = append(negatives, map[string]any{
-			"name": n.name, "error": n.err, "act": signed,
+			"name": n.name, "error": n.err, "act": signed, "stored_bindings": n.stored,
 			"signing_bytes_b64url": signing, "signature_b64": signature, "verify": verify(n.acts, n.stored),
 		})
 	}
@@ -125,6 +125,7 @@ func buildOwnerActSetVector(t *testing.T) map[string]any {
 		subject   map[string]any
 	}{
 		{"installation_ids_out_of_order", "invalid_value", ownerSet(base, "installation_ids", []any{ownerSecondInstall, ownerInstall})},
+		{"installation_ids_empty", "invalid_value", ownerSet(base, "installation_ids", []any{})},
 		{"installation_ids_repeat", "invalid_value", ownerSet(base, "installation_ids", []any{ownerInstall, ownerInstall})},
 		{"binding_count_zero", "invalid_value", ownerSet(base, "binding_count", int64(0))},
 		{"binding_count_over_bound", "invalid_value", ownerSet(base, "binding_count", int64(MaxOwnerActSetBindings+1))},
@@ -205,11 +206,12 @@ func TestOwnerActSetVectorCases(t *testing.T) {
 			Verify    ownerVerifyCase  `json:"verify"`
 		} `json:"positive_cases"`
 		Negative []struct {
-			Name      string          `json:"name"`
-			Signing   string          `json:"signing_bytes_b64url"`
-			Signature string          `json:"signature_b64"`
-			Verify    ownerVerifyCase `json:"verify"`
-			Error     string          `json:"error"`
+			Name      string           `json:"name"`
+			Stored    []map[string]any `json:"stored_bindings"`
+			Signing   string           `json:"signing_bytes_b64url"`
+			Signature string           `json:"signature_b64"`
+			Verify    ownerVerifyCase  `json:"verify"`
+			Error     string           `json:"error"`
 		} `json:"negative_cases"`
 		Subject []struct {
 			Name  string         `json:"name"`
@@ -266,8 +268,17 @@ func TestOwnerActSetVectorCases(t *testing.T) {
 	}
 	for _, c := range vector.Negative {
 		t.Run(c.Name, func(t *testing.T) {
+			options := c.Verify.options(t)
+			stored, err := HookBindingSetSubject(bindingsOf(t, c.Stored))
+			if err != nil {
+				t.Fatal(err)
+			}
+			same, err := strictjson.EqualValues(canonicaljson.Comparison{Expected: options.ExpectedSubject, Actual: stored})
+			if err != nil || !same {
+				t.Fatalf("the stored bindings do not build the case's expected subject: %v", err)
+			}
 			signing, _ := base64.RawURLEncoding.DecodeString(c.Signing)
-			_, err := VerifyOwnerAct(signing, c.Signature, c.Verify.options(t))
+			_, err = VerifyOwnerAct(signing, c.Signature, options)
 			if strictjson.Code(err) != c.Error {
 				t.Fatalf("got %v, want %s", err, c.Error)
 			}

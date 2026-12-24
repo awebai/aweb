@@ -71,6 +71,7 @@ type ownerField struct {
 	integer  bool
 	min, max int64
 	list     bool
+	nonEmpty bool
 	enum     []string
 }
 
@@ -80,8 +81,13 @@ func ValidOwnerActAudience(origin string) bool { return ownerOrigin.MatchString(
 
 func ownerString(p *regexp.Regexp) ownerField { return ownerField{pattern: p} }
 func ownerList(p *regexp.Regexp) ownerField   { return ownerField{pattern: p, list: true} }
-func ownerEnum(v ...string) ownerField        { return ownerField{enum: v} }
-func ownerInteger(min, max int64) ownerField  { return ownerField{integer: true, min: min, max: max} }
+
+// ownerNonEmptyList is a list that must hold at least one item.
+func ownerNonEmptyList(p *regexp.Regexp) ownerField {
+	return ownerField{pattern: p, list: true, nonEmpty: true}
+}
+func ownerEnum(v ...string) ownerField       { return ownerField{enum: v} }
+func ownerInteger(min, max int64) ownerField { return ownerField{integer: true, min: min, max: max} }
 
 // ownerSubject is one act's subject: its fields, those it always requires,
 // and those required (and otherwise refused) when another field takes a value.
@@ -125,7 +131,7 @@ const MaxOwnerActSetBindings = 256
 func bindingSetSubject() ownerSubject {
 	return ownerSubject{
 		fields: map[string]ownerField{
-			"installation_ids": ownerList(ownerUUID),
+			"installation_ids": ownerNonEmptyList(ownerUUID),
 			"binding_count":    ownerInteger(1, MaxOwnerActSetBindings),
 			"bindings_sha256":  ownerString(ownerSHA256),
 		},
@@ -537,7 +543,7 @@ func (f ownerField) accepts(value any) bool {
 		return ok && n >= f.min && n <= f.max
 	case f.list:
 		items, ok := value.([]any)
-		if !ok || len(items) > maxOwnerActItems {
+		if !ok || len(items) > maxOwnerActItems || (f.nonEmpty && len(items) == 0) {
 			return false
 		}
 		// Strictly ascending by code point, so the list is distinct and
