@@ -4520,17 +4520,6 @@ function envelopeForSignature(value) {
   return envelope;
 }
 var hash = (value) => `sha256:${createHash4("sha256").update(value).digest("base64").replace(/=+$/, "")}`;
-function confirms(signer, row) {
-  const named = row.did ? row.did === signer.did || row.did === signer.stableID : !!row.stableID && row.stableID === signer.stableID;
-  const differs = (given, signed) => !!given && !!signed && given !== signed;
-  if (!named || differs(row.stableID, signer.stableID) || differs(row.address, signer.address)) return void 0;
-  return {
-    did: signer.did,
-    // A row may give the stable ID in the place of its DID.
-    stableID: signer.stableID === row.stableID || signer.stableID === row.did ? signer.stableID : "",
-    address: signer.address === row.address ? signer.address : ""
-  };
-}
 async function verifyDecryptedMessage(fetched, decrypted, kind, conversationID, self) {
   try {
     const envelope = envelopeForSignature(decrypted.encrypted_envelope);
@@ -4557,8 +4546,11 @@ async function verifyDecryptedMessage(fetched, decrypted, kind, conversationID, 
     if (!recipient) return;
     const recipientDID = text(recipient.did);
     const recipientStable = text(recipient.stable_id);
-    if (decrypted.from_did !== did) return;
+    if (decrypted.from_did !== did || text(decrypted.from_stable_id) !== stable) return;
+    if (address && decrypted.from_address !== address) return;
     const didMatches = (observed, key, stableID) => !observed || observed === key || !!stableID && observed === stableID;
+    if (!didMatches(fetched.from_did, did, stable) || fetched.from_stable_id && fetched.from_stable_id !== stable) return;
+    if (fetched.from_address && address && fetched.from_address !== address) return;
     for (const projection of [fetched, decrypted]) {
       if (!didMatches(projection.to_did, recipientDID, recipientStable)) return;
       if (projection.to_stable_id && projection.to_stable_id !== recipientStable) return;
@@ -10704,7 +10696,7 @@ var SenderTrustManager = class {
     }
     if (this.teamRosterAliasReference(rawAddress.trim()) !== void 0 && fromDID) {
       if (meta.identityScope === "local") {
-        return this.verifyResolvedLocalSender(store, rawAddress.trim(), trustAddress, fromDID, fromStableID, meta, status);
+        return this.verifyResolvedLocalSender(store, rawAddress.trim(), trustAddress, fromDID, meta, status);
       }
       if (!fromStableID) return { status: "identity_mismatch", stored: false };
     }
@@ -10745,7 +10737,6 @@ var SenderTrustManager = class {
         rawAddress.trim(),
         trustAddress,
         fromDID,
-        fromStableID,
         meta
       );
       return checkpointAdvanced ? { ...localResult, stored: true } : localResult;
@@ -10761,9 +10752,7 @@ var SenderTrustManager = class {
     };
     const protectedTeam = context.senderTeamID || "";
     const address = context.verificationAddress.trim();
-    const addressed = address.includes("/");
-    const addressNamespace = addressed ? address.slice(0, address.indexOf("/")) : "";
-    const addressName = address.slice(address.indexOf("/") + 1);
+    const addressNamespace = address.includes("/") ? address.split("/")[0] : "";
     const referenceMatches = (team) => addressNamespace === team || addressNamespace === namespace(team);
     const crossTeam = selected && (member?.team_id && member.team_id !== selected || protectedTeam && protectedTeam !== selected || addressNamespace && !referenceMatches(selected));
     if (!crossTeam) return;
@@ -10771,11 +10760,11 @@ var SenderTrustManager = class {
     if (!isTrustedVerificationStatus(result.status)) return result;
     result.status = "verification_stale";
     if (!member) return result;
-    if (member.member_did_aw || member.state === "inactive" || member.member_did_key && member.member_did_key !== context.fromDID || protectedTeam && member.team_id && protectedTeam !== member.team_id || addressNamespace && member.team_id && !referenceMatches(member.team_id) || addressed && member.member_alias && member.member_alias !== addressName || context.projectedSenderDID && context.projectedSenderDID !== context.fromDID) {
+    if (member.member_did_aw || member.state === "inactive" || member.member_did_key && member.member_did_key !== context.fromDID || protectedTeam && member.team_id && protectedTeam !== member.team_id || addressNamespace && member.team_id && !referenceMatches(member.team_id) || context.projectedSenderDID && context.projectedSenderDID !== context.fromDID) {
       result.status = "identity_mismatch";
       return result;
     }
-    if (member.state !== "active" || !namespace(member.team_id) || !context.projectedSenderDID || !context.fromDID || addressed && !member.member_alias && context.projectedSenderAddress !== address) return result;
+    if (member.state !== "active" || !namespace(member.team_id) || !context.projectedSenderDID || !context.fromDID) return result;
     try {
       extractPublicKey(context.fromDID);
     } catch {
@@ -11109,22 +11098,18 @@ var SenderTrustManager = class {
     }
     return this.teamID ? `${this.teamID}/${trimmed}` : trimmed;
   }
-  verifyLocalSenderAgainstResolvedMetadata(store, rawAddress, trustAddress, fromDID, fromStableID, resolved) {
+  verifyLocalSenderAgainstResolvedMetadata(store, rawAddress, trustAddress, fromDID, resolved) {
     if (!resolved.resolved) return this.unresolvedMetadataResult(resolved);
     if (resolved.identityScope !== "local") {
       return { status: "identity_mismatch", stored: false };
     }
-    return this.verifyResolvedLocalSender(store, rawAddress, trustAddress, fromDID, fromStableID, resolved, "verified");
+    return this.verifyResolvedLocalSender(store, rawAddress, trustAddress, fromDID, resolved, "verified");
   }
-  /**
-   * A sender the roster calls local: the key it names signed the message, and
-   * the message claims no stable ID, which a local identity does not have.
-   */
-  verifyResolvedLocalSender(store, rawAddress, trustAddress, fromDID, fromStableID, fresh, acceptedStatus) {
+  verifyResolvedLocalSender(store, rawAddress, trustAddress, fromDID, fresh, acceptedStatus) {
     if (!fresh.did) {
       return { status: "verification_stale", stored: false };
     }
-    if (fresh.did !== fromDID || fromStableID) {
+    if (fresh.did !== fromDID) {
       return { status: "identity_mismatch", stored: false };
     }
     return { status: acceptedStatus, stored: releaseTeamNamePin(store, rawAddress, trustAddress, this.now()) };
@@ -12220,6 +12205,7 @@ async function dispatchMailEvent(options, dispatched, event, log, firstTry) {
       }));
       continue;
     }
+    const from = senderDisplayAddress(msg.from_alias, msg.from_address);
     emitTrace(options, "trust_started", messageEvent, "mail");
     const trust = await normalizeAndPersistMessageTrust(
       options,
@@ -12236,8 +12222,6 @@ async function dispatchMailEvent(options, dispatched, event, log, firstTry) {
     emitTrace(options, "trust_completed", messageEvent, "mail");
     msg.verification_status = trust.status;
     const authenticated = isTrustedVerificationStatus(msg.verification_status);
-    if (!authenticated) Object.assign(msg, msg.projected_sender);
-    const from = senderDisplayAddress(msg.from_alias, msg.from_address);
     const responsibility = typeof options.trust.verifyResponsibility === "function" ? await options.trust.verifyResponsibility(msg, authenticated) : await readReceivedIdChain(msg, authenticated, { evidence: async () => null });
     const meta = {
       type: "mail",
@@ -12328,6 +12312,7 @@ async function dispatchChatEvent(options, dispatched, event) {
       }));
       continue;
     }
+    const from = senderDisplayAddress(msg.from_agent, msg.from_address);
     emitTrace(options, "trust_started", messageEvent, lane);
     const trust = await normalizeAndPersistMessageTrust(
       options,
@@ -12343,8 +12328,6 @@ async function dispatchChatEvent(options, dispatched, event) {
     emitTrace(options, "trust_completed", messageEvent, lane);
     msg.verification_status = trust.status;
     const authenticated = isTrustedVerificationStatus(msg.verification_status);
-    if (!authenticated) Object.assign(msg, msg.projected_sender);
-    const from = senderDisplayAddress(msg.from_agent, msg.from_address);
     const responsibility = typeof options.trust.verifyResponsibility === "function" ? await options.trust.verifyResponsibility(msg, authenticated) : await readReceivedIdChain(msg, authenticated, { evidence: async () => null });
     const meta = {
       type: "chat",
@@ -12412,7 +12395,6 @@ async function normalizeAndPersistMessageTrust(options, msg, fromAlias, fromAddr
         presentationRoster,
         senderTeamID: msg.signed_from_team_id,
         projectedSenderDID: msg.projected_from_did,
-        projectedSenderAddress: msg.projected_sender ? msg.projected_sender.from_address : fromAddress,
         pinStore: options.pinStore,
         fromDID: msg.from_did,
         verificationAddress: msg.signed_from || fromAddress || fromAlias || "",
@@ -12475,21 +12457,6 @@ async function normalizeMessageTrust(options, msg, trustAddress, verificationAdd
   ];
   return options.trust.normalizeResolvedTrust(...args, resolvedMetadata);
 }
-function claimSender(msg, signed) {
-  msg.verification_status = "unverified";
-  if (!signed) return;
-  const address = msg.from_address?.includes("/") ? msg.from_address : "";
-  const signer = { did: signed.from_did, stableID: signed.from_stable_id, address: signed.signed_from };
-  if (!confirms(signer, { did: msg.from_did || "", stableID: msg.from_stable_id || "", address })) {
-    msg.verification_status = "identity_mismatch";
-    return;
-  }
-  msg.verification_status = "verified";
-  msg.projected_from_did ??= msg.from_did;
-  msg.projected_sender = { from_stable_id: msg.from_stable_id, from_address: msg.from_address };
-  Object.assign(msg, signed);
-  if (signed.signed_from) msg.from_address = signed.signed_from;
-}
 async function resolveMailForDelivery(options, msg) {
   const form = messageRowForm(msg);
   if (form !== "encrypted") return form === "plaintext";
@@ -12498,7 +12465,12 @@ async function resolveMailForDelivery(options, msg) {
     const decrypted = await options.localDecrypt.mailMessage(msg.message_id);
     if (!wasOpened(decrypted)) return false;
     const authenticated = await verifyDecryptedMessage(msg, decrypted, "mail", msg.conversation_id, options.self);
-    claimSender(msg, authenticated);
+    msg.verification_status = authenticated ? "verified" : "unverified";
+    if (authenticated) {
+      msg.projected_from_did ??= msg.from_did;
+      Object.assign(msg, authenticated);
+      if (authenticated.signed_from) msg.from_address = authenticated.signed_from;
+    }
     msg.subject = decrypted.subject;
     msg.body = decrypted.body;
     return true;
@@ -12514,7 +12486,12 @@ async function resolveChatForDelivery(options, sessionID, msg) {
     const decrypted = await options.localDecrypt.chatMessage(sessionID, msg.message_id);
     if (!wasOpened(decrypted)) return false;
     const authenticated = await verifyDecryptedMessage(msg, decrypted, "chat", sessionID, options.self);
-    claimSender(msg, authenticated);
+    msg.verification_status = authenticated ? "verified" : "unverified";
+    if (authenticated) {
+      msg.projected_from_did ??= msg.from_did;
+      Object.assign(msg, authenticated);
+      if (authenticated.signed_from) msg.from_address = authenticated.signed_from;
+    }
     msg.body = decrypted.body;
     return true;
   } catch {
