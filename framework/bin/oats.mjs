@@ -101,6 +101,7 @@ const { receiveAttachment, uploadAttachment, readStreamBounded, MAX_ATTACHMENT_B
 const { observeInstanceGit, diffInstanceFile, NO_FILE_MONITOR } = await kernelImport("instance-git", () => import("../lib/instance-git.mjs"));
 const { planStop, applyStop, planRetire, retireDefaultsLine, stopClosingLine, descendantsOf, resolveInstance: resolveInstanceForCli, setInstanceColor, setInstanceBackground, setInstancePin, setInstanceRelatedWork, STOP_WARNINGS } = await kernelImport("instance-lifecycle", () => import("../lib/instance-lifecycle.mjs"));
 const { extraWorktreeLines, formatBytes, warningLines, workRecoveryLines } = await kernelImport("retire-output", () => import("../lib/retire-output.mjs"));
+const { rulesLine } = await kernelImport("renewal-record", () => import("../lib/renewal-record.mjs"));
 const { livenessWord, lostLine, statusWord, waitingLine } = await kernelImport("status-words", () => import("../lib/status-words.mjs"));
 const { retainedRecoveryLines, retainedWorktreeLines, retainedWorktrees } = await kernelImport("retained-after-retire", () => import("../lib/retained-after-retire.mjs"));
 const { retireIncompleteProblems } = await kernelImport("retire-incomplete", () => import("../lib/retire-incomplete.mjs"));
@@ -121,7 +122,7 @@ const { firstAgentStep, offeredSouls, spawnCommand } = await kernelImport("first
 const { memberLabel, memberRows, packageRows, workspaceName, workspaceStatusAnswer, workspaceStatusView } = await kernelImport("workspace-read", () => import("../lib/workspace-read.mjs"));
 const { expandInlineValues, flagValue } = await kernelImport("argv", () => import("../lib/argv.mjs"));
 const { launchChoicesOfFlags } = await kernelImport("launch-choices", () => import("../lib/launch-choices.mjs"));
-const { APPROVAL_REMOVED, NATIVE_RECORD_REFUSED, HOST_RUN_USAGE, RESUME_LOCAL_ONLY, RETIRE_USAGE, SOUL_LAUNCH_USAGE, SPAWN_USAGE, SYNC_USAGE, TEAMS_USAGE, WORKTREE_USAGE, BOARD_USAGE, commandArgvProblem, commandFlags, sameWorkDeprecation, spawnTaskAsFlag } = await kernelImport("command-flags", () => import("../lib/command-flags.mjs"));
+const { APPROVAL_REMOVED, NATIVE_RECORD_REFUSED, HOST_RUN_USAGE, RESUME_LOCAL_ONLY, RENEW_USAGE, REST_USAGE, RETIRE_USAGE, SOUL_LAUNCH_USAGE, SPAWN_USAGE, SYNC_USAGE, TEAMS_USAGE, WORKTREE_USAGE, BOARD_USAGE, commandArgvProblem, commandFlags, sameWorkDeprecation, spawnTaskAsFlag } = await kernelImport("command-flags", () => import("../lib/command-flags.mjs"));
 
 const rawArgs = process.argv.slice(2);
 const { argv: args, problem: argvProblem, inline: inlineValues } = expandInlineValues(rawArgs);
@@ -1620,6 +1621,39 @@ function retiredInstanceAddresses(root, name, home) {
  *  instance's work tree. The instance is addressed qualified: an explicit
  *  --home, or a name under the --dir scope (team roots included) that resolves
  *  to exactly one home; several homes refuse with every candidate named. */
+/** The agents of `oats instance renew|rest`: `<instance>`, or `--running` for every one that runs here. */
+function runningScope(name, usage, bail) {
+  const home = flag("home"), all = args.includes("--running"), one = name && !name.startsWith("--") ? name : null;
+  if (Boolean(one) === all || home === true || (home !== undefined && (all || !isAbsolute(home)))) return bail("E_BAD_ARGS", usage);
+  dropAmbientRoot();
+  return { root: ensureRoot(dirFlag()), name: one, home };
+}
+/** Feature live-rules: new rules for agents that run, with no stop (lib/live-renewal.mjs). Its answer
+ *  names each agent; one that failed is a row with its reason, and the exit status is 1. */
+async function instanceRenewCmd(name, bail) {
+  try {
+    const { root, ...one } = runningScope(name, RENEW_USAGE, bail);
+    const { renewRunning } = await import("../lib/live-renewal.mjs");
+    const result = await renewRunning(dirFlag(), root, { ...one, remoteOptions: remoteOptionsFromEnv() });
+    if (result.status === "failed") process.exitCode = 1;
+    if (JSON_MODE) { jsonOk(result); return; }
+    if (!result.agents.length) console.log(`nothing to do: ${result.reason}`);
+    for (const row of result.agents) console.log(terminalText(`${row.agent}: ${row.status}${row.reason ? ` (${row.reason})` : ""}${row.told ? "; it is told at its next turn" : ""}${row.restart ? `; needs a restart (${row.restart.join(", ")})` : ""}${row.respawn ? `; needs a new agent (${row.respawn.join("; ")})` : ""}`));
+  } catch (e) { return lifecycleFail(e, "E_UPGRADE_FAILED", e.details); }
+}
+/** Feature live-rules: whether an agent is due for its quiet restart, and its next turn held back for one
+ *  (lib/quiet-restart.mjs). */
+async function instanceRestCmd(name, bail) {
+  const toHold = args.includes("--hold"), toRelease = args.includes("--release");
+  if ((toHold && toRelease) || ((toHold || toRelease) && args.includes("--running"))) return bail("E_BAD_ARGS", REST_USAGE);
+  try {
+    const { root, ...one } = runningScope(name, REST_USAGE, bail);
+    const { restRows, holdForRestart, releaseHold } = await import("../lib/quiet-restart.mjs");
+    const result = toHold ? holdForRestart(dirFlag(), root, one.name, one) : toRelease ? releaseHold(dirFlag(), root, one.name, one) : { agents: restRows(dirFlag(), root, one) };
+    if (JSON_MODE) { jsonOk(result); return; }
+    for (const row of result.agents ?? [result]) console.log(terminalText(`${row.agent}: ${row.released ? "released" : row.due ? `due (${row.why})` : `not due: ${row.reason}`}`));
+  } catch (e) { return lifecycleFail(e, "E_UPGRADE_FAILED", e.details); }
+}
 async function instanceUpgradeCmd(name, bail) {
   const usage = "usage: oats instance upgrade <instance> [--members] [--undo] (--plan | --plan-revision <rev> --idempotency-key <key>) [--home <abs>] [--dir <d>] [--json]";
   if (!name || name.startsWith("--")) return bail("E_BAD_ARGS", usage);
@@ -1628,9 +1662,9 @@ async function instanceUpgradeCmd(name, bail) {
   const planOnly = args.includes("--plan"), undo = args.includes("--undo"), members = args.includes("--members");
   if (revision === true || key === true || (planOnly && (revision !== undefined || key !== undefined))) return bail("E_BAD_ARGS", usage);
   dropAmbientRoot();
+  const { planUpgrade, applyUpgrade, unreadSource } = await import("../lib/instance-upgrade.mjs");
   try {
     const root = ensureRoot(dirFlag());
-    const { planUpgrade, applyUpgrade } = await import("../lib/instance-upgrade.mjs");
     const result = planOnly ? await planUpgrade(dirFlag(), root, name, { home, undo, members })
       : await applyUpgrade(dirFlag(), root, name, { home, undo, members, planRevision: revision, idempotencyKey: key });
     if (JSON_MODE) { jsonOk(result); return; }
@@ -1654,7 +1688,7 @@ async function instanceUpgradeCmd(name, bail) {
     for (const row of result.memberDrift || []) console.log(`  ${row.module}: member drift (${row.reason || row.status}); respawn to move it`);
     if (planOnly) console.log(`  home changed since spawn: ${result.homeChangedSinceSpawn ? "yes (retire preserves a recovery copy)" : "no"}`);
     if (planOnly) console.log(`apply with: oats instance upgrade ${name}${members ? " --members" : ""}${undo ? " --undo" : ""} --plan-revision ${result.planRevision} --idempotency-key <key>`);
-  } catch (e) { return lifecycleFail(e, "E_UPGRADE_FAILED", { ...e.details, ...(e.plan ? { plan: e.plan } : {}), ...(e.candidates ? { candidates: e.candidates } : {}) }); }
+  } catch (e) { return lifecycleFail(e, "E_UPGRADE_FAILED", { ...e.details, ...(unreadSource(e) ? { sourcesUnreachable: true } : {}), ...(e.plan ? { plan: e.plan } : {}), ...(e.candidates ? { candidates: e.candidates } : {}) }); }
 }
 
 /** `oats instance suggest-name` (feature instance-suggest-name, awebai/oats#1490 §2): the name a
@@ -1685,6 +1719,8 @@ async function instanceCmd() {
   const bail = (code, msg, details) => (JSON_MODE ? jsonFail(code, msg, details) : die(msg));
   const sub = args[1], name = args[2];
   if (sub === "upgrade") return instanceUpgradeCmd(name, bail);
+  if (sub === "renew") return instanceRenewCmd(name, bail);
+  if (sub === "rest") return instanceRestCmd(name, bail);
   if (sub === "waiting" || sub === "attention") return instanceWaitingCmd(sub, bail);
   if (sub === "board") return instanceBoardCmd(bail);
   if (sub === "suggest-name") return instanceSuggestNameCmd(bail);
@@ -2996,6 +3032,8 @@ function printStatus({ root, agents: data, ws, problems }, verbose) {
       // Feature waiting-on-you: non-null only on a running row; the reader has
       // already validated the message (one line, no control characters).
       { const waiting = waitingLine(i); if (waiting) console.log(`          ${waiting}`); }
+      // Feature live-rules: whether the agent that runs has the newest rules (lib/renewal-record.mjs).
+      if (i.rules && (isFrameworkPair() || verbose || i.rules.state !== "current")) console.log(`          rules: ${terminalText(rulesLine(i.rules))}`);
       const key = i.home ?? `${a.name}/${i.instance}`;
       if (i.identity) console.log(`          identity: ${servedIdentityLine(i.identity)}`);
       // The kernel the home's plain `oats` runs (its last launch's), when it is not this one.
@@ -4041,7 +4079,7 @@ async function sessionCmd(home = flag("home")) {
       if (!resume && !upgradeHoldsClaim(home)) assertNoPartialUpgrade(home);
       // Feature launch-choices: this start's own choices, over the ones the home records.
       const launchChoices = (resume || cont) ? undefined : launchChoiceFlags();
-      const opts = { model: model || undefined, launchConfig, harness, yolo: yoloFlag(), ...(launchChoices !== undefined ? { launchChoices } : {}), ...((resume || cont) ? {} : await homeSandboxSourceOf(home)), ...(reselectLaunch ? { reselectLaunch: true, launchOffered: await homeLaunchOffered(home, { named: harness !== undefined }) } : {}), ...(resume ? { resume: true } : {}), ...(cont ? { continue: true } : {}), env: process.env, ...(await homeLiveTeams(home)) };
+      const opts = { model: model || undefined, launchConfig, harness, yolo: yoloFlag(), ...(launchChoices !== undefined ? { launchChoices } : {}), ...((resume || cont) ? {} : await homeSandboxSourceOf(home)), ...(reselectLaunch ? { reselectLaunch: true, launchOffered: await homeLaunchOffered(home, { named: harness !== undefined }) } : {}), ...(resume ? { resume: true } : {}), ...(cont ? { continue: true } : {}), ...(args.includes("--no-turn") ? { noTurn: true } : {}), env: process.env, ...(await homeLiveTeams(home)) };
       if (args[1] === "restart") {
         const grace = flag("stop-grace");
         if (grace !== undefined) { if (grace === true || !/^\d+$/.test(String(grace)) || Number(grace) < 1 || Number(grace) > 300) bad("--stop-grace needs a number of seconds (1..300) to wait for the harness after SIGTERM"); opts.stopGraceMs = Number(grace) * 1000; }
@@ -5953,6 +5991,11 @@ Usage:
       Preview package (and with --members, member/soul) moves and provider adoption; session must be stopped.
   oats instance upgrade <instance> --plan-revision <rev> --idempotency-key <key> [--members] [--undo] [--json]
       Move whole package (and with --members, member/soul) modules; --undo uses the latest previous copies.
+  oats instance renew (<instance> | --running) [--json]
+      New rules for agents that run, with no stop: the home's rule text, skills and modules are made again in
+      place, and the agent is told of the change at its next turn. What only a restart brings is named.
+  oats instance rest (<instance> [--hold | --release] | --running) [--json]
+      Whether an agent that needs a restart is due for it now; --hold keeps its next turn back for one.
   oats instance stop <instance> --plan [--no-recursive] [--json]
                                              what Stop would touch: session state, recorded
                                              children, dirty work; a planRevision to apply

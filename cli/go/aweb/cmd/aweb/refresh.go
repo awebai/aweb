@@ -11,6 +11,7 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -262,11 +263,16 @@ type statusResult struct {
 
 func newRefreshCommand() *cobra.Command {
 	var planOnly, fresh bool
+	var running runningRefresh
 	var dir, home string
 	cmd := &cobra.Command{
 		Use:   "refresh <agent>",
 		Short: "Refresh an agent's soul body, member capabilities, and skills",
+		Long:  refreshLong,
 		Args: func(_ *cobra.Command, args []string) error {
+			if running.live || running.whenQuiet || running.all {
+				return running.checkArgs(args, planOnly || fresh, home != "")
+			}
 			if len(args) != 1 || strings.TrimSpace(args[0]) == "" {
 				return usage("usage: aweb refresh <agent> [--plan] [--fresh] [--home <abs>] [--dir <d>] [--json]")
 			}
@@ -274,6 +280,10 @@ func newRefreshCommand() *cobra.Command {
 		},
 		RunE: func(cmd *cobra.Command, args []string) error {
 			jsonOutput, _ := cmd.Flags().GetBool("json")
+			if running.live || running.whenQuiet {
+				running.dir, running.home, running.jsonOutput = dir, home, jsonOutput
+				return runRunningRefresh(cmd.Context(), cmd.OutOrStdout(), cmd.ErrOrStderr(), args, running)
+			}
 			return runRefresh(cmd.Context(), cmd.OutOrStdout(), cmd.ErrOrStderr(), args[0], refreshOptions{
 				planOnly:   planOnly,
 				fresh:      fresh,
@@ -285,6 +295,9 @@ func newRefreshCommand() *cobra.Command {
 	}
 	cmd.Flags().BoolVar(&planOnly, "plan", false, "Print the upgrade plan without changing the agent")
 	cmd.Flags().BoolVar(&fresh, "fresh", false, "Start with an empty conversation instead of continuing the last conversation")
+	cmd.Flags().BoolVar(&running.live, "live", false, "Give a running agent its new rules without a stop: it is told at its next turn")
+	cmd.Flags().BoolVar(&running.whenQuiet, "when-quiet", false, "Restart a running agent, with its conversation, when it needs a restart and is quiet")
+	cmd.Flags().BoolVar(&running.all, "all", false, "With --live or --when-quiet: every running agent of the deployment")
 	cmd.Flags().StringVar(&dir, "dir", "", "Deployment directory")
 	cmd.Flags().StringVar(&home, "home", "", "Absolute instance home")
 	return cmd
@@ -296,28 +309,55 @@ type refreshOptions struct {
 	dir        string
 	home       string
 	jsonOutput bool
+	// quiet, when set, is the restart of an agent that is due for one
+	// (refresh_running.go).
+	quiet *restRow
 }
 
 func runRefresh(ctx context.Context, out, errOut io.Writer, agent string, opts refreshOptions) error {
 	if caller := strings.TrimSpace(os.Getenv("OATS_INSTANCE")); caller != "" && caller == agent {
 		return refuse(codeRefreshSelfRefused, "cannot refresh %s from inside its own turn", agent)
 	}
+	fw, err := provenFramework(ctx)
+	if err != nil {
+		return err
+	}
+	done, err := refreshAgent(ctx, fw, out, errOut, agent, opts)
+	if err != nil || done == nil || !opts.jsonOutput {
+		return err
+	}
+	return json.NewEncoder(out).Encode(done)
+}
 
+// frameworkRunner runs the build's framework, which was proven once.
+type frameworkRunner struct {
+	// json gives the result of a command's envelope, raw a whole document.
+	json, raw func(args ...string) (json.RawMessage, error)
+}
+
+func provenFramework(ctx context.Context) (frameworkRunner, error) {
 	framework, err := foregroundFramework()
 	if err != nil {
-		return refuse(codeFrameworkRefused, "%v", err)
+		return frameworkRunner{}, refuse(codeFrameworkRefused, "%v", err)
 	}
 	proof, interpreter, err := framework.Prove()
 	if err != nil {
-		return refuse(codeFrameworkRefused, "%v", err)
+		return frameworkRunner{}, refuse(codeFrameworkRefused, "%v", err)
 	}
+	return frameworkRunner{
+		json: func(args ...string) (json.RawMessage, error) {
+			return runFrameworkJSON(ctx, interpreter.Path, proof.Launcher, args)
+		},
+		raw: func(args ...string) (json.RawMessage, error) {
+			return runFrameworkRawJSON(ctx, interpreter.Path, proof.Launcher, args)
+		},
+	}, nil
+}
 
-	runFW := func(args ...string) (json.RawMessage, error) {
-		return runFrameworkJSON(ctx, interpreter.Path, proof.Launcher, args)
-	}
-	runFWRaw := func(args ...string) (json.RawMessage, error) {
-		return runFrameworkRawJSON(ctx, interpreter.Path, proof.Launcher, args)
-	}
+// refreshAgent refreshes one agent, or prints its plan (opts.planOnly, and then
+// it gives no output document).
+func refreshAgent(ctx context.Context, fw frameworkRunner, out, errOut io.Writer, agent string, opts refreshOptions) (*refreshApplyOutput, error) {
+	runFW, runFWRaw := fw.json, fw.raw
 	scopeArgs := func() []string {
 		var extra []string
 		if opts.home != "" {
@@ -341,6 +381,9 @@ func runRefresh(ctx context.Context, out, errOut io.Writer, agent string, opts r
 		base := []string{"start", agent}
 		if cont {
 			base = append(base, "--continue")
+			if opts.quiet != nil && !opts.quiet.Turn {
+				base = append(base, "--no-turn")
+			}
 		}
 		base = append(base, "--json")
 		return append(base, scopeArgs()...)
@@ -359,32 +402,33 @@ func runRefresh(ctx context.Context, out, errOut io.Writer, agent string, opts r
 			var fwErr *frameworkError
 			if errors.As(err, &fwErr) {
 				if fwErr.Code == "E_SESSION_RUNNING" {
-					return refuse(fwErr.Code, "%s is running; stop it first, or run without --plan", agent)
+					return nil, refuse(fwErr.Code, "%s is running; stop it first, or run without --plan", agent)
 				}
-				return refuse(fwErr.Code, "%s", fwErr.Message)
+				return nil, refuse(fwErr.Code, "%s", fwErr.Message)
 			}
-			return err
+			return nil, err
 		}
 		var plan upgradePlanResult
 		if err := json.Unmarshal(rawPlan, &plan); err != nil {
-			return fmt.Errorf("parse upgrade plan: %w", err)
+			return nil, fmt.Errorf("parse upgrade plan: %w", err)
 		}
 		if refused := plan.refusals(); refused != "" {
-			return refuse("E_UPGRADE_REFUSED", "%s", refused)
+			return nil, refuse("E_UPGRADE_REFUSED", "%s", refused)
 		}
 		if opts.jsonOutput {
-			return json.NewEncoder(out).Encode(refreshPlanOutput{
+			return nil, json.NewEncoder(out).Encode(refreshPlanOutput{
 				Agent:          agent,
 				AlreadyCurrent: !plan.hasChanges(),
 				Plan:           rawPlan,
 			})
 		}
 		writeRefreshPlanText(out, agent, &plan)
-		return nil
+		return nil, nil
 	}
 
 	var steps []refreshStep
-	stopped := false
+	// A quiet restart that was killed after its stop: the agent is stopped already.
+	stopped := opts.quiet != nil && opts.quiet.Stopped
 	upgraded := false
 	started := false
 	conversation := ""
@@ -401,9 +445,13 @@ func runRefresh(ctx context.Context, out, errOut io.Writer, agent string, opts r
 	}
 
 	verifyAliveAfterStart := func() error {
-		if refreshPostStartSettle > 0 {
+		settle := refreshPostStartSettle
+		if opts.quiet != nil {
+			settle = quietStartSettle
+		}
+		if settle > 0 {
 			select {
-			case <-time.After(refreshPostStartSettle):
+			case <-time.After(settle):
 			case <-ctx.Done():
 				return ctx.Err()
 			}
@@ -422,6 +470,20 @@ func runRefresh(ctx context.Context, out, errOut io.Writer, agent string, opts r
 
 	restartIfStopped := func() error {
 		if !stopped {
+			return nil
+		}
+		if opts.quiet != nil {
+			opts.quiet.down = true
+			if err := continueAgent(ctx, func() error { _, err := runFW(startArgs(true)...); return err }); err != nil {
+				recordStep("start", "failed", err.Error())
+				return refuse(codeRefreshContinueFailed, "%s is stopped: it could not start again with its conversation (%v), and it is never started with an empty one", agent, err)
+			}
+			if err := verifyAliveAfterStart(); err != nil {
+				return err
+			}
+			opts.quiet.down = false
+			started, conversation = true, "continued"
+			recordStep("start", "started", "continued conversation; keeps name, identity, home and threads")
 			return nil
 		}
 		if !opts.fresh {
@@ -453,27 +515,51 @@ func runRefresh(ctx context.Context, out, errOut io.Writer, agent string, opts r
 		return nil
 	}
 
-	// Try planning before stopping so that if the framework can plan a running
-	// agent (or the agent is already stopped) and nothing moves, we never stop it.
-	rawPlan, planErr := runFW(planArgs()...)
-	if planErr != nil {
-		var fwErr *frameworkError
-		if !errors.As(planErr, &fwErr) {
-			return planErr
+	// moves: the plan brings files, so the restart brings more than the program.
+	stopAgent := func(moves bool) error {
+		if opts.quiet != nil {
+			row, err := holdForRestart(runFW, agent, scopeArgs())
+			if err != nil {
+				return err
+			}
+			if !moves && !row.Program {
+				releaseHold(runFW, agent, scopeArgs())
+				return refuse(codeRefreshNothingMoves, "a restart does not bring what is old of it (%s): only a new agent gets it", strings.Join(row.Reasons, ", "))
+			}
 		}
-		if fwErr.Code != "E_SESSION_RUNNING" {
-			return refuse(fwErr.Code, "%s", fwErr.Message)
-		}
-		// Step 1: agent is running and framework requires a stopped home to plan.
 		if _, stopErr := runFW(stopArgs()...); stopErr != nil {
+			if opts.quiet != nil {
+				releaseHold(runFW, agent, scopeArgs())
+			}
 			var stopFWErr *frameworkError
 			if errors.As(stopErr, &stopFWErr) {
+				if opts.quiet != nil && slices.Contains(frameworkBusy, stopFWErr.Code) {
+					return &notDueError{reason: "another command works on it now", needs: true}
+				}
 				return refuse(stopFWErr.Code, "%s", stopFWErr.Message)
 			}
 			return stopErr
 		}
 		stopped = true
 		recordStep("stop", "stopped", "")
+		return nil
+	}
+
+	// Try planning before stopping so that if the framework can plan a running
+	// agent (or the agent is already stopped) and nothing moves, we never stop it.
+	rawPlan, planErr := runFW(planArgs()...)
+	if planErr != nil {
+		var fwErr *frameworkError
+		if !errors.As(planErr, &fwErr) {
+			return nil, planErr
+		}
+		if fwErr.Code != "E_SESSION_RUNNING" {
+			return nil, refuse(fwErr.Code, "%s", fwErr.Message)
+		}
+		// Step 1: agent is running and framework requires a stopped home to plan.
+		if err := stopAgent(true); err != nil {
+			return nil, err
+		}
 
 		// Step 2a: plan now that the agent is stopped.
 		rawPlan, planErr = runFW(planArgs()...)
@@ -483,9 +569,9 @@ func runRefresh(ctx context.Context, out, errOut io.Writer, agent string, opts r
 			}
 			var planFWErr *frameworkError
 			if errors.As(planErr, &planFWErr) {
-				return refuse(planFWErr.Code, "%s", planFWErr.Message)
+				return nil, refuse(planFWErr.Code, "%s", planFWErr.Message)
 			}
-			return planErr
+			return nil, planErr
 		}
 	}
 
@@ -494,7 +580,7 @@ func runRefresh(ctx context.Context, out, errOut io.Writer, agent string, opts r
 		if restartErr := restartIfStopped(); restartErr != nil {
 			fmt.Fprintf(errOut, "warning: could not restart %s: %v\n", agent, restartErr)
 		}
-		return fmt.Errorf("parse upgrade plan: %w", err)
+		return nil, fmt.Errorf("parse upgrade plan: %w", err)
 	}
 
 	// The apply refuses the whole plan when a provider refuses one module. Refuse here,
@@ -504,7 +590,7 @@ func runRefresh(ctx context.Context, out, errOut io.Writer, agent string, opts r
 		if restartErr := restartIfStopped(); restartErr != nil {
 			fmt.Fprintf(errOut, "warning: could not restart %s after refused plan: %v\n", agent, restartErr)
 		}
-		return refuse("E_UPGRADE_REFUSED", "%s", refused)
+		return nil, refuse("E_UPGRADE_REFUSED", "%s", refused)
 	}
 	for _, k := range plan.Kept {
 		if k.NeedsRespawn {
@@ -514,51 +600,55 @@ func runRefresh(ctx context.Context, out, errOut io.Writer, agent string, opts r
 
 	if !plan.hasChanges() {
 		recordStep("plan", "already current", "")
+		if opts.quiet != nil && !stopped {
+			// What is old of it can be its program alone (a bridge from before the notices), which the
+			// restart brings; its record, and then it needs none; or a module that cannot move. The
+			// renewal reads which.
+			if _, err := runFW(append([]string{"instance", "renew", agent, "--json"}, scopeArgs()...)...); err != nil {
+				return nil, err
+			}
+			if err := stopAgent(false); err != nil {
+				return nil, err
+			}
+		}
 		if err := restartIfStopped(); err != nil {
 			var startFWErr *frameworkError
 			if errors.As(err, &startFWErr) {
-				return refuse(startFWErr.Code, "%s", startFWErr.Message)
+				return nil, refuse(startFWErr.Code, "%s", startFWErr.Message)
 			}
-			return err
+			return nil, err
 		}
-		if opts.jsonOutput {
-			outDoc := refreshApplyOutput{
-				Agent:    agent,
-				Status:   "already_current",
-				Stopped:  stopped,
-				Upgraded: false,
-				Started:  started,
-				Steps:    steps,
-				Plan:     rawPlan,
-			}
-			if started {
-				outDoc.Conversation = conversation
-			}
-			return json.NewEncoder(out).Encode(outDoc)
-		}
-		return nil
+		return &refreshApplyOutput{
+			Agent:        agent,
+			Status:       "already_current",
+			Stopped:      stopped,
+			Upgraded:     false,
+			Started:      started,
+			Conversation: conversation,
+			Steps:        steps,
+			Plan:         rawPlan,
+		}, nil
 	}
 
 	// If pre-stop plan succeeded while the agent was running, check status and stop before applying.
-	if !stopped {
+	if opts.quiet != nil && !stopped {
+		// The hold says whether it still runs.
+		if err := stopAgent(true); err != nil {
+			return nil, err
+		}
+	} else if !stopped {
 		running, statusErr := isAgentRunning(runFWRaw, statusArgs(), agent)
 		if statusErr != nil {
 			var fwErr *frameworkError
 			if errors.As(statusErr, &fwErr) {
-				return refuse(fwErr.Code, "%s", fwErr.Message)
+				return nil, refuse(fwErr.Code, "%s", fwErr.Message)
 			}
-			return statusErr
+			return nil, statusErr
 		}
 		if running {
-			if _, stopErr := runFW(stopArgs()...); stopErr != nil {
-				var stopFWErr *frameworkError
-				if errors.As(stopErr, &stopFWErr) {
-					return refuse(stopFWErr.Code, "%s", stopFWErr.Message)
-				}
-				return stopErr
+			if err := stopAgent(true); err != nil {
+				return nil, err
 			}
-			stopped = true
-			recordStep("stop", "stopped", "")
 		}
 	}
 
@@ -568,32 +658,45 @@ func runRefresh(ctx context.Context, out, errOut io.Writer, agent string, opts r
 		if restartErr := restartIfStopped(); restartErr != nil {
 			fmt.Fprintf(errOut, "warning: could not restart %s: %v\n", agent, restartErr)
 		}
-		return err
+		return nil, err
 	}
 	rawReceipt, applyErr := runFW(applyArgs(plan.PlanRevision, key)...)
 	nothingLeft := false
+	// applyAgain plans once more and applies that plan, when accept takes it.
+	applyAgain := func(accept func(*upgradePlanResult) bool) {
+		rawAgain, againErr := runFW(planArgs()...)
+		var again upgradePlanResult
+		if againErr != nil || json.Unmarshal(rawAgain, &again) != nil || again.refusals() != "" || !accept(&again) {
+			return
+		}
+		plan, rawPlan = again, rawAgain
+		if !plan.hasChanges() {
+			rawReceipt, applyErr, nothingLeft = nil, nil, true
+		} else if key, err = refreshIdempotencyKey(); err != nil {
+			applyErr = err
+		} else {
+			rawReceipt, applyErr = runFW(applyArgs(plan.PlanRevision, key)...)
+		}
+	}
+	var staleErr *frameworkError
+	if errors.As(applyErr, &staleErr) && staleErr.Code == "E_PLAN_STALE" {
+		// What the plan read moved before the stop (a live renewal, a push of the rules): the agent
+		// is stopped now, so the next plan holds.
+		applyAgain(func(*upgradePlanResult) bool { return true })
+	}
 	if capability, said, ok := rolledBackByCheck(applyErr); ok {
 		// A module's check passed in the plan and failed in the apply (aweb.messaging:
 		// the new client cannot read the seat), and the kernel rolled the move back
 		// whole. Plan once more: when that plan keeps the module, with its reason, the
 		// rest applies and the agent starts with what it had. Never a third try.
 		recordStep("upgrade", "rolled back", said)
-		if rawAgain, againErr := runFW(planArgs()...); againErr == nil {
-			var again upgradePlanResult
-			if json.Unmarshal(rawAgain, &again) == nil && again.refusals() == "" {
-				if k, kept := again.keptEntry(capability); kept {
-					plan, rawPlan = again, rawAgain
-					recordStep("keep", "kept", fmt.Sprintf("%s %s", k.Capability, k.Reason))
-					if !plan.hasChanges() {
-						rawReceipt, applyErr, nothingLeft = nil, nil, true
-					} else if key, err = refreshIdempotencyKey(); err != nil {
-						applyErr = err
-					} else {
-						rawReceipt, applyErr = runFW(applyArgs(plan.PlanRevision, key)...)
-					}
-				}
+		applyAgain(func(again *upgradePlanResult) bool {
+			k, kept := again.keptEntry(capability)
+			if kept {
+				recordStep("keep", "kept", fmt.Sprintf("%s %s", k.Capability, k.Reason))
 			}
-		}
+			return kept
+		})
 	}
 	if applyErr != nil {
 		if restartErr := restartIfStopped(); restartErr != nil {
@@ -601,9 +704,9 @@ func runRefresh(ctx context.Context, out, errOut io.Writer, agent string, opts r
 		}
 		var applyFWErr *frameworkError
 		if errors.As(applyErr, &applyFWErr) {
-			return refuse(applyFWErr.Code, "%s", applyFWErr.Message)
+			return nil, refuse(applyFWErr.Code, "%s", applyFWErr.Message)
 		}
-		return applyErr
+		return nil, applyErr
 	}
 	if nothingLeft {
 		recordStep("upgrade", "nothing else to move", "")
@@ -616,28 +719,22 @@ func runRefresh(ctx context.Context, out, errOut io.Writer, agent string, opts r
 	if err := restartIfStopped(); err != nil {
 		var startFWErr *frameworkError
 		if errors.As(err, &startFWErr) {
-			return refuse(startFWErr.Code, "%s", startFWErr.Message)
+			return nil, refuse(startFWErr.Code, "%s", startFWErr.Message)
 		}
-		return err
+		return nil, err
 	}
 
-	if opts.jsonOutput {
-		outDoc := refreshApplyOutput{
-			Agent:    agent,
-			Status:   "refreshed",
-			Stopped:  stopped,
-			Upgraded: upgraded,
-			Started:  started,
-			Steps:    steps,
-			Plan:     rawPlan,
-			Receipt:  rawReceipt,
-		}
-		if started {
-			outDoc.Conversation = conversation
-		}
-		return json.NewEncoder(out).Encode(outDoc)
-	}
-	return nil
+	return &refreshApplyOutput{
+		Agent:        agent,
+		Status:       "refreshed",
+		Stopped:      stopped,
+		Upgraded:     upgraded,
+		Started:      started,
+		Conversation: conversation,
+		Steps:        steps,
+		Plan:         rawPlan,
+		Receipt:      rawReceipt,
+	}, nil
 }
 
 func runFrameworkJSON(ctx context.Context, nodePath, launcher string, args []string) (json.RawMessage, error) {

@@ -40,7 +40,7 @@ const NAMES = [
   "parseTmuxShellEnvironment", "parseYamlFlat", "parseYamlNested", "planInstanceResources", "planLaunch",
   "preWorkspaceHome", "prepareLaunchHooks", "preparedSoulIdOf", "preservationDetails",
   "previewLaunchEnvironment", "previewPaneEnvironment", "processScanAvailability", "processScanInformation",
-  "processesInHome", "readHomeRecord", "readableInstanceHomes", "rebaseUpgradeRetirementBaseline",
+  "processesInHome", "readHomeRecord", "readableInstanceHomes", "rebaseRetirementBaselineAround", "rebaseUpgradeRetirementBaseline",
   "recordedKernelBin", "recoveryDisagreed", "redactLaunchCommand", "redactLaunchRecipe",
   "refuseBesideRetire", "releaseHomeClaim", "removedLaunchEnv", "renderLaunchCommand", "renderLaunchRecipe",
   "requireStopGrace", "requirementHarness", "resolveLaunchExecutable", "resolveLaunchSelection",

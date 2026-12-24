@@ -27,6 +27,7 @@ import { HOST_STOP_REASON, lostReasonOf, sessionEndOf } from "./session-end.mjs"
 import { identityHolderState, recordSeen } from "./session-seen.mjs";
 import { listAgents, capabilityAgentDirs } from "./soul-listing.mjs";
 import { recordsHerdr, readJsonOrUndefined, findRetirementBaseline, instanceSessionTarget, harnessRunning, isPlainObject, instancesRetirementRoot, providerMayWait } from "./session-inspect.mjs";
+import { rulesRow } from "./renewal-record.mjs";
 import { ACTIVITY, tmuxActivity } from "./turn-activity.mjs";
 import { harnessPrompt } from "./harness-prompt.mjs";
 import { INSPECT_MANY_MAX, sessionProviderTimeout, harnessAlive, homeSessionProvider, outsideOatsOf, recordsSessionProvider, inspectManyGroup, inspectProviderSession, inspectProviderSessions, rowSession, unsettledLaunchSaid } from "./session-providers.mjs";
@@ -548,7 +549,7 @@ export function listInstances(root, tmuxSession = DEFAULT_TMUX_SESSION, io, { re
         // `forThread` (feature thread-tie) is the record's tie as lib/thread-tie.mjs reads it, null when it is
         // none, and `liveState` only ever this listing's own (below); `teamTopLevelThreads` is the aweb
         // client's, read from the home itself, and not on the row.
-        const { outsideOats: _recordedOutsideOats, activity: _recordedActivity, retire: _recordedRetire, background: _recordedBackground, pinned: _recordedPinned, relatedWork: _recordedRelatedWork, sameWork: _recordedSameWork, board: _recordedBoard, topLevelThreads: _recordedTopLevelThreads, threadStays: _recordedThreadStays, forThread: _recordedForThread, liveState: _recordedLiveState, teamTopLevelThreads: _recordedTeamTopLevelThreads, ...recorded } = meta;
+        const { outsideOats: _recordedOutsideOats, rules: _recordedRules, activity: _recordedActivity, retire: _recordedRetire, background: _recordedBackground, pinned: _recordedPinned, relatedWork: _recordedRelatedWork, sameWork: _recordedSameWork, board: _recordedBoard, topLevelThreads: _recordedTopLevelThreads, threadStays: _recordedThreadStays, forThread: _recordedForThread, liveState: _recordedLiveState, teamTopLevelThreads: _recordedTeamTopLevelThreads, ...recorded } = meta;
         // `spawnedBy` (feature spawn-attribution) is the record's own, read in place by its rule (lib/spawned-by.mjs):
         // a malformed one is null, and a home spawned before the feature has no key.
         if (Object.hasOwn(recorded, "spawnedBy")) recorded.spawnedBy = readSpawnedBy(recorded.spawnedBy);
@@ -587,7 +588,9 @@ export function listInstances(root, tmuxSession = DEFAULT_TMUX_SESSION, io, { re
         const reportsActivity = !rollbackIncomplete && !spawnInProgress && !retirePending && !retire;
         const activity = record.state === "record" && !herdr && !provided && liveness.running === true && reportsActivity
           ? { activity: harness.activity ?? tmuxActivity(home, { startedAt: facts.startedAt, harness: typeof meta.harness === "string" ? meta.harness : null }) } : {};
-        const row = { ...recorded, ...claims, home, instance: e.name, ...(record.state === "record" && !herdr && !provided ? { backend: "tmux" } : {}), ...facts, color: readInstanceColor(home), ...topLevelThreadsRow(meta), ...threadStays.row(meta), ...forThreadRow(meta), ...(readInstanceBackground(home) ? { background: true } : {}), ...(readInstancePin(home) ? { pinned: true } : {}), ...(related ? { relatedWork: true } : {}), ...(related?.parent ? { sameWork: true } : {}), ...(identity ? { identity } : {}), ...(meta.launch && typeof meta.launch === "object" ? { launch: redactLaunchRecipe(meta.launch) } : {}), ...(typeof meta.command === "string" ? { command: redactLaunchCommand(meta.command) } : {}), ...liveness, ...(sessionEnd ? { sessionEnd } : {}), waitingOnYou, ...activity, board, ...(rollbackIncomplete ? { rollbackIncomplete } : {}), ...(spawnInProgress ? { spawnInProgress } : {}), ...(retirePending ? { retirePending } : {}), ...(retire ? { retire } : {}) };
+        // Feature live-rules: whether an agent that runs has the newest rules (lib/renewal-record.mjs rulesRow).
+        const rules = record.state === "record" && !provided && liveness.running === true && reportsActivity ? { rules: rulesRow(home) } : {};
+        const row = { ...recorded, ...claims, home, instance: e.name, ...(record.state === "record" && !herdr && !provided ? { backend: "tmux" } : {}), ...facts, color: readInstanceColor(home), ...topLevelThreadsRow(meta), ...threadStays.row(meta), ...forThreadRow(meta), ...(readInstanceBackground(home) ? { background: true } : {}), ...(readInstancePin(home) ? { pinned: true } : {}), ...(related ? { relatedWork: true } : {}), ...(related?.parent ? { sameWork: true } : {}), ...(identity ? { identity } : {}), ...(meta.launch && typeof meta.launch === "object" ? { launch: redactLaunchRecipe(meta.launch) } : {}), ...(typeof meta.command === "string" ? { command: redactLaunchCommand(meta.command) } : {}), ...liveness, ...(sessionEnd ? { sessionEnd } : {}), waitingOnYou, ...activity, ...rules, board, ...(rollbackIncomplete ? { rollbackIncomplete } : {}), ...(spawnInProgress ? { spawnInProgress } : {}), ...(retirePending ? { retirePending } : {}), ...(retire ? { retire } : {}) };
         // Feature thread-tie: a failure of this home's last start, when one is known (lib/live-state.mjs): a
         // quarantined home, a start's record that it failed, or a provider launch with no recorded outcome
         // that no spawn or lifecycle command is making now.

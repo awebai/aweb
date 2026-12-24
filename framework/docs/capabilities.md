@@ -1205,6 +1205,13 @@ capability metadata, or whose recorded old or destination manifest declares
 hook; otherwise the plan refuses it and names respawn as the remedy. A module
 with neither state nor those hooks can move without an upgrade hook.
 
+A `plan` answer may add `"live":true`: the module's files may be replaced while
+the agent's program runs, with no `apply`. Say it only when nothing that the
+program loaded at its start, and nothing outside the home, belongs to the
+version. Without it, a move of the module waits for a restart
+([New rules while an agent runs](upgrading.md#new-rules-while-an-agent-runs)).
+`aweb.memory` says it.
+
 In `apply`, the hook may change provider state inside the home and its own
 host registrations. On success it prints `{meta, warning?, env?}` and exits
 zero; the kernel records `meta` as the module's new capability metadata. Apply

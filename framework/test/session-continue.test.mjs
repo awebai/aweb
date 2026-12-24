@@ -3,7 +3,7 @@ import "../scripts/test-file-tmpdir.mjs";
  *  conversation without changing `--resume`'s `E_RESUME_NOT_LOST` contract. */
 import test from "node:test";
 import assert from "node:assert/strict";
-import { chmodSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, lutimesSync, mkdirSync, readdirSync, readFileSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { spawnSync } from "node:child_process";
 import { CLI, v2Deployment } from "./helpers/v2-deployment.mjs";
@@ -11,6 +11,7 @@ import { briefingCore } from "./helpers/briefing-core.mjs";
 import { providerDeployment } from "./helpers/session-provider-fixture.mjs";
 import { readBridgeArgs } from "../oats-package/capabilities/aweb-messaging/lib/stream-bridge.mjs";
 import { nativeHistoryPath } from "../packages/record/lib/native-history.mjs";
+import { recordRenewal } from "../lib/renewal-record.mjs";
 
 function makeFixture(t, { harness = "pi", launchConfigs } = {}) {
   const fx = v2Deployment({
@@ -162,6 +163,136 @@ test("session start --continue: works for claude-stream wrapper launch and passe
   const lines = readFileSync(logFile, "utf8").trim().split("\n");
   assert.equal(lines.length, 2);
   assert.match(lines[1], new RegExp(`--resume ${sid}`));
+});
+
+test("the quiet restart: held, stopped, killed before its start, and started by the next run with its conversation and no turn", async (t) => {
+  const { fx } = makeFixture(t);
+  const logFile = join(fx.base, "stream-args.log"), wrapperBin = join(fx.env.PATH.split(":")[0], "claude-stream");
+  // The stand-in says what the bridge says of itself: it gives notices, and does nothing for two hours.
+  const runner = JSON.stringify({ api: 1, notices: true, pid: 1, turn: { running: false, since: new Date(Date.now() - 2 * 3_600_000).toISOString() }, waits: { background: 0, timers: 0, wakeAt: null } });
+  writeFileSync(wrapperBin, `#!/bin/sh\n# aweb.messaging:claude-stream-bridge:1\nfor last; do :; done\necho "$* [$last]" >> "${logFile}"\nmkdir -p .oats/live\necho '${runner}' > .oats/live/runner.json\n[ -e "${join(fx.base, "die")}" ] && sleep 1 && exit 1\ntrap "exit 0" TERM INT\nwhile true; do sleep 1; done\n`);
+  chmodSync(wrapperBin, 0o755);
+  const oats = (...args) => {
+    const r = spawnSync(process.execPath, [CLI, ...args, "--json"], { cwd: fx.dep, env: fx.env, encoding: "utf8" });
+    assert.equal(r.status, 0, r.stdout + r.stderr);
+    return JSON.parse(r.stdout).result;
+  };
+  const cfgFile = join(fx.base, "lc.json");
+  writeFileSync(cfgFile, JSON.stringify({ harness: "claude", executable: wrapperBin, yolo: true }));
+  oats("launch-config", "set", "stream", "--file", cfgFile, "--dir", fx.dep);
+  t.after(() => { spawnSync(process.execPath, [CLI, "stop", "seat"], { cwd: fx.dep, env: fx.env, stdio: "ignore" }); });
+  const { home } = oats("spawn", "dev", "--name", "seat", "--launch-config", "stream");
+  const live = (name) => join(home, ".oats", "live", name);
+  const launches = () => (existsSync(logFile) ? readFileSync(logFile, "utf8").trim().split("\n") : []);
+  /** Waits until the nth program runs and has said what it does (a start removes what the last one said). */
+  const launched = async (n) => {
+    for (const end = Date.now() + 60_000; launches().length < n || !existsSync(live("runner.json"));) {
+      assert.ok(Date.now() < end, `the program ${n} does not run: ${launches().join("; ")}`);
+      await new Promise((r) => setTimeout(r, 50));
+    }
+  };
+  await launched(1);
+  const sid = "aaaaaaaa-bbbb-cccc-dddd-ffffffffffff";
+  writeClaudeTranscript(home, sid);
+  assert.deepEqual(oats("instance", "rest", "--running").agents, [{ agent: "seat", needs: false, due: false, reason: "needs no restart" }]);
+
+  recordRenewal(home, { restart: ["old client"] });
+  const status = spawnSync(process.execPath, [CLI, "status"], { cwd: fx.dep, env: fx.env, encoding: "utf8" });
+  assert.match(status.stdout, /rules: needs a restart \(old client\)/, status.stderr);
+  const [due] = oats("instance", "rest", "--running").agents;
+  assert.deepEqual([due.due, due.why, due.turn, due.reasons], [true, "quiet", false, ["old client"]]);
+  assert.equal(oats("instance", "rest", "seat", "--hold").due, true);
+  oats("stop", "seat");
+  assert.ok(existsSync(live("hold.json")), "the restart's own stop leaves its hold");
+  assert.deepEqual(oats("instance", "rest", "--running").agents, [], "a restart that is at work is nobody else's");
+
+  // Killed here: when the hold's time is over, the next run finds the home and only starts it.
+  const late = () => writeFileSync(live("hold.json"), JSON.stringify({ api: 1, at: "2026-01-01T10:00:00.000Z", until: "2026-01-01T10:02:00.000Z" }));
+  late();
+  const [left] = oats("instance", "rest", "--running").agents;
+  assert.deepEqual([left.due, left.why, left.stopped, left.turn], [true, "unfinished", true, false]);
+  const again = oats("start", "seat", "--continue", "--no-turn");
+  assert.equal(again.resume.sessionId, sid);
+  await launched(2);
+  assert.equal(existsSync(live("hold.json")), true, "a start does not say that the program lives");
+  assert.deepEqual(oats("instance", "rest", "--running").agents.map((row) => row.why), ["quiet"]);
+  assert.equal(existsSync(live("hold.json")), false, "the next run found it running: the restart is over");
+  assert.match(launches().at(-1), new RegExp(`--resume ${sid} .*\\[\\]$`), "it starts with no prompt, so with no turn");
+  const { text } = JSON.parse(readFileSync(live("notices/waiting.json"), "utf8"));
+  assert.match(text, /^Your program was started again at .* with your conversation/);
+  assert.doesNotMatch(text, /Your rules changed/);
+
+  // Two of them in a row find the same conversation, and still make one notice.
+  oats("stop", "seat");
+  assert.equal(oats("start", "seat", "--continue", "--no-turn").resume.sessionId, sid);
+  await launched(3);
+  assert.equal(launches().length, 3);
+
+  // The new program dies after its start: the next run finds the home, and starts it again.
+  oats("stop", "seat");
+  late();
+  writeFileSync(join(fx.base, "die"), "");
+  oats("start", "seat", "--continue", "--no-turn");
+  const runs = () => JSON.parse(spawnSync(process.execPath, [CLI, "status", "--json"], { cwd: fx.dep, env: fx.env, encoding: "utf8" }).stdout).agents.flatMap((agent) => agent.instances)[0].running;
+  for (const end = Date.now() + 60_000; runs();) assert.ok(Date.now() < end, "it did not die");
+  const [dead] = oats("instance", "rest", "--running").agents;
+  assert.deepEqual([dead.due, dead.why, dead.stopped], [true, "unfinished", true]);
+  rmSync(join(fx.base, "die"));
+  const starts = launches().length;
+  assert.equal(oats("start", "seat", "--continue", "--no-turn").resume.sessionId, sid);
+  await launched(starts + 1);
+
+  // Somebody's stop is a stop: a hold that a dead restart left does not start the agent again.
+  late();
+  oats("stop", "seat");
+  assert.equal(existsSync(live("hold.json")), false);
+  assert.deepEqual(oats("instance", "rest", "--running").agents, []);
+
+  // A new conversation reads its rules itself: no notice waits for it.
+  oats("start", "seat");
+  assert.equal(existsSync(live("notices/waiting.json")), false);
+
+  // A renewal that is ended in its swap: a SIGTERM waits for the swap's end, and a killed swap is finished by
+  // the next run of either command.
+  const killer = join(fx.base, "kill-in-the-swap.mjs");
+  writeFileSync(killer, `import fs from "node:fs"; import { syncBuiltinESMExports } from "node:module";
+    const real = fs.renameSync; let first = true;
+    fs.renameSync = (from, to) => { real(from, to); if (first && /staging-[^/]+\\/new\\//.test(from)) { first = false; process.kill(process.pid, process.env.KILL_WITH); } };
+    syncBuiltinESMExports();`);
+  // A killed command leaves its temporary folder: here in one of the fixture's.
+  const TMPDIR = join(fx.base, "tmp");
+  mkdirSync(TMPDIR);
+  const ended = (signal, colour) => {
+    fx.commit({ "souls/dev/AGENTS.md": `# Dev\nAnswer in ${colour}.\n` });
+    return spawnSync(process.execPath, ["--import", killer, CLI, "instance", "renew", "seat", "--json"], { cwd: fx.dep, env: { ...fx.env, TMPDIR, KILL_WITH: signal }, encoding: "utf8" });
+  };
+  const rules = () => readFileSync(join(home, "AGENTS.md"), "utf8");
+  const term = ended("SIGTERM", "red");
+  assert.ok([0, 143].includes(term.status), `${term.status} ${term.signal} ${term.stdout}${term.stderr}`);
+  assert.deepEqual([existsSync(live("swap.json")), /Answer in red/.test(rules())], [false, true], "SIGTERM: whole and new");
+  assert.deepEqual(readdirSync(TMPDIR), [], "SIGTERM: nothing is left behind");
+  assert.equal(ended("SIGKILL", "blue").signal, "SIGKILL");
+  assert.equal(existsSync(live("swap.json")), true);
+  oats("instance", "rest", "--running");
+  assert.deepEqual([existsSync(live("swap.json")), /Answer in blue/.test(rules())], [false, true], "SIGKILL: the next run ends the swap");
+  // What the killed one left is one folder. A renewal removes it after an hour: only one of a process that is
+  // gone, and no link, no other name.
+  const renew = () => assert.equal(spawnSync(process.execPath, [CLI, "instance", "renew", "seat"], { cwd: fx.dep, env: { ...fx.env, TMPDIR }, encoding: "utf8" }).status, 0);
+  const [folder, ...more] = readdirSync(TMPDIR);
+  assert.match(folder, /^oats-renew-\d+-/);
+  assert.deepEqual(more, []);
+  renew();
+  assert.deepEqual(readdirSync(TMPDIR), [folder]);
+  const old = new Date(Date.now() - 2 * 3_600_000), others = [`oats-renew-${process.pid}-aaaaaa`, "oats-renew-notes", "oats-upgrade-plan-aaaaaa"], link = folder.replace(/.{6}$/, "linked"), linked = join(fx.base, "linked");
+  for (const name of others) mkdirSync(join(TMPDIR, name));
+  mkdirSync(linked);
+  symlinkSync(linked, join(TMPDIR, link));
+  for (const name of [folder, ...others]) utimesSync(join(TMPDIR, name), old, old);
+  lutimesSync(join(TMPDIR, link), old, old);
+  renew();
+  assert.deepEqual(readdirSync(TMPDIR).sort(), [...others, link].sort(), "only a renewal's own");
+  // A temporary folder that cannot be listed stops no renewal. (No folder is closed to root.)
+  if (process.getuid?.() !== 0) { chmodSync(TMPDIR, 0o300); try { renew(); } finally { chmodSync(TMPDIR, 0o700); } }
 });
 
 test("session start --continue: refuses bad flag combinations without starting", async (t) => {

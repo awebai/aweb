@@ -65,6 +65,9 @@ import { hookCommandLine, kernelNode } from "./stable-node.mjs";
 import { instanceSoulDir, kernelBin, lifecycleHookEnv, stableSoulId, teamEnv } from "./hook-env.mjs";
 import { capabilityRuntimeOf, compositionOf, homeModulesProblem, kernelModuleDir, moduleCopyProblem, moduleCopyReport, providerHomeTrust, removeModulesStore, trustedCapability, trustedRecord } from "./home-integrity.mjs";
 import { homeReceipt, legacyRetirementBaselinePath } from "./session-receipt.mjs";
+import { finishSwap, LIVE_DIR } from "./live-swap.mjs";
+import { forgetNotices, writeNotice } from "./home-notices.mjs";
+import { dropHold, markStarted, recordStart, release as releaseHold } from "./renewal-record.mjs";
 import { assertNoPartialUpgrade, packageRespawnWarning, packageUpgradeDrift, upgradeCleanupWarnings, upgradeMutexRetry, UPGRADE_RECEIPT_NAME_RE } from "./upgrade-state.mjs";
 
 import { refuseHomeOfAnotherUser } from "./home-owner.mjs";
@@ -6466,8 +6469,9 @@ const HARNESS_HOME_SETTINGS = new Set([join(".claude", "settings.json")]);
  *  trees' records (`oats worktree add|remove`) and the `worktree` hooks' logs.
  *  Receipts, not work: the stored digest passes over them as it does over the
  *  kernel's top-level receipts; the exact digest and the home copy hold them.
- *  They live under `.oats`, which a capability may not declare as its own. */
-const KERNEL_HOME_STATE_DIRS = new Set([join(".oats", "trees"), join(".oats", "logs")]);
+ *  They live under `.oats`, which a capability may not declare as its own. So does what the
+ *  renewal of a running agent keeps (feature live-rules, lib/live-swap.mjs LIVE_DIR). */
+const KERNEL_HOME_STATE_DIRS = new Set([join(".oats", "trees"), join(".oats", "logs"), LIVE_DIR]);
 /** The turn record under `.oats/` (feature status-activity, lib/turn-activity.mjs): `turn.json`, which
  *  the harness's own hooks replace at every turn boundary, and the temporary file each such write
  *  renames into place (`turn.json.<suffix>`), which one killed between its two steps leaves. What
@@ -7214,13 +7218,13 @@ function upgradeRetirementBaseline(home) {
   return { path, baseline, digestVersion };
 }
 
-function upgradeHomeFingerprint(home, baseline, digestVersion, transientHomePaths) {
+function upgradeHomeFingerprint(home, baseline, digestVersion, transientHomePaths, passedOver = []) {
   const transientFiles = retirementTransientFiles(home, transientHomePaths);
   // Retire resolves exclusions from the independent spawn record and verified
   // extra trees, never from the newly installed capability manifests.
   const extraTrees = extraWorktreesOf(home);
   const homeExclusions = resolveHomeExclusions(home, baselineDisposableHome(baseline), extraTrees);
-  const digest = storedTreeDigest(home, digestVersion, { excludeRoot: homeExclusions.excludeRoot, excludePaths: transientFiles.map(file => file.relative), instanceHome: true });
+  const digest = storedTreeDigest(home, digestVersion, { excludeRoot: homeExclusions.excludeRoot, excludePaths: [...transientFiles.map(file => file.relative), ...passedOver.map(pathBytes)], instanceHome: true });
   assertRetirementTransientsUnchanged(transientFiles);
   return digest;
 }
@@ -7242,6 +7246,19 @@ export function rebaseUpgradeRetirementBaseline(home, { homeChangedSinceSpawn } 
   if (homeChangedSinceSpawn) return;
   const homeFingerprint = upgradeHomeFingerprint(home, baseline, digestVersion, [".oats-start.lock"]);
   writeJsonAtomic(path, { ...baseline, homeFingerprint }, 0o600);
+}
+
+/** The same for a home whose agent runs (feature live-rules): `change` replaces the kernel's own files at
+ * `paths` (home-relative). The baseline moves only for a home that was clean, and only when nothing
+ * beside those paths changed meanwhile: a file that the agent wrote is never taken for the kernel's. */
+export function rebaseRetirementBaselineAround(home, paths, change) {
+  const { path, baseline, digestVersion } = upgradeRetirementBaseline(home);
+  const read = (passedOver) => upgradeHomeFingerprint(home, baseline, digestVersion, [], passedOver);
+  const clean = baseline.homeFingerprint === read([]), around = clean ? read(paths) : null;
+  change();
+  if (!clean) return;
+  const homeFingerprint = read([]);
+  if (read(paths) === around) writeJsonAtomic(path, { ...baseline, homeFingerprint }, 0o600);
 }
 
 /** A spawn's first act on the home it has just made: take away the receipt an earlier home left
@@ -7453,9 +7470,10 @@ export function stopInstanceSession(home, o = {}) {
   // into, and a holder is answered before anything is signalled (lifecycleClaimRefusals:
   // E_INSTANCE_RETIRING beside a retire, E_LIFECYCLE_BUSY beside a stop). A home that is not
   // there has no claim to take and nothing to stop: it answers as it always did.
-  if (o[STOP_UNDER_CLAIM] || !existsSync(home)) return stopSessionClaimed(home, o);
+  const stop = () => { const answer = stopSessionClaimed(home, o); dropHold(home); return answer; };
+  if (o[STOP_UNDER_CLAIM] || !existsSync(home)) return stop();
   const held = claimHomeFor("stop", basename(home), home);
-  try { return stopSessionClaimed(home, o); } finally { releaseHomeClaim(held); }
+  try { return stop(); } finally { releaseHomeClaim(held); }
 }
 /** An option of stopInstanceSession: the caller holds the home's lifecycle claim (claimHomeFor)
  *  for this stop. A symbol, so no caller can set it from parsed arguments or JSON. */
@@ -8343,6 +8361,25 @@ export function resumeConversation(home, meta) {
   catch (e) { const unread = `the last conversation of ${meta.instance} could not be looked up (${e?.message ?? e})`; return { harness, reason: FRESH_REASON.NO_CONVERSATION, unread, warning: `${unread}: it starts a fresh conversation on TASK.md` }; }
   return found?.sessionId ? { harness, sessionId: found.sessionId } : { harness, reason: found?.none === "no-receipts" ? FRESH_REASON.NO_RECEIPTS : FRESH_REASON.NO_CONVERSATION };
 }
+/** What a start tells its agent (feature live-rules) → `{ turnless, runner }`: whether it starts with no
+ *  turn, and whether a runner that gives notices ran the last program and so runs this one. A program that
+ *  goes on with its conversation (`conversation`) is told at its next turn that it was started again, and
+ *  what changed in its rules since it was last told; one with a new conversation reads its home itself.
+ *  `noTurn` (`start --continue --no-turn`): the conversation is only loaded, and the notice waits for the
+ *  turn that the next message starts. That holds only for a program whose runner gives notices, as the
+ *  last one said (runner.json); any other gets the ordinary prompt. */
+function startNotices(home, { conversation, startedAt, noTurn, warnings }) {
+  try {
+    const { runner, mute } = recordStart(home);
+    // (One that gives no notices reads its home again as it starts, and its prompt says so.)
+    if (!conversation || mute) { forgetNotices(home); return { turnless: false, runner: false }; }
+    writeNotice(home, { restart: { at: startedAt }, stopped: true });
+    return { turnless: noTurn && runner !== null, runner: runner !== null };
+  } catch (e) {
+    warnings.push(`the notice of what changed in the rules could not be written (${e.message}): the agent is not told`);
+    return { turnless: false, runner: false };
+  }
+}
 /** The `resume` object of a `session start --resume` answer (its one producer): what it continued
  *  (resumeConversation's `resume`), and `waiting` when the start succeeded and waits for its human. */
 export function resumeAnswer(resume, waiting = null) {
@@ -8357,6 +8394,7 @@ export function startInstanceSession(home, o = {}) {
   assertHostRunAdmission();
   if (typeof home !== "string" || !isAbsolute(home)) throw oatsError("E_BAD_ARGS", "session start needs an absolute instance home");
   if (o.resume === true && o.continue === true) throw oatsError("E_BAD_ARGS", "choose --resume or --continue, not both");
+  if (o.noTurn === true && o.continue !== true) throw oatsError("E_BAD_ARGS", "--no-turn goes with --continue: a start with no conversation begins with its task");
   if (o.resume !== true && o.continue !== true) return startClaimed("start", home, o);
   const flagName = o.continue === true ? "--continue" : "--resume";
   // --resume (feature session-resume) and --continue run the recorded launch as it is: a launch choice cannot go with them.
@@ -8536,6 +8574,8 @@ function startSession(home, o) {
   // An upgrade holds the home's claim while it applies, and this start holds it now: what an
   // upgrade left is read from here on.
   assertNoPartialUpgrade(realHome);
+  // New files that a renewal began to put in while the last program ran (lib/live-swap.mjs).
+  finishSwap(realHome);
   cleanupWarnings = upgradeCleanupWarnings(realHome);
   // Compare the frozen package copies with the local deployment lock; starting never moves them.
   const driftDeployment = dirname(dirname(dirname(dirname(realHome))));
@@ -8908,6 +8948,7 @@ function startSession(home, o) {
   writeKernelShim(realHome);
   const startedAt = new Date().toISOString();
   const id = randomUUID();
+  const { turnless, runner } = startNotices(realHome, { conversation: !!resume?.sessionId, startedAt, noTurn: o.noTurn === true, warnings });
   if (!engaged) planExtra.launchPrompts = notEngaged(id);
   // This start's launch environment, recorded just before its pane is made (best effort: never a
   // refusal). A home without a recipe renders none and records nothing.
@@ -8916,8 +8957,9 @@ function startSession(home, o) {
   let launchController;
   let launchPromptTarget, launchPrompts, beforeRespawn, promptDispatched = false;
   // A resumed Claude session is watched for its resume-cost dialog once it runs (after the record):
-  // the pane's identity is read at its creation, as the controller reads it.
-  const watchResume = !!resume?.sessionId && launchPlan.harness === "claude";
+  // the pane's identity is read at its creation, as the controller reads it. A runner that gives notices
+  // (the stream bridge) runs Claude with no screen, so with no dialog: there the watch only takes time.
+  const watchResume = !!resume?.sessionId && launchPlan.harness === "claude" && !runner;
   let resumeTarget = null;
   checkRoots();
   // The launch's one native start; every render of its window command reuses it.
@@ -8926,7 +8968,7 @@ function startSession(home, o) {
   // recipe rendered with the harness's resume selector and the resume notice. Only the window carries
   // it: instance.json, the pending receipt and the recipe keep the ordinary launch, so a later start
   // opens a fresh conversation (and the native-record roots never see a recorded --session).
-  const resumeNotice = o.continue === true ? CONTINUE_NOTICE : RESUME_NOTICE;
+  const resumeNotice = turnless ? "" : o.continue === true ? CONTINUE_NOTICE : RESUME_NOTICE;
   const executedCommand = () => resume?.sessionId ? renderLaunchRecipe(launchPlan.recipe, { home: realHome, instance: meta.instance, trustHome: launchPlan.trustHome, resume: { sessionId: resume.sessionId, prompt: resumeNotice } }) : command;
   const windowCommand = (scope) => paneCommand(exitMarked(nativeRecordCommand(executedCommand(), realHome, launchPlan?.harness || harness, { start: nativeStart, scope }), id, exitedPath), removed);
   // Whether the harness runs in a scope of its own (nativeRecordCommand), judged on the pane it
@@ -9049,6 +9091,8 @@ function startSession(home, o) {
   // voids the claims of the session it replaced; its adoption only completes a log it missed.
   // The planned recipe names the configuration (null: the bare harness), never the recorded recipe's.
   recordStartBoundary(realHome, { startId: id, startedAt, harness: launchPlan?.harness || harness, backend: "tmux", launchConfig: launchPlan?.recipe.launchConfig ?? null, phase: o.restart ? "restart" : "start" });
+  // (A restart's hold stays until its program is seen to live: lib/renewal-record.mjs.)
+  if (o.continue === true) markStarted(realHome, startedAt); else releaseHold(realHome);
   // Keep launch evidence until the command exits or the target disappears.
   // A transient child (for example the native-start recorder) is not proof that startup
   // has finished. A later start reconciles the receipt without a watcher.

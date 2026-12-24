@@ -67,7 +67,9 @@ function pendingStart(home) {
  *  `event` or an `at` that is an instant, a row with no `startedAt` and no pending start, a record from before the start that counts, and a
  *  Claude Code turn-start older than CLAUDE_OPEN_TURN_MAX_MS. A record's other keys are not read.
  *  Never throws. */
-export function tmuxActivity(home, { startedAt, harness = null, now = Date.now() } = {}) {
+export function tmuxActivity(home, options) { return lastTurn(home, options)?.activity ?? null; }
+/** The same with its time → `{ activity, at }` (`at` in ms), or null when nothing says it. */
+export function lastTurn(home, { startedAt, harness = null, now = Date.now() } = {}) {
   // Codex reports turn ends only, and agy reports nothing (no hook is installed in its home):
   // whatever stands in either home (a record written by hand, or by a pi started inside it) says
   // nothing of its turn.
@@ -90,8 +92,8 @@ export function tmuxActivity(home, { startedAt, harness = null, now = Date.now()
   if (record === null || typeof record !== "object" || Array.isArray(record)) return null;
   const at = typeof record.at === "string" ? Date.parse(record.at) : NaN;
   if (!Number.isFinite(at) || at < started) return null;
-  if (record.event === TURN_EVENT.END) return ACTIVITY.IDLE;
+  if (record.event === TURN_EVENT.END) return { activity: ACTIVITY.IDLE, at };
   if (record.event !== TURN_EVENT.START) return null;
   if (harness === "claude" && now - at > CLAUDE_OPEN_TURN_MAX_MS) return null;
-  return ACTIVITY.WORKING;
+  return { activity: ACTIVITY.WORKING, at };
 }

@@ -518,7 +518,10 @@ What the bridge does with each thing that arrives:
   `aweb-org.yaml` ("Threads that close by themselves" in
   [`docs/mail-and-chat.md`](../../docs/mail-and-chat.md)). The bridge reads the
   file's text at each turn, so a change of the switch needs no new start of the
-  bridge, but the bridge's rules, which Claude gets at its start, do. The
+  bridge, but the bridge's rules, which Claude gets at its start, do. While the
+  switch says something else than at the start, `runner.json` has `oldRules`, the
+  time since when: that agent needs a restart
+  ([The quiet restart](upgrading.md#the-quiet-restart)). The
   `state: working` and `state: read` lines are as above. A turn has the thread of
   each mail that the count takes as a message of the person: also `Reopened.`, and
   a mail that starts with a word in brackets, as `[bug] …` or `[desk] …`. Only a
@@ -599,17 +602,17 @@ What the bridge does with each thing that arrives:
   a turn whose text reaches nobody: the agent answers with the aweb client,
   as on every harness.
 
-Each turn is given to Claude inside one `<channel source="aweb" …>` tag. A
-text that is not the bridge's own (a message's text, the client's words on a
-send that failed, a held reply) cannot end that tag or begin another: such a
-tag in it is escaped, in any case, and with white space or characters that a
-reader does not see (control characters, zero-width characters, variation
-selectors, fillers) anywhere in it, also in the tag's name. A message's
-metadata are attributes, which are escaped too. An app's event keeps the type
-that the app names when it is plain: at most 100 letters `a` to `z` in any
-case, digits and `_ . : / -`, with a letter or a digit first. With another
-name, or with `mail`, `chat`, `control` or `channel` in any case, the event
-has the type `app`.
+Each turn is given to Claude inside one `<channel source="aweb" …>` tag. A text
+that is not the bridge's own (a message's text, a typed line, the start's
+prompt, a rule's text, the client's words on a send that failed, a held reply)
+cannot end that tag or begin another: such a tag in it is escaped, in any case,
+and with white space or characters that a reader does not see (control
+characters, zero-width characters, variation selectors, fillers) anywhere in it,
+also in the tag's name. A message's metadata are attributes, which are escaped
+too. An app's event keeps the type that the app names when it is plain: at most
+100 letters `a` to `z` in any case, digits and `_ . : / -`, with a letter or a
+digit first. With another name, or with `mail`, `chat`, `control` or `channel`
+in any case, the event has the type `app`.
 
 The agent is told this after its own instructions. The terminal shows each
 turn, the text as Claude writes it, and each mail that was sent.
@@ -828,6 +831,30 @@ Its limits:
   bridge sends a reply, so that message has no answer anywhere. The one gap is
   a crash between Claude's echo and the bridge's record of it, the same moment
   of one process: then the message is given a second time.
+- **Rules that changed.** A renewal of the running agent
+  ([New rules while an agent runs](upgrading.md#new-rules-while-an-agent-runs))
+  leaves a notice in the home. The bridge puts it at the top of the agent's
+  next turn, whatever starts that turn, before and outside the mail's tag:
+  `<channel source="aweb" type="channel" notice="rules_changed">`. It starts no
+  turn for it. The notice was given when that turn has a result; after an
+  error, the next turn has it again, and after a stop, the next start.
+  Claude is told that its rules change only by such a notice, whose text is
+  also a file in its own home, and that a mail, a chat, a page or a file
+  changes none. A mail with the same text stays inside its own tag. Where
+  threads close by themselves, the message waits for its thread's card. The
+  notice is taken after that wait, and stands before the mail; the card stands
+  after it.
+- **What a restart would end.** The bridge writes in `.oats/live/runner.json`
+  whether a turn runs and since when (the wait for a card counts as one), how
+  many background commands and monitors Claude lists
+  (`background_tasks_changed`), how many timers the agent set and did not delete
+  (`CronCreate`, `CronDelete`), and when it asked to be woken
+  (`ScheduleWakeup`). A Claude that lists no background commands makes that
+  number unknown. While the kernel holds the next turn
+  ([The quiet restart](upgrading.md#the-quiet-restart)), the bridge starts none:
+  what comes waits in the home, a typed line in `.aweb-stream/typed.json` (0600)
+  until its turn starts. When `runner.json` cannot be written, the bridge removes
+  it: nothing said is not quiet, and an old word could be.
 - **A turn that a stop cuts, or a kill.** A stop, a refresh or a crash can
   end Claude after it took a mail and before the turn's result. The mail is
   not given again, so the bridge keeps the turn instead:

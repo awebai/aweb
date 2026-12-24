@@ -11,6 +11,7 @@
 // `{ hold: true }` is a turn that runs until a SIGTERM (with the file `linger-on-term` it goes on
 // then). `claude-rests` says when Claude has nothing to do, or holds a turn: how many lines it read
 // and wrote until then.
+// `{ until: <file> }` goes on when the test wrote that file beside these records.
 // `{ unread: <n> }` runs until n messages came that Claude did not take, and a turn with
 // `{ unechoed: true }` is one whose message Claude takes without its echo.
 // `own.json`: a turn of Claude's own, at its start, as when a background task ends; its `init`
@@ -56,6 +57,7 @@ const run = async (steps) => {
     else if (step.ran) for (let i = 0; i < 2000 && ran(step.ran) < step.times; i++) await sleep(10);
     else if (step.drafts) for (let i = 0; i < 2000 && drafts() < step.drafts; i++) await sleep(10);
     else if (step.unread) for (let i = 0; i < 2000 && read.length < step.unread; i++) await sleep(10);
+    else if (step.until) for (let i = 0; i < 6000 && !existsSync(dir + "/" + step.until); i++) await sleep(10);
     else if (step.hold) { rests(true); while (!term) await sleep(10); rests(false); }
     else if (step.fails) failed = true;
     // The file that the turn's message names (--body-file), as a command of the agent's would read it.

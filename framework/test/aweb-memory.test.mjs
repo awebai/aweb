@@ -234,6 +234,6 @@ test("a record that names no soul gives no call", (t) => {
 
 test("a move of the module is taken, also back", () => {
   const upgrade = (phase) => JSON.parse(spawnSync(process.execPath, [join(CAPABILITY_DIR, "bin", "aweb-memory.mjs"), "upgrade"], { env: { ...process.env, OATS_UPGRADE_PHASE: phase }, encoding: "utf8" }).stdout);
-  assert.deepEqual(upgrade("plan"), { adopt: true, undo: true });
+  assert.deepEqual(upgrade("plan"), { adopt: true, undo: true, live: true });
   assert.deepEqual(upgrade("apply"), { meta: {} });
 });

@@ -84,6 +84,9 @@ import { parseConfigData } from "./config-data.mjs";
 import { MESSAGING } from "./organisation.mjs";
 import { runningClient } from "./seat-settings.mjs";
 import { clientCommand, isFrameworkPair } from "./framework-pair.mjs";
+import { recordRendered, rememberRules, writeNotice } from "./home-notices.mjs";
+import { finishSwap } from "./live-swap.mjs";
+import { recordUpgraded } from "./renewal-record.mjs";
 
 const KEY = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/;
 const CAP = /^[a-z0-9][a-z0-9._-]*$/;
@@ -387,8 +390,9 @@ function assertMemberAddRemoveAllowed(name, manifest, action, meta = null) {
  *  declares no upgrade hook and the one it leaves declares one, the hook of the copy it leaves
  *  answers for the undo (`departing: true`), as it made the move. That hook is told it is an undo,
  *  and adopts only by saying it handles one (`{adopt: true, undo: true}`): any other answer
- *  refuses, and the undo refuses whole. */
-function adoption(home, meta, module, dir, to, root, undo, oldManifest, { settings, departingDir } = {}) {
+ *  refuses, and the undo refuses whole. `live`: the agent runs, and the answer's own `live` says
+ *  whether the hook has nothing to apply, so that the module may move without it. */
+function adoption(home, meta, module, dir, to, root, undo, oldManifest, { settings, departingDir, live = false } = {}) {
   if (undo && departingDir && !hookCommand(module.manifest) && hookCommand(oldManifest)) {
     const answer = runHook("plan", { home, meta, module: { ...module, manifest: oldManifest }, dir: departingDir, to, root, settings, undo });
     if (answer.adopt && answer.undo === true) return { decision: "adopt", reason: null, departing: true };
@@ -443,7 +447,7 @@ function adoption(home, meta, module, dir, to, root, undo, oldManifest, { settin
   }
   const answer = runHook("plan", { home, meta, module, dir, to, root, settings, undo });
   return answer.adopt
-    ? { decision: "adopt", reason: null }
+    ? { decision: "adopt", reason: null, ...(live ? { live: answer.live === true } : {}) }
     : {
         decision: "refuse",
         reason: answer.reason || "provider refused adoption",
@@ -624,7 +628,54 @@ function finishCleanup(home, path, receipt) {
   }
 }
 /** Build the exact frozen composition, leaving unchanged modules at their recorded bytes. */
-async function prepare(ctx, root, name, opts, { own = false, planOnly = false } = {}) {
+/** The refusal of a package module's move that is not forward, or null. */
+async function downgradeOf(id, recorded, entry, ref, pkgid, remoteOptions) {
+  const fromVer = typeof recorded.from?.version === "string" ? recorded.from.version : null;
+  const toVer = typeof entry.version === "string" ? entry.version : null;
+  const cmp = fromVer && toVer ? compareSemver(toVer, fromVer) : null;
+  const details = { capability: id, package: pkgid, from: { version: fromVer, commit: recorded.commit }, to: { version: toVer, commit: entry.commit } };
+  if (cmp !== null && cmp < 0)
+    return fail(
+      "E_UPGRADE_DOWNGRADE",
+      `${id}: refusing to downgrade from ${fromVer} @ ${recorded.commit.slice(0, 12)} to ${toVer} @ ${entry.commit.slice(0, 12)}`,
+      details,
+    );
+  if ((cmp !== null && cmp !== 0) || !recorded.commit || entry.commit === recorded.commit) return null;
+  const forward = await remote.isAncestorCommit(ref, recorded.commit, entry.commit, remoteOptions);
+  if (forward === true) return null;
+  const why = forward === false
+    ? `refusing to move from ${fromVer ?? "unknown"} @ ${recorded.commit.slice(0, 12)} to ${toVer ?? "unknown"} @ ${entry.commit.slice(0, 12)} (target is not a descendant of the recorded commit)`
+    : `refusing to move from ${fromVer ?? "unknown"} @ ${recorded.commit.slice(0, 12)} to ${toVer ?? "unknown"} @ ${entry.commit.slice(0, 12)} (commit ancestry could not be verified)`;
+  return fail("E_UPGRADE_DOWNGRADE", `${id}: ${why}`, details);
+}
+/** Why a module stays as it is while the agent runs (feature live-rules), or null when it may move. What
+ *  a running program holds from its start is never changed under it: the launch hook's lines, the
+ *  environment, and what fills a layer (aweb.messaging's client and bridge). */
+function heldByProgram(meta, id, manifests) {
+  if (manifests.some((m) => m.hooks?.launch)) return "the running program holds its launch hook";
+  if (manifests.some((m) => typeof m.layer === "string" && m.layer)) return `the running program holds its ${manifests.at(-1).layer ?? manifests[0].layer}`;
+  if (manifests.some((m) => m.environment?.length || m.environmentNamespaces?.length) || meta.launch?.hooks?.contributions?.some((c) => c.capability === id)) return "the running program holds its environment";
+  return null;
+}
+/** What the plans of one run over many agents share (`opts.shared`): the repositories are observed one
+ *  time, and a tree that several homes need is fetched one time. `dir` is the run's own; it removes it. */
+export function sharedReads(dir) {
+  return { dir, trees: new Map(), packages: new Map(), lock: null, discovery: null };
+}
+const TRANSIENT = "(?:network|timeout|killed|unknown)";
+/** Why the plan could not be made when the network is the cause (a repository does not answer), else null:
+ *  a fault that the next run may not have, and none of the home or of its rules. */
+export function unreadSource(error) {
+  const said = () => `sources unreachable: ${String(error.message).split("\n")[0].trim()}`;
+  if (error?.code === "E_REMOTE_UNREADABLE") return new RegExp(`^${TRANSIENT}$`).test(error.details?.reason ?? error.provenance?.reason ?? "") ? said() : null;
+  return error?.code === "E_UPGRADE_SOUL" && new RegExp(`\\(${TRANSIENT}\\)$`).test(error.details?.unread ?? "") ? said() : null;
+}
+/** A plan of the upgrade with all that its application needs. With `opts.live` (feature live-rules) it is
+ *  a plan for a home whose agent runs (lib/live-renewal.mjs): a module that the running program holds, and
+ *  one that no upgrade can add, remove or move, stays in it as it is, named in `kept` with
+ *  `needsRestart` or `needsRespawn`, and the rest moves. */
+export async function prepare(ctx, root, name, opts, { own = false, planOnly = false } = {}) {
+  const live = !!opts.live, shared = opts.shared ?? null;
   const { home, meta, trust } = target(ctx, root, name, opts);
   unclaimed(home, name, own);
   assertNoPartialUpgrade(home);
@@ -638,10 +689,11 @@ async function prepare(ctx, root, name, opts, { own = false, planOnly = false } 
   // (such as `aweb refresh`) can detect "already current" without stopping it.
   // Applying (and non-`--members` plans) still requires a stopped home.
   if (!(planOnly && members && !opts.undo)) stopped(home, name, opts);
-  const homeChangedSinceSpawn = retirementHomeChanged(home, { transientHomePaths: own ? [".oats-start.lock"] : [] });
+  // (A live renewal reads this at its swap: a running agent writes in its home.)
+  const homeChangedSinceSpawn = live ? null : retirementHomeChanged(home, { transientHomePaths: own ? [".oats-start.lock"] : [] });
   const deployment = dirname(root);
   let lock = readLock(deployment);
-  const scratch = mkdtempSync(join(tmpdir(), "oats-upgrade-plan-"));
+  const scratch = mkdtempSync(join(shared?.dir ?? tmpdir(), "oats-upgrade-plan-"));
   try {
     const modules = [],
       existingModules = {},
@@ -650,7 +702,7 @@ async function prepare(ctx, root, name, opts, { own = false, planOnly = false } 
       added = [],
       removed = [],
       kept = [],
-      packages = new Map(),
+      packages = shared?.packages ?? new Map(),
       restored = {},
       hookDirs = {},
       undoTargets = {},
@@ -710,12 +762,13 @@ async function prepare(ctx, root, name, opts, { own = false, planOnly = false } 
       // (`opts.runningClient`: a test's, in this process only; no command line sets it.)
       if (object(meta.providers?.[MESSAGING])) {
         if (opts.runningClient !== undefined) clientTarget = opts.runningClient;
-        else if (local.organisation && isFrameworkPair()) clientTarget = runningClient();
+        else if (local.organisation && isFrameworkPair()) clientTarget = shared ? (shared.client ??= runningClient()) : runningClient();
       }
       // In an organisation directory, oats.framework comes from the running build's
       // bound pair in memory, never from a stale oats-lock.json written by an older
       // agent's spawn (and --plan writes nothing to oats-lock.json).
-      if (local.organisation) {
+      if (shared?.lock) lock = shared.lock;
+      else if (local.organisation) {
         const catalog = opts.catalog ?? officialPackageCatalog();
         const catPkgs = catalog?.packages && typeof catalog.packages === "object" ? catalog.packages : catalog;
         const pair = catPkgs?.["oats.framework"]?.pair;
@@ -733,11 +786,12 @@ async function prepare(ctx, root, name, opts, { own = false, planOnly = false } 
           }
         }
       }
-      discovery = await discoverOrStandalone(local, {
+      discovery = shared?.discovery ?? await discoverOrStandalone(local, {
         deployment,
         lock,
         remoteOptions: opts.remoteOptions,
       });
+      if (shared) Object.assign(shared, { lock, discovery });
       // The souls of the home's team that may hold top-level threads, as this read of the organisation's
       // file says them now (lib/team-souls.mjs); no record outside an organisation's directory or for a
       // team its file no longer lists. A team whose souls were not all read decides nothing.
@@ -759,6 +813,7 @@ async function prepare(ctx, root, name, opts, { own = false, planOnly = false } 
           throw fail(
             "E_UPGRADE_SOUL",
             `${name}'s soul member ${soulMeta.repoKey} cannot be read (${member?.reason || "unconfirmed"}); restore access or respawn`,
+            member?.reason === "cannot-read" ? { unread: member.detail } : undefined,
           );
         }
         const soulEntry = soulCandidates(discovery)
@@ -802,9 +857,30 @@ async function prepare(ctx, root, name, opts, { own = false, planOnly = false } 
         ...Object.keys(meta.modules),
       ]),
     ];
+    // A module that stays as it is while the rest of the home moves.
+    const leave = (base, oldDir, row) => {
+      modules.push(base);
+      existingModules[base.name] = oldDir;
+      kept.push({ capability: base.name, ...row });
+    };
+    // One member capability's tree, fetched (one time for a run over many agents).
+    const memberTree = (mod, dir) => {
+      const fetch = async (to) => {
+        await remote.fetchRemoteTree(refForKey(mod.from.repoKey), mod.from.commit, mod.dir, to, { ...(opts.remoteOptions || {}), allowSymlinks: remote.OATS_ALIAS_SYMLINK });
+        return to;
+      };
+      if (!shared) return fetch(dir);
+      const key = `${mod.from.repoKey}@${mod.from.commit}:${mod.dir}`;
+      if (!shared.trees.has(key)) shared.trees.set(key, fetch(join(shared.dir, `member-${shared.trees.size}`)));
+      return shared.trees.get(key);
+    };
+    const refusedMember = (id, manifest, action) => {
+      try { assertMemberAddRemoveAllowed(id, manifest, action, action === "remove" ? meta : null); return null; }
+      catch (e) { if (!live) throw e; return e.message; }
+    };
     // Pre-check all member additions and removals before running any plan-phase
-    // adoption hooks, so a refused plan invokes no hooks at all.
-    if (members && !opts.undo && freshResolution) {
+    // adoption hooks, so a refused plan invokes no hooks at all. (A live plan leaves them out.)
+    if (members && !opts.undo && freshResolution && !live) {
       for (const id of ids) {
         if (!CAP.test(id) || !Object.hasOwn(meta.modules, id)) continue;
         const recorded = meta.modules[id];
@@ -917,7 +993,7 @@ async function prepare(ctx, root, name, opts, { own = false, planOnly = false } 
             catalog: opts.catalog ?? officialPackageCatalog(),
             remoteOptions: opts.remoteOptions,
           });
-          const tree = join(scratch, `package-${packages.size}`);
+          const tree = join(shared?.dir ?? scratch, `package-${packages.size}`);
           await fetchLockedPackage(
             pkgid,
             entry,
@@ -930,29 +1006,9 @@ async function prepare(ctx, root, name, opts, { own = false, planOnly = false } 
         const pkg = packages.get(pkgid),
           cap = lockedCapability(id, pkgid, entry, pkg.capabilities);
         if (members) {
-          const fromVer = typeof recorded.from?.version === "string" ? recorded.from.version : null;
-          const toVer = typeof entry.version === "string" ? entry.version : null;
-          const cmp = fromVer && toVer ? compareSemver(toVer, fromVer) : null;
-          if (cmp !== null && cmp < 0) {
-            throw fail(
-              "E_UPGRADE_DOWNGRADE",
-              `${id}: refusing to downgrade from ${fromVer} @ ${recorded.commit.slice(0, 12)} to ${toVer} @ ${entry.commit.slice(0, 12)}`,
-              { capability: id, package: pkgid, from: { version: fromVer, commit: recorded.commit }, to: { version: toVer, commit: entry.commit } },
-            );
-          }
-          if ((cmp === null || cmp === 0) && recorded.commit && entry.commit !== recorded.commit) {
-            const forward = await remote.isAncestorCommit(pkg.ref, recorded.commit, entry.commit, opts.remoteOptions);
-            if (forward !== true) {
-              const why = forward === false
-                ? `refusing to move from ${fromVer ?? "unknown"} @ ${recorded.commit.slice(0, 12)} to ${toVer ?? "unknown"} @ ${entry.commit.slice(0, 12)} (target is not a descendant of the recorded commit)`
-                : `refusing to move from ${fromVer ?? "unknown"} @ ${recorded.commit.slice(0, 12)} to ${toVer ?? "unknown"} @ ${entry.commit.slice(0, 12)} (commit ancestry could not be verified)`;
-              throw fail(
-                "E_UPGRADE_DOWNGRADE",
-                `${id}: ${why}`,
-                { capability: id, package: pkgid, from: { version: fromVer, commit: recorded.commit }, to: { version: toVer, commit: entry.commit } },
-              );
-            }
-          }
+          const refused = await downgradeOf(id, recorded, entry, pkg.ref, pkgid, opts.remoteOptions);
+          if (refused && !live) throw refused;
+          if (refused) { leave(base, oldDir, { reason: refused.message, needsRestart: false }); continue; }
         }
         next = {
           name: id,
@@ -979,7 +1035,8 @@ async function prepare(ctx, root, name, opts, { own = false, planOnly = false } 
           (m) => m.name === id && m.from?.kind === "member",
         );
         if (!freshMod) {
-          assertMemberAddRemoveAllowed(id, oldManifest, "remove", meta);
+          const refused = refusedMember(id, oldManifest, "remove");
+          if (refused) { leave(base, oldDir, { reason: refused, needsRespawn: true }); continue; }
           removed.push({
             capability: id,
             from: {
@@ -1000,17 +1057,7 @@ async function prepare(ctx, root, name, opts, { own = false, planOnly = false } 
           freshMod.from.commit !== recorded.commit ||
           !sameRepo(freshMod.from.repoKey, recorded.from.repoKey)
         ) {
-          dir = join(scratch, `member-${id}`);
-          await remote.fetchRemoteTree(
-            refForKey(freshMod.from.repoKey),
-            freshMod.from.commit,
-            freshMod.dir,
-            dir,
-            {
-              ...(opts.remoteOptions || {}),
-              allowSymlinks: remote.OATS_ALIAS_SYMLINK,
-            },
-          );
+          dir = await memberTree(freshMod, join(scratch, `member-${id}`));
           next = {
             name: id,
             from: {
@@ -1069,6 +1116,12 @@ async function prepare(ctx, root, name, opts, { own = false, planOnly = false } 
       else if (!opts.undo && id === MESSAGING && clientTarget && !clientTarget.missing)
         settings = { ...meta.providers[MESSAGING], client_path: clientTarget.client_path, client_sha256: clientTarget.client_sha256 };
       if (settings && JSON.stringify(settings) === JSON.stringify(meta.providers?.[id] ?? null)) settings = undefined;
+      const held = live ? heldByProgram(meta, id, [oldManifest, next.manifest]) : null;
+      if (held) {
+        const changed = next.digest !== recorded.digest || settings !== undefined;
+        leave(base, oldDir, changed ? { reason: held, needsRestart: true, old: [...(settings ? ["old client"] : []), ...(next.digest !== recorded.digest ? [`old ${id}`] : [])] } : { reason: "current" });
+        continue;
+      }
       // An undo back to a copy with no upgrade hook asks the hook of the copy it leaves (a home on a
       // session provider keeps the kernel's own copies, and keeps the refusal). That copy is the
       // home's: it must be the bytes its record names.
@@ -1081,7 +1134,7 @@ async function prepare(ctx, root, name, opts, { own = false, planOnly = false } 
       const provider =
         !opts.undo && id === MESSAGING && clientTarget?.missing
           ? { decision: "refuse", reason: `${id}: the running build has no client to move the agent to (${clientTarget.missing})` }
-          : adoption(home, meta, next, hookDirs[id] ?? dir, to, root, !!opts.undo, oldManifest, { settings, departingDir });
+          : adoption(home, meta, next, hookDirs[id] ?? dir, to, root, !!opts.undo, oldManifest, { settings, departingDir, live });
       // A `--members` upgrade is for the rule text: the soul and the member capabilities. A
       // package module that cannot move in place (its provider refuses, for example no upgrade
       // hook) must not block that: it stays as it is, and the plan names it in `kept`. Without
@@ -1096,6 +1149,12 @@ async function prepare(ctx, root, name, opts, { own = false, planOnly = false } 
           from: { version: recorded.from?.version ?? null, commit: recorded.commit },
           to: { version: next.from.version ?? null, commit: next.from.commit },
         });
+        continue;
+      }
+      // While the agent runs no hook is applied: a module whose hook does not say that it may be left
+      // out (`live` in its plan's answer) waits for a restart, as one that refuses the move does.
+      if (live && (provider.decision === "refuse" || provider.live === false)) {
+        leave(base, oldDir, provider.decision === "refuse" ? { reason: provider.reason, needsRespawn: true } : { reason: "its upgrade hook runs only for a stopped agent", needsRestart: true, old: [`old ${id}`] });
         continue;
       }
       modules.push(next);
@@ -1149,24 +1208,15 @@ async function prepare(ctx, root, name, opts, { own = false, planOnly = false } 
       for (const freshMod of freshResolution.modules) {
         if (freshMod.from?.kind !== "member") continue;
         if (Object.hasOwn(meta.modules, freshMod.name)) continue;
-        assertMemberAddRemoveAllowed(freshMod.name, freshMod.manifest, "add");
+        const refused = refusedMember(freshMod.name, freshMod.manifest, "add");
+        if (refused) { kept.push({ capability: freshMod.name, reason: refused, needsRespawn: true }); continue; }
         const compatibility = kernelCompatibility(freshMod.manifest);
         if (compatibility && compatibility.ok === false)
           throw fail(
             "E_UPGRADE_REFUSED",
             `${freshMod.name} is incompatible with this kernel; upgrade the kernel before its modules`,
           );
-        const dir = join(scratch, `member-add-${freshMod.name}`);
-        await remote.fetchRemoteTree(
-          refForKey(freshMod.from.repoKey),
-          freshMod.from.commit,
-          freshMod.dir,
-          dir,
-          {
-            ...(opts.remoteOptions || {}),
-            allowSymlinks: remote.OATS_ALIAS_SYMLINK,
-          },
-        );
+        const dir = await memberTree(freshMod, join(scratch, `member-add-${freshMod.name}`));
         const digest = remote.contentDigest(dir, {
           allowSymlinks: remote.OATS_ALIAS_SYMLINK,
         });
@@ -1457,7 +1507,7 @@ async function recordedSoulDefinition(name, soul, remoteOptions) {
   try { return parseConfigData(bytes, { format: "yaml" }).value; }
   catch (e) { throw fail("E_UPGRADE_SOUL", `${name}'s soul.yaml at recorded commit ${soul.commit} cannot be read as YAML: ${e.message}`); }
 }
-function derivedMetadata(p, tx, receipt) {
+export function derivedMetadata(p, tx, receipt) {
   const { meta, resolution, home } = p,
     outcome = tx.outcome;
   const moving = new Set(receipt.modules.map((m) => m.capability));
@@ -2024,6 +2074,8 @@ export async function applyUpgrade(ctx, root, name, opts = {}) {
     );
   try {
     unclaimed(home, name, true);
+    finishSwap(home);
+    rememberRules(home);
     if (stored?.status === "partial" && stored.hooks?.inFlight) {
       receipt.uncertain = [
         ...new Set([...(receipt.uncertain || []), stored.hooks.inFlight]),
@@ -2221,6 +2273,7 @@ export async function applyUpgrade(ctx, root, name, opts = {}) {
           at: new Date().toISOString(),
         };
         writeJson(path, complete);
+        recordUpgraded(home);
         return complete;
       }
       // No receipt means no hook was invoked. An interrupted preparation is
@@ -2428,6 +2481,7 @@ export async function applyUpgrade(ctx, root, name, opts = {}) {
       receipt.steps.baseline = true;
       save();
     }
+    recordRendered(home);
     const complete = {
       ...receipt,
       status: "complete",
@@ -2449,6 +2503,9 @@ export async function applyUpgrade(ctx, root, name, opts = {}) {
     // A provider home: the move is complete, and nothing can put the earlier receipt back any
     // more. Only now does a store go: the one before the previous (after an undo, the newer one).
     if (kernel) pruneModulesStores(home);
+    // What the agent is told when it goes on with its conversation (feature live-rules).
+    writeNotice(home, { stopped: true });
+    recordUpgraded(home);
     return finishCleanup(home, path, receipt);
   } catch (error) {
     if (error?.[SETTLED]) throw error;
