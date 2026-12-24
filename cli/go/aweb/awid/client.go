@@ -2123,11 +2123,7 @@ func TraceHTTPRequest(req *http.Request, body []byte) {
 	}
 	fmt.Fprintf(os.Stderr, "AW TRACE request: %s %s\n", req.Method, req.URL.String())
 	traceHeaders("AW TRACE request header", req.Header, true)
-	if req.URL != nil && strings.HasSuffix(req.URL.Path, "/v1/spawn/accept-invite") {
-		fmt.Fprintln(os.Stderr, "AW TRACE request body: <redacted: invite acceptance>")
-	} else {
-		fmt.Fprintf(os.Stderr, "AW TRACE request body: %s\n", string(body))
-	}
+	fmt.Fprintf(os.Stderr, "AW TRACE request body: %s\n", string(body))
 }
 
 // TraceHTTPResponse writes redacted response detail when AW_TRACE is enabled.
@@ -2143,11 +2139,6 @@ func TraceHTTPResponse(resp *http.Response) error {
 	traceHeaders("AW TRACE response header", resp.Header, true)
 	if resp.Body == nil {
 		fmt.Fprintln(os.Stderr, "AW TRACE response body:")
-		return nil
-	}
-	// Accept errors may echo the submitted token; suppress the whole body.
-	if resp.Request != nil && resp.Request.URL != nil && strings.HasSuffix(resp.Request.URL.Path, "/v1/spawn/accept-invite") {
-		fmt.Fprintln(os.Stderr, "AW TRACE response body: <redacted: invite acceptance>")
 		return nil
 	}
 	// Sibling creation returns a secret invite. Never copy its body to traces,
@@ -2195,7 +2186,7 @@ func traceHeaders(prefix string, headers http.Header, redact bool) {
 
 func shouldRedactTraceHeader(key string) bool {
 	switch http.CanonicalHeaderKey(strings.TrimSpace(key)) {
-	case "Authorization", "X-Aweb-Didkey-Signature", "Cookie", "Set-Cookie", "X-Aweb-Signed-Payload", "X-Awid-Team-Certificate", "X-Aweb-Grant-Id", "X-AWEB-Signed-Payload", "X-AWID-Team-Certificate", "X-AWEB-Grant-ID":
+	case "Authorization", "Cookie", "Set-Cookie", "X-Aweb-Signed-Payload", "X-Awid-Team-Certificate", "X-Aweb-Grant-Id", "X-AWEB-Signed-Payload", "X-AWID-Team-Certificate", "X-AWEB-Grant-ID":
 		return true
 	default:
 		return false
