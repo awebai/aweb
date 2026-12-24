@@ -40,9 +40,21 @@ import (
 	"github.com/spf13/cobra"
 )
 
-// maxResponseBytes bounds a manifest tool's HTTP response body, as aw's does
+// maxResponseBytes bounds the HTTP response of the services the identity
+// exchanges call (enrolment, invitations, human links), as aw's does
 // (cli/go/cmd/aw/plugin.go:949).
 var maxResponseBytes int64 = 10 << 20
+
+// A tool call's request body, from --body-file or stdin, and a tool's HTTP
+// response are each bounded at 64 MiB, so that an agent can post and read
+// what a person can through the app: a reply with a photo is about 11.7 MiB
+// as base64, an article about 43.7 MiB. The bound is the client's, not the
+// manifest's; a larger single body waits for the large-file contract
+// (aweb-aeke). Mail reply keeps maxBodyFileBytes.
+const (
+	maxToolRequestBytes  int64 = 64 << 20
+	maxToolResponseBytes int64 = 64 << 20
+)
 
 type installedManifestToolResult struct {
 	Status int
@@ -475,7 +487,7 @@ func executeUnsignedManifestRequest(method string, parsedURL *url.URL, bodyBytes
 	if err := awid.TraceHTTPResponse(resp); err != nil {
 		return nil, err
 	}
-	responseBody, err := readAllBounded(resp.Body, maxResponseBytes)
+	responseBody, err := readAllBounded(resp.Body, maxToolResponseBytes)
 	if err != nil {
 		return nil, fmt.Errorf("read manifest tool response: %w", err)
 	}
@@ -535,9 +547,9 @@ func readManifestBodyFile(path string) ([]byte, error) {
 		return nil, usage("--body-file requires a path or -")
 	}
 	if path == "-" {
-		return readAllBounded(os.Stdin, maxBodyFileBytes)
+		return readAllBounded(os.Stdin, maxToolRequestBytes)
 	}
-	return readFileBounded(path, maxBodyFileBytes)
+	return readFileBounded(path, maxToolRequestBytes)
 }
 
 func addManifestArgValue(out map[string]any, name, value string) {

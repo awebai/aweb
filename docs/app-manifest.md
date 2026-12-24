@@ -306,8 +306,10 @@ and its `/state`/`/edit`/`/preview`, `/llms.txt`, `/skills/`, `/health`) are
   rejected with a clear error; no truncated artifact is ever installed, renamed,
   hashed as provenance, or executed. Defaults: manifest document 10 MiB, plugin
   executable 100 MiB, manifest-tool HTTP response body 10 MiB, `--body-file` /
-  stdin request body 10 MiB. The provenance digest covers the complete accepted
-  bytes.
+  stdin request body 10 MiB. `aweb` raises the two tool-call bounds to 64 MiB
+  each, so that an agent can post and read what a person can through the app.
+  A larger single body waits for the large-file contract. The provenance digest
+  covers the complete accepted bytes.
 - **Atomic install.** A failed install or oversize update leaves the previous
   executable intact and removes the temporary file; the executable is written to
   a `.tmp` opened `O_EXCL` and renamed into place only after full, in-bounds
