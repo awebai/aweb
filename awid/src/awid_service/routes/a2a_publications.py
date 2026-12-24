@@ -39,8 +39,8 @@ from awid.atomic_claim import CUSTODY_HOSTED, CUSTODY_SELF
 from awid.did import validate_stable_id
 from awid.dns_auth import enforce_timestamp_skew
 from awid.log import sha256_hex as awid_sha256_hex
-from awid.log import identity_state_hash as awid_identity_state_hash
-from awid.log import log_entry_payload
+from awid.federation_errors import FederationAuthorityError
+from awid.identity_log_verify import verify_identity_log
 from awid.ratelimit import rate_limit_dep
 from awid.signing import verify_did_key_signature
 from awid_service.deps import get_db
@@ -445,69 +445,16 @@ async def _ensure_identity_key_history(
         raise _error(
             409, _IDENTITY_KEY_HISTORY_INVALID, "identity key history is missing"
         )
-
-    previous_hash = None
-    latest_key = None
-    for index, row in enumerate(rows, start=1):
-        if row["seq"] != index:
-            raise _error(
-                409,
-                _IDENTITY_KEY_HISTORY_INVALID,
-                "identity key history sequence is not contiguous",
-            )
-        if row["prev_entry_hash"] != previous_hash:
-            raise _error(
-                409,
-                _IDENTITY_KEY_HISTORY_INVALID,
-                "identity key history hash chain is broken",
-            )
-        expected_state_hash = awid_identity_state_hash(
-            did_aw=did_aw, current_did_key=row["new_did_key"]
+    try:
+        verify_identity_log(
+            did_aw=did_aw, entries=rows, expected_current_did_key=current_did_key
         )
-        if row["state_hash"] != expected_state_hash:
-            raise _error(
-                409,
-                _IDENTITY_KEY_HISTORY_INVALID,
-                "identity key history state hash mismatch",
-            )
-        payload = log_entry_payload(
-            did_aw=did_aw,
-            seq=row["seq"],
-            operation=row["operation"],
-            previous_did_key=row["previous_did_key"],
-            new_did_key=row["new_did_key"],
-            prev_entry_hash=row["prev_entry_hash"],
-            state_hash=row["state_hash"],
-            authorized_by=row["authorized_by"],
-            timestamp=row["timestamp"],
-        )
-        if awid_sha256_hex(payload) != row["entry_hash"]:
-            raise _error(
-                409,
-                _IDENTITY_KEY_HISTORY_INVALID,
-                "identity key history entry hash mismatch",
-            )
-        try:
-            verify_did_key_signature(
-                did_key=row["authorized_by"],
-                payload=payload,
-                signature_b64=row["signature"],
-            )
-        except Exception as exc:
-            raise _error(
-                401,
-                _IDENTITY_KEY_HISTORY_INVALID,
-                "identity key history signature invalid",
-            ) from exc
-        previous_hash = row["entry_hash"]
-        latest_key = row["new_did_key"]
-
-    if latest_key != current_did_key:
+    except FederationAuthorityError as exc:
         raise _error(
             409,
             _IDENTITY_KEY_HISTORY_INVALID,
-            "identity key history head does not match current did:key",
-        )
+            "identity key history does not verify for the current did:key",
+        ) from exc
 
 
 def _row_delegation_digest(row) -> str:

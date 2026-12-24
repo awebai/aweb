@@ -18,7 +18,7 @@ import { messageTrustMetadata, presentMessageAwakening } from "./message_present
 import { PinStore, type PinStoreWriter } from "./identity/pinstore.js";
 import { RegistryResolver, type EarlyReceivedKeyRead, type ResolveTxt } from "./identity/registry.js";
 import { SenderTrustManager, type SenderMembership } from "./identity/trust.js";
-import { isEncryptedMessage, verifyDecryptedMessage } from "./identity/encrypted.js";
+import { isEncryptedMessage, messageRowForm, verifyDecryptedMessage, wasOpened } from "./identity/encrypted.js";
 import { isTrustedVerificationStatus, type VerificationStatus } from "./identity/signing.js";
 import { EventCursor } from "./event_cursor.js";
 export { isTrustedVerificationStatus } from "./identity/signing.js";
@@ -1291,13 +1291,12 @@ async function resolveMailForDelivery(
   options: Pick<ChannelLoopOptions, "localDecrypt" | "self">,
   msg: InboxMessage,
 ): Promise<boolean> {
-  if (!isEncryptedMessage(msg)) return true;
+  const form = messageRowForm(msg);
+  if (form !== "encrypted") return form === "plaintext";
   if (!options.localDecrypt?.mailMessage) return false;
   try {
     const decrypted = await options.localDecrypt.mailMessage(msg.message_id);
-    if (!decrypted || typeof decrypted.body !== "string") {
-      return false;
-    }
+    if (!wasOpened(decrypted)) return false;
     const authenticated = await verifyDecryptedMessage(msg, decrypted, "mail", msg.conversation_id, options.self);
     msg.verification_status = authenticated ? "verified" : "unverified";
     if (authenticated) {
@@ -1320,13 +1319,12 @@ async function resolveChatForDelivery(
   sessionID: string,
   msg: ChatMessage,
 ): Promise<boolean> {
-  if (!isEncryptedMessage(msg)) return true;
+  const form = messageRowForm(msg);
+  if (form !== "encrypted") return form === "plaintext";
   if (!options.localDecrypt?.chatMessage) return false;
   try {
     const decrypted = await options.localDecrypt.chatMessage(sessionID, msg.message_id);
-    if (!decrypted || typeof decrypted.body !== "string") {
-      return false;
-    }
+    if (!wasOpened(decrypted)) return false;
     const authenticated = await verifyDecryptedMessage(msg, decrypted, "chat", sessionID, options.self);
     msg.verification_status = authenticated ? "verified" : "unverified";
     if (authenticated) {

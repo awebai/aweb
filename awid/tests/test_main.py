@@ -532,7 +532,7 @@ def _new_registration():
         "prev_entry_hash": None,
         "state_hash": identity_state_hash(did_aw=did_aw, current_did_key=did_key),
         "authorized_by": did_key,
-        "timestamp": datetime.now(timezone.utc).isoformat().replace("+00:00", "Z"),
+        "timestamp": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
     }
     body["proof"] = sign_message(signing_key, canonical_json_bytes(body))
     return signing_key, body
@@ -592,7 +592,7 @@ async def test_service_provisioning_keeps_public_hourly_limits(
         elif operation == "namespace_register":
             controller_key, controller_did = controller_identity
             body = {"domain": f"customer-{attempt}.example.com"}
-            timestamp = datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
+            timestamp = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
             signature = sign_message(
                 controller_key,
                 canonical_json_bytes(
@@ -660,7 +660,7 @@ async def test_service_provisioning_token_does_not_authorize_writes(
     monkeypatch.setattr(client._transport.app.state, "awid_service_token", token)
     headers = {"X-AWID-Service-Token": token}
     _, registration = _new_registration()
-    invalid = {**registration, "proof": "invalid"}
+    invalid = {**registration, "proof": "A" * 86}
     response = await client.post("/v1/did", json=invalid, headers=headers)
     assert response.status_code == 401
     assert response.json()["detail"] == "invalid proof"
