@@ -226,9 +226,10 @@ func (c *Client) receivedLocalSenderTrust(status VerificationStatus, address, di
 		return VerificationStale, true
 	}
 	memberTeam := member.TeamID
-	if member.State == "unknown" {
-		// The server does not know the sender's membership, so the team that it
-		// names, which can be the reader's own, contradicts nothing.
+	if member.State == "unknown" && memberTeam == selected {
+		// A server that holds no row for the sender names the reader's own team,
+		// which contradicts nothing. Another team is the sender's: the server
+		// holds its row, and could not read its certificate's standing.
 		memberTeam = binding.TeamID
 	}
 	if member.MemberDIDAW != "" || member.State == "inactive" ||

@@ -103,18 +103,19 @@ describe("cross-team received local sender", () => {
     ["failed-signature", "failed"], ["wrong-recipient", "identity_mismatch"],
     ["plaintext-label", "verified"], ["qualified-team-label", "verified"],
     ["unknown-in-the-readers-team", "verification_stale"], ["unknown-plaintext-label", "verification_stale"],
+    ["unknown-in-a-third-team", "identity_mismatch"], ["unknown-in-a-third-team-plaintext-label", "identity_mismatch"],
     ["unknown-wrong-label", "identity_mismatch"], ["unknown-global-projection", "identity_mismatch"],
     ["unknown-wrong-projected-key", "identity_mismatch"], ["inactive-in-the-readers-team", "identity_mismatch"],
   ];
   test.each(cases)("%s => %s", async (variant, expected, standing) => {
     const env = setup();
     const member: SenderMembership | undefined = variant === "missing" ? undefined : {
-      team_id: variant === "empty-team" ? "" : variant === "wrong-team" ? "another:another.test"
-        : variant.endsWith("in-the-readers-team") || variant === "unknown-plaintext-label" ? team : "outbound:sender.test",
+      team_id: variant === "empty-team" ? "" : variant === "wrong-team" || variant.includes("in-a-third-team") ? "another:another.test"
+        : variant.endsWith("in-the-readers-team") || ["unknown-plaintext-label", "unknown-wrong-label"].includes(variant) ? team : "outbound:sender.test",
       state: standing ?? (variant.startsWith("unknown") ? "unknown" : variant.startsWith("inactive") ? "inactive" : "active"),
       member_did_aw: variant.endsWith("global-projection") ? stableID : "",
     };
-    const raw = variant.endsWith("plaintext-label") ? "sender.test/alice"
+    const raw = variant.endsWith("plaintext-label") || variant === "unknown-in-a-third-team" ? "sender.test/alice"
       : variant === "qualified-team-label" ? "outbound:sender.test/alice" : "alice";
     const status = variant === "failed-signature" ? "failed" : "verified";
     const recipient = variant === "wrong-recipient" ? rotatedKey : initialKey;

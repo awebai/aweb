@@ -10743,7 +10743,7 @@ var SenderTrustManager = class {
     if (!isTrustedVerificationStatus(result.status)) return result;
     result.status = "verification_stale";
     if (!member) return result;
-    const memberTeam = member.state === "unknown" ? protectedTeam : member.team_id;
+    const memberTeam = member.state === "unknown" && member.team_id === selected ? protectedTeam : member.team_id;
     if (member.member_did_aw || member.state === "inactive" || member.member_did_key && member.member_did_key !== context.fromDID || protectedTeam && memberTeam && protectedTeam !== memberTeam || addressNamespace && memberTeam && !referenceMatches(memberTeam) || context.projectedSenderDID && context.projectedSenderDID !== context.fromDID) {
       result.status = "identity_mismatch";
       return result;

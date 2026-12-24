@@ -87,6 +87,7 @@ func TestReceivedLocalSenderMatrix(t *testing.T) {
 		{name: "failed-signature", want: Failed}, {name: "wrong-recipient", want: IdentityMismatch},
 		{name: "plaintext-label", want: Verified}, {name: "qualified-team-label", want: Verified},
 		{name: "unknown-in-the-readers-team", want: VerificationStale}, {name: "unknown-plaintext-label", want: VerificationStale},
+		{name: "unknown-in-a-third-team", want: IdentityMismatch}, {name: "unknown-in-a-third-team-plaintext-label", want: IdentityMismatch},
 		{name: "unknown-wrong-label", want: IdentityMismatch}, {name: "unknown-global-projection", want: IdentityMismatch},
 		{name: "unknown-wrong-projected-key", want: IdentityMismatch}, {name: "inactive-in-the-readers-team", want: IdentityMismatch},
 	}
@@ -136,8 +137,15 @@ func TestReceivedLocalSenderMatrix(t *testing.T) {
 				member.TeamID, member.State = "support:acme.com", "unknown"
 				address = "sender.test/alice"
 				binding.TeamID = ""
+			case "unknown-in-a-third-team":
+				member.TeamID, member.State = "another:another.test", "unknown"
+				address = "sender.test/alice"
+			case "unknown-in-a-third-team-plaintext-label":
+				member.TeamID, member.State = "another:another.test", "unknown"
+				address = "sender.test/alice"
+				binding.TeamID = ""
 			case "unknown-wrong-label":
-				member.State = "unknown"
+				member.TeamID, member.State = "support:acme.com", "unknown"
 				address = "wrong.test/alice"
 			case "unknown-global-projection":
 				member.State, member.MemberDIDAW = "unknown", "did:aw:sender"

@@ -664,9 +664,11 @@ including CLI reads, channel presentation and wake presentation.
 | Inactive membership, nonempty member stable ID, contradictory team/label or projected DID | `identity_mismatch` |
 | Failed signature or recipient mismatch | Preserve failure; never promote |
 
-The `team_id` of an `unknown` membership is no evidence: a server that holds no
-row for the sender names the team that stored the message. The protected team
-and the signed label are then compared with each other, and not with it.
+The `team_id` of an `unknown` membership is no evidence when it names the
+reader's own team: a server that holds no row for the sender names the team that
+stored the message. The protected team and the signed label are then compared
+with each other, and not with it. Another `team_id` is the sender's team, and a
+protected team or label that contradicts it stays `identity_mismatch`.
 
 A server that omits `member_did_key` leaves the cross-team rule as above, without
 the current-key row: mail signed before a `replace-key` still verifies against

@@ -648,9 +648,10 @@ export class SenderTrustManager {
     if (!isTrustedVerificationStatus(result.status)) return result;
     result.status = "verification_stale";
     if (!member) return result;
-    // The server does not know an unknown membership, so the team that it
-    // names, which can be the reader's own, contradicts nothing.
-    const memberTeam = member.state === "unknown" ? protectedTeam : member.team_id;
+    // A server that holds no row for the sender names the reader's own team,
+    // which contradicts nothing. Another team is the sender's: the server
+    // holds its row, and could not read its certificate's standing.
+    const memberTeam = member.state === "unknown" && member.team_id === selected ? protectedTeam : member.team_id;
     if (member.member_did_aw || member.state === "inactive"
       // The member's current key, when the server sends it, must be the
       // signing key: mail signed before a replace-key does not verify
