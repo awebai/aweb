@@ -883,7 +883,7 @@ func TestGrantEncryptedReadsUseCustodyMetadataAndGrantRosterContinuity(t *testin
 			if got := r.Header.Get("Authorization"); !strings.HasPrefix(got, "AWEB-Grant DIDKey ") {
 				t.Fatalf("Authorization=%q, want grant auth", got)
 			}
-			_ = json.NewEncoder(w).Encode(ListAgentsResponse{TeamID: teamID, Agents: []AgentView{{Alias: "coordinator", DIDKey: sender.did, DIDAW: sender.stableID, Address: sender.address, IdentityScope: IdentityModeLocal}}})
+			_ = json.NewEncoder(w).Encode(ListAgentsResponse{TeamID: teamID, Agents: []AgentView{{Alias: "coordinator", DIDKey: sender.did, DIDAW: sender.stableID, Address: sender.address, IdentityScope: IdentityModeGlobal}}})
 		default:
 			t.Fatalf("unexpected request %s %s", r.Method, r.URL.String())
 		}

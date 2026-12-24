@@ -1132,7 +1132,7 @@ func (c *Client) normalizeSenderTrust(ctx context.Context, status VerificationSt
 			return VerificationStale, nil
 		}
 		if fresh.IdentityScope == IdentityModeLocal {
-			return c.verifyResolvedLocalSender(fresh, strings.TrimSpace(rawAddress), trustAddress, fromDID, status), nil
+			return c.verifyResolvedLocalSender(fresh, strings.TrimSpace(rawAddress), trustAddress, fromDID, fromStableID, status), nil
 		}
 		if strings.TrimSpace(fromStableID) == "" {
 			return IdentityMismatch, nil
@@ -1160,12 +1160,12 @@ func (c *Client) normalizeSenderTrust(ctx context.Context, status VerificationSt
 		}
 	}
 	if status == IdentityMismatch && !recipientBindingMismatch && localTeamReference && strings.TrimSpace(fromDID) != "" && !strings.HasPrefix(strings.TrimSpace(fromStableID), "did:aw:") {
-		status = c.verifyLocalSenderAgainstCurrentRoster(ctx, strings.TrimSpace(rawAddress), trustAddress, fromDID)
+		status = c.verifyLocalSenderAgainstCurrentRoster(ctx, strings.TrimSpace(rawAddress), trustAddress, fromDID, fromStableID)
 	}
 	return status, isContact
 }
 
-func (c *Client) verifyLocalSenderAgainstCurrentRoster(ctx context.Context, rawAddress, trustAddress, fromDID string) VerificationStatus {
+func (c *Client) verifyLocalSenderAgainstCurrentRoster(ctx context.Context, rawAddress, trustAddress, fromDID, fromStableID string) VerificationStatus {
 	fresh := c.resolveAgentMetaFresh(ctx, rawAddress, true)
 	if fresh == nil || !fresh.Resolved {
 		if fresh != nil && fresh.ResolutionError == "not_found" {
@@ -1176,14 +1176,17 @@ func (c *Client) verifyLocalSenderAgainstCurrentRoster(ctx context.Context, rawA
 	if fresh.IdentityScope != IdentityModeLocal {
 		return IdentityMismatch
 	}
-	return c.verifyResolvedLocalSender(fresh, rawAddress, trustAddress, fromDID, Verified)
+	return c.verifyResolvedLocalSender(fresh, rawAddress, trustAddress, fromDID, fromStableID, Verified)
 }
 
-func (c *Client) verifyResolvedLocalSender(fresh *agentMeta, rawAddress, trustAddress, fromDID string, acceptedStatus VerificationStatus) VerificationStatus {
+// verifyResolvedLocalSender checks a sender the roster calls local: the key it
+// names signed the message, and the message claims no stable ID, which a local
+// identity does not have.
+func (c *Client) verifyResolvedLocalSender(fresh *agentMeta, rawAddress, trustAddress, fromDID, fromStableID string, acceptedStatus VerificationStatus) VerificationStatus {
 	if strings.TrimSpace(fresh.DID) == "" {
 		return VerificationStale
 	}
-	if strings.TrimSpace(fresh.DID) != strings.TrimSpace(fromDID) {
+	if strings.TrimSpace(fresh.DID) != strings.TrimSpace(fromDID) || strings.TrimSpace(fromStableID) != "" {
 		return IdentityMismatch
 	}
 	c.releaseTeamNamePin(rawAddress, trustAddress)

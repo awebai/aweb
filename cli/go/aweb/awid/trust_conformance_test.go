@@ -324,7 +324,7 @@ func TestLocalSenderConformanceVectors(t *testing.T) {
 			pins := pinStoreFromVector(vector.PinStoreBefore)
 			client := &Client{pinStore: pins}
 			roster := &agentMeta{DID: vector.RosterDID, IdentityScope: IdentityModeLocal, Resolved: true, Authoritative: true}
-			got := client.verifyResolvedLocalSender(roster, vector.RawAddress, vector.TrustAddress, vector.FromDID, Verified)
+			got := client.verifyResolvedLocalSender(roster, vector.RawAddress, vector.TrustAddress, vector.FromDID, "", Verified)
 			if got != VerificationStatus(vector.ExpectedStatus) {
 				t.Fatalf("status=%q, want %q", got, vector.ExpectedStatus)
 			}

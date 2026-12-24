@@ -86,6 +86,8 @@ func TestReceivedLocalSenderMatrix(t *testing.T) {
 		{name: "wrong-projected-key", want: IdentityMismatch}, {name: "missing-projected-key", want: VerificationStale},
 		{name: "failed-signature", want: Failed}, {name: "wrong-recipient", want: IdentityMismatch},
 		{name: "plaintext-label", want: Verified}, {name: "qualified-team-label", want: Verified},
+		{name: "row-address", want: Verified}, {name: "unconfirmed-address", want: VerificationStale},
+		{name: "another-member", want: IdentityMismatch},
 	}
 	for _, vector := range standing.Cases {
 		cases = append(cases, testCase{name: vector.ID, want: vector.Status, state: vector.State})
@@ -123,10 +125,16 @@ func TestReceivedLocalSenderMatrix(t *testing.T) {
 				status = IdentityMismatch
 			case "plaintext-label":
 				address = "sender.test/alice"
-				binding.TeamID = ""
+				binding.TeamID, member.MemberAlias = "", "alice"
 			case "qualified-team-label":
 				address = "outbound:sender.test/alice"
-				binding.TeamID = ""
+				binding.TeamID, member.MemberAlias = "", "alice"
+			case "row-address":
+				address, binding.ProjectedAddress = "sender.test/alice", "sender.test/alice"
+			case "unconfirmed-address":
+				address = "sender.test/alice"
+			case "another-member":
+				address, member.MemberAlias = "sender.test/alice", "bob"
 			}
 			got, contact := c.NormalizeReceivedSender(context.Background(), status, ReceivedSender{Address: address, Alias: "alice", DID: key, Membership: member, Binding: &binding})
 			if got != tc.want || contact != nil {

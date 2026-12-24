@@ -192,7 +192,9 @@ func (c *Client) normalizeReceivedSender(ctx context.Context, status Verificatio
 // from the sender's signed claims during read normalization.
 type ReceivedSenderBinding struct {
 	ProjectedDID string
-	TeamID       string
+	// ProjectedAddress is the sender's address in the row, if it gives one.
+	ProjectedAddress string
+	TeamID           string
 }
 
 func (c *Client) receivedLocalSenderTrust(status VerificationStatus, address, did string, member *SenderMembership, binding ReceivedSenderBinding) (VerificationStatus, bool) {
@@ -208,9 +210,9 @@ func (c *Client) receivedLocalSenderTrust(status VerificationStatus, address, di
 		}
 		return domain
 	}
-	addressNamespace := ""
-	if before, _, found := strings.Cut(strings.TrimSpace(address), "/"); found {
-		addressNamespace = before
+	addressNamespace, addressName, addressed := strings.Cut(strings.TrimSpace(address), "/")
+	if !addressed {
+		addressNamespace = ""
 	}
 	referenceMatches := func(team string) bool { return addressNamespace == team || addressNamespace == namespace(team) }
 	crossTeam := (member != nil && member.TeamID != "" && member.TeamID != selected) ||
@@ -232,10 +234,13 @@ func (c *Client) receivedLocalSenderTrust(status VerificationStatus, address, di
 		(member.MemberDIDKey != "" && member.MemberDIDKey != did) ||
 		(binding.TeamID != "" && member.TeamID != "" && binding.TeamID != member.TeamID) ||
 		(addressNamespace != "" && member.TeamID != "" && !referenceMatches(member.TeamID)) ||
+		(addressed && member.MemberAlias != "" && member.MemberAlias != addressName) ||
 		(binding.ProjectedDID != "" && binding.ProjectedDID != did) {
 		return IdentityMismatch, true
 	}
-	if member.State != "active" || namespace(member.TeamID) == "" || binding.ProjectedDID == "" || did == "" {
+	// A server that sends no member name confirms the address by the row's.
+	if member.State != "active" || namespace(member.TeamID) == "" || binding.ProjectedDID == "" || did == "" ||
+		(addressed && member.MemberAlias == "" && binding.ProjectedAddress != strings.TrimSpace(address)) {
 		return VerificationStale, true
 	}
 	if _, err := ExtractPublicKey(did); err != nil {
@@ -291,7 +296,7 @@ func (c *Client) projectedSameTeamSenderTrust(status VerificationStatus, rawAddr
 		// name binds to the signing key at read time, as the roster made it.
 		return IdentityMismatch, true
 	}
-	return c.verifyResolvedLocalSender(&agentMeta{DID: member.MemberDIDKey, IdentityScope: IdentityModeLocal, Resolved: true, Authoritative: true}, rawAddress, trustAddress, did, status), true
+	return c.verifyResolvedLocalSender(&agentMeta{DID: member.MemberDIDKey, IdentityScope: IdentityModeLocal, Resolved: true, Authoritative: true}, rawAddress, trustAddress, did, "", status), true
 }
 
 // ReceivedIDTreeEnrollment reuses the selected delivery registry's coherent
