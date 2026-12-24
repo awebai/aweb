@@ -13,7 +13,6 @@ import base64
 from datetime import datetime, timedelta, timezone
 import json
 from urllib.parse import urlencode
-from uuid import UUID
 
 import pytest
 import pytest_asyncio
@@ -241,11 +240,17 @@ async def test_a_cutover_change_does_not_end_a_grants_stream(stream_app, monkeyp
     async with _changes_under_grant(env, grant, quiet=_HEARTBEAT_LIMIT) as response:
         lines = await _ready(response)
         monkeypatch.setenv("AWEB_MEMBER_STANDING", "true")
-        await env.db.execute(
-            "UPDATE {{tables.identity_session_grants}} SET revoked_at=now() "
-            "WHERE grant_id=$1",
-            UUID(grant[0]),
-        )
+        # The person revokes with a request of the mode their fixture signs
+        # for; the stream sees only the mode that is in force at its checks.
+        with monkeypatch.context() as before_cutover:
+            before_cutover.delenv("AWEB_MEMBER_STANDING")
+            revoked = await request_as(
+                env,
+                alias="bob",
+                method="POST",
+                path=f"/v1/identity-grants/{grant[0]}/revoke",
+            )
+        assert revoked.status_code == 200, revoked.text
         event, _ = await _next_after_cursors(lines, _HEARTBEAT_LIMIT)
     assert event == "grant_revoked"
 
