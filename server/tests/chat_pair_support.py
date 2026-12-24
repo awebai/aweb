@@ -29,7 +29,7 @@ from awid.address_names import address_name_key
 from awid.e2ee_keys import build_encryption_key_assertion
 from awid.registry import RegistryClient
 from awid.signing import canonical_json_bytes, sign_message
-from awid_service.testing import running_registry
+from awid_service.testing import FIXTURE_CLIENT_SECONDS, running_registry
 from test_messages_http import (
     _encode_certificate,
     _make_certificate,
@@ -133,7 +133,11 @@ async def route_pair(test_db_factory, monkeypatch):
             )
             registry_calls = _observe(registry.app)
             await stack.enter_async_context(_listener(registry.app, registry_sock))
-            registry_client = RegistryClient(registry_origin, service_token=token)
+            registry_client = RegistryClient(
+                registry_origin,
+                service_token=token,
+                timeout_seconds=FIXTURE_CLIENT_SECONDS,
+            )
             stack.push_async_callback(registry_client.aclose)
             server_sock = _socket()
             public_origin = _origin(server_sock)
@@ -169,7 +173,9 @@ async def route_pair(test_db_factory, monkeypatch):
             server_calls = _observe(server.app)
             await stack.enter_async_context(_listener(server.app, server_sock))
             client = await stack.enter_async_context(
-                httpx.AsyncClient(base_url=public_origin, timeout=10)
+                httpx.AsyncClient(
+                    base_url=public_origin, timeout=FIXTURE_CLIENT_SECONDS
+                )
             )
             node = SimpleNamespace(
                 domain=domain,

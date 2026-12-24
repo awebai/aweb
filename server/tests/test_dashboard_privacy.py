@@ -35,7 +35,7 @@ from awid.ratelimit import MemoryFixedWindowRateLimiter
 from awid.registry import RegistryClient
 from awid_service.db import AwidDatabaseInfra
 from awid_service.main import create_app as create_registry_app
-from awid_service.testing import Registry, ServiceTransport
+from awid_service.testing import FIXTURE_CLIENT_SECONDS, Registry, ServiceTransport
 from dashboard_test_support import _JWT_SECRET, _make_jwt
 from messaging_actor_support import privacy_actor, register_messaging_actors
 from test_messages_http import (
@@ -148,6 +148,7 @@ async def privacy_stack(
                 transport=fixture_registry.transport,
                 service_token=service_token,
                 domain_verifier=fixture_registry.namespace_authority,
+                timeout_seconds=FIXTURE_CLIENT_SECONDS,
             )
             app = create_app(
                 host_runs_outbox_recovery=outbox_recovery
@@ -261,7 +262,7 @@ async def privacy_stack(
                 assert server.started
                 async with httpx.AsyncClient(
                     base_url=base_url,
-                    timeout=5,
+                    timeout=FIXTURE_CLIENT_SECONDS,
                     verify=ssl.create_default_context(cafile=str(certificates.ca_file))
                     if certificates
                     else True,

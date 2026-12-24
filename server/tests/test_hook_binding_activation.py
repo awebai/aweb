@@ -42,7 +42,7 @@ from awid_service.db import AwidDatabaseInfra
 from awid_service.main import create_app as create_registry_app
 from tests.installation_fixtures import seed_pending_installation
 from tests.test_app_events_http import _seed_team_and_agent
-from awid_service.testing import TXTAnswers
+from awid_service.testing import FIXTURE_CLIENT_SECONDS, TXTAnswers
 
 TEAM = "backend:acme.com"
 OTHER_TEAM = "frontend:acme.com"
@@ -181,6 +181,7 @@ async def env(aweb_cloud_db, shared_test_pool, monkeypatch):
                 registry_url="http://registry.test",
                 transport=httpx.ASGITransport(app=registry_app),
                 service_token=service_token,
+                timeout_seconds=FIXTURE_CLIENT_SECONDS,
             )
 
             try:

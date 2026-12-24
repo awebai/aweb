@@ -16,6 +16,7 @@ import pytest
 import pytest_asyncio
 from awid.did import did_from_public_key
 from awid.registry import CachedRegistryClient
+from awid_service.testing import FIXTURE_CLIENT_SECONDS
 from nacl.signing import SigningKey
 from team_request_support import _team_request
 from test_dashboard_privacy import TEAM
@@ -39,6 +40,7 @@ async def live(registered_privacy_app):
         transport=writer.transport,
         service_token=writer.service_token,
         domain_verifier=writer.domain_verifier,
+        timeout_seconds=FIXTURE_CLIENT_SECONDS,
     )
     env.writer = writer
     return env

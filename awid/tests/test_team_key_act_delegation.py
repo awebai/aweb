@@ -28,6 +28,7 @@ from awid.team_key_acts import (
     verify_team_key_act,
     verify_team_key_change,
 )
+from awid_service.testing import FIXTURE_CLIENT_SECONDS
 from conftest import build_signed_headers
 from id_tree_support import ORIGIN, did_key, seed
 from test_namespace_recovery_delegations import (  # noqa: F401
@@ -76,7 +77,9 @@ async def _team_with_rotated_key(world, *, domain=DOMAIN, controller="root"):
 
 def _registry(world):
     return RegistryClient(
-        registry_url=ORIGIN, transport=httpx.ASGITransport(app=world.tree.client.app)
+        registry_url=ORIGIN,
+        transport=httpx.ASGITransport(app=world.tree.client.app),
+        timeout_seconds=FIXTURE_CLIENT_SECONDS,
     )
 
 

@@ -27,6 +27,7 @@ from nacl.signing import SigningKey
 from awid.did import did_from_public_key
 from awid.registry import RegistryClient
 from awid.signing import canonical_json_bytes, sign_message
+from awid_service.testing import FIXTURE_CLIENT_SECONDS
 from test_cli_human_reply import _pem
 from test_dashboard_privacy import TEAM, _request, privacy_app  # noqa: F401
 from test_messages_http import _make_certificate, _make_keypair
@@ -67,7 +68,11 @@ async def registry_listener(env, *, listener_socket: socket.socket | None = None
             *getattr(env.registry_app.state, "awid_public_origins", ()),
             origin,
         )
-        client = RegistryClient(origin, service_token=existing.service_token)
+        client = RegistryClient(
+            origin,
+            service_token=existing.service_token,
+            timeout_seconds=FIXTURE_CLIENT_SECONDS,
+        )
         env.app.state.awid_registry_client = client
         yield client, origin
     finally:

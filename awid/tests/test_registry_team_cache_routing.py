@@ -13,7 +13,7 @@ import pytest_asyncio
 from awid.registry import CachedRegistryClient, RegistryError
 from awid.registry_transport import RegistryOverrideTransport
 from awid.signing import canonical_json_bytes, sign_message
-from awid_service.testing import running_registry
+from awid_service.testing import FIXTURE_CLIENT_SECONDS, running_registry
 from nacl.signing import SigningKey
 from redis.asyncio import Redis
 from test_registry_audience_dns import (
@@ -65,7 +65,9 @@ async def team_registries(test_db_factory, registry_audience_dns, monkeypatch, r
 
         monkeypatch.setattr(httpx.AsyncHTTPTransport, "handle_async_request", deliver)
         monkeypatch.setattr(RegistryOverrideTransport, "handle_async_request", deliver)
-        async with aclosing(CachedRegistryClient(DEFAULT, redis)) as client:
+        async with aclosing(
+            CachedRegistryClient(DEFAULT, redis, timeout_seconds=FIXTURE_CLIENT_SECONDS)
+        ) as client:
             yield client, first, second, keys, name
 
 

@@ -30,6 +30,7 @@ from aweb.unowned_team_claim import (
     VerifiedUnownedTeamClaim,
     verify_unowned_team_claim,
 )
+from awid_service.testing import FIXTURE_CLIENT_SECONDS
 from tests.real_stack import REGISTRY_URL
 
 
@@ -39,6 +40,7 @@ async def registered_claim_team(stack, *, name="claim", controller=bytes([73]) *
         registry_url=REGISTRY_URL,
         transport=stack.awid,
         service_token=stack.service_token,
+        timeout_seconds=FIXTURE_CLIENT_SECONDS,
     )
     await sdk.register_namespace(
         "local", did_key_from_signing_key(namespace), namespace

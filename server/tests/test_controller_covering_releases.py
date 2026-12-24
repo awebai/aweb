@@ -26,7 +26,7 @@ from awid.did import did_key_from_signing_key
 from awid.dns_verify import DnsVerificationError, DomainAuthority
 from awid.registry import RegistryClient, RegistryError
 from awid_service.deps import get_domain_verifier
-from awid_service.testing import REGISTRY_URL, running_registry
+from awid_service.testing import FIXTURE_CLIENT_SECONDS, REGISTRY_URL, running_registry
 from test_messages_http import _encode_certificate, _make_certificate
 
 pytestmark = pytest.mark.asyncio
@@ -110,7 +110,9 @@ class World:
         self, transport: httpx.AsyncBaseTransport | None = None
     ) -> RegistryClient:
         return RegistryClient(
-            registry_url=REGISTRY_URL, transport=transport or self.registry.transport
+            registry_url=REGISTRY_URL,
+            transport=transport or self.registry.transport,
+            timeout_seconds=FIXTURE_CLIENT_SECONDS,
         )
 
     async def namespace(self) -> None:

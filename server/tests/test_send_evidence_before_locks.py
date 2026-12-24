@@ -28,6 +28,7 @@ from aweb.request_evidence import (
     read_request_evidence,
     request_evidence,
 )
+from awid_service.testing import FIXTURE_CLIENT_SECONDS
 from test_current_member_selector_surfaces import _admit, _http
 from test_dashboard_privacy import TEAM
 from test_dashboard_privacy import privacy_app as privacy_app
@@ -77,6 +78,7 @@ async def held_registry(env) -> HeldRevocationRead:
         transport=held,
         service_token=SERVICE_TOKEN,
         domain_verifier=env.registry.namespace_authority,
+        timeout_seconds=FIXTURE_CLIENT_SECONDS,
     )
     return held
 

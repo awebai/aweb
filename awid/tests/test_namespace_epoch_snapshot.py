@@ -15,6 +15,7 @@ import pytest
 
 from awid.id_certificates import NamespaceEpochsError
 from awid.registry import RegistryClient, RegistryError
+from awid_service.testing import FIXTURE_CLIENT_SECONDS
 from id_tree_support import ORIGIN, did_key
 from test_namespace_recovery_delegations import (  # noqa: F401
     DOMAIN,
@@ -52,7 +53,9 @@ class RewriteStatus(httpx.AsyncBaseTransport):
 
 def sdk(world, rewrite=None):
     return RegistryClient(
-        ORIGIN, transport=RewriteStatus(world.tree.client.app, rewrite)
+        ORIGIN,
+        transport=RewriteStatus(world.tree.client.app, rewrite),
+        timeout_seconds=FIXTURE_CLIENT_SECONDS,
     )
 
 

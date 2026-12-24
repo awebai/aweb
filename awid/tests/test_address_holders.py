@@ -18,7 +18,7 @@ from nacl.signing import SigningKey
 from awid.controller_signing import ControllerDescriptor, parse_controller_request
 from awid.did import did_key_from_signing_key
 from awid.registry import RegistryClient, RegistryError
-from awid_service.testing import REGISTRY_URL, running_registry
+from awid_service.testing import FIXTURE_CLIENT_SECONDS, REGISTRY_URL, running_registry
 from conftest import build_signed_headers
 from id_tree_support import DOMAIN, Tree, covering_headers, did_aw, did_key, seed
 
@@ -241,7 +241,9 @@ async def registry(test_db_factory):
         running.domain = domain
         running.controller = await running.ensure_namespace(domain=domain)
         running.sdk = RegistryClient(
-            registry_url=REGISTRY_URL, transport=running.transport
+            registry_url=REGISTRY_URL,
+            transport=running.transport,
+            timeout_seconds=FIXTURE_CLIENT_SECONDS,
         )
         try:
             yield running

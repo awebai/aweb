@@ -48,7 +48,12 @@ from awid.id_certificates import (
 from awid.registry import RegistryClient
 from awid.registry_types import RegistryError
 from awid.signing import canonical_json_bytes, sign_message
-from awid_service.testing import REGISTRY_URL, SERVICE_TOKEN, running_registry
+from awid_service.testing import (
+    FIXTURE_CLIENT_SECONDS,
+    REGISTRY_URL,
+    SERVICE_TOKEN,
+    running_registry,
+)
 from nacl.signing import SigningKey
 import pytest_asyncio
 from redis.asyncio import Redis
@@ -520,7 +525,9 @@ async def stack_factory(test_db_factory, monkeypatch):
                     server_db.config.get_dsn(), redis, awid_transport=registry.transport
                 ) as server:
                     client = RegistryClient(
-                        registry_url=REGISTRY_URL, transport=registry.transport
+                        registry_url=REGISTRY_URL,
+                        transport=registry.transport,
+                        timeout_seconds=FIXTURE_CLIENT_SECONDS,
                     )
                     try:
                         yield Stack(registry=registry, server=server, client=client)

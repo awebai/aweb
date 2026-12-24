@@ -27,6 +27,7 @@ from awid.registry import (
     CachedRegistryClient,
     RegistryClient,
 )
+from awid_service.testing import FIXTURE_CLIENT_SECONDS
 from messaging_actor_support import admit_privacy_actor, set_messaging_inbound_mode
 from test_coordination_state_http import request_as
 from test_dashboard_privacy import TEAM, TEAM_NAME
@@ -61,6 +62,7 @@ async def stream_app(privacy_app, monkeypatch):
         transport=env.registry.transport,
         service_token=plain.service_token,
         domain_verifier=env.registry.namespace_authority,
+        timeout_seconds=FIXTURE_CLIENT_SECONDS,
     )
     await _drop_the_cached_list(env)
     env.app.state.awid_registry_client = cached
@@ -294,7 +296,9 @@ async def _revoke_at_the_registry(env, person):
     the controller's own client does: this server's cached list is untouched."""
     certificate = json.loads(base64.b64decode(person.certificate))
     controller = RegistryClient(
-        registry_url="http://registry.test", transport=env.registry.transport
+        registry_url="http://registry.test",
+        transport=env.registry.transport,
+        timeout_seconds=FIXTURE_CLIENT_SECONDS,
     )
     try:
         await controller.revoke_team_certificate(

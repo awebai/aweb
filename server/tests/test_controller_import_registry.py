@@ -27,6 +27,7 @@ from aweb.team_control_authority import (
     TeamControlTeamNotFound,
 )
 from aweb.team_control_error_transport import team_control_error_response
+from awid_service.testing import FIXTURE_CLIENT_SECONDS
 from tests.real_stack import REGISTRY_URL
 
 
@@ -36,6 +37,7 @@ async def registered_import_team(stack):
         registry_url=REGISTRY_URL,
         transport=stack.awid,
         service_token=stack.service_token,
+        timeout_seconds=FIXTURE_CLIENT_SECONDS,
     )
     await sdk.register_namespace(
         "local", did_key_from_signing_key(namespace), namespace
