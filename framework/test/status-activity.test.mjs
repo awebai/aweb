@@ -12,6 +12,7 @@ import "../scripts/test-file-tmpdir.mjs";
 // each harness's own test: packages/pi/test/turn-record.test.mjs for pi; oats.core's Claude Code
 // hooks bring theirs with them.
 import test from "node:test";
+import { randomUUID } from "node:crypto";
 import assert from "node:assert/strict";
 import { fixtureBase } from "./helpers/host-fixture.mjs";
 import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
@@ -207,6 +208,13 @@ test("Codex: the last turn event of its own rollout since the start, under the s
   const other = join(codexHome, "sessions", ...day, `rollout-2026-01-01T00-00-00-${"11111111-2222-4333-8444-555555555555"}.jsonl`);
   writeFileSync(other, line("session_meta", { id: "x", cwd: base }, started + 8000) + line("event_msg", { type: "task_started" }, started + 9000));
   assert.equal(read(), "working", "the other home's newer rollout is passed over");
+  // A helper Codex ran in the home itself (codex exec, a subagent) has the same cwd and ends its
+  // own turn: it is not the agent's conversation.
+  for (const [n, source] of [["exec", "exec"], ["agent", { subagent: { thread_spawn: { parent_thread_id: id, depth: 1 } } }]]) {
+    const helper = join(codexHome, "sessions", ...day, `rollout-2026-01-01T00-00-0${n.length}-${randomUUID()}.jsonl`);
+    writeFileSync(helper, line("session_meta", { id: n, cwd: home, source }, started + 8000) + line("event_msg", { type: "task_started" }, started + 8500) + line("event_msg", { type: "task_complete" }, started + 9500));
+  }
+  assert.equal(read(), "working", "a helper's newer rollout in the home is passed over");
 });
 
 test("the turn record is not work: a home's stored digest passes over it and over a write's temporary file", (t) => {
