@@ -117,6 +117,10 @@ ROOT_CONSUMERS = {
         "registry-rotation-v1.json",
         'loadFederationVector(t, "registry-rotation-v1.json"',
     ),
+    PurePosixPath("cli/go/aweb/awid/received_form_test.go"): _consumer(
+        "message-row-form-v1.json",
+        'filepath.Join("..", "..", "..", "..", "docs", "vectors", "message-row-form-v1.json")',
+    ),
     PurePosixPath("cli/go/aweb/awid/no_default_registry_test.go"): _consumer(
         "dns-txt-v1.json",
         'filepath.Join("..", "..", "..", "..", "docs", "vectors", "dns-txt-v1.json")',
@@ -760,6 +764,10 @@ ROOT_CONSUMERS = {
     PurePosixPath("packages/channel-core/test/encrypted_dispatch.test.ts"): _consumer(
         "e2ee-v2-cross-language.json",
         'new URL("../../../docs/vectors/e2ee-v2-cross-language.json", import.meta.url)',
+    ),
+    PurePosixPath("packages/channel-core/test/message_row_form.test.ts"): _consumer(
+        "message-row-form-v1.json",
+        'new URL("../../../docs/vectors/message-row-form-v1.json", import.meta.url)',
     ),
     PurePosixPath("packages/channel-core/test/thread_act.test.ts"): _consumer(
         ("thread-act-v1.json", "thread-act-v2.json"),
