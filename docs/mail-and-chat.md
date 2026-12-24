@@ -1701,6 +1701,11 @@ signed-in browser or app, so one reader works whether the program runs
   signs nothing). An answer in words is a `send` into the thread: a v2
   question stays open until its asker says the words answer it
   (`answered_by`), and the state then says `answered` with no `choice`.
+  A service that holds only a grant answers `answer`, `resolve` and `reopen`
+  as it answers `send`: `not_sent` with reason `send_needs_own_client`, since
+  each sends a mail. It takes `read`: under a grant, marking a mail read
+  (`POST /v1/messages/{id}/ack`) needs `mail.read`, as marking a chat read
+  needs only `chat.read`; every other write on mail still needs `mail.send`.
 - **A person's resolve is not checked for open matter,** by the service as by
   the client ("A resolve while its matter is open"): it resolves, and over a
   question open to that person it drops the question. Showing the person what
