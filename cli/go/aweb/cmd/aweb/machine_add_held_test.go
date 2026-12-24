@@ -78,6 +78,43 @@ func (h *heldPersonService) approve(ctx context.Context) ([]byte, error) {
 		person.chain["certificates"].([]any), evidence, sign, time.Now())
 }
 
+// invite is the service's answer to a prepare for the machine id with key:
+// its one invitation, made at the first prepare, with the person as parent.
+func (h *heldPersonService) invite(id, key string) (map[string]any, bool) {
+	later := time.Now().Add(time.Hour).UTC().Format(time.RFC3339)
+	if h.invitation == "" {
+		invitation, err := awid.GenerateUUID4()
+		if err != nil {
+			h.t.Error(err)
+			return nil, false
+		}
+		if err := h.invitations.PutInvitation(&awid.IDInvitation{InvitationID: invitation, Mode: awid.IDInvitationSelfCustodial, Parent: h.parent(), Domain: h.person.Domain,
+			Kind: "agent", Recipient: id, ExpiresAt: time.Now().Add(time.Hour).UTC().Format("2006-01-02T15:04:05Z"), Subject: &awid.IDInvitationSubject{ID: id, Key: key}}); err != nil {
+			h.t.Errorf("the service invites the machine: %v", err)
+			return nil, false
+		}
+		h.invitation, h.key = invitation, key
+	}
+	return map[string]any{"invitation": map[string]any{
+		"invitation_id": h.invitation, "parent": map[string]any{"kind": "identity", "id": h.person.Person.StableID},
+		"domain": h.person.Domain, "kind": "agent", "recipient": map[string]any{"did_aw": id, "did_key": h.key}, "expires_at": later,
+	}, "registry_origin": h.person.Person.RegistryURL}, true
+}
+
+// receive takes the machine's request against the service's invitation, once.
+func (h *heldPersonService) receive(request []byte) bool {
+	if h.request != "" {
+		return true
+	}
+	received, err := awid.ReceiveIDChildRequest(h.invitations, h.parent(), request)
+	if err != nil {
+		h.t.Errorf("the service receives the machine's request: %v", err)
+		return false
+	}
+	h.request = received.Request.RequestID
+	return true
+}
+
 func (h *heldPersonService) serve(w http.ResponseWriter, r *http.Request) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
@@ -114,25 +151,12 @@ func (h *heldPersonService) serve(w http.ResponseWriter, r *http.Request) {
 			Key string `json:"subject_did_key"`
 		}
 		_ = json.Unmarshal(raw, &body)
-		if h.invitation == "" {
-			id, err := awid.GenerateUUID4()
-			if err != nil {
-				h.t.Error(err)
-				reply(http.StatusInternalServerError, nil)
-				return
-			}
-			if err := h.invitations.PutInvitation(&awid.IDInvitation{InvitationID: id, Mode: awid.IDInvitationSelfCustodial, Parent: h.parent(), Domain: h.person.Domain,
-				Kind: "agent", Recipient: body.ID, ExpiresAt: time.Now().Add(time.Hour).UTC().Format("2006-01-02T15:04:05Z"), Subject: &awid.IDInvitationSubject{ID: body.ID, Key: body.Key}}); err != nil {
-				h.t.Errorf("the service invites the machine: %v", err)
-				reply(http.StatusInternalServerError, nil)
-				return
-			}
-			h.invitation, h.key = id, body.Key
+		invitation, ok := h.invite(body.ID, body.Key)
+		if !ok {
+			reply(http.StatusInternalServerError, nil)
+			return
 		}
-		reply(http.StatusOK, map[string]any{"invitation": map[string]any{
-			"invitation_id": h.invitation, "parent": map[string]any{"kind": "identity", "id": h.person.Person.StableID},
-			"domain": h.person.Domain, "kind": "agent", "recipient": map[string]any{"did_aw": body.ID, "did_key": h.key}, "expires_at": later,
-		}, "registry_origin": h.person.Person.RegistryURL})
+		reply(http.StatusOK, invitation)
 	case "POST " + sessionPath + "/machine/issue":
 		var body struct {
 			Request string `json:"request_b64url"`
@@ -143,14 +167,9 @@ func (h *heldPersonService) serve(w http.ResponseWriter, r *http.Request) {
 			reply(http.StatusBadRequest, map[string]any{"code": "malformed"})
 			return
 		}
-		if h.request == "" {
-			received, err := awid.ReceiveIDChildRequest(h.invitations, h.parent(), request)
-			if err != nil {
-				h.t.Errorf("the service receives the machine's request: %v", err)
-				reply(http.StatusConflict, map[string]any{"code": "invitation_subject_mismatch"})
-				return
-			}
-			h.request = received.Request.RequestID
+		if !h.receive(request) {
+			reply(http.StatusConflict, map[string]any{"code": "invitation_subject_mismatch"})
+			return
 		}
 		pending()
 	case "GET " + sessionPath + "/machine/issue":
