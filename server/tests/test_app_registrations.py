@@ -124,7 +124,7 @@ def test_manifest_registration_accepts_v3_without_owner_acts():
 def test_manifest_registration_refuses_an_unsupported_manifest_version():
     manifest = json.dumps(
         {
-            "manifest_version": 4,
+            "manifest_version": 5,
             "app": {"id": "notes", "origin": ORIGIN, "version": "1"},
         }
     ).encode()
