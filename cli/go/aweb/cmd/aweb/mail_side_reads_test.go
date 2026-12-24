@@ -1,0 +1,72 @@
+package main
+
+import (
+	"context"
+	"net/http"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/awebai/aw/aweb/awid"
+)
+
+// A mail into a conversation reads whether it is end-to-end encrypted, and who
+// it is with. An agent that cannot encrypt makes the two reads side by side,
+// since the first changes nothing in the second: the proxy lets each of them
+// on only when the other is there too. Whether the service takes gzip, which
+// the mail itself must know, is asked beside those reads and not after them.
+func TestAMailIntoAConversationMakesItsTwoReadsTogether(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Minute)
+	defer cancel()
+	w := newIDWorld(t, ctx)
+	alice, _, _ := member(t, ctx, w.teamWorld, "alice")
+	_, _, bob := member(t, ctx, w.teamWorld, "bob")
+	asked, err := bob.SendMessage(ctx, &awid.SendMessageRequest{ToAlias: "alice", Subject: "plain", Body: "how?"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, args := range [][]string{
+		{"reply", asked.MessageID, "--body", "so"},
+		{"send", "--conversation-id", asked.ConversationID, "--body", "and so"},
+		{"send", "--conversation-id", asked.ConversationID, "--plaintext", "--body", "and so on"},
+		{"state", "working", "--conversation-id", asked.ConversationID},
+	} {
+		awid.ForgetRequestCompression(w.stack.ServerURL)
+		encryption, recipient, gzip := make(chan struct{}, 1), make(chan struct{}, 1), make(chan struct{}, 1)
+		var met, missed atomic.Int32
+		w.proxy.set(func(p *idProxy) {
+			p.before = func(r *http.Request, path string) {
+				var here, other chan struct{}
+				switch {
+				case strings.HasPrefix(path, "/v1/messages/conversations/") && r.URL.Query().Get("limit") == "1":
+					here, other = encryption, recipient
+				case path == "/v1/conversations":
+					here, other = recipient, encryption
+				case path == "/health":
+					gzip <- struct{}{}
+					return
+				default:
+					return
+				}
+				here <- struct{}{}
+				waits := []chan struct{}{other}
+				if here == recipient {
+					waits = append(waits, gzip)
+				}
+				for _, wait := range waits {
+					select {
+					case <-wait:
+						met.Add(1)
+					case <-time.After(10 * time.Second):
+						missed.Add(1)
+					}
+				}
+			}
+		})
+		run := w.mail(t, alice, args...)
+		if run.exit != 0 || met.Load() != 3 || missed.Load() != 0 {
+			t.Fatalf("%v: exit %d, %d waits met and %d not, want 3 and 0; stdout=%s stderr=%s", args, run.exit, met.Load(), missed.Load(), run.stdout, run.stderr)
+		}
+	}
+}

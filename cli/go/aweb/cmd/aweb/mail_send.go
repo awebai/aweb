@@ -148,6 +148,9 @@ func newMailSendCmd() *cobra.Command {
 			if err := checkMailStateLine(ctx, c, text, into); err != nil {
 				return err
 			}
+			// This command writes after its reads: whether the service takes gzip is
+			// asked beside them, not after them.
+			c.WarmRequestCompression(ctx)
 			c.describeMail(targetValue, f.subject, text)
 			req := &awid.SendMessageRequest{
 				Subject:        f.subject,
@@ -245,16 +248,31 @@ type mailSendAnswer struct {
 
 // continueMailConversation is how a mail that continues req's conversation
 // is sent: whether it is encrypted, and whether that was inherited from the
-// conversation, as choice asks. `mail send --conversation-id` and `mail
-// state` send by it.
+// conversation, as choice asks. `mail send --conversation-id`, `mail reply`
+// and `mail state` send by it.
 func continueMailConversation(ctx context.Context, cmd *cobra.Command, c messaging, req *awid.SendMessageRequest, choice awid.E2EEChoice) (encrypt, inherited bool, err error) {
+	// With --plaintext, or for a sender that cannot encrypt, the
+	// conversation's encryption says whether the mail goes, or changes one
+	// notice, and nothing about how the mail is sent. So the send's own first
+	// read, who the conversation is with, does not wait for that reading: the
+	// two are made side by side, and both end before the mail is sent.
+	addressed := make(chan error, 1)
+	if choice == awid.E2EEPlaintext || choice == awid.E2EEInherit && c.Client.E2EESendUnavailable() != "" {
+		go func() { addressed <- c.AddressMailConversation(ctx, req) }()
+	} else {
+		addressed <- nil
+	}
 	conversation, err := c.MailConversationEncryption(ctx, req.ConversationID)
+	addressErr := <-addressed
 	if err != nil {
-		return false, false, fmt.Errorf("reading whether the conversation is end-to-end encrypted: %w", err)
+		return false, false, fmt.Errorf("reading whether the conversation is end-to-end encrypted: %w; nothing was sent", err)
 	}
 	decision, err := mailContinuation(cmd, c.Client, conversation, choice)
 	if err != nil {
 		return false, false, err
+	}
+	if addressErr != nil {
+		return false, false, addressErr
 	}
 	return decision.Encrypt, decision.Inherited, nil
 }

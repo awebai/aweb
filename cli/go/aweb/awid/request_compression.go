@@ -158,8 +158,8 @@ func compressedServerRequest(client *http.Client, req *http.Request, serverBase 
 	if len(encodings) > 1 || (len(encodings) == 1 && encodings[0] != "" && !strings.EqualFold(strings.TrimSpace(encodings[0]), "identity")) {
 		return req, nil
 	}
-	base, err := url.Parse(strings.TrimRight(strings.TrimSpace(serverBase), "/"))
-	if err != nil || (base.Scheme != "http" && base.Scheme != "https") || base.Host == "" || base.User != nil || base.RawQuery != "" || base.Fragment != "" {
+	base := compressionBase(serverBase)
+	if base == nil {
 		return req, nil
 	}
 	if req.URL.Scheme != base.Scheme || req.URL.Host != base.Host || !strings.HasPrefix(req.URL.EscapedPath(), strings.TrimRight(base.EscapedPath(), "/")+"/") {
@@ -218,6 +218,34 @@ func ForgetRequestCompression(serverBase string) {
 		}
 		return true
 	})
+}
+
+// compressionBase is serverBase as the base that support is discovered for,
+// or nil when it is not an exact http(s) base.
+func compressionBase(serverBase string) *url.URL {
+	base, err := url.Parse(strings.TrimRight(strings.TrimSpace(serverBase), "/"))
+	if err != nil || (base.Scheme != "http" && base.Scheme != "https") || base.Host == "" || base.User != nil || base.RawQuery != "" || base.Fragment != "" {
+		return nil
+	}
+	return base
+}
+
+// WarmRequestCompression asks this client's server now, without waiting,
+// whether it takes gzip. A command that will write, and reads first, calls it
+// before its reads: the discovery then runs beside them, and the write does
+// not wait one more round trip for it. It changes no decision: discovery runs
+// once for a base in a process, and a write that comes before the answer
+// waits for it, as before.
+func (c *Client) WarmRequestCompression(ctx context.Context) {
+	// A transport that negotiates itself asks at its own send boundary.
+	if c.httpClient != nil {
+		if owner, ok := c.httpClient.Transport.(interface{ HandlesServerRequestCompression() bool }); ok && owner.HandlesServerRequestCompression() {
+			return
+		}
+	}
+	if base := compressionBase(c.baseURL); base != nil {
+		go serverCompressionSupport(ctx, c.httpClient, base)
+	}
 }
 
 func serverCompressionSupport(ctx context.Context, client *http.Client, base *url.URL) *requestCompressionSupport {

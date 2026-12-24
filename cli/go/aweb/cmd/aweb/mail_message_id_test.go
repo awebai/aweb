@@ -89,6 +89,8 @@ type idProxy struct {
 	// hold, when set, is told each send that the service has answered, and
 	// keeps the answer until the function that it gives returns.
 	hold func() (answer func())
+	// before, when set, is called with each request before it is passed on.
+	before func(r *http.Request, path string)
 	// clientEnv is what a client that is a process of its own needs in its
 	// environment to reach the service.
 	clientEnv []string
@@ -115,7 +117,7 @@ func (p *idProxy) serve(w http.ResponseWriter, r *http.Request) {
 	read := r.Method == http.MethodGet && idProxyRead.MatchString(path)
 	p.mu.Lock()
 	lose, unanswered, failReads, refusal, refusalStatus := false, p.unanswered, p.failReads, p.refusal, p.refusalStatus
-	hold := p.hold
+	hold, before := p.hold, p.before
 	long := p.long && r.Method == http.MethodGet && strings.HasPrefix(path, "/v1/messages/conversations/")
 	if send {
 		p.sends = append(p.sends, plainBody(r, body))
@@ -125,6 +127,9 @@ func (p *idProxy) serve(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	p.mu.Unlock()
+	if before != nil {
+		before(r, path)
+	}
 	hangUp := func() {
 		if conn, _, err := w.(http.Hijacker).Hijack(); err == nil {
 			_ = conn.Close()

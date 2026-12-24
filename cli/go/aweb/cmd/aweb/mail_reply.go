@@ -85,6 +85,9 @@ func newMailReplyCmd() *cobra.Command {
 				return err
 			}
 			defer c.Close()
+			// This command writes after its reads: whether the service takes gzip is
+			// asked beside them, not after them.
+			c.WarmRequestCompression(ctx)
 			c.describeMail("reply source "+messageID, "read source to determine reply subject", text)
 			inbox, err := c.Inbox(ctx, awid.InboxParams{Limit: 1, MessageID: messageID})
 			if err != nil {
@@ -104,17 +107,24 @@ func newMailReplyCmd() *cobra.Command {
 			if err := checkMailStateLine(ctx, c, text, conversationID); err != nil {
 				return err
 			}
+			req := &awid.SendMessageRequest{
+				ConversationID: conversationID,
+				Subject:        replySubject("", source.Subject),
+				Body:           text,
+				Priority:       awid.MessagePriority(priority),
+				// The mail that replaces its live drafts has their message ID.
+				MessageID: draftMessageID,
+			}
 			// A reply takes its encryption from its conversation, as mail send
 			// --conversation-id does: a plaintext mail in a conversation that
-			// holds an encrypted one is answered encrypted.
-			encryption := awid.ConversationEncryptionReading{State: awid.ConversationEncrypted}
-			if !awid.StoredRowEncrypted(source.ContentMode, source.MessageVersion, source.Encrypted) {
-				encryption, err = c.MailConversationEncryption(ctx, conversationID)
-				if err != nil {
-					return fmt.Errorf("reading whether the conversation is end-to-end encrypted: %w; nothing was sent", err)
-				}
+			// holds an encrypted one is answered encrypted. An encrypted source
+			// says it by itself, with no read.
+			var decision awid.ContinuationDecision
+			if awid.StoredRowEncrypted(source.ContentMode, source.MessageVersion, source.Encrypted) {
+				decision, err = mailContinuation(cmd, c.Client, awid.ConversationEncryptionReading{State: awid.ConversationEncrypted}, choice)
+			} else {
+				decision.Encrypt, decision.Inherited, err = continueMailConversation(ctx, cmd, c, req, choice)
 			}
-			decision, err := mailContinuation(cmd, c.Client, encryption, choice)
 			if err != nil {
 				return err
 			}
@@ -126,16 +136,7 @@ func newMailReplyCmd() *cobra.Command {
 					return err
 				}
 			}
-			req := &awid.SendMessageRequest{
-				ConversationID: conversationID,
-				Subject:        replySubject("", source.Subject),
-				Body:           text,
-				Priority:       awid.MessagePriority(priority),
-				EncryptE2EE:    decision.Encrypt,
-				E2EEInherited:  decision.Inherited,
-				// The mail that replaces its live drafts has their message ID.
-				MessageID: draftMessageID,
-			}
+			req.EncryptE2EE, req.E2EEInherited = decision.Encrypt, decision.Inherited
 			chooseMessageID(req, messageIDChosen)
 			if !decision.Encrypt && c.SignsThreadLines() {
 				req.ThreadLine = readReceipt(text, source.MessageID)
