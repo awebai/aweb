@@ -116,7 +116,7 @@ func newIDGrantCommand() *cobra.Command {
 		},
 	}
 	revoke.Flags().StringVar(&expectSubject, "expect-subject", "", "Refuse before sending unless the selected identity has this alias")
-	grant.AddCommand(newIDGrantMintCommand(), list, show, revoke)
+	grant.AddCommand(newIDGrantMintCommand(), newIDGrantSeatCommand(), list, show, revoke)
 	return grant
 }
 

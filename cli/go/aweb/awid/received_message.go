@@ -314,9 +314,13 @@ func (c *Client) bindAndNormaliseReceived(ctx context.Context, r *receivedMessag
 	// Own-sent reads establish authorship, not a received sender's team trust.
 	// Require the server-authorized sender view AND our stable ID AND a
 	// signature by our current resident key; a claimed stable ID is not enough.
-	ownAddressless := senderRead && strings.TrimSpace(r.fromAddress) == "" && c.stableID != "" &&
+	// The mail names no address, or this identity's own: its own address adds
+	// nothing to that proof, and asking the roster or the registry for
+	// oneself costs a request on every read of one's own mail.
+	ownAddress := strings.TrimSpace(r.fromAddress)
+	own := senderRead && (ownAddress == "" || ownAddress == strings.TrimSpace(c.address)) && c.stableID != "" &&
 		r.fromStableID == c.stableID && c.ParticipantDID() != "" && r.fromDID == c.ParticipantDID()
-	if !ownAddressless {
+	if !own {
 		r.status, r.isContact = c.NormalizeReceivedSender(ctx, r.status, ReceivedSender{
 			Address: r.fromAddress, Alias: r.trustAlias, DID: r.fromDID, StableID: r.fromStableID,
 			Membership: r.senderMembership, Rotation: r.rotationAnnouncement, Replacement: r.replacementAnnouncement,

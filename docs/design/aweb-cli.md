@@ -1952,10 +1952,66 @@ the table above, or a member home holding a seat's entry, is refused as mixed.
 
 | Name in a grant seat | Holds | Owner |
 | --- | --- | --- |
-| `standing-home.json` | the marker, as above | `aweb id grant mint` |
-| `grant-signing.key` | the seat's session key, in `aw`'s format, mode 0600 | `aweb id grant mint` |
+| `standing-home.json` | the marker, as above | `aweb id grant mint`, `aweb id grant seat` |
+| `grant-signing.key` | the seat's session key, in `aw`'s format, mode 0600 | `aweb id grant mint`, `aweb id grant seat` |
 | `grant-registry.json` | `{"registry_url": ..., "identity_registry_url": ...}`: the resident's own team and identity registry pins, copied from the same verified reading as `grant.yaml`'s `aweb_url` and `team_did_key`. The seat resolves senders there, as its resident does (Antares f6b7f388) | `aweb id grant mint` |
 | `grant.yaml` | `aw`'s grant home record, unchanged in format: the grant, its team and subject, its scopes and expiry, `aweb_url` and `team_did_key` from the binding mint verified, and the custody socket. Its presence marks the seat | `aweb id grant mint`, written last |
+
+`grant.yaml`'s subject has `kind`: `human` when the grant is a person's, and
+absent for an agent. `aweb id grant mint` writes none; a person's seat is
+written by `aweb id grant seat`.
+
+`aweb id grant seat --from FILE --out DIR [--json]` writes the seat of a grant
+whose session key another program holds: a service that reads a person's mail
+under a grant ([a grant held by a service](../identity.md#a-grant-held-by-a-service)).
+It contacts no service and checks no grant: the team's server decides at every
+request whether the grant stands. FILE is one JSON object, with no other
+member:
+
+```json
+{
+  "v": 1,
+  "grant_id": "<the grant's id>",
+  "team_id": "<team>",
+  "aweb_url": "<the team's server, as its canonical base>",
+  "registry_url": "<the team's registry>",
+  "identity_registry_url": "<the subject's registry>",
+  "expires_at": "<RFC 3339, or never>",
+  "scopes": ["mail.read", "events.read", "contacts.read", "contacts.write"],
+  "subject": {"did_aw": "did:aw:…", "did_key": "did:key:…", "address": "…", "alias": "…", "kind": "human"},
+  "session_key": "<the session key's 32-byte Ed25519 seed, standard base64 without padding>",
+  "custody_socket": "<optional: the socket of the custody that signs mail as the subject>",
+  "team_did_key": "<optional>"
+}
+```
+
+`subject.kind` is `human` or `agent`; a person needs `did_aw`. `address`,
+`custody_socket` and `team_did_key` may be left out. `aweb_url` is a canonical
+service base and each registry a canonical registry origin, exactly as
+written; `subject.did_key` and `team_did_key` are `did:key`s; anything else is
+refused before a file is written. DIR must be new or empty,
+and the seat is read back as every seat is before the command answers. The
+file holds a secret, the session key: the caller keeps it private and removes
+it. What a holder must keep for the seat to go on reading as strongly: DIR, and
+the trust pins of the user the client runs as (the known-agents file under that
+user's home), which hold the keys and registry heads the reader has seen.
+
+A seat whose subject is a person reads as that person. `aweb --identity-home
+DIR mail sync --json` prints their copy, with the lines of a person's own
+`aweb mail sync` ([a program's copy of a person's mail](../mail-and-chat.md#a-programs-copy-of-a-persons-mail)):
+each act's client, the event stream and the passive watch are the seat's grant
+client, and the reader of a thread is the person, so `aweb --identity-home DIR
+mail show --conversation-id ID --json` answers the thread's state as the
+person reads it. A person's seat that names no custody socket sends no
+message. The rule is in the seat's client: its message signer refuses every
+mail and chat message with `send_needs_own_client`, whatever command builds
+it, so nothing is posted unsigned in the person's name. The stream answers a
+`send` with an `error` line, `code` `not_sent` and `reason`
+`send_needs_own_client`; `mail send`, `mail reply` and the chat sends end with
+that code. An act on a thread (`mail answer`, `resolve`, `reopen`) is refused
+from every seat by the client's rule that an act is sent only in a mail the
+identity itself signs. An agent's seat is not a person's: `aweb mail sync` from
+it is a usage error.
 
 Mint writes the seat in one locked phase after the grant is minted: the
 marker, then the session key, the registry pin and `grant.yaml`, rechecking
