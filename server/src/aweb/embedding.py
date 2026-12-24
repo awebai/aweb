@@ -28,6 +28,7 @@ from aweb.federation.activation import (
     build_federation_authority_activation,
 )
 from aweb.app_manifests import ManifestFetcher
+from aweb.app_manifests import ManifestFetchError as ManifestFetchError
 from aweb.hook_binding_subject import (
     BindingSubjectRefused as BindingSubjectRefused,
     owner_act_subject,

@@ -8,7 +8,9 @@ pinned bytes and they declare the stored binding; revocation's needs no origin.
 
 from __future__ import annotations
 
+import hashlib
 import json
+from types import SimpleNamespace
 from uuid import uuid4
 
 import pytest
@@ -17,15 +19,18 @@ import test_app_manifest_fetch as manifest_fixture
 from aweb.app_manifests import ManifestFetchError
 from aweb.embedding import (
     BindingSubjectRefused,
+    activate_hook_binding,
     hook_binding_owner_act_subject,
     list_hook_bindings,
+    revoke_hook_binding,
 )
 from aweb.hook_bindings import _subject
 from aweb.installation_hooks import write_manifest_bindings_on
 from aweb.service_errors import NotFoundError
+from aweb.team_key_pins import txt_resolver_for
 from tests import test_hook_binding_activation as binding_fixtures
 from tests.installation_fixtures import seed_pending_installation
-from tests.test_hook_binding_activation import OTHER_TEAM, TEAM
+from tests.test_hook_binding_activation import AUDIENCE, OTHER_TEAM, TEAM
 
 env = binding_fixtures.env
 origin = manifest_fixture.origin
@@ -166,34 +171,69 @@ async def test_an_unreachable_origin_refuses_activation_with_the_manifests_code(
     with pytest.raises(ManifestFetchError) as refused:
         await _subject_of(env, origin, registration, ACTIVATE)
 
-    assert refused.value.code
+    # An origin that was reached and did not answer with a manifest is the
+    # retryable case: 502, where every other manifest refusal is 422.
+    assert refused.value.code.endswith("_unavailable")
+    assert refused.value.status_code == 502
 
 
-async def test_a_binding_that_is_not_live_or_not_the_teams_gives_no_subject(
+async def test_the_subject_given_is_the_one_the_server_accepts_until_the_binding_ends(
     env, origin
 ):
-    registration, production = await _installed(env, origin)
-    await env.db.execute(
-        "UPDATE {{tables.app_hook_bindings}} SET state = 'revoked', ended_by = 'owner_act', revoked_at = NOW() WHERE binding_id = $1",
-        registration.binding_id,
+    registration, _ = await _installed(env, origin)
+    handles = {
+        "db": env.db,
+        "registry_client": env.registry,
+        "txt_resolver": txt_resolver_for(SimpleNamespace()),
+        "public_origin": AUDIENCE,
+    }
+
+    # The owner signs exactly the subject the call gave; the server takes it.
+    subject = await _subject_of(env, origin, registration, ACTIVATE)
+    signing, signature = env.owner.sign(ACTIVATE, registration, **subject)
+    active = await activate_hook_binding(
+        **handles,
+        binding_id=str(registration.binding_id),
+        act=signing,
+        signature=signature,
     )
-    await env.db.execute(
-        "UPDATE {{tables.app_hook_bindings}} SET state = 'active', activated_at = NOW(), active_from = NOW() WHERE binding_id = $1",
-        production.binding_id,
+    assert active.state == "active"
+    assert active.activation_act_sha256 == hashlib.sha256(signing).hexdigest()
+
+    # An active binding is not activated again, and is revocable.
+    with pytest.raises(BindingSubjectRefused) as refused:
+        await _subject_of(env, origin, registration, ACTIVATE)
+    assert refused.value.code == "binding_not_live"
+    subject = await _subject_of(env, origin, registration, REVOKE)
+    signing, signature = env.owner.sign(REVOKE, registration, **subject)
+    await revoke_hook_binding(
+        **handles,
+        binding_id=str(registration.binding_id),
+        act=signing,
+        signature=signature,
     )
 
-    for binding, act in (
-        (registration, ACTIVATE),
-        (registration, REVOKE),
-        (production, ACTIVATE),
-    ):
+    # The list carries the acts' hashes, so a host can tell its own act made
+    # the change.
+    listed = {
+        b.binding_id: b
+        for b in await list_hook_bindings(db=env.db, team_id=TEAM, app_id="fixture")
+    }[registration.binding_id]
+    assert listed.state == "revoked"
+    assert listed.activation_act_sha256 == active.activation_act_sha256
+    assert listed.revocation_act_sha256 == hashlib.sha256(signing).hexdigest()
+    for act in (ACTIVATE, REVOKE):
         with pytest.raises(BindingSubjectRefused) as refused:
-            await _subject_of(env, origin, binding, act)
+            await _subject_of(env, origin, registration, act)
         assert refused.value.code == "binding_not_live"
-    # An active binding is revocable.
-    assert (await _subject_of(env, origin, production, REVOKE))["kind"] == "production"
-    with pytest.raises(NotFoundError):
-        await _subject_of(env, origin, production, REVOKE, team_id=OTHER_TEAM)
+
+
+async def test_another_teams_binding_is_not_found(env, origin):
+    registration, _ = await _installed(env, origin)
+
+    for act in (ACTIVATE, REVOKE):
+        with pytest.raises(NotFoundError):
+            await _subject_of(env, origin, registration, act, team_id=OTHER_TEAM)
 
 
 async def test_a_binding_without_an_installation_identity_gives_no_subject(env, origin):
