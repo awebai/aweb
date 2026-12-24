@@ -1,0 +1,1 @@
+- awid-service 0.5.45 takes a controller write (namespaces, teams, certificates, addresses) only in the covering form, which signs the registry origin, method, path and body. The older form is refused with 401 and the code `covering_request_required`; upgrade a client that still sends it.

@@ -10,8 +10,8 @@ from uuid import uuid4
 
 import httpx
 import pytest
-from awid.signing import canonical_json_bytes, sign_message
 from test_dashboard_privacy import privacy_app as privacy_app
+from controller_requests import rotate_team_key_at_registry
 from test_messages_http import (
     _encode_certificate,
     _make_certificate,
@@ -39,32 +39,19 @@ async def _supersede_resident_membership(fixture, receiver) -> None:
     # The federation and certificate adapters consult the same fixture DNS
     # authority through their respective public resolver injection points.
     receiver.app.state.awid_txt_resolver = fixture.controller_dns
-    payload = {
-        "operation": "rotate_team_key",
-        "domain": "recipient.test",
-        "name": fixture.target_team_name,
-        "expected_team_did_key": env.team_did,
-        "new_team_did_key": next_did,
-    }
-    timestamp = datetime.now(timezone.utc).isoformat()
     namespace_key = await env.registry.ensure_namespace(domain="recipient.test")
-    namespace = await env.registry.namespace_authority("recipient.test")
-    signature = sign_message(
-        bytes(namespace_key), canonical_json_bytes({**payload, "timestamp": timestamp})
-    )
-    # Preserve the real clock's precision: admission is a first-sight floor,
-    # and the later controller act must actually be newer than that floor.
     async with httpx.AsyncClient(
         transport=httpx.ASGITransport(app=env.registry_app),
         base_url="http://registry.test",
     ) as registry_http:
-        rotated = await registry_http.post(
-            f"/v1/namespaces/recipient.test/teams/{fixture.target_team_name}/rotate",
-            json={"expected_team_did_key": env.team_did, "new_team_did_key": next_did},
-            headers={
-                "Authorization": f"DIDKey {namespace.controller_did} {signature}",
-                "X-AWEB-Timestamp": timestamp,
-            },
+        rotated = await rotate_team_key_at_registry(
+            registry_http,
+            bytes(namespace_key),
+            origin=env.registry_app.state.awid_public_origins[0],
+            domain="recipient.test",
+            name=fixture.target_team_name,
+            expected=env.team_did,
+            new=next_did,
         )
     assert rotated.status_code == 200, rotated.text
     member_sk, _, member_did = _make_keypair()

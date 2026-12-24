@@ -2,8 +2,9 @@
 
 Namespace and team controllers retain their existing authority. Controller
 possession does not establish identity custody or permit a member to register or
-revoke certificates. This additive HTTP envelope covers every written field in
-header-authenticated namespace, team and address mutations.
+revoke certificates. This HTTP envelope covers every written field in
+header-authenticated namespace, team and address mutations, and is the only form
+in which a registry takes them.
 
 ## Covering wire
 
@@ -29,15 +30,21 @@ are refused. `method` is uppercase; `path` is the external raw path plus raw
 query, including a mount prefix and percent-encoding. The `aw` and Python
 clients address a registry by its origin and refuse a registry URL with a path,
 so they do not write to a registry served under a path prefix. Timestamp skew
-remains 300 seconds. A covering header, including an empty or malformed one, never
-falls back to a legacy signature. Controller requests cannot use the team-auth
+remains 300 seconds. Controller requests cannot use the team-auth
 v2 purpose, and team-auth refuses the AWID purpose.
+
+A request without `X-AWEB-Signed-Payload` is refused with 401 and the code
+`covering_request_required`. That is what a client of the older form meets: it
+signed only the operation's claims and the timestamp, so whoever saw a request
+could send it again with another body. Upgrade such a client; nothing is
+accepted in its place.
 
 `aud` must be a canonical origin from `AWID_PUBLIC_ORIGINS` (comma-separated), or
 an embedding's explicit `app.state.awid_public_origins`. It is never derived
-from Host or forwarded headers. A covering request fails closed with 503 when
-no origins are configured. Configure each registry's public origins before
-migrating its clients. Legacy request verification is unaffected by this setting.
+from Host or forwarded headers. A registry run as its own service, or through
+`create_app`, does not start without one, since it could take no controller
+request; the error names the setting. An embedding that mounts the routes with
+`mount_registry` and gives no origin answers these requests with 503.
 
 Parent authorization has its own `X-AWEB-Parent-Authorization`,
 `X-AWEB-Parent-Timestamp`, and `X-AWEB-Parent-Signed-Payload`. It binds the same
@@ -47,7 +54,7 @@ artifacts; they retain their existing canonical bytes and authority checks.
 
 ## Certificate records
 
-Every new certificate registration, under either HTTP envelope, requires the
+Every new certificate registration requires the
 complete team-signed certificate blob. ID, team, team key, member key, optional
 stable DID and address, alias and scope must match the verified blob. Missing or
 mismatched blobs are refused; historical blob-free records remain readable and
@@ -55,20 +62,17 @@ retain the existing explicit reissue-required response when fetching the blob.
 The certificate's optional stable DID remains controller-asserted; this change
 does not add an independent stable-identity verification claim.
 
-## Rollout and measurement
+## Measurement
 
 On the standing registry, `create_team` names `team_did_key` in its signed
 claims. `rotate_team_key` names both `expected_team_did_key` and
 `new_team_did_key`. The [team operations](awid-sot.md#teams) describe the
-initial key act and the locked rotation precondition. Released clients use
-the frozen registry and its existing claims.
+initial key act and the locked rotation precondition.
 
-Deploy the accepting AWID server and configure its origins first. Then publish
-and deploy the Python RegistryClient and aw clients that sign covering requests.
-Clients must not silently retry a covering refusal using a legacy signature.
-Old forms remain accepted until Juan chooses their cutoff from measured use.
-Their unsigned-field weaknesses are not repaired by merely deploying an accepting
-server; migration and the later cutoff complete that protection.
+The older form was accepted beside this one until its cutoff, which Juan chose
+on 24 December 2026: from 10 to 24 December the public registry had accepted no
+controller write in it. A team-key act stored earlier in the older form stays
+readable and verifiable.
 
 Each successful request increments `app.state.controller_auth_counts` once per
 signed form and operation, including a distinct parent operation where used,
@@ -82,12 +86,10 @@ event=<event> metric=<event> value=<count> operation=<operation> client=<client>
 
 | event | form | counts |
 |---|---|---|
-| `awid_legacy_controller_auth_accepted` | `legacy` | controller writes signed in the legacy form |
 | `awid_controller_auth_accepted` | `covering` | controller writes and team reads signed in the covering form |
 | `awid_path_signed_read_accepted` | `path` | team reads signed with the path signature |
 
-The covering count shows that requests still arrive, so a silent legacy line
-means no legacy sender rather than no traffic. `client` is one of three
+`client` is one of three
 families: `aw/<version>` when the User-Agent is exactly aw's
 `aw/<version> (<os>/<arch>)`, `python-httpx` for the Python client, and `other`.
 Each worker process tracks at most 16 distinct aw versions and counts any later

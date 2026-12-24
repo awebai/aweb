@@ -90,7 +90,7 @@ from awid.organisation_record import (
 from awid.ratelimit import normalize_service_token
 from awid.registry_auth import (
     RegistryRequestAuth,
-    covering_read_headers,
+    covering_request_headers,
     path_signature_headers,
 )
 from awid.registry_paths import address_segment
@@ -2401,12 +2401,15 @@ class RegistryClient:
         # The covering read binds each page's query (aweb-adsc).
         page_headers = (
             (
-                lambda page_path: covering_read_headers(
-                    canonical_server_origin(registry_url),
-                    page_path,
+                lambda page_path: covering_request_headers(
+                    signing_key,
+                    registry_url=registry_url,
+                    method="GET",
+                    path=page_path,
+                    body=b"",
                     domain=domain,
-                    name=name,
-                    signing_key=signing_key,
+                    operation="read_team",
+                    claims={"name": name},
                 )
             )
             if signing_key is not None
@@ -2662,45 +2665,6 @@ class RegistryClient:
             )
         )
 
-    def _controller_headers(
-        self,
-        signing_key: bytes,
-        *,
-        registry_url: str,
-        method: str,
-        path: str,
-        body: bytes,
-        domain: str,
-        operation: str,
-        claims: dict[str, Any] | None = None,
-        parent: bool = False,
-    ) -> dict[str, str]:
-        """The covering-v2 signature of one controller write: it covers the
-        destination registry, the method, the path and ``body``, the exact
-        bytes sent. A parent's signature authorizes a child namespace's
-        controller over the same request, in the parent headers."""
-        timestamp = _utc_timestamp()
-        payload = covering_payload(
-            aud=canonical_server_origin(registry_url),
-            method=method,
-            path=path,
-            domain=domain,
-            operation=operation,
-            body=body,
-            timestamp=timestamp,
-            claims=claims,
-        )
-        prefix = "X-AWEB-Parent-" if parent else "X-AWEB-"
-        return {
-            "X-AWEB-Parent-Authorization" if parent else "Authorization": (
-                f"DIDKey {did_key_from_signing_key(signing_key)} {sign_message(signing_key, payload)}"
-            ),
-            f"{prefix}Timestamp": timestamp,
-            f"{prefix}Signed-Payload": base64.urlsafe_b64encode(payload)
-            .rstrip(b"=")
-            .decode(),
-        }
-
     async def _controller_write(
         self,
         method: str,
@@ -2725,13 +2689,13 @@ class RegistryClient:
             "body": content,
             "domain": domain,
         }
-        headers = self._controller_headers(
+        headers = covering_request_headers(
             signing_key, operation=operation, claims=claims, **signed
         )
         if parent is not None:
             parent_key, parent_operation, parent_claims = parent
             headers.update(
-                self._controller_headers(
+                covering_request_headers(
                     parent_key,
                     operation=parent_operation,
                     claims=parent_claims,

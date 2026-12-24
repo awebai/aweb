@@ -20,8 +20,8 @@ import pytest
 from aweb.api import create_app
 from aweb.team_key_pins import AdmittedTeamKeys
 from awid.registry import CachedRegistryClient
-from awid.signing import canonical_json_bytes, sign_message
 from awid_service.testing import TXTAnswers
+from controller_requests import rotate_team_key_at_registry
 from test_dashboard_privacy import TEAM, TEAM_NAME
 from test_dashboard_privacy import privacy_app as privacy_app
 from test_messages_http import (
@@ -34,14 +34,6 @@ from test_messages_http import (
 __all__ = ["privacy_app"]
 
 
-def _controller_headers(sk, did, payload):
-    timestamp = datetime.now(timezone.utc).isoformat()
-    signature = sign_message(
-        sk, canonical_json_bytes({**payload, "timestamp": timestamp})
-    )
-    return {"Authorization": f"DIDKey {did} {signature}", "X-AWEB-Timestamp": timestamp}
-
-
 async def register_namespace_controller(env, did: str) -> None:
     """Reuse the independent namespace controller retained by the producer."""
     controller = await env.registry.ensure_namespace(domain="example.test")
@@ -52,27 +44,17 @@ async def register_namespace_controller(env, did: str) -> None:
 async def rotate_team_key(
     env, controller_sk, controller_did, expected_team_did: str, new_team_did: str
 ) -> None:
-    keys = {
-        "expected_team_did_key": expected_team_did,
-        "new_team_did_key": new_team_did,
-    }
     async with httpx.AsyncClient(
         transport=httpx.ASGITransport(app=env.registry_app),
         base_url="http://registry.test",
     ) as registry_http:
-        rotated = await registry_http.post(
-            f"/v1/namespaces/example.test/teams/{TEAM_NAME}/rotate",
-            json=keys,
-            headers=_controller_headers(
-                controller_sk,
-                controller_did,
-                {
-                    "domain": "example.test",
-                    "operation": "rotate_team_key",
-                    "name": TEAM_NAME,
-                    **keys,
-                },
-            ),
+        rotated = await rotate_team_key_at_registry(
+            registry_http,
+            controller_sk,
+            domain="example.test",
+            name=TEAM_NAME,
+            expected=expected_team_did,
+            new=new_team_did,
         )
     assert rotated.status_code == 200, rotated.text
 
