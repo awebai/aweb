@@ -37,9 +37,9 @@ const (
 	// machineEnrolmentMaxBytes bounds the enrolment read from standard input.
 	machineEnrolmentMaxBytes = 4096
 	// machineEnrolmentLife bounds the whole add, from its first call to the
-	// service: the service lets an enrolment live for 30 minutes from the
-	// machine's creation (agreed with the service, aweb-aein.4), so past it
-	// no answer can add the machine, whatever time the service names.
+	// service: an enrolment lives for 30 minutes from the machine's creation
+	// (docs/design/aweb-cli.md, aweb machine add), so past it no answer can
+	// add the machine, whatever time the service names.
 	machineEnrolmentLife = 30 * time.Minute
 )
 

@@ -35,8 +35,8 @@ const enrolmentSecret = "for_this_machine_only_one_use_0123456789abc"
 // secret on the machine, fixes the invitation's recipient at the secret's
 // single presentation, and its custody signs the machine's parent certificate
 // with nobody approving. Its signing side is heldPersonService's, which is
-// aweb's own. The wire is the one agreed with the service
-// (machine-enrolments/prepare, machine-enrolments/issue).
+// aweb's own. The wire is the enrolment service's interface
+// (docs/design/oats-machine-identity.md §3.2.1).
 type machineEnrolmentService struct {
 	held *heldPersonService
 	mu   sync.Mutex
@@ -188,7 +188,7 @@ func keptNowhere(t *testing.T) {
 // the service placed on it, and the service's signature makes it the
 // person's. The secret is presented once and kept nowhere, the machine's
 // chain reads back to that person, and the machine records the service it
-// asks for its owner's acts (aweb-aein.4; aweb-aein.5, ruling d).
+// asks for its owner's acts, so that its wake service has one to ask.
 func TestARentedMachineIsAddedWithNobodyAtItsTerminal(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Minute)
 	defer cancel()
