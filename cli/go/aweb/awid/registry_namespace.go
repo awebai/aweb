@@ -399,8 +399,8 @@ func (c *RegistryClient) RegisterAddressAt(
 	if domain == "" {
 		return nil, fmt.Errorf("domain is required")
 	}
-	if name == "" {
-		return nil, fmt.Errorf("name is required")
+	if err := RequireAddressName(name); err != nil {
+		return nil, err
 	}
 	if !strings.HasPrefix(didAW, "did:aw:") {
 		return nil, fmt.Errorf("didAW must start with did:aw:")

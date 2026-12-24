@@ -453,28 +453,34 @@ async def test_upper_case_member_alias_survives_issue_register_and_member_read()
 
 @pytest.mark.parametrize(
     "operation",
-    ["address_register", "address_update", "address_delete", "address_reassign"],
+    ["address_update", "address_delete", "address_reassign"],
 )
 @pytest.mark.parametrize(
     "name", ["Member_One", "Person.Name+tag", "A" * 256, "A B/?#%"]
 )
-def test_address_names_keep_registry_acceptance_and_stay_one_encoded_segment(
-    operation, name
-):
+def test_an_older_address_is_moved_and_deleted_by_the_name_it_has(operation, name):
     from urllib.parse import unquote
 
     fields = {"name": name}
-    if operation in ("address_register", "address_reassign"):
+    if operation == "address_reassign":
         fields.update(
             did_aw="did:aw:2Uq51iFVLnqmgbVY3vLZtMD5PR87", current_did_key=NEW_KEY
         )
     plan = controller_http_plan(request(operation, **fields))
-    if operation == "address_register":
-        assert json.loads(plan.body)["name"] == name
-    else:
-        segment = plan.path.removesuffix("/reassign").rsplit("/", 1)[-1]
-        assert unquote(segment) == name
-        assert "?" not in segment and "#" not in segment
+    segment = plan.path.removesuffix("/reassign").rsplit("/", 1)[-1]
+    assert unquote(segment) == name
+    assert "?" not in segment and "#" not in segment
+
+
+@pytest.mark.parametrize("name", ["Member_One", "person.name", "a" * 65, "-a", "a b"])
+def test_no_new_address_is_signed_for_outside_the_name_rule(name):
+    with pytest.raises(ControllerSigningError):
+        request(
+            "address_register",
+            name=name,
+            did_aw="did:aw:2Uq51iFVLnqmgbVY3vLZtMD5PR87",
+            current_did_key=NEW_KEY,
+        )
 
 
 @pytest.mark.asyncio

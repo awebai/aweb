@@ -620,6 +620,19 @@ field names so old clients do not fail parsing, but the service ignores them;
 the `PUT` path performs no metadata mutation and returns the current public
 address resolution.
 
+**The name.** A new address's name matches `[a-z0-9][a-z0-9_-]{0,63}`, for
+people and agents alike: lower case, so two names never differ only by case, and
+within the alias grammar, since the name is also its holder's alias. Any other is
+refused with 422 before a write, by register and by the atomic claim. One check
+holds the rule for the registry, the key holder and the Python signers
+(`awid.address_names.require_address_name`), and one for the Go client
+(`RequireAddressName`). An address registered before the rule keeps its name:
+it is resolved, moved and deleted by exactly that name.
+
+A team certificate's `member_address` is the address as registered,
+`<domain>/<name>` with the domain in its canonical form. Another spelling is
+refused with 422, not folded onto an address.
+
 **Address occupancy.** Each address stores `name_key`, its name's
 `address_name_key` (`awid/src/awid/address_names.py`: `name.strip().lower()`),
 computed in Python by the writer in the same INSERT. PostgreSQL's `lower()`
@@ -627,10 +640,9 @@ follows the collation provider and `btrim()` strips spaces only, so no SQL
 expression is the same key. `POST …/addresses/occupancy` takes
 `{"keys": [...]}`, 1 to 100 keys of 1 to 512 characters, and answers
 `{"occupied": [...]}`, one boolean per key in request order. A key is occupied
-when an address the list would show has a byte-equal `name_key`: several
-addresses can share a key ("Maria-Alice" and "maria-alice"), and a deleted
-address holds nothing. Names are still stored and resolved exactly as
-registered. An unknown namespace is 404 and a malformed batch is 422; a caller
+when an address the list would show has a byte-equal `name_key`. A new name is
+its own key; an address older than the name rule can share one ("Maria-Alice"
+and "maria-alice"). A deleted address holds nothing. An unknown namespace is 404 and a malformed batch is 422; a caller
 never reads either as free. Each key is one probe on
 `(namespace_id, name_key) WHERE deleted_at IS NULL`, so the cost doesn't
 depend on the namespace's size. Rate bucket `address_occupancy`, with the

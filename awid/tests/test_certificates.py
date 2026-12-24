@@ -162,6 +162,65 @@ async def _register_member_address(
 # ---------------------------------------------------------------------------
 
 
+@pytest.mark.parametrize(
+    "member_address, status",
+    [
+        ("cert.com/alice", 200),
+        ("cert.com/Alice", 422),
+        ("Cert.com/alice", 422),
+        (" cert.com/alice", 422),
+        ("cert.com/alice ", 422),
+    ],
+)
+@pytest.mark.asyncio
+async def test_a_member_address_is_taken_only_as_registered(
+    client, controller_identity, member_address, status
+):
+    ns_key, ns_did = controller_identity
+    team_key, team_did, _ = await _setup_team(
+        client, ns_key, ns_did, "cert.com", "backend"
+    )
+    member_key, member_public = generate_keypair()
+    member_did_key = did_from_public_key(member_public)
+    member_did_aw = await _register_member_address(
+        client, ns_key, ns_did, "cert.com", "alice", member_key, member_did_key
+    )
+    certificate_id = str(uuid4())
+    member = {
+        "member_did_key": member_did_key,
+        "member_did_aw": member_did_aw,
+        "member_address": member_address,
+        "alias": "alice",
+    }
+
+    resp = await client.post(
+        "/v1/namespaces/cert.com/teams/backend/certificates",
+        json={
+            "certificate": _signed_certificate_blob(
+                team_key,
+                certificate_id=certificate_id,
+                team_id="backend:cert.com",
+                team_did_key=team_did,
+                lifetime="global",
+                **member,
+            ),
+            "certificate_id": certificate_id,
+            "identity_scope": "global",
+            **member,
+        },
+        headers=_sign(
+            team_key,
+            team_did,
+            domain="cert.com",
+            operation="register_certificate",
+            team_name="backend",
+            certificate_id=certificate_id,
+        ),
+    )
+
+    assert resp.status_code == status, resp.text
+
+
 @pytest.mark.asyncio
 async def test_register_certificate(client, controller_identity):
     ns_key, ns_did = controller_identity

@@ -26,7 +26,6 @@ holder registers the address with the namespace key and reads it back.
 import base64
 import binascii
 import json
-import re
 import uuid
 from datetime import UTC, datetime
 from typing import NamedTuple
@@ -34,6 +33,7 @@ from typing import NamedTuple
 from approval_service.public import PublicReader, public_errors
 from approval_service.requester import read_team_member
 from approval_service.verify import Refused as ApprovalRefused
+from awid.address_names import require_address_name
 from awid.controller_signing import parse_controller_request
 from awid.did import stable_id_from_did_key
 from awid.id_certificate_request import (
@@ -56,15 +56,13 @@ INVITATION_LIFETIME = 7 * 24 * 3600
 VERIFIED_EMAIL = "verified_email"
 INDEPENDENT_COMPARISON = "independent_comparison"
 ISSUE_PEOPLE = "people.issue"
-# A person's name is the name of their address and their alias in every team of
-# the organisation: the alias profile, in lower case.
-_NAME = re.compile(r"[a-z0-9][a-z0-9_-]{0,63}")
 
 
 def _name(value):
-    if type(value) is not str or _NAME.fullmatch(value) is None:
-        raise Refused("name_invalid")
-    return value
+    try:
+        return require_address_name(value)
+    except ValueError as exc:
+        raise Refused("name_invalid") from exc
 
 
 def _now():

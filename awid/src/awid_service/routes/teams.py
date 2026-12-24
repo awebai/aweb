@@ -185,14 +185,15 @@ def _validate_team_name_path(name: str) -> str:
 
 
 def _parse_member_address(member_address: str) -> tuple[str, str]:
-    parts = member_address.strip().split("/", 1)
+    parts = member_address.split("/", 1)
     if len(parts) != 2:
         raise HTTPException(
             status_code=422, detail="member_address must be domain/name"
         )
-    domain = parts[0].strip().lower().rstrip(".")
-    name = parts[1].strip().lower()
-    if not domain or not name:
+    # The certificate, the delete guard and every reader compare the whole
+    # address as registered, so only that spelling is taken.
+    domain, name = parts
+    if not name or domain != domain.strip().lower().rstrip("."):
         raise HTTPException(
             status_code=422, detail="member_address must be domain/name"
         )
@@ -205,7 +206,6 @@ async def _require_member_address_owned_by_did_aw(
     member_address: str | None,
     member_did_aw: str | None,
 ) -> None:
-    member_address = (member_address or "").strip()
     if not member_address:
         return
     member_did_aw = (member_did_aw or "").strip()

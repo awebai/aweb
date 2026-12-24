@@ -322,8 +322,8 @@ func normalizeAtomicAddressClaimFields(fields AtomicAddressClaimFields) (AtomicA
 	if out.AddressName == "" {
 		return AtomicAddressClaimFields{}, fmt.Errorf("address name is required")
 	}
-	if strings.ContainsAny(out.AddressName, `/\.`) || out.AddressName == "." || out.AddressName == ".." {
-		return AtomicAddressClaimFields{}, fmt.Errorf("invalid address name %q", out.AddressName)
+	if err := RequireAddressName(out.AddressName); err != nil {
+		return AtomicAddressClaimFields{}, err
 	}
 	out.DIDAW = strings.TrimSpace(out.DIDAW)
 	if !strings.HasPrefix(out.DIDAW, "did:aw:") {

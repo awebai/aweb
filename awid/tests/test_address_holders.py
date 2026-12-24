@@ -20,6 +20,7 @@ from awid.did import did_key_from_signing_key
 from awid.registry import RegistryClient, RegistryError
 from awid_service.testing import REGISTRY_URL, running_registry
 from conftest import build_signed_headers
+from address_name_rule_migration import spell_as_before_the_name_rule
 from id_tree_support import DOMAIN, Tree, covering_headers, did_aw, did_key, seed
 
 ADDRESSES = f"/v1/namespaces/{DOMAIN}/addresses"
@@ -74,23 +75,23 @@ async def tree(clocked_client, manual_clock):
 
 @pytest.mark.asyncio
 async def test_controller_finds_a_person_the_public_reads_leave_out(tree):
-    assert (await _register(tree, "Alice", "alice")).status_code == 200
-    assert (await _register(tree, "Helper", "global_agent")).status_code == 200
+    assert (await _register(tree, "alice", "alice")).status_code == 200
+    assert (await _register(tree, "helper", "global_agent")).status_code == 200
 
     # The controller asks by any spelling and sees who holds the folded name.
-    person = await _holders(tree, "alice")
+    person = await _holders(tree, "ALICE")
     assert person.status_code == 200, person.text
     assert [(a["name"], a["did_aw"]) for a in person.json()["addresses"]] == [
-        ("Alice", did_aw("alice"))
+        ("alice", did_aw("alice"))
     ]
     agent = await _holders(tree, "HELPER")
-    assert [a["name"] for a in agent.json()["addresses"]] == ["Helper"]
+    assert [a["name"] for a in agent.json()["addresses"]] == ["helper"]
     free = await _holders(tree, "bob")
     assert free.status_code == 200 and free.json() == {"addresses": []}
 
     # Anonymous enumeration and occupancy still leave the person out.
     listed = await tree.client.get(ADDRESSES)
-    assert [a["name"] for a in listed.json()["addresses"]] == ["Helper"]
+    assert [a["name"] for a in listed.json()["addresses"]] == ["helper"]
     occupancy = await tree.client.post(
         f"{ADDRESSES}/occupancy", json={"keys": ["alice", "helper"]}
     )
@@ -98,7 +99,7 @@ async def test_controller_finds_a_person_the_public_reads_leave_out(tree):
     assert occupancy.json() == {"occupied": [False, True]}
 
     # The exact name she gave someone still resolves.
-    resolved = await tree.client.get(f"{ADDRESSES}/Alice")
+    resolved = await tree.client.get(f"{ADDRESSES}/alice")
     assert resolved.status_code == 200, resolved.text
 
 
@@ -258,7 +259,7 @@ async def test_registry_client_reads_holders_and_states_custody(registry):
 
     registered = await sdk.register_address(
         domain,
-        "Maria",
+        "maria",
         identity,
         registry.controller,
         key,
@@ -268,11 +269,11 @@ async def test_registry_client_reads_holders_and_states_custody(registry):
 
     [holder] = await sdk.address_holders(domain, "maria", registry.controller)
     assert (holder.name, holder.did_aw, holder.identity_custody) == (
-        "Maria",
+        "maria",
         identity,
         "hosted_custodial",
     )
-    assert (await sdk.resolve_address(domain, "Maria")).identity_custody == (
+    assert (await sdk.resolve_address(domain, "maria")).identity_custody == (
         "hosted_custodial"
     )
     assert await sdk.address_holders(domain, "nobody", registry.controller) == []
@@ -302,7 +303,7 @@ async def test_a_key_holder_reads_holders_through_the_typed_operation(registry):
             {
                 "operation": "address_register",
                 "domain": domain,
-                "name": "Maria",
+                "name": "maria",
                 "did_aw": identity,
                 "current_did_key": key,
                 "identity_custody": "hosted_custodial",
@@ -322,4 +323,82 @@ async def test_a_key_holder_reads_holders_through_the_typed_operation(registry):
     )
     assert [
         (a["name"], a["did_aw"], a["identity_custody"]) for a in answer["addresses"]
-    ] == [("Maria", identity, "hosted_custodial")]
+    ] == [("maria", identity, "hosted_custodial")]
+
+
+@pytest.mark.parametrize(
+    "name",
+    [
+        "Bob",
+        "a.b",
+        "a/b",
+        "a~b",
+        "_bob",
+        " bob",
+        "bob\n",
+        "bo\x00b",
+        "bo\u200bb",
+        "b\u043eb",
+        "b" * 65,
+    ],
+    ids=[
+        "upper-case",
+        "dot",
+        "slash",
+        "tilde",
+        "leading-underscore",
+        "leading-space",
+        "newline",
+        "nul",
+        "zero-width",
+        "cyrillic-o",
+        "65-characters",
+    ],
+)
+@pytest.mark.asyncio
+async def test_a_new_name_outside_the_rule_is_refused_before_the_database(tree, name):
+    refused = await _register(tree, name, "alice")
+
+    assert refused.status_code == 422, refused.text
+    assert refused.json()["detail"][0]["loc"] == ["body", "name"]
+    own = await tree.client.get(f"/v1/did/{did_aw('alice')}/addresses")
+    assert own.json()["addresses"] == []
+
+
+@pytest.mark.parametrize("name", ["b", "0-bob_1", "b" * 64])
+@pytest.mark.asyncio
+async def test_a_name_inside_the_rule_is_registered(tree, name):
+    registered = await _register(tree, name, "alice")
+
+    assert registered.status_code == 200, registered.text
+    assert registered.json()["name"] == name
+
+
+@pytest.mark.asyncio
+async def test_an_address_older_than_the_rule_is_read_moved_and_deleted_by_its_name(
+    tree, awid_db_infra
+):
+    assert (await _register(tree, "bob", "alice")).status_code == 200
+    db = awid_db_infra.get_manager("aweb")
+    await spell_as_before_the_name_rule(db, "bob", "Bob_Older")
+
+    moved = await _reassign(tree, "Bob_Older", "global_agent")
+    assert moved.status_code == 200, moved.text
+    path = f"{ADDRESSES}/Bob_Older"
+    resolved = await tree.client.get(path)
+    assert resolved.json()["did_aw"] == did_aw("global_agent")
+
+    deleted = await tree.client.delete(
+        path,
+        headers=covering_headers(
+            "root",
+            method="DELETE",
+            path=path,
+            body=b"",
+            domain=DOMAIN,
+            operation="delete_address",
+            name="Bob_Older",
+        ),
+    )
+    assert deleted.status_code == 200, deleted.text
+    assert (await tree.client.get(path)).status_code == 404
