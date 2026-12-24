@@ -142,6 +142,36 @@ describe("cross-team received local sender", () => {
 });
 
 
+// A sender for whom the server holds no row, and who signs a name of the
+// reader's own team: the projection says nothing (its team is empty), so the
+// live roster decides, as in Go (TestAStrangerUnderANameOfTheReadersTeamIsReadAgainstTheRoster).
+describe("a stranger under a name of the reader's own team", () => {
+  test.each([
+    ["no such member", 404, { detail: { code: "member_not_found" } }, "identity_mismatch"],
+    ["a member with another key", 200, { team_id: team, standing: "active", alias: "carol", did_key: rotatedKey, identity_scope: "local" }, "identity_mismatch"],
+    ["the roster cannot be read", 500, { detail: "unavailable" }, "verification_stale"],
+  ])("%s", async (_name, status, body, expected) => {
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    const reads: string[] = [];
+    vi.stubGlobal("fetch", vi.fn(async (input: unknown) => { reads.push(new URL(String(input)).pathname); return Response.json(body, { status }); }));
+    try {
+      const { registry, store } = setup();
+      const client = new APIClient("https://aweb.test", { did: initialKey, stableID: "", signingKey: new Uint8Array(32).fill(7), teamID: team, teamCertificateHeader: "certificate" });
+      const trust = new SenderTrustManager(client, registry, team, initialKey);
+      const prepared = await trust.resolveTrustMetadata("verified", "carol", undefined, initialKey, undefined, {
+        pinStore: store, fromDID: initialKey, projectedSenderDID: initialKey, verificationAddress: "carol", senderTeamID: team,
+        senderMembership: { team_id: "", state: "unknown" } });
+      const got = await trust.normalizeResolvedTrust(store, "verified", "carol", initialKey, undefined, initialKey, undefined, undefined, undefined, "carol", prepared);
+      expect(got.status).toBe(expected);
+      expect(reads).toEqual(["/v1/agents/by-alias/carol"]);
+      expect(store.pins.size).toBe(0);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+});
+
+
 test("addressless chainless global sender keeps verified trust and unknown accountability through the same registry", async () => {
   const env = setup();
   expect((await env.receive()).status).toBe("verified");
