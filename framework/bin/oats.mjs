@@ -5716,6 +5716,8 @@ Usage:
       [--work-dir <owner-work>]             attached: the owner's work tree (always a child)
       [--permanent <name>]                  a run of a declared permanent agent of this team
                                             (aweb spawn from an organization; requires --team)
+      [--owner-act <file>]                  a start a machine runs on its owner's signed act,
+                                            with nobody signed in (docs/aweb-messaging.md)
       [--for-thread <conversation_id>]      the thread the agent works for, kept in its home:
       [--thread-title <title>]              with --thread-title it opens its own thread under
       [--doing <text>] [--for-task <slug>]  that one; with --doing it opens none (--for-task:
