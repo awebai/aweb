@@ -129,7 +129,8 @@ async def test_a_persons_grant_reads_their_own_mail_only(privacy_app):
         await _signed(env, carol, "GET", "/v1/messages/" + others["message_id"])
     ).status_code == 200
 
-    # Marking a mail read sends nothing: the grant's mail.read is enough.
+    # Marking a mail read sends nothing: the grant's mail.read is enough,
+    # with no mail.send.
     ack = await grant.request("POST", f"/v1/messages/{theirs['message_id']}/ack")
     assert ack.status_code == 200, ack.text
     unread = await grant.request("GET", "/v1/messages/inbox?unread_only=true")
@@ -207,11 +208,29 @@ async def test_the_person_ends_the_grant(privacy_app):
 
 
 @pytest.mark.asyncio
-async def test_a_grant_that_only_sends_marks_nothing_read(privacy_app):
-    # Under a grant, marking read needs mail.read; every other write on mail
-    # needs mail.send (docs/mail-and-chat.md, "The same copy from a service").
+async def test_a_grant_that_only_sends_still_marks_a_mail_read(privacy_app):
+    # Marking read is admitted with mail.read or mail.send: a sending grant
+    # could always do it, and a reading grant now can
+    # (docs/mail-and-chat.md, "The same copy from a service").
     env = privacy_app
     _, grant = await _person_with_grant(env, scopes=["mail.send"])
+    mail = await _mail(env, env.actors["alice"], "dana", "for the person")
+    assert (await grant.request("GET", "/v1/messages/inbox")).status_code == 403
+    ack = await grant.request("POST", f"/v1/messages/{mail['message_id']}/ack")
+    assert ack.status_code == 200, ack.text
+    assert (
+        await env.db.fetch_value(
+            "SELECT read_at FROM {{tables.messages}} WHERE message_id=$1",
+            UUID(mail["message_id"]),
+        )
+        is not None
+    )
+
+
+@pytest.mark.asyncio
+async def test_a_grant_with_neither_mail_scope_marks_nothing_read(privacy_app):
+    env = privacy_app
+    _, grant = await _person_with_grant(env, scopes=["events.read", "contacts.read"])
     mail = await _mail(env, env.actors["alice"], "dana", "for the person")
     refused = await grant.request("POST", f"/v1/messages/{mail['message_id']}/ack")
     assert refused.status_code == 403, refused.text

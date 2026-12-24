@@ -13,6 +13,7 @@ import base64
 from datetime import datetime, timedelta, timezone
 import json
 from urllib.parse import urlencode
+from uuid import UUID
 
 import pytest
 import pytest_asyncio
@@ -228,6 +229,25 @@ async def test_a_persons_grant_opens_the_stream_at_the_cutover_too(
     monkeypatch.setenv("AWEB_MEMBER_STANDING", "true")
     async with _changes_under_grant(env, grant) as response:
         await _ready(response)
+
+
+@pytest.mark.asyncio
+async def test_a_cutover_change_does_not_end_a_grants_stream(stream_app, monkeypatch):
+    # The grant's stream has no evidence of either mode. After the switch it
+    # goes on, and it ends with the grant's own word.
+    env = stream_app
+    person = await admit_privacy_actor(env, "bob", kind=IdentityKind.HUMAN)
+    grant = await _mint(env, person, ["mail.read"])
+    async with _changes_under_grant(env, grant, quiet=_HEARTBEAT_LIMIT) as response:
+        lines = await _ready(response)
+        monkeypatch.setenv("AWEB_MEMBER_STANDING", "true")
+        await env.db.execute(
+            "UPDATE {{tables.identity_session_grants}} SET revoked_at=now() "
+            "WHERE grant_id=$1",
+            UUID(grant[0]),
+        )
+        event, _ = await _next_after_cursors(lines, _HEARTBEAT_LIMIT)
+    assert event == "grant_revoked"
 
 
 @pytest.mark.asyncio

@@ -134,7 +134,16 @@ async def mail_changes(
         if admitted.certificate.team_did_key != identity.verified_team_did_key:
             raise HTTPException(403, _REFUSED)
     expires = elapsed() + duration
-    stream = _changes(request, db, hub, identity, actor_id, by_standing, expires, after)
+    stream = _changes(
+        request,
+        db,
+        hub,
+        identity,
+        actor_id,
+        None if by_grant else by_standing,
+        expires,
+        after,
+    )
     return _MailChangeResponse(stream, expires)
 
 
@@ -157,9 +166,10 @@ async def _local_reason(request, db, identity, by_standing):
     against the applied feed (docs/mail-and-chat.md, "Passive participant mail
     changes"). Neither makes a registry read of its own for a hint.
     """
-    # A cutover change in either direction ends the stream: it does not go on
-    # under the other mode's evidence.
-    if require_member_standing() is not by_standing:
+    # A cutover change in either direction ends a certificate's stream: it does
+    # not go on under the other mode's evidence. A grant's stream has neither
+    # mode's evidence (by_standing is None) and ends with the grant alone.
+    if by_standing is not None and require_member_standing() is not by_standing:
         return "team_membership_not_current"
     try:
         return await grant_terminal_reason(request, db, identity)
@@ -207,7 +217,7 @@ async def _changes(
     hub,
     identity: TeamIdentity,
     actor_id: UUID,
-    by_standing: bool,
+    by_standing: bool | None,
     ends_at: float,
     after: str,
 ):
