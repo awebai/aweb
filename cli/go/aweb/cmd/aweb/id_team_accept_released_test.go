@@ -28,8 +28,8 @@ func statedHostedAccept(t *testing.T, r *hostedAcceptRecord) *hostedAcceptRecord
 
 // releasedAcceptReadTheRecord ends what a released client's accept says once
 // it has read the seat's record, found it the one of this accept, and gone on
-// to the team's service: a test's domain has no record in the DNS.
-const releasedAcceptReadTheRecord = "new.example has no _awid record"
+// to the team's service, whose domain it looks up.
+var releasedAcceptReadTheRecord = domainAsked("new.example")
 
 // TestAReleasedClientReadsASeatsAcceptRecord: the record this client keeps of
 // a seat's accept is one every released client reads, when the request
@@ -67,13 +67,13 @@ func TestAReleasedClientReadsASeatsAcceptRecord(t *testing.T) {
 	r = statedHostedAccept(t, r)
 
 	clients := releasedClientsHere(t)
-	accepts := func(what, says string) {
+	accepts := func(what string, says ...string) {
 		t.Helper()
 		for version, client := range clients {
 			accept := exec.Command(client, "--identity-home", home.Root, "id", "team", "accept-invitation", "--team", "cohort", "--namespace", "new.example",
 				"--name", r.meta.Alias, "--service", r.meta.APIBase, "--invitation-file", invitation, "--expected-binding-file", file, "--json")
 			accept.Env = []string{"HOME=" + t.TempDir(), "PATH=/usr/bin:/bin"}
-			if said, err := accept.CombinedOutput(); err == nil || !strings.Contains(string(said), says) {
+			if said, err := accept.CombinedOutput(); err == nil || !saysOneOf(said, says) {
 				t.Errorf("%s: the accept of aweb %s ended %v and does not say %q: %s", what, version, err, says, said)
 			}
 		}
@@ -82,14 +82,14 @@ func TestAReleasedClientReadsASeatsAcceptRecord(t *testing.T) {
 	if err := withHomeLock(home, func() error { return writeHostedAcceptRecord(home.Root, r) }); err != nil {
 		t.Fatal(err)
 	}
-	accepts("a request with the machine's statement", releasedAcceptReadTheRecord)
+	accepts("a request with the machine's statement", releasedAcceptReadTheRecord...)
 	if _, err := changeHostedAcceptRecord(home, e, issued, r, func(m *hostedAcceptMeta) error {
 		m.State, m.RefusalCode = "refused", "name_taken"
 		return nil
 	}); err != nil {
 		t.Fatal(err)
 	}
-	accepts("a request refused with only a code", releasedAcceptReadTheRecord)
+	accepts("a request refused with only a code", releasedAcceptReadTheRecord...)
 
 	// The check can fail: a record with a member the released client does
 	// not know is not read.

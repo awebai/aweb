@@ -15,6 +15,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -129,14 +130,17 @@ const (
 	domainLookedUp = "lookup _awid."
 )
 
-// dnsAnswered fails the test, by its cause, when a released client asked the
-// DNS for a test's domain and got no answer: no record is what these tests
-// read, and a failed lookup is not that.
-func dnsAnswered(t *testing.T, said []byte) {
-	t.Helper()
-	if strings.Contains(string(said), "lookup _awid.") && !strings.Contains(string(said), "has no _awid record") {
-		t.Fatalf("this test needs the DNS, which a released client asks for the domain of an ID, and the DNS did not answer: %s", strings.TrimSpace(string(said)))
-	}
+// domainAsked is what a released client says once it has gone on to look
+// domain up: that it has no record or, on a machine that reaches no DNS, that
+// the lookup failed. Our full run has no network, and either answer shows that
+// the client read what these tests are about.
+func domainAsked(domain string) []string {
+	return []string{domain + " has no _awid record", domainLookedUp + domain}
+}
+
+// saysOneOf is whether a client said one of these.
+func saysOneOf(said []byte, these []string) bool {
+	return slices.ContainsFunc(these, func(one string) bool { return strings.Contains(string(said), one) })
 }
 
 // releasedClientOpened runs the released client's `who` on the home in root
@@ -149,7 +153,6 @@ func releasedClientOpened(t *testing.T, client, root string) (bool, string) {
 	command := exec.Command(client, "who", "--identity-home", root)
 	command.Env = []string{"HOME=" + t.TempDir(), "PATH=/usr/bin:/bin"}
 	said, err := command.CombinedOutput()
-	dnsAnswered(t, said)
 	var ended *exec.ExitError
 	ran := errors.As(err, &ended) && ended.ExitCode() == 2
 	lookedUp := strings.HasSuffix(string(said), homeOpened) || strings.HasPrefix(string(said), domainLookedUp)
@@ -205,9 +208,7 @@ func releasedClientsReadTheAcceptOf(t *testing.T, directory, name string) {
 		command := exec.Command(client, "--identity-home", filepath.Join(instance, ".aweb-standing-seat"), "id", "team", "fetch-cert",
 			"--team", fetch.Team, "--namespace", fetch.Namespace, "--cert-id", fetch.CertificateID, "--expected-binding-file", kept, "--json")
 		command.Env = []string{"HOME=" + t.TempDir(), "PATH=/usr/bin:/bin"}
-		said, err := command.CombinedOutput()
-		dnsAnswered(t, said)
-		if err == nil || !strings.Contains(string(said), fetch.Namespace+" has no _awid record") {
+		if said, err := command.CombinedOutput(); err == nil || !saysOneOf(said, domainAsked(fetch.Namespace)) {
 			t.Fatalf("aweb %s did not read the record of the seat %s's accept (%v): %s", version, name, err, said)
 		}
 	}
