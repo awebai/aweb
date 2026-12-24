@@ -1,0 +1,1 @@
+- The aweb server requires aweb-naapp 0.9.0. `awid.attestation_records`, kept only for the 0.7.0 library, is deleted.
