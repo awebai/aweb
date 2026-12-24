@@ -33,6 +33,18 @@ frozen_diff() {
     git -C "$repo" diff --no-renames --ignore-submodules=none "$@"
 }
 
+# A frozen path may differ from the base only as frozen-aw-ordered-changes.txt
+# records it: at exactly that blob, or deleted.
+ordered_change() {
+    ordered="$(CDPATH= cd -P "$(dirname "$0")" && pwd)/frozen-aw-ordered-changes.txt"
+    [ -f "$ordered" ] || return 1
+    state=$(git -C "$repo" rev-parse -q --verify "$commit:$1" 2>/dev/null) || state=deleted
+    awk -v state="$state" -v path="$1" '
+        $1 == state && substr($0, length($1) + 2) == path { hit = 1 }
+        END { exit !hit }
+    ' "$ordered"
+}
+
 load_group() {
     awk -v prefix="$1=" '
         index($0, prefix) == 1 {
@@ -87,6 +99,11 @@ if [ -n "$base" ]; then
     printf '%s\n' "-- frozen aw paths changed since $base"
     frozen=$(frozen_diff --name-only "$base" "$commit") ||
         fail "cannot compare frozen aw paths with $base"
+    if [ -n "$frozen" ]; then
+        frozen=$(printf '%s\n' "$frozen" | while IFS= read -r path; do
+            ordered_change "$path" || printf '%s\n' "$path"
+        done)
+    fi
     if [ -n "$frozen" ]; then
         printf '%s\n' "$frozen"
         found=1
