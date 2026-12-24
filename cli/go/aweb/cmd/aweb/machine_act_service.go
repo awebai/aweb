@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -8,6 +9,8 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
+	"strings"
 	"time"
 
 	"github.com/awebai/aw/aweb/awid"
@@ -212,8 +215,8 @@ type machineActLoop struct {
 	// logins is the sign-ins of harnesses the machine runs for its owner:
 	// in memory, for as long as the loop runs.
 	logins *harnessLogins
-	// given are the answers of the last call's acts, which the next call
-	// gives whether or not the machine keeps them.
+	// given are the answers of the last call's acts, which the machine
+	// gives whether or not it keeps them: each until a call has carried it.
 	given []signedAnswer
 	// failed is how long the loop waited after the service last failed, and
 	// atOnce whether the last call was made without waiting.
@@ -350,11 +353,11 @@ func (l *machineActLoop) round(ctx context.Context) time.Duration {
 			record: func(directory string) error { _, err := writeActService(root, service, directory, false); return err }}
 	}
 	l.prepareKey(ctx, home)
-	out, err := l.ask(ctx, home, record.ServiceURL)
+	out, carried, left, more, err := l.ask(ctx, home, record.ServiceURL)
 	if err != nil {
 		return failed(err)
 	}
-	l.failed, l.given = 0, nil
+	l.failed, l.given = 0, left
 	l.say(wake.MachineActsStatus{Service: record.ServiceURL, Directory: record.Directory, OwnDefinition: record.Directory != "" && machineMadeDefinition(record.Directory), KeyError: l.keyError})
 	if err := l.acts.confirm(out.Confirmed); err != nil {
 		l.logf("machine acts: %v", err)
@@ -377,6 +380,11 @@ func (l *machineActLoop) round(ctx context.Context) time.Duration {
 	if l.atOnce = answered && !l.atOnce; l.atOnce {
 		return 0
 	}
+	// Answers the call's bound left out follow at once while the service
+	// confirms what it is given: one that confirms nothing sets the pace.
+	if more && slices.ContainsFunc(out.Confirmed, func(id string) bool { return carried[id] }) {
+		return 0
+	}
 	return min(max(time.Duration(out.AskAgainIn)*time.Second, machineActAskSoonest), machineActAskLatest)
 }
 
@@ -390,42 +398,81 @@ type machineActsAnswer struct {
 }
 
 // ask makes one call: a list statement under the machine's key, for this
-// service and this moment, with every answer the service has not confirmed.
-func (l *machineActLoop) ask(ctx context.Context, home standinghome.Home, service string) (machineActsAnswer, error) {
-	var out machineActsAnswer
+// service and this moment, with the answers the service has not confirmed,
+// oldest first, as many as the call's bound holds and always one. carried
+// is the request_ids of those it gave, more whether the bound left any out,
+// and left those of them the machine does not keep.
+func (l *machineActLoop) ask(ctx context.Context, home standinghome.Home, service string) (out machineActsAnswer, carried map[string]bool, left []signedAnswer, more bool, err error) {
 	self, err := loadStandingIdentity(home, l.resolver)
 	if err != nil {
-		return out, err
+		return out, nil, nil, false, err
 	}
 	nonce, err := awid.GenerateUUID4()
 	if err != nil {
-		return out, err
+		return out, nil, nil, false, err
 	}
 	statement, signature, err := awid.SignMachineActList(self.key, awid.MachineActList{
 		Machine: self.id, ServiceURL: service, MadeAt: l.now().UTC().Format("2006-01-02T15:04:05Z"), Nonce: nonce,
 	})
 	if err != nil {
-		return out, err
+		return out, nil, nil, false, err
 	}
 	answers, err := l.acts.unconfirmed()
 	if err != nil {
-		return out, err
+		return out, nil, nil, false, err
 	}
 	kept := map[string]bool{}
 	for _, answer := range answers {
 		kept[answer.Answer] = true
 	}
+	unkept := map[string]bool{}
 	for _, answer := range l.given {
 		if !kept[answer.Answer] {
-			answers = append(answers, answer)
+			answers, unkept[answer.Answer] = append(answers, answer), true
 		}
 	}
-	body, err := json.Marshal(map[string]any{"statement": statement, "signature": signature, "answers": answers})
-	if err != nil {
-		return out, err
+	// Oldest first, by what each answer itself says: when it was made, and
+	// the act it answers.
+	type said struct {
+		AnsweredAt string `json:"answered_at"`
+		RequestID  string `json:"request_id"`
 	}
-	err = postToServiceWithin(ctx, machineActCallLimit, "machine acts", service, machineActsPath, body, &out)
-	return out, err
+	order := map[string]said{}
+	for _, answer := range answers {
+		var is said
+		if err := json.Unmarshal([]byte(answer.Answer), &is); err != nil {
+			return out, nil, nil, false, fmt.Errorf("an answer the machine holds does not read: %w", err)
+		}
+		order[answer.Answer] = is
+	}
+	slices.SortStableFunc(answers, func(a, b signedAnswer) int {
+		return cmp.Or(strings.Compare(order[a.Answer].AnsweredAt, order[b.Answer].AnsweredAt), strings.Compare(order[a.Answer].RequestID, order[b.Answer].RequestID))
+	})
+	call := func(give []signedAnswer) ([]byte, error) {
+		return json.Marshal(map[string]any{"statement": statement, "signature": signature, "answers": give})
+	}
+	give := min(len(answers), awid.MachineActCallMaxAnswers)
+	body, err := call(answers[:give])
+	for err == nil && len(body) > awid.MachineActCallMaxBytes && give > 1 {
+		give--
+		body, err = call(answers[:give])
+	}
+	if err != nil {
+		return out, nil, nil, false, err
+	}
+	carried = map[string]bool{}
+	for _, answer := range answers[:give] {
+		carried[order[answer.Answer].RequestID] = true
+	}
+	for _, answer := range answers[give:] {
+		if unkept[answer.Answer] {
+			left = append(left, answer)
+		}
+	}
+	if err := postToServiceWithin(ctx, machineActCallLimit, "machine acts", service, machineActsPath, body, &out); err != nil {
+		return out, nil, nil, false, err
+	}
+	return out, carried, left, give < len(answers), nil
 }
 
 // machineActsLines is what the running service's machine act loop reports,
