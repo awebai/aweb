@@ -240,9 +240,24 @@ certificate of the admin team, read at the registry as an invitation's
 inviter is; for a new team, of the team the record gives `teams.create`, when
 it names one. Being the founder is then no authority. A changed record can
 move the admin team and who issues people: that is the record's rule wherever
-the key is kept. The holder never rotates, resets or deletes the namespace on
-a request, issues no person outside the founding and an invitation, and
-performs no act on a person's address or ID beyond their issuance.
+the key is kept. The first record is published only in the founding. The
+holder never rotates, resets or deletes the namespace on a request, issues no
+person outside the founding and an invitation, performs no act on a person's
+address or ID beyond their issuance, and acts only in its own namespace.
+
+Two acts of a namespace key are not on the list, and the client refuses each
+with the way it is done instead: ending an ID, which the holder's operator
+does on its host, and creating a permanent agent, whose ID and address the
+namespace key signs, which such an organisation cannot do yet. Nothing else
+in the client signs with the namespace key: the ID certificates of a machine
+and of the agents it runs come from the person they answer to, and a team's
+certificates from the team's key.
+
+A person the holder issues on an invitation has an ID and an address at once
+and no team membership: issuance ends before any admission is signed
+([the order](id-certificates.md#a-persons-address-at-issuance), step 4), and
+the team's key is on an admin's computer. They become a member when an admin
+invites them to a team from there.
 
 Issuing a person without an approval service is supported and yields an ID
 without evidence. The deployment file configures `organisation.human.add`, not
@@ -262,7 +277,9 @@ An organisation whose keys existed before moves in by importing them and then
 rotating each to a key created inside: the controller keys first, with a
 rotation signed by both the old key and the new one, which keeps everything
 issued before valid; team keys afterwards, once members' clients can fetch a
-new certificate.
+new certificate. This is the one case in which the holder holds team keys;
+an organisation founded through its holder keeps them on its founder's
+computer.
 
 Recovery from a lost key holder is, first, its encrypted backup. The last
 resort is publishing a new controller key in the domain's DNS record, which
