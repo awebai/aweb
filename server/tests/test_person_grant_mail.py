@@ -266,20 +266,16 @@ async def test_a_persons_grant_sends_no_draft(privacy_app):
 @pytest.mark.asyncio
 async def test_a_persons_grant_sends_no_chat(privacy_app):
     env = privacy_app
-    member = await admit_privacy_actor(env, "bob", kind=IdentityKind.AGENT)
-    grant = await _mint(env, member, ["chat.read", "chat.send"])
+    person = await admit_privacy_actor(env, "bob", kind=IdentityKind.HUMAN)
+    grant = await _mint(env, person, ["chat.read", "chat.send"])
     opening = {"to_aliases": ["alice"], "message": "hello"}
-    # An agent's grant opens a session, as before.
-    opened = await _under_grant(env, grant, "POST", "/v1/chat/sessions", opening)
+    # The person's own certificate is not a grant: it opens the session.
+    opened = await request_as(
+        env, alias="bob", method="POST", path="/v1/chat/sessions", payload=opening
+    )
     assert opened.status_code == 200, opened.text
     session = f"/v1/chat/sessions/{opened.json()['session_id']}"
 
-    # The same member as a person: the server's verified record says so.
-    await env.db.execute(
-        "UPDATE {{tables.agents}} SET agent_type = 'human',"
-        " human_verified_key = did_key WHERE agent_id = $1",
-        member.id,
-    )
     for path, message in (
         ("/v1/chat/sessions", opening),
         (f"{session}/messages", {"body": "more"}),
@@ -319,16 +315,24 @@ async def test_a_person_with_no_presented_kind_is_still_that_person(privacy_app)
 
 
 @pytest.mark.asyncio
-async def test_an_agents_grant_sends_and_drafts_as_before(privacy_app):
+async def test_an_agents_grant_sends_drafts_and_chats_as_before(privacy_app):
     env = privacy_app
     agent = await admit_privacy_actor(env, "bob", kind=IdentityKind.AGENT)
-    grant = await _mint(env, agent, ["mail.send"])
+    grant = await _mint(env, agent, ["mail.send", "chat.send"])
     unsigned = {"to_alias": "alice", "subject": "Plan", "body": "from an agent"}
     sent = await _under_grant(env, grant, "POST", "/v1/messages", unsigned)
     assert sent.status_code == 200, sent.text
     path, draft = _draft(sent.json())
     shown = await _under_grant(env, grant, "POST", path, draft)
     assert shown.status_code == 202, shown.text
+    said = await _under_grant(
+        env,
+        grant,
+        "POST",
+        "/v1/chat/sessions",
+        {"to_aliases": ["alice"], "message": "from an agent"},
+    )
+    assert said.status_code == 200, said.text
 
 
 @pytest.mark.asyncio
