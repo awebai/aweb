@@ -1716,6 +1716,28 @@ signed-in browser or app, so one reader works whether the program runs
   person, so a second device moves its mark. And one `error` line with `code`
   `session_ended` before the service closes a stream whose session ended;
   every request after it answers 401.
+- **A long thread.** The one-thread read takes `newest=N` (1 to 500, 200
+  when absent): the newest N mails of the whole thread, oldest first, with
+  `has_more: true` when older ones exist, as `aweb mail show
+  --conversation-id ID --newest N --json`. `before=MESSAGE_ID` beside it
+  reads the N mails before that one, to read on. The `thread` state is
+  worked out from the whole thread, whatever part is shown.
+- **`thread_line` is the reader's to judge, here too.** The service sets it
+  on a mail of any sender whose signed payload carries the field, as the
+  client does; it says what that sender signed, not that the line counts. A
+  reader counts a line, and only then hides the mail or takes a state or a
+  title from it, by "The reader's rule": the mail is `verified` or
+  `verified_custodial`, and its sender is the thread's agent, or the person
+  for a title. Any other mail with a line is shown as ordinary mail.
+- **The first catch-up is whole.** With no cursor the stream gives every
+  thread of the person, whole, as the client does: there is no window and no
+  mark that more exists, because nothing is left out. A reader that stores the
+  `synced` cursor with its rows reads only what is new at its next start.
+- **A served page and its version.** Where the service serves a reader's page
+  from its own origin, every answer to that page and every answer of these
+  routes carries the served build's hash in `X-AWEB-App-Build`, and so does
+  the person's `who`; a page that sees another value than its own asks for a
+  reload. The page's entry document is served `no-store`.
 - **The session is the boundary.** The stream is opened by the person's own
   signed-in session of their account and is closed when that session ends.
   No other account can open a person's stream.
