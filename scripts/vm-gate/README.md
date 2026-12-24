@@ -437,15 +437,25 @@ host keeps an eighth of its memory (at least 2 GiB), and each running QEMU
 reserves another 4 GiB beyond its guest memory. Whole-host runs, including
 the scale harness, hold the existing exclusive lock.
 
-For package or attended branch commands, `vm-gate run --target merak
---merak-slot 1 ...` selects an optional bounded slot. Configure its limits in
-the operator's `merak.slots` object. The two-slot initial profile agreed for
-the 12-CPU, 62.1 GiB Merak host is:
+Package branch runs can select a bounded slot with `vm-gate run --target merak
+--merak-slot 1 --merak-memory-class package ...`. The operator's
+`merak.memory_classes` object maps workload classes to `bounded` or
+`whole-host`, for example `{"package": "bounded", "image-journey": "whole-host"}`.
+Launchers declare their workload class, including when they call `Runtime`
+directly. A slot request needs an explicit `bounded` class. Use the exclusive
+whole-host path for jobs that build a candidate image and drive a journey.
+With no slot requested, whole-host admission works without a class. An
+explicit class is recorded in the controller summary.
+
+The operator's `merak.slots` object defines the available slots (positive
+integer keys written as strings) and their limits. For example, a three-slot
+package profile for the 12-CPU, 62.1 GiB Merak host is:
 
 ```json
 {
-  "1": {"cpus": 6, "memory_mib": 22528},
-  "2": {"cpus": 6, "memory_mib": 22528}
+  "1": {"cpus": 4, "memory_mib": 14336},
+  "2": {"cpus": 4, "memory_mib": 14336},
+  "3": {"cpus": 4, "memory_mib": 14336}
 }
 ```
 
@@ -454,7 +464,11 @@ CPU or memory capacity after counting active guests, each launcher's
 overhead and the host memory reserve. A slot stays locked until its own
 teardown, and the host holds a shared lock to exclude whole-host runs.
 An interrupted controller's recorded allocation remains until its exact
-run is reconciled. The admission record names the slot and size. The
+run is reconciled, even if its slot leaves the configured profile. Drain
+and reconcile bounded runs before switching all bound-slot launchers to
+this version. Older helpers only count reservations for slots 1 and 2, so
+upgrade them before starting any guest in a higher-numbered slot. The
+admission record names the slot and size. The
 bounded receipt also records launcher cgroup CPU time, throttling, peak
 memory and peak overlay allocation. Continue to preflight staging and
 disk space per run.

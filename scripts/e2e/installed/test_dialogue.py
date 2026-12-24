@@ -129,7 +129,51 @@ class Dialogue(unittest.TestCase):
             timeout=20,
         )
         self.assertEqual(result["stdout"], "")
-        self.assertIn("echoed", result["error"])
+        self.assertEqual(
+            result["error"], "a secret answer echoed (unlock); output discarded"
+        )
+        self.assertEqual(result["echoed"], ["unlock"])
+
+    def test_only_the_secret_rule_whose_answer_echoed_is_named(self):
+        # Two secret answers, read the same way; only the second is echoed back.
+        script = (
+            ASK.replace("$1", "Passphrase for that human key: ")
+            + f'test "$reply" = "{SECRET}" || exit 4; '
+            + ASK.replace("$1", "token: ")
+            + 'echo "got $reply"'
+        )
+        result = dialogue.terminal(
+            sh(script),
+            [
+                dialogue.Rule(
+                    "unlock",
+                    r"Passphrase for that human key: ",
+                    SECRET,
+                    secret=True,
+                ),
+                dialogue.Rule("token", r"token: ", "tok-5150-xyz", secret=True),
+            ],
+            timeout=20,
+        )
+        self.assertEqual(result["stdout"], "")
+        self.assertEqual(result["echoed"], ["token"])
+        self.assertEqual(
+            result["error"], "a secret answer echoed (token); output discarded"
+        )
+
+    def test_nothing_is_named_when_no_secret_echoed(self):
+        result = dialogue.terminal(
+            sh(ASK.replace("$1", "Passphrase for that human key: ") + "echo ok"),
+            [
+                dialogue.Rule(
+                    "unlock", r"Passphrase for that human key: ", SECRET, secret=True
+                )
+            ],
+            timeout=20,
+        )
+        self.assertEqual(
+            (result["exit"], result["error"], result["echoed"]), (0, None, [])
+        )
 
     def test_a_redacted_answer_that_echoes_is_kept_only_as_its_mark(self):
         script = ASK.replace("$1", "code: ") + 'echo "got $reply"'

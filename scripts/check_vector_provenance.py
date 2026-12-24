@@ -99,6 +99,9 @@ ROOT_CONSUMERS = {
         "dns-txt-v1.json",
         'filepath.Join("..", "..", "..", "..", "docs", "vectors", "dns-txt-v1.json")',
     ),
+    PurePosixPath("cli/go/aweb/cmd/aweb/mail_points_test.go"): _consumer(
+        "points-v1.json", '"../../../../../docs/vectors/points-v1.json"'
+    ),
     PurePosixPath(
         "packages/channel-core/test/received_sender_registry.test.ts"
     ): _consumer(
@@ -318,6 +321,23 @@ ROOT_CONSUMERS = {
     ),
     PurePosixPath("cli/go/aweb/cmd/aweb/mail_question_test.go"): _consumer(
         "thread-act-v2.json", '"../../../../../docs/vectors/thread-act-v2.json"'
+    ),
+    PurePosixPath("cli/go/aweb/awid/thread_line_test.go"): _consumer(
+        "thread-line-v1.json", '"../../../../docs/vectors/thread-line-v1.json"'
+    ),
+    PurePosixPath("server/tests/test_thread_lines.py"): _consumer(
+        "thread-line-v1.json",
+        '"docs" / "vectors" / "thread-line-v1.json"',
+    ),
+    PurePosixPath("cli/go/aweb/cmd/aweb/mail_state_evidence_test.go"): _consumer(
+        ("thread-act-v2.json", "thread-state-evidence-v1.json"),
+        '"../../../../../docs/vectors/thread-act-v2.json"',
+        '"../../../../../docs/vectors/thread-state-evidence-v1.json"',
+    ),
+    PurePosixPath("server/tests/test_thread_state_evidence.py"): _consumer(
+        ("thread-act-v2.json", "thread-state-evidence-v1.json"),
+        '_VECTORS / "thread-act-v2.json"',
+        '_VECTORS / "thread-state-evidence-v1.json"',
     ),
     PurePosixPath("server/tests/test_human_channels_participants.py"): _consumer(
         "human-channels-participants-v1.json",

@@ -122,6 +122,8 @@ type MessageEnvelope struct {
 	// ThreadAct is signed as thread_act. A custody host signs the fields it
 	// knows, so an act is never sent to one.
 	ThreadAct *ThreadAct `json:"-"`
+	// ThreadLine is signed as thread_line, under the same rule.
+	ThreadLine *ThreadLine `json:"-"`
 
 	RequireRecipientBinding       bool `json:"-"`
 	AllowStoredRouteGlobalBinding bool `json:"-"`
@@ -493,6 +495,11 @@ func CanonicalJSON(env *MessageEnvelope) string {
 	}
 	if env.ThreadAct != nil {
 		fields["thread_act"], _ = env.ThreadAct.fields()
+	}
+	if env.ThreadLine != nil {
+		if line, ok := env.ThreadLine.fields(); ok {
+			fields["thread_line"] = line
+		}
 	}
 	return canonicaljson.Object(fields)
 }

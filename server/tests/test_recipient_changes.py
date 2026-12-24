@@ -8,6 +8,7 @@ import pytest
 
 from aweb.db import TransactionInfra
 from aweb.gc import delete_dead_rows
+from aweb.messaging.conversations import create_conversation
 from aweb.messaging.mail_storage import (
     MailAttestation,
     MailRecipient,
@@ -43,12 +44,31 @@ def _rows_from_changes(node):
 async def test_replay_reads_only_changes_after_the_cursor(aweb_cloud_db, history):
     db = aweb_cloud_db.aweb_db
     key = "did:did:key:recipient"
+    async with db.transaction() as tx:
+        conversation = await create_conversation(
+            TransactionInfra(aweb_cloud_db, tx),
+            conversation_type="mail",
+            created_by_did="did:key:sender",
+            initiator={
+                "did": "did:key:sender",
+                "alias": "sender",
+                "transport_hint": "local",
+            },
+            recipients=[
+                {
+                    "did": "did:key:recipient",
+                    "alias": "recipient",
+                    "transport_hint": "local",
+                }
+            ],
+        )
     message = MailStorageInput(
         sender=MailSender(did="did:key:sender", alias="sender"),
         recipient=MailRecipient(did="did:key:recipient", alias="recipient"),
         content=PlaintextMailContent(subject="subject", body="message"),
         attestation=MailAttestation(),
         priority="normal",
+        conversation_id=conversation["conversation_id"],
     )
     # Keep maintained unread totals on the product path without updating the
     # same counter 100,000 times in one long-lived fixture transaction.

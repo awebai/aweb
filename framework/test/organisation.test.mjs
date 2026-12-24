@@ -140,12 +140,39 @@ test("packages are locked by the start that needs them, and default capabilities
   const pkg = packageRepo({ souls: { keeper: { soul: { messaging: "none" } } } }); t.after(pkg.cleanup);
   const org = organisation(t);
   const souls = repository(org.base, "souls", { souls: ["helper"], capabilities: ["notes"] });
-  org.write(`organization: acme.example\nrepositories: [${souls.ref}]\npackages: { acme.pkg: "${pkg.ref}@v1.0.0" }\ndefaults: { capabilities: [notes, acme-tool] }\nteams:\n  product: { souls: [helper, acme.pkg/keeper] }\n`);
+  org.write(`organization: acme.example\nrepositories: [${souls.ref}]\npackages: { acme.pkg: "${pkg.ref}@${pkg.commit1}" }\ndefaults: { capabilities: [notes, acme-tool] }\nteams:\n  product: { souls: [helper, acme.pkg/keeper] }\n`);
   const { meta, error } = org.spawn("helper", "--team", "product");
   assert.equal(error, undefined, JSON.stringify(error));
   assert.deepEqual(Object.keys(meta.modules).sort(), ["acme-tool", "notes"]);
   assert.equal(JSON.parse(readFileSync(join(org.dir, "oats-lock.json"), "utf8")).packages["acme.pkg"].commit, pkg.commit1);
   assert.equal(org.spawn("acme.pkg/keeper", "--team", "product").error, undefined);
+});
+
+test("a package of an organisation's directory is pinned to a commit: a tag is refused, and two fresh machines run the same content after it moves (aweb-adyx.56)", (t) => {
+  const keeper = { keeper: { soul: { messaging: "none" } } };
+  const pkg = packageRepo({ souls: keeper }); t.after(pkg.cleanup);
+  const definition = (pin) => `organization: acme.example\nrepositories: []\npackages: { acme.pkg: "${pin}" }\nteams:\n  product: { souls: [acme.pkg/keeper] }\n`;
+  const lockedCommit = (org) => JSON.parse(readFileSync(join(org.dir, "oats-lock.json"), "utf8")).packages["acme.pkg"].commit;
+
+  // A tag, or a catalog version, can move: the definition that names one is refused before anything is locked.
+  for (const pin of [`${pkg.ref}@v1.0.0`, "v1.0.0"]) {
+    const org = organisation(t, definition(pin));
+    const { error } = org.spawn("acme.pkg/keeper", "--team", "product");
+    assert.equal(error?.code, "E_ORG_INVALID", `${pin}: ${JSON.stringify(error)}`);
+    assert.match(error.message, /full commit/, pin);
+    assert.equal(existsSync(join(org.dir, "oats-lock.json")), false, pin);
+  }
+
+  // Pinned to a commit, one fresh machine before the tag moves and one after lock the same commit.
+  const pinned = definition(`${pkg.ref}@${pkg.commit1}`);
+  const before = organisation(t, pinned);
+  assert.equal(before.spawn("acme.pkg/keeper", "--team", "product").error, undefined);
+  assert.equal(lockedCommit(before), pkg.commit1);
+  const moved = pkg.release("1.0.0", keeper, { force: true });
+  assert.notEqual(moved, pkg.commit1);
+  const after = organisation(t, pinned);
+  assert.equal(after.spawn("acme.pkg/keeper", "--team", "product").error, undefined);
+  assert.equal(lockedCommit(after), pkg.commit1);
 });
 
 test("every start takes the messaging that comes with aweb, which the file neither names nor changes", (t) => {
@@ -158,7 +185,7 @@ test("every start takes the messaging that comes with aweb, which the file neith
   assert.match(error.message, /start it with aweb spawn/);
   assert.equal(existsSync(join(org.dir, "agents", "helper", "instances", "helper-1")), false);
   assert.equal(JSON.parse(readFileSync(join(org.dir, "oats-lock.json"), "utf8")).packages["oats.framework"].commit, org.pair.commit);
-  org.write(`${text}packages: { oats.framework: v1.0.0 }\n`);
+  org.write(`${text}packages: { oats.framework: "git:github.com/awebai/aweb@${"0".repeat(40)}" }\n`);
   assert.match(org.spawn("helper", "--team", "product").error.message, /oats\.framework comes with aweb/);
 });
 
@@ -934,7 +961,8 @@ test("each start records with Claude that its agent's own folder is trusted, and
 test("spawn and status say nothing that means something only to OATS", async (t) => {
   const w = await beside(t);
   const run = (...args) => { const r = spawnSync(process.execPath, [LAUNCHER, ...args], { cwd: w.dir, env: w.fx.env, encoding: "utf8" }); assert.equal(r.status, 0, r.stderr); return r.stdout; };
-  assert.equal(run("spawn", "helper", "--team", "product", "--no-launch"), "helper-1 is ready. To start it: aweb start helper-1\n");
+  // The first-run analysis, T4f: each line ends in a command to paste.
+  assert.equal(run("spawn", "helper", "--team", "product", "--no-launch"), "helper-1 is ready but not running. To start it, run:\n\n  aweb start helper-1\n");
   assert.equal(run("status"), "  helper\n      helper in souls.\n      • helper-1  idle\n");
   const said = run("spawn", "helper", "--team", "product");
   const home = join(w.dir, "agents", "helper", "instances", "helper-2");
@@ -943,7 +971,7 @@ test("spawn and status say nothing that means something only to OATS", async (t)
   // inert harness finish before the fixture takes down tmux.
   await waitUntil(() => readStartExited(home) !== null, "the spawned fixture harness to exit");
   assert.deepEqual(readStartExited(home), { startId, status: 0 });
-  assert.equal(said, `helper-2 is running. To talk to it:\n\n  tmux -S ${tmux.socket} attach -t ${tmux.session}\n\nTo leave it running, press Ctrl-b, then d.\n`);
+  assert.equal(said, `helper-2 is running. To talk to it, run:\n\n  tmux -S ${tmux.socket} attach -t ${tmux.session}\n\n(To leave it running, press Ctrl-b, then d.)\nTo message it from here, run:\n\n  aweb mail send --team product:acme.example --to helper-2 --subject Hello --body "What can you do?"\n`);
 });
 
 test("a start that loads aweb's channel, as each does, tells its person nothing of it", async (t) => {
