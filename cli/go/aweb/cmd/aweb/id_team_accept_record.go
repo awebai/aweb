@@ -9,6 +9,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 
 	"github.com/awebai/aw/aweb/awconfig"
@@ -51,7 +52,17 @@ type hostedAcceptMeta struct {
 	Certificate       string `json:"certificate"`
 	CertificateSHA256 string `json:"certificate_sha256"`
 	State             string `json:"state"`
+	// RefusalCode is the service's code, when a refusal with only a code
+	// answered the first send of this request: the record then says the
+	// seat was not admitted, with no admission the service named.
+	RefusalCode string `json:"refusal_code,omitempty"`
 }
+
+// hostedAcceptRefusalCode is the shape of a refusal's code as this machine
+// keeps it, in the accept's record and beside a handed act: the codes of a
+// service's closed admission answers, which hold no digit. It is narrower
+// than serviceCodePattern.
+var hostedAcceptRefusalCode = regexp.MustCompile(`^[a-z][a-z_]{0,63}$`)
 
 type hostedAcceptPrivate struct {
 	Request                   []byte `json:"request"`
@@ -103,8 +114,11 @@ func (r *hostedAcceptRecord) check(bindingID string) error {
 	if !seatBindingUUIDPattern.MatchString(m.InviteID) || (m.AdmissionID != "" && !seatBindingUUIDPattern.MatchString(m.AdmissionID)) || (m.CertificateID != "" && !seatBindingUUIDPattern.MatchString(m.CertificateID)) || (m.CertificateID != "" && m.AdmissionID == "") {
 		return errors.New("original result coordinates")
 	}
-	if m.State == "refused" && m.AdmissionID == "" {
+	if m.State == "refused" && m.AdmissionID == "" && m.RefusalCode == "" {
 		return errors.New("refused original slot")
+	}
+	if m.RefusalCode != "" && (m.State != "refused" || m.AdmissionID != "" || !hostedAcceptRefusalCode.MatchString(m.RefusalCode)) {
+		return errors.New("refused original request")
 	}
 	if (m.Certificate == "") != (m.CertificateSHA256 == "") || (m.Certificate != "" && (m.AdmissionID == "" || m.CertificateID == "")) {
 		return errors.New("original result artifact")
@@ -254,7 +268,11 @@ func readHostedAcceptRecordFile(root, bindingID string) (*hostedAcceptRecord, er
 	if err != nil {
 		return nil, seatBindingMismatch("the hosted admission record is malformed; it is kept unchanged")
 	}
-	if err := closedMembers(object, "the hosted admission record", strings.Fields(hostedAcceptRecordMembers)...); err != nil {
+	recordMembers := strings.Fields(hostedAcceptRecordMembers)
+	if _, refused := object["refusal_code"]; refused {
+		recordMembers = append(recordMembers, "refusal_code")
+	}
+	if err := closedMembers(object, "the hosted admission record", recordMembers...); err != nil {
 		return nil, seatBindingMismatch("the hosted admission record has noncanonical members; keep its original bytes and check the retained attempt")
 	}
 	dec := json.NewDecoder(bytes.NewReader(raw))
