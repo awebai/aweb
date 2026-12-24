@@ -10,3 +10,10 @@
   team's server record is read from the machine's home (`team_reader_home`).
   A spawn without it is unchanged. See
   [the start's steps](../aweb-messaging.md).
+- **`owner_act_file`** (`aweb.messaging`, host-only). Set by such a start,
+  never by a soul or a repository. For a hosted team, whose key stays with
+  the service, the start gives the act's file to `team invite-agent` and to
+  the seat's `id team accept-invitation`: the seat accepts the invitation
+  the service gave with the act, with the machine's signed statement, and
+  nobody signed in mints one. A start without it runs the same calls as
+  before.

@@ -169,10 +169,38 @@ answer. That user already holds the machine's key, so it gains nothing. The star
 from the machine's home (`team_reader_home`), since no person is there to
 read it. A `spawn` without `--owner-act` is as it was.
 
-Proved end to end for a team whose key holder admits the seat. For a team
-whose key a service holds, the seat's invitation is still minted by the
-person signed in, so such a start with nobody signed in fails at the
-framework with its refusal.
+For a team whose key a service holds, the service gives an `invitation`
+with the act, for a seat that does not exist yet. The start does not mint
+one. The machine writes that invitation for the seat (`aweb team
+invite-agent --owner-act FILE`, the act proved again, the team the act's,
+the service the invitation's own), and when the seat accepts it (`aweb id
+team accept-invitation --owner-act FILE`) the machine states, once, which
+seat it is for:
+
+```
+"aweb.machine-act-seat/1\n" + canonical JSON of
+{"v":1,"machine":…,"request_id":…,"token_sha256":…,"subject_did_key":…,"made_at":…}
+```
+
+signed with the machine's key, sent as `machine_statement` and
+`machine_signature` beside the token in the seat's accept. `token_sha256` is
+the lowercase hex SHA-256 of the invitation as the service gave it,
+`subject_did_key` the seat's key, `made_at` the time of the first accept.
+The machine signs it only for the act it is running, that act's invitation
+and that act's name. The seat is the local identity every start makes; the
+accept is otherwise the one a person-minted invitation takes, with the
+act's name as the seat's alias. Before accepting, the client holds the
+service's description of the invitation to the team, the service, this
+machine as its creator, the owner, the act and its name. A later run of the
+same accept sends the same bytes, and the service answers it as the first.
+
+The service's refusals of such an accept, as the start reports them:
+`statement_stale` (the statement was too old when it arrived: check the
+machine's clock), `not_the_bound_machine`, `invitation_expired`,
+`name_taken`, `seat_key_already_a_member` (the seat's key already holds an
+invitation in the team: start the agent under a new name),
+`commitment_mismatch`, `human_condition_mismatch`. In each
+the owner starts the agent again; nothing on the machine is retried.
 
 ### `agent.stop`
 
@@ -195,7 +223,7 @@ canonical JSON before sealing:
 ```json
 {
   "agents": [{"name": "dev-1", "soul": "developer", "harness": "codex", "team_id": "main:example.com", "running": true}],
-  "souls": [{"soul": "developer", "harnesses": ["codex"], "team_ids": ["main:example.com"]}]
+  "souls": [{"soul": "developer", "harnesses": ["codex", "claude"], "team_ids": ["main:example.com"]}]
 }
 ```
 
@@ -204,8 +232,21 @@ canonical JSON before sealing:
   applies. An empty array means none.
 - `souls` are the souls the framework offers there. `team_ids`, sorted, is
   the teams that offer the soul; a soul no team offers is not listed.
-  `harnesses` is the harness the soul declares, when the framework on the
-  machine knows it. The list is advice: `agent.start` checks again.
+  `harnesses` is every harness an `agent.start` of the soul would take on
+  this machine: the soul's own first, then the framework's others in the
+  framework's order (the list follows the framework's, and grows when it
+  does). The framework decides each: the machine asks it for its preview of
+  the spawn a start would make (`spawn SOUL --harness HARNESS --preview`),
+  which makes nothing, and lists the harness only when the preview takes
+  it. So a harness is left out when the command the framework would run for
+  it is not there, by the machine's launch configurations where they name
+  one, and when the soul names a launch configuration of another harness.
+  Only the framework's refusal of the launch leaves a harness out: a
+  preview that does not answer, or fails for another reason, makes the
+  whole describe `failed`/`status_unavailable`, never a shorter list.
+  Whether a harness is signed in is `harness.login.status`'s to say, not
+  this list's. A soul whose own harness the framework does not know is
+  listed with none. The list is advice: `agent.start` checks again.
 - A machine with no directory answers `{"agents": [], "souls": [], "reason":
   "no_organization_directory"}`. `reason` is present only then.
 - A status that cannot be read is `failed`/`status_unavailable`, never an

@@ -32,6 +32,25 @@ import (
 // (internal/testhome), and each start is expected to stop at the session.
 const machineActTmuxEnv = "AWEB_MACHINE_ACT_TMUX"
 
+// standInHarness is the harness the framework starts in a real tmux: what it
+// shows is what the framework's own stand-in shows
+// (framework/test/launch-prompt-integration.test.mjs), the confirmation of
+// the channel it was started with and, after the Enter the framework sends,
+// a session. A harness that shows nothing is one the framework reports as
+// not ready.
+const standInHarness = `const at = process.argv.indexOf('--dangerously-load-development-channels');
+const cols = process.stdout.columns || 80;
+const wrap = p => { const rows = []; let row = ''; for (const w of p.split(' ')) { if (row && row.length + 1 + w.length > cols - 2) { rows.push('  ' + row); row = w; } else row += (row ? ' ' : '') + w; } rows.push('  ' + row); return rows; };
+const session = () => process.stdout.write('\x1b[2J\x1b[HSYNTHETIC session ready\n> ');
+if (at < 0) session();
+else process.stdout.write(['─'.repeat(cols), ...['WARNING: Loading development channels',
+  '--dangerously-load-development-channels is for local channel development only. Do not use this option to run channels you have downloaded off the internet.',
+  'Please use --channels to run a list of approved channels.', 'Channels: ' + process.argv[at + 1],
+  '❯ 1. I am using this for local development', '  2. Exit', 'Enter to confirm · Esc to cancel'].flatMap(p => [...wrap(p), ''])].join('\n'));
+process.stdin.setRawMode(true); process.stdin.resume();
+process.stdin.on('data', d => { if (d.includes(13)) session(); });
+`
+
 // TestAnOwnersActsRunTheRealFramework: the acts of a machine's owner, through
 // the repository's own framework in a real organisation, on a machine really
 // added, with the team's key holder answering the seat's admission. What the
@@ -46,7 +65,16 @@ func TestAnOwnersActsRunTheRealFramework(t *testing.T) {
 	}
 	pair := fixtureFrameworkPair(t)
 	devPairCatalog(t, filepath.Join(pair, "framework"), source)
-	world := scheduledOrganisation(t, ctx, source, filepath.Join(pair, "framework"))
+	// The team's server is reached through a stand-in for the service that
+	// holds a team's key, which answers a seat's admission and nothing else.
+	service := newHostedSeatService(t)
+	useFramework(t, newOrgClient(t).framework)
+	founded := newFoundedWorld(t, ctx, "AW_COMMAND_SERVER_PUBLIC_ORIGIN="+service.origin)
+	if founded.stack.ServerURL != service.base {
+		t.Fatalf("the stack's server is at %s, not at the stand-in service %s", founded.stack.ServerURL, service.base)
+	}
+	service.inFrontOf(founded.stack.ServerListenerURL)
+	world := scheduleIn(t, ctx, founded, source, filepath.Join(pair, "framework"))
 	w := world.w
 	resolver := w.stack.TXTResolver()
 	previousTeam, previousIdentity := teamServiceResolver, identityPinResolver
@@ -77,7 +105,11 @@ func TestAnOwnersActsRunTheRealFramework(t *testing.T) {
 
 	// The soul's harness, a stand-in that stays up.
 	harness := canonicalDir(t)
-	writeFileMode(t, filepath.Join(harness, "claude"), "#!/bin/sh\nexec sleep 300\n", 0o755)
+	node, err := exec.LookPath("node")
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeFileMode(t, filepath.Join(harness, "claude"), "#!"+node+"\n"+standInHarness, 0o755)
 	path := harness + ":" + os.Getenv("PATH")
 	tmux := os.Getenv(machineActTmuxEnv)
 	if tmux != "" {
@@ -210,6 +242,38 @@ func TestAnOwnersActsRunTheRealFramework(t *testing.T) {
 		return running
 	}
 
+	// A team whose key a service holds: the service gives an invitation with
+	// the start, and admits the seat the machine states it is for, with the
+	// team's key, as that service does.
+	founderTeam := founderTeamController(w.home, resolver)
+	service.holds(a.team(), added.ID, self.record.DID, selection.ID, func(ctx context.Context, seatKey, name string) (*awid.TeamCertificate, error) {
+		controller, _, done, err := founderTeam(ctx, w.domain, "product")
+		if err != nil {
+			return nil, err
+		}
+		defer done()
+		return teamMembershipIssuer{TeamID: a.team(), Key: controller.key, Registry: controller.registry, RegistryURL: controller.pin}.issue(ctx,
+			awid.TeamCertificateFields{MemberDIDKey: seatKey, Alias: name, IdentityScope: awid.IdentityModeLocal})
+	})
+	hostedStart := func(name string) signedMachineAct {
+		t.Helper()
+		act := a.act("agent.start", map[string]any{"team_id": a.team(), "soul": "reviewer", "harness": "claude", "name": name}, nil)
+		signed := a.signed(ownerKey, act)
+		signed.Invitation = service.invite(act["request_id"].(string), name)
+		return signed
+	}
+	// admittedSeat is that the service admitted name's seat, once, and its
+	// home holds the team's certificate.
+	admittedSeat := func(name string) {
+		t.Helper()
+		if seats := service.seats(); !reflect.DeepEqual(seats, []string{name}) {
+			t.Fatalf("the service admitted %v, want %s once", seats, name)
+		}
+		if _, err := os.Stat(filepath.Join(w.directory, "agents", "reviewer", "instances", name, ".aweb-standing-seat", "team-certs", "product__"+w.domain+".pem")); err != nil {
+			t.Fatalf("the seat the service admitted holds no certificate of its team: %v", err)
+		}
+	}
+
 	// What the framework itself refuses before it makes anything.
 	is("a soul the organisation does not offer", start("rev-1", "nobody", "claude"), awid.MachineActRefused, awid.MachineActSoulUnknown)
 	is("a harness the framework does not know", start("rev-1", "reviewer", "nosuch"), awid.MachineActRefused, awid.MachineActHarnessUnsupported)
@@ -236,6 +300,29 @@ func TestAnOwnersActsRunTheRealFramework(t *testing.T) {
 		// With an act its machine is running, handed over as a start hands
 		// it, the person is the act's owner: the seat is made and admitted
 		// by the team's key holder, to the session.
+		// An act that came with an invitation is a start in a team whose key
+		// a service holds: the framework has the client write that
+		// invitation for the seat, naming the act's team. One for another
+		// service than the team's is refused as that, and the spawn leaves
+		// no home behind for the name.
+		elsewhereInvited := a.signed(ownerKey, a.act("agent.start", map[string]any{"team_id": a.team(), "soul": "reviewer", "harness": "claude", "name": "rev-9"}, nil))
+		elsewhereInvited.Invitation = hostedAcceptToken(t)
+		invited, err := awid.ReadMachineAct([]byte(awid.MachineActPrefix + elsewhereInvited.Act))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, fresh, err := a.acts.see(invited); err != nil || !fresh {
+			t.Fatalf("see the act: %v %v", fresh, err)
+		}
+		invitedFile, err := a.acts.hand(invited, elsewhereInvited)
+		if err != nil {
+			t.Fatal(err)
+		}
+		out, _, exit, err = captureFramework(ctx, framework, w.directory, nil, "spawn", "reviewer", "--name", "rev-9", "--harness", "claude", "--team", "product", "--no-launch", "--owner-act", invitedFile, "--json")
+		if err != nil || exit == 0 || !strings.Contains(string(out), `"E_REQUIRED_HOOK_FAILED"`) || !strings.Contains(string(out), codeOwnerActNoInvitation+": ") ||
+			!strings.Contains(string(out), "came with no invitation to "+a.team()+" at ") || len(agents()) != 0 {
+			t.Fatalf("a spawn whose act's invitation is for another service: %d %v %s, leaving %v", exit, err, out, agents())
+		}
 		signed := a.signed(ownerKey, a.act("agent.start", map[string]any{"team_id": a.team(), "soul": "reviewer", "harness": "claude", "name": "rev-2"}, nil))
 		running, err := awid.ReadMachineAct([]byte(awid.MachineActPrefix + signed.Act))
 		if err != nil {
@@ -297,18 +384,37 @@ func TestAnOwnersActsRunTheRealFramework(t *testing.T) {
 			}
 			return files
 		}
+		// This machine's own launch configurations decide what a start runs:
+		// codex's default names a command that is not there, and
+		// antigravity's names one that is, whatever is on the PATH.
+		configs := filepath.Join(os.Getenv("OATS_HOME_DIR"), "config")
+		if err := os.MkdirAll(configs, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		writeFileMode(t, filepath.Join(configs, "launch-configs.yaml"), "launch-configs:\n"+
+			"  codex-gone: { harness: codex, executable: "+filepath.Join(harness, "no-such-codex")+", default: true }\n"+
+			"  agy-wrapped: { harness: antigravity, executable: "+filepath.Join(harness, "claude")+", default: true }\n", 0o600)
 		before := homes()
 		answer, described := a.describes(ctx)
 		is("a describe", answer, awid.MachineActAnswered, "")
-		agents := []any{map[string]any{"name": "rev-2", "soul": "reviewer", "harness": "claude", "team_id": a.team(), "running": false}}
-		if !reflect.DeepEqual(described["agents"], agents) {
-			t.Fatalf("described the agents %v, want %v", described["agents"], agents)
+		held := []any{map[string]any{"name": "rev-2", "soul": "reviewer", "harness": "claude", "team_id": a.team(), "running": false}}
+		if !reflect.DeepEqual(described["agents"], held) {
+			t.Fatalf("described the agents %v, want %v", described["agents"], held)
 		}
 		// The organisation's own soul, in the team that offers it, among the
 		// souls the framework's packages bring.
 		offered := false
 		for _, soul := range described["souls"].([]any) {
-			offered = offered || reflect.DeepEqual(soul, map[string]any{"soul": "reviewer", "harnesses": []any{"claude"}, "team_ids": []any{a.team()}})
+			// The framework's own harnesses, the soul's first, that a start
+			// would run here: claude's stand-in, pi where this computer has
+			// it, and antigravity by its configuration; not codex, whose
+			// configured command is missing wherever a codex may be.
+			want := []any{"claude"}
+			if _, err := exec.LookPath("pi"); err == nil {
+				want = append(want, "pi")
+			}
+			want = append(want, "antigravity")
+			offered = offered || reflect.DeepEqual(soul, map[string]any{"soul": "reviewer", "harnesses": want, "team_ids": []any{a.team()}})
 		}
 		if !offered {
 			t.Fatalf("described the souls %v, without reviewer in %s", described["souls"], a.team())
@@ -320,6 +426,31 @@ func TestAnOwnersActsRunTheRealFramework(t *testing.T) {
 				}
 			}
 			t.Fatalf("a describe changed the homes: %d files before, %d after", len(before), len(after))
+		}
+
+		// The whole start in a team whose key a service holds, to the
+		// session: the framework's spawn on the handed act has the client
+		// write the act's invitation and accept it with the machine's
+		// statement, the service admits the seat, and the home is a member's.
+		invitedStart := hostedStart("rev-3")
+		hostedAct, err := awid.ReadMachineAct([]byte(awid.MachineActPrefix + invitedStart.Act))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, fresh, err := a.acts.see(hostedAct); err != nil || !fresh {
+			t.Fatalf("see the act: %v %v", fresh, err)
+		}
+		hostedFile, err := a.acts.hand(hostedAct, invitedStart)
+		if err != nil {
+			t.Fatal(err)
+		}
+		out, errOut, exit, err = captureFramework(ctx, framework, w.directory, nil, "spawn", "reviewer", "--name", "rev-3", "--harness", "claude", "--team", "product", "--no-launch", "--owner-act", hostedFile, "--json")
+		if err != nil || exit != 0 {
+			t.Fatalf("a spawn in a team whose key a service holds: %d %v %s %s", exit, err, out, errOut)
+		}
+		admittedSeat("rev-3")
+		if running, there := agents()["rev-3"]; !there || running {
+			t.Fatalf("the stopped agent the service admitted: %v", agents())
 		}
 		return
 	}
@@ -344,4 +475,17 @@ func TestAnOwnersActsRunTheRealFramework(t *testing.T) {
 		t.Fatalf("after a second start the framework lists %v", agents())
 	}
 	is("a last stop", stopAgent("rev-1"), awid.MachineActStopped, "")
+
+	// The whole start in a team whose key a service holds: the machine runs
+	// its owner's act, the service admits the seat the machine states, and
+	// the machine answers started.
+	invitedStart := hostedStart("rev-3")
+	began = time.Now()
+	is("a start in a team whose key a service holds", a.asks(ctx, invitedStart), awid.MachineActStarted, "")
+	t.Logf("agent.start in a team whose key a service holds answered started after %s", time.Since(began).Round(time.Millisecond))
+	admittedSeat("rev-3")
+	if running, there := agents()["rev-3"]; !there || !running {
+		t.Fatalf("after a start in a team whose key a service holds the framework lists %v", agents())
+	}
+	is("a stop of the agent the service admitted", stopAgent("rev-3"), awid.MachineActStopped, "")
 }
