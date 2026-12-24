@@ -1,1 +1,0 @@
-- `aweb team invite` refused by the hosted service with a sentence and a page, such as `needs_business` on Free's fourth person (HTTP 402), now prints the service's sentence and the page instead of only "the service refused the invitation (HTTP 402)" (aweb-aehl).

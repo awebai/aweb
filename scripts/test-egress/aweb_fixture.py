@@ -37,7 +37,12 @@ import httpx
 import dns.asyncresolver
 from aweb.config import enforce_team_key_pins, require_registered_certificates
 from aweb.testing import running_server
-from aweb_naapp_testing.network import Certificates, DnsServer, make_certificates
+from aweb_naapp_testing.network import (
+    Certificates,
+    DnsServer,
+    local_address,
+    make_certificates,
+)
 from awid import registry as awid_registry
 from awid.ratelimit import MemoryFixedWindowRateLimiter
 from awid_service.testing import REGISTRY_URL, SERVICE_TOKEN, running_registry
@@ -435,7 +440,7 @@ async def main(stop: asyncio.Event) -> None:
                 )
                 if not certificates.ca_file.exists():
                     certificates = make_certificates(
-                        directory, ["localhost", TEAM_REGISTRY_HOST], []
+                        directory, ["localhost", TEAM_REGISTRY_HOST], [local_address()]
                     )
             else:
                 directory = Path(
@@ -444,7 +449,7 @@ async def main(stop: asyncio.Event) -> None:
                     )
                 )
                 certificates = make_certificates(
-                    directory, ["localhost", TEAM_REGISTRY_HOST], []
+                    directory, ["localhost", TEAM_REGISTRY_HOST], [local_address()]
                 )
         registry_sock, registry_url = bind_loopback_listener()
         resources.callback(registry_sock.close)

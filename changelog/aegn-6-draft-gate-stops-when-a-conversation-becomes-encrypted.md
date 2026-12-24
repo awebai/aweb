@@ -1,1 +1,0 @@
-- `aweb mail draft --stdin` keeps its plaintext reading for each conversation and message ID, not message ID alone. When the server refuses a draft (409), for instance because an encrypted mail arrived after the first draft, it reads the conversation again and stops that mail's drafts, saying why once.

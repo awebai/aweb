@@ -11,7 +11,7 @@ package main
 //     not the per-machine plugin directory, and reserved names are aweb's own
 //     root commands (reservedRootCommandNames);
 //   - a signed tool is signed by the home's resident (standinghome
-//     LoadSignedService: key, certificate, selected team, did:aw), not aw's
+//     LoadSignedMember: key, certificate, selected team, did:aw), not aw's
 //     selected identity; a grant seat is refused as every resident command
 //     refuses one, since the seat's custody service does not exist yet;
 //   - executable plugins are not carried (aweb-cli.md section 2.4), nor is
@@ -40,9 +40,21 @@ import (
 	"github.com/spf13/cobra"
 )
 
-// maxResponseBytes bounds a manifest tool's HTTP response body, as aw's does
+// maxResponseBytes bounds the HTTP response of the services the identity
+// exchanges call (enrolment, invitations, human links), as aw's does
 // (cli/go/cmd/aw/plugin.go:949).
 var maxResponseBytes int64 = 10 << 20
+
+// A tool call's request body, from --body-file or stdin, and a tool's HTTP
+// response are each bounded at 64 MiB, so that an agent can post and read
+// what a person can through the app: a reply with a photo is about 11.7 MiB
+// as base64, an article about 43.7 MiB. The bound is the client's, not the
+// manifest's; a larger single body waits for the large-file contract
+// (aweb-aeke). Mail reply keeps maxBodyFileBytes.
+const (
+	maxToolRequestBytes  int64 = 64 << 20
+	maxToolResponseBytes int64 = 64 << 20
+)
 
 type installedManifestToolResult struct {
 	Status int
@@ -393,7 +405,25 @@ func executeInstalledApp(home standinghome.Home, team string, reserved map[strin
 		}
 		return result, true, nil
 	}
-	signed, err := standinghome.LoadSignedService(home, team)
+	if spec.Auth == "identity" {
+		// An identity tool carries the home's identity and nothing else: no
+		// team certificate, grant, ID chain or standing (aweb-aeiz item 4).
+		identity, err := standinghome.LoadSignedIdentity(home)
+		if err != nil {
+			return nil, true, err
+		}
+		if err := signIdentityRequestHeaders(headers, spec.Method, parsedURL, identity, spec.Body, time.Now().UTC().Format(time.RFC3339)); err != nil {
+			return nil, true, err
+		}
+		result, err := executeUnsignedManifestRequest(spec.Method, parsedURL, spec.Body, headers)
+		if err != nil {
+			return nil, true, err
+		}
+		return result, true, nil
+	}
+	// A team with no coordination server signs app calls too: its
+	// membership is read without a service (LoadSignedMember).
+	signed, err := standinghome.LoadSignedMember(home, team)
 	if err != nil {
 		return nil, true, err
 	}
@@ -449,6 +479,33 @@ func signResidentRequestHeaders(headers http.Header, method string, parsedURL *u
 	return nil
 }
 
+// signIdentityRequestHeaders signs an identity tool's request with the
+// identity-only team-auth v2 envelope (team-auth-envelope-v2.md,
+// Identity-only requests), as the aweb client signs a request it makes with
+// no team certificate (awid Client.signRequest): the did_aw claim in place of
+// team_id, the identity's did:aw or "" for a local identity, and
+// X-AWEB-DID-AW only for a did:aw. No other credential is attached.
+func signIdentityRequestHeaders(headers http.Header, method string, parsedURL *url.URL, signed standinghome.SignedIdentity, bodyBytes []byte, timestamp string) error {
+	if len(signed.SigningKey) != ed25519.PrivateKeySize || signed.Identity == nil {
+		return fmt.Errorf("the resident's signing identity is required")
+	}
+	didAW := strings.TrimSpace(signed.Identity.StableID)
+	didKey, signature, canonical, err := awid.SignRequestCredential(signed.SigningKey, method, parsedURL, "did_aw", didAW, timestamp, bodyBytes, nil)
+	if err != nil {
+		return err
+	}
+	headers.Set("Authorization", fmt.Sprintf("DIDKey %s %s", didKey, signature))
+	headers.Set("X-AWEB-Timestamp", timestamp)
+	headers.Set("X-AWEB-Signed-Payload", base64.RawURLEncoding.EncodeToString([]byte(canonical)))
+	if didAW != "" {
+		headers.Set("X-AWEB-DID-AW", didAW)
+	}
+	if len(bodyBytes) > 0 && strings.TrimSpace(headers.Get("Content-Type")) == "" {
+		headers.Set("Content-Type", "application/json")
+	}
+	return nil
+}
+
 // executeUnsignedManifestRequest is aw's (plugin.go:1467-1496): a request
 // never replayed to a redirect target, with its response bounded.
 func executeUnsignedManifestRequest(method string, parsedURL *url.URL, bodyBytes []byte, headers http.Header) (*installedManifestToolResult, error) {
@@ -475,7 +532,7 @@ func executeUnsignedManifestRequest(method string, parsedURL *url.URL, bodyBytes
 	if err := awid.TraceHTTPResponse(resp); err != nil {
 		return nil, err
 	}
-	responseBody, err := readAllBounded(resp.Body, maxResponseBytes)
+	responseBody, err := readAllBounded(resp.Body, maxToolResponseBytes)
 	if err != nil {
 		return nil, fmt.Errorf("read manifest tool response: %w", err)
 	}
@@ -535,9 +592,9 @@ func readManifestBodyFile(path string) ([]byte, error) {
 		return nil, usage("--body-file requires a path or -")
 	}
 	if path == "-" {
-		return readAllBounded(os.Stdin, maxBodyFileBytes)
+		return readAllBounded(os.Stdin, maxToolRequestBytes)
 	}
-	return readFileBounded(path, maxBodyFileBytes)
+	return readFileBounded(path, maxToolRequestBytes)
 }
 
 func addManifestArgValue(out map[string]any, name, value string) {

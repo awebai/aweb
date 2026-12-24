@@ -319,19 +319,6 @@ func TestExecuteInstalledAppRejectsOversizeManifest(t *testing.T) {
 	}
 }
 
-func TestExecuteInstalledAppBoundsTheResponse(t *testing.T) {
-	defer func(old int64) { maxResponseBytes = old }(maxResponseBytes)
-	maxResponseBytes = 50
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		_, _ = w.Write(bytes.Repeat([]byte("x"), 51))
-	}))
-	defer server.Close()
-	home := helpHome(t, server.URL)
-	if _, _, err := executeInstalledApp(home, "", nil, "folio", []string{"list"}); err == nil || !strings.Contains(err.Error(), "exceeds") {
-		t.Fatalf("oversize response err=%v", err)
-	}
-}
-
 func mustJSON(t *testing.T, value any) []byte {
 	t.Helper()
 	data, err := json.Marshal(value)

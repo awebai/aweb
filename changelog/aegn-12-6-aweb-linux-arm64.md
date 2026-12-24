@@ -1,1 +1,0 @@
-- `aweb` releases include Linux on arm64, and the installer picks that release on an arm64 Linux machine. While no release key is pinned, a tagged release is published with `checksums.txt` as the installer's check, as `aweb` 0.1.0 was; once a key is pinned, the release waits for its signature and the installer requires it (aweb-aegn.12.6).
