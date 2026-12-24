@@ -1,5 +1,0 @@
-- `aweb` carries the owner's and holders' commands for an installed app's human roles (`owner_acts` in its manifest), and for its hook bindings (aweb-adyx.11.4):
-  - `aweb app role designate|revoke <app>` and `aweb app credential replace <app>` sign the act with the team's controller key, as the team owner, and deliver it to the app's `/.well-known/aweb-owner-act`. Designate signs only after both clients show the same fingerprint of the holder's export.
-  - `aweb app credential register <app>` registers a holder's passkey at the app's human origin, in a browser `aweb` opens, and exports it for the owner. `aweb app human <app> [<action>]` runs an action the app declares for its role holders in a passkey session.
-  - `aweb hooks bindings <app-id>` lists an installed app's hook bindings in the selected team; `aweb hooks activate|revoke <app-id> <binding-id>` activates or revokes one as the team owner.
-  - A holder whose ID is registered at another registry than the team's is refused as a known limit.
