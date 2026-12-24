@@ -9,7 +9,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/awebai/aw/awconfig"
+	"github.com/awebai/aw/aweb/awconfig"
 	"github.com/awebai/aw/aweb/awid"
 	"github.com/awebai/aw/aweb/internal/registrysel"
 )
