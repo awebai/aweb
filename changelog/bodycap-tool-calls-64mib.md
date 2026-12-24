@@ -1,0 +1,1 @@
+- `aweb` accepts an installed app tool call's request body up to 64 MiB, from `--body-file` or stdin, and a tool's response up to 64 MiB, so that an agent can post what a person posts through the app, such as an article or a reply with photos. `aweb mail reply --body-file` keeps its 10 MiB bound.
