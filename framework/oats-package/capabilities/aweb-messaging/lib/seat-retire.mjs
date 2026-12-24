@@ -8,7 +8,13 @@ import { existsSync, readFileSync, realpathSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { runNative } from "./native.mjs";
 import { SEAT_HOME, STEPS, artifactRefs } from "./receipt.mjs";
-import { EFFECT_TIMEOUT_MS, KEY_HOLDER_TIMEOUT_MS, NATIVE_TIMEOUT_MS, admittedSeat } from "./seat-start.mjs";
+import { EFFECT_TIMEOUT_MS, KEY_HOLDER_TIMEOUT_MS, NATIVE_TIMEOUT_MS, admittedSeat, sleepFor } from "./seat-start.mjs";
+
+/** A hosted team's service records a leave and answers it pending; its own worker then revokes
+ *  the certificate, and the same leave asked again answers left. The retire asks again every
+ *  LEAVE_ASK_AGAIN_MS while less than LEAVE_WAIT_MS has passed since the first pending answer. */
+export const LEAVE_WAIT_MS = 20_000;
+export const LEAVE_ASK_AGAIN_MS = 5_000;
 
 const incomplete = (reason, warning) => ({ meta: { retired: false, reason }, warning: `aweb.messaging: ${warning}` });
 const STEP_STATES = new Set(["unstarted", "intended", "done"]);
@@ -40,7 +46,8 @@ function failed(run, receipt, argv, timeoutMs = NATIVE_TIMEOUT_MS) {
   return { said: error?.message, why: `aweb ${argv.slice(argv[0] === "--identity-home" ? 2 : 0).slice(0, 3).join(" ")}: ${error?.message ?? `exited ${answer.status}`}` };
 }
 
-export function retireSeat(env, run = runNative) {
+/** `now()` reads a monotonic clock in milliseconds, and `sleep(ms)` waits. */
+export function retireSeat(env, run = runNative, { now = () => performance.now(), sleep = sleepFor } = {}) {
   const home = realpathSync(env.OATS_INSTANCE_HOME);
   let receipt;
   try { receipt = JSON.parse(env.OATS_META || "{}"); } catch { receipt = null; }
@@ -57,14 +64,14 @@ export function retireSeat(env, run = runNative) {
   if (!empty && receipt.binding.seat_home !== seatHome) {
     return incomplete("binding_seat_home_mismatch", `the seat receipt names the seat home ${JSON.stringify(receipt.binding.seat_home ?? null)}, and this capability's seat home is ${seatHome}; the home is kept for its owner`);
   }
-  if (!empty && STEPS.some((s) => receipt.steps[s].state !== "unstarted")) return undo(receipt, home, env, run);
+  if (!empty && STEPS.some((s) => receipt.steps[s].state !== "unstarted")) return undo(receipt, home, env, run, now, sleep);
   if (existsSync(seatHome)) {
     return incomplete("seat_home_unaccounted", `${seatHome} exists, and no step of the receipt made it; the home is kept for its owner`);
   }
   return NOTHING;
 }
 
-function undo(receipt, home, env, run) {
+function undo(receipt, home, env, run, now, sleep) {
   const { steps, binding } = receipt;
   if ((steps.connect.state !== "unstarted" && steps.admit.state !== "done") ||
       (steps.wake.state !== "unstarted" && steps.connect.state !== "done")) {
@@ -192,7 +199,15 @@ function undo(receipt, home, env, run) {
   const leave = hosted || keyHolder;
   const argv = leave ? [...seat, "id", "team", "leave", ...named, "--service", team.api_base, ...(hosted ? [] : controller), "--json"]
     : ["id", "team", "remove-member", ...named, ...controller, "--json"];
-  const answer = run([binding.client.path, ...argv], { timeoutMs: keyHolder ? KEY_HOLDER_TIMEOUT_MS : NATIVE_TIMEOUT_MS });
+  const ask = () => run([binding.client.path, ...argv], { timeoutMs: keyHolder ? KEY_HOLDER_TIMEOUT_MS : NATIVE_TIMEOUT_MS });
+  let answer = ask();
+  // The service's own leave, recorded and not yet completed: the same request is asked again
+  // while the wait lasts. Any other answer ends it, as it did.
+  const pending = () => hosted && answer.status === 0 && answer.json?.status === "pending";
+  for (const since = now(); pending() && now() - since < LEAVE_WAIT_MS;) {
+    sleep(LEAVE_ASK_AGAIN_MS);
+    answer = ask();
+  }
   const result = answer.json;
   const confirmed = leave ? result?.status === "left" : ["revoked", "already_revoked"].includes(result?.status);
   if (answer.status === 0 && confirmed && result.team_id === team.id && result.certificate_id === certificate) {
