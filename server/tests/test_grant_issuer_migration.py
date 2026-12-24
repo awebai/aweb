@@ -1,4 +1,4 @@
-"""Migration 026: a session grant names the certificate that issued it."""
+"""Migration 027: a session grant names the certificate that issued it."""
 
 import shutil
 from datetime import datetime, timedelta, timezone
@@ -17,7 +17,7 @@ TEAM = "backend:grant-issuer.example"
 
 async def _grant(db, subject, issuer):
     grant, now = uuid4(), datetime.now(timezone.utc)
-    # unreachable-state: a grant row as a server before 026 could store it.
+    # unreachable-state: a grant row as a server before 027 could store it.
     await db.execute(
         "INSERT INTO {{tables.identity_session_grants}} (grant_id, team_id, "
         "subject_agent_id, grant_did_key, scopes, issued_by_certificate_id, "
@@ -34,7 +34,7 @@ async def _grant(db, subject, issuer):
 
 
 @pytest.mark.asyncio
-async def test_026_ends_grants_with_no_issuer_and_refuses_new_ones(
+async def test_027_ends_grants_with_no_issuer_and_refuses_new_ones(
     shared_test_pool, tmp_path
 ):
     infra = DatabaseInfra()
@@ -43,7 +43,7 @@ async def test_026_ends_grants_with_no_issuer_and_refuses_new_ones(
         db = infra.get_manager("aweb")
         native, hooks = native_migration_modules()
         for path in sorted(native.migrations_path.glob("*.sql")):
-            if path.name < "026_":
+            if path.name < "027_":
                 shutil.copyfile(path, tmp_path / path.name)
         for path, module in (
             (tmp_path, native.module_name),
@@ -52,14 +52,14 @@ async def test_026_ends_grants_with_no_issuer_and_refuses_new_ones(
             await AsyncMigrationManager(
                 db, migrations_path=str(path), module_name=module
             ).apply_pending_migrations()
-        # unreachable-state: the team of a database still at 025, which no route serves.
+        # unreachable-state: the team of a database from before it, which no route serves.
         await db.execute(
             "INSERT INTO {{tables.teams}} (team_id, namespace, team_name, team_did_key) "
             "VALUES ($1, 'grant-issuer.example', 'backend', $2)",
             TEAM,
             named_did_key("team"),
         )
-        # unreachable-state: the grants' subject in a database still at 025.
+        # unreachable-state: the grants' subject in a database from before it.
         subject = await db.fetch_value(
             "INSERT INTO {{tables.agents}} (team_id, did_key, alias, identity_scope, "
             "inbound_mode, name_prefix) VALUES ($1, $2, 'alice', 'local', 'open', 'alice') "
