@@ -38,6 +38,7 @@ func newMailReplyCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "reply <message-id>",
 		Short: "Reply to an existing mail conversation",
+		Long:  "Reply to an existing mail conversation.\n\n" + waitingLineHelp + "\n" + handLinesHelp,
 		Args: func(cmd *cobra.Command, args []string) error {
 			if cmd.Flags().Changed("subject") {
 				return errors.New(mailTitleFixedText)
