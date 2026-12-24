@@ -39,13 +39,17 @@ by the organization owner:
   [key holder](human-approval-architecture.md), a separate process that signs
   only under its own rules.
 - The signer acts only for the **current authorized organization/team owner**
-  (never an admin or a role label alone). When the key holder holds the key
-  and the rule for an act requires a person, it signs only on an
-  [approval receipt](human-approval-architecture.md): the owner approves exactly
-  this act with their own key, bound to the enforcer's one-time value and
-  deadline, and the receipt is consumed once. Account login, a stored credential, API
-  key, MCP token or ordinary session cannot substitute. This does not alter the
-  owner-act wire or make a verifier prove custody.
+  (never an admin or a role label alone). A custodian of the controller key
+  signs on that owner's own act in a live session, as the criteria below
+  describe. Where the organization's rule for the act requires a person, it
+  also signs only on an [approval receipt](human-approval-architecture.md):
+  the owner approves exactly this act with their own enrolled key, bound to
+  the enforcer's one-time value and deadline, and the receipt is consumed
+  once. Account login, a stored credential, API key, MCP token or ordinary
+  session cannot substitute for a receipt the rule requires. The rule is the
+  organization's own: none by default, or a passkey or hardware key
+  ([Optional, action by action](human-approval-architecture.md#optional-action-by-action)). This does
+  not alter the owner-act wire or make a verifier prove custody.
 
 **Disclosure.** A custodian of the controller key can mint any owner act:
 activate or revoke hook targets, designate itself a reader, set retention or
@@ -60,16 +64,36 @@ never owner authority.
 **What a verifier proves, and what it cannot.** A verifier proves that an act
 was signed by the team's current controller key, for that verifier, within its
 lifetime, naming the expected subject. It cannot tell who held the key.
-Signing only for the organization owner, only after a fresh step-up, and only
-through a narrow signer are obligations of the deployment that signs, not
+Signing only for the organization owner, only on that owner's own act, and
+only through a narrow signer are obligations of the deployment that signs, not
 checks a verifier can make. For a custodial deployment they are acceptance
 criteria of its signing path:
 
-- the owner's step-up is at most five minutes old when the act is signed;
-- the step-up challenge is bound to the act, as the SHA-256 of the owner act's
-  signing bytes, so one gesture signs exactly one act;
-- signing several acts behind one gesture is refused, so no queue of pending
-  items can be signed by a single owner tap.
+- **The owner's live session act.** The custodian signs only an act that the
+  current authorized owner confirmed in their own live session. Before
+  confirming, the owner is shown the act's facts as
+  [owner-act delivery](owner-act-delivery.md#what-the-client-checks-shows-and-signs)
+  has a client show them, and its `aud`.
+- **One confirmation, one act.** The confirmation names the SHA-256 of the
+  act's signing bytes, and the custodian records the act only when the bytes
+  it builds at that moment hash to it. A change between what was shown and
+  what would be signed is refused, and the owner is shown the new act.
+  Several acts behind one confirmation are refused, so no queue of pending
+  items can be signed by a single tap. A set act such as
+  `hook-binding.activate-set` is one act.
+- **Rechecked at signing.** When the key signs, the confirming session is
+  still live and is the owner's, the signer is still the authorized owner,
+  and the act has not expired.
+- **Where the organization's rule requires a person,** an approval receipt
+  as well: its challenge commits to the act's signing bytes, it is at most
+  five minutes old when the act is signed, and it covers exactly one act. The
+  rule is read again at signing, so an act confirmed before the rule changed
+  needs a receipt like any other.
+
+These protect the owner's act against an agent or another app acting through
+the deployment. They do not protect it against the custodian itself, as the
+disclosure above says, nor against someone holding the owner's live session;
+an organization that wants a person's key behind an act configures the rule.
 
 ## The artifact
 
