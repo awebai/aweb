@@ -747,9 +747,9 @@ type ChatPendingItem struct {
 	ParticipantDIDs      []string `json:"participant_dids,omitempty"`
 	ParticipantAddresses []string `json:"participant_addresses,omitempty"`
 	// LastMessage is a preview, not a verified message: LastFrom and the
-	// identity fields beside it are the service's word for who sent it. An
-	// encrypted one is shown only when its envelope is this session's and was
-	// signed by the sender those fields name. ChatHistory verifies a message.
+	// identity fields beside it are the service's word for who sent it. Beside
+	// the text of an encrypted one they are the signer's (pendingPreview).
+	// ChatHistory verifies a message.
 	LastMessage            string               `json:"last_message"`
 	LastMessageContentMode string               `json:"last_message_content_mode,omitempty"`
 	LastMessageVersion     int                  `json:"last_message_version,omitempty"`
@@ -805,7 +805,9 @@ func (c *Client) ChatPendingWithParams(ctx context.Context, p ChatPendingParams)
 }
 
 // pendingPreview is the text of a session's last message, opened when it is
-// encrypted.
+// encrypted. An encrypted one has text only when its envelope is this
+// session's and signed by the sender the row names, and then the row names
+// that sender as the envelope does.
 func (c *Client) pendingPreview(ctx context.Context, item *ChatPendingItem) (string, error) {
 	switch rowForm(item.LastMessageContentMode, item.LastMessageVersion, item.LastEncrypted, "", "") {
 	case receivedPlaintext:
@@ -814,19 +816,47 @@ func (c *Client) pendingPreview(ctx context.Context, item *ChatPendingItem) (str
 		return "", &DecryptionError{Code: "decrypt_failed", err: errMixedRow}
 	}
 	if item.LastEncrypted == nil {
-		return "", errors.New("encrypted chat pending response is missing encrypted envelope")
+		return "", &DecryptionError{Code: "decrypt_failed", err: errors.New("the last message is encrypted and its envelope is missing")}
 	}
 	plain, err := c.DecryptE2EEEnvelopeWithContext(ctx, item.LastEncrypted)
 	if err != nil {
 		return "", err
 	}
-	named := strings.TrimSpace(item.LastFromDID)
-	signedByNamed := named != "" && (named == plain.From.DID || named == plain.From.StableID) ||
-		plain.From.StableID != "" && item.LastFromStableID == plain.From.StableID
-	if plain.ConversationID != item.SessionID || !signedByNamed {
+	if plain.ConversationID != item.SessionID || !item.namesSigner(plain.From) {
 		return "", &DecryptionError{Code: "decrypt_failed", err: errors.New("the last message's envelope is not this session's, or not signed by the sender it names")}
 	}
+	item.nameAsSigned(plain.From)
 	return plain.Body, nil
+}
+
+// namesSigner reports whether every sender field the row gives is the
+// signer's. A stable ID names the sender alone only when there is no DID; it
+// and the address are compared when both the row and the envelope have one.
+func (item *ChatPendingItem) namesSigner(signer E2EEIdentityRef) bool {
+	did, stableID := item.LastFromDID, item.LastFromStableID
+	if did == "" && stableID == "" || did != "" && !signer.is(did) || did == "" && stableID != signer.StableID {
+		return false
+	}
+	differs := func(named, signed string) bool { return named != "" && signed != "" && named != signed }
+	return !differs(stableID, signer.StableID) && !differs(item.LastFromAddress, signer.Address)
+}
+
+// nameAsSigned names the signer as the envelope does. An envelope signs no
+// alias: LastFrom stays only when it is the session's own alias for the
+// signer, and is otherwise the signer's signed address or ID.
+func (item *ChatPendingItem) nameAsSigned(signer E2EEIdentityRef) {
+	item.LastFromDID, item.LastFromStableID, item.LastFromAddress = signer.DID, signer.StableID, signer.Address
+	for i, alias := range item.Participants {
+		if alias == item.LastFrom && i < len(item.ParticipantDIDs) && signer.is(item.ParticipantDIDs[i]) {
+			return
+		}
+	}
+	item.LastFrom = firstNonEmpty(signer.Address, signer.StableID, signer.DID)
+}
+
+// is reports whether did is one of the identity's two IDs.
+func (ref E2EEIdentityRef) is(did string) bool {
+	return did != "" && (did == ref.DID || did == ref.StableID)
 }
 
 type ChatHistoryResponse struct {

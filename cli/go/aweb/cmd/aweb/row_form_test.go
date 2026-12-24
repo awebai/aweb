@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"crypto/ed25519"
 	"encoding/json"
 	"strings"
 	"sync"
@@ -118,13 +119,17 @@ func TestARowThatCarriesBothFormsIsRefused(t *testing.T) {
 }
 
 // chat pending shows an encrypted preview only when the row has the encrypted
-// form and its envelope is this session's, signed by the sender the row names.
-// Any other preview is empty with its own error, and hides no other session.
+// form, its envelope is this session's, and every sender field the row gives is
+// the signer's. The sender beside it is the signer. Any other preview is empty
+// with its own error, and hides no other session.
 func TestAPendingPreviewIsItsSessionsAndItsSenders(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Minute)
 	defer cancel()
+	t.Setenv("HOME", canonicalDir(t))
 	bin := buildAweb(t, ctx)
-	var change atomic.Pointer[func(rows map[string]map[string]any)]
+	type pendingRows map[string]map[string]any
+	var change atomic.Pointer[func(pendingRows)]
+	sessions := map[string]string{} // the sender's alias, by session ID
 	w := newRewrittenWorld(t, ctx, "", func(answer any) bool {
 		page, _ := answer.(map[string]any)
 		listed, _ := page["pending"].([]any)
@@ -132,58 +137,112 @@ func TestAPendingPreviewIsItsSessionsAndItsSenders(t *testing.T) {
 		if changing == nil || len(listed) == 0 {
 			return false
 		}
-		rows := map[string]map[string]any{}
+		rows := pendingRows{}
 		for _, value := range listed {
 			row := value.(map[string]any)
-			rows[row["session_id"].(string)] = row
+			rows[sessions[row["session_id"].(string)]] = row
 		}
 		(*changing)(rows)
 		return true
 	})
-	_, _, yara := keyedMember(t, ctx, w, "yara")
+	_, yaraKey, yara := keyedMember(t, ctx, w, "yara")
 	_, _, carol := keyedMember(t, ctx, w, "carol")
 	home, _, _ := keyedMember(t, ctx, w, "bob")
-	begin := func(sender *awid.Client, text string) string {
-		t.Helper()
-		session, err := sender.ChatCreateSession(ctx, &awid.ChatCreateSessionRequest{ToAliases: []string{"bob"}, Message: text, EncryptE2EE: true})
+	dana, danaKey, _ := registeredMember(t, ctx, w, "dana", "agent")
+	danaStable, danaAddress := awid.ComputeStableID(danaKey.Public().(ed25519.PublicKey)), w.domain+"/dana"
+	yaraDID := didOf(yaraKey)
+	for alias, sender := range map[string]*awid.Client{"yara": yara, "carol": carol} {
+		session, err := sender.ChatCreateSession(ctx, &awid.ChatCreateSessionRequest{ToAliases: []string{"bob"}, Message: "from " + alias, EncryptE2EE: true})
 		if err != nil {
 			t.Fatal(err)
 		}
-		return session.SessionID
+		sessions[session.SessionID] = alias
 	}
-	fromYara, fromCarol := begin(yara, "from yara"), begin(carol, "from carol")
+	var sent struct {
+		SessionID string `json:"session_id"`
+	}
+	got := runCommandLine(t, w.stack.TXTResolver(), dana.Root, "--team", w.teamID, "chat", "send-and-leave", "bob", "from dana", "--start-conversation", "--e2ee", "--json")
+	if err := json.Unmarshal(got.stdout, &sent); err != nil || got.exit != 0 || sent.SessionID == "" {
+		t.Fatalf("dana's chat: %v: exit %d; stdout=%s stderr=%s", err, got.exit, got.stdout, got.stderr)
+	}
+	sessions[sent.SessionID] = "dana"
 
+	senderFields := []string{"last_from", "last_from_did", "last_from_stable_id", "last_from_address"}
 	for name, c := range map[string]struct {
-		change func(rows map[string]map[string]any)
-		shown  string
+		change  func(rows pendingRows)
+		refused string // whose preview is empty
+		named   string // whose last_from is not the alias, and what it is
+		as      string
 	}{
-		"as the service stores it": {func(map[string]map[string]any) {}, "from yara"},
-		"an envelope under the plaintext mode": {func(rows map[string]map[string]any) {
-			rows[fromYara]["last_message_content_mode"], rows[fromYara]["last_message_version"] = "legacy_plaintext_v1", 1
-			rows[fromYara]["last_message"] = "the plaintext beside it"
-		}, ""},
-		"the envelope of another session": {func(rows map[string]map[string]any) {
-			rows[fromYara]["last_encrypted_envelope"] = rows[fromCarol]["last_encrypted_envelope"]
-			rows[fromYara]["last_from_did"], rows[fromYara]["last_from_stable_id"] = rows[fromCarol]["last_from_did"], rows[fromCarol]["last_from_stable_id"]
-		}, ""},
-		"another sender named": {func(rows map[string]map[string]any) {
-			rows[fromYara]["last_from_did"], rows[fromYara]["last_from_stable_id"] = rows[fromCarol]["last_from_did"], rows[fromCarol]["last_from_stable_id"]
-		}, ""},
+		"as the service stores it": {change: func(pendingRows) {}},
+		"an envelope under the plaintext mode": {refused: "yara", change: func(rows pendingRows) {
+			rows["yara"]["last_message_content_mode"], rows["yara"]["last_message_version"] = "legacy_plaintext_v1", 1
+			rows["yara"]["last_message"] = "the plaintext beside it"
+		}},
+		"no envelope": {refused: "yara", change: func(rows pendingRows) {
+			rows["yara"]["last_encrypted_envelope"] = nil
+		}},
+		"the envelope of another session": {refused: "yara", change: func(rows pendingRows) {
+			rows["yara"]["last_encrypted_envelope"] = rows["carol"]["last_encrypted_envelope"]
+			for _, field := range senderFields {
+				rows["yara"][field] = rows["carol"][field]
+			}
+		}},
+		"another sender": {refused: "yara", change: func(rows pendingRows) {
+			for _, field := range senderFields {
+				rows["yara"][field] = rows["carol"][field]
+			}
+		}},
+		"another DID beside the signer's stable ID": {refused: "dana", change: func(rows pendingRows) {
+			rows["dana"]["last_from_did"] = rows["carol"]["last_from_did"]
+		}},
+		"another stable ID beside the signer's DID": {refused: "dana", change: func(rows pendingRows) {
+			rows["dana"]["last_from_stable_id"] = "did:aw:another"
+		}},
+		"another address": {refused: "dana", change: func(rows pendingRows) {
+			rows["dana"]["last_from_address"] = w.domain + "/carol"
+		}},
+		"no sender ID": {refused: "dana", change: func(rows pendingRows) {
+			rows["dana"]["last_from_did"], rows["dana"]["last_from_stable_id"] = "", ""
+		}},
+		"the stable ID alone": {change: func(rows pendingRows) {
+			rows["dana"]["last_from_did"] = ""
+		}},
+		"another alias of a sender with an address": {named: "dana", as: danaAddress, change: func(rows pendingRows) {
+			rows["dana"]["last_from"] = "carol"
+		}},
+		"another alias, stable ID and address of a sender who signs none": {named: "yara", as: yaraDID, change: func(rows pendingRows) {
+			rows["yara"]["last_from"] = "carol"
+			rows["yara"]["last_from_stable_id"], rows["yara"]["last_from_address"] = danaStable, danaAddress
+		}},
 	} {
 		change.Store(&c.change)
 		got := runAweb(t, ctx, bin, canonicalDir(t), "http://127.0.0.1:1", nil, "--identity-home", home.Root, "--team", w.teamID, "chat", "pending", "--json")
 		var answer chatPendingAnswer
-		if err := json.Unmarshal(got.stdout, &answer); err != nil || got.exit != 0 || len(answer.Pending) != 2 {
-			t.Fatalf("%s: %v: exit %d; stdout=%s stderr=%s", name, err, got.exit, got.stdout, got.stderr)
+		if err := json.Unmarshal(got.stdout, &answer); err != nil || got.exit != 0 || len(answer.Pending) != len(sessions) {
+			t.Errorf("%s: %v: exit %d; stdout=%s stderr=%s", name, err, got.exit, got.stdout, got.stderr)
+			continue
 		}
 		for _, row := range answer.Pending {
-			want := "from carol"
-			if row.SessionID == fromYara {
-				want = c.shown
-			}
+			sender := sessions[row.SessionID]
 			refused := row.LastDecryptError != nil && *row.LastDecryptError == "decrypt_failed"
-			if row.LastMessage != want || refused != (want == "") {
-				t.Errorf("%s: a preview shows %q (refused %v), want %q: %s", name, row.LastMessage, refused, want, got.stdout)
+			if sender == c.refused {
+				if row.LastMessage != "" || !refused {
+					t.Errorf("%s: %s's preview shows %q (refused %v)", name, sender, row.LastMessage, refused)
+				}
+				continue
+			}
+			// The listing gives a teammate who signs no address the one it
+			// can be reached at.
+			from, stableID, address := sender, "", w.domain+"/"+sender
+			if sender == c.named {
+				from = c.as
+			}
+			if sender == "dana" {
+				stableID = danaStable
+			}
+			if row.LastMessage != "from "+sender || refused || row.LastFrom != from || row.LastFromStableID != stableID || row.LastFromAddress != address {
+				t.Errorf("%s: %s's preview shows %q (refused %v) from %q, %q, %q", name, sender, row.LastMessage, refused, row.LastFrom, row.LastFromStableID, row.LastFromAddress)
 			}
 		}
 	}
