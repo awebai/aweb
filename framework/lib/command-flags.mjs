@@ -1,4 +1,9 @@
-import { clientCommand } from "./framework-pair.mjs";
+import { clientCommand, isFrameworkPair } from "./framework-pair.mjs";
+/** A usage line as the command that was run takes it: under aweb's launcher without the flags aweb
+ *  refuses before it hands a command over, --server and --run-source (cli/go/aweb/cmd/aweb/spawn.go,
+ *  frameworkReadOnlyRefused; requireOrganisation in bin/oats.mjs). */
+const PAIR_REFUSED_FLAGS = / \[--run-source\]| \[--server <id>\]| \| --server <id>(?=\])/g;
+export const shownUsage = (usage) => (isFrameworkPair() ? usage.replace(PAIR_REFUSED_FLAGS, "") : usage);
 /** lib/command-flags.mjs — the flags each state-changing kernel command defines (oats-project/oats#1791),
  *  and the one check of a command's argv against them, which the CLI's dispatch runs before the command
  *  runs and before a `--server` command is sent to its host: a flag the command does not define, a value
@@ -29,8 +34,8 @@ export function sameWorkDeprecation(argv) {
 }
 /** A bare capability setting, `key=value`: one word, never a task. */
 const SETTING_RE = /^[A-Za-z0-9_.-]+=\S*$/;
-export const RETIRE_USAGE = `usage: ${clientCommand()} retire <instance> [--plan] [--plan-revision <rev> --idempotency-key <key>] [--home <path>] [--dir <d>] [--server <id>] [--self] [--discard-worktree] [--keep-dir] [--force] [--json]`;
-export const SPAWN_USAGE = `usage: ${clientCommand()} spawn <agent> [<task>|--task <text>|--task-file <f>] [--team <label>] [--purpose <slug>|--name <slug>|--suggest-name] [--owner-act <abs-file>] [--preview] [--base <ref>] [--model <id>|@native-default] [--allow-child-spawns|--no-child-spawns] [--relation child|sibling|parent|unrelated --relative-to <instance> [--relative-root <agents-root>]] [--parent <instance>] [--related-work|--same-work] [--repo <r>] [--work worktree|checkout|attached|workspace|directory] [--work-dir <owner-work>] [--harness pi|claude|codex|antigravity] [--backend tmux|<session provider>] [--launch-choice <name>=<value>]… [--yolo|--no-yolo] [--background|--no-background] [--model <m>] [--branch <b>] [--for-thread <conversation_id> (--thread-title <title> | --doing <what> [--for-task <slug>])] [--no-launch] [--json]`;
+export const RETIRE_USAGE = shownUsage(`usage: ${clientCommand()} retire <instance> [--plan] [--plan-revision <rev> --idempotency-key <key>] [--home <path>] [--dir <d>] [--server <id>] [--self] [--discard-worktree] [--keep-dir] [--force] [--json]`);
+export const SPAWN_USAGE = shownUsage(`usage: ${clientCommand()} spawn <agent> [<task>|--task <text>|--task-file <f>] [--team <label>] [--purpose <slug>|--name <slug>|--suggest-name] [--owner-act <abs-file>] [--preview] [--base <ref>] [--model <id>|@native-default] [--allow-child-spawns|--no-child-spawns] [--relation child|sibling|parent|unrelated --relative-to <instance> [--relative-root <agents-root>]] [--parent <instance>] [--related-work|--same-work] [--repo <r>] [--work worktree|checkout|attached|workspace|directory] [--work-dir <owner-work>] [--harness pi|claude|codex|antigravity] [--backend tmux|<session provider>] [--launch-choice <name>=<value>]… [--yolo|--no-yolo] [--background|--no-background] [--model <m>] [--branch <b>] [--for-thread <conversation_id> (--thread-title <title> | --doing <what> [--for-task <slug>])] [--no-launch] [--json]`);
 export const SYNC_USAGE = "usage: oats sync [--dir <deployment>] [--plan] [--json]";
 export const APPROVAL_REMOVED = "package approval was removed; declaring a package in packages: is the trust decision";
 export const TEAMS_USAGE = "usage: oats teams [--json] | oats teams add <label> --team <id> [--description <d>] [--no-default] | oats teams remove <label> | oats teams default <label> [--if-absent | --expect <label>]  [--dir <deployment>] [--json]";
@@ -260,7 +265,7 @@ export function commandArgvProblem(argv) {
   if (extra !== null) return c.extra ? c.extra(given) : { code: "E_BAD_ARGS", message: extraArgument(c, extra, given), details: { argument: extra } };
   const operands = c.operandsProblem?.(given);
   if (operands) return operands;
-  if (routed && given.length < c.required) return { code: "E_USAGE", message: c.usage };
+  if (routed && given.length < c.required) return { code: "E_USAGE", message: shownUsage(c.usage) };
   return undefined;
 }
 
@@ -297,10 +302,10 @@ function walkArgv(c, argv) {
     if (extra === null) {
       if (c.refused && Object.hasOwn(c.refused, flag)) return { problem: { code: "E_BAD_ARGS", message: c.refused[flag], details: { flag } } };
       if (c.switches.includes(flag)) {
-        if (flag !== a) return { problem: { code: "E_BAD_ARGS", message: `${clientCommand()} ${c.command}: ${flag} takes no value (got ${a})\n${c.usage}`, details: { flag } } };
+        if (flag !== a) return { problem: { code: "E_BAD_ARGS", message: `${clientCommand()} ${c.command}: ${flag} takes no value (got ${a})\n${shownUsage(c.usage)}`, details: { flag } } };
         continue;
       }
-      if (!c.values.includes(flag)) return { problem: c.unknown ? c.unknown(flag) : { code: "E_BAD_ARGS", message: `${clientCommand()} ${c.command}: unknown flag ${flag}\n${c.usage}`, details: { flag } } };
+      if (!c.values.includes(flag)) return { problem: c.unknown ? c.unknown(flag) : { code: "E_BAD_ARGS", message: `${clientCommand()} ${c.command}: unknown flag ${flag}\n${shownUsage(c.usage)}`, details: { flag } } };
       if (flag === "--server") routed = true;
     } else if (!c.values.includes(flag)) continue;
     for (let words = (c.arity[flag] ?? 1) - (flag === a ? 0 : 1); words > 0; words--) {
@@ -316,7 +321,7 @@ function walkArgv(c, argv) {
 }
 
 function extraArgument(c, a, given) {
-  if (!c.operands.length) return `${clientCommand()} ${c.command}: unexpected argument ${JSON.stringify(a)}: ${c.command} takes no argument\n${c.usage}`;
+  if (!c.operands.length) return `${clientCommand()} ${c.command}: unexpected argument ${JSON.stringify(a)}: ${c.command} takes no argument\n${shownUsage(c.usage)}`;
   const last = c.operands.length - 1;
-  return `${clientCommand()} ${c.command}: unexpected argument ${JSON.stringify(a)} after the ${c.operands[last]} ${JSON.stringify(given[last])}: ${c.command} takes ${c.operands.map((n) => `one ${n}`).join(" and ")}\n${c.usage}`;
+  return `${clientCommand()} ${c.command}: unexpected argument ${JSON.stringify(a)} after the ${c.operands[last]} ${JSON.stringify(given[last])}: ${c.command} takes ${c.operands.map((n) => `one ${n}`).join(" and ")}\n${shownUsage(c.usage)}`;
 }

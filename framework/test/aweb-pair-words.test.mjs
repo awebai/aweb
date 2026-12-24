@@ -23,11 +23,14 @@ function sources(dir) {
 }
 
 test("no framework code line outside a comment names a command aweb hands over as oats", () => {
-  const files = [join(FRAMEWORK, "bin", "oats.mjs"), ...sources(join(FRAMEWORK, "lib")), ...sources(join(FRAMEWORK, "capabilities"))];
+  // Routing to a server is the oats CLI's, and a host runs its own oats: lib/servers.mjs, and a line
+  // that names --server or the host, keeps oats.
+  const files = [join(FRAMEWORK, "bin", "oats.mjs"), ...sources(join(FRAMEWORK, "lib")), ...sources(join(FRAMEWORK, "capabilities"))]
+    .filter((file) => file !== join(FRAMEWORK, "lib", "servers.mjs"));
   const found = [];
   for (const file of files) {
     readFileSync(file, "utf8").split("\n").forEach((line, i) => {
-      if (/^\s*(\/\/|\*|\/\*)/.test(line)) return;
+      if (/^\s*(\/\/|\*|\/\*)/.test(line) || /--server|host's|on the host|there with/.test(line)) return;
       if (HANDED.test(line)) found.push(`${relative(FRAMEWORK, file)}:${i + 1}`);
     });
   }
@@ -46,6 +49,8 @@ test("a refusal of a handed command names the command that was run", (t) => {
     [["spawn", "aweb-agent", "--max-age", "5"], "not accepted by `CMD spawn` without --expect-decision"],
     [["schedule", "show"], "CMD schedule show <id>"],
     [["stop", "x", "--no-such-flag"], "CMD stop: unknown flag --no-such-flag"],
+    [["trigger", "test", "nightly", "--bogus"], "usage: CMD trigger test <id>"],
+    [["retire", "seat", "--bogus"], "usage: CMD retire <instance>"],
   ];
   for (const [args, said] of cases) {
     const aweb = run(LAUNCHER, args);
@@ -56,4 +61,29 @@ test("a refusal of a handed command names the command that was run", (t) => {
     const oats = run(CLI, args);
     assert.ok(oats.stderr.includes(said.replace("CMD", "oats")), `${args.join(" ")} under oats: ${oats.stderr}`);
   }
+  // A usage line under aweb leaves out the flags aweb refuses before it hands a command over; the
+  // oats CLI keeps them.
+  for (const [args, flag] of [[["trigger", "test", "nightly", "--bogus"], "--run-source"], [["retire", "seat", "--bogus"], "--server"]]) {
+    assert.ok(!run(LAUNCHER, args).stderr.includes(flag), `${args.join(" ")} under aweb names ${flag}`);
+    assert.ok(run(CLI, args).stderr.includes(flag), `${args.join(" ")} under oats lost ${flag}`);
+  }
+});
+
+test("the owner refusal names the command to run as that user, under oats and then under aweb", async () => {
+  const { refuseHomeOfAnotherUser } = await import("../lib/home-owner.mjs");
+  const said = (verb) => {
+    try { refuseHomeOfAnotherUser(verb, "seat", "/h/seat", { euid: 501, stat: () => ({ uid: 502 }) }); } catch (e) { return e.message; }
+    assert.fail(`${verb} was not refused`);
+  };
+  const oats = { start: "oats session start", resume: "oats session start --resume", stop: "oats instance stop", retire: "oats retire" };
+  for (const [verb, command] of Object.entries(oats)) assert.ok(said(verb).includes(`sudo -H -u '#502' ${command} …`), said(verb));
+  // This process now runs as aweb's launcher does; no later test in this file reads the module state.
+  const { enterFrameworkPair } = await import("../lib/framework-pair.mjs");
+  enterFrameworkPair();
+  const aweb = { start: "aweb start", resume: "aweb start --resume", stop: "aweb stop", retire: "aweb retire" };
+  for (const [verb, command] of Object.entries(aweb)) {
+    assert.ok(said(verb).includes(`sudo -H -u '#502' ${command} …`), said(verb));
+    assert.doesNotMatch(said(verb), /\boats\b/);
+  }
+  assert.doesNotMatch(said("upgrade"), /\boats\b|aweb upgrade|aweb instance/);
 });

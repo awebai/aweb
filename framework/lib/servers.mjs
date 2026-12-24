@@ -45,7 +45,6 @@ import { readModuleCopy } from "./home-integrity.mjs";
 import { sameRepo } from "./repo-moves.mjs";
 import { OATS_PACKAGE_NAME } from "./version.mjs";
 import { readRemoteBoard } from "./instance-board.mjs";
-import { clientCommand } from "./framework-pair.mjs";
 export { compareSemver } from "./semver.mjs";
 
 const OATS_HOME_DIR = () => process.env.OATS_HOME_DIR || join(homedir(), ".oats");
@@ -236,7 +235,7 @@ export function validateServer(id, s) {
   }
   if (s.path !== undefined && s.path !== null && !s.path.split(":").every((d) => d.startsWith("/") || d.startsWith("~/"))) throw serverError("E_SERVER_INVALID", `server ${id}: path must be absolute directories on the server, colon-separated`);
   // The canonical key of the workspace the host deployment realizes, as its own `status --json` reported it.
-  if (s.workspaceKey !== undefined && (typeof s.workspaceKey !== "string" || !WORKSPACE_KEY_RE.test(s.workspaceKey))) throw serverError("E_SERVER_INVALID", `server ${id}: workspaceKey must be a canonical workspace key (as the host's ${clientCommand()} status --json reports it)`);
+  if (s.workspaceKey !== undefined && (typeof s.workspaceKey !== "string" || !WORKSPACE_KEY_RE.test(s.workspaceKey))) throw serverError("E_SERVER_INVALID", `server ${id}: workspaceKey must be a canonical workspace key (as the host's oats status --json reports it)`);
   for (const k of Object.keys(s)) {
     if (!["label", "sshHost", "workspace", "oatsPath", "path", "workspaceKey"].includes(k)) throw serverError("E_SERVER_INVALID", `server ${id}: unknown field ${JSON.stringify(k)} (a registration holds label, sshHost, workspace, oatsPath, path, workspaceKey and nothing else — never keys or passwords; operator routes belong in server-operator-routes.json)`);
   }
@@ -751,7 +750,7 @@ export function routeCommand(serverId, cmd, oatsArgs, io = {}) {
     // existing route; forget or retire it first).
     const valueOf = (flag) => { const i = oatsArgs.indexOf(flag); return i >= 0 && oatsArgs[i + 1] && !oatsArgs[i + 1].startsWith("--") ? oatsArgs[i + 1] : undefined; };
     const explicitName = valueOf("--name") ?? valueOf("--instance");
-    if (explicitName && readSnapshot(serverId, explicitName)) throw serverError("E_ROUTE_EXISTS", `a saved route for ${explicitName} through server ${serverId} already exists (${readSnapshot(serverId, explicitName).home}); retire it (${clientCommand()} retire ${explicitName} --server ${serverId}) or drop it (oats server forget ${serverId} --instance ${explicitName}) before spawning that name again`);
+    if (explicitName && readSnapshot(serverId, explicitName)) throw serverError("E_ROUTE_EXISTS", `a saved route for ${explicitName} through server ${serverId} already exists (${readSnapshot(serverId, explicitName).home}); retire it (oats retire ${explicitName} --server ${serverId}) or drop it (oats server forget ${serverId} --instance ${explicitName}) before spawning that name again`);
     // The remote roster: the soul's harness default for the support check,
     // and the remote agents root for the snapshot (the kernel's spawn result
     // does not carry it, and guessing it from the workspace would be wrong).
@@ -794,7 +793,7 @@ export function routeCommand(serverId, cmd, oatsArgs, io = {}) {
     if (!preview && !given("--expect-decision") && !given("--idempotency-key")) {
       // The decision binds a name, so a suggested one is chosen by the preview and applied as --name.
       const missing = [...KEYED_SPAWN_FEATURES, ...(suggesting ? ["spawn-suggest-name", "spawn-name"] : [])].filter((f) => !remote.features.includes(f));
-      if (missing.length) unbound = `remote oats ${remote.version} at ${target.sshHost} does not advertise ${missing.join(", ")}: if the link drops while it spawns, the spawn cannot be retried safely (the instance may exist there, and a second run would create another); check ${clientCommand()} status --server ${serverId} first, or upgrade oats there`;
+      if (missing.length) unbound = `remote oats ${remote.version} at ${target.sshHost} does not advertise ${missing.join(", ")}: if the link drops while it spawns, the spawn cannot be retried safely (the instance may exist there, and a second run would create another); check oats status --server ${serverId} first, or upgrade oats there`;
       else {
         const previewed = spawnOnHost([...oatsArgs, "--preview"]);
         const shown = previewed.envelope.result;
@@ -834,7 +833,7 @@ export function routeCommand(serverId, cmd, oatsArgs, io = {}) {
       const prior = envelope.result.instance ? readSnapshot(serverId, envelope.result.instance) : undefined;
       const sameAsPrior = prior && prior.home && envelope.result.home && resolve(prior.home) === resolve(envelope.result.home);
       const warnings = prior && !sameAsPrior
-        ? { warnings: [...(envelope.result.warnings || []), `a spawn would save no route: ${envelope.result.instance} already names ${prior.home} through ${serverId}; that instance (${envelope.result.home}) would not be managed from here, and would be retired on the host with ${clientCommand()} retire ${envelope.result.instance} --home ${envelope.result.home}`] }
+        ? { warnings: [...(envelope.result.warnings || []), `a spawn would save no route: ${envelope.result.instance} already names ${prior.home} through ${serverId}; that instance (${envelope.result.home}) would not be managed from here, and would be retired on the host with oats retire ${envelope.result.instance} --home ${envelope.result.home}`] }
         : {};
       return { envelope: { ...envelope, result: { ...envelope.result, server: serverId, target, ...warnings } }, stderr };
     }
@@ -849,7 +848,7 @@ export function routeCommand(serverId, cmd, oatsArgs, io = {}) {
       const prior = readSnapshot(serverId, envelope.result.instance);
       const sameAsPrior = prior && prior.home && envelope.result.home && resolve(prior.home) === resolve(envelope.result.home);
       if (prior && !sameAsPrior) {
-        const warnings = [...(envelope.result.warnings || []), `no saved route: ${envelope.result.instance} already names ${prior.home} through ${serverId}; this instance (${envelope.result.home}) is not managed from here, retire it on the host with ${clientCommand()} retire ${envelope.result.instance} --home ${envelope.result.home}`];
+        const warnings = [...(envelope.result.warnings || []), `no saved route: ${envelope.result.instance} already names ${prior.home} through ${serverId}; this instance (${envelope.result.home}) is not managed from here, retire it on the host with oats retire ${envelope.result.instance} --home ${envelope.result.home}`];
         return { envelope: { ...envelope, result: { ...envelope.result, server: serverId, target, snapshot: null, routeConflict: { instance: envelope.result.instance, existingHome: prior.home }, warnings } }, stderr };
       }
       const snapshot = writeSnapshot(serverId, target, remote, { ...envelope.result, agentsRoot: envelope.result.agentsRoot || status.result.root });
@@ -1261,7 +1260,7 @@ export async function rosterGroups({ server, workspaceKeys, io = {} } = {}) {
   if (server && !ID_RE.test(server)) throw serverError("E_BAD_ARGS", `server id ${JSON.stringify(server)} is not a valid id`);
   if (workspaceKeys !== undefined) {
     if (!Array.isArray(workspaceKeys)) throw serverError("E_BAD_ARGS", "workspaceKeys must be a list of workspace keys");
-    for (const k of workspaceKeys) if (typeof k !== "string" || !WORKSPACE_KEY_RE.test(k)) throw serverError("E_BAD_ARGS", `--workspace-key ${JSON.stringify(k)} is not a canonical workspace key (as a host's ${clientCommand()} status --json reports it: no whitespace or control characters)`);
+    for (const k of workspaceKeys) if (typeof k !== "string" || !WORKSPACE_KEY_RE.test(k)) throw serverError("E_BAD_ARGS", `--workspace-key ${JSON.stringify(k)} is not a canonical workspace key (as a host's oats status --json reports it: no whitespace or control characters)`);
   }
   if (server && !readServers()[server] && !existsSync(join(REMOTE_SNAPSHOT_DIR(), server))) throw serverError("E_SERVER_UNKNOWN", `no server registered as ${JSON.stringify(server)} and no saved routes for it (oats server list)`);
   const perTargetTimeoutMs = io.perTargetTimeoutMs || ROSTER_PER_TARGET_TIMEOUT_MS;

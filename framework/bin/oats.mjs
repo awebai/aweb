@@ -4864,7 +4864,7 @@ async function serverCmd() {
     try { snap = forgetSnapshot(id, inst); } catch (e) { bail(e.code || "E_SNAPSHOT_UNKNOWN", e.message); }
     if (JSON_MODE) { jsonOk({ server: id, instance: inst, home: snap.home, target: snap.target, forgotten: true }); return; }
     console.log(`Forgot the saved route of ${inst} through ${id} (${snap.target?.sshHost}:${snap.home}).`);
-    console.log(`  if that home still exists on the host it is no longer managed from here: retire it there with ${clientCommand()} retire ${inst} --home ${snap.home}`);
+    console.log(`  if that home still exists on the host it is no longer managed from here: retire it there with oats retire ${inst} --home ${snap.home}`);
     return;
   }
   if (sub === "roster") {
@@ -4877,7 +4877,7 @@ async function serverCmd() {
     let workspaceKeys;
     for (let i = 0; i < args.length; i++) if (args[i] === "--workspace-key") {
       const v = args[i + 1];
-      if (!v || v.startsWith("--")) bail("E_BAD_ARGS", `--workspace-key needs a workspace key (as a host's ${clientCommand()} status --json workspace.key reports it)`);
+      if (!v || v.startsWith("--")) bail("E_BAD_ARGS", `--workspace-key needs a workspace key (as a host's oats status --json workspace.key reports it)`);
       (workspaceKeys ||= []).push(v);
       i++;
     }
@@ -5034,7 +5034,7 @@ function serverConnectCmd(bail) {
   const { registeredAs, ...result } = res;
   if (JSON_MODE) { jsonOk(result); return; }
   printConnectSteps(id, sshHost, res.steps);
-  if (res.ready) console.log(`\n${registeredAs} is ready: ${clientCommand()} spawn <soul> --server ${registeredAs}`);
+  if (res.ready) console.log(`\n${registeredAs} is ready: oats spawn <soul> --server ${registeredAs}`);
   else { console.log(`\nnot ready yet; for a human, then re-run this command:`); for (const h of res.human) console.log(`  - ${h.split("\n").join("\n    ")}`); }
 }
 function printConnectSteps(id, sshHost, steps) {
@@ -5301,7 +5301,7 @@ async function serverRouteCmd() {
       for (const f of r.rollbackIncomplete) console.error(`  ${f}`);
       const branch = failedSpawnBranchLine(r, r.rollbackIncomplete, { host: target.sshHost });
       if (branch) console.error(branch);
-      console.error(`Fix the cause there and re-run \`${clientCommand()} retire ${r.retired} --server ${id}\`.`);
+      console.error(`Fix the cause there and re-run \`oats retire ${r.retired} --server ${id}\`.`);
       process.exit(1);
     }
   } else {
@@ -5530,7 +5530,7 @@ Usage:
       [--oats <p>] [--path <dir:dir>]       readiness, each re-checked every run; --install-oats
       [--label <t>] [--install-oats]        installs this version with npm there; human steps
       [--replace] [--json]                  come back with the exact remedy (docs/servers.md)
-  ${clientCommand()} spawn|retire|status ... --server <id> run that command on the server's installed oats
+  oats spawn|retire|status ... --server <id> run that command on the server's installed oats
                                             (same flags, same envelope; the saved route per
                                             remote instance lives under ~/.oats/remote/)
   oats <namespace> <command> ... --server <id>
@@ -5754,7 +5754,7 @@ Usage:
                                             instance.json.automation when this deployment has it.
                                             A label, never proof or permission
       [--help|-h]                            global help switches: show usage and exit
-  ${clientCommand()} spawn <agent> ... --server <id>        routed spawn on the server's installed oats;
+  oats spawn <agent> ... --server <id>        routed spawn on the server's installed oats;
                                             --server is consumed before the local flag scanner
   ${clientCommand()} retire <instance> [--force]           retire an instance (window, hooks,
       [--self]                              worktree, home); --self = retire the
