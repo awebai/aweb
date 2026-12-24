@@ -998,8 +998,19 @@ person. The same revoke again, after a lost answer, is answered as the first
 was. A grant that ended another way, because it expired or its issuer or subject
 is gone, answers with that condition, and the asker takes it as ended.
 The request is `POST /v1/identity-grants/{grant_id}/revoke` in the
-[grant's own envelope](aweb-sot.md), with no body. It answers `200` with
-`grant_id`, `status` `revoked` and `revoked_at`; the refusals are `403`.
+[grant's own envelope](aweb-sot.md), with no body. The asker reads the answer
+so, and deletes the session key only when the grant has ended:
+
+- **Ended:** `200` with `grant_id`, `status` `revoked` and `revoked_at`; or
+  `403` whose `detail` is `grant expired` or
+  `grant subject identity is not active`, or begins with
+  `grant issuing certificate revoked` or
+  `grant issuing certificate not registered`.
+- **Not ended, a fault of the request:** any other `401` or `403`, such as
+  `identity grant rejected` (a wrong key, a wrong origin, a malformed envelope)
+  or `a grant can revoke itself and no other grant`. Keep the key and report
+  it: the grant may still be live, and this key is what can end it.
+- **Not known now:** `503`. Keep the key and repeat.
 
 Owner revocation, an inactive/deleted subject, and issuing-certificate revocation
 still end delegation. Revocation is enforced on the next authenticated request.
