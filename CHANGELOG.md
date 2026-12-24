@@ -5,6 +5,11 @@ New entries go in files of their own under `changelog/`; see
 
 ## Unreleased
 
+- docs/app-installation-api.md states the rule for a client to offer an app's commands from its team's active installation, with no per-home `plugin install`: the team's pinned manifest by origin and digest, every install rule, HTTP tools only, the team's view governing, nothing without an installation, identity tools granting nothing, and no change to grant consent. Contract text only; no behaviour changes. A person's owner and holder commands (`app credential register`, `app human`, `app role designate|revoke`, `app credential replace`) take the manifest from the same installation; `--app-home` is kept only for a team with no installation record.
+- docs/app-file-uploads.md specifies how a member sends one large file to an app in one signed request (aweb-aeke). The member signs the file's SHA-256 digest, length and media type. The app verifies the caller from the headers, refuses by signed length and type before reading the body, then streams the file and runs its handler only when the digest matches. Memory per request does not grow with the file. A later call may name the upload by digest, honoured only for the member who uploaded it. The page names the manifest `file` body mode, the client and app-library changes, and the vectors. This change is contract text only; no behaviour changes.
+- docs/design/human-confirmation-from-aw.md lets a `credential` handoff return to an `https` origin, for a person whose key a hosted custodian holds and who has no `aw`. The origin must be exactly that of the team's verified `aweb.team-server/1` record, which the app reads itself. The URI must already be in canonical form, with a bounded path; a fault is `redirect_uri_refused`, and an unreachable registry `503 team_server_record_unavailable`. The start is still signed by the person's own `did:aw`. A `session` handoff keeps the loopback only. The custodian's obligations are outlined: it signs only on the person's own live action, takes the code only in the session that started the handoff, and designates the credential with the person as owner and holder. Contract text only; no behaviour changes.
+- docs/naapp-access.md "Signing an app call through custody" states the contract the `aweb` client's custody port implements (aweb-aejw): the worker asks the resident's custody service to sign one installed-app call, and custody admits the grant, checks the grant's snapshot and the live installation, interprets the call itself and signs it with the resident's key. The app never sees the grant and no server scope is added. Custody signs the identity-only envelope only for a manifest version 4 identity tool in the snapshot. A version 5 file tool's claims are left to the large-file contract. The page names the refusal codes, and the vectors. docs/identity.md names the one identity-only exception. Contract text only; no behaviour changes.
+- Every aweb client release now carries `install-aweb.sh`, the tagged commit's installer, covered by `checksums.txt`, the manifest and the build attestation, so, from the first release that carries it, `curl -fsSLo install-aweb.sh https://github.com/awebai/aweb/releases/latest/download/install-aweb.sh && sh install-aweb.sh` runs the newest release's installer. The install guide pins the 0.1.8 installer.
 - `aweb plugin remove <app>` withdraws this home's approval of an app and keeps the team's installation, and `aweb plugin uninstall <app-id> [--expected-generation N]` removes the team's installation, as `aw plugin remove` and `aw plugin uninstall` do (aweb-adyx.11.4).
 - `aweb plugin update <app> [--grant-scope S]` refetches an installed app's manifest and confirms it on the team's installation, as `aw plugin update` does (aweb-adyx.11.4).
 - Mail to an address no registry holds now says "No one has the address X (asked: R). A person has no address outside the teams that admit them: to write to them, be in a team with them (aweb team invite). Nothing was sent", instead of "no registry holds address ... recipient_identity_not_found".
@@ -2186,6 +2191,16 @@ hosted's pins.
   or replaced (`app_installation_changed`).
 - A grant seat is refused all three with `app_management_denied`, as for
   install.
+- The release carries its own installer, `install-aweb.sh`, alongside the
+  archives. It is covered by `checksums.txt`, the manifest and the build
+  attestation. From this release on, this line installs the newest aweb on
+  macOS and Linux:
+  `curl -fsSLo install-aweb.sh https://github.com/awebai/aweb/releases/latest/download/install-aweb.sh && sh install-aweb.sh`.
+  The install guide's pinned form still works.
+- Contract text only, with no client change: the app-file upload contract,
+  custody signing of app calls, the custodial `https` return for credential
+  handoffs, and a client offering an app's commands from its team's
+  installation.
 
 ### Release preparation: aweb 0.1.8
 
