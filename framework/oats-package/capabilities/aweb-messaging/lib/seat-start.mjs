@@ -28,11 +28,14 @@ const shellQuoted = (word) => `'${word.replaceAll("'", `'\\''`)}'`;
 // The harnesses that load aweb's own channel, built into this capability (scripts/check-aweb-channel-plugin.sh)
 // and so in every home that has it: the seat's binding names that delivery, and the launch loads it.
 // Claude Code's plugin is packages/channel-standing (Claude names a plugin loaded from a directory
-// `@inline`); pi's extension is packages/pi-standing. Any other harness is woken by the broker.
+// `@inline`); pi's extension is packages/pi-standing, and since pi also loads any copy its own
+// settings install, the launch names its copy (AWEB_STANDING_PI_EXTENSION) and only that one serves
+// the seat. Any other harness is woken by the broker.
+const PI_EXTENSION = fileURLToPath(new URL("../pi-extension/index.js", import.meta.url));
 const NATIVE = {
   __proto__: null,
-  claude: { delivery: "native-channel", launch: `--plugin-dir ${shellQuoted(fileURLToPath(new URL("../plugin", import.meta.url)))} --dangerously-load-development-channels plugin:aweb-channel-standing@inline` },
-  pi: { delivery: "native-pi", launch: `--extension ${shellQuoted(fileURLToPath(new URL("../pi-extension/index.js", import.meta.url)))}` },
+  claude: { delivery: "native-channel", launch: `--plugin-dir ${shellQuoted(fileURLToPath(new URL("../plugin", import.meta.url)))} --dangerously-load-development-channels plugin:aweb-channel-standing@inline`, env: {} },
+  pi: { delivery: "native-pi", launch: `--extension ${shellQuoted(PI_EXTENSION)}`, env: { AWEB_STANDING_PI_EXTENSION: PI_EXTENSION } },
 };
 const SURFACE = { name: "standing-seat-binding", version: 1 };
 
@@ -562,7 +565,7 @@ export function startSeat({ env, run, publish, now = () => performance.now(), sl
     // configuration's executable), the bridge holds that stream: Claude gets no channel, so the
     // launcher waits for no development-channel prompt.
     if (harness === "claude" && isStreamBridge(env.OATS_HARNESS_EXECUTABLE)) return { ok: true, env: { ...agentEnv, AWEB_DELIVERY: "stream" } };
-    if (channel) return { ok: true, env: { ...agentEnv, AWEB_DELIVERY: "channel" }, launch: { [harness]: channel.launch } };
+    if (channel) return { ok: true, env: { ...agentEnv, ...channel.env, AWEB_DELIVERY: "channel" }, launch: { [harness]: channel.launch } };
 
     // wake: W names the instance home, the seat as its primary and receiving identity, and the
     // bound delivery; the guarded register registers it with the standing wake broker

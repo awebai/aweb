@@ -6231,9 +6231,11 @@ function quotedAbsolutePath(path) {
 }
 
 // src/index.ts
+import { realpathSync } from "node:fs";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { homedir as homedir2 } from "node:os";
 import { dirname as dirname2, join as join2 } from "node:path";
+import { fileURLToPath } from "node:url";
 
 // src/standing_client.ts
 import { spawn as spawn2 } from "node:child_process";
@@ -6657,7 +6659,17 @@ function createPiAwakeningHandler(wakeDispatcher) {
     return wakeDispatcher.enqueue(awakening);
   };
 }
+function servesThisSeat(env = process.env, self = import.meta.url) {
+  const chosen = env.AWEB_STANDING_PI_EXTENSION;
+  if (!chosen) return true;
+  try {
+    return realpathSync(chosen) === realpathSync(fileURLToPath(self));
+  } catch {
+    return false;
+  }
+}
 function awebPiExtension(pi) {
+  if (!servesThisSeat()) return;
   let session;
   let generation = 0;
   const wakeLog = createWakeLogger();
@@ -6787,6 +6799,7 @@ export {
   createPiAwakeningHandler,
   awebPiExtension as default,
   resolvePiDelivery,
+  servesThisSeat,
   tmuxCommandGuardReason
 };
 /*! Bundled license information:

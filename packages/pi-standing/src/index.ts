@@ -4,9 +4,11 @@ import {
   selectDeliveryMode,
   type DeliveryMode,
 } from "@awebai/channel-core";
+import { realpathSync } from "node:fs";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
 import {
   readStandingStatus,
   resolveStandingClient,
@@ -147,7 +149,25 @@ interface Session {
   channelLoop?: Promise<void>;
 }
 
+/**
+ * Whether this copy of the extension serves the seat. Pi loads the copy a seat's
+ * launcher names with --extension and every copy its own settings install, and a
+ * seat has one stream: so only the copy the launcher chose
+ * (AWEB_STANDING_PI_EXTENSION, by file) serves it, and every other copy stands
+ * down. With no copy named, as outside a launcher, this one serves.
+ */
+export function servesThisSeat(env: NodeJS.ProcessEnv = process.env, self: string = import.meta.url): boolean {
+  const chosen = env.AWEB_STANDING_PI_EXTENSION;
+  if (!chosen) return true;
+  try {
+    return realpathSync(chosen) === realpathSync(fileURLToPath(self));
+  } catch {
+    return false;
+  }
+}
+
 export default function awebPiExtension(pi: ExtensionAPI) {
+  if (!servesThisSeat()) return;
   let session: Session | undefined;
   // Raised by every start and shutdown, so a start that was overtaken while
   // it waited for the previous session to stop does not begin.

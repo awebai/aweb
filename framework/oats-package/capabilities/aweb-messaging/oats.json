@@ -22,7 +22,8 @@
   "environment": [
     "AWEB_DELIVERY",
     "AWEB_STANDING_IDENTITY_HOME",
-    "AWEB_STANDING_CLIENT"
+    "AWEB_STANDING_CLIENT",
+    "AWEB_STANDING_PI_EXTENSION"
   ],
   "hooks": {
     "spawn": {

@@ -142,8 +142,9 @@ test("on pi the start ends at the connect: its launch loads the capability's pi 
   const r = await runSpawnHook({ ...w.env, OATS_HARNESS: "pi" });
   assert.equal(r.code, 0, r.err);
   const { env, launch } = JSON.parse(r.out);
-  assert.deepEqual(env, { AWEB_STANDING_CLIENT: join(w.root, "aweb"), AWEB_STANDING_IDENTITY_HOME: join(w.home, ".aweb-standing-seat"), AWEB_DELIVERY: "channel" });
   const extension = fileURLToPath(new URL("../oats-package/capabilities/aweb-messaging/pi-extension/index.js", import.meta.url));
+  // The launch names its copy: pi also loads any copy its own settings install, and only this one serves the seat.
+  assert.deepEqual(env, { AWEB_STANDING_CLIENT: join(w.root, "aweb"), AWEB_STANDING_IDENTITY_HOME: join(w.home, ".aweb-standing-seat"), AWEB_STANDING_PI_EXTENSION: extension, AWEB_DELIVERY: "channel" });
   assert.deepEqual(launch, { pi: `--extension '${extension}'` });
   // What pi loads there: an extension, a default export pi calls with its API.
   assert.equal(typeof (await import(pathToFileURL(extension).href)).default, "function");
