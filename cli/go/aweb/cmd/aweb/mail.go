@@ -342,7 +342,7 @@ func buildMessagingClient(ctx context.Context, cmd *cobra.Command, use keyUse, b
 
 // seatMessaging is the messaging client of a grant seat.
 func seatMessaging(c *aweb.Client, seat standinghome.GrantSeat, home standinghome.Home) messaging {
-	return messaging{Client: c, Service: seat.Service, Home: home, seatPerson: seatOfPerson(seat), parentStatus: &parentStatus{}}
+	return messaging{Client: c, Service: seat.Service, Home: home, seatPerson: seatOfPerson(seat), seatReadsOnly: seatReadsOnly(seat), parentStatus: &parentStatus{}}
 }
 
 // messaging is a team client with the home's keys set, the keys, nil when the
@@ -363,6 +363,9 @@ type messaging struct {
 	// seatPerson: the client is a grant seat whose subject is a person, so
 	// the reader of a thread is that person (seatOfPerson).
 	seatPerson bool
+	// seatReadsOnly: that seat names no custody, so it sends nothing
+	// (errReadingSeat).
+	seatReadsOnly bool
 	// parentStatus is the status evidence of this command's parent checks.
 	parentStatus *parentStatus
 }
