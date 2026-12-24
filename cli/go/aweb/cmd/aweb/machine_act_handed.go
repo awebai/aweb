@@ -81,17 +81,11 @@ func leftSeatRefusal(handed string) bool {
 	return err == nil
 }
 
-// seatLeft is the code the start left, when what it left is exactly one
-// code and a newline: read as the machine's own private file, never through
-// a link and never from anything but a regular file, so nothing left there
-// can hold the act's answer up.
+// seatLeft is the code the start left, when what it left is exactly one code
+// (readRefusalCode), so nothing left there can hold the act's answer up.
 func seatLeft(handed string) (string, bool) {
-	data, err := readSeatBindingPrivateFileBytes(seatRefusalPath(handed), 128)
-	code, ended := strings.CutSuffix(string(data), "\n")
-	if err != nil || !ended || !hostedAcceptRefusalCode.MatchString(code) {
-		return "", false
-	}
-	return code, true
+	code, err := readRefusalCode(seatRefusalPath(handed))
+	return code, err == nil
 }
 
 // leaveSeatRefusal is the accept of a seat whose start this machine handed
