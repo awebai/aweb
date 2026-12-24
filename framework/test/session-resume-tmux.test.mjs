@@ -66,13 +66,18 @@ const { existsSync, mkdirSync, realpathSync, renameSync, writeFileSync } = requi
 const { join } = require("node:path");
 const { randomUUID } = require("node:crypto");
 const args = process.argv.slice(2), env = process.env, home = env.OATS_INSTANCE_HOME;
-const resumed = args.includes("--resume") || args.includes("--session");
+const resumed = args.includes("--resume") || args.includes("--session") || args[0] === "resume";
 const file = join(${JSON.stringify(records)}, env.OATS_INSTANCE + "." + Date.now() + "." + process.pid + ".json");
 writeFileSync(file + ".tmp", JSON.stringify({ args, mark: env.RESUME_MARK ?? null, secret: env.RESUME_SECRET ?? null }));
 renameSync(file + ".tmp", file);
-if (!resumed && !env.NO_TRANSCRIPT && env.STANDIN_HARNESS !== "codex") {
+if (!resumed && !env.NO_TRANSCRIPT) {
   const id = randomUUID(), cwd = realpathSync(process.cwd()), now = new Date().toISOString();
-  if (env.STANDIN_HARNESS === "pi") {
+  if (env.STANDIN_HARNESS === "codex") {
+    // Codex's rollout: sessions/<yyyy>/<mm>/<dd>/rollout-<time>-<id>.jsonl, opened by session_meta.
+    const dir = join(env.CODEX_HOME, "sessions", now.slice(0, 4), now.slice(5, 7), now.slice(8, 10));
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(join(dir, "rollout-" + now.slice(0, 19).replace(/:/g, "-") + "-" + id + ".jsonl"), JSON.stringify({ timestamp: now, type: "session_meta", payload: { id, timestamp: now, cwd } }) + "\\n");
+  } else if (env.STANDIN_HARNESS === "pi") {
     const dir = join(env.PI_CODING_AGENT_DIR, "sessions", "--home--");
     mkdirSync(dir, { recursive: true });
     writeFileSync(join(dir, now.replace(/[:.]/g, "-") + "_" + id + ".jsonl"), JSON.stringify({ type: "session", version: 3, id, timestamp: now, cwd }) + "\\n");
@@ -167,12 +172,12 @@ test("after the tmux server dies, the sweep resumes the lost homes in their own 
   assert.deepEqual(readStartExited(homes.a3), { startId: readJson(join(homes.a3, "instance.json")).startId, status: 0 });
 
   const conversation = (name) => {
-    const dir = name === "a4" ? join(base, "pi-dep-a", "sessions") : join(base, "claude-dep-a", "projects");
+    const dir = name === "a4" ? join(base, "pi-dep-a", "sessions") : name === "a5" ? join(base, "codex-dep-a", "sessions") : join(base, "claude-dep-a", "projects");
     const files = transcripts(dir).filter((f) => readFileSync(join(dir, f), "utf8").includes(JSON.stringify(homes[name])));
     assert.equal(files.length, 1, `${name} wrote one transcript: ${files}`);
-    return name === "a4" ? JSON.parse(readFileSync(join(dir, files[0]), "utf8")).id : files[0].split("/").pop().replace(/\.jsonl$/, "");
+    return name === "a4" ? JSON.parse(readFileSync(join(dir, files[0]), "utf8")).id : name === "a5" ? JSON.parse(readFileSync(join(dir, files[0]), "utf8")).payload.id : files[0].split("/").pop().replace(/\.jsonl$/, "");
   };
-  const ids = { a1: conversation("a1"), a4: conversation("a4"), a6: conversation("a6"), a7: conversation("a7") };
+  const ids = { a1: conversation("a1"), a4: conversation("a4"), a5: conversation("a5"), a6: conversation("a6"), a7: conversation("a7") };
 
   // A status while they run: what the kernel saw of them, read by the sweep (lib/session-seen.mjs).
   const runningNow = { ...statusRows(A), ...statusRows(C) };
@@ -198,7 +203,7 @@ test("after the tmux server dies, the sweep resumes the lost homes in their own 
   const plan = ok(cli(A, ["session", "resume", "--plan", "--json"]), "plan");
   assert.equal(plan.plan, true);
   const planned = Object.fromEntries(plan.rows.map((r) => [r.instance, [r.outcome, r.reason ?? r.sessionId ?? null]]));
-  assert.deepEqual(planned, { a1: [OUTCOME.RESUMED, ids.a1], a4: [OUTCOME.RESUMED, ids.a4], a5: [OUTCOME.FRESH, FRESH_REASON.RESUME_UNPROVEN], a6: [OUTCOME.RESUMED, ids.a6], a7: [OUTCOME.RESUMED, ids.a7], c1: [OUTCOME.FRESH, FRESH_REASON.NO_CONVERSATION], c2: [OUTCOME.REFUSED, ROW_REASON.START_REFUSED] });
+  assert.deepEqual(planned, { a1: [OUTCOME.RESUMED, ids.a1], a4: [OUTCOME.RESUMED, ids.a4], a5: [OUTCOME.RESUMED, ids.a5], a6: [OUTCOME.RESUMED, ids.a6], a7: [OUTCOME.RESUMED, ids.a7], c1: [OUTCOME.FRESH, FRESH_REASON.NO_CONVERSATION], c2: [OUTCOME.REFUSED, ROW_REASON.START_REFUSED] });
   assert.equal(plan.rows.find((r) => r.instance === "c2").code, "E_LAUNCH_ENV_MISSING", "a plan predicts the start's refusal of an unset reference");
   assert.deepEqual([existsSync(join(oatsHome, "session-resume", "lock")), existsSync(join(oatsHome, "session-resume", "note.json"))], [false, false], "a plan takes no lock and writes no note");
   const judgements = (fx) => Object.fromEntries(Object.entries(readSeen(join(fx.dep, "agents")).homes).map(([home, r]) => [home.split("/").pop(), r.judgedBy?.outcome ?? null]));
@@ -226,7 +231,7 @@ test("after the tmux server dies, the sweep resumes the lost homes in their own 
   const outcome = (r) => [r.outcome, r.reason ?? null, r.sessionId ?? null, r.code ?? null];
   assert.deepEqual(outcome(rows.a1), [OUTCOME.RESUMED, null, ids.a1, null]);
   assert.deepEqual(outcome(rows.a4), [OUTCOME.RESUMED, null, ids.a4, null]);
-  assert.deepEqual(outcome(rows.a5), [OUTCOME.FRESH, FRESH_REASON.RESUME_UNPROVEN, null, null]);
+  assert.deepEqual(outcome(rows.a5), [OUTCOME.RESUMED, null, ids.a5, null]);
   assert.deepEqual(outcome(rows.a6), [OUTCOME.RESUMED, null, ids.a6, null]);
   assert.deepEqual(outcome(rows.a7), [OUTCOME.BLOCKED, ROW_REASON.RESUME_CONFIRMATION, ids.a7, null]);
   assert.deepEqual(outcome(rows.c1), [OUTCOME.FRESH, FRESH_REASON.NO_CONVERSATION, null, null]);
@@ -242,8 +247,10 @@ test("after the tmux server dies, the sweep resumes the lost homes in their own 
   const pi = last("a4").args;
   assert.deepEqual(pi.slice(pi.indexOf("--session"), pi.indexOf("--session") + 3), ["--session", ids.a4, RESUME_NOTICE]);
   assert.ok(!pi.includes("@TASK.md"));
-  assert.equal(last("a5").args.at(-1), "Read TASK.md in this directory first: it is your briefing and your task.", "Codex: the fresh start");
-  assert.ok(!last("a5").args.includes("resume"));
+  // Codex: its own resume command, the id after the launch's options, the notice after `--`.
+  // (The pane's tool PATH, a root option of Codex's, goes ahead of the command: CODEX_TOOL_PATH.)
+  assert.deepEqual(last("a5").args.slice(0, 3).map((a, i) => i === 1 ? a.split("=")[0] : a), ["-c", "shell_environment_policy.set.PATH", "resume"], JSON.stringify(last("a5").args));
+  assert.deepEqual(last("a5").args.slice(-3), [ids.a5, "--", RESUME_NOTICE]);
   assert.deepEqual(last("c1").args, ["--from-c", "--", "@TASK.md"], "C's home under C's launch configuration, fresh (R2)");
   assert.equal(last("c1").mark, "dep-c");
   assert.equal(before("c2"), counts.c2, "a refused start launched nothing");

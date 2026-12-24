@@ -8,7 +8,7 @@ import assert from "node:assert/strict";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { describeLaunchCommand, parseLaunchCommand, renderLaunchCommand, renderLaunchRecipe, RESUME_NOTICE, startInstanceSession } from "../lib/core.mjs";
+import { CODEX_TASK_PROMPT, describeLaunchCommand, parseLaunchCommand, renderLaunchCommand, renderLaunchRecipe, RESUME_NOTICE, startInstanceSession } from "../lib/core.mjs";
 import { readStartExited, sessionEndOf } from "../lib/session-end.mjs";
 import { acquireResumeLock, bootId, noteSweep, readBootNote, RESUME_LIMIT, RESUME_SPENT_HOURS, RESUME_WINDOW_MS, resumeSessions, resumeStateDir, RETRY_CEILING_MS, RETRY_FIRST_MS, retryDueAt, rowFromStart, spentHours } from "../lib/session-resume.mjs";
 import { homeKey, nextSeen, recordSeen, resumeEligible } from "../lib/session-seen.mjs";
@@ -105,7 +105,7 @@ test("sessionEnd: the full table, legacy forms included", (t) => {
   assert.equal(sessionEndOf(spawned, { startId: "s2", createdAt: created, restarts: [{ startedAt: restarted }] }), SESSION_END.LOST, "before the last restart");
 });
 
-test("renderLaunchRecipe: the resume selectors, byte for byte, `--` included; Codex has none", () => {
+test("renderLaunchRecipe: the resume selectors, byte for byte, `--` included", () => {
   const hooks = { launch: { claude: "--dangerously-load-development-channels plugin:aweb-channel@awebai-marketplace", pi: "--extension '/x/ext.ts'" }, env: { AWEB_DELIVERY: "channel" }, contributions: [] };
   const recipe = (harness) => ({ harness, executable: `/x/${harness}`, args: ["--setting", "a b"], env: { TOKEN: { fromEnv: "SRC" } }, model: "m-1", yolo: true, hooks });
   const resume = { sessionId: "0f8b6a2e-1111-4222-8333-944445555666", prompt: RESUME_NOTICE };
@@ -122,7 +122,13 @@ test("renderLaunchRecipe: the resume selectors, byte for byte, `--` included; Co
   assert.deepEqual(argv(claude).slice(-2), ["--", RESUME_NOTICE]);
   assert.equal(argv(pi)[argv(pi).indexOf("--session") + 2], RESUME_NOTICE);
   for (const cmd of [claude, pi]) assert.equal(renderLaunchCommand(parseLaunchCommand(cmd).tokens), cmd, "the kernel's own parser round-trips it");
-  assert.throws(() => renderLaunchRecipe(recipe("codex"), { home: "/h", instance: "n", resume }), /codex has no resume rendering/);
+  // Codex: its own `resume` command, the launch's options, then the id and the notice after `--`.
+  const codex = renderLaunchRecipe(recipe("codex"), { home: "/h", instance: "n", resume });
+  const fresh = renderLaunchRecipe(recipe("codex"), { home: "/h", instance: "n" });
+  assert.equal(codex, fresh.replace("'/x/codex' --cd", "'/x/codex' resume --cd").replace(` -- '${CODEX_TASK_PROMPT}'`, ` '${resume.sessionId}' -- '${RESUME_NOTICE}'`));
+  assert.deepEqual(argv(codex).slice(-3), [resume.sessionId, "--", RESUME_NOTICE]);
+  assert.equal(argv(codex)[0], "resume", "argv is what follows the executable");
+  assert.equal(renderLaunchCommand(parseLaunchCommand(codex).tokens), codex, "the kernel's own parser round-trips it");
 });
 
 test("session start --resume with a launch choice, or as a restart, is refused before anything is read", () => {
