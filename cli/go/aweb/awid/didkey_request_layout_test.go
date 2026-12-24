@@ -7,24 +7,25 @@ import (
 	"testing"
 )
 
-func TestCloudDIDKeySignPayload_FieldOrderAndLayout(t *testing.T) {
+func TestDIDKeyRequestPayloadFieldOrderAndLayout(t *testing.T) {
 	body := []byte(`{"username":"juanre","did_key":"did:key:z6Mk","did_aw":"did:aw:xyz","alias":"laptop"}`)
-	payload := onboardingDIDKeySignPayload(
+	payload := didKeyRequestPayload(
+		"https://cloud.example",
 		"POST",
-		"/api/v1/onboarding/cli-signup",
+		"/api/v1/cli/identities",
 		"2026-04-07T12:00:00Z",
 		body,
 	)
 	h := sha256.Sum256(body)
 	wantHash := hex.EncodeToString(h[:])
-	want := `{"body_sha256":"` + wantHash + `","method":"POST","path":"/api/v1/onboarding/cli-signup","timestamp":"2026-04-07T12:00:00Z"}`
+	want := `{"aud":"https://cloud.example","body_sha256":"` + wantHash + `","method":"POST","path":"/api/v1/cli/identities","timestamp":"2026-04-07T12:00:00Z"}`
 	if string(payload) != want {
 		t.Fatalf("canonical payload mismatch:\n got: %s\nwant: %s", string(payload), want)
 	}
 }
 
-func TestCloudDIDKeySignPayload_EmptyBodyHashesEmptyString(t *testing.T) {
-	payload := onboardingDIDKeySignPayload("GET", "/api/v1/onboarding/check-username", "2026-04-07T12:00:00Z", nil)
+func TestDIDKeyRequestPayloadEmptyBodyHashesEmptyString(t *testing.T) {
+	payload := didKeyRequestPayload("https://cloud.example", "GET", "/api/v1/cli/identities", "2026-04-07T12:00:00Z", nil)
 	emptyHash := sha256.Sum256(nil)
 	want := hex.EncodeToString(emptyHash[:])
 	if !strings.Contains(string(payload), `"body_sha256":"`+want+`"`) {
@@ -35,10 +36,11 @@ func TestCloudDIDKeySignPayload_EmptyBodyHashesEmptyString(t *testing.T) {
 // Pins the cross-language byte stability contract: <, >, & must NOT be
 // HTML-escaped to \u003c, \u003e, \u0026. This matches Python's
 // canonical_json_bytes(..., ensure_ascii=False).
-func TestCloudDIDKeySignPayload_DoesNotHTMLEscape(t *testing.T) {
-	payload := onboardingDIDKeySignPayload(
+func TestDIDKeyRequestPayloadDoesNotHTMLEscape(t *testing.T) {
+	payload := didKeyRequestPayload(
+		"https://cloud.example",
 		"POST",
-		"/api/v1/onboarding/<a&b>",
+		"/api/v1/<a&b>",
 		"2026-04-07T12:00:00Z",
 		nil,
 	)
@@ -46,16 +48,16 @@ func TestCloudDIDKeySignPayload_DoesNotHTMLEscape(t *testing.T) {
 	if strings.Contains(s, `\u003c`) || strings.Contains(s, `\u003e`) || strings.Contains(s, `\u0026`) {
 		t.Fatalf("HTML escape leaked into canonical payload: %s", s)
 	}
-	if !strings.Contains(s, `"path":"/api/v1/onboarding/<a&b>"`) {
+	if !strings.Contains(s, `"path":"/api/v1/<a&b>"`) {
 		t.Fatalf("path field not byte-stable: %s", s)
 	}
 }
 
 // Method is normalized to uppercase. A sloppy caller passing "post" must
 // produce the same envelope bytes as a caller passing "POST".
-func TestCloudDIDKeySignPayload_NormalizesMethodToUppercase(t *testing.T) {
-	a := onboardingDIDKeySignPayload("post", "/x", "2026-04-07T12:00:00Z", nil)
-	b := onboardingDIDKeySignPayload("POST", "/x", "2026-04-07T12:00:00Z", nil)
+func TestDIDKeyRequestPayloadNormalizesMethodToUppercase(t *testing.T) {
+	a := didKeyRequestPayload("https://cloud.example", "post", "/x", "2026-04-07T12:00:00Z", nil)
+	b := didKeyRequestPayload("https://cloud.example", "POST", "/x", "2026-04-07T12:00:00Z", nil)
 	if string(a) != string(b) {
 		t.Fatalf("method normalization broke:\n%s\n%s", string(a), string(b))
 	}
@@ -67,9 +69,9 @@ func TestCloudDIDKeySignPayload_NormalizesMethodToUppercase(t *testing.T) {
 // Surrounding whitespace on method or path is stripped before signing so an
 // accidental trailing newline can't desync the signed envelope from what the
 // server sees on r.Method / r.URL.Path.
-func TestCloudDIDKeySignPayload_TrimsMethodAndPath(t *testing.T) {
-	a := onboardingDIDKeySignPayload("  POST  ", "  /x  ", "2026-04-07T12:00:00Z", nil)
-	b := onboardingDIDKeySignPayload("POST", "/x", "2026-04-07T12:00:00Z", nil)
+func TestDIDKeyRequestPayloadTrimsMethodAndPath(t *testing.T) {
+	a := didKeyRequestPayload("https://cloud.example", "  POST  ", "  /x  ", "2026-04-07T12:00:00Z", nil)
+	b := didKeyRequestPayload("https://cloud.example", "POST", "/x", "2026-04-07T12:00:00Z", nil)
 	if string(a) != string(b) {
 		t.Fatalf("whitespace trim broke:\n%s\n%s", string(a), string(b))
 	}
