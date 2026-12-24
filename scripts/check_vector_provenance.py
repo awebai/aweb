@@ -102,6 +102,10 @@ ROOT_CONSUMERS = {
     PurePosixPath("cli/go/aweb/cmd/aweb/mail_points_test.go"): _consumer(
         "points-v1.json", '"../../../../../docs/vectors/points-v1.json"'
     ),
+    PurePosixPath("cli/go/aweb/cmd/aweb/app_role_test.go"): _consumer(
+        "owner-act-delivery-v1.json",
+        '"../../../../../docs/vectors/owner-act-delivery-v1.json"',
+    ),
     PurePosixPath(
         "packages/channel-core/test/received_sender_registry.test.ts"
     ): _consumer(
@@ -871,6 +875,9 @@ PACKAGE_GUARDS = {
     ),
 }
 NON_CONSUMING_CODE_REFERENCES = {
+    PurePosixPath("cli/go/aweb/cmd/aweb/app_human_confirm_stack_test.go"): (
+        "docs/vectors/owner-act-delivery-v1.json",
+    ),
     PurePosixPath("cli/go/aweb/cmd/aweb/wake.go"): (
         "docs/vectors/standing-wake-delta-v1.json",
     ),
