@@ -492,9 +492,9 @@ func TestMailSyncKeepsAProgramsCopyOfAPersonsMail(t *testing.T) {
 		`{"op":"send","id":"x-2","conversation_id":"` + threadA + `","subject":"A title","body":"b"}`:      "x-2",
 		`{"op":"send","id":"x-3","to":"bob","body":"no subject"}`:                                          "x-3",
 		`{"op":"send","id":"x-4","to":"bob","conversation_id":"` + threadA + `","subject":"s","body":"b"}`: "x-4",
-		`{"op":"dance","id":"x-5"}`: "x-5",
-		`{"op":"sync","id":"x-6"}`:  "x-6",
-		`{"op":"send","id":"x-7","conversation_id":"` + threadA + `","body":"b","mesage_id":"m"}`: "x-7",
+		`{"op":"dance","id":"x-5"}`:                                                                        "x-5",
+		`{"op":"sync","id":"x-6"}`:                                                                         "x-6",
+		`{"op":"send","id":"x-7","conversation_id":"` + threadA + `","body":"b","mesage_id":"m"}`:          "x-7",
 	} {
 		first.write(line)
 		refused := first.until("error line", lineIs("error"))
