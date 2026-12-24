@@ -440,6 +440,9 @@ func TestEnrollWaitsWhileTheIssuerSigns(t *testing.T) {
 	defer cancel()
 	w, front := newSigningIssuanceWorld(t, ctx)
 	waiting := "Waiting for " + w.Holder.Origin + " to sign.\n"
+	pause := issuerSigningPause
+	issuerSigningPause = 50 * time.Millisecond
+	t.Cleanup(func() { issuerSigningPause = pause })
 
 	// The issuer cannot sign, and says no time to come back: one ask.
 	unavailable := w.invite(t, ctx, "verified-email")
@@ -462,6 +465,9 @@ func TestEnrollWaitsWhileTheIssuerSigns(t *testing.T) {
 	}
 	if strings.Count(w.Bob.Shown.String(), waiting) != 1 {
 		t.Fatalf("Bob was told he is waiting %d times, want once:\n%s", strings.Count(w.Bob.Shown.String(), waiting), w.Bob.Shown)
+	}
+	if signed := strings.Count(w.Bob.Shown.String(), "for your address under"); signed != 1 {
+		t.Fatalf("Bob signed the address step %d times, want once:\n%s", signed, w.Bob.Shown)
 	}
 	if got := registeredKeyAt(t, ctx, w.holderWorld, out.ID); got != out.DIDKey {
 		t.Fatalf("the registry names key %q for Bob, want %q", got, out.DIDKey)
@@ -493,6 +499,25 @@ func TestEnrollWaitsWhileTheIssuerSigns(t *testing.T) {
 	resumed, err := w.enroll(t, ctx, slow.Invitation, pending.ID)
 	if err != nil || resumed.Status != "registered" || resumed.RequestID != pending.RequestID {
 		t.Fatalf("the resumed enroll: %+v, %v", resumed, err)
+	}
+}
+
+// The wait for the issuer starts when it first answers that it has not
+// signed: Bob takes longer than the whole wait to find his code, and the
+// client still waits for the issuer and registers him.
+func TestEnrollStartsItsWaitWhenTheIssuerSaysToWait(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Minute)
+	defer cancel()
+	w, front := newSigningIssuanceWorld(t, ctx)
+	limit, pause := issuerSigningLimit, issuerSigningPause
+	issuerSigningLimit, issuerSigningPause = 2*time.Second, 50*time.Millisecond
+	t.Cleanup(func() { issuerSigningLimit, issuerSigningPause = limit, pause })
+	invited := w.invite(t, ctx, "verified-email")
+	front.set(map[string]int{"/request": 2}, false)
+	w.Bob.BeforeCode = func() { time.Sleep(issuerSigningLimit + 100*time.Millisecond) }
+	out, err := w.enroll(t, ctx, invited.Invitation, "")
+	if err != nil || out.Status != "registered" || front.asked("/request") != 3 {
+		t.Fatalf("Bob finds his code after the wait's length: %+v, %v, after %d asks", out, err, front.asked("/request"))
 	}
 }
 

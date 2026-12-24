@@ -320,9 +320,11 @@ func registerAddress(ctx context.Context, in idEnrollInput, p *personSelection, 
 		return idEnrollOutput{}, err
 	}
 	defer request.close()
-	asked, err := signing.ask(ctx, func() (holderAnswer, error) {
-		return request.ask(ctx, http.MethodPost, target, []byte(raw))
-	})
+	send, err := request.signed(ctx, http.MethodPost, target, []byte(raw))
+	if err != nil {
+		return idEnrollOutput{}, err
+	}
+	asked, err := signing.ask(ctx, send)
 	if issuerAway(asked, err) {
 		out.Status, out.WaitingFor, out.IssuerSigning = "pending", "address", issuerSigning(asked)
 		return out, nil
@@ -430,21 +432,21 @@ func submitIssuanceRequest(ctx context.Context, client *http.Client, inv idInvit
 // between two asks, whatever the issuer says.
 var (
 	issuerSigningLimit = time.Minute
-	issuerSigningPause = 50 * time.Millisecond
+	issuerSigningPause = time.Second
 )
 
 // issuerWait is one command's wait for an issuer whose worker has not
-// signed yet: who is told, of which issuer, until when, and whether they
-// have been told already.
+// signed yet: who is told, of which issuer, and until when. The time starts
+// at the first answer that it has not signed, when the person is told: what
+// came before, such as finding the code in their mail, does not use it up.
 type issuerWait struct {
 	show   io.Writer
 	issuer string
 	until  time.Time
-	told   bool
 }
 
 func newIssuerWait(show io.Writer, issuer string) *issuerWait {
-	return &issuerWait{show: show, issuer: issuer, until: time.Now().Add(issuerSigningLimit)}
+	return &issuerWait{show: show, issuer: issuer}
 }
 
 // ask makes request, and makes it again while the issuer answers that its
@@ -466,12 +468,12 @@ func (w *issuerWait) ask(ctx context.Context, request func() (holderAnswer, erro
 			return answer, nil
 		}
 		wait = max(wait, issuerSigningPause)
+		if w.until.IsZero() {
+			w.until = time.Now().Add(issuerSigningLimit)
+			fmt.Fprintf(w.show, "Waiting for %s to sign.\n", w.issuer)
+		}
 		if time.Until(w.until) <= wait {
 			return answer, nil
-		}
-		if !w.told {
-			fmt.Fprintf(w.show, "Waiting for %s to sign.\n", w.issuer)
-			w.told = true
 		}
 		timer := time.NewTimer(wait)
 		select {

@@ -1132,7 +1132,8 @@ Sending the same request again is safe: it writes nothing twice, and it
 answers the issuance, or the address, once the worker has signed.
 
 A client waits the time the issuer gave and asks again, for about a minute
-in all. It tells the person once that it is waiting. An issuer still signing
+from the first such answer. It sends the same request each time, signed
+once, and tells the person once that it is waiting. An issuer still signing
 after that leaves the request pending, and the next run resumes it. An
 issuer that cannot sign answers 503 `issuer_unavailable` with no
 `Retry-After`. A client does not wait on that, or on any answer other than
