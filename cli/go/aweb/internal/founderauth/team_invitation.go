@@ -62,7 +62,7 @@ const IssuerPending = "issuer_pending"
 // invitationIssuesNone are the final refusals of a request for an invited
 // person's ID: the invitation will not issue it, so it is not kept.
 var invitationIssuesNone = []string{"invitation_unknown", "invitation_revoked", "invitation_expired", "invitation_already_accepted",
-	"issuing_team_required", "request_binding_mismatch", "request_conflict", "account_holds_an_id"}
+	"issuing_team_required", "request_binding_mismatch", "request_conflict", "account_holds_an_id", "founding_another_organisation"}
 
 // TakeInvitedID gives an account with no ID the one its invitation carries:
 // the inviting organisation issues it for the key this sign-in made, and the

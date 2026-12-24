@@ -2833,8 +2833,9 @@ followed by `/v1/`.
   - **Refusals:** after one that means this invitation will not issue the ID
     (`invitation_unknown`, `invitation_revoked`, `invitation_expired`,
     `invitation_already_accepted`, `issuing_team_required`,
-    `request_binding_mismatch`, `request_conflict`, `account_holds_an_id`) the
-    client drops its request, so another organisation can issue the ID.
+    `request_binding_mismatch`, `request_conflict`, `account_holds_an_id`,
+    `founding_another_organisation`) the client drops its request, so another
+    organisation can issue the ID.
   - The ID gives no membership and no address: the acceptance does both.
 - **Accept.** `POST /api/v1/cli/sessions/{session_id}/team-invitations/accept`
   at S's origin, in the same session (`AcceptTeamInvitation`).
