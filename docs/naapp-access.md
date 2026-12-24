@@ -153,6 +153,91 @@ certificate. On a host serving multiple customers, each resident approves only
 its own apps. As with existing custody snapshots, hostile processes running as
 the same OS user are outside this isolation model.
 
+## Signing an app call through custody
+
+A grant seat calls an installed app through the resident's custody service.
+The session key never signs an app request, and the app never sees the grant:
+it receives an ordinary request signed by the resident, so it verifies the
+caller exactly as for the resident itself. A grant's authority to call apps is
+its snapshot, held by custody; the grant scopes in
+[identity](identity.md#session-grants) do not name apps and no
+server scope is added for them.
+
+The worker sends one structured `sign_app_request` (version 1) over the custody
+socket. Custody advertises it as `sign_app_request.v1` in `aw custody status
+--json`. The request carries the grant id, the session `did:key`, the team, the
+subject `did:aw` and `did:key`, the audience, a nonce, a timestamp, the app id,
+the verb, the arguments and, for a raw-body tool, the base64 raw body. The
+session key signs a digest of those fields, so custody can tell which session
+asked for which call.
+
+Custody then, in order:
+
+1. Verifies the session proof and admits the grant: the grant is active and
+   names that session key, team and subject, the audience matches, and the
+   timestamp is fresh. A failure is the admission refusal, with its own code.
+2. Loads the grant's snapshot. A missing snapshot or an app missing from it is
+   `app_tool_denied`; an unreadable snapshot is `app_tool_policy_unavailable`;
+   a snapshot for another team is `grant_team_mismatch`.
+3. Checks the app's snapshot installation against the team's live
+   installation, read without a cache:
+   - no installation recorded in the snapshot is `app_installation_required`;
+   - no live installation (404), or one that is not `active`, not
+     origin-verified, has no id or has a generation below 1, is
+     `app_installation_inactive`;
+   - a server that cannot be reached or answers 503 is
+     `app_installation_unavailable`, with its `Retry-After` as a hint only;
+   - a different live `installation_id` is `app_installation_changed`.
+   Each names the approval command.
+4. Reserves the nonce for that grant, session and digest. A repeat of the same
+   request returns the first result; a reused nonce with another digest is
+   refused.
+5. Finds the verb among the snapshot's tools. A missing tool, or one whose
+   `auth` is `none`, is `app_tool_denied`; a snapshot that declares the verb
+   twice is `app_tool_policy_unavailable`. A raw body that is not valid base64
+   is `bad_request`.
+6. Interprets the call itself, from the snapshot's copy of that one tool and
+   the worker's arguments, with the same interpreter as a resident call. A
+   tool its invocation context refuses, or an interpreted request whose `auth`
+   is `none`, is `app_tool_denied`. An unsafe path parameter, a call the
+   manifest cannot map, or a target whose origin differs from the snapshot's
+   origin or is a prohibited origin is `app_request_not_allowed`.
+7. Signs the result with the resident's key and returns the exact method, URL,
+   body and headers to send. A signing failure is `app_request_sign_failed`.
+
+Custody chooses the origin, method, path and body. The worker supplies none of
+them and cannot widen them: a later edit to the worker's manifest has no
+effect, as in [Grant snapshots](#grant-snapshots). The worker sends custody's
+output unchanged and never merges it with local manifest data.
+
+The envelope follows the tool's `auth`:
+
+- A team tool (manifest versions 1 to 5) is signed with the ordinary team-auth
+  v2 envelope, using the team certificate the grant was minted with.
+- An identity tool (manifest version 4 and later, `"auth": "identity"`) is
+  signed with the identity-only team-auth v2 envelope
+  ([Identity-only requests](team-auth-envelope-v2.md#identity-only-requests))
+  and carries no team credential. Custody signs this form only for such a tool
+  in the snapshot, re-interpreted as in step 6. It is the one identity-auth
+  payload custody signs, and custody builds it itself.
+
+A manifest version 5 file tool is signed from its digest, length and type
+claims, never its bytes. That part of the contract follows the large-file
+contract (aweb-aeke) once it lands.
+
+### Vectors
+
+A new file `custody-app-sign-v1` in `docs/vectors` freezes, with fixed keys and
+a fixed clock:
+
+- the session proof's digest for a request;
+- the method, URL, body and signed payload custody returns for a team tool and
+  a version 4 identity tool;
+- one case per refusal above, each refused before any app request.
+
+The custody port in the `aweb` client generates them; they are frozen by a
+reviewed change.
+
 ## Folio present-link lifetimes
 
 A read-only Folio link accepts up to 30 days (`2592000` seconds), with a one-day

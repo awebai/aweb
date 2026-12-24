@@ -193,21 +193,36 @@ intent. Old signed intents stay in the append-only audit. Rows with evidence
 are never replaced; activation uses current public Trust without reapplying
 the completed ceremony's deadline.
 
-Issuance invitations let a current person issue one more person's ID under the
-organisation's domain, authorised once at invitation (`docs/id-certificates.md`,
-"Human issuance and pending registration"):
+Issuance invitations let a member of the team that holds issuing people issue
+one more person's ID under the organisation's domain, with an address there,
+authorised once at invitation (`docs/id-certificates.md`, "Human issuance and
+pending registration" and "A person's address at issuance"):
 
 - `POST /v1/issuance-invitations` is signed by a current person, as for
-  enrollment. The body is `{"recipient", "policy", "verifier"?}`, with `policy`
-  either `verified_email` or `independent_comparison`. The answer is 201 with
-  the invitation: `invitation_id`, `issuer`, `domain`, `parent`, `kind: human`,
-  the normalised `recipient`, `policy`, `verifier` and `expires_at`. It is
-  valid for 7 days. The person's standing is checked now, and again when the
-  holder signs. While `organisation.human.add` requires approval, invitations
-  are refused with `human_approval_required`.
+  enrollment, and carries their certificate of the issuing team in
+  `X-AWID-Team-Certificate`. That team is the one the published organisation
+  record gives `people.issue`, else its admin team; a domain with no published
+  record refuses `organisation_unpublished`. A certificate of another team,
+  for another person, or that the registry does not hold as current refuses
+  `issuing_team_required`. The body is `{"recipient", "name", "policy",
+  "verifier"?}`, with `policy` either `verified_email` or
+  `independent_comparison`, and `name` the name of the person's address:
+  lower-case letters, digits, hyphens and underscores, starting with a letter
+  or digit, at most 64 (`name_invalid`). A name any ID holds under the domain,
+  a person's or an agent's, refuses `name_taken`. The answer is 201 with the
+  invitation: `invitation_id`, `issuer`, `domain`, `parent`, `kind: human`,
+  the normalised `recipient`, `name`, `policy`, `verifier` and `expires_at`.
+  It is valid for 7 days. The person's standing, the stored certificate's
+  status and the name are checked now, and again when the holder signs. The
+  holder keeps the authorising team and certificate with the invitation.
+  While `organisation.human.add` requires approval, invitations are refused
+  with `human_approval_required`.
 - `POST /v1/issuance-invitations/{id}/request` takes the recipient's own
-  signed ID certificate request, `{"request", "statement"?}`, both unpadded
-  base64url. It needs no other authentication. The request must be a human
+  signed ID certificate request, `{"request", "statement"?, "name"?}`, the
+  first two unpadded base64url; `name` replaces the invitation's name. It
+  needs no other authentication, and `name` is outside the request's
+  signature: it is a proposal anyone holding the request bytes can send, and
+  the person's own choice is the one on the signed address step. The request must be a human
   issue request for this invitation, domain and namespace parent; otherwise
   `request_binding_mismatch`.
   - Under `verified_email`, the request must carry a mailbox-verification
@@ -222,11 +237,25 @@ organisation's domain, authorised once at invitation (`docs/id-certificates.md`,
     another key voids the invitation.
   - A retry of the issued request gets the original response. Any other
     request is refused `invitation_consumed`.
-- `GET /v1/issuance-invitations/{id}` shows the invitation and its bound
-  request to its inviter only.
+- `GET /v1/issuance-invitations/{id}` shows the invitation, its bound request
+  and, once registered, its `address` to its inviter only.
 - `POST /v1/issuance-invitations/{id}/approve` lets the inviter approve, with
   `{"request_id", "subject_key"}`, the exact bound request of a comparison
-  invitation, after comparing its fingerprint with the recipient.
+  invitation, after comparing its fingerprint with the recipient. It carries
+  the inviter's certificate of the issuing team again, and that certificate
+  becomes the one recorded and reread at signing. On the verified-email path
+  the inviter is absent at signing, so the certificate of the invitation is
+  reread: an inviter whose certificate was reissued since invites again.
+- `POST /v1/issuance-invitations/{id}/address` is signed by the issued person
+  with the identity key the invitation's request is bound to; anyone else is
+  refused `not_the_subject`. The body is `{"name"?}`. Until the ID is
+  registered under the certificate the holder signed it refuses
+  `id_not_registered`. The holder then signs `address_register` for
+  `<domain>/<name>`, reads the address back from the registry and answers 200
+  `{"address"}`; a name taken meanwhile refuses `name_taken` and a later call
+  with a free `name` completes. One ID gets one address here: once a
+  registration has begun for a name, every call finishes and answers that
+  name, whatever it asks for, unless the registry refused it.
 
 An invitation issues one ID and grants no team membership. A verifier is
 trusted by starting the holder with `--mailbox-verifier BASE_URL=DID_KEY`,

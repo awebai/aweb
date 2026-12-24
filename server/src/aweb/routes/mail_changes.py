@@ -9,8 +9,6 @@ from datetime import datetime, timezone
 import json
 from uuid import UUID
 
-from awid.registry import RegistryError
-from awid.team_ids import parse_team_id
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from starlette.responses import StreamingResponse
 from starlette.types import Message, Send
@@ -18,7 +16,6 @@ from starlette.types import Message, Send
 from aweb.agent_wake import did_wake_key
 from aweb.application_state import (
     RegistryClientUnavailable,
-    application_registry_client,
     native_application_state,
 )
 from aweb.auth_context import TeamIdentity, has_verified_team_certificate
@@ -32,21 +29,20 @@ from aweb.grant_streams import (
 from aweb.human_kind import human_predicate_sql
 from aweb.identity_binding import IdentityProjectionField, verified_identity_field_sql
 from aweb.live_authority import elapsed
-from aweb.messaging.mail_changes import (
-    STATUS_MAX_AGE_SECONDS,
-    MailChangeReadBudget,
-)
 from aweb.recipient_changes import (
     decode_change_cursor,
     encode_change_cursor,
     read_change_heads,
     read_recipient_changes,
 )
-from aweb.team_auth_deps import get_team_identity
+from aweb.team_auth_deps import team_identity_with_grant_scope
 
 router = APIRouter()
 _HEARTBEAT_SECONDS = 15
 _RETRY = {"Retry-After": "5"}
+_REFUSED = "A current standing team person is required"
+# The person's own certificate, or a grant of theirs that reads mail.
+_person_or_mail_grant = team_identity_with_grant_scope("mail.read")
 
 
 class _MailChangeDeadlineReached(Exception):
@@ -92,58 +88,59 @@ async def mail_changes(
     deadline: str = Query(..., min_length=1),
     after: str = Query("", max_length=8192),
     db=Depends(get_db),
-    identity: TeamIdentity = Depends(get_team_identity),
+    identity: TeamIdentity = Depends(_person_or_mail_grant),
 ):
     kind = getattr(request.state, "identity_kind", None)
     standing = getattr(request.state, "member_standing", None)
-    if (
-        not require_member_standing()
-        or standing is None
-        or identity.grant is not None
-        or not has_verified_team_certificate(identity)
-        or not identity.did_aw
-        or not identity.certificate_id
-        or kind is None
-        or not kind.is_human
-        or kind.did_aw != identity.did_aw
-        or kind.did_key != identity.did_key
-    ):
-        raise HTTPException(403, "A current standing team person is required")
+    # The team-certificate check in force admitted this request: the standing
+    # statement after the cutover, the per-request check before it
+    # (docs/team-auth-envelope-v2.md). The mode is recorded for the stream.
+    by_standing = require_member_standing()
+    person = (
+        bool(identity.did_aw)
+        and kind is not None
+        and kind.is_human
+        and kind.did_aw == identity.did_aw
+        and kind.did_key == identity.did_key
+    )
+    # A person's grant with mail.read already reads every mail a hint points
+    # at, and the stream ends with the grant (docs/identity.md, "A grant held
+    # by a service"). Otherwise the person's own certificate opens it.
+    by_grant = identity.grant is not None
+    by_certificate = (
+        not by_grant
+        and has_verified_team_certificate(identity)
+        and bool(identity.certificate_id)
+        and not (by_standing and standing is None)
+    )
+    if not person or not (by_grant or by_certificate):
+        raise HTTPException(403, _REFUSED)
     try:
         ends_at = datetime.fromisoformat(deadline)
         if ends_at.tzinfo is None:
             raise ValueError("deadline needs a timezone")
         actor_id = UUID(identity.agent_id)
-        domain, team = parse_team_id(identity.team_id)
     except ValueError:
         raise HTTPException(422, "Invalid mail change subscription") from None
     duration = min(
         STREAM_MAX_DURATION_SECONDS,
         (ends_at - datetime.now(timezone.utc)).total_seconds(),
     )
-    state = native_application_state(request.app.state)
-    authority = getattr(state, "mail_change_authority", None)
-    hub = getattr(state, "agent_wake_hub", None)
-    if authority is None or hub is None:
+    hub = getattr(native_application_state(request.app.state), "agent_wake_hub", None)
+    if hub is None:
         raise HTTPException(503, "Mail change listener unavailable", headers=_RETRY)
-    _, admitted = standing
-    issuer = admitted.team.statement.issuer
-    if (
-        not issuer
-        or admitted.certificate.team_did_key != identity.verified_team_did_key
-    ):
-        raise HTTPException(403, "A current standing team person is required")
+    if by_standing and not by_grant:
+        _, admitted = standing
+        if admitted.certificate.team_did_key != identity.verified_team_did_key:
+            raise HTTPException(403, _REFUSED)
     expires = elapsed() + duration
     stream = _changes(
         request,
         db,
         hub,
-        authority,
         identity,
         actor_id,
-        domain,
-        team,
-        issuer,
+        None if by_grant else by_standing,
         expires,
         after,
     )
@@ -161,42 +158,18 @@ async def _bounded_changes(stream, deadline: float):
             yield frame
 
 
-async def _fresh_status(request, authority, identity, domain, team, issuer):
-    try:
-        registry = application_registry_client(request.app.state)
-        _, admitted = request.state.member_standing
-        key = (
-            issuer,
-            identity.team_id,
-            identity.verified_team_did_key,
-            identity.certificate_id,
-            admitted.certificate.fingerprint,
-        )
+async def _local_reason(request, db, identity, by_standing):
+    """Why the stream ends now, or None: the membership rule of a signed request.
 
-        async def read():
-            return await registry.get_team_certificate_status_fresh(
-                domain,
-                team,
-                identity.certificate_id,
-                registry_url=issuer,
-                budgeted=True,
-            )
-
-        acquired_at, status = await authority.observe(key, read)
-    except (RegistryError, RegistryClientUnavailable, TimeoutError):
-        return None, "verification_unavailable"
-    if (
-        status is None
-        or status["status"] != "active"
-        or status["team_did_key"] != identity.verified_team_did_key
-    ):
-        return None, "team_membership_not_current"
-    return acquired_at, None
-
-
-async def _local_reason(request, db, identity):
-    # Refuse instead of entering the legacy verify path if the setting changes.
-    if not require_member_standing():
+    Before the cutover that is the team's cached revocation list, as fresh as
+    any signed request has it; after it, the admitted standing statement
+    against the applied feed (docs/mail-and-chat.md, "Passive participant mail
+    changes"). Neither makes a registry read of its own for a hint.
+    """
+    # A cutover change in either direction ends a certificate's stream: it does
+    # not go on under the other mode's evidence. A grant's stream has neither
+    # mode's evidence (by_standing is None) and ends with the grant alone.
+    if by_standing is not None and require_member_standing() is not by_standing:
         return "team_membership_not_current"
     try:
         return await grant_terminal_reason(request, db, identity)
@@ -234,10 +207,6 @@ async def _attributed_conversation(db, identity, actor_id, message_id):
     )
 
 
-def _recent(acquired_at: float) -> bool:
-    return 0 <= elapsed() - acquired_at < STATUS_MAX_AGE_SECONDS
-
-
 def _frame(name: str, payload: dict) -> str:
     return f"event: {name}\ndata: {json.dumps(payload)}\n\n"
 
@@ -246,12 +215,9 @@ async def _changes(
     request,
     db,
     hub,
-    authority: MailChangeReadBudget,
     identity: TeamIdentity,
     actor_id: UUID,
-    domain: str,
-    team: str,
-    issuer: str,
+    by_standing: bool | None,
     ends_at: float,
     after: str,
 ):
@@ -260,21 +226,14 @@ async def _changes(
     positions = decode_change_cursor(after, [key])
 
     async def authorized_hint(message_id=None):
-        began, reason = await _fresh_status(
-            request, authority, identity, domain, team, issuer
-        )
-        if reason:
-            return None, reason
         conversation = None
         if message_id is not None:
             conversation = await _attributed_conversation(
                 db, identity, actor_id, message_id
             )
-        reason = await _local_reason(request, db, identity)
+        reason = await _local_reason(request, db, identity, by_standing)
         if reason:
             return None, reason
-        if not _recent(began):
-            return None, "verification_unavailable"
         return conversation, None
 
     async with hub.subscribe([key], sequenced=True) as subscription:
@@ -345,7 +304,7 @@ async def _changes(
                     subscription.wait(), min(_HEARTBEAT_SECONDS, remaining)
                 )
             except TimeoutError:
-                reason = await _local_reason(request, db, identity)
+                reason = await _local_reason(request, db, identity, by_standing)
                 if reason:
                     yield grant_terminal_sse(reason)
                     return

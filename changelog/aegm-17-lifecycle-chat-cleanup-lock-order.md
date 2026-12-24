@@ -1,1 +1,0 @@
-- Removing a departing member from chat sessions no longer deadlocks with a message sent in one of those sessions at the same moment: the cleanup takes the session rows first, in one order, as a send does (aweb-aegm.17).

@@ -208,12 +208,53 @@ func (r *ChainResolver) Resolve(ctx context.Context, identifier string) (*Resolv
 	if rosterErr != nil {
 		return nil, err
 	}
+	return r.withAddressCustody(ctx, member, false)
+}
+
+// withAddressCustody gives a team member the roster answered who holds their
+// key. The roster carries no custody, so a member with a registered address
+// is read at the registry, as an address is: a teammate reached by name
+// reads verified_custodial when their key is held, exactly as when reached by
+// address (docs/trust-model.md, "Hosted authority and custodial identity").
+// A member with no stable ID, or whose address the registry does not hold
+// (404), has no custody statement and holds their own key: a held person
+// always has a registered address. Any other failure of the read refuses.
+func (r *ChainResolver) withAddressCustody(ctx context.Context, member *ResolvedIdentity, forceRefresh bool) (*ResolvedIdentity, error) {
+	if r.Registry == nil || member.StableID == "" {
+		return member, nil
+	}
+	if _, _, teamMember := splitTeamMemberReference(member.Address); teamMember {
+		return member, nil
+	}
+	domain, name, ok := splitRegistryAddress(member.Address)
+	if !ok {
+		return member, nil
+	}
+	address, err := r.Registry.resolveAddressFresh(ctx, domain, name, forceRefresh)
+	if code, ok := HTTPStatusCode(err); ok && code == http.StatusNotFound {
+		return member, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	if strings.TrimSpace(address.response.DIDAW) != member.StableID {
+		return nil, fmt.Errorf("ChainResolver: team member address did:aw mismatch for %s", member.Address)
+	}
+	custody, err := addressIdentityCustody(address.response)
+	if err != nil {
+		return nil, fmt.Errorf("ChainResolver: %w", err)
+	}
+	member.Custody = custody
 	return member, nil
 }
 
 func (r *ChainResolver) resolveIdentifier(ctx context.Context, identifier string) (*ResolvedIdentity, error) {
 	if _, _, ok := splitTeamMemberReference(identifier); ok && r.Team != nil {
-		return r.Team.Resolve(ctx, identifier)
+		member, err := r.Team.Resolve(ctx, identifier)
+		if err != nil {
+			return nil, err
+		}
+		return r.withAddressCustody(ctx, member, false)
 	}
 	if strings.HasPrefix(identifier, didKeyPrefix) {
 		identity, err := r.DIDKey.Resolve(ctx, identifier)
@@ -321,7 +362,7 @@ func (r *ChainResolver) ResolveFresh(ctx context.Context, identifier string) (*R
 		if _, _, ok := r.Team.reference(identifier); ok {
 			identity, err := r.Team.ResolveFresh(ctx, identifier)
 			if err == nil {
-				return identity, nil
+				return r.withAddressCustody(ctx, identity, true)
 			}
 			_, _, qualifiedTeamMember := splitTeamMemberReference(identifier)
 			_, _, projectedAddress := splitRegistryAddress(identifier)
