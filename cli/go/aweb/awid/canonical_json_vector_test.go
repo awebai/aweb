@@ -338,8 +338,8 @@ func TestSignedPayloadsWriteLineSeparatorsAsUTF8(t *testing.T) {
 		}
 	})
 
-	t.Run("onboarding request", func(t *testing.T) {
-		got := onboardingDIDKeySignPayloadWithAudience("https://app.example", "post", "/v1/"+text, "2026-11-10T00:00:00Z", nil)
+	t.Run("DIDKey request", func(t *testing.T) {
+		got := didKeyRequestPayload("https://app.example", "post", "/v1/"+text, "2026-11-10T00:00:00Z", nil)
 		want := `{"aud":"https://app.example","body_sha256":"` + emptyBodySHA256 + `","method":"POST","path":"/v1/` + text + `","timestamp":"2026-11-10T00:00:00Z"}`
 		if string(got) != want {
 			t.Fatalf("got %q\nwant %q", got, want)
