@@ -305,17 +305,19 @@ that person.
   key. The person's key signs no read. The grant ends with the session.
 - **An act is one mail that custody builds.** For a send, a reply, an answer,
   a resolve or a reopen, the client makes its checks under the grant (the
-  thread's state, the recipient) and then asks custody for one mail. Custody
-  builds the mail itself from the fields it is given (the recipient, the
-  thread, the subject and body, the act or the line), with the person as
-  sender, and signs it once, for one recorded act of that person in their
-  live session. It refuses when the session is not live or the act has been
-  used. The client posts the signed mail under the grant. Custody signs no
-  request for the client and nothing the client built.
-- **Encrypted mail.** The session holds a copy of the person's held
-  encryption key, wrapped to the grant's own encryption key at the mint and
-  discarded with the session, so their mail opens while they read. The key
-  does not leave the service.
+  thread's state, the recipient). The act is then recorded with the fields
+  that will be signed: the recipient, the thread, the subject and body, and
+  the act or the line. Custody builds the mail from that record, and from
+  nothing passed beside it, with the person as sender, and signs it once, in
+  the person's live session. It refuses when the session is not live or the
+  record has been used. The client posts the signed mail under the grant.
+  Custody signs no request for the client and nothing the client built, and
+  the record is what the service shows the person as that use of their key.
+- **Encrypted mail.** The person's encryption key does not leave custody,
+  and the session has no copy of it. Custody opens an encrypted mail for the
+  person in their live session: it checks that the mail is one stored for
+  that person and unwraps that mail's content key. That is one custody call
+  for each mail opened.
 
 Every other signature this section allows (the connect to a team, the grant's
 mint, an invitation, an acceptance, a certificate for a machine or an agent,

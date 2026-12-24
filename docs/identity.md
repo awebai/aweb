@@ -1107,11 +1107,20 @@ differs is who mints and what the grant may post.
   verified person, the server refuses a mail that does not carry a signature
   under that person's current key, and refuses a draft. So a session key can
   post only what the person's key signed, and can put nothing else in the
-  person's name.
-- **Encryption.** No key is published: the person's key already says
-  `custody: "hosted_custodial"`. At the mint, custody gives the session a copy
-  of the person's encryption key wrapped to the grant's X25519 key. It is
-  discarded with the session.
+  person's name. The rule covers every person's grant, in either custody. A
+  person with their own key who mints a grant with `mail.send` and sends from
+  the grant home is therefore refused unless their mail is signed through
+  their resident custody (above); without it they send from their own home.
+- **The rule comes first.** A server announces that it enforces the rule in
+  its messaging capabilities. A service mints a held person's grant with
+  `mail.send` only against a server that announces it, and otherwise mints
+  the reading scopes alone and takes no act for that person.
+- **Encryption.** No key is published and none is shared with the session:
+  the person's key already says `custody: "hosted_custodial"`, and it stays
+  in custody. Custody opens each encrypted mail for the person's live session
+  ([trust model](trust-model.md#a-person-whose-key-a-service-holds)). This
+  differs from the grant of a person with their own key, who chose a key to
+  share for the grant and ends the sharing by revoking it.
 - **Membership and senders.** A request under a grant carries no certificate,
   and the registry knows no grant. So a client that reads under a grant takes
   two facts from the team's server instead of the registry: that the person
