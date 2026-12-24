@@ -252,16 +252,6 @@ bytes; `awid/tests/test_registry_team_server.py` also checks the Python record
 builder and signer against the frozen Go bytes and signatures.
 See [the team contract](../awid-sot.md#teams).
 
-### `principal-attestation-v1.json`
-
-Signed bytes and signatures of the team-key-signed `aweb.team-custodian/1`,
-`aweb.member-custody/1` and `aweb.member-person/1` records, record refusals, the
-`aweb.principal-attestation/1` header, and the verification cases of
-[principal attestation](../principal-attestation.md) §4 with their refusal
-codes. Keys are fixed seeds, so every signature can be recomputed. The AWID
-codec, the `aweb_naapp` verifier and aw's Go record codec
-(`attestation_records_test.go`) consume these bytes.
-
 ### `secrets-runner-protocol-v1.json`
 
 The secrets runner protocol of
