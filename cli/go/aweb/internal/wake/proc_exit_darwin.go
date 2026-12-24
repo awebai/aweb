@@ -1,4 +1,4 @@
-package main
+package wake
 
 import (
 	"errors"
@@ -6,11 +6,11 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-// exitSeen returns once the process pid, a child of this one, has ended,
+// ExitSeen returns once the process pid, a child of this one, has ended,
 // and leaves it uncollected: its id, and its group's, stay its own until
 // this process collects it. macOS has no waitid in x/sys; its kernel queue
 // tells of the exit and collects nothing.
-func exitSeen(pid int) error {
+func ExitSeen(pid int) error {
 	queue, err := unix.Kqueue()
 	if err != nil {
 		return err

@@ -10,15 +10,14 @@ import (
 	"os"
 	"os/exec"
 	"os/user"
-	"runtime"
 	"sync"
-	"syscall"
 	"time"
 
 	"github.com/creack/pty"
 
 	"github.com/awebai/aw/aweb/awid"
 	"github.com/awebai/aw/aweb/internal/strictjson"
+	"github.com/awebai/aw/aweb/internal/wake"
 )
 
 // A machine's owner signs a harness in on it by having the machine run the
@@ -180,26 +179,17 @@ type harnessLogin struct {
 	collected bool
 }
 
-// signal signals what this machine started as command: its process group,
-// while the command has not been collected and so the group's id is still
-// its own. Once it has been, or where its end could not be seen first, no
-// group is signalled: the command alone is, by its handle.
-func (l *harnessLogin) signal(command *exec.Cmd, signal syscall.Signal) error {
+// askToEnd asks what this machine started as command to end: its process
+// group, while the command has not been collected and so the group's id is
+// still its own. Once it has been, or where its end could not be seen
+// first, no group is signalled: the command alone is, by its handle.
+func (l *harnessLogin) askToEnd(command *exec.Cmd) error {
 	l.group.Lock()
 	defer l.group.Unlock()
 	if l.collected {
-		return signalCommand(command, signal)
+		return wake.TerminateProcess(command)
 	}
-	return signalGroup(command, signal)
-}
-
-// signalCommand signals the command alone, by its handle, which refuses
-// once the command has been collected. Windows has no signal to ask with.
-func signalCommand(command *exec.Cmd, signal syscall.Signal) error {
-	if runtime.GOOS == "windows" {
-		return command.Process.Kill()
-	}
-	return command.Process.Signal(signal)
+	return wake.TerminateProcessGroup(command)
 }
 
 // takes reports whether the sign-in's command still runs and so takes a
@@ -347,7 +337,7 @@ func (l *harnessLogins) command(ctx context.Context, argv []string) *exec.Cmd {
 	}
 	// The command is asked to end by the PID that was started, and what it
 	// leaves holding its output is not waited for beyond the grace.
-	command.Cancel = func() error { return command.Process.Signal(syscall.SIGTERM) }
+	command.Cancel = func() error { return wake.TerminateProcess(command) }
 	command.WaitDelay = l.grace
 	return command
 }
@@ -471,9 +461,13 @@ func (l *harnessLogins) start(ctx context.Context, owner, harness, method string
 	// An installed command may be a wrapper whose child is what signs in.
 	// The sign-in's command leads a process group of its own, and is ended
 	// as that group: what this machine started, and nothing else.
+	// A command under a pseudo-terminal already leads a session, and so a
+	// group, of its own.
 	command := l.command(running, way.command)
-	ownProcessGroup(command, way.terminal)
-	command.Cancel = func() error { return login.signal(command, syscall.SIGTERM) }
+	if !way.terminal {
+		wake.OwnProcessGroup(command)
+	}
+	command.Cancel = func() error { return login.askToEnd(command) }
 	if err := login.launch(command, way); err != nil {
 		end()
 		return nil, harnessFailure(machineActNotLaunched)
@@ -522,13 +516,13 @@ func (l *harnessLogins) wait(login *harnessLogin, command *exec.Cmd, started tim
 	// process's: whatever is left of the group is ended then, whether the
 	// command ended by itself or because the machine asked, and no group is
 	// signalled afterwards.
-	seen := exitSeen(command.Process.Pid)
+	seen := wake.ExitSeen(command.Process.Pid)
 	login.group.Lock()
 	if seen == nil {
 		login.mu.Lock()
 		login.exited = true
 		login.mu.Unlock()
-		_ = signalGroup(command, syscall.SIGKILL)
+		wake.KillProcessGroup(command)
 	} else {
 		l.logf("harness sign-in: the end of %s's command cannot be seen before it is collected, so what it started is not ended with it: %v", login.harness, seen)
 	}
@@ -542,9 +536,15 @@ func (l *harnessLogins) wait(login *harnessLogin, command *exec.Cmd, started tim
 		// Seen to be gone, by asking and not by a signal, before the
 		// sign-in is said to have ended. A killed process cannot refuse:
 		// the limit only bounds how long its new parent takes to collect
-		// it.
+		// it. Once the command is collected its id is no longer this
+		// machine's: a group that took it up since would read as not gone,
+		// which costs this bounded wait and nothing else.
+		left := func() bool {
+			gone, err := wake.ProcessGroupGone(command.Process.Pid)
+			return err == nil && !gone
+		}
 		gone := time.NewTicker(10 * time.Millisecond)
-		for limit := time.After(l.grace); !startedGone(command); {
+		for limit := time.After(l.grace); left(); {
 			select {
 			case <-gone.C:
 				continue

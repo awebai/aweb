@@ -19,6 +19,7 @@ import (
 
 	"github.com/awebai/aw/aweb/awid"
 	"github.com/awebai/aw/aweb/internal/strictjson"
+	"github.com/awebai/aw/aweb/internal/wake"
 )
 
 const (
@@ -726,7 +727,7 @@ func TestNoProcessGroupIsSignalledOnceItsCommandIsCollected(t *testing.T) {
 	}
 	// A wrapper and its child in a group of their own, as a sign-in's are.
 	command := logins.command(t.Context(), []string{program, "forks"})
-	ownProcessGroup(command, false)
+	wake.OwnProcessGroup(command)
 	if err := command.Start(); err != nil {
 		t.Fatal(err)
 	}
@@ -740,12 +741,12 @@ func TestNoProcessGroupIsSignalledOnceItsCommandIsCollected(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = syscall.Kill(child, syscall.SIGKILL) })
 	login := &harnessLogin{collected: true}
-	if err := login.signal(command, syscall.SIGTERM); err != nil {
+	if err := login.askToEnd(command); err != nil {
 		t.Fatal(err)
 	}
 	// The wrapper ends; its child, which a signal to the group would have
 	// ended with it, has not been signalled.
-	if err := exitSeen(command.Process.Pid); err != nil {
+	if err := wake.ExitSeen(command.Process.Pid); err != nil {
 		t.Fatal(err)
 	}
 	if processGone(child) {
@@ -754,7 +755,7 @@ func TestNoProcessGroupIsSignalledOnceItsCommandIsCollected(t *testing.T) {
 	// Seen to have ended and not yet collected, the group is still this
 	// machine's: now the signal reaches the child.
 	login.collected = false
-	if err := login.signal(command, syscall.SIGKILL); err != nil {
+	if err := login.askToEnd(command); err != nil {
 		t.Fatal(err)
 	}
 	_ = command.Wait()
