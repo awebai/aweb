@@ -78,6 +78,7 @@ from aweb.team_auth_deps import recheck_request_standing
 from aweb.messaging.address_auth import (
     identity_recipient,
     local_recipient_for_own_route,
+    namespace_uses_home_registry,
     verified_signed_payload_json,
 )
 from aweb.messaging.alias_targets import (
@@ -402,6 +403,43 @@ def _recipient_envelope_address(recipient: Mapping[str, Any] | None) -> str | No
     return str((recipient or {}).get("registered_address") or "").strip() or None
 
 
+async def _local_recipient_envelope_address(
+    db,
+    runtime: MessagingRuntime,
+    recipient: Mapping[str, Any] | None,
+    payload: SendMessageRequest,
+    *,
+    auth: MessagingAuth,
+) -> str | None:
+    """A local recipient's registered address, read at the registry if the row has none.
+
+    A member row holds the address its team certificate named. An address
+    registered for the same did:aw afterwards is on the registry only, so the
+    typed address, or the one the thread stores, is asked there. Anything but
+    that same identity (another one, none, or no answer) is no address.
+    """
+    registered = _recipient_envelope_address(recipient)
+    if registered or payload.content_mode != ContentMode.ENCRYPTED:
+        return registered
+    did_aw = str((recipient or {}).get("did_aw") or "").strip()
+    address = str((recipient or {}).get("address") or "").strip()
+    registry = runtime.registry_client
+    if not did_aw.startswith("did:aw:") or "/" not in address or registry is None:
+        return None
+    domain, name = address.split("/", 1)
+    try:
+        if runtime.federation_authority is not None and not (
+            await namespace_uses_home_registry(db, registry, domain)
+        ):
+            return None
+        resolution = await registry.resolve_address(domain, name, did_key=auth.did_key)
+    except (DeliveryRefusal, *AWID_DEPENDENCY_ERRORS):
+        return None
+    if resolution is None or (resolution.did_aw or "").strip() != did_aw:
+        return None
+    return address
+
+
 def _require_remote_mail_signature(payload: SendMessageRequest) -> None:
     if not payload.signature or not payload.signed_payload:
         raise DeliveryRefusal(
@@ -427,6 +465,7 @@ def _validate_encrypted_payload(
     sender_did: str,
     recipient: Mapping[str, Any] | None,
     recipient_did: str,
+    recipient_address: str | None,
 ) -> dict | None:
     if payload.content_mode != ContentMode.ENCRYPTED:
         return None
@@ -439,7 +478,6 @@ def _validate_encrypted_payload(
         (recipient or {}).get("did_key") or recipient_did
     ).strip()
     recipient_stable_id = str((recipient or {}).get("did_aw") or "").strip()
-    recipient_address = _recipient_envelope_address(recipient)
     if expected_recipient_did.startswith(
         "did:key:"
     ) and not recipient_stable_id.startswith("did:aw:"):
@@ -671,6 +709,7 @@ async def deliver_remote_mail_and_project_locally(
         sender_did=sender_did,
         recipient=recipient,
         recipient_did=recipient_did,
+        recipient_address=_recipient_envelope_address(recipient),
     )
     if encrypted_metadata is not None:
         await require_non_custodial_recipients(
@@ -1234,6 +1273,9 @@ async def send_mail_conversation_continuation(
         sender_did=sender_did,
         recipient=recipient,
         recipient_did=recipient_participant["did"],
+        recipient_address=await _local_recipient_envelope_address(
+            db, runtime, recipient, payload, auth=auth
+        ),
     )
     if encrypted_metadata is not None:
         await require_non_custodial_recipients(
@@ -2051,6 +2093,9 @@ async def _send_mail_to_resolved_target(
             sender_did=sender_did,
             recipient=recipient,
             recipient_did=recipient_did or "",
+            recipient_address=await _local_recipient_envelope_address(
+                db, runtime, recipient, payload, auth=auth
+            ),
         )
         if encrypted_metadata is not None:
             await require_non_custodial_recipients(

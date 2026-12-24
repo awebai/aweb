@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/awebai/aw/aweb/awconfig"
 	"github.com/awebai/aw/aweb/awid"
 	"github.com/awebai/aw/aweb/internal/standinghome"
 )
@@ -108,6 +109,42 @@ func TestAnEncryptedMailIsBoundOnlyToARegisteredAddress(t *testing.T) {
 		}
 		if n := held(t, rae); n != 3 {
 			t.Fatalf("the recipient holds %d messages, want the three delivered", n)
+		}
+	})
+
+	// The member row holds the address the team certificate named. An address
+	// registered for the same identity afterwards is at the registry only, and
+	// is the member's address all the same.
+	t.Run("a member whose address was registered after it joined", func(t *testing.T) {
+		uma, umaKey, _ := registeredIdentityMember(t, ctx, w, "uma", "agent", nil, false)
+		id := awid.ComputeStableID(umaKey.Public().(ed25519.PublicKey))
+		registered := w.domain + "/uma"
+		if _, err := w.registry.RegisterAddressAt(ctx, w.stack.RegistryURL, w.domain, "uma", id, didOf(umaKey), w.namespaceKey); err != nil {
+			t.Fatalf("register the address: %v", err)
+		}
+		writeIdentity(t, uma.Root, awconfig.WorktreeIdentity{DID: didOf(umaKey), StableID: id, Address: registered, RegistryURL: w.stack.RegistryURL})
+		sealed := keyed(uma, umaKey)
+
+		sent, err := send(awid.SendMessageRequest{ToAddress: registered}, "names the address the registry holds", sealed(registered))
+		if err != nil {
+			t.Fatalf("a mail naming the address the registry holds: %v", err)
+		}
+		if body := showBody(t, ctx, bin, uma, w.teamID, sent.MessageID); body != "names the address the registry holds" {
+			t.Fatalf("it opened as %q", body)
+		}
+		later, err := send(awid.SendMessageRequest{ConversationID: sent.ConversationID}, "later, naming it", sealed(registered))
+		if err != nil {
+			t.Fatalf("a later mail of the thread naming it: %v", err)
+		}
+		if body := showBody(t, ctx, bin, uma, w.teamID, later.MessageID); body != "later, naming it" {
+			t.Fatalf("it opened as %q", body)
+		}
+		_, err = send(awid.SendMessageRequest{ToAddress: registered}, "names another address", sealed(w.domain+"/eve"))
+		refused(t, err, "encrypted envelope recipient address mismatch")
+		_, err = send(awid.SendMessageRequest{ConversationID: sent.ConversationID}, "later, naming another", sealed(w.domain+"/eve"))
+		refused(t, err, "encrypted envelope recipient address mismatch")
+		if n := held(t, uma); n != 2 {
+			t.Fatalf("the recipient holds %d messages, want the two delivered", n)
 		}
 	})
 
