@@ -240,6 +240,38 @@ Vector fields:
   written `$RETIRED:<address>` matches `retired:<address>@<RFC3339 UTC>`, in
   the reverse index and in a pin's `address`.
 
+## `sender-label-v1.json`
+
+What a reader says of a sender who claims no permanent ID: the status, and
+who the sender is shown to be. The message's signature and recipient are
+already verified, and the row names the key that signed. Go and channel-core
+answer every case alike.
+
+Top-level fields:
+
+- `schema`: must be `aweb.trust.sender-label.v1`.
+- `description`: the rule, in words.
+- `selected_team`: the reader's own team.
+- `vectors`: ordered list of cases.
+
+Vector fields:
+
+- `name`: stable test case identifier.
+- `from_did`: the `did:key` that signed.
+- `from_stable_id`: the permanent ID the message claims, or `null`.
+- `row_alias`, `row_address`: the service's own name and address for the
+  sender in the message's row.
+- `signed_from`, `signed_team`: the name or address, and the team, that the
+  message signs, each `null` when it signs none.
+- `sender_membership`: the service's member row for the sender, as a read
+  gives it.
+- `roster`: present only where the reader asks for one member of its own team
+  by `row_alias`. `answer` is `member` (with its `did_key`), `absent`,
+  `unreadable`, or `unsupported` for a service with no such lookup. A case
+  without it makes no such read.
+- `expected`: `status`, and the `name`, `team` and `from_address` shown; `team`
+  and `from_address` are `null` when there is none to show.
+
 ## `team-key-act-timestamp-v1.json`
 
 Team-key-act timestamp vectors define how a verifier reads the `timestamp`
