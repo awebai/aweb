@@ -51,7 +51,13 @@ from aweb.routes.events import (
     router as events_router,
 )
 from aweb.routes.agents import router as agents_router
-from aweb.routes.identity_grants import router as identity_grants_router
+from aweb.deps import get_db
+from aweb.routes.identity_grants import (
+    GRANT_REFUSED_DETAIL,
+    GrantRevoker,
+    grant_revoker,
+    router as identity_grants_router,
+)
 from aweb.routes.messages import router as messages_router
 from aweb.team_auth_deps import (
     TeamIdentity,
@@ -110,6 +116,13 @@ async def _live_identity(request: Request):
     # The same root, verified through the real live dependency: an act that
     # creates authority decides on the live evidence it carries.
     return request.app.state.live_root_identities[request.app.state.alias]
+
+
+async def _revoker(grant_id: str, request: Request, db=Depends(get_db)):
+    if (request.headers.get("Authorization") or "").startswith("AWEB-Grant "):
+        return await grant_revoker(grant_id, request, db)
+    root = await _identity(request)
+    return GrantRevoker(team_id=root.team_id, agent_id=root.agent_id, alias=root.alias)
 
 
 def _auth_view(auth: MessagingAuth) -> dict:
@@ -199,6 +212,7 @@ def _build_app(aweb_db) -> FastAPI:
 
     app.dependency_overrides[get_team_identity] = _identity
     app.dependency_overrides[get_live_team_identity] = _live_identity
+    app.dependency_overrides[grant_revoker] = _revoker
     app.state.db = _DbShim(aweb_db)
     app.state.public_origin = "http://test"
     # Grant auth checks the issuing certificate against the registry's
@@ -489,6 +503,16 @@ async def test_wrong_session_key_is_rejected(aweb_cloud_db):
     assert forged_did.json()["detail"] == "identity grant rejected"
 
 
+def _own_revoke_headers(signing_key, did_key, grant_id):
+    return _grant_headers(
+        signing_key=signing_key,
+        did_key=did_key,
+        grant_id=grant_id,
+        method="POST",
+        path=f"/v1/identity-grants/{grant_id}/revoke",
+    )
+
+
 @pytest.mark.asyncio
 async def test_expired_grant_is_rejected(aweb_cloud_db):
     app, _ = await _fixture(aweb_cloud_db.env)
@@ -517,6 +541,13 @@ async def test_expired_grant_is_rejected(aweb_cloud_db):
                 path="/v1/messages",
             ),
         )
+        # Its own revoke answers with the same condition: it has ended.
+        own_revoke = await client.post(
+            f"/v1/identity-grants/{grant_id}/revoke",
+            headers=_own_revoke_headers(signing_key, did_key, grant_id),
+        )
+    assert own_revoke.status_code == 403
+    assert own_revoke.json()["detail"] == expired.json()["detail"]
     assert expired.status_code == 403
     assert expired.json()["detail"] == "grant expired"
 
@@ -704,7 +735,7 @@ def test_required_grant_scope_admits_conversation_index_read_only():
 
 
 @pytest.mark.asyncio
-async def test_grant_cannot_mint_or_revoke_grants(aweb_cloud_db):
+async def test_grant_cannot_mint_grants(aweb_cloud_db):
     app, _ = await _fixture(aweb_cloud_db.env)
     signing_key, did_key = _session_keypair()
     worker_key, worker_did = _session_keypair()
@@ -730,20 +761,8 @@ async def test_grant_cannot_mint_or_revoke_grants(aweb_cloud_db):
                 body=body,
             ),
         )
-        revoke_denied = await client.post(
-            f"/v1/identity-grants/{grant_id}/revoke",
-            headers=_grant_headers(
-                signing_key=signing_key,
-                did_key=did_key,
-                grant_id=grant_id,
-                method="POST",
-                path=f"/v1/identity-grants/{grant_id}/revoke",
-            ),
-        )
     assert mint_denied.status_code == 403
-    assert mint_denied.json()["detail"] == "grants cannot mint or revoke grants"
-    assert revoke_denied.status_code == 403
-    assert revoke_denied.json()["detail"] == "grants cannot mint or revoke grants"
+    assert mint_denied.json()["detail"] == GRANT_REFUSED_DETAIL
 
 
 @pytest.mark.asyncio
@@ -990,6 +1009,13 @@ async def test_grant_with_revoked_issuing_certificate_is_rejected(aweb_cloud_db)
                 path="/v1/messages",
             ),
         )
+        # Its own revoke answers with the same condition: it has ended.
+        own_revoke = await client.post(
+            f"/v1/identity-grants/{grant_id}/revoke",
+            headers=_own_revoke_headers(signing_key, did_key, grant_id),
+        )
+    assert own_revoke.status_code == 403
+    assert own_revoke.json()["detail"] == after.json()["detail"]
     assert after.status_code == 403
     assert (
         after.json()["detail"]
@@ -1172,6 +1198,7 @@ def _build_real_messaging_app(aweb_db) -> FastAPI:
     app.include_router(workspaces_router)
     app.dependency_overrides[get_team_identity] = _identity
     app.dependency_overrides[get_live_team_identity] = _live_identity
+    app.dependency_overrides[grant_revoker] = _revoker
     app.state.db = _DbShim(aweb_db)
     app.state.public_origin = "http://test"
     app.state.redis = None
