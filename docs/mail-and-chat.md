@@ -601,6 +601,13 @@ stops that mail's drafts. Either way it says why once, and with `--stdin` it
 drops that mail's later drafts without another word. Drafts sent before the
 encrypted mail arrived were plaintext to the server, and cannot be recalled.
 
+Agreed and not built: a draft with text is sent encrypted into such a thread,
+and for a reply that will be encrypted, so the live answer stays
+([an encrypted draft](e2e-messaging-contract.md#an-encrypted-draft)). When it
+is built, this paragraph and the one above it change with it: the client
+encrypts instead of sending nothing, and `aweb mail reply --draft-message-id`
+takes an encrypted reply.
+
 ### Parent threads
 
 The [thread rules](../framework/docs/aweb-threads.md#the-parent-of-a-thread)
@@ -1055,7 +1062,9 @@ the original mail and signed choices are still available. Read `unknown`
 first. When it is set, keep the mail visible and withhold actions that depend
 on the thread's state. `aweb mail threads --state --json` answers the same
 state for each thread. Thread actions in encrypted conversations are
-currently refused before sending.
+currently refused before sending. Agreed and not built: an act and a quiet
+line go inside the encrypted mail, with their kind in the clear beside it
+([lines and acts in encrypted mail](e2e-messaging-contract.md#lines-and-acts-in-encrypted-mail)).
 
 ### An agent tied to a thread
 
