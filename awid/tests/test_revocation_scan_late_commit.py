@@ -26,7 +26,7 @@ from awid.signing import canonical_json_bytes, sign_message
 from awid_service.testing import REGISTRY_URL, running_registry
 from nacl.signing import SigningKey
 from redis.asyncio import Redis
-from rotation_race_harness import _blocked_backend
+from rotation_race_harness import blocked_backend
 
 NAME = "ops"
 LATE = "late-commit"
@@ -164,7 +164,7 @@ async def test_a_revocation_committed_mid_scan_is_not_claimed_as_seen(
                                 certificate_id=LATE,
                             )
                         )
-                        await _blocked_backend(
+                        await blocked_backend(
                             registry.db, blocked_by=blocker, request=late
                         )
                         for certificate_id in newer:

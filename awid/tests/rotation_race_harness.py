@@ -18,7 +18,7 @@ from pgdbm import AsyncDatabaseManager
 RequestOperation = Callable[[], Awaitable[httpx.Response]]
 
 
-async def _blocked_backend(
+async def blocked_backend(
     db: AsyncDatabaseManager,
     *,
     blocked_by: int,
@@ -60,7 +60,7 @@ class RotationBarrier:
         self, operation: RequestOperation
     ) -> asyncio.Task[httpx.Response]:
         request = self.tasks.create_task(operation())
-        await _blocked_backend(self.db, blocked_by=self.backend_pid, request=request)
+        await blocked_backend(self.db, blocked_by=self.backend_pid, request=request)
         return request
 
 
@@ -118,7 +118,7 @@ async def paused_rotation(
                     if owner is None or not isinstance(owner["pid"], int):
                         raise AssertionError("no advisory-lock owner PID")
                     rotation = tasks.create_task(rotate())
-                    pid = await _blocked_backend(
+                    pid = await blocked_backend(
                         db, blocked_by=owner["pid"], request=rotation
                     )
                     held = await db.fetch_one(

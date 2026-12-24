@@ -39,9 +39,18 @@ from awid.identity_log_verify import (
 )
 from awid.log import sha256_hex as awid_sha256_hex
 from awid.pagination import encode_cursor, validate_pagination_params
-from awid.ratelimit import count_signer, rate_limit_dep
+from awid.ratelimit import (
+    SignerCharge,
+    count_signer,
+    rate_limit_dep,
+    write_with_signer_charge,
+)
 from awid.registry_types import ADDRESS_NOT_FOUND
 from awid.signing import verify_did_key_signature
+from awid_service.controller_authority import (
+    authorize_namespace_write,
+    lock_namespace,
+)
 from awid_service.deps import get_db, get_domain_verifier
 from awid_service.did_log import append_entry
 from awid_service.routes.dns_namespace_reverify import reverify_namespace_row
@@ -600,91 +609,88 @@ async def register_address(
     )
     _require_covered_custody(request, body.identity_custody)
 
-    # Verify namespace + controller outside transaction (read-only checks).
-    # The namespace is re-fetched with FOR SHARE inside the transaction to
-    # prevent concurrent soft-delete from invalidating these checks.
-    ns_row = await _require_namespace(db, domain)
-    ns_row = await _ensure_fresh_verification(db, ns_row, domain, verify_domain)
-    _require_controller(caller_did, ns_row)
-    await count_signer(request, f"namespace:{domain}")
+    # DNS is read before the write takes its locks.
+    await _ensure_fresh_verification(
+        db, await _require_namespace(db, domain), domain, verify_domain
+    )
 
-    async with db.transaction() as tx:
-        # Re-fetch namespace with lock to prevent concurrent deletion
-        ns_locked = await tx.fetch_one(
-            """
-            SELECT namespace_id FROM {{tables.dns_namespaces}}
-            WHERE namespace_id = $1 AND deleted_at IS NULL
-            FOR SHARE
-            """,
-            ns_row["namespace_id"],
-        )
-        if ns_locked is None:
-            raise HTTPException(status_code=404, detail="Namespace not found")
-
-        await _require_registered_did(
-            tx,
-            did_aw=body.did_aw,
-            current_did_key=body.current_did_key,
-        )
-
-        await _lock_address_registration_key(
-            tx,
-            namespace_id=ns_row["namespace_id"],
-            name=body.name,
-        )
-        existing = await _fetch_active_address_for_registration(
-            tx,
-            namespace_id=ns_row["namespace_id"],
-            name=body.name,
-        )
-        if existing is not None:
-            _raise_address_registration_conflict(
-                existing,
+    async def write(charge: SignerCharge) -> AddressResponse:
+        async with db.transaction() as tx:
+            ns_row = await authorize_namespace_write(
+                tx,
+                charge,
+                domain=domain,
+                caller_did=caller_did,
+                managing="addresses",
+            )
+            await _require_registered_did(
+                tx,
                 did_aw=body.did_aw,
                 current_did_key=body.current_did_key,
-                identity_custody=body.identity_custody,
             )
-            return _address_response(existing, domain)
 
-        addr_id = uuid.uuid4()
-        now = datetime.now(timezone.utc)
-        try:
-            await tx.execute(
-                """
-                INSERT INTO {{tables.public_addresses}}
-                    (address_id, namespace_id, name, name_key, did_aw,
-                     identity_custody, created_at)
-                VALUES ($1, $2, $3, $4, $5, $6, $7)
-                """,
-                addr_id,
-                ns_row["namespace_id"],
-                body.name,
-                address_name_key(body.name),
-                body.did_aw,
-                body.identity_custody,
-                now,
+            await _lock_address_registration_key(
+                tx,
+                namespace_id=ns_row["namespace_id"],
+                name=body.name,
             )
-        except asyncpg.UniqueViolationError as e:
-            detail = str(e)
-            if "did_aw" in detail:
-                raise HTTPException(
-                    status_code=409,
-                    detail="Identity already has an active address",
+            existing = await _fetch_active_address_for_registration(
+                tx,
+                namespace_id=ns_row["namespace_id"],
+                name=body.name,
+            )
+            if existing is not None:
+                _raise_address_registration_conflict(
+                    existing,
+                    did_aw=body.did_aw,
+                    current_did_key=body.current_did_key,
+                    identity_custody=body.identity_custody,
                 )
-            raise HTTPException(status_code=409, detail=_ADDRESS_ALREADY_BOUND_DETAIL)
+                return _address_response(existing, domain)
 
-    return AddressResponse(
-        address_id=str(addr_id),
-        domain=domain,
-        name=body.name,
-        did_aw=body.did_aw,
-        current_did_key=body.current_did_key,
-        identity_custody=body.identity_custody,
-        delivery=AddressDeliveryResponse(
-            origin=ns_row.get("default_delivery_origin"), source="namespace"
-        ),
-        created_at=now.isoformat(),
-    )
+            addr_id = uuid.uuid4()
+            now = datetime.now(timezone.utc)
+            try:
+                await tx.execute(
+                    """
+                    INSERT INTO {{tables.public_addresses}}
+                        (address_id, namespace_id, name, name_key, did_aw,
+                         identity_custody, created_at)
+                    VALUES ($1, $2, $3, $4, $5, $6, $7)
+                    """,
+                    addr_id,
+                    ns_row["namespace_id"],
+                    body.name,
+                    address_name_key(body.name),
+                    body.did_aw,
+                    body.identity_custody,
+                    now,
+                )
+            except asyncpg.UniqueViolationError as e:
+                detail = str(e)
+                if "did_aw" in detail:
+                    raise HTTPException(
+                        status_code=409,
+                        detail="Identity already has an active address",
+                    )
+                raise HTTPException(
+                    status_code=409, detail=_ADDRESS_ALREADY_BOUND_DETAIL
+                )
+
+        return AddressResponse(
+            address_id=str(addr_id),
+            domain=domain,
+            name=body.name,
+            did_aw=body.did_aw,
+            current_did_key=body.current_did_key,
+            identity_custody=body.identity_custody,
+            delivery=AddressDeliveryResponse(
+                origin=ns_row.get("default_delivery_origin"), source="namespace"
+            ),
+            created_at=now.isoformat(),
+        )
+
+    return await write_with_signer_charge(request, write)
 
 
 @router.post(
@@ -771,20 +777,18 @@ async def claim_identity_address(
     )
 
     async with db.transaction() as tx:
-        ns_locked = await tx.fetch_one(
-            """
-            SELECT namespace_id, default_delivery_origin
-            FROM {{tables.dns_namespaces}}
-            WHERE namespace_id = $1 AND deleted_at IS NULL
-            FOR SHARE
-            """,
-            ns_row["namespace_id"],
-        )
+        ns_locked = await lock_namespace(tx, fields.domain)
         if ns_locked is None:
             raise _claim_error(
                 404,
                 _CLAIM_NAMESPACE_NOT_REGISTERED,
                 "namespace disappeared before claim transaction",
+            )
+        if ns_locked["controller_did"] != ns_row["controller_did"]:
+            raise _claim_error(
+                403,
+                _CLAIM_NAMESPACE_AUTHORITY_INVALID,
+                "namespace controller changed before the claim transaction",
             )
 
         await _lock_did_registration_key(tx, did_aw=fields.did_aw)
@@ -1227,52 +1231,50 @@ async def update_address(
         operation="update_address",
     )
 
-    ns_row = await _require_namespace(db, domain)
-    ns_row = await _ensure_fresh_verification(db, ns_row, domain, verify_domain)
-    _require_controller(caller_did, ns_row)
-    await count_signer(request, f"namespace:{domain}")
-
-    async with db.transaction() as tx:
-        # Lock namespace to prevent concurrent deletion
-        ns_locked = await tx.fetch_one(
-            """
-            SELECT namespace_id FROM {{tables.dns_namespaces}}
-            WHERE namespace_id = $1 AND deleted_at IS NULL
-            FOR SHARE
-            """,
-            ns_row["namespace_id"],
-        )
-        if ns_locked is None:
-            raise HTTPException(status_code=404, detail="Namespace not found")
-
-        row = await tx.fetch_one(
-            """
-            SELECT pa.address_id, pa.name, pa.did_aw, m.current_did_key,
-                   ns.default_delivery_origin, pa.created_at, pa.identity_custody
-            FROM {{tables.public_addresses}} pa
-            JOIN {{tables.did_aw_mappings}} m ON m.did_aw = pa.did_aw
-            JOIN {{tables.dns_namespaces}} ns ON ns.namespace_id = pa.namespace_id
-            WHERE pa.namespace_id = $1 AND pa.name = $2 AND pa.deleted_at IS NULL
-            FOR UPDATE OF pa
-            """,
-            ns_row["namespace_id"],
-            name,
-        )
-        if row is None:
-            raise HTTPException(status_code=404, detail="Address not found")
-
-    return AddressResponse(
-        address_id=str(row["address_id"]),
-        domain=domain,
-        name=row["name"],
-        did_aw=row["did_aw"],
-        current_did_key=row["current_did_key"],
-        identity_custody=row["identity_custody"],
-        delivery=AddressDeliveryResponse(
-            origin=row.get("default_delivery_origin"), source="namespace"
-        ),
-        created_at=row["created_at"].isoformat(),
+    # DNS is read before the write takes its locks.
+    await _ensure_fresh_verification(
+        db, await _require_namespace(db, domain), domain, verify_domain
     )
+
+    async def write(charge: SignerCharge) -> AddressResponse:
+        async with db.transaction() as tx:
+            ns_row = await authorize_namespace_write(
+                tx,
+                charge,
+                domain=domain,
+                caller_did=caller_did,
+                managing="addresses",
+            )
+            row = await tx.fetch_one(
+                """
+                SELECT pa.address_id, pa.name, pa.did_aw, m.current_did_key,
+                       ns.default_delivery_origin, pa.created_at, pa.identity_custody
+                FROM {{tables.public_addresses}} pa
+                JOIN {{tables.did_aw_mappings}} m ON m.did_aw = pa.did_aw
+                JOIN {{tables.dns_namespaces}} ns ON ns.namespace_id = pa.namespace_id
+                WHERE pa.namespace_id = $1 AND pa.name = $2 AND pa.deleted_at IS NULL
+                FOR UPDATE OF pa
+                """,
+                ns_row["namespace_id"],
+                name,
+            )
+            if row is None:
+                raise HTTPException(status_code=404, detail="Address not found")
+
+        return AddressResponse(
+            address_id=str(row["address_id"]),
+            domain=domain,
+            name=row["name"],
+            did_aw=row["did_aw"],
+            current_did_key=row["current_did_key"],
+            identity_custody=row["identity_custody"],
+            delivery=AddressDeliveryResponse(
+                origin=row.get("default_delivery_origin"), source="namespace"
+            ),
+            created_at=row["created_at"].isoformat(),
+        )
+
+    return await write_with_signer_charge(request, write)
 
 
 @router.delete(
@@ -1313,68 +1315,74 @@ async def delete_address(
         signed_preconditions=signed_preconditions,
     )
 
-    ns_row = await _require_namespace(db, domain)
-    _require_controller(caller_did, ns_row)
-    await count_signer(request, f"namespace:{domain}")
-
-    async with db.transaction() as tx:
-        row = await tx.fetch_one(
-            """
-            SELECT pa.address_id, pa.did_aw, m.current_did_key
-            FROM {{tables.public_addresses}} pa
-            JOIN {{tables.did_aw_mappings}} m ON m.did_aw = pa.did_aw
-            WHERE pa.namespace_id = $1 AND pa.name = $2 AND pa.deleted_at IS NULL
-            FOR UPDATE OF pa
-            """,
-            ns_row["namespace_id"],
-            name,
-        )
-        if row is None:
-            raise HTTPException(status_code=404, detail="Address not found")
-        if body is not None and any(
-            (
-                body.expected_address_id is not None
-                and body.expected_address_id != str(row["address_id"]),
-                body.expected_did_aw is not None
-                and body.expected_did_aw != row["did_aw"],
-                body.expected_current_did_key is not None
-                and body.expected_current_did_key != row["current_did_key"],
+    async def write(charge: SignerCharge) -> dict:
+        async with db.transaction() as tx:
+            ns_row = await authorize_namespace_write(
+                tx,
+                charge,
+                domain=domain,
+                caller_did=caller_did,
+                managing="addresses",
             )
-        ):
-            raise HTTPException(
-                status_code=409, detail="Address changed since it was claimed"
+            row = await tx.fetch_one(
+                """
+                SELECT pa.address_id, pa.did_aw, m.current_did_key
+                FROM {{tables.public_addresses}} pa
+                JOIN {{tables.did_aw_mappings}} m ON m.did_aw = pa.did_aw
+                WHERE pa.namespace_id = $1 AND pa.name = $2 AND pa.deleted_at IS NULL
+                FOR UPDATE OF pa
+                """,
+                ns_row["namespace_id"],
+                name,
+            )
+            if row is None:
+                raise HTTPException(status_code=404, detail="Address not found")
+            if body is not None and any(
+                (
+                    body.expected_address_id is not None
+                    and body.expected_address_id != str(row["address_id"]),
+                    body.expected_did_aw is not None
+                    and body.expected_did_aw != row["did_aw"],
+                    body.expected_current_did_key is not None
+                    and body.expected_current_did_key != row["current_did_key"],
+                )
+            ):
+                raise HTTPException(
+                    status_code=409, detail="Address changed since it was claimed"
+                )
+
+            active_cert = await tx.fetch_one(
+                """
+                SELECT tc.certificate_id
+                FROM {{tables.team_certificates}} tc
+                JOIN {{tables.teams}} t ON t.team_uuid = tc.team_uuid
+                WHERE t.domain = $1
+                  AND t.deleted_at IS NULL
+                  AND tc.revoked_at IS NULL
+                  AND tc.member_address = $2
+                LIMIT 1
+                """,
+                domain,
+                f"{domain}/{name}",
+            )
+            if active_cert is not None:
+                raise HTTPException(
+                    status_code=409, detail="Address has active certificates"
+                )
+
+            await tx.execute(
+                "UPDATE {{tables.public_addresses}} SET deleted_at = NOW() WHERE address_id = $1",
+                row["address_id"],
             )
 
-        active_cert = await tx.fetch_one(
-            """
-            SELECT tc.certificate_id
-            FROM {{tables.team_certificates}} tc
-            JOIN {{tables.teams}} t ON t.team_uuid = tc.team_uuid
-            WHERE t.domain = $1
-              AND t.deleted_at IS NULL
-              AND tc.revoked_at IS NULL
-              AND tc.member_address = $2
-            LIMIT 1
-            """,
-            domain,
-            f"{domain}/{name}",
-        )
-        if active_cert is not None:
-            raise HTTPException(
-                status_code=409, detail="Address has active certificates"
-            )
+        return {
+            "deleted": True,
+            "address_id": str(row["address_id"]),
+            "domain": domain,
+            "name": name,
+        }
 
-        await tx.execute(
-            "UPDATE {{tables.public_addresses}} SET deleted_at = NOW() WHERE address_id = $1",
-            row["address_id"],
-        )
-
-    return {
-        "deleted": True,
-        "address_id": str(row["address_id"]),
-        "domain": domain,
-        "name": name,
-    }
+    return await write_with_signer_charge(request, write)
 
 
 @router.post(
@@ -1404,69 +1412,67 @@ async def reassign_address(
     )
     _require_covered_custody(request, body.identity_custody)
 
-    ns_row = await _require_namespace(db, domain)
-    ns_row = await _ensure_fresh_verification(db, ns_row, domain, verify_domain)
-    _require_controller(caller_did, ns_row)
-    await count_signer(request, f"namespace:{domain}")
+    # DNS is read before the write takes its locks.
+    await _ensure_fresh_verification(
+        db, await _require_namespace(db, domain), domain, verify_domain
+    )
 
-    async with db.transaction() as tx:
-        # Lock namespace to prevent concurrent deletion
-        ns_locked = await tx.fetch_one(
-            """
-            SELECT namespace_id FROM {{tables.dns_namespaces}}
-            WHERE namespace_id = $1 AND deleted_at IS NULL
-            FOR SHARE
-            """,
-            ns_row["namespace_id"],
-        )
-        if ns_locked is None:
-            raise HTTPException(status_code=404, detail="Namespace not found")
+    async def write(charge: SignerCharge) -> AddressResponse:
+        async with db.transaction() as tx:
+            ns_row = await authorize_namespace_write(
+                tx,
+                charge,
+                domain=domain,
+                caller_did=caller_did,
+                managing="addresses",
+            )
+            row = await tx.fetch_one(
+                """
+                SELECT address_id, name, created_at
+                FROM {{tables.public_addresses}}
+                WHERE namespace_id = $1 AND name = $2 AND deleted_at IS NULL
+                FOR UPDATE
+                """,
+                ns_row["namespace_id"],
+                name,
+            )
+            if row is None:
+                raise HTTPException(status_code=404, detail="Address not found")
 
-        row = await tx.fetch_one(
-            """
-            SELECT address_id, name, created_at
-            FROM {{tables.public_addresses}}
-            WHERE namespace_id = $1 AND name = $2 AND deleted_at IS NULL
-            FOR UPDATE
-            """,
-            ns_row["namespace_id"],
-            name,
-        )
-        if row is None:
-            raise HTTPException(status_code=404, detail="Address not found")
+            await _require_registered_did(
+                tx,
+                did_aw=body.did_aw,
+                current_did_key=body.current_did_key,
+            )
 
-        await _require_registered_did(
-            tx,
+            try:
+                await tx.execute(
+                    """
+                    UPDATE {{tables.public_addresses}}
+                    SET did_aw = $1, identity_custody = $2
+                    WHERE address_id = $3
+                    """,
+                    body.did_aw,
+                    body.identity_custody,
+                    row["address_id"],
+                )
+            except asyncpg.UniqueViolationError:
+                raise HTTPException(
+                    status_code=409,
+                    detail="New identity already has an active address",
+                )
+
+        return AddressResponse(
+            address_id=str(row["address_id"]),
+            domain=domain,
+            name=row["name"],
             did_aw=body.did_aw,
             current_did_key=body.current_did_key,
+            identity_custody=body.identity_custody,
+            delivery=AddressDeliveryResponse(
+                origin=ns_row.get("default_delivery_origin"), source="namespace"
+            ),
+            created_at=row["created_at"].isoformat(),
         )
 
-        try:
-            await tx.execute(
-                """
-                UPDATE {{tables.public_addresses}}
-                SET did_aw = $1, identity_custody = $2
-                WHERE address_id = $3
-                """,
-                body.did_aw,
-                body.identity_custody,
-                row["address_id"],
-            )
-        except asyncpg.UniqueViolationError:
-            raise HTTPException(
-                status_code=409,
-                detail="New identity already has an active address",
-            )
-
-    return AddressResponse(
-        address_id=str(row["address_id"]),
-        domain=domain,
-        name=row["name"],
-        did_aw=body.did_aw,
-        current_did_key=body.current_did_key,
-        identity_custody=body.identity_custody,
-        delivery=AddressDeliveryResponse(
-            origin=ns_row.get("default_delivery_origin"), source="namespace"
-        ),
-        created_at=row["created_at"].isoformat(),
-    )
+    return await write_with_signer_charge(request, write)
