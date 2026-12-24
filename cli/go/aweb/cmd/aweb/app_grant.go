@@ -173,7 +173,9 @@ func buildGrantAppSnapshot(home, name, approvedOrigin string, deniedOrigins []st
 	snap := grantAppSnapshot{ManifestVersion: manifest.ManifestVersion, ManifestSHA256: "sha256:" + hex.EncodeToString(sum[:]), App: manifest.App}
 	for _, verb := range resolved.AgentTools {
 		tool := byName[verb]
-		if strings.TrimSpace(tool.Auth) == "none" {
+		// A grant carries team authority only: an unsigned tool needs none,
+		// and an identity tool is never signed with a grant.
+		if auth := strings.TrimSpace(tool.Auth); auth == "none" || auth == "identity" {
 			continue
 		}
 		if counts[verb] > 1 {
