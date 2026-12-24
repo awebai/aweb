@@ -123,6 +123,9 @@ const (
 	// opened a home of these tests and read whose it is: it then looks the
 	// ID's domain up, and a test's domain has no record in the DNS.
 	homeOpened = " has no _awid record\n"
+	// domainLookedUp begins what it says there on a machine that reaches no
+	// DNS: it opened the home, and its lookup failed.
+	domainLookedUp = "lookup _awid."
 )
 
 // releasedClientOpened runs the released client's `who` on the home in root
@@ -137,7 +140,8 @@ func releasedClientOpened(t *testing.T, client, root string) (bool, string) {
 	said, err := command.CombinedOutput()
 	var ended *exec.ExitError
 	ran := errors.As(err, &ended) && ended.ExitCode() == 2
-	return ran && strings.HasSuffix(string(said), homeOpened) && !strings.Contains(string(said), notAHome), fmt.Sprintf("%v: %s", err, strings.TrimSpace(string(said)))
+	lookedUp := strings.HasSuffix(string(said), homeOpened) || strings.HasPrefix(string(said), domainLookedUp)
+	return ran && lookedUp && !strings.Contains(string(said), notAHome), fmt.Sprintf("%v: %s", err, strings.TrimSpace(string(said)))
 }
 
 // releasedClientsOpen fails unless every released client opens the home in
