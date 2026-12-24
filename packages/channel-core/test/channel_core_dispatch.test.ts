@@ -1948,7 +1948,6 @@ describe("channel-core dispatchAgentEvent", () => {
         message_id: "chat-e2ee-trust-boundary",
         body: "decrypted chat body",
         verification_status: "verified",
-        verification_status: "verified",
         from_address: "attacker.example/mallory",
         from_did: "did:key:attacker",
         from_stable_id: "did:aw:attacker",
