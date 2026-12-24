@@ -13,19 +13,21 @@ Source of truth for this guide:
 
 ## Upgrading a registry for the covering controller signatures
 
-**Set `AWID_PUBLIC_ORIGINS` on your `awid` before you upgrade `aw`, or anything
-that writes to the registry through the Python `awid` package** (aweb Cloud,
-your own scripts; the aweb server itself makes no controller writes). From this
-release both sign every controller write in the covering form, which names the
-registry origin it is sent to, and neither sends the older form any more. A
-registry without `AWID_PUBLIC_ORIGINS` refuses those writes with 503, and `aw`
-prints the registry's message, which names the setting: creating and deleting
-namespaces and teams, team visibility and key rotation, registering and
-revoking certificates, and address writes. A registry older than
-`awid-service` 0.5.39 may refuse them too. Stable `aw` 1.36.58 signed only its
-ID-certificate writes this way, so a registry that has served those already has
-the setting; one that has served only team, certificate and address writes may
-not.
+**Set `AWID_PUBLIC_ORIGINS` on your `awid` before you upgrade it to
+`awid-service` 0.5.45 or later: from that release the registry does not start
+without it.** The error names the setting. Its value is every public origin
+clients write to the registry through, comma-separated, for example
+`https://registry.example.com`.
+
+A controller write is creating or deleting a namespace or a team, team
+visibility and key rotation, registering or revoking a certificate, or an
+address write. The registry takes one only in the covering form, which signs the
+registry origin it is sent to, the method, the path and the body. From the same
+release the older form is refused, with 401 and the code
+`covering_request_required`. Upgrade `aw`, and anything that writes to the
+registry through the Python `awid` package (aweb Cloud, your own scripts), before
+the registry; the aweb server itself makes no controller writes. A registry older
+than `awid-service` 0.5.39 may refuse the covering form.
 
 Clients address a registry by its origin; `aw` also accepts its equivalent `/api`
 and `/api/` aliases. A path-prefix reverse proxy is not supported: put the registry
@@ -203,8 +205,8 @@ uv run awid
 the registry through: its public URL, and any internal URL a server or
 operator uses. Each controller write (creating a namespace or team,
 registering or revoking a certificate, writing an address) signs the origin
-it is sent to, so a write to an origin not on the list is refused with 401,
-and with the setting missing every such write is refused with 503 naming it.
+it is sent to, so a write to an origin not on the list is refused with 401.
+The service does not start with the setting missing.
 In the Compose stack it defaults to `http://localhost:${AWID_PORT},http://awid:8010`;
 set it to the registry's public URL when other machines use it.
 
@@ -458,8 +460,8 @@ For `awid`:
 - `AWID_DATABASE_URL`
 - `AWID_REDIS_URL`
 - `AWID_PUBLIC_ORIGINS`: every origin clients write to the registry through,
-  comma-separated. Required for controller writes (see "Start `awid` and
-  `aweb`").
+  comma-separated. Required: `awid` does not start without it (see "Start
+  `awid` and `aweb`").
 - optional `AWID_SKIP_DNS_VERIFY=1` for first-registration namespace bootstrap
   on internal networks; controller replacement still requires recovery proof
 

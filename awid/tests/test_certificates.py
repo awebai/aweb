@@ -11,7 +11,7 @@ from awid.did import did_from_public_key, generate_keypair, stable_id_from_did_k
 from awid.log import identity_state_hash, log_entry_payload
 from awid.signing import canonical_json_bytes, sign_message
 
-from conftest import build_signed_headers as _sign
+from conftest import controller_auth
 
 
 def _path_signed_headers(signing_key, did_key, *, method: str, path: str):
@@ -66,18 +66,15 @@ def _signed_certificate_blob(
 async def _setup_team(client, ns_signing_key, ns_controller_did, domain, team_name):
     """Register a namespace and create a team. Returns (team_signing_key, team_did_key, team_json)."""
     # Register namespace
-    headers = _sign(
-        ns_signing_key, ns_controller_did, domain=domain, operation="register"
-    )
-    resp = await client.post("/v1/namespaces", json={"domain": domain}, headers=headers)
+    auth = controller_auth(ns_signing_key, domain=domain, operation="register")
+    resp = await client.post("/v1/namespaces", json={"domain": domain}, auth=auth)
     assert resp.status_code == 200, resp.text
 
     # Create team with its own keypair
     team_signing_key, team_pub = generate_keypair()
     team_did_key = did_from_public_key(team_pub)
-    headers = _sign(
+    auth = controller_auth(
         ns_signing_key,
-        ns_controller_did,
         domain=domain,
         operation="create_team",
         team_did_key=team_did_key,
@@ -88,7 +85,7 @@ async def _setup_team(client, ns_signing_key, ns_controller_did, domain, team_na
         # Public visibility: these tests exercise anonymous reads, which the
         # visibility gate only allows for public teams.
         json={"name": team_name, "team_did_key": team_did_key, "visibility": "public"},
-        headers=headers,
+        auth=auth,
     )
     assert resp.status_code == 200, resp.text
     return team_signing_key, team_did_key, resp.json()
@@ -140,8 +137,8 @@ async def _register_member_address(
     client, ns_key, ns_did, domain, name, member_key, member_did_key
 ):
     did_aw = await _register_identity(client, member_key, member_did_key)
-    headers = _sign(
-        ns_key, ns_did, domain=domain, operation="register_address", name=name
+    auth = controller_auth(
+        ns_key, domain=domain, operation="register_address", name=name
     )
     resp = await client.post(
         f"/v1/namespaces/{domain}/addresses",
@@ -151,7 +148,7 @@ async def _register_member_address(
             "current_did_key": member_did_key,
             "reachability": "public",
         },
-        headers=headers,
+        auth=auth,
     )
     assert resp.status_code == 200, resp.text
     return did_aw
@@ -182,9 +179,8 @@ async def test_register_certificate(client, controller_identity):
     )
     cert_id = str(uuid4())
 
-    headers = _sign(
+    auth = controller_auth(
         team_key,
-        team_did,
         domain="cert.com",
         operation="register_certificate",
         team_name="backend",
@@ -211,7 +207,7 @@ async def test_register_certificate(client, controller_identity):
             "alias": "alice",
             "identity_scope": "global",
         },
-        headers=headers,
+        auth=auth,
     )
     assert resp.status_code == 200, resp.text
     body = resp.json()
@@ -231,9 +227,8 @@ async def test_register_certificate_accepts_legacy_lifetime_input_but_outputs_id
     _, member_pub = generate_keypair()
     member_did_key = did_from_public_key(member_pub)
     cert_id = str(uuid4())
-    headers = _sign(
+    auth = controller_auth(
         team_key,
-        team_did,
         domain="legacy-lifetime.cert.com",
         operation="register_certificate",
         team_name="backend",
@@ -256,7 +251,7 @@ async def test_register_certificate_accepts_legacy_lifetime_input_but_outputs_id
             "alias": "alice",
             "lifetime": "persistent",
         },
-        headers=headers,
+        auth=auth,
     )
     assert resp.status_code == 200, resp.text
 
@@ -301,9 +296,8 @@ async def test_register_certificate_with_blob_can_be_fetched_by_subject(
         alias="alice",
     )
 
-    headers = _sign(
+    auth = controller_auth(
         team_key,
-        team_did,
         domain="blob.cert.com",
         operation="register_certificate",
         team_name="backend",
@@ -320,7 +314,7 @@ async def test_register_certificate_with_blob_can_be_fetched_by_subject(
             "identity_scope": "global",
             "certificate": certificate,
         },
-        headers=headers,
+        auth=auth,
     )
     assert resp.status_code == 200, resp.text
 
@@ -361,9 +355,8 @@ async def test_fetch_certificate_rejects_other_did(client, controller_identity):
         lifetime="ephemeral",
     )
 
-    headers = _sign(
+    auth = controller_auth(
         team_key,
-        team_did,
         domain="otherfetch.cert.com",
         operation="register_certificate",
         team_name="backend",
@@ -378,7 +371,7 @@ async def test_fetch_certificate_rejects_other_did(client, controller_identity):
             "identity_scope": "local",
             "certificate": certificate,
         },
-        headers=headers,
+        auth=auth,
     )
     assert resp.status_code == 200, resp.text
 
@@ -414,9 +407,8 @@ async def test_fetch_certificate_rejects_revoked_certificate(
         lifetime="ephemeral",
     )
 
-    headers = _sign(
+    auth = controller_auth(
         team_key,
-        team_did,
         domain="revokedfetch.cert.com",
         operation="register_certificate",
         team_name="backend",
@@ -431,13 +423,12 @@ async def test_fetch_certificate_rejects_revoked_certificate(
             "identity_scope": "local",
             "certificate": certificate,
         },
-        headers=headers,
+        auth=auth,
     )
     assert resp.status_code == 200, resp.text
 
-    headers = _sign(
+    auth = controller_auth(
         team_key,
-        team_did,
         domain="revokedfetch.cert.com",
         operation="revoke_certificate",
         team_name="backend",
@@ -446,7 +437,7 @@ async def test_fetch_certificate_rejects_revoked_certificate(
     resp = await client.post(
         "/v1/namespaces/revokedfetch.cert.com/teams/backend/certificates/revoke",
         json={"certificate_id": cert_id},
-        headers=headers,
+        auth=auth,
     )
     assert resp.status_code == 200, resp.text
 
@@ -516,9 +507,8 @@ async def test_register_certificate_rejects_member_address_for_different_did_aw(
     other_did_aw = "did:aw:other"
     cert_id = str(uuid4())
 
-    headers = _sign(
+    auth = controller_auth(
         team_key,
-        team_did,
         domain="mismatch.cert.com",
         operation="register_certificate",
         team_name="backend",
@@ -534,7 +524,7 @@ async def test_register_certificate_rejects_member_address_for_different_did_aw(
             "alias": "alice",
             "identity_scope": "global",
         },
-        headers=headers,
+        auth=auth,
     )
     assert resp.status_code == 422, resp.text
     assert "member_address belongs to" in resp.json()["detail"]
@@ -554,9 +544,8 @@ async def test_register_certificate_rejects_member_address_without_did_aw(
     member_did_key = did_from_public_key(member_pub)
     cert_id = str(uuid4())
 
-    headers = _sign(
+    auth = controller_auth(
         team_key,
-        team_did,
         domain="missingdid.cert.com",
         operation="register_certificate",
         team_name="backend",
@@ -571,7 +560,7 @@ async def test_register_certificate_rejects_member_address_without_did_aw(
             "alias": "alice",
             "identity_scope": "global",
         },
-        headers=headers,
+        auth=auth,
     )
     assert resp.status_code == 422, resp.text
     assert (
@@ -588,9 +577,8 @@ async def test_register_certificate_ephemeral(client, controller_identity):
     member_did_key = did_from_public_key(member_pub)
     cert_id = str(uuid4())
 
-    headers = _sign(
+    auth = controller_auth(
         team_key,
-        team_did,
         domain="eph.com",
         operation="register_certificate",
         team_name="ops",
@@ -613,7 +601,7 @@ async def test_register_certificate_ephemeral(client, controller_identity):
             "alias": "bot1",
             "identity_scope": "local",
         },
-        headers=headers,
+        auth=auth,
     )
     assert resp.status_code == 200, resp.text
     body = resp.json()
@@ -631,9 +619,8 @@ async def test_register_certificate_duplicate_returns_409(client, controller_ide
     member_did_key = did_from_public_key(member_pub)
     cert_id = str(uuid4())
 
-    headers = _sign(
+    auth = controller_auth(
         team_key,
-        team_did,
         domain="dup.cert.com",
         operation="register_certificate",
         team_name="infra",
@@ -655,14 +642,13 @@ async def test_register_certificate_duplicate_returns_409(client, controller_ide
             "member_did_key": member_did_key,
             "alias": "alice",
         },
-        headers=headers,
+        auth=auth,
     )
     assert resp.status_code == 200
 
     # Second registration with same certificate_id must be rejected
-    headers = _sign(
+    auth = controller_auth(
         team_key,
-        team_did,
         domain="dup.cert.com",
         operation="register_certificate",
         team_name="infra",
@@ -684,7 +670,7 @@ async def test_register_certificate_duplicate_returns_409(client, controller_ide
             "member_did_key": member_did_key,
             "alias": "alice",
         },
-        headers=headers,
+        auth=auth,
     )
     assert resp.status_code == 409
     assert resp.json()["detail"]["code"] == "certificate_already_registered"
@@ -701,20 +687,17 @@ async def test_register_certificate_deleted_team_returns_404(
     )
 
     # Delete the team
-    headers = _sign(
-        ns_key, ns_did, domain="del.cert.com", operation="delete_team", team_name="gone"
+    auth = controller_auth(
+        ns_key, domain="del.cert.com", operation="delete_team", team_name="gone"
     )
-    resp = await client.delete(
-        "/v1/namespaces/del.cert.com/teams/gone", headers=headers
-    )
+    resp = await client.delete("/v1/namespaces/del.cert.com/teams/gone", auth=auth)
     assert resp.status_code == 200
 
     # Try to register a cert on the deleted team
     _, member_pub = generate_keypair()
     cert_id = str(uuid4())
-    headers = _sign(
+    auth = controller_auth(
         team_key,
-        team_did,
         domain="del.cert.com",
         operation="register_certificate",
         team_name="gone",
@@ -727,7 +710,7 @@ async def test_register_certificate_deleted_team_returns_404(
             "member_did_key": did_from_public_key(member_pub),
             "alias": "orphan",
         },
-        headers=headers,
+        auth=auth,
     )
     assert resp.status_code == 404
 
@@ -740,13 +723,11 @@ async def test_register_certificate_wrong_key_returns_403(client, controller_ide
     )
 
     wrong_key, wrong_pub = generate_keypair()
-    wrong_did = did_from_public_key(wrong_pub)
 
     _, member_pub = generate_keypair()
     cert_id = str(uuid4())
-    headers = _sign(
+    auth = controller_auth(
         wrong_key,
-        wrong_did,
         domain="auth.cert.com",
         operation="register_certificate",
         team_name="sec",
@@ -759,7 +740,7 @@ async def test_register_certificate_wrong_key_returns_403(client, controller_ide
             "member_did_key": did_from_public_key(member_pub),
             "alias": "intruder",
         },
-        headers=headers,
+        auth=auth,
     )
     assert resp.status_code == 403
 
@@ -789,18 +770,17 @@ async def test_register_certificate_nonexistent_team_returns_404(
 ):
     ns_key, ns_did = controller_identity
     # Register namespace but no team
-    headers = _sign(ns_key, ns_did, domain="noteam.cert.com", operation="register")
+    auth = controller_auth(ns_key, domain="noteam.cert.com", operation="register")
     resp = await client.post(
-        "/v1/namespaces", json={"domain": "noteam.cert.com"}, headers=headers
+        "/v1/namespaces", json={"domain": "noteam.cert.com"}, auth=auth
     )
     assert resp.status_code == 200
 
     _, member_pub = generate_keypair()
     # Use the namespace controller key (will fail on team lookup, not auth)
     cert_id = str(uuid4())
-    headers = _sign(
+    auth = controller_auth(
         ns_key,
-        ns_did,
         domain="noteam.cert.com",
         operation="register_certificate",
         team_name="nope",
@@ -813,7 +793,7 @@ async def test_register_certificate_nonexistent_team_returns_404(
             "member_did_key": did_from_public_key(member_pub),
             "alias": "ghost",
         },
-        headers=headers,
+        auth=auth,
     )
     assert resp.status_code == 404
 
@@ -924,9 +904,8 @@ async def test_certificate_listing_serves_a_whole_small_team_in_one_page(
     for index in range(3):
         _, member_pub = generate_keypair()
         cert_id = str(uuid4())
-        headers = _sign(
+        auth = controller_auth(
             team_key,
-            team_did,
             domain="small.cert.com",
             operation="register_certificate",
             team_name="backend",
@@ -949,7 +928,7 @@ async def test_certificate_listing_serves_a_whole_small_team_in_one_page(
                 "alias": f"member-{index:03d}",
                 "identity_scope": "local",
             },
-            headers=headers,
+            auth=auth,
         )
         assert resp.status_code == 200, resp.text
 

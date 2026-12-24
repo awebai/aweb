@@ -24,7 +24,7 @@ from awid.signing import sign_message
 from awid_service.deps import get_domain_verifier
 from awid_service.main import create_app
 
-from conftest import build_signed_headers as _sign
+from conftest import controller_auth
 from test_certificates import _signed_certificate_blob
 
 SERVICE_TOKEN = "trusted-service-token-with-at-least-32-bytes"
@@ -47,17 +47,16 @@ def _path_signed_headers(signing_key, did_key, *, method: str, path: str):
 
 
 async def _setup_namespace(client, ns_key, ns_did, domain):
-    headers = _sign(ns_key, ns_did, domain=domain, operation="register")
-    resp = await client.post("/v1/namespaces", json={"domain": domain}, headers=headers)
+    auth = controller_auth(ns_key, domain=domain, operation="register")
+    resp = await client.post("/v1/namespaces", json={"domain": domain}, auth=auth)
     assert resp.status_code == 200, resp.text
 
 
 async def _create_team(client, ns_key, ns_did, domain, team_name, *, visibility=None):
     team_key, team_pub = generate_keypair()
     team_did = did_from_public_key(team_pub)
-    headers = _sign(
+    auth = controller_auth(
         ns_key,
-        ns_did,
         domain=domain,
         operation="create_team",
         team_did_key=team_did,
@@ -66,9 +65,7 @@ async def _create_team(client, ns_key, ns_did, domain, team_name, *, visibility=
     body = {"name": team_name, "team_did_key": team_did}
     if visibility is not None:
         body["visibility"] = visibility
-    resp = await client.post(
-        f"/v1/namespaces/{domain}/teams", json=body, headers=headers
-    )
+    resp = await client.post(f"/v1/namespaces/{domain}/teams", json=body, auth=auth)
     assert resp.status_code == 200, resp.text
     return team_key, team_did, resp.json()
 
@@ -77,9 +74,8 @@ async def _register_member(client, team_key, team_did, domain, team_name, alias)
     member_key, member_pub = generate_keypair()
     member_did_key = did_from_public_key(member_pub)
     cert_id = str(uuid4())
-    headers = _sign(
+    auth = controller_auth(
         team_key,
-        team_did,
         domain=domain,
         operation="register_certificate",
         team_name=team_name,
@@ -102,16 +98,15 @@ async def _register_member(client, team_key, team_did, domain, team_name, alias)
                 lifetime="local",
             ),
         },
-        headers=headers,
+        auth=auth,
     )
     assert resp.status_code == 200, resp.text
     return member_key, member_did_key, cert_id
 
 
 async def _revoke_member(client, team_key, team_did, domain, team_name, cert_id):
-    headers = _sign(
+    auth = controller_auth(
         team_key,
-        team_did,
         domain=domain,
         operation="revoke_certificate",
         team_name=team_name,
@@ -120,7 +115,7 @@ async def _revoke_member(client, team_key, team_did, domain, team_name, cert_id)
     resp = await client.post(
         f"/v1/namespaces/{domain}/teams/{team_name}/certificates/revoke",
         json={"certificate_id": cert_id},
-        headers=headers,
+        auth=auth,
     )
     assert resp.status_code == 200, resp.text
 
@@ -467,9 +462,8 @@ async def test_visibility_survives_team_writes(client, controller_identity):
     # Duplicate create (a backfill-style re-registration) with a different
     # visibility conflicts and must not overwrite the stored value.
     _, other_pub = generate_keypair()
-    headers = _sign(
+    auth = controller_auth(
         ns_key,
-        ns_did,
         domain=domain,
         operation="create_team",
         team_did_key=did_from_public_key(other_pub),
@@ -482,7 +476,7 @@ async def test_visibility_survives_team_writes(client, controller_identity):
             "team_did_key": did_from_public_key(other_pub),
             "visibility": "private",
         },
-        headers=headers,
+        auth=auth,
     )
     assert resp.status_code == 409
 
@@ -495,9 +489,8 @@ async def test_visibility_survives_team_writes(client, controller_identity):
     # Key rotation must not touch visibility.
     _, new_pub = generate_keypair()
     new_did = did_from_public_key(new_pub)
-    headers = _sign(
+    auth = controller_auth(
         ns_key,
-        ns_did,
         domain=domain,
         operation="rotate_team_key",
         name="ops",
@@ -507,7 +500,7 @@ async def test_visibility_survives_team_writes(client, controller_identity):
     resp = await client.post(
         f"/v1/namespaces/{domain}/teams/ops/rotate",
         json={"expected_team_did_key": team_did, "new_team_did_key": new_did},
-        headers=headers,
+        auth=auth,
     )
     assert resp.status_code == 200, resp.text
     assert resp.json()["visibility"] == "public"

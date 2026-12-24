@@ -11,6 +11,7 @@ from fastapi.responses import JSONResponse
 from redis.asyncio import Redis
 from redis.asyncio import from_url as async_redis_from_url
 
+from awid.log import canonical_server_origin
 from awid.log_config import configure_logging
 from awid.ratelimit import build_rate_limiter as _shared_build_rate_limiter
 from awid.request_body_limit import RequestBodyLimitMiddleware
@@ -67,6 +68,22 @@ def _public_health_error(
     checks[component] = "error"
 
 
+def _require_public_origins(app: FastAPI) -> None:
+    """Refuse to start a registry that could take no controller request.
+
+    Every controller request names the registry it is for, so one that knows no
+    origin of its own would refuse them all.
+    """
+    if not app.state.awid_public_origins:
+        raise RuntimeError(
+            "AWID_PUBLIC_ORIGINS is not set: set it to the comma-separated public "
+            "origins clients write to, for example https://registry.example.com. "
+            "Without it this registry can take no controller request."
+        )
+    for origin in app.state.awid_public_origins:
+        canonical_server_origin(origin)
+
+
 def _make_standalone_lifespan():
     @asynccontextmanager
     async def lifespan(app: FastAPI):
@@ -74,6 +91,7 @@ def _make_standalone_lifespan():
         settings = get_settings()
         configure_logging(log_level=settings.log_level, json_format=json_format)
         logger.info("Starting awid registry service (standalone mode)")
+        _require_public_origins(app)
 
         redis: Redis | None = None
         db_infra = AwidDatabaseInfra(schema=settings.db_schema)
@@ -118,6 +136,7 @@ def _make_library_lifespan(
         settings = get_settings()
         # Only standalone startup owns process-wide logging configuration.
         logger.info("Starting awid registry service (library mode)")
+        _require_public_origins(app)
 
         app.state.redis = redis
         app.state.db = db_infra

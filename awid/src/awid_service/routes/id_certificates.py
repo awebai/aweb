@@ -38,7 +38,6 @@ logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/v1/id-certificates", tags=["id-certificates"])
 
 ID_CHAIN_HEADER = "X-AWID-ID-Chain"
-SIGNED_PAYLOAD_HEADER = "X-AWEB-Signed-Payload"
 _REGISTER_FIELDS = frozenset({"certificate", "expected_head", "invitation_id"})
 _REVOKE_FIELDS = frozenset({"domain", "id", "expected_head", "effective_from"})
 _STATUS_FIELDS = frozenset({"v", "domain", "ids"})
@@ -181,10 +180,6 @@ async def _dns_authority(
 
 
 async def _covering_signer(request: Request, *, domain: str, operation: str) -> str:
-    if request.headers.get(SIGNED_PAYLOAD_HEADER) is None:
-        raise HTTPException(
-            status_code=401, detail="Covering AWID request envelope required"
-        )
     return await verify_controller_json_request(
         request, payload_dict={"domain": domain, "operation": operation}
     )

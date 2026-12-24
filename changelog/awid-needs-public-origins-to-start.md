@@ -1,0 +1,1 @@
+- awid-service 0.5.45 does not start without `AWID_PUBLIC_ORIGINS`, the comma-separated public origins clients write to, for example `https://registry.example.com`. Set it before you upgrade the registry; the error names it.
