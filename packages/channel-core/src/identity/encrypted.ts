@@ -3,9 +3,27 @@ import { verifySignedPayload } from "./signing.js";
 import { decodeRawStdBase64 } from "./base64.js";
 import { canonicalJSONValue } from "./canonical.js";
 
-/** Whether a received message carries its content in an encrypted envelope. */
-export function isEncryptedMessage(msg: { content_mode?: string; message_version?: number; encrypted_envelope?: unknown }): boolean {
+export interface MessageRow {
+  content_mode?: string;
+  message_version?: number;
+  encrypted_envelope?: unknown;
+  signed_payload?: string;
+  signature?: string;
+}
+
+/** Whether a received message has any mark of the encrypted form. */
+export function isEncryptedMessage(msg: MessageRow): boolean {
   return msg.content_mode === "encrypted_v2" || msg.message_version === 2 || msg.encrypted_envelope != null;
+}
+
+/**
+ * What a received row is (docs/trust-model.md, "One signed form for each row").
+ * A row that carries both forms is refused: it is not opened, and its signed
+ * payload is not read.
+ */
+export function messageRowForm(msg: MessageRow): "plaintext" | "encrypted" | "refused" {
+  if (!isEncryptedMessage(msg)) return "plaintext";
+  return msg.content_mode === "encrypted_v2" && !msg.signed_payload && !msg.signature ? "encrypted" : "refused";
 }
 
 export interface DecryptedMessageProof {
@@ -17,6 +35,16 @@ export interface DecryptedMessageProof {
   to_did?: string;
   to_stable_id?: string;
   encrypted_envelope?: unknown;
+  /** The client's own status of the row. "failed" says it did not open the envelope; no other value is evidence here. */
+  verification_status?: string;
+}
+
+/**
+ * Whether the local client opened the row. A row it prints as failed was not
+ * opened, so any text beside it is the service's and not the envelope's.
+ */
+export function wasOpened<T extends { body: string; verification_status?: string }>(decrypted: T | null): decrypted is T {
+  return !!decrypted && typeof decrypted.body === "string" && decrypted.verification_status !== "failed";
 }
 
 type ObjectValue = Record<string, unknown>;
@@ -83,7 +111,7 @@ export interface AuthenticatedEncryptedIdentity {
  * The local aw process authenticates plaintext via AEAD and the inner-header
  * mirror. TS independently verifies the exact envelope returned by that process,
  * binds it to the fetched record, then passes only signed identities to its own
- * trust manager. A CLI verification_status is never evidence here.
+ * trust manager. A CLI verification_status never upgrades a message here.
  */
 export async function verifyDecryptedMessage(
   fetched: DecryptedMessageProof,
