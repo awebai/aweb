@@ -670,18 +670,25 @@ func TestHostedOrganisationStartsWithAFirstTeam(t *testing.T) {
 	create := func(name string) (orgcreate.Result, error) {
 		return f.p.CreateOrganisation(t.Context(), "acme", f.options.Directory, name, false)
 	}
+	// The first-run analysis, J12: the name given, and what a name is.
+	if _, err := f.p.CreateOrganisation(t.Context(), "Acme Co", f.options.Directory, "", false); err == nil ||
+		err.Error() != `"Acme Co" cannot be an organization name. Use lowercase letters, digits and hyphens, such as acme or my-company.` {
+		t.Fatalf("a name that cannot be one: %v", err)
+	}
 	if _, err := create(""); err == nil {
 		t.Fatal("a lost answer was taken as accepted")
 	}
 	// Another address, or another name asked for, changes nothing already sent.
 	f.p.state.Address = "other@mail.example"
-	if _, err := create("other"); !isCode(err, "organisation_pending") {
+	// The first-run analysis, J11.
+	if _, err := create("other"); !isCode(err, "organisation_pending") || err.Error() != "acme is being set up. This can take a minute. Run the same command again to check." {
 		t.Fatalf("accepted instruction: %v", err)
 	}
 	if len(f.instructions) != 2 || f.instructions[0] != f.instructions[1] || !strings.Contains(f.instructions[0], `"name":"ada-byron"`) {
 		t.Fatalf("instructions: %q", f.instructions)
 	}
-	if _, err := create("other"); !isCode(err, "organisation_original_conflict") {
+	// The first-run analysis, J13.
+	if _, err := create("other"); !isCode(err, "organisation_original_conflict") || err.Error() != "You are already in acme as ada-byron. Run the same command without --member-name." {
 		t.Fatalf("another name than the one created: %v", err)
 	}
 	result, err := create("")
@@ -695,6 +702,18 @@ func TestHostedOrganisationStartsWithAFirstTeam(t *testing.T) {
 	definition, err := os.ReadFile(filepath.Join(f.options.Directory, "aweb-org.yaml"))
 	if err != nil || !strings.Contains(string(definition), "main: {souls: [aweb-agent]}") {
 		t.Fatalf("definition: %q, %v", definition, err)
+	}
+	// Another organization's file in the directory is kept, and the person is
+	// told where to go (the first-run analysis, J14).
+	other := []byte("organization: other.example\nteams:\n  admin: {}\n")
+	if err := os.WriteFile(filepath.Join(f.options.Directory, "aweb-org.yaml"), other, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := create(""); !isCode(err, "definition_conflict") || err.Error() != "This directory already holds an aweb-org.yaml that is not the one this command writes, and it is kept as it is. Make an empty directory, go to it, and run the same command there." {
+		t.Fatalf("another organization's file: %v", err)
+	}
+	if kept, _ := os.ReadFile(filepath.Join(f.options.Directory, "aweb-org.yaml")); string(kept) != string(other) {
+		t.Fatalf("the file was changed: %q", kept)
 	}
 }
 
