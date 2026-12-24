@@ -74,13 +74,13 @@ criteria of its signing path:
   confirming, the owner is shown the act's facts as
   [owner-act delivery](owner-act-delivery.md#what-the-client-checks-shows-and-signs)
   has a client show them, and its `aud`.
-- **One confirmation, one act.** The confirmation names the SHA-256 of the
-  act's signing bytes, and the custodian records the act only when the bytes
-  it builds at that moment hash to it. A change between what was shown and
-  what would be signed is refused, and the owner is shown the new act.
-  Several acts behind one confirmation are refused, so no queue of pending
-  items can be signed by a single tap. A set act such as
-  `hook-binding.activate-set` is one act.
+- **One confirmation, one act.** The act's signing bytes, its nonce and times
+  included, are fixed when the act is shown, and the confirmation names their
+  SHA-256. The custodian signs exactly those bytes, and only while the subject
+  they name still matches the current state, such as the binding's pending
+  row. Otherwise it refuses and shows the owner a new act. Several acts behind
+  one confirmation are refused, so no queue of pending items can be signed by
+  a single tap. An act whose subject names several items is one act.
 - **Rechecked at signing.** When the key signs, the confirming session is
   still live and is the owner's, the signer is still the authorized owner,
   and the act has not expired.
