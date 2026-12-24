@@ -131,7 +131,7 @@ func Request(app App, req *awid.AppRequestSignRequest, deniedOrigins []string, s
 	if err != nil {
 		return nil, refused("app_request_not_allowed")
 	}
-	if err := resolved.CheckInvocationContext(tool.Name, nil); err != nil {
+	if err := resolved.CheckAgentTool(tool.Name); err != nil {
 		return nil, refused("app_tool_denied")
 	}
 	spec, err := appmanifest.Interpret(appmanifest.InterpretRequest{Manifest: manifest, Verb: tool.Name, Args: args, RawBody: rawBody})
