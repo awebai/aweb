@@ -37,8 +37,25 @@ func grantSeat(ctx context.Context, home standinghome.Home, team string) (*aweb.
 	if err != nil {
 		return nil, standinghome.GrantSeat{}, err
 	}
-	c, err := seatClientOf(ctx, seat)
+	c, err := seatClientOf(ctx, seat, userTrust{})
 	return c, seat, err
+}
+
+// trustStore is where a client's trust pins and registry heads are kept.
+type trustStore interface {
+	// load gives a copy of the store and the name that persist takes.
+	load() (*awid.PinStore, string, error)
+	// persist applies one client's change, from expected to desired.
+	persist(name string, expectedYAML, desiredYAML []byte) error
+}
+
+// userTrust is the trust database of the user the client runs as.
+type userTrust struct{}
+
+func (userTrust) load() (*awid.PinStore, string, error) { return loadTrustPins() }
+
+func (userTrust) persist(path string, expectedYAML, desiredYAML []byte) error {
+	return compareAndSetPinStore(path, expectedYAML, desiredYAML)
 }
 
 // seatOfPerson reports whether the seat's grant is a person's: the seat then
@@ -65,15 +82,16 @@ func (readingSeat) SignPlainMessage(context.Context, *awid.PlainMessageSignReque
 	return nil, errReadingSeat
 }
 
-// seatClientOf is the grant client of a loaded seat.
-func seatClientOf(ctx context.Context, seat standinghome.GrantSeat) (*aweb.Client, error) {
+// seatClientOf is the grant client of a loaded seat, which keeps what it
+// learns of senders in trust.
+func seatClientOf(ctx context.Context, seat standinghome.GrantSeat, trust trustStore) (*aweb.Client, error) {
 	grant := seat.Grant
 	if err := checkGrantExpiry(grant.ExpiresAt, time.Now()); err != nil {
 		// The check's error is its code (grant_expired or
 		// grant_freshness_unavailable), which --json reports as the code.
 		return nil, withErrorCode(err.Error(), fmt.Errorf("identity grant %s: %w (expires_at=%s)", grant.GrantID, err, grant.ExpiresAt))
 	}
-	pins, pinPath, err := loadTrustPins()
+	pins, pinPath, err := trust.load()
 	if err != nil {
 		return nil, err
 	}
@@ -112,6 +130,7 @@ func seatClientOf(ctx context.Context, seat standinghome.GrantSeat) (*aweb.Clien
 	if err := configureSenderResolution(c, pins, pinPath, seat.Service, address); err != nil {
 		return nil, err
 	}
+	c.SetPinStorePersister(trust.persist)
 	return c, nil
 }
 

@@ -195,7 +195,7 @@ func (b *syncBuffer) String() string {
 // syncRun is one `aweb mail sync` in this process, with a program's two ends.
 type syncRun struct {
 	t      *testing.T
-	in     *io.PipeWriter
+	in     io.WriteCloser
 	lines  chan map[string]any
 	stderr *syncBuffer
 	exit   chan error

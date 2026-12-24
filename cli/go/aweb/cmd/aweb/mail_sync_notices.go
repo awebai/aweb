@@ -188,6 +188,17 @@ func (s *mailSync) followNotices(ctx context.Context, src syncNoticeSource) {
 			}
 			continue
 		}
+		if s.seat != nil && grantEndReason(err) != "" {
+			if s.endForGrant(err) {
+				return
+			}
+			// The grant was renewed: the stream opens again under the new one.
+			s.dueLines()
+			if !noticeWait(ctx, mailSyncRetryInitial) {
+				return
+			}
+			continue
+		}
 		if syncNoticesRefused(err) {
 			s.mu.Lock()
 			s.linesAlways = true

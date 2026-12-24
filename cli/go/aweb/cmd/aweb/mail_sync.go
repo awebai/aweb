@@ -154,6 +154,9 @@ type (
 	syncThreadLine struct {
 		Type   string                `json:"type"`
 		Thread awid.ConversationItem `json:"thread"`
+		// HasMore says, in a catch-up of each thread's newest mails only
+		// (mailSync.recent), that the thread has older ones.
+		HasMore bool `json:"has_more,omitempty"`
 	}
 	syncMailLine struct {
 		Type string            `json:"type"`
@@ -407,9 +410,18 @@ type mailSync struct {
 	// an act that is not, which ends the process.
 	membership  *syncMembership
 	otherPerson error
-	// seat, when set, is the grant seat that reads for the person, in place
-	// of the person's own custody.
-	seat *standinghome.Home
+	// grantEnded is the end of the grant that the sync reads under, which
+	// ends the sync (endForGrant).
+	grantEnded error
+	// seat, when set, gives the client of the grant seat that reads for the
+	// person, in place of the person's own custody.
+	seat func(context.Context) (messaging, error)
+	// reader, when set, is the connection of `aweb mail serve` that this sync
+	// answers.
+	reader *mailReader
+	// recent, when set, is how many of each thread's newest mails the first
+	// catch-up prints, in place of all.
+	recent *int
 }
 
 // syncMembership is what an act of the process must have in common with its
@@ -427,8 +439,9 @@ func membershipOf(m messaging) syncMembership {
 	if m.standing != nil {
 		// A person's own client: their certificate of the team.
 		membership.certificateID = m.standing.signed.Certificate.CertificateID
-	} else if m.Client != nil {
-		// A grant seat: its grant.
+	} else if m.Client != nil && !m.renewable {
+		// A grant seat: its grant. A renewable one is checked when it is
+		// renewed (mailReader.renew).
 		membership.grantID = m.GrantID()
 	}
 	return membership
@@ -451,7 +464,7 @@ func runMailSync(cmd *cobra.Command, since string) error {
 	if err != nil {
 		return err
 	}
-	var seat *standinghome.Home
+	var seat func(context.Context) (messaging, error)
 	if person == nil {
 		// A grant seat whose subject is a person reads as that person
 		// (docs/identity.md, "A grant held by a service").
@@ -459,7 +472,7 @@ func runMailSync(cmd *cobra.Command, since string) error {
 		if homeErr != nil || home.State != standinghome.StateGrantSeat {
 			return usage("aweb mail sync is a person's: name them with --human and --human-domain, or sign in on this machine")
 		}
-		seat = &home
+		seat = seatOfHome(home, selectedTeam(cmd))
 	} else {
 		retainSelection(person)
 		// A signal ends the process in run, which answers the sends first.
@@ -470,12 +483,18 @@ func runMailSync(cmd *cobra.Command, since string) error {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 
-	out := cmd.OutOrStdout()
 	transport := awid.NewSSETransport()
 	defer transport.CloseIdleConnections()
-	s := &mailSync{
-		person: person, seat: seat, team: selectedTeam(cmd), operation: cmd.CommandPath(),
-		lines: &eventOutput{out: out, enc: json.NewEncoder(out)}, errOut: cmd.ErrOrStderr(),
+	s := newMailSync(ctx, cancel, cmd.OutOrStdout(), transport)
+	s.person, s.seat, s.team, s.operation, s.errOut = person, seat, selectedTeam(cmd), cmd.CommandPath(), cmd.ErrOrStderr()
+	return s.run(ctx, cmd.InOrStdin(), since, keepalive)
+}
+
+// newMailSync is a sync that prints to out, whose requests go through
+// transport, and that cancel ends. Its caller sets whom it reads for.
+func newMailSync(ctx context.Context, cancel context.CancelFunc, out io.Writer, transport http.RoundTripper) *mailSync {
+	return &mailSync{
+		lines: &eventOutput{out: out, enc: json.NewEncoder(out)}, errOut: io.Discard,
 		api: &http.Client{Timeout: awid.APITimeout(), Transport: transport}, sse: &http.Client{Transport: transport},
 		cancel: cancel, done: ctx.Done(),
 		arrived: make(chan syncArrival, 256), asked: make(chan struct{}, 1),
@@ -484,7 +503,21 @@ func runMailSync(cmd *cobra.Command, since string) error {
 		held:     map[string]syncArrival{}, heldMore: make(chan struct{}, 1), titles: map[string]syncTitle{},
 		linesDue: true,
 	}
-	return s.run(ctx, cmd.InOrStdin(), since, keepalive)
+}
+
+// seatOfHome gives the messaging client of home's grant seat, which must be a
+// person's.
+func seatOfHome(home standinghome.Home, team string) func(context.Context) (messaging, error) {
+	return func(ctx context.Context) (messaging, error) {
+		c, seat, err := grantSeat(ctx, home, team)
+		if err != nil {
+			return messaging{}, err
+		}
+		if !seatOfPerson(seat) {
+			return messaging{}, usage("aweb mail sync is a person's: the grant seat %s is an agent's", filepath.ToSlash(home.Root))
+		}
+		return seatMessaging(c, seat, home), nil
+	}
 }
 
 // retainSelection keeps the machine's selected person in p, when that is who p
@@ -559,11 +592,19 @@ func (s *mailSync) run(ctx context.Context, in io.Reader, since string, keepaliv
 	streamEnded := make(chan error, 1)
 	go func() {
 		defer close(streamEnded)
-		streamEnded <- followEvents(ctx, eventsFollow{
-			source: s.events(), lines: s.lines, asJSON: true, keepalive: keepalive,
-			out: s.lines.out, errOut: s.errOut, name: "aweb mail sync", printed: s.eventPrinted,
-			line: syncEventLine,
-		})
+		for {
+			err := followEvents(ctx, eventsFollow{
+				source: s.events(), lines: s.lines, asJSON: true, keepalive: keepalive,
+				out: s.lines.out, errOut: s.errOut, name: "aweb mail sync", printed: s.eventPrinted,
+				line: syncEventLine,
+			})
+			// A stream that ended with the grant that opened it opens again
+			// under the new one.
+			if grantEndReason(err) == "" || !s.reader.renewed() || !sleepUntil(ctx, mailSyncRetryInitial) {
+				streamEnded <- err
+				return
+			}
+		}
 	}()
 	// Each stream that opens, opens the person's custody, which makes its
 	// folder and its lock file when they are missing. So the process returns
@@ -635,6 +676,7 @@ func (s *mailSync) run(ctx context.Context, in io.Reader, since string, keepaliv
 		case err := <-streamEnded:
 			// Nil when the process that started this one has ended.
 			s.endForOtherPerson(err)
+			s.endForGrant(err)
 			if failed := s.failed(); failed != nil {
 				return failed
 			}
@@ -700,14 +742,7 @@ func (s *mailSync) client(ctx context.Context) (messaging, error) {
 	if s.seat == nil {
 		return personMessaging(ctx, s.person, s.team, s.operation)
 	}
-	c, seat, err := grantSeat(ctx, *s.seat, s.team)
-	if err != nil {
-		return messaging{}, err
-	}
-	if !seatOfPerson(seat) {
-		return messaging{}, usage("aweb mail sync is a person's: the grant seat %s is an agent's", filepath.ToSlash(s.seat.Root))
-	}
-	return seatMessaging(c, seat, *s.seat), nil
+	return s.seat(ctx)
 }
 
 // adopt makes m, the client of an act or of a stream, one of the process: of
@@ -754,6 +789,46 @@ func (s *mailSync) endForOtherPerson(err error) {
 		s.emit(syncErrorLine{Type: "error", Code: syncReadFailed, Reason: otherPersonCode, Message: syncErrorText(err)})
 	}
 	s.cancel()
+}
+
+// endForGrant ends a sync that reads under a grant when err says that the grant
+// ended: no later act can go under it. It prints the error line that says so,
+// one time, with the server's word for the end as its reason. A grant that was
+// just renewed is not ended by what an act of the old one met.
+func (s *mailSync) endForGrant(err error) bool {
+	reason := grantEndReason(err)
+	if reason == "" || s.seat == nil || s.reader.renewed() {
+		return false
+	}
+	s.mu.Lock()
+	first := s.grantEnded == nil
+	if first {
+		s.grantEnded = withErrorCode(reason, errors.New(syncErrorText(err)))
+	}
+	s.mu.Unlock()
+	if first {
+		s.emit(syncErrorLine{Type: "error", Code: syncReadFailed, Reason: reason, Message: syncErrorText(err)})
+	}
+	s.cancel()
+	return true
+}
+
+// grantEndReason is the word for how the grant of err ended, empty when err
+// says no such thing: the client's own check, the server's refusal of a
+// request, or the event with which it closed a stream.
+func grantEndReason(err error) string {
+	if reason := awid.GrantRefusalCode(err); reason != "" {
+		return reason
+	}
+	var closed *awid.AgentEventStreamClosedError
+	if errors.As(err, &closed) && strings.HasPrefix(closed.Event, "grant_") {
+		return closed.Event
+	}
+	var coded *codedError
+	if errors.As(err, &coded) && coded.code == "grant_expired" {
+		return coded.code
+	}
+	return ""
 }
 
 // otherPersonCode is the code of an act that is refused because the selected
@@ -803,6 +878,9 @@ func (s *mailSync) failed() error {
 	if s.otherPerson != nil {
 		return s.otherPerson
 	}
+	if s.grantEnded != nil {
+		return s.grantEnded
+	}
 	return s.lines.failed()
 }
 
@@ -814,6 +892,9 @@ func (s *mailSync) readError(err error) {
 	}
 	if isOtherPerson(err) {
 		s.endForOtherPerson(err)
+		return
+	}
+	if s.endForGrant(err) {
 		return
 	}
 	s.emit(syncErrorLine{Type: "error", Code: syncReadFailed, Reason: syncErrorReason(err), Message: syncErrorText(err)})
@@ -1051,7 +1132,25 @@ func (s *mailSync) takeDue() (replay, lines bool) {
 // synced prints a synced line (syncedCursor).
 func (s *mailSync) synced() bool {
 	s.cursor = s.syncedCursor()
-	return s.emit(syncSyncedLine{Type: "synced", Cursor: s.cursor})
+	if !s.stateLine() {
+		return false
+	}
+	if !s.emit(syncSyncedLine{Type: "synced", Cursor: s.cursor}) {
+		return false
+	}
+	s.reader.goLive()
+	return true
+}
+
+// stateLine prints what the reader remembers of senders when it learned
+// something since the last such line (mailReader.state).
+func (s *mailSync) stateLine() bool {
+	state, news, err := s.reader.state()
+	if err != nil {
+		s.readError(err)
+		return true
+	}
+	return !news || s.emit(syncStateLine{Type: "state", State: state})
 }
 
 // syncedCursor is the cursor of a synced line now: the time of the newest
@@ -1247,19 +1346,34 @@ func (s *mailSync) dueLines() {
 func (s *mailSync) readThread(ctx context.Context, r syncReader, thread awid.ConversationItem, floor time.Time) error {
 	conversationID := strings.TrimSpace(thread.ConversationID)
 	show := func(mail awid.InboxMessage) bool { return s.deliver(rowOfThread(mail, conversationID)) }
-	lined := false
+	lined, hasMore := false, false
 	line := func(read []awid.InboxMessage) bool {
 		if lined {
 			return true
 		}
 		lined = true
 		s.checkTitle(ctx, r, thread, read)
-		return s.threadLine(thread)
+		return s.emit(syncThreadLine{Type: "thread", Thread: s.lineRow(thread), HasMore: hasMore})
+	}
+	// window is how many of the thread's newest mails to print, zero for no
+	// such limit: a first catch-up that is asked for a few of each thread.
+	window := 0
+	if s.recent != nil && !s.caughtUp && floor.IsZero() {
+		if window = *s.recent; window == 0 {
+			hasMore = strings.TrimSpace(thread.FirstMessageID) != ""
+			if !line(nil) {
+				return s.failed()
+			}
+			return nil
+		}
 	}
 	params := awid.MailConversationParams{ConversationID: conversationID, Limit: mailSyncThreadPage, Order: "asc", KeepUndecryptable: true}
 	if !floor.IsZero() {
 		params.Limit, params.Order = mailSyncNewPage, "desc"
+	} else if window > 0 {
+		params.Limit, params.Order = window, "desc"
 	}
+	whole := floor.IsZero() && window == 0
 	// newer are the mails to print, of a read with a floor; read, every mail
 	// that such a read gave, for the title. A whole read gives the first page
 	// for the title, and keeps no mail.
@@ -1269,16 +1383,16 @@ func (s *mailSync) readThread(ctx context.Context, r syncReader, thread awid.Con
 		if err != nil {
 			return err
 		}
-		if !floor.IsZero() {
+		if !whole {
 			read = append(read, page.Messages...)
 		}
-		if floor.IsZero() && !line(page.Messages) {
+		if whole && !line(page.Messages) {
 			// Oldest first: the first page holds the first mail.
 			return s.failed()
 		}
 		reached := false
 		for _, mail := range page.Messages {
-			if floor.IsZero() {
+			if whole {
 				if !show(mail) {
 					return s.failed()
 				}
@@ -1291,6 +1405,9 @@ func (s *mailSync) readThread(ctx context.Context, r syncReader, thread awid.Con
 			newer = append(newer, mail)
 		}
 		params.Cursor = strings.TrimSpace(page.NextCursor)
+		if window > 0 && len(newer) == window && page.HasMore {
+			reached, hasMore = true, true
+		}
 		if reached || !page.HasMore || params.Cursor == "" {
 			break
 		}
@@ -1450,6 +1567,11 @@ func (s *mailSync) deliver(mail awid.InboxMessage) bool {
 	if stale {
 		s.hold(mail)
 		return true
+	}
+	// Before the mail that the reader learned it from; in a catch-up, before
+	// the synced line that covers them (synced).
+	if s.reader.live() && !s.stateLine() {
+		return false
 	}
 	s.remember(mail)
 	if code != "" {
@@ -1674,6 +1796,12 @@ func readSyncLine(reader *bufio.Reader) (line []byte, tooLong bool, err error) {
 }
 
 func (s *mailSync) readLine(ctx context.Context, line []byte, sends chan<- syncOp) {
+	if s.reader.takes(line) {
+		if err := s.reader.renew(line); err != nil {
+			s.emit(syncErrorLine{Type: "error", Code: codeBadSeat, Message: syncErrorText(err)})
+		}
+		return
+	}
 	var op syncOp
 	bad := func(format string, args ...any) {
 		id := op.ID

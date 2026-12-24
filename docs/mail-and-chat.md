@@ -1716,7 +1716,9 @@ encrypted, and the sync sends plaintext only. `selected_person_mismatch`:
 another person is selected on this machine now, or the person's membership, its
 service or its registries are not those of the start. The process prints one
 `read_failed` line with this reason and ends with exit status 2; a send that
-met it has its own `not_sent` line.
+met it has its own `not_sent` line. `grant_expired`, `grant_revoked`,
+`grant_issuer_revoked` and `grant_subject_inactive`: the grant that the process
+reads under has ended that way; it prints one such `read_failed` line and ends.
 
 A send may choose the mail's message ID with `"message_id":"UUID"`, a
 lowercase UUID. Given again under that ID it never makes a second mail (see
