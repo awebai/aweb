@@ -46,6 +46,10 @@ const (
 	maxMarkerBytes = 1024
 )
 
+// ActServiceFile names the service a machine asks for the acts of its owner
+// (docs/machine-act.md). It is configuration, and no part of the identity.
+const ActServiceFile = "act-service.json"
+
 // After checking the marker, check the files supported by the standing
 // commands. Their names and formats are shared with aw.
 var entries = map[string]bool{
@@ -54,6 +58,7 @@ var entries = map[string]bool{
 	CreateAttemptFile + ".lock": true,
 	SeatCreateFile:              true,
 	MachineStatementFile:        true,
+	ActServiceFile:              true,
 	AdmissionsDir:               true,
 	"signing.key":               true,
 	"identity.yaml":             true,

@@ -1,0 +1,347 @@
+//go:build unix
+
+package main
+
+import (
+	"bytes"
+	"context"
+	"crypto/ed25519"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"github.com/awebai/aw/aweb/awconfig"
+	"github.com/awebai/aw/aweb/internal/personlocal"
+	"github.com/awebai/aw/aweb/internal/registrysel"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"reflect"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/awebai/aw/aweb/awid"
+	"github.com/awebai/aw/aweb/internal/frameworkbundle"
+	"github.com/awebai/aw/aweb/internal/frameworkbundle/frameworktest"
+	"github.com/awebai/aw/aweb/internal/orgcreate"
+)
+
+// machineActTmuxEnv names the directory of a real tmux. With it, the test
+// below runs its agents' sessions on a tmux server of its own, and expects
+// them started; without it this module's tests run no tmux
+// (internal/testhome), and each start is expected to stop at the session.
+const machineActTmuxEnv = "AWEB_MACHINE_ACT_TMUX"
+
+// TestAnOwnersActsRunTheRealFramework: the acts of a machine's owner, through
+// the repository's own framework in a real organisation, on a machine really
+// added, with the team's key holder answering the seat's admission. What the
+// framework's own spawn, start, stop and status say is what the machine
+// answers.
+func TestAnOwnersActsRunTheRealFramework(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Minute)
+	defer cancel()
+	source, err := filepath.Abs("../../../../../framework")
+	if err != nil {
+		t.Fatal(err)
+	}
+	pair := fixtureFrameworkPair(t)
+	devPairCatalog(t, filepath.Join(pair, "framework"), source)
+	world := scheduledOrganisation(t, ctx, source, filepath.Join(pair, "framework"))
+	w := world.w
+	resolver := w.stack.TXTResolver()
+	previousTeam, previousIdentity := teamServiceResolver, identityPinResolver
+	teamServiceResolver, identityPinResolver = resolver, resolver
+	t.Cleanup(func() { teamServiceResolver, identityPinResolver = previousTeam, previousIdentity })
+
+	// The machine is the founder's, as aweb machine add makes it, and the
+	// founder's key signs the acts.
+	selection, _ := selectedFounder(t, w)
+	person := noKeychain(t, selection.ID, selection.Domain, &bytes.Buffer{})
+	person.Terminal = func() error { return nil }
+	person.Confirm = func(string) (bool, error) { return true, nil }
+	added, err := executeMachineAdd(ctx, person, selection.Registry, resolver)
+	if err != nil {
+		t.Fatalf("add the machine: %+v, %v", added, err)
+	}
+	root, err := machineHomePath()
+	if err != nil {
+		t.Fatal(err)
+	}
+	ownerKey, err := orgcreate.LoadProtectedKey(filepath.Join(w.home, "founder.key"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if awid.ComputeStableID(ownerKey.Public().(ed25519.PublicKey)) != selection.ID {
+		t.Fatal("the founding's founder key is not the selected person's")
+	}
+
+	// The soul's harness, a stand-in that stays up.
+	harness := canonicalDir(t)
+	writeFileMode(t, filepath.Join(harness, "claude"), "#!/bin/sh\nexec sleep 300\n", 0o755)
+	path := harness + ":" + os.Getenv("PATH")
+	tmux := os.Getenv(machineActTmuxEnv)
+	if tmux != "" {
+		sockets, err := os.MkdirTemp("/tmp", "aein5-")
+		if err != nil {
+			t.Fatal(err)
+		}
+		path = harness + ":" + tmux + ":" + os.Getenv("PATH")
+		t.Setenv("TMUX_TMPDIR", sockets)
+		t.Cleanup(func() {
+			// Every tmux server under the directory this test made, and no
+			// other.
+			found, _ := os.ReadDir(sockets)
+			for _, dir := range found {
+				servers, _ := os.ReadDir(filepath.Join(sockets, dir.Name()))
+				for _, server := range servers {
+					kill := exec.Command(filepath.Join(tmux, "tmux"), "-S", filepath.Join(sockets, dir.Name(), server.Name()), "kill-server")
+					_ = kill.Run()
+				}
+			}
+			_ = os.RemoveAll(sockets)
+		})
+	}
+	t.Setenv("PATH", path)
+	t.Setenv(clientZoneEnv, w.stack.zoneAddress())
+	t.Setenv("OATS_HOME_DIR", canonicalDir(t))
+	for _, entry := range world.mirror {
+		name, value, _ := strings.Cut(entry, "=")
+		t.Setenv(name, value)
+	}
+	// The pair's framework, whose aweb is this test binary and so reads the
+	// test's DNS zone, behind a bound launcher that hands it every command.
+	shim := filepath.Join(canonicalDir(t), "oats")
+	writeFileMode(t, shim, "#!/bin/sh\nexec node '"+filepath.Join(pair, "framework", frameworkbundle.LauncherName)+"' \"$@\"\n", 0o755)
+	framework := frameworktest.Write(t, shim)
+
+	// The founder's computer holds the team's key: its wake service answers
+	// the seat's admission.
+	holderCtx, stop := context.WithCancel(ctx)
+	held := make(chan struct{})
+	go func() { defer close(held); newTeamKeyHolder(resolver, t.Logf).run(holderCtx) }()
+	defer func() { stop(); <-held }()
+
+	self, err := loadStandingIdentity(resolvedHome(t, root), resolver)
+	if err != nil {
+		t.Fatal(err)
+	}
+	founder := *w.person.Person
+	founder.StableID = selection.ID
+	a := &actWorld{t: t, ownerKey: ownerKey, machineID: added.ID, machineKeyDID: self.record.DID, teamID: "product:" + w.domain}
+	// The founder's certificate in the team, as its registry serves it to
+	// them: what a service gives with a start.
+	registry, err := registrysel.Client(resolver, selection.Registry)
+	if err != nil {
+		t.Fatal(err)
+	}
+	members, err := registry.ListCertificates(ctx, selection.Registry, w.domain, "product", true, ownerKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, member := range members {
+		if member.MemberDIDAW != selection.ID {
+			continue
+		}
+		_, a.membership, err = registry.FetchTeamCertificateHeaderWithSigner(ctx, selection.Registry, w.domain, "product", member.CertificateID, member.MemberDIDKey,
+			func(payload []byte, _ string) (string, []byte, error) { return awid.KeySigner(ownerKey)(payload) })
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	if a.membership == "" {
+		t.Fatalf("the founder holds no certificate of product among %+v", members)
+	}
+	a.person.Person, a.person.Domain = &founder, w.domain
+	// The machine's wake service keeps the acts it has seen in its store,
+	// where the client a start runs looks for the act it was handed.
+	store, err := wakeStore("", true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	a.acts = &machineActs{home: resolvedHome(t, root), directory: w.directory, seen: filepath.Join(store.Dir(), "machine-acts"),
+		resolver: resolver, framework: framework, now: time.Now, logf: t.Logf}
+	// Nobody is signed in on the machine from here on: its owner's acts are
+	// all it has of them (aweb-aein.27).
+	selected, err := awconfig.PathInUserState("selected-person")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(filepath.Join(selected, "selected.json")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := personlocal.Selected(); !errors.Is(err, personlocal.ErrNoSelection) {
+		t.Fatalf("somebody is still signed in: %v", err)
+	}
+	start := func(name, soul, harness string) awid.MachineActAnswer {
+		t.Helper()
+		return a.asks(ctx, a.signed(ownerKey, a.act("agent.start", map[string]any{"team_id": a.team(), "soul": soul, "harness": harness, "name": name}, nil)))
+	}
+	stopAgent := func(name string) awid.MachineActAnswer {
+		t.Helper()
+		return a.asks(ctx, a.signed(ownerKey, a.act("agent.stop", map[string]any{"team_id": a.team(), "name": name}, nil)))
+	}
+	is := func(what string, answer awid.MachineActAnswer, outcome, code string) {
+		t.Helper()
+		if answer.Outcome != outcome || answer.Code != code {
+			t.Fatalf("%s: answered %s %s, want %s %s", what, answer.Outcome, answer.Code, outcome, code)
+		}
+	}
+	// agents is the instances the framework's status lists, by name.
+	agents := func() map[string]bool {
+		t.Helper()
+		out, _, _, err := captureFramework(ctx, framework, w.directory, nil, "status", "--json")
+		var status struct {
+			Agents []struct {
+				Instances []struct {
+					Instance string `json:"instance"`
+					Running  bool   `json:"running"`
+				} `json:"instances"`
+			} `json:"agents"`
+		}
+		if err != nil || json.Unmarshal(out, &status) != nil {
+			t.Fatalf("the framework's status: %v %s", err, out)
+		}
+		running := map[string]bool{}
+		for _, agent := range status.Agents {
+			for _, instance := range agent.Instances {
+				running[instance.Instance] = instance.Running
+			}
+		}
+		return running
+	}
+
+	// What the framework itself refuses before it makes anything.
+	is("a soul the organisation does not offer", start("rev-1", "nobody", "claude"), awid.MachineActRefused, awid.MachineActSoulUnknown)
+	is("a harness the framework does not know", start("rev-1", "reviewer", "nosuch"), awid.MachineActRefused, awid.MachineActHarnessUnsupported)
+	is("an agent that is not there", stopAgent("rev-1"), awid.MachineActRefused, awid.MachineActNotRunning)
+	if len(agents()) != 0 {
+		t.Fatalf("refused starts left %v", agents())
+	}
+
+	if tmux == "" {
+		// The spawn is the framework's own up to its session, which this
+		// module's tests refuse; the framework's code is the failure's.
+		is("a start with no tmux", start("rev-1", "reviewer", "claude"), awid.MachineActFailed, "E_RUNTIME_ENDPOINT_UNKNOWN")
+		if len(agents()) != 0 {
+			t.Fatalf("a start that failed at its session left %v", agents())
+		}
+		// A stopped agent this machine started, as the framework makes one.
+		// With nobody signed in the framework's spawn has no person, and
+		// starts nothing.
+		spawn := []string{"spawn", "reviewer", "--name", "rev-2", "--harness", "claude", "--team", "product", "--no-launch", "--json"}
+		out, _, exit, err := captureFramework(ctx, framework, w.directory, nil, spawn...)
+		if err != nil || exit == 0 || !strings.Contains(string(out), `"E_TEAM_MEMBERSHIP"`) || len(agents()) != 0 {
+			t.Fatalf("a spawn with nobody signed in: %d %v %s, leaving %v", exit, err, out, agents())
+		}
+		// With an act its machine is running, handed over as a start hands
+		// it, the person is the act's owner: the seat is made and admitted
+		// by the team's key holder, to the session.
+		signed := a.signed(ownerKey, a.act("agent.start", map[string]any{"team_id": a.team(), "soul": "reviewer", "harness": "claude", "name": "rev-2"}, nil))
+		running, err := awid.ReadMachineAct([]byte(awid.MachineActPrefix + signed.Act))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, fresh, err := a.acts.see(running); err != nil || !fresh {
+			t.Fatalf("see the act: %v %v", fresh, err)
+		}
+		handed, err := a.acts.hand(running, signed)
+		if err != nil {
+			t.Fatal(err)
+		}
+		// The same file, when the machine is not running its act, is nothing.
+		elsewhere := filepath.Join(canonicalDir(t), filepath.Base(handed))
+		data, err := os.ReadFile(handed)
+		if err != nil {
+			t.Fatal(err)
+		}
+		writeFileMode(t, elsewhere, string(data), 0o600)
+		out, _, exit, err = captureFramework(ctx, framework, w.directory, nil, append(spawn, "--owner-act", elsewhere)...)
+		if err != nil || exit == 0 || !strings.Contains(string(out), "is not an act this machine handed to a start") || len(agents()) != 0 {
+			t.Fatalf("a spawn with a copy of the act: %d %v %s, leaving %v", exit, err, out, agents())
+		}
+		out, errOut, exit, err := captureFramework(ctx, framework, w.directory, nil, append(spawn, "--owner-act", handed)...)
+		if err != nil || exit != 0 {
+			t.Fatalf("make a stopped agent: %d %v %s %s", exit, err, out, errOut)
+		}
+		// The seat is a member of the team: admitted, with nobody signed in.
+		if _, err := os.Stat(filepath.Join(w.directory, "agents", "reviewer", "instances", "rev-2", ".aweb-standing-seat", "team-certs", "product__"+w.domain+".pem")); err != nil {
+			t.Fatalf("the seat holds no certificate of its team: %v", err)
+		}
+		if running, there := agents()["rev-2"]; !there || running {
+			t.Fatalf("the stopped agent: %v", agents())
+		}
+		// The same soul, harness and team under this machine: the framework's
+		// start, which also stops at its session.
+		is("a start of the stopped agent", start("rev-2", "reviewer", "claude"), awid.MachineActFailed, "E_RUNTIME_ENDPOINT_UNKNOWN")
+		is("its name for another harness", start("rev-2", "reviewer", "codex"), awid.MachineActRefused, awid.MachineActNameTaken)
+		is("a stop of a stopped agent", stopAgent("rev-2"), awid.MachineActRefused, awid.MachineActNotRunning)
+
+		// A describe reads the framework and changes nothing: every file of
+		// every home is as it was.
+		homes := func() map[string]string {
+			t.Helper()
+			files := map[string]string{}
+			err := filepath.WalkDir(filepath.Join(w.directory, "agents"), func(path string, entry os.DirEntry, err error) error {
+				if err != nil {
+					return err
+				}
+				info, err := entry.Info()
+				if err != nil {
+					return err
+				}
+				files[path] = fmt.Sprintf("%s %d %s", info.Mode(), info.Size(), info.ModTime().Format(time.RFC3339Nano))
+				return nil
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			return files
+		}
+		before := homes()
+		answer, described := a.describes(ctx)
+		is("a describe", answer, awid.MachineActAnswered, "")
+		agents := []any{map[string]any{"name": "rev-2", "soul": "reviewer", "harness": "claude", "team_id": a.team(), "running": false}}
+		if !reflect.DeepEqual(described["agents"], agents) {
+			t.Fatalf("described the agents %v, want %v", described["agents"], agents)
+		}
+		// The organisation's own soul, in the team that offers it, among the
+		// souls the framework's packages bring.
+		offered := false
+		for _, soul := range described["souls"].([]any) {
+			offered = offered || reflect.DeepEqual(soul, map[string]any{"soul": "reviewer", "harnesses": []any{"claude"}, "team_ids": []any{a.team()}})
+		}
+		if !offered {
+			t.Fatalf("described the souls %v, without reviewer in %s", described["souls"], a.team())
+		}
+		if after := homes(); !reflect.DeepEqual(after, before) {
+			for path, was := range before {
+				if after[path] != was {
+					t.Errorf("%s was %s and is %s", path, was, after[path])
+				}
+			}
+			t.Fatalf("a describe changed the homes: %d files before, %d after", len(before), len(after))
+		}
+		return
+	}
+
+	began := time.Now()
+	is("a start", start("rev-1", "reviewer", "claude"), awid.MachineActStarted, "")
+	t.Logf("agent.start by spawn answered started after %s", time.Since(began).Round(time.Millisecond))
+	if running, there := agents()["rev-1"]; !there || !running {
+		t.Fatalf("after a start the framework lists %v", agents())
+	}
+	is("a start of a running agent", start("rev-1", "reviewer", "claude"), awid.MachineActRefused, awid.MachineActAlreadyRunning)
+	is("a stop", stopAgent("rev-1"), awid.MachineActStopped, "")
+	if running, there := agents()["rev-1"]; !there || running {
+		t.Fatalf("after a stop the framework lists %v", agents())
+	}
+	is("a stop of a stopped agent", stopAgent("rev-1"), awid.MachineActRefused, awid.MachineActNotRunning)
+	is("its name for another harness", start("rev-1", "reviewer", "codex"), awid.MachineActRefused, awid.MachineActNameTaken)
+	began = time.Now()
+	is("a start of the stopped agent", start("rev-1", "reviewer", "claude"), awid.MachineActStarted, "")
+	t.Logf("agent.start of a stopped agent answered started after %s", time.Since(began).Round(time.Millisecond))
+	if running := agents()["rev-1"]; !running {
+		t.Fatalf("after a second start the framework lists %v", agents())
+	}
+	is("a last stop", stopAgent("rev-1"), awid.MachineActStopped, "")
+}
