@@ -172,12 +172,20 @@ func TestAWaitingStateWaitsOnWhatItsFieldSays(t *testing.T) {
 		name string
 		mail awid.InboxMessage
 		on   bool
+		none bool // the mail is no line, so the thread has no state
 	}{
-		{"no field", plainMailOf("m1", agent, person, body), true},
-		{"the field says it", typedMailOf("m1", agent, person, line, body), true},
-		{"the field does not say it", typedMailOf("m1", agent, person, without, body), false},
+		{"no field", plainMailOf("m1", agent, person, body), true, false},
+		{"the field says it", typedMailOf("m1", agent, person, line, body), true, false},
+		{"the field does not say it", typedMailOf("m1", agent, person, without, body), false, false},
+		{"the field says another", typedMailOf("m1", agent, person, line, "state: waiting for the review\non: task:another"), false, true},
 	} {
 		state := foldState([]awid.InboxMessage{plainMailOf("m0", person, agent, "Can you fix the count?"), c.mail}, binding, person.stableID, person).State
+		if c.none {
+			if state != nil {
+				t.Errorf("%s: %+v; want no state", c.name, state)
+			}
+			continue
+		}
 		if state == nil || state.Word != "waiting" || (state.On != nil) != c.on {
 			t.Errorf("%s: %+v; want waiting, on something %v", c.name, state, c.on)
 		}
