@@ -9,6 +9,7 @@ import { APIClient, APIError, type MemberStandingSource } from "./api/client.js"
 import type { AgentConfig } from "./config.js";
 import type { ReceiveStreamReceipt } from "./receive.js";
 import { streamAgentEvents, formatEventStreamState, localClockTime, type AgentEvent, type EventStreamOptions, type EventStreamState, type EventStreamObserver } from "./api/events.js";
+import { classifyStreamFailure } from "./api/stream_policy.js";
 import { ackMessage, fetchInbox, type InboxMessage } from "./api/mail.js";
 import { fetchHistory, markRead, type ChatMessage } from "./api/chat.js";
 import { fetchRoomMessage, ackRoomNotice } from "./api/room.js";
@@ -41,10 +42,12 @@ const APP_EVENT_SUMMARY_SEPARATOR = " — ";
 const MAX_APP_EVENT_VALUE_LENGTH = 160;
 const MAX_APP_EVENT_PAYLOAD_LENGTH = 500;
 const LANE_RETRY_DELAYS_MS = [100, 250, 500];
-// A message's fetch that fails for a reason that may pass (no answer, a 5xx, a 408 or a 429) is
+// A message's fetch that fails for a reason that may pass (classifyStreamFailure's transient) is
 // tried again in its lane after these waits; after the last, the message waits for the stream's
-// next unread replay, as before. The wait grows and the tries end, so that an outage makes no
-// loop of requests (task-d13-21). The lane waits too, so its later messages keep their order.
+// next unread replay. The wait grows and the tries end, so that an outage makes no loop of
+// requests. The lane waits too, so its later messages keep their order. With an event cursor, the
+// waits also end when the next stream is about to open: it replays the message, and it opens only
+// when the deliveries of the last one are done.
 const FETCH_RETRY_DELAYS_MS = [2_000, 5_000, 15_000, 30_000];
 // A longer Retry-After of the server is waited for instead, up to this.
 const FETCH_RETRY_AFTER_MAX_MS = 60_000;
@@ -600,6 +603,8 @@ export async function consumeAgentEvents(
   receipts?: {
     track(delivery: Promise<boolean>, event: AgentEvent): void;
     flush?(): Promise<void>;
+    /** Of the stream that gives the event now: when it aborts, no fetch of that event waits any more. */
+    readonly streamEnd?: AbortSignal;
   },
 ): Promise<void> {
   const lanes = new Map<string, Promise<boolean>>();
@@ -607,13 +612,14 @@ export async function consumeAgentEvents(
 
   for await (const event of events) {
     const lane = eventDispatchLane(event);
+    const streamEnd = receipts?.streamEnd;
     emitTrace(options, "event_enqueued", event, lane);
     announceMailEvent(options, dispatched, event);
     const previous = lane ? lanes.get(lane) : undefined;
     const job = (previous || Promise.resolve())
       .then(async () => {
         emitTrace(options, "lane_job_started", event, lane);
-        const applied = await dispatchAgentEventWithRetry(options, dispatched, event, log);
+        const applied = await dispatchAgentEventWithRetry(options, dispatched, event, log, streamEnd);
         pruneDispatched(dispatched);
         emitTrace(options, "lane_job_completed", event, lane);
         return applied;
@@ -767,9 +773,8 @@ async function fetchForDelivery<T>(fetch: () => Promise<T>): Promise<T> {
 function fetchRetryWait(error: FetchFailedError, attempt: number): number | undefined {
   if (attempt >= FETCH_RETRY_DELAYS_MS.length) return undefined;
   const cause = error.cause;
-  if (!(cause instanceof APIError)) return FETCH_RETRY_DELAYS_MS[attempt];
-  if (cause.statusCode < 500 && cause.statusCode !== 408 && cause.statusCode !== 429) return undefined;
-  const after = Math.min((cause.retryAfterSeconds ?? 0) * 1000, FETCH_RETRY_AFTER_MAX_MS);
+  if (classifyStreamFailure(cause).kind !== "transient") return undefined;
+  const after = Math.min((cause instanceof APIError ? cause.retryAfterSeconds ?? 0 : 0) * 1000, FETCH_RETRY_AFTER_MAX_MS);
   return Math.max(FETCH_RETRY_DELAYS_MS[attempt], after);
 }
 
@@ -797,20 +802,27 @@ async function dispatchAgentEventWithRetry(
   dispatched: Set<string>,
   event: AgentEvent,
   log: (message: string) => void,
+  streamEnd?: AbortSignal,
 ): Promise<boolean> {
   let attempt = 0;
   let fetchAttempt = 0;
   while (true) {
     throwIfAborted(options.signal);
     try {
-      return await applyAgentEvent(options, dispatched, event, log);
+      return await applyAgentEvent(options, dispatched, event, log, attempt + fetchAttempt === 0);
     } catch (error) {
-      const wait = error instanceof FetchFailedError && options.fetchRetry !== false && shouldRetryEvent(event) ? fetchRetryWait(error, fetchAttempt) : undefined;
+      throwIfAborted(options.signal);
+      const wait = error instanceof FetchFailedError && options.fetchRetry !== false && !streamEnd?.aborted && shouldRetryEvent(event) ? fetchRetryWait(error, fetchAttempt) : undefined;
       if (wait !== undefined) {
         fetchAttempt += 1;
         const id = typeof event.message_id === "string" && event.message_id ? ` ${event.message_id}` : "";
         log(`aweb: could not fetch ${event.type}${id} (${(error as Error).message}); fetching it again in ${Math.round(wait / 1000)} s (try ${fetchAttempt + 1} of ${FETCH_RETRY_DELAYS_MS.length + 1})`);
-        await abortableDelay(wait, options.signal);
+        const ends = [options.signal, streamEnd].filter((signal) => signal !== undefined);
+        try {
+          await abortableDelay(wait, AbortSignal.any(ends));
+        } catch (ended) {
+          throw options.signal?.aborted ? ended : error;
+        }
         continue;
       }
       if (!(error instanceof RetryableAwakeningError) || !shouldRetryEvent(event) || attempt >= LANE_RETRY_DELAYS_MS.length) throw error;
@@ -836,10 +848,11 @@ async function applyAgentEvent(
   dispatched: Set<string>,
   event: AgentEvent,
   log: (message: string) => void,
+  firstTry = true,
 ): Promise<boolean> {
   switch (event.type) {
     case "mail_message":
-      return dispatchMailEvent(options, dispatched, event, log);
+      return dispatchMailEvent(options, dispatched, event, log, firstTry);
     case "chat_message":
       return dispatchChatEvent(options, dispatched, event);
     case "room_post":
@@ -901,12 +914,13 @@ async function dispatchMailEvent(
   dispatched: Set<string>,
   event: AgentEvent,
   log: (message: string) => void,
+  firstTry: boolean,
 ): Promise<boolean> {
   if (options.cursorPresentation && !event.message_id?.trim()) return false;
   let applied = true;
-  // The registry reads of this mail's sender begin here, beside the inbox
-  // read: before, they began one after the other when the inbox read was done.
-  const earlyKeyRead = startEarlySenderReads(options, dispatched, event);
+  // The registry reads of this mail's sender begin here, beside the inbox read. A later try
+  // begins none, so a service that fails does not cost the registry a read for each try.
+  const earlyKeyRead = firstTry ? startEarlySenderReads(options, dispatched, event) : undefined;
   emitTrace(options, "exact_fetch_started", event, "mail");
   const messages = await fetchForDelivery(() => fetchInbox(options.client, true, MAIL_FETCH_LIMIT, event.message_id, log, options.self, options.signal));
   emitTrace(options, "exact_fetch_completed", event, "mail");

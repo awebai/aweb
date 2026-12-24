@@ -600,12 +600,13 @@ Neither a failed signature nor an existing recipient mismatch is promoted.
 
 A channel that has a mail's event may begin that mail's registry reads at the
 event, beside its inbox read, and not after it. They are the same reads, begun
-sooner, and the checks above run on the fetched message as before:
+sooner, and the checks above run on the fetched message:
 
 - The key/log read of the sender that the event names is one request with no
-  cache, for that one mail. The check of that mail's sender takes it, one time,
-  and only when the request began at most 5 seconds before; otherwise the check
-  reads for itself. Its failure is the check's failed read. Its answer enters
+  cache, at the delivery team's registry, for that one mail. The check of that
+  mail's sender takes it, one time, and only when the check reads at that
+  registry and the request began at most 5 seconds before; otherwise the check
+  reads for itself, at the registry that it selects. Its failure is the check's failed read. Its answer enters
   the key cache when the check takes it, with the time at which the registry
   gave it. A read that no check takes changes nothing.
 - The identity status is read again at the event only when the evidence that
@@ -614,7 +615,8 @@ sooner, and the checks above run on the fetched message as before:
   60 seconds; a message that needs another request reads its own.
 
 What the event says of the sender is a hint and never authority. A sender with
-an address, or with no stable ID, begins no read at the event.
+an address, or with no stable ID, begins no read at the event. A mail whose
+inbox read is made again begins none a second time.
 
 Own-authored mail read through the server-authorized sender-visible route keeps
 its existing authorship result when the signed stable ID is the client's own

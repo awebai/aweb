@@ -82,6 +82,7 @@ test("session start --continue: continues a stopped pi home while --resume still
   const noConv = spawnSync(process.execPath, [CLI, "session", "start", "--continue", "--home", home, "--json"], { cwd: fx.dep, env: fx.env, encoding: "utf8" });
   assert.notEqual(noConv.status, 0);
   assert.equal(JSON.parse(noConv.stdout).error.code, "E_CONTINUE_UNAVAILABLE");
+  assert.deepEqual(JSON.parse(noConv.stdout).error.details, { reason: "no-conversation", harness: "pi" });
 
   // --resume on a stopped home STILL refuses with E_RESUME_NOT_LOST (contract unchanged).
   const resumeRefused = spawnSync(process.execPath, [CLI, "session", "start", "--resume", "--home", home, "--json"], { cwd: fx.dep, env: fx.env, encoding: "utf8" });
@@ -197,6 +198,6 @@ test("session start --continue: refuses a session-provider home with E_CONTINUE_
 
   await assert.rejects(
     fx.inEnv(() => startInstanceSession(home, { continue: true })),
-    (e) => e.code === "E_CONTINUE_UNAVAILABLE" && /session provider/.test(e.message),
+    (e) => e.code === "E_CONTINUE_UNAVAILABLE" && /session provider/.test(e.message) && e.details?.reason === "provider-unsupported",
   );
 });

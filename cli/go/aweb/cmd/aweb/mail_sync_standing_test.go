@@ -5,23 +5,31 @@ import (
 	"encoding/json"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
+	"github.com/awebai/aw/awconfig"
+	"github.com/awebai/aw/aweb/awid"
 	"github.com/awebai/aw/aweb/internal/registrysel"
 )
 
-// A person's mail sync sends a burst on the member standing statement its
-// first send verified: the sends that follow ask the registry nothing. A
+// A person's mail sync asks the registry for one member standing statement:
+// its catch-up, its streams and its first send, which begin together, share
+// it, and a burst of sends that follows asks the registry nothing. A
 // statement serves for its lifetime (docs/team-auth-envelope-v2.md, "Ordinary
-// member standing"), as an agent's commands reuse the one in their home;
-// before, each send of the process fetched its own, three registry requests
-// a mail.
+// member standing"), as an agent's commands reuse the one in their home. When
+// the service refuses it, the sync fetches one new statement and sends on that.
 func TestMailSyncSendsABurstOnOneStandingStatement(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Minute)
 	defer cancel()
 	requests := registryRequests{receipts: filepath.Join(t.TempDir(), "requests.jsonl")}
-	w := newFoundedWorld(t, ctx, "AW_COMMAND_HTTP_RECEIPTS="+requests.receipts)
+	var backend string
+	proxy := &syncProxy{}
+	origin := proxy.serve(t, &backend)
+	w := newFoundedWorld(t, ctx, "AW_COMMAND_HTTP_RECEIPTS="+requests.receipts,
+		"AW_COMMAND_SERVER_PUBLIC_ORIGIN="+strings.Replace(origin, "127.0.0.1", "localhost", 1))
+	backend = strings.TrimSuffix(w.stack.ServerListenerURL, "/api")
 	founder, team, _ := w.mailing(t, ctx)
 
 	// The founder's teammate, as TestMailSyncWatchesAndSendsWithTheRetainedPerson
@@ -50,6 +58,7 @@ func TestMailSyncSendsABurstOnOneStandingStatement(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	before := len(requests.since(t, 0))
 	sync := startMailSync(t, "--team", team, "--human", founder.ID, "--human-domain", founder.Domain)
 	// sent waits for the receipt of the send with that id: its conversation.
 	sent := func(id string) string {
@@ -71,28 +80,71 @@ func TestMailSyncSendsABurstOnOneStandingStatement(t *testing.T) {
 		}
 		sync.write(string(line))
 	}
-	// The first catch-up and the notice follower open clients of their own at
-	// the start: until one holds a statement, each fetches it.
-	sync.until("the first catch-up", func(line map[string]any) bool { return line["type"] == "synced" })
 	send(syncOp{Op: "send", ID: "open", To: recipient.StableID, Subject: "A busy thread", Body: "Opens it"})
 	thread := sent("open")
-	afterFirst := len(requests.since(t, 0))
 	const burst = 20
 	for i := range burst {
 		send(syncOp{Op: "send", ID: strconv.Itoa(i), ConversationID: thread, Body: "Line " + strconv.Itoa(i)})
 	}
 	sent(strconv.Itoa(burst - 1))
 	// A statement fetch is the certificate read with its statement and the
-	// registry's signing key (teamStandingSource.Statements). The service's
-	// own reads of the registry are not the client's and are not counted.
-	fetched := 0
-	for _, request := range requests.since(t, afterFirst) {
-		switch request {
-		case "GET /v1/registry/signing-key", "GET /v1/namespaces/{}/teams/{}/certificates/{}":
-			fetched++
+	// registry's signing key (teamStandingSource.Statements): 2 requests. The
+	// service's own reads of the registry are not the client's and are not
+	// counted.
+	fetches := func(want int, what string) {
+		t.Helper()
+		fetched := 0
+		for _, request := range requests.since(t, before) {
+			switch request {
+			case "GET /v1/registry/signing-key", "GET /v1/namespaces/{}/teams/{}/certificates/{}":
+				fetched++
+			}
+		}
+		if fetched != 2*want {
+			t.Fatalf("%s: %d requests of a statement fetch, want the 2 of each of %d: %v", what, fetched, want, requests.since(t, before))
 		}
 	}
-	if fetched != 0 {
-		t.Fatalf("%d sends after the first made %d requests of a statement fetch, want none: %v", burst, fetched, requests.since(t, afterFirst))
+	fetches(1, "a mail sync with "+strconv.Itoa(1+burst)+" sends")
+	// Each send opens a client, which starts with the statement kept on disk.
+	// While another command holds the person's lock, that stays the first one.
+	dir, err := awconfig.HumanRecordDir(founder.Domain, founder.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	lock, err := awconfig.TryLockExclusive(awconfig.IdentityInvitationsDir(dir) + ".lock")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer lock.Close()
+	for _, refused := range []string{"first", "second"} {
+		// A statement names its end in whole seconds: one fetched in the same
+		// second is the same statement.
+		time.Sleep(1100 * time.Millisecond)
+		proxy.refuseStanding()
+		for i := range 3 {
+			id := "after the " + refused + " refusal, " + strconv.Itoa(i)
+			send(syncOp{Op: "send", ID: id, ConversationID: thread, Body: id})
+			sent(id)
+		}
+	}
+	fetches(3, "and 6 sends after two refused statements")
+}
+
+// A statement that the service refused is shared no more, also when the client
+// that it was refused to has a copy of it from disk. A new one that another
+// client fetched since stays.
+func TestARefusedStandingStatementIsNotSharedAgain(t *testing.T) {
+	refused, renewed := &awid.CachedMemberStanding{Statement: "refused"}, &awid.CachedMemberStanding{Statement: "renewed"}
+	shared := &sharedStanding{cached: refused}
+	fromDisk := &awid.CachedMemberStanding{Statement: "refused"}
+	first, second := &teamStandingSource{shared: shared, cached: fromDisk}, &teamStandingSource{shared: shared, cached: refused}
+	first.Renew()
+	if shared.cached != nil || first.cached != nil {
+		t.Fatalf("after its refusal the statement is still shared: %+v, %+v", shared.cached, first.cached)
+	}
+	shared.cached = renewed
+	second.Renew()
+	if shared.cached != renewed || second.cached != nil {
+		t.Fatalf("a second refusal of the old statement left %+v shared, want the new one", shared.cached)
 	}
 }

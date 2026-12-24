@@ -90,6 +90,9 @@ func newMailReplyCmd() *cobra.Command {
 				return err
 			}
 			defer c.Close()
+			// This command writes after its reads: whether the service takes gzip is
+			// asked beside them, not after them.
+			c.WarmRequestCompression(ctx)
 			c.describeMail("reply source "+messageID, "read source to determine reply subject", text)
 			inbox, err := c.Inbox(ctx, awid.InboxParams{Limit: 1, MessageID: messageID})
 			if err != nil {
@@ -224,23 +227,6 @@ func mailContinuation(cmd *cobra.Command, c *aweb.Client, conversation awid.Conv
 		fmt.Fprintf(cmd.ErrOrStderr(), "Note: %s\n", decision.Notice)
 	}
 	return decision, nil
-}
-
-// mailContinuationIn is mailContinuation for a mail into the conversation
-// conversationID, whose encryption it reads from the service.
-func mailContinuationIn(ctx context.Context, cmd *cobra.Command, c messaging, conversationID string, choice awid.E2EEChoice) (awid.ContinuationDecision, error) {
-	conversation, err := c.MailConversationEncryption(ctx, conversationID)
-	if err != nil {
-		return awid.ContinuationDecision{}, fmt.Errorf("reading whether the conversation is end-to-end encrypted: %w; nothing was sent", err)
-	}
-	return mailContinuation(cmd, c.Client, conversation, choice)
-}
-
-// sendsPlaintextOrNothing says that a mail into a conversation, as choice
-// asks, is plaintext when it is sent at all: this sender cannot encrypt, and
-// --e2ee does not make it a key.
-func sendsPlaintextOrNothing(c messaging, choice awid.E2EEChoice) bool {
-	return choice != awid.E2EERequired && c.Client.E2EESendUnavailable() != ""
 }
 
 // resolveMailBody is aw's (cli/go/cmd/aw/mail.go:495-516): --body or a

@@ -342,9 +342,8 @@ type mailSync struct {
 	// (firstPosition).
 	positioned   chan struct{}
 	catchUpBegan bool
-	// standing is the member standing source of the last client that open
-	// made: its verified statement starts the next client's source.
-	standing *teamStandingSource
+	// standing is the member standing statement that the clients of open share.
+	standing sharedStanding
 	// membership is the person's membership that the process started with:
 	// every act is of this one (sameMembership). otherPerson is the refusal of
 	// an act that is not, which ends the process.
@@ -625,16 +624,7 @@ func (s *mailSync) open(ctx context.Context) (messaging, error) {
 	// own on stderr for each act.
 	m.person.told = true
 	s.shareConnections(m.Client.Client)
-	// The acts of one process share the statement that the last client
-	// verified (teamStandingSource.held, start).
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if s.standing != nil {
-		if held := s.standing.held(); held != nil {
-			m.standing.start(held)
-		}
-	}
-	s.standing = m.standing
+	m.standing.shared = &s.standing
 	return m, nil
 }
 

@@ -1570,9 +1570,10 @@ explicitly continues a stopped local tmux home's last recorded conversation
 leaving `--resume` and `E_RESUME_NOT_LOST` strictly for lost-session recovery.
 Unlike `--resume`, if no conversation is recorded, the harness is unproven, or
 the home runs on a session provider, `--continue` refuses with
-`E_CONTINUE_UNAVAILABLE` and starts nothing. It keeps the `E_LAUNCH_ENV_CHANGED`
-check so a changed launch environment is never silently applied to a continued
-conversation.
+`E_CONTINUE_UNAVAILABLE` and starts nothing. With `--json`, `error.details.reason`
+says which: `no-conversation` or `no-receipts`, `resume-unproven`, or
+`provider-unsupported`. It keeps the `E_LAUNCH_ENV_CHANGED` check so a changed
+launch environment is never silently applied to a continued conversation.
 
 #### The launch environment a resume runs under
 

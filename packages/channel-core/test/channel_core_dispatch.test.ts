@@ -153,6 +153,93 @@ describe("channel-core dispatchAgentEvent", () => {
     },
   );
 
+  // The next stream opens only when the deliveries of the last one are done, so a mail that waits to
+  // be fetched again must not hold it: a control and every other message would wait too.
+  test("with a cursor, mails that wait to be fetched again do not hold the next stream", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+    // The cursor and the delivery store are real files. Each step of the clock gives their work real
+    // time, or the clock runs ahead of it on a busy machine.
+    const step = async (ms: number) => {
+      await vi.advanceTimersByTimeAsync(ms);
+      for (const until = performance.now() + 10; performance.now() < until;) await new Promise((resolve) => setImmediate(resolve));
+    };
+    const root = await mkdtemp(join(tmpdir(), "aweb-fetch-wait-cursor-"));
+    const abort = new AbortController();
+    const mail = (id: string) => ({
+      message_id: id, conversation_id: `conversation-${id}`, from_agent_id: "agent-1", from_alias: "alice",
+      from_address: "acme.com/alice", to_alias: "eve", subject: "hello", body: id, priority: "normal",
+      created_at: "2026-01-02T03:04:05Z",
+    });
+    const ids = ["mail-1", "mail-2", "mail-3"];
+    const frame = (event: string, payload: Record<string, unknown>) => `event: ${event}\ndata: ${JSON.stringify(payload)}\n\n`;
+    const mails = ids.map((id, index) => frame("mail_message", { message_id: id, conversation_id: `conversation-${id}`, cursor: `cursor-${index}` })).join("");
+    let down = true;
+    const paths: string[] = [];
+    const client = {
+      eventCursorScope: () => "fixture identity team service presentation",
+      openSSE: vi.fn(async (path: string) => {
+        paths.push(path);
+        if (paths.length === 1) return new Response(frame("connected", {}) + mails);
+        const signal = paths.length === 2 ? frame("control_interrupt", { signal_id: "interrupt-1", cursor: "cursor-3" }) : "";
+        const replay = new TextEncoder().encode(frame("connected", {}) + mails + signal);
+        // It stays open, as a live stream does.
+        return new Response(new ReadableStream({ start: (controller) => controller.enqueue(replay) }));
+      }),
+      get: vi.fn(async (path: string) => {
+        if (down) throw new APIError(503, "unavailable", 60);
+        return { messages: ids.filter((id) => path.includes(id)).map(mail) };
+      }),
+      post: vi.fn(async () => undefined),
+    };
+    const start = Date.now();
+    const given: Array<{ what: string; at: number }> = [];
+    const log = vi.fn();
+    const loop = startChannelLoop({
+      client: client as never, pinStore: new PinStore(), trust, self, log, onStreamState: () => {},
+      onAwakening: (awakening: ChannelAwakening) => { given.push({ what: awakening.kind === "mail" ? awakening.content : awakening.kind, at: Date.now() - start }); },
+      signal: abort.signal, teamID: "fixture", cursorPresentation: "direct", mailAcknowledgment: "manual",
+      deliveryStorePath: join(root, "delivered.json"),
+    });
+    try {
+      for (let steps = 0; steps < 100 && given.length === 0; steps += 1) {
+        await step(100);
+      }
+      expect(given).toEqual([{ what: "control", at: expect.any(Number) }]);
+      expect(given[0].at).toBeLessThan(5_000);
+      // Nothing was applied, so the second stream asked for all of it again.
+      expect(paths[1]).toMatch(/&after=$/);
+      down = false;
+      for (let steps = 0; steps < 300 && given.length < 4; steps += 1) {
+        await step(1_000);
+      }
+      expect(given.map(({ what }) => what)).toEqual(["control", ...ids]);
+    } finally {
+      abort.abort();
+      await vi.advanceTimersByTimeAsync(1_000);
+      vi.useRealTimers();
+      await loop;
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
+  test("a channel that stops while it fetches says nothing of a next try", async () => {
+    const abort = new AbortController();
+    const log = vi.fn();
+    const client = {
+      get: vi.fn(async () => { abort.abort(); throw new TypeError("fetch failed"); }),
+      post: vi.fn(async () => undefined),
+    };
+    await consumeAgentEvents(
+      { client: client as never, pinStore: new PinStore(), trust, self, signal: abort.signal, onAwakening: () => {} },
+      new Set(),
+      (async function* () { yield { type: "mail_message", message_id: "mail-1" } satisfies AgentEvent; })(),
+      log,
+    );
+    expect(log.mock.calls.map(([line]) => line)).toEqual([
+      "aweb: could not process an incoming event: channel delivery aborted; it remains pending",
+    ]);
+  });
+
   test("applies overlapping app replays once while their first presentation settles", async () => {
     const first = Promise.withResolvers<void>();
     const onAwakening = vi.fn(() => first.promise);
@@ -2107,9 +2194,8 @@ describe("channel-core dispatchAgentEvent", () => {
     expect(client.post).not.toHaveBeenCalled();
   });
 
-  // The service answered 503 `database_unavailable` for some minutes on 19 December 2026. A mail
-  // whose fetch fails is not marked as handed over, so the stream's next replay of unread mail
-  // (each stream opens with it) presents it: it is tried again, and not dropped.
+  // A mail whose fetch fails is not marked as handed over, so the stream's next replay of unread
+  // mail (each stream opens with it) presents it: it is tried again, and not dropped.
   test("a mail whose fetch fails is not marked handed over, and the next unread replay presents it once", async () => {
     const onAwakening = vi.fn();
     const deliveryStore = await DeliveryStore.load(join(await mkdtemp(join(tmpdir(), "aweb-channel-test-")), "delivered.json"));
@@ -2158,14 +2244,14 @@ describe("channel-core dispatchAgentEvent", () => {
     expect(client.post).not.toHaveBeenCalled();
   });
 
-  // task-d13-21: a mail whose fetch fails is fetched again in the same lane, after a few seconds,
+  // A mail whose fetch fails is fetched again in the same lane, after a few seconds,
   // with a growing wait and a limit (2, 5, 15 and 30 s: five fetches at most), so that an outage
-  // makes no loop of requests. After the last, it waits for the next unread replay, as before.
+  // makes no loop of requests. After the last, it waits for the next unread replay.
   function failingFetch(failures: number, error: () => Error) {
     const mail = {
       message_id: "mail-again", conversation_id: "conv-again", from_agent_id: "agent-1", from_alias: "alice",
       from_address: "acme.com/alice", to_alias: "eve", subject: "hello", body: "fetched again", priority: "normal",
-      created_at: "2026-12-19T15:01:10.123456+00:00",
+      created_at: "2026-01-02T03:04:10.123456+00:00",
     };
     let calls = 0;
     const times: number[] = [];
@@ -2219,16 +2305,19 @@ describe("channel-core dispatchAgentEvent", () => {
       const onAwakening = vi.fn(async () => {});
       const log = vi.fn();
       const deliveryStore = await DeliveryStore.load(join(await mkdtemp(join(tmpdir(), "aweb-channel-test-")), "delivered.json"));
+      const startEarlySenderReads = vi.fn();
       const start = Date.now();
       const consuming = consumeAgentEvents(
-        { client: client as never, pinStore: new PinStore(), trust, self, deliveryStore, mailAcknowledgment: "manual", onAwakening },
+        { client: client as never, pinStore: new PinStore(), trust: { ...trust, startEarlySenderReads } as never, self, deliveryStore, mailAcknowledgment: "manual", onAwakening },
         new Set(),
-        (async function* () { yield { type: "mail_message", message_id: "mail-again", conversation_id: "conv-again" } satisfies AgentEvent; })(),
+        (async function* () { yield { type: "mail_message", message_id: "mail-again", conversation_id: "conv-again", from_stable_id: "did:aw:alice" } satisfies AgentEvent; })(),
         log,
       );
       await vi.advanceTimersByTimeAsync(600_000);
       await consuming;
       expect(times.map((time) => time - start)).toEqual([0, 2_000, 7_000, 22_000, 52_000]);
+      // The registry reads of the sender begin with the first try only.
+      expect(startEarlySenderReads).toHaveBeenCalledTimes(1);
       expect(onAwakening).not.toHaveBeenCalled();
       expect(deliveryStore.has("mail:conv-again:mail-again")).toBe(false);
       expect(log.mock.calls.at(-1)?.[0]).toBe("aweb: could not process an incoming event: fetch failed; it remains pending");
@@ -2265,6 +2354,7 @@ describe("channel-core dispatchAgentEvent", () => {
     vi.useFakeTimers();
     try {
       const refused = failingFetch(1, () => new APIError(404, "not_found"));
+      const conflict = failingFetch(1, () => new APIError(409, "changing"));
       const later = failingFetch(1, () => new APIError(503, "busy", 20));
       const onAwakening = vi.fn(async () => {});
       const start = Date.now();
@@ -2272,13 +2362,15 @@ describe("channel-core dispatchAgentEvent", () => {
       const event = { type: "mail_message", message_id: "mail-again", conversation_id: "conv-again" } satisfies AgentEvent;
       const consuming = Promise.all([
         consumeAgentEvents({ ...options, client: refused.client as never }, new Set(), (async function* () { yield event; })()),
+        consumeAgentEvents({ ...options, client: conflict.client as never }, new Set(), (async function* () { yield event; })()),
         consumeAgentEvents({ ...options, client: later.client as never }, new Set(), (async function* () { yield event; })()),
       ]);
       await vi.advanceTimersByTimeAsync(600_000);
       await consuming;
       expect(refused.times.map((time) => time - start)).toEqual([0]);
+      expect(conflict.times.map((time) => time - start)).toEqual([0, 2_000]);
       expect(later.times.map((time) => time - start)).toEqual([0, 20_000]);
-      expect(onAwakening).toHaveBeenCalledTimes(1);
+      expect(onAwakening).toHaveBeenCalledTimes(2);
     } finally {
       vi.useRealTimers();
     }
@@ -2289,7 +2381,7 @@ describe("channel-core dispatchAgentEvent", () => {
     try {
       const chat = {
         message_id: "chat-again", conversation_id: "sess-again", from_agent: "alice", from_address: "acme.com/alice",
-        body: "fetched again", timestamp: "2026-12-19T15:01:10Z", sender_leaving: false,
+        body: "fetched again", timestamp: "2026-01-02T03:04:10Z", sender_leaving: false,
       };
       const client = {
         get: vi.fn().mockRejectedValueOnce(new APIError(502, "")).mockResolvedValue({ messages: [chat] }),
@@ -2310,13 +2402,12 @@ describe("channel-core dispatchAgentEvent", () => {
     }
   });
 
-  // task-d13-21: each mail and chat message that the channel hands over carries the time that the
-  // server stamped on it when it was sent, so that a host can give waiting messages in the order
-  // they were sent.
+  // Each mail and chat message that the channel hands over carries the time that the server stamped
+  // on it when it was sent, so that a host can give waiting messages in the order they were sent.
   test("a mail or chat awakening carries its send time, as one form of UTC time", async () => {
     for (const [sent, expected] of [
-      ["2026-12-19T15:01:10.123456+00:00", "2026-12-19T15:01:10.123Z"],
-      ["2026-12-19T16:01:10+01:00", "2026-12-19T15:01:10.000Z"],
+      ["2026-01-02T03:04:10.123456+00:00", "2026-01-02T03:04:10.123Z"],
+      ["2026-01-02T04:04:10+01:00", "2026-01-02T03:04:10.000Z"],
       ["", undefined],
       ["not a time", undefined],
     ] as const) {

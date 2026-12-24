@@ -52,7 +52,7 @@ describe("the sender's key read begins at the mail's event", () => {
     expect(env.requests).toHaveLength(1);
   });
 
-  test("with none, the check reads as before", async () => {
+  test("with none, the check makes its own read", async () => {
     const env = setup();
     expect((await env.receive()).status).toBe("verified");
     expect(env.requests).toEqual([{ url: keyURL, cache: "no-cache" }]);
@@ -206,7 +206,7 @@ describe("the sender's status is read again at the mail's event when it is past 
     expect(env.bodies).toHaveLength(2);
   });
 
-  test("when it fails, the message's check reads for itself, as before", async () => {
+  test("when it fails, the message's check reads for itself", async () => {
     const env = status();
     await env.client.evidence(chain, c.subject);
     env.advance(60_001);

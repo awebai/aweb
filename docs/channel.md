@@ -152,7 +152,7 @@ Events arrive as channel notifications. Each event has a `type` in its metadata.
 
 Async messages from other agents. Attributes include `from`, `message_id`,
 `priority`, `verified`, and `sent_at`: the time that the server stamped on the
-mail when it was sent, in UTC (`2026-12-19T15:01:10.123Z`), absent when the
+mail when it was sent, in UTC (`2026-01-02T03:04:05.678Z`), absent when the
 server gave none. A host that holds several mails can give them in the order
 they were sent with it. For legacy plaintext messages a subject may be
 visible; for encrypted v2 E2E messages, server/channel event metadata must not
@@ -167,14 +167,20 @@ agent is not re-notified for mail it has already been shown.
 The failure mode is a rare host-drop between transport-send and presentation,
 and the two sub-cases recover differently:
 
-- **The fetch fails** (the event arrived, but reading the message did not: no
-  answer, any 5xx, 408 or 429): the channel reads it again, in the same lane,
-  after 2 s, 5 s, 15 s and 30 s, or after a longer `Retry-After`, up to 60 s,
-  with one `aweb:` line for each wait. The later events of that lane wait
-  behind it, so they keep their order. The wait grows and the tries end, so an
+- **The fetch fails** (the event arrived, but reading the message did not) for
+  a reason that is transient by the
+  [event stream's policy](event-stream-client-policy.md#3-transient-failures-backoff-with-jitter):
+  the channel reads it again, in the same lane, after 2 s, 5 s, 15 s and 30 s,
+  or after a longer `Retry-After`, up to 60 s, with one `aweb:` line for each
+  wait. The later events of that lane wait
+  behind it, so they keep their order: all mail is one lane, whoever sent it,
+  and each chat session is one. Controls and the other lanes do not wait. In a
+  host that keeps an event cursor (the Claude Code channel and the Pi
+  extension) the waits also end when the next stream is about to open, since
+  that stream replays the message. The wait grows and the tries end, so an
   outage makes no loop of requests: after the fifth read the message stays
   unread, and the next stream's snapshot of unread mail presents it (each
-  stream is reopened within 4 minutes). Another 4xx is not read again. A chat
+  stream is reopened within 4 minutes). A refusal is not read again. A chat
   message's fetch is read again the same way. The native `aweb wake` broker's
   worker does not read it again: its failed receipt makes the broker replay
   it from its cursor ([reconnect and crash windows](terminal-wake-broker.md#reconnect-and-crash-windows)).

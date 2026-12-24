@@ -8723,7 +8723,7 @@ function startSession(home, o) {
     const owed = owedRetire(realHome);
     if (owed) throw oatsError("E_INSTANCE_RETIRING", `${owedRetireSaid(meta.instance, owed.state)}; nothing was started`);
     const found = resumeConversation(realHome, meta);
-    if (!found.sessionId) throw oatsError("E_CONTINUE_UNAVAILABLE", `${meta.instance} cannot continue its last conversation (${found.reason}); nothing was started`, { reason: found.reason, harness: found.harness });
+    if (!found.sessionId) throw Object.assign(oatsError("E_CONTINUE_UNAVAILABLE", `${meta.instance} cannot continue its last conversation (${found.reason}); nothing was started`), { details: { reason: found.reason, harness: found.harness } });
     resume = found;
   }
   if (selected || hasRecipe) {
@@ -9127,7 +9127,7 @@ function startProviderSession(realHome, o, { receipt, meta, checkRoots, drift, c
   //    before its session is read, resumed, stopped or launched.
   refuseOtherWire(realHome, meta, { backend, provider }, "started", "nothing was stopped or started");
   if (o.continue === true) {
-    throw oatsError("E_CONTINUE_UNAVAILABLE", `${name} runs on session provider ${backend}, which does not support continuing a stopped conversation; nothing was started`, { reason: "provider-unsupported", backend });
+    throw Object.assign(oatsError("E_CONTINUE_UNAVAILABLE", `${name} runs on session provider ${backend}, which does not support continuing a stopped conversation; nothing was started`), { details: { reason: "provider-unsupported", backend } });
   }
   if (o.resume === true) {
     // A launch that was sent and never recorded, on a home launched before or not: unknown, nothing is resumed.
