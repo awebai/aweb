@@ -36,6 +36,7 @@ from fastapi import FastAPI
 from nacl.signing import SigningKey
 
 from awid.did import did_from_public_key
+from awid.external_authority import DNSLookup
 from aweb.routes.app_hooks import router as app_hooks_router
 from aweb.routes.apps import router as apps_router
 from aweb_naapp.runtime.operator_egress import OperatorNetworkSettings
@@ -47,6 +48,14 @@ from tests.test_app_events_http import _build_events_app, _seed_team_and_agent
 REGISTRY_URL = "https://registry.example"
 # A second name of the stack's aweb, as a team that moves its server names it.
 MOVED_NAME = "aweb.moved.example"
+
+
+class NoSuchDomain:
+    """What the DNS answers for the stack's domains, which do not exist. An app
+    asks it at a team's first sight, and a test may run where no DNS answers."""
+
+    async def lookup_txt(self, name: str) -> DNSLookup:
+        return DNSLookup("nxdomain")
 
 
 @dataclass
@@ -124,6 +133,7 @@ class RealStack:
             ttl_seconds=60,
             service_token=self.service_token,
             transport=self.awid,
+            txt_resolver=NoSuchDomain(),
         )
         options: dict = {} if clock is None else {"clock": clock}
         if ttl_seconds is not None:
