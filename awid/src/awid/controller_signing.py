@@ -207,7 +207,12 @@ _REQUESTS = {
     "team_delete": ("name", "", "namespace"),
     "certificate_register": ("name certificate", "", "team"),
     "certificate_revoke": ("name certificate_id", "", "team"),
-    "address_register": ("name did_aw current_did_key", "", "namespace"),
+    "address_register": (
+        "name did_aw current_did_key",
+        "identity_custody",
+        "namespace",
+    ),
+    "address_holders_read": ("name", "", "namespace"),
     "address_update": ("name", "", "namespace"),
     "address_delete": ("name", "", "namespace"),
     "address_reassign": ("name did_aw current_did_key", "", "namespace"),
@@ -283,6 +288,8 @@ def _validate(operation, domain, parameters, definitions):
             _require(type(value) is int and value >= 0)
         elif name == "limit":
             _require(type(value) is int and 1 <= value <= 200)
+        elif name == "identity_custody" and operation == "address_register":
+            _require(value in ("self", "hosted_custodial"))
         elif name in ("active_only", "dry_run"):
             _require(type(value) is bool)
         elif name == "default_delivery_origin" and value is not None:
@@ -634,6 +641,12 @@ def controller_http_plan(request: ControllerRequest) -> ControllerHTTPPlan:
                 base + "/addresses",
                 "register_address",
                 p,
+            )
+        elif op == "address_holders_read":
+            method, path, wire = (
+                "GET",
+                base + f"/addresses/{address_segment(p['name'])}/holders",
+                "read_addresses",
             )
         elif op == "address_reassign":
             method, path, wire = (
