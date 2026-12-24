@@ -73,6 +73,7 @@ type ownerField struct {
 	list     bool
 	nonEmpty bool
 	enum     []string
+	truth    bool
 }
 
 // ValidOwnerActAudience reports whether origin is in owner-act/1's audience
@@ -88,6 +89,9 @@ func ownerNonEmptyList(p *regexp.Regexp) ownerField {
 }
 func ownerEnum(v ...string) ownerField       { return ownerField{enum: v} }
 func ownerInteger(min, max int64) ownerField { return ownerField{integer: true, min: min, max: max} }
+
+// ownerTrue is a field that is true or absent.
+func ownerTrue() ownerField { return ownerField{truth: true} }
 
 // ownerSubject is one act's subject: its fields, those it always requires,
 // and those required (and otherwise refused) when another field takes a value.
@@ -538,6 +542,8 @@ func checkOwnerSubject(spec ownerSubject, subject map[string]any) error {
 
 func (f ownerField) accepts(value any) bool {
 	switch {
+	case f.truth:
+		return value == true
 	case f.integer:
 		n, ok := value.(int64)
 		return ok && n >= f.min && n <= f.max
