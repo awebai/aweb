@@ -329,14 +329,33 @@ holds that the service has not confirmed. The service answers
 
 `act` is the act's exact canonical JSON as a string. `membership` and
 `invitation` come only with `agent.start`: the owner's certificate, above, and
-the seat's invitation to a team whose key the service holds (aweb-aein.27;
-the machine does not use it yet). Listing consumes
+the seat's invitation to a team whose key the service holds, which the
+start's seat accepts (above). Listing consumes
 nothing: an act is listed until the service holds its answer. An answer is
-given again in every call until the service names its `request_id` in
+given again until the service names its `request_id` in
 `confirmed`. `ask_again_in` is whole seconds, which the machine holds between 1
 and 300. The machine's limit for one call is 75 seconds. After any answer that
 is not 2xx it keeps its answers and asks again after 1 second, doubling to 5
 minutes.
+
+One call's body, the bytes of the whole JSON object as sent, is at most
+1,048,576, and it carries at most 50 answers. Both numbers bind both sides.
+The machine gives the answers the service has not confirmed oldest first, by
+`answered_at` and then by `request_id`, as many as fit both bounds and always
+at least one; the rest go in later calls. One answer always fits: what is
+sealed is at most 64 KiB before it is sealed. When a call left answers out
+and the service confirmed at least one of those it carried, the machine calls
+again at once; otherwise it waits as after any call. The service refuses a
+call over either bound whole, with 413 `call_too_large`, and keeps nothing
+from it. The service confirms each
+answer it carried and handled, whether or not it kept it; an answer the
+machine keeps and the service did not confirm is sent again. An answer the
+machine does not keep is given in exactly one call and is not sent again,
+confirmed or not: a refusal at checks 1 to 6, which is given anew only if
+the service lists the act again, and the answer to bytes the machine could
+not read as an act, which has no `request_id` and so cannot be confirmed.
+When the bound leaves such an answer out of a call, it waits, in its
+place by age, until a later call holds it.
 
 ## The act service record
 

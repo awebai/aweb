@@ -34,8 +34,6 @@ const (
 	CodeAppKeysInvalid             = "app_keys_invalid"
 	CodeRoleInvalid                = "role_invalid"
 	CodeToolContextDenied          = "tool_context_denied"
-	CodeChannelInvalid             = "channel_invalid"
-	CodeAttestationInvalid         = "attestation_invalid"
 	CodeToolNotFound               = "tool_not_found"
 	CodeAnswerPayloadRefused       = "answer_payload_refused"
 )
@@ -1488,52 +1486,17 @@ func (r *Resolved) Tool(name string) (*Tool, bool) {
 	return tool, ok
 }
 
-// Attestation is a request's aweb.principal-attestation/1 as a consumer saw
-// it: whether its verifier accepted it, and its payload. The verifier is not
-// part of this package.
-type Attestation struct {
-	Verified bool           `json:"verified"`
-	Payload  map[string]any `json:"payload"`
-}
-
-// CallerContext maps a request's principal attestation to the invocation
-// context it may use. No attestation means an agent caller; a dashboard is
-// never inferred.
-func CallerContext(attestation *Attestation) (string, error) {
-	if attestation == nil {
-		return ContextAgent, nil
-	}
-	if !attestation.Verified {
-		return "", codedf(CodeAttestationInvalid, "principal attestation did not verify")
-	}
-	channel, ok := attestation.Payload["channel"].(string)
-	if !ok {
-		return "", codedf(CodeChannelInvalid, "principal attestation has no channel")
-	}
-	switch channel {
-	case "dashboard":
-		return ContextSurface, nil
-	case "mcp_l2", "api":
-		return ContextAgent, nil
-	default:
-		return "", codedf(CodeChannelInvalid, "principal attestation channel %q is not recognised", channel)
-	}
-}
-
-// CheckInvocationContext refuses a call whose caller context is not one of
-// the tool's invocation contexts. It only refuses: passing grants nothing,
-// and the call still faces the app's grants, roles and policy.
-func (r *Resolved) CheckInvocationContext(toolName string, attestation *Attestation) error {
-	caller, err := CallerContext(attestation)
-	if err != nil {
-		return err
-	}
+// CheckAgentTool refuses a tool an agent caller may not call: this client
+// runs an app's tools as an agent, with no surface and no hook context. It
+// only refuses: passing grants nothing, and the call still faces the app's
+// grants, roles and policy.
+func (r *Resolved) CheckAgentTool(toolName string) error {
 	tool, ok := r.Tool(toolName)
 	if !ok {
 		return codedf(CodeToolNotFound, "tool %q not found", toolName)
 	}
-	if !toolContexts(tool)[caller] {
-		return codedf(CodeToolContextDenied, "tool %q is not available to %s callers", toolName, caller)
+	if !toolContexts(tool)[ContextAgent] {
+		return codedf(CodeToolContextDenied, "tool %q is not available to %s callers", toolName, ContextAgent)
 	}
 	return nil
 }
