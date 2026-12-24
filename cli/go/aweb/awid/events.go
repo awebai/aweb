@@ -295,7 +295,7 @@ func parseAgentEvent(eventName, data string) (AgentEvent, bool, error) {
 		if err := json.Unmarshal(raw, &payload); err != nil {
 			return AgentEvent{}, false, fmt.Errorf("parse actionable_mail event: %w", err)
 		}
-		return AgentEvent{
+		mail := AgentEvent{
 			Type:           AgentEventActionableMail,
 			Raw:            raw,
 			WakeMode:       payload.WakeMode,
@@ -311,7 +311,9 @@ func parseAgentEvent(eventName, data string) (AgentEvent, bool, error) {
 			MessageVersion: payload.MessageVersion,
 			Encrypted:      payload.Encrypted,
 			UnreadCount:    payload.UnreadCount,
-		}, true, nil
+		}
+		mail.showAddress()
+		return mail, true, nil
 
 	case AgentEventActionableChat:
 		var payload struct {
@@ -330,7 +332,7 @@ func parseAgentEvent(eventName, data string) (AgentEvent, bool, error) {
 		if err := json.Unmarshal(raw, &payload); err != nil {
 			return AgentEvent{}, false, fmt.Errorf("parse actionable_chat event: %w", err)
 		}
-		return AgentEvent{
+		chat := AgentEvent{
 			Type:           AgentEventActionableChat,
 			Raw:            raw,
 			WakeMode:       payload.WakeMode,
@@ -344,7 +346,9 @@ func parseAgentEvent(eventName, data string) (AgentEvent, bool, error) {
 			SessionID:      payload.SessionID,
 			UnreadCount:    payload.UnreadCount,
 			SenderWaiting:  payload.SenderWaiting,
-		}, true, nil
+		}
+		chat.showAddress()
+		return chat, true, nil
 
 	case AgentEventMessageDraft:
 		var payload struct {

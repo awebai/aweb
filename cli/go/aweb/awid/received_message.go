@@ -21,14 +21,11 @@ const (
 // fields is read, the second is set from what verification authenticated.
 type receivedMessage struct {
 	kind receivedKind
-	// fromAlias is the sender's name in the unsigned envelope when the
-	// message carries no address; trustAlias names the sender for trust
-	// normalisation in that case.
-	fromAlias  string
-	trustAlias string
-	toAlias    string
-	priority   MessagePriority
-	timestamp  string
+	// fromAlias is the row's name for the sender.
+	fromAlias string
+	toAlias   string
+	priority  MessagePriority
+	timestamp string
 	// receivedAt is a mail row's own created_at, the service's receipt time.
 	receivedAt string
 	// authenticatedSenderRead is a read through the server-authorized sender
@@ -64,12 +61,15 @@ type receivedMessage struct {
 	toStableID   string
 	fromAddress  string
 	toAddress    string
-	// confirmed is the sender as far as the row confirms an envelope's.
-	confirmed            E2EEIdentityRef
-	attachments          []AttachmentDescriptor
-	attachmentsAvailable bool
-	status               VerificationStatus
-	isContact            *bool
+	// signedFrom is the name or address that the message signs for its
+	// sender, empty when it signs none.
+	signedFrom string
+	// senderName and shownAddress are the sender as this reader is shown them.
+	senderName, shownAddress string
+	attachments              []AttachmentDescriptor
+	attachmentsAvailable     bool
+	status                   VerificationStatus
+	isContact                *bool
 	// decryptError is the local DecryptionError code of a kept placeholder.
 	decryptError string
 }
@@ -116,7 +116,8 @@ func rowForm(contentMode string, messageVersion int, envelope *E2EEMessageEnvelo
 func (c *Client) verifyReceived(ctx context.Context, r *receivedMessage) error {
 	r.attachments = nil
 	r.attachmentsAvailable = true
-	binding := ReceivedSenderBinding{ProjectedDID: r.fromDID, ProjectedAddress: r.fromAddress}
+	binding := ReceivedSenderBinding{ProjectedDID: r.fromDID}
+	rowStableID, rowAddress := r.fromStableID, r.fromAddress
 	proof, err := c.receivedProof(ctx, r)
 	if err != nil {
 		return err
@@ -128,12 +129,28 @@ func (c *Client) verifyReceived(ctx context.Context, r *receivedMessage) error {
 	if !proof.settled {
 		status = c.receivedSenderStatus(ctx, r, status, binding)
 		if r.form() == receivedEncrypted && !status.Trusted() {
-			// What neither the row nor the registry confirmed is not shown.
-			r.fromStableID, r.fromAddress = r.confirmed.StableID, r.confirmed.Address
+			// A claim that is not confirmed is not shown: the row's word is.
+			r.fromStableID, r.fromAddress = rowStableID, rowAddress
 		}
 	}
 	r.status = status
+	r.show(c.readerTeam())
 	return nil
+}
+
+// show sets the name and the address that a reader of readerTeam is shown for
+// the sender: no address without a permanent ID.
+func (r *receivedMessage) show(readerTeam string) {
+	r.senderName = r.senderMembership.senderName(r.fromAlias, readerTeam)
+	ids := []string{r.fromStableID, r.fromDID}
+	if r.senderMembership != nil {
+		ids = append(ids, r.senderMembership.MemberDIDAW)
+	}
+	r.shownAddress = addressOf(r.fromAddress, ids...)
+	if !hasPermanentID(ids...) {
+		// A contact is found by its address, and this sender has none.
+		r.isContact = nil
+	}
 }
 
 // receivedProof is what a row's own signature proves, before any question of
@@ -306,12 +323,12 @@ func (r *receivedMessage) claimSender(from E2EEIdentityRef) bool {
 	if strings.Contains(r.fromAddress, "/") {
 		row.Address = r.fromAddress
 	}
-	confirmed, ok := from.confirms(row)
+	_, ok := from.confirms(row)
 	r.fromDID = from.DID
 	if !ok {
 		return false
 	}
-	r.confirmed, r.fromStableID = confirmed, from.StableID
+	r.fromStableID, r.signedFrom = from.StableID, from.Address
 	// An authenticated empty address is meaningful; never retain a projected
 	// alias/address here. Server-attested membership remains separate.
 	r.fromAddress = from.Address
@@ -348,6 +365,7 @@ func (r *receivedMessage) applySignedMetadata() {
 	if r.toStableID == "" {
 		r.toStableID = meta.ToStableID
 	}
+	r.signedFrom = meta.From
 	// A signed member name is not a public address. Preserve an explicit
 	// server projection; only suppress alias-to-address fallback.
 	stableAlias := strings.HasPrefix(meta.FromStableID, "did:aw:") && !strings.Contains(meta.From, "/")
@@ -374,6 +392,7 @@ func (r *receivedMessage) signatureStatus() VerificationStatus {
 	if r.fromAddress != "" {
 		from = r.fromAddress
 	}
+	r.signedFrom = from
 	to := r.toAlias
 	if r.toAddress != "" {
 		to = r.toAddress
@@ -430,8 +449,14 @@ func (c *Client) receivedSenderStatus(ctx context.Context, r *receivedMessage, s
 	if own {
 		return status
 	}
+	// The address of a sender with a permanent ID, and what another signs for
+	// itself, which is only compared.
+	address := r.fromAddress
+	if r.fromStableID == "" {
+		address = r.signedFrom
+	}
 	status, r.isContact = c.NormalizeReceivedSender(ctx, status, ReceivedSender{
-		Address: r.fromAddress, Alias: r.trustAlias, DID: r.fromDID, StableID: r.fromStableID,
+		Address: address, Alias: r.fromAlias, DID: r.fromDID, StableID: r.fromStableID,
 		Membership: r.senderMembership, Rotation: r.rotationAnnouncement, Replacement: r.replacementAnnouncement,
 		IsContact: r.isContact, Binding: &binding, IDChain: r.idChain, ReceivedAt: r.receivedAt,
 	})

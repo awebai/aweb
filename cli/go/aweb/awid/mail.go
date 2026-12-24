@@ -684,7 +684,7 @@ func httpStatusIs(err error, status int) bool {
 func (c *Client) mailConversationItemTarget(item ConversationItem, preferAddress bool) mailConversationTarget {
 	otherDIDs, otherAddresses := OtherConversationParticipants(
 		item.ParticipantDIDs,
-		item.ParticipantAddresses,
+		item.routeAddresses,
 		c.stableID,
 		c.did,
 		c.address,
@@ -727,7 +727,7 @@ func (c *Client) mailConversationAliasTarget(participants []string) string {
 func (c *Client) mailInboxTarget(messages []InboxMessage, preferAddress bool) mailConversationTarget {
 	for _, msg := range messages {
 		if preferAddress {
-			addressCandidates := []string{msg.FromAddress, msg.ToAddress}
+			addressCandidates := []string{msg.routeFromAddress, msg.ToAddress}
 			if msg.Encrypted != nil {
 				addressCandidates = []string{msg.Encrypted.From.Address}
 				for _, recipient := range msg.Encrypted.Recipients {
@@ -760,7 +760,7 @@ func (c *Client) mailInboxTarget(messages []InboxMessage, preferAddress bool) ma
 				return mailConversationTarget{kind: "did", value: candidate}
 			}
 		}
-		for _, candidate := range []string{msg.FromAddress, msg.ToAddress} {
+		for _, candidate := range []string{msg.routeFromAddress, msg.ToAddress} {
 			candidate = strings.TrimSpace(candidate)
 			if candidate != "" && !strings.EqualFold(candidate, strings.TrimSpace(c.address)) {
 				return mailConversationTarget{kind: "address", value: candidate}
@@ -830,7 +830,14 @@ type InboxMessage struct {
 	// decrypt_failed.
 	DecryptError            string `json:"decrypt_error,omitempty"`
 	authenticatedSenderRead bool
+	// routeFromAddress is the sender's address or label, to answer by.
+	routeFromAddress string
+	senderName       string
 }
+
+// SenderName names the sender by their name, and by their team too when it is
+// not the reader's. It is the service's word, not an address.
+func (m InboxMessage) SenderName() string { return firstNonEmpty(m.senderName, m.FromAlias) }
 
 type InboxResponse struct {
 	Messages   []InboxMessage `json:"messages"`
@@ -869,6 +876,8 @@ type ConversationItem struct {
 	// holds, checked like StateEvidence (docs/mail-and-chat.md, "Thread
 	// lines"). Nil: read the thread for them.
 	ThreadLines *[]InboxMessage `json:"thread_lines,omitempty"`
+	// routeAddresses are the participants' addresses and labels, to answer by.
+	routeAddresses []string
 }
 
 // ConversationParticipant is one participant of a conversation: its identity
@@ -877,7 +886,9 @@ type ConversationItem struct {
 type ConversationParticipant struct {
 	ParticipantRef *ParticipantRef `json:"participant_ref"`
 	Alias          string          `json:"alias"`
-	Address        *string         `json:"address"`
+	// Address is nil for a participant without a permanent ID, or with no
+	// address.
+	Address *string `json:"address,omitempty"`
 }
 
 // ParticipantRef is a participant's identity: a native DID.
@@ -936,6 +947,7 @@ func (c *Client) ListConversationsWithParams(ctx context.Context, params Convers
 		return nil, err
 	}
 	for i := range out.Conversations {
+		out.Conversations[i].showAddresses()
 		if err := c.checkConversationEvidence(ctx, &out.Conversations[i], params.StateEvidence); err != nil {
 			return nil, err
 		}
@@ -1128,7 +1140,6 @@ func receivedMailMessage(m *InboxMessage) receivedMessage {
 	return receivedMessage{
 		kind:                    receivedMail,
 		fromAlias:               m.FromAlias,
-		trustAlias:              m.FromAlias,
 		toAlias:                 m.ToAlias,
 		priority:                m.Priority,
 		timestamp:               m.CreatedAt,
@@ -1168,7 +1179,8 @@ func (r *receivedMessage) applyToMail(m *InboxMessage) {
 	m.ToDID = r.toDID
 	m.FromStableID = r.fromStableID
 	m.ToStableID = r.toStableID
-	m.FromAddress = r.fromAddress
+	m.routeFromAddress, m.senderName = r.fromAddress, r.senderName
+	m.FromAddress = r.shownAddress
 	m.ToAddress = r.toAddress
 	m.Attachments = r.attachments
 	m.AttachmentsAvailable = r.attachmentsAvailable

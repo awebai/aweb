@@ -791,6 +791,8 @@ func (c *Client) ChatPendingWithParams(ctx context.Context, p ChatPendingParams)
 		item := &out.Pending[i]
 		item.LastDecryptError = ""
 		preview, err := c.pendingPreview(ctx, item)
+		item.LastFromAddress = addressOf(item.LastFromAddress, item.LastFromStableID, item.LastFromDID)
+		item.ParticipantAddresses = addressesByPosition(item.ParticipantAddresses, item.ParticipantDIDs)
 		var undecryptable *DecryptionError
 		if err != nil && p.KeepUndecryptable && errors.As(err, &undecryptable) {
 			item.LastMessage, item.LastEncrypted, item.LastDecryptError = "", nil, undecryptable.Code
@@ -912,7 +914,11 @@ type ChatMessage struct {
 	// DecryptError is as for InboxMessage: set locally on a listing row this
 	// identity could not decrypt, never taken from the server.
 	DecryptError string `json:"decrypt_error,omitempty"`
+	senderName   string
 }
+
+// SenderName is as for InboxMessage.
+func (m ChatMessage) SenderName() string { return firstNonEmpty(m.senderName, m.FromAgent) }
 
 type ChatHistoryParams struct {
 	SessionID  string
@@ -945,7 +951,7 @@ func (c *Client) ChatHistory(ctx context.Context, p ChatHistoryParams) (*ChatHis
 	ctx = withAddressReads(WithSenderRosterRead(ctx))
 	for i := range out.Messages {
 		m := &out.Messages[i]
-		if err := c.verifyReceivedChatMessage(ctx, m, p.SessionID, m.FromAgent, p.KeepUndecryptable); err != nil {
+		if err := c.verifyReceivedChatMessage(ctx, m, p.SessionID, p.KeepUndecryptable); err != nil {
 			return nil, err
 		}
 	}
@@ -956,15 +962,13 @@ func (c *Client) ChatHistory(ctx context.Context, p ChatHistoryParams) (*ChatHis
 // verification status and authenticated sender fields, the same way for every
 // reader (chat history and the live stream) and by the rule mail uses
 // (verifyReceived). conversationID is the conversation the reader read the
-// message from; a message from any other conversation is Failed. trustAlias
-// names the sender for trust normalisation when the message carries no
-// address. An error means the message could not be read at all.
-func (c *Client) VerifyReceivedChatMessage(ctx context.Context, m *ChatMessage, conversationID, trustAlias string) error {
-	return c.verifyReceivedChatMessage(ctx, m, conversationID, trustAlias, false)
+// message from; a message from any other conversation is Failed. An error means the message could not be read at all.
+func (c *Client) VerifyReceivedChatMessage(ctx context.Context, m *ChatMessage, conversationID string) error {
+	return c.verifyReceivedChatMessage(ctx, m, conversationID, false)
 }
 
-func (c *Client) verifyReceivedChatMessage(ctx context.Context, m *ChatMessage, conversationID, trustAlias string, keepUndecryptable bool) error {
-	r := receivedChatMessage(m, trustAlias)
+func (c *Client) verifyReceivedChatMessage(ctx context.Context, m *ChatMessage, conversationID string, keepUndecryptable bool) error {
+	r := receivedChatMessage(m)
 	r.requestedConversationID = strings.TrimSpace(conversationID)
 	r.keepUndecryptable = keepUndecryptable
 	if err := c.verifyReceived(ctx, &r); err != nil {
@@ -974,11 +978,10 @@ func (c *Client) verifyReceivedChatMessage(ctx context.Context, m *ChatMessage, 
 	return nil
 }
 
-func receivedChatMessage(m *ChatMessage, trustAlias string) receivedMessage {
+func receivedChatMessage(m *ChatMessage) receivedMessage {
 	return receivedMessage{
 		kind:                    receivedChat,
 		fromAlias:               m.FromAgent,
-		trustAlias:              trustAlias,
 		timestamp:               m.Timestamp,
 		messageID:               m.MessageID,
 		conversationID:          m.ConversationID,
@@ -1012,7 +1015,8 @@ func (r *receivedMessage) applyToChat(m *ChatMessage) {
 	m.ToDID = r.toDID
 	m.FromStableID = r.fromStableID
 	m.ToStableID = r.toStableID
-	m.FromAddress = r.fromAddress
+	m.senderName = r.senderName
+	m.FromAddress = r.shownAddress
 	m.ToAddress = r.toAddress
 	m.Attachments = r.attachments
 	m.AttachmentsAvailable = r.attachmentsAvailable

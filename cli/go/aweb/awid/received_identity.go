@@ -101,17 +101,8 @@ func checkedAsVerified(status VerificationStatus, check func(VerificationStatus)
 func (c *Client) normalizeReceivedSender(ctx context.Context, status VerificationStatus, sender ReceivedSender) (VerificationStatus, *bool) {
 	address, alias, did, stableID := sender.Address, sender.Alias, sender.DID, sender.StableID
 	membership := sender.Membership
-	if sender.Binding != nil && strings.TrimSpace(stableID) == "" {
-		if localStatus, handled := c.receivedLocalSenderTrust(status, address, did, membership, *sender.Binding); handled {
-			return localStatus, nil
-		}
-		reference := address
-		if strings.TrimSpace(reference) == "" {
-			reference = alias
-		}
-		if localStatus, handled := c.projectedSameTeamSenderTrust(status, reference, did, membership, *sender.Binding); handled {
-			return localStatus, nil
-		}
+	if strings.TrimSpace(stableID) == "" {
+		return c.memberSenderStatus(ctx, status, sender), nil
 	}
 	if strings.TrimSpace(address) != "" || !strings.HasPrefix(strings.TrimSpace(stableID), "did:aw:") {
 		reference := address
@@ -192,114 +183,53 @@ func (c *Client) normalizeReceivedSender(ctx context.Context, status Verificatio
 // from the sender's signed claims during read normalization.
 type ReceivedSenderBinding struct {
 	ProjectedDID string
-	// ProjectedAddress is the sender's address in the row, if it gives one.
-	ProjectedAddress string
-	TeamID           string
+	TeamID       string
 }
 
-func (c *Client) receivedLocalSenderTrust(status VerificationStatus, address, did string, member *SenderMembership, binding ReceivedSenderBinding) (VerificationStatus, bool) {
-	chain, ok := c.resolver.(*ChainResolver)
-	if !ok || chain.Team == nil || chain.Team.TeamID == "" {
-		return status, false
-	}
-	selected := chain.Team.TeamID
-	namespace := func(team string) string {
-		domain, _, err := ParseTeamID(team)
-		if err != nil {
-			return ""
-		}
-		return domain
-	}
-	addressNamespace, addressName, addressed := strings.Cut(strings.TrimSpace(address), "/")
-	if !addressed {
-		addressNamespace = ""
-	}
-	referenceMatches := func(team string) bool { return addressNamespace == team || addressNamespace == namespace(team) }
-	crossTeam := (member != nil && member.TeamID != "" && member.TeamID != selected) ||
-		(binding.TeamID != "" && binding.TeamID != selected) ||
-		(addressNamespace != "" && !referenceMatches(selected))
-	if !crossTeam {
-		return status, false
-	}
+// memberSenderStatus is the status of a sender who claims no permanent ID. Only
+// the service's member row can verify them: an active one that names the key
+// that signed. What the message signs of its sender, a name or a label
+// domain/name or team:domain/name, and a team, is compared with the row and
+// never looked up (test-vectors/trust/sender-label-v1.json).
+func (c *Client) memberSenderStatus(ctx context.Context, status VerificationStatus, sender ReceivedSender) VerificationStatus {
 	if !status.Trusted() {
-		return status, true
+		return status
+	}
+	member, binding := sender.Membership, ReceivedSenderBinding{}
+	if sender.Binding != nil {
+		binding = *sender.Binding
 	}
 	if member == nil {
-		return VerificationStale, true
+		member = &SenderMembership{}
 	}
-	if member.MemberDIDAW != "" || member.State == "inactive" ||
-		// The member's current key, when the server sends it, must be the
-		// signing key: mail signed before a replace-key does not verify
-		// (aweb-aegm.11). A server without the field leaves today's check.
-		(member.MemberDIDKey != "" && member.MemberDIDKey != did) ||
-		(binding.TeamID != "" && member.TeamID != "" && binding.TeamID != member.TeamID) ||
-		(addressNamespace != "" && member.TeamID != "" && !referenceMatches(member.TeamID)) ||
-		(addressed && member.MemberAlias != "" && member.MemberAlias != addressName) ||
-		// The signed name must name the mail's own team too: a server that
-		// holds no row for the sender names none.
-		(addressNamespace != "" && binding.TeamID != "" && !referenceMatches(binding.TeamID)) ||
-		(binding.ProjectedDID != "" && binding.ProjectedDID != did) {
-		return IdentityMismatch, true
+	qualifier, name, qualified := strings.Cut(strings.TrimSpace(sender.Address), "/")
+	if !qualified {
+		qualifier, name = "", qualifier
 	}
-	// A server that sends no member name confirms the address by the row's.
-	if member.State != "active" || namespace(member.TeamID) == "" || binding.ProjectedDID == "" || did == "" ||
-		(addressed && member.MemberAlias == "" && binding.ProjectedAddress != strings.TrimSpace(address)) {
-		return VerificationStale, true
-	}
-	if _, err := ExtractPublicKey(did); err != nil {
-		return IdentityMismatch, true
-	}
-	// The server's membership attestation never deletes a pin (Antares
-	// 2e8881d7): a team-scoped name's previous holder is retired with its
-	// anchor, and a pin at a real address is left untouched.
-	c.releaseTeamNamePin(address, address)
-	return Verified, true
-}
-
-// projectedSameTeamSenderTrust verifies a same-team local sender from the
-// read's own membership projection, with no roster read (aweb-aegq.3.1): the
-// projection comes from the same authenticated delivery server as the roster,
-// carries certificate standing the roster does not, and names the member's
-// current key. It handles only a reference the live roster would answer (a
-// member name, or an address in the selected team's namespace) whose
-// projection settles the question; anything else returns handled=false and
-// takes the live roster path, as does a server that omits member_did_key.
-func (c *Client) projectedSameTeamSenderTrust(status VerificationStatus, rawAddress, did string, member *SenderMembership, binding ReceivedSenderBinding) (VerificationStatus, bool) {
-	chain, ok := c.resolver.(*ChainResolver)
-	if !ok || chain.Team == nil || chain.Team.TeamID == "" || member == nil {
-		return status, false
-	}
-	selected := chain.Team.TeamID
-	rawAddress = strings.TrimSpace(rawAddress)
-	trustAddress := c.canonicalTrustAddress(rawAddress)
-	if member.TeamID != selected || member.MemberDIDAW != "" || trustAddress == "" ||
-		!c.isCurrentTeamRosterReference(trustAddress) {
-		return status, false
-	}
-	// A server that sends the member's current key sends its alias with it;
-	// without both the projection cannot bind the signed name to the key, and
-	// the roster path decides as before.
-	if member.State == "active" && (member.MemberDIDKey == "" || member.MemberAlias == "") {
-		return status, false
-	}
-	if !status.Trusted() {
-		return status, true
+	// labels reports whether a label's qualifier names team, or its namespace.
+	labels := func(team string) bool {
+		domain, _, err := ParseTeamID(team)
+		return qualifier == "" || qualifier == team || err == nil && qualifier == domain
 	}
 	switch {
-	case member.State == "inactive",
-		binding.TeamID != "" && binding.TeamID != member.TeamID,
-		binding.ProjectedDID != "" && binding.ProjectedDID != did:
-		return IdentityMismatch, true
-	case member.State != "active":
-		return VerificationStale, true
-	case member.MemberDIDKey != did:
-		return IdentityMismatch, true
-	case teamMemberAlias(chain.Team, trustAddress) != member.MemberAlias:
-		// The signed sender name must be this member's current alias: the
-		// name binds to the signing key at read time, as the roster made it.
-		return IdentityMismatch, true
+	case member.MemberDIDAW != "", member.State == "inactive",
+		binding.ProjectedDID != "" && binding.ProjectedDID != sender.DID,
+		member.MemberDIDKey != "" && member.MemberDIDKey != sender.DID,
+		member.MemberAlias != "" && name != "" && !strings.HasPrefix(name, "did:") && member.MemberAlias != name,
+		member.TeamID != "" && !labels(member.TeamID),
+		binding.TeamID != "" && !labels(binding.TeamID),
+		binding.TeamID != "" && member.TeamID != "" && binding.TeamID != member.TeamID:
+		return IdentityMismatch
+	case member.State == "active" && member.TeamID != "" && member.MemberDIDKey != "" && member.MemberAlias != "":
+		return status
 	}
-	return c.verifyResolvedLocalSender(&agentMeta{DID: member.MemberDIDKey, IdentityScope: IdentityModeLocal, Resolved: true, Authoritative: true}, rawAddress, trustAddress, did, "", status), true
+	// The service holds no row for the sender of a message for the reader's own
+	// team: a member of the row's name with another key, or none, contradicts it.
+	team := c.readerTeam()
+	if member.TeamID == "" && team != "" && labels(team) && (binding.TeamID == "" || binding.TeamID == team) && strings.TrimSpace(sender.Alias) != "" {
+		return rosterSenderStatus(c.resolveAgentMetaFresh(ctx, team+"/"+strings.TrimSpace(sender.Alias), true), sender.DID, "")
+	}
+	return VerificationStale
 }
 
 // ReceivedIDTreeEnrollment reuses the selected delivery registry's coherent

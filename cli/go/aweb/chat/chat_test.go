@@ -2568,26 +2568,6 @@ func TestInferReadReceiptLabelDoesNotTreatDifferentAddressHandleAsSelf(t *testin
 	}
 }
 
-func TestChatEventTrustAddressPrefersStableIdentityOverAliasCollision(t *testing.T) {
-	t.Parallel()
-
-	trust := chatEventTrustAddress(
-		Event{
-			FromAgent:    "rose",
-			FromDID:      "did:aw:other-rose",
-			FromStableID: "did:aw:other-rose",
-		},
-		[]awid.ChatParticipant{
-			{Alias: "rose", Address: "acme.com/rose", DID: "did:aw:self-rose"},
-			{Alias: "rose", Address: "otherco/rose", DID: "did:aw:other-rose"},
-		},
-	)
-
-	if trust != "otherco/rose" {
-		t.Fatalf("trust=%q, want otherco/rose", trust)
-	}
-}
-
 func TestChatEventSenderLabelPrefersStableIdentityOverAliasCollision(t *testing.T) {
 	t.Parallel()
 
@@ -2642,25 +2622,6 @@ func TestChatEventSenderLabelPrefersStableIDOverAliasWhenAddressMissing(t *testi
 
 	if label != "did:aw:monitor" {
 		t.Fatalf("label=%q, want did:aw:monitor", label)
-	}
-}
-
-func TestChatEventTrustAddressPrefersStableIDOverHandleAliasCollision(t *testing.T) {
-	t.Parallel()
-
-	trust := chatEventTrustAddress(
-		Event{
-			FromAgent:    "monitor",
-			FromStableID: "did:aw:monitor",
-		},
-		[]awid.ChatParticipant{
-			{Alias: "monitor", Address: "otherco.com/monitor", DID: "did:aw:other-monitor"},
-			{Alias: "monitor", Address: "acme.com/monitor", DID: "did:aw:monitor"},
-		},
-	)
-
-	if trust != "acme.com/monitor" {
-		t.Fatalf("trust=%q, want acme.com/monitor", trust)
 	}
 }
 

@@ -47,6 +47,9 @@ type Event struct {
 	IsContact               *bool                         `json:"is_contact,omitempty"`
 	// DecryptError marks a history placeholder this identity could not decrypt.
 	DecryptError string `json:"decrypt_error,omitempty"`
+	// SenderName is awid.ChatMessage's SenderName, for text only: JSON has the
+	// name and the team in from_agent and sender_membership.
+	SenderName string `json:"-"`
 }
 
 // How a chat send ended: the values of SendResult.Status.
