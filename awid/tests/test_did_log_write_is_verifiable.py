@@ -6,6 +6,7 @@ every ID certificate chain through it, unverifiable for good.
 
 from __future__ import annotations
 
+import asyncio
 import base64
 from datetime import datetime, timezone
 
@@ -94,3 +95,21 @@ async def test_a_rotation_is_refused_or_its_entry_verifies(client):
     else:
         assert rotated.status_code == 422, rotated.text
         await _stored_log_verifies(client, did_aw, did_key)
+
+
+@pytest.mark.asyncio
+async def test_concurrent_registrations_of_one_identity_answer_without_a_500(client):
+    signing_key, did_key = _keypair()
+    timestamp = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+    answers = await asyncio.gather(
+        *(
+            request_registration(client, signing_key, did_key, timestamp=timestamp)
+            for _ in range(8)
+        ),
+        return_exceptions=True,
+    )
+
+    assert [a for a in answers if isinstance(a, BaseException)] == []
+    assert {a.status_code for a in answers} <= {200, 409}
+    assert 200 in {a.status_code for a in answers}
