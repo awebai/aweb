@@ -26,6 +26,9 @@ const OwnerActClockSkew = 60 * time.Second
 
 const ownerActTimeLayout = "2006-01-02T15:04:05Z"
 
+// OwnerActTime is t as an owner's act, and what answers it, carry a time.
+func OwnerActTime(t time.Time) string { return t.UTC().Format(ownerActTimeLayout) }
+
 // Owner-act vocabularies. A verifier accepts only its own closed list.
 var (
 	// CoreOwnerActs are the acts the coordination server accepts.
