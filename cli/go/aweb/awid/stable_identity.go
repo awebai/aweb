@@ -79,6 +79,10 @@ type StableIdentityVerification struct {
 	Outcome       StableIdentityOutcome
 	CurrentDIDKey string
 	Error         string
+	// Unread is the failure of the registry read that this verification needed:
+	// its refusal (a rate limit, say) or its silence. It is no verdict on the
+	// identity. Nil when the registry answered.
+	Unread error
 	// VerifiedHead is the log head this verification established, carried out so
 	// the caller can persist it as an anti-rollback checkpoint alongside the pin
 	// (default-aajc.8). Set only when Outcome is StableIdentityVerified.

@@ -32,8 +32,22 @@ func TestAgentStartsAThreadWithItsPerson(t *testing.T) {
 	seat := w.person.seatUnderMachine(t, ctx, machine, machineID)
 	joined(t, ctx, w.op, seat, "helper")
 	person := w.person.Person
+	asked := registryRequests{receipts: receipts}
+	before := len(asked.since(t, 0))
 	sent := runCommandLine(t, w.op.stack.TXTResolver(), seat.Root, "mail", "send", "--to-did", person.StableID,
 		"--subject", "Here", "--body", "We are here.").thread(t)
+	// The agent's own chain names the person, so one status read answers for
+	// both.
+	status := 0
+	requests := asked.since(t, before)
+	for _, request := range requests {
+		if request == statusRead {
+			status++
+		}
+	}
+	if status != 1 {
+		t.Fatalf("a send to one's person asked the registry for status %d times, want once:\n%s", status, counted(requests))
+	}
 	wantOrdinaryMailWake(t, ctx, personTerminal(w.person), w.op.teamID, sent)
 	got := message(t, w.personRun(t, &prompts, "mail", "inbox").inbox(t), sent.MessageID)
 	if got.Body != "We are here." || got.Subject != "Here" || got.ConversationID != sent.ConversationID ||

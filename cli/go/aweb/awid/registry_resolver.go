@@ -465,6 +465,7 @@ func (r *RegistryResolver) verifyStableIdentityAtRegistry(ctx context.Context, r
 		return &StableIdentityVerification{
 			Outcome: StableIdentityDegraded,
 			Error:   err.Error(),
+			Unread:  err,
 		}
 	}
 	expectedCurrentDIDKey = strings.TrimSpace(expectedCurrentDIDKey)
@@ -618,6 +619,7 @@ func (r *RegistryResolver) verifiedDIDLog(ctx context.Context, registryURL, stab
 			Outcome:       StableIdentityDegraded,
 			CurrentDIDKey: currentDIDKey,
 			Error:         err.Error(),
+			Unread:        err,
 		}
 	}
 	head, err := VerifyDidLogEntries(stableID, entries, r.now())
