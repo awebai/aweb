@@ -17,6 +17,7 @@ import pytest_asyncio
 from aweb.identity_auth_deps import resolve_identity_auth
 from awid.id_certificates import encode_id_chain_header
 from awid.registry import CachedRegistryClient
+from awid_service.testing import FIXTURE_CLIENT_SECONDS
 from tests.test_dashboard_privacy import cloned_privacy_app
 from tests.test_id_chain_request_auth import (
     ROOT,
@@ -72,6 +73,7 @@ async def live_auth_world(cloned_privacy_app):
             transport=env.registry.transport,
             service_token=writer.service_token,
             domain_verifier=env.registry.namespace_authority,
+            timeout_seconds=FIXTURE_CLIENT_SECONDS,
         )
     ) as reader:
         env.app.state.awid_registry_client = reader

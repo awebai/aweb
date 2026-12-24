@@ -26,7 +26,7 @@ from awid.dns_verify import DomainAuthority
 from awid.external_authority import DNSLookup
 from awid.registry import CachedRegistryClient
 from awid_service.deps import get_domain_verifier
-from awid_service.testing import TXTAnswers
+from awid_service.testing import FIXTURE_CLIENT_SECONDS, TXTAnswers
 from aweb.human_kind_revalidation import revalidate_human_kind
 from test_id_chain_request_auth import ROOT, _signed_fixture_certificate
 
@@ -160,6 +160,7 @@ async def same_origin(privacy_app, monkeypatch, same_origin_registry_socket):
             env.redis,
             service_token=registry.service_token,
             domain_verifier=exact_dns,
+            timeout_seconds=FIXTURE_CLIENT_SECONDS,
         )
         env.app.state.awid_registry_client = cached
 

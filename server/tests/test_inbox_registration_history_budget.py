@@ -7,6 +7,7 @@ from request_signing import team_auth
 import pytest
 
 from awid.registry import RegistryClient
+from awid_service.testing import FIXTURE_CLIENT_SECONDS
 from test_dashboard_privacy import TEAM, TEAM_NAME, privacy_app as privacy_app
 from test_messages_http import (
     _encode_certificate,
@@ -15,8 +16,6 @@ from test_messages_http import (
 from team_member_http import admit_team_member
 
 __all__ = ["privacy_app"]
-
-HISTORY_WRITER_DEADLINE_SECONDS = 120.0
 
 
 async def _write_revoked_history(env, writer, alice, history):
@@ -73,7 +72,7 @@ async def _warm_inbox_registration_cost(privacy_app, monkeypatch, history, *, en
     # this test measures; the client under test keeps its real deadline.
     history_writer = RegistryClient(
         original.registry_url,
-        timeout_seconds=HISTORY_WRITER_DEADLINE_SECONDS,
+        timeout_seconds=FIXTURE_CLIENT_SECONDS,
         transport=httpx.ASGITransport(app=env.registry_app),
         service_token=original.service_token,
         domain_verifier=env.registry.namespace_authority,

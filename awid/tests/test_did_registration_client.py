@@ -27,6 +27,7 @@ from awid.registry import (
     DIDKeyNotFoundError,
     RegistryClient,
 )
+from awid_service.testing import FIXTURE_CLIENT_SECONDS
 
 from id_tree_support import ORIGIN, did_aw, did_key, did_registration_entry
 from test_registry_client import FakeRedis
@@ -101,7 +102,9 @@ class Recording(httpx.ASGITransport):
 @pytest_asyncio.fixture
 async def awid(clocked_client):
     transport = Recording(clocked_client.app)
-    registry = RegistryClient(ORIGIN, transport=transport)
+    registry = RegistryClient(
+        ORIGIN, transport=transport, timeout_seconds=FIXTURE_CLIENT_SECONDS
+    )
     try:
         yield SimpleNamespace(registry=registry, requests=transport.requests)
     finally:

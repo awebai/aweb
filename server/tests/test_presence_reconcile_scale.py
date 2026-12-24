@@ -15,6 +15,7 @@ from pgdbm import AsyncDatabaseManager
 from aweb.db import DatabaseInfra
 from aweb.embedding import OutboxRecoveryOwnership
 from aweb.maintenance import NativeMaintenanceError, run_native_maintenance
+from awid_service.testing import FIXTURE_CLIENT_SECONDS
 from messaging_actor_support import admit_messaging_actor, register_messaging_team
 from test_dashboard_privacy import TEAM, privacy_stack
 from test_send_evidence_before_locks import (
@@ -110,6 +111,7 @@ def _held_registry(env):
         transport=held,
         service_token=SERVICE_TOKEN,
         domain_verifier=env.registry.namespace_authority,
+        timeout_seconds=FIXTURE_CLIENT_SECONDS,
     )
     return held, registry
 

@@ -38,7 +38,7 @@ from awid.signing import sign_message
 from awid_service.db import AwidDatabaseInfra
 from awid_service.main import create_app as create_registry_app
 from awid_service.standing_feed import StandingSigner
-from awid_service.testing import Registry, ServiceTransport
+from awid_service.testing import FIXTURE_CLIENT_SECONDS, Registry, ServiceTransport
 from request_signing import signed_request_headers
 from test_id_chain_request_auth import ROOT, _signed_fixture_certificate
 from test_messages_http import _encode_certificate, _make_certificate
@@ -437,6 +437,7 @@ async def cross_issuer_stack(
                 service_token=SERVICE_TOKEN,
                 domain_verifier=authority,
                 domain_registry_resolver=registry_for,
+                timeout_seconds=FIXTURE_CLIENT_SECONDS,
             )
             id_client = (
                 registry_client
@@ -446,6 +447,7 @@ async def cross_issuer_stack(
                     transport=id_transport,
                     service_token=SERVICE_TOKEN,
                     domain_verifier=id_registry.namespace_authority,
+                    timeout_seconds=FIXTURE_CLIENT_SECONDS,
                 )
             )
             team_client = RegistryClient(
@@ -453,6 +455,7 @@ async def cross_issuer_stack(
                 transport=team_transport,
                 service_token=SERVICE_TOKEN,
                 domain_verifier=team_registry.namespace_authority,
+                timeout_seconds=FIXTURE_CLIENT_SECONDS,
             )
             app = create_app()
             app.state.db = aweb_db

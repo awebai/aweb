@@ -25,6 +25,7 @@ from awid.controller_signing import (
 from awid.did import stable_id_from_did_key
 from awid.organisation_record import organisation_record_signing_bytes
 from awid.registry import RegistryClient, RegistryError
+from awid_service.testing import FIXTURE_CLIENT_SECONDS
 
 from conftest import (
     CONTROLLER_ORIGIN as ORIGIN,
@@ -90,6 +91,7 @@ def _client(env):
     return RegistryClient(
         registry_url=ORIGIN,
         transport=httpx.ASGITransport(app=env.app, client=(ip, 12345)),
+        timeout_seconds=FIXTURE_CLIENT_SECONDS,
     )
 
 

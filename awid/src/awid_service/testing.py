@@ -58,6 +58,12 @@ if TYPE_CHECKING:
 
 REGISTRY_URL = "https://registry.example"
 
+# The limit of a client that sets a test up, or that serves one which is not
+# about time: well above what a loaded host takes, so that what ends a run that
+# hangs is the run's own limit. A client whose time running out is what a test
+# is about names its own limit, or keeps the product's.
+FIXTURE_CLIENT_SECONDS = 120.0
+
 # The Postgres server a run names for its test databases (pgdbm's own names).
 _SELECTION = ("TEST_DB_HOST", "TEST_DB_PORT")
 
@@ -448,7 +454,9 @@ class Registry:
     def _client(self) -> RegistryClient:
         if self._registry_client is None:
             self._registry_client = RegistryClient(
-                registry_url=self.registry_url, transport=self.transport
+                registry_url=self.registry_url,
+                transport=self.transport,
+                timeout_seconds=FIXTURE_CLIENT_SECONDS,
             )
         return self._registry_client
 

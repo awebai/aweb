@@ -18,7 +18,7 @@ from awid.registry import CachedRegistryClient
 from awid.signing import canonical_json_bytes, sign_message
 from test_dashboard_privacy import TEAM, TEAM_NAME, privacy_app  # noqa: F401
 from test_messages_http import _make_keypair
-from awid_service.testing import TXTAnswers
+from awid_service.testing import FIXTURE_CLIENT_SECONDS, TXTAnswers
 
 __all__ = ["privacy_app"]
 
@@ -67,6 +67,7 @@ async def rotation_app(privacy_app):
         registry_url=f"http://registry-{uuid4().hex}.test",
         redis_client=env.redis,
         transport=httpx.ASGITransport(app=env.registry_app),
+        timeout_seconds=FIXTURE_CLIENT_SECONDS,
     )
     original = env.app.state.awid_registry_client
     env.app.state.awid_registry_client = registry

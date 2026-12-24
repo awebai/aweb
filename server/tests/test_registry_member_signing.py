@@ -22,6 +22,7 @@ from awid.did import did_from_public_key, generate_keypair
 from awid.registry import CachedRegistryClient, RegistryClient, RegistryError
 from awid.signing import verify_did_key_signature
 from aweb.api import _build_awid_registry_client, create_app
+from awid_service.testing import FIXTURE_CLIENT_SECONDS
 from tests.real_stack import REGISTRY_URL
 from tests.test_team_auth import _encode_certificate, _make_certificate
 
@@ -109,7 +110,9 @@ class PrivateTeam:
 
 async def add_private_team(real_stack, team_id: str) -> PrivateTeam:
     key = await real_stack.add_team(team_id)
-    owner = RegistryClient(REGISTRY_URL, transport=real_stack.awid)
+    owner = RegistryClient(
+        REGISTRY_URL, transport=real_stack.awid, timeout_seconds=FIXTURE_CLIENT_SECONDS
+    )
     name, domain = team_id.split(":", 1)
     await owner.set_team_visibility(domain, name, "private", bytes(key))
     return PrivateTeam(team_id=team_id, key=key, owner=owner)

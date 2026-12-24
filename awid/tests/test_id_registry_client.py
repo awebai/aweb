@@ -40,6 +40,7 @@ from awid.id_tree_requests import (
 )
 from awid.registry import CachedRegistryClient, RegistryClient, RegistryError
 from awid_service.deps import get_domain_verifier
+from awid_service.testing import FIXTURE_CLIENT_SECONDS
 
 from id_tree_support import (
     ORIGIN,
@@ -468,6 +469,7 @@ async def live(clocked_client, manual_clock):
         ORIGIN,
         FakeRedis(),
         transport=httpx.ASGITransport(app=clocked_client.app),
+        timeout_seconds=FIXTURE_CLIENT_SECONDS,
     )
     tree.registry = client
     try:
@@ -738,6 +740,7 @@ async def cached(clocked_client, manual_clock):
         transport=tree.transport,
         domain_registry_resolver=route,
         domain_verifier=verify,
+        timeout_seconds=FIXTURE_CLIENT_SECONDS,
     )
     tree.registry = client
     tree.redis = redis

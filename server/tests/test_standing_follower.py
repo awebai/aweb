@@ -33,6 +33,7 @@ from awid.member_standing import (
     StandingRefusalReason,
     verify_statement,
 )
+from awid_service.testing import FIXTURE_CLIENT_SECONDS
 
 __all__ = ["awid", "db_infra", "privacy_app"]
 
@@ -167,6 +168,7 @@ def _feed_client(env, reads: list[str], on_response=None) -> RegistryClient:
     return RegistryClient(
         registry_url=ISSUER,
         transport=_RecordingTransport(env.registry_app, reads, on_response),
+        timeout_seconds=FIXTURE_CLIENT_SECONDS,
     )
 
 

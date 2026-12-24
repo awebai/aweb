@@ -17,6 +17,7 @@ import httpx
 import pytest
 
 from awid.registry import RegistryClient
+from awid_service.testing import FIXTURE_CLIENT_SECONDS
 from test_connect_http import (  # noqa: F401
     _encode_certificate,
     _make_certificate,
@@ -69,6 +70,7 @@ def _member_client(env, served_team_id):
         registry_url=REGISTRY_URL,
         transport=httpx.ASGITransport(app=env.registry_app),
         member_signing_keys={served_team_id: bytes(server_sk)},
+        timeout_seconds=FIXTURE_CLIENT_SECONDS,
     )
 
 

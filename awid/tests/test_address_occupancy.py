@@ -13,7 +13,7 @@ from nacl.signing import SigningKey
 
 from awid.did import did_key_from_signing_key
 from awid.registry import RegistryClient
-from awid_service.testing import REGISTRY_URL, running_registry
+from awid_service.testing import FIXTURE_CLIENT_SECONDS, REGISTRY_URL, running_registry
 
 DOMAIN = "occupancy.example"
 OCCUPANCY = f"/v1/namespaces/{DOMAIN}/addresses/occupancy"
@@ -24,7 +24,11 @@ async def registry(test_db_factory):
     database = await test_db_factory.create_db(suffix="address_occupancy")
     async with running_registry(database.config.get_dsn()) as running:
         controller = await running.ensure_namespace(domain=DOMAIN)
-        sdk = RegistryClient(registry_url=REGISTRY_URL, transport=running.transport)
+        sdk = RegistryClient(
+            registry_url=REGISTRY_URL,
+            transport=running.transport,
+            timeout_seconds=FIXTURE_CLIENT_SECONDS,
+        )
         running.sdk = sdk
         running.controller = controller
         try:
