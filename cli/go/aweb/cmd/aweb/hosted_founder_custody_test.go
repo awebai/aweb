@@ -80,7 +80,7 @@ const (
 // make for an account with no ID, each with the refusal: the name is somebody
 // else's, another organisation is issuing the ID, or the account has one.
 var hostedIssuerRefusals = map[string]string{
-	"taken": "slug_taken", "second": "founding_another_organisation", "holder": "account_holds_an_id",
+	"taken": "slug_taken", "mine": "already_creating", "second": "founding_another_organisation", "holder": "account_holds_an_id",
 }
 
 // namespace registers the organisation's namespace at the registry: signed
@@ -283,6 +283,11 @@ func (h *hostedIssuer) serve(w http.ResponseWriter, r *http.Request) {
 			// This fixture's account founds one organisation.
 			reply(http.StatusConflict, map[string]any{"code": "founding"})
 			return
+		}
+		if body.Request != h.request && h.bound == nil && r.Header.Get(awid.HeaderIdentityID) == "" {
+			// The account asks again with another key, and the first ID was
+			// never registered: the new one takes its place.
+			h.request, h.response = "", nil
 		}
 		if body.Name == "" || body.Request == "" || (h.request != "" && (body.Request != h.request || body.Name != h.name)) {
 			h.t.Errorf("the instruction for %s changed or is incomplete: name %q", body.Slug, body.Name)

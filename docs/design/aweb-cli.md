@@ -1436,7 +1436,11 @@ Hosted organisation creation:
   is still being issued refuses as `founding_another_organisation`, the
   service's code for the same refusal. A request that no organisation
   answered is dropped when the service refuses it, or names a person of the
-  account whose key it holds; one that was answered never is.
+  account whose key it holds; one that was answered never is. A founding that the
+  account began with another key, on a computer it may have lost, is finished on
+  this one by the same command: the client asks with this sign-in's key, and the
+  service takes it in the place of an ID that was never registered, or refuses
+  (`already_creating`).
 - A person whose key the service holds cannot sign the instruction from this
   machine: `aweb org create` refuses `service_custody` and names the browser.
 - `--member-name` must be lower case as given (`member_name_invalid`), here

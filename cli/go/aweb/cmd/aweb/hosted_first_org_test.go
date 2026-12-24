@@ -37,10 +37,6 @@ func TestAFirstOrganisationIssuesItsFoundersID(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer p.Close()
-	refusedWith := func(err error, code string) bool {
-		var refused *founderauth.Error
-		return errors.As(err, &refused) && refused.Code == code
-	}
 	// A name with a capital is refused, not changed, and nothing is sent.
 	if _, err := p.CreateOrganisation(ctx, "alice", directory, "Alice", false); !refusedWith(err, "member_name_invalid") {
 		t.Fatalf("--member-name Alice: %v", err)
@@ -137,4 +133,38 @@ func TestAFirstOrganisationIssuesItsFoundersID(t *testing.T) {
 	if err != nil || status.Status != "registered" || status.ID != p.ID() || status.Domain != domain {
 		t.Fatalf("the sign-in's status: %+v, %v", status, err)
 	}
+}
+
+// Somebody who loses their computer in the middle of their first organisation
+// finishes it on another one: they sign in there, with a new key, and the
+// same command asks for the ID with that key.
+func TestAFoundingBegunOnALostComputerIsFinishedOnAnother(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Minute)
+	defer cancel()
+	w := newFoundedWorld(t, ctx)
+	_, lost := newHostedIssuer(t, w)
+	signInAccount(t, ctx, lost)
+	begun, err := founderauth.Open(lost)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := begun.CreateOrganisation(ctx, "alice", canonicalDir(t), "alice", false); !refusedWith(err, "organisation_pending") {
+		t.Fatalf("the founding begun: %v", err)
+	}
+	lostID := begun.ID()
+	begun.Close()
+
+	t.Setenv("HOME", canonicalDir(t))
+	other := lost
+	other.Home = filepath.Join(canonicalDir(t), "sign-in")
+	selection := signInHosted(t, ctx, w, other)
+	if selection.ID == lostID {
+		t.Fatal("the other computer has the lost one's key")
+	}
+}
+
+// refusedWith reports whether err is founderauth's refusal of code.
+func refusedWith(err error, code string) bool {
+	var refused *founderauth.Error
+	return errors.As(err, &refused) && refused.Code == code
 }
