@@ -47,18 +47,12 @@ func newOrgCommand() *cobra.Command {
 		return nil
 	}, RunE: func(cmd *cobra.Command, args []string) error {
 		if !cmd.Flags().Changed("root-domain") {
-			connect := func(ctx context.Context, id, domain, teamID string) bool {
+			return foundercli.RunHostedCreate(cmd, args[0], func(ctx context.Context, id, domain, teamID string) bool {
 				person := &personSelection{ID: id, Domain: domain, Show: cmd.ErrOrStderr()}
 				personAt(person)
 				defer askPassphraseOnce(person)()
 				return connectJoined(ctx, person, "", teamID, teamServiceResolver, cmd.ErrOrStderr())
-			}
-			// An organization the person already has at the service gets
-			// its directory here; any other name is a creation.
-			if handled, err := connectServedOrganization(cmd, args[0], connect); handled || err != nil {
-				return err
-			}
-			return foundercli.RunHostedCreate(cmd, args[0], connect)
+			})
 		}
 		for _, flag := range []string{"auth-home", "timeout"} {
 			if cmd.Flags().Changed(flag) {

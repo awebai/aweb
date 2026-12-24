@@ -12,7 +12,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"io/fs"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -24,106 +23,8 @@ import (
 	"time"
 
 	"github.com/awebai/aw/aweb/awid"
-	"github.com/awebai/aw/aweb/internal/standinghome"
 	"github.com/awebai/aw/aweb/internal/wake"
 )
-
-// The record of a machine's act service is kept beside the machine's home,
-// not in it: a released client refuses a home that holds a name it does not
-// know. A record an earlier build left in the home is moved out by the first
-// read or write.
-func TestTheActServiceRecordIsKeptBesideTheMachinesHome(t *testing.T) {
-	root, directory := canonicalDir(t), canonicalDir(t)
-	writeFileMode(t, filepath.Join(directory, orgDefinitionFile), "organization: example.org\n", 0o644)
-	inHome, beside := filepath.Join(root, standinghome.ActServiceFile), standinghome.BesidePath(root, standinghome.ActServiceFile)
-	if filepath.Dir(filepath.Dir(beside)) != filepath.Dir(root) || strings.HasPrefix(beside, root+string(filepath.Separator)) {
-		t.Fatalf("%s is not beside %s", beside, root)
-	}
-	written, err := writeActService(root, "https://example.org", directory, false)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if entries, err := os.ReadDir(root); err != nil || len(entries) != 0 {
-		t.Fatalf("the home holds %v after the record was written, %v", entries, err)
-	}
-	if info, err := os.Stat(beside); err != nil || info.Mode().Perm() != 0o600 {
-		t.Fatalf("the record beside the home: %v, %v", info, err)
-	}
-	if info, err := os.Stat(filepath.Dir(beside)); err != nil || info.Mode().Perm() != 0o700 {
-		t.Fatalf("the directory beside the home: %v, %v", info, err)
-	}
-	// What an earlier build left in the home: read from there once, and
-	// moved.
-	if err := os.Rename(beside, inHome); err != nil {
-		t.Fatal(err)
-	}
-	if record, err := readActService(root); err != nil || record == nil || *record != written {
-		t.Fatalf("a record left in the home reads %+v, %v", record, err)
-	}
-	if _, err := os.Lstat(inHome); !errors.Is(err, fs.ErrNotExist) {
-		t.Fatalf("the record is still in the home: %v", err)
-	}
-	if _, err := os.Stat(beside); err != nil {
-		t.Fatalf("the record was not moved beside the home: %v", err)
-	}
-	// With one in each place, the one beside the home is the record.
-	writeFileMode(t, inHome, `{"version":1,"service_url":"https://stale.example.org","directory":""}`, 0o600)
-	if record, err := readActService(root); err != nil || record == nil || *record != written {
-		t.Fatalf("with a stale record in the home: %+v, %v", record, err)
-	}
-	if _, err := os.Lstat(inHome); !errors.Is(err, fs.ErrNotExist) {
-		t.Fatalf("the stale record is still in the home: %v", err)
-	}
-	// What is beside the home is the record only when it reads as one:
-	// otherwise the home's record is kept where it is, and nothing is read.
-	kept, err := os.ReadFile(beside)
-	if err != nil {
-		t.Fatal(err)
-	}
-	for what, put := range map[string]func(){
-		"a directory":      func() { err = os.Mkdir(beside, 0o700) },
-		"not a record":     func() { err = os.WriteFile(beside, []byte("{}\n"), 0o600) },
-		"another's record": func() { err = os.WriteFile(beside, []byte(`{"version":2,"service_url":"https://example.org"}`), 0o600) },
-	} {
-		if err := os.RemoveAll(beside); err != nil {
-			t.Fatal(err)
-		}
-		if put(); err != nil {
-			t.Fatal(err)
-		}
-		writeFileMode(t, inHome, string(kept), 0o600)
-		if record, err := readActService(root); err == nil {
-			t.Fatalf("with %s beside the home, the record read %+v", what, record)
-		}
-		if left, err := os.ReadFile(inHome); err != nil || string(left) != string(kept) {
-			t.Fatalf("with %s beside the home, the home's record is %q, %v", what, left, err)
-		}
-		if err := os.Remove(inHome); err != nil {
-			t.Fatal(err)
-		}
-	}
-}
-
-// Removing the machine removes its act service record with its home: a
-// machine added again asks nobody until it is told whom.
-func TestRemovingTheMachineRemovesItsActServiceRecord(t *testing.T) {
-	root := filepath.Join(canonicalDir(t), "machine")
-	if err := os.Mkdir(root, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := writeActService(root, "https://example.org", "", false); err != nil {
-		t.Fatal(err)
-	}
-	if err := clearMachineHome(root); err != nil {
-		t.Fatal(err)
-	}
-	if record, err := readActService(root); record != nil || err != nil {
-		t.Fatalf("a removed machine still has the record %+v, %v", record, err)
-	}
-	if _, err := os.Lstat(filepath.Dir(standinghome.BesidePath(root, standinghome.ActServiceFile))); !errors.Is(err, fs.ErrNotExist) {
-		t.Fatalf("what was kept beside the home is still there: %v", err)
-	}
-}
 
 // The record of the service a machine asks for its acts is written by one
 // writer, which takes only an https origin (http for loopback, as a team's

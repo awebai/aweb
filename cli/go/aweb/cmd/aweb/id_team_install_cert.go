@@ -198,7 +198,7 @@ func newTeamFetchCertCmd() *cobra.Command {
 				}
 				var selected *exportedPerson
 				if !cmd.Flags().Changed("human") && !cmd.Flags().Changed("human-domain") {
-					if certificateID, selected, err = selectedExport(cmd.Context(), person, namespace, team, certificateID); err != nil {
+					if certificateID, selected, err = selectedExport(person, namespace, team, certificateID); err != nil {
 						return err
 					}
 				}

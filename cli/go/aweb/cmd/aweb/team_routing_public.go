@@ -33,18 +33,29 @@ func readPublicTeamRoutingKey(ctx context.Context, client *awid.RegistryClient, 
 	if err != nil {
 		return "", teamRoutingUnavailable(teamID, err)
 	}
-	key, err := client.CurrentTeamKey(ctx, pin, domain, name, authority)
-	var unproved *awid.TeamKeyUnprovedError
-	if errors.As(err, &unproved) {
-		return "", teamRoutingMismatch(teamID, unproved.Err)
-	}
+	act, err := client.GetTeamKeyAct(ctx, pin, domain, name)
 	if err != nil {
 		return "", teamRoutingUnavailable(teamID, err)
 	}
-	if named := awid.BuildTeamID(domain, name); named != teamID {
-		return "", teamRoutingMismatch(teamID, fmt.Errorf("the key act names team %q", named))
+	if teamID != awid.BuildTeamID(domain, name) || act.TeamID != teamID {
+		return "", teamRoutingMismatch(teamID, fmt.Errorf("the key act names team %q", act.TeamID))
 	}
-	return key, nil
+	key, err := awid.ExtractPublicKey(act.TeamDIDKey)
+	if err != nil || awid.ComputeDIDKey(key) != act.TeamDIDKey {
+		return "", teamRoutingMismatch(teamID, fmt.Errorf("the key act has no canonical team key"))
+	}
+	verified, err := awid.VerifyTeamKeyAct(*act, domain, name, act.TeamDIDKey)
+	if err != nil {
+		return "", teamRoutingMismatch(teamID, err)
+	}
+	controller, err := client.IDNamespaceController(ctx, domain, pin, authority)
+	if err != nil {
+		return "", teamRoutingUnavailable(teamID, err)
+	}
+	if verified.SignerDIDKey != controller {
+		return "", teamRoutingMismatch(teamID, fmt.Errorf("the key act signer is not the namespace's independently established controller"))
+	}
+	return verified.TeamDIDKey, nil
 }
 
 func teamRoutingMismatch(teamID string, err error) error {

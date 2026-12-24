@@ -177,15 +177,11 @@ func executeMachineRemove(ctx context.Context, at machineRemover, resolver awid.
 	return out, nil
 }
 
-// clearMachineHome removes the whole machine home, and what is kept beside
-// it: a partial clear would let the next add reuse the old identity
-// (machineIdentity), its requests or the service it asked.
+// clearMachineHome removes the whole machine home: a partial clear would let
+// the next add reuse the old identity (machineIdentity) or its requests.
 func clearMachineHome(root string) error {
 	if root == "" || filepath.Base(root) != "machine" {
 		return fmt.Errorf("refusing to clear %q as the machine's home", root)
-	}
-	if err := standinghome.RemoveBeside(root); err != nil {
-		return err
 	}
 	return os.RemoveAll(root)
 }

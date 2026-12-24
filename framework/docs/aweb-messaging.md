@@ -157,7 +157,7 @@ The service mints the seat's invitation for the key that create answered,
 so it can exist only after create. After import, the
 start mints it as the bound person, a member of the team, with `team
 invite-agent`: from the seat's request and response files, at the bound
-service, under the instance's name (`--name`), which the invitation fixes. The client writes it to `hosted_invitation_file`, a new file at
+service. The client writes it to `hosted_invitation_file`, a new file at
 mode 0600. The start never reads, digests or logs it, as its bytes are a
 bearer token, and removes it once the seat is admitted. A refused mint
 stops the start with the client's refusal, with admit unstarted.

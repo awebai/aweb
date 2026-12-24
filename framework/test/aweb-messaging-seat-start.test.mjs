@@ -869,7 +869,7 @@ test("a hosted team's seat accepts the service's invitation from its own home, a
   assert.deepEqual(c.sleeps, [], "nothing waited");
   // The person mints the invitation, for the agent its request and response name, and the seat's accept spends it.
   const refs = join(w.home, ".aweb-seat-binding-v1");
-  assert.deepEqual(w.calls[ACCEPT_AT - 1], [w.client.path, "team", "invite-agent", "--service", "https://app.acme.com/api", "--team", "crew:acme.com", "--request", join(refs, "03-request.json"), "--response", join(refs, "05-result.json"), "--out", w.settings.hosted_invitation_file, "--name", "dev-1", "--human", "did:aw:person", "--human-domain", "acme.com", "--json"]);
+  assert.deepEqual(w.calls[ACCEPT_AT - 1], [w.client.path, "team", "invite-agent", "--service", "https://app.acme.com/api", "--team", "crew:acme.com", "--request", join(refs, "03-request.json"), "--response", join(refs, "05-result.json"), "--out", w.settings.hosted_invitation_file, "--human", "did:aw:person", "--human-domain", "acme.com", "--json"]);
   assert.ok(!existsSync(w.settings.hosted_invitation_file), "the spent invitation is removed");
 
   const { binding } = w.frames[0];

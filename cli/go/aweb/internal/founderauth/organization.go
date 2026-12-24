@@ -260,26 +260,19 @@ func (p *Profile) readTeam(ctx context.Context, c *awid.RegistryClient, original
 // creatorCertificateID is the one certificate team's roster holds for the
 // creator.
 func (p *Profile) creatorCertificateID(roster []awid.RegistryCertificate, team string) (string, error) {
-	held := p.ownCertificateIDs(roster, team)
-	if len(held) > 1 {
-		return "", refusal("admin_certificate_ambiguous", "Several certificates of the creator were returned for "+team+"; retain the original and ask the operator for its exact certificate.")
-	}
-	if len(held) == 0 {
-		return "", refusal("admin_membership_not_current", "The original creator has no current certificate of "+team+". No certificate was reissued.")
-	}
-	return held[0], nil
-}
-
-// ownCertificateIDs is the certificates team's roster holds for the person
-// signed in, under their current key.
-func (p *Profile) ownCertificateIDs(roster []awid.RegistryCertificate, team string) []string {
-	var held []string
+	var certID string
 	for _, row := range roster {
 		if row.TeamID == team && row.MemberDIDAW == p.ID() && row.MemberDIDKey == p.Key() && row.IdentityScope == "global" {
-			held = append(held, row.CertificateID)
+			if certID != "" {
+				return "", refusal("admin_certificate_ambiguous", "Several certificates of the creator were returned for "+team+"; retain the original and ask the operator for its exact certificate.")
+			}
+			certID = row.CertificateID
 		}
 	}
-	return held
+	if certID == "" {
+		return "", refusal("admin_membership_not_current", "The original creator has no current certificate of "+team+". No certificate was reissued.")
+	}
+	return certID, nil
 }
 
 // checkOrganisation is the organisation's signed record, once read's evidence

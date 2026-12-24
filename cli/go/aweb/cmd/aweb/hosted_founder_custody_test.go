@@ -38,9 +38,6 @@ type hostedIssuer struct {
 	invitation  string
 	bound       map[string]any
 	completed   bool
-	// organizations is what the service lists for the person; none until
-	// a test gives some.
-	organizations []map[string]any
 }
 
 const (
@@ -93,12 +90,6 @@ func (h *hostedIssuer) serve(w http.ResponseWriter, r *http.Request) {
 			h.completed = true
 		}
 		reply(http.StatusOK, h.session())
-	case "GET " + sessionPath + "/organizations":
-		listed := make([]any, 0, len(h.organizations))
-		for _, organization := range h.organizations {
-			listed = append(listed, organization)
-		}
-		reply(http.StatusOK, map[string]any{"organizations": listed})
 	case "DELETE " + sessionPath:
 		// aweb auth logout ends the session and keeps the person.
 		reply(http.StatusOK, map[string]any{})
@@ -179,13 +170,7 @@ func (h *hostedIssuer) serve(w http.ResponseWriter, r *http.Request) {
 // does. The person's ID is at the issuer's domain, not the organisation's.
 func signInHostedFounder(t *testing.T, ctx context.Context, w foundedWorld) personlocal.Selection {
 	t.Helper()
-	return signInAtHostedIssuer(t, ctx, w, hostedFounderLoginOptions(t, w))
-}
-
-// signInAtHostedIssuer is signInHostedFounder at the issuer o names.
-func signInAtHostedIssuer(t *testing.T, ctx context.Context, w foundedWorld, o founderauth.Options) personlocal.Selection {
-	t.Helper()
-	p, err := founderauth.Open(o)
+	p, err := founderauth.Open(hostedFounderLoginOptions(t, w))
 	if err != nil {
 		t.Fatalf("open the hosted sign-in: %v", err)
 	}
@@ -209,20 +194,13 @@ func signInAtHostedIssuer(t *testing.T, ctx context.Context, w foundedWorld, o f
 
 func hostedFounderLoginOptions(t *testing.T, w foundedWorld) founderauth.Options {
 	t.Helper()
-	_, o := newHostedIssuer(t, w)
-	return o
-}
-
-// newHostedIssuer starts the issuer and gives the options that sign in at it.
-func newHostedIssuer(t *testing.T, w foundedWorld) (*hostedIssuer, founderauth.Options) {
-	t.Helper()
 	issuer := &hostedIssuer{t: t, world: w.person, pin: w.pin,
 		invitations: awconfig.IDInvitationFileStore{Dir: filepath.Join(canonicalDir(t), "invitations")},
 		issuance:    awconfig.IDIssuanceFileStore{Dir: filepath.Join(canonicalDir(t), "issuance")}}
 	peer := httptest.NewServer(http.HandlerFunc(issuer.serve))
 	t.Cleanup(peer.Close)
 	issuer.origin = peer.URL
-	return issuer, founderauth.Options{Origin: peer.URL, Address: "alice@example.test", Home: filepath.Join(canonicalDir(t), "sign-in"),
+	return founderauth.Options{Origin: peer.URL, Address: "alice@example.test", Home: filepath.Join(canonicalDir(t), "sign-in"),
 		Registry: w.pin, IssuerDomain: w.person.Domain, Resolver: w.person.Resolver, Client: peer.Client()}
 }
 

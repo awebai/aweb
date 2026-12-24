@@ -253,6 +253,14 @@ Treat the workflow as a diagnostic signal, not an availability dependency. Fix
 persistent failures rather than ignoring them, but keep the explicit human risk
 acceptance usable when runners are unavailable or urgency warrants proceeding.
 
+## Static checks
+
+`make -k check-static` runs every check that needs no database, Redis,
+container, pinned release toolchain or live advisory feed. Its list,
+`STATIC_CHECKS` in the `Makefile`, is the only one: the manual workflow
+`.github/workflows/test.yml` runs the same target. Run it before landing, and add
+a new check of that kind to the list.
+
 ## Vulnerability audits
 
 `make check-node-audit` and `make check-go-vulnerability-audit` audit the
@@ -295,8 +303,8 @@ code do not conflict over their entries.
   the task, and a short slug): lowercase letters, digits and dashes.
 - The file holds one list item: a first line `- ...`, and any further lines
   indented by two spaces. A second item is a second file.
-- `node scripts/test-changelog-entries.mjs` checks every entry, in Fast
-  repository checks (`make test-changelog-entries`).
+- `make test-changelog-entries` checks every entry; it is one of the static
+  checks (`make check-static`).
 - Before a release, `node scripts/changelog-entries.mjs collect` moves every
   entry to the top of `CHANGELOG.md`'s `## Unreleased`, in file-name order,
   and removes the files. It changes nothing when any entry is malformed. It

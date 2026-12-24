@@ -357,12 +357,8 @@ place by age, until a later call holds it.
 
 ## The act service record
 
-`act-service.json` beside the machine's home (`~/.config/aw/machine-local`,
-the home's path with `-local`) holds `{version: 1, service_url, directory}`.
-It is configuration and no part of the identity, and it is not in the home:
-a released client refuses a home that holds a name it does not know, and a
-machine's service is updated before its agents are. Removing the machine
-removes it. There is no default service: a machine
+`act-service.json` in the machine's home (`~/.config/aw/machine`) holds
+`{version: 1, service_url, directory}`. There is no default service: a machine
 with no record asks nobody. `service_url` is an https origin (http for a
 loopback host). `directory` is optional. `aweb machine add` writes the record
 for the service the person is signed in to, with the organisation's directory
