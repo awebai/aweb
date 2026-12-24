@@ -263,9 +263,17 @@ func TestHostedJoinIsTheSignedInPersons(t *testing.T) {
 		}
 		noHomeSelected(t)
 		person, _, err := hostedJoiner(&cobra.Command{}, "", nil)
-		if person != nil || !refusedAs(t, err, "join_needs_an_id") || !strings.Contains(err.Error(), "aweb org create NAME") || !strings.Contains(err.Error(), "aweb id invite") {
+		if person != nil || !refusedAs(t, err, "join_needs_an_id") || err.Error() != joinNeedsAnID {
 			t.Fatalf("the joiner is %+v: %v", person, err)
 		}
+		keepsTheStandard(t, joinNeedsAnID)
+		// What every other command that needs a person says to them.
+		_, err = personlocal.Selected()
+		var noID *personlocal.NoIDError
+		if !errors.As(err, &noID) || noID.Address != "bob@example.com" {
+			t.Fatalf("the person in use: %v", err)
+		}
+		keepsTheStandard(t, err.Error())
 	})
 }
 

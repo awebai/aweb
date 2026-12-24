@@ -80,15 +80,22 @@ func statusHereIsOurs(args []string, globals dispatchGlobals) bool {
 // walking up, as its loadLocal finds one with existsSync
 // (framework/lib/workspace.mjs).
 func inOrganizationDirectory(dir string) bool {
+	_, in := organizationDirectoryOf(dir)
+	return in
+}
+
+// organizationDirectoryOf is the directory inOrganizationDirectory finds dir
+// in.
+func organizationDirectoryOf(dir string) (string, bool) {
 	for current := filepath.Clean(dir); ; current = filepath.Dir(current) {
 		for _, name := range []string{"aweb-org.yaml", "oats-local.yaml"} {
 			// existsSync follows a link, and a dangling one is no file.
 			if _, err := os.Stat(filepath.Join(current, name)); err == nil {
-				return true
+				return current, true
 			}
 		}
 		if filepath.Dir(current) == current {
-			return false
+			return "", false
 		}
 	}
 }

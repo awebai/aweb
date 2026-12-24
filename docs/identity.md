@@ -631,6 +631,10 @@ signing key. Self-custodial clients store it in `.aw/encryption.yaml` and
 `.aw/encryption-keys/`. New self-custodial identity and membership paths create
 the local encryption key automatically, including `aw id create`, `aw init`,
 `aw workspace connect`, `aw id team accept-invite`, and `aw id team fetch-cert`.
+So does a machine's identity: `aweb machine add`, enrolment and
+`aweb id create --no-address` at a registry create the key and publish it at
+that registry, and a machine made before they did is given its key, once, by
+its act loop (`aweb wake run`), which also publishes and renews it.
 Run `aw id encryption-key setup` to repair or publish missing key state, and
 `aw id encryption-key rotate` when rotating encryption material. Back up
 `.aw/encryption-keys/`; losing archived encryption keys makes old encrypted
@@ -960,7 +964,8 @@ Scopes are `mail.read`, `mail.send`, `chat.read`, `chat.send`,
 `events.read`, `coord.read`, `coord.write`, `presence.write`,
 `contacts.read`, and `contacts.write`. The `normal-agent` bundle expands to
 all of those scopes for ordinary worker operation; old grants keep exactly the
-scopes they were minted with. Grant requests outside their scopes, and root or
+scopes they were minted with. Marking a mail read is admitted with `mail.read` or
+`mail.send`, and marking a chat read with `chat.read`; every other write needs the send scope. Grant requests outside their scopes, and root or
 admin surfaces such as team lifecycle, session leases, reservation revoke, and
 minting further grants, are refused server-side. A
 grant minted with `--ttl never` (the default) does not expire. Explicit finite

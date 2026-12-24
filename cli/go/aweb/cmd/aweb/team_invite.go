@@ -303,7 +303,7 @@ func newTeamJoinCmd() *cobra.Command {
 			input := newHostedJoinInput(cmd.InOrStdin(), cmd.ErrOrStderr())
 			raw, err := input.line("Paste the team invitation you were sent: ")
 			if err != nil {
-				return usage("give the invitation on stdin, one line, as `aweb team invite` printed it")
+				return usage("%s", noInvitation)
 			}
 			if hosted || strings.HasPrefix(raw, hostedInvitationPrefix) {
 				return runHostedJoin(cmd, input, raw, person, address, name, service, timeout)
@@ -695,43 +695,51 @@ func encodeTeamInvitation(invitation teamInvitation) (string, error) {
 // every field present, a canonical team ID, registry and did:aw.
 func decodeTeamInvitation(encoded string) (teamInvitation, error) {
 	encoded = strings.TrimSpace(encoded)
+	// The first-run analysis, J26: why, in words, and what to do.
 	invalid := func(why string) error {
-		return refuse("invitation_invalid", "this is not a team invitation `aweb team invite` printed: %s", why)
+		return refuse("invitation_invalid", "That is not an aweb invitation: %s. Run the same command again and paste the whole line you were sent; if it was cut, ask the person who invited you to send it again.", why)
 	}
 	if strings.HasPrefix(encoded, "aw_inv_") {
-		return teamInvitation{}, refuse("invitation_unsupported", "this is a hosted invitation; joining a hosted team is not available in this client yet")
+		// Every hosted invitation this aweb reads is joined as one before it
+		// gets here (hostedInvitationPrefix): this one is of a newer kind
+		// (the first-run analysis, J27).
+		return teamInvitation{}, refuse("invitation_unsupported", "This invitation is of a newer kind than this aweb reads. Update aweb, then run the same command again.")
 	}
 	body, ok := strings.CutPrefix(encoded, teamInvitationPrefix)
 	if !ok {
-		return teamInvitation{}, invalid("it does not start with " + teamInvitationPrefix)
+		return teamInvitation{}, invalid("it does not start with " + hostedInvitationPrefix + " or " + teamInvitationPrefix)
 	}
 	raw, err := base64.RawURLEncoding.DecodeString(body)
 	if err != nil {
-		return teamInvitation{}, invalid("its body is not base64url")
+		return teamInvitation{}, invalid("it was cut short or changed")
 	}
 	decoder := json.NewDecoder(strings.NewReader(string(raw)))
 	decoder.DisallowUnknownFields()
 	var invitation teamInvitation
 	if err := decoder.Decode(&invitation); err != nil || decoder.More() {
-		return teamInvitation{}, invalid("its body is not one invitation object")
+		return teamInvitation{}, invalid("it was cut short or changed")
 	}
 	if invitation.V != 1 {
-		return teamInvitation{}, invalid(fmt.Sprintf("version %d", invitation.V))
+		return teamInvitation{}, invalid(fmt.Sprintf("it is of version %d, which this aweb does not read", invitation.V))
 	}
 	domain, team, err := awid.ParseTeamID(invitation.TeamID)
 	if err != nil || awid.BuildTeamID(domain, team) != invitation.TeamID {
-		return teamInvitation{}, invalid("its team ID is not canonical")
+		return teamInvitation{}, invalid("its team is not written as aweb writes it")
 	}
 	registry, err := awid.CanonicalRegistryServerOrigin(invitation.RegistryURL)
 	if err != nil || registry != invitation.RegistryURL {
-		return teamInvitation{}, invalid("its registry is not a canonical origin")
+		return teamInvitation{}, invalid("its registry is not written as aweb writes it")
 	}
 	if !strings.HasPrefix(invitation.MemberDIDAW, "did:aw:") || strings.TrimSpace(invitation.CertificateID) == "" ||
 		awconfig.NormalizeDomain(invitation.MemberDomain) != invitation.MemberDomain || invitation.MemberDomain == "" {
-		return teamInvitation{}, invalid("its member or certificate is missing")
+		return teamInvitation{}, invalid("it names no member or no membership")
 	}
 	return invitation, nil
 }
+
+// noInvitation is what a join says when no invitation was given (the
+// first-run analysis, J25).
+const noInvitation = "No invitation was given. Run the same command again, and paste the invitation you were sent when it asks: the whole line that starts with " + hostedInvitationPrefix + " or " + teamInvitationPrefix + "."
 
 // readTeamInvitation reads one invitation line from in, bounded.
 func readTeamInvitation(in io.Reader) (string, error) {
@@ -743,7 +751,7 @@ func readTeamInvitation(in io.Reader) (string, error) {
 		return "", usage("the invitation on stdin is longer than %d bytes", teamInvitationMaxBytes)
 	}
 	if strings.TrimSpace(line) == "" {
-		return "", usage("give the invitation on stdin, one line, as `aweb team invite` printed it")
+		return "", usage("%s", noInvitation)
 	}
 	return strings.TrimSpace(line), nil
 }

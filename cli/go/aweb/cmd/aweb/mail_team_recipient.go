@@ -5,6 +5,7 @@ import (
 	"fmt"
 
 	"github.com/awebai/aw/aweb/awid"
+	"github.com/awebai/aw/aweb/internal/idexchange"
 	"github.com/awebai/aw/aweb/internal/registrysel"
 )
 
@@ -142,9 +143,21 @@ func mailRecipientPersonAuthority(ctx context.Context, c messaging, resolver awi
 	}
 	// Use executeWho's verifier on the same selected signer and its own
 	// installed chain. It checks the identity pin against the issuer's DNS.
-	who, err := verifyOwnIdentity(ctx, sender.record, sender.chain, resolver)
+	var unread error
+	who, err := verifyOwnIdentityReading(ctx, sender.record, sender.chain, resolver, func(registry, domain string, authority awid.DomainAuthority) (idexchange.Status, error) {
+		client, err := registrysel.Client(resolver, registry)
+		if err != nil {
+			return nil, err
+		}
+		return statusKeepingFailure{idexchange.StatusFor(client, domain, authority), &unread}, nil
+	})
 	if err != nil {
 		return "", fmt.Errorf("verify the sending agent's responsible person: %w", err)
+	}
+	// A registry that did not answer is that, and the send can be made again:
+	// the verifier reads missing evidence as "no person", which it is not.
+	if unread != nil {
+		return "", fmt.Errorf("verify the sending agent's responsible person: %w", unread)
 	}
 	if who.Outcome != string(awid.IDChainOutcomeNearestHuman) || who.HumanID == nil || *who.HumanID != id ||
 		who.Kind == nil || *who.Kind != string(awid.IDCertificateKindAgent) || who.IdentityValid == nil || !*who.IdentityValid {
@@ -166,4 +179,23 @@ func mailRecipientPersonAuthority(ctx context.Context, c messaging, resolver awi
 		return "", refuse("recipient_identity_unverified", "the team's key does not verify for the responsible person: %s", verdict.Reason)
 	}
 	return pin, nil
+}
+
+// statusKeepingFailure is a status reader that keeps the failure of a read.
+// The verifier takes a read that failed as evidence that is not there
+// (idexchange.Status has no error), so its caller asks here whether the
+// registry answered at all.
+type statusKeepingFailure struct {
+	evidence parentEvidence
+	failure  *error
+}
+
+func (s statusKeepingFailure) IDChainEvidence(ctx context.Context, bundle map[string]any, subject awid.IDChainSubject, domain string) *awid.IDChainEvidence {
+	evidence, err := s.evidence.ReadIDChainEvidence(ctx, bundle, subject, domain)
+	if err != nil {
+		*s.failure = err
+		// The status client's own evidence for a read that failed.
+		return &awid.IDChainEvidence{Status: map[string]any{}, NamespaceAuthority: map[string]any{}}
+	}
+	return evidence
 }

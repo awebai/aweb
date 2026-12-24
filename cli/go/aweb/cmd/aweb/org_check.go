@@ -12,6 +12,7 @@ import (
 	"os/exec"
 	"strings"
 
+	"github.com/awebai/aw/aweb/internal/frameworkbundle"
 	"github.com/awebai/aw/aweb/internal/termtext"
 	"github.com/spf13/cobra"
 )
@@ -240,6 +241,12 @@ func readOrgDefinition(ctx context.Context) (*orgDefinition, []orgProblem, error
 	if err != nil {
 		return nil, nil, refuse(codeFrameworkRefused, "%v", err)
 	}
+	return orgDefinitionOf(ctx, framework, source)
+}
+
+// orgDefinitionOf is readOrgDefinition for the file content source, read by
+// framework.
+func orgDefinitionOf(ctx context.Context, framework frameworkbundle.Framework, source []byte) (*orgDefinition, []orgProblem, error) {
 	proof, interpreter, err := framework.Prove()
 	if err != nil {
 		return nil, nil, refuse(codeFrameworkRefused, "%v", err)

@@ -102,6 +102,13 @@ ROOT_CONSUMERS = {
         "identity-log-v1.json",
         'loadFederationVector(t, "identity-log-v1.json"',
     ),
+    PurePosixPath("cli/go/aweb/awid/atomic_address_claim_test.go"): _consumer(
+        {
+            "atomic-address-claim-conflict-codes-v2.json",
+            "atomic-address-claim-v1.json",
+        },
+        'filepath.Join("..", "..", "..", "..", "docs", "vectors", name)',
+    ),
     PurePosixPath("cli/go/aweb/awid/owneract_set_test.go"): _consumer(
         "owner-act-set-v1.json",
         '"../../../../docs/vectors/owner-act-set-v1.json"',
@@ -333,6 +340,13 @@ ROOT_CONSUMERS = {
         ("awid-controller-request-v2.json", "id-certificates-v1.json"),
         'filepath.Join("..", "..", "..", "docs", "vectors", "awid-controller-request-v2.json")',
     ),
+    PurePosixPath("cli/go/aweb/awid/machineact_test.go"): _consumer(
+        "machine-act-v1.json", '"../../../../docs/vectors/machine-act-v1.json"'
+    ),
+    PurePosixPath("cli/go/aweb/awid/machineact_seal_test.go"): _consumer(
+        "machine-act-seal-v1.json",
+        '"../../../../docs/vectors/machine-act-seal-v1.json"',
+    ),
     PurePosixPath("cli/go/aweb/awid/thread_act_test.go"): _consumer(
         ("thread-act-v1.json", "thread-act-v2.json"),
         '"../../../../docs/vectors/thread-act-v1.json"',
@@ -464,10 +478,6 @@ ROOT_CONSUMERS = {
         "team-certificate-verification-v1.json",
         '(Path(__file__).resolve().parents[2] / "docs/vectors/team-certificate-verification-v1.json")',
     ),
-    PurePosixPath("awid/tests/test_principal_attestation_vectors.py"): _consumer(
-        "principal-attestation-v1.json",
-        'Path(__file__).parents[2] / "docs" / "vectors" / "principal-attestation-v1.json"',
-    ),
     PurePosixPath("awid/tests/test_team_server_record.py"): _consumer(
         "team-server-record-v1.json",
         'Path(__file__).parents[2] / "docs" / "vectors" / "team-server-record-v1.json"',
@@ -475,10 +485,6 @@ ROOT_CONSUMERS = {
     PurePosixPath("awid/tests/test_registry_team_server.py"): _consumer(
         "team-server-record-v1.json",
         'Path(__file__).parents[2] / "docs/vectors/team-server-record-v1.json"',
-    ),
-    PurePosixPath("cli/go/internal/conformance/attestation_records_test.go"): _consumer(
-        "principal-attestation-v1.json",
-        'readRootVector(t, "principal-attestation-v1.json")',
     ),
     PurePosixPath("cli/go/internal/conformance/team_server_record_test.go"): _consumer(
         "team-server-record-v1.json",
@@ -493,8 +499,8 @@ ROOT_CONSUMERS = {
         'Path(__file__).parents[2] / "docs" / "vectors" / "atomic-address-claim-v1.json"',
     ),
     PurePosixPath("awid/tests/test_atomic_claim_route.py"): _consumer(
-        "atomic-address-claim-conflict-codes-v1.json",
-        '_ROOT / "docs" / "vectors" / "atomic-address-claim-conflict-codes-v1.json"',
+        "atomic-address-claim-conflict-codes-v2.json",
+        '_ROOT / "docs" / "vectors" / "atomic-address-claim-conflict-codes-v2.json"',
     ),
     PurePosixPath("awid/tests/test_conformance_vectors.py"): _consumer(
         {
@@ -968,7 +974,8 @@ def _with_aweb_copies(
         and not path.is_relative_to(AWEB_COPY_ROOT)
         and AWEB_COPY_ROOT / path.relative_to(GO_ROOT) in tracked
     }
-    return {**table, **copies}
+    # A copy the table classifies itself has diverged from its source.
+    return {**copies, **table}
 
 
 def _deeper_consumer(spec: ConsumerSpec) -> ConsumerSpec:

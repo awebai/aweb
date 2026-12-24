@@ -47,6 +47,11 @@ order:
    (`--human`, `--human-domain`), and the binding's `reader_home` is then
    `null`. The record's `server_url` becomes the binding's `api_base`
    exactly as returned.
+   A start given `--owner-act <file>` (`oats spawn`), which a machine runs
+   on its owner's signed act with nobody signed in, sets `team_reader_home`
+   to the machine's home, and its membership artifact is the one the client
+   wrote from the act (`id team fetch-cert --export --owner-act`), having
+   proved the act and the owner's membership itself.
 3. It writes the expected binding under
    `<home>/.aweb-seat-binding-v1/` (mode 0700, every file synced and renamed
    into place) and runs `id seat-binding preflight` in mode `resolve`. The
@@ -687,16 +692,25 @@ Its limits:
   message is the answer.
 - **A Claude that does not echo.** A Claude that does not know
   `--replay-user-messages` ends at once ("unknown option"), and the bridge
-  says at its start when Claude's help does not list the flag. A Claude that
-  takes the flag and still does not echo: when a turn that ran after the
-  bridge gave a message ends with no echo, and this Claude never echoed a
-  message before, the bridge takes that turn as the message's turn, says so on
-  the terminal ("Claude did not echo the message"), and from then on takes
-  each turn after a message as that message's turn, as it did before it read
-  the echo. So no mail waits for an echo that never comes. The cost: a turn
-  that Claude starts by itself at that moment answers the message. A Claude
-  that echoes echoes every message that it takes, so for it a turn with no
-  echo is always one of its own.
+  says at its start when Claude's help does not list the flag. A Claude can
+  also take the flag and still not echo. The bridge cannot tell that at once
+  from a turn of Claude's own that runs before its first echo, right after a
+  start. So when a turn that ran after the bridge gave a message ends with no
+  echo, and this Claude never echoed a message before, the bridge sends
+  nothing yet and waits 30 s for the echo; a further turn that starts in that
+  time stops the clock until it ends. When the echo comes, the turns before it
+  were Claude's own and answer nobody. When none comes, the bridge takes the
+  first of those turns as the message's turn, says so on the terminal ("Claude
+  did not echo the message"), and from then on takes each turn after a message
+  as that message's turn, with no wait. So no mail waits for an echo that
+  never comes. The cost with such a Claude: a turn that it starts by itself at
+  that moment answers the message; a reply shows only when its turn has ended,
+  with no drafts before; and a stop in the middle of a turn gives the message
+  again at the next start, so the work is done two times. An echo that comes
+  later still ends this ("Claude echoed the message late"): the messages
+  answered by then can have the wrong text, and each message after them gets
+  its own answer. A Claude that echoes echoes every message that it takes, so
+  for it a turn with no echo is always one of its own.
 - **A message that waits is never lost when the bridge stops.** The seat's
   channel counts a mail or a chat message as handed over the moment the
   bridge has it, and does not present it again for 24 h; the service keeps it

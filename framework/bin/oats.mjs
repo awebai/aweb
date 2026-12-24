@@ -117,6 +117,7 @@ const { forThreadOfFlags } = await kernelImport("thread-tie", () => import("../l
 const { inheritedContextRefusal } = await kernelImport("captured-context", () => import("../lib/captured-context.mjs"));
 const { callSession, parseMaxAge, readBudget } = await kernelImport("read-call", () => import("../lib/read-call.mjs"));
 const { cachedWorkspace, legacyLayoutProblems, statusAnswer, statusView } = await kernelImport("roster-read", () => import("../lib/roster-read.mjs"));
+const { firstAgentStep, offeredSouls, spawnCommand } = await kernelImport("first-agent", () => import("../lib/first-agent.mjs"));
 const { memberLabel, memberRows, packageRows, workspaceName, workspaceStatusAnswer, workspaceStatusView } = await kernelImport("workspace-read", () => import("../lib/workspace-read.mjs"));
 const { expandInlineValues, flagValue } = await kernelImport("argv", () => import("../lib/argv.mjs"));
 const { launchChoicesOfFlags } = await kernelImport("launch-choices", () => import("../lib/launch-choices.mjs"));
@@ -2928,7 +2929,7 @@ function printStatus({ root, agents: data, ws, problems }, verbose) {
   if (!isFrameworkPair()) console.log(`oats status — agents root ${shortPath(root)}\n`);
   if (ws?.unreachable) console.log(`  workspace: unreachable (${ws.unreachable.reason}) — drift unknown\n`);
   for (const p of problems) console.log(`  ! ${p.code}: ${p.message}\n`);
-  if (data.length === 0 && isFrameworkPair()) { console.log("  (no agents yet: aweb spawn starts one)"); return; }
+  if (data.length === 0 && isFrameworkPair()) { console.log(`You have no agents yet.\n${firstAgentStep(join(dirname(root), ORG_FILE))}`); return; }
   if (data.length === 0) { console.log("  (no agents — a soul is a member repository's souls/<name>; `oats souls` lists the workspace's)"); return; }
   for (const a of data) {
     if (isFrameworkPair()) console.log(`  ${a.name}`);
@@ -3070,7 +3071,8 @@ async function spawnCmd() {
     if (String(teamFlag) === ADMIN) {
       let there;
       try { there = readOrganisation(readFileSync(found.path), found.path).teams.find((t) => t.name !== ADMIN && t.souls.includes(name))?.name; } catch (e) { bail(e.code, e.message, e.details); }
-      bail("E_TEAM_ADMIN", `agents do not start in the admin team: ${there ? `start this one with aweb spawn ${name} --team ${there}` : `list ${name} under another team in ${ORG_FILE}, and start it there`}`);
+      // The first-run analysis, J42: what the admin team is for, then the command.
+      bail("E_TEAM_ADMIN", `Agents do not start in the admin team, which only manages the organization. ${there ? `To start this one in ${there}, run:\n\n  aweb spawn ${name} --team ${there}` : `List ${name} under another team in ${ORG_FILE}, then start it there.`}`);
     }
   }
   let permanent;
@@ -3155,7 +3157,10 @@ async function spawnCmd() {
           ({ label: spawnChoices.team, member } = ownTeam(wsPrepared.resolution.teams));
           wsPrepared = await prepareInstance(dirFlag(), name, { spawn: spawnChoices, remoteOptions, discovery });
         }
-        const seat = seatSettings(wsPrepared.resolution, member);
+        // A start a machine's owner asked for names its act (docs/machine-act.md): the client reads the person from it.
+        const ownerAct = flag("owner-act");
+        if (ownerAct === true || (ownerAct !== undefined && !isAbsolute(String(ownerAct)))) bail("E_BAD_ARGS", "--owner-act needs the absolute path of the act's file");
+        const seat = seatSettings(wsPrepared.resolution, member, ownerAct === undefined ? undefined : String(ownerAct));
         if (seat) {
           wsPrepared = await prepareInstance(dirname(localPath), name, { spawn: spawnChoices, remoteOptions, discovery, local: { ...local, settings: { ...local.settings, [MESSAGING]: seat.settings } } });
           // An agent is named in its team as it is here: the name chosen for it is one the team has had nobody by.
@@ -3190,6 +3195,16 @@ async function spawnCmd() {
       if (e?.code === "E_PACKAGE_MISSING" && discovery?.standalone === true) {
         const file = officialCatalogFile();
         bail(e.code, `${e.details?.capability ?? "oats.core"}: the catalog has no package providing oats.core (OATS_PACKAGE_CATALOG=${file}) — standalone spawns resolve only the kernel's default package from the catalog`, { ...(e.details ?? {}), standalone: true, reason: "no-catalog", catalog: file });
+      }
+      // An agent the organisation does not offer, in the person's words (the first-run analysis, J41).
+      if (e?.code === "E_SOUL_UNKNOWN" && isFrameworkPair() && basename(found.path) === ORG_FILE) {
+        const { readOrganisation } = await import("../lib/organisation.mjs");
+        let offered;
+        try { offered = offeredSouls(readOrganisation(readFileSync(found.path), found.path).teams); } catch (read) { bail(read.code, read.message, read.details); }
+        const names = [...new Set(offered.map((o) => o.soul))];
+        bail(e.code, offered.length
+          ? `No agent called "${name}" can be started in this organization. The ones you can start are: ${names.join(", ")}. To start one, run:\n\n  ${spawnCommand(offered[0])}`
+          : `No agent called "${name}" can be started in this organization: its ${ORG_FILE} lists none under a team yet.`, e.details);
       }
       if (e?.code?.startsWith?.("E_")) bail(e.code, e.message, e.details);
       else throw e;
@@ -4080,7 +4095,8 @@ function requireOrganisation() {
     if (existsSync(join(primary, ORG_FILE))) return;
     return cmdFail("E_NO_CANONICAL_ROOT", `${deployment} is in a Git worktree, and its agents' homes would be in ${primary}, which has no ${ORG_FILE}. Run this in an organisation's directory that is not in a Git worktree`);
   }
-  cmdFail("E_LOCAL_MISSING", `${dirFlag()} is not in an organisation's directory${deployment ? `: ${deployment} is an OATS deployment` : ""}. Run this in your organisation's directory`);
+  // The first-run analysis, J40: where to go, and how to make one if there is none yet.
+  cmdFail("E_LOCAL_MISSING", "This directory is not part of an organization. Go to your organization's directory, the one that holds aweb-org.yaml, and run the command again. If you have not made an organization yet, run:\n\n  aweb org create NAME", { dir: dirFlag(), ...(deployment ? { deployment } : {}) });
 }
 
 /** `oats start <instance>`: session start, by the agent's name. */
