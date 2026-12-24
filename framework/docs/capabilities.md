@@ -2018,8 +2018,11 @@ write that fails is dropped, and the row keeps the last boundary written.
   environment (a nested `claude -p`) fires its own `UserPromptSubmit` and
   `Stop`, and its end reads idle while the home's own turn goes on, until
   the next prompt there.
-- **Codex** gets no record: its notify hook reports turn ends only, which
-  would read idle while it works, so a Codex row reads `null`. pi's record
+- **Codex** gets no record and no hook: Codex runs a hook only after a person
+  trusts it. The kernel reads Codex's own rollout instead, the conversation a
+  resume continues: its last `task_started` is a turn start, its last
+  `task_complete` or `turn_aborted` a turn end, under the same rule of
+  counting from `startedAt`; a rollout with none reads `null`. pi's record
   is the pi bridge's ([@awebai/oats-pi](../packages/pi/README.md)).
 
 ## Operations a capability declares
