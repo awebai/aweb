@@ -1,0 +1,1 @@
+- A worker on a grant can call an installed app's signed tool: `aweb <app> <verb>` on a grant seat asks the resident's custody to sign the call from the grant's snapshot, as `aw` did. The pair's custody companion now serves `sign_app_request.v1`.

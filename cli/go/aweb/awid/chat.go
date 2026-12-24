@@ -140,8 +140,16 @@ func (c *Client) toAddressForSession(ctx context.Context, sessionID string, pref
 }
 
 // OtherConversationParticipants removes the caller's single participant row
-// from paired DID/address participant lists and returns the remaining values.
+// from the DID and address participant lists and returns the remaining
+// values. The service lists the addresses without the empty ones, so the two
+// lists pair by position only when they are equally long; otherwise the
+// caller is removed from each list on its own, by its DIDs and by its address.
 func OtherConversationParticipants(participantDIDs, participantAddresses []string, selfStableID, selfDID, selfAddress string) ([]string, []string) {
+	if len(participantDIDs) != len(participantAddresses) {
+		dids, _ := OtherConversationParticipants(participantDIDs, make([]string, len(participantDIDs)), selfStableID, selfDID, "")
+		_, addresses := OtherConversationParticipants(make([]string, len(participantAddresses)), participantAddresses, "", "", selfAddress)
+		return dids, addresses
+	}
 	selfDIDs := []string{selfStableID, selfDID}
 	selfAddress = strings.TrimSpace(selfAddress)
 	maxLen := len(participantDIDs)

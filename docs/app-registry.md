@@ -104,6 +104,14 @@ base64, no padding>"}`, with no other field. The signed bytes are
 team-certificate auth; the caller's team scopes which bindings the request can
 name, and the owner act is the authority for the change.
 
+An embedding host that holds the team's controller key may deliver the same
+act in process, with `aweb.embedding.activate_hook_binding` or
+`revoke_hook_binding`, giving the server's database, registry client, TXT
+resolver and public origin, and the binding ID, the signed bytes and the
+signature. The act is verified as on these routes and is the only authority.
+The team is the binding's own, read from its row; the host names none, and the
+refusals below apply with the same codes. The calls add no HTTP route.
+
 - The act's `act` is `hook-binding.activate` or `hook-binding.revoke` for the
   matching route, its `aud` is the server's public origin, and its signature
   verifies against the team's controller key read fresh from AWID. It is
