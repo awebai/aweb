@@ -20,6 +20,7 @@ from test_native_holder import (
     register_identity,
     signature,
 )
+from organisation_fixture import issue_person
 
 
 def retire(holder, person):
@@ -152,7 +153,7 @@ async def test_active_person_gets_replacement_advice_then_operator_fresh_id_exit
         policy_file(
             holder.human_approval_config, holder.store.descriptor().domain, None
         )
-        issued = await holder.issue_person(person, key)
+        issued = issue_person(holder, person, key)
         chain = [issued["certificate"]]
         await commit_identity(registry, {"id_chain": chain}, seed, key)
         answer = await call(
