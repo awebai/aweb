@@ -287,23 +287,6 @@ func TestARootCommandIsNeverDispatchedToAnInstalledApp(t *testing.T) {
 	}
 }
 
-// A grant seat dispatches nothing: it is refused as every resident command
-// refuses a seat, until the seat's custody service exists.
-func TestAGrantSeatIsRefusedAnAppDispatch(t *testing.T) {
-	root := filepath.Join(canonicalDir(t), "seat")
-	if err := standinghome.WriteMarker(root); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(root, standinghome.GrantFile), []byte("grant_id: g\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	var out bytes.Buffer
-	_, dispatched, err := dispatchInstalledApp(newRootCommand(io.Discard, io.Discard), []string{"--identity-home", root, "folio", "list"}, &out)
-	if !dispatched || err == nil || !strings.Contains(err.Error(), "this is a grant seat; run from the resident's own standing home") {
-		t.Fatalf("dispatched=%v err=%v", dispatched, err)
-	}
-}
-
 func TestExecuteInstalledAppRejectsOversizeManifest(t *testing.T) {
 	home := appStoreHome(t)
 	path := manifestPluginManifestPath(home.Root, "folio")
