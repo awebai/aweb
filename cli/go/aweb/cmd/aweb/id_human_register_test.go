@@ -66,9 +66,9 @@ func registeredKeyAt(t *testing.T, ctx context.Context, w *holderWorld, id strin
 	return resolution.CurrentDIDKey
 }
 
-// A holder's first person registers the file its operator's issue-person
-// wrote with their own key, at the selected registry; running it again
-// changes nothing.
+// A person registers the file of the certificate their holder issued, with
+// their own key, at the selected registry; running it again changes
+// nothing.
 func TestHumanRegisterCompletesAHolderIssuedPerson(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
 	defer cancel()

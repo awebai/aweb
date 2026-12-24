@@ -14,6 +14,7 @@ from awid.did import did_from_public_key, generate_keypair, stable_id_from_did_k
 from awid.id_certificates import verify_id_certificate
 from older_store import older_store
 from policy_inputs import policy_file
+from aweb_key_holder.founding import founder_certificate, name_founder
 
 
 def target():
@@ -22,7 +23,13 @@ def target():
     return stable_id_from_did_key(key), key
 
 
-def test_absent_policy_is_off_and_operator_can_issue_without_awsign(tmp_path):
+def name_founder_as(holder):
+    person, key = target()
+    name_founder(holder, person, key)
+    return person, key
+
+
+def test_absent_policy_is_off_and_the_founding_issues_without_awsign(tmp_path):
     store = KeyStore.create(tmp_path / "private", organisation="example.test")
     with store._connection() as db:
         assert "human_issuance" not in {
@@ -30,15 +37,15 @@ def test_absent_policy_is_off_and_operator_can_issue_without_awsign(tmp_path):
         }
     holder = Holder(store, registry=None, origin="https://holder.example")
     person, key = target()
-    result = holder.issue_person_certificate(person, key)
-    assert set(result) == {"state", "person", "identity_key", "certificate"}
-    assert result["state"] == "issued"
+    name_founder(holder, person, key)
+    result = founder_certificate(holder, person, key)
+    assert set(result) == {"certificate"}
     verify_id_certificate(result["certificate"], issuer_key=store.descriptor().did_key)
     with store._connection() as db:
         assert db.execute("SELECT count(*) FROM enrollments").fetchone()[0] == 0
     audit = store.audit()
     assert len(audit) == 1 and audit[0]["operation"] == "namespace_id_issue"
-    assert audit[0]["actor"] == "operator" and audit[0]["approval"] is None
+    assert audit[0]["actor"] == key and audit[0]["approval"] is None
     with pytest.raises(Refused, match="approver_not_active"):
         holder.active_person(person)
 
@@ -66,7 +73,7 @@ def test_configured_gate_requires_the_enrollment_site_and_private_issuance_canno
         grading=EnrollmentGrading("passkey_only", None),
     )
     with pytest.raises(Refused, match="human_approval_required"):
-        holder.issue_person_certificate(*target())
+        founder_certificate(holder, *name_founder_as(holder))
     assert holder.bootstrap_pending(*target())["state"] == "enrollment_pending"
 
 
