@@ -12,34 +12,24 @@ from uuid import uuid4
 import pytest
 
 from test_certificates import _signed_certificate_blob
-from test_controller_request_v2_http import certificate_body, keypair, send
-from test_team_server_rotation import BASE, _rotate, _team_key
+from test_controller_request_v2_http import keypair
+from test_team_server_rotation import _rotate, _team_key, register_certificate
 
 
 async def _old_certificate(env):
-    body = certificate_body(env, alias=f"m{uuid4().hex[:8]}")
-    claims = {
-        "domain": "local",
-        "operation": "register_certificate",
-        "team_name": "base",
-        "certificate_id": body["certificate_id"],
-    }
-    response = await send(
-        env, "POST", f"{BASE}/certificates", claims, body, signer=env.team
-    )
-    assert response.status_code == 200, response.text
+    await register_certificate(env)
     return await env.db.fetch_one(
         "SELECT certificate_id, member_did_key, alias FROM {{tables.team_certificates}} WHERE revoked_at IS NULL",
     )
 
 
-def _replacement(old, signer, *, member_did_key=None):
+def _replacement(old, signer, *, member_did_key=None, certificate_id=None):
     """old's member certificate signed by signer (key, did)."""
     return {
         "old_certificate_id": old["certificate_id"],
         "certificate": _signed_certificate_blob(
             signer[0],
-            certificate_id=str(uuid4()),
+            certificate_id=certificate_id or str(uuid4()),
             team_id="base:local",
             team_did_key=signer[1],
             member_did_key=member_did_key or old["member_did_key"],

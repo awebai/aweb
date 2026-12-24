@@ -7,12 +7,13 @@ PostgreSQL and Redis.
 from __future__ import annotations
 
 from datetime import datetime, timedelta, timezone
+from uuid import uuid4
 
 import pytest
 
 from awid.signing import sign_message
 from awid.team_server_record import record_signing_bytes
-from test_controller_request_v2_http import keypair, send
+from test_controller_request_v2_http import certificate_body, keypair, send
 
 TEAM_ID = "base:local"
 BASE = "/v1/namespaces/local/teams/base"
@@ -23,6 +24,21 @@ def _now(offset_seconds: int = 0) -> str:
         seconds=offset_seconds
     )
     return moment.isoformat().replace("+00:00", "Z")
+
+
+async def register_certificate(env):
+    body = certificate_body(env, alias=f"m{uuid4().hex[:8]}")
+    claims = {
+        "domain": "local",
+        "operation": "register_certificate",
+        "team_name": "base",
+        "certificate_id": body["certificate_id"],
+    }
+    response = await send(
+        env, "POST", f"{BASE}/certificates", claims, body, signer=env.team
+    )
+    assert response.status_code == 200, response.text
+    return body
 
 
 async def _team_key(env):
