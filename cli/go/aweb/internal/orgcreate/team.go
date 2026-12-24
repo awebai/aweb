@@ -31,6 +31,9 @@ type FounderTeam struct {
 type FounderController struct {
 	Domain, Registry, DID string
 	Key                   ed25519.PrivateKey
+	// Holder asks the organisation's key holder for the namespace's acts,
+	// as the founder, when the holder keeps the key; Key is then nil.
+	Holder *HolderAsker
 	// The founder: their ID, its key and chain, and their name in the
 	// organisation's teams.
 	FounderID, FounderDID, MemberName string
@@ -45,14 +48,33 @@ type FounderController struct {
 type FounderNamespaceAuthority struct {
 	Registry, DID string
 	Key           ed25519.PrivateKey
-	Recheck       func() error
-	Close         func()
+	// Holder asks the organisation's key holder for the namespace's acts,
+	// as the founder, when the holder keeps the key; Key is then nil.
+	Holder  *HolderAsker
+	Recheck func() error
+	Close   func()
 }
 
 func OpenFounderNamespaceAuthority(home, domain string) (FounderNamespaceAuthority, error) {
 	op, done, err := openFounding(home, domain)
 	if err != nil {
 		return FounderNamespaceAuthority{}, err
+	}
+	if op.state.Holder != "" {
+		founder, err := foundingFounderKey(op.state)
+		if err != nil {
+			done()
+			return FounderNamespaceAuthority{}, err
+		}
+		return FounderNamespaceAuthority{
+			Registry: op.state.Registry, DID: op.state.ControllerDID, Holder: op.asker(founder, true),
+			Recheck: func() error {
+				current, err := foundingFounderKey(op.state)
+				clear(current)
+				return err
+			},
+			Close: closeOnce(func() { clear(founder); done() }),
+		}, nil
 	}
 	key, err := foundingNamespaceControllerKey(op.state)
 	if err != nil {
@@ -71,10 +93,22 @@ func OpenFounderNamespaceAuthority(home, domain string) (FounderNamespaceAuthori
 }
 
 func foundingNamespaceControllerKey(s *state) (ed25519.PrivateKey, error) {
+	if s.Holder != "" {
+		return nil, refuse("namespace_key_at_holder", "This organisation's key is kept by its key holder at "+s.Holder+"; this home holds the keys of its teams only.")
+	}
 	key, err := loadKey(s.ControllerKey)
 	if err == nil && did(key) != s.ControllerDID {
 		clear(key)
 		return nil, refuse("founder_key_changed", "The retained namespace controller key differs from the original; restore that original key.")
+	}
+	return key, err
+}
+
+func foundingFounderKey(s *state) (ed25519.PrivateKey, error) {
+	key, err := loadKey(s.FounderKey)
+	if err == nil && did(key) != s.FounderDID {
+		clear(key)
+		return nil, refuse("founder_key_changed", "The retained founder key differs from the original; restore that original key.")
 	}
 	return key, err
 }
@@ -87,16 +121,14 @@ func OpenFounderController(home, domain string) (FounderController, error) {
 		return FounderController{}, err
 	}
 	s := op.state
-	key, err := foundingNamespaceControllerKey(s)
-	if err != nil {
-		done()
-		return FounderController{}, err
+	var key ed25519.PrivateKey
+	if s.Holder == "" {
+		if key, err = foundingNamespaceControllerKey(s); err != nil {
+			done()
+			return FounderController{}, err
+		}
 	}
-	founder, err := loadKey(s.FounderKey)
-	if err == nil && did(founder) != s.FounderDID {
-		clear(founder)
-		err = refuse("founder_key_changed", "The retained founder key differs from the original; restore that original key.")
-	}
+	founder, err := foundingFounderKey(s)
 	if err != nil {
 		clear(key)
 		done()
@@ -104,7 +136,7 @@ func OpenFounderController(home, domain string) (FounderController, error) {
 	}
 	close := closeOnce(func() { clear(key); clear(founder); done() })
 	return FounderController{
-		Domain: s.Domain, Registry: s.Registry, DID: s.ControllerDID, Key: key,
+		Domain: s.Domain, Registry: s.Registry, DID: s.ControllerDID, Key: key, Holder: op.asker(founder, true),
 		FounderID: s.FounderID, FounderDID: s.FounderDID, MemberName: op.memberName(), FounderKey: founder, Chain: s.Chain, Close: close,
 	}, nil
 }
