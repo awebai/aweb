@@ -295,9 +295,10 @@ What a custodian does not do:
   proves nothing. A held person issues by verified email only.
 - **No release of the key.** The key is never exported. A held person who
   wants to hold their own key asks for a replacement with a key they generate
-  ([Human key lifecycle](id-certificates.md#human-key-lifecycle-and-two-machines));
-  the controller then registers their address again with `identity_custody:
-  self`.
+  ([Human key lifecycle](id-certificates.md#human-key-lifecycle-and-two-machines)).
+  A replacement is a new `did:aw`; the controller reassigns their address to
+  it with `identity_custody: self` (`address_reassign`,
+  [AWID](awid-sot.md#addresses)).
 - **No standing in for a receipt.** Where the organisation requires a receipt
   the held key cannot give, such as a hardware approval, the act is signable
   and still waits for that receipt.

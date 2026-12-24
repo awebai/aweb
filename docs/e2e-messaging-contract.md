@@ -295,9 +295,10 @@ still protects the message from everyone else on the way).
   with the person's identity key, with `custody: "hosted_custodial"`.
 - **The default.** When the sender or any recipient of a mail is a person, the
   client encrypts it to each recipient's current key and to the sender's own,
-  without `--e2ee`. A recipient that has published no key gets that mail in
-  plaintext, and the client says so before it sends; released clients that
-  send a person plaintext are still accepted.
+  without `--e2ee`. A mail is one stored message, encrypted or not: when any
+  recipient has published no key, the whole mail goes in plaintext, and the
+  client says so, naming that recipient, before it sends. Plaintext mail to a
+  person is still accepted by the server.
 - **What it is called.** A wrap to a `hosted_custodial` key is hosted managed
   encryption, as [below](#hosted-custody-interoperability): the operator can
   decrypt it. Clients and pages show a thread with such a participant as
@@ -313,6 +314,8 @@ still protects the message from everyone else on the way).
 - **Reading.** A person's own client decrypts locally. For a held person, the
   service decrypts only for that person's own live session
   ([trust model](trust-model.md#a-person-whose-key-a-service-holds)).
+
+### Hosted-custody interoperability
 
 
 A hosted custody operator may hold an identity's Ed25519 signing key and X25519
