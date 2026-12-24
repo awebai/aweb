@@ -1925,7 +1925,14 @@ stable reason/status table and safe support interpretation.
 
 New CLI mail and chat sends are server-readable plaintext by default. Mail
 replies preserve the source message's encryption by default; `--plaintext` and
-`--e2ee` explicitly select the reply mode. A flagless chat continuation inherits
+`--e2ee` explicitly select the reply mode. A flagless mail reply into an
+encrypted thread encrypts under the `--encrypt` rule of
+[Mail with a person](e2e-messaging-contract.md#mail-with-a-person): a
+person's `hosted_custodial` key is accepted and named, and a recipient with
+no key, or a custodial recipient that is not a person, sends nothing. It is
+never sent in plaintext unless the sender passes `--plaintext`. `--e2ee` on
+the reply still refuses every custodial recipient. `--encrypt` with `--e2ee`
+or `--plaintext` is refused. A flagless chat continuation inherits
 the session's encryption. When the sole peer's verified key assertion declares
 hosted custody, the flagless continuation is signed and server-readable.
 An explicit `--e2ee` request requires valid end-to-end encryption capability

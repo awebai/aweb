@@ -300,8 +300,11 @@ a sender asks for, not yet the default.
   recipient's service can read the mail. A mail is one stored message,
   encrypted or not: when any recipient has published no key, or a recipient
   that is not a person has a `hosted_custodial` key, nothing is sent and the
-  client names that recipient. A reply keeps its thread's encryption, as any
-  reply does.
+  client names that recipient. A reply without a flag into an encrypted
+  thread encrypts under this same rule, and goes in plaintext only with
+  `--plaintext` ([Encryption boundary](mail-and-chat.md#encryption-boundary)).
+  A held person's reply from their service encrypts with the held key under
+  the same rule. `--encrypt` with `--e2ee` or `--plaintext` is refused.
 - **Not yet the default.** Mail with a person is plaintext unless the sender
   asks, as any mail is. A thread that holds an encrypted mail takes no live
   draft (`encrypted_conversation_no_drafts`,
