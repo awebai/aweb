@@ -1068,6 +1068,10 @@ test("a spawn whose launch answered, that then fails, and whose session the prov
   assert.match(failed.error.message, /rollback INCOMPLETE/);
   const home = join(fx.root, "dev", "instances", "elder");
   assert.deepEqual([existsSync(home), runtimeOf(home).launched, runtimeOf(home).endpoint], [true, true, endpointOf("elder", 1)], "retained, with the endpoint the provider answered");
+  // The home's rollback marker says a launch was sent, where its cleanup descriptor says
+  // `launched: false`, as it does for every provider home whatever the provider answered.
+  const marker = JSON.parse(readFileSync(join(home, ".oats-rollback-incomplete.json"), "utf8"));
+  assert.deepEqual([marker.spawn, marker.cleanup.launched], [{ idempotencyKey: null, launchDispatched: true }, false]);
   // The provider answers again: a retire, without --force, stops the session it recorded and removes the home.
   fx.control({});
   fx.clearCalls();
