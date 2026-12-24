@@ -350,7 +350,10 @@ async def test_preferred_live_certificate_sender_preserves_authority_and_deliver
     ) as cached:
         monkeypatch.setattr(env.app.state, "awid_registry_client", cached)
         team_name, team_domain = TEAM.split(":", 1)
+        # An earlier test can have left entries that go stale during the outage.
+        await cached.invalidate_team_certificate_cache(team_domain, team_name)
         assert await cached.get_team(team_domain, team_name) is not None
+        assert await cached.get_team_public_key(team_domain, team_name) is not None
         await cached.get_team_revocations(team_domain, team_name)
         binding_cache = identity_binding_cache(env.app.state)
         binding_cache.clear()  # Expire positive proof from connect.
@@ -562,7 +565,10 @@ async def test_preferred_live_binding_timeout_backoff_and_recovery(
     ) as cached:
         monkeypatch.setattr(env.app.state, "awid_registry_client", cached)
         team_name, team_domain = TEAM.split(":", 1)
+        # An earlier test can have left entries that go stale during the outage.
+        await cached.invalidate_team_certificate_cache(team_domain, team_name)
         await cached.get_team(team_domain, team_name)
+        await cached.get_team_public_key(team_domain, team_name)
         await cached.get_team_revocations(team_domain, team_name)
         identity_binding_cache(env.app.state).clear()
         before = key_reads()
