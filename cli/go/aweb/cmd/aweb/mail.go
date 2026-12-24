@@ -25,6 +25,7 @@ func newMailCommand() *cobra.Command {
 	mail.AddCommand(newMailReplyCmd())
 	mail.AddCommand(newMailDraftCmd())
 	mail.AddCommand(newMailSendCmd())
+	mail.AddCommand(newMailStateCmd())
 	mail.AddCommand(newMailSyncCmd())
 	mail.AddCommand(newMailInboxCmd())
 	mail.AddCommand(newMailThreadsCmd())
@@ -92,7 +93,7 @@ func newMailShowCmd() *cobra.Command {
 					}
 					return json.NewEncoder(cmd.OutOrStdout()).Encode(export)
 				}
-				return printOutput(cmd, resp, formatMailExactMessage)
+				return printOutput(cmd, resp, func(v any) string { return formatMailShowResponse(v.(*awid.InboxResponse), "", mailSelectionOf(cmd)) })
 			}
 			resp, state, notice, err := showConversation(ctx, c, conversationID, limit, newest)
 			if err != nil {
@@ -106,12 +107,17 @@ func newMailShowCmd() *cobra.Command {
 			if flag := cmd.Flag("json"); flag != nil && flag.Value.String() == "true" && notice != "" {
 				fmt.Fprintln(cmd.ErrOrStderr(), strings.TrimSpace(notice))
 			}
+			personID := ""
+			if hasAnyThreadLine(resp.Messages) {
+				personID = c.threadPersonID(ctx)
+			}
+			// A mail is left out of the text only when it counts as a line of
+			// this thread (lineCounts); --json keeps every mail.
+			isLine := threadLines(personID, state.partyPair(), c.identity())
 			return printOutput(cmd, mailThreadAnswer{resp, state}, func(any) string {
 				visible := *resp
-				if len(state.parentLines) != 0 {
-					visible.Messages = visibleParentMail(resp.Messages, state.parentLines)
-				}
-				return formatMailShowResponse(&visible, notice) + formatThreadState(state)
+				visible.Messages = filterVisibleMessages(resp.Messages, isLine)
+				return formatMailShowResponse(&visible, notice, mailSelectionOf(cmd)) + formatThreadState(state)
 			})
 		},
 	}
@@ -307,7 +313,7 @@ func buildMessagingClient(ctx context.Context, cmd *cobra.Command, use keyUse, b
 		return messaging{}, err
 	}
 	configureE2EEForRead(c, home, keyring, keys)
-	m := messaging{Client: c, Keys: keys, Service: service, Home: home, parentStatus: &parentStatus{}}
+	m := messaging{Client: c, Keys: keys, Service: service, Home: home, personCache: &personIDCache{}, parentStatus: &parentStatus{}}
 	m.maybeRenewEncryptionKey(ctx, cmd.ErrOrStderr())
 	return m, nil
 }
@@ -319,11 +325,12 @@ func buildMessagingClient(ctx context.Context, cmd *cobra.Command, use keyUse, b
 // client's member standing source, which signs through that session.
 type messaging struct {
 	*aweb.Client
-	Keys     *standinghome.EncryptionKey
-	Service  standinghome.Service
-	Home     standinghome.Home
-	person   *humanSigningSession
-	standing *teamStandingSource
+	Keys        *standinghome.EncryptionKey
+	Service     standinghome.Service
+	Home        standinghome.Home
+	person      *humanSigningSession
+	standing    *teamStandingSource
+	personCache *personIDCache
 	// parentStatus is the status evidence of this command's parent checks.
 	parentStatus *parentStatus
 }

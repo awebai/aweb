@@ -43,6 +43,9 @@ type realStack struct {
 	PeerServerURL     string `json:"peer_server_url"`
 	DNSPort           int    `json:"dns_port"`
 	RegistryCAFile    string `json:"registry_ca_file"`
+	// RevocationWindowSeconds is the longest a revocation may take to reach
+	// the server through its cached revocation list.
+	RevocationWindowSeconds int `json:"revocation_window_seconds"`
 	// Database is the PostgreSQL database the stack created, and drops when
 	// it stops.
 	Database string `json:"database"`
@@ -352,9 +355,10 @@ type stackRun struct {
 }
 
 // A fixture can open four two-connection pools (registry, team registry,
-// server and peer server) and at most one administrative connection. Three
-// live stacks per test process budget at most 27 connections, or 81 for
-// three processes on a 100-connection host. Most stacks have two pools.
+// server and peer server) plus one reserved teardown connection. Startup
+// uses at most two administrative connections, before the pools open.
+// Three live stacks per test process budget at most 27 connections.
+// Most stacks have two pools.
 // Count both leased and private stacks, and reclaim idle stacks first.
 const maxLiveStackRuns = 3
 

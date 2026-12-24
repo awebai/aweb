@@ -25,13 +25,29 @@ from aweb.service_errors import ValidationError
 class ParticipantRetiredError(ValidationError):
     status_code = 410
 
-    def __init__(self, alias: str, team: str):
+    def __init__(self, alias: str, team: str, *, renamed: bool = False):
+        # ``renamed``: the name now belongs to a different member, so a new
+        # mail to it would not reach the participant that left.
         super().__init__(
             {
                 "code": "participant_retired",
-                "message": f"{alias} has moved; start a new mail to {alias} in {team}",
+                "message": (
+                    f"The participant you wrote to has left this team; {alias} "
+                    f"now names a different member in {team}"
+                    if renamed
+                    else f"{alias} has moved; start a new mail to {alias} in {team}"
+                ),
             }
         )
+
+
+# Whether a retired row's name now belongs to a live member of its team. Read
+# with the row, so a refusal costs no statement of its own; live rows skip it.
+_NAME_REUSED_SQL = """CASE WHEN deleted_at IS NOT NULL THEN EXISTS (
+                      SELECT 1 FROM {{tables.agents}} holder
+                      WHERE holder.team_id = {{tables.agents}}.team_id
+                        AND holder.alias = {{tables.agents}}.alias
+                        AND holder.deleted_at IS NULL) ELSE false END AS name_reused"""
 
 
 async def _require_live_mail_participant(
@@ -39,7 +55,9 @@ async def _require_live_mail_participant(
 ) -> None:
     did = participant["did"]
     rows = await db.get_manager("aweb").fetch_all(
-        f"""SELECT agent_id, agent_type, human_verified_key, did_key, alias, team_id, deleted_at FROM {{{{tables.agents}}}}
+        f"""SELECT agent_id, agent_type, human_verified_key, did_key, alias, team_id,
+                  deleted_at, {_NAME_REUSED_SQL}
+           FROM {{{{tables.agents}}}}
            WHERE COALESCE(CASE WHEN {verified_key_sql()} THEN NULLIF(did_aw,'') END, did_key)=$1
            ORDER BY team_id, agent_id""",
         did,
@@ -64,7 +82,8 @@ async def require_live_mail_participants(
     if not dids:
         return
     rows = await db.get_manager("aweb").fetch_all(
-        f"""SELECT agent_id, agent_type, human_verified_key, did_key, alias, team_id, deleted_at,
+        f"""SELECT agent_id, agent_type, human_verified_key, did_key, alias, team_id,
+                  deleted_at, {_NAME_REUSED_SQL},
                   COALESCE(CASE WHEN {verified_key_sql()} THEN NULLIF(did_aw,'') END, did_key) AS live_did
            FROM {{{{tables.agents}}}}
            WHERE COALESCE(CASE WHEN {verified_key_sql()} THEN NULLIF(did_aw,'') END, did_key) = ANY($1::text[])
@@ -105,10 +124,20 @@ def _require_live_rows(
                 ),
                 humans[0],
             )
-            raise ParticipantRetiredError(str(human["alias"]), str(human["team_id"]))
+            raise ParticipantRetiredError(
+                str(human["alias"]), str(human["team_id"]), renamed=human["name_reused"]
+            )
         alias = str(participant.get("alias") or did)
         team = str(conversation.get("team_id") or "the original team")
-        raise ParticipantRetiredError(alias, team)
+        # The participant's retired row in the conversation's team says
+        # whether its name has a new holder there.
+        renamed = any(
+            row["name_reused"]
+            for row in rows
+            if not conversation.get("team_id")
+            or row["team_id"] == conversation["team_id"]
+        )
+        raise ParticipantRetiredError(alias, team, renamed=renamed)
 
 
 @dataclass(frozen=True)

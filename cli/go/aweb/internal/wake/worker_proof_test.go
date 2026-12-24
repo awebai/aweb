@@ -50,9 +50,15 @@ func TestWorkerStartRefusesAFrameworkThatFailsItsProof(t *testing.T) {
 			}
 			child := NewChannelCoreRunner(store).StartChild(context.Background(), Registration{Home: filepath.Join(root, "terminal")}, channelCoreChildConfig{Framework: framework})
 			defer child.Stop()
+			// A refused interpreter names its own repair (aweb-aeih); any
+			// other step, reinstalling from the matching release.
+			repair := "reinstall"
+			if tc.step == frameworkbundle.StepInterpreter {
+				repair = RepairInterpreter
+			}
 			waitForStatus(t, child, func(st ChannelCoreStatus) bool {
 				return strings.Contains(st.LastError, CodeServicePath) && strings.Contains(st.LastError, PhaseWorkerStart) &&
-					strings.Contains(st.LastError, "at step "+tc.step) && strings.Contains(st.LastError, "reinstall")
+					strings.Contains(st.LastError, "at step "+tc.step) && strings.Contains(st.LastError, repair)
 			})
 			if st := child.Status(); st.Running {
 				t.Fatalf("a worker runs after a failed proof: %#v", st)
@@ -154,5 +160,47 @@ func appendTo(t *testing.T, path, content string) {
 	defer file.Close()
 	if _, err := file.WriteString(content); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// The pinned interpreter is resolved again at each worker start, so a worker
+// started after its owner retargets the link, as a Homebrew upgrade of Node
+// does, runs the new Node and not a path the broker remembered (aweb-aeih).
+func TestAWorkerStartedAfterARetargetRunsTheNewNode(t *testing.T) {
+	root := t.TempDir()
+	runs := filepath.Join(root, "runs")
+	framework := writeFakeNode(t, "#!/bin/sh\nexit 1\n")
+	dir := frameworktest.Dir(t)
+	old, upgraded, bin := filepath.Join(dir, "old"), filepath.Join(dir, "upgraded"), filepath.Join(dir, "bin")
+	for _, d := range []string{old, upgraded, bin} {
+		if err := os.Mkdir(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	link := filepath.Join(bin, "node")
+	// The old Node runs once: it moves the link to the new one, as the
+	// upgrade does while the worker runs, and exits.
+	setFakeNode(t, filepath.Join(old, "node"), "#!/bin/sh\nIFS= read -r init || exit 1\nprintf old >> "+shellQuoteForTest(runs)+"\n"+
+		"ln -sfn "+shellQuoteForTest(filepath.Join(upgraded, "node"))+" "+shellQuoteForTest(link)+"\nexit 42\n")
+	setFakeNode(t, filepath.Join(upgraded, "node"), "#!/bin/sh\nIFS= read -r init || exit 1\nprintf ' new' >> "+shellQuoteForTest(runs)+"\n"+
+		"printf '{\"type\":\"status\",\"ready\":true}\\n'\nwhile IFS= read -r line; do :; done\n")
+	if err := os.Symlink(filepath.Join(old, "node"), link); err != nil {
+		t.Fatal(err)
+	}
+	framework.Node = link
+	store, err := NewStore(filepath.Join(root, "state"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	child := NewChannelCoreRunner(store).StartChild(context.Background(), Registration{Home: filepath.Join(root, "terminal")}, channelCoreChildConfig{
+		Framework: framework, RestartBackoffMin: 10 * time.Millisecond, RestartBackoffMax: 10 * time.Millisecond,
+	})
+	defer child.Stop()
+	waitForStatus(t, child, func(st ChannelCoreStatus) bool { return st.Running && st.RestartCount == 1 && st.LastError == "" })
+	if got, _ := os.ReadFile(runs); string(got) != "old new" {
+		t.Fatalf("runs %q, want the old Node once and then the new one", got)
+	}
+	if st := child.Status(); st.NodePath != filepath.Join(upgraded, "node") {
+		t.Fatalf("the worker runs %s, want the new Node %s", st.NodePath, filepath.Join(upgraded, "node"))
 	}
 }

@@ -147,8 +147,11 @@ the external call is sent. `op_kind` is `broker` or `run_job`.
   test that a request whose concrete path holds a credential-shaped segment
   emits only its configured template. A runner job names `runner_id`, `job_id` and
   `job_digest` instead, and the two sets exclude each other.
-- `refused` requires `refusal_code`, from the catalog's 33 codes; no other
-  action carries one.
+- `refused` requires `refusal_code`, from the catalog's 36 codes; no other
+  action carries one. `run_expired`, `run_withdrawn` and `member_removed` close
+  an admitted run that no runner has claimed; they were added to v1 in place
+  under decision 93's pre-deployment exception
+  ([its conditions](hook-terminal-delivery.md#deliberate-catalog-re-freeze-and-implementation-evidence)).
 - `completed` requires `disposition` (`returned`, `withheld` or
   `stored_as_secret`) and `undeclared_credential`. A returned result carries
   `returned_hmac`, a withheld one never does, and a stored one names
@@ -707,6 +710,47 @@ shortcut. No envelope actor mode or field is added.
 Narrowing actions remain ungated on audit target/delivery availability. The
 proof convention changes no containment authorization or audit gate.
 The conformance vector is [passkey evidence v1](vectors/passkey-evidence-v1.json).
+
+### The person who answers for a member actor
+
+A `post-secret-use-hook` or `post-governance-hook` event may carry
+`answering_person`: who answers for the acting identity when the event is
+made. A producer writes it only when `actor.authority_mode` is `team_cert`,
+and a consumer that sees it on any other actor ignores it. It is a string,
+and exactly one of:
+
+| Value | Meaning |
+| --- | --- |
+| a canonical `did:aw` | The person who answers for the acting identity. For a human member it is the member's own `did:aw`. |
+| `no_person` | The registry answers that no person stands behind this identity. |
+| `not_known` | Neither source below names a person, as for an ephemeral local agent that presented no ID chain. |
+| `could_not_check` | The registry could not be read when the event was made. |
+
+The three words are distinct on purpose: "no person", "not known" and "could
+not check" are never one blank. No other value validates: not a `did:key`,
+not a `member:` reference, not an empty string.
+
+The producer takes the value from a verified source, and never from an
+unverified value of the caller. The sources are:
+
+- its reading of the registry for the request's signer;
+- an ID chain presented with the request and verified with the request's
+  authenticated key as the leaf ([ID certificates](id-certificates.md)). A
+  presented chain that does not verify refuses the request, so it never
+  gives a value.
+
+The catalog checks the shape of a `did:aw` and cannot tell that it names a
+human: the producer writes a `did:aw` only for an identity its source says is
+a person.
+
+The field is optional, so an event made before it stays valid, and a consumer
+reads an event without it as one that says nothing about the person; it is
+not `not_known`. When present it is signed with the rest of the payload. The
+envelope and its `actor` do not change. No other hook carries the field.
+
+The field was added to v1 in place under decision 93's pre-deployment
+exception (aweb-aeka;
+[its conditions](hook-terminal-delivery.md#deliberate-catalog-re-freeze-and-implementation-evidence)).
 
 ### `post-manifest-command-hook`
 

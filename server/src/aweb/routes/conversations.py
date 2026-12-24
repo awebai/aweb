@@ -1,5 +1,10 @@
 from __future__ import annotations
-from aweb.messaging.conversation_index import CONVERSATION_PAGE_SQL
+from aweb.messaging.conversation_index import (
+    CONVERSATION_BY_ID_SQL,
+    CONVERSATION_PAGE_SQL,
+)
+from aweb.messaging.thread_evidence import thread_state_evidence
+from aweb.messaging.thread_lines import thread_line_rows
 from aweb.messaging.thread_notices import UNREAD_MAIL_SQL
 
 import json
@@ -16,6 +21,7 @@ from aweb.identity_auth_deps import participant_dids
 from aweb.deps import get_db
 from aweb.identity_auth_deps import MessagingAuth, get_messaging_auth
 from aweb.identity_metadata import native_participant_reference
+from aweb.routes.messages import InboxMessage, _inbox_response_from_rows
 
 router = APIRouter(prefix="/v1/conversations", tags=["aweb-conversations"])
 
@@ -42,11 +48,19 @@ class ConversationItem(BaseModel):
     last_message_from: str
     last_message_preview: str
     unread_count: int
+    # The stored mails that hold a mail thread's state, in its order, for
+    # the reader to verify and fold. None: read the thread instead.
+    state_evidence: list[InboxMessage] | None = None
+    # The newest quiet line of each key whose newest line holds, in the
+    # thread's order, for the reader to verify and fold. None: not asked.
+    thread_lines: list[InboxMessage] | None = None
 
 
 class ConversationsResponse(BaseModel):
     conversations: list[ConversationItem]
     next_cursor: str | None
+    # Quiet thread lines are already out of unread_count and the last line.
+    quiet_lines_excluded: bool = True
 
 
 def _conversation_label(alias: str | None, did: str | None) -> str:
@@ -236,6 +250,8 @@ async def list_conversations(
     return await list_conversations_for_auth(
         db,
         auth,
+        request=request,
+        state_evidence=True,
         cursor=cursor,
         limit=limit,
         conversation_type=conversation_type,
@@ -248,6 +264,8 @@ async def list_conversations_for_auth(
     db,
     auth: MessagingAuth,
     *,
+    request: Request | None = None,
+    state_evidence: bool = False,
     cursor: str | None = None,
     limit: int = 50,
     conversation_type: str | None = None,
@@ -290,6 +308,78 @@ async def list_conversations_for_auth(
         limit,
         requested_type,
     )
+    result = await _conversation_items(db, request, rows, state_evidence)
+
+    next_cursor = None
+    if rows and rows[-1]["has_more"]:
+        last = rows[-1]
+        next_cursor = encode_cursor(
+            {
+                "kind": "conversation_index",
+                "scope": cursor_scope,
+                "last_message_at": last["created_at"].isoformat(),
+                "key": last["cursor_key"],
+            }
+        )
+    return ConversationsResponse(conversations=result, next_cursor=next_cursor)
+
+
+CONVERSATION_NOT_FOUND = {"code": "conversation_not_found"}
+
+
+@router.get("/{conversation_id}", response_model=ConversationItem)
+async def get_conversation(
+    conversation_id: str,
+    request: Request,
+    db=Depends(get_db),
+    auth: MessagingAuth = Depends(get_messaging_auth),
+) -> ConversationItem:
+    return await get_conversation_for_auth(
+        db, auth, conversation_id, request=request, state_evidence=True
+    )
+
+
+async def get_conversation_for_auth(
+    db,
+    auth: MessagingAuth,
+    conversation_id: str,
+    *,
+    request: Request | None = None,
+    state_evidence: bool = False,
+) -> ConversationItem:
+    """One caller's item by its conversation, chat session or legacy message ID.
+
+    The list's item, by key. An unknown ID, one the caller is no participant
+    of, and one a grant may not read all get the same 404: none says which.
+    """
+    actor_dids = participant_dids(auth)
+    if not actor_dids:
+        raise HTTPException(
+            status_code=401, detail="Authenticated identity is missing a routing DID"
+        )
+    try:
+        key = UUID(conversation_id)
+    except ValueError as exc:
+        raise HTTPException(status_code=404, detail=CONVERSATION_NOT_FOUND) from exc
+    rows = await db.get_manager("aweb").fetch_all(
+        CONVERSATION_BY_ID_SQL, actor_dids, key
+    )
+    row = rows[0] if len(rows) == 1 else None
+    if row is not None and auth.grant is not None:
+        scopes = {scope.strip() for scope in auth.grant.scopes}
+        if ("chat.read" if row["kind"] == "chat" else "mail.read") not in scopes:
+            row = None
+    if row is None:
+        raise HTTPException(status_code=404, detail=CONVERSATION_NOT_FOUND)
+    (item,) = await _conversation_items(db, request, [row], state_evidence)
+    return item
+
+
+async def _conversation_items(
+    db, request: Request | None, rows, state_evidence: bool
+) -> list[ConversationItem]:
+    """The items of page rows; the list and the read by id share them."""
+    aweb_db = db.get_manager("aweb")
     mail_ids = [row["row_id"] for row in rows if row["kind"] == "mail"]
     mail_participants: dict[UUID, list[Mapping[str, Any]]] = {}
     if mail_ids:
@@ -307,9 +397,33 @@ async def list_conversations_for_auth(
                 participant
             )
 
+    # Only a reader that verifies signatures asks for the evidence.
+    evidence_rows = await thread_state_evidence(
+        aweb_db, [row for row in rows if state_evidence and row["kind"] == "mail"]
+    )
+    line_rows = await thread_line_rows(
+        aweb_db, [row for row in rows if state_evidence and row["kind"] == "mail"]
+    )
+    evidence_mails = {
+        mail.message_id: mail
+        for mail in (
+            await _inbox_response_from_rows(
+                request,
+                db,
+                [
+                    mail
+                    for mails in (*evidence_rows.values(), *line_rows.values())
+                    for mail in mails or []
+                ],
+            )
+        ).messages
+    }
+
     result = []
     for row in rows:
         kind = row["kind"]
+        evidence = evidence_rows.get(row["row_id"]) if kind == "mail" else None
+        lines = line_rows.get(row["row_id"]) if kind == "mail" else None
         if kind == "chat":
             details = row["participant_details"]
             if isinstance(details, str):
@@ -364,18 +478,12 @@ async def list_conversations_for_auth(
                 ),
                 last_message_preview=row["preview"] or "",
                 unread_count=row["unread_count"],
+                state_evidence=None
+                if evidence is None
+                else [evidence_mails[str(mail["message_id"])] for mail in evidence],
+                thread_lines=None
+                if lines is None
+                else [evidence_mails[str(mail["message_id"])] for mail in lines],
             )
         )
-
-    next_cursor = None
-    if rows and rows[-1]["has_more"]:
-        last = rows[-1]
-        next_cursor = encode_cursor(
-            {
-                "kind": "conversation_index",
-                "scope": cursor_scope,
-                "last_message_at": last["created_at"].isoformat(),
-                "key": last["cursor_key"],
-            }
-        )
-    return ConversationsResponse(conversations=result, next_cursor=next_cursor)
+    return result
