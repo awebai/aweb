@@ -1699,6 +1699,22 @@ Before struct decoding the private reader requires the writer's exact root
 member set, rejecting folded aliases, duplicate, missing and unknown members.
 Rejected bytes stay kept; released controller and generic decoders are unchanged.
 
+The record and the request in it keep the members the client of release 0.1.8
+knows. An older client refuses a member it does not know, and an agent keeps
+the client it started with. What such a client does not know is in files of
+its own beside the record, which it skips because they are not `.json`:
+
+- `admissions/hosted/<binding_id>.request`, for a seat a machine made on its
+  owner's act: the body as sent, which is the record's request with
+  `machine_statement` and `machine_signature`. It is written before the
+  record, and it is what every POST sends.
+- `admissions/hosted/<binding_id>.refused`, one code and a newline: the
+  service's refusal, as below.
+
+A record that a build between 0.1.8 and 0.1.9 wrote with these in it is still
+read. The next accept, or the next step that checks the seat's admission,
+rewrites it.
+
 Each invocation makes at most one accept POST, with no transparent retry or
 fallback. Explicit invocation with the same F sends the retained original
 bytes to select/read the same service slot. It never rebuilds or mints. Once
@@ -1734,11 +1750,13 @@ route still joins T's original record.
 
 A service's refusal that names no admission, only a code (as `name_taken`
 or `invitation_expired`), answered to the first send of the original bytes,
-is kept in the record as its end: `state: "refused"` with `refusal_code`, a
-member the record holds only then, with no admission ID, matching
-`^[a-z][a-z_]{0,63}$`. It never changes afterwards, and a later run answers
-the same refusal without sending. `evidence_unavailable` is not an end and is
-not kept.
+is kept beside the record as its end, in `<binding_id>.refused`. It matches
+`^[a-z][a-z_]{0,63}$`. The record itself stays `prepared` with no admission
+ID, and the two together read as refused. The code never changes afterwards,
+and a later run answers the same refusal without sending. An older client does
+not see the code and may send the request again; an admission ID it then keeps
+in the record stands, and the code no longer counts. `evidence_unavailable` is
+not an end and is not kept.
 
 The same command with `--outcome` sends nothing. It reads the original accept
 input F and the seat's record of it, and answers the standard stamp with

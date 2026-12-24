@@ -33,7 +33,7 @@ func sameHostedAcceptOriginal(a, b *hostedAcceptRecord) bool {
 		m.RefusalCode = ""
 	}
 	pa, pb := a.private(), b.private()
-	return ma == mb && bytes.Equal(pa.Request, pb.Request) && pa.RequestSHA256 == pb.RequestSHA256 && pa.TokenSHA256 == pb.TokenSHA256 && pa.PreparationRequestSHA256 == pb.PreparationRequestSHA256 && pa.PreparationResponseSHA256 == pb.PreparationResponseSHA256
+	return ma == mb && bytes.Equal(pa.Request, pb.Request) && bytes.Equal(pa.Stated, pb.Stated) && pa.RequestSHA256 == pb.RequestSHA256 && pa.TokenSHA256 == pb.TokenSHA256 && pa.PreparationRequestSHA256 == pb.PreparationRequestSHA256 && pa.PreparationResponseSHA256 == pb.PreparationResponseSHA256
 }
 
 // The only state update owner. The original request/selection never changes;
@@ -182,7 +182,7 @@ func (r *hostedAcceptRecord) issuedLeaf() (string, error) {
 }
 
 func readHostedActivation(b seatBinding, seat seatBindingSeat, a seatBindingAdmission, receipt guardedAdmitOutput) error {
-	original, err := readHostedAcceptRecord(b.SeatHome, b.BindingID)
+	original, err := settledHostedAcceptRecord(standinghome.Home{Root: b.SeatHome}, b.BindingID)
 	if err != nil {
 		return err
 	}

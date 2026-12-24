@@ -243,7 +243,7 @@ If it says the DNS record is not there yet, wait some minutes and run it
 again. When it is ready, it tells you where the keys of your teams are.
 **Make a copy of that directory and keep it private**, and copy
 `aweb-org.yaml` too, as [Your own domain](own-domain-install.md#3-make-your-organization)
-says. Then follow that guide's steps 4 and 5.
+says. Every computer that opens that directory needs aweb 0.1.9 or later. Then follow that guide's steps 4 and 5.
 
 ### Invite someone
 
