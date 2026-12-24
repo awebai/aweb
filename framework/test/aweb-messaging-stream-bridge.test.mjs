@@ -412,11 +412,12 @@ async function bridge(t, { turns, awakenings = [], prompt = "", files = [], type
   if (killWhen) await killedBridge({ argv, env, dir, home, stdout, stderr, killWhen });
   else {
     const run = watched({ dir, messages: awakenings.length + later.length, timerWhen: timerWhen && { ms: timerWhen.ms, when: () => timerWhen.when({ dir, shown }) } });
-    let tooLong = false;
-    const longest = setTimeout(() => { tooLong = true; stopNow(); run.killAll(); }, LONGEST_MS);
+    // A bridge that hangs may not end when all that it started did: the test ends without it.
+    let tooLong = false, longest = null;
+    const hung = new Promise((resolve) => { longest = setTimeout(() => { tooLong = true; stopNow(); run.killAll(); setTimeout(resolve, 1000); }, LONGEST_MS); });
     let rests = 0;
     const look = stopAtRest ? setInterval(() => { rests = run.atRest() ? rests + 1 : 0; if (rests === 2) stopNow(); }, 10) : null;
-    status = await runBridge({ argv, env, cwd: home, io: { stdin, stdout, stderr }, signals, spawnChild: run.spawnChild, setTimer: run.setTimer, clearTimer: run.clearTimer, receivedWaitMs, ackRetryMs, echoWaitMs, askRetryMs, workingEveryMs, clientTimeoutMs });
+    status = await Promise.race([hung, runBridge({ argv, env, cwd: home, io: { stdin, stdout, stderr }, signals, spawnChild: run.spawnChild, setTimer: run.setTimer, clearTimer: run.clearTimer, receivedWaitMs, ackRetryMs, echoWaitMs, askRetryMs, workingEveryMs, clientTimeoutMs })]);
     clearTimeout(longest);
     clearInterval(look);
     assert.ok(!tooLong, `the run did not end by itself in ${LONGEST_MS} ms:\n${shown}`);
@@ -435,7 +436,7 @@ const LONGEST_MS = 60_000;
 function watched({ dir, messages, timerWhen }) {
   const children = new Set(), runs = new Set(), timers = new Set();
   const lines = (chunk) => chunk.toString().split("\n").length - 1;
-  let given = 0, read = 0, came = 0, fired = false;
+  let given = 0, read = 0, came = 0, fired = false, over = false;
   const spawnChild = (path, args, options) => {
     const child = spawn(path, args, options);
     children.add(child); child.once("close", () => children.delete(child));
@@ -449,9 +450,9 @@ function watched({ dir, messages, timerWhen }) {
   };
   // With `timerWhen`, the timers of that length fire at an event, one time, and later ones not at all.
   const setTimer = (run, ms) => {
-    const fire = () => { clearTimer(timer); run(); };
+    const fire = () => { clearTimer(timer); if (!over) run(); };
     const timer = ms !== timerWhen?.ms ? setTimeout(fire, ms) : fired ? setTimeout(fire, LONGEST_MS)
-      : setInterval(() => { if (timerWhen.when()) { fired = true; fire(); } }, 10);
+      : setInterval(() => { if (over || timerWhen.when()) { fired = true; fire(); } }, 10);
     if (ms < 5000) timers.add(timer);
     return timer;
   };
@@ -460,7 +461,7 @@ function watched({ dir, messages, timerWhen }) {
     if (came < messages || runs.size || timers.size) return false;
     try { const claude = JSON.parse(readFileSync(join(dir, "claude-rests"), "utf8")); return claude !== null && claude.read === given && claude.wrote === read; } catch { return false; }
   };
-  const killAll = () => { for (const child of children) child.kill("SIGKILL"); };
+  const killAll = () => { over = true; for (const child of children) child.kill("SIGKILL"); };
   return { spawnChild, setTimer, clearTimer, atRest, killAll };
 }
 
@@ -471,7 +472,7 @@ async function killedBridge({ argv, env, dir, home, stdout, stderr, killWhen }) 
   child.stdin.on("error", () => {});
   child.stdout.pipe(stdout); child.stderr.pipe(stderr);
   const closed = new Promise((resolve) => child.once("exit", resolve));
-  const until = Date.now() + 20_000;
+  const until = Date.now() + LONGEST_MS;
   while (!killWhen({ dir, home }) && child.exitCode === null && Date.now() < until) await new Promise((resolve) => setTimeout(resolve, 10));
   const met = killWhen({ dir, home }) && child.exitCode === null;
   child.kill("SIGKILL");
@@ -933,7 +934,7 @@ test("a reply of a seat that cannot choose a message ID is kept under the mail's
 // under one message ID in every try, and the agent's own send too.
 
 test("a reply whose outcome cannot be told is sent again under the same message ID, and the service keeps one mail", async (t) => {
-  // A second scripted turn that no message starts keeps Claude running after the first: the bridge stops by time.
+  // A second scripted turn that no message starts keeps Claude running after the first: the run stops at rest.
   const r = await bridge(t, { awakenings: [mail()], turns: [[START, text(0, "Yes.")], []], files: ["unknown-after-store-once"], ackRetryMs: [50], stopAtRest: true });
   const runs = replyRuns(r);
   assert.equal(runs.length, 2, r.shown);
@@ -974,7 +975,7 @@ test("a reply whose outcome stays unknown is tried at each retry step, then kept
 });
 
 test("a bridge that stops while a reply waits for its next try keeps the reply in the home, and ends", async (t) => {
-  // A second scripted turn that no message starts keeps Claude running after the first: the bridge stops by time.
+  // A second scripted turn that no message starts keeps Claude running after the first: the run stops at rest.
   const r = await bridge(t, { awakenings: [mail()], turns: [[START, text(0, "Yes.")], []], files: ["unknown-always"], ackRetryMs: [60_000], stopAtRest: true });
   // The bridge ended: its run returned, long before the next try was due.
   assert.equal(replyRuns(r).length, 1, r.shown);
