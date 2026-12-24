@@ -5433,8 +5433,7 @@ if (cmd === "spawn") { const task = spawnTaskAsFlag(args); if (task.problem) cmd
 // new spelling, and says so once on stderr, never in a --json answer: before it runs or is sent to a host.
 { const deprecated = sameWorkDeprecation(rawArgs); if (deprecated) process.stderr.write(`${clientCommand()}: ${deprecated}\n`); }
 // Session resume and continue are local only (#1559, D1): a server manages its own instances.
-if (cmd === "session" && args[1] === "start" && flag("server") !== undefined && args.includes("--resume")) cmdFail("E_BAD_ARGS", RESUME_LOCAL_ONLY);
-if (cmd === "session" && args[1] === "start" && flag("server") !== undefined && args.includes("--continue")) cmdFail("E_BAD_ARGS", "--continue is local only: run it on the deployment host");
+if (cmd === "session" && args[1] === "start" && flag("server") !== undefined && (args.includes("--resume") || args.includes("--continue"))) cmdFail("E_BAD_ARGS", RESUME_LOCAL_ONLY);
 // `session` names its agent by --home, and aweb's wake service runs it from its own directory: its
 // organisation is the home's, never the working directory's (requireOrganisationsHome).
 let sessionHome;

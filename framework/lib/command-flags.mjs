@@ -83,7 +83,7 @@ const SESSION_ADDRESS = Object.freeze(["--home", "--instance", "--server"]);
 export const NATIVE_RECORD_REFUSED = "--native-record outcome inspection is gone (the captured/portable path was removed in 0.26)";
 const NATIVE_RECORD_GONE = Object.freeze({ "--native-record": NATIVE_RECORD_REFUSED });
 /** A resume is this machine's (#1559, D1): a server resumes its own instances. */
-export const RESUME_LOCAL_ONLY = "session resume and session start --resume act on this machine's instances only; a server runs oats session resume itself";
+export const RESUME_LOCAL_ONLY = "session resume, and session start with --resume or --continue, act on this machine's instances only; a server runs oats session resume itself";
 const UPDATE_TAKES_NO_PACKAGE = "oats update takes no package: pin package versions in oats-workspace.yaml (`oats package add <id> <version>`), then `oats sync`; bare `oats update [--check] [--yes]` updates the kernel";
 const SPAWN_REMOVED_SOUL = (flag) => `${flag} created a local soul under local-agents/, which the workspace model removed — author souls/<name>/soul.yaml + AGENTS.md in a member repository, then \`oats sync\``;
 /** `oats teams` and `oats soul launch` answer a flag they do not take with E_USAGE in their own words
