@@ -178,7 +178,7 @@ func (p *Profile) ConnectOrganisation(ctx context.Context, o Organisation, direc
 			}
 		}
 		for _, certificate := range certificates {
-			if err := personlocal.InstallMembership(p.ID(), p.state.IssuerDomain, p.Key(), p.state.Registry, o.Registry, certificate.Team, p.state.Chain, certificate, certificate.Team == active); err != nil {
+			if err := personlocal.InstallMembership(p.ID(), p.Domain(), p.Key(), p.state.Registry, o.Registry, certificate.Team, p.state.Chain, certificate, certificate.Team == active); err != nil {
 				return result, err
 			}
 		}

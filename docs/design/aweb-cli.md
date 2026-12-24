@@ -511,6 +511,7 @@ cut.
 | A holder's session actions: `app human` (.11.4) | `aw app human <app> [<action>] [--<param> <value>...]` runs a session action the app's manifest declares under `owner_acts.session_actions`, in a console session a browser passkey login opens for a holding of the action's role: a session handoff started with team-auth v2, requests signed with the handoff's key, one renewal, a confirm sent at most once and completed by reading, a protected field typed at the terminal with no flag, terminal-only output written to `/dev/tty`; an agent certified directly by a human asks for that human with `X-AWID-ID-Chain` (`cli/go/cmd/aw/app_human.go`:1–349; `app_human_confirm.go`, `app_human_output.go`, `app_human_terminal.go`, copied unchanged; `cli/go/cmd/aw/app_holder.go`:143–167, 216–242) | the same actions, session, completion, protections and refusal codes. Differences: the selected standing home asks for itself or for the human who certified it directly, from its own pinned manifest; a person asks for themself with `--human` and `--human-domain`, or as the one signed in on this machine, from the manifest of the person's team's installation, as for `app credential register`, or, for a team with no installation record, naming with `--app-home HOME` the standing home that installed the app (section 3.1); aweb's own flags (`--identity-home`, `--team`, `--json`, `--human`, `--human-domain`, `--app-home`) are read wherever they are given and every other flag is the action's parameter | proposed (aweb-adyx.11.4) |
 | Grant home | a directory holding `grant.yaml` and `grant-signing.key` (`cli/go/awconfig/grant_home.go`:51–73) | a grant seat: the same two files in aw's formats under the standing marker, with the seat's registry pin, and nothing else (section 3.1). A seat holding any resident file is refused as mixed. Mail, chat and `events stream` act from a seat as its grant's subject; an encrypted send and every command that needs the resident's own authority refuse it. Mint verifies the resident's binding as team connect does (the pinned registry, the team server record under the team's current key) and writes `aweb_url` and `team_did_key` from that reading; the seat uses it as its binding and never reconfirms it. A permanent run's mint writes the same pin and replays it under the seat lock if interrupted. A changed team key or server record is refused, and the seat is minted again. `who --session --json` presents the locally recorded subject and grant, with `grant_status` `unknown` before local expiry or `expired` after it; it does not read live grant state. Default `who` retains its ID-tree verification | decided (Antares a5514eeb, f6b7f388) |
 | Encryption key setup, rotation, renewal and inspection | `aw id encryption-key setup\|rotate\|show`, and the same setup, re-signing, renewal and publication before an encrypted send and before a networked command, holding the keyring's own lock across the publication (`cli/go/cmd/aw/id_encryption_key.go`:100–330, `cli/go/cmd/aw/encryption_renewal.go`, `cli/go/cmd/aw/mail.go`:675–690) | `aweb id encryption-key setup\|rotate\|show`, with aw's JSON (`status`, `key_id`, `public_key`, `private_key_path`, `state_path`, `assertion_path`, `published`, `publish_skipped`, `warning`), and the same steps before an encrypted send and before a mail or chat command. Each write holds `standing-home.json` exclusively (section 3.1) but never across a publication, which readers would otherwise wait out: the key is prepared under the lock, published without it, and recorded under it again only while the published assertion is still the active one. Publication goes only to the home's pinned registry and its checked service | proposed |
+| A person's sign-in and their ID | `aw auth login` is a browser device login for the host CLI (`cli/go/cmd/aw/auth.go`:47); a hosted account is made with its identity by `aw init --new-account` | `aweb auth login EMAIL` signs an account in by an emailed code and issues no ID: the sign-in is the one in use with no ID (`signed_in`), and the person's ID is issued by their first organisation (`aweb org create NAME`, for the sign-in's own key) or by an organisation that invites them. `aweb team join` of a hosted invitation issues none either and refuses `join_needs_an_id`; it has no `--registry` or `--auth-home`. Reason: the person model (Juan, 24 Dec 2026): an ID is issued by an organisation, with an address in it, so that a person who signs up can take part as any other person; an ID issued by a sign-in had neither an organisation nor an address | implemented ("Hosted sign-in inputs and custody" and "Hosted organisation creation" below) |
 
 The framework's own top-level workflow names are decided on the framework
 side. There is no call-site compatibility bridge to the released `aw`.
@@ -1178,7 +1179,7 @@ is `{removed, tick_removed, warnings}`.
 
 The public command is `aweb org create [--root-domain DOMAIN] NAME`. The name is required at creation. These examples specify the customer interface for the new line. The installed new-line executable is `aweb`; at the cut it becomes `aw`. These are new-line commands. The frozen `cmd/aw` executable retains its released service and commands unchanged. The release pair builds `cli/go/aweb/cmd/aweb`, and qualification exercises that installed binary.
 
-- Hosted. For a person who needs to sign in, `aweb auth login ADDRESS` sends a single-use code. Enter it in the initiating CLI to obtain the scoped login. Preserve attempt binding, expiry and limits on guesses. No dashboard visit is required. A person who already has the required login skips this step. `aweb org create acme` creates the hosted child `acme.aweb.ai` with two teams, `admin` and an ordinary one, `main`, and admits the signed-in person's registered ID to both.
+- Hosted. For a person who needs to sign in, `aweb auth login ADDRESS` sends a single-use code. Enter it in the initiating CLI to obtain the scoped login. Preserve attempt binding, expiry and limits on guesses. No dashboard visit is required. A person who already has the required login skips this step. The sign-in makes an account and issues no ID (person model, Juan 24 Dec 2026: a person's ID is issued by their first organisation). `aweb org create acme` creates the hosted child `acme.aweb.ai` with two teams, `admin` and an ordinary one, `main`, issues the signed-in person their ID under it when they have none, registers their address, and admits their registered ID to both.
 - Own domain. `aweb org prepare --root-domain acme.com` works offline with no organisation name or controlling terminal. It saves domain-scoped setup and prints the exact public DNS TXT owner and value to publish. Its output shows the subsequent create command with a placeholder for the name. Preparation grants no public authority. On aweb-hosted infrastructure use the hosted registry. For self-hosting, `aweb org prepare --root-domain acme.com --registry https://registry.acme.com` includes that registry in the printed DNS record. Create discovers and checks that registry and refuses a conflicting selection.
 - After DNS publication, `aweb org create --root-domain acme.com acme` completes the organisation named acme at exactly acme.com. This also works without a prior prepare when matching DNS and the required protected signer material already exist and the caller supplies their references. The CLI must document those inputs and their exact option names in its help. A previous CLI invocation is never a credential.
 - Default own-domain creation can run on the founder’s behalf without a TTY or approval service. It uses the namespace controller to authorise the founder identity, the founder's own key to prove possession and each team's key to admit the founder to the organisation's two teams, `admin` and an ordinary one, `main`. It reports completion only after verifying the organisation record, the registered identity and active membership of both. The starter definition is `aweb-org.yaml`, where `main` offers the soul that ships with aweb, `aweb-agent`; membership lives in the registry.
@@ -1196,6 +1197,14 @@ Hosted sign-in inputs and custody:
   ORIGIN` explicitly pins the modern identity registry, and `--auth-home DIR`
   selects an existing protected sign-in home or the home to prepare. The default
   is a per-service/address directory under the user's `.config/aw/founder-auth`.
+  The sign-in makes an account and nothing else: it issues no ID, registers
+  no key and asks the service for none (the session answers `person: null`).
+  It answers `status: "signed_in"`, code `signed_in_without_id`, with empty
+  `did_aw`, `did_key` and `domain`, and says that the ID comes with the
+  person's first organisation: `aweb org create NAME`, or the invitation
+  that gives them one. The account is the one in use on this machine, and
+  `aweb auth status`, `select` and `list` show it with no ID. A command that
+  needs a person says the same and signs nothing; `aweb status` works.
   A person who signed up in the browser has an ID whose key the service holds:
   the session answers `person` with `custody: "service"`, and the sign-in binds
   no key of this machine. Their current key is read at their registry, they
@@ -1256,12 +1265,13 @@ Hosted sign-in inputs and custody:
   service answers 403 `scope_missing`. A sign-in asks for both, and tells the
   person before it asks for the code: `This computer may add your agents to
   your teams.` A `team join` sign-in asks for neither.
-- The issuer domain, the namespace under which the hosted service issues
-  people's IDs and creates organisations (`<name>.<issuer domain>`), is the
-  service's, not the client's: a new sign-in takes it from the `issuer_domain`
-  of the service's `POST /api/v1/cli/sign-in/start` answer, keeps it with
+- The issuer domain, the domain under which the hosted service creates
+  organisations (`<name>.<issuer domain>`), is the service's, not the
+  client's. A founder's ID is issued by their first organisation, under that
+  organisation's own domain, never under the issuer domain itself. A new
+  sign-in takes the issuer domain from the `issuer_domain` of the service's `POST /api/v1/cli/sign-in/start` answer, keeps it with
   the sign-in and shows it to the person before asking for the code, so before
-  anything is signed or issued under it. An answer naming none refuses as
+  anything is signed under it. An answer naming none refuses as
   `issuer_domain_unavailable`, one that is not a canonical domain name as
   `issuer_domain_invalid`, and a later answer naming another domain than the
   sign-in's own as `issuer_domain_changed`. The service only chooses the
@@ -1270,10 +1280,15 @@ Hosted sign-in inputs and custody:
   existing ID keeps that ID's own domain.
 - The account session is scoped, expiring, revocable and bound to the local
   subject key. Its identifier is not a bearer credential. Retain the original
-  attempt, subject, CSR and signed response through interrupted calls. Report
-  login complete only after the exact original registered human, head and
-  current key have been checked at the independently selected registry and the
-  live account binding is confirmed. Email access cannot replace a lost key.
+  attempt and subject through interrupted calls. A login of an account whose
+  session names a person is complete only after that person's head and
+  current key have been checked at the independently selected registry: a
+  person whose key is this sign-in's own (`custody: "self"`, the ID their
+  first organisation issued) against the request and response this sign-in
+  retains, a person whose key the service holds against the registry's
+  current key. A new session of an account whose own-key ID is registered
+  names nobody until the client says who its key is with `person/bind`.
+  Email access cannot replace a lost key.
 - Default founder keys use protected noninteractive files. Public identity and
   chain records are installed in the canonical `.awid/humans` directory;
   memberships continue to use that record's `teams.yaml` and certificates.
@@ -1284,13 +1299,15 @@ Hosted sign-in inputs and custody:
   selection retains its own terminal/unlock contract.
 - `aweb auth status` verifies the selected hosted session and current identity,
   or the selected own-domain founder's retained custody and current registration.
+  For an account with no ID it verifies the session and answers `signed_in`.
   `aweb auth logout` revokes a hosted session and retains the person's original
   key and memberships. Either accepts ADDRESS to inspect or revoke a retained sign-in.
   The frozen `aw` device login and its status/logout remain unchanged.
 - `aweb auth list` names the people saved on this machine: every email
-  sign-in kept in the user state's `founder-auth` profiles whose own ID is
-  registered, signed out or not (a sign-out keeps the person), and the
-  selected person, marked in use. It ends with the
+  sign-in kept in the user state's `founder-auth` profiles, signed out or not
+  (a sign-out keeps the person), with its person's ID or, for an account
+  that has none yet, with empty `did_aw` and `domain`, and the selected
+  person, marked in use. It ends with the
   `aweb auth select` command for another one, or with how to sign in when
   there is nobody (exit 0). It reads only, and selects nothing. `--json`
   gives `sign_ins`: each `address`, `name`, `did_aw`, `domain`, `service`,
@@ -1367,26 +1384,18 @@ Hosted sign-in inputs and custody:
   interface (aweb-adyx.11.1.3, d092ec9a/edbfac52): POST
   `/api/v1/cli/sign-in/start` and `/api/v1/cli/sign-in/complete`, plus same-key
   attempt recovery and scoped `/api/v1/cli/sessions/{session_id}` operations
-  for status, revoke, original person prepare/issue, bind and organisation
-  instructions/readback. V2 signatures bind audience, method, exact path and
+  for status, revoke, bind and organisation instructions/readback. V2 signatures bind audience, method, exact path and
   body. Attempt/session selectors are bounded opaque tokens, not bearer
   secrets. The transport carries email-code/account authorisation and public
   artifacts; it imports no operator account database or custody implementation.
   These endpoints are consciously added to the private-boundary inventory;
   the frozen client and its bearer facade are unchanged.
-- Enrollment saves its exact subject-signed CSR before sending it. If that
-  local request was never accepted, a scoped GET answers `404 not_issued`,
-  and its first POST answers `409 invitation_expired`, the client may refresh
-  the SAME invitation's first-presentation deadline once and resend the SAME
-  CSR bytes once. The refresh must keep the invitation, parent, domain, kind,
-  registry and key; it never creates another request or subject. A known
-  accepted/pending original, an uncertain transport answer or another refusal
-  does not enter this recovery. The issuer alone permits deadline refresh
-  only while it has no retained request; already retained originals continue
-  by their existing same-key re-authorisation rule.
-- Hosted enrollment requires independently verified modern authority for
-  aweb.ai. A TXT record explicitly naming the frozen registry refuses; the
-  account session cannot override DNS or a selected registry pin.
+- A founder's ID is registered only under independently verified modern
+  authority for the organisation's domain: the `_awid` record its domain
+  inherits from the issuer domain, and the registry's record of the
+  organisation as that domain's authorized child. A TXT record explicitly
+  naming the frozen registry refuses; the account session cannot override
+  DNS or a selected registry pin.
 
 
 Hosted organisation creation:
@@ -1397,13 +1406,40 @@ Hosted organisation creation:
   against that selection; explicit acting `--identity-home` is refused.
   Own-domain signer options require explicit `--root-domain` and never select
   a hosted fallback. `--timeout` bounds the asynchronous creation wait.
-- The bound original ID signs POST
+- A person who has a registered ID signs POST
   `/api/v1/cli/sessions/{session_id}/organizations` with
   `{slug: NAME, name: MEMBER}`, the same body on every retry, and
   reads its own account's child at the same path plus `/{domain}`. The readback
   contains `domain`, `state` (`creating`, `active` or `frozen`),
   `registry_origin`, optional `namespace: {controller_did, epoch}`, optional
-  `admin_team_id`, `main_team`, `first_admin: {did_aw}`, and optional `waiting_on`.
+  `admin_team_id`, `main_team`, `first_admin: {did_aw}`, optional `waiting_on`,
+  and, for a creation that issues its creator's ID, `founder`.
+- An account with no ID gets it from this organisation, its first (agreed
+  with the hosted service, aweb-cloud-expert-connector-port f3dd23f4,
+  53a61a8d). (a) The client signs, once, an ID certificate request for the
+  sign-in's own key (`kind: human`, `domain` and namespace parent
+  `NAME.<issuer domain>`, a fresh `invitation_id`) and sends the instruction
+  with it, `{slug, name, request_b64url}`, signed by the sign-in's key with
+  no ID header; every retry sends the same bytes. `409 slug_taken` or
+  `slug_invalid` forgets the request, so another name can be chosen. (b) The
+  readback's `founder` is `{state: "pending"}`, then `{state: "issued",
+  response_b64url}`: the client checks the response against its request and
+  the organisation's controller, registers its DID and the certificate at
+  the registry itself, and reads them back current. (c) It sends the same
+  instruction body again, now signed as the registered ID; the session then
+  names that person, `custody: "self"`, `domain` the organisation's, and a
+  session that names nobody refuses as `no_bound_person`. (d) It reads the
+  coordinates until `active` and verifies them as below. The person becomes
+  the one in use on this machine. A second organisation of a person whose ID
+  is still being issued refuses as `founding_another_organisation`, the
+  service's code for the same refusal. A request that no organisation
+  answered is dropped when the service refuses it, or names a person of the
+  account whose key it holds; one that was answered never is.
+- A person whose key the service holds cannot sign the instruction from this
+  machine: `aweb org create` refuses `service_custody` and names the browser.
+- `--member-name` must be lower case as given (`member_name_invalid`), here
+  and in an own-domain founding: the name is the founder's address, and the
+  registry takes lower case only. Neither changes a name into another.
   These are coordinates, not a current-membership verdict. The client expects
   exactly NAME under its selected managed issuer namespace. This operator
   profile requires the identity issuer domain and managed organisation base
@@ -2166,7 +2202,7 @@ the ID statement through the same v2 signer.
 
 Alice names Bob and one team. She must have admission authority for that team. Bob accepts using the ID and key he controls. The team issues a membership certificate for that ID. Bob keeps the same ID, issuer and parent when he joins teams in other organisations. Membership is established by a current certificate for the named team. There is no organisation-wide admission row. Additional teams, administration, addresses and resource permissions do not follow from this operation.
 
-If Bob has no ID, he can obtain one first and return to the same invitation. Hosted sign-in issues an aweb.ai ID. An own-domain issuer can supply an ID independently. An existing compatible ID must be reusable without replacing it or silently issuing another. Keep the states “invited,” “identity registered” and “team membership active” distinguishable.
+If Bob has no ID, he can obtain one first and return to the same invitation. A hosted sign-in issues none: Bob's ID comes from the first organisation he makes, or from an organisation that invites him with `aweb id invite`. An own-domain issuer can supply an ID independently. An existing compatible ID must be reusable without replacing it or silently issuing another. Keep the states “invited,” “identity registered” and “team membership active” distinguishable.
 
 #### Issue Bob an Acme ID
 
@@ -2679,9 +2715,12 @@ selected (section 1.2): an agent's directory signs as the agent.
 [--timeout T] [--json]` joins a hosted team's invitation sent to address A;
 the `aw_inv_v1_` invitation says it is one, and `--hosted` is not needed. Without
 `--human` it is the person signed in on this machine, at the terminal as above,
-and A is the address they signed in with. It is a new ID when A is another
-address, when `--registry` or `--auth-home` is given, when nobody is signed in,
-or when the invitation's join began as one.
+and A is the address they signed in with unless one is given. A join issues
+no ID: with nobody signed in, or a sign-in that has no ID yet, it refuses as
+`join_needs_an_id` before anything is asked of the service, makes no sign-in
+and no key, and says how a person gets an ID (their first organisation, or
+an invitation that gives them one). It takes no `--registry` and no
+`--auth-home`.
 The `aw_inv_v1_` invitation is read from stdin as one line, then the
 emailed sign-in code from the same input; neither is put in argv or
 written to disk. The service is the invitation's API base without its
@@ -2689,9 +2728,8 @@ written to disk. The service is the invitation's API base without its
 in through their own custody: the session is opened for their ID and
 current key with no key generated (`founderauth.OpenSubject`), every session
 request is signed by that custody, and the account is bound to them through
-`person/bind`. For a new ID, the service issues it first (the
-first-person sign-in and enrollment). The intent (service, address, existing
-or new ID, and the chosen ID and key) is pinned per invitation before
+`person/bind`. The intent (service, address, and the person's ID and key) is
+pinned per invitation before
 sign-in, in a file named by the token's digest; a resume with any of them
 changed refuses as `join_subject_changed`. The session inspects the
 invitation and accepts it with the person's closed acceptance, through the
@@ -2700,7 +2738,7 @@ inspect and accept operations below, under the additive scope
 The name is the one the invitation fixes, else `--name`. The same bytes are
 sent again while the admission is `unsettled`. An admitted certificate is
 read back active and installed as the fixed-person join does. Answer:
-`{identity: {status: "registered" | "pending", id, did_key, domain},
+`{identity: {status: "registered", id, did_key, domain},
 admission: {status: "joined" | "already_joined" | "pending" | "refused",
 code?, team_id, alias?, certificate_id?, membership?}}`. A registered
 identity is kept when the admission is pending or refused.

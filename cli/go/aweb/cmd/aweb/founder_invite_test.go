@@ -79,7 +79,10 @@ func prepareFoundingWorld(t *testing.T, ctx context.Context, founder string, env
 	}
 	domain := freshDomain(t)
 	record := filepath.Join(canonicalDir(t), "awid-record.txt")
-	idDomain, idKey := freshDomain(t), newKey(t)
+	// The person's namespace is under a public suffix, so the registry finds
+	// its _awid record from a namespace one label below it, as it finds a
+	// hosted service's from an organisation made under the service's domain.
+	idDomain, idKey := strings.TrimSuffix(freshDomain(t), ".test")+".example.org", newKey(t)
 	// The server is named by host, as a team's service registration needs,
 	// mounted under /api, and requires member standing on ordinary requests.
 	stack := startRealStack(t, ctx, domain, "", "", append([]string{
@@ -280,14 +283,23 @@ func selectedFounder(t *testing.T, w foundedWorld) (personlocal.Selection, strin
 }
 
 // A team is hosted when the person signed in at a hosted service and the
-// team's organisation is one label under the domain it issues IDs under.
+// team's organisation is one label under the domain that service makes
+// organisations under. The sign-in keeps that domain; the person's ID is
+// under another, their first organisation's.
 func TestSelectedExportSaysAHostedServicesTeamIsHosted(t *testing.T) {
 	t.Setenv("HOME", canonicalDir(t))
-	selection := personlocal.Selection{Version: 1, Kind: "hosted", ID: "did:aw:example", Home: filepath.Join(t.TempDir(), "original"), Domain: "hosted.example", Registry: "https://registry.example.test", Origin: "https://cloud.example.test", Address: "alice@example.test"}
+	home := canonicalDir(t)
+	if err := os.Chmod(home, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(home, "login.json"), []byte(`{"v":1,"origin":"https://cloud.example.test","address":"alice@example.test","issuer_domain":"hosted.example","session":null}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	selection := personlocal.Selection{Version: 1, Kind: "hosted", ID: "did:aw:example", Home: home, Domain: "alice.hosted.example", Registry: "https://registry.example.test", Origin: "https://cloud.example.test", Address: "alice@example.test"}
 	if err := personlocal.Select(selection); err != nil {
 		t.Fatal(err)
 	}
-	for domain, hosted := range map[string]bool{"acme.hosted.example": true, "hosted.example": false, "a.acme.hosted.example": false, "acme.example": false, "acmehosted.example": false} {
+	for domain, hosted := range map[string]bool{"acme.hosted.example": true, "alice.hosted.example": true, "acme.alice.hosted.example": false, "hosted.example": false, "a.acme.hosted.example": false, "acme.example": false, "acmehosted.example": false} {
 		_, person, err := selectedExport(t.Context(), noKeychain(t, "", "", &bytes.Buffer{}), domain, "admin", "cert-1")
 		if err != nil || person == nil || person.HostedTeam != hosted || person.FounderHome != "" {
 			t.Errorf("%s: %+v, %v", domain, person, err)

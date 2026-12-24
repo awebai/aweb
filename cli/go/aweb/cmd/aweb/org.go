@@ -77,7 +77,7 @@ func newOrgCommand() *cobra.Command {
 		} else if !noHome(home) {
 			return usage("an agent's identity is selected here (%s); run own-domain founding outside that identity", home.Root)
 		}
-		if prior, err := personlocal.Selected(); err == nil && prior.Kind == "hosted" {
+		if prior, err := personlocal.SignedIn(); err == nil && prior.Kind == "hosted" {
 			o.PriorLogin = &prior
 		}
 		if cmd.Flags().Changed("service") {

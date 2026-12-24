@@ -82,7 +82,9 @@ func selectedExport(ctx context.Context, p *personSelection, domain, team, certi
 	}
 	// A hosted service holds the keys of the teams of the organisations it
 	// made.
-	person.HostedTeam = hostedTeam(selection, domain)
+	if person.HostedTeam, err = hostedTeam(selection, domain); err != nil {
+		return "", nil, err
+	}
 	// A missing team or namespace is executeTeamExportCert's to refuse.
 	if strings.TrimSpace(certificateID) != "" || team == "" || domain == "" {
 		return certificateID, person, nil

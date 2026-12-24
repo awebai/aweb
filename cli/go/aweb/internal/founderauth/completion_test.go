@@ -27,7 +27,7 @@ import (
 )
 
 // This is a completion-boundary component fixture, not a Cloud or AWID
-// producer. Actual finish/Enroll/CreateOrganisation and strict cryptographic
+// producer. Actual Finish/registerFounder/CreateOrganisation and strict cryptographic
 // consumers read signed corpus/HTTP answers. No service-policy or installed
 // journey qualification is claimed by it.
 type completionPeer struct {
@@ -156,7 +156,7 @@ func newCompletionPeerAt(t *testing.T, hosted, loopbackPin bool) *completionPeer
 		t.Fatal(err)
 	}
 	session := answer(peer.URL)
-	session.Person = &Person{ID: p.ID(), Key: p.Key()}
+	session.Person = &Person{ID: p.ID(), Key: p.Key(), Custody: CustodySelf, Domain: "example.com"}
 	if err := p.accept(session); err != nil {
 		t.Fatal(err)
 	}
@@ -311,7 +311,7 @@ func (f *completionPeer) serve(t *testing.T, w http.ResponseWriter, r *http.Requ
 		}
 		answer = coordinates
 	case strings.HasPrefix(path, "/api/v1/cli/sessions/") && strings.HasSuffix(path, "/person/bind"):
-		answer = map[string]any{"person": Person{ID: f.p.ID(), Key: f.p.Key()}}
+		answer = map[string]any{"person": Person{ID: f.p.ID(), Key: f.p.Key(), Custody: CustodySelf, Domain: "example.com"}}
 	case strings.HasPrefix(path, "/api/v1/cli/sessions/"):
 		session := answerSession(f.p)
 		answer = session
@@ -345,8 +345,23 @@ func (f *completionPeer) serve(t *testing.T, w http.ResponseWriter, r *http.Requ
 }
 func answerSession(p *Profile) sessionAnswer {
 	a := answer(p.state.Origin)
-	a.Person = &Person{ID: p.ID(), Key: p.Key()}
+	a.Person = &Person{ID: p.ID(), Key: p.Key(), Custody: CustodySelf, Domain: "example.com"}
 	return a
+}
+
+// signIn finishes the fixture's sign-in as a person whose first organisation
+// issued their ID: the retained response registers, read current at the
+// registry, and the sign-in ends as `aweb auth login` ends it.
+func (f *completionPeer) signIn(t *testing.T) IdentityResult {
+	t.Helper()
+	if err := f.p.registerFounder(t.Context(), f.p.state.Response); err != nil {
+		t.Fatalf("register the issued ID: %v", err)
+	}
+	result, err := f.p.Finish(t.Context())
+	if err != nil || result.Status != "registered" || result.ID != f.p.ID() || result.Domain != "example.com" {
+		t.Fatalf("the completed sign-in: %+v, %v", result, err)
+	}
+	return result
 }
 
 // A hosted completion asks the service once more after it installs, and
@@ -458,11 +473,7 @@ func TestCompletedFounderAndLoginKeepTheOtherSelectedPerson(t *testing.T) {
 			}
 			var advisory *personlocal.SelectionAdvisory
 			if login {
-				result, err := f.p.Enroll(t.Context())
-				if err != nil || result.Status != "registered" {
-					t.Fatalf("completed login: %+v %v", result, err)
-				}
-				advisory = result.Selection
+				advisory = f.signIn(t).Selection
 			} else {
 				result, err := orgcreate.Create(t.Context(), f.options)
 				if err != nil || result.Status != "created" {
@@ -490,9 +501,7 @@ func TestSelectedPersonSignsWithoutAskingTheRegistry(t *testing.T) {
 		t.Run(fmt.Sprintf("hosted_%v", hosted), func(t *testing.T) {
 			f := newCompletionPeerAt(t, false, true)
 			if hosted {
-				if result, err := f.p.Enroll(t.Context()); err != nil || result.Status != "registered" {
-					t.Fatalf("prepare hosted original: %+v %v", result, err)
-				}
+				f.signIn(t)
 			} else if result, err := orgcreate.Create(t.Context(), f.options); err != nil || result.Status != "created" {
 				t.Fatalf("prepare founder original: %+v %v", result, err)
 			}
@@ -557,9 +566,7 @@ func TestCommandsThatOnlySignShareTheSelectedPerson(t *testing.T) {
 			}
 			original := filepath.Join(f.options.Home, "founder.json")
 			if hosted {
-				if _, err := f.p.Enroll(t.Context()); err != nil {
-					t.Fatal(err)
-				}
+				f.signIn(t)
 				change = func() (func(), error) {
 					p, err := OpenExisting(options)
 					if err != nil {

@@ -47,11 +47,11 @@ func TestHostedJoinRefusesBeforeAnyServiceCall(t *testing.T) {
 		args  []string
 		want  string
 	}{
-		"no invitation":   {"", []string{"--hosted", "--address", "bob@example.com"}, "invitation"},
-		"not a token":     {"hello\n", []string{"--hosted", "--address", "bob@example.com"}, ""},
-		"no api mount":    {hostedToken(t, "https://app.example.test/other") + "\n", []string{"--hosted", "--address", "bob@example.com"}, "API base"},
-		"no address":      {hostedToken(t, "https://app.example.test/api") + "\n", []string{"--hosted"}, "--address"},
-		"only the domain": {hostedToken(t, "https://app.example.test/api") + "\n", []string{"--hosted", "--address", "b@x", "--human-domain", "bob-issuer.test"}, ""},
+		"no invitation":     {"", []string{"--hosted", "--address", "bob@example.com"}, "invitation"},
+		"not a token":       {"hello\n", []string{"--hosted", "--address", "bob@example.com"}, ""},
+		"no api mount":      {hostedToken(t, "https://app.example.test/other") + "\n", []string{"--hosted", "--address", "bob@example.com"}, "API base"},
+		"nobody with an ID": {hostedToken(t, "https://app.example.test/api") + "\n", []string{"--hosted"}, "a person who has an ID"},
+		"only the domain":   {hostedToken(t, "https://app.example.test/api") + "\n", []string{"--hosted", "--address", "b@x", "--human-domain", "bob-issuer.test"}, ""},
 	}
 	for name, c := range cases {
 		out, err := runJoin(t, c.stdin, c.args...)
@@ -65,35 +65,6 @@ func TestHostedJoinRefusesBeforeAnyServiceCall(t *testing.T) {
 		if strings.Contains(out+err.Error(), "aw_inv_hostedJoinFixtureBearer") {
 			t.Errorf("%s: the invitation's bearer was printed", name)
 		}
-	}
-}
-
-// A new-ID join that resumes reopens its pinned person's sign-in and never
-// makes another: with that sign-in gone it refuses, and no replacement
-// person or key is created.
-func TestHostedJoinResumeNeverReplacesThePinnedNewPerson(t *testing.T) {
-	home := hostedJoinHome(t)
-	token := hostedToken(t, "https://app.example.test/api")
-	gone := filepath.Join(home, "gone-sign-in")
-	join, err := openHostedJoin(token)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := join.Pin(hostedJoinContext{Origin: "https://app.example.test", Address: "bob@example.com", Branch: "new",
-		Subject: &hostedJoinSubject{ID: "did:aw:bobOriginal", Key: "did:key:z6MkbobOriginal", Custody: gone}}); err != nil {
-		t.Fatal(err)
-	}
-	join.Close()
-
-	if out, err := runJoin(t, token+"\n", "--hosted", "--address", "bob@example.com"); err == nil {
-		t.Fatalf("a resume with its sign-in gone joined: %s", out)
-	}
-	if _, err := os.Stat(gone); !os.IsNotExist(err) {
-		t.Fatalf("the resume recreated the pinned sign-in: %v", err)
-	}
-	signIns, _ := filepath.Glob(filepath.Join(home, ".config", "aw", "founder-auth", "*", "signing.key"))
-	if len(signIns) != 0 {
-		t.Fatalf("the resume created a replacement person: %v", signIns)
 	}
 }
 
@@ -134,32 +105,18 @@ func TestHostedInviteFlagsAndTheEmailRefusal(t *testing.T) {
 	}
 }
 
-// The hosted flags a driver passes: --service must be the invitation's own
-// service; --registry and --auth-home choose the new ID's registry and
-// sign-in home, and apply only to a new ID.
-func TestHostedJoinServiceRegistryAndAuthHome(t *testing.T) {
-	home := hostedJoinHome(t)
+// --service, which a driver passes, must be the invitation's own service.
+// A join makes no ID, so it takes no registry and no sign-in home of its own.
+func TestHostedJoinServiceIsTheInvitationsOwn(t *testing.T) {
+	signedIn(t, "bob@example.com")
 	token := hostedToken(t, "http://localhost:1/api")
 	if _, err := runJoin(t, token+"\n", "--hosted", "--address", "bob@example.com", "--service", "https://other.example.test"); err == nil || !strings.Contains(err.Error(), "--service") {
 		t.Errorf("a --service other than the invitation's: %v", err)
 	}
 	for _, flag := range []string{"--registry", "--auth-home"} {
-		if _, err := runJoin(t, token+"\n", "--hosted", "--address", "bob@example.com", "--human", "did:aw:bob", "--human-domain", "bob-issuer.test", flag, "x"); err == nil || !strings.Contains(err.Error(), "new ID") {
-			t.Errorf("%s beside --human: %v", flag, err)
+		if _, err := runJoin(t, token+"\n", "--hosted", "--address", "bob@example.com", flag, "x"); err == nil || !strings.Contains(err.Error(), "unknown flag") {
+			t.Errorf("%s on a join: %v", flag, err)
 		}
-	}
-	// A new ID's sign-in is made at --auth-home with --registry pinned, before
-	// the (here unreachable) service is asked anything.
-	authHome := filepath.Join(home, "homes", "hosted")
-	if _, err := runJoin(t, token+"\n", "--hosted", "--address", "bob@example.com", "--service", "http://localhost:1", "--registry", "https://registry.example.test", "--auth-home", authHome); err == nil {
-		t.Fatal("a join against an unreachable service succeeded")
-	}
-	raw, err := os.ReadFile(filepath.Join(authHome, "login.json"))
-	if err != nil {
-		t.Fatalf("the new ID's sign-in was not made at --auth-home: %v", err)
-	}
-	if !strings.Contains(string(raw), `"registry":"https://registry.example.test"`) {
-		t.Fatalf("the sign-in does not pin --registry: %s", raw)
 	}
 }
 
@@ -220,40 +177,34 @@ func atTerminal(t *testing.T, err error) {
 }
 
 // Somebody signed in who pastes a hosted invitation joins as that person, at
-// their own address, and gives no flag; another address, or a sign-in of its
-// own, is a new ID's join.
+// their own address unless they give one, and gives no flag. A join issues
+// no ID: with nobody signed in, or a sign-in that has no ID yet, it refuses
+// and says how a person gets one.
 func TestHostedJoinIsTheSignedInPersons(t *testing.T) {
-	for name, c := range map[string]struct {
-		address string
-		flags   hostedJoinFlags
-		person  bool
-		want    string
-	}{
-		"nothing given":         {"", hostedJoinFlags{}, true, "bob@example.com"},
-		"their own address":     {"Bob@Example.com", hostedJoinFlags{}, true, "Bob@Example.com"},
-		"another address":       {"carol@example.com", hostedJoinFlags{}, false, "carol@example.com"},
-		"a sign-in of its own":  {"bob@example.com", hostedJoinFlags{AuthHome: "x"}, false, "bob@example.com"},
-		"a registry of its own": {"bob@example.com", hostedJoinFlags{Registry: "x"}, false, "bob@example.com"},
+	for name, c := range map[string]struct{ address, want string }{
+		"nothing given":     {"", "bob@example.com"},
+		"their own address": {"Bob@Example.com", "Bob@Example.com"},
+		"another address":   {"carol@example.com", "carol@example.com"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			selection := signedIn(t, "bob@example.com")
-			person, address, err := hostedJoiner(&cobra.Command{}, c.address, c.flags, nil)
+			person, address, err := hostedJoiner(&cobra.Command{}, c.address, nil)
 			if err != nil {
 				t.Fatal(err)
 			}
-			if (person != nil) != c.person || address != c.want {
+			if person == nil || address != c.want {
 				t.Fatalf("the joiner is %+v at %q", person, address)
 			}
-			if person != nil && (person.ID != selection.ID || person.Domain != selection.Domain) {
+			if person.ID != selection.ID || person.Domain != selection.Domain {
 				t.Fatalf("the joiner is %s at %s", person.ID, person.Domain)
 			}
 		})
 	}
 
-	t.Run("a join begun as a new ID resumes as it", func(t *testing.T) {
+	t.Run("a join begun at an address resumes at it", func(t *testing.T) {
 		signedIn(t, "bob@example.com")
-		person, address, err := hostedJoiner(&cobra.Command{}, "", hostedJoinFlags{}, &hostedJoinContext{Branch: "new", Address: "bob@example.com"})
-		if err != nil || person != nil || address != "bob@example.com" {
+		person, address, err := hostedJoiner(&cobra.Command{}, "", &hostedJoinContext{Address: "robert@example.com"})
+		if err != nil || person == nil || address != "robert@example.com" {
 			t.Fatalf("the joiner is %+v at %q: %v", person, address, err)
 		}
 	})
@@ -261,7 +212,7 @@ func TestHostedJoinIsTheSignedInPersons(t *testing.T) {
 		signedIn(t, "bob@example.com")
 		refused := errors.New("no person is at the terminal")
 		atTerminal(t, refused)
-		if person, _, err := hostedJoiner(&cobra.Command{}, "", hostedJoinFlags{}, nil); !errors.Is(err, refused) || person != nil {
+		if person, _, err := hostedJoiner(&cobra.Command{}, "", nil); !errors.Is(err, refused) || person != nil {
 			t.Fatalf("the joiner is %+v: %v", person, err)
 		}
 		if _, err := runJoin(t, "an-ordinary-invitation\n"); !errors.Is(err, refused) {
@@ -274,13 +225,13 @@ func TestHostedJoinIsTheSignedInPersons(t *testing.T) {
 		if err := os.MkdirAll(standinghome.DefaultDirName, 0o700); err != nil {
 			t.Fatal(err)
 		}
-		if person, _, err := hostedJoiner(&cobra.Command{}, "", hostedJoinFlags{}, nil); err != nil || person == nil {
+		if person, _, err := hostedJoiner(&cobra.Command{}, "", nil); err != nil || person == nil {
 			t.Fatalf("an empty directory selected a home: %+v, %v", person, err)
 		}
 		if err := standinghome.WriteMarker(standinghome.DefaultDirName); err != nil {
 			t.Fatal(err)
 		}
-		if person, _, err := hostedJoiner(&cobra.Command{}, "", hostedJoinFlags{}, nil); err == nil || person != nil {
+		if person, _, err := hostedJoiner(&cobra.Command{}, "", nil); err == nil || person != nil {
 			t.Fatalf("beside a standing home the joiner is the person %+v", person)
 		}
 		// Nor is an email invitation theirs there.
@@ -289,11 +240,40 @@ func TestHostedJoinIsTheSignedInPersons(t *testing.T) {
 		}
 	})
 	t.Run("nobody is signed in", func(t *testing.T) {
-		hostedJoinHome(t)
-		person, _, err := hostedJoiner(&cobra.Command{}, "bob@example.com", hostedJoinFlags{}, nil)
-		if err != nil || person != nil {
+		home := hostedJoinHome(t)
+		noHomeSelected(t)
+		person, _, err := hostedJoiner(&cobra.Command{}, "bob@example.com", nil)
+		if person != nil || !refusedAs(t, err, "join_needs_an_id") {
 			t.Fatalf("the joiner is %+v: %v", person, err)
 		}
+		// Nor does the command make a sign-in, a key or a person for them.
+		token := hostedToken(t, "https://app.example.test/api")
+		if out, err := runJoin(t, token+"\n", "--hosted", "--address", "bob@example.com"); !refusedAs(t, err, "join_needs_an_id") {
+			t.Fatalf("the join: %s, %v", out, err)
+		}
+		if made, _ := filepath.Glob(filepath.Join(home, ".config", "aw", "founder-auth", "*")); len(made) != 0 {
+			t.Fatalf("the refused join made a sign-in: %v", made)
+		}
+	})
+	t.Run("a sign-in with no ID yet", func(t *testing.T) {
+		account := personlocal.Selection{Version: 1, Kind: "hosted", Home: filepath.Join(hostedJoinHome(t), "sign-in"),
+			Origin: "https://app.example.test", Address: "bob@example.com", Registry: "https://registry.example.test"}
+		if err := personlocal.Select(account); err != nil {
+			t.Fatal(err)
+		}
+		noHomeSelected(t)
+		person, _, err := hostedJoiner(&cobra.Command{}, "", nil)
+		if person != nil || !refusedAs(t, err, "join_needs_an_id") || err.Error() != joinNeedsAnID {
+			t.Fatalf("the joiner is %+v: %v", person, err)
+		}
+		keepsTheStandard(t, joinNeedsAnID)
+		// What every other command that needs a person says to them.
+		_, err = personlocal.Selected()
+		var noID *personlocal.NoIDError
+		if !errors.As(err, &noID) || noID.Address != "bob@example.com" {
+			t.Fatalf("the person in use: %v", err)
+		}
+		keepsTheStandard(t, err.Error())
 	})
 }
 

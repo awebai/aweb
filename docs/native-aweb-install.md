@@ -191,16 +191,18 @@ aweb mail inbox
 
 ## Invite someone
 
+Bob needs an ID of his own before he can join your team, and signing in does
+not give him one: it comes with his first organization. He follows this guide
+as far as step 4, which makes his own. Then you invite him:
+
 ```sh
 aweb team invite bob@example.com
 ```
 
-Send Bob the invitation it prints, privately. Bob follows this guide as far as
-step 3, then signs in and joins:
+Send Bob the invitation it prints, privately. Bob joins:
 
 ```sh
 cd ~
-aweb auth login bob@example.com
 aweb team join
 ```
 

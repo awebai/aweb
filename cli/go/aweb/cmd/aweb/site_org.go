@@ -12,21 +12,23 @@ import (
 
 // servedOrganizations is the organizations the person signed in with
 // selection is in at their service: made by them or joined, on the site or
-// from any machine (founderauth.Organisations). It is the service's word
-// for which there are; a command that acts in one reads it at its registry.
-func servedOrganizations(ctx context.Context, selection personlocal.Selection) ([]founderauth.Organisation, error) {
+// from any machine (founderauth.Organisations), and the domain that service
+// makes organizations under. It is the service's word for which there are; a
+// command that acts in one reads it at its registry.
+func servedOrganizations(ctx context.Context, selection personlocal.Selection) ([]founderauth.Organisation, string, error) {
 	p, err := openSignIn(selection)
 	if err != nil {
-		return nil, err
+		return nil, "", err
 	}
 	defer p.Close()
-	return p.Organisations(ctx)
+	served, err := p.Organisations(ctx)
+	return served, p.IssuerDomain(), err
 }
 
 // openSignIn opens the sign-in selection was made by.
 func openSignIn(selection personlocal.Selection) (*founderauth.Profile, error) {
 	return founderauth.OpenExisting(founderauth.Options{Origin: selection.Origin, Address: selection.Address, Home: selection.Home,
-		Registry: selection.Registry, IssuerDomain: selection.Domain, Resolver: teamServiceResolver})
+		Registry: selection.Registry, Domain: selection.Domain, Resolver: teamServiceResolver})
 }
 
 // connectServedOrganization is `aweb org create NAME` for an organization
@@ -66,7 +68,7 @@ func connectServedOrganization(cmd *cobra.Command, name string, connect func(ctx
 	}
 	var served *founderauth.Organisation
 	for i := range organizations {
-		if organizations[i].Slug(p.Domain()) == name {
+		if organizations[i].Slug(p.IssuerDomain()) == name {
 			served = &organizations[i]
 		}
 	}
