@@ -174,13 +174,15 @@ function parseJSONOutput<T>(stdout: string): T {
   return JSON.parse(trimmed.slice(start)) as T;
 }
 
-// Keep the proof fields emitted by released aw 1.36.26/1.36.27. Deliberately
-// exclude CLI trust status, signed_payload, and unsigned trust announcements.
+// Keep the proof fields emitted by released aw 1.36.26/1.36.27, and the row's
+// status, which says whether it was opened (wasOpened). Deliberately exclude
+// signed_payload and unsigned trust announcements.
 function decryptionProof(message: InboxMessage | ChatMessage): DecryptedMessageProof {
   return {
     message_id: message.message_id, conversation_id: message.conversation_id,
     from_did: message.from_did, from_stable_id: message.from_stable_id,
     from_address: message.from_address, to_did: message.to_did,
     to_stable_id: message.to_stable_id, encrypted_envelope: message.encrypted_envelope,
+    verification_status: message.verification_status,
   };
 }

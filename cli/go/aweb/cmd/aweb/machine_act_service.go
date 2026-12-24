@@ -14,7 +14,6 @@ import (
 	"time"
 
 	"github.com/awebai/aw/aweb/awid"
-	"github.com/awebai/aw/aweb/internal/atomicfile"
 	"github.com/awebai/aw/aweb/internal/frameworkbundle"
 	"github.com/awebai/aw/aweb/internal/registrysel"
 	"github.com/awebai/aw/aweb/internal/standinghome"
@@ -60,21 +59,35 @@ type actService struct {
 	Directory  string `json:"directory"`
 }
 
-// readActService is the record in the machine's home root, or nil when
-// there is none.
+// readActService is the record of the machine whose home is root, or nil
+// when there is none. It is kept beside the home (standinghome.BesidePath);
+// one an earlier build left in the home is moved there first.
 func readActService(root string) (*actService, error) {
-	data, err := os.ReadFile(filepath.Join(root, standinghome.ActServiceFile))
+	if err := standinghome.MoveBeside(root, standinghome.ActServiceFile, func(data []byte) bool { return actServiceRecord(data) != nil }); err != nil {
+		return nil, err
+	}
+	path := standinghome.BesidePath(root, standinghome.ActServiceFile)
+	data, err := os.ReadFile(path)
 	if errors.Is(err, fs.ErrNotExist) {
 		return nil, nil
 	}
 	if err != nil {
 		return nil, err
 	}
+	record := actServiceRecord(data)
+	if record == nil {
+		return nil, fmt.Errorf("%s is not a record of this machine's act service", path)
+	}
+	return record, nil
+}
+
+// actServiceRecord is the record data holds, or nil when it holds none.
+func actServiceRecord(data []byte) *actService {
 	var record actService
 	if err := json.Unmarshal(data, &record); err != nil || record.Version != 1 || record.ServiceURL == "" {
-		return nil, fmt.Errorf("%s is not a record of this machine's act service", filepath.Join(root, standinghome.ActServiceFile))
+		return nil
 	}
-	return &record, nil
+	return &record
 }
 
 // writeActService is the one writer of the record. url is an https origin
@@ -114,7 +127,7 @@ func writeActService(root, url, dir string, replace bool) (actService, error) {
 	if err != nil {
 		return actService{}, err
 	}
-	return record, atomicfile.Write(filepath.Join(root, standinghome.ActServiceFile), data, 0o600)
+	return record, standinghome.WriteBeside(root, standinghome.ActServiceFile, data)
 }
 
 // machineActServiceOutput is what a machine add says of the machine's act
