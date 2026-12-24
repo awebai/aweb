@@ -62,7 +62,7 @@ const (
 // reason is not passed on. The seat's accept leaves one beside the act the
 // machine handed it.
 func machineActSeatRefusal(code string) bool {
-	return code == seatAdmissionRefused || slices.Contains(awid.AgentAdmissionRefusalCodes(), code)
+	return code == seatAdmissionRefused || awid.AgentAdmissionCodeRefuses(code)
 }
 
 // signedMachineAct is an act as the service carries it: the canonical JSON

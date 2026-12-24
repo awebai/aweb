@@ -128,7 +128,7 @@ func hostedAcceptCurrentFailure(e seatBindingEffect, r *hostedAcceptRecord, err 
 		}
 		return hostedAcceptPendingAnswer(e, r, "unavailable", nil)
 	}
-	if fetchUnavailable(err) || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+	if registryUnavailable(err) || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
 		return hostedAcceptPendingAnswer(e, r, "unavailable", nil)
 	}
 	// At this boundary the exact fetch has answered, but its artifact/selected

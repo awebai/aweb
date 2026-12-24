@@ -7,6 +7,7 @@ from pathlib import Path
 from datetime import datetime
 from typing import Optional
 
+from awid.db_config import pool_sizes_from_env
 from awid.did import did_from_public_key, public_key_from_did
 from awid.dns_verify import DEFAULT_AWID_REGISTRY_URL
 from awid.log import canonical_server_origin
@@ -509,6 +510,19 @@ def get_presence_ttl_seconds() -> int:
     if presence_ttl < 10:
         raise ValueError("AWEB_PRESENCE_TTL_SECONDS must be at least 10")
     return presence_ttl
+
+
+def get_database_pool_sizes(
+    *, uses_transaction_pooler: bool
+) -> tuple[Optional[int], Optional[int]]:
+    """The bounds of the pool the standalone server opens; None keeps pgdbm's
+    default for that side. A server that borrows its host's pool never reads
+    them."""
+    return pool_sizes_from_env(
+        "AWEB_DATABASE_MIN_CONNECTIONS",
+        "AWEB_DATABASE_MAX_CONNECTIONS",
+        uses_transaction_pooler=uses_transaction_pooler,
+    )
 
 
 def get_settings() -> Settings:
