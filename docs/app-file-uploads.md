@@ -5,8 +5,10 @@ sends one large file to an app in one request under the
 [team-auth v2 envelope](team-auth-envelope-v2.md). The app checks who is
 calling before reading any byte. It then reads the file in a stream and checks
 it against a digest the caller signed. Its memory per request does not grow
-with the file. Manifest support is the `file` body mode, in
-[manifest version 5](app-manifest.md) beside `caller_evidence`. No released client or app implements it.
+with the file. Manifest support is the `file` body mode, which needs a new manifest
+version, 5: version 4 ([app-manifest.md](app-manifest.md#manifest-version-4))
+plus this mode, and nothing else that this page defines. No released client or
+app implements it.
 
 ## The model
 
@@ -55,9 +57,12 @@ A tool declares the mode in its `body` member:
 
 Rules, enforced when the manifest is loaded:
 
-1. `mode: "file"` is valid only in a manifest version that defines it.
-   An older reader rejects the tool with `manifest_invalid`, because its
-   `body` member has unknown fields.
+1. `mode: "file"` is valid only in manifest version 5. A reader that does not
+   support version 5 refuses the whole manifest before it reads any `body`
+   ([app-manifest.md](app-manifest.md), Compatibility). In a version 4 or older
+   manifest, the `file` mode's members are unknown fields and the manifest is
+   `manifest_invalid`
+   ([Parsing and size bounds](app-manifest.md#parsing-and-size-bounds-fail-closed)).
 2. `raw_param` names exactly one `in: body` param. It carries the file and
    must be the only `in: body` param. Other params are `in: path` or
    `in: query`, so a file name or caption travels in the signed target.
@@ -71,7 +76,9 @@ Rules, enforced when the manifest is loaded:
    `"auth": "none"` tool is `manifest_invalid`.
 7. Install preview shows each file tool's media types and `max_bytes`.
    Raising `max_bytes`, adding a media type, or changing a tool to `file` mode
-   in an update counts as a widening.
+   changes the manifest bytes, so it takes effect only through a new preview
+   whose `diff` lists the changed tool and the admin's confirmation of the new
+   digest ([Preview and confirmation](app-installation-api.md#preview-and-confirmation)).
 
 ## Client
 
@@ -195,8 +202,8 @@ one request may carry. With this contract:
 ## Changes this needs
 
 - **Manifest** (app-manifest.md, the Go and Python readers): the `file` mode
-  and the rules above, in manifest version 5, with install
-  preview and update-widening rules.
+  and the rules above, as manifest version 5, with the file tool's media
+  types and `max_bytes` shown in install and update previews.
 - **Client** (the new client's dispatcher and request signer, `cli/go/aweb`):
   `--file` and `--content-type`; streaming hash and send; the two signed
   fields; `Expect: 100-continue`; the 64 MiB file ceiling. The frozen `aw`
