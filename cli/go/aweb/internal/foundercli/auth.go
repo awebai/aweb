@@ -82,20 +82,28 @@ func codeReader(cmd *cobra.Command, address string) func(context.Context) (strin
 		if _, err := fmt.Fprint(cmd.ErrOrStderr(), prompt); err != nil {
 			return "", err
 		}
+		// The read ends with the command's deadline: a person who walks
+		// away, or input that stays open, does not keep the sign-in lock.
 		if atTerminal {
-			raw, err := term.ReadPassword(int(file.Fd()))
+			fd := int(file.Fd())
+			code, err := founderauth.ReadUntil(ctx, fd, func() (string, error) {
+				raw, err := term.ReadPassword(fd)
+				defer clear(raw)
+				if err != nil {
+					return "", err
+				}
+				return strings.TrimSpace(string(raw)), nil
+			})
 			fmt.Fprintln(cmd.ErrOrStderr())
-			if err != nil {
-				return "", err
+			return code, err
+		}
+		return founderauth.ReadUntil(ctx, -1, func() (string, error) {
+			line, err := reader.ReadString('\n')
+			if err != nil && !(err == io.EOF && line != "") {
+				return "", founderauth.ErrNoTerminal
 			}
-			defer clear(raw)
-			return strings.TrimSpace(string(raw)), nil
-		}
-		line, err := reader.ReadString('\n')
-		if err != nil && !(err == io.EOF && line != "") {
-			return "", founderauth.ErrNoTerminal
-		}
-		return strings.TrimSpace(line), nil
+			return strings.TrimSpace(line), nil
+		})
 	}
 }
 
