@@ -1,7 +1,7 @@
 import { APIError, type APIClient } from "./client.js";
 import type { MessageEnvelope, VerificationStatus } from "../identity/signing.js";
 import type { ReplacementAnnouncement, RotationAnnouncement, SenderMembership } from "../identity/trust.js";
-import { isEncryptedMessage } from "../identity/encrypted.js";
+import { messageRowForm } from "../identity/encrypted.js";
 import { signedDisplayMatches } from "../identity/signed_display.js";
 import {
   signedPayloadConversationStatus,
@@ -67,7 +67,8 @@ export async function fetchHistory(
       continue;
     }
     msg.conversation_id = sessionId;
-    if (!displayMatchesSignedClaims(msg)) {
+    const form = messageRowForm(msg);
+    if (form === "refused" || (form === "plaintext" && !displayMatchesSignedClaims(msg))) {
       // The response is left as received: signed metadata is not projected
       // over fields the signature does not cover.
       msg.conversation_id = rowConversation;
@@ -83,7 +84,7 @@ export async function fetchHistory(
 }
 
 function displayMatchesSignedClaims(msg: ChatMessage): boolean {
-  if (!msg.signed_payload || isEncryptedMessage(msg)) return true;
+  if (!msg.signed_payload) return true;
   return signedDisplayMatches(msg.signed_payload, {
     type: "chat",
     body: msg.body,
