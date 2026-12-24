@@ -650,3 +650,32 @@ async def test_an_identity_without_key_history_is_unavailable_evidence(
     await _drop_key_history(awid_db_infra, "alice")
     resp = await _status(tree, _request(requested))
     assert (resp.status_code, _code(resp)) == (503, "evidence_unavailable"), resp.text
+
+
+@pytest.mark.asyncio
+async def test_key_rotations_within_the_rate_limit_keep_the_status_answerable(
+    tree, monkeypatch
+):
+    # 30 rotations an hour are allowed per signer; each hour of this clock
+    # carries 25, so every rotation here is one the registry's limits allow.
+    hour = {"now": 1_800_000_000.0}
+    monkeypatch.setattr(
+        ratelimit_module, "time", SimpleNamespace(time=lambda: hour["now"])
+    )
+    signing_key, current = seed("alice"), did_key("alice")
+    for rotation in range(300):
+        if rotation % 25 == 0:
+            hour["now"] += 3600
+        next_key, next_public = generate_keypair()
+        next_did_key = did_from_public_key(next_public)
+        rotated = await request_rotation(
+            tree.client, signing_key, did_aw("alice"), current, next_did_key
+        )
+        assert rotated.status_code == 200, (rotation, rotated.text)
+        signing_key, current = next_key, next_did_key
+
+        if rotation % 25 == 24:
+            hour["now"] += 3600
+            # bob's chain runs through alice: her key history is in his proof.
+            resp = await _status(tree, _request("bob"))
+            assert resp.status_code == 200, (rotation + 1, resp.text)
