@@ -2879,6 +2879,7 @@ const TASK_PROMPT = Object.freeze({ claude: "@TASK.md", codex: CODEX_TASK_PROMPT
  *  it, a harness cut off mid-turn would sit idle until someone types. It states only what holds for
  *  every instance a resume brings back. */
 export const RESUME_NOTICE = "OATS resumed this session after it was lost (the host restarted or its terminal server ended). Continue from where you were.";
+const CONTINUE_NOTICE = "OATS continued this session after it ended. Your instructions and skills have been reloaded from disk.";
 
 /** The executable a launch uses: a configuration's declared one (a bare name
  *  on PATH; a path against the deployment directory when relative) or the
@@ -8326,15 +8327,16 @@ export function preWorkspaceHome(home, what) {
 /** The conversation a resume of `home` continues (feature session-resume, design §4): the newest
  *  transcript of this incarnation whose cwd is the home, in the locations its native-record receipts
  *  name (packages/record lib/last-conversation.mjs), `since` its recorded `createdAt` (a reused name
- *  reuses the path). → { harness, sessionId } or { harness, reason, warning? }: no conversation (R2)
+ *  reuses the path). → { harness, sessionId } or { harness, reason, unread?, warning? }: no conversation (R2)
  *  is the ordinary fresh start on TASK.md. Codex and agy are never resumed until a signed-in host
- *  proves it end to end (`resume-unproven`). A lookup that fails is a fresh start too, and says why. */
+ *  proves it end to end (`resume-unproven`). A lookup that fails is a fresh start too, and says why;
+ *  `unread` is that failure alone, for a start that opens no fresh conversation (--continue). */
 export function resumeConversation(home, meta) {
   const harness = meta.launch?.harness ?? meta.harness;
   if (harness === "codex" || harness === "antigravity") return { harness, reason: FRESH_REASON.RESUME_UNPROVEN };
   let found;
   try { found = lastConversation(home, { harness, since: meta.createdAt }); }
-  catch (e) { return { harness, reason: FRESH_REASON.NO_CONVERSATION, warning: `the last conversation of ${meta.instance} could not be looked up (${e?.message ?? e}): it starts a fresh conversation on TASK.md` }; }
+  catch (e) { const unread = `the last conversation of ${meta.instance} could not be looked up (${e?.message ?? e})`; return { harness, reason: FRESH_REASON.NO_CONVERSATION, unread, warning: `${unread}: it starts a fresh conversation on TASK.md` }; }
   return found?.sessionId ? { harness, sessionId: found.sessionId } : { harness, reason: found?.none === "no-receipts" ? FRESH_REASON.NO_RECEIPTS : FRESH_REASON.NO_CONVERSATION };
 }
 /** The `resume` object of a `session start --resume` answer (its one producer): what it continued
@@ -8350,12 +8352,14 @@ function resumePaneTarget(target, socket, output) {
 export function startInstanceSession(home, o = {}) {
   assertHostRunAdmission();
   if (typeof home !== "string" || !isAbsolute(home)) throw oatsError("E_BAD_ARGS", "session start needs an absolute instance home");
-  if (o.resume !== true) return startClaimed("start", home, o);
-  // --resume (feature session-resume) runs the recorded launch as it is: a launch choice cannot go with it.
-  if (o.restart) throw oatsError("E_BAD_ARGS", "--resume brings back a session that was lost; it is not a restart: use session start --resume");
+  if (o.resume === true && o.continue === true) throw oatsError("E_BAD_ARGS", "choose --resume or --continue, not both");
+  if (o.resume !== true && o.continue !== true) return startClaimed("start", home, o);
+  const flagName = o.continue === true ? "--continue" : "--resume";
+  // --resume (feature session-resume) and --continue run the recorded launch as it is: a launch choice cannot go with them.
+  if (o.restart) throw oatsError("E_BAD_ARGS", o.continue === true ? "--continue starts a stopped home with its last conversation; it is not a restart: use session start --continue" : "--resume brings back a session that was lost; it is not a restart: use session start --resume");
   const chosen = [[o.launchConfig !== undefined, "--launch-config"], [o.harness !== undefined, "--harness"], [o.model !== undefined && o.model !== null, "--model"], [o.yolo === true, "--yolo"], [o.yolo === false, "--no-yolo"], [o.reselectLaunch === true, "--reselect-launch"], [o.launchChoices !== undefined && o.launchChoices !== null, "--launch-choice"]].filter(([given]) => given).map(([, name]) => name);
-  if (chosen.length) throw oatsError("E_BAD_ARGS", `--resume runs the launch this home recorded; it cannot be combined with ${chosen.join(", ")}; nothing was read or started`);
-  return startClaimed("resume", home, o);
+  if (chosen.length) throw oatsError("E_BAD_ARGS", `${flagName} runs the launch this home recorded; it cannot be combined with ${chosen.join(", ")}; nothing was read or started`);
+  return startClaimed(o.resume === true ? "resume" : "start", home, o);
 }
 /** A start under the home's lifecycle claim, taken for `verb` ("start", or "resume" for --resume)
  *  for the whole start, as a retire, a stop and an upgrade take it (claimHomeFor): none of them runs
@@ -8695,8 +8699,9 @@ function startSession(home, o) {
   let launchPlan = null, launchHooksPass = null, handedExecutable, hookMeta, hookDialogClaims, explicitModelFrom = null, warnings = [];
   // --resume: only a home whose session was lost, read here, under the home's claim, before any launch hook
   // runs. Then the conversation it continues, or the reason it starts fresh (resumeConversation).
+  // --continue: any home that does not run, however its session ended, and never a fresh start in its place.
   let resume = null;
-  if (o.resume === true) {
+  if (o.resume === true || o.continue === true) {
     if (!hasRecipe) throw oatsError("E_LAUNCH_LEGACY", `${meta.instance || realHome} records no launch recipe (an earlier kernel spawned it): re-spawn it from the deployment; nothing was changed`);
     const observed = recordedState();
     if (observed.error) { const e = observed.error; throw oatsError("E_SESSION_UNKNOWN", `cannot establish whether ${meta.instance} is running, so nothing was started: ${String(e.stderr ?? e.message ?? "").trim() || e.message}`); }
@@ -8706,8 +8711,9 @@ function startSession(home, o) {
     const owed = owedRetire(realHome);
     if (owed) throw oatsError("E_INSTANCE_RETIRING", `${owedRetireSaid(meta.instance, owed.state)}; nothing was started`);
     const end = meta.launched === true ? sessionEndOf(realHome, meta) : "never-launched";
-    if (end !== SESSION_END.LOST) throw oatsError("E_RESUME_NOT_LOST", `${meta.instance} did not lose its session (${end === "never-launched" ? "it was never launched" : `it ${end}`}); --resume brings back only a lost session; nothing was started (an ordinary session start opens a fresh conversation)`);
+    if (o.resume === true && end !== SESSION_END.LOST) throw oatsError("E_RESUME_NOT_LOST", `${meta.instance} did not lose its session (${end === "never-launched" ? "it was never launched" : `it ${end}`}); --resume brings back only a lost session; nothing was started (an ordinary session start opens a fresh conversation)`);
     resume = resumeConversation(realHome, meta);
+    if (o.continue === true && !resume.sessionId) throw Object.assign(oatsError("E_CONTINUE_UNAVAILABLE", `${meta.instance} cannot continue its last conversation (${resume.reason})${resume.unread ? `: ${resume.unread}` : ""}; nothing was started`), { details: { reason: resume.reason, harness: resume.harness } });
   }
   if (selected || hasRecipe) {
     // Every start of a home with a recipe (ordinary, model-only, or under a
@@ -8916,7 +8922,8 @@ function startSession(home, o) {
   // recipe rendered with the harness's resume selector and the resume notice. Only the window carries
   // it: instance.json, the pending receipt and the recipe keep the ordinary launch, so a later start
   // opens a fresh conversation (and the native-record roots never see a recorded --session).
-  const executedCommand = () => resume?.sessionId ? renderLaunchRecipe(launchPlan.recipe, { home: realHome, instance: meta.instance, trustHome: launchPlan.trustHome, resume: { sessionId: resume.sessionId, prompt: RESUME_NOTICE } }) : command;
+  const resumeNotice = o.continue === true ? CONTINUE_NOTICE : RESUME_NOTICE;
+  const executedCommand = () => resume?.sessionId ? renderLaunchRecipe(launchPlan.recipe, { home: realHome, instance: meta.instance, trustHome: launchPlan.trustHome, resume: { sessionId: resume.sessionId, prompt: resumeNotice } }) : command;
   const windowCommand = (scope) => paneCommand(exitMarked(nativeRecordCommand(executedCommand(), realHome, launchPlan?.harness || harness, { start: nativeStart, scope }), id, exitedPath), removed);
   // Whether the harness runs in a scope of its own (nativeRecordCommand), judged on the pane it
   // will run in for the command it runs; a warning is said, and is an event once the start is recorded.
@@ -9056,7 +9063,7 @@ function startSession(home, o) {
   if (moved) { appendEvent(realHome, { kind: "launch-warning", data: { message: moved } }); movedWarnings.push(moved); }
   // A resume answers what it continued. A resumed Claude session that stops at its resume-cost dialog
   // is a start that succeeded and waits for its human: reported (`waiting`), never answered.
-  const waiting = resumeTarget && watchResumeConfirmation({ transport: launchPromptTransport(o.io), target: resumeTarget, notice: RESUME_NOTICE, ...(o.io?.now ? { now: o.io.now } : {}), ...(o.io?.sleep ? { sleep: o.io.sleep } : {}) }).waiting === RESUME_WAITING.RESUME_CONFIRMATION ? RESUME_WAITING.RESUME_CONFIRMATION : null;
+  const waiting = resumeTarget && watchResumeConfirmation({ transport: launchPromptTransport(o.io), target: resumeTarget, notice: resumeNotice, ...(o.io?.now ? { now: o.io.now } : {}), ...(o.io?.sleep ? { sleep: o.io.sleep } : {}) }).waiting === RESUME_WAITING.RESUME_CONFIRMATION ? RESUME_WAITING.RESUME_CONFIRMATION : null;
   const resumed = resume ? { resume: resumeAnswer(resume, waiting) } : {};
   return { ...done, warnings: [...done.warnings, ...warnings, ...movedWarnings], ...resumed };
 }
@@ -9108,6 +9115,9 @@ function startProviderSession(realHome, o, { receipt, meta, checkRoots, drift, c
   // 0. A provider that speaks another wire than this kernel is never called: refused by name,
   //    before its session is read, resumed, stopped or launched.
   refuseOtherWire(realHome, meta, { backend, provider }, "started", "nothing was stopped or started");
+  if (o.continue === true) {
+    throw Object.assign(oatsError("E_CONTINUE_UNAVAILABLE", `${name} runs on session provider ${backend}, which does not support continuing a stopped conversation; nothing was started`), { details: { reason: "provider-unsupported", backend } });
+  }
   if (o.resume === true) {
     // A launch that was sent and never recorded, on a home launched before or not: unknown, nothing is resumed.
     if (receipt.unsettled) throw oatsError("E_SESSION_UNKNOWN", `${unsettledLaunchSaid(name, backend, receipt.unsettled.launchSent)}; nothing was resumed`);

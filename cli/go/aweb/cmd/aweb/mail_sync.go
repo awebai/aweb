@@ -399,10 +399,9 @@ type mailSync struct {
 	// (firstPosition).
 	positioned   chan struct{}
 	catchUpBegan bool
-	// standing is the member standing source of the last client (adopt), and
-	// statement the newest one that a client before it verified. Under mu.
-	standing  *teamStandingSource
-	statement *awid.CachedMemberStanding
+	// standing is the member standing statement that the clients of the process
+	// share (adopt).
+	standing sharedStanding
 	// membership is the person's membership that the process started with:
 	// every act is of this one (sameMembership). otherPerson is the refusal of
 	// an act that is not, which ends the process.
@@ -712,29 +711,17 @@ func (s *mailSync) client(ctx context.Context) (messaging, error) {
 }
 
 // adopt makes m, the client of an act or of a stream, one of the process: of
-// the membership that it started with, on its connections, and with the member
-// standing statement that a client before it verified (teamStandingSource.held,
-// start), so that they share one statement for its lifetime.
+// the membership that it started with, on its connections, and with the one
+// member standing statement that they share for its lifetime.
 func (s *mailSync) adopt(m messaging) error {
 	if err := s.sameMembership(m); err != nil {
 		return err
 	}
 	s.shareConnections(m.Client.Client)
-	if m.standing == nil {
-		// A grant seat carries no standing statement: its grant is its standing.
-		return nil
+	// A grant seat carries no standing statement: its grant is its standing.
+	if m.standing != nil {
+		m.standing.shared = &s.standing
 	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if s.standing != nil {
-		if held := s.standing.held(); held != nil {
-			s.statement = held
-		}
-	}
-	if s.statement != nil {
-		m.standing.start(s.statement)
-	}
-	s.standing = m.standing
 	return nil
 }
 
