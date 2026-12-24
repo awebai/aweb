@@ -28,6 +28,7 @@ class DeliveryRefusalCode(StrEnum):
     RECIPIENT_IDENTITY_NOT_FOUND = "recipient_identity_not_found"
     REQUEST_INVALID = "request_invalid"
     SELF_SEND = "self_send"
+    PERSON_SIGNATURE_REQUIRED = "person_signature_required"
 
 
 CONTACT_REBIND_ACTION = "This address now belongs to a different identity. Check the contact and explicitly bind it again before sending."
@@ -85,6 +86,26 @@ class SelfSendRefused(DeliveryRefusal):
                 "To test your address, send to another agent or person."
             ),
             code=DeliveryRefusalCode.SELF_SEND,
+        )
+
+
+class PersonSignatureRequired(DeliveryRefusal):
+    """A mail under a person's grant that the person's key did not sign.
+
+    docs/identity.md, "For a person whose key the service holds".
+    """
+
+    code: DeliveryRefusalCode
+
+    def __init__(self) -> None:
+        super().__init__(
+            status_code=HTTPStatus.FORBIDDEN,
+            detail=(
+                "A person's session grant sends only mail that the person's own key "
+                "signed. Sign the mail with that key, or send it from the person's "
+                "own home."
+            ),
+            code=DeliveryRefusalCode.PERSON_SIGNATURE_REQUIRED,
         )
 
 

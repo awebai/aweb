@@ -7,6 +7,7 @@ from fastapi.responses import JSONResponse
 from aweb.messaging.refusals import (
     DeliveryRefusal,
     DeliveryRefusalCode,
+    PersonSignatureRequired,
     RecipientAddressNotFound,
     SelfSendRefused,
 )
@@ -65,7 +66,13 @@ async def service_error_handler(request: Request, exc: Exception) -> JSONRespons
         )
     content = {"detail": exc.detail}
     if isinstance(
-        exc, (DeliveryPolicyRefused, RecipientAddressNotFound, SelfSendRefused)
+        exc,
+        (
+            DeliveryPolicyRefused,
+            PersonSignatureRequired,
+            RecipientAddressNotFound,
+            SelfSendRefused,
+        ),
     ):
         content["reason"] = exc.code.value
     elif isinstance(exc, CurrentMembershipRefusal):

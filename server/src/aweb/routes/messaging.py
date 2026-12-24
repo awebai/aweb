@@ -20,6 +20,7 @@ from aweb.messaging.messages import authorize_message_delivery
 from aweb.messaging.delivery_policy import DeliveryPolicyRefused
 from aweb.messaging.participants import messaging_participant_by_alias
 from aweb.messaging.sender_address import sender_address
+from aweb.person_grant import PERSON_GRANT_SIGNED_MAIL
 from aweb.service_errors import ServiceError
 
 logger = logging.getLogger(__name__)
@@ -202,11 +203,17 @@ async def capabilities(
     if service is None:
         return {
             "version": "aweb-human-channels-capabilities-v1",
-            "implemented": ["human-alias-v1"],
-            "enabled": ["human-alias-v1"],
+            "implemented": ["human-alias-v1", PERSON_GRANT_SIGNED_MAIL],
+            "enabled": ["human-alias-v1", PERSON_GRANT_SIGNED_MAIL],
             "refused": ["human-send-uow-v1"],
         }
-    return (await service.capabilities(auth)).value
+    # The rule is this server's own, whichever service answers for the rest.
+    value = (await service.capabilities(auth)).value
+    return {
+        **value,
+        "implemented": [*value["implemented"], PERSON_GRANT_SIGNED_MAIL],
+        "enabled": [*value["enabled"], PERSON_GRANT_SIGNED_MAIL],
+    }
 
 
 @router.post("/resolve")

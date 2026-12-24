@@ -30,6 +30,7 @@ from aweb.member_team_key import (
     GRANT_ISSUER_RECOVERY_DETAIL,
     member_key_columns_sql,
 )
+from aweb.person_grant import grant_subject_is_person
 from aweb.request_body import request_body_sha256
 from aweb.team_auth_envelope import decode_signed_payload_header, raw_request_target
 from aweb.team_registry import native_database_manager
@@ -203,7 +204,7 @@ async def _verify_identity_grant_row(
                g.issued_by_certificate_id,
                a.did_key AS subject_did_key, a.did_aw, a.address, a.alias,
                a.agent_id, a.identity_scope, a.status AS subject_status, a.deleted_at AS subject_deleted_at,
-               a.certificate_id, """
+               a.certificate_id, a.agent_type, a.human_verified_key, """
         + member_key_columns_sql("a")
         + """
         FROM {{tables.identity_session_grants}} AS g
@@ -250,6 +251,10 @@ async def _verify_identity_grant_row(
         scopes=scopes,
         expires_at=row["expires_at"],
         never_expires=never_expires(row.get("issued_at"), row["expires_at"]),
+        subject_is_person=grant_subject_is_person(
+            getattr(request.state, "identity_kind", None),
+            {**row, "did_key": row["subject_did_key"]},
+        ),
     )
     return dict(row), grant
 
