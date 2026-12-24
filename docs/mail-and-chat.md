@@ -1449,6 +1449,15 @@ no mail: a hint carries no content. The stream ends with
 `verification_unavailable` when there is no evidence left to decide on; a
 client reopens after its last cursor on the second, and stops on the first.
 
+A session grant of a verified person that has `mail.read` opens the same
+stream ([a grant held by a service](identity.md#a-grant-held-by-a-service)).
+It carries no certificate and no standing statement: the grant's own validity
+admits it, in either mode, and is checked again at readiness, for each hint
+and at each heartbeat. The stream ends with the grant's own word, such as
+`grant_revoked` or `grant_expired`, and a change of the cutover mode does not
+end it. A grant of an agent, and a grant without
+`mail.read`, are refused.
+
 A `mail_change` frame carries the message and conversation IDs, its
 recipient key and sequence, and a cursor. The cursor authorizes no read.
 
@@ -1711,8 +1720,9 @@ signed-in browser or app, so one reader works whether the program runs
   A service that holds only a grant answers `answer`, `resolve` and `reopen`
   as it answers `send`: `not_sent` with reason `send_needs_own_client`, since
   each sends a mail. It takes `read`: under a grant, marking a mail read
-  (`POST /v1/messages/{id}/ack`) needs `mail.read`, as marking a chat read
-  needs only `chat.read`; every other write on mail still needs `mail.send`.
+  (`POST /v1/messages/{id}/ack`) is admitted with `mail.read` or `mail.send`,
+  so a grant that only reads can do it; every other write on mail still needs
+  `mail.send`.
 - **A person's resolve is not checked for open matter,** by the service as by
   the client ("A resolve while its matter is open"): it resolves, and over a
   question open to that person it drops the question. Showing the person what
