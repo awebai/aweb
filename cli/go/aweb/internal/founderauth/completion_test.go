@@ -199,6 +199,7 @@ func newCompletionPeerAt(t *testing.T, hosted, loopbackPin bool) *completionPeer
 		f.options.ControllerKey = filepath.Join(keyDir, "controller")
 		f.options.FounderKey = filepath.Join(keyDir, "subject")
 		f.options.AdminKey = filepath.Join(keyDir, "admin")
+		f.options.MemberName = "founder"
 		if _, err := orgcreate.Prepare(f.options); err != nil {
 			t.Fatal(err)
 		}
@@ -211,11 +212,20 @@ func newCompletionPeerAt(t *testing.T, hosted, loopbackPin bool) *completionPeer
 		if err != nil {
 			t.Fatal(err)
 		}
-		// A founding set up before organisations had a first team.
-		delete(state, "member_name")
-		delete(state, "main_did")
-		delete(state, "main_certificate")
-		state["chain"], state["writes_started"], state["admin_certificate"], state["organisation"] = f.chain, true, f.certificate, f.record
+		// The founding's own certificates and record are what the registry
+		// holds: the founder is in the admin team and the first team under
+		// their name, which is their address.
+		var prepared struct {
+			Admin *awid.TeamCertificate `json:"admin_certificate"`
+			Main  *awid.TeamCertificate `json:"main_certificate"`
+		}
+		if err := json.Unmarshal(raw, &prepared); err != nil || prepared.Admin == nil || prepared.Main == nil {
+			t.Fatalf("the prepared founding: %v", err)
+		}
+		f.main, f.record = true, state["organisation"].(map[string]any)
+		f.certificate, f.act = prepared.Admin, f.teamAct(t, controller, "admin", prepared.Admin.TeamDIDKey)
+		f.mainCertificate, f.mainAct = prepared.Main, f.teamAct(t, controller, "main", prepared.Main.TeamDIDKey)
+		state["chain"], state["writes_started"] = f.chain, true
 		raw, err = json.Marshal(state)
 		if err != nil {
 			t.Fatal(err)
@@ -319,6 +329,9 @@ func (f *completionPeer) serve(t *testing.T, w http.ResponseWriter, r *http.Requ
 			return
 		}
 		answer = map[string]any{"certificate": header, "team_id": certificate.Team}
+	case strings.HasPrefix(path, "/v1/namespaces/"+f.domain+"/addresses/"):
+		answer = map[string]any{"address_id": "30000000-0000-4000-8000-000000000001", "domain": f.domain, "name": strings.TrimPrefix(path, "/v1/namespaces/"+f.domain+"/addresses/"),
+			"did_aw": f.p.ID(), "current_did_key": f.p.Key(), "reachability": "public", "created_at": "2026-12-07T00:00:00Z"}
 	case path == "/v1/namespaces/"+f.domain:
 		answer = map[string]any{"domain": f.domain, "controller_did": f.act.SignerDIDKey, "organisation_record": f.record}
 	default:
