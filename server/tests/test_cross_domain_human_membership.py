@@ -95,7 +95,7 @@ async def _enroll_and_admit(env, registry, *, domain, alias, key):
         "/v1/connect",
         content=connect_body,
         auth=team_auth(bytes(key), did_key, TEAM, team_certificate),
-        headers={**auth},
+        headers={"Content-Type": "application/json", **auth},
     )
     assert connected.status_code == 200, connected.text
     member = connected.json()

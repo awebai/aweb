@@ -374,7 +374,10 @@ async def test_preferred_live_certificate_sender_preserves_authority_and_deliver
                 "/v1/connect",
                 content=b"{}",
                 auth=connect_auth,
-                headers={"X-AWID-ID-Chain": encode_id_chain_header(chain)},
+                headers={
+                    "Content-Type": "application/json",
+                    "X-AWID-ID-Chain": encode_id_chain_header(chain),
+                },
             )
             assert connect.status_code == 403, connect.text
             assert connect.json()["detail"] == "superseded_certificate"
@@ -770,7 +773,10 @@ async def test_preferred_live_preserves_stale_issuer_disposition(
         "/v1/messages",
         content=body,
         auth=auth,
-        headers={"X-AWID-ID-Chain": encode_id_chain_header(chain)},
+        headers={
+            "Content-Type": "application/json",
+            "X-AWID-ID-Chain": encode_id_chain_header(chain),
+        },
     )
     if local:
         assert response.status_code == 200, response.text

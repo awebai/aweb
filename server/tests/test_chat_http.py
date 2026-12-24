@@ -3258,7 +3258,7 @@ async def test_create_chat_session_mutation_context_includes_from_did_aw(
     body = json.dumps(payload).encode()
     auth = identity_auth(alice_sk, alice_did_key, alice.stable_id)
     async with AsyncClient(
-        transport=ASGITransport(app=app), base_url="http://test"
+        transport=ASGITransport(app=app), base_url=app.state.public_origin
     ) as client:
         resp = await client.post(
             "/v1/chat/sessions",
@@ -3295,7 +3295,7 @@ async def test_create_chat_session_to_did_does_not_create_unresolved_identity_co
     body = json.dumps(payload).encode()
     auth = identity_auth(alice_sk, alice_did_key, alice.stable_id)
     async with AsyncClient(
-        transport=ASGITransport(app=app), base_url="http://test"
+        transport=ASGITransport(app=app), base_url=app.state.public_origin
     ) as client:
         resp = await client.post(
             "/v1/chat/sessions",
@@ -3334,7 +3334,7 @@ async def test_create_chat_session_team_and_contacts_accepts_verified_same_team_
     body = json.dumps(payload).encode()
     auth = team_auth(alice_sk, alice_did_key, alice.team_id, cert_header)
     async with AsyncClient(
-        transport=ASGITransport(app=app), base_url="http://test"
+        transport=ASGITransport(app=app), base_url=app.state.public_origin
     ) as client:
         resp = await client.post(
             "/v1/chat/sessions",
@@ -3365,7 +3365,7 @@ async def test_create_chat_session_to_address_local_ephemeral_without_route_is_n
     body = json.dumps(payload).encode()
     auth = identity_auth(alice_sk, alice_did_key, alice.stable_id)
     async with AsyncClient(
-        transport=ASGITransport(app=app), base_url="http://test"
+        transport=ASGITransport(app=app), base_url=app.state.public_origin
     ) as client:
         refused = await client.post(
             "/v1/chat/sessions",
@@ -3659,7 +3659,7 @@ async def test_create_chat_session_to_private_address_uses_client_recipient_bind
         body = json.dumps(payload).encode()
         auth = identity_auth(alice_sk, alice_did_key, alice.stable_id)
         async with AsyncClient(
-            transport=ASGITransport(app=app), base_url="http://test"
+            transport=ASGITransport(app=app), base_url=app.state.public_origin
         ) as client:
             resp = await client.post(
                 "/v1/chat/sessions",

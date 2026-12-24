@@ -91,7 +91,7 @@ from aweb.standing_admission import (
     standing_unavailable,
 )
 from aweb.team_auth import certificate_refusal, project_verified_team_certificate
-from aweb.team_auth_envelope import team_auth_signature_payload
+from aweb.team_auth_envelope import envelope_refusal, team_auth_signature_payload
 from aweb.team_key_pins import AdmittedTeamKeys
 from aweb.team_registry import (
     fresh_certificate_status,
@@ -796,7 +796,7 @@ async def verify_request_certificate(
             allowed_audiences=request_auth_audiences(request),
         )
     except ValueError as exc:
-        raise HTTPException(status_code=401, detail=str(exc)) from exc
+        raise envelope_refusal(exc) from exc
     try:
         verify_did_key_signature(
             did_key=did_key,

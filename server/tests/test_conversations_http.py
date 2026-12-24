@@ -97,7 +97,7 @@ async def test_conversations_lists_identity_scoped_mail_by_local_did(aweb_cloud_
 
     auth = identity_auth(bob_sk, bob_did_key, "")
     async with AsyncClient(
-        transport=ASGITransport(app=app), base_url="http://test"
+        transport=ASGITransport(app=app), base_url=app.state.public_origin
     ) as client:
         resp = await client.get("/v1/conversations", auth=auth)
 
@@ -149,7 +149,7 @@ async def test_conversations_groups_mail_by_conversation_id(
 
     auth = identity_auth(bob_sk, bob_did_key, aweb_cloud_db.env.stable["bob"])
     async with AsyncClient(
-        transport=ASGITransport(app=app), base_url="http://test"
+        transport=ASGITransport(app=app), base_url=app.state.public_origin
     ) as client:
         resp = await client.get("/v1/conversations", auth=auth)
 
@@ -185,7 +185,7 @@ async def test_conversations_lists_legacy_mail_messages_without_conversation_id_
 
     auth = identity_auth(bob_sk, bob_did_key, "")
     async with AsyncClient(
-        transport=ASGITransport(app=app), base_url="http://test"
+        transport=ASGITransport(app=app), base_url=app.state.public_origin
     ) as client:
         resp = await client.get("/v1/conversations", auth=auth)
 
@@ -234,7 +234,7 @@ async def test_conversations_lists_mail_for_sender_identity(aweb_cloud_db):
 
     auth = identity_auth(alice_sk, alice_did_key, aweb_cloud_db.env.stable["alice"])
     async with AsyncClient(
-        transport=ASGITransport(app=app), base_url="http://test"
+        transport=ASGITransport(app=app), base_url=app.state.public_origin
     ) as client:
         resp = await client.get("/v1/conversations", auth=auth)
 
@@ -530,7 +530,7 @@ async def test_conversations_mail_isolation_excludes_other_identities(aweb_cloud
 
     auth = identity_auth(carol_sk, carol_did_key, aweb_cloud_db.env.stable["carol"])
     async with AsyncClient(
-        transport=ASGITransport(app=app), base_url="http://test"
+        transport=ASGITransport(app=app), base_url=app.state.public_origin
     ) as client:
         resp = await client.get("/v1/conversations", auth=auth)
 
@@ -720,7 +720,7 @@ async def test_conversations_lists_identity_scoped_chat_by_participant_did(
 
     auth = identity_auth(bob_sk, bob_did_key, aweb_cloud_db.env.stable["bob"])
     async with AsyncClient(
-        transport=ASGITransport(app=app), base_url="http://test"
+        transport=ASGITransport(app=app), base_url=app.state.public_origin
     ) as client:
         resp = await client.get("/v1/conversations", auth=auth)
 

@@ -165,11 +165,21 @@ connects again before its first ordinary request.
 
 ## No signed payload: refused
 
-A request without `X-AWEB-Signed-Payload` is refused with HTTP 401 and a message
-that names the header. There is no other form: a signature over only the team or
-identity, the time and the body hash names no method, path or audience, so
-whoever saw such a request could replay it to any route of any server. The rule
-is the same for a team certificate and for an identity alone.
+A request without `X-AWEB-Signed-Payload` is refused with HTTP 401 and
+`detail.code = "client_too_old"`, by a team certificate and by an identity alone.
+There is no other form: a signature over only the caller, the time and the body
+hash names no method, path or audience, so whoever saw such a request could
+replay it to any route of any server.
+
+These released programs sign that way and are cut off by it:
+
+- `@awebai/claude-channel`, every release up to the last, 1.8.3: every ordinary
+  request; only its grant path signs v2.
+- `@awebai/pi`, every release up to the last, 0.5.0: the same.
+- `aw` before 1.36.45: the event stream, the chat stream and connect.
+
+`detail.message` says that the program is too old for this server and to use the
+`aweb` client, which has its own channel. The two plugins have no later release.
 
 ## Identity-only requests
 

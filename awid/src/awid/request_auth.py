@@ -27,6 +27,14 @@ class RequestAuthProfile(Enum):
     NAAPP_V2 = auto()
 
 
+class MissingSignedPayload(ValueError):
+    """The request carries no signed payload, so its signature names no method,
+    path or audience and could be replayed to another route or server."""
+
+    def __init__(self) -> None:
+        super().__init__("missing X-AWEB-Signed-Payload header")
+
+
 @dataclass(frozen=True)
 class TeamAuthEnvelope:
     canonical_payload: bytes
@@ -141,11 +149,7 @@ def _request_auth_signature_payload(
         request.headers.get("X-AWEB-Signed-Payload") or ""
     ).strip()
     if not signed_payload_header:
-        # A signature that names no method, path or audience can be replayed
-        # to another route or server (docs/team-auth-envelope-v2.md).
-        raise ValueError(
-            "missing X-AWEB-Signed-Payload header: sign the request-bound v2 envelope"
-        )
+        raise MissingSignedPayload
 
     canonical = decode_signed_payload_header(signed_payload_header, profile=profile)
     # docs/team-auth-envelope-v2.md:47-49 requires decodable canonical JSON.

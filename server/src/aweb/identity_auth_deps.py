@@ -32,7 +32,7 @@ from aweb.member_team_key import (
 from aweb.request_body import request_body_sha256
 from aweb.service_errors import IdentityBindingError
 from aweb.team_auth_deps import get_team_identity
-from aweb.team_auth_envelope import identity_auth_signature_payload
+from aweb.team_auth_envelope import envelope_refusal, identity_auth_signature_payload
 from aweb.team_registry import (
     native_database_manager,
     request_auth_audiences,
@@ -91,7 +91,7 @@ async def resolve_identity_auth(
             allowed_audiences=request_auth_audiences(request),
         )
     except ValueError as exc:
-        raise HTTPException(status_code=401, detail=str(exc)) from exc
+        raise envelope_refusal(exc) from exc
     try:
         verify_did_key_signature(
             did_key=did_key,

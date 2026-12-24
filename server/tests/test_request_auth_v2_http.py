@@ -2,11 +2,13 @@
 
 import hashlib
 import json
+from datetime import datetime, timedelta, timezone
 
-from request_signing import signed_request_headers
 import pytest
-
 from awid.signing import canonical_json_bytes, sign_message
+from chat_stream_support import _session
+from request_signing import signed_request_headers
+from team_member_http import admit_team_member
 from test_dashboard_privacy import TEAM, privacy_app  # noqa: F401
 
 __all__ = ["privacy_app"]
@@ -102,29 +104,58 @@ async def test_v2_auth_accepts_correct_request_and_rejects_retargeting(
     assert response.status_code == 401, response.text
 
 
+# The routes that released programs still sign the older way, on each lane that
+# the route takes, and an ordinary read of the identity lane.
+UNBOUND_REQUESTS = [
+    ("certificate", "POST", "/v1/connect"),
+    ("certificate", "GET", "/v1/events/stream?deadline={deadline}"),
+    ("certificate", "GET", "/v1/chat/sessions/{session}/stream?deadline={deadline}"),
+    ("identity", "GET", "/v1/chat/sessions/{session}/stream?deadline={deadline}"),
+    ("identity", "GET", "/v1/messages/inbox"),
+]
+
+
 @pytest.mark.asyncio
-@pytest.mark.parametrize("family", ["identity", "certificate"])
-async def test_a_signature_that_names_no_request_is_refused(privacy_app, family):
+@pytest.mark.parametrize("family,method,route", UNBOUND_REQUESTS)
+async def test_a_signature_that_names_no_request_is_refused(
+    privacy_app, family, method, route
+):
     """The older form signs the caller, the time and the body, so it could be
     replayed to another route or server. Its neighbour is the same request
     with the request-bound payload."""
     env = privacy_app
     actor = env.actors["alice"]
-    path = "/v1/messages/inbox"
-    bound = v2_headers(env, family, path=path)
-    accepted = await env.client.get(path, headers=bound)
+    await admit_team_member(env, alias="alice")
+    deadline = datetime.now(timezone.utc) + timedelta(seconds=5)
+    path = route.format(
+        session=await _session(env, "alice", "bob"),
+        deadline=deadline.strftime("%Y-%m-%dT%H:%M:%SZ"),
+    )
+    body = b"{}" if method == "POST" else b""
+    bound = v2_headers(env, family, method=method, path=path, body=body)
+    bound["Content-Type"] = "application/json"
+
+    async def answer(headers):
+        async with env.client.stream(
+            method, path, content=body, headers=headers
+        ) as response:
+            # An accepted stream stays open; a refusal is a whole answer.
+            if response.status_code != 200:
+                await response.aread()
+            return response
+
+    accepted = await answer(bound)
     assert accepted.status_code == 200, accepted.text
 
     unbound = {k: v for k, v in bound.items() if k != "X-AWEB-Signed-Payload"}
     claims = {
-        "body_sha256": hashlib.sha256(b"").hexdigest(),
+        "body_sha256": hashlib.sha256(body).hexdigest(),
         "timestamp": bound["X-AWEB-Timestamp"],
         **({"team_id": TEAM} if family == "certificate" else {"did_aw": ""}),
     }
     signature = sign_message(actor.sk, canonical_json_bytes(claims))
     unbound["Authorization"] = f"DIDKey {actor.did} {signature}"
-    refused = await env.client.get(path, headers=unbound)
+    refused = await answer(unbound)
     assert refused.status_code == 401, refused.text
-    assert refused.json()["detail"] == (
-        "missing X-AWEB-Signed-Payload header: sign the request-bound v2 envelope"
-    )
+    assert refused.json()["detail"]["code"] == "client_too_old"
+    assert "Use the aweb client" in refused.text

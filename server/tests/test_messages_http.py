@@ -4571,7 +4571,7 @@ async def test_send_message_mutation_context_includes_from_did_aw(
     body = json.dumps(payload).encode()
     auth = identity_auth(alice_sk, alice_did_key, alice.stable_id)
     async with AsyncClient(
-        transport=ASGITransport(app=app), base_url="http://test"
+        transport=ASGITransport(app=app), base_url=app.state.public_origin
     ) as client:
         resp = await client.post(
             "/v1/messages",
@@ -4655,7 +4655,7 @@ async def test_send_message_accepts_identity_auth(registered_mail_actors):
     body_bytes = json.dumps(payload).encode()
     auth = identity_auth(alice_sk, alice_did_key, alice.stable_id)
     async with AsyncClient(
-        transport=ASGITransport(app=app), base_url="http://test"
+        transport=ASGITransport(app=app), base_url=app.state.public_origin
     ) as client:
         resp = await client.post(
             "/v1/messages",
@@ -4726,7 +4726,7 @@ async def test_send_message_accepts_external_to_address_without_local_agent(rout
     body_bytes = json.dumps(payload).encode()
     auth = identity_auth(alice_sk, alice_did_key, alice.stable_id)
     async with AsyncClient(
-        transport=ASGITransport(app=app), base_url="http://test"
+        transport=ASGITransport(app=app), base_url=app.state.public_origin
     ) as client:
         send_resp = await client.post(
             "/v1/messages",
@@ -4745,7 +4745,7 @@ async def test_send_message_accepts_external_to_address_without_local_agent(rout
     assert row["to_agent_id"] is None
     assert row["to_alias"] == "bob"
     async with AsyncClient(
-        transport=ASGITransport(app=app), base_url="http://test"
+        transport=ASGITransport(app=app), base_url=app.state.public_origin
     ) as client:
         inbox_resp = await client.get(
             "/v1/messages/inbox",
@@ -4816,7 +4816,7 @@ async def test_identity_scoped_send_by_address_allows_persistent_multi_membershi
     body_bytes = json.dumps(payload).encode()
     auth = identity_auth(alice_sk, alice_did_key, alice.stable_id)
     async with AsyncClient(
-        transport=ASGITransport(app=app), base_url="http://test"
+        transport=ASGITransport(app=app), base_url=app.state.public_origin
     ) as client:
         send_resp = await client.post(
             "/v1/messages",
@@ -4873,7 +4873,7 @@ async def test_team_auth_alias_send_resolves_active_team_with_persistent_multi_m
     body_bytes = json.dumps(payload).encode()
     auth = team_auth(alice_sk, alice_did_key, alice.team_id, alice.certificate)
     async with AsyncClient(
-        transport=ASGITransport(app=app), base_url="http://test"
+        transport=ASGITransport(app=app), base_url=app.state.public_origin
     ) as client:
         send_resp = await client.post(
             "/v1/messages",
@@ -4926,7 +4926,7 @@ async def test_send_message_to_stable_id_transport_routes_stable_and_accepts_cur
     body_bytes = json.dumps(payload).encode()
     auth = identity_auth(alice_sk, alice_did_key, alice.stable_id)
     async with AsyncClient(
-        transport=ASGITransport(app=app), base_url="http://test"
+        transport=ASGITransport(app=app), base_url=app.state.public_origin
     ) as client:
         resp = await client.post(
             "/v1/messages",
@@ -7220,7 +7220,7 @@ async def test_send_message_team_and_contacts_accepts_equivalent_owner_did(
     body_bytes = json.dumps(payload).encode()
     auth = identity_auth(alice_sk, alice_did_key, alice.stable_id)
     async with AsyncClient(
-        transport=ASGITransport(app=app), base_url="http://test"
+        transport=ASGITransport(app=app), base_url=app.state.public_origin
     ) as client:
         resp = await client.post(
             "/v1/messages",
@@ -7250,7 +7250,7 @@ async def test_send_message_accepts_team_auth(registered_mail_actors):
     body_bytes = json.dumps(payload).encode()
     auth = team_auth(alice_sk, alice_did_key, alice.team_id, cert_header)
     async with AsyncClient(
-        transport=ASGITransport(app=app), base_url="http://test"
+        transport=ASGITransport(app=app), base_url=app.state.public_origin
     ) as client:
         resp = await client.post(
             "/v1/messages",
@@ -7277,7 +7277,7 @@ async def test_send_message_team_and_contacts_accepts_verified_same_team_non_con
     body_bytes = json.dumps(payload).encode()
     auth = team_auth(alice_sk, alice_did_key, alice.team_id, cert_header)
     async with AsyncClient(
-        transport=ASGITransport(app=app), base_url="http://test"
+        transport=ASGITransport(app=app), base_url=app.state.public_origin
     ) as client:
         resp = await client.post(
             "/v1/messages",
@@ -7456,7 +7456,7 @@ async def test_ephemeral_team_auth_mail_routes_by_did_key_and_inboxes_by_identit
     bob_body = json.dumps(bob_payload).encode()
     bob_auth = team_auth(bob_sk, bob_did_key, alice.team_id, bob.certificate)
     async with AsyncClient(
-        transport=ASGITransport(app=app), base_url="http://test"
+        transport=ASGITransport(app=app), base_url=app.state.public_origin
     ) as client:
         alice_send = await client.post(
             "/v1/messages",
@@ -7527,7 +7527,7 @@ async def test_identity_auth_mail_derives_sender_address_from_agent_row(
     body_bytes = json.dumps(payload).encode()
     auth = identity_auth(alice_sk, alice_did_key, "")
     async with AsyncClient(
-        transport=ASGITransport(app=app), base_url="http://test"
+        transport=ASGITransport(app=app), base_url=app.state.public_origin
     ) as client:
         resp = await client.post(
             "/v1/messages",
@@ -7781,7 +7781,7 @@ async def test_exact_message_read_is_participant_visible_side_effect_free_and_ce
     carol_auth = messaging_actor_auth(carol)
     absent_id = "99999999-9999-4999-8999-999999999999"
     async with AsyncClient(
-        transport=ASGITransport(app=app), base_url="http://test"
+        transport=ASGITransport(app=app), base_url=app.state.public_origin
     ) as client:
         sender_global = await client.get(
             "/v1/messages/55555555-5555-4555-8555-555555555555",
@@ -7871,7 +7871,7 @@ async def test_messages_inbox_and_ack_accept_ephemeral_cert_auth(
     )
     auth = team_auth(alice_sk, alice_did_key, alice.team_id, cert_header)
     async with AsyncClient(
-        transport=ASGITransport(app=app), base_url="http://test"
+        transport=ASGITransport(app=app), base_url=app.state.public_origin
     ) as client:
         inbox_resp = await client.get("/v1/messages/inbox", auth=auth)
         ack_resp = await client.post(
@@ -8163,7 +8163,7 @@ async def test_send_message_to_did_does_not_create_unresolved_identity_contact(
     body_bytes = json.dumps(payload).encode()
     auth = identity_auth(alice_sk, alice_did_key, alice.stable_id)
     async with AsyncClient(
-        transport=ASGITransport(app=app), base_url="http://test"
+        transport=ASGITransport(app=app), base_url=app.state.public_origin
     ) as client:
         resp = await client.post(
             "/v1/messages",
@@ -8210,7 +8210,7 @@ async def test_send_message_to_global_address_team_and_contacts_rejects_non_cont
     body_bytes = json.dumps(payload).encode()
     auth = identity_auth(alice_sk, alice_did_key, alice.stable_id)
     async with AsyncClient(
-        transport=ASGITransport(app=app), base_url="http://test"
+        transport=ASGITransport(app=app), base_url=app.state.public_origin
     ) as client:
         resp = await client.post(
             "/v1/messages",
@@ -8588,7 +8588,7 @@ async def test_send_message_to_private_address_uses_client_recipient_binding(
         body_bytes = json.dumps(payload).encode()
         auth = identity_auth(alice_sk, alice_did_key, alice.stable_id)
         async with AsyncClient(
-            transport=ASGITransport(app=app), base_url="http://test"
+            transport=ASGITransport(app=app), base_url=app.state.public_origin
         ) as client:
             resp = await client.post(
                 "/v1/messages",
