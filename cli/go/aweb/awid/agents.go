@@ -65,7 +65,7 @@ func (a AgentView) IsPerson() bool { return strings.TrimSpace(a.AgentType) == "h
 
 func (a AgentView) RequireEncryptionKey(now time.Time) (*EncryptionKeyAssertion, error) {
 	if a.EncryptionKey == nil {
-		return nil, &noEncryptionKeyError{text: fmt.Sprintf("agent %s has no E2E encryption key; ask them to publish one (`aweb id encryption-key setup`, or their own client's equivalent), or explicitly send a server-readable upgrade note with --plaintext", a.Alias)}
+		return nil, fmt.Errorf("agent %s has no E2E encryption key; ask them to publish one (`aweb id encryption-key setup`, or their own client's equivalent), or explicitly send a server-readable upgrade note with --plaintext", a.Alias)
 	}
 	if err := a.VerifyEncryptionKey(now); err != nil {
 		return nil, err
@@ -125,7 +125,7 @@ func (c *Client) e2eeRecipientKeyOfAgent(ctx context.Context, agent AgentView) (
 		return E2EERecipientKey{}, err
 	}
 
-	return E2EERecipientKey{}, &noEncryptionKeyError{text: fmt.Sprintf("agent %s has no E2E encryption key; local-only recipients cannot be resolved through AWID, ask them to publish one (`aweb id encryption-key setup`, or their own client's equivalent), or explicitly send a server-readable upgrade note with --plaintext", agent.Alias)}
+	return E2EERecipientKey{}, fmt.Errorf("agent %s has no E2E encryption key; local-only recipients cannot be resolved through AWID, ask them to publish one (`aweb id encryption-key setup`, or their own client's equivalent), or explicitly send a server-readable upgrade note with --plaintext", agent.Alias)
 }
 
 func (c *Client) e2eeGlobalRecipientFromAgent(ctx context.Context, agent AgentView) (E2EERecipientKey, error) {
@@ -141,7 +141,7 @@ func (c *Client) e2eeGlobalRecipientFromAgent(ctx context.Context, agent AgentVi
 		return E2EERecipientKey{}, fmt.Errorf("agent %s AWID key discovery stable id mismatch: roster has %s, address %s resolved to %s", agent.Alias, strings.TrimSpace(agent.DIDAW), address, strings.TrimSpace(identity.StableID))
 	}
 	if identity.EncryptionKey == nil {
-		return E2EERecipientKey{}, &noEncryptionKeyError{text: fmt.Sprintf("agent %s has no AWID-published E2E encryption key; ask them to publish one (`aweb id encryption-key setup`, or their own client's equivalent), or explicitly send a server-readable upgrade note with --plaintext", agent.Alias)}
+		return E2EERecipientKey{}, fmt.Errorf("agent %s has no AWID-published E2E encryption key; ask them to publish one (`aweb id encryption-key setup`, or their own client's equivalent), or explicitly send a server-readable upgrade note with --plaintext", agent.Alias)
 	}
 	return E2EERecipientKey{
 		Address:        strings.TrimSpace(identity.Address),

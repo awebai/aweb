@@ -7,12 +7,10 @@ import (
 	"fmt"
 	"net/http"
 	"strings"
-	"time"
 
 	aweb "github.com/awebai/aw/aweb"
 	"github.com/awebai/aw/aweb/awid"
 	"github.com/awebai/aw/aweb/internal/registrysel"
-	"github.com/awebai/aw/aweb/internal/standinghome"
 	"github.com/awebai/aw/aweb/internal/termtext"
 	"github.com/spf13/cobra"
 )
@@ -21,7 +19,7 @@ import (
 type mailSendFlags struct {
 	to, toDID, toAddress, subject, body, bodyFile, priority, conversationID string
 	human, humanDomain, parent, task, messageID                             string
-	e2ee, plaintext                                                         bool
+	e2ee, plaintext, encrypt                                                bool
 }
 
 // newMailSendCmd is aw's `mail send` (cli/go/cmd/aw/mail.go:128-330): with a
@@ -110,10 +108,13 @@ func newMailSendCmd() *cobra.Command {
 			if cmd.Flags().Changed("e2ee") && f.plaintext {
 				return errors.New("--e2ee and --plaintext are mutually exclusive")
 			}
+			if f.encrypt && (cmd.Flags().Changed("e2ee") || f.plaintext) {
+				return usage("--encrypt asks for encryption that a person's service may read; it goes with neither --e2ee nor --plaintext")
+			}
 			recipientLabel := targetValue
 			choice := e2eeFlagChoice(cmd, f.e2ee, f.plaintext)
 			byStableTeamID := targetKind == "did" && strings.HasPrefix(targetValue, "did:aw:") && cmd.Flags().Changed("to-did")
-			if byStableTeamID && choice == awid.E2EERequired {
+			if byStableTeamID && (choice == awid.E2EERequired || f.encrypt) {
 				return usage("encrypted first contact requires a concrete recipient address; use --to-address")
 			}
 			ctx := commandContext(cmd)
@@ -121,7 +122,7 @@ func newMailSendCmd() *cobra.Command {
 			// continuation may inherit encryption, and --e2ee requires it.
 			use := keysUnused
 			switch {
-			case choice == awid.E2EERequired:
+			case choice == awid.E2EERequired, f.encrypt:
 				use = keysForSending
 			case targetKind == "conversation":
 				use = keysForReading
@@ -168,9 +169,11 @@ func newMailSendCmd() *cobra.Command {
 					return err
 				}
 			}
-			encrypt, inherited := choice == awid.E2EERequired, false
-			switch targetKind {
-			case "conversation":
+			// --encrypt is asked of this mail, whatever its thread holds.
+			encrypt, inherited := choice == awid.E2EERequired || f.encrypt, false
+			switch {
+			case targetKind == "conversation" && f.encrypt:
+			case targetKind == "conversation":
 				if encrypt, inherited, err = continueMailConversation(ctx, cmd, c, req, choice); err != nil {
 					return err
 				}
@@ -186,22 +189,13 @@ func newMailSendCmd() *cobra.Command {
 				}); err != nil {
 					return err
 				}
-				if choice == awid.E2EEInherit {
-					var note string
-					if encrypt, note, err = newThreadWithPerson(ctx, c, req); err != nil {
-						return err
-					}
-					if note != "" {
-						fmt.Fprintf(cmd.ErrOrStderr(), "Note: %s.\n", note)
-					}
-				}
 			}
 			if encrypt {
 				if err := c.prepareToEncrypt(ctx); err != nil {
 					return err
 				}
 			}
-			req.EncryptE2EE, req.E2EEInherited = encrypt, inherited
+			req.EncryptE2EE, req.E2EEInherited, req.E2EEAsked = encrypt, inherited, f.encrypt
 			resp, linesSent, err := sendMailWithLines(func(req *awid.SendMessageRequest) (*awid.SendMessageResponse, error) {
 				if targetKind == "alias" {
 					return c.SendMessage(ctx, req)
@@ -241,6 +235,7 @@ func newMailSendCmd() *cobra.Command {
 	cmd.Flags().StringVar(&f.conversationID, "conversation-id", "", "Existing mail conversation to continue (no recipient or --subject)")
 	cmd.Flags().BoolVar(&f.plaintext, "plaintext", false, "Send explicit server-readable plaintext mail (the default for a new conversation; --conversation-id inherits its conversation's encryption, is plaintext, with a notice, when that cannot be read, and is refused when the conversation is encrypted and this identity cannot encrypt)")
 	cmd.Flags().BoolVar(&f.e2ee, "e2ee", false, "Send E2E encrypted mail; fails closed if encryption keys are missing")
+	cmd.Flags().BoolVar(&f.encrypt, "encrypt", false, "Send encrypted mail, also to a person whose key a service holds (that service can read it, and is named first); nothing is sent when the recipient has no key, or has a held key and is not a person")
 	addMessageIDFlag(cmd, &f.messageID)
 	addPersonFlags(cmd, &f.human, &f.humanDomain, "Send")
 	return cmd
@@ -631,60 +626,4 @@ func httpErrorReason(err error) string {
 func newThreadSent(recipient, subject, conversationID, messageID string, selection mailSelection) string {
 	return fmt.Sprintf("Sent to %s: \"%s\". The answer comes by mail; read it with:\n\n  aweb mail inbox%s\n\nDetail: conversation_id=%s, message_id=%s\n",
 		termtext.Line(recipient), termtext.Line(strings.TrimSpace(subject)), selection.flags(), conversationID, messageID)
-}
-
-// newThreadWithPerson decides how req, a new thread with neither --e2ee nor
-// --plaintext, is sent (docs/e2e-messaging-contract.md, "Mail with a
-// person"). When its sender or its recipient is a person it is encrypted to
-// the recipient's current key, whoever holds a person's key. A mail is one
-// stored message, encrypted or not: when it cannot be encrypted it goes in
-// plaintext, and the note returned says so, naming the recipient, for the
-// caller to print before it sends. Every other new thread is plaintext
-// unless --e2ee asks, with no note.
-//
-// A client tells that a recipient is a person from the type that the
-// team's member lookup gives them (awid.AgentView.IsPerson), so only for a
-// recipient named by their name in the team. Where nothing says so, an
-// agent's new thread is plaintext as before, and a key that a service holds
-// is taken for a hosted agent's.
-func newThreadWithPerson(ctx context.Context, c messaging, req *awid.SendMessageRequest) (encrypt bool, note string, err error) {
-	if c.person == nil && strings.TrimSpace(req.ToAlias) == "" {
-		return false, "", nil
-	}
-	if c.person != nil {
-		// The person's own key is published whatever this mail's recipient
-		// has: it is what the answer is encrypted to.
-		if err := c.preparePersonKey(ctx); err != nil {
-			return false, "", err
-		}
-	}
-	recipient, err := c.Client.Client.MailRecipient(ctx, req)
-	if c.person == nil && !recipient.Person {
-		return false, "", nil
-	}
-	const plaintext = ": this mail goes in plaintext, which the service can read"
-	if awid.HasNoPublishedEncryptionKey(err) {
-		return false, mailRecipientName(req) + " has published no encryption key" + plaintext, nil
-	}
-	if err != nil {
-		return false, "", err
-	}
-	if !recipient.Person && recipient.HeldByService(time.Now().UTC()) {
-		return false, recipient.Name() + "'s encryption key is held by a service, and the team does not say that they are a person" + plaintext, nil
-	}
-	if c.person == nil && c.Home.State == standinghome.StateGrantSeat {
-		return false, "a grant seat cannot encrypt yet" + plaintext, nil
-	}
-	req.E2EERecipient, req.E2EEWithPerson = &recipient, true
-	return true, "", nil
-}
-
-// mailRecipientName is how req's recipient is named to the sender.
-func mailRecipientName(req *awid.SendMessageRequest) string {
-	for _, name := range []string{req.ToAlias, req.ToAddress, req.ToStableID, req.ToDID, req.ToAgentID} {
-		if name = strings.TrimSpace(name); name != "" {
-			return name
-		}
-	}
-	return "the recipient"
 }

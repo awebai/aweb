@@ -45,17 +45,16 @@ type SendMessageRequest struct {
 	SignedPayload    string               `json:"signed_payload,omitempty"`
 	ReplyToMessageID string               `json:"-"`
 	EncryptE2EE      bool                 `json:"-"`
-	// E2EEInherited marks EncryptE2EE as inherited from the message being
-	// replied to rather than requested: it does not apply to a recipient whose
-	// verified key assertion says aweb's hosted service holds the key, unless
-	// that recipient is a person, whose mail stays encrypted to that key.
-	E2EEInherited bool `json:"-"`
-	// E2EEWithPerson marks EncryptE2EE as the default of mail with a person
-	// rather than a request for end to end: a person's hosted key is
-	// encrypted to, as hosted managed encryption
-	// (docs/e2e-messaging-contract.md, "Mail with a person").
-	E2EEWithPerson bool              `json:"-"`
-	E2EERecipient  *E2EERecipientKey `json:"-"`
+	// E2EEInherited marks EncryptE2EE as inherited from the thread rather
+	// than requested, and E2EEAsked as asked for with `--encrypt`. Neither is
+	// a request for end to end (docs/e2e-messaging-contract.md, "Mail with a
+	// person"): a person's key that a service holds is encrypted to, and
+	// named to the sender first (Client.SetHeldPersonNotice); a recipient
+	// with no key, or with a held key and not known to be a person, is
+	// refused. Nothing falls back to plaintext.
+	E2EEInherited bool              `json:"-"`
+	E2EEAsked     bool              `json:"-"`
+	E2EERecipient *E2EERecipientKey `json:"-"`
 	// ConfirmedRecipient is what the sender's team roster names for ToAlias;
 	// it is signed, never sent as a selector.
 	ConfirmedRecipient *ConfirmedRecipient `json:"-"`
@@ -153,32 +152,6 @@ func (c *Client) sendMessage(ctx context.Context, req *SendMessageRequest, ident
 			strings.TrimSpace(payload.ToDID) != "" ||
 			strings.TrimSpace(payload.ToStableID) != "" ||
 			strings.TrimSpace(payload.ToAddress) != ""
-	}
-	if payload.EncryptE2EE && payload.E2EEInherited {
-		// Inherited encryption is not a request for end to end: to a recipient
-		// whose verified key says aweb's hosted service holds it, send the
-		// reply server-readable to that same recipient, decided before any
-		// request. Unknown custody keeps the inherited encryption.
-		recipient, err := c.e2eeMailRecipient(ctx, &payload)
-		if err != nil {
-			return nil, err
-		}
-		payload.E2EERecipient = &recipient
-		if !recipient.Person && recipientKeyIsHosted(recipient, time.Now().UTC()) {
-			payload.EncryptE2EE = false
-			payload.E2EERecipient = nil
-			if !hasRecipient {
-				switch {
-				case strings.TrimSpace(recipient.Address) != "":
-					payload.ToAddress = strings.TrimSpace(recipient.Address)
-				case strings.TrimSpace(recipient.StableID) != "":
-					payload.ToStableID = strings.TrimSpace(recipient.StableID)
-				default:
-					payload.ToDID = strings.TrimSpace(recipient.DID)
-				}
-				hasRecipient = true
-			}
-		}
 	}
 	initialConversationID := strings.TrimSpace(payload.ConversationID)
 	if c.canAttachPlainMessageSignature() && initialConversationID == "" && hasRecipient {
@@ -341,9 +314,12 @@ func (c *Client) prepareE2EEMail(ctx context.Context, payload *SendMessageReques
 		return err
 	}
 	now := time.Now().UTC().Truncate(time.Second)
-	managed := payload.E2EEInherited || payload.E2EEWithPerson
+	managed := payload.E2EEInherited || payload.E2EEAsked
 	if err := refuseCustodialRecipients([]E2EERecipientKey{recipient}, now, managed); err != nil {
 		return err
+	}
+	if managed && c.heldPersonNotice != nil && recipientKeyIsHosted(recipient, now) {
+		c.heldPersonNotice(recipientName(recipient))
 	}
 	messageID := strings.TrimSpace(payload.MessageID)
 	if messageID == "" {

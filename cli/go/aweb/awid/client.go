@@ -343,14 +343,17 @@ func (m *agentMeta) namesPin(pinKey string, pin *Pin) bool {
 // - the `aw` CLI
 // - higher-level coordination products built on the same transport
 type Client struct {
-	standingSource          MemberStandingSource
-	standingOnConnect       bool
-	idChainHeader           string // optional adjacent public proof, outside signed message formats
-	baseURL                 string
-	httpClient              *http.Client
-	sseClient               *http.Client // No response timeout; SSE connections are long-lived.
-	interactiveSigner       InteractiveSigner
-	interactiveMailContext  string
+	standingSource         MemberStandingSource
+	standingOnConnect      bool
+	idChainHeader          string // optional adjacent public proof, outside signed message formats
+	baseURL                string
+	httpClient             *http.Client
+	sseClient              *http.Client // No response timeout; SSE connections are long-lived.
+	interactiveSigner      InteractiveSigner
+	interactiveMailContext string
+	// heldPersonNotice is told the recipient of an encrypted mail whose key a
+	// service holds, before the mail is sent (SetHeldPersonNotice).
+	heldPersonNotice        func(recipient string)
 	signingKey              ed25519.PrivateKey // nil for legacy/custodial
 	did                     string             // empty for legacy/custodial
 	teamCertMu              sync.RWMutex
@@ -832,6 +835,16 @@ func (c *Client) SetE2EEKey(assertion *EncryptionKeyAssertion, privateKey *ecdh.
 // E2EEArchivedKeyLoader returns this identity's archived encryption private key
 // for keyID, the key a received wrap names when it is not the active one.
 type E2EEArchivedKeyLoader func(keyID string) (*ecdh.PrivateKey, error)
+
+// SetHeldPersonNotice installs what is told, before an encrypted mail is
+// sent, the name of a recipient whose key a service holds: that service can
+// read the mail. Only a mail that did not ask for end to end reaches such a
+// recipient (SendMessageRequest.E2EEAsked, E2EEInherited).
+func (c *Client) SetHeldPersonNotice(notice func(recipient string)) {
+	if c != nil {
+		c.heldPersonNotice = notice
+	}
+}
 
 // SetE2EEArchivedKeyLoader installs the lookup used to read messages wrapped to
 // an encryption key this identity has since rotated away from.

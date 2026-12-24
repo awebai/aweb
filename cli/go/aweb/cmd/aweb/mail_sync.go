@@ -127,8 +127,8 @@ func newMailSyncCmd() *cobra.Command {
 			"message ID: given again under it, it never makes a second mail, and its line's\n" +
 			"result says what is true (sent, sent_before, sent_before_body_not_compared,\n" +
 			"conflict or unknown).\n\n" +
-			"It marks nothing read. A new thread is encrypted when its recipient has published\n" +
-			"an encryption key, and a mail into a thread is encrypted as the thread is. It ends\n" +
+			"It marks nothing read. A new thread is plaintext, and a mail into a thread is\n" +
+			"encrypted as the thread is. It ends\n" +
 			"when its stdin closes, on SIGTERM, and with the process that started it. Each\n" +
 			"send that it took has its line before it ends: for the mail that it is sending\n" +
 			"at a SIGTERM it waits " + mailSyncSendWait.String() + " for the answer, and it sends no other.",
@@ -665,7 +665,7 @@ func (s *mailSync) open(ctx context.Context) (messaging, error) {
 	// A selected custody shows no signature; the process says nothing of its
 	// own on stderr for each act.
 	m.person.told = true
-	return m, nil
+	return m.namingHeldPersons(s.errOut, "aweb mail sync: "), nil
 }
 
 // adopt makes m, the client of an act or of a stream, one of the process: of
@@ -1759,12 +1759,6 @@ func (s *mailSync) send(ctx context.Context, op syncOp) {
 			// A stable ID takes the strict path of `mail send --to-did`.
 			byStableTeamID := kind == "did" && strings.HasPrefix(value, "did:aw:")
 			kind, value, err = nameMailRecipient(ctx, m, req, kind, value, true, byStableTeamID)
-		}
-		if err == nil {
-			var note string
-			if req.EncryptE2EE, note, err = newThreadWithPerson(ctx, m, req); note != "" {
-				fmt.Fprintf(s.errOut, "aweb mail sync: %s\n", note)
-			}
 		}
 	}
 	if err == nil && req.EncryptE2EE {
