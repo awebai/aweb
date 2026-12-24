@@ -8802,7 +8802,12 @@ the start of `--resume` above, with its `resume` object, its refusals and
   `E_CONTINUE_UNAVAILABLE`, with the reason in `details.reason`
   (`no-conversation`, `no-receipts`, `resume-unproven`, or
   `provider-unsupported` for a home on a session provider); nothing was
-  started.
+  started. When the lookup itself failed, the reason is `no-conversation` and
+  the message says what failed.
+- It holds the home's lifecycle claim as an ordinary start
+  ([Commands that meet on one home](#lifecycle-pairs)): beside a running resume
+  it answers `E_SESSION_START_BUSY`, where `--resume` answers
+  `E_LIFECYCLE_BUSY`.
 - The conversation gets a notice of its own: that the session ended and was
   continued, and that its instructions and skills were read from disk again.
 - `--continue` with `--resume` is `E_BAD_ARGS`.

@@ -8327,15 +8327,16 @@ export function preWorkspaceHome(home, what) {
 /** The conversation a resume of `home` continues (feature session-resume, design §4): the newest
  *  transcript of this incarnation whose cwd is the home, in the locations its native-record receipts
  *  name (packages/record lib/last-conversation.mjs), `since` its recorded `createdAt` (a reused name
- *  reuses the path). → { harness, sessionId } or { harness, reason, warning? }: no conversation (R2)
+ *  reuses the path). → { harness, sessionId } or { harness, reason, unread?, warning? }: no conversation (R2)
  *  is the ordinary fresh start on TASK.md. Codex and agy are never resumed until a signed-in host
- *  proves it end to end (`resume-unproven`). A lookup that fails is a fresh start too, and says why. */
+ *  proves it end to end (`resume-unproven`). A lookup that fails is a fresh start too, and says why;
+ *  `unread` is that failure alone, for a start that opens no fresh conversation (--continue). */
 export function resumeConversation(home, meta) {
   const harness = meta.launch?.harness ?? meta.harness;
   if (harness === "codex" || harness === "antigravity") return { harness, reason: FRESH_REASON.RESUME_UNPROVEN };
   let found;
   try { found = lastConversation(home, { harness, since: meta.createdAt }); }
-  catch (e) { return { harness, reason: FRESH_REASON.NO_CONVERSATION, warning: `the last conversation of ${meta.instance} could not be looked up (${e?.message ?? e}): it starts a fresh conversation on TASK.md` }; }
+  catch (e) { const unread = `the last conversation of ${meta.instance} could not be looked up (${e?.message ?? e})`; return { harness, reason: FRESH_REASON.NO_CONVERSATION, unread, warning: `${unread}: it starts a fresh conversation on TASK.md` }; }
   return found?.sessionId ? { harness, sessionId: found.sessionId } : { harness, reason: found?.none === "no-receipts" ? FRESH_REASON.NO_RECEIPTS : FRESH_REASON.NO_CONVERSATION };
 }
 /** The `resume` object of a `session start --resume` answer (its one producer): what it continued
@@ -8712,7 +8713,7 @@ function startSession(home, o) {
     const end = meta.launched === true ? sessionEndOf(realHome, meta) : "never-launched";
     if (o.resume === true && end !== SESSION_END.LOST) throw oatsError("E_RESUME_NOT_LOST", `${meta.instance} did not lose its session (${end === "never-launched" ? "it was never launched" : `it ${end}`}); --resume brings back only a lost session; nothing was started (an ordinary session start opens a fresh conversation)`);
     resume = resumeConversation(realHome, meta);
-    if (o.continue === true && !resume.sessionId) throw oatsError("E_CONTINUE_UNAVAILABLE", `${meta.instance} cannot continue its last conversation (${resume.reason}); nothing was started`, { reason: resume.reason, harness: resume.harness });
+    if (o.continue === true && !resume.sessionId) throw Object.assign(oatsError("E_CONTINUE_UNAVAILABLE", `${meta.instance} cannot continue its last conversation (${resume.reason})${resume.unread ? `: ${resume.unread}` : ""}; nothing was started`), { details: { reason: resume.reason, harness: resume.harness } });
   }
   if (selected || hasRecipe) {
     // Every start of a home with a recipe (ordinary, model-only, or under a
@@ -9115,7 +9116,7 @@ function startProviderSession(realHome, o, { receipt, meta, checkRoots, drift, c
   //    before its session is read, resumed, stopped or launched.
   refuseOtherWire(realHome, meta, { backend, provider }, "started", "nothing was stopped or started");
   if (o.continue === true) {
-    throw oatsError("E_CONTINUE_UNAVAILABLE", `${name} runs on session provider ${backend}, which does not support continuing a stopped conversation; nothing was started`, { reason: "provider-unsupported", backend });
+    throw Object.assign(oatsError("E_CONTINUE_UNAVAILABLE", `${name} runs on session provider ${backend}, which does not support continuing a stopped conversation; nothing was started`), { details: { reason: "provider-unsupported", backend } });
   }
   if (o.resume === true) {
     // A launch that was sent and never recorded, on a home launched before or not: unknown, nothing is resumed.
