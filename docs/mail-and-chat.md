@@ -1397,9 +1397,10 @@ is retained as the message target so ordinary readers still verify its bytes.
 Historical message DIDs, signatures and envelopes stay unchanged. The recorded
 thread-local predecessor mapping preserves read attribution. Hosted custodial
 readers can display old encrypted messages using retained predecessor decryption
-keys; this is server-readable custody, not end-to-end encryption. Succession
-adds no exception to the refusal of new encrypted sends to a custodial human,
-including messages encrypted to the predecessor key.
+keys; this is server-readable custody, not end-to-end encryption. New mail to a
+custodial human is encrypted to the successor's current key as
+[Mail with a person](e2e-messaging-contract.md#mail-with-a-person) describes;
+nothing new is encrypted to the predecessor key.
 
 Chat participant rows and read receipts stay unchanged. A continuation to a
 retired local chat participant refuses with HTTP 410 and
