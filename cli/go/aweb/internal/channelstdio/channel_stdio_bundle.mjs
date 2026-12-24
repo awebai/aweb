@@ -4467,8 +4467,16 @@ function messageRowForm(msg) {
   if (!isEncryptedMessage(msg)) return "plaintext";
   return msg.content_mode === "encrypted_v2" && !msg.signed_payload && !msg.signature ? "encrypted" : "refused";
 }
+var openedStatuses = [
+  "verified",
+  "verified_legacy",
+  "verified_custodial",
+  "unverified",
+  "verification_stale",
+  "identity_mismatch"
+];
 function wasOpened(decrypted) {
-  return !!decrypted && typeof decrypted.body === "string" && decrypted.verification_status !== "failed";
+  return !!decrypted && typeof decrypted.body === "string" && openedStatuses.includes(decrypted.verification_status);
 }
 function object(value) {
   if (!value || typeof value !== "object" || Array.isArray(value)) throw new Error("expected object");
