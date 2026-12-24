@@ -3,7 +3,6 @@ package main
 import (
 	"context"
 	"encoding/json"
-	"io"
 	"path/filepath"
 	"strconv"
 	"testing"
@@ -51,66 +50,33 @@ func TestMailSyncSendsABurstOnOneStandingStatement(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	in, write := io.Pipe()
-	out, publish := io.Pipe()
-	root := newRootCommand(publish, io.Discard)
-	root.SetIn(in)
-	root.SetArgs([]string{"mail", "sync", "--json", "--team", team, "--human", founder.ID, "--human-domain", founder.Domain})
-	done := make(chan error, 1)
-	go func() {
-		done <- root.ExecuteContext(ctx)
-		_ = publish.Close()
-	}()
-	lines := make(chan mailSyncLine, 64)
-	go func() {
-		defer close(lines)
-		dec := json.NewDecoder(out)
-		for {
-			var line mailSyncLine
-			if dec.Decode(&line) != nil {
-				return
-			}
-			select {
-			case lines <- line:
-			case <-ctx.Done():
-				return
-			}
-		}
-	}()
-	t.Cleanup(func() {
-		_ = write.Close()
-		_ = out.Close()
-	})
+	sync := startMailSync(t, "--team", team, "--human", founder.ID, "--human-domain", founder.Domain)
 	// sent waits for the receipt of the send with that id: its conversation.
 	sent := func(id string) string {
 		t.Helper()
-		for {
-			select {
-			case line, ok := <-lines:
-				switch {
-				case !ok:
-					t.Fatalf("mail sync ended before send %s was taken: %v", id, <-done)
-				case line.Type == "error":
-					t.Fatalf("mail sync reported %+v", line)
-				case line.Type == "sent" && line.ID == id:
-					return line.ConversationID
-				}
-			case <-ctx.Done():
-				t.Fatal(ctx.Err())
+		lines := sync.until("the line of "+id, func(line map[string]any) bool {
+			if line["type"] == "error" {
+				t.Fatalf("mail sync reported %v", line)
 			}
+			return line["type"] == "sent" && line["id"] == id
+		})
+		conversation, _ := lines[len(lines)-1]["conversation_id"].(string)
+		return conversation
+	}
+	send := func(op syncOp) {
+		t.Helper()
+		line, err := json.Marshal(op)
+		if err != nil {
+			t.Fatal(err)
 		}
+		sync.write(string(line))
 	}
-	enc := json.NewEncoder(write)
-	if err := enc.Encode(mailSyncOp{Op: "send", ID: "open", To: recipient.StableID, Subject: "A busy thread", Body: "Opens it"}); err != nil {
-		t.Fatal(err)
-	}
+	send(syncOp{Op: "send", ID: "open", To: recipient.StableID, Subject: "A busy thread", Body: "Opens it"})
 	thread := sent("open")
 	afterFirst := len(requests.since(t, 0))
 	const burst = 20
 	for i := range burst {
-		if err := enc.Encode(mailSyncOp{Op: "send", ID: strconv.Itoa(i), ConversationID: thread, Body: "Line " + strconv.Itoa(i)}); err != nil {
-			t.Fatal(err)
-		}
+		send(syncOp{Op: "send", ID: strconv.Itoa(i), ConversationID: thread, Body: "Line " + strconv.Itoa(i)})
 	}
 	sent(strconv.Itoa(burst - 1))
 	// A statement fetch is the certificate read with its statement and the

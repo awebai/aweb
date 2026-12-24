@@ -56,6 +56,10 @@ type personSelection struct {
 	Confirm  awid.ConfirmPrompt
 	Show     io.Writer
 	retained *personlocal.Selection
+	// endsItself is set by a command that handles the signals that end it: a
+	// mail session of this person then ends no process at a signal
+	// (humanSigningSession.watchSignals), and the command closes it.
+	endsItself bool
 }
 
 // childIssuer is aw's issuer (cmd/aw/id_child.go:155-288) for the three
