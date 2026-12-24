@@ -1,1 +1,0 @@
-- Resume native event and participant mail streams from durable recipient change cursors.

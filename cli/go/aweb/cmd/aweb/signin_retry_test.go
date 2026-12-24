@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"io"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -51,5 +52,46 @@ func TestASignInRefusalPrintsTheExactRetry(t *testing.T) {
 	exit, said = run("68195342\n", words...)
 	if exit != 0 || !strings.Contains(said, "We emailed a code to "+address+" earlier and it still works") {
 		t.Fatalf("%s: exit %d, said\n%s", want, exit, said)
+	}
+}
+
+// A sign-in whose input stays open, such as a terminal the person walked
+// away from, stops at its --timeout, says so, and leaves the sign-in lock
+// free: the rerun it prints asks for the same emailed code and finishes.
+// Before, the read outlived the deadline and held the lock until killed.
+func TestASignInWithNoCodeStopsAtItsTimeoutAndFreesTheLock(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 4*time.Minute)
+	defer cancel()
+	w := newFoundedWorld(t, ctx)
+	previous := teamServiceResolver
+	teamServiceResolver = w.stack.TXTResolver()
+	t.Cleanup(func() { teamServiceResolver = previous })
+	o := hostedFounderLoginOptions(t, w)
+	home := filepath.Join(canonicalDir(t), "sign-in")
+	const address = "alice@example.test"
+	args := []string{"auth", "login", "--service", o.Origin, "--auth-home", home, "--registry", o.Registry}
+
+	run := func(input io.Reader, args ...string) (int, string) {
+		t.Helper()
+		var stdout, stderr bytes.Buffer
+		root := newRootCommand(&stdout, &stderr)
+		root.SetIn(input)
+		root.SetArgs(args)
+		exit := 0
+		if err := root.ExecuteContext(ctx); err != nil {
+			exit = reportCommandError(root, root.OutOrStdout().(*trackedWriter), err, false)
+		}
+		return exit, stdout.String() + stderr.String()
+	}
+
+	open, writer := io.Pipe()
+	t.Cleanup(func() { writer.Close() })
+	exit, said := run(open, append(args, "--timeout", "3s", address)...)
+	if exit == 0 || !strings.Contains(said, "No code was entered before this command stopped waiting.") || !strings.Contains(said, "Run this:\n\n  aweb auth login ") {
+		t.Fatalf("no code: exit %d, said\n%s", exit, said)
+	}
+	exit, said = run(strings.NewReader("68195342\n"), append(args, address)...)
+	if exit != 0 || !strings.Contains(said, "We emailed a code to "+address+" earlier and it still works") {
+		t.Fatalf("the rerun: exit %d, said\n%s", exit, said)
 	}
 }

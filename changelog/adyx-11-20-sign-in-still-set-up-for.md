@@ -1,1 +1,0 @@
-- Sign-in: after `aweb auth login` leaves another person in use, the output says who the machine is still set up for and that commands and agents here belong to them, with the `aweb auth select` command on its own line. Two sign-ins with one email are told apart by service (aweb-adyx.11.20).

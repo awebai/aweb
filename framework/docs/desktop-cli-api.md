@@ -3833,12 +3833,12 @@ organisation's directory also records `teamTopLevelThreads` in
 them does. The agent's team is its start's team (`defaultTeam`). There is no
 key outside an organisation's directory, for a team that `aweb-org.yaml`
 does not list, and when a soul the team offers could not be read on this
-host (a list read in part would be a guess). `oats instance upgrade
---members` (`aweb refresh`) writes the list again whenever it is not what
-the file and the souls say now, also when nothing else moved, and takes it
-away when the team is no longer listed; when a soul of the team cannot be
-read, it keeps the record as it is ([upgrading.md](upgrading.md)). The aweb
-client reads it beside `topLevelThreads`
+host (a list read in part would be a guess). Only the spawn writes it:
+`oats instance upgrade --members` (`aweb refresh`) leaves it as it is, and
+a home spawned before the record has none. The aweb client reads it beside
+`topLevelThreads`, and refuses a new thread with the person that names no
+parent (`thread_needs_parent`) for an agent whose record says `false` while
+this list names a soul
 ([Who may hold a top-level thread](aweb-threads.md#who-may-hold-a-top-level-thread)).
 No status row carries it.
 
@@ -4452,8 +4452,14 @@ its absence.
   file has `threads.topLevel`. A home without the record (a soul with no
   `threads.topLevel`, or a home spawned before the feature), or whose record
   is not a boolean, has no `topLevelThreads` key on its row: not known, which
-  a client must not read as `false`. A fact for the apps, never a permission: no client enforces
-  it. The text rows do not show it.
+  a client must not read as `false`. The kernel enforces nothing with it.
+  The aweb client refuses a new thread with the person that names no parent
+  (`aweb mail send --to <the person> --subject` or `aweb mail ask --subject`
+  with no `--parent`: `thread_needs_parent`) for an agent whose record says
+  `false` while its team has a soul that says `true`, which it reads from
+  the home's `teamTopLevelThreads`
+  ([A spawn tied to a thread](#a-spawn-tied-to-a-thread)). The text rows do
+  not show it.
 - <a id="row-for-thread"></a>**`forThread`** (feature `thread-tie`): the
   thread the agent works for, as its spawn's `--for-thread` recorded it
   ([A spawn tied to a thread](#a-spawn-tied-to-a-thread)):

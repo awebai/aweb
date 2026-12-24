@@ -339,7 +339,8 @@ def cross_issuer_identity_registry(
 
 
 async def _cold_sync(follower: FeedFollower, deadline: float) -> None:
-    """One immediate sync for a cold view, bounded; a failure leaves the refusal."""
+    """One immediate sync, bounded, for a cold view or a warm one behind a
+    statement's cut; a failure leaves the refusal."""
     remaining = deadline - time.monotonic()
     if remaining <= 0:
         return
@@ -368,7 +369,8 @@ async def _admit_statement(
     A cold view (docs/aweb-sot.md, "Local membership evidence for standing")
     learns its key, takes this statement's cut as its floor and reads the
     suffix through a fresh head now, within COLD_SYNC_SECONDS, rather than on
-    a later poll; what is still unverified then refuses.
+    a later poll; a warm view behind the statement's cut reads its suffix the
+    same way. What is still unverified then refuses.
     """
     follower = feeds.follower(issuer)
     if follower is None:
@@ -399,7 +401,17 @@ async def _admit_statement(
         if follower.cold():
             await _cold_sync(follower, deadline)
             now = feeds.clock()
-        view.admit(statement, now=now, generation=generation)
+        try:
+            view.admit(statement, now=now, generation=generation)
+        except StandingRefusal as ahead:
+            if ahead.reason is not StandingRefusalReason.AHEAD:
+                raise
+            # The registry has issued past this warm view's applied cut (a
+            # write just before this request): read the signed suffix now,
+            # within the same bound as a cold view, rather than on the next
+            # poll (aweb-adyx.43.1). What is still unverified then refuses.
+            await _cold_sync(follower, deadline)
+            view.admit(statement, now=feeds.clock(), generation=generation)
     except StandingRefusal as refusal:
         logger.debug("Standing admission at %s refused: %s", issuer, refusal.detail)
         if (

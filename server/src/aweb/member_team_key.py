@@ -103,6 +103,8 @@ _MEMBER_COLUMNS = (
     "agent_type",
     "human_verified_key",
     "inbound_mode",
+    "answers_to_did_aw",
+    "answers_to_certificate_id",
 )
 
 

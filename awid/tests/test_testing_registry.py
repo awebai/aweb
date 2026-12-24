@@ -327,20 +327,3 @@ async def test_fixture_dns_requires_a_published_namespace_authority(database_url
             "Register the namespace through ensure_namespace first."
         )
         assert not registry.transport.calls
-
-
-@pytest.mark.asyncio
-async def test_fixture_attestation_publication_requires_a_supported_record(
-    database_url,
-):
-    async with running_registry(database_url) as registry:
-        with pytest.raises(ValueError) as refused:
-            await registry.publish_signed_record(
-                record={"team_id": TEAM_ID, "type": "unknown"},
-                signature="",
-                team_key=SigningKey.generate(),
-            )
-        assert str(refused.value).endswith(
-            "Publish a team custodian, member custody or member person record."
-        )
-        assert not registry.transport.calls

@@ -339,8 +339,8 @@ def main() -> None:
         original_delivery = delivery.read_text(encoding="utf-8")
         replace_exact(
             delivery,
-            "        controller_did = await _require_phase_a(tx, envelope, authority_token)\n",
-            "        controller_did = None\n",
+            "        cohort_authority = await _require_phase_a(tx, envelope, authority_token)\n",
+            "        cohort_authority = None\n",
         )
         require_killed(
             run_server_tests(checkout, activation_nodes[0]),

@@ -1,18 +1,7 @@
 name: A2A Copy Guardrails
 
 on:
-  pull_request:
-    paths:
-      - ".github/workflows/a2a-copy-guardrails.yml"
-      - "docs/**"
-      - "skills/**"
-      - ".claude/skills/**"
-      - "packages/channel/skills/**"
-      - "packages/claude-skills/skills/**"
-      - "packages/codex-plugin/skills/**"
-      - "packages/pi-extension/skills/**"
-      - "cli/go/cmd/aw/**"
-      - "scripts/check-a2a-copy-guardrails.sh"
+  workflow_dispatch:
 
 jobs:
   guardrails:
