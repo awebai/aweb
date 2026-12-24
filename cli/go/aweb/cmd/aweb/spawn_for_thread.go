@@ -30,7 +30,7 @@ var spawnValueFlags = map[string]bool{
 	"--for-thread": true, "--harness": true, "--herdr-socket": true,
 	"--idempotency-key": true, "--instance": true, "--launch-choice": true,
 	"--launch-config": true, "--made-by-automation": true, "--max-age": true,
-	"--model": true, "--name": true, "--parent": true, "--permanent": true, "--provider": true,
+	"--model": true, "--name": true, "--owner-act": true, "--parent": true, "--permanent": true, "--provider": true,
 	"--purpose": true, "--relation": true, "--relative-root": true,
 	"--relative-to": true, "--repo": true, "--runtime": true, "--server": true,
 	"--task": true, "--task-file": true, "--team": true, "--thread-title": true,
