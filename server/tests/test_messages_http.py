@@ -22,6 +22,7 @@ from fastapi import FastAPI
 from httpx import ASGITransport, AsyncClient
 from nacl.signing import SigningKey
 
+from awid.federation_errors import FederationAuthorityError
 from awid.did import (
     did_from_public_key,
     did_key_from_signing_key,
@@ -2856,17 +2857,17 @@ async def test_send_message_to_external_address_without_delivery_origin_fails_cl
     async with AsyncClient(
         transport=ASGITransport(app=app), base_url="http://test"
     ) as client:
-        resp = await client.post(
-            "/v1/messages",
-            json={
-                "to_address": "otherco.com/bob",
-                "subject": "no delivery",
-                "body": "hello",
-            },
-        )
+        with pytest.raises(FederationAuthorityError) as refused:
+            await client.post(
+                "/v1/messages",
+                json={
+                    "to_address": "otherco.com/bob",
+                    "subject": "no delivery",
+                    "body": "hello",
+                },
+            )
 
-    assert resp.status_code == 424
-    assert "no federated delivery origin" in resp.json()["detail"]
+    assert refused.value.reason == "recipient_route_missing"
     count = await aweb_cloud_db.aweb_db.fetch_value(
         "SELECT COUNT(*) FROM {{tables.messages}} WHERE subject = 'no delivery'"
     )

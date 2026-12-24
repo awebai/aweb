@@ -3,6 +3,7 @@
 
 import json
 from contextlib import asynccontextmanager
+from types import SimpleNamespace
 from uuid import uuid4
 
 import pytest
@@ -12,9 +13,10 @@ from aweb.federation.activation import build_federation_authority_activation
 from aweb.federation.authority import AuthorityClaim
 from aweb.federation.lookup_policy import AuthorityResultState
 from identity_binding_support import register_global_identity
+from test_agents_suggest_alias_http import _global_actor
 from test_cli_never_grants import registry_listener
 from test_dashboard_privacy import TEAM, privacy_app as privacy_app
-from test_messages_http import _signed_team_headers
+from test_messages_http import _make_keypair, _signed_team_headers
 
 __all__ = ["privacy_app"]
 
@@ -365,3 +367,75 @@ async def test_waiting_lookup_reads_a_published_route_failure_as_its_own_party(
         424,
         address.did_aw,
     )
+
+
+async def _alice_writes_to(env, address, channel):
+    body = {"message": "hello"} if channel == "chat" else {"body": "hello"}
+    body |= (
+        {"to_addresses": [address]}
+        if channel == "chat"
+        else {"to_address": address, "subject": "no route"}
+    )
+    raw = json.dumps(body).encode()
+    alice = env.actors["alice"]
+    return await env.client.post(
+        "/v1/chat/sessions" if channel == "chat" else "/v1/messages",
+        content=raw,
+        headers={
+            **_signed_team_headers(alice.sk, alice.did, TEAM, alice.certificate, raw),
+            "Content-Type": "application/json",
+        },
+    )
+
+
+async def _stored_messages(env):
+    return await env.db.fetch_value(
+        "SELECT (SELECT count(*) FROM {{tables.messages}}) "
+        "+ (SELECT count(*) FROM {{tables.chat_messages}})"
+    )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("channel", ["mail", "chat"])
+async def test_a_resident_is_reached_at_an_address_with_no_delivery_origin(
+    privacy_app, monkeypatch, channel
+):
+    """Locality is residence of the exact DID that the address resolves to
+    (docs/identity-messaging-contract.md, "Continuations"), and needs no route:
+    also where this service does not serve the address's namespace. A send that
+    follows at once, from the shared authority result, is taken too."""
+    env = privacy_app
+    async with _authority(env, monkeypatch, routed=False) as authority:
+        await _global_actor(env, "bob")  # bob's own connect makes him resident
+        for sent in (1, 2):
+            response = await _alice_writes_to(env, "foreign.test/bob", channel)
+            assert response.status_code == 200, response.text
+            assert await _stored_messages(env) == sent
+        # A sender from that address, and a contact, still need its route.
+        for role in ("sender", "recipient"):
+            with pytest.raises(FederationAuthorityError) as refused:
+                await _look_up_unrouted_bob(env, authority, role, "203.0.113.3")
+            assert refused.value.reason == ROUTE_MISSING[role]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("channel", ["mail", "chat"])
+@pytest.mark.parametrize("domain", ["foreign.test", "example.test"])
+async def test_a_nonresident_with_no_delivery_origin_is_refused_with_its_reason(
+    privacy_app, monkeypatch, channel, domain
+):
+    """The refusal names its reason, whether or not this service serves the
+    address's namespace, and nothing is stored."""
+    env = privacy_app
+    signing_key, _, did_key = _make_keypair()
+    away = SimpleNamespace(sk=signing_key, did=did_key)
+    async with _authority(env, monkeypatch, routed=False):
+        await register_global_identity(env, away, f"{domain}/away")
+        response = await _alice_writes_to(env, f"{domain}/away", channel)
+    assert response.status_code == 424, response.text
+    refusal = response.json()
+    assert (refusal["reason"], refusal["retryable"]) == (
+        "recipient_route_missing",
+        False,
+    )
+    assert await _stored_messages(env) == 0

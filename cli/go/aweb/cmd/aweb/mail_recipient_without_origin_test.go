@@ -117,6 +117,16 @@ func TestMailToARecipientWithoutADeliveryOrigin(t *testing.T) {
 		}
 	}
 	t.Run("a resident", func(t *testing.T) { deliver(t, "") })
+	t.Run("a resident, at an address in a namespace of another", func(t *testing.T) {
+		if _, err := w.registry.RegisterAddressAt(ctx, w.stack.RegistryURL, elsewhere.domain, "rae", stable, didOf(residentKey), elsewhere.namespaceKey); err != nil {
+			t.Fatal(err)
+		}
+		to := elsewhere.domain + "/rae"
+		sent := decodeSend(t, send(to))
+		if shown := run(resident, "mail", "show", "--message-id", sent.MessageID, "--json"); shown.exit != 0 || !strings.Contains(string(shown.stdout), "to "+to) {
+			t.Fatalf("the resident's read: exit %d; stdout=%s stderr=%s", shown.exit, shown.stdout, shown.stderr)
+		}
+	})
 
 	stored := func() string {
 		t.Helper()
@@ -130,12 +140,12 @@ func TestMailToARecipientWithoutADeliveryOrigin(t *testing.T) {
 		}
 		return strings.TrimSpace(string(out))
 	}
-	// The service names the reason for an address that it looks up elsewhere.
+	// The service names the reason, whether or not it serves the address's namespace.
 	for _, away := range []struct {
 		name, reason string
 		world        *teamWorld
 	}{
-		{"not resident, in a namespace of this service", "", w},
+		{"not resident, in a namespace of this service", "recipient_route_missing", w},
 		{"not resident, in a namespace of another", "recipient_route_missing", elsewhere},
 	} {
 		t.Run(away.name, func(t *testing.T) {

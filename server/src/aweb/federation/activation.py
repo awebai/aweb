@@ -26,6 +26,7 @@ from .lookup_policy import (
     AUTHORITY_CAS_CONFLICT,
     SENDER_LOOKUP,
     CONTACT_LOOKUP,
+    RECIPIENT_LOOKUP,
     AuthorityLookupPolicy,
     AuthorityResultState,
     reason_for_lookup,
@@ -153,8 +154,10 @@ class FederationAuthorityActivation:
         current_did_key = str(evidence.get("current_did_key") or "").strip()
         controller_did = str(evidence.get("controller_did") or "").strip()
         delivery_origin = str(evidence.get("delivery_origin") or "").strip()
-        if not all((did_aw, current_did_key, controller_did, delivery_origin)):
+        if not all((did_aw, current_did_key, controller_did)):
             return None
+        if not delivery_origin and lookup.route_required:
+            raise FederationAuthorityError(lookup.missing_route.reason, did_aw=did_aw)
         claim = AuthorityClaim(
             canonical_address=canonical_address,
             did_aw=did_aw,
@@ -297,6 +300,17 @@ class FederationAuthorityActivation:
             address,
             source_ip=source_ip,
             lookup=CONTACT_LOOKUP,
+        )
+
+    async def resolve_recipient(
+        self, address: str, *, source_ip: str
+    ) -> ResolvedContactIdentity:
+        """Resolve a send's recipient, whose delivery origin may be empty: the
+        caller asks first whether the identity is resident."""
+        return await self._resolve_address(
+            address,
+            source_ip=source_ip,
+            lookup=RECIPIENT_LOOKUP,
         )
 
     async def _resolve_address(

@@ -1,6 +1,6 @@
 """Caller roles for the one strict authority-resolution workflow."""
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from enum import Enum, StrEnum, auto
 
 from awid.federation_errors import FederationErrorSpec, federation_error_spec
@@ -18,6 +18,9 @@ class AuthorityLookupPolicy:
     missing_identity: FederationErrorSpec
     missing_route: FederationErrorSpec
     busy: FederationErrorSpec
+    # Whether an address with no delivery origin is refused. A recipient may be
+    # resident here, which needs no route.
+    route_required: bool = True
 
 
 SENDER_LOOKUP = AuthorityLookupPolicy(
@@ -30,6 +33,7 @@ CONTACT_LOOKUP = AuthorityLookupPolicy(
     missing_route=RECIPIENT_ROUTE_MISSING,
     busy=RESOLVER_BUSY,
 )
+RECIPIENT_LOOKUP = replace(CONTACT_LOOKUP, route_required=False)
 
 
 def reason_for_lookup(reason: str, lookup: AuthorityLookupPolicy) -> str:
