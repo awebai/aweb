@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, test } from "vitest";
-import { eventStreamRefusedAwakening, parseStdioLine, stdioAwakening, streamStateLine, type ChannelAwakening, type EventStreamState } from "../src/index.js";
+import { eventStreamRefusedAwakening, mailEventLine, parseStdioLine, stdioAwakening, streamStateLine, type ChannelAwakening, type EventStreamState } from "../src/index.js";
 import { presentMessageAwakening } from "../src/message_presentation.js";
 
 // The lines `aweb channel stdio` writes on stdout: each awakening as it is, and
@@ -54,6 +54,12 @@ describe("an awakening line", () => {
     expect(parseStdioLine(JSON.stringify(mail))).toEqual({ kind: "awakening", awakening: mail });
     const refused = eventStreamRefusedAwakening({ state: "refused", cause: "403", nextAttemptAt: 1_765_000_000_000, startsEpisode: true });
     expect(parseStdioLine(JSON.stringify(refused))).toEqual({ kind: "awakening", awakening: refused });
+  });
+
+  test("a mail's event is a typed line that a reader which did not ask for it ignores", () => {
+    const line = mailEventLine({ messageID: "m1", conversationID: "c1", encrypted: false });
+    expect(line).toEqual({ type: "mail_event", message_id: "m1", conversation_id: "c1", encrypted: false });
+    expect(parseStdioLine(JSON.stringify(line))).toMatchObject({ kind: "ignored" });
   });
 
   test("a typed line other than a state is ignored, even one carrying an awakening's fields", () => {
