@@ -221,8 +221,7 @@ service answered it with a wait and the start gave up, or the same request
 sent again was refused, which says nothing of what the first send did. The
 start then answers `failed`, `seat_admission_unsettled`, whatever code the
 last answer carried. The seat's home is kept, as the framework keeps it,
-and holds its name on this machine: a start of that name is `name_taken`
-until the home is retired.
+and holds its name on this machine (below, "What a failed start left").
 
 | `code` | The service's reason | Starting again |
 | --- | --- | --- |
@@ -237,6 +236,80 @@ until the home is retired.
 | `team_not_in_service_custody` | the service does not hold the team's key | the same answer: the holder of the team's key admits its seats |
 | `malformed`, `possession_unproved` | the service could not accept what the seat's client sent it | the same answer: a defect of the client, to report |
 | `admission_refused` | the client's own code, not the service's: the service answered the seat's admission as refused, and the client does not pass its reason on | a new start is a new invitation and a new admission: the same answer while its cause holds |
+
+#### What a failed start left
+
+When the framework's start has failed and no code of the seat's answers
+it, the machine reads the framework's status once more and answers `failed`
+with what is there:
+
+| `code` | What is left | Starting again |
+| --- | --- | --- |
+| `start_left_nothing` | nothing: a step of the start failed after it began, as the seat's connect to the team's server after the service admitted it, and the framework took the start back whole, the seat's leave of the team at the service with it | can succeed as it is |
+| `seat_not_released` | the home, which holds the name: the seat is a member of the team and has not been removed from it, as when the service answered its leave pending or did not answer | succeeds once the seat is no longer a member; until then the same answer |
+| `seat_admission_unsettled` | the home, which holds the name: the seat's request to the service has no final answer (above) | succeeds once the service gives that request a final answer; until then the same answer |
+| `start_home_kept` | the home, which holds the name, for a reason the machine has no code for | the same answer while the reason holds; the machine's log has the framework's words |
+
+A framework's code other than `E_REQUIRED_HOOK_FAILED`, with nothing left,
+is the answer as before, and so is any code when the status could not be
+read.
+
+A home is "kept" when the framework's status lists it with
+`rollbackIncomplete`: its rollback, or a retire of it, could not complete.
+The reason is the one the seat's retire gave the framework there
+(`seat_member`, `seat_admission_unsettled`). The machine takes a kept home
+of the start's name for that start's own only when the framework's marker
+in it names that start: a marker a start's rollback wrote carries the
+idempotency key the start was given (`spawn.idempotencyKey`), and the
+machine gives every start its act's `request_id` as that key. A home of
+that name another start kept, before this one or in its place, is not this
+start's: when it took the name first the answer is the framework's as
+before (`E_INSTANCE_NAME_TAKEN` is `name_taken`). For its own the machine
+writes a record, `<name>.json` of mode 0600 in a directory of its own beside
+the acts it has seen: the act's `request_id`, the name and the `binding_id`
+of the seat the home was made with.
+
+A start of a name whose home is kept reads the framework's plan of a retire
+of that home (`retire <name> --plan --json`), which shows the home's marker
+(`facts.rollbackIncomplete`) and has a revision that binds it. It clears the
+home when all of these hold of the marker in that plan, and otherwise is
+`refused`, `name_taken`, and runs nothing:
+
+- the machine has its record of that name, the marker names the start the
+  record names (`spawn.idempotencyKey` is the record's `request_id`), and
+  the record's `binding_id` is that of the marker's seat;
+- that seat is the machine's own;
+- the marker says that start sent no launch (`spawn.launchDispatched` is
+  `false`), and names this name. A marker that does not say, as one a
+  retire wrote or an older framework's, is not cleared.
+
+So a home of an agent that ever ran, one a person stopped and one the
+machine has no record for are never removed by a start. The machine then
+applies the framework's own retire under that plan's revision, with the
+act's `request_id` as its idempotency key (`--plan-revision`,
+`--idempotency-key`). The framework reads the plan again while it holds the
+home's claim and refuses, having done nothing, when it is not the plan the
+machine read: a home that took the name since has another marker or none.
+Only the framework's receipt of that retire, for that name, revision and
+key, saying the home was removed, counts as removed: then the start goes on
+as a new start. Anything else, a refused plan, a retire that did not
+complete, an answer that is not that receipt or none, leaves the home as
+it was as far as the machine knows: no start is run, the record stays, and
+the answer is `failed` with the code above of what the status then says
+holds the name, or `framework_unanswered` when the status lists no such
+home. Nobody runs a command on the machine for this: the owner's next
+start asks again.
+
+The team's service answers a seat's leave pending and completes it some
+seconds later. The framework's rollback of a failed start asks the leave
+again: 5 seconds after a pending answer, as long as less than 20 seconds
+have passed since the first one. So such a start ordinarily leaves nothing
+and answers `start_left_nothing`. Each ask is a call of its own with its
+own limit, so the last one can begin just inside those 20 seconds and
+answer after them, and the start's answer comes as much later as the asks
+took. A home is kept, and the above applies, when the last ask did not
+answer that the seat has left (it answered pending again, was refused, or
+did not answer), or when the seat's request has no final answer.
 
 ### `agent.stop`
 
@@ -306,7 +379,8 @@ canonical JSON before sealing:
 `code` and `check` match `^[A-Za-z][A-Za-z0-9_]{0,63}$`. A failure's code is
 the machine's own (`interrupted`, `not_launched`, `framework_unanswered`,
 `status_unavailable`, `too_large`, `start_unexplained`,
-`seat_admission_unsettled`) or the framework's, as it gives it, such as
+`seat_admission_unsettled`, `start_left_nothing`, `seat_not_released`,
+`start_home_kept`) or the framework's, as it gives it, such as
 `E_SPAWN_INCOMPLETE`. An `act_malformed` answer to bytes the machine could not
 read has no `request_id`.
 
@@ -368,10 +442,19 @@ the seat's invitation to a team whose key the service holds, which the
 start's seat accepts (above). Listing consumes
 nothing: an act is listed until the service holds its answer. An answer is
 given again until the service names its `request_id` in
-`confirmed`. `ask_again_in` is whole seconds, which the machine holds between 1
-and 300. The machine's limit for one call is 75 seconds. After any answer that
-is not 2xx it keeps its answers and asks again after 1 second, doubling to 5
-minutes.
+`confirmed`. `ask_again_in` is whole seconds: after a 2xx answer the machine
+waits that long before it calls again, held between 1 and 300, except where
+it calls again at once: to give an answer it has just made, and after a
+batch confirmed in part (below). The machine's limit for one call is 75
+seconds.
+After any answer that is not 2xx, and after a call that gave none, as one a
+deploy dropped, it keeps its answers and asks again after a wait drawn at
+random, evenly, between 1 second and a bound: 5 seconds after the first
+failure, doubling with each one more, to 5 minutes. So machines whose calls
+fail in the same instant do not call back together: a thousand of them make
+their first calls over four seconds, some 250 in each, and their next over
+nine. An answer that is 2xx resets the bound, and the machine waits as
+after any 2xx answer.
 
 One call's body, the bytes of the whole JSON object as sent, is at most
 1,048,576, and it carries at most 50 answers. Both numbers bind both sides.

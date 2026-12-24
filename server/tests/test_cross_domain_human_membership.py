@@ -4,6 +4,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from uuid import uuid4
 
+from request_signing import team_auth
 import pytest
 from nacl.signing import SigningKey
 
@@ -21,14 +22,13 @@ from awid.signing import (
 )
 from messaging_actor_support import (
     admit_messaging_actor,
-    messaging_actor_headers,
+    messaging_actor_auth,
     set_messaging_inbound_mode,
 )
 from test_dashboard_privacy import TEAM, privacy_stack
 from test_messages_http import (
     _encode_certificate,
     _make_certificate,
-    _signed_team_headers,
 )
 
 
@@ -94,12 +94,8 @@ async def _enroll_and_admit(env, registry, *, domain, alias, key):
     connected = await env.client.post(
         "/v1/connect",
         content=connect_body,
-        headers={
-            **auth,
-            **_signed_team_headers(
-                bytes(key), did_key, TEAM, team_certificate, connect_body
-            ),
-        },
+        auth=team_auth(bytes(key), did_key, TEAM, team_certificate),
+        headers={"Content-Type": "application/json", **auth},
     )
     assert connected.status_code == 200, connected.text
     member = connected.json()
@@ -144,10 +140,8 @@ async def _send_mail(env, *, key, sender, receiver):
     response = await env.client.post(
         "/v1/messages",
         content=body,
+        auth=team_auth(bytes(key), sender.did_key, TEAM, sender.team_certificate),
         headers={
-            **_signed_team_headers(
-                bytes(key), sender.did_key, TEAM, sender.team_certificate, body
-            ),
             "X-AWID-ID-Chain": encode_id_chain_header(sender.chain),
             "Content-Type": "application/json",
         },
@@ -194,7 +188,7 @@ async def test_two_human_ids_from_other_domains_can_act_in_one_team(
             received = await env.client.get(
                 "/v1/messages/inbox",
                 params={"message_id": message_id},
-                headers=messaging_actor_headers(receiver),
+                auth=messaging_actor_auth(receiver),
             )
             assert received.status_code == 200, received.text
             [mail] = received.json()["messages"]

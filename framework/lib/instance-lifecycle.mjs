@@ -12,7 +12,7 @@ import { createHash } from "node:crypto";
 import { existsSync, lstatSync, readFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { attachedWorkLink, claimHomeFor, extraWorktreePlan, homeClaimHolder, identifiedHomeRecord, refuseBesideRetire, inspectInstanceSession, instanceWork, listAgents, listInstances, observeSessionWithoutReceipt, readHomeRecord, READ_CLAIM_WHEN_UNWRITABLE, releaseHomeClaim, requireStopGrace, retireClaimPath, retirePendingMarkerPath, retirementRecoveryFacts, shq, stillRunningOf, stopInstanceSession, STOP_UNDER_CLAIM } from "./core.mjs";
-import { retireCarried } from "./instance-listing.mjs";
+import { readRetireFacts, retireCarried } from "./instance-listing.mjs";
 import { groupedByOwner } from "./retire-output.mjs";
 import { observeInstanceGit } from "./instance-git.mjs";
 import { appendEvent } from "./instance-events.mjs";
@@ -534,11 +534,17 @@ export function planRetire(ctx, root, name, { home, force = false } = {}) {
   // is the instance's own work tree, the one this retire retains or removes. `workMode` is the
   // record's value, which the instance can write, and `work` observes through any link: neither
   // says whose tree it is. A stop plan does not carry it.
+  const rollbackIncomplete = readRetireFacts(me.home).rollbackIncomplete ?? null;
   const facts = { session: target.session, work: target.work, workMode: meta.work ?? null, ownWorktree: ownTree, repo: meta.repo ?? null, recordedBranch: meta.branch === "HEAD" ? null : meta.branch ?? null,
     extraWorktrees,
     children: kids.map((c) => ({ instance: c.instance, agent: c.agent, home: c.home, session: sessionFacts(c.home) })),
     ambiguous: (kids.ambiguous || []).map((c) => ({ instance: c.instance, agent: c.agent, home: c.home, reason: c.reason })),
-    pullRequest: "unknown" /* forge facts are the ADE's (P1); the kernel never claims 'no PR' */ };
+    pullRequest: "unknown" /* forge facts are the ADE's (P1); the kernel never claims 'no PR' */,
+    // The quarantine marker of a home whose rollback or retire did not complete, as its status row
+    // shows it, and null for every other home. It is what tells one such home from another that
+    // takes its name and its path: a guarded apply of a plan read for the first is stale on the
+    // second (the revision, below).
+    rollbackIncomplete };
   // `retainWorktree` is the default of one option, whether the instance's own tree is retained. It
   // follows the reading of work/ today, as the fact above does: a default is what the retire would
   // do if nobody chose, a fact is what is there, and a client reads neither as the other.
@@ -585,6 +591,9 @@ export function planRetire(ctx, root, name, { home, force = false } = {}) {
       extra: extraWorktrees.map((t, i) => [t.path, extraAttached[i].kids.map((c) => c.home), extraAttached[i].others.map((c) => c.home)]) },
     // The home's extra trees, when there are any.
     ...(extraWorktrees.length ? [extraWorktrees] : []),
+    // The home's quarantine marker, when it has one: the plan of a home that has none has the
+    // revision it had before the plan showed this.
+    ...(rollbackIncomplete ? [{ rollbackIncomplete }] : []),
     // What the plan reports of the record about work/ (its work mode, its repository, its branch),
     // which the instance can write, and what work/ is by the reading the retire makes too (#962,
     // #973), with the repository Git names for work/ wherever it is a registered work tree: all

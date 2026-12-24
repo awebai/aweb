@@ -9,6 +9,7 @@ import json
 from datetime import UTC, datetime
 from uuid import uuid4
 
+from request_signing import team_auth
 import pytest
 import pytest_asyncio
 from pgdbm import AsyncDatabaseManager
@@ -22,7 +23,6 @@ from aweb.routes.agents import _member_rows_sql
 from messaging_actor_support import admit_privacy_actor
 from team_member_http import admit_team_member
 from test_dashboard_privacy import TEAM, privacy_stack
-from test_messages_http import _signed_team_headers
 
 
 @pytest_asyncio.fixture
@@ -49,7 +49,7 @@ async def _get(env, path, *, params=None, alias="alice"):
     return await env.client.get(
         path,
         params=params,
-        headers=_signed_team_headers(actor.sk, actor.did, TEAM, actor.certificate),
+        auth=team_auth(actor.sk, actor.did, TEAM, actor.certificate),
     )
 
 

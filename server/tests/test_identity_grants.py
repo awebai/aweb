@@ -10,6 +10,7 @@ from dataclasses import asdict, replace
 from datetime import datetime, timedelta, timezone
 from uuid import uuid4
 
+from request_signing import signed_request_headers, team_auth
 import pytest
 import pytest_asyncio
 from fastapi import Depends, FastAPI, HTTPException, Request
@@ -28,7 +29,6 @@ from test_id_chain_request_auth import ALICE, VECTORS
 from test_messages_http import (
     _make_certificate,
     _encode_certificate,
-    _signed_team_headers,
 )
 from aweb.auth_context import GRANT_SCOPE_ANY, GRANT_SCOPES, GrantContext
 from aweb.grant_streams import (
@@ -266,13 +266,18 @@ async def _fixture(env, *, real_handlers=False, register_issuer=True):
         connected = await env.client.post(
             "/v1/connect",
             content=b"{}",
-            headers={
-                **_signed_team_headers(actor.sk, actor.did, TEAM_ID, encoded, b"{}"),
-                "Content-Type": "application/json",
-            },
+            auth=team_auth(actor.sk, actor.did, TEAM_ID, encoded),
+            headers={"Content-Type": "application/json"},
         )
         assert connected.status_code == 200, connected.text
-        headers = _signed_team_headers(actor.sk, actor.did, TEAM_ID, encoded, b"")
+        headers = signed_request_headers(
+            actor.sk,
+            actor.did,
+            audience=env.app.state.public_origin,
+            path="/v1/messages",
+            team_id=TEAM_ID,
+            certificate=encoded,
+        )
         request = Request(
             {
                 "type": "http",

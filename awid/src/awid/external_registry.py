@@ -189,8 +189,14 @@ class StrictExternalRegistry:
         bypass_cache: bool = False,
         discovered_authority: RegistryAuthority | None = None,
         not_found_reason: str = "sender_identity_not_found",
+        require_delivery: bool = True,
     ) -> ExternalAuthorityEvidence:
-        """Verify evidence, classifying absent objects for the caller's lookup role."""
+        """Verify evidence, classifying absent objects for the caller's lookup role.
+
+        Without ``require_delivery`` an address with no delivery origin is
+        evidence too, with an empty one; an origin that is there is always
+        checked.
+        """
         try:
             async with asyncio.timeout(self.deadline_seconds):
                 return await self._fetch_evidence(
@@ -200,6 +206,7 @@ class StrictExternalRegistry:
                     bypass_cache=bypass_cache,
                     discovered_authority=discovered_authority,
                     not_found_reason=not_found_reason,
+                    require_delivery=require_delivery,
                 )
         except FederationAuthorityError:
             raise
@@ -371,10 +378,12 @@ class StrictExternalRegistry:
             if isinstance(delivery, dict)
             else address_row.get("delivery_origin")
         )
-        if not isinstance(delivery_origin, str) or not delivery_origin:
+        if delivery_origin is None or delivery_origin == "":
             if require_delivery:
                 raise FederationAuthorityError("sender_route_missing", did_aw=did_aw)
             delivery_origin = ""
+        elif not isinstance(delivery_origin, str):
+            raise FederationAuthorityError("sender_registry_protocol_invalid")
         else:
             try:
                 if canonical_server_origin(delivery_origin) != delivery_origin:

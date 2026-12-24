@@ -5,6 +5,7 @@ import json
 from urllib.parse import urlencode
 from uuid import UUID, uuid4
 
+from request_signing import identity_auth
 import pytest
 import pytest_asyncio
 
@@ -19,7 +20,7 @@ from aweb.messaging.mail_storage import (
 )
 from identity_binding_support import register_global_identity
 from test_dashboard_privacy import TEAM, _request as _key_request, privacy_app  # noqa: F401
-from test_messages_http import _make_keypair, _signed_identity_headers
+from test_messages_http import _make_keypair
 
 __all__ = ["privacy_app"]
 
@@ -30,11 +31,14 @@ async def _request(env, actor, method, path, body=None):
     # The dashboard acts as ONE proven global human, not a selected team actor.
     identity = env.actors[actor]
     content = json.dumps(body).encode() if body is not None else b""
-    headers = _signed_identity_headers(
-        identity.sk, identity.did, env.human_did, content
+    auth = identity_auth(identity.sk, identity.did, env.human_did)
+    return await env.client.request(
+        method,
+        path,
+        content=content,
+        auth=auth,
+        headers={"Content-Type": "application/json"},
     )
-    headers["Content-Type"] = "application/json"
-    return await env.client.request(method, path, content=content, headers=headers)
 
 
 @pytest_asyncio.fixture

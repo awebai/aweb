@@ -32,16 +32,92 @@ aweb-key-holder --state /private/holder/state \
   serve --bind 127.0.0.1 --port 8081
 ```
 
-The first person's certificate is issued by the private operator command
-`issue-person --person <did:aw> --identity-key <did:key>` on the holder host.
-The person prepares their key with `aweb id human init --domain D` and completes
-`aweb id human register FILE --human ID --human-domain D` with their keychain key.
-There is no enrolment or creation evidence. There is no operator HTTP route.
-After that, a current person can use `aw id human add --issuer URL ...` without
-an approval key when no requirement is configured. Agents, unrelated keys,
-retired people and revoked people are refused on that path.
+## Founding the organisation
+
+An organisation that issues its people here keeps its namespace key here and
+nothing else of it (decided 24 Dec 2026: one domain for an organisation and
+its people; docs/human-approval-architecture.md, "The key holder"). Its
+founder founds it from their own computer, which makes and keeps the keys of
+its teams, and the holder performs each act of the namespace key at the
+founder's signed request.
+
+The operator does two things, once the holder serves:
+
+1. Publishes the domain's `_awid` record, naming the key that `init` printed
+   and the registry the holder uses:
+   `awid=v1; controller=<did:key>; registry=<registry origin>;`.
+2. Names the founder, with the ID and key that the founder's
+   `aweb org prepare --root-domain D --holder https://holder.example.org`
+   printed:
+
+```sh
+aweb-key-holder --state /private/holder/state \
+  --registry-origin https://registry.example.org --origin https://holder.example.org \
+  found --person <did:aw> --identity-key <did:key>
+```
+
+The founder then runs `aweb org create --root-domain D NAME`, and the
+organisation is as one founded with its own key on that computer: the same
+first record, the founder in `admin` and `main` under their address, and the
+team keys in the founder's home, so `aweb team invite`, `aweb spawn`, `aweb
+team create` and `aweb org apply` work from there.
+
+### What the holder performs, and for whom
+
+`GET /v1/organisation` is public: the domain, the namespace key and the
+registry. `POST /v1/organisation/acts` takes one act from a closed list, in a
+request signed by the asker's identity key, performs it at the registry and
+answers what the registry answered. No signature is handed out.
+
+| `operation` | Fields | What it does |
+| --- | --- | --- |
+| `namespace_register` | none | Registers the domain under the holder's key. Founding only. |
+| `founder_certificate` | none | Signs the founder's ID certificate, once; the same bytes again. Founding only. |
+| `founder_address` | `name` | Registers the founder's one address, once their own key registered their ID; the same address again, whatever name a later call gives. Founding only. |
+| `team_register` | `name`, `display_name`, `team_did_key` | Registers a team under the key its creator made and keeps. |
+| `organisation_record` | `record` | Signs the record and publishes it: the first one create-only, a later one in its place. |
+| `delivery_origin` | `origin` | Names where other servers deliver the domain's mail. |
+
+Who may ask:
+
+- Until the organisation's record is published, only the founder the
+  operator named (`not_the_founder` otherwise). `found` names one founder;
+  naming another is `organisation_already_founded`.
+- After it, a current identity of the organisation that presents its current
+  certificate of the admin team (`X-AWID-Team-Certificate`, with its ID
+  chain), as an issuance invitation's inviter does; for `team_register`, of
+  the team the record gives `teams.create`, when it names one. Being the
+  founder is then no authority, and the founding-only acts answer
+  `organisation_already_founded`.
+- If the registry then has no record, as one restored from an older copy, it
+  serves nobody: `organisation_unpublished`. The holder keeps that it saw the
+  record published, so the founder's authority does not come back.
+
+It refuses:
+
+- `operation_not_served`: anything else. The holder never rotates, resets or
+  deletes the namespace over HTTP, issues no person outside the founding and
+  an invitation, and performs no act on a person's address or ID;
+- `request_invalid`: fields other than the act's own, or a record that is not
+  this domain's;
+- `namespace_under_another_key`: the registry holds the domain under another
+  key. Naming this holder's key in that domain's DNS would be a key change,
+  which ends every ID issued before;
+- `human_approval_required`: a requirement is configured. The founder's
+  certificate carries no approval evidence; found first, then configure it;
+- `registry_refused`, with the registry's status and code: the registry
+  refused the act, such as a team name another key holds.
+
+Not performed here yet, and refused by name on the founder's computer
+(`namespace_key_at_holder`): ending an ID from there (the operator's
+`revoke-person` does it), and claiming an address for a permanent agent.
+
+With no requirement configured, the invitation below is the one way a person
+is issued after the founder; `POST /v1/humans` then refuses
+`approval_not_configured`.
+
 Local retirement applies only to enrolled people. To stop a never-enrolled
-person from adding people, the operator revokes that person's ID at the registry
+person from inviting people, the operator revokes that person's ID at the registry
 with `revoke-person` (below); `retire-person` has no enrollment row to retire for
 them.
 
@@ -49,7 +125,7 @@ them.
 
 Two private operator commands act as the organisation's root at the registry.
 They run on the holder host only, with `--registry-origin` and `--origin` like
-`issue-person`; neither has an HTTP route or is part of routine signing. Each
+`found`; neither has an HTTP route or is part of routine signing. Each
 shows on stderr what it is about to sign and prints what it signed.
 
 - `revoke-person --person <did:aw> [--effective-from <time>]` revokes one ID
@@ -96,7 +172,7 @@ select hardware grading. An explicit `--approval-origin` is an equality pin.
 A `hardware` requirement refuses startup or effects with passkey-only grading:
 start with `--grading hardware --mds-cache DIR` and the existing metadata inputs.
 The generic 428 loop and the frozen `human.add` receipt remain unchanged.
-The private `issue-person` command cannot bypass a configured requirement;
+The founding cannot bypass a configured requirement;
 initial creation with enrolment uses the private first-person `bootstrap` flow.
 
 The former `configure --human-issuance` command is removed, with no alias.
@@ -264,7 +340,7 @@ optional path prefix, the team server URL rule) and its statement key. An
 invitation pins one of them when it is made. Removing or changing that pin
 refuses the invitation's statements with `mailbox_verifier_untrusted`.
 
-Replacing a lost enrolled key is not implemented; today a person who loses their only enrolled key is issued a new ID by the operator and enrols again, and the old ID is revoked. Enrol two keys.
+Replacing a lost enrolled key is not implemented; today a person who loses their only enrolled key is invited again for a new ID and enrols again, and the old ID is revoked. Enrol two keys.
 
 Before starting an existing private volume, apply the ordered schema migrations
 as described above, with an explicit policy file for a previously approved holder.
@@ -274,7 +350,7 @@ signature record without registry or approval configuration. `retire-person
 --person <did:aw>` withdraws a local enrollment without deleting its evidence,
 nonces or audit; it cannot be reactivated. This frees a stuck first-person
 bootstrap after expiry or an unactivatable evidence-bearing row. For an active
-person, revoke the old ID and use `issue-person` for the fresh ID. A target's
+person, revoke the old ID and invite them again for a fresh ID. A target's
 `expected_revision` fences only that person's enrollment; an unrelated person
 cannot invalidate its outstanding request. Retirement preserves that history.
 Authenticated callers receive `enrollment_replacement_unavailable` with the
@@ -322,6 +398,5 @@ approval prompt. A missing holder leaves an ordinary launch pending on the
 original request. The bare-key native wake responder remains an explicit
 alternative for teams operated in that custody model.
 
-The responder consumes an already published team's admission queue. The
-existing offline founding remains separate. In particular, the protected
-holder's current rules do not authorize signing a new organisation record.
+The responder consumes an already published team's admission queue. It signs
+no organisation record: only the founding does.

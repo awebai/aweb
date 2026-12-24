@@ -77,6 +77,11 @@ make an envelope nonce-based or replay-proof: an identical request can be
 replayed within the accepted window. Idempotent/conflict behavior at each write
 path determines whether such a retry changes state.
 
+A namespace or team controller's write is decided by the key current when it is
+written: the registry compares the signer with the locked namespace or team row
+in the transaction that writes. A request still in flight when its key is
+rotated out changes nothing.
+
 The signing key is the operation's authority: a parent, namespace, or team
 controller for controller-scoped writes, and the identity's current signing key
 for identity-scoped writes. The request carries:

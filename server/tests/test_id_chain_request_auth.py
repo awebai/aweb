@@ -14,6 +14,7 @@ from pathlib import Path
 from uuid import uuid4
 
 import httpx
+from request_signing import identity_auth
 import pytest
 from aweb.service_errors import IdentityBindingError
 from fastapi import FastAPI, HTTPException, Request
@@ -27,7 +28,6 @@ from aweb.identity_binding import IdentityBinding, verify_identity_binding
 from test_awid_registry_client import _FakeRedis
 from test_cli_never_grants import registry_listener
 from test_dashboard_privacy import privacy_app as privacy_app
-from test_messages_http import _signed_identity_headers
 
 __all__ = ["privacy_app"]
 
@@ -433,10 +433,8 @@ async def test_stale_not_enrolled_does_not_hide_enrollment_or_revocation(
             response = await env.client.post(
                 "/v1/messages",
                 content=body,
-                headers={
-                    **_signed_identity_headers(actor.sk, actor.did, stable, body),
-                    "Content-Type": "application/json",
-                },
+                auth=identity_auth(actor.sk, actor.did, stable),
+                headers={"Content-Type": "application/json"},
             )
             assert time.monotonic() - warmed_at < 300
             assert response.status_code == (403 if revoked else 200), response.text
@@ -574,10 +572,7 @@ async def test_did_key_only_requests_enforce_presented_chain(
             body = json.dumps(
                 {"to_did": env.actors["carol"].did, "subject": "local", "body": "local"}
             ).encode()
-            headers = list(
-                _signed_identity_headers(actor.sk, actor.did, "", body).items()
-            )
-            headers.append(("Content-Type", "application/json"))
+            headers = [("Content-Type", "application/json")]
             if presentation != "chainless":
                 value = (
                     "!"
@@ -589,7 +584,10 @@ async def test_did_key_only_requests_enforce_presented_chain(
                     headers.append(("X-AWID-ID-Chain", value))
             before = await env.db.fetch_val("SELECT count(*) FROM {{tables.messages}}")
             response = await env.client.post(
-                "/v1/messages", content=body, headers=headers
+                "/v1/messages",
+                content=body,
+                auth=identity_auth(actor.sk, actor.did),
+                headers=headers,
             )
             assert response.status_code == (200 if reason is None else 403), (
                 response.text
@@ -790,10 +788,8 @@ async def test_missing_mapping_does_not_hide_registered_revocation(
             response = await env.client.post(
                 "/v1/messages",
                 content=body,
-                headers={
-                    **_signed_identity_headers(actor.sk, actor.did, stable, body),
-                    "Content-Type": "application/json",
-                },
+                auth=identity_auth(actor.sk, actor.did, stable),
+                headers={"Content-Type": "application/json"},
             )
             expected_status = (403 if cached_proof else 503) if revoked else 200
             assert response.status_code == expected_status, response.text

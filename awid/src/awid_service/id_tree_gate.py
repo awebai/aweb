@@ -20,6 +20,7 @@ from typing import Any
 
 from awid.dns_verify import DomainAuthority
 from awid.id_certificates import IDCertificateError
+from awid_service.controller_authority import lock_namespace
 from awid_service.namespace_epochs import proves_root
 
 
@@ -78,15 +79,7 @@ async def lock_domain(tx, domain: str):
         "SELECT pg_advisory_xact_lock(hashtextextended($1, 0))",
         f"aweb.id-tree/{domain}",
     )
-    return await tx.fetch_one(
-        """
-        SELECT namespace_id, controller_did, parent_domain, parent_controller_key
-        FROM {{tables.dns_namespaces}}
-        WHERE domain = $1 AND deleted_at IS NULL
-        FOR SHARE
-        """,
-        domain,
-    )
+    return await lock_namespace(tx, domain)
 
 
 async def lock_keys_and_subject(
