@@ -44,6 +44,13 @@ func (c *Client) canSignMessages() bool {
 	return c != nil && (c.signingKey != nil || c.interactiveSigner != nil) && !c.disableMessageSigning
 }
 
+// SignsThreadLines reports whether this identity signs its own plain mail,
+// and so can send a thread line: a custody host signs only the fields it
+// knows, and a mail without a signature carries no field.
+func (c *Client) SignsThreadLines() bool {
+	return c.canSignMessages()
+}
+
 func (c *Client) canAttachPlainMessageSignature() bool {
 	return c.canSignMessages() || (c != nil && c.plainMessageSigner != nil && strings.TrimSpace(c.grantID) != "")
 }
@@ -741,7 +748,7 @@ func (c *Client) e2eeSenderGap() (string, error) {
 		return "this identity grant has no custody socket to sign encrypted envelopes", errors.New("E2E messaging requires the subject identity signing key; identity grants cannot sign encrypted message envelopes")
 	}
 	if c.e2eeEncryptionKey == nil {
-		return "this identity has no local encryption key (`aw id encryption-key setup` creates one)", errors.New("E2E messaging requires a local encryption key; upgrade aw and run `aw id encryption-key setup`, or pass --plaintext only for explicit server-readable messaging")
+		return "this identity has no local encryption key (`aweb id encryption-key setup` creates one)", errors.New("E2E messaging requires a local encryption key; run `aweb id encryption-key setup`, or pass --plaintext only for explicit server-readable messaging")
 	}
 	return "", nil
 }
@@ -2196,7 +2203,7 @@ type OutcomeUnknownError struct {
 // Error reports a transport failure whose remote write outcome is unknown.
 func (e *OutcomeUnknownError) Error() string {
 	if e.write != "" {
-		return e.err.Error() + "\nThe registry may have applied this " + e.write + "; check its state (for example `" + e.check + "`) before retrying."
+		return e.err.Error() + "\nThe registry may have applied this " + e.write + "; check its state before retrying: " + e.check + "."
 	}
 	return e.err.Error() + "\nRequest timed out before a response was received; it may have applied. Check current state before retrying."
 }

@@ -15,7 +15,7 @@ const ErrorCodeRecipientCustodialNoE2EE = "recipient_custodial_no_e2ee"
 
 // errNoPublishedEncryptionKey is a recipient with no published encryption
 // key. It says nothing about custody.
-var errNoPublishedEncryptionKey = errors.New("recipient has no published E2E encryption key; ask them to upgrade aw/Pi/channel and run `aw id encryption-key setup`, or explicitly send a server-readable upgrade note with --plaintext")
+var errNoPublishedEncryptionKey = errors.New("recipient has no published E2E encryption key; ask them to publish one (`aweb id encryption-key setup`, or their own client's equivalent), or explicitly send a server-readable upgrade note with --plaintext")
 
 // CustodialRecipientError refuses end-to-end encryption to recipients whose
 // signed encryption key assertion says aweb's hosted service holds their

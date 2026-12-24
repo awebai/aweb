@@ -158,9 +158,10 @@ async def test_mail_summary_backfill_resumes_and_keeps_committed_deltas(
 
         # A new writer initializes one old thread and the legacy recipient
         # before the resumable backfill starts. Repeating the read changes the
-        # count only once, including this old legacy message.
+        # count only once, including this old legacy message. (The writer
+        # stores every mail in a thread; the legacy rows are the seeded ones.)
         await _send(infra, conversation_id=conversation_ids[0], target=VIEWER_KEY)
-        await _send(infra)
+        await _send(infra, conversation_id=conversation_ids[1])
         auth = MessagingAuth(
             did_aw=VIEWER,
             did_key=VIEWER_KEY,
@@ -224,7 +225,7 @@ async def test_mail_summary_backfill_resumes_and_keeps_committed_deltas(
                 latest["message_id"],
                 latest["created_at"],
             )
-            assert summary["unread_count"] == (2 if cid == conversation_ids[0] else 1)
+            assert summary["unread_count"] == (2 if cid in conversation_ids[:2] else 1)
         await apply_native_migrations(db)
         assert await _raw_total(db, VIEWER) == 6
         assert (
@@ -239,18 +240,34 @@ async def test_mail_summary_backfill_resumes_and_keeps_committed_deltas(
 
 
 @pytest.mark.asyncio
-async def test_snapshot_total_excludes_legacy_self_mail_across_viewer_spellings(
+async def test_snapshot_total_excludes_self_mail_across_viewer_spellings(
     mail_server,
 ):
+    # Every stored mail belongs to a thread; a mail to oneself is one too.
     env = mail_server
+
+    async def thread(sender, target):
+        conversation = await create_conversation(
+            env.fixture.infra,
+            conversation_type="mail",
+            created_by_did=sender,
+            initiator={"did": sender, "transport_hint": "local"},
+            recipients=[{"did": target, "transport_hint": "local"}],
+        )
+        return conversation["conversation_id"]
+
     own_message = await _send(
         env.fixture.infra,
+        conversation_id=await thread(env.pilot_stable, env.pilot_stable),
         sender=env.pilot_did,
         target=env.pilot_stable,
         target_key=env.pilot_did,
     )
     incoming = await _send(
-        env.fixture.infra, sender=env.human_stable, target=env.pilot_stable
+        env.fixture.infra,
+        conversation_id=await thread(env.human_stable, env.pilot_stable),
+        sender=env.human_stable,
+        target=env.pilot_stable,
     )
     snapshot = await _current_actionable_mail(
         env.db,

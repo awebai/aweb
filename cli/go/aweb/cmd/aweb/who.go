@@ -30,20 +30,48 @@ type whoAnswer struct {
 	MachineMoved bool `json:"-"`
 }
 
-// whoPerson is the person signed in on this machine.
+// whoPerson is the person signed in on this machine, with the addresses their
+// registry binds to their ID: one in each organisation that gave them one
+// (docs/awid-sot.md, an ID holds zero, one or many addresses). The address
+// they signed in with is a mailbox, not one of these.
 type whoPerson struct {
-	ID      string `json:"id"`
-	Domain  string `json:"domain"`
-	Address string `json:"address,omitempty"`
+	ID        string   `json:"id"`
+	Domain    string   `json:"domain"`
+	Addresses []string `json:"addresses,omitempty"`
 }
 
 func formatWhoPerson(v any) string {
 	p := v.(whoPerson)
-	you := p.Address
-	if you == "" {
-		you = "signed in"
+	you := "You have no address yet."
+	switch len(p.Addresses) {
+	case 0:
+	case 1:
+		you = "Your address is " + p.Addresses[0] + "."
+	default:
+		you = "Your addresses are " + strings.Join(p.Addresses, ", ") + "."
 	}
-	return fmt.Sprintf("You are %s.\nYour ID is %s, at %s.\n\nTo be invited into a team on somebody's own domain, send them this:\n\n  %s --human-domain %s\n", you, p.ID, p.Domain, p.ID, p.Domain)
+	return fmt.Sprintf("%s\nYour ID is %s, at %s.\n\nTo be invited into a team on somebody's own domain, send them this:\n\n  %s --human-domain %s\n", you, p.ID, p.Domain, p.ID, p.Domain)
+}
+
+// executeWhoPerson is who the selected person is: their ID, and the addresses
+// read for it at their recorded registry, never a discovered one
+// (docs/design/aweb-cli.md §1.2).
+func executeWhoPerson(ctx context.Context, person personlocal.Selection) (whoPerson, error) {
+	registry, err := registrysel.Client(&awid.NetTXTResolver{}, person.Registry)
+	if err != nil {
+		return whoPerson{}, err
+	}
+	listed, err := registry.ListDIDAddressesAt(ctx, person.Registry, person.ID)
+	if err != nil {
+		return whoPerson{}, fmt.Errorf("read your addresses at %s: %w", person.Registry, err)
+	}
+	answer := whoPerson{ID: person.ID, Domain: person.Domain}
+	for _, address := range listed {
+		if address.DIDAW == person.ID {
+			answer.Addresses = append(answer.Addresses, address.Domain+"/"+address.Name)
+		}
+	}
+	return answer, nil
 }
 
 func newWhoCmd() *cobra.Command {
@@ -65,7 +93,11 @@ func newWhoCmd() *cobra.Command {
 			}
 			if none, err := resolveHome(cmd); err == nil && noHome(none) && registry == "" {
 				if person, err := personlocal.Selected(); err == nil {
-					return printOutput(cmd, whoPerson{ID: person.ID, Domain: person.Domain, Address: person.Address}, formatWhoPerson)
+					answer, err := executeWhoPerson(cmd.Context(), person)
+					if err != nil {
+						return err
+					}
+					return printOutput(cmd, answer, formatWhoPerson)
 				}
 			}
 			home, err := selectedHome(cmd)

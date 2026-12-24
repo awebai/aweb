@@ -9,6 +9,7 @@ outside the aweb.agents row, API keys, and audit records belong to callers.
 from __future__ import annotations
 
 import asyncio
+import contextvars
 import json
 import logging
 from dataclasses import dataclass, replace
@@ -1279,7 +1280,11 @@ def _schedule_replay_after_outer_transaction(
                 exc_info=True,
             )
 
-    task = asyncio.create_task(_replay_after_transaction_finishes())
+    # A fresh context: the replay outlives the caller's transaction and must
+    # not run as its connection's holder.
+    task = asyncio.create_task(
+        _replay_after_transaction_finishes(), context=contextvars.Context()
+    )
     _outbox_replay_tasks.add(task)
     task.add_done_callback(_outbox_replay_tasks.discard)
 
