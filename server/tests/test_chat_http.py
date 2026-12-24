@@ -15,6 +15,7 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock
 from uuid import UUID, uuid4
 
+from request_signing import identity_auth, team_auth
 import pytest
 import httpx
 from fastapi import FastAPI
@@ -33,7 +34,6 @@ from awid.signing import canonical_json_bytes, sign_message
 from aweb.e2ee_messages import E2EE_SUITE, _envelope_map, _hash_canonical, _key_wrap_map
 from aweb.federation.envelope import verify_federation_envelope
 from aweb.identity_auth_deps import (
-    IDENTITY_DID_AW_HEADER,
     MessagingAuth,
     get_messaging_auth,
 )
@@ -48,7 +48,6 @@ from test_messages_http import (
     registered_mail_actors as registered_mail_actors,
     _registered_routing_pair,
     _record_federation,
-    _registered_actor_headers,
     _registered_history,
     _registered_address_reads,
     _registered_outbound_chat_history,
@@ -72,23 +71,6 @@ def _make_keypair():
     pk = bytes(sk.verify_key)
     did_key = did_from_public_key(pk)
     return bytes(sk), pk, did_key
-
-
-def _signed_identity_headers(agent_sk, agent_did_key, did_aw: str, body_bytes=b""):
-    timestamp = datetime.now(timezone.utc).isoformat()
-    payload = canonical_json_bytes(
-        {
-            "body_sha256": hashlib.sha256(body_bytes).hexdigest(),
-            "did_aw": did_aw,
-            "timestamp": timestamp,
-        }
-    )
-    sig = sign_message(agent_sk, payload)
-    return {
-        "Authorization": f"DIDKey {agent_did_key} {sig}",
-        IDENTITY_DID_AW_HEADER: did_aw,
-        "X-AWEB-Timestamp": timestamp,
-    }
 
 
 def _make_certificate(team_sk, team_did_key, member_did_key, **kwargs):
@@ -224,25 +206,6 @@ def _encrypted_chat_envelope(
     )
     envelope["signature"] = _raw_b64(signing_key.sign(payload).signature)
     return envelope
-
-
-def _signed_team_headers(
-    agent_sk, agent_did_key, team_id: str, cert_header: str, body_bytes=b""
-):
-    timestamp = datetime.now(timezone.utc).isoformat()
-    payload = canonical_json_bytes(
-        {
-            "body_sha256": hashlib.sha256(body_bytes).hexdigest(),
-            "team_id": team_id,
-            "timestamp": timestamp,
-        }
-    )
-    sig = sign_message(agent_sk, payload)
-    return {
-        "Authorization": f"DIDKey {agent_did_key} {sig}",
-        "X-AWEB-Timestamp": timestamp,
-        "X-AWID-Team-Certificate": cert_header,
-    }
 
 
 def _build_test_app(aweb_db, registry, *, verified_bindings=()):
@@ -421,20 +384,7 @@ async def test_chat_to_external_address_posts_federated_chat_and_projects_locall
                 "signature": sign_message(alice_sk, signed_payload.encode()),
                 "signed_payload": signed_payload,
             },
-            headers=_registered_actor_headers(
-                alice,
-                payload={
-                    "session_id": session_id,
-                    "to_addresses": [bob.address],
-                    "message": "hello remote chat",
-                    "wait_seconds": 30,
-                    "from_did": alice_did_key,
-                    "message_id": message_id,
-                    "timestamp": timestamp,
-                    "signature": sign_message(alice_sk, signed_payload.encode()),
-                    "signed_payload": signed_payload,
-                },
-            ),
+            auth=identity_auth(alice.signing_key, alice.did_key, alice.stable_id),
         )
     assert resp.status_code == 200, resp.text
     assert (
@@ -1307,17 +1257,7 @@ async def test_chat_continuation_refreshes_stale_delivery_origin_once(route_pair
                 "signature": sign_message(alice_sk, signed_payload.encode()),
                 "signed_payload": signed_payload,
             },
-            headers=_registered_actor_headers(
-                alice,
-                payload={
-                    "body": "continuing after move",
-                    "from_did": alice_did_key,
-                    "message_id": message_id,
-                    "timestamp": timestamp,
-                    "signature": sign_message(alice_sk, signed_payload.encode()),
-                    "signed_payload": signed_payload,
-                },
-            ),
+            auth=identity_auth(alice.signing_key, alice.did_key, alice.stable_id),
         )
     assert resp.status_code == 200, resp.text
     assert [str(request.url) for request in remote_requests] == [
@@ -1432,17 +1372,7 @@ async def test_chat_continuation_does_not_retry_when_refresh_keeps_same_origin(
                 "signature": sign_message(alice_sk, signed_payload.encode()),
                 "signed_payload": signed_payload,
             },
-            headers=_registered_actor_headers(
-                alice,
-                payload={
-                    "body": "same origin failure",
-                    "from_did": alice_did_key,
-                    "message_id": message_id,
-                    "timestamp": timestamp,
-                    "signature": sign_message(alice_sk, signed_payload.encode()),
-                    "signed_payload": signed_payload,
-                },
-            ),
+            auth=identity_auth(alice.signing_key, alice.did_key, alice.stable_id),
         )
     assert resp.status_code == 421, resp.text
     assert len(remote_requests) == 1
@@ -1631,17 +1561,7 @@ async def test_receive_old_v1_federated_chat_ignores_deprecated_fields_and_deliv
                 "signature": sign_message(bob_sk, reply_signed_payload.encode()),
                 "signed_payload": reply_signed_payload,
             },
-            headers=_registered_actor_headers(
-                bob,
-                payload={
-                    "body": "reply over stored route",
-                    "from_did": bob_did_key,
-                    "message_id": reply_message_id,
-                    "timestamp": reply_timestamp,
-                    "signature": sign_message(bob_sk, reply_signed_payload.encode()),
-                    "signed_payload": reply_signed_payload,
-                },
-            ),
+            auth=identity_auth(bob.signing_key, bob.did_key, bob.stable_id),
         )
     assert reply.status_code == 200, reply.text
     assert len(remote_requests) == 1
@@ -1959,17 +1879,7 @@ async def test_receive_federated_chat_existing_local_didkey_reply_succeeds(route
                 "signature": sign_message(local_sk, reply_signed_payload.encode()),
                 "signed_payload": reply_signed_payload,
             },
-            headers=_registered_actor_headers(
-                local,
-                payload={
-                    "body": "local chat continuation after backfill",
-                    "from_did": local_did_key,
-                    "message_id": reply_message_id,
-                    "timestamp": reply_timestamp,
-                    "signature": sign_message(local_sk, reply_signed_payload.encode()),
-                    "signed_payload": reply_signed_payload,
-                },
-            ),
+            auth=identity_auth(local.signing_key, local.did_key, local.stable_id),
         )
     assert reply.status_code == 200, reply.text
     assert len(remote_requests) == 1
@@ -2318,10 +2228,8 @@ async def test_create_chat_session_accepts_identity_auth_and_to_did(
             connected = await env.client.post(
                 "/v1/connect",
                 content=raw,
-                headers={
-                    **_signed_team_headers(actor.sk, actor.did, team, cert, raw),
-                    "Content-Type": "application/json",
-                },
+                auth=team_auth(actor.sk, actor.did, team, cert),
+                headers={"Content-Type": "application/json"},
             )
             assert connected.status_code == 200, connected.text
 
@@ -2329,10 +2237,8 @@ async def test_create_chat_session_accepts_identity_auth_and_to_did(
         response = await env.client.post(
             "/v1/chat/sessions",
             content=raw,
-            headers={
-                **_signed_identity_headers(alice.sk, alice.did, alice_stable, raw),
-                "Content-Type": "application/json",
-            },
+            auth=identity_auth(alice.sk, alice.did, alice_stable),
+            headers={"Content-Type": "application/json"},
         )
         assert response.status_code == 200, response.text
         payload = response.json()
@@ -2425,15 +2331,15 @@ async def test_create_encrypted_group_chat_stores_opaque_metadata_only(aweb_clou
     }
     body_bytes = json.dumps(payload, separators=(",", ":")).encode()
     app.dependency_overrides[get_messaging_auth] = _alice_auth
-    headers = {
-        **_signed_identity_headers(alice_sk, alice_did, "did:aw:alice", body_bytes),
-        "Content-Type": "application/json",
-    }
+    auth = identity_auth(alice_sk, alice_did, "did:aw:alice")
     async with AsyncClient(
         transport=ASGITransport(app=app), base_url="http://test"
     ) as client:
         resp = await client.post(
-            "/v1/chat/sessions", content=body_bytes, headers=headers
+            "/v1/chat/sessions",
+            content=body_bytes,
+            auth=auth,
+            headers={"Content-Type": "application/json"},
         )
     assert resp.status_code == 200, resp.text
 
@@ -2758,12 +2664,8 @@ async def test_create_chat_session_accepts_cross_team_to_address(
             response = await env.client.post(
                 "/v1/chat/sessions",
                 content=raw,
-                headers={
-                    **_signed_identity_headers(
-                        alice.signing_key, alice.did_key, alice.stable_id, raw
-                    ),
-                    "Content-Type": "application/json",
-                },
+                auth=identity_auth(alice.signing_key, alice.did_key, alice.stable_id),
+                headers={"Content-Type": "application/json"},
             )
         assert reads.count(("GET", "/v1/namespaces/otherco.com/addresses/bob")) == 1, (
             reads
@@ -2843,12 +2745,8 @@ async def test_cross_team_same_registry_chat_creates_bound_contact_from_resolved
             response = await env.client.post(
                 "/v1/chat/sessions",
                 content=raw,
-                headers={
-                    **_signed_identity_headers(
-                        alice.signing_key, alice.did_key, alice.stable_id, raw
-                    ),
-                    "Content-Type": "application/json",
-                },
+                auth=identity_auth(alice.signing_key, alice.did_key, alice.stable_id),
+                headers={"Content-Type": "application/json"},
             )
         # The automatic contact needs one independently verified controller
         # binding; the sender's signature alone cannot grant contact trust.
@@ -2912,12 +2810,8 @@ async def test_create_chat_session_external_address_without_delivery_origin_fail
         response = await env.client.post(
             "/v1/chat/sessions",
             content=raw,
-            headers={
-                **_signed_identity_headers(
-                    alice.signing_key, alice.did_key, alice.stable_id, raw
-                ),
-                "Content-Type": "application/json",
-            },
+            auth=identity_auth(alice.signing_key, alice.did_key, alice.stable_id),
+            headers={"Content-Type": "application/json"},
         )
         assert response.status_code == 424, response.text
         assert "no federated delivery origin" in response.json()["detail"]
@@ -2966,12 +2860,8 @@ async def test_create_chat_session_hosted_handle_without_delivery_origin_fails_c
             response = await env.client.post(
                 "/v1/chat/sessions",
                 content=raw,
-                headers={
-                    **_signed_identity_headers(
-                        alice.signing_key, alice.did_key, alice.stable_id, raw
-                    ),
-                    "Content-Type": "application/json",
-                },
+                auth=identity_auth(alice.signing_key, alice.did_key, alice.stable_id),
+                headers={"Content-Type": "application/json"},
             )
         assert (
             reads.count(("GET", "/v1/namespaces/jane.aweb.ai/addresses/c3po")) == 1
@@ -3106,12 +2996,8 @@ async def test_create_chat_session_rejects_to_address_self_chat(
         response = await env.client.post(
             "/v1/chat/sessions",
             content=raw,
-            headers={
-                **_signed_identity_headers(
-                    alice.signing_key, alice.did_key, alice.stable_id, raw
-                ),
-                "Content-Type": "application/json",
-            },
+            auth=identity_auth(alice.signing_key, alice.did_key, alice.stable_id),
+            headers={"Content-Type": "application/json"},
         )
         assert response.status_code == 400, response.text
         assert "Self-chat is not supported" in response.text
@@ -3169,12 +3055,8 @@ async def test_create_chat_session_to_external_did_first_contact_fails_closed(
             response = await env.client.post(
                 "/v1/chat/sessions",
                 content=raw,
-                headers={
-                    **_signed_identity_headers(
-                        alice.signing_key, alice.did_key, alice.stable_id, raw
-                    ),
-                    "Content-Type": "application/json",
-                },
+                auth=identity_auth(alice.signing_key, alice.did_key, alice.stable_id),
+                headers={"Content-Type": "application/json"},
             )
             assert response.status_code == 422, response.text
             assert (
@@ -3374,14 +3256,16 @@ async def test_create_chat_session_mutation_context_includes_from_did_aw(
     app.state.on_mutation = _capture
     payload = {"to_dids": [bob.stable_id], "message": "hello bob"}
     body = json.dumps(payload).encode()
-    headers = {
-        **_signed_identity_headers(alice_sk, alice_did_key, alice.stable_id, body),
-        "Content-Type": "application/json",
-    }
+    auth = identity_auth(alice_sk, alice_did_key, alice.stable_id)
     async with AsyncClient(
         transport=ASGITransport(app=app), base_url="http://test"
     ) as client:
-        resp = await client.post("/v1/chat/sessions", content=body, headers=headers)
+        resp = await client.post(
+            "/v1/chat/sessions",
+            content=body,
+            auth=auth,
+            headers={"Content-Type": "application/json"},
+        )
     assert resp.status_code == 200, resp.text
     assert captured["event_type"] == "chat.message_sent"
     assert captured["context"]["from_did_aw"] == alice.stable_id
@@ -3409,14 +3293,16 @@ async def test_create_chat_session_to_did_does_not_create_unresolved_identity_co
     alice_sk, alice_did_key = (alice.signing_key, alice.did_key)
     payload = {"to_dids": [bob.stable_id], "message": "allowed"}
     body = json.dumps(payload).encode()
-    headers = {
-        **_signed_identity_headers(alice_sk, alice_did_key, alice.stable_id, body),
-        "Content-Type": "application/json",
-    }
+    auth = identity_auth(alice_sk, alice_did_key, alice.stable_id)
     async with AsyncClient(
         transport=ASGITransport(app=app), base_url="http://test"
     ) as client:
-        resp = await client.post("/v1/chat/sessions", content=body, headers=headers)
+        resp = await client.post(
+            "/v1/chat/sessions",
+            content=body,
+            auth=auth,
+            headers={"Content-Type": "application/json"},
+        )
     assert resp.status_code == 200, resp.text
     contact_count = await aweb_cloud_db.aweb_db.fetch_value(
         """
@@ -3446,16 +3332,16 @@ async def test_create_chat_session_team_and_contacts_accepts_verified_same_team_
     cert_header = alice.certificate
     payload = {"to_aliases": ["bob"], "message": "team delivery"}
     body = json.dumps(payload).encode()
-    headers = {
-        **_signed_team_headers(
-            alice_sk, alice_did_key, alice.team_id, cert_header, body
-        ),
-        "Content-Type": "application/json",
-    }
+    auth = team_auth(alice_sk, alice_did_key, alice.team_id, cert_header)
     async with AsyncClient(
         transport=ASGITransport(app=app), base_url="http://test"
     ) as client:
-        resp = await client.post("/v1/chat/sessions", content=body, headers=headers)
+        resp = await client.post(
+            "/v1/chat/sessions",
+            content=body,
+            auth=auth,
+            headers={"Content-Type": "application/json"},
+        )
     assert resp.status_code == 200, resp.text
 
 
@@ -3477,14 +3363,16 @@ async def test_create_chat_session_to_address_local_ephemeral_without_route_is_n
     alice_sk, alice_did_key = (alice.signing_key, alice.did_key)
     payload = {"to_addresses": ["otherco.com/bob"], "message": "blocked"}
     body = json.dumps(payload).encode()
-    headers = {
-        **_signed_identity_headers(alice_sk, alice_did_key, alice.stable_id, body),
-        "Content-Type": "application/json",
-    }
+    auth = identity_auth(alice_sk, alice_did_key, alice.stable_id)
     async with AsyncClient(
         transport=ASGITransport(app=app), base_url="http://test"
     ) as client:
-        refused = await client.post("/v1/chat/sessions", content=body, headers=headers)
+        refused = await client.post(
+            "/v1/chat/sessions",
+            content=body,
+            auth=auth,
+            headers={"Content-Type": "application/json"},
+        )
     assert refused.status_code == 404, refused.text
     assert refused.json()["reason"] == "local_recipient_route_missing"
     assert refused.json()["retryable"] is False
@@ -3544,12 +3432,8 @@ async def test_create_chat_session_to_address_does_not_fall_back_to_local_persis
         resp = await env.client.post(
             "/v1/chat/sessions",
             content=body,
-            headers={
-                "Content-Type": "application/json",
-                **_signed_identity_headers(
-                    alice.signing_key, alice.did_key, alice.stable_id, body
-                ),
-            },
+            auth=identity_auth(alice.signing_key, alice.did_key, alice.stable_id),
+            headers={"Content-Type": "application/json"},
         )
     assert resp.status_code == 404, resp.text
     assert "Recipient address not found" in resp.text
@@ -3650,13 +3534,8 @@ async def test_create_chat_session_to_address_rejects_cross_team_local_persisten
         resp = await env.client.post(
             "/v1/chat/sessions",
             content=body,
-            headers={
-                "Content-Type": "application/json",
-                "X-Team-ID": alice.team_id,
-                **_signed_identity_headers(
-                    alice.signing_key, alice.did_key, alice.stable_id, body
-                ),
-            },
+            auth=identity_auth(alice.signing_key, alice.did_key, alice.stable_id),
+            headers={"Content-Type": "application/json", "X-Team-ID": alice.team_id},
         )
     assert resp.status_code == 404, resp.text
     assert "Recipient address not found" in resp.text
@@ -3718,7 +3597,7 @@ async def test_create_chat_session_to_private_address_uses_client_recipient_bind
 ):
     from messaging_actor_support import (
         issue_global_certificate_to_local_member,
-        messaging_actor_headers,
+        messaging_actor_auth,
         register_messaging_actors,
         set_messaging_inbound_mode,
         record_registry_requests,
@@ -3744,7 +3623,7 @@ async def test_create_chat_session_to_private_address_uses_client_recipient_bind
     else:
         await set_messaging_inbound_mode(env, bob, mode="open")
     policy = await env.client.get(
-        "/v1/agents/me/inbound-mode", headers=messaging_actor_headers(bob)
+        "/v1/agents/me/inbound-mode", auth=messaging_actor_auth(bob)
     )
     assert policy.status_code == 200, policy.text
     assert policy.json()["identity_scope"] == recipient_identity_scope
@@ -3778,14 +3657,16 @@ async def test_create_chat_session_to_private_address_uses_client_recipient_bind
             "signed_payload": signed_payload.decode(),
         }
         body = json.dumps(payload).encode()
-        headers = {
-            **_signed_identity_headers(alice_sk, alice_did_key, alice.stable_id, body),
-            "Content-Type": "application/json",
-        }
+        auth = identity_auth(alice_sk, alice_did_key, alice.stable_id)
         async with AsyncClient(
             transport=ASGITransport(app=app), base_url="http://test"
         ) as client:
-            resp = await client.post("/v1/chat/sessions", content=body, headers=headers)
+            resp = await client.post(
+                "/v1/chat/sessions",
+                content=body,
+                auth=auth,
+                headers={"Content-Type": "application/json"},
+            )
         assert resp.status_code == 200, resp.text
         body_json = resp.json()
         assert {participant["did"] for participant in body_json["participants"]} == {
@@ -3859,12 +3740,8 @@ async def test_create_chat_session_to_private_address_rejects_unverified_client_
     resp = await env.client.post(
         "/v1/chat/sessions",
         content=body,
-        headers={
-            "Content-Type": "application/json",
-            **_signed_identity_headers(
-                alice.signing_key, alice.did_key, alice.stable_id, body
-            ),
-        },
+        auth=identity_auth(alice.signing_key, alice.did_key, alice.stable_id),
+        headers={"Content-Type": "application/json"},
     )
     assert resp.status_code == 404, resp.text
     assert "Recipient address not found" in resp.text

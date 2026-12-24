@@ -5,6 +5,7 @@ import json
 from contextlib import asynccontextmanager
 from uuid import uuid4
 
+from request_signing import team_auth
 import pytest
 
 from awid.federation_errors import FederationAuthorityError
@@ -14,7 +15,6 @@ from aweb.federation.lookup_policy import AuthorityResultState
 from identity_binding_support import register_global_identity
 from test_cli_never_grants import registry_listener
 from test_dashboard_privacy import TEAM, privacy_app as privacy_app
-from test_messages_http import _signed_team_headers
 
 __all__ = ["privacy_app"]
 
@@ -189,10 +189,8 @@ async def test_outbound_budget_uses_the_same_configured_client_address(
             response = await env.client.post(
                 paths[surface],
                 content=body,
+                auth=team_auth(actor.sk, actor.did, TEAM, actor.certificate),
                 headers={
-                    **_signed_team_headers(
-                        actor.sk, actor.did, TEAM, actor.certificate, body
-                    ),
                     "Content-Type": "application/json",
                     "X-Client-IP": f"untrusted, 203.0.113.{index}",
                 },
@@ -248,10 +246,8 @@ async def test_mounted_mcp_budget_uses_authenticated_sender_regardless_of_proxy_
                 response = await env.client.post(
                     "/budget-mcp/",
                     content=body,
+                    auth=team_auth(actor.sk, actor.did, TEAM, actor.certificate),
                     headers={
-                        **_signed_team_headers(
-                            actor.sk, actor.did, TEAM, actor.certificate, body
-                        ),
                         "Content-Type": "application/json",
                         "Accept": "application/json, text/event-stream",
                         "X-Client-IP": f"untrusted, 203.0.113.{index}",

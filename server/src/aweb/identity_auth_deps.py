@@ -16,7 +16,6 @@ from aweb.auth_context import (
     TeamIdentity,
     has_verified_team_certificate,
 )
-from aweb.auth_metrics import count_legacy_request_auth
 from aweb.deps import get_db
 from aweb.id_chain_auth import authenticate_id_chain
 from aweb.identity_address import AddressResolution, AddressResolutionState
@@ -89,9 +88,7 @@ async def resolve_identity_auth(
             did_aw=did_aw,
             timestamp=timestamp,
             body_sha256=request_body_sha256(request),
-            allowed_audiences=request_auth_audiences(request)
-            if request.headers.get("X-AWEB-Signed-Payload")
-            else [],
+            allowed_audiences=request_auth_audiences(request),
         )
     except ValueError as exc:
         raise HTTPException(status_code=401, detail=str(exc)) from exc
@@ -108,8 +105,6 @@ async def resolve_identity_auth(
         await authenticate_id_chain(
             request, IdentityBinding(did_key=did_key), live=live
         )
-        if envelope.version == 1:
-            count_legacy_request_auth(request, "identity")
         return IdentityAuth(did_key=did_key, did_aw=None, address=None)
 
     try:
@@ -154,8 +149,6 @@ async def resolve_identity_auth(
             did_key=did_key,
             binding=key_binding if key_binding.fresh_observation else binding,
         )
-    if envelope.version == 1:
-        count_legacy_request_auth(request, "identity")
     return IdentityAuth(
         did_key=did_key, did_aw=did_aw, address=address, address_resolution=outcome
     )

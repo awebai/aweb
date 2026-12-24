@@ -10,7 +10,7 @@ from aweb.member_team_key import read_member_projection
 from messaging_actor_support import (
     admit_messaging_actor,
     archive_messaging_actor,
-    messaging_actor_headers,
+    messaging_actor_auth,
     register_messaging_team,
 )
 from test_dashboard_privacy import TEAM, privacy_stack
@@ -46,7 +46,8 @@ async def test_member_projection_uses_key_and_team_in_both_plans(
             response = await env.client.post(
                 "/v1/connect",
                 content=b"{}",
-                headers=messaging_actor_headers(target, body=b"{}"),
+                auth=messaging_actor_auth(target),
+                headers={"Content-Type": "application/json"},
             )
             assert response.status_code == 200, response.text
             agent_ids.append(UUID(response.json()["agent_id"]))

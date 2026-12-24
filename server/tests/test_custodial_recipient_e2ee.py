@@ -8,6 +8,7 @@ from datetime import datetime, timezone
 import json
 from uuid import uuid4
 
+from request_signing import identity_auth, team_auth
 import pytest
 
 from awid.e2ee_keys import build_encryption_key_assertion, encryption_assertion_payload
@@ -25,7 +26,6 @@ from test_federation_activation_delivery import (
 from test_messages_http import (
     _insert_agent_encryption_assertion,
     _make_keypair,
-    _signed_team_headers,
 )
 
 __all__ = ["privacy_app"]
@@ -59,11 +59,12 @@ def _identity(actor, custody="self", *, address="", stable_id=""):
 async def _publish(env, name, identity):
     actor = env.actors[name]
     body = json.dumps(identity["encryption_key"]).encode()
-    headers = _signed_team_headers(actor.sk, actor.did, TEAM, actor.certificate, body)
+    auth = team_auth(actor.sk, actor.did, TEAM, actor.certificate)
     response = await env.client.put(
         "/v1/agents/me/encryption-key",
         content=body,
-        headers={**headers, "Content-Type": "application/json"},
+        auth=auth,
+        headers={"Content-Type": "application/json"},
     )
     assert response.status_code == 200, response.text
 
@@ -357,7 +358,6 @@ async def test_global_managed_dashboard_shape_keeps_attachment_delivery(privacy_
     from test_messages_http import (
         _encode_certificate,
         _make_certificate,
-        _signed_identity_headers,
     )
 
     env = privacy_app
@@ -409,11 +409,12 @@ async def test_global_managed_dashboard_shape_keeps_attachment_delivery(privacy_
     )
     content = json.dumps(wire).encode()
     actor = env.actors["alice"]
-    headers = _signed_identity_headers(actor.sk, actor.did, alice["stable_id"], content)
+    auth = identity_auth(actor.sk, actor.did, alice["stable_id"])
     response = await env.client.post(
         "/v1/messages",
         content=content,
-        headers={**headers, "Content-Type": "application/json"},
+        auth=auth,
+        headers={"Content-Type": "application/json"},
     )
     assert response.status_code == 200, response.text
     assert (

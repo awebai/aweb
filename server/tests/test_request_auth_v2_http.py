@@ -1,15 +1,13 @@
 """Target-bound auth and legacy usage through real aweb/AWID/PG/Redis."""
 
-import base64
-from datetime import datetime, timezone
 import hashlib
 import json
 
+from request_signing import signed_request_headers
 import pytest
 
 from awid.signing import canonical_json_bytes, sign_message
 from test_dashboard_privacy import TEAM, privacy_app  # noqa: F401
-from test_messages_http import _signed_identity_headers, _signed_team_headers
 
 __all__ = ["privacy_app"]
 
@@ -22,37 +20,28 @@ def v2_headers(
     path="/v1/messages/inbox",
     body=b"",
     identity_did_aw="",
-    **overrides,
+    **changes,
 ):
     actor = env.actors["alice"]
-    timestamp = datetime.now(timezone.utc).isoformat()
-    payload = {
-        "v": 2,
-        "aud": str(env.client.base_url).rstrip("/"),
-        "method": method,
-        "path": path,
-        "body_sha256": hashlib.sha256(body).hexdigest(),
-        "timestamp": timestamp,
-        **(
-            {"team_id": TEAM}
-            if family == "certificate"
-            else {"did_aw": identity_did_aw}
-        ),
-    }
-    payload.update(overrides)
-    canonical = canonical_json_bytes(payload)
-    headers = {
-        "Authorization": f"DIDKey {actor.did} {sign_message(actor.sk, canonical)}",
-        "X-AWEB-Timestamp": timestamp,
-        "X-AWEB-Signed-Payload": base64.urlsafe_b64encode(canonical)
-        .rstrip(b"=")
-        .decode(),
-        "User-Agent": "aw/1.36.44 (test/test)",
-    }
-    if family == "certificate":
-        headers["X-AWID-Team-Certificate"] = actor.certificate
-    elif identity_did_aw:
-        headers["X-AWEB-DID-AW"] = identity_did_aw
+    claims = (
+        {"team_id": TEAM, "certificate": actor.certificate}
+        if family == "certificate"
+        else {"did_aw": identity_did_aw}
+    )
+    headers = signed_request_headers(
+        actor.sk,
+        actor.did,
+        audience=str(env.client.base_url).rstrip("/"),
+        method=method,
+        path=path,
+        body=body,
+        **{**claims, **changes},
+    )
+    if "did_aw" in changes:
+        # Only the signed claim changes: the header still names the caller.
+        headers.pop("X-AWEB-DID-AW", None)
+        if identity_did_aw:
+            headers["X-AWEB-DID-AW"] = identity_did_aw
     return headers
 
 
@@ -115,53 +104,27 @@ async def test_v2_auth_accepts_correct_request_and_rejects_retargeting(
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("family", ["identity", "certificate"])
-async def test_only_accepted_v1_auth_counts_by_route_and_client_version(
-    privacy_app, family
-):
-    from aweb.auth_metrics import LEGACY_REQUEST_AUTH_ACCEPTED
-
+async def test_a_signature_that_names_no_request_is_refused(privacy_app, family):
+    """The older form signs the caller, the time and the body, so it could be
+    replayed to another route or server. Its neighbour is the same request
+    with the request-bound payload."""
     env = privacy_app
-    env.app.state.public_origin = str(env.client.base_url).rstrip("/")
     actor = env.actors["alice"]
-    make_headers = (
-        (lambda: _signed_team_headers(actor.sk, actor.did, TEAM, actor.certificate))
-        if family == "certificate"
-        else (lambda: _signed_identity_headers(actor.sk, actor.did, ""))
-    )
-    from prometheus_client import REGISTRY
+    path = "/v1/messages/inbox"
+    bound = v2_headers(env, family, path=path)
+    accepted = await env.client.get(path, headers=bound)
+    assert accepted.status_code == 200, accepted.text
 
-    labels = dict(
-        auth_family=family,
-        method="GET",
-        route="/v1/messages/{message_id}",
-        client_version="1.36.42",
+    unbound = {k: v for k, v in bound.items() if k != "X-AWEB-Signed-Payload"}
+    claims = {
+        "body_sha256": hashlib.sha256(b"").hexdigest(),
+        "timestamp": bound["X-AWEB-Timestamp"],
+        **({"team_id": TEAM} if family == "certificate" else {"did_aw": ""}),
+    }
+    signature = sign_message(actor.sk, canonical_json_bytes(claims))
+    unbound["Authorization"] = f"DIDKey {actor.did} {signature}"
+    refused = await env.client.get(path, headers=unbound)
+    assert refused.status_code == 401, refused.text
+    assert refused.json()["detail"] == (
+        "missing X-AWEB-Signed-Payload header: sign the request-bound v2 envelope"
     )
-    LEGACY_REQUEST_AUTH_ACCEPTED.labels(**labels)
-
-    def count():
-        return REGISTRY.get_sample_value(
-            "aweb_legacy_request_auth_accepted_total", labels
-        )
-
-    before = count()
-    for identifier in (
-        "11111111-1111-4111-8111-111111111111",
-        "22222222-2222-4222-8222-222222222222",
-    ):
-        headers = {**make_headers(), "User-Agent": "aw/1.36.42 (test/test)"}
-        response = await env.client.get(f"/v1/messages/{identifier}", headers=headers)
-        assert response.status_code == 404, response.text
-    assert count() == before + 2
-    headers["Authorization"] = headers["Authorization"][:-8] + "AAAAAAAA"
-    response = await env.client.get(
-        "/v1/messages/11111111-1111-4111-8111-111111111111", headers=headers
-    )
-    assert response.status_code == 401
-    response = await env.client.get(
-        "/v1/messages/11111111-1111-4111-8111-111111111111",
-        headers=v2_headers(
-            env, family, path="/v1/messages/11111111-1111-4111-8111-111111111111"
-        ),
-    )
-    assert response.status_code == 404, response.text
-    assert count() == before + 2

@@ -21,27 +21,16 @@ TEAM_AUTH_ENVELOPE_V2 = 2
 
 
 class RequestAuthProfile(Enum):
+    """How a consumer decodes the signed payload header; every one needs it."""
+
     SERVER_COMPATIBILITY = auto()
     NAAPP_V2 = auto()
 
 
 @dataclass(frozen=True)
 class TeamAuthEnvelope:
-    version: int
     canonical_payload: bytes
     payload: dict[str, Any]
-
-
-def compact_team_auth_payload(
-    *, team_id: str, timestamp: str, body_sha256: str
-) -> bytes:
-    return canonical_json_bytes(
-        {
-            "body_sha256": body_sha256,
-            "team_id": team_id,
-            "timestamp": timestamp,
-        }
-    )
 
 
 def decode_signed_payload_header(
@@ -152,16 +141,11 @@ def _request_auth_signature_payload(
         request.headers.get("X-AWEB-Signed-Payload") or ""
     ).strip()
     if not signed_payload_header:
-        if profile is RequestAuthProfile.NAAPP_V2:
-            raise ValueError("missing X-AWEB-Signed-Payload header")
-        canonical = canonical_json_bytes(
-            {
-                **claims,
-                "timestamp": timestamp,
-                "body_sha256": body_sha256,
-            }
+        # A signature that names no method, path or audience can be replayed
+        # to another route or server (docs/team-auth-envelope-v2.md).
+        raise ValueError(
+            "missing X-AWEB-Signed-Payload header: sign the request-bound v2 envelope"
         )
-        return TeamAuthEnvelope(version=1, canonical_payload=canonical, payload={})
 
     canonical = decode_signed_payload_header(signed_payload_header, profile=profile)
     # docs/team-auth-envelope-v2.md:47-49 requires decodable canonical JSON.
@@ -204,9 +188,7 @@ def _request_auth_signature_payload(
     if canonical_aud not in audiences:
         raise ValueError("signed request payload audience is not allowed")
 
-    return TeamAuthEnvelope(
-        version=TEAM_AUTH_ENVELOPE_V2, canonical_payload=canonical, payload=payload
-    )
+    return TeamAuthEnvelope(canonical_payload=canonical, payload=payload)
 
 
 def team_auth_request_headers(
