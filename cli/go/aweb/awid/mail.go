@@ -463,8 +463,9 @@ func (c *Client) MailReplyRecipient(ctx context.Context, source InboxMessage) (E
 	if strings.TrimSpace(from.Address) == "" {
 		// A person has no address, and may have a later key than the one
 		// their mail carries, with another custody: the reply is encrypted
-		// to the current one, which the team's keyed lookup leads to.
-		if c.TeamID() != "" {
+		// to the current one, which the team's keyed lookup leads to. A
+		// sender with no stable ID is not a person, and costs no lookup.
+		if c.TeamID() != "" && strings.TrimSpace(from.StableID) != "" {
 			member, found, err := c.TeamMemberByDID(ctx, strings.TrimSpace(from.DID))
 			if err != nil {
 				return E2EERecipientKey{}, err
