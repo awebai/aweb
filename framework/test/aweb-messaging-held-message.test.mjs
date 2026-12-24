@@ -6,13 +6,16 @@ import "../scripts/test-file-tmpdir.mjs";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { awakeningAgain, heldMessage, messageAgain, needsVerdict, readAgainArgs, uncheckedNow, verdictOf } from "../oats-package/capabilities/aweb-messaging/lib/held-message.mjs";
+import { fromPerson } from "../oats-package/capabilities/aweb-messaging/lib/stream-bridge.mjs";
 
 const MAIL = "11111111-1111-4111-8111-111111111111", THREAD = "22222222-2222-4222-8222-222222222222";
 const PERSON = "did:aw:SeatsOwnPerson", AGENT = "did:aw:AnAgent", LOCAL = "did:key:z6MkLocalAgent";
 const held = { kind: "mail", meta: { from: "acme.com/ana", message_id: MAIL, conversation_id: THREAD, sent_at: "2026-12-23T10:00:00Z" } };
 const message = (more = {}) => ({ message_id: MAIL, conversation_id: THREAD, from_address: "acme.com/ana", from_did: LOCAL, subject: "The count", body: "What is 2 + 2?", created_at: "2026-12-23T10:00:00Z", verification_status: "verified", ...more });
 const verdict = (id, reason, more = {}) => ({ id, responsibility: { outcome: "unknown", human_id: null, identity_valid: null, kind: null, reason, ...more } });
-const again = (of, chain = null) => awakeningAgain(held, of, { humanId: PERSON, verdict: chain, client: "aweb" });
+const again = (of, chain = null, record = held) => awakeningAgain(record, of, { verdict: chain, client: "aweb" });
+const chat = { kind: "chat", meta: { from: "ana", message_id: MAIL, session_id: "s-1" } };
+const isPerson = (turn) => fromPerson(turn, PERSON);
 
 test("a record says which message waits, and nothing of what it says or of who was verified", () => {
   const meta = { ...held.meta, type: "mail", subject: "The count", trust_status: "verified", verified: "true", responsibility: "{}" };
@@ -34,14 +37,9 @@ test("the client's answer is the held message only when it holds that one messag
 
 test("the turn says of the sender what the seat's channel says, by what the client checked now", () => {
   const trust = ({ meta }) => [meta.trust_status, meta.verified];
-  // The person needs no check of a chain; every other verified sender does.
-  assert.equal(needsVerdict(message({ from_stable_id: PERSON }), PERSON), false);
-  assert.equal(needsVerdict(message({ from_stable_id: PERSON }), ""), true, "who the person is, is not known yet");
-  assert.equal(needsVerdict(message({ from_stable_id: AGENT }), PERSON), true);
-  assert.equal(needsVerdict(message({ verification_status: "failed" }), PERSON), false);
-  const person = again(message({ from_stable_id: PERSON }));
-  assert.deepEqual(trust(person), ["verified", "true"]);
-  assert.equal(JSON.parse(person.meta.responsibility).kind, "human");
+  // Every sender that the client verified needs the check of its chain, the person too.
+  for (const from_stable_id of [PERSON, AGENT, undefined]) assert.equal(needsVerdict(message({ from_stable_id })), true);
+  assert.equal(needsVerdict(message({ verification_status: "failed" })), false);
 
   const agent = message({ from_stable_id: AGENT });
   const cases = [
@@ -66,13 +64,38 @@ test("the turn says of the sender what the seat's channel says, by what the clie
   }
 });
 
+test("a message that waited is the person's only by the answer of the check of its sender; a chat message has no such check, and is never", () => {
+  const theirs = message({ from_stable_id: PERSON }), human = { outcome: "nearest_human", human_id: PERSON, identity_valid: true, kind: "human" };
+  const mail = again(theirs, verdict(PERSON, "verified", human));
+  assert.ok(isPerson(mail));
+  assert.deepEqual([mail.content, mail.meta.subject, mail.meta.trust_status, mail.meta.verified], ["What is 2 + 2?", "The count", "verified", "true"]);
+  assert.deepEqual(JSON.parse(mail.meta.responsibility), { ...human, reason: "verified" });
+
+  const others = [
+    ["the check refuses the sender", verdict(PERSON, "subject_mismatch", { identity_valid: false }), "failed"],
+    ["the check answers for another sender", verdict(LOCAL, "legacy_no_chain"), "failed"],
+    ["the evidence cannot be read", verdict(PERSON, "evidence_unavailable", { outcome: "unavailable" }), "unverified"],
+    ["no check was made", null, "unverified"],
+  ];
+  for (const [name, chain, status] of others) for (const more of [{}, { content_mode: "encrypted_v2" }]) {
+    const turn = again({ ...theirs, ...more }, chain);
+    assert.deepEqual([turn.meta.trust_status, turn.meta.verified, isPerson(turn)], [status, "false", false], name);
+    assert.equal(turn.content === "What is 2 + 2?", status === "unverified", name);
+  }
+
+  const said = again({ ...theirs, conversation_id: undefined }, null, chat);
+  assert.deepEqual([said.kind, said.content, said.meta.trust_status, said.meta.verified, isPerson(said)], ["chat", "What is 2 + 2?", "unverified", "false", false]);
+});
+
 test("only a sender whose proof could not be read is one that another try can mend", () => {
   const agent = message({ from_stable_id: AGENT }), away = { outcome: "unavailable" };
-  const unchecked = (of, chain = null) => uncheckedNow(of, PERSON, chain);
-  for (const reason of ["stale_issuer_key", "status_expired", "evidence_unavailable"]) assert.equal(unchecked(agent, verdict(AGENT, reason, away)), true, reason);
+  const unchecked = (of, chain = null) => uncheckedNow(of, chain);
+  for (const reason of ["stale_issuer_key", "status_expired", "evidence_unavailable"]) {
+    for (const from_stable_id of [AGENT, PERSON]) assert.equal(unchecked(message({ from_stable_id }), verdict(from_stable_id, reason, away)), true, reason);
+  }
   for (const of of [agent, message(), message({ from_stable_id: PERSON })]) assert.equal(unchecked({ ...of, verification_status: "verification_stale" }), true);
   const said = [
-    ["the person, whose chain nobody checks", message({ from_stable_id: PERSON })],
+    ["a chat message, which has no such check", message({ from_stable_id: PERSON })],
     ["a chain that is verified", agent, verdict(AGENT, "verified")],
     ["a chain that is refused", agent, verdict(AGENT, "certificate_revoked", { identity_valid: false })],
     ["a verdict on another sender", agent, verdict("did:aw:Another", "evidence_unavailable", away)],

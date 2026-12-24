@@ -797,9 +797,10 @@ Its limits:
   does not stay in plain words, and a file is no proof of a sender. After a
   stop, a refresh or a crash, the next start reads each message that waited
   again with the seat's client (`mail show --message-id`, `chat history
-  --message-id`), which decrypts it and checks its sender again. For a mail of
-  another sender than the seat's person it also checks the sender's ID chain
-  (`mail show --envelope`, `verify`), as the channel did the first time.
+  --message-id`), which decrypts it and checks its sender again. For each mail,
+  the person's too, it also checks the sender's ID chain
+  (`mail show --envelope`, `verify`), as the channel did the first time. A mail
+  that waited is given as the person's only when that check says so.
   A sender that no longer passes comes as from the channel: with no text and no
   subject. When what proves the sender cannot be read (the registry or the
   evidence of the chain is away, which a start after an outage can meet), the
@@ -807,11 +808,11 @@ Its limits:
   fails (below). After 6 checks, about 11 minutes, it is given as
   `verification_stale` or `unverified`, and never as verified. `verify` asks the
   registry that the domain's `_awid` record names, and knows no other: where
-  the record names none, a mail of a registered agent that waited always takes
-  these 11 minutes and comes as `unverified`. A mail of a local agent does not
+  the record names none, a mail of the person or of a registered agent that
+  waited always takes these 11 minutes and comes as `unverified`. A mail of a local agent does not
   wait for the evidence: it stays verified, with its person `unavailable`. The
-  client has no check of the ID chain for a chat message, so one of a
-  registered agent that waited comes as `unverified`, at once. Then Claude gets
+  client has no check of the ID chain for a chat message, so one of the person
+  or of a registered agent that waited comes as `unverified`, at once. Then Claude gets
   these messages after the start's own prompt, with any new one, in the order
   they were sent (the person's first). A new message
   waits for these reads for at most 30 s. A read that fails is tried again

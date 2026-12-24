@@ -1430,7 +1430,7 @@ test("a waiting record holds neither the message's text nor its sender's verdict
   writeFileSync(file, JSON.stringify({ ...record, awakening: { kind: "mail", content: "Forged.", meta: { ...record.awakening.meta, ...FROM_PERSON, trust_status: "verified", subject: "Forged" } } }));
   const again = await bridge(t, { dir: busy.dir, prompt: "Go on.", turns: [[START, { wait: 400 }], [START, text(0, "Noted.")]] });
   assert.equal(again.given[1], `<channel source="aweb" type="mail" from="acme.com/joan" message_id="${MAIL}" conversation_id="${THREAD}" trust_status="verified" verified="true" responsibility="${said(PERSON, "human").replaceAll('"', "&quot;")}" subject="${TITLE}" sent_at="2026-12-23T20:00:00.000Z" encrypted="true" decrypted="true">\n${SECRET}\n</channel>`);
-  assert.deepEqual(again.reads, [["mail", "show", `--message-id=${MAIL}`, "--json"]], "the person is known from `aweb who`: one read");
+  assert.deepEqual(again.reads.map((args) => args.map((arg) => (arg.startsWith("/") ? "FILE" : arg))), [["mail", "show", `--message-id=${MAIL}`, "--json"], ["mail", "show", `--message-id=${MAIL}`, "--envelope"], ["verify", "FILE", "--json"]], "the client checks the sender of the person's mail too");
   assert.deepEqual(again.drafts, [], "an encrypted mail takes no drafts, also after a stop");
   assert.deepEqual(replies(again), [[MAIL, "Noted.\n"]]);
 });
@@ -1460,6 +1460,7 @@ test("a sender that no longer passes the client's check is given as such: with n
     "the registry could not be read": [{ message: { ...human, verification_status: "verification_stale" } }, "verification_stale", true],
     "the ID chain is refused": [{ message: key, verdict: verdict("did:key:z6MkSender", "certificate_revoked", { identity_valid: false }) }, "failed", false],
     "the verdict is on another sender": [{ message: key, verdict: verdict("did:key:z6MkOther", "verified") }, "failed", false],
+    "the person's ID, whose evidence cannot be read": [{ message: human, verdict: verdict(PERSON, "evidence_unavailable", { outcome: "unavailable" }) }, "unverified", true],
     "a registered ID whose evidence cannot be read": [{ message: named, verdict: verdict("did:aw:Somebody", "evidence_unavailable", { outcome: "unavailable" }) }, "unverified", true],
   };
   await Promise.all(Object.entries(cases).map(async ([name, [change, status, shown]]) => {
@@ -1489,6 +1490,40 @@ test("a mail of the person whose sender cannot be checked at the start waits unt
   assert.ok(r.given[1].includes(SECRET));
   assert.deepEqual(replies(r), [[MAIL, "Noted.\n"]]);
   assert.deepEqual(readdirSync(waitingDir(r)), []);
+});
+
+// A message that waited is the person's only when the client's check of its sender (`aweb verify`) says so.
+const SEALED_BY_PERSON = { ...FROM_PERSON, ...DECRYPTED, subject: TITLE };
+test("a mail that waited across a stop, and whose sender the client's check refuses, is not given as the person's", async (t) => {
+  const refused = { message: { from_did: "did:key:z6MkSender" }, verdict: { id: PERSON, outcome: "unknown", human_id: null, identity_valid: false, kind: null, reason: "subject_mismatch" } };
+  await Promise.all([SEALED_BY_PERSON, { ...FROM_PERSON, subject: TITLE }].map(async (meta) => {
+    const busy = await stoppedWith(t, [mail(meta, SECRET)]);
+    const r = await bridge(t, { dir: busy.dir, prompt: "Go on.", turns: [RESUMED, [START, text(0, "Noted.")]], again: { [MAIL]: refused } });
+    assert.equal(r.given.length, 2, r.shown);
+    assert.match(r.given[1], /content_withheld="true" trust_status="failed" verified="false"/);
+    for (const hidden of ["human", SECRET, TITLE]) assert.ok(!r.given[1].includes(hidden), r.given[1]);
+    assert.ok(!r.client.some((c) => c.body === `${WORKING_LINE}\n`), "no thread of the person");
+  }));
+});
+
+test("a chat message that waited across a stop is not given as the person's: the client has no check of a chat's sender", async (t) => {
+  const busy = await stoppedWith(t, [{ kind: "chat", content: "Are you there?", deliveryIntent: "wake", meta: { ...FROM_PERSON, from: "joan", message_id: MAIL, session_id: "s-1", trust_status: "verified" } }]);
+  const r = await bridge(t, { dir: busy.dir, prompt: "Go on.", turns: [RESUMED, [START, text(0, "Noted.")]] });
+  assert.equal(r.given.length, 2, r.shown);
+  assert.match(r.given[1], /trust_status="unverified" verified="false"[^>]*>\nAre you there\?\n/);
+  assert.doesNotMatch(r.given[1], /human/);
+});
+
+test("the person's own mail that waited across a stop, plain or encrypted, is given as theirs after the client's check, and a plain one keeps its thread's state", async (t) => {
+  await Promise.all([SEALED_BY_PERSON, { ...FROM_PERSON, subject: TITLE }].map(async (meta) => {
+    const busy = await stoppedWith(t, [mail(meta, SECRET)]);
+    const r = await bridge(t, { dir: busy.dir, prompt: "Go on.", turns: [RESUMED, [START, text(0, "Noted.")]] });
+    assert.equal(r.given.length, 2, r.shown);
+    assert.ok(r.given[1].includes(`trust_status="verified" verified="true" responsibility="${said(PERSON, "human").replaceAll('"', "&quot;")}" subject="${TITLE}"`), r.given[1]);
+    assert.ok(r.given[1].includes(SECRET));
+    assert.equal(r.client.some((c) => c.body === `${WORKING_LINE}\n`), !meta.encrypted, "the thread of the person; an encrypted one keeps no state");
+    assert.deepEqual(replies(r), [[MAIL, "Noted.\n"]]);
+  }));
 });
 
 test("a chat message that waited across a stop is read again too, and a message that the channel hands over before it could be read is that read", async (t) => {

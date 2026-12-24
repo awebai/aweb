@@ -1342,7 +1342,7 @@ export function runBridge({ argv, env, cwd, io, spawnChild = spawn, now = Date.n
       const read = await ask(readAgainArgs(record.awakening), `reading ${kind} ${id} again`);
       let message = read.ok ? messageAgain(record.awakening, read.stdout) : null, verdict = null;
       if (read.ok && !message) say(`reading ${kind} ${id} again: the client's answer is not that message`);
-      if (message && kind === "mail" && needsVerdict(message, humanId)) {
+      if (message && kind === "mail" && needsVerdict(message)) {
         const envelope = await ask(["mail", "show", `--message-id=${id}`, "--envelope"], `reading the envelope of mail ${id}`);
         if (envelope.ok) {
           const file = bodyFile(`${randomUUID()}.json`, envelope.stdout);
@@ -1354,12 +1354,12 @@ export function runBridge({ argv, env, cwd, io, spawnChild = spawn, now = Date.n
       if (ended || !record.unread) return;
       // That the proof of a sender cannot be read now says nothing of the sender, and a start is just when a
       // service can be away. So the message waits for some tries, and is never given as verified unchecked.
-      if (message && uncheckedNow(message, humanId, verdict) && (record.unchecked = (record.unchecked ?? 0) + 1) < UNCHECKED_MAX) {
+      if (message && uncheckedNow(message, verdict) && (record.unchecked = (record.unchecked ?? 0) + 1) < UNCHECKED_MAX) {
         return later(`checking the sender of ${kind} ${id}, which cannot be done now,`, record.unchecked - 1, () => readAgain(record, key, attempt));
       }
       if (message) {
         record.unread = 0;
-        return enqueue(turnOf(awakeningAgain(record.awakening, message, { humanId, verdict, client: CLIENT }), null, record, "waited across a stop: "));
+        return enqueue(turnOf(awakeningAgain(record.awakening, message, { verdict, client: CLIENT }), null, record, "waited across a stop: "));
       }
       if (now() - record.unread > ACK_GIVE_UP_MS) {
         say(`${kind} ${id} could not be read again for ${Math.round(ACK_GIVE_UP_MS / 86_400_000)} days; it is not tried again`);

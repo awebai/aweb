@@ -42,11 +42,11 @@ const TRUSTED = new Set(["verified", "verified_legacy", "verified_custodial"]);
 const WITHHELD = new Set(["failed", "identity_mismatch"]);
 const senderOf = (message) => message.from_stable_id || message.from_did || "";
 
-/** Whether the turn still needs the check of the sender's ID chain (`aweb verify`): the client verified
- *  the sender, who is not the seat's person `humanId`. The person needs none: `aweb who` proved who
- *  the person is, and the client proved that the sender is that ID. */
-export function needsVerdict(message, humanId) {
-  return TRUSTED.has(message.verification_status) && !(humanId && senderOf(message) === humanId);
+/** Whether the turn still needs the check of the sender's ID chain (`aweb verify`): always when the
+ *  client verified the message, whoever the sender is. Only that check says who is behind the sender's
+ *  ID, so a message is the person's only by its answer. */
+export function needsVerdict(message) {
+  return TRUSTED.has(message.verification_status);
 }
 
 /** The answer of `aweb verify --json` on the message's envelope, or null when it is not one. */
@@ -65,17 +65,16 @@ const ACCEPTED = new Set(["verified", "legacy_no_chain", "unregistered_identity"
 /** Whether what proves the sender cannot be read now, which another try can mend: the client could not
  *  compare the sender's key with the registry, or `verify` could not read the evidence of a registered
  *  sender's chain. (A local agent's key goes on without it, and a chat message has no such check.) */
-export function uncheckedNow(message, humanId, verdict) {
+export function uncheckedNow(message, verdict) {
   if (message.verification_status === "verification_stale") return true;
-  return Boolean(verdict) && needsVerdict(message, humanId) && verdict.id === senderOf(message) && verdict.id.startsWith("did:aw:") && UNAVAILABLE.has(verdict.responsibility.reason);
+  return Boolean(verdict) && needsVerdict(message) && verdict.id === senderOf(message) && verdict.id.startsWith("did:aw:") && UNAVAILABLE.has(verdict.responsibility.reason);
 }
 
-function trustOf(message, humanId, verdict) {
+function trustOf(message, verdict) {
   const status = message.verification_status || "unknown";
   if (!TRUSTED.has(status)) return { trust_status: status, verified: "false" };
   const proved = (responsibility) => ({ trust_status: status, verified: "true", responsibility: JSON.stringify(responsibility) });
-  if (!needsVerdict(message, humanId)) return proved({ outcome: "nearest_human", human_id: humanId, identity_valid: true, kind: "human", reason: "verified" });
-  // The client has no such check for a chat message.
+  // The client has no such check for a chat message, so one that waited is never given as the person's.
   const { id, responsibility } = verdict ?? { id: senderOf(message), responsibility: { outcome: "unavailable", human_id: null, identity_valid: null, kind: null, reason: "evidence_unavailable" } };
   if (id === senderOf(message)) {
     if (ACCEPTED.has(responsibility.reason)) return proved(responsibility);
@@ -89,12 +88,12 @@ function trustOf(message, humanId, verdict) {
  *  on its sender's ID chain (verdictOf) where needsVerdict asks for it. A message whose sender fails
  *  the check comes with neither its text nor its subject, as from the channel. `client` is how a
  *  command names the seat's client. */
-export function awakeningAgain(held, message, { humanId = "", verdict = null, client }) {
+export function awakeningAgain(held, message, { verdict = null, client }) {
   const { kind, meta: { message_id, conversation_id, session_id, sender_waiting } } = held;
   const from = (message.from_address || message.from_alias || message.from_agent || "").trim();
   const encrypted = message.encrypted_envelope || message.content_mode === "encrypted_v2" ? { encrypted: "true", decrypted: "true" } : {};
   const ids = { ...(session_id ? { session_id } : {}), message_id, ...(conversation_id ? { conversation_id } : {}) };
-  const trust = trustOf(message, humanId, verdict);
+  const trust = trustOf(message, verdict);
   if (WITHHELD.has(trust.trust_status)) {
     const claimed = senderAddress(from);
     const read = kind === "mail" ? `mail show --message-id ${message_id}` : `chat history --session-id ${session_id} --message-id ${message_id}`;
