@@ -660,9 +660,8 @@ func TestPersonMailsTheirTeam(t *testing.T) {
 }
 
 // A person's mail is refused before their key is asked for when it cannot be
-// what they asked: an encrypted send or reply, since none of their encryption
-// keys is on this machine, and any mail before their membership is connected
-// to a service.
+// what they asked: any mail before their membership is connected to a
+// service.
 func TestPersonMailRefusesBeforeTheKeyIsAskedFor(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Minute)
 	defer cancel()
@@ -679,19 +678,6 @@ func TestPersonMailRefusesBeforeTheKeyIsAskedFor(t *testing.T) {
 	}
 	refused(t, "is not connected", "mail", "inbox")
 	refused(t, "is not connected", "mail", "send", "--to", "seat", "--subject", "Review", "--body", "Please review")
-
-	w = w.connected(t, ctx)
-	for name, args := range map[string][]string{
-		"send":  {"mail", "send", "--to", "seat", "--subject", "Review", "--body", "Please review", "--e2ee"},
-		"reply": {"mail", "reply", "m1", "--body", "Thanks", "--e2ee"},
-	} {
-		t.Run("an encrypted "+name, func(t *testing.T) {
-			refused(t, `"code":"e2ee_unavailable"`, args...)
-		})
-	}
-	if got := w.agentRun(t, "mail", "inbox", "--show-all").inbox(t); len(got.Messages) != 0 {
-		t.Fatalf("a refused send reached the agent: %+v", got.Messages)
-	}
 }
 
 // A person's inbox page that has more continues as the same person: the

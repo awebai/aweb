@@ -20,7 +20,7 @@ import (
 type mailSendFlags struct {
 	to, toDID, toAddress, subject, body, bodyFile, priority, conversationID string
 	human, humanDomain, parent, task, messageID                             string
-	e2ee, plaintext                                                         bool
+	e2ee, plaintext, encrypt                                                bool
 }
 
 // newMailSendCmd is aw's `mail send` (cli/go/cmd/aw/mail.go:128-330): with a
@@ -109,10 +109,13 @@ func newMailSendCmd() *cobra.Command {
 			if cmd.Flags().Changed("e2ee") && f.plaintext {
 				return errors.New("--e2ee and --plaintext are mutually exclusive")
 			}
+			if f.encrypt && (cmd.Flags().Changed("e2ee") || f.plaintext) {
+				return usage("--encrypt asks for encryption that a person's service may read; it goes with neither --e2ee nor --plaintext")
+			}
 			recipientLabel := targetValue
 			choice := e2eeFlagChoice(cmd, f.e2ee, f.plaintext)
 			byStableTeamID := targetKind == "did" && strings.HasPrefix(targetValue, "did:aw:") && cmd.Flags().Changed("to-did")
-			if byStableTeamID && choice == awid.E2EERequired {
+			if byStableTeamID && (choice == awid.E2EERequired || f.encrypt) {
 				return usage("encrypted first contact requires a concrete recipient address; use --to-address")
 			}
 			ctx := commandContext(cmd)
@@ -120,7 +123,7 @@ func newMailSendCmd() *cobra.Command {
 			// continuation may inherit encryption, and --e2ee requires it.
 			use := keysUnused
 			switch {
-			case choice == awid.E2EERequired:
+			case choice == awid.E2EERequired, f.encrypt:
 				use = keysForSending
 			case targetKind == "conversation":
 				use = keysForReading
@@ -170,9 +173,11 @@ func newMailSendCmd() *cobra.Command {
 					return err
 				}
 			}
-			encrypt, inherited := choice == awid.E2EERequired, false
-			switch targetKind {
-			case "conversation":
+			// --encrypt is asked of this mail, whatever its thread holds.
+			encrypt, inherited := choice == awid.E2EERequired || f.encrypt, false
+			switch {
+			case targetKind == "conversation" && f.encrypt:
+			case targetKind == "conversation":
 				if encrypt, inherited, err = continueMailConversation(ctx, cmd, c, req, choice); err != nil {
 					return err
 				}
@@ -194,7 +199,7 @@ func newMailSendCmd() *cobra.Command {
 					return err
 				}
 			}
-			req.EncryptE2EE, req.E2EEInherited = encrypt, inherited
+			req.EncryptE2EE, req.E2EEInherited, req.E2EEAsked = encrypt, inherited, f.encrypt
 			resp, linesSent, err := sendMailWithLines(func(req *awid.SendMessageRequest) (*awid.SendMessageResponse, error) {
 				if targetKind == "alias" {
 					return c.SendMessage(ctx, req)
@@ -234,6 +239,7 @@ func newMailSendCmd() *cobra.Command {
 	cmd.Flags().StringVar(&f.conversationID, "conversation-id", "", "Existing mail conversation to continue (no recipient or --subject)")
 	cmd.Flags().BoolVar(&f.plaintext, "plaintext", false, "Send explicit server-readable plaintext mail (the default for a new conversation; --conversation-id inherits its conversation's encryption, is plaintext, with a notice, when that cannot be read, and is refused when the conversation is encrypted and this identity cannot encrypt)")
 	cmd.Flags().BoolVar(&f.e2ee, "e2ee", false, "Send E2E encrypted mail; fails closed if encryption keys are missing")
+	cmd.Flags().BoolVar(&f.encrypt, "encrypt", false, "Send encrypted mail, also to a person whose key a service holds (that service can read it, and is named first); nothing is sent when the recipient has no key, or has a held key and is not a person")
 	addMessageIDFlag(cmd, &f.messageID)
 	addPersonFlags(cmd, &f.human, &f.humanDomain, "Send")
 	return cmd
@@ -260,7 +266,7 @@ func continueMailConversation(ctx context.Context, cmd *cobra.Command, c messagi
 	// the recipient that fails is the send's to make again, whose error says
 	// what was not sent.
 	var recipient sync.WaitGroup
-	if choice == awid.E2EEPlaintext || choice == awid.E2EEInherit && c.Client.E2EESendUnavailable() != "" {
+	if choice == awid.E2EEPlaintext || choice == awid.E2EEInherit && c.cannotEncrypt() != "" {
 		recipient.Go(func() { _ = c.AddressMailConversation(ctx, req) })
 	}
 	conversation, err := c.MailConversationEncryption(ctx, req.ConversationID)
@@ -268,7 +274,7 @@ func continueMailConversation(ctx context.Context, cmd *cobra.Command, c messagi
 	if err != nil {
 		return false, false, fmt.Errorf("reading whether the conversation is end-to-end encrypted: %w; nothing was sent", err)
 	}
-	decision, err := mailContinuation(cmd, c.Client, conversation, choice)
+	decision, err := mailContinuation(cmd, c, conversation, choice)
 	if err != nil {
 		return false, false, err
 	}

@@ -89,11 +89,12 @@ func newIDGrantCommand() *cobra.Command {
 		Short: "List this identity's session grants",
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			client, _, err := grantClient(cmd, nil)
+			holder, err := grantHolderOf(cmd, nil)
 			if err != nil {
 				return err
 			}
-			resp, err := client.ListIdentityGrants(cmd.Context())
+			defer holder.close()
+			resp, err := holder.client.ListIdentityGrants(cmd.Context())
 			if err != nil {
 				return err
 			}
@@ -116,19 +117,65 @@ func newIDGrantCommand() *cobra.Command {
 		},
 	}
 	revoke.Flags().StringVar(&expectSubject, "expect-subject", "", "Refuse before sending unless the selected identity has this alias")
+	for command, use := range map[*cobra.Command]string{list: "List", show: "Show", revoke: "Revoke"} {
+		var human, humanDomain string
+		addPersonFlags(command, &human, &humanDomain, use)
+	}
 	grant.AddCommand(newIDGrantMintCommand(), newIDGrantSeatCommand(), list, show, revoke)
 	return grant
 }
 
-// grantClient is the selected home's team client for the selected team.
-// selection, when set, sees the home's locked reading before any network
-// use.
-func grantClient(cmd *cobra.Command, selection func(standinghome.SignedService) error) (*aweb.Client, standinghome.SignedService, error) {
+// grantHolder is whose grants a command is about, with their client of the
+// selected team: the selected home, or a person (actingPerson), whose
+// messaging is set.
+type grantHolder struct {
+	client *aweb.Client
+	signed standinghome.SignedService
+	home   standinghome.Home
+	person *personSelection
+	m      *messaging
+}
+
+func (h grantHolder) close() {
+	if h.m != nil {
+		h.m.Close()
+	}
+}
+
+// revokeCommand is the revoke of grantID by the same holder.
+func (h grantHolder) revokeCommand(grantID, expectSubject string) string {
+	if h.person != nil {
+		return endGrantCommand(h.person, h.signed.Team, grantID)
+	}
+	return grantRevokeRetry(h.home.Root, grantID, h.signed.Team, expectSubject)
+}
+
+// grantHolderOf is the holder cmd selects. selection, when set, sees their
+// reading before any network use.
+func grantHolderOf(cmd *cobra.Command, selection func(standinghome.SignedService) error) (grantHolder, error) {
+	p, err := actingPerson(cmd)
+	if err != nil {
+		return grantHolder{}, err
+	}
+	if p != nil {
+		m, err := personMessaging(cmd.Context(), p, selectedTeam(cmd), cmd.CommandPath())
+		if err != nil {
+			return grantHolder{}, err
+		}
+		if selection != nil {
+			if err := selection(m.standing.signed); err != nil {
+				m.Close()
+				return grantHolder{}, err
+			}
+		}
+		return grantHolder{client: m.Client, signed: m.standing.signed, person: p, m: &m}, nil
+	}
 	home, err := selectedHome(cmd)
 	if err != nil {
-		return nil, standinghome.SignedService{}, err
+		return grantHolder{}, err
 	}
-	return signedTeamClient(cmd.Context(), home, selectedTeam(cmd), selection)
+	client, signed, err := signedTeamClient(cmd.Context(), home, selectedTeam(cmd), selection)
+	return grantHolder{client: client, signed: signed, home: home}, err
 }
 
 func runGrantShow(cmd *cobra.Command, args []string) error {
@@ -136,11 +183,13 @@ func runGrantShow(cmd *cobra.Command, args []string) error {
 	if grantID == "" {
 		return usage("grant id is required")
 	}
-	client, signed, err := grantClient(cmd, nil)
+	holder, err := grantHolderOf(cmd, nil)
 	if err != nil {
 		return err
 	}
-	resp, err := client.ListIdentityGrants(cmd.Context())
+	defer holder.close()
+	signed := holder.signed
+	resp, err := holder.client.ListIdentityGrants(cmd.Context())
 	if err != nil {
 		return err
 	}
@@ -178,11 +227,7 @@ func runGrantRevoke(cmd *cobra.Command, rawGrantID, expectSubject string) error 
 	if grantID == "" {
 		return refused(usage("grant id is required"))
 	}
-	home, err := selectedHome(cmd)
-	if err != nil {
-		return refused(failed(err))
-	}
-	client, _, err := signedTeamClient(cmd.Context(), home, selectedTeam(cmd), func(s standinghome.SignedService) error {
+	holder, err := grantHolderOf(cmd, func(s standinghome.SignedService) error {
 		release.TeamID = s.Team
 		release.Subject = releaseSubject{Alias: strings.TrimSpace(s.Certificate.Alias), DID: strings.TrimSpace(s.Certificate.MemberDIDKey), StableID: strings.TrimSpace(s.Identity.StableID)}
 		return grantRevocationPrecondition(release.Subject, expectSubject)
@@ -190,17 +235,37 @@ func runGrantRevoke(cmd *cobra.Command, rawGrantID, expectSubject string) error 
 	if err != nil {
 		return refused(failed(err))
 	}
+	defer holder.close()
 
-	kind, revokedAt, sendErr := requestGrantRevocation(cmd.Context(), client, grantID, release.TeamID)
+	service := ""
+	if holder.person != nil {
+		// Whose grant it is, for what the person is told when it ends.
+		if listed, err := holder.client.ListIdentityGrants(cmd.Context()); err == nil {
+			for _, grant := range listed.Grants {
+				if sameGrantID(grant.GrantID, grantID) {
+					service = serviceOf(grant)
+				}
+			}
+		}
+	}
+	kind, revokedAt, sendErr := requestGrantRevocation(cmd.Context(), holder.client, grantID, release.TeamID)
 	switch kind {
 	case revocationConfirmed:
 		release.Outcome = releaseConfirmed
+		said := ""
+		if holder.person != nil {
+			if said, err = holder.m.endedServiceGrant(cmd.Context(), holder.person, service); err != nil {
+				r := failed(err)
+				r.release = &release
+				return r
+			}
+		}
 		return printOutput(cmd, grantRevokeOutput{Status: "revoked", GrantID: grantID, RevokedAt: revokedAt, Release: release}, func(any) string {
-			return fmt.Sprintf("Revoked identity grant %s.\n", grantID)
+			return fmt.Sprintf("Revoked identity grant %s.\n", grantID) + said
 		})
 	case revocationAmbiguous:
 		release.Outcome, release.Code = releaseUnknown, codeOutcomeUnknown
-		release.NextStep = grantRevokeRetry(home.Root, grantID, release.TeamID, expectSubject)
+		release.NextStep = holder.revokeCommand(grantID, expectSubject)
 		cause := "the revoke reply was not the route's exact answer"
 		if sendErr != nil {
 			cause = sendErr.Error()
@@ -438,13 +503,23 @@ type grantMintOutput struct {
 
 func newIDGrantMintCommand() *cobra.Command {
 	var scopes []string
-	var label, out, custodySocket string
+	var label, out, custodySocket, service, serviceCode, human, humanDomain string
 	ttl := grantTTL{d: grantNeverTTL}
 	cmd := &cobra.Command{
 		Use:   "mint",
 		Short: "Mint a session grant and write its grant seat",
-		Args:  cobra.NoArgs,
+		Long: "Mint a session grant and write its grant seat.\n\n" +
+			"With --service and --service-code, the line a service's page shows, you let\n" +
+			"that service read your mail in one team, until the date it shows or until you\n" +
+			"end it. It asks you first, and writes no seat.",
+		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
+			if cmd.Flags().Changed("service") || cmd.Flags().Changed("service-code") {
+				return mintForService(cmd, human, humanDomain, service, serviceCode, ttl.d)
+			}
+			if personRequested(cmd) {
+				return usage("a person grants a service with --service and --service-code")
+			}
 			home, err := selectedHome(cmd)
 			if err != nil {
 				return err
@@ -469,6 +544,9 @@ func newIDGrantMintCommand() *cobra.Command {
 	cmd.Flags().StringVar(&label, "label", "", "Optional label for the grant")
 	cmd.Flags().StringVar(&out, "out", "", "Directory to write the grant seat (created fresh; a non-empty directory is refused)")
 	cmd.Flags().StringVar(&custodySocket, "custody-socket", "", "Resident custody Unix socket path to write into grant.yaml")
+	cmd.Flags().StringVar(&service, "service", "", "The service that asks to read your mail, as its page shows it")
+	cmd.Flags().StringVar(&serviceCode, "service-code", "", "The one-time code that service's page shows")
+	addPersonFlags(cmd, &human, &humanDomain, "Grant")
 	return cmd
 }
 

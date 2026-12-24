@@ -129,7 +129,8 @@ func newMailSyncCmd() *cobra.Command {
 			"message ID: given again under it, it never makes a second mail, and its line's\n" +
 			"result says what is true (sent, sent_before, sent_before_body_not_compared,\n" +
 			"conflict or unknown).\n\n" +
-			"It marks nothing read, and it sends plaintext only, as a person does. It ends\n" +
+			"It marks nothing read. A new thread is plaintext, and a mail into a thread is\n" +
+			"encrypted as the thread is. It ends\n" +
 			"when its stdin closes, on SIGTERM, and with the process that started it. Each\n" +
 			"send that it took has its line before it ends: for the mail that it is sending\n" +
 			"at a SIGTERM it waits " + mailSyncSendWait.String() + " for the answer, and it sends no other.",
@@ -691,7 +692,7 @@ func (s *mailSync) open(ctx context.Context) (messaging, error) {
 		// its own on stderr for each act.
 		m.person.told = true
 	}
-	return m, nil
+	return m.namingHeldPersons(s.errOut, "aweb mail sync: "), nil
 }
 
 // client is the mail client of one act: the person's own, signed through
@@ -1790,14 +1791,17 @@ func (s *mailSync) send(ctx context.Context, op syncOp) {
 	chooseMessageID(req, op.MessageID)
 	recipient := value
 	if kind == "conversation" {
-		err = continueThread(ctx, m, req.ConversationID)
+		req.EncryptE2EE, err = continueThread(ctx, m, req.ConversationID)
+		req.E2EEInherited = req.EncryptE2EE
 	} else {
 		if err = startNewThread(req); err == nil {
-			// A stable ID takes the strict path of `mail send --to-did`; the
-			// sync sends plaintext only, which that path needs.
+			// A stable ID takes the strict path of `mail send --to-did`.
 			byStableTeamID := kind == "did" && strings.HasPrefix(value, "did:aw:")
 			kind, value, err = nameMailRecipient(ctx, m, req, kind, value, true, byStableTeamID)
 		}
+	}
+	if err == nil && req.EncryptE2EE {
+		err = m.prepareToEncrypt(ctx)
 	}
 	if err == nil {
 		err = ctx.Err()
@@ -1862,20 +1866,14 @@ func (s *mailSync) send(ctx context.Context, op syncOp) {
 	}
 }
 
-var (
-	// errSyncEncrypted is a send into a thread that is end-to-end encrypted.
-	errSyncEncrypted = refuse(encryptedNeedsKeyCode, "this conversation is end-to-end encrypted, and aweb mail sync sends server-readable text only; no mail was sent")
-	// errSyncNotPlaintext is a send into a thread that the service does not
-	// say is plaintext.
-	errSyncNotPlaintext = errors.New("the conversation's plaintext mode could not be verified; no mail was sent")
-)
+// errSyncNotTold is a send into a thread whose encryption the service does
+// not say: it is sent neither way.
+var errSyncNotTold = errors.New("whether the conversation is encrypted could not be verified; no mail was sent")
 
 // syncErrorReason is the reason of the error line of err, empty for one that
 // only the message says.
 func syncErrorReason(err error) string {
 	switch {
-	case errors.Is(err, errSyncEncrypted):
-		return encryptedNeedsKeyCode
 	case isOtherPerson(err):
 		return otherPersonCode
 	case errors.Is(err, errReadingSeat):
@@ -1884,21 +1882,22 @@ func syncErrorReason(err error) string {
 	return ""
 }
 
-// continueThread refuses a mail into the existing thread conversationID unless
-// the thread reads as plaintext: the sync sends plaintext only. The send then
-// reads who the thread is with.
-func continueThread(ctx context.Context, c syncEncryptionReader, conversationID string) error {
+// continueThread tells whether a mail into the existing thread
+// conversationID is encrypted: as the thread is, which the service says. A
+// thread that it does not say is refused. The send then reads who the thread
+// is with.
+func continueThread(ctx context.Context, c syncEncryptionReader, conversationID string) (encrypt bool, err error) {
 	reading, err := c.MailConversationEncryption(ctx, conversationID)
 	if err != nil {
-		return err
+		return false, err
 	}
 	switch reading.State {
 	case awid.ConversationPlaintext:
-		return nil
+		return false, nil
 	case awid.ConversationEncrypted:
-		return errSyncEncrypted
+		return true, nil
 	}
-	return errSyncNotPlaintext
+	return false, errSyncNotTold
 }
 
 // syncEncryptionReader is what continueThread asks the service with.

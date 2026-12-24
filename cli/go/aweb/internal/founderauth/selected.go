@@ -2,6 +2,7 @@ package founderauth
 
 import (
 	"context"
+	"crypto/ed25519"
 	"fmt"
 	"sync"
 
@@ -92,22 +93,9 @@ func openSelectedPerson(ctx context.Context, selection personlocal.Selection) (P
 		}
 	}
 	signer := PersonSigner{ID: p.ID(), DIDKey: p.Key(), Domain: p.state.IssuerDomain, Registry: p.state.Registry, Chain: chain.Bundle(), RecordDir: dir, Close: close}
-	signer.Sign = func(raw []byte, description string) (string, []byte, error) {
-		keyMu.Lock()
-		ended := closed || ctx.Err() != nil
-		keyMu.Unlock()
-		if ended {
-			return "", nil, fmt.Errorf("the selected-person command has ended")
-		}
-		if _, err := personlocal.MatchRecord(p.ID(), p.state.IssuerDomain, p.Key(), p.state.Registry, p.state.Chain); err != nil {
-			return "", nil, err
-		}
-		keyMu.Lock()
-		defer keyMu.Unlock()
-		if closed || ctx.Err() != nil {
-			return "", nil, fmt.Errorf("the selected-person command has ended")
-		}
-		return awid.KeySigner(p.key)(raw)
-	}
+	signer.HoldKey(ctx, &keyMu, &closed, func() error {
+		_, err := personlocal.MatchRecord(p.ID(), p.state.IssuerDomain, p.Key(), p.state.Registry, p.state.Chain)
+		return err
+	}, func() ed25519.PrivateKey { return p.key })
 	return signer, nil
 }

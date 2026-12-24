@@ -126,6 +126,13 @@ HOSTED_ENDPOINT_BASELINE = {
     # registry. No hosted account schema crosses.
     "/api/v1/cli/sessions/{session_id}/machine/prepare",
     "/api/v1/cli/sessions/{session_id}/machine/issue",
+    # A person lets a service read their mail (decided by aweb-fable, 24
+    # December 2026, 35d108a7). Any service can serve the two calls: they are
+    # specified, with their answers and refusals, in docs/identity.md, "The
+    # exchange with the service". They carry the person's signature, a grant's
+    # ID and a key sealed to the service, never a hosted account schema.
+    "/api/v1/person/grant-codes/read",
+    "/api/v1/person/grant-codes/complete",
     # A person whose key the service holds starts an agent in a team of
     # theirs (person-model build plan, head C5; Fable 424e6fd6 and 7a431a97,
     # P1; Juan, 24 Dec 2026: "a hosted person should participate in the
