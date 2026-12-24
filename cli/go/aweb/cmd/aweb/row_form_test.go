@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -103,4 +104,104 @@ func TestARowThatCarriesBothFormsIsRefused(t *testing.T) {
 			t.Errorf("%s in JSON: %v: exit %d; stdout=%s stderr=%s", what, err, got.exit, got.stdout, got.stderr)
 		}
 	}
+}
+
+// chat pending shows an encrypted preview only when the row has the encrypted
+// form and its envelope is this session's, signed by the sender the row names.
+// Any other preview is empty with its own error, and hides no other session.
+func TestAPendingPreviewIsItsSessionsAndItsSenders(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Minute)
+	defer cancel()
+	bin := buildAweb(t, ctx)
+	var change atomic.Pointer[func(rows map[string]map[string]any)]
+	w := newRewrittenWorld(t, ctx, "", func(answer any) bool {
+		page, _ := answer.(map[string]any)
+		listed, _ := page["pending"].([]any)
+		changing := change.Load()
+		if changing == nil || len(listed) == 0 {
+			return false
+		}
+		rows := map[string]map[string]any{}
+		for _, value := range listed {
+			row := value.(map[string]any)
+			rows[row["session_id"].(string)] = row
+		}
+		(*changing)(rows)
+		return true
+	})
+	_, _, yara := keyedMember(t, ctx, w, "yara")
+	_, _, carol := keyedMember(t, ctx, w, "carol")
+	home, _, _ := keyedMember(t, ctx, w, "bob")
+	begin := func(sender *awid.Client, text string) string {
+		t.Helper()
+		session, err := sender.ChatCreateSession(ctx, &awid.ChatCreateSessionRequest{ToAliases: []string{"bob"}, Message: text, EncryptE2EE: true})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return session.SessionID
+	}
+	fromYara, fromCarol := begin(yara, "from yara"), begin(carol, "from carol")
+
+	for name, c := range map[string]struct {
+		change func(rows map[string]map[string]any)
+		shown  string
+	}{
+		"as the service stores it": {func(map[string]map[string]any) {}, "from yara"},
+		"an envelope under the plaintext mode": {func(rows map[string]map[string]any) {
+			rows[fromYara]["last_message_content_mode"], rows[fromYara]["last_message_version"] = "legacy_plaintext_v1", 1
+			rows[fromYara]["last_message"] = "the plaintext beside it"
+		}, ""},
+		"the envelope of another session": {func(rows map[string]map[string]any) {
+			rows[fromYara]["last_encrypted_envelope"] = rows[fromCarol]["last_encrypted_envelope"]
+			rows[fromYara]["last_from_did"], rows[fromYara]["last_from_stable_id"] = rows[fromCarol]["last_from_did"], rows[fromCarol]["last_from_stable_id"]
+		}, ""},
+		"another sender named": {func(rows map[string]map[string]any) {
+			rows[fromYara]["last_from_did"], rows[fromYara]["last_from_stable_id"] = rows[fromCarol]["last_from_did"], rows[fromCarol]["last_from_stable_id"]
+		}, ""},
+	} {
+		change.Store(&c.change)
+		got := runAweb(t, ctx, bin, canonicalDir(t), "http://127.0.0.1:1", nil, "--identity-home", home.Root, "--team", w.teamID, "chat", "pending", "--json")
+		var answer chatPendingAnswer
+		if err := json.Unmarshal(got.stdout, &answer); err != nil || got.exit != 0 || len(answer.Pending) != 2 {
+			t.Fatalf("%s: %v: exit %d; stdout=%s stderr=%s", name, err, got.exit, got.stdout, got.stderr)
+		}
+		for _, row := range answer.Pending {
+			want := "from carol"
+			if row.SessionID == fromYara {
+				want = c.shown
+			}
+			refused := row.LastDecryptError != nil && *row.LastDecryptError == "decrypt_failed"
+			if row.LastMessage != want || refused != (want == "") {
+				t.Errorf("%s: a preview shows %q (refused %v), want %q: %s", name, row.LastMessage, refused, want, got.stdout)
+			}
+		}
+	}
+}
+
+// A send repeated under its message ID is settled by the stored row. A row
+// that carries both forms proves nothing, so the outcome stays unknown.
+func TestARowThatCarriesBothFormsSettlesNoSend(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Minute)
+	defer cancel()
+	t.Setenv("HOME", canonicalDir(t))
+	id := newMessageID(t)
+	var both atomic.Bool
+	w := newRewrittenWorld(t, ctx, "", func(answer any) bool {
+		row, _ := answer.(map[string]any)
+		if !both.Load() || row["message_id"] != id || row["encrypted_envelope"] == nil {
+			return false
+		}
+		row["signed_payload"], row["signature"] = "{}", "signature"
+		return true
+	})
+	alice, _, _ := keyedMember(t, ctx, w, "alice")
+	keyedMember(t, ctx, w, "bob")
+	send := func() commandRun {
+		return runCommandLine(t, w.stack.TXTResolver(), alice.Root, "--team", w.teamID, "mail",
+			"send", "--to", "bob", "--subject", "Sealed", "--body", "A secret", "--e2ee", "--message-id", id)
+	}
+	result(t, send(), resultSent, id)
+	result(t, send(), resultSentBefore, id)
+	both.Store(true)
+	failure(t, send(), resultUnknown, id)
 }

@@ -741,11 +741,15 @@ type ChatPendingResponse struct {
 }
 
 type ChatPendingItem struct {
-	SessionID              string               `json:"session_id"`
-	TeamID                 string               `json:"team_id,omitempty"`
-	Participants           []string             `json:"participants"`
-	ParticipantDIDs        []string             `json:"participant_dids,omitempty"`
-	ParticipantAddresses   []string             `json:"participant_addresses,omitempty"`
+	SessionID            string   `json:"session_id"`
+	TeamID               string   `json:"team_id,omitempty"`
+	Participants         []string `json:"participants"`
+	ParticipantDIDs      []string `json:"participant_dids,omitempty"`
+	ParticipantAddresses []string `json:"participant_addresses,omitempty"`
+	// LastMessage is a preview, not a verified message: LastFrom and the
+	// identity fields beside it are the service's word for who sent it. An
+	// encrypted one is shown only when its envelope is this session's and was
+	// signed by the sender those fields name. ChatHistory verifies a message.
 	LastMessage            string               `json:"last_message"`
 	LastMessageContentMode string               `json:"last_message_content_mode,omitempty"`
 	LastMessageVersion     int                  `json:"last_message_version,omitempty"`
@@ -786,23 +790,43 @@ func (c *Client) ChatPendingWithParams(ctx context.Context, p ChatPendingParams)
 	for i := range out.Pending {
 		item := &out.Pending[i]
 		item.LastDecryptError = ""
-		if item.LastMessageContentMode == ContentModeEncryptedV2 || item.LastMessageVersion == E2EEMessageVersion || item.LastEncrypted != nil {
-			if item.LastEncrypted == nil {
-				return nil, errors.New("encrypted chat pending response is missing encrypted envelope")
-			}
-			plain, err := c.DecryptE2EEEnvelopeWithContext(ctx, item.LastEncrypted)
-			var undecryptable *DecryptionError
-			if err != nil && p.KeepUndecryptable && errors.As(err, &undecryptable) {
-				item.LastMessage, item.LastDecryptError = "", undecryptable.Code
-				continue
-			}
-			if err != nil {
-				return nil, err
-			}
-			item.LastMessage = plain.Body
+		preview, err := c.pendingPreview(ctx, item)
+		var undecryptable *DecryptionError
+		if err != nil && p.KeepUndecryptable && errors.As(err, &undecryptable) {
+			item.LastMessage, item.LastEncrypted, item.LastDecryptError = "", nil, undecryptable.Code
+			continue
 		}
+		if err != nil {
+			return nil, err
+		}
+		item.LastMessage = preview
 	}
 	return &out, nil
+}
+
+// pendingPreview is the text of a session's last message, opened when it is
+// encrypted.
+func (c *Client) pendingPreview(ctx context.Context, item *ChatPendingItem) (string, error) {
+	switch rowForm(item.LastMessageContentMode, item.LastMessageVersion, item.LastEncrypted, "", "") {
+	case receivedPlaintext:
+		return item.LastMessage, nil
+	case receivedMixed:
+		return "", &DecryptionError{Code: "decrypt_failed", err: errMixedRow}
+	}
+	if item.LastEncrypted == nil {
+		return "", errors.New("encrypted chat pending response is missing encrypted envelope")
+	}
+	plain, err := c.DecryptE2EEEnvelopeWithContext(ctx, item.LastEncrypted)
+	if err != nil {
+		return "", err
+	}
+	named := strings.TrimSpace(item.LastFromDID)
+	signedByNamed := named != "" && (named == plain.From.DID || named == plain.From.StableID) ||
+		plain.From.StableID != "" && item.LastFromStableID == plain.From.StableID
+	if plain.ConversationID != item.SessionID || !signedByNamed {
+		return "", &DecryptionError{Code: "decrypt_failed", err: errors.New("the last message's envelope is not this session's, or not signed by the sender it names")}
+	}
+	return plain.Body, nil
 }
 
 type ChatHistoryResponse struct {

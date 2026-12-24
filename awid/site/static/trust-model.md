@@ -914,6 +914,13 @@ be decrypted. The channel also delivers no text of an encrypted message that
 the local client reports as `failed`. The cases are in
 `docs/vectors/message-row-form-v1.json`.
 
+The same rule holds for the preview in `chat pending` and for a send that is
+settled by its stored row. A preview is not a verified message: the sender
+beside it is the service's word. The Go client shows an encrypted preview only
+when its envelope is that session's and was signed by the sender the row names.
+Any other preview is empty with `last_decrypt_error: "decrypt_failed"`. A stored
+row that carries both forms settles no send: its outcome stays unknown.
+
 ## Plaintext signed display binding
 
 For plaintext mail and chat reads, the Go CLI and the channel client check the

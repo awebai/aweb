@@ -84,14 +84,18 @@ const (
 	receivedMixed
 )
 
-// form reads the row's kind from how the service presents it. Any encrypted
+func (r *receivedMessage) form() receivedForm {
+	return rowForm(r.contentMode, r.messageVersion, r.encrypted, r.signedPayload, r.signature)
+}
+
+// rowForm reads a row's form from how the service presents it. Any encrypted
 // marker makes the row encrypted or nothing: its mode must then be the
 // encrypted one, and it carries no plaintext signature of its own.
-func (r *receivedMessage) form() receivedForm {
+func rowForm(contentMode string, messageVersion int, envelope *E2EEMessageEnvelope, signedPayload, signature string) receivedForm {
 	switch {
-	case !StoredRowEncrypted(r.contentMode, r.messageVersion, r.encrypted):
+	case !StoredRowEncrypted(contentMode, messageVersion, envelope):
 		return receivedPlaintext
-	case r.contentMode == ContentModeEncryptedV2 && r.signedPayload == "" && r.signature == "":
+	case contentMode == ContentModeEncryptedV2 && signedPayload == "" && signature == "":
 		return receivedEncrypted
 	default:
 		return receivedMixed
