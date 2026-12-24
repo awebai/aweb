@@ -15,6 +15,7 @@ import { lastObservedCommit, parseRepoRef, peekAtCommit } from "./remote.mjs";
 import { readSessionViewer } from "./session-viewer.mjs";
 import { teamModel } from "./teams.mjs";
 import { loadLocal, memberRowByKey } from "./workspace.mjs";
+import { clientCommand } from "./framework-pair.mjs";
 
 /** `oats status --json`: → `{ exit, answer, stderr }` (lib/read-call.mjs). `ctx.team`: `--team` was given. */
 export function statusAnswer(ctx) {
@@ -35,7 +36,7 @@ export function legacyLayoutProblems(root, { records } = {}) {
 }
 
 async function statusFacts(call, { dir, team = false }) {
-  if (team) refuse("E_BAD_ARGS", "status --team was removed with the classic team scope: `oats status` in the deployment lists every instance, and `oats workspace status` shows the members");
+  if (team) refuse("E_BAD_ARGS", `status --team was removed with the classic team scope: \`${clientCommand()} status\` in the deployment lists every instance, and \`oats workspace status\` shows the members`);
   let root;
   try { root = ensureRoot(dir); }
   catch (e) {
