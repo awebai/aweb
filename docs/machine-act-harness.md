@@ -1,7 +1,9 @@
 # Machine acts: signing a harness in
 
 Status: experimental. Part of `aweb.machine-act/1` ([machine-act.md](machine-act.md)).
-Vector: [vectors/machine-act-seal-v1.json](vectors/machine-act-seal-v1.json).
+Vectors: the acts and their answers in
+[vectors/machine-act-v1.json](vectors/machine-act-v1.json), the seal in
+[vectors/machine-act-seal-v1.json](vectors/machine-act-seal-v1.json).
 
 A machine's owner signs a harness (Codex, Claude Code) in on that machine
 with the account they already have, from a page, without a terminal on the

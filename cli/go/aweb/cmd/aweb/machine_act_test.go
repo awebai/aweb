@@ -138,7 +138,9 @@ func newActWorld(t *testing.T, ctx context.Context) *actWorld {
 		refuse("pinned", harness, "E_LAUNCH_CONFIG_MISMATCH")
 	}
 	w.answer("spawn.json", map[string]any{"schemaVersion": 1, "ok": true, "result": map[string]any{"instance": "dev-1", "launched": true}})
-	w.answer("start.json", map[string]any{"schemaVersion": 1, "ok": true, "result": map[string]any{"instance": "dev-1", "launched": true}})
+	// A start's answer as the framework gives it: when the session started,
+	// and no word of a launch, which is a spawn's.
+	w.answer("start.json", map[string]any{"schemaVersion": 1, "ok": true, "result": map[string]any{"instance": "dev-1", "startedAt": "2026-12-24T10:00:00.000Z", "reused": "new"}})
 	w.stopped("dev-1", true)
 	w.acts = &machineActs{
 		home: machine, directory: directory, seen: filepath.Join(canonicalDir(t), "machine-acts"), resolver: world.op.stack.TXTResolver(),
@@ -336,6 +338,14 @@ func TestAMachineRunsItsOwnersActs(t *testing.T) {
 		w.status(w.here("dev-1", "developer", "codex", w.team(), false))
 		defer w.status()
 		w.did(w.asks(ctx, w.signed(w.ownerKey, w.start(nil))), awid.MachineActStarted, "start dev-1 --json")
+		// An answer that does not say the session started is no start.
+		started := map[string]any{"schemaVersion": 1, "ok": true, "result": map[string]any{"instance": "dev-1", "startedAt": "2026-12-24T10:00:00.000Z", "reused": "new"}}
+		w.answer("start.json", map[string]any{"schemaVersion": 1, "ok": true, "result": map[string]any{"instance": "dev-1"}})
+		defer w.answer("start.json", started)
+		if answer := w.asks(ctx, w.signed(w.ownerKey, w.start(nil))); answer.Outcome != awid.MachineActFailed || answer.Code != machineActUnanswered {
+			t.Fatalf("a start whose answer does not say it started answered %+v", answer)
+		}
+		w.runs()
 	})
 
 	t.Run("act_malformed", func(t *testing.T) {
