@@ -132,6 +132,8 @@ func TestMailConversationTargetPrefersAddressForE2EE(t *testing.T) {
 		ParticipantAddresses: []string{"alpha.test.local/alice", "beta.test.local/bob"},
 	}
 
+	item.showAddresses()
+
 	legacy := client.mailConversationItemTarget(item, false)
 	if legacy.kind != "did" || legacy.value != "did:aw:other" {
 		t.Fatalf("legacy target=(%q,%q), want did/did:aw:other", legacy.kind, legacy.value)

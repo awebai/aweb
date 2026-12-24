@@ -28,7 +28,7 @@ func TestEncryptedDisplayBinding(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				raw := InboxMessage{MessageID: "message", ConversationID: "conversation", ContentMode: ContentModeEncryptedV2, MessageVersion: 2, Encrypted: envelope, Body: "untrusted body", Subject: "untrusted subject", FromDID: sender.did, ToDID: "untrusted recipient"}
+				raw := InboxMessage{MessageID: "message", ConversationID: "conversation", ContentMode: ContentModeEncryptedV2, MessageVersion: 2, Encrypted: envelope, Body: "untrusted body", Subject: "untrusted subject", FromDID: sender.did, SenderMembership: memberRow("crew:test.local", "sender", sender.did), ToDID: "untrusted recipient"}
 				switch mode {
 				case "another_sender":
 					raw.FromDID = "untrusted sender"

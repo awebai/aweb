@@ -362,7 +362,15 @@ func TestSenderLabelConformanceVectors(t *testing.T) {
 				}
 			}))
 			defer server.Close()
-			client, err := New(server.URL)
+			_, key, err := ed25519.GenerateKey(nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			cert, err := SignTeamCertificate(key, TeamCertificateFields{Team: file.SelectedTeam, MemberDIDKey: ComputeDIDKey(key.Public().(ed25519.PublicKey)), Alias: "reader", IdentityScope: IdentityModeLocal})
+			if err != nil {
+				t.Fatal(err)
+			}
+			client, err := NewWithCertificate(server.URL, key, cert)
 			if err != nil {
 				t.Fatal(err)
 			}

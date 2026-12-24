@@ -220,7 +220,8 @@ func (c *Client) memberSenderStatus(ctx context.Context, status VerificationStat
 		binding.TeamID != "" && !labels(binding.TeamID),
 		binding.TeamID != "" && member.TeamID != "" && binding.TeamID != member.TeamID:
 		return IdentityMismatch
-	case member.State == "active" && member.TeamID != "" && member.MemberDIDKey != "" && member.MemberAlias != "":
+	case member.State == "active" && member.TeamID != "" && member.MemberDIDKey != "" && member.MemberAlias != "" &&
+		(sender.Binding == nil || binding.ProjectedDID != ""):
 		return status
 	}
 	// The service holds no row for the sender of a message for the reader's own
