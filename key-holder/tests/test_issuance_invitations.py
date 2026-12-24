@@ -24,6 +24,7 @@ from approval_service.canonical import canonical
 from approval_service.encoding import encode
 from aweb_key_holder.enrollment import Holder
 from aweb_key_holder.http import create_app
+from aweb_key_holder.keys import Refused
 from awid.did import did_from_public_key, generate_keypair, stable_id_from_did_key
 from awid.id_certificate_request import (
     build_id_certificate_request,
@@ -34,6 +35,7 @@ from awid.registry_types import RegistryError
 from awid.signing import sign_message
 from awid.team_certificate import decode_team_certificate
 from organisation_fixture import (
+    issue_person,
     admit_person,
     publish_organisation,
     revoke_certificate,
@@ -75,7 +77,7 @@ def holder_with(native_holder, verifiers, *, policy=None):
 
 async def current_person(holder, registry):
     seed, key, person = await register_identity(registry)
-    issued = await holder.issue_person(person, key)
+    issued = issue_person(holder, person, key)
     own = {
         "seed": seed,
         "key": key,

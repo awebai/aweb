@@ -452,10 +452,14 @@ func manifestBaseForSource(source string) (string, error) {
 // same-origin redirect tolerance, unless legacyRedirects is false, as for an
 // identity install, which follows no redirect.
 func discoverManifest(ctx context.Context, base string, legacyRedirects bool) (*appmanifest.Variant, error) {
-	fetch := func(path string, maxBytes int64) (int, []byte, error) {
+	return appmanifest.SelectVariant(base, appmanifest.SupportedManifestVersions, manifestFetch(ctx, base, legacyRedirects))
+}
+
+// manifestFetch reads discovery's paths under base.
+func manifestFetch(ctx context.Context, base string, legacyRedirects bool) appmanifest.Fetch {
+	return func(path string, maxBytes int64) (int, []byte, error) {
 		return fetchManifestURL(ctx, base+path, min(maxBytes, maxManifestBytes), legacyRedirects && path == appmanifest.LegacyManifestPath)
 	}
-	return appmanifest.SelectVariant(base, appmanifest.SupportedManifestVersions, fetch)
 }
 
 // fetchManifestURL is aw's (cli/go/cmd/aw/plugin.go:816-847).

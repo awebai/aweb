@@ -137,7 +137,7 @@ func TestAHolderConfirmsAChangeSetOnTheRealStack(t *testing.T) {
 		t.Helper()
 		var stdout, stderr bytes.Buffer
 		exit := runCLI([]string{"app", "human", "fixture", action, "--change_id", "c1",
-			"--app-home", w.owner.Root, "--team", w.teamID, "--human", w.principal, "--human-domain", w.person.Domain, "--json"}, &stdout, &stderr)
+			"--team", w.teamID, "--human", w.principal, "--human-domain", w.person.Domain, "--json"}, &stdout, &stderr)
 		var refused struct {
 			Error struct {
 				Code string `json:"code"`
