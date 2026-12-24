@@ -707,6 +707,48 @@ func (r *RegistryResolver) resolveAddressFresh(ctx context.Context, domain, name
 	return value, nil
 }
 
+// scopedAddress is the registry's answer for one address within a
+// received-message read: the address, or that there is none (404).
+type scopedAddress struct {
+	mu       sync.Mutex
+	answered bool
+	value    *registryAddressCacheValue
+	err      error
+}
+
+type scopedAddressKey struct {
+	resolver *RegistryResolver
+	address  string
+}
+
+// resolveAddressForRead is resolveAddressFresh for the rows of one
+// received-message read: a fresh read of an address is made once in the
+// read's scope (WithSenderRosterRead, the scope the roster shares its
+// snapshot in), and its answer serves every row from that sender. A thread
+// of mail from one teammate is one registry request, not one per row. Only
+// an answer is shared, the address or the registry's 404: a read that
+// failed is made again for the next row, so that a long-lived scope does
+// not keep one failure. Outside a scope, and when no fresh read is asked,
+// it is resolveAddressFresh.
+func (r *RegistryResolver) resolveAddressForRead(ctx context.Context, domain, name string, forceRefresh bool) (*registryAddressCacheValue, error) {
+	scope, ok := ctx.Value(senderRosterScopeKey{}).(*sync.Map)
+	if !forceRefresh || !ok {
+		return r.resolveAddressFresh(ctx, domain, name, forceRefresh)
+	}
+	value, _ := scope.LoadOrStore(scopedAddressKey{resolver: r, address: domain + "/" + name}, &scopedAddress{})
+	shared := value.(*scopedAddress)
+	shared.mu.Lock()
+	defer shared.mu.Unlock()
+	if shared.answered {
+		return shared.value, shared.err
+	}
+	address, err := r.resolveAddressFresh(ctx, domain, name, true)
+	if code, isStatus := HTTPStatusCode(err); err == nil || isStatus && code == http.StatusNotFound {
+		shared.answered, shared.value, shared.err = true, address, err
+	}
+	return address, err
+}
+
 func (r *RegistryResolver) resolveTeamMemberFresh(ctx context.Context, teamID, alias string, forceRefresh bool) (*registryTeamMemberCacheValue, error) {
 	cacheKey := teamID + "/" + alias
 	if !forceRefresh {

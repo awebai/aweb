@@ -230,7 +230,7 @@ func (r *ChainResolver) withAddressCustody(ctx context.Context, member *Resolved
 	if !ok {
 		return member, nil
 	}
-	address, err := r.Registry.resolveAddressFresh(ctx, domain, name, forceRefresh)
+	address, err := r.Registry.resolveAddressForRead(ctx, domain, name, forceRefresh)
 	if code, ok := HTTPStatusCode(err); ok && code == http.StatusNotFound {
 		return member, nil
 	}
