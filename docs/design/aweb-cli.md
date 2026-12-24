@@ -1203,6 +1203,56 @@ Hosted sign-in inputs and custody:
   them here is refused (`service_custody`); `aweb machine add` asks the service
   instead (aweb-aeie). The sign-in requests `cli.machine_add` with the other
   scopes.
+- The organisations the signed-in person has at the service, made on the site
+  or on another computer, are read from the session:
+  `GET /api/v1/cli/sessions/{session_id}/organizations` answers
+  `{"organizations": [{domain, registry_origin, person_id, custody,
+  admin_team_id, teams}]}`. An answer with an entry that cannot be meant (a
+  domain that is not canonical or is listed twice, a custody other than `self`
+  or `service`, an admin team that is not `admin:<domain>`, a team of another
+  domain) is refused whole. `aweb status` lists them with the ones this
+  computer keeps. A list that could not be read is said, and is never "none
+  yet". The list only says where to look: nothing is believed from it.
+- `aweb org create NAME`, when the person already has NAME at the service and
+  this sign-in did not start making it, gives it a directory here instead of
+  making another: the person's certificate of each of its teams is proved
+  current at the organisation's own registry (its domain names that registry;
+  its namespace is under the controller its DNS establishes, by the
+  parent-authorised delegation for an inherited record; the team's key is the
+  one that controller last signed for it; the certificate is the person's,
+  under that key, registered and not revoked), and then `aweb-org.yaml` is
+  written, as a creation writes it. A file with other content is kept and the
+  command refuses. A person whose key is on this computer has those
+  certificates installed in their record; one whose key the service holds
+  keeps nothing here. A list that cannot be read refuses the command, since it
+  may hold the name.
+- For a person whose key the service holds, what `aweb spawn` reads and does as
+  the person, a member of the team the agent joins, the service does in their
+  session, under `/api/v1/cli/sessions/{session_id}/teams/{team_id}`:
+  - `GET …/membership` answers `{"certificate"}`, the person's certificate of
+    the team in the `X-AWID-Team-Certificate` form. The client proves it
+    current as above and writes the same membership artifact
+    (`id team fetch-cert --export`).
+  - `GET …/members` answers `{"members"}`, the registry's certificate rows of
+    the team, the revoked included (`id team members`). A private team's
+    roster is the service's word: only a member's key reads it.
+  - `POST …/agent-invitations` takes the mint's request body with the agent's
+    name, `{subject_id, subject_did_key, subject_id_chain, alias_hint}`, and
+    answers 202 `{"state": "pending", "id", "token"}`: the token once, of which
+    the service keeps the digest. `GET …/agent-invitations/{id}` answers
+    `pending`, `{"state": "issued", "invitation"}` with the team server's
+    answer to the mint less its token, or `{"state": "refused", "code"}`. The
+    token and the invitation together pass the checks of a mint the client
+    signs (`team invite-agent`, which needs `--name` here). The client reads
+    once a second for at most 20 s, within the 30 s a start gives the
+    command, and then refuses `invitation_pending` and asks nothing more. An
+    asking not yet settled answers a second one 409 `already_asking`; the
+    person runs the command again.
+  - The team's server record needs no service: it and the key act that proves
+    the team's key are public registry reads (`id team show-server`).
+  A team the person is not in answers 404 `not_a_member`, which the client
+  reports as `team_membership_missing`. These need the scopes `cli.team_read`
+  and `cli.agent_invite`.
 - The issuer domain, the namespace under which the hosted service issues
   people's IDs and creates organisations (`<name>.<issuer domain>`), is the
   service's, not the client's: a new sign-in takes it from the `issuer_domain`
