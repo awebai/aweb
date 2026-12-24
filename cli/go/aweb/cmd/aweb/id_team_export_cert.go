@@ -327,13 +327,21 @@ func checkPersonCurrent(ctx context.Context, resolver awid.TXTResolver, personDo
 	subject := awid.IDChainSubject{ID: record.StableID, DIDKey: record.DIDKey}
 	verdict := awid.VerifyIDChain(selected.chain, subject, status.IDChainEvidence(ctx, selected.chain, subject, personDomain), personDomain)
 	if verdict.IdentityValid == nil || !*verdict.IdentityValid {
-		return fmt.Errorf("human %s is not current at %s: %s", record.StableID, pin, verdict.Reason)
+		err := fmt.Errorf("human %s is not current at %s: %s", record.StableID, pin, verdict.Reason)
+		if verdict.IdentityValid != nil {
+			return &personNotCurrent{err}
+		}
+		return err
 	}
 	if verdict.Kind == nil || *verdict.Kind != "human" {
 		return fmt.Errorf("human %s's chain is not a human's", record.StableID)
 	}
 	return nil
 }
+
+// personNotCurrent is the registry's answer that a person is not current,
+// apart from a registry that could not say.
+type personNotCurrent struct{ error }
 
 // checkPersonCertificate requires cert to name the person, at the record's
 // key, globally, in teamID.
