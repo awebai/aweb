@@ -813,7 +813,8 @@ export function runBridge({ argv, env, cwd, io, spawnChild = spawn, now = Date.n
     // `claudeTurn`: a turn of Claude's runs, the bridge's or Claude's own (from `init` to `result`).
     // `humanId`: the seat's person, once `aweb who` said it; `asked`: its first answer came, or
     // the start stopped waiting for it (learnPerson).
-    // `given`: what the bridge gave Claude, and Claude did not say yet that it took, from uuid to turn.
+    // `given`: what the bridge gave Claude, and Claude did not say yet that it took, from uuid to turn
+    // (`passed`: a turn of Claude's ran since).
     let current = null, messages = 0, claudeTurn = false, humanId = "", asked = false, echoTimer = null;
     const given = new Map();
 
@@ -895,7 +896,7 @@ export function runBridge({ argv, env, cwd, io, spawnChild = spawn, now = Date.n
         }
       }
       // The turn's drafts go on under the ID of the mail's `received` mark, when it has one.
-      current = { ...turn, thread, workingTimer: null, uuid: randomUUID(), taken: false, text: new ReplyText(), lostText: looksForLost && turn.target ? lostText() : () => "", replyCalls: new Set(), byCommand: false, seq: turn.mark?.seq ?? 0, shown: turn.shown ?? (turn.mark ? { kind: "received", text: "" } : null), mailed: 0, draftId: turn.mark?.draftId ?? randomUUID(), lastDraft: 0, timer: null, sign: null, model: "", calls: new Set(), running: new Set(), calling: 0 };
+      current = { ...turn, thread, workingTimer: null, uuid: randomUUID(), taken: false, passed: false, text: new ReplyText(), lostText: looksForLost && turn.target ? lostText() : () => "", replyCalls: new Set(), byCommand: false, seq: turn.mark?.seq ?? 0, shown: turn.shown ?? (turn.mark ? { kind: "received", text: "" } : null), mailed: 0, draftId: turn.mark?.draftId ?? randomUUID(), lastDraft: 0, timer: null, sign: null, model: "", calls: new Set(), running: new Set(), calling: 0 };
       messages = 0;
       say(current.label);
       given.set(current.uuid, current);
@@ -930,10 +931,12 @@ export function runBridge({ argv, env, cwd, io, spawnChild = spawn, now = Date.n
     };
     // The echo did not come. The bridge goes on, and a mail is not lost in silence: Claude is told of it and
     // asked for the reply. Until that reply went, the mail is not marked read, and it stays in the home for
-    // the next start. When the echo still comes, the mail's own turn starts there (echoed).
+    // the next start. When the echo still comes, the mail's own turn starts there (echoed). What is no mail
+    // is left only when Claude ran a turn since: a Claude that runs none yet (a slow start) gets no more.
     const notTaken = (turn) => {
       if (ended || stopping) return;
       say(`Claude did not say that it took what the bridge gave it (${turn.label}): no text of Claude's is taken for an answer to it`);
+      if (!turn.target && !turn.passed) return;
       current = null;
       if (turn.target) enqueue(untakenNotice(turn));
       else startNext();
@@ -1558,7 +1561,8 @@ export function runBridge({ argv, env, cwd, io, spawnChild = spawn, now = Date.n
       if (message.type === "system" && message.subtype === "init") {
         claudeTurn = true;
         waitForEcho();
-        if (!current) say("Claude started a turn of its own: its text reaches nobody");
+        if (current) current.passed = true;
+        else say("Claude started a turn of its own: its text reaches nobody");
         return;
       }
       if (message.type === "result") {

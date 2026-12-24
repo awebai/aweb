@@ -1690,7 +1690,7 @@ test("the wait for the echo does not count while a turn of Claude's own runs", a
 
 test("an echo that comes late: the text of Claude's own turn is not sent, the mail gets its real answer, and the notice of it asks for nothing more", async (t) => {
   // Claude takes the first mail only when the bridge waited for its echo and gave the notice.
-  const r = await bridge(t, { own: { ...OWN_FIRST, after: [{ unread: 2 }] }, echoWaitMs: 50, stopAfterMs: 20_000, askRetryMs: [50],
+  const r = await bridge(t, { own: { ...OWN_FIRST, after: [{ unread: 2 }] }, echoWaitMs: 1000, stopAfterMs: 20_000, askRetryMs: [50],
     awakenings: [EVENT, mail({ message_id: FIRST }, "First?"), mail({ message_id: SECOND }, "Second?"), mail({ message_id: THIRD }, "Third?")],
     turns: [[START, text(0, "One.")], [START, text(0, "It went.")], [START, text(0, "Two.")], [START, text(0, "Three.")]] });
   assert.equal(r.status, 0, r.shown);
@@ -1703,6 +1703,17 @@ test("an echo that comes late: the text of Claude's own turn is not sent, the ma
   assert.doesNotMatch(JSON.stringify(r.drafts), /background|It went/);
   assert.match(r.shown, /Claude takes it late: mail from/);
   assert.deepEqual(waitingRecords(r), []);
+});
+
+test("a Claude that starts slowly gets one message, and the notice of a mail, until it runs a turn", async (t) => {
+  const slow = { initAfter: 1500, steps: [START, text(0, "Up."), { wait: 5000 }] };
+  const [task, first] = await Promise.all([
+    bridge(t, { prompt: "Start.", awakenings: [mail()], own: slow, echoWaitMs: 100, stopWhen: /Up\./, stopAfterMs: 20_000, turns: [[], [], []] }),
+    bridge(t, { awakenings: [mail({ message_id: FIRST }), mail({ message_id: SECOND })], own: slow, echoWaitMs: 100, stopWhen: /Up\./, stopAfterMs: 20_000, turns: [[], [], [], []] }),
+  ]);
+  assert.deepEqual(task.given, ["Start."], task.shown);
+  assert.equal(first.given.length, 2, first.shown);
+  assert.match(first.given[1], NOT_TAKEN(FIRST));
 });
 
 test("a mail that Claude takes in the middle of the turn of another message: its answer cannot be told apart, so the agent is asked for it", async (t) => {
@@ -1729,11 +1740,11 @@ test("a mail that Claude takes in the middle of the turn of another message: its
 });
 
 test("a held reply whose extra turn Claude did not take: the agent is asked for the whole reply in its file", async (t) => {
-  const r = await bridge(t, { awakenings: [mail()], echoWaitMs: 200, stopAfterMs: 20_000, turns: [FABLE_CASE, [{ unechoed: true }, START, text(0, WHOLE)], [{ ran: "ack", times: 1 }, ...SENDS_IT()]] });
+  const r = await bridge(t, { prompt: "Start.", awakenings: [mail()], echoWaitMs: 1000, stopAfterMs: 20_000, turns: [[START, { waitsFor: MAIL }], FABLE_CASE, [{ unechoed: true }, START, text(0, WHOLE)], SENDS_IT()] });
   assert.equal(r.status, 0, r.shown);
-  assert.equal(r.given.length, 3, r.shown);
+  assert.equal(r.given.length, 4, r.shown);
   const file = join(unsentDir(r), `${MAIL}.${r.drafts[0].message_id}.md`);
-  assert.ok(r.given[2].includes(`did not see that you took it.`) && r.given[2].includes(`The text that you wrote so far is in ${file}.`), r.given[2]);
+  assert.ok(r.given[3].includes(`did not see that you took it.`) && r.given[3].includes(`The text that you wrote so far is in ${file}.`), r.given[3]);
   assert.deepEqual(acts(r), [`ack ${MAIL}`], r.shown);
   nothingKept(r);
 });
