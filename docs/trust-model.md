@@ -280,11 +280,10 @@ Every such signature is bound the same way:
   hosted_custodial` ([AWID](awid-sot.md#addresses)), so their mail is shown as
   `verified_custodial`, never as plain `verified`. The service therefore signs
   no message for a person who has no registered address, inside their own
-  team included. A call to an installed app carries a
-  [principal attestation](principal-attestation.md) with `channel:
-  "dashboard"`; the service publishes the team custodian record and the
-  member custody record for that person's certificate, as it does for a hosted
-  agent. The person's encryption-key assertion says `custody:
+  team included. A call to an installed app is a plain team request
+  signed with the person's key, as any person's; an app that needs to know who
+  holds the key reads `identity_custody` from the address the certificate
+  names. The person's encryption-key assertion says `custody:
   "hosted_custodial"` ([E2E](e2e-messaging-contract.md#mail-with-a-person)).
 
 What a custodian does not do:
