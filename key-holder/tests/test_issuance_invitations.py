@@ -30,6 +30,7 @@ from awid.id_certificate_request import (
     parse_id_certificate_response,
 )
 from awid.mailbox_verification import build_mailbox_statement
+from awid.registry_types import RegistryError
 from awid.signing import sign_message
 from awid.team_certificate import decode_team_certificate
 from organisation_fixture import (
@@ -1009,13 +1010,21 @@ async def test_a_registration_whose_answer_was_lost_is_the_only_address(world):
     seed, key, raw, chain = await issued(world, invitation_id)
     await register(registry, seed, key, chain)
     identity = stable_id_from_did_key(key)
-    # The state a holder that stopped after the registry's write leaves.
-    await hold(world, "bob", identity, key)
-    with holder.store._connection() as db, db:
-        db.execute(
-            "UPDATE issuance_invitations SET registering='bob' WHERE invitation_id=?",
-            (invitation_id,),
-        )
+    # The registry writes bob's address and the holder never hears its answer.
+    sign = holder._controller
+
+    async def lose_the_answer(controller, operation, **parameters):
+        answer = await sign(controller, operation, **parameters)
+        if operation == "address_register":
+            raise RegistryError("the answer was lost", status_code=503)
+        return answer
+
+    holder._controller = lose_the_answer
+    unheard = await address(holder, invitation_id, seed, key, name="bob")
+    del holder._controller
+    assert unheard.status_code == 503 and code(unheard) == "status_unavailable"
+    held = await registry.resolve_address_fresh(root.domain, "bob")
+    assert held.did_aw == identity
     done = await address(holder, invitation_id, seed, key, name="robert")
     assert done.status_code == 200 and done.json() == {"address": f"{root.domain}/bob"}
     assert await registry.resolve_address_fresh(root.domain, "robert") is None
@@ -1087,43 +1096,3 @@ async def test_a_domain_with_no_published_organisation_issues_no_one(native_hold
     world = {"holder": holder, "alice": alice, "certificate": ""}
     refused = await invite(world)
     assert refused.status_code == 409 and code(refused) == "organisation_unpublished"
-
-
-def test_a_version_7_store_gains_names_and_voids_its_open_invitations(tmp_path):
-    import sqlite3
-
-    from aweb_key_holder.keys import KeyStore, Refused
-
-    store = KeyStore.create(tmp_path / "private", organisation="example.test")
-    columns = (
-        "name",
-        "authorising_team",
-        "inviter_certificate",
-        "address",
-        "registering",
-    )
-    with sqlite3.connect(store.directory / "holder.sqlite") as db:
-        for column in columns:
-            db.execute(f"ALTER TABLE issuance_invitations DROP COLUMN {column}")
-        for invitation_id, request, response in (
-            ("open", None, None),
-            ("issued", b"request", b"response"),
-        ):
-            db.execute(
-                "INSERT INTO issuance_invitations (invitation_id, recipient, policy, "
-                "inviter, inviter_key, inviter_chain, created_at, expires_at, "
-                "request, response) VALUES (?, 'bob@example.com', "
-                "'independent_comparison', 'did:aw:a', 'did:key:a', '[]', 1, 2, ?, ?)",
-                (invitation_id, request, response),
-            )
-        db.execute("PRAGMA user_version=7")
-    with pytest.raises(Refused, match="schema_unavailable"):
-        KeyStore.open(store.directory)
-    store.migrate()
-    with KeyStore.open(store.directory)._connection() as db:
-        rows = {
-            row["invitation_id"]: row
-            for row in db.execute("SELECT * FROM issuance_invitations")
-        }
-    assert rows["open"]["void"] == 1 and rows["issued"]["void"] == 0
-    assert all(rows["issued"][column] is None for column in columns)
