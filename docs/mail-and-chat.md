@@ -526,7 +526,7 @@ the draft, not that a reader got it.
 | Refusal | When |
 | --- | --- |
 | `404` | The conversation does not exist, or the caller is not a participant. The answer is the same for both. |
-| `409` | The conversation is end-to-end encrypted (the server would read the text), or a mail with this `message_id` is stored in this conversation. |
+| `409` | The conversation is end-to-end encrypted (the server would read the text): `detail.code` is `encrypted_conversation_no_drafts`. Or a mail with this `message_id` is stored in this conversation: `detail.code` is `mail_already_sent`. `detail.message` is the sentence. A program matches the code. |
 | `429` | The same sender sent a draft of this `message_id` less than 100 ms ago, or more than 30 drafts across its mails in this second (with `Retry-After`). The server checks both before it reads anything. Wait, then send the newest draft. `aweb mail draft --stdin` starts each send 100 ms after the last one ended. On the server path, `aweb mail draft` paces its drafts by the server's window, and a `final` draft or a `step` that gets a `429` is sent one time again after the window. |
 | `422` | A field is malformed, the conversation is not a mail conversation, or `in_reply_to` is not a mail of this conversation. |
 | `503` | The server has no Redis, or Redis did not take the draft. Do not retry a draft: send the next one. |
@@ -585,8 +585,7 @@ text. The reply that replaces drafts is therefore never encrypted:
 `aweb mail reply --draft-message-id` refuses an encrypted reply (by `--e2ee`,
 or because its conversation is end-to-end encrypted) before any request, and
 says that nothing was sent.
-The server refuses a draft (409, "An encrypted conversation has no live
-drafts") when any mail of its conversation is end-to-end encrypted, whichever
+The server refuses a draft (409, code `encrypted_conversation_no_drafts`) when any mail of its conversation is end-to-end encrypted, whichever
 mail it answers, and checks again at each draft. So it never stores a
 plaintext draft of an encrypted thread or forwards one to the readers. It
 cannot stop a client from sending the text, which reaches the server in the
