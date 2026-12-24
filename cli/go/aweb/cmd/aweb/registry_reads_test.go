@@ -385,9 +385,9 @@ func TestRegistryRequestsOfAMachineAndAJoin(t *testing.T) {
 }
 
 // A thread of mail from one teammate who has an address asks the registry
-// for that address once, however many mails the thread holds: the fresh
-// read that says who holds the sender's key is shared by the rows of one
-// read, as the roster is (aweb-fable 89e06819).
+// for that address once for each response the command reads, however many
+// mails it holds: the fresh read that says who holds the sender's key is
+// shared by the response's rows (aweb-fable 89e06819).
 func TestRegistryRequestsOfAThreadFromAnAddressedTeammate(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Minute)
 	defer cancel()
@@ -451,8 +451,9 @@ func TestRegistryRequestsOfAThreadFromAnAddressedTeammate(t *testing.T) {
 			reads++
 		}
 	}
-	// The sender's address, once. Bob's own is his to know.
-	if reads != 1 {
-		t.Errorf("a thread of %d mails from one teammate read an address at the registry %d times; it reads the sender's once", mails, reads)
+	// The sender's address, once for the mails shown and once for the state
+	// of the whole thread, which mail show reads after them.
+	if reads != 2 {
+		t.Errorf("a thread of %d mails from one teammate read an address at the registry %d times; it reads the sender's twice", mails, reads)
 	}
 }
