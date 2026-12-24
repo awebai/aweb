@@ -113,6 +113,9 @@ class TestFederationAuthority:
             delivery_origin=claim.delivery_origin,
         )
 
+    async def resolve_recipient(self, address: str, *, source_ip: str):
+        return await self.resolve_contact(address, source_ip=source_ip)
+
     async def resolve_contact(self, address: str, *, source_ip: str):
         del source_ip
         domain, name = address.split("/", 1)
