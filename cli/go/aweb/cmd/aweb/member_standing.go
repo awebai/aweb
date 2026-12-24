@@ -23,8 +23,7 @@ import (
 // within the statement's life asks the registry nothing: three requests less
 // in every command of a person. Keeping it is best effort: a statement that
 // could not be kept is still this process's, and a process that opens a
-// client for each act (mail sync) hands it from one client's source to the
-// next (held, start).
+// client for each act (mail sync) shares it between them (shared).
 type teamStandingSource struct {
 	mu       sync.Mutex
 	home     standinghome.Home
@@ -34,6 +33,15 @@ type teamStandingSource struct {
 	registry *awid.RegistryClient
 	sign     awid.InteractiveSigner
 	keep     func(*awid.CachedMemberStanding) error
+	shared   *sharedStanding
+}
+
+// sharedStanding is the one team statement of the clients of a process. Those
+// that need it at the same time fetch it once: one fetches, and the others
+// wait and take what it verified.
+type sharedStanding struct {
+	mu     sync.Mutex
+	cached *awid.CachedMemberStanding
 }
 
 func (s *teamStandingSource) Statements(ctx context.Context) ([]json.RawMessage, error) {
@@ -49,6 +57,16 @@ func (s *teamStandingSource) Statements(ctx context.Context) ([]json.RawMessage,
 		}
 		expiry, err := awid.VerifyMemberStanding([]byte(cached.Statement), s.signed.Registry, cached.RegistryKey, fingerprint, s.signed.Certificate.MemberDIDKey, time.Now())
 		return err == nil && time.Now().Add(time.Minute).Before(expiry)
+	}
+	fetched := func() {}
+	if s.shared != nil {
+		s.shared.mu.Lock()
+		fetched = sync.OnceFunc(s.shared.mu.Unlock)
+		defer fetched()
+		// Before this source's own, which can be an older one from disk.
+		if usable(s.shared.cached) {
+			s.cached = s.shared.cached
+		}
 	}
 	if !usable(s.cached) {
 		registry := s.registry
@@ -99,7 +117,11 @@ func (s *teamStandingSource) Statements(ctx context.Context) ([]json.RawMessage,
 			_ = s.keep(evidence)
 		}
 		s.cached = evidence
+		if s.shared != nil {
+			s.shared.cached = evidence
+		}
 	}
+	fetched()
 	statements := []json.RawMessage{json.RawMessage(s.cached.Statement)}
 	if s.identity != nil {
 		raw, required, err := s.identity.Statement(ctx, s.signed.Registry)
@@ -116,25 +138,18 @@ func (s *teamStandingSource) Statements(ctx context.Context) ([]json.RawMessage,
 	return statements, nil
 }
 
-// held is the statement this source last verified, nil after Renew.
-func (s *teamStandingSource) held() *awid.CachedMemberStanding {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return s.cached
-}
-
-// start gives the source a statement another source of the same process
-// verified. Statements checks it against this source's own credential and
-// registry before use, and fetches when it does not serve.
-func (s *teamStandingSource) start(cached *awid.CachedMemberStanding) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.cached = cached
-}
-
 func (s *teamStandingSource) Renew() {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if s.shared != nil {
+		s.shared.mu.Lock()
+		// The refused one, which this source may have from disk; not a new one
+		// that another client fetched since.
+		if s.cached != nil && s.shared.cached != nil && s.shared.cached.Statement == s.cached.Statement {
+			s.shared.cached = nil
+		}
+		s.shared.mu.Unlock()
+	}
 	s.cached = nil
 	if s.identity != nil {
 		s.identity.Renew()
