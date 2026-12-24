@@ -46,7 +46,6 @@ func TestGoDecryptsPythonEncryptedV2Fixture(t *testing.T) {
 	}
 
 	plain, err := DecryptE2EEMessage(&fixture.PythonMailEnvelope, E2EEDecryptIdentity{
-		Address:         bob.Address,
 		DID:             bob.DID,
 		StableID:        bob.StableID,
 		EncryptionKeyID: bob.EncryptionKey.EncryptionKeyID,

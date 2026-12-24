@@ -3,13 +3,14 @@
 A grant lets a worker holding a fresh session Ed25519 keypair authenticate
 and act AS the grant's subject identity for mail/chat, without holding the
 subject's root keys. Scope enforcement lives here: a grant can only reach
-the messaging surfaces its scopes allow, and can never reach mint/revoke,
-session-leases, federation, workspaces, or admin surfaces.
+the messaging surfaces its scopes allow, and can never reach mint, another
+grant's revoke, session-leases, federation, workspaces, or admin surfaces.
 """
 
 from __future__ import annotations
 
 import json
+from collections.abc import Mapping
 from datetime import UTC, datetime
 from uuid import UUID
 
@@ -40,6 +41,7 @@ GRANT_AUTH_VERSION = 1
 GRANT_AUTH_KIND = "identity-grant"
 
 _GENERIC_DETAIL = "identity grant rejected"
+GRANT_ENDS_ITSELF_ONLY = "a grant can revoke itself and no other grant"
 _OUT_OF_SCOPE_DETAIL = "outside grant scope"
 _SUBJECT_INACTIVE_DETAIL = "grant subject identity is not active"
 _READ_METHODS = {"GET", "HEAD"}
@@ -126,9 +128,11 @@ def required_grant_scope(method: str, path: str) -> str | tuple[str, ...] | None
 _USE_PATH_SCOPE = object()
 
 
-async def _verify_identity_grant_row(
-    request: Request, db, *, required_scope=_USE_PATH_SCOPE
-) -> tuple[dict, GrantContext]:
+async def _proved_grant_row(request: Request, db) -> tuple[Mapping, str, str]:
+    """The stored grant, its ID and session key, once the request proves that key.
+
+    Says nothing of whether the grant still stands: it may be revoked or over.
+    """
     auth = (request.headers.get("Authorization") or "").strip()
     if not auth.startswith(GRANT_AUTH_PREFIX):
         raise HTTPException(
@@ -214,6 +218,29 @@ async def _verify_identity_grant_row(
     )
     if row is None or row["grant_did_key"] != did_key:
         raise HTTPException(status_code=403, detail=_GENERIC_DETAIL)
+    return row, grant_id, did_key
+
+
+async def verify_grant_ending_itself(request: Request, db, *, grant_id: str) -> Mapping:
+    """The grant whose own session key signed its revoke (docs/identity.md,
+    "A grant can end itself").
+
+    Its scopes do not matter, and it may name no other grant. A grant already
+    revoked is let through to this one answer, the same as the first; one that
+    ended another way is refused with that condition.
+    """
+    row, proved_id, _ = await _proved_grant_row(request, db)
+    if proved_id != grant_id:
+        raise HTTPException(status_code=403, detail=GRANT_ENDS_ITSELF_ONLY)
+    if row["revoked_at"] is None:
+        await _require_request_grant_validity(request, row)
+    return row
+
+
+async def _verify_identity_grant_row(
+    request: Request, db, *, required_scope=_USE_PATH_SCOPE
+) -> tuple[dict, GrantContext]:
+    row, grant_id, did_key = await _proved_grant_row(request, db)
     issuing_certificate_id = await _require_request_grant_validity(request, row)
 
     required = (
@@ -237,7 +264,7 @@ async def _verify_identity_grant_row(
     )
     await authenticate_id_chain(request, binding)
     await refresh_projection_binding(
-        aweb_db,
+        native_database_manager(db),
         agent_id=row["agent_id"],
         did_key=row["subject_did_key"],
         binding=binding,

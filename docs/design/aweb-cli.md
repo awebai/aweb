@@ -1447,7 +1447,11 @@ Hosted organisation creation:
   is still being issued refuses as `founding_another_organisation`, the
   service's code for the same refusal. A request that no organisation
   answered is dropped when the service refuses it, or names a person of the
-  account whose key it holds; one that was answered never is.
+  account whose key it holds; one that was answered never is. A founding that the
+  account began with another key, on a computer it may have lost, is finished on
+  this one by the same command: the client asks with this sign-in's key, and the
+  service takes it in the place of an ID that was never registered, or refuses
+  (`already_creating`).
 - A person whose key the service holds cannot sign the instruction from this
   machine: `aweb org create` refuses `service_custody` and names the browser.
 - `--member-name` must be lower case as given (`member_name_invalid`), here
@@ -2071,7 +2075,7 @@ member:
   "registry_url": "<the team's registry>",
   "identity_registry_url": "<the subject's registry>",
   "expires_at": "<RFC 3339, or never>",
-  "scopes": ["mail.read", "events.read", "contacts.read", "contacts.write"],
+  "scopes": ["mail.read", "events.read", "contacts.read"],
   "subject": {"did_aw": "did:aw:…", "did_key": "did:key:…", "address": "…", "alias": "…", "kind": "human"},
   "session_key": "<the session key's 32-byte Ed25519 seed, standard base64 without padding>",
   "custody_socket": "<optional: the socket of the custody that signs mail as the subject>",

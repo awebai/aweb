@@ -301,6 +301,7 @@ func (e *Error) Error() string {
 		"not_a_person":                  "A currently registered human identity is required. Restore current registration before retrying.",
 		"not_registered":                "The original human identity is not registered. Run the aweb org create that issues it again.",
 		"account_holds_an_id":           elsewhere,
+		"already_creating":              "You are making this organization already, under another name of yours in it, or in your browser. Finish it where you began it, or run the same command with the --member-name you gave first.",
 		"founding_another_organisation": "Your ID is being issued by an organization you began on another machine or in the browser. Finish that one before making another.",
 		"invitation_unknown":            "This invitation was not sent to the email address you signed in with, or there is no such invitation. Join with the address it was sent to, or ask the person who invited you for another.",
 		"invitation_expired":            closed,
