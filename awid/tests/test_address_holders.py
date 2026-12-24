@@ -395,3 +395,15 @@ async def test_a_reassign_in_flight_does_not_outlive_its_controller(
     resolved = await tree.client.get(f"{ADDRESSES}/alice")
     assert resolved.json()["did_aw"] == did_aw("alice")
     assert moved.status_code == 403, moved.text
+
+
+@pytest.mark.parametrize(
+    "name",
+    ["a.b", "a/b", "a~b", " bob", "bob\n", "bo\x00b", "bo​b"],
+    ids=["dot", "slash", "tilde", "leading-space", "newline", "nul", "zero-width"],
+)
+@pytest.mark.asyncio
+async def test_a_name_outside_the_address_grammar_is_a_422(tree, name):
+    refused = await _register(tree, name, "alice")
+
+    assert refused.status_code == 422, refused.text
