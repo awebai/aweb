@@ -42,10 +42,13 @@ func RemoveBeside(root string) error {
 
 // MoveBeside moves name out of the home in root to its place beside it, for
 // a home an unreleased build of this client wrote name in: no released
-// client wrote it there. When both places hold one, the one beside the home
-// stays and the home's is removed. It goes, with name's line in entries,
-// once the machines that ran such a build have run this one.
-func MoveBeside(root, name string) error {
+// client wrote it there. It never replaces what is beside the home: when
+// that reads as name's own, by valid, the home's copy is removed, and when
+// it does not, the home's copy stays and the caller's read says what is
+// wrong. Two readers that move at once leave one copy, beside the home. It
+// goes, with name's line in entries, once the machines that ran such a
+// build have run this one.
+func MoveBeside(root, name string, valid func([]byte) bool) error {
 	inHome, beside := filepath.Join(root, name), BesidePath(root, name)
 	info, err := os.Lstat(inHome)
 	if errors.Is(err, fs.ErrNotExist) {
@@ -57,13 +60,18 @@ func MoveBeside(root, name string) error {
 	if !info.Mode().IsRegular() {
 		return fmt.Errorf("%s is not a regular file", inHome)
 	}
-	if _, err := os.Lstat(beside); err == nil {
-		return os.Remove(inHome)
-	} else if !errors.Is(err, fs.ErrNotExist) {
-		return err
-	}
 	if err := os.MkdirAll(besideDir(root), 0o700); err != nil {
 		return err
 	}
-	return os.Rename(inHome, beside)
+	// A link takes the place only when nothing holds it.
+	if err := os.Link(inHome, beside); err != nil && !errors.Is(err, fs.ErrExist) {
+		return err
+	}
+	if data, err := os.ReadFile(beside); err != nil || !valid(data) {
+		return nil
+	}
+	if err := os.Remove(inHome); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return err
+	}
+	return nil
 }

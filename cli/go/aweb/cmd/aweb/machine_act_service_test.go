@@ -74,6 +74,34 @@ func TestTheActServiceRecordIsKeptBesideTheMachinesHome(t *testing.T) {
 	if _, err := os.Lstat(inHome); !errors.Is(err, fs.ErrNotExist) {
 		t.Fatalf("the stale record is still in the home: %v", err)
 	}
+	// What is beside the home is the record only when it reads as one:
+	// otherwise the home's record is kept where it is, and nothing is read.
+	kept, err := os.ReadFile(beside)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for what, put := range map[string]func(){
+		"a directory":      func() { err = os.Mkdir(beside, 0o700) },
+		"not a record":     func() { err = os.WriteFile(beside, []byte("{}\n"), 0o600) },
+		"another's record": func() { err = os.WriteFile(beside, []byte(`{"version":2,"service_url":"https://example.org"}`), 0o600) },
+	} {
+		if err := os.RemoveAll(beside); err != nil {
+			t.Fatal(err)
+		}
+		if put(); err != nil {
+			t.Fatal(err)
+		}
+		writeFileMode(t, inHome, string(kept), 0o600)
+		if record, err := readActService(root); err == nil {
+			t.Fatalf("with %s beside the home, the record read %+v", what, record)
+		}
+		if left, err := os.ReadFile(inHome); err != nil || string(left) != string(kept) {
+			t.Fatalf("with %s beside the home, the home's record is %q, %v", what, left, err)
+		}
+		if err := os.Remove(inHome); err != nil {
+			t.Fatal(err)
+		}
+	}
 }
 
 // Removing the machine removes its act service record with its home: a

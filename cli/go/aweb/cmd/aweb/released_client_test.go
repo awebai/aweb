@@ -7,6 +7,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -19,6 +20,7 @@ import (
 	"time"
 
 	"github.com/awebai/aw/aweb/awid"
+	"github.com/awebai/aw/aweb/internal/atomicfile"
 	"github.com/awebai/aw/aweb/internal/testhome"
 )
 
@@ -35,20 +37,25 @@ var releasedClients = map[string]map[string]string{
 	},
 }
 
-// releasedClient is the aweb of a release, as released: its archive is
-// fetched once into the user's cache, by its digest, and never built here.
-// A release that cannot be had fails the test.
-func releasedClient(t *testing.T, version string) string {
+// releasedArchive is the release archive of an aweb for this platform, as
+// released: fetched once into the user's cache under its digest, and
+// checked against that digest every time it is used, so what runs is the
+// release and nothing a cache came to hold. A release that cannot be had
+// fails the test.
+func releasedArchive(t *testing.T, version string) []byte {
 	t.Helper()
 	platform := runtime.GOOS + "-" + runtime.GOARCH
 	digest := releasedClients[version][platform]
 	if digest == "" {
 		t.Fatalf("aweb %s was not released for %s", version, platform)
 	}
-	dir := filepath.Join(testhome.Cache, "aweb-released-clients", digest)
-	client := filepath.Join(dir, "aweb")
-	if _, err := os.Stat(client); err == nil {
-		return client
+	released := func(archive []byte) bool {
+		sum := sha256.Sum256(archive)
+		return hex.EncodeToString(sum[:]) == digest
+	}
+	kept := filepath.Join(testhome.Cache, "aweb-released-clients", digest+".tar.gz")
+	if archive, err := os.ReadFile(kept); err == nil && released(archive) {
+		return archive
 	}
 	url := fmt.Sprintf("https://github.com/awebai/aweb/releases/download/aweb-v%s/aweb-%s-%s.tar.gz", version, version, platform)
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
@@ -66,75 +73,94 @@ func releasedClient(t *testing.T, version string) string {
 	if err != nil || response.StatusCode != http.StatusOK {
 		t.Fatalf("the released aweb %s could not be fetched from %s: %s, %v", version, url, response.Status, err)
 	}
-	if sum := sha256.Sum256(archive); hex.EncodeToString(sum[:]) != digest {
-		t.Fatalf("%s is not the released aweb %s: its SHA-256 is %x", url, version, sum)
+	if !released(archive) {
+		t.Fatalf("%s is not the released aweb %s: its SHA-256 is %x", url, version, sha256.Sum256(archive))
 	}
-	unpacked, err := gzip.NewReader(bytes.NewReader(archive))
-	if err != nil {
+	if err := os.MkdirAll(filepath.Dir(kept), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	files := tar.NewReader(unpacked)
-	for {
-		header, err := files.Next()
-		if err != nil {
-			t.Fatalf("the archive of aweb %s holds no aweb: %v", version, err)
-		}
-		if header.Name == "aweb" && header.Typeflag == tar.TypeReg {
-			break
-		}
-	}
-	if err := os.MkdirAll(dir, 0o700); err != nil {
+	if err := atomicfile.Write(kept, archive, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	staged, err := os.CreateTemp(dir, "aweb.*")
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer os.Remove(staged.Name())
-	if _, err := io.Copy(staged, files); err != nil {
-		t.Fatal(err)
-	}
-	if err := staged.Chmod(0o755); err != nil {
-		t.Fatal(err)
-	}
-	if err := staged.Close(); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Rename(staged.Name(), client); err != nil {
-		t.Fatal(err)
-	}
-	return client
+	return archive
 }
 
-// notAHome is what a client says of a home it refuses for what it holds.
-const notAHome = "is not a standing home"
-
-// releasedClientOpens runs each released client's `who` on the home in root
-// and returns what the first that refuses the home said, or "".
-func releasedClientOpens(t *testing.T, root string) string {
+// releasedClientsHere unpacks the aweb of every released client, from its
+// verified archive, into a directory of this test's own, by version.
+func releasedClientsHere(t *testing.T) map[string]string {
 	t.Helper()
+	clients := map[string]string{}
 	for version := range releasedClients {
-		command := exec.Command(releasedClient(t, version), "who", "--identity-home", root)
-		command.Env = []string{"HOME=" + t.TempDir(), "PATH=/usr/bin:/bin"}
-		// Whatever else an old client says of a home it cannot use from
-		// here, it has opened it.
-		said, _ := command.CombinedOutput()
-		if strings.Contains(string(said), notAHome) {
-			return "aweb " + version + ": " + strings.TrimSpace(string(said))
+		unpacked, err := gzip.NewReader(bytes.NewReader(releasedArchive(t, version)))
+		if err != nil {
+			t.Fatal(err)
+		}
+		files := tar.NewReader(unpacked)
+		for {
+			header, err := files.Next()
+			if err != nil {
+				t.Fatalf("the archive of aweb %s holds no aweb: %v", version, err)
+			}
+			if header.Name == "aweb" && header.Typeflag == tar.TypeReg {
+				break
+			}
+		}
+		client, err := os.OpenFile(filepath.Join(t.TempDir(), "aweb"), os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o755)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := io.Copy(client, files); err != nil {
+			t.Fatal(err)
+		}
+		if err := client.Close(); err != nil {
+			t.Fatal(err)
+		}
+		clients[version] = client.Name()
+	}
+	return clients
+}
+
+const (
+	// notAHome is what a client says of a home it refuses for what it holds.
+	notAHome = "is not a standing home"
+	// homeOpened ends what a released client's `who` says once it has
+	// opened a home of these tests and read whose it is: it then looks the
+	// ID's domain up, and a test's domain has no record in the DNS.
+	homeOpened = " has no _awid record\n"
+)
+
+// releasedClientOpened runs the released client's `who` on the home in root
+// and reports whether it opened it, with what it said. It opened the home
+// only when it ran and went on to look up the domain of the ID the home
+// holds: a client that did not start, or that stopped anywhere before that,
+// did not.
+func releasedClientOpened(t *testing.T, client, root string) (bool, string) {
+	t.Helper()
+	command := exec.Command(client, "who", "--identity-home", root)
+	command.Env = []string{"HOME=" + t.TempDir(), "PATH=/usr/bin:/bin"}
+	said, err := command.CombinedOutput()
+	var ended *exec.ExitError
+	ran := errors.As(err, &ended) && ended.ExitCode() == 2
+	return ran && strings.HasSuffix(string(said), homeOpened) && !strings.Contains(string(said), notAHome), fmt.Sprintf("%v: %s", err, strings.TrimSpace(string(said)))
+}
+
+// releasedClientsOpen fails unless every released client opens the home in
+// root.
+func releasedClientsOpen(t *testing.T, clients map[string]string, what, root string) {
+	t.Helper()
+	for version, client := range clients {
+		if opened, said := releasedClientOpened(t, client, root); !opened {
+			names, _ := os.ReadDir(root)
+			t.Fatalf("%s: aweb %s does not open %s, which holds %v: %s", what, version, root, names, said)
 		}
 	}
-	return ""
 }
 
 // releasedClientsOpenSeat fails unless every released client opens the home
 // of the seat of the reviewer name that a start made in directory.
 func releasedClientsOpenSeat(t *testing.T, directory, name string) {
 	t.Helper()
-	seat := filepath.Join(directory, "agents", "reviewer", "instances", name, ".aweb-standing-seat")
-	if refused := releasedClientOpens(t, seat); refused != "" {
-		names, _ := os.ReadDir(seat)
-		t.Fatalf("a released client refuses the home of the seat %s, which holds %v: %s", name, names, refused)
-	}
+	releasedClientsOpen(t, releasedClientsHere(t), "the seat "+name, filepath.Join(directory, "agents", "reviewer", "instances", name, ".aweb-standing-seat"))
 }
 
 // TestAReleasedClientOpensTheMachinesHome: the machine's home, as this
@@ -144,24 +170,50 @@ func releasedClientsOpenSeat(t *testing.T, directory, name string) {
 // name it does not know, which this test shows first.
 func TestAReleasedClientOpensTheMachinesHome(t *testing.T) {
 	w := newLoginWorld(t)
-	root := w.machine.Root
+	root, clients := w.machine.Root, releasedClientsHere(t)
 	opened := func(after string) {
 		t.Helper()
-		if refused := releasedClientOpens(t, root); refused != "" {
-			names, _ := os.ReadDir(root)
-			t.Fatalf("%s, a released client refuses the machine's home, which holds %v: %s", after, names, refused)
-		}
-	}
-	// The check can fail: a name no released client knows is refused.
-	unknown := filepath.Join(root, "a-later-clients.json")
-	writeFileMode(t, unknown, "{}\n", 0o600)
-	if refused := releasedClientOpens(t, root); !strings.Contains(refused, "it also holds a-later-clients.json") {
-		t.Fatalf("a home with a name no released client knows was opened: %q", refused)
-	}
-	if err := os.Remove(unknown); err != nil {
-		t.Fatal(err)
+		releasedClientsOpen(t, clients, after, root)
 	}
 	opened("once added")
+
+	// The check can fail, two ways. A name no released client knows at the
+	// home's top level is refused; one under grants, a directory it admits
+	// and opens files of by name only, is not. And a client that does not
+	// run has opened nothing.
+	for name, admitted := range map[string]bool{"a-later-clients.json": false, "grants/a-later-clients.json": true} {
+		unknown := filepath.Join(root, name)
+		made := ""
+		if _, err := os.Stat(filepath.Dir(unknown)); os.IsNotExist(err) {
+			made = filepath.Dir(unknown)
+			if err := os.Mkdir(made, 0o700); err != nil {
+				t.Fatal(err)
+			}
+		}
+		writeFileMode(t, unknown, "{}\n", 0o600)
+		for version, client := range clients {
+			if opened, said := releasedClientOpened(t, client, root); opened != admitted {
+				t.Errorf("with %s in the home, aweb %s opened it: %v, want %v: %s", name, version, opened, admitted, said)
+			}
+		}
+		if err := os.Remove(unknown); err != nil {
+			t.Fatal(err)
+		}
+		if made != "" {
+			if err := os.Remove(made); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	notAClient := filepath.Join(t.TempDir(), "aweb")
+	writeFileMode(t, notAClient, "not a client\n", 0o600)
+	if opened, said := releasedClientOpened(t, notAClient, root); opened {
+		t.Fatalf("a client that cannot run opened the home: %s", said)
+	}
+	if t.Failed() {
+		return
+	}
+	opened("with nothing unknown left in it")
 
 	if _, err := writeActService(root, "https://app.example.org", w.acts.directory, false); err != nil {
 		t.Fatal(err)
