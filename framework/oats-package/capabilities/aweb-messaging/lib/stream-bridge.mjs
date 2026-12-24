@@ -119,7 +119,8 @@ const lookFirst = (conversation) => `Look first whether it arrived${conversation
  *  mail, its conversation when it has one, the message ID to send the reply under, and the file that
  *  holds the text written so far, or "" when there is none. `why`: a stop `cut` the turn, an `error`
  *  ended it, or the bridge was `killed` in it, and then it could not keep what the turn wrote; or Claude
- *  never said that it took the turn (`untaken`, notTaken).
+ *  never said that it took the turn (`untaken`, notTaken); or Claude took another message in the middle of
+ *  it, so that the text can hold words for another reader (`mixed`, echoed).
  *  `two`: the file holds a short reply that was held, and after it the whole answer as far as it came
  *  (shortNotice). `gone`: there was a file, and it is not there any more; then `why` can be `unsent` too.
  *  `replied`: the agent sent a reply by command in that turn ("yes"), and then none is asked for; or such
@@ -127,7 +128,7 @@ const lookFirst = (conversation) => `Look first whether it arrived${conversation
  *  agent looks first whether it arrived. After a kill it always does: a command that the bridge does not
  *  know as one (in the background, in a script) can have sent it. */
 export const cutNotice = ({ mail, conversation, messageId, file, two = false, why = "cut", replied = "", gone = false, unseen = 0 }) => {
-  const turn = `${why === "killed" ? "The bridge was killed in" : why === "error" ? "An error ended" : "A stop or a crash cut"} your turn on the mail ${mail}${conversation ? ` (conversation ${conversation})` : ""}`;
+  const turn = `${why === "mixed" ? "You took another message in the middle of" : why === "killed" ? "The bridge was killed in" : why === "error" ? "An error ended" : "A stop or a crash cut"} your turn on the mail ${mail}${conversation ? ` (conversation ${conversation})` : ""}`;
   const read = `Read the mail again (${CLIENT} mail show --message-id ${mail})`;
   // A seat that cannot choose a message ID (ID_NOT_CHOSEN) sends it without one.
   const send = (body) => `${CLIENT} mail reply ${mail} --body-file ${body}${messageId ? ` --message-id ${messageId} If the client answers that a message ID is chosen only for a plain mail this identity signs, send it without --message-id.` : ""}`;
@@ -137,6 +138,7 @@ export const cutNotice = ({ mail, conversation, messageId, file, two = false, wh
   let words;
   if (replied === "yes") words = `${turn} after you sent a reply to it by command, so it needs no second reply.${file ? ` The text that you wrote in that turn is in ${file}, and was not sent.` : ""} If your work on the mail was not finished, go on with it. Only when the reader needs something that your reply did not say, send that: ${send("<a new file>")}`;
   else if (replied) words = `${turn}. A command of yours that sends a reply to it ran in that turn, and the bridge did not see that it was sent. ${lookFirst(conversation)} When it did not: ${answer}`;
+  else if (why === "mixed") words = `${turn}, so the text of that turn was not sent: it can hold words for another reader.${file ? " Keep in the text only what is for the reader of this mail." : ""} ${answer}`;
   else if (why === "untaken") words = `The bridge gave you a turn on the mail ${mail}${conversation ? ` (conversation ${conversation})` : ""} and did not see that you took it. What you wrote in it can have reached nobody, also when your own context shows it. ${lookFirst(conversation)} When it did not: ${answer}`;
   else if (why === "unsent") words = `The bridge stopped before the client said that your reply to the mail ${mail}${conversation ? ` (conversation ${conversation})` : ""} was sent, and its text is gone. ${lookFirst(conversation)} When it did not: ${answer}`;
   else if (why === "killed") words = `${turn}, and sent no reply to it. What you wrote as text in that turn reached nobody, also when your own context shows it. A command of yours can have sent a reply. ${lookFirst(conversation)} When it did not: ${answer}`;
@@ -933,13 +935,15 @@ export function runBridge({ argv, env, cwd, io, spawnChild = spawn, now = Date.n
     // asked for the reply. Until that reply went, the mail is not marked read, and it stays in the home for
     // the next start. When the echo still comes, the mail's own turn starts there (echoed). What is no mail
     // is left only when Claude ran a turn since: a Claude that runs none yet (a slow start) gets no more.
+    // A chat message then waits for the next start too, and the hook does not say that it comes before.
     const notTaken = (turn) => {
       if (ended || stopping) return;
       say(`Claude did not say that it took what the bridge gave it (${turn.label}): no text of Claude's is taken for an answer to it`);
       if (!turn.target && !turn.passed) return;
       current = null;
-      if (turn.target) enqueue(untakenNotice(turn));
-      else startNext();
+      if (turn.target) return enqueue(untakenNotice(turn));
+      if (turn.record) store.notice(turn.record);
+      startNext();
     };
     const untakenNotice = (turn) => {
       if (turn.record) store.notice(turn.record);
@@ -953,9 +957,11 @@ export function runBridge({ argv, env, cwd, io, spawnChild = spawn, now = Date.n
       for (const id of given.keys()) { given.delete(id); if (id === uuid) break; }
       const notice = [...given.values()].find((next) => next.notice?.of === turn)?.notice;
       if (current?.taken) {
-        // Claude took it in the middle of another message's turn, whose text is that one's: what is for
-        // this one cannot be told apart.
+        // Claude took it in the middle of another message's turn: what is for which one cannot be told apart.
+        // So no more of a mail's turn is shown or sent (finishTurn), and the agent is asked for each reply. A
+        // notice of the turn's own mail is for the same reader.
         say(`Claude took this in the middle of another turn: ${turn.label}`);
+        if (current.target && turn.notice?.of !== current) current.mixed = true;
         if (turn.notice) { if (!turn.notice.late) enqueue(noticeOf(turn.notice)); }
         else if (!turn.target) isRead(turn);
         else if (!notice) enqueue(untakenNotice(turn));
@@ -971,7 +977,7 @@ export function runBridge({ argv, env, cwd, io, spawnChild = spawn, now = Date.n
     // or with the word that it needs no reply.
     const answered = (notice, byCommand) => {
       const turn = notice.of;
-      if (!turn) return;
+      if (!turn || notice.late) return;
       notice.of = null;
       isRead(turn);
       if (!byCommand) showDraft(turn, true, "");
@@ -1225,6 +1231,7 @@ export function runBridge({ argv, env, cwd, io, spawnChild = spawn, now = Date.n
     // keeps a thread's state (turn.thread). Between two agents a quiet line is a full mail, which
     // wakes the receiver for a turn: in a turn on any other mail the line stays a draft.
     const mailThinking = (turn, lines) => {
+      if (turn.mixed) return;
       for (const line of lines.slice(turn.mailed)) {
         if (!turn.thread) { say(`thinking, not mailed (not a thread of the person): ${oneLine(line, 120)}`); continue; }
         say(`thinking: ${oneLine(line, 120)}`);
@@ -1237,6 +1244,7 @@ export function runBridge({ argv, env, cwd, io, spawnChild = spawn, now = Date.n
     const showDraft = (turn, final = false, answer = null) => {
       if (turn.timer) { clearTimer(turn.timer); turn.timer = null; }
       const read = turn.text.read(final);
+      if (turn.mixed && !final) return read;
       if (answer !== null) read.answer = answer;
       mailThinking(turn, read.thinking);
       if (!turn.target.conversationId) return read;
@@ -1256,7 +1264,7 @@ export function runBridge({ argv, env, cwd, io, spawnChild = spawn, now = Date.n
     // A status draft says what happens now and leaves the answer so far as it is: a reader keeps
     // the text that it has. It is sent at once, also after the answer was shown.
     const showStatus = (turn, kind, text) => {
-      if (!turn.target?.conversationId) return;
+      if (!turn.target?.conversationId || turn.mixed) return;
       // The answer so far goes first: a text draft that waits would come after the status, and a
       // reader takes a newer text as the status's end.
       if (turn.timer) showDraft(turn);
@@ -1293,7 +1301,7 @@ export function runBridge({ argv, env, cwd, io, spawnChild = spawn, now = Date.n
     // (wholeReply). While the reply is held it is also in the home as the reply of a cut turn
     // (owe), so a stop or a crash loses nothing. True when the reply is held.
     const holdShort = (turn, result) => {
-      if (!turn.target || turn.short || turn.byCommand || result.is_error || ended || stopping) return false;
+      if (!turn.target || turn.short || turn.byCommand || turn.mixed || result.is_error || ended || stopping) return false;
       const lost = turn.text.cutShort(), read = turn.text.read(true);
       if (!lost || read.noReply) return false;
       if (!owe(turn, { why: "cut", text: read.answer })) return false;
@@ -1363,6 +1371,20 @@ export function runBridge({ argv, env, cwd, io, spawnChild = spawn, now = Date.n
       if (unseen + 1 < UNSEEN_MAX) askLater(noticeOf({ ...turn.notice, unseen: unseen + 1 }), unseen);
     };
 
+    // ---- the end of a mail's turn in which Claude took another message: its text can hold words for another
+    // reader. So it is not sent: it stays in the home, and Claude is asked to send what is for this mail. ----
+    const oweMixed = (turn) => owe(turn, { why: "mixed", two: Boolean(turn.short?.text), text: [turn.short?.text, turn.text.read(true).answer].filter(Boolean).join("\n\n") });
+    /** True when Claude is asked for the reply: it did not send one by command in that turn. */
+    const finishMixed = (turn) => {
+      showDraft(turn, true, "");
+      const mail = turn.target.messageId;
+      say(`the text of the turn on the mail ${mail} is not sent: Claude took another message in the middle of it`);
+      if (turn.byCommand) { settle(turn); return false; }
+      const { record = "", file = "", two = false, replied = "" } = oweMixed(turn) ? turn.owed : turn.owed ?? {};
+      enqueue(noticeOf({ record, mail, conversation: conversationId(turn), messageId: turn.draftId, file, two, why: "mixed", replied }));
+      return true;
+    };
+
     const finishTurn = (result) => {
       const turn = current;
       // What Claude was given and did not take yet is its next turn.
@@ -1376,7 +1398,7 @@ export function runBridge({ argv, env, cwd, io, spawnChild = spawn, now = Date.n
       // The gate reads the thread after the reply was sent, or kept: the reply never waits for it.
       let replied = Promise.resolve(), answered = false;
       if (holdShort(turn, result)) return;
-      const halted = turn.target && result.is_error ? haltedText(turn) : null;
+      const halted = turn.target && !turn.mixed && result.is_error ? haltedText(turn) : null, asked = turn.mixed && finishMixed(turn);
       if (halted !== null) {
         // The drafts end with no text, as those of a turn with no reply: the mail comes later, under their ID.
         showDraft(turn, true, "");
@@ -1386,7 +1408,7 @@ export function runBridge({ argv, env, cwd, io, spawnChild = spawn, now = Date.n
         const { record = "", file = "", two = false, replied = "" } = owe(turn, { why, ...owed }) ? turn.owed : { record: turn.owed?.record, replied: owed.replied };
         say(file ? `the reply to ${messageId} is not whole, and is not sent: it is kept in ${file}` : halted ? `the reply to ${messageId} is not whole, and is not sent` : "the turn wrote no reply");
         askLater(noticeOf({ record, mail: messageId, conversation: conversationId(turn), messageId: turn.draftId, file, two, why, replied }));
-      } else if (turn.target) {
+      } else if (turn.target && !turn.mixed) {
         const read = showDraft(turn, true, turn.short ? wholeReply(turn) : null);
         answered = Boolean(read.answer);
         if (answered) {
@@ -1404,7 +1426,8 @@ export function runBridge({ argv, env, cwd, io, spawnChild = spawn, now = Date.n
       // A turn that ended in an error has no answer: `idle` after it would say that nothing
       // follows, over a mail that has none. (The extra turn on a held reply has one: the held reply.)
       // The gate is known before the next turn starts.
-      if (turn.thread && result.is_error && !(turn.short && answered)) say(`the turn on the thread ${turn.thread} ended in an error: no gate`);
+      if (turn.thread && asked) say(`the turn on the thread ${turn.thread} owes its reply: no gate`);
+      else if (turn.thread && result.is_error && !(turn.short && answered)) say(`the turn on the thread ${turn.thread} ended in an error: no gate`);
       else if (turn.thread) {
         const own = { thread: turn.thread, late: false };
         gates.add(own);
@@ -1698,7 +1721,7 @@ export function runBridge({ argv, env, cwd, io, spawnChild = spawn, now = Date.n
      *  rest is cutNotice's or unsentNotice's. Its text reaches nobody (finishNotice). */
     const noticeOf = (notice) => {
       const { mail, conversation, why, file } = notice, whole = why === "unsent" && file;
-      return { label: whole ? `the reply to ${mail} was not sent: Claude is told; its text reaches nobody` : `${why === "untaken" ? "the turn that Claude did not take" : "the cut turn"} on the mail ${mail}: Claude is told; its text reaches nobody`,
+      return { label: whole ? `the reply to ${mail} was not sent: Claude is told; its text reaches nobody` : `${why === "untaken" ? "the turn that Claude did not take" : why === "mixed" ? "the turn whose text was not sent" : "the cut turn"} on the mail ${mail}: Claude is told; its text reaches nobody`,
         target: null, read: null, cut: true, notice, about: { messageId: mail, conversationId: conversation }, input: whole ? unsentNotice(notice) : cutNotice(notice) };
     };
     /** The name of the reply's file: `<mail id>.<message id>.md`, or `<mail id>.md` with no message ID. */
@@ -1756,6 +1779,11 @@ export function runBridge({ argv, env, cwd, io, spawnChild = spawn, now = Date.n
     const keepCut = (turn) => {
       const mail = turn.target.messageId;
       const read = turn.text.read(true);
+      if (turn.mixed) {
+        if (turn.byCommand) settle(turn);
+        else oweMixed(turn);
+        return say(`the turn on the mail ${mail} was cut after Claude took another message in the middle of it: ${turn.byCommand ? "its reply went by command" : "the next start asks for its reply"}`);
+      }
       // The extra turn on a held reply: the record is there since the reply was held. A turn that was
       // cut never says that its text is whole, so that text goes after the held one, in the same file.
       if (turn.short) {

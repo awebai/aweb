@@ -88,15 +88,12 @@ const (
 // confirmed admission; unknown whenever the record cannot say, as for a
 // request sent with no answer kept.
 func readHostedAcceptOutcome(home standinghome.Home, e seatBindingEffect) (hostedAcceptOutcome, error) {
-	b, a := e.binding, e.arguments
+	b := e.binding
 	out := hostedAcceptOutcome{hostedAcceptStamp: hostedAcceptOutputStamp(e), Status: hostedOutcomeUnknown}
-	if b.Team.Admission != "hosted" || b.Team.AdmissionHome != "" || a["team"] != b.Team.Name || a["namespace"] != b.Team.Namespace || a["api_base"] != b.Team.APIBase {
-		return out, seatBindingMismatch("hosted acceptance must name the bound hosted team and exact service without a local team-key home")
+	if err := hostedAcceptHere(home, e); err != nil {
+		return out, err
 	}
-	bound, err := standinghome.Resolve("", &b.SeatHome)
-	if err != nil || bound.Root != home.Root {
-		return out, seatBindingMismatch("hosted acceptance must run in the original bound seat home")
-	}
+	var err error
 	var kept *hostedAcceptRecord
 	if err := withHomeLock(home, func() error {
 		kept, err = readHostedAcceptRecord(home.Root, b.BindingID)
@@ -203,18 +200,28 @@ func (r *hostedAcceptRecord) boundTo(e seatBindingEffect) error {
 	return nil
 }
 
+// hostedAcceptHere holds unless e is the accept of the bound hosted team, at
+// its exact service, and home is the seat home the binding was made for.
+func hostedAcceptHere(home standinghome.Home, e seatBindingEffect) error {
+	b, a := e.binding, e.arguments
+	if b.Team.Admission != "hosted" || b.Team.AdmissionHome != "" || a["team"] != b.Team.Name || a["namespace"] != b.Team.Namespace || a["api_base"] != b.Team.APIBase {
+		return seatBindingMismatch("hosted acceptance must name the bound hosted team and exact service without a local team-key home")
+	}
+	bound, err := standinghome.Resolve("", &b.SeatHome)
+	if err != nil || bound.Root != home.Root {
+		return seatBindingMismatch("hosted acceptance must run in the original bound seat home")
+	}
+	return nil
+}
+
 // ownerAct, when given, is the file of the owner's act this seat's start runs
 // on (docs/machine-act.md): the invitation is then the one the service gave
 // with that act, which names no seat, and the first accept carries the
 // machine's statement that it is this seat's.
 func executeHostedAccept(ctx context.Context, home standinghome.Home, e seatBindingEffect, ownerAct string, resolver awid.TXTResolver) (any, error) {
 	b, a := e.binding, e.arguments
-	if b.Team.Admission != "hosted" || b.Team.AdmissionHome != "" || a["team"] != b.Team.Name || a["namespace"] != b.Team.Namespace || a["api_base"] != b.Team.APIBase {
-		return nil, seatBindingMismatch("hosted acceptance must name the bound hosted team and exact service without a local team-key home")
-	}
-	bound, err := standinghome.Resolve("", &b.SeatHome)
-	if err != nil || bound.Root != home.Root {
-		return nil, seatBindingMismatch("hosted acceptance must run in the original bound seat home")
+	if err := hostedAcceptHere(home, e); err != nil {
+		return nil, err
 	}
 	issued, err := readIssuedSeat(b, e.seat)
 	if err != nil {
@@ -391,7 +398,7 @@ func executeHostedAccept(ctx context.Context, home standinghome.Home, e seatBind
 		// the whole of what the service did with it: the record says so,
 		// and the seat was not admitted. To a later send it is no proof of
 		// what an earlier one did, and the record stays as it is.
-		if fresh && fields.Code != "evidence_unavailable" && hostedAcceptRefusalCode.MatchString(fields.Code) {
+		if fresh && fields.Code != "evidence_unavailable" && serviceCodePattern.MatchString(fields.Code) {
 			if kept, err = changeHostedAcceptRecord(home, e, issued, kept, func(m *hostedAcceptMeta) error {
 				m.State, m.RefusalCode = "refused", fields.Code
 				return nil
