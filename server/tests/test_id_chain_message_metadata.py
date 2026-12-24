@@ -158,29 +158,22 @@ async def test_another_authors_chain_refuses_before_message_storage(privacy_app,
 async def test_grant_carrier_is_bound_to_subject_not_session(
     privacy_app, subject_is_session
 ):
+    from team_member_http import admit_team_member, mint_grant
     from test_identity_grants import _grant_headers
 
     env = privacy_app
     sender, recipient = env.actors["alice"], env.actors["bob"]
     session = SigningKey.generate()
     session_did = did_from_public_key(bytes(session.verify_key))
-    grant = uuid4()
-    await env.db.execute(
-        """
-        INSERT INTO {{tables.identity_session_grants}}
-        (grant_id, team_id, subject_agent_id, grant_did_key, scopes, issued_at, expires_at)
-        VALUES ($1,$2,$3,$4,ARRAY['mail.send'],now(),now()+interval '10 minutes')
-    """,
-        grant,
-        TEAM,
-        sender.id,
-        session_did,
+    await admit_team_member(env, alias="alice")
+    grant = await mint_grant(
+        env, alias="alice", grant_did_key=session_did, scopes=["mail.send"]
     )
     body = json.dumps(dict(to_did=recipient.did, body="grant subject")).encode()
     headers = _grant_headers(
         signing_key=bytes(session),
         did_key=session_did,
-        grant_id=str(grant),
+        grant_id=grant,
         method="POST",
         path="/v1/messages",
         body=body,

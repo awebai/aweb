@@ -16,6 +16,16 @@ def headers(actor, body=b""):
     }
 
 
+async def mint_grant(env, *, alias, grant_did_key, scopes):
+    """The admitted member mints a session grant through the route."""
+    body = json.dumps({"grant_did_key": grant_did_key, "scopes": scopes}).encode()
+    minted = await env.client.post(
+        "/v1/identity-grants", content=body, headers=headers(env.actors[alias], body)
+    )
+    assert minted.status_code == 200, minted.text
+    return minted.json()["grant_id"]
+
+
 async def admit_team_member(env, *, alias):
     """Register the actual issuer and let native connect record its accepted certificate."""
     actor = env.actors[alias]
