@@ -180,6 +180,7 @@ func TestMailSyncFromAPersonsGrantSeatReadsAsThePerson(t *testing.T) {
 	for _, send := range [][]string{
 		{"mail", "send", "--to", "bob", "--subject", "S", "--body", "B"},
 		{"mail", "reply", a3, "--body", "B"},
+		{"mail", "send", "--conversation-id", encrypted, "--body", "B"},
 		// The seat's client refuses every message, whatever command builds it.
 		{"chat", "send-and-leave", "bob", "From the seat"},
 	} {

@@ -16,6 +16,17 @@ import (
 	"github.com/awebai/aw/aweb/internal/standinghome"
 )
 
+// cannotEncrypt says why this client cannot encrypt a mail, or is empty when
+// it can. A person can: their key is derived when a mail needs it
+// (preparePersonKey), so the client holds none before. For them, and for a
+// seat that only reads for a person, prepareToEncrypt has the answer.
+func (c messaging) cannotEncrypt() string {
+	if c.person != nil || c.seatReadsOnly {
+		return ""
+	}
+	return c.Client.Client.E2EESendUnavailable()
+}
+
 // prepareToEncrypt makes the home's encryption key ready for a new encrypted
 // send and sets it on the client, as aw's ensureE2EEKeyReadyForSend does
 // (cli/go/cmd/aw/mail.go:675-690): prepareEncryptionKey in aw's

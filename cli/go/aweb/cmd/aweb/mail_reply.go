@@ -85,6 +85,9 @@ func newMailReplyCmd() *cobra.Command {
 				return err
 			}
 			defer c.Close()
+			// This command writes after its reads: whether the service takes gzip is
+			// asked beside them, not after them.
+			c.WarmRequestCompression(ctx)
 			c.describeMail("reply source "+messageID, "read source to determine reply subject", text)
 			inbox, err := c.Inbox(ctx, awid.InboxParams{Limit: 1, MessageID: messageID})
 			if err != nil {
@@ -104,17 +107,24 @@ func newMailReplyCmd() *cobra.Command {
 			if err := checkMailStateLine(ctx, c, text, conversationID); err != nil {
 				return err
 			}
+			req := &awid.SendMessageRequest{
+				ConversationID: conversationID,
+				Subject:        replySubject("", source.Subject),
+				Body:           text,
+				Priority:       awid.MessagePriority(priority),
+				// The mail that replaces its live drafts has their message ID.
+				MessageID: draftMessageID,
+			}
 			// A reply takes its encryption from its conversation, as mail send
 			// --conversation-id does: a plaintext mail in a conversation that
-			// holds an encrypted one is answered encrypted.
-			encryption := awid.ConversationEncryptionReading{State: awid.ConversationEncrypted}
-			if !awid.StoredRowEncrypted(source.ContentMode, source.MessageVersion, source.Encrypted) {
-				encryption, err = c.MailConversationEncryption(ctx, conversationID)
-				if err != nil {
-					return fmt.Errorf("reading whether the conversation is end-to-end encrypted: %w; nothing was sent", err)
-				}
+			// holds an encrypted one is answered encrypted. An encrypted source
+			// says it by itself, with no read.
+			var decision awid.ContinuationDecision
+			if awid.StoredRowEncrypted(source.ContentMode, source.MessageVersion, source.Encrypted) {
+				decision, err = mailContinuation(cmd, c, awid.ConversationEncryptionReading{State: awid.ConversationEncrypted}, choice)
+			} else {
+				decision.Encrypt, decision.Inherited, err = continueMailConversation(ctx, cmd, c, req, choice)
 			}
-			decision, err := mailContinuation(ctx, cmd, c, encryption, choice)
 			if err != nil {
 				return err
 			}
@@ -126,16 +136,7 @@ func newMailReplyCmd() *cobra.Command {
 					return err
 				}
 			}
-			req := &awid.SendMessageRequest{
-				ConversationID: conversationID,
-				Subject:        replySubject("", source.Subject),
-				Body:           text,
-				Priority:       awid.MessagePriority(priority),
-				EncryptE2EE:    decision.Encrypt,
-				E2EEInherited:  decision.Inherited,
-				// The mail that replaces its live drafts has their message ID.
-				MessageID: draftMessageID,
-			}
+			req.EncryptE2EE, req.E2EEInherited = decision.Encrypt, decision.Inherited
 			chooseMessageID(req, messageIDChosen)
 			if !decision.Encrypt && c.SignsThreadLines() {
 				req.ThreadLine = readReceipt(text, source.MessageID)
@@ -208,17 +209,8 @@ const encryptedNeedsKeyCode = "encrypted_conversation_needs_key"
 // encrypt, the mail is refused, unless --plaintext asks for server-readable
 // text. Only a conversation whose encryption cannot be told is sent
 // plaintext with a notice.
-//
-// A person can always encrypt: their keys are derived from their signing key
-// (person_keys.go). Their current key is made ready here, before the rule
-// asks whether the sender can encrypt.
-func mailContinuation(ctx context.Context, cmd *cobra.Command, c messaging, conversation awid.ConversationEncryptionReading, choice awid.E2EEChoice) (awid.ContinuationDecision, error) {
-	if c.person != nil && conversation.State == awid.ConversationEncrypted && choice != awid.E2EEPlaintext {
-		if err := c.preparePersonKey(ctx); err != nil {
-			return awid.ContinuationDecision{}, err
-		}
-	}
-	cannotEncrypt := c.Client.Client.E2EESendUnavailable()
+func mailContinuation(cmd *cobra.Command, c messaging, conversation awid.ConversationEncryptionReading, choice awid.E2EEChoice) (awid.ContinuationDecision, error) {
+	cannotEncrypt := c.cannotEncrypt()
 	if conversation.State == awid.ConversationEncrypted && choice == awid.E2EEInherit && cannotEncrypt != "" {
 		return awid.ContinuationDecision{}, refuse(encryptedNeedsKeyCode, "this conversation is end-to-end encrypted, and %s, so this mail cannot be encrypted; nothing was sent. --plaintext sends server-readable text into it on purpose", cannotEncrypt)
 	}
