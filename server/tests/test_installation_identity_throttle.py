@@ -74,6 +74,8 @@ class Storage:
             "agent_type": "agent",
             "human_verified_key": None,
             "inbound_mode": "open",
+            "answers_to_did_aw": None,
+            "answers_to_certificate_id": None,
             "did_aw": self.world.identity,
             "address": "",
         }

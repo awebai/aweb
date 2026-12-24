@@ -4,12 +4,16 @@ package frameworkbundle
 
 import (
 	"errors"
+	"fmt"
 	"io/fs"
 	"os"
 	"path/filepath"
+	"runtime"
 	"sort"
 	"syscall"
 	"unicode/utf8"
+
+	"github.com/awebai/aw/aweb/internal/privategroup"
 )
 
 // unsafeModeBits are refused on every bundle file and directory: setuid,
@@ -208,16 +212,47 @@ func eachControllingDirectory(root string, check func(dir string, stat syscall.S
 
 // checkControllingDirectory applies the ownership rule to one directory.
 func checkControllingDirectory(dir string, stat syscall.Stat_t, euid uint32) error {
+	return checkControllingDirectoryOn(runtime.GOOS, dir, stat, euid)
+}
+
+// checkControllingDirectoryOn is checkControllingDirectory on goos, where a
+// Linux directory's group write is excused when its group is proven to be
+// the operator's alone (excuseOwnGroup).
+func checkControllingDirectoryOn(goos, dir string, stat syscall.Stat_t, euid uint32) error {
 	if stat.Mode&syscall.S_IFMT != syscall.S_IFDIR {
 		return refuse(StepOwnership, "the controlling directory %s is not a directory", dir)
 	}
 	if stat.Uid != euid && stat.Uid != 0 {
 		return refuse(StepOwnership, "the controlling directory %s is owned by uid %d, neither the operator (uid %d) nor root", dir, stat.Uid, euid)
 	}
-	if fileMode(stat).Perm()&0o022 != 0 {
+	mode, why := excuseOwnGroup(goos, stat, euid, uint32(stat.Mode))
+	switch refused := mode & 0o022; {
+	case refused == 0o020 && why != "":
+		return refuse(StepOwnership, "the controlling directory %s is writable by another user (mode %s): %s", dir, fileMode(stat), why)
+	case refused != 0:
 		return refuse(StepOwnership, "the controlling directory %s is writable by another user (mode %s)", dir, fileMode(stat))
 	}
 	return nil
+}
+
+// privateGroupProof proves a group the operator's alone; the tests replace it.
+var privateGroupProof = privategroup.Prove
+
+// excuseOwnGroup clears a directory's group write on Linux when its group is
+// proven to hold no member but the operator (internal/privategroup): such a
+// group adds no writer the rule does not already trust, as macOS's admin
+// group adds only those who can become root. It never excuses others'
+// write, a file's mode or another owner. When the group is not proven, the
+// mode is kept and why is said.
+func excuseOwnGroup(goos string, stat syscall.Stat_t, euid uint32, mode uint32) (uint32, string) {
+	if goos != "linux" || mode&syscall.S_IWGRP == 0 {
+		return mode, ""
+	}
+	proof := privateGroupProof(stat.Gid, euid)
+	if proof.OK {
+		return mode &^ syscall.S_IWGRP, ""
+	}
+	return mode, fmt.Sprintf("its group (gid %d) is not one only you are in: %s", stat.Gid, proof.Reason)
 }
 
 // digestEntries hashes the walked files in path byte order, opening each

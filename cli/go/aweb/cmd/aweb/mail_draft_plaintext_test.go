@@ -14,10 +14,10 @@ import (
 // A live draft is plaintext to the server, so `mail draft` sends one only
 // into a conversation that reads as plaintext: the same reading `mail send`
 // takes for a continuation. An end-to-end encrypted conversation gets none,
-// and so does one whose encryption cannot be read: here a plaintext
-// conversation longer than the widest page the server returns, which reads
-// as unknown. Both refusals come before the draft's request, in the gate's
-// own words, single and with --stdin.
+// before the draft's request, in the gate's own words, single and with
+// --stdin. A plaintext conversation longer than the widest page the server
+// returns reads as plaintext, from the server's `encrypted` field, and takes
+// drafts.
 func TestMailDraftGoesOnlyIntoAConversationThatReadsAsPlaintext(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 6*time.Minute)
 	defer cancel()
@@ -67,18 +67,18 @@ func TestMailDraftGoesOnlyIntoAConversationThatReadsAsPlaintext(t *testing.T) {
 	refused("single draft, encrypted", r, "the conversation is end-to-end encrypted")
 	refused("--stdin, encrypted", run(alice, line(sealed.ConversationID, sealed.MessageID)+line(sealed.ConversationID, sealed.MessageID), "mail", "draft", "--stdin"), "the conversation is end-to-end encrypted")
 
-	// A conversation whose encryption cannot be read takes none: 500 plaintext
-	// mails after the first fill the widest page, so an older row may be encrypted.
+	// A plaintext conversation longer than the widest page takes drafts: the
+	// server's `encrypted` field answers for every mail, not the latest 500.
 	long := started("--subject", "long")
 	for i := 0; i < 500; i++ {
 		if _, err := aliceClient.SendMessage(ctx, &awid.SendMessageRequest{ConversationID: long.ConversationID, Body: "more", Priority: awid.PriorityNormal}); err != nil {
 			t.Fatalf("mail %d of the long conversation: %v", i, err)
 		}
 	}
-	r = run(alice, "", draft(long.ConversationID, long.MessageID)...)
-	if r.exit == 0 {
-		t.Fatalf("a draft into a conversation whose encryption cannot be read was accepted: %s", r.stdout)
+	if r := run(alice, "", draft(long.ConversationID, long.MessageID)...); r.exit != 0 || !strings.Contains(string(r.stdout), `"accepted"`) {
+		t.Fatalf("a draft into a long plaintext conversation: exit %d; stdout=%s stderr=%s", r.exit, r.stdout, r.stderr)
 	}
-	refused("single draft, unknown", r, "could not be read")
-	refused("--stdin, unknown", run(alice, line(long.ConversationID, long.MessageID), "mail", "draft", "--stdin"), "could not be read")
+	if r := run(alice, line(long.ConversationID, long.MessageID), "mail", "draft", "--stdin"); r.exit != 0 || strings.Contains(string(r.stderr), "no draft of message") {
+		t.Fatalf("--stdin drafts into a long plaintext conversation: exit %d; stdout=%s stderr=%s", r.exit, r.stdout, r.stderr)
+	}
 }

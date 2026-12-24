@@ -1,7 +1,11 @@
 """Principal-attestation records: signed bytes, strict parsing and signatures.
 
-The contract is docs/principal-attestation.md and docs/member-person.md. Each
-artifact is signed over ``"<type>/1\\n" || canonical_json(payload)``. The
+The contract is withdrawn and the registry stores none of these records. This
+codec stays for its released callers, aweb-naapp and aweb-naapp-testing 0.7.0
+(the server's locked release), which import it; it is deleted when the server
+locks a naapp release that does not.
+
+Each artifact is signed over ``"<type>/1\\n" || canonical_json(payload)``. The
 three AWID records are signed with the team key; the attestation is signed by
 a custodian issuer key and travels in one request header.
 """

@@ -42,7 +42,7 @@ test('a release holds a verified pair for each platform, and --verify refuses an
 
   const expected = PLATFORMS.flatMap(({ file }) => [
     `aweb-${VERSION}-${file}.tar.gz`, `aweb-release-pair-${file}`, `build-receipt-${file}.json`,
-  ]);
+  ]).concat('install-aweb.sh');
   assert.deepEqual(readdirSync(out).sort(), [...expected, 'checksums.txt', 'release-manifest.json', 'release-statement.txt'].sort());
 
   // checksums.txt is sha256sum's format, sorted by name, one line per other file.
@@ -62,6 +62,11 @@ test('a release holds a verified pair for each platform, and --verify refuses an
     assert.deepEqual(arch(readFileSync(join(out, receipt.installer)).subarray(0, 20)), want, `${receipt.installer} is not for ${target}`);
     assert.equal(receipt.framework.source_revision, revision);
   }
+  // The release carries the commit's own installer, so that
+  // releases/latest/download/install-aweb.sh is the newest release's.
+  const committed = spawnSync('git', ['show', `${revision}:scripts/install-aweb.sh`]).stdout;
+  assert.ok(committed.length > 0);
+  assert.ok(readFileSync(join(out, 'install-aweb.sh')).equals(committed));
 
   const verify = (version = VERSION, commit = revision) => build('--verify', out, '--version', version, '--commit', commit);
   assert.equal(verify().status, 0, verify().stderr);
@@ -88,8 +93,17 @@ test('a release holds a verified pair for each platform, and --verify refuses an
     /release-manifest\.json is not the manifest of these files/);
   refused(() => appendFileSync(join(out, 'release-statement.txt'), 'x'), /release-statement\.txt is not the statement/);
   refused(() => appendFileSync(join(out, 'checksums.txt'), `${'0'.repeat(64)}  aweb-release-pair-linux-amd64\n`), /aweb-release-pair-linux-amd64 is listed twice/);
-  refused(() => appendFileSync(join(out, 'checksums.txt'), 'not a line\n'), /line 10 of checksums\.txt is not "SHA256  NAME"/);
+  refused(() => appendFileSync(join(out, 'checksums.txt'), 'not a line\n'), /line 11 of checksums\.txt is not "SHA256  NAME"/);
   refused(() => copyFileSync(join(out, 'checksums.txt'), join(out, 'checksums.txt.bak')), /checksums\.txt\.bak is not in checksums\.txt/);
+  // An installer other than the commit's is refused even when checksums.txt
+  // and the manifest name it: a release carries only the reviewed installer.
+  refused(() => {
+    const installer = join(out, 'install-aweb.sh');
+    appendFileSync(installer, 'echo other\n');
+    const list = join(out, 'checksums.txt');
+    writeFileSync(list, readFileSync(list, 'utf8').replace(/^[0-9a-f]{64}  install-aweb\.sh$/m, `${sha256(installer)}  install-aweb.sh`));
+  }, /install-aweb\.sh is not scripts\/install-aweb\.sh at /);
+  refused(() => rmSync(join(out, 'install-aweb.sh')), /install-aweb\.sh is missing/);
   // A smaller set whose checksums.txt matches it is still not the release.
   const only = (names) => {
     for (const name of readdirSync(out)) if (name !== 'checksums.txt' && !names.includes(name)) rmSync(join(out, name));

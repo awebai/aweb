@@ -222,7 +222,7 @@ func refuseUnconfirmedTeamKey(domain, name string) error {
 	}
 	if _, err := os.Lstat(path); err == nil {
 		domain, name = NormalizeDomain(domain), strings.ToLower(strings.TrimSpace(name))
-		return fmt.Errorf("team %s/%s: %w: %s holds a key this machine created that the registry has not confirmed\nRun `aw id team create --namespace %s --name %s` (with the --registry the team was created at, if not the default) once the registry answers: it restores the key if the registry pins it and removes it if not.", domain, name, ErrTeamKeyUnconfirmed, path, domain, name)
+		return fmt.Errorf("team %s/%s: %w: %s holds a key this machine created that the registry has not confirmed\nRun `aweb id team create --namespace %s --name %s` (with the --registry the team was created at, if not the default) once the registry answers: it restores the key if the registry pins it and removes it if not.", domain, name, ErrTeamKeyUnconfirmed, path, domain, name)
 	} else if !errors.Is(err, os.ErrNotExist) {
 		return err
 	}
