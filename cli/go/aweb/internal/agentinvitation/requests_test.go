@@ -446,3 +446,46 @@ func TestMemberInvitationIsTheClosedAddressMint(t *testing.T) {
 		}
 	}
 }
+
+// A seat a machine made on its owner's act accepts with the machine's
+// statement beside the token: today's local accept and those two members,
+// and never for a registered subject.
+func TestMachineSeatAcceptIsTheLocalAcceptWithTheMachinesStatement(t *testing.T) {
+	prepared, _ := preparedFixture(t, false)
+	token := tokenFixture(t, 0)
+	plain, err := BuildAccept(prepared, token, "dev-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	r, err := BuildMachineSeatAccept(prepared, token, "dev-1", `{"v":1}`, strings.Repeat("A", 86))
+	if err != nil || r.Operation() != awid.AgentInvitationAccept {
+		t.Fatalf("refused: %v", err)
+	}
+	var got, base map[string]json.RawMessage
+	if json.Unmarshal(r.Body(), &got) != nil || json.Unmarshal(plain.Body(), &base) != nil {
+		t.Fatal("bodies do not parse")
+	}
+	if string(got["machine_statement"]) != `"{\"v\":1}"` || string(got["machine_signature"]) != `"`+strings.Repeat("A", 86)+`"` || string(got["identity_scope"]) != `"local"` {
+		t.Fatalf("the body is %s", r.Body())
+	}
+	delete(got, "machine_statement")
+	delete(got, "machine_signature")
+	if len(got) != len(base) {
+		t.Fatalf("members beyond the local accept's: %s", r.Body())
+	}
+	for key, want := range base {
+		if !bytes.Equal(got[key], want) {
+			t.Fatalf("%s differs from the local accept's", key)
+		}
+	}
+	if _, err := BuildMachineSeatAccept(prepared, token, "dev-1", "", strings.Repeat("A", 86)); err == nil {
+		t.Fatal("built with no statement")
+	}
+	if _, err := BuildMachineSeatAccept(prepared, token, "dev-1", `{"v":1}`, "short"); err == nil {
+		t.Fatal("built with no signature")
+	}
+	registered, _ := preparedFixture(t, true)
+	if _, err := BuildMachineSeatAccept(registered, token, "dev-1", `{"v":1}`, strings.Repeat("A", 86)); err == nil {
+		t.Fatal("built for a registered subject")
+	}
+}

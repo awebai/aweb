@@ -40,7 +40,7 @@ type agentInviteOutput struct {
 
 func newTeamInviteAgentCmd() *cobra.Command {
 	var req agentInviteRequest
-	var human, humanDomain string
+	var human, humanDomain, ownerAct string
 	cmd := &cobra.Command{
 		Use:   "invite-agent",
 		Short: "Mint a hosted team's invitation for one agent you issued",
@@ -53,6 +53,23 @@ func newTeamInviteAgentCmd() *cobra.Command {
 			"`aweb id team accept-invitation`.",
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
+			req.Team = selectedTeam(cmd)
+			if cmd.Flags().Changed("owner-act") {
+				for _, flag := range []string{"human", "human-domain", "request", "response", "name"} {
+					if cmd.Flags().Changed(flag) {
+						return usage("--owner-act does not take --%s: the invitation is the one the service gave with the act", flag)
+					}
+				}
+				acts, err := machineActsOfThisMachine(teamServiceResolver)
+				if err != nil {
+					return err
+				}
+				out, err := acts.handedInvitation(cmd.Context(), ownerAct, req.Team, req.Service, req.Out)
+				if err != nil {
+					return err
+				}
+				return printOutput(cmd, out, formatAgentInvite)
+			}
 			p, err := selectPerson(cmd, human, humanDomain)
 			if err != nil {
 				return err
@@ -60,7 +77,6 @@ func newTeamInviteAgentCmd() *cobra.Command {
 			if err := personAtTerminal(p); err != nil {
 				return err
 			}
-			req.Team = selectedTeam(cmd)
 			out, err := executeAgentInvite(cmd.Context(), p, req, teamServiceResolver)
 			if err != nil {
 				return err
@@ -73,6 +89,7 @@ func newTeamInviteAgentCmd() *cobra.Command {
 	cmd.Flags().StringVar(&req.Response, "response", "", "Its issuer's response file")
 	cmd.Flags().StringVar(&req.Out, "out", "", "The new file the invitation is written to")
 	cmd.Flags().StringVar(&req.Name, "name", "", "Fix the agent's name in the team")
+	cmd.Flags().StringVar(&ownerAct, "owner-act", "", "In place of minting: write the invitation the service gave with the act this machine handed to the start")
 	addPersonFlags(cmd, &human, &humanDomain, "Invite")
 	return cmd
 }
