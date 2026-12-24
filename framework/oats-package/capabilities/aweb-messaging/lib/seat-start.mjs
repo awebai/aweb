@@ -468,7 +468,9 @@ export function startSeat({ env, run, publish, now = () => performance.now(), sl
     let admitted;
     if (hosted) {
       // The service mints the seat's invitation, for the key create answered, to the person as a
-      // member of the team. The client alone writes and reads it: it is a bearer token.
+      // member of the team, under the instance's name: a service that signs for a person whose key
+      // it holds signs only an invitation that names the agent. The client alone writes and reads
+      // it: it is a bearer token.
       const invitation = s.hosted_invitation_file;
       const late = outOfTime("before its invitation", NATIVE_TIMEOUT_MS + ACCEPT_TIMEOUT_MS, ISSUED_PARTIAL);
       if (late) return late;
@@ -477,7 +479,7 @@ export function startSeat({ env, run, publish, now = () => performance.now(), sl
       const act = s.owner_act_file;
       const minted = act !== undefined
         ? native("the invitation", ["team", "invite-agent", "--service", binding.team.api_base, "--team", binding.team.id, "--out", invitation, "--owner-act", act, "--json"])
-        : native("the invitation", ["team", "invite-agent", "--service", binding.team.api_base, "--team", binding.team.id, "--request", q, "--response", approved.result.path, "--out", invitation, "--human", binding.person, "--human-domain", binding.issuer.domain, "--json"]);
+        : native("the invitation", ["team", "invite-agent", "--service", binding.team.api_base, "--team", binding.team.id, "--request", q, "--response", approved.result.path, "--out", invitation, "--name", alias, "--human", binding.person, "--human-domain", binding.issuer.domain, "--json"]);
       if (!minted.ok) return refuse(minted.code, `${minted.message}: admit was not started. ${ISSUED_PARTIAL}`);
       // admit, as the seat's accept of that invitation from its own home, to the bound team at the
       // bound service, under the instance's name. A pending accept runs again with the same intent.

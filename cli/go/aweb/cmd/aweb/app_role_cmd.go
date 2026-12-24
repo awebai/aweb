@@ -6,9 +6,9 @@ package main
 // manifest declares, or replaces a holder's passkey, with an
 // aweb.owner-act/1 act signed by the team's controller key and delivered to
 // the app's human origin. What the standing home changes:
-//   - the app's pinned manifest is the selected home's, and the team and the
-//     installation are read with that home's one locked reading
-//     (signedTeamClient);
+//   - the team is read with the selected home's one locked reading
+//     (signedTeamClient), and the app is that team's installation, with the
+//     manifest it pins (installedTeamApp);
 //   - the team's controller key and its registry are loadOwnerTeamKey's, as
 //     for `hooks activate`: the home's team-keys/ or --founder-home, checked
 //     against the namespace's _awid record, and a hosted team is refused;
@@ -96,14 +96,6 @@ func runHumanRoleAct(cmd *cobra.Command, act, appName string, flags humanRoleAct
 	if err != nil {
 		return err
 	}
-	app, err := installedHolderApp(home, appName, reservedRootCommandNames(cmd.Root()))
-	if err != nil {
-		return err
-	}
-	role, err := app.role(flags.role)
-	if err != nil {
-		return err
-	}
 	principal := strings.TrimSpace(flags.principal)
 	if principal == "" {
 		return usage("--principal is required")
@@ -115,30 +107,34 @@ func runHumanRoleAct(cmd *cobra.Command, act, appName string, flags humanRoleAct
 	teamID := signed.Membership.TeamID
 	ctx, cancel := context.WithTimeout(commandContext(cmd), awid.APITimeout())
 	defer cancel()
+	app, err := installedHolderApp(ctx, client, teamID, appName, reservedRootCommandNames(cmd.Root()))
+	if err != nil {
+		return err
+	}
+	role, err := app.role(flags.role)
+	if err != nil {
+		return err
+	}
 	owner, release, err := loadOwnerTeamKey(ctx, home, teamID, flags.founderHome, strings.Join(strings.Fields(cmd.CommandPath())[1:], " "))
 	if err != nil {
 		return err
 	}
 	defer release()
-	installationID, err := app.installation(ctx, client, teamID)
-	if err != nil {
-		return err
-	}
 	request := humanRoleActRequest{
 		Act: act, AppID: app.AppID, Origin: app.HumanOrigin, Role: role,
-		InstallationID: installationID, Principal: principal, NoticeContact: strings.TrimSpace(flags.noticeContact),
+		InstallationID: app.InstallationID, Principal: principal, NoticeContact: strings.TrimSpace(flags.noticeContact),
 	}
 	var holder *holderFacts
 	if request.bindsCredential() {
 		path := strings.TrimSpace(flags.credential)
 		if path == "" {
-			return withErrorCode("credential_required", fmt.Errorf("--credential is required: the holder's export. The holder writes it with `aweb app credential register %s --role %s --app-home %s --out FILE`", appName, role.Name, home.Root))
+			return withErrorCode("credential_required", fmt.Errorf("--credential is required: the holder's export. The holder writes it with `aweb app credential register %s --role %s --out FILE`", appName, role.Name))
 		}
 		export, err := readHolderExport(path)
 		if err != nil {
 			return err
 		}
-		if err := export.bindsTo(holderBinding{app.AppID, app.HumanOrigin, installationID, teamID, role.Name, principal}); err != nil {
+		if err := export.bindsTo(holderBinding{app.AppID, app.HumanOrigin, app.InstallationID, teamID, role.Name, principal}); err != nil {
 			return err
 		}
 		if holder, err = verifyHolderEvidence(ctx, export, teamID, owner, teamServiceResolver); err != nil {

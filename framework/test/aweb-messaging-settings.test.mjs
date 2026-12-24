@@ -28,8 +28,8 @@ const hostOrigins = (settings) => Object.fromEntries(Object.keys(settings).map((
 const { team_admission_home: _owner, ...hosted0 } = complete;
 const hosted = { ...hosted0, hosted_invitation_file: "/srv/machine/invitation" };
 
-test("the host settings are exactly the binding's machine facts, with any one admission route", () => {
-  assert.deepEqual([...HOST_SETTINGS].sort(), [...Object.keys(complete), "hosted_invitation_file", "team_admission_handoff", "team_founder_home", "team_key_holder"].sort());
+test("the host settings are exactly the binding's machine facts, with any one admission route and the owner's act", () => {
+  assert.deepEqual([...HOST_SETTINGS].sort(), [...Object.keys(complete), "hosted_invitation_file", "team_admission_handoff", "team_founder_home", "team_key_holder", "owner_act_file"].sort());
 });
 
 test("a team whose key is held elsewhere admits by its hand-off directory, as the one route", () => {

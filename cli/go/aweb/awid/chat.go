@@ -870,7 +870,7 @@ func (c *Client) ChatHistory(ctx context.Context, p ChatHistoryParams) (*ChatHis
 	if err := c.Get(ctx, path, &out); err != nil {
 		return nil, err
 	}
-	ctx = WithSenderRosterRead(ctx)
+	ctx = withAddressReads(WithSenderRosterRead(ctx))
 	for i := range out.Messages {
 		m := &out.Messages[i]
 		if err := c.verifyReceivedChatMessage(ctx, m, p.SessionID, m.FromAgent, p.KeepUndecryptable); err != nil {
@@ -947,6 +947,7 @@ func (r *receivedMessage) applyToChat(m *ChatMessage) {
 	m.VerificationStatus = r.status
 	m.IsContact = r.isContact
 	m.DecryptError = r.decryptError
+	m.Encrypted, m.Signature, m.SignedPayload = r.encrypted, r.signature, r.signedPayload
 }
 
 type ChatMarkReadRequest struct {

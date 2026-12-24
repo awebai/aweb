@@ -26,21 +26,24 @@ from awid.atomic_claim import (
     atomic_address_claim_namespace_canonical,
     normalize_atomic_address_claim_fields,
 )
-from awid.did import public_key_from_did, stable_id_from_public_key, validate_stable_id
+from awid.did import validate_stable_id
 from awid.dns_verify import DomainVerifier
 from awid.dns_auth import validate_did_key as _validate_dns_did_key
 from awid.controller_request import ControllerAuthRoute, verify_controller_json_request
 from awid.dns_auth import enforce_timestamp_skew
-from awid.log import (
-    identity_state_hash as awid_identity_state_hash,
-    log_entry_payload as awid_log_entry_payload,
-    sha256_hex as awid_sha256_hex,
+from awid.identity_log_verify import (
+    IdentityLogEntryError,
+    LogEntrySignatureError,
+    VerifiedIdentityLog,
+    verify_log_entry,
 )
+from awid.log import sha256_hex as awid_sha256_hex
 from awid.pagination import encode_cursor, validate_pagination_params
 from awid.ratelimit import count_signer, rate_limit_dep
 from awid.registry_types import ADDRESS_NOT_FOUND
 from awid.signing import verify_did_key_signature
 from awid_service.deps import get_db, get_domain_verifier
+from awid_service.did_log import append_entry
 from awid_service.routes.dns_namespace_reverify import reverify_namespace_row
 
 _ADDRESS_ALREADY_BOUND_DETAIL = "address already bound to a different did_aw"
@@ -532,15 +535,9 @@ def _validated_did_log_proof(
     proof: AtomicClaimDidLogProof | None,
     *,
     fields: AtomicAddressClaimFields,
-) -> tuple[bytes, str, str] | None:
+) -> VerifiedIdentityLog | None:
     if proof is None:
         return None
-    try:
-        validate_stable_id(proof.did_aw)
-        _validate_did_key(proof.new_did_key)
-        _validate_did_key(proof.authorized_by)
-    except ValueError as exc:
-        raise _claim_error(422, _CLAIM_DID_LOG_PROOF_INVALID, str(exc)) from exc
     if proof.did_aw != fields.did_aw:
         raise _claim_error(
             422, _CLAIM_DID_LOG_PROOF_INVALID, "did_log_proof did_aw mismatch"
@@ -549,103 +546,27 @@ def _validated_did_log_proof(
         raise _claim_error(
             422, _CLAIM_DID_LOG_PROOF_INVALID, "did_log_proof new_did_key mismatch"
         )
-
+    try:
+        verified = verify_log_entry(did_aw=proof.did_aw, entry=proof.model_dump())
+    except LogEntrySignatureError as exc:
+        raise _claim_error(
+            401, _CLAIM_DID_LOG_PROOF_INVALID, "did_log_proof signature invalid"
+        ) from exc
+    except IdentityLogEntryError as exc:
+        raise _claim_error(422, _CLAIM_DID_LOG_PROOF_INVALID, str(exc)) from exc
+    # A rotation log head is historical registry evidence, so its timestamp
+    # need not be fresh. The outer atomic claim signatures still carry and
+    # enforce a fresh request timestamp.
     if proof.seq == 1:
-        if proof.operation != "register_did":
-            raise _claim_error(
-                422, _CLAIM_DID_LOG_PROOF_INVALID, "seq=1 proof must register_did"
-            )
-        if proof.previous_did_key is not None or proof.prev_entry_hash is not None:
-            raise _claim_error(
-                422,
-                _CLAIM_DID_LOG_PROOF_INVALID,
-                "register_did proof must not carry previous key state",
-            )
-        if proof.authorized_by != fields.current_did_key:
-            raise _claim_error(
-                422,
-                _CLAIM_DID_LOG_PROOF_INVALID,
-                "register_did proof must be authorized by current did:key",
-            )
         try:
             enforce_timestamp_skew(proof.timestamp)
-            derived = stable_id_from_public_key(public_key_from_did(proof.new_did_key))
         except HTTPException as exc:
             raise _claim_error(
                 401,
                 _CLAIM_TIMESTAMP_STALE,
                 "did_log_proof timestamp outside allowed skew window",
             ) from exc
-        except Exception as exc:
-            raise _claim_error(422, _CLAIM_DID_LOG_PROOF_INVALID, str(exc)) from exc
-        if derived != proof.did_aw:
-            raise _claim_error(
-                422,
-                _CLAIM_DID_LOG_PROOF_INVALID,
-                "did_log_proof did_aw does not match key derivation",
-            )
-        proof_signer = proof.new_did_key
-    else:
-        if proof.operation != "rotate_key":
-            raise _claim_error(
-                422, _CLAIM_DID_LOG_PROOF_INVALID, "seq>1 proof must rotate_key"
-            )
-        if proof.previous_did_key is None or proof.prev_entry_hash is None:
-            raise _claim_error(
-                422,
-                _CLAIM_DID_LOG_PROOF_INVALID,
-                "rotate_key proof requires previous key state",
-            )
-        try:
-            _validate_did_key(proof.previous_did_key)
-            if len(proof.prev_entry_hash) != 64:
-                raise ValueError(
-                    "rotate_key proof prev_entry_hash must be 64 hex characters"
-                )
-            int(proof.prev_entry_hash, 16)
-        except ValueError as exc:
-            raise _claim_error(422, _CLAIM_DID_LOG_PROOF_INVALID, str(exc)) from exc
-        if proof.authorized_by != proof.previous_did_key:
-            raise _claim_error(
-                422,
-                _CLAIM_DID_LOG_PROOF_INVALID,
-                "rotate_key proof must be authorized by previous did:key",
-            )
-        # A rotation log head is historical registry evidence, so its timestamp
-        # need not be fresh. The outer atomic claim signatures still carry and
-        # enforce a fresh request timestamp.
-        proof_signer = proof.previous_did_key
-
-    state_hash = awid_identity_state_hash(
-        did_aw=proof.did_aw,
-        current_did_key=proof.new_did_key,
-    )
-    if proof.state_hash != state_hash:
-        raise _claim_error(
-            422, _CLAIM_DID_LOG_PROOF_INVALID, "did_log_proof state_hash mismatch"
-        )
-    payload = awid_log_entry_payload(
-        did_aw=proof.did_aw,
-        seq=proof.seq,
-        operation=proof.operation,
-        previous_did_key=proof.previous_did_key,
-        new_did_key=proof.new_did_key,
-        prev_entry_hash=proof.prev_entry_hash,
-        state_hash=state_hash,
-        authorized_by=proof.authorized_by,
-        timestamp=proof.timestamp,
-    )
-    try:
-        verify_did_key_signature(
-            did_key=proof_signer,
-            payload=payload,
-            signature_b64=proof.signature,
-        )
-    except Exception as exc:
-        raise _claim_error(
-            401, _CLAIM_DID_LOG_PROOF_INVALID, "did_log_proof signature invalid"
-        ) from exc
-    return payload, awid_sha256_hex(payload), state_hash
+    return verified
 
 
 # ---------------------------------------------------------------------------
@@ -990,14 +911,6 @@ async def claim_identity_address(
 
         now = datetime.now(timezone.utc)
         if did_row is None:
-            proof_payload, proof_entry_hash, proof_state_hash = did_log_proof
-            # Keep the stored DID log compatible with the stock verifier. This
-            # should be impossible after _validated_did_log_proof, but check
-            # before any insert so a future refactor cannot create partial rows.
-            if awid_sha256_hex(proof_payload) != proof_entry_hash:
-                raise _claim_error(
-                    500, _CLAIM_DID_LOG_PROOF_INVALID, "did_log_proof hash mismatch"
-                )
             await tx.execute(
                 """
                 INSERT INTO {{tables.did_aw_mappings}}
@@ -1009,26 +922,12 @@ async def claim_identity_address(
                 now,
                 now,
             )
-            await tx.execute(
-                """
-                INSERT INTO {{tables.did_aw_log}}
-                    (did_aw, seq, operation, previous_did_key, new_did_key,
-                     prev_entry_hash, entry_hash, state_hash, authorized_by, signature,
-                     timestamp, created_at)
-                VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)
-                """,
-                fields.did_aw,
-                1,
-                "register_did",
-                None,
-                fields.current_did_key,
-                None,
-                proof_entry_hash,
-                proof_state_hash,
-                fields.current_did_key,
-                body.did_log_proof.signature,
-                body.did_log_proof.timestamp,
-                now,
+            await append_entry(
+                tx,
+                did_aw=fields.did_aw,
+                entry=body.did_log_proof.model_dump(),
+                verified=did_log_proof,
+                created_at=now,
             )
             did_status = "created"
 

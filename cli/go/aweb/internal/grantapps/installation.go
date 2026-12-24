@@ -17,12 +17,15 @@ import (
 // Installation is a team's installation of an app as the service reports it
 // (aw: cli/go/cmd/aw/app_events.go:86-93).
 type Installation struct {
-	InstallationID string   `json:"installation_id"`
-	Generation     int64    `json:"generation"`
-	State          string   `json:"state"`
-	Digest         string   `json:"digest"`
-	OriginVerified bool     `json:"origin_verified"`
-	GrantedScopes  []string `json:"granted_scopes"`
+	InstallationID string `json:"installation_id"`
+	Generation     int64  `json:"generation"`
+	State          string `json:"state"`
+	Origin         string `json:"origin"`
+	Digest         string `json:"digest"`
+	// ManifestVersion is the version of the manifest variant Digest names.
+	ManifestVersion int      `json:"manifest_version"`
+	OriginVerified  bool     `json:"origin_verified"`
+	GrantedScopes   []string `json:"granted_scopes"`
 }
 
 // Unavailable is an installation the service could not report now (aw:

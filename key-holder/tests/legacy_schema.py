@@ -11,5 +11,11 @@ def remove_attestation_inventory(db):
 
 
 def remove_issuance_invitations(db):
-    """Remove the version-seven objects."""
+    """Remove the version-seven and later objects."""
+    remove_founding(db)
     db.execute("DROP TABLE issuance_invitations")
+
+
+def remove_founding(db):
+    """Remove the version-nine object."""
+    db.execute("DROP TABLE founding")

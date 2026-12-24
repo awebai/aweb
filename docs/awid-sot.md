@@ -743,6 +743,11 @@ Rules:
   "to" (`new_did_key`). `register_did` is the case where "from" is
   null; future ops (custody transfer, revoke, reinstate) slot into
   the same shape without adding parsers.
+- The registry stores only entries a log verifier accepts, by the one check
+  both use (`awid.identity_log_verify.verify_log_entry`). `timestamp` is RFC
+  3339 with second precision and `Z` or a numeric offset, the signature is
+  unpadded standard base64, hashes are lowercase hex, and no field carries
+  surrounding whitespace. Anything else is refused with 422 before a write.
 
 ### `register_did`
 

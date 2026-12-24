@@ -227,7 +227,7 @@ func executeHostedAccept(ctx context.Context, home standinghome.Home, e seatBind
 	if err != nil {
 		return nil, err
 	}
-	kept, err := readHostedAcceptRecord(home.Root, b.BindingID)
+	kept, err := settledHostedAcceptRecord(home, b.BindingID)
 	if err != nil {
 		return nil, err
 	}
@@ -313,8 +313,17 @@ func executeHostedAccept(ctx context.Context, home standinghome.Home, e seatBind
 		if err != nil {
 			return nil, seatBindingInputRefusal("the hosted invitation requires a supported final local alias and prepared subject")
 		}
+		private := hostedAcceptPrivate{Request: body.Body()}
+		if stated != nil {
+			private.Stated = private.Request
+			if private.Request, err = withoutStatement(private.Stated); err != nil {
+				return nil, seatBindingUnavailable("the original hosted admission cannot be encoded")
+			}
+		}
 		q, s := prepared.PreparationHashes()
-		candidate := newHostedAcceptRecord(hostedAcceptMeta{Version: 1, BindingID: b.BindingID, AttemptKey: e.attemptKey, IntentSHA256: e.intent, TeamID: b.Team.ID, TeamDIDKey: team.TeamDIDKey, RegistryURL: b.Team.RegistryURL, APIBase: b.Team.APIBase, MemberDIDKey: e.seat.DIDKey, Alias: a["name"].(string), CreatorID: b.Issuer.ID, SubjectDomain: b.Issuer.Domain, InvitationFile: a["invitation_file"].(string), InviteID: inspection.InviteID, State: "prepared"}, hostedAcceptPrivate{Request: body.Body(), RequestSHA256: hostedAcceptDigest(body.Body()), TokenSHA256: hostedAcceptDigest([]byte(token.Encoded())), PreparationRequestSHA256: hex.EncodeToString(q[:]), PreparationResponseSHA256: hex.EncodeToString(s[:])})
+		private.RequestSHA256, private.TokenSHA256 = hostedAcceptDigest(private.Request), hostedAcceptDigest([]byte(token.Encoded()))
+		private.PreparationRequestSHA256, private.PreparationResponseSHA256 = hex.EncodeToString(q[:]), hex.EncodeToString(s[:])
+		candidate := newHostedAcceptRecord(hostedAcceptMeta{Version: 1, BindingID: b.BindingID, AttemptKey: e.attemptKey, IntentSHA256: e.intent, TeamID: b.Team.ID, TeamDIDKey: team.TeamDIDKey, RegistryURL: b.Team.RegistryURL, APIBase: b.Team.APIBase, MemberDIDKey: e.seat.DIDKey, Alias: a["name"].(string), CreatorID: b.Issuer.ID, SubjectDomain: b.Issuer.Domain, InvitationFile: a["invitation_file"].(string), InviteID: inspection.InviteID, State: "prepared"}, private)
 		err = withHomeLock(home, func() error {
 			if err := sameHostedAcceptHome(b, e.seat, issued); err != nil {
 				return err
@@ -327,7 +336,7 @@ func executeHostedAccept(ctx context.Context, home standinghome.Home, e seatBind
 				if err := original.boundTo(e); err != nil {
 					return err
 				}
-				if !bytes.Equal(original.private().Request, candidate.private().Request) {
+				if !bytes.Equal(original.private().body(), candidate.private().body()) {
 					return seatBindingMismatch("another request was retained while hosted acceptance was checked")
 				}
 				kept = original
@@ -384,7 +393,7 @@ func executeHostedAccept(ctx context.Context, home standinghome.Home, e seatBind
 	if kept.meta.State == "refused" {
 		return nil, notAdmitted(kept.refusal(), seatBindingMismatch("the original hosted admission was refused; keep its used invitation and ask the team owner"))
 	}
-	response, err := client.PostAgentInvitation(ctx, awid.AgentInvitationAccept, kept.private().Request)
+	response, err := client.PostAgentInvitation(ctx, awid.AgentInvitationAccept, kept.private().body())
 	if err != nil {
 		return hostedAcceptPendingAnswer(e, kept, "transport_uncertain", nil), nil
 	}

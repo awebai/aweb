@@ -51,7 +51,10 @@ async def native_holder_registry_pool(monkeypatch):
 
 @pytest_asyncio.fixture
 async def native_holder(tmp_path, native_holder_registry_pool):
-    store = KeyStore.create(tmp_path / "private", organisation="holder.example.test")
+    # Each world has its own domain: the registry limits writes by namespace,
+    # and the tests share one Redis.
+    domain = f"holder-{uuid4().hex[:12]}.example.test"
+    store = KeyStore.create(tmp_path / "private", organisation=domain)
     root = store.descriptor()
 
     class Authority(asyncio.DatagramProtocol):
@@ -62,10 +65,10 @@ async def native_holder(tmp_path, native_holder_registry_pool):
             query = dns.message.from_wire(data)
             answer = dns.message.make_response(query)
             answer.flags |= dns.flags.AA
-            if str(query.question[0].name) == "_awid.holder.example.test.":
+            if str(query.question[0].name) == f"_awid.{domain}.":
                 answer.answer.append(
                     dns.rrset.from_text(
-                        "_awid.holder.example.test.",
+                        f"_awid.{domain}.",
                         0,
                         "IN",
                         "TXT",
