@@ -3,12 +3,12 @@
 import json
 from types import SimpleNamespace
 
+from request_signing import team_auth
 import pytest
 
 from chat_pair_support import route_pair as route_pair
 from test_attachments_http import managed_fixture
 from test_dashboard_privacy import _request
-from test_messages_http import _signed_team_headers
 from test_federated_chat_create_retry import connect_pair_actor
 
 __all__ = ["route_pair"]
@@ -53,16 +53,10 @@ async def test_exact_attachment_retry_obeys_public_contacts_only_policy(
     changed = await node.client.patch(
         "/v1/agents/me/inbound-mode",
         content=raw,
-        headers={
-            **_signed_team_headers(
-                recipient.sk,
-                recipient.did,
-                node.team_id,
-                recipient.encoded_certificate,
-                raw,
-            ),
-            "Content-Type": "application/json",
-        },
+        auth=team_auth(
+            recipient.sk, recipient.did, node.team_id, recipient.encoded_certificate
+        ),
+        headers={"Content-Type": "application/json"},
     )
     assert changed.status_code == 200, changed.text
     refused = await _request(env, "alice", "POST", path, wire)

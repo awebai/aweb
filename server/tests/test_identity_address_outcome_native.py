@@ -13,6 +13,7 @@ from urllib.parse import urlsplit
 from uuid import UUID, uuid4
 
 import httpx
+from request_signing import identity_auth, signed_request_headers
 import pytest
 import pytest_asyncio
 from starlette.requests import Request
@@ -28,7 +29,6 @@ from messaging_actor_support import (
     register_messaging_team,
 )
 from tests.test_dashboard_privacy import TEAM, privacy_stack
-from tests.test_messages_http import _signed_identity_headers
 
 
 @pytest_asyncio.fixture
@@ -40,7 +40,13 @@ async def address_world(shared_test_pool, monkeypatch):
 def identity_request(env, actor):
     """A genuine signed identity request admitted by the production verifier."""
     origin = urlsplit(str(env.client.base_url))
-    headers = _signed_identity_headers(actor.sk, actor.did, actor.stable_id)
+    headers = signed_request_headers(
+        actor.sk,
+        actor.did,
+        audience=env.app.state.public_origin,
+        path="/v1/messages/inbox",
+        did_aw=actor.stable_id,
+    )
     return Request(
         {
             "type": "http",
@@ -153,9 +159,13 @@ async def projection(env, actor):
 
 async def send(env, actor, body):
     raw = json.dumps(body).encode()
-    headers = _signed_identity_headers(actor.sk, actor.did, actor.stable_id, raw)
-    headers["Content-Type"] = "application/json"
-    return await env.client.post("/v1/messages", content=raw, headers=headers)
+    auth = identity_auth(actor.sk, actor.did, actor.stable_id)
+    return await env.client.post(
+        "/v1/messages",
+        content=raw,
+        auth=auth,
+        headers={"Content-Type": "application/json"},
+    )
 
 
 @pytest.mark.asyncio

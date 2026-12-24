@@ -19,7 +19,7 @@ from aweb.lifecycle import (
 from chat_pair_support import route_pair as route_pair
 from messaging_actor_support import (
     admit_messaging_actor,
-    messaging_actor_headers,
+    messaging_actor_auth,
     register_messaging_team,
 )
 from test_messages_http import _federated_mail_payload, _registered_routing_pair
@@ -259,15 +259,19 @@ async def test_federated_thread_state_notice_retains_passive_delivery_without_re
     await publisher.close()
     assert int(await redis.get(wake_key) or 0) == initial_mark
 
-    headers = messaging_actor_headers(bob)
+    auth = messaging_actor_auth(bob)
     unread = await target.client.get(
-        "/v1/messages/inbox?unread_only=true", headers=headers
+        "/v1/messages/inbox?unread_only=true",
+        auth=auth,
+        headers={"Content-Type": "application/json"},
     )
     assert unread.status_code == 200, unread.text
     assert [row["message_id"] for row in unread.json()["messages"]] == [
         first.json()["message_id"]
     ]
-    received = await target.client.get(f"/v1/messages/{mid}", headers=headers)
+    received = await target.client.get(
+        f"/v1/messages/{mid}", auth=auth, headers={"Content-Type": "application/json"}
+    )
     assert received.status_code == 200, received.text
     assert received.json()["signed_payload"] == envelope["signed_payload"]
     assert received.json()["conversation_id"] == cid

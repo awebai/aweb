@@ -27,7 +27,7 @@ from aweb.messaging.chat_storage import store_chat
 from aweb.messaging.waiting import record_session_wait_horizon
 from messaging_actor_support import (
     admit_messaging_actor,
-    messaging_actor_headers,
+    messaging_actor_auth,
     register_messaging_team,
 )
 from test_dashboard_privacy import TEAM, privacy_stack
@@ -142,7 +142,7 @@ async def _world(env, *, prefix, sessions, length, unread):
 
 
 async def _get(env, actor, path):
-    response = await env.client.get(path, headers=messaging_actor_headers(actor))
+    response = await env.client.get(path, auth=messaging_actor_auth(actor))
     assert response.status_code == 200, response.text
     return response.json()
 
