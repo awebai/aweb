@@ -34,6 +34,14 @@ func proving(t *testing.T, private uint32, reason string) *[]uint32 {
 	return &asked
 }
 
+// sharedGroup makes every group a shared one for one test. The group these
+// tests run under is proven private on some machines and not on others.
+func sharedGroup(t *testing.T) {
+	t.Helper()
+	const none = ^uint32(0)
+	proving(t, none, "a test's group is shared")
+}
+
 func directory(t *testing.T, uid, gid, perm uint32) syscall.Stat_t {
 	t.Helper()
 	var stat syscall.Stat_t

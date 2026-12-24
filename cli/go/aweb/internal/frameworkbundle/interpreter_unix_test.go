@@ -299,6 +299,7 @@ func TestCheckNodeAdmitsAReplacementAtTheSamePath(t *testing.T) {
 }
 
 func TestCheckNodeRefusesUnsafeOwnershipOrPermissions(t *testing.T) {
+	sharedGroup(t)
 	t.Run("group-writable interpreter", func(t *testing.T) {
 		node := fakeNode(t, canonicalTempDir(t), "v22.13.0")
 		chmod(t, node, 0o775)
