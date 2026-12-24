@@ -780,16 +780,26 @@ for each thread that has such a row, and for the person's count one read of the 
 index for the thread's pair; a row that the newest 100 do not hold is read exactly (at most
 4), and else the thread is read whole, once. A row whose check cannot be read stays counted.
 
-Plain `aweb mail threads` (without `--state`) reads a thread whole only when it has unread
-mail or its last mail looks like a parent line, and takes that thread's lines out of its
-unread count and last line; a thread with no unread mail whose last mail is another line keeps
-that line as its preview. When the list says `quiet_lines_excluded`, the service has already
-left the typed lines out of unread (see "Thread lines"), so the client takes out only the lines
-it reads from a body, and a typed line that the service counted stays counted. `mail threads
---state` reads every thread whole. `aweb mail threads --rows-only` reads no thread: it gives the
-service's rows as they are, whose unread counts and last lines include an agent's lines sent
-without the typed field; its JSON says `"rows_only": true`, its text ends with a line that says
-so, and it is refused with `--state`.
+Plain `aweb mail threads` (without `--state`) takes the lines of a thread that has unread
+mail, or whose last mail looks like a parent line, out of its unread count and last line; a
+thread with no unread mail whose last mail is another line keeps that line as its preview.
+When the list says `quiet_lines_excluded`, the service has already left the typed lines out
+of unread (see "Thread lines"), so the client takes out only the lines it reads from a body,
+and a typed line that the service counted stays counted.
+
+It reads such a thread whole, each mail with its identity checked, but not a thread that
+shows no line. To know those, it walks the unread inbox once, as the service stores it
+(pages of 200, at most 10, and no more pages than threads): when the walk meets all the
+unread mails that the row counts, none of them encrypted or starting with a line's key, and
+the row's last line starts with none either, the thread keeps the service's row. A row read
+with no identity check never makes a mail a line: it can only send the thread to its whole
+read. So a list of plain threads whose unread mails are messages costs a few pages of the
+inbox, and a list of encrypted threads costs a read of each one with unread mail.
+
+`mail threads --state` reads every thread whole. `aweb mail threads --rows-only` reads no
+thread: it gives the service's rows as they are, whose unread counts and last lines include
+an agent's lines sent without the typed field; its JSON says `"rows_only": true`, its text
+ends with a line that says so, and it is refused with `--state`.
 
 ### The state of a thread
 
