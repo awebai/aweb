@@ -5,16 +5,13 @@ import (
 	"crypto/ed25519"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"strings"
 	"time"
 
 	"github.com/awebai/aw/aweb/awconfig"
 	"github.com/awebai/aw/aweb/awid"
-	"github.com/awebai/aw/aweb/internal/agentinvitation"
 	"github.com/awebai/aw/aweb/internal/founderauth"
 	"github.com/awebai/aw/aweb/internal/personlocal"
-	"github.com/awebai/aw/aweb/internal/registrysel"
 )
 
 // A person whose key their service holds has no record or key on this
@@ -49,34 +46,11 @@ func heldSignIn(ctx context.Context, id, domain string, resolver awid.TXTResolve
 	return held, selection, err
 }
 
-// heldTeamRegistry is the registry of domain's teams for a held person, who
-// has no installed membership to pin it: the one the domain's _awid record
-// names, else the given one, else the person's own, as a person's first
-// read of a certificate chooses it (fetchPersonCertificate).
-func heldTeamRegistry(ctx context.Context, resolver awid.TXTResolver, selection personlocal.Selection, domain, given string) (string, error) {
-	named := strings.TrimSpace(given)
-	if named == "" {
-		named = selection.Registry
-	}
-	pin, err := registrysel.DomainRegistry(ctx, resolver, domain, named)
-	if err != nil {
-		return "", err
-	}
-	if given = strings.TrimSpace(given); given != "" && !awid.SameRegistryOrigin(given, pin) {
-		return "", fmt.Errorf("%s names the registry %s, not the given %s", awid.AWIDTXTName(domain), pin, given)
-	}
-	if _, err := registrysel.CheckPin(ctx, resolver, domain, pin); err != nil {
-		return "", err
-	}
-	return pin, nil
-}
-
 // hostedTeam reports whether domain is an organisation selection's service
-// made: one label under the domain it issues IDs under. The service holds
-// the keys of such an organisation's teams.
+// made (founderauth.OrganisationSlug). The service holds the keys of such
+// an organisation's teams.
 func hostedTeam(selection personlocal.Selection, domain string) bool {
-	label, under := strings.CutSuffix(awconfig.NormalizeDomain(domain), "."+awconfig.NormalizeDomain(selection.Domain))
-	return selection.Kind == "hosted" && under && label != "" && !strings.Contains(label, ".")
+	return selection.Kind == "hosted" && founderauth.OrganisationSlug(awconfig.NormalizeDomain(domain), awconfig.NormalizeDomain(selection.Domain)) != ""
 }
 
 // heldTeamExport is `fetch-cert --export` for the held person: their
@@ -85,30 +59,25 @@ func hostedTeam(selection personlocal.Selection, domain string) bool {
 // membership artifact. Nothing is installed.
 func heldTeamExport(ctx context.Context, held *founderauth.Profile, selection personlocal.Selection, domain, team, certificateID, registry, path string, resolver awid.TXTResolver, write func(string, []byte) error) (teamExportCertOutput, error) {
 	var none teamExportCertOutput
-	team, domain = strings.ToLower(strings.TrimSpace(team)), awconfig.NormalizeDomain(domain)
-	if team == "" {
-		return none, usage("--team is required")
-	}
-	if domain == "" {
-		return none, usage("--namespace is required")
-	}
-	path, err := checkExportPath(path)
+	request, err := membershipTarget(domain, team, registry)
 	if err != nil {
 		return none, err
 	}
-	pin, err := heldTeamRegistry(ctx, resolver, selection, domain, registry)
+	if path, err = checkExportPath(path); err != nil {
+		return none, err
+	}
+	pin, err := teamRegistryFor(ctx, resolver, request.domain, request.registry, selection.Registry)
 	if err != nil {
 		return none, err
 	}
-	teamID := awid.BuildTeamID(domain, team)
-	certificate, served, err := held.CurrentMembership(ctx, pin, teamID)
+	certificate, served, err := held.CurrentMembership(ctx, pin, request.teamID)
 	if err != nil {
 		return none, heldRefusal(err)
 	}
 	if certificateID = strings.TrimSpace(certificateID); certificateID != "" && certificateID != certificate.CertificateID {
-		return none, refuse("member_mismatch", "your current certificate of %s is %s, not %s", teamID, certificate.CertificateID, certificateID)
+		return none, refuse("member_mismatch", "your current certificate of %s is %s, not %s", request.teamID, certificate.CertificateID, certificateID)
 	}
-	request := membershipRequest{domain: domain, team: team, teamID: teamID, certificateID: certificate.CertificateID, registry: pin}
+	request.certificateID, request.registry = certificate.CertificateID, pin
 	return writePersonMembershipHandback(&personSelection{ID: selection.ID, Domain: selection.Domain, retained: &selection}, request,
 		&personCertificate{registry: pin, cert: certificate, header: served}, path, write)
 }
@@ -134,7 +103,7 @@ func heldTeamMembers(ctx context.Context, held *founderauth.Profile, selection p
 	if err != nil || awid.BuildTeamID(domain, name) != teamID {
 		return none, usage("--team-id must be a canonical team ID, name:domain")
 	}
-	pin, err := heldTeamRegistry(ctx, resolver, selection, domain, registry)
+	pin, err := teamRegistryFor(ctx, resolver, domain, registry, selection.Registry)
 	if err != nil {
 		return none, err
 	}
@@ -181,7 +150,7 @@ func heldTeamShowServer(ctx context.Context, selection personlocal.Selection, na
 		return none, err
 	}
 	teamID := awid.BuildTeamID(domain, name)
-	pin, err := heldTeamRegistry(ctx, resolver, selection, domain, "")
+	pin, err := teamRegistryFor(ctx, resolver, domain, "", selection.Registry)
 	if err != nil {
 		return none, err
 	}
@@ -207,54 +176,28 @@ var heldInvitePoll = time.Second
 // once, when asked, and the invitation without it when it is made: the two
 // together are the team server's answer to the mint, held to the same
 // checks as a mint this client signs. The token is written to the new file
-// at req.Out, mode 0600, and never printed.
-func heldAgentInvite(ctx context.Context, held *founderauth.Profile, selection personlocal.Selection, req agentInviteRequest, resolver awid.TXTResolver) (agentInviteOutput, error) {
+// m names, mode 0600, and never printed.
+func heldAgentInvite(ctx context.Context, held *founderauth.Profile, selection personlocal.Selection, m *agentMint, resolver awid.TXTResolver) (agentInviteOutput, error) {
 	var none agentInviteOutput
-	teamID := strings.TrimSpace(req.Team)
-	domain, name, err := awid.ParseTeamID(teamID)
-	if err != nil || awid.BuildTeamID(domain, name) != teamID {
-		return none, usage("--team must be a canonical team ID, name:domain")
-	}
-	out := strings.TrimSpace(req.Out)
-	if out == "" {
-		return none, usage("--out is required: the new file the invitation is written to")
-	}
 	// The service signs as the person only what the person's request names,
 	// the agent's name in the team included: it signs no invitation whose
 	// name the agent picks later.
-	if strings.TrimSpace(req.Name) == "" {
-		return none, usage("--name is required: aweb signs for you only an invitation that names the agent in %s", teamID)
+	if m.name == "" {
+		return none, usage("--name is required: aweb signs for you only an invitation that names the agent in %s", m.teamID)
 	}
-	base, err := checkServiceBase(req.Service)
+	pin, err := teamRegistryFor(ctx, resolver, m.domain, "", selection.Registry)
 	if err != nil {
 		return none, err
 	}
-	file, err := prepareInvitationFile(out)
-	if err != nil {
+	if _, err := verifyTeamServerRead(ctx, resolver, pin, m.domain, m.team, m.teamID, m.base, anonymousTeamRead(m.domain, m.team)); err != nil {
 		return none, err
 	}
-	defer file.discard()
-	prepared, err := preparedAgent(req.Request, req.Response)
-	if err != nil {
-		return none, err
-	}
-	mint, err := agentinvitation.BuildMint(prepared, agentinvitation.MintOptions{AliasHint: req.Name})
-	if err != nil {
-		return none, usage("%v", err)
-	}
-	pin, err := heldTeamRegistry(ctx, resolver, selection, domain, "")
-	if err != nil {
-		return none, err
-	}
-	if _, err := verifyTeamServerRead(ctx, resolver, pin, domain, name, teamID, base, anonymousTeamRead(domain, name)); err != nil {
-		return none, err
-	}
-	subject := prepared.Subject()
-	asked, err := held.AskAgentInvitation(ctx, teamID, mint.Body())
+	subject := m.prepared.Subject()
+	asked, err := held.AskAgentInvitation(ctx, m.teamID, m.request.Body())
 	if err != nil {
 		var refused *founderauth.Error
 		if errors.As(err, &refused) && refused.Code == "already_asking" {
-			return none, refuse("already_asking", "an earlier invitation of agent %s to %s is still being made, and its token cannot be given again; run the same command again once it has settled", subject.ID, teamID)
+			return none, refuse("already_asking", "an earlier invitation of agent %s to %s is still being made, and its token cannot be given again; run the same command again once it has settled", subject.ID, m.teamID)
 		}
 		return none, heldRefusal(err)
 	}
@@ -264,15 +207,15 @@ func heldAgentInvite(ctx context.Context, held *founderauth.Profile, selection p
 		select {
 		case <-ctx.Done():
 			timer.Stop()
-			return none, refuse("invitation_pending", "the invitation of agent %s to %s was not made in time; run the same command again", subject.ID, teamID)
+			return none, refuse("invitation_pending", "the invitation of agent %s to %s was not made in time; run the same command again", subject.ID, m.teamID)
 		case <-timer.C:
 		}
-		if asked, err = held.AgentInvitationAsked(ctx, teamID, asked.ID); err != nil {
+		if asked, err = held.AgentInvitationAsked(ctx, m.teamID, asked.ID); err != nil {
 			return none, heldRefusal(err)
 		}
 	}
 	if asked.State == "refused" {
-		return none, refuse(asked.Code, "the invitation of agent %s to %s was refused (%s); nothing was written", subject.ID, teamID, asked.Code)
+		return none, refuse(asked.Code, "the invitation of agent %s to %s was refused (%s); nothing was written", subject.ID, m.teamID, asked.Code)
 	}
 	// The team server's answer to the mint, with the token this client was
 	// given put back.
@@ -297,5 +240,5 @@ func heldAgentInvite(ctx context.Context, held *founderauth.Profile, selection p
 	if err != nil {
 		return none, invalid
 	}
-	return commitAgentInvitation(file, reply, req, prepared, teamID, base, out)
+	return m.commit(reply)
 }

@@ -32,11 +32,17 @@ type Organisation struct {
 	Teams       []string `json:"teams"`
 }
 
-// Slug is the name `aweb org create` takes for the organisation: its
-// domain's one label under the service's domain, or nothing for any other
-// domain.
+// Slug is the name `aweb org create` takes for the organisation
+// (OrganisationSlug).
 func (o Organisation) Slug(issuerDomain string) string {
-	label, under := strings.CutSuffix(o.Domain, "."+issuerDomain)
+	return OrganisationSlug(o.Domain, issuerDomain)
+}
+
+// OrganisationSlug is the name of the organisation at domain that a service
+// issuing under issuerDomain made: the domain's one label under it. It is
+// empty for every other domain. Both domains are canonical.
+func OrganisationSlug(domain, issuerDomain string) string {
+	label, under := strings.CutSuffix(domain, "."+issuerDomain)
 	if !under || !organisationSlug.MatchString(label) {
 		return ""
 	}
@@ -224,24 +230,13 @@ func (p *Profile) CurrentMembership(ctx context.Context, pin, teamID string) (*a
 	if err := c.TrustRegistryOrigin(pin); err != nil {
 		return nil, "", err
 	}
-	namespace, _, err := c.GetNamespaceAt(ctx, pin, domain)
-	if err != nil {
-		return nil, "", err
-	}
-	controller, err := awid.IDNamespaceControllerOf(domain, authority, namespace)
-	if err != nil {
-		return nil, "", err
-	}
-	act, err := c.GetTeamKeyAct(ctx, pin, domain, name)
-	if err != nil {
-		return nil, "", err
-	}
-	signed, err := awid.VerifyTeamKeyAct(*act, domain, name, act.TeamDIDKey)
-	if err != nil {
-		return nil, "", err
-	}
-	if act.TeamID != teamID || signed.SignerDIDKey != controller {
+	teamKey, err := c.CurrentTeamKey(ctx, pin, domain, name, authority)
+	var unproved *awid.TeamKeyUnprovedError
+	if errors.As(err, &unproved) {
 		return nil, "", refusal("team_key_unproved", "The key of "+teamID+" is not one its organization's controller signed for it; nothing was changed.")
+	}
+	if err != nil {
+		return nil, "", err
 	}
 	var certificate *awid.TeamCertificate
 	var served string
@@ -253,7 +248,7 @@ func (p *Profile) CurrentMembership(ctx context.Context, pin, teamID string) (*a
 	if err != nil {
 		return nil, "", err
 	}
-	if certificate.Team != teamID || certificate.TeamDIDKey != act.TeamDIDKey || certificate.MemberDIDAW != person {
+	if certificate.Team != teamID || certificate.TeamDIDKey != teamKey || certificate.MemberDIDAW != person {
 		return nil, "", refusal("membership_not_current", "Your certificate of "+teamID+" is not under the team's current key; ask one of its admins for a current one.")
 	}
 	if err := c.CheckCurrentTeamCertificate(ctx, awid.CurrentTeamCertificateCheck{RegistryURL: pin, Certificate: certificate}); err != nil {
@@ -271,19 +266,14 @@ func (p *Profile) ownCertificate(ctx context.Context, c *awid.RegistryClient, pi
 	if err != nil {
 		return nil, "", err
 	}
-	id := ""
-	for _, row := range roster {
-		if row.TeamID == team && row.MemberDIDAW == p.ID() && row.MemberDIDKey == p.Key() {
-			if id != "" {
-				return nil, "", refusal("membership_ambiguous", "The registry holds several current certificates of yours for "+team+"; ask one of its admins which one stands.")
-			}
-			id = row.CertificateID
-		}
+	held := p.ownCertificateIDs(roster, team)
+	if len(held) > 1 {
+		return nil, "", refusal("membership_ambiguous", "The registry holds several current certificates of yours for "+team+"; ask one of its admins which one stands.")
 	}
-	if id == "" {
+	if len(held) == 0 {
 		return nil, "", refusal("membership_not_current", "The registry holds no current certificate of yours for "+team+"; nothing was changed.")
 	}
-	return c.FetchTeamCertificateHeaderWithSigner(ctx, pin, domain, name, id, p.Key(), func(payload []byte, _ string) (string, []byte, error) {
+	return c.FetchTeamCertificateHeaderWithSigner(ctx, pin, domain, name, held[0], p.Key(), func(payload []byte, _ string) (string, []byte, error) {
 		return awid.KeySigner(p.key)(payload)
 	})
 }

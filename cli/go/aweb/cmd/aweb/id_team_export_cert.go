@@ -186,19 +186,28 @@ type membershipRequest struct {
 }
 
 func checkMembershipRequest(domain, team, certificateID, registry string) (membershipRequest, error) {
+	request, err := membershipTarget(domain, team, registry)
+	if err != nil {
+		return membershipRequest{}, err
+	}
+	if request.certificateID = strings.TrimSpace(certificateID); request.certificateID == "" {
+		return membershipRequest{}, usage("--cert-id is required")
+	}
+	return request, nil
+}
+
+// membershipTarget is the team a read of a membership names, and the
+// registry given for it, canonical. It names no certificate.
+func membershipTarget(domain, team, registry string) (membershipRequest, error) {
 	team = strings.ToLower(strings.TrimSpace(team))
 	domain = awconfig.NormalizeDomain(domain)
-	certificateID = strings.TrimSpace(certificateID)
 	if team == "" {
 		return membershipRequest{}, usage("--team is required")
 	}
 	if domain == "" {
 		return membershipRequest{}, usage("--namespace is required")
 	}
-	if certificateID == "" {
-		return membershipRequest{}, usage("--cert-id is required")
-	}
-	request := membershipRequest{domain: domain, team: team, teamID: awid.BuildTeamID(domain, team), certificateID: certificateID}
+	request := membershipRequest{domain: domain, team: team, teamID: awid.BuildTeamID(domain, team)}
 	if registry = strings.TrimSpace(registry); registry != "" {
 		canonical, err := awid.CanonicalRegistryServerOrigin(registry)
 		if err != nil {
@@ -207,6 +216,28 @@ func checkMembershipRequest(domain, team, certificateID, registry string) (membe
 		request.registry = canonical
 	}
 	return request, nil
+}
+
+// teamRegistryFor is the registry of domain's teams for a reader who has no
+// installed membership that pins it: the one the domain's _awid record
+// names, read from the given registry, or from the reader's own when none
+// is given. A given registry the domain does not name is refused.
+func teamRegistryFor(ctx context.Context, resolver awid.TXTResolver, domain, given, own string) (string, error) {
+	from := given
+	if from == "" {
+		from = own
+	}
+	pin, err := registrysel.DomainRegistry(ctx, resolver, domain, from)
+	if err != nil {
+		return "", err
+	}
+	if given != "" && !awid.SameRegistryOrigin(given, pin) {
+		return "", fmt.Errorf("%s names the registry %s, not the given %s", awid.AWIDTXTName(domain), pin, given)
+	}
+	if _, err := registrysel.CheckPin(ctx, resolver, domain, pin); err != nil {
+		return "", err
+	}
+	return pin, nil
 }
 
 // personCertificate is a person's member read of their own certificate: the
@@ -256,18 +287,8 @@ func fetchPersonCertificate(ctx context.Context, p *personSelection, request mem
 	if _, err := registrysel.CheckPin(ctx, resolver, personDomain, pin); err != nil {
 		return nil, err
 	}
-	given := request.registry
-	if given == "" {
-		given = pin
-	}
-	teamRegistry, err := registrysel.DomainRegistry(ctx, resolver, request.domain, given)
+	teamRegistry, err := teamRegistryFor(ctx, resolver, request.domain, request.registry, pin)
 	if err != nil {
-		return nil, err
-	}
-	if request.registry != "" && !awid.SameRegistryOrigin(request.registry, teamRegistry) {
-		return nil, fmt.Errorf("%s names the registry %s, not the given %s", awid.AWIDTXTName(request.domain), teamRegistry, request.registry)
-	}
-	if _, err := registrysel.CheckPin(ctx, resolver, request.domain, teamRegistry); err != nil {
 		return nil, err
 	}
 	registry, err := registrysel.Client(resolver, teamRegistry)
