@@ -275,9 +275,8 @@ Every such signature is bound the same way:
   counts as one.
 - **Custody builds the payload.** The service signs only payloads it builds
   from the recorded act, naming that person as the signer. It never signs
-  bytes, digests or payloads a caller supplies. For the person's mail and
-  threads the payload is built by the person's client, which the service
-  itself runs for that person, and signed through the socket described below.
+  bytes, digests or payloads a caller supplies. A mail is no exception:
+  custody builds it from the act's fields.
 - **Disclosed.** The person's address records `identity_custody:
   hosted_custodial` ([AWID](https://github.com/awebai/aweb/blob/main/docs/awid-sot.md#addresses)), so their mail is shown as
   `verified_custodial`, never as plain `verified`. The service therefore signs
@@ -288,36 +287,40 @@ Every such signature is bound the same way:
   names. The person's encryption-key assertion says `custody:
   "hosted_custodial"` ([E2E](https://github.com/awebai/aweb/blob/main/docs/e2e-messaging-contract.md#mail-with-a-person)).
 
-**The service runs the person's client.** Whoever holds the key runs the
-person's client: for a held person's mail and threads the service runs the
-same client a person with their own key runs, as that person, and passes its
-lines through
+**The service runs the person's client.** For a held person's mail and
+threads the service runs the same client a person with their own key runs, as
+that person, and passes its lines through
 ([the same copy from a service](https://github.com/awebai/aweb/blob/main/docs/mail-and-chat.md#the-same-copy-from-a-service)).
 So a sender's status, a thread's state and an act's refusal are worked out by
 the one client, and the service has no copy of those rules and labels no
-mail itself. The client holds no key. It keeps the person's record, key pins
-and registry checkpoints in a home the service keeps for that person, and
-takes its signatures from a local socket the service serves. The limits
-above live in that socket, not in the client asking only when it should:
+mail itself. The client holds no key of the person. It keeps the person's
+record, key pins and registry checkpoints in a home the service keeps for
+that person.
 
-- It checks, for every signature and every unwrap, that the person's session
-  is live, and refuses when it is not.
-- It signs for the client only what it parses as one of three things: a
-  team-auth request of that person to the server of a team they are in; a
-  read (`GET`) at the registry as that person, of their own ID or a team they
-  are in; or a mail that names that person as sender.
-- A team-auth request that is a read (`GET`) needs the live session and no
-  more. So does the client's connect of that person to a team they are in.
-  Every other request, and every mail, is signed only against one recorded
-  act of that person, once: marking mail read, a draft, a contact, who can
-  write to them and removing a member are acts, not consequences of reading.
-- It unwraps a mail's content key with the person's held encryption key, for
-  that person only. The encryption key does not leave custody either.
+- **Reading runs under a grant.** When the person signs in, custody mints one
+  session grant for them in each team they read
+  ([a grant held by a service](https://github.com/awebai/aweb/blob/main/docs/identity.md#a-grant-held-by-a-service)).
+  The sign-in is the act and the mint is its signature. Every read, the
+  stream and the mail watch are then requests signed with the grant's session
+  key. The person's key signs no read. The grant ends with the session.
+- **An act is one mail that custody builds.** For a send, a reply, an answer,
+  a resolve or a reopen, the client makes its checks under the grant (the
+  thread's state, the recipient) and then asks custody for one mail. Custody
+  builds the mail itself from the fields it is given (the recipient, the
+  thread, the subject and body, the act or the line), with the person as
+  sender, and signs it once, for one recorded act of that person in their
+  live session. It refuses when the session is not live or the act has been
+  used. The client posts the signed mail under the grant. Custody signs no
+  request for the client and nothing the client built.
+- **Encrypted mail.** The session holds a copy of the person's held
+  encryption key, wrapped to the grant's own encryption key at the mint and
+  discarded with the session, so their mail opens while they read. The key
+  does not leave the service.
 
-Every other signature this section allows (an invitation, an acceptance, a
-certificate for a machine or an agent, a revocation, a replacement) is not
-the client's and does not pass through the socket: custody builds it from
-the recorded act, as before.
+Every other signature this section allows (the connect to a team, the grant's
+mint, an invitation, an acceptance, a certificate for a machine or an agent,
+a revocation, a replacement) is custody's own: it builds it from the recorded
+act, as above.
 
 What a custodian does not do:
 
