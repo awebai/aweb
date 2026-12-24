@@ -1,5 +1,5 @@
 # Your people's IDs, on top of docker-compose.own.yml: the key holder, which
-# holds the people domain's key and signs an invited person's ID, and the
+# holds your organization's key and signs an invited person's ID, and the
 # mailbox verifier, which mails them a code through your own mail relay.
 # docs/own-servers-install.md, "Give your people IDs", is how to run it.
 services:
@@ -15,8 +15,8 @@ services:
           - ${HOLDER_HOSTNAME}
           - ${VERIFIER_HOSTNAME}
 
-  # Holds the people domain's key, and nothing else's. Nothing outside reaches
-  # it but through the front.
+  # Holds your organization's key, and no team's. Nothing outside reaches it
+  # but through the front.
   key-holder:
     build:
       context: ..
@@ -44,7 +44,7 @@ services:
         condition: service_healthy
 
   # Mails an invited person a code, through your relay, and signs that they
-  # entered it. It never holds the people domain's key.
+  # entered it. It never holds your organization's key.
   mailbox-verifier:
     build:
       context: ..

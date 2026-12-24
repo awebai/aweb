@@ -70,7 +70,7 @@ func (p *Profile) Organisations(ctx context.Context) ([]Organisation, error) {
 	if err := p.do(ctx, http.MethodGet, path, nil, withID, &answer); err != nil {
 		return nil, err
 	}
-	conflict := refusal("organisations_answer_invalid", "The service's list of your organizations could not be read; nothing was changed. Run the same command again, and tell the service's operator if it says this again.")
+	conflict := refusal("organisations_answer_invalid", "The service's list of your organizations could not be read; nothing was changed. Run the same command again. If it says this again, tell whoever runs the service.")
 	seen := map[string]bool{}
 	for _, o := range answer.Organisations {
 		if o.Domain == "" || awconfig.NormalizeDomain(o.Domain) != o.Domain || seen[o.Domain] {
@@ -135,7 +135,7 @@ func (p *Profile) ConnectOrganisation(ctx context.Context, o Organisation, direc
 	}
 	// The person the list names is the one signed in, in the custody it says.
 	if (held != nil) != (o.Custody == CustodyService) || (held != nil && held.ID != o.PersonID) || (held == nil && p.ID() != o.PersonID) {
-		return result, refusal("organisation_person_mismatch", "The service lists "+o.Domain+" for another person or custody than the one signed in here; nothing was written.")
+		return result, refusal("organisation_person_mismatch", "The service lists "+o.Domain+" for another person than the one signed in here, or says that person's key is kept elsewhere; nothing was written.")
 	}
 	if directory == "" {
 		var err error
@@ -233,7 +233,7 @@ func (p *Profile) CurrentMembership(ctx context.Context, pin, teamID string) (*a
 	teamKey, err := c.CurrentTeamKey(ctx, pin, domain, name, authority)
 	var unproved *awid.TeamKeyUnprovedError
 	if errors.As(err, &unproved) {
-		return nil, "", refusal("team_key_unproved", "The key of "+teamID+" is not one its organization's controller signed for it; nothing was changed.")
+		return nil, "", refusal("team_key_unproved", "The key of "+teamID+" is not one its organization signed for it; nothing was changed.")
 	}
 	if err != nil {
 		return nil, "", err
