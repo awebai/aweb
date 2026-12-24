@@ -138,11 +138,16 @@ and its grants. It holds only under these rules.
 
 1. **The team's pin is the manifest.** The client reads the installation
    record above (`origin`, `digest`, `manifest_version`, `installation_id`)
-   through the team's server, and fetches the manifest from that `origin` by
-   [variant discovery](app-manifest.md#variant-discovery). The bytes it uses
-   must hash to the installation's `digest` and declare its
-   `manifest_version`. Otherwise it offers nothing for that app and says the
-   installation changed. It never falls back to another variant, and never
+   through the team's server and fetches the pinned variant from that
+   `origin`. It does not select the highest version it supports, as
+   [variant discovery](app-manifest.md#variant-discovery) does for an
+   install: it takes the catalog variant whose `manifest_version` equals the
+   pin, requires that variant's catalog digest to equal the pin's `digest`,
+   and checks the bytes as discovery does (they hash to that digest, declare
+   that version and name the catalog's app id). With no catalog (404), the
+   legacy path is read only for a `manifest_version` 1 pin. If the pinned
+   variant is missing or any check fails, it offers nothing for that app and
+   says the installation changed. It never takes another variant, and never
    uses a manifest the installation did not pin, newer or older.
 2. **Every manifest rule applies as at an install.** The size bounds, the
    single-document parse, refused unknown fields, reserved names and
@@ -151,9 +156,11 @@ and its grants. It holds only under these rules.
 3. **Manifest HTTP tools only.** Executable plugins never arrive this way.
 4. **The team's view governs.** Only an `active` installation offers
    commands. A pending or uninstalled one offers none, and a re-pin or
-   replacement is followed at the next read. A home in several teams offers
-   each app under the team whose installation pinned it, and signs with that
-   team's certificate.
+   replacement is followed at the next read. A home offers commands from its
+   selected team's installations only, and `--team` chooses another of its
+   teams for one command. One command therefore has one installation and one
+   signing team, that team's certificate, and the same `app_id` installed in
+   two of the home's teams is never ambiguous.
 5. **No installation, no commands.** A team with no installation record,
    including a team with no coordination server, offers nothing this way.
    A per-home install remains the path there.
