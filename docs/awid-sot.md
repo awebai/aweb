@@ -132,7 +132,10 @@ member key; the signed-records list admits only the team key.
   [awid-controller-requests.md](awid-controller-requests.md) with operation
   `read_team` and claims `domain` and, for a route under one team, `name`
   (the team list, `GET /v1/namespaces/{domain}/teams`, carries `domain`
-  only). It binds this registry's origin (`aud`), `GET`, the raw path with its
+  only). The read of a name's holders
+  ([Addresses](#addresses)) uses the same envelope with operation
+  `read_addresses` and claims `domain` and `name`, from the namespace
+  controller only. It binds this registry's origin (`aud`), `GET`, the raw path with its
   query, and the empty body's `body_sha256`, so a captured read cannot be
   replayed at another route, with another query, or at another registry. It is
   sent with `X-AWEB-Signed-Payload`, `X-AWEB-Timestamp` and
@@ -586,8 +589,9 @@ create request, covered by the controller's signature; absent means `self`),
 the atomic claim states it as before, and every address read serves it. A
 reader shows a verified sender whose resolved address says `hosted_custodial`
 as `verified_custodial` ([trust model](trust-model.md#hosted-authority-and-custodial-identity)).
-When a key replacement changes who holds the key, the controller registers the
-address again with the new value.
+A key replacement makes a new `did:aw`, and the controller moves the address to
+it with `address_reassign`, which carries the same optional field (absent
+means `self`): that is how the value changes.
 
 **Authorization.** The namespace controller is the sole authority
 for addresses in its namespace. The identity holder's consent to hold

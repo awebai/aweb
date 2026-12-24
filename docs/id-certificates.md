@@ -1128,10 +1128,11 @@ namespace controller's act (see [Addresses](awid-sot.md#addresses)); the ID
 certificate's parent does not grant or own it.
 
 - **The name.** The invitation fixes the name the inviter proposes. The
-  recipient may change it before accepting; after acceptance it changes only by
-  the controller registering a new address. Issuers register a person's name
-  in lower case. People and permanent agents share one set of names per
-  organisation: a name held by either refuses the other.
+  recipient may send another: an optional `name` on the request submission and
+  on the address step below, accepted until the address is registered. After
+  that it changes only by the controller registering a new address. Issuers
+  register a person's name in lower case. People and permanent agents share
+  one set of names per organisation: a name held by either refuses the other.
   The same name is the `alias` of every team certificate the organisation
   signs for that person, so apps and audit records that show a member by alias
   show the one name.
@@ -1139,17 +1140,34 @@ certificate's parent does not grant or own it.
   (`identity_custody`, [Addresses](awid-sot.md#addresses)). Mail signed with a
   key a service holds is shown as custodial from that record, so a person
   whose key is held has an address before any message is signed for them.
-- **The order.** The issuer registers the ID, then registers the address and
-  reads it back, and only then signs any team admission. A team certificate
-  for a person the organisation holds an address for carries that address as
-  `member_address`. An issuance whose address cannot be registered is refused
-  whole, with the address refusal as its result; there is no person with an ID
-  and a membership and no address.
+- **The order.** ID, then address, then admission.
+  1. The issuer checks that the name is free, with the controller's read of
+     the name's holders, when the invitation is made and again before it signs
+     the certificate. A name that is held refuses the invitation or the
+     signing; nothing has been registered.
+  2. The issuer signs the certificate and the subject's client registers the
+     ID with the subject's own key, as above. Where a service holds the
+     subject's key, the service registers it.
+  3. The subject then sends the issuer a request, signed with the identity
+     key, naming the invitation. The issuer checks that the caller is the ID
+     and key the invitation is bound to, signs `address_register`, writes it
+     and reads it back.
+  4. Only then is any team admission signed. A team certificate for a person
+     the organisation holds an address for carries that address as
+     `member_address`.
+
+  If the name was taken between step 1 and step 3, the registry refuses the
+  write. The person then has an ID with no address and no membership until
+  they send a free name and step 3 succeeds. No admission is ever signed
+  without the address read back.
 - **A person the organisation did not issue.** When an organisation first
-  admits a person whose ID another issuer signed, its controller registers an
-  address for that ID in the organisation's namespace before the admission, in
-  the same order. The ID, its key and its parent do not change. One ID may
-  hold addresses in several namespaces.
+  admits a person whose ID another issuer signed, and that ID is registered at
+  the organisation's registry, its controller registers an address for it in
+  the organisation's namespace before the admission, by steps 3 and 4. The ID,
+  its key and its parent do not change. One ID may hold addresses in several
+  namespaces. A person whose ID is registered at another registry cannot be
+  given an address here (the registry refuses an ID it does not hold) and is
+  admitted without one.
 - **Leaving.** When a person's last membership in the organisation ends, the
   controller deletes that address. The ID is not revoked by leaving;
   revocation is the separate act in
@@ -1157,9 +1175,13 @@ certificate's parent does not grant or own it.
 - **Who may invite.** Issuing a person is the organisation operation
   `people.issue`. The team that holds it is named in the organisation record's
   `operations`; absent there, it belongs to the admin team
-  ([organisation record](awid-sot.md#public-organisation-record)). The issuer checks
-  that the inviter holds a current certificate of that team when the
-  invitation is created and again when it signs.
+  ([organisation record](awid-sot.md#public-organisation-record)). The inviter
+  presents their certificate of that team with the invitation, and again with
+  an approval. The issuer verifies it against the team's key and revocations
+  at the registry, and rereads the stored certificate's status when it signs,
+  since on the verified-email path the inviter is absent then. A namespace
+  with no published organisation record has no holding team, and the
+  invitation is refused.
 - **Who vouched.** The issuer records, privately, which person authorised each
   issuance. In this version a person's parent is the namespace root. A later
   version may issue a person under a person, or move a person, by the
@@ -1169,8 +1191,9 @@ certificate's parent does not grant or own it.
   root then person: read the parent and the chain's length from the
   certificates, and read revocation authority from the registry's rule.
 
-A released client that admits a person without an address is still accepted;
-an issuer of this version does not produce one.
+A team certificate for a person without an address is still accepted. An
+issuer of this version produces one only for a person whose ID is registered
+at another registry.
 
 For human ID issuance, fix its intended recipient, domain, parent and kind
 privately at issue, separately from team membership; after the child key exists
