@@ -3,6 +3,7 @@
 package frameworkbundle
 
 import (
+	"runtime"
 	"strings"
 	"syscall"
 	"testing"
@@ -32,6 +33,42 @@ func proving(t *testing.T, private uint32, reason string) *[]uint32 {
 		return privategroup.Proof{Reason: reason}
 	}
 	return &asked
+}
+
+// groupOf is the group of path as it is on this host, whichever that is.
+func groupOf(t *testing.T, path string) uint32 {
+	t.Helper()
+	var stat syscall.Stat_t
+	if err := syscall.Lstat(path, &stat); err != nil {
+		t.Fatal(err)
+	}
+	return stat.Gid
+}
+
+// notPrivate has the proof refuse the group of path, whichever it is on the
+// host that runs the test, where it may be the operator's alone.
+func notPrivate(t *testing.T, path string) {
+	t.Helper()
+	proving(t, groupOf(t, path)+1, "the test's group is shared")
+}
+
+// private has the proof accept the group of path.
+func private(t *testing.T, path string) {
+	t.Helper()
+	proving(t, groupOf(t, path), "the test's other groups are shared")
+}
+
+// wantPrivateGroupAnswer is what a real directory writable by a proven
+// private group comes to on this host: accepted on Linux, refused elsewhere.
+func wantPrivateGroupAnswer(t *testing.T, err error, step, dir string) {
+	t.Helper()
+	if runtime.GOOS != "linux" {
+		wantRefusal(t, err, step, dir+" is writable by another user")
+		return
+	}
+	if err != nil {
+		t.Fatalf("the operator's private group: %v", err)
+	}
 }
 
 func directory(t *testing.T, uid, gid, perm uint32) syscall.Stat_t {
