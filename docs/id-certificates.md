@@ -4,7 +4,7 @@ Status: **current contract**, implemented in AWID, `aw` and channel-core.
 [`vectors/id-certificates-v1.json`](vectors/id-certificates-v1.json) freezes the
 bytes and decisions below. This is the source of truth for the identity tree;
 it supersedes the earlier email-based member attribution proposal, not existing team
-certificates, `member_person`, `member_custody`, owner acts or membership auth.
+certificates, owner acts or membership auth.
 The identity-path change was approved on 2026-10-26: a namespace admits human
 and agent identities, humans can issue humans, and local agents need no registry
 registration.
@@ -1047,7 +1047,7 @@ Servers derive verified human/agent kind from this result, never self-declared
 agent_type. Without proof that field may be shown only as unverified legacy
 information; human_name stays display-only. Routing changes must preserve the
 released legacy-human journeys without treating their labels as chain-backed
-authority. This does not convert existing member_person booleans into IDs.
+authority.
 
 ## 6. Invitations, adoption and migration
 
@@ -1712,8 +1712,8 @@ Released clients, team certificate bytes, membership/revocation, messages,
 custody and scoped grants continue. Old verifiers cannot enforce ID cascades
 and are not advertised as doing so. New human-required policies refuse unknown;
 ordinary legacy callers remain accepted until a separately measured removal.
-Keep existing member_person/member_custody and dashboard compatibility actors
-until their owning contracts are deliberately replaced. B3 passkey holders,
+Keep existing dashboard compatibility actors until their owning contracts are
+deliberately replaced. B3 passkey holders,
 secrets approvers and logs readers need no human ID/member DID; contacts
 outside the domain keep working. BYOT `aweb.owner-act/1` remains controller-key
 signed; no team-owner binding or human-signed owner act is added here.
