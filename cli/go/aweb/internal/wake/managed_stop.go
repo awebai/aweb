@@ -159,7 +159,7 @@ func (c *ChannelCoreChild) confirmManagedStop(ctx context.Context) error {
 			if err := ctx.Err(); err != nil {
 				return err
 			}
-			gone, err := managedProcessGroupGone(pgid)
+			gone, err := ProcessGroupGone(pgid)
 			if err != nil {
 				return err
 			}

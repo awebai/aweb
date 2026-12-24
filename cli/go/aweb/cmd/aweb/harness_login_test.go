@@ -19,6 +19,7 @@ import (
 
 	"github.com/awebai/aw/aweb/awid"
 	"github.com/awebai/aw/aweb/internal/strictjson"
+	"github.com/awebai/aw/aweb/internal/wake"
 )
 
 const (
@@ -29,9 +30,7 @@ const (
 
 // standInLogins is the sign-ins of a machine whose closed list holds the
 // stand-in program in place of a harness: "standin" reads a typed line,
-// "device" prints and waits, "environment" prints what it was run with,
-// and "terminal" refuses to run without a terminal, which only the entry of
-// that name gives it.
+// "device" prints and waits, and "environment" prints what it was run with.
 func standInLogins(t *testing.T) *harnessLogins {
 	t.Helper()
 	program, err := filepath.Abs(filepath.Join("testdata", "harness-standin", "standin.sh"))
@@ -44,16 +43,9 @@ func standInLogins(t *testing.T) *harnessLogins {
 			status:  []string{program, "status"}, logout: []string{program, "logout"},
 		}
 	}
-	terminal := commands("terminal", false)
-	terminal.methods["account"] = harnessMethod{command: []string{program, "terminal"}, terminal: true}
-	forksTerminal := commands("forksterminal", false)
-	forksTerminal.methods["account"] = harnessMethod{command: []string{program, "forksterminal"}, terminal: true}
 	held := commands("waits", false)
 	held.status = []string{program, "held"}
-	leavesPipes := commands("leaves", false)
-	leavesPipes.status = []string{program, "held"}
 	leaves := commands("leaves", false)
-	leaves.methods["account"] = harnessMethod{command: []string{program, "leaves"}, terminal: true}
 	leaves.status = []string{program, "held"}
 	// A harness that is not on this machine, as a listed harness is named:
 	// by its command's name alone. And one whose command is there and
@@ -68,8 +60,8 @@ func standInLogins(t *testing.T) *harnessLogins {
 	unrunnable.methods["account"] = harnessMethod{command: []string{filepath.Join(filepath.Dir(program), "not-a-program"), "login"}}
 	logins := newHarnessLogins(map[string]harnessCommands{
 		"standin": commands("signin", true), "device": commands("waits", false), "environment": commands("environment", false),
-		"terminal": terminal, "noterminal": commands("terminal", false), "held": held, "absent": absent, "broken": broken, "unrunnable": unrunnable,
-		"forks": commands("forks", false), "forksterminal": forksTerminal, "stubborn": commands("stubborn", false), "leaves": leaves, "leavespipes": leavesPipes,
+		"held": held, "absent": absent, "broken": broken, "unrunnable": unrunnable,
+		"forks": commands("forks", false), "stubborn": commands("stubborn", false), "leaves": leaves,
 	}, canonicalDir(t), time.Now, t.Logf)
 	t.Cleanup(logins.stop)
 	return logins
@@ -438,27 +430,6 @@ func TestAHarnessOutputIsReadByACursorAndBounded(t *testing.T) {
 	}
 }
 
-func TestAHarnessSignInThatNeedsATerminalIsGivenOne(t *testing.T) {
-	logins := standInLogins(t)
-	// The command as every other entry runs it: it refuses.
-	without := loginStarted(t, logins, "noterminal", false)
-	loginEnded(t, without)
-	if state, _ := without.standing(); state != awid.HarnessLoginEndedFailed || loginText(without) != "STANDIN-NOTTY requires an interactive terminal\n" {
-		t.Fatalf("without a terminal the stand-in is %s, %q", state, loginText(without))
-	}
-	// Under an entry that asks for a pseudo-terminal it runs, 200 columns
-	// wide, and what it prints is carried byte for byte: the terminal's line
-	// ends and the escape sequence are text, and nothing reads them.
-	login := loginStarted(t, logins, "terminal", false)
-	_, err := logins.input(loginOwner, login.id, []byte("line"))
-	loginRefused(t, err, awid.MachineActMethodUnsupported, "a line for a command under a pseudo-terminal")
-	loginEnded(t, login)
-	want := "STANDIN-TTY 200 columns\r\nSTANDIN-ESC \x1b[31mred\x1b[0m\r\n"
-	if state, _ := login.standing(); state != awid.HarnessLoginEndedOK || loginText(login) != want {
-		t.Fatalf("under a pseudo-terminal the stand-in is %s, %q, want %q", state, loginText(login), want)
-	}
-}
-
 // TestAHarnessThatIsNotInstalledIsSaidToBe: a sign-in, a status or a
 // sign-out of a listed harness whose command is not on this machine fails
 // as that, and not as a command that could not be started or did not
@@ -543,8 +514,7 @@ func until(t *testing.T, what string, is func() bool) {
 
 // TestAHarnessSignInIsEndedWithWhatItStarted: an installed command may be a
 // wrapper whose child is what signs in. A cancel, the limit and a service
-// that stops each end the process group the machine started, under pipes
-// and under a pseudo-terminal, so the child does not go on to sign in after
+// that stops each end the process group the machine started, so the child does not go on to sign in after
 // its owner cancelled. Only that group is signalled: no process the machine
 // did not start. Each returns only once nothing of the group is left.
 func TestAHarnessSignInIsEndedWithWhatItStarted(t *testing.T) {
@@ -553,11 +523,6 @@ func TestAHarnessSignInIsEndedWithWhatItStarted(t *testing.T) {
 		end     func(*harnessLogins, *harnessLogin, func())
 	}{
 		"cancelled": {"forks", func(l *harnessLogins, login *harnessLogin, _ func()) {
-			if _, err := l.cancel(loginOwner, login.id); err != nil {
-				t.Fatal(err)
-			}
-		}},
-		"cancelled, under a pseudo-terminal": {"forksterminal", func(l *harnessLogins, login *harnessLogin, _ func()) {
 			if _, err := l.cancel(loginOwner, login.id); err != nil {
 				t.Fatal(err)
 			}
@@ -637,15 +602,13 @@ func TestAHarnessSignInAtItsLimitHasNoTextAtOnce(t *testing.T) {
 // sign-in has ended: no cancel is answered as done with a process of the
 // sign-in still running.
 func TestAHarnessCommandThatEndsLeavesNothingRunning(t *testing.T) {
-	for name, harness := range map[string]string{"under a pseudo-terminal": "leaves", "under pipes": "leavespipes"} {
-		t.Run(name, func(t *testing.T) { commandThatEndsLeavesNothingRunning(t, harness, false) })
-		// The limit arrives while the machine is asking what came of it:
-		// the text is gone then, and the sign-in keeps its own outcome.
-		t.Run(name+", at its limit", func(t *testing.T) { commandThatEndsLeavesNothingRunning(t, harness, true) })
-	}
+	t.Run("before its limit", func(t *testing.T) { commandThatEndsLeavesNothingRunning(t, false) })
+	// The limit arrives while the machine is asking what came of it: the
+	// text is gone then, and the sign-in keeps its own outcome.
+	t.Run("at its limit", func(t *testing.T) { commandThatEndsLeavesNothingRunning(t, true) })
 }
 
-func commandThatEndsLeavesNothingRunning(t *testing.T, harness string, atLimit bool) {
+func commandThatEndsLeavesNothingRunning(t *testing.T, atLimit bool) {
 	logins := standInLogins(t)
 	var limit func()
 	logins.after = func(_ time.Duration, f func()) {
@@ -653,7 +616,7 @@ func commandThatEndsLeavesNothingRunning(t *testing.T, harness string, atLimit b
 			limit = f
 		}
 	}
-	// Under pipes the child holds the command's output for the grace.
+	// The child holds the command's output for the grace.
 	logins.grace = 300 * time.Millisecond
 	gate := filepath.Join(logins.home, ".standin-gate")
 	if err := syscall.Mkfifo(gate, 0o600); err != nil {
@@ -661,7 +624,7 @@ func commandThatEndsLeavesNothingRunning(t *testing.T, harness string, atLimit b
 	}
 	// Its status command waits at the gate, so the sign-in is started as
 	// one that replaces: nothing asks the status first.
-	login, child := loginForked(t, logins, harness, true)
+	login, child := loginForked(t, logins, "leaves", true)
 	t.Cleanup(func() { _ = syscall.Kill(child, syscall.SIGKILL) })
 	// The gate opens for writing once the status command waits at it: the
 	// sign-in's command has ended and the machine is asking what came of it.
@@ -726,7 +689,7 @@ func TestNoProcessGroupIsSignalledOnceItsCommandIsCollected(t *testing.T) {
 	}
 	// A wrapper and its child in a group of their own, as a sign-in's are.
 	command := logins.command(t.Context(), []string{program, "forks"})
-	ownProcessGroup(command, false)
+	wake.OwnProcessGroup(command)
 	if err := command.Start(); err != nil {
 		t.Fatal(err)
 	}
@@ -740,12 +703,12 @@ func TestNoProcessGroupIsSignalledOnceItsCommandIsCollected(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = syscall.Kill(child, syscall.SIGKILL) })
 	login := &harnessLogin{collected: true}
-	if err := login.signal(command, syscall.SIGTERM); err != nil {
+	if err := login.askToEnd(command); err != nil {
 		t.Fatal(err)
 	}
 	// The wrapper ends; its child, which a signal to the group would have
 	// ended with it, has not been signalled.
-	if err := exitSeen(command.Process.Pid); err != nil {
+	if err := wake.ExitSeen(command.Process.Pid); err != nil {
 		t.Fatal(err)
 	}
 	if processGone(child) {
@@ -754,7 +717,7 @@ func TestNoProcessGroupIsSignalledOnceItsCommandIsCollected(t *testing.T) {
 	// Seen to have ended and not yet collected, the group is still this
 	// machine's: now the signal reaches the child.
 	login.collected = false
-	if err := login.signal(command, syscall.SIGKILL); err != nil {
+	if err := login.askToEnd(command); err != nil {
 		t.Fatal(err)
 	}
 	_ = command.Wait()

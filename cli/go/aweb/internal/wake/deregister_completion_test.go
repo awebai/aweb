@@ -276,7 +276,7 @@ func TestManagedDeregisterCompletionAndWrongReceiver(t *testing.T) {
 		t.Fatal("test did not create real process group")
 	}
 	for _, pgid := range groups {
-		gone, err := managedProcessGroupGone(pgid)
+		gone, err := ProcessGroupGone(pgid)
 		if err != nil || !gone {
 			t.Fatalf("receipt before group %d absence: %v", pgid, err)
 		}
@@ -562,7 +562,7 @@ func TestManagedDeregisterCLIExportAndPositiveReceipt(t *testing.T) {
 	groups := append([]int(nil), child.ownedProcessGroups...)
 	child.mu.Unlock()
 	for _, pid := range groups {
-		gone, err := managedProcessGroupGone(pid)
+		gone, err := ProcessGroupGone(pid)
 		if err != nil || !gone {
 			t.Fatalf("public receipt before group absence: %d %v", pid, err)
 		}
@@ -571,11 +571,11 @@ func TestManagedDeregisterCLIExportAndPositiveReceipt(t *testing.T) {
 
 func TestManagedStopConfirmationRequiresOwnedGroupAbsence(t *testing.T) {
 	cmd := exec.Command("/bin/sleep", "30")
-	configureChildProcess(cmd)
+	OwnProcessGroup(cmd)
 	if err := cmd.Start(); err != nil {
 		t.Fatal(err)
 	}
-	defer func() { killChildProcessGroup(cmd); cmd.Wait() }()
+	defer func() { KillProcessGroup(cmd); cmd.Wait() }()
 	done := make(chan struct{})
 	close(done)
 	child := &ChannelCoreChild{done: done, ownedProcessGroups: []int{cmd.Process.Pid}}
@@ -584,7 +584,7 @@ func TestManagedStopConfirmationRequiresOwnedGroupAbsence(t *testing.T) {
 	if err := child.confirmManagedStop(ctx); err == nil {
 		t.Fatal("joined supervisor with live owned group certified complete")
 	}
-	gone, err := managedProcessGroupGone(cmd.Process.Pid)
+	gone, err := ProcessGroupGone(cmd.Process.Pid)
 	if err != nil || gone {
 		t.Fatal("fixture lost live owned group")
 	}

@@ -37,17 +37,16 @@ const (
 	HarnessSigningIn   = "login_running"
 )
 
-// The harness acts' own fields, beside the envelope's. A login_id is 128
-// random bits the machine made, in base64url. A typed line is short: a
+// The harness acts' own fields, beside the envelope's. A method is named as
+// a harness is. A login_id is 128 random bits the machine made, in base64url. A typed line is short: a
 // sealed body of at most 1000 characters holds a line of at most 702 bytes.
 var (
-	machineActMethod  = regexp.MustCompile(`^[a-z][a-z0-9-]{0,31}$`)
 	machineActLoginID = regexp.MustCompile(`^[A-Za-z0-9_-]{22}$`)
 	machineActTyped   = regexp.MustCompile(`^[A-Za-z0-9+/]{64,1000}$`)
 
 	harnessLoginStart = ownerSubject{
 		fields: map[string]ownerField{
-			"harness": ownerString(machineActHarness), "method": ownerString(machineActMethod),
+			"harness": ownerString(machineActHarness), "method": ownerString(machineActHarness),
 			"reply_key": ownerString(machineActReplyKey), "replace": ownerTrue(),
 		},
 		required: []string{"harness", "method", "reply_key"},

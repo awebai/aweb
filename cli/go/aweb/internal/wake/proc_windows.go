@@ -7,11 +7,15 @@ import (
 	"os/exec"
 )
 
+// Windows gives a started command no process group of its own and no signal
+// to ask with: the command alone is ended.
+
 func managedProcessGroupsSupported() bool { return false }
-func managedProcessGroupGone(pgid int) (bool, error) {
+func ProcessGroupGone(pgid int) (bool, error) {
 	return false, fmt.Errorf("owned process-group confirmation unsupported")
 }
 
-func configureChildProcess(cmd *exec.Cmd)       {}
-func terminateChildProcess(cmd *exec.Cmd) error { return cmd.Process.Kill() }
-func killChildProcessGroup(cmd *exec.Cmd)       { _ = cmd.Process.Kill() }
+func OwnProcessGroup(cmd *exec.Cmd)             {}
+func TerminateProcess(cmd *exec.Cmd) error      { return cmd.Process.Kill() }
+func TerminateProcessGroup(cmd *exec.Cmd) error { return cmd.Process.Kill() }
+func KillProcessGroup(cmd *exec.Cmd)            { _ = cmd.Process.Kill() }
