@@ -14,6 +14,7 @@ import { oatsError, herdrInstanceRemoved } from "./errors.mjs";
 import { HOST_STOP_REASON, lostReasonOf } from "./session-end.mjs";
 import { receiptTrust, trustedRecord } from "./home-integrity.mjs";
 import { harnessAlive, homeSessionProvider, isSessionProviderName, inspectProviderSession, launchSentOf, providerEndpointDifferences, providerRuntimeOf, unsettledLaunchSaid } from "./session-providers.mjs";
+import { clientCommand } from "./framework-pair.mjs";
 
 /** A cleanup descriptor is usable only if it can DRIVE the retry, so it is checked
  * as the strict contract its one producer writes — the rollback above — and to the
@@ -143,7 +144,7 @@ function authorityMismatch(message, meta, authority) {
 function missingSessionReceipt(home) {
   const canonical = retirementBaselinePath(home), legacy = legacyRetirementBaselinePath(home);
   const where = legacy === canonical ? canonical : `${canonical} (nor at ${legacy}, where a kernel before 0.49.0 kept it for this spelling)`;
-  return oatsError("E_RUNTIME_ENDPOINT_UNKNOWN", `no session receipt for ${home} at ${where}. First address the home exactly as \`oats status\` prints it (a deployment directory moved since spawn looks for the receipt elsewhere, and so does a letter-case spelling other than the spawn's, for a home spawned before 0.49.0). Otherwise the home was copied, the .oats-retirement beside it was removed, or its creation did not finish: stop its session yourself if one runs, then \`oats retire ${basename(home)} --plan\` and \`oats retire ${basename(home)}\` (work is preserved), and respawn.`);
+  return oatsError("E_RUNTIME_ENDPOINT_UNKNOWN", `no session receipt for ${home} at ${where}. First address the home exactly as \`${clientCommand()} status\` prints it (a deployment directory moved since spawn looks for the receipt elsewhere, and so does a letter-case spelling other than the spawn's, for a home spawned before 0.49.0). Otherwise the home was copied, the .oats-retirement beside it was removed, or its creation did not finish: stop its session yourself if one runs, then \`${clientCommand()} retire ${basename(home)} --plan\` and \`${clientCommand()} retire ${basename(home)}\` (work is preserved), and respawn.`);
 }
 
 /** Why a file could not be read or parsed, in the system's or the parser's words, without the path

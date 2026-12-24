@@ -135,12 +135,18 @@ func (p *Profile) MachinePrepare(ctx context.Context, subjectID, subjectKey stri
 		return answer.Invitation, err
 	}
 	i := answer.Invitation
-	expires, e := time.Parse(time.RFC3339Nano, i.ExpiresAt)
-	if !uuid.MatchString(i.ID) || i.Parent.Kind != "identity" || i.Parent.ID != held.ID || i.Domain != p.state.IssuerDomain || i.Kind != "agent" ||
-		i.Recipient.ID != subjectID || i.Recipient.Key != subjectKey || !awid.SameRegistryOrigin(answer.Registry, p.state.Registry) || e != nil || !expires.After(time.Now()) {
+	if !i.For(subjectID, subjectKey) || i.Parent.ID != held.ID || i.Domain != p.state.IssuerDomain || !awid.SameRegistryOrigin(answer.Registry, p.state.Registry) {
 		return i, refusal("invitation_binding_invalid", "The service returned an invitation for another machine, person or kind, or an expired one; nothing was requested.")
 	}
 	return i, nil
+}
+
+// For reports whether the invitation is exactly for the machine subjectID
+// with key subjectKey: to a person as its parent, kind agent, live.
+func (i MachineInvitation) For(subjectID, subjectKey string) bool {
+	expires, err := time.Parse(time.RFC3339Nano, i.ExpiresAt)
+	return uuid.MatchString(i.ID) && i.Parent.Kind == "identity" && i.Parent.ID != "" && i.Domain != "" && i.Kind == "agent" &&
+		i.Recipient.ID == subjectID && i.Recipient.Key == subjectKey && err == nil && expires.After(time.Now())
 }
 
 // MachineIssue is the state of the session's one machine request.
