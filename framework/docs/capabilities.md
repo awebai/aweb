@@ -2022,7 +2022,10 @@ write that fails is dropped, and the row keeps the last boundary written.
   trusts it. The kernel reads Codex's own rollout instead, the conversation a
   resume continues: its last `task_started` is a turn start, its last
   `task_complete` or `turn_aborted` a turn end, under the same rule of
-  counting from `startedAt`; a rollout with none reads `null`. pi's record
+  counting from `startedAt`; a rollout with none reads `null`. A rollout
+  Codex records for a helper (`codex exec`, Codex serving MCP, a subagent:
+  its `session_meta` source) is never the agent's, for its turn or its
+  resume, whatever its cwd. pi's record
   is the pi bridge's ([@awebai/oats-pi](../packages/pi/README.md)).
 
 ## Operations a capability declares

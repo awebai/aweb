@@ -4341,7 +4341,10 @@ its absence.
     reads `"idle"` while the home's own turn goes on, until the next prompt
     there: a second Claude Code started inside a Claude Code home with the
     home's environment (a nested `claude -p`), and a pi started inside a
-    home whose harness is not pi (a Codex row reads `null` all the same).
+    home whose harness is not pi. A Codex row reads Codex's own rollout,
+    never the file, so neither moves it; nor does a helper Codex runs in
+    the home (`codex exec`, Codex serving MCP, a subagent), whose rollout
+    Codex marks as such and the kernel passes over.
   - **How it stands beside the row's other session fields:**
 
     | field | means | source | which acts read it |

@@ -12,7 +12,7 @@
 // history: a home made before the recorder has receipts only for later starts,
 // and those are enough. Unexpected I/O failures throw.
 
-import { closeSync, fstatSync, openSync, readFileSync, readdirSync, realpathSync, statSync } from "node:fs";
+import { closeSync, fstatSync, openSync, readFileSync, readSync, readdirSync, realpathSync, statSync } from "node:fs";
 import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 import { isUtf8 } from "node:buffer";
 
@@ -67,7 +67,16 @@ function receiptRoots(home, runtime, since) {
   return roots.length ? roots : null;
 }
 
-// The first native header in the file's complete lines (cwd, and pi's id).
+// The sessions Codex records for its own helpers (SessionSource, codex-cli 0.177.1): `codex exec`,
+// Codex serving MCP, and a subagent (tagged `{ subagent: ... }`). Their session_meta carries the cwd
+// they ran in, the home's own for a helper run there, and they are never the agent's conversation.
+const CODEX_HELPER_SOURCES = new Set(["exec", "mcp"]);
+function codexHelper(sessionSource) {
+  return CODEX_HELPER_SOURCES.has(sessionSource) || (sessionSource !== null && typeof sessionSource === "object" && Object.hasOwn(sessionSource, "subagent"));
+}
+
+// The first native header in the file's complete lines (cwd, pi's id, and whether Codex recorded
+// it for a helper).
 // A tolerant read: other instances' transcripts in a shared root may be
 // growing while we look, and only their already-terminated prefix is read.
 function header(source, path) {
@@ -81,7 +90,8 @@ function header(source, path) {
       const line = isUtf8(bytes) ? bytes.toString("utf8") : null;
       const cwd = cwdOfLine(source, line);
       if (!cwd) continue;
-      return { cwd, id: source === "pi" ? JSON.parse(line).id : undefined };
+      const row = JSON.parse(line);
+      return { cwd, id: source === "pi" ? row.id : undefined, helper: source === "codex" && codexHelper(row.payload?.source) };
     }
     return null;
   } finally { closeSync(fd); }
@@ -111,7 +121,7 @@ export function lastConversation(home, { harness, since } = {}) {
     // Cheap before any read: shared roots hold every other home's transcripts.
     if (mtimeMs < after || (best && (mtimeMs < best.mtimeMs || (mtimeMs === best.mtimeMs && path > best.path)))) continue;
     const found = header(source, path);
-    if (!found || canonical(found.cwd) !== target) continue;
+    if (!found || found.helper || canonical(found.cwd) !== target) continue;
     if (source === "pi") {
       // pi's --session matches the header id; the filename carries the same id.
       if (typeof found.id === "string") sessionId = found.id;
@@ -144,8 +154,11 @@ export function codexTurnBoundary(path) {
       if (bytes[bytes.length - 1] !== 10) break; // a line still being written is not a record
       lines.push(bytes);
     }
-    // The first line of a tail that does not start the file may be a fragment: never read.
-    for (let i = lines.length - 1; i >= (start > 0 ? 1 : 0); i--) {
+    // The first line of a tail that does not start the file is a fragment unless the byte before
+    // it ends a line: a fragment is never read.
+    const before = Buffer.alloc(1);
+    const whole = start === 0 || (readSync(fd, before, 0, 1, start - 1) === 1 && before[0] === 10);
+    for (let i = lines.length - 1; i >= (whole ? 0 : 1); i--) {
       if (!isUtf8(lines[i])) continue;
       let row;
       try { row = JSON.parse(lines[i].toString("utf8")); } catch { continue; }

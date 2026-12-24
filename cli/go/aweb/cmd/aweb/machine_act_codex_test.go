@@ -33,9 +33,8 @@ type codexWorld struct {
 // codexWakes starts a Codex agent on the real Codex, whose model is the
 // stand-in model. A mail's notice, as the wake broker types it, is typed into
 // its session; Codex's turn runs the reply the model asks for, with the
-// mail's ID from the notice. Its row then reads
-// idle, from Codex's own rollout; stopped and continued, Codex goes on in
-// the same conversation.
+// mail's ID from the notice. Its row then reads idle, from Codex's own
+// rollout; stopped and continued, Codex goes on in the same conversation.
 func codexWakes(t *testing.T, ctx context.Context, c codexWorld) {
 	t.Helper()
 	dir := canonicalDir(t)

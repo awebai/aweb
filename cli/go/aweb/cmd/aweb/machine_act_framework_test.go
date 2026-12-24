@@ -35,8 +35,10 @@ const machineActTmuxEnv = "AWEB_MACHINE_ACT_TMUX"
 
 // machineActCodexEnv names a real Codex. With it and a real tmux, the test
 // also starts a Codex agent on it, behind the stand-in model
-// (framework/test/helpers/stand-in-model.mjs), and wakes it with the wake
-// broker: Codex has no aweb channel, so the broker delivers its mail.
+// (framework/test/helpers/stand-in-model.mjs), and types a mail's notice into
+// its session with oats session input, the command the wake broker types it
+// with (Codex has no aweb channel, so the broker delivers its mail). The
+// broker's own path to that command is the wake_run tests'.
 const machineActCodexEnv = "AWEB_MACHINE_ACT_CODEX"
 
 // standInHarness is the harness the framework starts in a real tmux: what it
