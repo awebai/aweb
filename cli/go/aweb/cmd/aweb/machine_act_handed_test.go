@@ -356,7 +356,7 @@ func TestASeatsAcceptLeavesWhyItWasNotAdmitted(t *testing.T) {
 		out     any
 		err     error
 	}{{hostedOutcomeAdmitted, guardedAdmitOutput{Status: admissionStatusAdmitted}, nil}, {hostedOutcomeAdmitted, nil, refused("name_taken")},
-		{hostedOutcomeNotAdmitted, nil, seatBindingMismatch("another failure")}, {hostedOutcomeNotAdmitted, nil, refused("Not a code\nname_taken")},
+		{hostedOutcomeNotAdmitted, nil, seatBindingMismatch("another failure")}, {hostedOutcomeNotAdmitted, nil, refused("Not a code\nname_taken")}, {hostedOutcomeNotAdmitted, nil, refused("name_taken2")},
 		{hostedOutcomeNotAdmitted, hostedAcceptPending{Reason: "unavailable"}, nil}, {hostedOutcomeUnknown, guardedAdmitOutput{Status: admissionStatusAdmitted}, nil}} {
 		w.acts.leaveSeatRefusal(w.path, hostedOutcomeNotAdmitted, nil, refused("name_taken"))
 		w.acts.leaveSeatRefusal(w.path, end.settled, end.out, end.err)
@@ -375,5 +375,14 @@ func TestASeatsAcceptLeavesWhyItWasNotAdmitted(t *testing.T) {
 	w.acts.leaveSeatRefusal(elsewhere, hostedOutcomeNotAdmitted, nil, refused("name_taken"))
 	if _, err := os.Stat(seatRefusalPath(elsewhere)); !os.IsNotExist(err) || left() != "" {
 		t.Fatalf("a copy of the act had a refusal left: %v %q", err, left())
+	}
+	// Nor is the machine's own name for an act it holds no file of: the
+	// start it was handed to is over, and nothing is written for it.
+	if err := os.Remove(w.path); err != nil {
+		t.Fatal(err)
+	}
+	w.acts.leaveSeatRefusal(w.path, hostedOutcomeNotAdmitted, nil, refused("name_taken"))
+	if got := left(); got != "" {
+		t.Fatalf("an act the machine no longer hands had %q left", got)
 	}
 }

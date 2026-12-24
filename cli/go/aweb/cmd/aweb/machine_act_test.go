@@ -501,7 +501,10 @@ func TestAStartSaysWhyItsSeatWasNotAdmitted(t *testing.T) {
 		t.Helper()
 		return started(func() { writeFileMode(t, entry, what, 0o600) })
 	}
-	for _, code := range append(awid.AgentAdmissionRefusalCodes(), seatAdmissionRefused) {
+	for _, code := range []string{
+		"malformed", "possession_unproved", "statement_stale", "not_the_bound_machine", "invitation_unknown", "commitment_mismatch", "invitation_already_accepted",
+		"human_condition_mismatch", "team_not_in_service_custody", "name_taken", "seat_key_already_a_member", "invitation_expired", "invitation_revoked", seatAdmissionRefused,
+	} {
 		if answer := left(code + "\n"); answer.Outcome != awid.MachineActRefused || answer.Code != code {
 			t.Fatalf("a seat refused %s: answered %+v", code, answer)
 		}
