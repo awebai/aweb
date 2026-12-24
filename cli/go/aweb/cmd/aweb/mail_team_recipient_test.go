@@ -6,7 +6,9 @@ import (
 	"crypto/ed25519"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net"
+	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
@@ -121,6 +123,43 @@ func TestAgentStartsAThreadWithItsPerson(t *testing.T) {
 	}
 	if inbox := w.personRun(t, &prompts, "mail", "inbox", "--show-all").inbox(t); len(inbox.Messages) != 1 || inbox.Messages[0].MessageID != sent.MessageID {
 		t.Fatalf("a refused send changed the stored mail: %+v", inbox)
+	}
+
+	// The person is still the agent's own, but the team's certificate holds
+	// another key than their current one.
+	if err := team.registry.RevokeCertificate(ctx, w.op.pin(t), team.domain, team.team, w.certificateID, team.teamKey); err != nil {
+		t.Fatal(err)
+	}
+	stale, err := awid.SignTeamCertificate(team.teamKey, awid.TeamCertificateFields{
+		Team: team.teamID, Alias: "person", MemberDIDAW: person.StableID,
+		MemberDIDKey: didOf(newKey(t)), IdentityScope: awid.IdentityModeGlobal,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := team.registry.RegisterCertificate(ctx, w.op.pin(t), team.domain, team.team, stale, team.teamKey); err != nil {
+		t.Fatal(err)
+	}
+	refuses(person.StableID, "recipient_key_changed")
+}
+
+// A registry that has no such identity answered: the send is refused for good.
+// Any other failed read says nothing of the identity, and the send can be made
+// again.
+func TestRegistryUnanswered(t *testing.T) {
+	for status, want := range map[int]bool{
+		http.StatusNotFound: false, http.StatusGone: false,
+		http.StatusTooManyRequests: true, http.StatusServiceUnavailable: true,
+	} {
+		if got := registryUnanswered(fmt.Errorf("read: %w", &awid.RegistryError{StatusCode: status})); got != want {
+			t.Errorf("a registry's %d: unanswered %v, want %v", status, got, want)
+		}
+	}
+	if !registryUnanswered(errors.New("connection reset")) {
+		t.Error("a broken connection counts as an answer")
+	}
+	if registryUnanswered(nil) {
+		t.Error("a verification with no failed read counts as unanswered")
 	}
 }
 
