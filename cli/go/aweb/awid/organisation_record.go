@@ -13,6 +13,7 @@ import (
 	"io"
 	"net/http"
 	"regexp"
+	"slices"
 	"strings"
 
 	"github.com/awebai/aw/aweb/internal/signaturewire"
@@ -143,6 +144,23 @@ func organisationRecordBytes(record map[string]any, domain, registry string) ([]
 		return nil, err
 	}
 	return []byte("aweb.organisation-record/1\n" + raw), nil
+}
+
+// OrganisationTeamHolding is the team an organisation's record gives
+// operation, such as people.issue or teams.create: the team that lists it,
+// else the record's admin team.
+func OrganisationTeamHolding(record map[string]any, operation string) string {
+	teams, _ := record["teams"].([]any)
+	for _, item := range teams {
+		team, _ := item.(map[string]any)
+		operations, _ := team["operations"].([]any)
+		if slices.Contains(operations, any(operation)) {
+			id, _ := team["team_id"].(string)
+			return id
+		}
+	}
+	admin, _ := record["admin_team_id"].(string)
+	return admin
 }
 
 // CheckOrganisationRecord is whether record can be signed and published for
