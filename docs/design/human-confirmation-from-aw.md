@@ -113,11 +113,23 @@ installation's team ([AWID](../awid-sot.md), the team server record):
 
 - The app reads that record from the registry and verifies it itself, as
   `aw id team show-server` does: signed by the team key the registry pins, for
-  this team. The app never takes the origin from the request. A record that
-  cannot be read or verified refuses the start.
-- The URI has no userinfo, query or fragment. The app compares origins byte
-  for byte after canonicalizing them, and the page redirects to the stored URI
-  as in step 4. The app follows no redirect.
+  this team. The app never takes the origin from the request. It runs this
+  check after the start's signature and signer checks, so it knows the team,
+  and before a handoff exists.
+- The URI is `https://<host>[:<port>]/<path>` and nothing else: no userinfo,
+  query or fragment. Its origin must already be in the record's canonical form
+  ([AWID](../awid-sot.md): lowercase scheme and host, no default port)
+  and byte-equal to the origin of the record's `server_url`. The app does not
+  canonicalize it first: a URI not in that form is refused. The path uses only
+  `A-Za-z0-9._~/-`, as the loopback's does, with no percent-encoding. The page
+  redirects to the stored URI as in step 4, and the app follows no redirect.
+- A record whose `server_url` is `http` (AWID allows a loopback one in
+  development) matches no `https` return, so the start is refused.
+- Every fault of the URI, including another origin, an absent record and one
+  that does not verify, is `400 redirect_uri_refused`, the code the loopback
+  rule already uses. A registry that cannot be reached, or answers with a
+  server error, is `503 team_server_record_unavailable`, which the custodian
+  may retry; nothing is created.
 - The start is still signed with team-auth v2 by the principal's own `did:aw`
   ([Membership evidence](#membership-evidence)), so only the holder of the
   person's key can start one. Every other step, the code, the verifier and the
@@ -612,8 +624,17 @@ The [owner-act delivery vector](../vectors/owner-act-delivery-v1.json)
 covers the manifest's `owner_acts.session_actions` declaration.
 
 The app's tests for the custodial return cover:
-- a `credential` start whose return origin equals the verified record's
-  origin, which is accepted;
-- a different origin, a URI with a query or userinfo, an unverifiable or
-  absent record, and a `session` start with an `https` return, each refused
-  before a handoff exists.
+- accepted: a `credential` start whose return origin equals the verified
+  record's origin, and a loopback `credential` start, unchanged;
+- `redirect_uri_refused`, each before a handoff exists:
+  - a different host;
+  - the record's host on another port;
+  - `http` on the record's host;
+  - a query, a fragment or userinfo;
+  - an origin not in canonical form (an uppercase host, or the default
+    port spelled out);
+  - a path outside the allowed characters, or with percent-encoding;
+  - an absent record, and one that does not verify;
+  - a record whose `server_url` is `http` loopback;
+  - a `session` start with an `https` return;
+- `team_server_record_unavailable`: a registry that cannot be reached.
