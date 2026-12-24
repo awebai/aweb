@@ -3,8 +3,10 @@ package main
 import (
 	"context"
 	"errors"
+	"io"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -226,5 +228,82 @@ func TestAHeldOrganisationAppliesItsRecordThroughItsHolder(t *testing.T) {
 	namespace, _, err = w.Client.GetNamespaceAt(ctx, registry, w.Domain)
 	if err != nil || namespace.DefaultDeliveryOrigin != origin {
 		t.Fatalf("the delivery origin is %+v, %v", namespace, err)
+	}
+}
+
+// A permanent agent of an organisation whose key its key holder keeps is made
+// by the command that makes one with the key at hand: the agent's key signs
+// the claim, the holder countersigns it for an admin, and the registry has the
+// ID and the address together. The holder issues the agent no ID: the person it
+// answers to does, as for any agent (docs/human-approval-architecture.md, "The
+// key holder").
+func TestAPermanentAgentIsMadeThroughTheHolder(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Minute)
+	defer cancel()
+	w := newHeldFounding(t, ctx, false)
+	resolver, registry, home := w.Stack.TXTResolver(), w.Stack.RegistryURL, w.Created.KeysDirectory
+	destination := freshHome(t)
+	request := idCreateRequest{Name: "keeper", Domain: w.Domain, FounderHome: home, Resolver: resolver}
+
+	// Interrupted after the registry took the claim, it goes on from there.
+	stop := errors.New("interrupted after the claim")
+	afterIDCreateClaim = func() error { return stop }
+	t.Cleanup(func() { afterIDCreateClaim = nil })
+	if _, err := executeIDCreate(ctx, destination, request); !errors.Is(err, stop) {
+		t.Fatalf("the interrupted create: %v", err)
+	}
+	afterIDCreateClaim = nil
+	claimed, _, err := w.Client.GetNamespaceAddressAt(ctx, registry, w.Domain, "keeper")
+	if err != nil {
+		t.Fatal(err)
+	}
+	created, err := executeIDCreate(ctx, destination, request)
+	if err != nil || created.Address != w.Domain+"/keeper" || created.DIDAW != claimed.DIDAW || created.DIDKey != claimed.CurrentDIDKey || created.ControllerDID != w.Holder.DIDKey {
+		t.Fatalf("create the agent: %+v, %v; the registry has %+v", created, err, claimed)
+	}
+
+	// A name that a person has is refused, and the home is as it was.
+	taken := freshHome(t)
+	if _, err := executeIDCreate(ctx, taken, idCreateRequest{Name: "alice", Domain: w.Domain, FounderHome: home, Resolver: resolver}); err == nil || !strings.Contains(err.Error(), "already") {
+		t.Fatalf("an agent under Alice's name: %v", err)
+	}
+
+	// The agent has an ID and an address, and answers to nobody yet: Alice
+	// issues its ID with her own key.
+	agent := awid.IDChainSubject{ID: created.DIDAW, DIDKey: created.DIDKey}
+	answersToAlice := func() bool {
+		t.Helper()
+		status, err := pinnedStatus(ctx, resolver, w.Domain, registry)
+		if err != nil {
+			t.Fatal(err)
+		}
+		verdict := awid.CheckIDChain(nil, agent, status.IDChainEvidence(ctx, nil, agent, w.Domain), w.Domain)
+		return verdict.IdentityValid != nil && *verdict.IdentityValid && verdict.HumanID != nil && *verdict.HumanID == w.Created.FounderID
+	}
+	if answersToAlice() {
+		t.Fatal("the holder issued the agent an ID")
+	}
+	alice := issuerSelection{Person: &personSelection{ID: w.Created.FounderID, Domain: w.Domain, Terminal: func() error { return nil }, Confirm: func(string) (bool, error) { return true, nil }, Show: io.Discard}}
+	invite, err := executeIDChildInvite(ctx, alice, idChildInviteRequest{Kind: "agent", Recipient: "keeper", SubjectID: created.DIDAW, Expires: time.Hour, Resolver: resolver})
+	if err != nil {
+		t.Fatal(err)
+	}
+	agentHome := resolvedHome(t, destination.Root)
+	asked, payload, err := executeIDParentRequest(agentHome, idParentRequestInput{InvitationID: invite.InvitationID, Parent: w.Created.FounderID, Domain: w.Domain})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := executeIDChildReceive(ctx, alice, payload, resolver); err != nil {
+		t.Fatal(err)
+	}
+	response, err := executeIDChildApprove(ctx, alice, asked.RequestID, resolver)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if imported, err := executeIDParentImport(ctx, agentHome, response, idParentImportInput{Domain: w.Domain, Resolver: resolver}); err != nil || imported.Registration != "registered" {
+		t.Fatalf("the agent's ID: %+v, %v", imported, err)
+	}
+	if !answersToAlice() {
+		t.Fatal("the agent does not answer to Alice")
 	}
 }

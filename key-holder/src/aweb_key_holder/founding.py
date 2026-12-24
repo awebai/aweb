@@ -25,10 +25,11 @@ from awid.controller_signing import (
     ControllerSigningContext,
     ControllerSigningError,
     parse_controller_object,
+    parse_controller_request,
 )
 from awid.did import stable_id_from_did_key
 from awid.organisation_record import team_holding
-from awid.registry_types import RegistryError
+from awid.registry_types import DIDKeyNotFoundError, RegistryError
 
 from .invitations import Issued, _name
 from .keys import Refused
@@ -234,6 +235,72 @@ async def _team_register(holder, caller, asker, *, name, display_name, team_did_
     )
 
 
+async def _address_claim(holder, caller, asker, *, address_name, **claim):
+    """Countersign a permanent agent's claim of its ID and its address, which
+    the agent's own key has signed; the registry takes both or neither.
+
+    No certificate is signed for the agent: that comes from the person it
+    answers to. An ID that is registered already is refused, unless it holds
+    this very address, as after a lost answer; and so is one that this holder
+    issued to a person. The claim is kept before it is signed, and a person's
+    ID is not issued for it afterwards (``_issue_person_certificate``).
+    """
+    if asker != "member":
+        raise Refused("organisation_unpublished")
+    proof = claim["did_log_proof"]
+    if (
+        (claim["identity_custody"], claim["namespace_custody"]) != ("self", "self")
+        or type(proof) is not dict
+        or proof.get("seq") != 1
+        or type(claim["did_aw"]) is not str
+    ):
+        raise Refused("request_invalid")
+    root = holder.store.descriptor()
+    name, agent = _name(address_name), claim["did_aw"]
+    address = f"{root.domain}/{name}"
+    try:
+        await holder.registry.resolve_key_fresh(agent)
+    except DIDKeyNotFoundError:
+        pass
+    else:
+        held = await holder.registry.resolve_address_fresh(root.domain, name)
+        if held is None or (held.did_aw, held.current_did_key) != (
+            agent,
+            claim["current_did_key"],
+        ):
+            raise Refused("id_already_registered")
+        return {"address": address}
+    await holder._check_name_free(root, name, actor=caller.key, holder=agent)
+    request = parse_controller_request(
+        {
+            "operation": "address_claim",
+            "domain": root.domain,
+            "address_name": name,
+            "dry_run": False,
+            **claim,
+        }
+    )
+    # The agent's own signature is checked before its ID is kept as an agent's.
+    ControllerSigningContext(
+        request, root, registry_origin=holder.registry.registry_url
+    ).signing_bytes()
+    with holder.store._connection() as db, db:
+        db.execute("BEGIN IMMEDIATE")
+        if holder.store.person_revision(db, agent):
+            raise Refused("id_already_registered")
+        db.execute(
+            "INSERT INTO agent_claims VALUES (?, ?) "
+            "ON CONFLICT(did_aw) DO UPDATE SET name=excluded.name",
+            (agent, name),
+        )
+    await holder.registry.controller_request(
+        request,
+        controllers={"controller": root},
+        signer=lambda context: holder.store.sign_controller(context, actor=caller.key),
+    )
+    return {"address": address}
+
+
 async def _organisation_record(holder, caller, asker, *, record):
     """Sign and publish ``record``: the first one create-only, by the
     founder; a later one in its place, by an admin."""
@@ -269,6 +336,19 @@ ACTS = {
     "founder_certificate": Act(_founder_certificate, founding=True, before_id=True),
     "founder_address": Act(_founder_address, ("name",), founding=True),
     "team_register": Act(_team_register, ("name", "display_name", "team_did_key")),
+    "address_claim": Act(
+        _address_claim,
+        (
+            "address_name",
+            "did_aw",
+            "current_did_key",
+            "timestamp",
+            "identity_custody",
+            "namespace_custody",
+            "identity_signature",
+            "did_log_proof",
+        ),
+    ),
     "organisation_record": Act(_organisation_record, ("record",)),
     "delivery_origin": Act(_delivery_origin, ("origin",)),
 }

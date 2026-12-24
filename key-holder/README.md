@@ -75,6 +75,7 @@ answers what the registry answered. No signature is handed out.
 | `founder_certificate` | none | Signs the founder's ID certificate, once; the same bytes again. Founding only. |
 | `founder_address` | `name` | Registers the founder's one address, once their own key registered their ID; the same address again, whatever name a later call gives. Founding only. |
 | `team_register` | `name`, `display_name`, `team_did_key` | Registers a team under the key its creator made and keeps. |
+| `address_claim` | `address_name`, `did_aw`, `current_did_key`, `timestamp`, `identity_custody`, `namespace_custody`, `identity_signature`, `did_log_proof` | Countersigns a permanent agent's claim of its ID and address, signed with the agent's own key; the registry takes both or neither. Both custodies are `self`. No ID certificate is issued. |
 | `organisation_record` | `record` | Signs the record and publishes it: the first one create-only, a later one in its place. |
 | `delivery_origin` | `origin` | Names where other servers deliver the domain's mail. |
 
@@ -105,12 +106,15 @@ It refuses:
   which ends every ID issued before;
 - `human_approval_required`: a requirement is configured. The founder's
   certificate carries no approval evidence; found first, then configure it;
+- `id_already_registered`: an `address_claim` for an ID that the registry
+  holds, unless it holds this very address, or that this holder issued to a
+  person. `id_is_an_agents`: a person's ID for a key that claimed an agent's;
 - `registry_refused`, with the registry's status and code: the registry
   refused the act, such as a team name another key holds.
 
 Not performed here yet, and refused by name on the founder's computer
-(`namespace_key_at_holder`): ending an ID from there (the operator's
-`revoke-person` does it), and claiming an address for a permanent agent.
+(`namespace_key_at_holder`): ending an ID from there; the operator's
+`revoke-person` does it.
 
 With no requirement configured, the invitation below is the one way a person
 is issued after the founder; `POST /v1/humans` then refuses
