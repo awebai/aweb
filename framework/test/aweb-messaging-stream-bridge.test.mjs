@@ -317,6 +317,8 @@ if (args[0] === "channel") {
   if (args[1] === "send" && existsSync(dir + "/refuse-waiting") && readFileSync(args[file + 1], "utf8").startsWith("state: waiting")) { console.error("aweb: this mail is a waiting line (state: waiting): --on agent:helper is you, the agent that sends it: a wait on yourself never ends; nothing was sent"); process.exit(2); }
   if (args[1] === "ack" && existsSync(dir + "/fail-ack-once")) { require("node:fs").rmSync(dir + "/fail-ack-once"); console.error("aweb: the service answered 503 database_unavailable"); process.exit(1); }
   if (args[1] === "ack" && existsSync(dir + "/fail-ack")) { console.error("aweb: the service answered 503 database_unavailable"); process.exit(1); }
+  // With the file slow-reply, a reply takes 500 ms.
+  if (args[1] === "reply" && existsSync(dir + "/slow-reply")) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 500);
   if (args[1] === "show") {
     // With the file later-on-show, the later mail comes when the first read starts, and the read
     // ends when that mail waits in the bridge's store.
@@ -2033,6 +2035,23 @@ test("a gate that reads while a mail of the person in the same thread waits queu
   assert.ok(!r.given.includes(GATE_NOTICE), r.shown);
   assert.match(r.shown, /gives way/);
   assert.doesNotMatch(r.shown, /extra turn is dropped/);
+});
+
+// The same, where the second turn started and ended while the first reply was still on its way: no
+// turn on the thread runs or waits when the first gate comes, and it gives way all the same.
+test("a gate gives way to a turn on the thread that started and ended before it: the thread is read one time", async (t) => {
+  const r = await bridge(t, {
+    files: ["slow-reply"],
+    awakenings: [mail({ ...FROM_PERSON, message_id: FIRST }, "Can you fix the count?"), mail({ ...FROM_PERSON, message_id: SECOND }, "And the title?")],
+    turns: [[START, text(0, "Fixed.")], [START, text(0, "Done too.")]],
+    shows: [RESOLVED, RESOLVED],
+  });
+  assert.equal(r.status, 0, r.shown);
+  assert.deepEqual(order(r.given), [FIRST, SECOND], r.shown);
+  assert.match(r.shown, /gives way/);
+  const all = runs(r);
+  assert.equal(all.filter((run) => run === `show ${THREAD}`).length, 1, all.join("\n"));
+  assert.ok(all.indexOf(`show ${THREAD}`) > all.indexOf(`reply ${SECOND}`), all.join("\n"));
 });
 
 // ---- a text that was lost before a tool call ----
