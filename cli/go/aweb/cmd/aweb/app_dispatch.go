@@ -262,7 +262,7 @@ func installedAgentTool(resolved *appmanifest.Resolved, verb string) (*appmanife
 	if err != nil {
 		return nil, err
 	}
-	if err := resolved.CheckInvocationContext(verb, nil); err != nil {
+	if err := resolved.CheckAgentTool(verb); err != nil {
 		return nil, manifestError(err)
 	}
 	return tool, nil
