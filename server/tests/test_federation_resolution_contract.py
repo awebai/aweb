@@ -328,45 +328,67 @@ async def test_unrouted_address_is_refused_as_the_route_of_the_party_looked_up(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize(
-    ("published", "reader"), [("sender", "recipient"), ("recipient", "sender")]
-)
-async def test_waiting_lookup_reads_a_published_route_failure_as_its_own_party(
-    privacy_app, monkeypatch, published, reader
+async def test_a_refused_route_leaves_a_result_that_a_recipient_takes_at_once(
+    privacy_app, monkeypatch
 ):
-    """Sender and contact lookups share one discovery result. While another
-    lookup of the same address holds the discovery lease, a waiting lookup
-    takes the failure it published, and refuses with its own party's route."""
+    """Lookups share one result, which says who is at the address. That one
+    lookup needs a route and refuses is its own: the next finds the result,
+    with no read of its own."""
     env = privacy_app
     async with _authority(env, monkeypatch, routed=False) as authority:
-        address = await env.app.state.awid_registry_client.resolve_address(
-            "foreign.test", "bob"
-        )
-        lease = await authority.work.acquire_lease(
-            "discovery:foreign.test/bob", owner_id=uuid4(), ttl_seconds=10
-        )
-        assert lease.acquired
-        await authority.work.publish_result(
-            lease,
-            status=AuthorityResultState.FAILED,
-            evidence={
-                "reason": ROUTE_MISSING[published],
-                "did_aw": address.did_aw,
-                "observed_sequence": None,
-            },
-            ttl_seconds=5,
-        )
-        try:
+        for role in ("sender", "recipient"):
             with pytest.raises(FederationAuthorityError) as refused:
-                await _look_up_unrouted_bob(env, authority, reader, "203.0.113.2")
-        finally:
-            await authority.work.release_lease(lease)
-    error = refused.value
-    assert (error.reason, error.http_status, error.did_aw) == (
-        ROUTE_MISSING[reader],
-        424,
-        address.did_aw,
-    )
+                await _look_up_unrouted_bob(env, authority, role, "203.0.113.4")
+            assert refused.value.reason == ROUTE_MISSING[role]
+        found = await authority.resolve_recipient(
+            "foreign.test/bob", source_ip="203.0.113.5"
+        )
+        assert (found.current_did_key, found.delivery_origin) == (
+            env.actors["bob"].did,
+            "",
+        )
+        charged = await env.db.fetch_all(
+            "SELECT bucket_key FROM {{tables.federation_authority_token_buckets}} "
+            "WHERE bucket_kind='source_ip' AND bucket_key LIKE '203.0.113.%'"
+        )
+        assert [row["bucket_key"] for row in charged] == ["203.0.113.4"]
+
+
+@pytest.mark.asyncio
+async def test_a_sender_that_waited_for_the_evidence_publishes_no_refused_route(
+    privacy_app, monkeypatch
+):
+    """A sender's lookup may hold the discovery of an address while another
+    reader still holds its evidence. What it then refuses must not be published
+    as that address's failure: a send to the resident waits for the same."""
+    env = privacy_app
+    async with _authority(env, monkeypatch, routed=False) as authority:
+        await authority.resolve_recipient("foreign.test/bob", source_ip="203.0.113.6")
+        discovery = "discovery:foreign.test/bob"
+        known = await authority.work.get_result(discovery)
+        await env.db.execute(
+            "DELETE FROM {{tables.federation_authority_results}} WHERE scope_key=$1",
+            discovery,
+        )
+        evidence = await env.db.fetch_value(
+            "SELECT scope_key FROM {{tables.federation_authority_results}} "
+            "WHERE scope_key LIKE 'origin:%'"
+        )
+        reader = await authority.work.acquire_lease(
+            evidence, owner_id=uuid4(), ttl_seconds=10
+        )
+        assert reader.acquired
+        await authority.work.publish_result(
+            reader,
+            status=AuthorityResultState.VERIFIED,
+            evidence=known.evidence,
+            ttl_seconds=60,
+        )
+        with pytest.raises(FederationAuthorityError) as refused:
+            await _look_up_unrouted_bob(env, authority, "sender", "203.0.113.7")
+        assert refused.value.reason == "sender_route_missing"
+        left = await authority.work.get_result(discovery)
+        assert left is None or left.status != AuthorityResultState.FAILED
 
 
 async def _alice_writes_to(env, address, channel):

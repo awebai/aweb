@@ -26,7 +26,8 @@ from .lookup_policy import (
     AUTHORITY_CAS_CONFLICT,
     SENDER_LOOKUP,
     CONTACT_LOOKUP,
-    RECIPIENT_LOOKUP,
+    RECIPIENT_ROUTE_MISSING,
+    SENDER_ROUTE_MISSING,
     AuthorityLookupPolicy,
     AuthorityResultState,
     reason_for_lookup,
@@ -156,8 +157,6 @@ class FederationAuthorityActivation:
         delivery_origin = str(evidence.get("delivery_origin") or "").strip()
         if not all((did_aw, current_did_key, controller_did)):
             return None
-        if not delivery_origin and lookup.route_required:
-            raise FederationAuthorityError(lookup.missing_route.reason, did_aw=did_aw)
         claim = AuthorityClaim(
             canonical_address=canonical_address,
             did_aw=did_aw,
@@ -203,6 +202,10 @@ class FederationAuthorityActivation:
             source_ip=source_ip,
             lookup=SENDER_LOOKUP,
         )
+        if not resolved.delivery_origin:
+            raise FederationAuthorityError(
+                SENDER_ROUTE_MISSING.reason, did_aw=resolved.did_aw
+            )
         if resolved.did_aw != claim.did_aw:
             raise FederationAuthorityError(
                 "sender_address_did_mismatch", did_aw=claim.did_aw
@@ -296,11 +299,13 @@ class FederationAuthorityActivation:
     async def resolve_contact(
         self, address: str, *, source_ip: str
     ) -> ResolvedContactIdentity:
-        return await self._resolve_address(
-            address,
-            source_ip=source_ip,
-            lookup=CONTACT_LOOKUP,
-        )
+        """Resolve an address that needs a route: one with none is refused."""
+        resolved = await self.resolve_recipient(address, source_ip=source_ip)
+        if not resolved.delivery_origin:
+            raise FederationAuthorityError(
+                RECIPIENT_ROUTE_MISSING.reason, did_aw=resolved.did_aw
+            )
+        return resolved
 
     async def resolve_recipient(
         self, address: str, *, source_ip: str
@@ -310,7 +315,7 @@ class FederationAuthorityActivation:
         return await self._resolve_address(
             address,
             source_ip=source_ip,
-            lookup=RECIPIENT_LOOKUP,
+            lookup=CONTACT_LOOKUP,
         )
 
     async def _resolve_address(
@@ -320,6 +325,9 @@ class FederationAuthorityActivation:
         source_ip: str,
         lookup: AuthorityLookupPolicy,
     ) -> ResolvedContactIdentity:
+        """The identity at an address, with the delivery origin it has or an
+        empty one. Its work and its result are shared by every lookup, so what
+        only one caller refuses, as a missing route, is refused after it."""
         canonical = canonical_protocol_address(address)
         # Strict Cross-Registry Sender Authority
         # (docs/identity-messaging-contract.md:225-245): reuse only a live,
