@@ -274,7 +274,7 @@ def _rotation(key, registration):
         ),
         "state_hash": identity_state_hash(did_aw=did, current_did_key=new_did),
         "authorized_by": old_did,
-        "timestamp": datetime.now(timezone.utc).isoformat().replace("+00:00", "Z"),
+        "timestamp": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
     }
     payload = log_entry_payload(did_aw=did, previous_did_key=old_did, **fields)
     return {**fields, "signature": sign_message(key, payload)}

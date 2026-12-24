@@ -227,8 +227,15 @@ func executeTeamMembers(ctx context.Context, home standinghome.Home, teamID, reg
 }
 
 // executePersonTeamMembers is executeTeamMembers for a person, signed through
-// their custody as executePersonTeamShowServer signs its read.
+// their custody as executePersonTeamShowServer signs its read; a person whose
+// key their service holds is read for there (heldTeamMembers).
 func executePersonTeamMembers(ctx context.Context, p *personSelection, teamID, registry string, includeRevoked bool, resolver awid.TXTResolver) (teamMembersOutput, error) {
+	if held, selection, err := heldSignIn(ctx, p.ID, p.Domain, resolver); err != nil {
+		return teamMembersOutput{}, err
+	} else if held != nil {
+		defer held.Close()
+		return heldTeamMembers(ctx, held, selection, teamID, registry, includeRevoked, resolver)
+	}
 	personDomain := awconfig.NormalizeDomain(p.Domain)
 	custody, err := openPersonCustody(ctx, p)
 	if err != nil {

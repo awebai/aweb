@@ -367,6 +367,17 @@ response. One case is an Agent Card with its `card_digest`.
 `cli/go/awid/canonical_json_vector_test.go` reproduces every case, and
 `cli/go/internal/a2a/card_test.go` reproduces the card case through `CardDigest`.
 
+### `message-row-form-v1.json`
+
+What a received mail or chat row is: plaintext, encrypted, or refused. A
+message has one form, plaintext (signed over its displayed fields) or encrypted
+(signed by its envelope), so a row with any encrypted marker (the `encrypted_v2` content
+mode, message version 2, or an envelope) is encrypted only when its content
+mode is `encrypted_v2` and it carries no signed payload and no signature of its
+own. Every other row with an encrypted marker is refused: the reader reports it
+failed, opens no envelope, reads no signed payload and shows no content. Each case gives the
+row's markers and the form a reader must read.
+
 ### `message-signing-v1.json`
 
 Canonical UTF-8 message payloads and expected Ed25519 signatures, including
@@ -1189,6 +1200,7 @@ reference duplication are mutation-tested failures.
 | `identity-log-raw-wire-v1.json` | Python AWID `test_identity_log_verify.py` and `test_external_registry.py`; Go shared `identity_log_raw_wire_test.go`; TypeScript channel-core `registry.test.ts` |
 | `identity-log-v1.json` | Python AWID `test_conformance_vectors.py`, `test_did.py`, `test_external_registry.py`, and `test_identity_log_verify.py`; Python aweb `test_identity_conformance_vectors.py` and pre-activation federation harness; Go AWID `registry_register_test.go`, `federation_authority_test.go`, and `federation_external_registry_test.go`; Go shared `conformance_test.go`; TypeScript channel-core `registry.test.ts`, `log_rollback.test.ts`, and `received_sender_trust.test.ts`; Go aweb client AWID `cross_registry_send_test.go` |
 | `message-display-binding-v1.json` | Go AWID `request_envelope_as_message_test.go`; TypeScript channel-core `request_envelope_as_message.test.ts` |
+| `message-row-form-v1.json` | Go new client AWID `received_form_test.go`; TypeScript channel-core `message_row_form.test.ts` |
 | `message-signing-v1.json` | Python AWID and aweb conformance tests, including the pre-activation federation harness; Go shared `conformance_test.go` |
 | `registry-rotation-v1.json` | Go new client AWID `retired_key_test.go` |
 | `pin-store-raw-wire-v1.json` | Go shared `pin_store_raw_wire_test.go`; TypeScript channel-core `pin_store_raw_wire.test.ts` |

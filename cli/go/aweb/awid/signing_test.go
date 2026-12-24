@@ -459,11 +459,6 @@ func TestCanonicalJSONValuePreservesUnicode(t *testing.T) {
 // For signatures to verify across the Go CLI and the Python awid/hosted
 // verifiers, we must disable HTML escaping in the Go encoder so both
 // sides produce byte-identical canonical JSON.
-//
-// This is the same latent bug that bit the hosted onboarding signing
-// family (cli-signup, claim-human); fixed there in
-// the shared onboardingDIDKeySignPayload helper. aweb-aafx.10 carries the
-// fix into this sibling code path (aw id sign / aw id request).
 func TestCanonicalJSONValueDoesNotHTMLEscape(t *testing.T) {
 	t.Parallel()
 
