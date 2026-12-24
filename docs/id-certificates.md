@@ -1120,6 +1120,51 @@ Bob verifies the exact invited address through an email verifier the issuer trus
 
 There is no second approval by Alice on the verified-email path. Keep the independent fingerprint comparison where issuer policy requires it, and for the existing manual invitation whose recipient field is only a note. Policy is chosen by the issuer and bound to the invitation; the recipient cannot weaken it. An unavailable verifier leaves the request pending or refused with an actionable result. Reuse the original on retry and preserve existing expiry, conflicting-key and replay protections. Issuer signing custody and Bob’s private-key custody remain distinct. The customer's authorised signer signs for a customer domain even when aweb hosts the infrastructure.
 
+### A person's address at issuance
+
+A person an organisation issues gets one address in that organisation's
+namespace, `<domain>/<name>`, as part of issuance. The address is the
+namespace controller's act (see [Addresses](awid-sot.md#addresses)); the ID
+certificate's parent does not grant or own it.
+
+- **The name.** The invitation fixes the name the inviter proposes. The
+  recipient may change it before accepting; after acceptance it changes only by
+  the controller registering a new address. Issuers register a person's name
+  in lower case. People and permanent agents share one set of names per
+  organisation: a name held by either refuses the other.
+- **The order.** The issuer registers the ID, then registers the address and
+  reads it back, and only then signs any team admission. A team certificate
+  for a person the organisation holds an address for carries that address as
+  `member_address`. An issuance whose address cannot be registered is refused
+  whole, with the address refusal as its result; there is no person with an ID
+  and a membership and no address.
+- **A person the organisation did not issue.** When an organisation first
+  admits a person whose ID another issuer signed, its controller registers an
+  address for that ID in the organisation's namespace before the admission, in
+  the same order. The ID, its key and its parent do not change. One ID may
+  hold addresses in several namespaces.
+- **Leaving.** When a person's last membership in the organisation ends, the
+  controller deletes that address. The ID is not revoked by leaving;
+  revocation is the separate act in
+  [Revocation authority and cascade](#revocation-authority-and-cascade).
+- **Who may invite.** Issuing a person is the organisation operation
+  `people.issue`. The team that holds it is named in the organisation record's
+  `operations`; absent there, it belongs to the admin team
+  ([organisation record](awid-sot.md#public-organisation-record)). The issuer checks
+  that the inviter holds a current certificate of that team when the
+  invitation is created and again when it signs.
+- **Who vouched.** The issuer records, privately, which person authorised each
+  issuance. In this version a person's parent is the namespace root. A later
+  version may issue a person under a person, or move a person, by the
+  registered re-parent in
+  [Atomic registration and re-parenting](#atomic-registration-and-re-parenting).
+  So no verifier, issuer or reader may assume that a person's chain is exactly
+  root then person: read the parent and the chain's length from the
+  certificates, and read revocation authority from the registry's rule.
+
+A released client that admits a person without an address is still accepted;
+an issuer of this version does not produce one.
+
 For human ID issuance, fix its intended recipient, domain, parent and kind
 privately at issue, separately from team membership; after the child key exists
 the authorised issuer signs the exact certificate. No portable signed

@@ -537,8 +537,12 @@ DELETE /v1/namespaces/{domain}/addresses/{name}    Delete (controller auth)
 whose `did_aw` is a registered human ID (`id_identities.kind = 'human'`). A
 person's address is theirs to share: resolving an exact name someone was given
 is sharing and stays public, while enumerating the namespace would publish it.
-An owner's complete listing needs an authorised read, which is not yet part of
-the contract.
+The namespace controller can ask whether a name is free of persons too:
+`POST …/addresses/occupancy` signed by the controller, with the same
+authentication as address creation, counts every address that is not deleted,
+persons included. An issuer asks it before proposing a name
+([A person's address at issuance](id-certificates.md#a-persons-address-at-issuance)).
+An owner's complete listing is not part of the contract.
 
 **Address-read absence compatibility.** A missing address answers HTTP 404
 with `{"detail":{"code":"address_not_found","message":"Address not found"}}`.
@@ -609,7 +613,8 @@ follows the collation provider and `btrim()` strips spaces only, so no SQL
 expression is the same key. `POST …/addresses/occupancy` takes
 `{"keys": [...]}`, 1 to 100 keys of 1 to 512 characters, and answers
 `{"occupied": [...]}`, one boolean per key in request order. A key is occupied
-when an address the list would show has a byte-equal `name_key`: several
+when an address the list would show (for the controller's signed request, any
+address that is not deleted) has a byte-equal `name_key`: several
 addresses can share a key ("Maria-Alice" and "maria-alice"), and a deleted
 address holds nothing. Names are still stored and resolved exactly as
 registered. An unknown namespace is 404 and a malformed batch is 422; a caller
