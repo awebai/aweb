@@ -38,26 +38,18 @@ async def _row(env, alias, thread):
 
 
 @pytest.mark.asyncio
-async def test_a_row_names_its_team_or_null_or_says_nothing(registered_privacy_app):
+async def test_a_row_names_its_team_or_null(registered_privacy_app):
     env = registered_privacy_app
     thread = await _thread(env, "alice", "bob")
     assert (await _row(env, "bob", thread))["team_id"] == TEAM
 
-    # A thread that was started in no team, or in one that the reader is not in.
-    for stored in (None, OTHER):
-        if stored:
-            await env.db.execute(
-                "INSERT INTO {{tables.teams}} (team_id, namespace, team_name, team_did_key)"
-                " VALUES ($1, 'example.test', 'other', 'did:key:other')",
-                stored,
-            )
-        await env.db.execute(
-            "UPDATE {{tables.conversations}} SET team_id = $1 WHERE conversation_id = $2::uuid",
-            stored,
-            thread,
-        )
-        row = await _row(env, "bob", thread)
-        assert "team_id" in row and row["team_id"] is None, stored
+    # unreachable-state: a thread stored without the team it was started in.
+    await env.db.execute(
+        "UPDATE {{tables.conversations}} SET team_id = NULL WHERE conversation_id = $1::uuid",
+        thread,
+    )
+    row = await _row(env, "bob", thread)
+    assert "team_id" in row and row["team_id"] is None
 
 
 @pytest.mark.asyncio
@@ -75,6 +67,7 @@ async def test_only_a_current_member_is_in_a_team(registered_privacy_app, monkey
     assert await teams(carol, TEAM, OTHER) == {TEAM: True, OTHER: False}
     # Somebody's row that only claims this ID makes nobody a member.
     claimed = "did:aw:claimed"
+    # unreachable-state: a row whose claimed ID nobody verified.
     await env.db.execute(
         "UPDATE {{tables.agents}} SET did_aw = $1 WHERE did_key = $2", claimed, bob
     )

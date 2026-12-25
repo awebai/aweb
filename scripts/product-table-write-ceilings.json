@@ -150,7 +150,8 @@
     "server/tests/test_grant_issuer_migration.py": 3,
     "server/tests/test_id_revocation_feed_migration.py": 1,
     "server/tests/test_native_migrations.py": 4,
-    "server/tests/test_thread_state_evidence_migration.py": 2
+    "server/tests/test_thread_state_evidence_migration.py": 2,
+    "server/tests/test_thread_team.py": 2
   },
   "nonliteral_files": {
     "awid/tests/test_id_enrollment_resolution.py": 1,
