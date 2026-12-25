@@ -1735,6 +1735,17 @@ type APIError struct {
 	// found answering when the configured one answered 404. It is empty
 	// otherwise.
 	answeringMount string
+	// GrantID is the identity grant that the refused request was under, empty
+	// for a request under none. A client that is given a new grant knows by it
+	// which of the two a refusal is about.
+	GrantID string
+}
+
+// refusal is the error of a refused request of this client.
+func (c *Client) refusal(resp *http.Response, body string) *APIError {
+	refused := newAPIError(resp, body)
+	refused.GrantID = c.GrantID()
+	return refused
 }
 
 // Error describes the HTTP failure, preserving its structured body and request ID.
@@ -1855,7 +1866,7 @@ func (c *Client) DoWithHeaders(ctx context.Context, method, path string, in any,
 	defer resp.Body.Close()
 
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return newAPIError(resp, ReadErrorExcerpt(resp.Body))
+		return c.refusal(resp, ReadErrorExcerpt(resp.Body))
 	}
 	data, err := ReadAllBounded(resp.Body, MaxResponseSize)
 	if err != nil {

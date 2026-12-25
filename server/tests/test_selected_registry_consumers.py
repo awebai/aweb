@@ -120,7 +120,7 @@ async def test_signed_identity_auth_on_resource_only_root_uses_selected_registry
         }
 
     async with httpx.AsyncClient(
-        transport=httpx.ASGITransport(root), base_url="http://host.test"
+        transport=httpx.ASGITransport(root), base_url=env.app.state.public_origin
     ) as client:
         response = await client.get(
             "/identity",

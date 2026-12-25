@@ -50,6 +50,7 @@ func TestServiceRefusalsSayWhatToDo(t *testing.T) {
 		"consumed":                      ended,
 		"session_gone":                  ended,
 		"no_bound_person":               ended,
+		"scope_unknown":                 "This version of aweb and the service do not match. Update aweb and sign in again. If aweb is up to date, the service is older than it.",
 		"scope_missing":                 "This sign-in does not allow this step. It allows only what was asked for when it was started, and signing in again keeps that, so this cannot be done with it from here yet.",
 		"wrong_key":                     otherKey,
 		"subject_mismatch":              otherKey,
