@@ -85,6 +85,10 @@ type Options struct {
 	// invitation and flags"); empty, a refusal prints this sign-in's exact
 	// login command (aweb-expert-reviewer's return of PR 564).
 	Again string
+	// OwnKey is called once, before this sign-in's own key is first put
+	// forward for a person's ID; an error of it stops there, with nothing
+	// asked of any organisation.
+	OwnKey func(context.Context) error
 }
 type Session struct {
 	ID            string   `json:"session_id"`

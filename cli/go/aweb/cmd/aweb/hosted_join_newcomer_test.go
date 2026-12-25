@@ -18,6 +18,7 @@ import (
 	"github.com/awebai/aw/aweb/awconfig"
 	"github.com/awebai/aw/aweb/awid"
 	"github.com/awebai/aw/aweb/internal/founderauth"
+	"github.com/awebai/aw/aweb/internal/foundercli"
 	"github.com/awebai/aw/aweb/internal/personlocal"
 	"github.com/awebai/aw/aweb/registryoperations"
 )
@@ -247,7 +248,7 @@ func TestAnInvitedPersonWithNoIDJoinsWithOneCommand(t *testing.T) {
 	service.answers, service.acceptsDown = []string{founderauth.IssuerPending, founderauth.IssuerPending}, 1
 	exit, stopped, said := join("bob@example.test", "")
 	if exit != 2 || stopped.Identity.Status != "registered" || stopped.Identity.Domain != alice.domain || stopped.Admission.Status != "refused" ||
-		strings.Count(said, "Waiting for "+alice.domain+" to sign.") != 1 {
+		strings.Count(said, "Waiting for "+alice.domain+" to sign.") != 1 || stopped.Identity.KeyNotice != foundercli.AccountKeyNotice("").Loss {
 		t.Fatalf("a join stopped at its acceptance: exit %d %+v\n%s", exit, stopped, said)
 	}
 	// One request before she could, and one, sent each time, after.

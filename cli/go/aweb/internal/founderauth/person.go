@@ -103,7 +103,7 @@ func (p *Profile) checkRequest() (awid.IDCertificateRequestView, error) {
 
 // founderRequest is ownRequest for domain, the first organisation this
 // sign-in founds: no invitation is behind it, so it names a new one.
-func (p *Profile) founderRequest(domain string) error {
+func (p *Profile) founderRequest(ctx context.Context, domain string) error {
 	if len(p.state.Request) > 0 {
 		if err := p.foundingElsewhere(domain); err != nil {
 			return err
@@ -115,7 +115,7 @@ func (p *Profile) founderRequest(domain string) error {
 	if err != nil {
 		return err
 	}
-	return p.ownRequest(domain, invitation)
+	return p.ownRequest(ctx, domain, invitation)
 }
 
 // ownRequest makes, once, the request for this sign-in's own ID under
@@ -123,13 +123,17 @@ func (p *Profile) founderRequest(domain string) error {
 // root, for the key this sign-in made. Every retry sends the same bytes. One
 // for another invitation of the same organisation replaces a request that
 // was not answered.
-func (p *Profile) ownRequest(domain, invitation string) error {
+func (p *Profile) ownRequest(ctx context.Context, domain, invitation string) error {
 	if err := p.foundingElsewhere(domain); err != nil {
 		return err
 	}
 	if len(p.state.Request) > 0 {
 		request, err := p.checkRequest()
 		if err != nil || request.InvitationID() == invitation || len(p.state.Response) > 0 {
+			return err
+		}
+	} else if p.options.OwnKey != nil {
+		if err := p.options.OwnKey(ctx); err != nil {
 			return err
 		}
 	}

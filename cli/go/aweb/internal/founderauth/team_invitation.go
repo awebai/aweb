@@ -98,7 +98,7 @@ func (p *Profile) requestInvitedID(ctx context.Context, token string, claim Team
 	if err != nil {
 		return err
 	}
-	if err := p.ownRequest(domain, claim.InviteID); err != nil {
+	if err := p.ownRequest(ctx, domain, claim.InviteID); err != nil {
 		return err
 	}
 	path, err := p.sessionPath("/team-invitations/identity")

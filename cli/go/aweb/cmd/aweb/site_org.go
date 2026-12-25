@@ -41,7 +41,7 @@ func openSignIn(selection personlocal.Selection) (*founderauth.Profile, error) {
 // connect connects a person whose key is here to their first team's
 // service; the service connects one whose key it holds.
 func connectServedOrganization(cmd *cobra.Command, name string, connect func(ctx context.Context, id, domain, teamID string) bool) (bool, error) {
-	selection, err := personlocal.Selected()
+	selection, err := personlocal.SignedIn()
 	if err != nil || selection.Kind != "hosted" || founderauth.SessionStateOf(selection.Home) != "held" {
 		return false, nil
 	}
@@ -56,6 +56,18 @@ func connectServedOrganization(cmd *cobra.Command, name string, connect func(ctx
 		var cancel context.CancelFunc
 		ctx, cancel = context.WithTimeout(ctx, budget)
 		defer cancel()
+	}
+	if selection.ID == "" {
+		// Somebody who had no ID when they signed in here may have begun in
+		// the browser since. A session that cannot be read is the
+		// creation's to report.
+		if _, err := p.Status(ctx); err != nil || p.Held() == nil {
+			return false, nil
+		}
+		selection = p.Selection()
+		if _, err := personlocal.SelectForCompletion(selection); err != nil {
+			return true, err
+		}
 	}
 	asJSON, _ := cmd.Root().PersistentFlags().GetBool("json")
 	organizations, err := p.Organisations(ctx)

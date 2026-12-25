@@ -76,7 +76,7 @@ func TestFounderRequestIsSignedOnceAndItsResponseIsBound(t *testing.T) {
 	if p.Selection().ID != "" || p.Selection().Domain != "" {
 		t.Fatalf("a sign-in alone names a person: %+v", p.Selection())
 	}
-	if err := p.founderRequest("taken.example.com"); err != nil {
+	if err := p.founderRequest(t.Context(), "taken.example.com"); err != nil {
 		t.Fatal(err)
 	}
 	// The name was taken: the request is forgotten, and the next names
@@ -84,7 +84,7 @@ func TestFounderRequestIsSignedOnceAndItsResponseIsBound(t *testing.T) {
 	if err := p.forgetFounderRequest(); err != nil || p.state.Domain != "" || len(p.state.Request) != 0 {
 		t.Fatalf("the unanswered request was kept: %q, %v", p.state.Domain, err)
 	}
-	if err := p.founderRequest("acme.example.com"); err != nil {
+	if err := p.founderRequest(t.Context(), "acme.example.com"); err != nil {
 		t.Fatal(err)
 	}
 	original := append([]byte(nil), p.state.Request...)
@@ -92,11 +92,11 @@ func TestFounderRequestIsSignedOnceAndItsResponseIsBound(t *testing.T) {
 	if err != nil || request.ID() != p.ID() || request.SubjectKey() != p.Key() || request.Domain() != "acme.example.com" {
 		t.Fatalf("the request is not for this sign-in's key under the organisation: %v", err)
 	}
-	if err := p.founderRequest("acme.example.com"); err != nil || string(p.state.Request) != string(original) {
+	if err := p.founderRequest(t.Context(), "acme.example.com"); err != nil || string(p.state.Request) != string(original) {
 		t.Fatalf("a retry signed another request: %v", err)
 	}
 	var refused *Error
-	if err := p.founderRequest("other.example.com"); !errors.As(err, &refused) || refused.Code != "founding_another_organisation" || string(p.state.Request) != string(original) {
+	if err := p.founderRequest(t.Context(), "other.example.com"); !errors.As(err, &refused) || refused.Code != "founding_another_organisation" || string(p.state.Request) != string(original) {
 		t.Fatalf("a second organisation replaced the request: %v", err)
 	}
 
@@ -145,7 +145,7 @@ func TestAnUnansweredFounderRequestGivesWayToTheAccountsPerson(t *testing.T) {
 				t.Fatal(err)
 			}
 			defer p.Close()
-			if err := p.founderRequest("acme.example.com"); err != nil {
+			if err := p.founderRequest(t.Context(), "acme.example.com"); err != nil {
 				t.Fatal(err)
 			}
 			if tc.issued {

@@ -113,6 +113,8 @@ type humanInitHarness struct {
 	answers []string
 	prompts []string
 	away    bool
+	// stop is what the person's answer before the key is made gives.
+	stop error
 }
 
 func newHumanInitHarness(t *testing.T) *humanInitHarness {
@@ -133,6 +135,7 @@ func (h *humanInitHarness) run(answers ...string) (idHumanInitOutput, error) {
 			}
 			return nil
 		},
+		OwnKey:   func() error { return h.stop },
 		Keychain: awconfig.HumanKeychain{},
 		Prompt: func(prompt string) ([]byte, error) {
 			h.prompts = append(h.prompts, prompt)

@@ -49,8 +49,11 @@ type Options struct {
 	Client   *awid.RegistryClient
 	// Serve configures the verified founding's teams before selecting the
 	// founder. PriorLogin is the hosted selection when the CLI began.
-	Serve           func(context.Context, *Result) error
-	PriorLogin      *personlocal.Selection
+	Serve      func(context.Context, *Result) error
+	PriorLogin *personlocal.Selection
+	// OwnKey is called before a founding makes its founder's key, with the
+	// directory that will hold the keys; an error of it stops there.
+	OwnKey          func(directory string) error
 	registryDerived bool
 	// holder is what Holder said of itself when this call began a founding.
 	holder *HolderDescription
@@ -89,6 +92,9 @@ type Result struct {
 	DefinitionMissing bool `json:"definition_missing,omitempty"`
 	// KeysDirectory holds an own-domain organisation's keys.
 	KeysDirectory string `json:"keys_directory,omitempty"`
+	// KeyNotice is what losing the key of the person's ID means, when this
+	// call made it theirs.
+	KeyNotice string `json:"key_notice,omitempty"`
 	// Holder is the key holder that keeps the organisation's namespace key,
 	// when one does.
 	Holder         string `json:"holder_url,omitempty"`
@@ -402,6 +408,13 @@ func (op *operation) initial(prepare bool) (*state, error) {
 	paths := []*string{&s.ControllerKey, &s.FounderKey, &s.AdminKey}
 	inputs := []string{o.ControllerKey, o.FounderKey, o.AdminKey}
 	names := []string{"controller", "founder", "admin"}
+	if prepare && o.FounderKey == "" && o.OwnKey != nil {
+		if _, err := os.Lstat(filepath.Join(op.home, "founder.key")); errors.Is(err, os.ErrNotExist) {
+			if err := o.OwnKey(op.home); err != nil {
+				return nil, err
+			}
+		}
+	}
 	for i, target := range paths {
 		if i == 0 && s.Holder != "" {
 			continue

@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"time"
 
+	"github.com/awebai/aw/aweb/awid"
 	"github.com/awebai/aw/aweb/internal/founderauth"
 	"github.com/awebai/aw/aweb/internal/orgcreate"
 	"github.com/awebai/aw/aweb/internal/personlocal"
@@ -25,7 +26,7 @@ func AddHostedOrgFlags(cmd *cobra.Command) {
 
 // RunHostedCreate creates the organisation slug as the person signed in by
 // email, then has connect connect them to its first team's service.
-func RunHostedCreate(cmd *cobra.Command, slug string, connect func(ctx context.Context, id, domain, teamID string) bool) error {
+func RunHostedCreate(cmd *cobra.Command, slug string, resolver awid.TXTResolver, connect func(ctx context.Context, id, domain, teamID string) bool) error {
 	asJSON, _ := cmd.Root().PersistentFlags().GetBool("json")
 	result := orgcreate.Result{Status: "pending", Name: slug, CreationGrade: "unproved"}
 	write := func(err error) error { return WriteAnswer(cmd, asJSON, result, err) }
@@ -51,6 +52,13 @@ func RunHostedCreate(cmd *cobra.Command, slug string, connect func(ctx context.C
 		}
 		return write(&signInRequired{text: hostedSignInNeeded(cmd, err)})
 	}
+	o.Resolver = resolver
+	keyNotice := ""
+	o.OwnKey = func(ctx context.Context) error {
+		notice := AccountKeyNotice(o.Origin)
+		keyNotice = notice.Loss
+		return notice.Say(ctx, cmd, AskAtTerminal(cmd))
+	}
 	p, err := founderauth.OpenExisting(o)
 	if err != nil {
 		return write(err)
@@ -60,6 +68,7 @@ func RunHostedCreate(cmd *cobra.Command, slug string, connect func(ctx context.C
 	defer cancel()
 	member, _ := cmd.Flags().GetString("member-name")
 	result, err = p.WaitOrganisation(ctx, slug, "", member, proof)
+	result.KeyNotice = keyNotice
 	domain := p.Domain()
 	// The sign-in is released before the same person signs again.
 	p.Close()

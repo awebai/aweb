@@ -550,7 +550,7 @@ func (p *Profile) CreateOrganisation(ctx context.Context, slug, directory, membe
 			original.MemberName = memberName
 		}
 		if p.state.Person == nil && !p.state.Registered {
-			if err := p.founderRequest(domain); err != nil {
+			if err := p.founderRequest(ctx, domain); err != nil {
 				return result, err
 			}
 		}

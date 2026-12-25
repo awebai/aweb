@@ -48,8 +48,11 @@ func TestNativeEntrypointPreparesFounderWithoutTerminal(t *testing.T) {
 	if entries, err := os.ReadDir(repo); err != nil || len(entries) != 1 {
 		t.Fatalf("the founding left %v in the directory that is shared, %v", entries, err)
 	}
+	if notice, _ := first["key_notice"].(string); !strings.Contains(notice, "Keep a copy where only you can reach it") || !strings.Contains(notice, keys) {
+		t.Fatalf("the answer does not say what losing the keys means: %q", notice)
+	}
 	second, raw, err := run("org", "prepare", "--root-domain", "acme.example", "--json")
-	if err != nil || first["founder_id"] != second["founder_id"] {
+	if err != nil || first["founder_id"] != second["founder_id"] || second["key_notice"] != nil {
 		t.Fatalf("native retry replaced identity: %v %s", err, raw)
 	}
 

@@ -20,7 +20,7 @@ func TestAnOlderClientReadsASignIn(t *testing.T) {
 func asRelease018(t *testing.T, p *Profile, change func(map[string]any)) {
 	t.Helper()
 	p.state.Domain = p.state.IssuerDomain
-	if err := p.ownRequest(p.state.IssuerDomain, "10000000-0000-4000-8000-000000000001"); err != nil {
+	if err := p.ownRequest(t.Context(), p.state.IssuerDomain, "10000000-0000-4000-8000-000000000001"); err != nil {
 		t.Fatal(err)
 	}
 	request, err := p.checkRequest()
@@ -140,7 +140,7 @@ func TestAnOlderClientsUnfinishedIDIsNotInTheWay(t *testing.T) {
 	if s := p.Selection(); s.ID != "" || s.Domain != "" {
 		t.Fatalf("an unregistered ID signs in as %+v", s)
 	}
-	if err := p.founderRequest("acme." + o.IssuerDomain); err != nil {
+	if err := p.founderRequest(t.Context(), "acme."+o.IssuerDomain); err != nil {
 		t.Fatalf("the person's first organisation: %v", err)
 	}
 	if !strings.Contains(string(mustMarshal(t, retainedFile(t, p)["domain"])), "acme.") {

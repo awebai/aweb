@@ -39,6 +39,7 @@ import (
 
 	"github.com/awebai/aw/aweb/awconfig"
 	"github.com/awebai/aw/aweb/awid"
+	"github.com/awebai/aw/aweb/internal/foundercli"
 	"github.com/awebai/aw/aweb/internal/signaturewire"
 	"github.com/awebai/aw/aweb/internal/standinghome"
 	streampolicy "github.com/awebai/aw/aweb/run"
@@ -66,6 +67,8 @@ type idEnrollInput struct {
 	Resolver awid.TXTResolver
 	// ReadCode reads the code the verifier mailed, at the person's terminal.
 	ReadCode func(question string) (string, error)
+	// OwnKey is called before the person's key is made; an error stops there.
+	OwnKey func() error
 	// Verifier, when set, replaces the client for the public verifier
 	// interface.
 	Verifier mailboxVerifier
@@ -92,6 +95,14 @@ type idEnrollOutput struct {
 	IssuerSigning bool `json:"issuer_signing,omitempty"`
 	// Team is the team the inviter asked their computer to admit them to.
 	Team *idEnrollTeam `json:"team,omitempty"`
+	// KeyNotice is what losing the key means, when this run made it.
+	KeyNotice string `json:"key_notice,omitempty"`
+}
+
+// atControllingTerminal asks the person at this terminal, whatever the
+// command's input is: enrolling runs only with somebody there.
+func atControllingTerminal(_ context.Context, question string) (string, error) {
+	return awid.TerminalTextPrompt()(question)
 }
 
 type idEnrollTeam struct {
@@ -156,7 +167,13 @@ func newIDEnrollCommand() *cobra.Command {
 			person := &personSelection{Show: cmd.ErrOrStderr()}
 			personAt(person)
 			defer askPassphraseOnce(person)()
+			keyNotice := ""
 			out, err := executeIDEnroll(cmd.Context(), idEnrollInput{
+				OwnKey: func() error {
+					notice := foundercli.IssuedKeyNotice()
+					keyNotice = notice.Loss
+					return notice.Say(cmd.Context(), cmd, atControllingTerminal)
+				},
 				ReadInvitation: awid.TerminalTextPrompt(),
 				ReadCode:       awid.TerminalTextPrompt(),
 				Human:          human,
@@ -168,6 +185,7 @@ func newIDEnrollCommand() *cobra.Command {
 			if err != nil {
 				return err
 			}
+			out.KeyNotice = keyNotice
 			return printOutput(cmd, out, formatIDEnroll)
 		},
 	}
@@ -199,7 +217,7 @@ func executeIDEnroll(ctx context.Context, in idEnrollInput) (idEnrollOutput, err
 	id := strings.TrimSpace(in.Human)
 	if id == "" {
 		prepared, err := executeIDHumanInit(ctx, idHumanInitOptions{
-			Domain: inv.Domain, HumanAtTerminal: p.Terminal, Keychain: p.Keychain, Prompt: p.Prompt,
+			Domain: inv.Domain, HumanAtTerminal: p.Terminal, Keychain: p.Keychain, Prompt: p.Prompt, OwnKey: in.OwnKey,
 			Progress: func(line string) { fmt.Fprintln(personOutput(p), line) },
 		})
 		if err != nil {
