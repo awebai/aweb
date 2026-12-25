@@ -225,7 +225,9 @@ aweb id team create --name crew
 
 This ends the lost machine and its agents. It does not end your organization's
 keys: if they were on the lost computer, whoever has it can still let agents
-in again. aweb has no command yet that replaces those keys.
+in again. aweb has no command yet that replaces those keys. Nobody can put a
+key of their own in place of your organization's without changing your domain's
+DNS, so keep that access safe.
 
 ## Later: a new version
 
