@@ -39,6 +39,9 @@ export function messageAgain({ kind, meta }, answer) {
 }
 
 const TRUSTED = new Set(["verified", "verified_legacy", "verified_custodial"]);
+/** The other statuses whose text is shown, with none at all ("unknown"). Every status but these and
+ *  the trusted is withheld, also one that nobody has defined yet (identity/signing.ts). */
+const SHOWN = new Set(["unverified", "verification_stale", "pin_conflict", "unknown"]);
 const WITHHELD = new Set(["failed", "identity_mismatch"]);
 const senderOf = (message) => message.from_stable_id || message.from_did || "";
 
@@ -72,7 +75,8 @@ export function uncheckedNow(message, humanId, verdict) {
 
 function trustOf(message, humanId, verdict) {
   const status = message.verification_status || "unknown";
-  if (!TRUSTED.has(status)) return { trust_status: status, verified: "false" };
+  // A word that is not known is not repeated: it could be any text.
+  if (!TRUSTED.has(status)) return { trust_status: SHOWN.has(status) || WITHHELD.has(status) ? status : "unrecognized_status", verified: "false" };
   const proved = (responsibility) => ({ trust_status: status, verified: "true", sender_id: senderOf(message), responsibility: JSON.stringify(responsibility) });
   if (!needsVerdict(message, humanId)) return proved({ outcome: "nearest_human", human_id: humanId, identity_valid: true, kind: "human", reason: "verified" });
   // The client has no such check for a chat message.
@@ -107,7 +111,7 @@ export function awakeningAgain(held, message, { humanId = "", verdict = null, cl
   const encrypted = message.encrypted_envelope || message.content_mode === "encrypted_v2" ? { encrypted: "true", decrypted: "true" } : {};
   const ids = { ...(session_id ? { session_id } : {}), message_id, ...(conversation_id ? { conversation_id } : {}) };
   const trust = trustOf(message, humanId, verdict);
-  if (WITHHELD.has(trust.trust_status)) {
+  if (!TRUSTED.has(trust.trust_status) && !SHOWN.has(trust.trust_status)) {
     const claimed = senderAddress(from);
     const read = kind === "mail" ? `mail show --message-id ${message_id}` : `chat history --session-id ${session_id} --message-id ${message_id}`;
     return { kind, meta: { type: kind, content_withheld: "true", ...trust, ...encrypted, ...(claimed ? { from: claimed } : {}), ...ids },

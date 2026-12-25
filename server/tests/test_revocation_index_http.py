@@ -6,6 +6,7 @@ import httpx
 from request_signing import team_auth
 import pytest
 
+from awid import registry as registry_module
 from awid.registry import CachedRegistryClient, RegistryError
 from awid.team_certificate import decode_team_certificate
 from test_dashboard_privacy import TEAM, TEAM_NAME, registered_privacy_app  # noqa: F401
@@ -14,7 +15,7 @@ __all__ = ["registered_privacy_app"]
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("history,strict", [(0, False), (1000, True), (100000, False)])
+@pytest.mark.parametrize("history,strict", [(0, False), (1000, True), (3000, False)])
 async def test_warm_signed_auth_reads_no_full_crl_and_no_registry(
     registered_privacy_app, monkeypatch, history, strict
 ):  # noqa: F811
@@ -22,6 +23,9 @@ async def test_warm_signed_auth_reads_no_full_crl_and_no_registry(
     monkeypatch.setenv("AWEB_REQUIRE_REGISTERED_CERTIFICATES", str(strict).lower())
     actor = env.actors["alice"]
     certificate_id = decode_team_certificate(actor.certificate)["certificate_id"]
+    if history == 3000:
+        # A ceiling that this history just meets, at 1000 entries a page.
+        monkeypatch.setattr(registry_module, "MAX_REGISTRY_PAGES", 3)
     # Bulk-load historical revocations to exercise pagination at its ceiling.
     # The live certificate and its revocation use the registry and connect APIs.
     await env.registry_db.execute(
@@ -145,11 +149,11 @@ async def test_warm_signed_auth_reads_no_full_crl_and_no_registry(
             ]
             crl_keys = (crl_key, crl_key + ":membership", crl_key + ":membership-meta")
             assert await env.redis.exists(*crl_keys) == 0
-            if history == 100000:
-                # One more revocation crosses the documented ceiling. A partial
+            if history == 3000:
+                # One more revocation crosses the ceiling. A partial
                 # list/index must never be installed, even with a service token.
                 with pytest.raises(
-                    RegistryError, match="pagination exceeded 500 pages"
+                    RegistryError, match="pagination exceeded 3 pages"
                 ) as error:
                     await cached.get_team_revocations("example.test", TEAM_NAME)
                 assert error.value.status_code == 502

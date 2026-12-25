@@ -20,26 +20,36 @@ export interface MessageEnvelope {
   signing_key_id?: string;
 }
 
-export type VerificationStatus =
-  | "verified"
-  | "verified_legacy"
-  | "verified_custodial"
-  | "unverified"
-  | "failed"
-  | "verification_stale"
-  | "identity_mismatch"
-  | "pin_conflict";
+// Every status a message can have, and what a reader that no person asked does
+// with its text (docs/receiving-events.md, “Autonomous message presentation”).
+// "trusted" is an accepted sender result; specific protocols can require
+// stronger binding. A status that is not here is withheld.
+const verificationStatuses = {
+  verified: "trusted",
+  verified_legacy: "trusted",
+  verified_custodial: "trusted",
+  unverified: "shown",
+  verification_stale: "shown",
+  pin_conflict: "shown",
+  failed: "withheld",
+  identity_mismatch: "withheld",
+} as const;
 
-// docs/receiving-events.md, “Autonomous message presentation”. These are
-// accepted sender results. Specific protocols can require stronger binding.
-const trustedVerificationStatuses = ["verified", "verified_legacy", "verified_custodial"] as const;
+export type VerificationStatus = keyof typeof verificationStatuses;
+type TrustedVerificationStatus = { [S in VerificationStatus]: typeof verificationStatuses[S] extends "trusted" ? S : never }[VerificationStatus];
 
-export function isTrustedVerificationStatus(status: string | undefined): status is typeof trustedVerificationStatuses[number] {
-  return trustedVerificationStatuses.some((trusted) => status === trusted);
+export function isKnownVerificationStatus(status: string): status is VerificationStatus {
+  return Object.hasOwn(verificationStatuses, status);
 }
 
+export function isTrustedVerificationStatus(status: string | undefined): status is TrustedVerificationStatus {
+  return !!status && isKnownVerificationStatus(status) && verificationStatuses[status] === "trusted";
+}
+
+/** No status at all, which is written "unknown", says nothing against the message: it is shown with a warning. */
 export function withholdsMessageContent(status: string | undefined): boolean {
-  return status === "failed" || status === "identity_mismatch";
+  if (!status || status === "unknown") return false;
+  return !isKnownVerificationStatus(status) || verificationStatuses[status] === "withheld";
 }
 
 /**

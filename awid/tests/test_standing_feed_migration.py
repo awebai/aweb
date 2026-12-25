@@ -124,6 +124,8 @@ async def test_signed_revoke_of_a_pre_migration_certificate_needs_no_append(
     assert prior.pop("revoked_team_name") is None
     assert after.pop("revoked_domain") == "local"
     assert after.pop("revoked_team_name") == "base"
+    assert prior.pop("revocation_position") is None
+    assert after.pop("revocation_position") == 1
     assert after == prior
     assert (
         await env.db.fetch_value(
