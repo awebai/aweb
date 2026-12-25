@@ -87,6 +87,12 @@ func withErrorCode(code string, err error) error {
 	return &codedError{code: code, err: err}
 }
 
+// hasErrorCode reports whether err was given code by withErrorCode.
+func hasErrorCode(err error, code string) bool {
+	var coded *codedError
+	return errors.As(err, &coded) && coded.code == code
+}
+
 // classifiedError gives an existing refusal an additive classification, as
 // aw's does (cmd/aw/errors.go classifiedError).
 type classifiedError struct {

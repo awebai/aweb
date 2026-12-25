@@ -6,6 +6,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -23,9 +24,13 @@ import (
 // hall128 holds the keys of the halls it creates); the request is signed by the
 // certificate's member for this method, path and team; and the call carries
 // the registry's current standing statement for that exact certificate.
-// It records what it refused, and how many calls it accepted for each team.
+// It records what it refused, how many calls it accepted for each team, and
+// the member, method, path and body of each. It serves POST /v1/present, or
+// the paths of served by their methods.
 type verifyingApp struct {
 	teamKeys map[string]ed25519.PublicKey
+	served   map[string]string
+	calls    []string
 	mu       sync.Mutex
 	accepted map[string]int
 	refused  []string
@@ -40,8 +45,18 @@ func (a *verifyingApp) refuse(w http.ResponseWriter, format string, args ...any)
 
 func (a *verifyingApp) serve(t *testing.T, ctx context.Context, w *teamWorld) *httptest.Server {
 	t.Helper()
-	server := httptest.NewServer(http.HandlerFunc(func(rw http.ResponseWriter, r *http.Request) {
-		if r.Method != http.MethodPost || r.URL.Path != "/v1/present" {
+	server := httptest.NewServer(a.handler(ctx, w.stack.RegistryURL, w.registry))
+	t.Cleanup(server.Close)
+	return server
+}
+
+func (a *verifyingApp) handler(ctx context.Context, registryURL string, registry *awid.RegistryClient) http.Handler {
+	served := a.served
+	if served == nil {
+		served = map[string]string{"/v1/present": http.MethodPost}
+	}
+	return http.HandlerFunc(func(rw http.ResponseWriter, r *http.Request) {
+		if served[r.URL.Path] != r.Method {
 			a.refuse(rw, "unexpected request %s %s", r.Method, r.URL)
 			return
 		}
@@ -86,12 +101,12 @@ func (a *verifyingApp) serve(t *testing.T, ctx context.Context, w *teamWorld) *h
 			a.refuse(rw, "fingerprint: %v", err)
 			return
 		}
-		registryKey, err := w.registry.RegistrySigningKey(ctx, w.stack.RegistryURL)
+		registryKey, err := registry.RegistrySigningKey(ctx, registryURL)
 		if err != nil {
 			a.refuse(rw, "the registry's key: %v", err)
 			return
 		}
-		pin, err := awid.CanonicalRegistryServerOrigin(w.stack.RegistryURL)
+		pin, err := awid.CanonicalRegistryServerOrigin(registryURL)
 		if err != nil {
 			a.refuse(rw, "pin: %v", err)
 			return
@@ -109,12 +124,12 @@ func (a *verifyingApp) serve(t *testing.T, ctx context.Context, w *teamWorld) *h
 			a.accepted = map[string]int{}
 		}
 		a.accepted[cert.Team]++
+		body, _ := io.ReadAll(r.Body)
+		a.calls = append(a.calls, strings.TrimSpace(strings.Join([]string{cert.MemberDIDAW, r.Method, r.URL.Path, string(body)}, " ")))
 		a.mu.Unlock()
 		rw.Header().Set("Content-Type", "application/json")
 		_, _ = rw.Write([]byte(`{"ok":true}`))
-	}))
-	t.Cleanup(server.Close)
-	return server
+	})
 }
 
 // addGlobalSeat adds key's global identity didAW to world's team through
