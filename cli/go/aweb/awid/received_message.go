@@ -21,14 +21,11 @@ const (
 // fields is read, the second is set from what verification authenticated.
 type receivedMessage struct {
 	kind receivedKind
-	// fromAlias is the sender's name in the unsigned envelope when the
-	// message carries no address; trustAlias names the sender for trust
-	// normalisation in that case.
-	fromAlias  string
-	trustAlias string
-	toAlias    string
-	priority   MessagePriority
-	timestamp  string
+	// fromAlias is the row's name for the sender.
+	fromAlias string
+	toAlias   string
+	priority  MessagePriority
+	timestamp string
 	// receivedAt is a mail row's own created_at, the service's receipt time.
 	receivedAt string
 	// authenticatedSenderRead is a read through the server-authorized sender
@@ -56,17 +53,24 @@ type receivedMessage struct {
 	// idChain is the ID chain the row presents for its sender, unverified.
 	idChain map[string]any
 
-	subject              string
-	body                 string
-	fromDID              string
-	toDID                string
-	fromStableID         string
-	toStableID           string
-	fromAddress          string
-	toAddress            string
-	attachments          []AttachmentDescriptor
-	attachmentsAvailable bool
-	status               VerificationStatus
+	subject      string
+	body         string
+	fromDID      string
+	toDID        string
+	fromStableID string
+	toStableID   string
+	fromAddress  string
+	toAddress    string
+	// signedFrom is the name or address that the message signs for its
+	// sender, empty when it signs none.
+	signedFrom string
+	// claimsAnotherID: the message signs another stable ID than its row gives.
+	claimsAnotherID bool
+	// senderName and shownAddress are the sender as this reader is shown them.
+	senderName, shownAddress string
+	attachments              []AttachmentDescriptor
+	attachmentsAvailable     bool
+	status                   VerificationStatus
 	// checked is status for whoever takes the sender's key (senderKey), and
 	// Unverified when ReceivedSender.keyRefused.
 	checked    VerificationStatus
@@ -119,6 +123,7 @@ func (c *Client) verifyReceived(ctx context.Context, r *receivedMessage) error {
 	r.attachments = nil
 	r.attachmentsAvailable = true
 	binding := ReceivedSenderBinding{ProjectedDID: r.fromDID}
+	rowStableID, rowAddress := r.fromStableID, r.fromAddress
 	proof, err := c.receivedProof(ctx, r)
 	if err != nil {
 		return err
@@ -130,11 +135,31 @@ func (c *Client) verifyReceived(ctx context.Context, r *receivedMessage) error {
 	if !proof.settled {
 		status = c.receivedSenderStatus(ctx, r, status, binding)
 	}
+	if !status.Trusted() {
+		// A claim that is not confirmed is not shown: the row's word is.
+		r.fromStableID, r.fromAddress = rowStableID, rowAddress
+	}
 	r.status, r.checked = status, status
 	if r.keyRefused {
 		r.checked = Unverified
 	}
+	r.show(c.readerTeam())
 	return nil
+}
+
+// show sets the name and the address that a reader of readerTeam is shown for
+// the sender: no address without a permanent ID.
+func (r *receivedMessage) show(readerTeam string) {
+	r.senderName = r.senderMembership.senderName(r.fromAlias, readerTeam)
+	ids := []string{r.fromStableID, r.fromDID}
+	if r.senderMembership != nil {
+		ids = append(ids, r.senderMembership.MemberDIDAW)
+	}
+	r.shownAddress = addressOf(r.fromAddress, ids...)
+	if !hasPermanentID(ids...) {
+		// A contact is found by its address, and this sender has none.
+		r.isContact = nil
+	}
 }
 
 // receivedProof is what a row's own signature proves, before any question of
@@ -179,7 +204,7 @@ func (c *Client) receivedProof(ctx context.Context, r *receivedMessage) (receive
 		}
 	}
 	if form == receivedEncrypted {
-		teamID, ok, err := c.decryptReceived(ctx, r)
+		from, ok, err := c.decryptReceived(ctx, r)
 		var undecryptable *DecryptionError
 		if err != nil && r.keepUndecryptable && errors.As(err, &undecryptable) {
 			r.keepAsUndecryptable(undecryptable.Code)
@@ -193,7 +218,10 @@ func (c *Client) receivedProof(ctx context.Context, r *receivedMessage) (receive
 			return receivedRefused, nil
 		}
 		// The v2 envelope signature was verified before decrypting.
-		return receivedProof{status: Verified, teamID: teamID}, nil
+		if !r.claimSender(from) {
+			return receivedProof{status: IdentityMismatch, settled: true}, nil
+		}
+		return receivedProof{status: Verified, teamID: from.TeamID}, nil
 	}
 	if r.signedPayload != "" && !c.receivedDisplayMatches(r) {
 		// Preserve the observed response so a mismatch cannot be hidden by
@@ -201,7 +229,11 @@ func (c *Client) receivedProof(ctx context.Context, r *receivedMessage) (receive
 		return receivedRefused, nil
 	}
 	r.applySignedMetadata()
-	return receivedProof{status: r.signatureStatus()}, nil
+	status := r.signatureStatus()
+	if status.Trusted() && r.claimsAnotherID {
+		return receivedProof{status: IdentityMismatch, settled: true}, nil
+	}
+	return receivedProof{status: status}, nil
 }
 
 var errMixedRow = errors.New("the message carries both an encrypted and a plaintext form, so it is refused")
@@ -245,63 +277,80 @@ func (r *receivedMessage) clearContent() {
 	r.isContact = nil
 }
 
-// decryptReceived obtains readable encrypted content and authenticated
-// identifiers, and reports whether the envelope proved them.
-func (c *Client) decryptReceived(ctx context.Context, r *receivedMessage) (string, bool, error) {
+// decryptReceived obtains readable encrypted content, its signed recipient and
+// the sender its envelope claims, and reports whether the envelope is this
+// message's.
+func (c *Client) decryptReceived(ctx context.Context, r *receivedMessage) (E2EEIdentityRef, bool, error) {
 	if r.providerDecryptable != nil {
-		teamID, verified := c.verifyProviderOpenedMail(r)
-		return teamID, verified, nil
+		from, verified := c.verifyProviderOpenedMail(r)
+		return from, verified, nil
 	}
 	if r.encrypted == nil {
-		return "", false, fmt.Errorf("encrypted %s message is missing its encrypted envelope", r.kind)
+		return E2EEIdentityRef{}, false, fmt.Errorf("encrypted %s message is missing its encrypted envelope", r.kind)
 	}
 	plain, err := c.DecryptE2EEEnvelopeWithContext(ctx, r.encrypted)
 	if err != nil {
-		return "", false, err
+		return E2EEIdentityRef{}, false, err
 	}
 	if r.messageID != plain.MessageID || r.conversationID != plain.ConversationID {
-		return "", false, nil
+		return E2EEIdentityRef{}, false, nil
 	}
 	if r.kind == receivedMail {
 		r.subject = plain.Subject
 	}
 	r.body = plain.Body
 	r.attachments, r.attachmentsAvailable = DecodeAttachmentContent(plain.Attachments)
-	r.applyEncryptedIdentityMetadata(plain.From, plain.Recipients)
-	return plain.From.TeamID, true, nil
+	r.applySignedRecipient(plain.Recipients)
+	return plain.From, true, nil
 }
 
 // The provider attests that it opened the displayed body under the hosted
 // recipient key. The envelope independently authenticates the original sender
 // and binds that encrypted message to the gateway and requested conversation.
-func (c *Client) verifyProviderOpenedMail(r *receivedMessage) (string, bool) {
+func (c *Client) verifyProviderOpenedMail(r *receivedMessage) (E2EEIdentityRef, bool) {
 	r.attachmentsAvailable = false
 	envelope := r.encrypted
 	if !*r.providerDecryptable || r.contentMode != ContentModeEncryptedV2 ||
 		verifyE2EEMessageEnvelope(envelope) != nil || envelope.Kind != string(receivedMail) ||
 		envelope.MessageID == "" || envelope.MessageID != r.messageID ||
 		envelope.ConversationID != r.requestedConversationID || len(envelope.Recipients) != 1 {
-		return "", false
+		return E2EEIdentityRef{}, false
 	}
 	recipient := envelope.Recipients[0]
 	if c.stableID == "" || recipient.StableID != c.stableID || strings.TrimSpace(recipient.DID) == "" {
-		return "", false
+		return E2EEIdentityRef{}, false
 	}
-	r.applyEncryptedIdentityMetadata(envelope.From, []E2EEIdentityRef{{
+	r.applySignedRecipient([]E2EEIdentityRef{{
 		DID: recipient.DID, StableID: recipient.StableID, Address: recipient.Address,
 	}})
-	return envelope.From.TeamID, true
+	return envelope.From, true
 }
 
-func (r *receivedMessage) applyEncryptedIdentityMetadata(from E2EEIdentityRef, recipients []E2EEIdentityRef) {
-	if did := strings.TrimSpace(from.DID); did != "" {
-		r.fromDID = did
+// claimSender takes the sender an envelope claims, and reports false, taking
+// only the key that signed, when the row names another. What the row leaves out
+// stays a claim for the sender's checks: a row has no stable ID for a key that its
+// owner has rotated away, and the registry then confirms it.
+func (r *receivedMessage) claimSender(from E2EEIdentityRef) bool {
+	row := E2EEIdentityRef{DID: r.fromDID, StableID: r.fromStableID}
+	// A member name in the place of the address gives none.
+	if strings.Contains(r.fromAddress, "/") {
+		row.Address = r.fromAddress
 	}
-	r.fromStableID = strings.TrimSpace(from.StableID)
+	_, ok := from.confirms(row)
+	r.fromDID = from.DID
+	if !ok {
+		return false
+	}
+	r.fromStableID, r.signedFrom = from.StableID, from.Address
 	// An authenticated empty address is meaningful; never retain a projected
 	// alias/address here. Server-attested membership remains separate.
-	r.fromAddress = strings.TrimSpace(from.Address)
-	// A single authenticated recipient is the message's recipient binding.
+	r.fromAddress = from.Address
+	return true
+}
+
+// applySignedRecipient binds the message to its recipient when the envelope
+// has a single one.
+func (r *receivedMessage) applySignedRecipient(recipients []E2EEIdentityRef) {
 	if len(recipients) == 1 {
 		recipient := recipients[0]
 		r.toDID = strings.TrimSpace(recipient.DID)
@@ -323,12 +372,15 @@ func (r *receivedMessage) applySignedMetadata() {
 	if meta.ToDID != "" {
 		r.toDID = meta.ToDID
 	}
+	// The row has no stable ID for a key that its owner has rotated away.
 	if r.fromStableID == "" {
 		r.fromStableID = meta.FromStableID
 	}
+	r.claimsAnotherID = meta.FromStableID != "" && meta.FromStableID != r.fromStableID
 	if r.toStableID == "" {
 		r.toStableID = meta.ToStableID
 	}
+	r.signedFrom = meta.From
 	// A signed member name is not a public address. Preserve an explicit
 	// server projection; only suppress alias-to-address fallback.
 	stableAlias := strings.HasPrefix(meta.FromStableID, "did:aw:") && !strings.Contains(meta.From, "/")
@@ -337,9 +389,6 @@ func (r *receivedMessage) applySignedMetadata() {
 	}
 	if r.toAddress == "" && meta.To != "" {
 		r.toAddress = meta.To
-	}
-	if stableAlias {
-		r.fromStableID = meta.FromStableID
 	}
 }
 
@@ -355,6 +404,7 @@ func (r *receivedMessage) signatureStatus() VerificationStatus {
 	if r.fromAddress != "" {
 		from = r.fromAddress
 	}
+	r.signedFrom = from
 	to := r.toAlias
 	if r.toAddress != "" {
 		to = r.toAddress
@@ -411,8 +461,14 @@ func (c *Client) receivedSenderStatus(ctx context.Context, r *receivedMessage, s
 	if own {
 		return status
 	}
+	// The address of a sender with a permanent ID, and what another signs for
+	// itself, which is only compared.
+	address := r.fromAddress
+	if r.fromStableID == "" {
+		address = r.signedFrom
+	}
 	status, r.isContact = c.NormalizeReceivedSender(ctx, status, ReceivedSender{
-		Address: r.fromAddress, Alias: r.trustAlias, DID: r.fromDID, StableID: r.fromStableID,
+		Address: address, Alias: r.fromAlias, DID: r.fromDID, StableID: r.fromStableID,
 		Membership: r.senderMembership, Rotation: r.rotationAnnouncement, Replacement: r.replacementAnnouncement, keyRefused: &r.keyRefused,
 		IsContact: r.isContact, Binding: &binding, IDChain: r.idChain, ReceivedAt: r.receivedAt,
 	})

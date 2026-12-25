@@ -1117,25 +1117,15 @@ func (c *Client) normalizeSenderTrust(ctx context.Context, status VerificationSt
 	}
 	var meta *agentMeta
 	acceptedSignature := status.Trusted()
-	// A local sender is verified only through the live team roster. A bare
-	// alias that cannot be formed into a roster reference fails closed.
+	// A bare alias that cannot be formed into a roster reference fails closed.
 	if acceptedSignature && !recipientBindingMismatch && !localTeamReference && strings.TrimSpace(fromStableID) == "" &&
 		!strings.ContainsAny(trustAddress, "/~") {
 		return VerificationStale, nil
 	}
 	if acceptedSignature && !recipientBindingMismatch && localTeamReference && strings.TrimSpace(fromDID) != "" {
 		fresh := c.resolveAgentMetaFresh(ctx, rawAddress, true)
-		if fresh == nil || !fresh.Resolved {
-			if fresh != nil && fresh.ResolutionError == "not_found" {
-				return IdentityMismatch, nil
-			}
-			return VerificationStale, nil
-		}
-		if fresh.IdentityScope == IdentityModeLocal {
-			return c.verifyResolvedLocalSender(fresh, strings.TrimSpace(rawAddress), trustAddress, fromDID, status), nil
-		}
-		if strings.TrimSpace(fromStableID) == "" {
-			return IdentityMismatch, nil
+		if fresh == nil || !fresh.Resolved || fresh.IdentityScope == IdentityModeLocal || strings.TrimSpace(fromStableID) == "" {
+			return rosterSenderStatus(fresh, fromDID, fromStableID), nil
 		}
 		meta = fresh
 	}
@@ -1159,74 +1149,23 @@ func (c *Client) normalizeSenderTrust(ctx context.Context, status VerificationSt
 			}
 		}
 	}
-	if status == IdentityMismatch && !recipientBindingMismatch && localTeamReference && strings.TrimSpace(fromDID) != "" && !strings.HasPrefix(strings.TrimSpace(fromStableID), "did:aw:") {
-		status = c.verifyLocalSenderAgainstCurrentRoster(ctx, strings.TrimSpace(rawAddress), trustAddress, fromDID)
-	}
 	return status, isContact
 }
 
-func (c *Client) verifyLocalSenderAgainstCurrentRoster(ctx context.Context, rawAddress, trustAddress, fromDID string) VerificationStatus {
-	fresh := c.resolveAgentMetaFresh(ctx, rawAddress, true)
-	if fresh == nil || !fresh.Resolved {
-		if fresh != nil && fresh.ResolutionError == "not_found" {
-			return IdentityMismatch
-		}
+// rosterSenderStatus is the status of a sender whom the reader's own team
+// roster must hold as a local member. The roster can contradict them: no such
+// member, one with another key or with a permanent ID, or a stable ID that the
+// message claims and a local identity does not have. It verifies nobody: it says
+// nothing of the member's certificate, which is the member row's to say.
+func rosterSenderStatus(roster *agentMeta, fromDID, fromStableID string) VerificationStatus {
+	switch {
+	case roster == nil || !roster.Resolved && roster.ResolutionError != "not_found" || roster.Resolved && roster.DID == "":
 		return VerificationStale
-	}
-	if fresh.IdentityScope != IdentityModeLocal {
+	case !roster.Resolved, roster.IdentityScope != IdentityModeLocal,
+		roster.DID != strings.TrimSpace(fromDID), strings.TrimSpace(fromStableID) != "":
 		return IdentityMismatch
 	}
-	return c.verifyResolvedLocalSender(fresh, rawAddress, trustAddress, fromDID, Verified)
-}
-
-func (c *Client) verifyResolvedLocalSender(fresh *agentMeta, rawAddress, trustAddress, fromDID string, acceptedStatus VerificationStatus) VerificationStatus {
-	if strings.TrimSpace(fresh.DID) == "" {
-		return VerificationStale
-	}
-	if strings.TrimSpace(fresh.DID) != strings.TrimSpace(fromDID) {
-		return IdentityMismatch
-	}
-	c.releaseTeamNamePin(rawAddress, trustAddress)
-	return acceptedStatus
-}
-
-// releaseTeamNamePin frees a team-scoped member name the roster now gives to
-// a local identity: the previous holder's pin moves to a retired key that
-// keeps its record and anti-rollback anchor (Antares 2e8881d7, the delivering
-// server never deletes a pin). A real domain/name address is not a team
-// name: its pin is never touched here.
-func (c *Client) releaseTeamNamePin(rawAddress, trustAddress string) {
-	if c.pinStore == nil || !teamScopedName(rawAddress) {
-		return
-	}
-	retiredAt := time.Now().UTC().Format(time.RFC3339)
-	c.pinStore.mu.Lock()
-	moved := false
-	for _, key := range []string{trustAddress, strings.TrimSpace(rawAddress)} {
-		if key != "" {
-			moved = c.pinStore.RetireAddress(key, "retired:"+key+"@"+retiredAt) || moved
-		}
-	}
-	c.pinStore.mu.Unlock()
-	if moved {
-		// A move that does not persist leaves the old binding on disk, so the
-		// next process is stricter, not laxer. Not a continuity claim.
-		c.persistPinMaintenance()
-	}
-}
-
-// teamScopedName reports a sender reference that is a member name: bare, or
-// qualified by its team (team:domain/name), never a domain/name address.
-func teamScopedName(reference string) bool {
-	reference = strings.TrimSpace(reference)
-	if reference == "" {
-		return false
-	}
-	if !strings.Contains(reference, "/") && !strings.Contains(reference, "~") {
-		return true
-	}
-	_, _, ok := splitTeamMemberReference(reference)
-	return ok
+	return VerificationStale
 }
 
 // NormalizeRecipientBinding applies the local recipient-binding check after
@@ -1382,20 +1321,16 @@ func (c *Client) checkResolvedSenderPin(ctx context.Context, check resolvedSende
 	// stable identity's current key, or the authority for the address named
 	// the signing key and the stable identity the sender claims.
 	confirmed := registryConfirmedCurrentKey || meta.names(fromDID, fromStableID)
+	if meta.Resolved && meta.IdentityScope == IdentityModeLocal && fromStableID != "" {
+		return rosterSenderStatus(meta, fromDID, fromStableID)
+	}
 	if c.pinStore == nil {
-		if meta.Resolved && meta.IdentityScope == IdentityModeLocal {
-			return status
-		}
 		if !confirmed {
 			return unconfirmedSenderStatus(meta, fromStableID)
 		}
 		if meta.Custody == CustodyCustodial && status == Verified {
 			return VerifiedCustodial
 		}
-		return status
-	}
-	if meta.Resolved && meta.IdentityScope == IdentityModeLocal {
-		c.releaseTeamNamePin(rawAddress, trustAddress)
 		return status
 	}
 
@@ -1416,6 +1351,11 @@ func (c *Client) checkResolvedSenderPin(ctx context.Context, check resolvedSende
 		// and the did:key matches, migrate to stable_id pin before the check.
 		if existingDID, ok := c.pinStore.Addresses[trustAddress]; ok && existingDID == fromDID {
 			if existingPin, hasDIDPin := c.pinStore.Pins[fromDID]; hasDIDPin {
+				// An entry under the key vouches for an ID only when it names it,
+				// as the second address of an ID that was confirmed at two does.
+				if !confirmed && existingPin.StableID != fromStableID {
+					return unconfirmedSenderStatus(meta, fromStableID)
+				}
 				// A stable id is one key and a pin carries one address, so an
 				// identity already pinned at another address cannot also move
 				// onto that key here. Migrating anyway would overwrite the pin

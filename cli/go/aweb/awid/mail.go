@@ -693,27 +693,28 @@ func (c *Client) targetForMailConversation(ctx context.Context, conversationID s
 // targetInMails names the recipient of a continuation from the conversation's
 // mails, the newest first. An encrypted one reads on until a mail says a
 // participant's address or gives their key: they may have written only once,
-// long ago.
+// long ago. A mail of theirs that cannot be used is the refusal, unless an
+// older one can.
 func (c *Client) targetInMails(ctx context.Context, conversationID string, preferAddress bool, participants []string) (mailConversationTarget, error) {
 	var first mailConversationTarget
 	params := MailConversationParams{ConversationID: conversationID, Limit: 50, Order: "desc", KeepUndecryptable: true}
 	for {
 		page, err := c.MailConversationWithParams(ctx, params)
 		if httpStatusIs(err, http.StatusNotFound) || httpStatusIs(err, http.StatusForbidden) {
-			return first, nil
+			return first, first.err
 		}
 		if err != nil {
 			return mailConversationTarget{}, err
 		}
 		target := c.mailInboxTarget(page.Messages, preferAddress, participants)
-		if target.err != nil || !preferAddress || target.kind == "address" || target.kind == "learned_e2ee" {
+		if !preferAddress || target.kind == "address" || target.kind == "learned_e2ee" && target.err == nil {
 			return target, target.err
 		}
-		if first.kind == "" {
+		if first.kind == "" || first.err == nil && target.err != nil {
 			first = target
 		}
-		if !page.HasMore || page.NextCursor == "" {
-			return first, nil
+		if !page.HasMore || page.NextCursor == "" || page.NextCursor == params.Cursor {
+			return first, first.err
 		}
 		params.Cursor = page.NextCursor
 	}
@@ -929,10 +930,15 @@ type InboxMessage struct {
 	// decrypt_failed.
 	DecryptError            string `json:"decrypt_error,omitempty"`
 	authenticatedSenderRead bool
+	senderName              string
 	// checked is the status that this client's check of this read gave.
 	// VerificationStatus shows it, and is also a field of the wire.
 	checked VerificationStatus
 }
+
+// SenderName names the sender by their name, and by their team too when it is
+// not the reader's. It is the service's word, not an address.
+func (m InboxMessage) SenderName() string { return firstNonEmpty(m.senderName, m.FromAlias) }
 
 type InboxResponse struct {
 	Messages   []InboxMessage `json:"messages"`
@@ -979,7 +985,9 @@ type ConversationItem struct {
 type ConversationParticipant struct {
 	ParticipantRef *ParticipantRef `json:"participant_ref"`
 	Alias          string          `json:"alias"`
-	Address        *string         `json:"address"`
+	// Address is nil for a participant without a permanent ID, or with no
+	// address.
+	Address *string `json:"address,omitempty"`
 }
 
 // ParticipantRef is a participant's identity: a native DID.
@@ -1038,6 +1046,7 @@ func (c *Client) ListConversationsWithParams(ctx context.Context, params Convers
 		return nil, err
 	}
 	for i := range out.Conversations {
+		out.Conversations[i].showAddresses()
 		if err := c.checkConversationEvidence(ctx, &out.Conversations[i], params.StateEvidence); err != nil {
 			return nil, err
 		}
@@ -1054,6 +1063,7 @@ func (c *Client) GetConversation(ctx context.Context, id string, stateEvidence b
 	if err := c.Get(ctx, "/v1/conversations/"+urlPathEscape(strings.TrimSpace(id)), &out); err != nil {
 		return nil, err
 	}
+	out.showAddresses()
 	if err := c.checkConversationEvidence(ctx, &out, stateEvidence); err != nil {
 		return nil, err
 	}
@@ -1230,7 +1240,6 @@ func receivedMailMessage(m *InboxMessage) receivedMessage {
 	return receivedMessage{
 		kind:                    receivedMail,
 		fromAlias:               m.FromAlias,
-		trustAlias:              m.FromAlias,
 		toAlias:                 m.ToAlias,
 		priority:                m.Priority,
 		timestamp:               m.CreatedAt,
@@ -1270,7 +1279,8 @@ func (r *receivedMessage) applyToMail(m *InboxMessage) {
 	m.ToDID = r.toDID
 	m.FromStableID = r.fromStableID
 	m.ToStableID = r.toStableID
-	m.FromAddress = r.fromAddress
+	m.senderName = r.senderName
+	m.FromAddress = r.shownAddress
 	m.ToAddress = r.toAddress
 	m.Attachments = r.attachments
 	m.AttachmentsAvailable = r.attachmentsAvailable

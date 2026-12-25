@@ -739,23 +739,31 @@ interval. Go and TypeScript clients both pass
 
 For a sender shown only by a display alias, with no address, `verified` means
 the message was signed by the key shown; there is no identity claim behind the
-alias, so this rule has nothing to confirm. A local team sender is checked
-against the delivery server's read-time membership projection for its team (its
-current key and certificate standing), or against the reader's own team roster
-when the server does not provide it.
+alias, so this rule has nothing to confirm. A sender without a permanent ID is
+verified only by the delivery server's read-time member row for its team: an
+active one that names the key that signed and the member's name. The reader's
+own team roster can contradict such a sender and verifies none.
 
 The cases are shared by both clients in
 [`test-vectors/trust/first-contact-v1.json`](https://github.com/awebai/aweb/blob/main/test-vectors/trust/first-contact-v1.json).
 
-Local single-team identities skip persistent global TOFU pinning. Their current
-key is refreshed against the read's membership projection or, without it, the
-live team roster; a changed key that cannot be
-reconciled is not silently accepted.
+Every sender field that a message claims, its stable ID, its address and its
+name, is confirmed by the service's row or, for a registered sender, by the
+registry; with one that is not, the message is not `verified`. An encrypted
+message whose row names another sender than its envelope signs is an
+`identity_mismatch`. A field that the row leaves out stays a claim for the
+registry to confirm: a row has no stable ID for a key that its owner has since
+rotated away. A claim that is not confirmed is not shown. Go and channel-core
+pass `test-vectors/trust/row-sender-v1.json` and
+`test-vectors/trust/sender-label-v1.json`.
+
+Local single-team identities are not pinned. Their key is the one in the read's
+member row; a changed key that the row does not name is not silently accepted.
 
 A command reads the live roster once for all the messages it verifies. A
 long-running read, such as `aweb mail sync`, keeps that read for its whole
 life, so a sender that the kept roster lacks gets one more read, and the read
-decides: a sender it lists is checked as usual, a sender it still lacks is
+decides: a sender it lists is not contradicted, a sender it still lacks is
 `identity_mismatch`, and a failed read leaves that sender
 `verification_stale`. Each sender gets at most one such read in a command;
 its answer, the failure included, stands for the rest of the command.
@@ -950,8 +958,7 @@ and the address only where the row gives them and the envelope signs the same
 ones: an envelope confirms what the row says of its sender, and supplies nothing
 that the row leaves out. An envelope signs no alias, so `last_from` is the alias
 that the session's own list of participants gives this sender, or else the
-sender's address or ID as shown. That list,
-and an address it gives a signer who signs none, are the service's word. Any
+sender's address or ID as shown. That list is the service's word. Any
 other encrypted preview, one with no envelope included, is empty with
 `last_decrypt_error: "decrypt_failed"`. A stored row that carries both forms
 settles no send: its outcome stays unknown.

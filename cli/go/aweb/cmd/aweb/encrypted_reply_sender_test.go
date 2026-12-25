@@ -48,7 +48,7 @@ func TestAnEncryptedReplyGoesOnlyToAConfirmedSender(t *testing.T) {
 		mu.Lock()
 		defer mu.Unlock()
 		return rewrite(answer)
-	}, "AWID_RATE_LIMITS=did_log=1000,did_key=1000,did_head=1000") // The test asks more in a minute than one reader does.
+	}, "AWID_RATE_LIMITS=did_log=1000,did_key=1000,did_head=1000,address_get=1000,namespace_get=1000") // The test asks more in a minute than one reader does.
 	ops := *w
 	ops.team, ops.teamID, ops.teamKey = "ops", awid.BuildTeamID(w.domain, "ops"), newKey(t)
 	if _, err := standingregistry.CreateTeam(ctx, w.stack.TXTResolver(), w.stack.RegistryURL, w.domain, ops.team, "Ops", didOf(ops.teamKey), w.namespaceKey); err != nil {
@@ -209,6 +209,11 @@ func TestAnEncryptedReplyGoesOnlyToAConfirmedSender(t *testing.T) {
 		}
 	}
 	try("behind fifty of the reader's own", 2, "")
+
+	// And once more, in a mail that Bob cannot open: the older one still gives her key.
+	again := send(ola, "mail", "send", "--conversation-id", fromOla.ConversationID)
+	seal(again, "mail", fromOla.ConversationID, "", ola, olaKey, lostKey)
+	try("behind a newer one that Bob cannot open", 2, "")
 
 	// Sam has a new key. The old mail is still Sam's, and nothing goes to the
 	// key that signed it.

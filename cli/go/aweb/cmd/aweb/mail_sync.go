@@ -385,6 +385,8 @@ type mailSync struct {
 	// cursor of a synced line never passes it.
 	unheld   bool
 	unheldAt time.Time
+	// saidKeyless: stderr has said that the service names no member's key.
+	saidKeyless bool
 	// cursor is the cursor of the last synced line.
 	cursor string
 	// titles are the titles of threads that the client checked, by
@@ -1657,11 +1659,16 @@ func (s *mailSync) hold(mail awid.InboxMessage) {
 		return
 	}
 	_, already := s.held[mail.MessageID]
+	keyless := !s.saidKeyless && senderKeyNotSent(mail)
+	s.saidKeyless = s.saidKeyless || keyless
 	full := !already && len(s.held) >= mailSyncSeenLimit
 	if !already && !full {
 		s.held[mail.MessageID] = syncArrival{messageID: mail.MessageID, conversationID: mail.ConversationID, createdAt: mail.CreatedAt}
 	}
 	s.mu.Unlock()
+	if keyless {
+		fmt.Fprintln(s.errOut, "aweb mail sync: this server does not say whose key signed a mail, so mail of senders with no permanent ID waits; upgrade the server")
+	}
 	if full {
 		s.mu.Lock()
 		if at := syncTime(mail.CreatedAt); !s.unheld || at.Before(s.unheldAt) {
@@ -1675,6 +1682,13 @@ func (s *mailSync) hold(mail awid.InboxMessage) {
 	case s.heldMore <- struct{}{}:
 	default:
 	}
+}
+
+// senderKeyNotSent says whether mail waits because the service holds its sender
+// as an active member and does not send the member's key.
+func senderKeyNotSent(mail awid.InboxMessage) bool {
+	member := mail.SenderMembership
+	return member != nil && member.State == "active" && member.MemberDIDAW == "" && member.MemberDIDKey == ""
 }
 
 // holding says whether a mail is held.

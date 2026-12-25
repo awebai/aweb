@@ -5,6 +5,7 @@ import (
 	"crypto/ed25519"
 	"errors"
 	"fmt"
+	"net/http"
 	"net/url"
 	"os"
 	"strings"
@@ -392,6 +393,10 @@ func (r *TeamRosterResolver) fetchRoster(ctx context.Context, teamID string, for
 		headers = map[string]string{"Cache-Control": "no-cache"}
 	}
 	if err := r.Client.DoWithHeaders(ctx, "GET", "/v1/agents", nil, &out, headers); err != nil {
+		if httpStatusIs(err, http.StatusNotFound) {
+			// The service has no roster to read: that says nothing of a member.
+			return teamRosterSnapshot{}, fmt.Errorf("TeamRosterResolver: the service has no team roster: %v", err)
+		}
 		return teamRosterSnapshot{}, err
 	}
 	if strings.TrimSpace(out.TeamID) != teamID {

@@ -235,14 +235,12 @@ func TestAPendingPreviewIsItsSessionsAndItsSenders(t *testing.T) {
 				}
 				continue
 			}
-			// The listing gives a teammate who signs no address the one it
-			// can be reached at.
-			from, stableID, address := sender, "", w.domain+"/"+sender
+			from, stableID, address := sender, "", ""
 			if sender == c.named {
 				from = c.as
 			}
 			if sender == "dana" {
-				stableID = danaStable
+				stableID, address = danaStable, danaAddress
 			}
 			if row.LastMessage != "from "+sender || refused || row.LastFrom != from || row.LastFromStableID != stableID || row.LastFromAddress != address {
 				t.Errorf("%s: %s's preview shows %q (refused %v) from %q, %q, %q", name, sender, row.LastMessage, refused, row.LastFrom, row.LastFromStableID, row.LastFromAddress)
@@ -343,7 +341,7 @@ func TestAnEnvelopeSuppliesNoSenderFieldTheRowLeavesOut(t *testing.T) {
 		lena  string
 	}{
 		"as the service stores it": {sam: "sam", lena: "lena"},
-		"an alias of neither":      {alias: "carol", sam: samStable, lena: w.domain + "/lena"},
+		"an alias of neither":      {alias: "carol", sam: samStable, lena: didOf(lenaKey)},
 	} {
 		alias.Store(&c.alias)
 		got := runAweb(t, ctx, bin, canonicalDir(t), "http://127.0.0.1:1", nil, "--identity-home", home.Root, "--team", w.teamID, "chat", "pending", "--json")
@@ -354,7 +352,7 @@ func TestAnEnvelopeSuppliesNoSenderFieldTheRowLeavesOut(t *testing.T) {
 		for _, row := range answer.Pending {
 			from, did, stableID, address := c.sam, didOf(samKey), samStable, ""
 			if senders[row.SessionID] == "lena" {
-				from, did, stableID, address = c.lena, didOf(lenaKey), "", w.domain+"/lena"
+				from, did, stableID, address = c.lena, didOf(lenaKey), "", ""
 			}
 			if row.LastMessage != "from "+senders[row.SessionID] || row.LastFrom != from || row.LastFromDID != did || row.LastFromStableID != stableID || row.LastFromAddress != address {
 				t.Errorf("%s: %s's preview shows %q from %q, %q, %q, %q", name, senders[row.SessionID], row.LastMessage, row.LastFrom, row.LastFromDID, row.LastFromStableID, row.LastFromAddress)

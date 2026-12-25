@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"sync/atomic"
 	"testing"
+	"time"
 )
 
 func TestInboxSendsCursorAndPreservesPaginationMetadata(t *testing.T) {
@@ -336,5 +337,25 @@ func TestAddressMailConversationWithNoRecipientIsNotAskedAgain(t *testing.T) {
 	_, _ = c.SendMessageByIdentity(context.Background(), req)
 	if before != 2 || reads.Load() != before {
 		t.Fatalf("%d conversation reads at the address, %d after the send; want 2 and no more", before, reads.Load())
+	}
+}
+
+// The search for a participant's key ends when the service gives the same page
+// again.
+func TestTheSearchForAKeyEndsAtARepeatedCursor(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	reads := 0
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		reads++
+		_, _ = w.Write([]byte(`{"messages":[],"has_more":true,"next_cursor":"again"}`))
+	}))
+	defer server.Close()
+	client, err := New(server.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := client.targetInMails(ctx, "c", true, []string{"did:key:other"}); err != nil || reads != 2 {
+		t.Errorf("%d reads, %v; want 2", reads, err)
 	}
 }

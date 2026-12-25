@@ -1294,7 +1294,9 @@ mail, whatever its body says. A mail without the field is read from its body
 as before. Whether a line counts is the
 [thread rules'](../framework/docs/aweb-threads.md#verified-lines): its
 signature verifies (`verified` or `verified_custodial`) and its sender is the
-thread's agent, or, for a title, the person. A line that does not count is
+thread's agent, or, for a title, the person: the mail's `from_stable_id` is
+theirs when they have a permanent ID, and otherwise its `from_did` is their key
+([Who sent it](#who-sent-it)). A line that does not count is
 shown as an ordinary message: nothing hides or uncounts a mail that did not
 verify.
 
@@ -2161,6 +2163,55 @@ runtime integrations, cursor and snapshot recovery, and presentation
 acknowledgement, including the two-agent proof of durable delivery and
 reconnect.
 
+### Who sent it
+
+To decide whether a message is from X, a program compares its `from_stable_id`
+with X's permanent ID (`did:aw:…`) when X has one, and otherwise its `from_did`
+with X's `did:key:…`, on a message whose `verification_status` is `verified` or
+`verified_custodial`. The two say the same of who sent it; `verified_custodial`
+adds that a service holds the sender's key and signed for them. A name or an
+address never decides it, and an answer is matched by its `conversation_id`.
+
+Only an identity with a permanent ID has an address
+([names and addresses](identity.md#name-and-address-rules)). So a sender without
+one has no address in any output, also in mail stored before this rule:
+
+| Field | With a permanent ID | Without one |
+|---|---|---|
+| `from_stable_id` | the ID | absent |
+| `from_address` | the address, or absent when they have none | absent |
+| `from_did` | see below | their key |
+| `from_alias`, in chat `from_agent` | the name | the name |
+| `sender_membership` | the member row | the member row: `team_id`, and `member_alias` while it is active |
+
+This holds for `aweb mail inbox`, `mail show`, the `mail` line of `mail sync` and
+`chat history`. `chat pending` has the same fields as `last_from_stable_id`,
+`last_from_address`, `last_from_did` and `last_from`, and `events stream` has them
+too, also in its `raw`; neither has `sender_membership`. The lines `withheld` and
+`thread` of `mail sync` name no sender, and its `actionable_mail` line only
+`from_alias`, as a hint. The `address` of each of a thread's `participant_details`
+follows the rule too; its `participant_ref.did` is the permanent ID, or the key of
+a participant without one. Do not pair `participant_dids` with
+`participant_addresses` by position: the addresses are only of those who have one.
+
+In text such a sender is `yara`, `ops~yara` from the team `ops` of the same
+domain, and `ops:other.org/yara` from a team of another domain. Both the name and
+the team are the service's, from the member row, never what the message signs of
+itself.
+
+An agent that has ended, one without a permanent ID, reads as
+`identity_mismatch` with `sender_membership.state` `inactive`; `from_did` is still
+the key that signed. In `chat pending`, `last_from` beside an encrypted preview of
+theirs is that key, since the session no longer names them. Mail signed with a
+key that a `replace-key` has since replaced is an `identity_mismatch` too.
+
+`from_did` is the key that signed, checked, in a message whose status is
+`verified`, `verified_custodial`, `verified_legacy`, `verification_stale` or
+`identity_mismatch`. In one that is `failed` or could not be decrypted it is what
+the service says, which for a sender with a permanent ID can be that ID. The
+same is so in `events stream` and in a plaintext row of `chat pending`: nobody has
+checked those, and the message itself says who sent it.
+
 ### Sender membership on participant reads
 
 Mail inbox, exact-message and conversation reads, and chat history/message-stream
@@ -2175,12 +2226,12 @@ time from the stored sender's certificate-derived membership in that delivery
 team, including certificate revocation. Missing provenance or an unavailable
 revocation check yields `unknown`; this field is never copied from an envelope.
 `member_did_key` is the member's current did:key, present only when `state` is
-`active` (null otherwise), and `member_alias` the member's current alias, sent with it. A reader compares the key with the signing key and the alias with the signed sender name: a
-same-team local sender is verified from this projection with no roster read,
-and mail signed before a `replace-key` does not verify, from the same team or
-another. Older servers omit it: the reader then keeps the live roster path for
-same-team senders, and a cross-team sender's old-key mail still verifies (the
-named residual in identity-messaging-contract.md).
+`active` (null otherwise), and `member_alias` the member's current alias, sent
+with it. A reader compares the key with the signing key and the alias with the
+signed sender name: a sender without a permanent ID is verified from this row
+and from nothing else, and mail signed before a `replace-key` does not verify,
+from the same team or another. With a server that omits them such a sender is
+`verification_stale`; `aweb mail sync` holds the mail and says so once on stderr.
 It does not grant access: the existing participant authorization still runs
 first, and it does not expose people in the agent roster.
 
