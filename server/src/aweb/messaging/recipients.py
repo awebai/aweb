@@ -9,6 +9,9 @@ from aweb.application_state import RegistryClientUnavailable
 from aweb.messaging.refusals import (
     DeliveryRefusal,
     RecipientAddressNotFound,
+    RecipientLeftTeam,
+    RecipientRegistryUnavailable,
+    before_a_message_is_stored,
     registry_dependency_refusal,
 )
 from http import HTTPStatus
@@ -19,6 +22,7 @@ from aweb.federation.lookup_policy import RECIPIENT_ROUTE_MISSING
 from aweb.awid_error_handling import (
     AWID_DEPENDENCY_ERRORS,
 )
+from aweb.member_team_key import members_in_standing
 from aweb.messaging.address_auth import (
     identity_recipient,
     local_recipient_for_address_binding,
@@ -41,6 +45,22 @@ from aweb.messaging.recipient_bindings import (
     RecipientBindingUse,
     signed_recipient_matches,
 )
+
+
+async def _resident_at_address(db, *, domain: str, name: str) -> Mapping | None:
+    """The member whose own row names this address, beside its ID.
+
+    A member found only by its team's domain and its name is a candidate, no
+    more: the registry says first who holds the address.
+    """
+    try:
+        local = await get_agent_by_namespace_alias(db, namespace=domain, alias=name)
+    except AmbiguousLocalAddressError:
+        return None
+    if local is None or not str(local.get("did_aw") or "").strip():
+        return None
+    named = str(local.get("address") or "").strip().lower()
+    return local if named == f"{domain}/{name}".lower() else None
 
 
 async def _local_recipient_at_address(db, *, domain: str, name: str) -> Mapping | None:
@@ -124,7 +144,7 @@ async def _resolve_address_identity(
     signed = verified_signed_payload_json(
         signed_payload=signed_payload, signature=signature, did_key=auth.did_key
     )
-    local = await _local_recipient_at_address(db, domain=domain, name=name)
+    local = await _resident_at_address(db, domain=domain, name=name)
     if local is not None:
         bound = _signature_binds_recipient_address(
             signed, address=address, recipient=local, kind=kind
@@ -142,7 +162,12 @@ async def _resolve_address_identity(
             return replace(recipient, requires_local_address_authority=True)
 
     authority = runtime.federation_authority
-    home_namespace = await namespace_uses_home_registry(db, registry, domain)
+    try:
+        home_namespace = await namespace_uses_home_registry(db, registry, domain)
+    except DeliveryRefusal as exc:
+        if exc.status_code != HTTPStatus.SERVICE_UNAVAILABLE:
+            raise
+        raise RecipientRegistryUnavailable(address=address) from exc
     resolution = None
     if registry is not None and (home_namespace or authority is None):
         try:
@@ -150,13 +175,21 @@ async def _resolve_address_identity(
                 domain, name, did_key=auth.did_key
             )
         except AWID_DEPENDENCY_ERRORS as exc:
-            raise registry_dependency_refusal(
+            refusal = registry_dependency_refusal(
                 exc, operation="AWID recipient address lookup"
-            ) from exc
+            )
+            if refusal.status_code == HTTPStatus.SERVICE_UNAVAILABLE:
+                refusal = RecipientRegistryUnavailable(address=address)
+            raise refusal from exc
     elif authority is not None:
         try:
             resolution = await authority.resolve_recipient(address, source_ip=source)
         except FederationAuthorityError as exc:
+            if exc.http_status in (
+                HTTPStatus.SERVICE_UNAVAILABLE,
+                HTTPStatus.GATEWAY_TIMEOUT,
+            ):
+                raise RecipientRegistryUnavailable(address=address) from exc
             if exc.reason != "recipient_identity_not_found":
                 raise
 
@@ -192,6 +225,7 @@ async def _resolve_address_identity(
             authority_controller_did=resolved_recipient_controller_did(resolution),
         )
 
+    # Nobody holds the address, so a member found by its name may be meant.
     # A local projection supplies residence, not visibility or membership.
     # The caller still applies delivery policy and signed-recipient binding;
     # an absent registry grants no new key.
@@ -213,6 +247,14 @@ async def _resolve_address_identity(
         )
     ):
         raise RecipientAddressNotFound(address=address)
+    team_id = str(local.get("team_id") or "").strip()
+    with before_a_message_is_stored():
+        current = await members_in_standing(registry, team_id, [local])
+    if not current:
+        # Who the team has removed is said to its own members only.
+        if not local_recipient_visible_to_auth(local, auth):
+            raise RecipientAddressNotFound(address=address)
+        raise RecipientLeftTeam(names=[name], team_id=team_id)
     recipient = identity_recipient(local, address)
     if not (recipient.get("did_aw") or recipient.get("did_key")):
         raise DeliveryRefusal(

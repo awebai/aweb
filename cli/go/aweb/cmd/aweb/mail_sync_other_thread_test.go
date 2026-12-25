@@ -31,7 +31,8 @@ func strayRowClient(t *testing.T, signedThread string) *awid.Client {
 		t.Fatal(err)
 	}
 	row := awid.InboxMessage{MessageID: strayMail, ConversationID: signedThread, FromDID: did, ToDID: did, Subject: env.Subject, Body: env.Body,
-		CreatedAt: env.Timestamp, Signature: signature, SigningKeyID: did, SignedPayload: awid.CanonicalJSON(env)}
+		CreatedAt: env.Timestamp, Signature: signature, SigningKeyID: did, SignedPayload: awid.CanonicalJSON(env),
+		SenderMembership: &awid.SenderMembership{TeamID: "crew:acme.com", State: "active", MemberDIDKey: did, MemberAlias: "sam"}}
 	origin := eventsProxyServing(t, func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/v1/conversations":

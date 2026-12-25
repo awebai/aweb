@@ -150,6 +150,13 @@ async def aweb_cloud_db(shared_test_pool):
 
 
 @pytest.fixture(autouse=True)
+def _registry_public_origins(monkeypatch):
+    """The origin an in-process registry is reached at, set as a deployment
+    sets it; a test that serves one elsewhere sets its own."""
+    monkeypatch.setenv("AWID_PUBLIC_ORIGINS", "http://registry.test")
+
+
+@pytest.fixture(autouse=True)
 def _no_connection_held_across_the_network():
     """Fail a test whose product code waited on the network holding a connection."""
     _CONNECTION_HELD_GUARD.start()

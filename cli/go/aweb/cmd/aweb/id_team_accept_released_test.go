@@ -105,65 +105,6 @@ func TestAReleasedClientReadsASeatsAcceptRecord(t *testing.T) {
 	accepts("a record with a member it does not know", "noncanonical members")
 }
 
-// TestAnUnreleasedAcceptRecordIsRewritten: the record a build between 0.1.8
-// and 0.1.9 kept, with the statement in its request and the code of its
-// refusal in it, reads as what this client keeps, and is then kept so.
-func TestAnUnreleasedAcceptRecordIsRewritten(t *testing.T) {
-	for _, refused := range []bool{false, true} {
-		home, _, _, r := hostedAcceptLocalOwner(t)
-		r = statedHostedAccept(t, r)
-		if refused {
-			r.meta.State, r.meta.RefusalCode = "refused", "name_taken"
-		}
-		unreleased := hostedAcceptUnreleased{hostedAcceptDisk{r.meta, r.private()}, r.meta.RefusalCode}
-		unreleased.Request, unreleased.RequestSHA256 = r.private().Stated, hostedAcceptDigest(r.private().Stated)
-		raw, err := json.Marshal(unreleased)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if !refused {
-			raw = []byte(strings.Replace(string(raw), `,"refusal_code":""`, "", 1))
-		}
-		path, err := hostedAcceptFile(home.Root, r.meta.BindingID).Path()
-		if err != nil {
-			t.Fatal(err)
-		}
-		if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
-			t.Fatal(err)
-		}
-		writeFileMode(t, path, string(raw)+"\n", 0o600)
-
-		read, err := readHostedAcceptRecord(home.Root, r.meta.BindingID)
-		if err != nil || read.meta != r.meta || !sameHostedAcceptOriginal(read, r) {
-			t.Fatalf("refused %v: read %+v: %v", refused, read, err)
-		}
-		if kept, err := os.ReadFile(path); err != nil || string(kept) != string(raw)+"\n" {
-			t.Fatalf("refused %v: a read rewrote the record (%v)", refused, err)
-		}
-		// While another holds the home, the record is only read.
-		if err := withHomeLock(home, func() error {
-			settled, err := settledHostedAcceptRecord(home, r.meta.BindingID)
-			if err != nil || settled.meta != r.meta {
-				t.Fatalf("refused %v: with the home held, %+v: %v", refused, settled, err)
-			}
-			return nil
-		}); err != nil {
-			t.Fatal(err)
-		}
-		settled, err := settledHostedAcceptRecord(home, r.meta.BindingID)
-		if err != nil || settled.meta != r.meta || !sameHostedAcceptOriginal(settled, r) {
-			t.Fatalf("refused %v: settled %+v: %v", refused, settled, err)
-		}
-		again, err := readHostedAcceptRecord(home.Root, r.meta.BindingID)
-		if err != nil || again.unreleased || again.meta != r.meta || !sameHostedAcceptOriginal(again, r) {
-			t.Fatalf("refused %v: read again %+v: %v", refused, again, err)
-		}
-		if body := again.private().body(); string(body) != string(r.private().Stated) {
-			t.Fatalf("refused %v: it would send %s", refused, body)
-		}
-	}
-}
-
 // TestALaterAnswerIsKeptOverARefusal: an older client does not see the code
 // kept beside the record. It may send the request again, and what it then
 // keeps in the record is what the service last said.

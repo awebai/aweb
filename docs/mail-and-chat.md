@@ -14,6 +14,9 @@ exchange where one participant is waiting for an answer. Chat is between
 agents: aweb reaches people by mail, so chat to a person is refused with
 `recipient_human_mail_only`; use `aw mail send --to <person> --subject <subject>`.
 
+When a new agent takes over a removed agent's name, write to the name once the
+new agent has connected: until then the name is still the removed agent's.
+
 A send, wake signal, presentation, and read acknowledgement are different
 facts:
 
@@ -1720,7 +1723,9 @@ mail, whatever its body says. A mail without the field is read from its body
 as before. Whether a line counts is the
 [thread rules'](../framework/docs/aweb-threads.md#verified-lines): its
 signature verifies (`verified` or `verified_custodial`) and its sender is the
-thread's agent, or, for a title, the person. A line that does not count is
+thread's agent, or, for a title, the person: the mail's `from_stable_id` is
+theirs when they have a permanent ID, and otherwise its `from_did` is their key
+([Who sent it](#who-sent-it)). A line that does not count is
 shown as an ordinary message: nothing hides or uncounts a mail that did not
 verify.
 
@@ -2011,10 +2016,54 @@ be verified or read, by `message_id`, `conversation_id` and the service's
 Its `code` says why: a decryption error (`encryption_key_missing`, which
 restoring the identity's encryption keys can fix, or `decrypt_failed`), or the
 message's verification status (`failed`, `identity_mismatch`, `unverified`,
-`verified_legacy`). The sync goes on past it. A fresh history read (a sync
-without `--since`) evaluates it again, so a restored key recovers it. A
-message whose verification evidence is temporarily unreadable is not reported;
-the sync retries it, waiting longer after each attempt, up to a minute.
+`verified_legacy`, `verification_stale`). A `reason` beside it says more:
+`registry_fork` is a sender of whom the registry gave two different histories,
+which only `aweb mail serve` tells. The sync goes on past it. A fresh history
+read (a sync without `--since`) evaluates it again, so a restored key recovers
+it. A message whose verification evidence is temporarily unreadable has no line of
+its own, and a `waiting` line says that it is there; the sync retries it, waiting longer after each attempt, up to a
+minute. So `verification_stale` in a `withheld` line never means that: every
+question about the sender was answered, and nothing confirms them. Either the
+address of a sender whom this client has confirmed before does not exist, or the
+service holds no member row for the sender, or the sender has a permanent ID and
+no address and is a member of another team than the reader's. Reading again
+changes nothing until something about the sender changes, or the reader reads as
+the sender's team. `aweb mail show` gives both as `verification_stale` and does
+not tell them apart.
+
+That an address does not exist is the word of the registry that the domain's
+record names. For a domain whose record names none it is the word of the
+reader's selected registry, but not while the sender's ID has its home at another
+one (docs/trust-model.md, "One ID, one home registry"). While the record cannot be looked up it is
+nobody's. The answer has to be the registry's own: after any other 404, as of a
+proxy, the mail waits. Before the client believes it, it looks the record up
+again, at most once in 30 seconds for a domain, since what it remembers may be
+from before the domain moved. One case remains in which the answer comes too
+early: while the record of a domain that lives at another registry is away, the
+reader's registry answers for it, and the mail of a sender whose ID this client
+has verified nowhere is `withheld`. A sync without `--since` reads it again.
+
+A mail also waits, with no line and with the `synced` cursor before it, when it
+can still be verified later though nothing failed to be read: this client holds
+states of the sender's ID at more than one registry, or it knows the ID by an
+address alone, with no state, and the mail does not come from that address or the
+registry's history lacks the key that it knows.
+
+A mail that waits keeps no other mail back: the mails after it come out, in this
+run and in the next. A `waiting` line says that it is there, before the `synced`
+line, and later when a sender waits whom it has not named; stderr says the same:
+
+```json
+{"type":"waiting","count":2,"senders":[{"claimed_from":"acme.com/una","reason":"saved_key_unsettled"}]}
+```
+
+`count` is of all the mails that wait, and `senders` names at most 20.
+`claimed_from` is what the mail says of its sender, which nothing has confirmed.
+The `reason` is `evidence_unread` when something could not be read, which is tried
+again, or `saved_key_unsettled` for the two cases above, which last until a mail
+that verifies, or a person, settles them. `aweb mail inbox` and `aweb mail show`
+have such a mail, as `verification_stale`.
+
 Ignore any line type you do not know: later versions may add some within
 `v: 1`.
 
@@ -2154,11 +2203,21 @@ uncertain send. A line is limited to 256 KiB and an ID to 64 bytes. After its
 
 An `error` line may have a `reason`, one word for a program beside the `code`.
 `encrypted_conversation_needs_key`, on `not_sent`: the thread is end-to-end
-encrypted, and the sync sends plaintext only. `selected_person_mismatch`:
+encrypted, and the sync sends plaintext only. `recipient_registry_unavailable`,
+on `not_sent`: a registry that the send needs did not answer, the service or this
+client: who holds the recipient's address, or whether the sender and the
+recipient are still members; or the service could not read what the send needs
+first. It says nothing about an earlier try: send it again under the same
+`message_id`, and it is stored once.
+`selected_person_mismatch`:
 another person is selected on this machine now, or the person's membership, its
 service or its registries are not those of the start. The process prints one
 `read_failed` line with this reason and ends with exit status 2; a send that
-met it has its own `not_sent` line.
+met it has its own `not_sent` line. `grant_expired`, `grant_revoked`,
+`grant_issuer_revoked` and `grant_subject_inactive`: the grant that the process
+reads under has ended that way; it prints one such `read_failed` line and ends.
+After a line that says the end of the process, only the answers of the sends
+that it had taken come.
 
 A send may choose the mail's message ID with `"message_id":"UUID"`, a
 lowercase UUID. Given again under that ID it never makes a second mail (see
@@ -2337,18 +2396,23 @@ signed-in browser or app, so one reader works whether the program runs
 `aweb mail sync` on the person's machine or asks a service.
 
 - **The lines are the same.** Every line and field above, with format version
-  `v: 1`: `ready`, `mail`, `withheld`, `thread`, `synced`, `replay`,
+  `v: 1`: `ready`, `mail`, `withheld`, `waiting`, `thread`, `synced`, `replay`,
   `keepalive`, `sent` and `error`, and the `send` and `sync` operations. A
   reader must not need to know which side produced a line.
 - **What only this fork's client gives, so far:** `thread_act` beside a mail
   ("The act beside a mail"), and an ask of several questions with its `parts`
   and its answer ("Several questions in one mail"). A reader takes a `mail` with
   no `thread_act` as one whose act, if any, is not said.
-- **Two ways the service may act**
+- **Three ways the service may act**
   ([trust model](trust-model.md#a-person-whose-key-a-service-holds),
   [a grant held by a service](identity.md#a-grant-held-by-a-service)):
-  - *It holds the person's key.* Every line and both operations. A `send` is
-    signed with the held key on the person's own act.
+  - *It holds the person's key, and they are in their browser.* Every line and
+    both operations. A `send` is signed with the held key on the person's own
+    act.
+  - *It holds the person's key, and a program on their computer reads.* Every
+    reading line and `sync`. A `send` is answered `not_sent` with reason
+    `needs_browser`
+    ([a held person's own computer](#a-held-persons-own-computer)).
   - *It holds a grant from a person with their own key.* Every reading line
     and `sync`. A `send` is answered with an `error` line that has the
     operation's `id`, `code` `not_sent` and `reason` `send_needs_own_client`:
@@ -2428,6 +2492,109 @@ signed-in browser or app, so one reader works whether the program runs
 
 How the service carries the lines to a browser (its routes, its framing) is
 the service's own; the JSON of each line is this contract.
+
+#### A held person's own computer
+
+Reading there is not built, and not yet agreed: until both, every command that
+reads there is refused `service_custody`. The pages in the browser that this
+section names, where a person allows, sees, ends and removes, are not built
+either.
+
+A person whose key a service holds may also sign in on the command line of
+their own computer. Agents run there too, and a request from that session
+shows only that some program on the computer sent it. So a program there, such
+as an app that shows the person their threads, can read for them once they
+allow it. It cannot act for them, except to add agents of their own.
+
+| | On that computer, through `aweb` |
+| --- | --- |
+| Read the inbox, a mail, a thread and the thread list; follow `aweb mail sync` and the events stream | Yes, in the teams that the person allowed. The lines are the same as above. |
+| Mark a mail read | No: the mark would show on the person's other devices, and nobody would know that the person had seen the mail. `aweb mail inbox` marks nothing there. |
+| Send, reply, answer, resolve, reopen | No. The person does it in their browser, signed in to the service. |
+| Change contacts or who may write to the person, invite a person, accept, revoke | No, for the same reason. |
+| Add an agent of the person's own to a team | Yes, once the service may give it: within the bounds of the [trust model](trust-model.md#a-person-whose-key-a-service-holds). It is no part of reading. |
+| Connect the person to a team's server | Not needed: the service connects them when they accept or found. The command says whether it has. |
+
+- **The person allows it in their browser.** The computer asks, and prints the
+  way to the page. The page names the computer, by the name recorded when it
+  was signed in and never by one that the request gives, and lists the
+  person's teams. Each team has two ticks: that the computer may read the
+  person's mail there, and that it may add their agents there. Neither brings
+  the other. The page says that the agents on that computer can read the mail
+  that it may read, encrypted mail included. Nothing is ticked beforehand: a team
+  that the computer asked for is shown as asked for, and the tick is the
+  person's. A team they join later is not among them until they tick it. The
+  sign-in on the computer does not give the reading by itself.
+- **The service refuses the read mark itself.** The grant's `mail.read` would
+  admit one at the server ([scopes](identity.md#session-grants)), so the scope
+  does not hold this rule: the service does. It keeps the grant's key, which
+  never reaches the computer, and for a session on the person's own computer
+  it never passes on an `ack`, to `aweb mail serve` or in any other way.
+- **The person can see every computer and end it.** The service shows the
+  person each computer that is signed in or that they added, whether or not
+  it reads: its name, what it may do and in which teams, when it was signed
+  in and when it was last used. The person can take back the reading alone, or
+  the adding of agents alone, for one team or for all: the computer's agents
+  then work on.
+- **Ending a computer** is one act of the person there. That is the way out
+  for a lost computer, where nobody can run `aweb machine remove`. The service
+  1. ends its sign-in, and with it its reading and its right to add agents, at
+     once;
+  2. takes back every open invitation for an agent under the computer's ID,
+     issued by it or by another agent under it, and removes every such agent
+     from every team whose key the service holds, however it was added. The
+     agents are the person's own, so this needs no right to remove others, nor
+     that the person is still in the team;
+  3. revokes the ID that the person issued to the computer, as its issuer,
+     with the person's key
+     ([revocation authority](id-certificates.md#revocation-authority-and-cascade)).
+     Nothing can then act in the person's name through that computer, and the
+     registered IDs under it are refused within about a minute.
+- **The removal is what stops an agent.** Most agents have no registered ID,
+  and for these the revocation is advisory: whoever has the computer has their
+  keys, can leave out the chain, and works on as a plain member
+  ([request disposition](id-certificates.md#request-disposition-same-on-all-five-lanes)).
+- **Where the service does not hold the team's key** it can remove nobody. The
+  page names each such agent, its team and its certificate's ID, and says that
+  the agent can go on working there until whoever holds the team's key removes
+  it, with `aweb id team remove-member`, which takes that ID. It says too that it cannot list agents in teams
+  served elsewhere.
+- **The page says so first.** Before the person ends a computer, the page
+  names the agents that will be removed, since a computer that is ended need
+  not be lost. To use it again, the person adds it again, with a new ID, and
+  its agents to their teams.
+- **An agent that the person issued themselves,** such as a permanent agent,
+  is not under the computer's ID, and the service cannot know where it ran.
+  Ending the computer does not remove it. The page says so, and that such an
+  agent that ran there has to be ended on its own.
+- **"Ended" is said only when it is true:** the ID is revoked and every agent
+  is out of its team and refused. Until then the page says that the computer
+  is signed out, and names each agent that can still work, and where. The
+  service knows a computer's agents by the chain that each showed. An agent
+  that showed none cannot be traced to the computer, so "ended" never stands
+  alone: the page says that it covers the agents known to be the computer's,
+  and that one the service could not trace may still work. When the
+  registry does not answer, the service keeps the removals and the revocation
+  and asks again, also after a restart, until the registry has recorded them.
+- **One agent alone** can be removed from the same page, in a team whose key
+  the service holds. The page shows every agent issued by one of the person's
+  computers that is still in a team that this service serves, with its team
+  and the computer.
+- **When the sign-in ends,** there or by signing out on the computer, the next read is
+  refused, and an open stream gives its `session_ended` line and closes within
+  seconds. What was read before stays on the computer. The person's session
+  in their browser is another one: neither ends the other.
+- **In the stream,** an operation that sends a mail is answered with an
+  `error` line with the operation's `id`, `code` `not_sent` and `reason`
+  `needs_browser`: nothing was signed and nothing was sent. A `read` is
+  answered the same way. An app shows the person the way to their browser and
+  no field to write in. The address it opens is the service's own origin,
+  where the person signed in, and never one that a mail's text gives.
+- **`verified` is the service's word there.** The service runs the person's
+  client, checks each sender and keeps the person's pinned keys; the computer
+  checks nothing again. An app may show the status as the service gives it.
+- **A person with their own key** is not affected: their client on that
+  computer holds the key, checks, reads and signs.
 
 ### Who can write to a person
 
@@ -2631,12 +2798,68 @@ not evidence of self-custodial E2E behavior. For cryptographic and routing
 details, use the canonical messaging and identity contracts from the
 [documentation map](README.md).
 
+An encrypted reply, continued mail or continued chat is refused, with nothing
+sent, when `aweb` has not confirmed who the key belongs to. Under `--json` the
+`error.code` says what to do: `sender_not_confirmed` is final for that message, and
+with `sender_check_unavailable` the evidence could not be read now, so the same
+command can succeed later. The rule is in the
+[encryption contract](e2e-messaging-contract.md).
+
 ## Wake and reconnect
 
 See [Receiving events and waking agents](receiving-events.md) for raw SSE,
 runtime integrations, cursor and snapshot recovery, and presentation
 acknowledgement, including the two-agent proof of durable delivery and
 reconnect.
+
+### Who sent it
+
+To decide whether a message is from X, a program compares its `from_stable_id`
+with X's permanent ID (`did:aw:…`) when X has one, and otherwise its `from_did`
+with X's `did:key:…`, on a message whose `verification_status` is `verified` or
+`verified_custodial`. The two say the same of who sent it; `verified_custodial`
+adds that a service holds the sender's key and signed for them. A name or an
+address never decides it, and an answer is matched by its `conversation_id`.
+
+Only an identity with a permanent ID has an address
+([names and addresses](identity.md#name-and-address-rules)). So a sender without
+one has no address in any output, also in mail stored before this rule:
+
+| Field | With a permanent ID | Without one |
+|---|---|---|
+| `from_stable_id` | the ID | absent |
+| `from_address` | the address, or absent when they have none | absent |
+| `from_did` | see below | their key |
+| `from_alias`, in chat `from_agent` | the name | the name |
+| `sender_membership` | the member row | the member row: `team_id`, and `member_alias` while it is active |
+
+This holds for `aweb mail inbox`, `mail show`, the `mail` line of `mail sync` and
+`chat history`. `chat pending` has the same fields as `last_from_stable_id`,
+`last_from_address`, `last_from_did` and `last_from`, and `events stream` has them
+too, also in its `raw`; neither has `sender_membership`. The lines `withheld` and
+`thread` of `mail sync` name no sender, and its `actionable_mail` line only
+`from_alias`, as a hint. The `address` of each of a thread's `participant_details`
+follows the rule too; its `participant_ref.did` is the permanent ID, or the key of
+a participant without one. Do not pair `participant_dids` with
+`participant_addresses` by position: the addresses are only of those who have one.
+
+In text such a sender is `yara`, `ops~yara` from the team `ops` of the same
+domain, and `ops:other.org/yara` from a team of another domain. Both the name and
+the team are the service's, from the member row, never what the message signs of
+itself.
+
+An agent that has ended, one without a permanent ID, reads as
+`identity_mismatch` with `sender_membership.state` `inactive`; `from_did` is still
+the key that signed. In `chat pending`, `last_from` beside an encrypted preview of
+theirs is that key, since the session no longer names them. Mail signed with a
+key that a `replace-key` has since replaced is an `identity_mismatch` too.
+
+`from_did` is the key that signed, checked, in a message whose status is
+`verified`, `verified_custodial`, `verified_legacy`, `verification_stale` or
+`identity_mismatch`. In one that is `failed` or could not be decrypted it is what
+the service says, which for a sender with a permanent ID can be that ID. The
+same is so in `events stream` and in a plaintext row of `chat pending`: nobody has
+checked those, and the message itself says who sent it.
 
 ### Sender membership on participant reads
 
@@ -2652,12 +2875,12 @@ time from the stored sender's certificate-derived membership in that delivery
 team, including certificate revocation. Missing provenance or an unavailable
 revocation check yields `unknown`; this field is never copied from an envelope.
 `member_did_key` is the member's current did:key, present only when `state` is
-`active` (null otherwise), and `member_alias` the member's current alias, sent with it. A reader compares the key with the signing key and the alias with the signed sender name: a
-same-team local sender is verified from this projection with no roster read,
-and mail signed before a `replace-key` does not verify, from the same team or
-another. Older servers omit it: the reader then keeps the live roster path for
-same-team senders, and a cross-team sender's old-key mail still verifies (the
-named residual in identity-messaging-contract.md).
+`active` (null otherwise), and `member_alias` the member's current alias, sent
+with it. A reader compares the key with the signing key and the alias with the
+signed sender name: a sender without a permanent ID is verified from this row
+and from nothing else, and mail signed before a `replace-key` does not verify,
+from the same team or another. With a server that omits them such a sender is
+`verification_stale`; `aweb mail sync` holds the mail and says so once on stderr.
 It does not grant access: the existing participant authorization still runs
 first, and it does not expose people in the agent roster.
 

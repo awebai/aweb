@@ -16,11 +16,13 @@ from collections.abc import Mapping
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from types import MappingProxyType
+from typing import Any
 
 import base64
 
 from awid.did import did_key_from_signing_key
 from awid.id_tree_requests import covering_payload
+from awid.log import canonical_server_origin
 from awid.ratelimit import AWID_SERVICE_TOKEN_HEADER
 from awid.signing import sign_message
 from awid.team_ids import build_team_id
@@ -64,16 +66,20 @@ class RegistryRequestAuth:
         return path_signature_headers(method, read_path, key)
 
 
-def path_signature_headers(
-    method: str, path: str, signing_key: bytes
-) -> dict[str, str]:
-    """``signing_key``'s signature of one request for exactly ``path``."""
-    timestamp = (
+def _now() -> str:
+    return (
         datetime.now(timezone.utc)
         .replace(microsecond=0)
         .isoformat()
         .replace("+00:00", "Z")
     )
+
+
+def path_signature_headers(
+    method: str, path: str, signing_key: bytes
+) -> dict[str, str]:
+    """``signing_key``'s signature of one request for exactly ``path``."""
+    timestamp = _now()
     payload = f"{timestamp}\n{method}\n{path}".encode("utf-8")
     did_key = did_key_from_signing_key(signing_key)
     return {
@@ -82,35 +88,45 @@ def path_signature_headers(
     }
 
 
-def covering_read_headers(
-    registry_url: str, path: str, *, domain: str, name: str, signing_key: bytes
+def covering_request_headers(
+    signing_key: bytes,
+    *,
+    registry_url: str,
+    method: str,
+    path: str,
+    body: bytes,
+    domain: str,
+    operation: str,
+    claims: dict[str, Any] | None = None,
+    parent: bool = False,
+    timestamp: str | None = None,
 ) -> dict[str, str]:
-    """``signing_key``'s covering ``read_team`` proof of one GET of ``path``.
+    """``signing_key``'s covering-v2 signature of one controller request.
 
-    ``path`` is the raw path with its query, as sent; the proof binds it and
-    ``registry_url``, the canonical origin it is sent to.
+    It covers the destination registry, the method, the raw ``path`` with its
+    query and ``body``, the exact bytes sent. A parent's signature authorizes a
+    child namespace's controller over the same request, in the parent headers.
+    ``timestamp`` is the signing time, now by default.
     """
-    timestamp = (
-        datetime.now(timezone.utc)
-        .replace(microsecond=0)
-        .isoformat()
-        .replace("+00:00", "Z")
-    )
+    timestamp = timestamp or _now()
     payload = covering_payload(
-        aud=registry_url,
+        aud=canonical_server_origin(registry_url),
+        method=method,
         path=path,
         domain=domain,
-        operation="read_team",
-        body=b"",
+        operation=operation,
+        body=body,
         timestamp=timestamp,
-        claims={"name": name},
-        method="GET",
+        claims=claims,
     )
     did_key = did_key_from_signing_key(signing_key)
+    prefix = "X-AWEB-Parent-" if parent else "X-AWEB-"
     return {
-        "Authorization": f"DIDKey {did_key} {sign_message(signing_key, payload)}",
-        "X-AWEB-Timestamp": timestamp,
-        "X-AWEB-Signed-Payload": base64.urlsafe_b64encode(payload)
+        "X-AWEB-Parent-Authorization" if parent else "Authorization": (
+            f"DIDKey {did_key} {sign_message(signing_key, payload)}"
+        ),
+        f"{prefix}Timestamp": timestamp,
+        f"{prefix}Signed-Payload": base64.urlsafe_b64encode(payload)
         .rstrip(b"=")
         .decode("ascii"),
     }

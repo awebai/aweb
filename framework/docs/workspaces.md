@@ -176,6 +176,12 @@ writes, to add a team that offers one. `stop`, `start` and `retire` say there ar
 point to `aweb status`, and refuse (`E_NO_DEPLOYMENT`). A spawn of a soul no team offers names the ones the teams
 do, and the command that starts one (`E_SOUL_UNKNOWN`).
 
+An agent whose own key is lost cannot sign or send any more, and nothing gives
+it a new one. In a team of your own domain, retire it and spawn it again:
+`aweb retire NAME` removes it from the team with your authority and says so.
+Its name is free once the team's service has seen nothing of it for a while
+(30 minutes by default); until then `retire` says from when.
+
 `aweb session input --home <home> --text-file <file>` types a line into the
 session of an organisation's agent, and `aweb session inspect --home <home>`
 says whether that session is there and runs. They are the framework's own

@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/ed25519"
+	_ "embed"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -39,18 +40,10 @@ const machineActTmuxEnv = "AWEB_MACHINE_ACT_TMUX"
 // the channel it was started with and, after the Enter the framework sends,
 // a session. A harness that shows nothing is one the framework reports as
 // not ready.
-const standInHarness = `const at = process.argv.indexOf('--dangerously-load-development-channels');
-const cols = process.stdout.columns || 80;
-const wrap = p => { const rows = []; let row = ''; for (const w of p.split(' ')) { if (row && row.length + 1 + w.length > cols - 2) { rows.push('  ' + row); row = w; } else row += (row ? ' ' : '') + w; } rows.push('  ' + row); return rows; };
-const session = () => process.stdout.write('\x1b[2J\x1b[HSYNTHETIC session ready\n> ');
-if (at < 0) session();
-else process.stdout.write(['─'.repeat(cols), ...['WARNING: Loading development channels',
-  '--dangerously-load-development-channels is for local channel development only. Do not use this option to run channels you have downloaded off the internet.',
-  'Please use --channels to run a list of approved channels.', 'Channels: ' + process.argv[at + 1],
-  '❯ 1. I am using this for local development', '  2. Exit', 'Enter to confirm · Esc to cancel'].flatMap(p => [...wrap(p), ''])].join('\n'));
-process.stdin.setRawMode(true); process.stdin.resume();
-process.stdin.on('data', d => { if (d.includes(13)) session(); });
-`
+// scripts/e2e/own_servers/lost_computer.py starts the same one.
+//
+//go:embed testdata/stand-in-claude.js
+var standInHarness string
 
 // standInPi is pi as the framework starts it in a real tmux: it loads, as pi
 // does (default export, called with pi's API;

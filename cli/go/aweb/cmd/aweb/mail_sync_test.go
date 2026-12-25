@@ -3,6 +3,7 @@ package main
 import (
 	"bufio"
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/ed25519"
 	"encoding/base64"
@@ -195,11 +196,13 @@ func (b *syncBuffer) String() string {
 // syncRun is one `aweb mail sync` in this process, with a program's two ends.
 type syncRun struct {
 	t      *testing.T
-	in     *io.PipeWriter
+	in     io.WriteCloser
 	lines  chan map[string]any
 	stderr *syncBuffer
 	exit   chan error
 	all    []string
+	// limit is how long until waits, 45 s when it is not set.
+	limit time.Duration
 }
 
 func startMailSync(t *testing.T, args ...string) *syncRun {
@@ -244,7 +247,8 @@ func startMailSync(t *testing.T, args ...string) *syncRun {
 func (r *syncRun) until(what string, is func(map[string]any) bool) []map[string]any {
 	r.t.Helper()
 	var read []map[string]any
-	timeout := time.After(45 * time.Second)
+	limit := cmp.Or(r.limit, 45*time.Second)
+	timeout := time.After(limit)
 	for {
 		select {
 		case line, open := <-r.lines:
@@ -258,7 +262,7 @@ func (r *syncRun) until(what string, is func(map[string]any) bool) []map[string]
 				return read
 			}
 		case <-timeout:
-			r.t.Fatalf("no %s in 45 s; the lines:\n%s\n%s", what, strings.Join(r.all, "\n"), r.stderr.String())
+			r.t.Fatalf("no %s in %s; the lines:\n%s\n%s", what, limit, strings.Join(r.all, "\n"), r.stderr.String())
 		}
 	}
 }
@@ -778,13 +782,15 @@ func TestMailSyncNamesASendThatFailed(t *testing.T) {
 		err  error
 		code string
 	}{
-		"the service refused it":       {fmt.Errorf("send: %w", &awid.APIError{StatusCode: 403, Body: "no"}), syncRefused},
-		"the service failed":           {fmt.Errorf("send: %w", &awid.APIError{StatusCode: 500}), syncUnknownOutcome},
-		"a proxy answered for it":      {&awid.APIError{StatusCode: 502, Body: "bad gateway"}, syncUnknownOutcome},
-		"nobody has the address":       {fmt.Errorf("send: %w", &awid.RecipientResolutionError{}), syncNotSent},
-		"the registry was not reached": {fmt.Errorf("standing: %w", &awid.RegistryError{}), syncNotSent},
-		"nothing answered":             {&awid.OutcomeUnknownError{}, syncUnknownOutcome},
-		"the connection broke":         {io.ErrUnexpectedEOF, syncUnknownOutcome},
+		"the service refused it":                        {fmt.Errorf("send: %w", &awid.APIError{StatusCode: 403, Body: "no"}), syncRefused},
+		"the service failed":                            {fmt.Errorf("send: %w", &awid.APIError{StatusCode: 500}), syncUnknownOutcome},
+		"a proxy answered for it":                       {&awid.APIError{StatusCode: 502, Body: "bad gateway"}, syncUnknownOutcome},
+		"nobody has the address":                        {fmt.Errorf("send: %w", &awid.RecipientResolutionError{}), syncNotSent},
+		"the registry was not reached":                  {fmt.Errorf("standing: %w", &awid.RegistryError{}), syncNotSent},
+		"nothing answered":                              {&awid.OutcomeUnknownError{}, syncUnknownOutcome},
+		"the connection broke":                          {io.ErrUnexpectedEOF, syncUnknownOutcome},
+		"the service could not ask who has the address": {&awid.APIError{StatusCode: 503, Body: noRegistryAnswer}, syncNotSent},
+		"a 503 that does not say so":                    {&awid.APIError{StatusCode: 503, Body: `{"detail":"later"}`}, syncUnknownOutcome},
 	} {
 		if got := syncSendFailure(c.err); got != c.code {
 			t.Errorf("%s: %s, want %s", name, got, c.code)

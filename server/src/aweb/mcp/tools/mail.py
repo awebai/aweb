@@ -6,9 +6,9 @@ from dataclasses import replace
 
 from aweb.messaging.kinds import ContentMode
 
-from aweb.messaging.kinds import MessagePriority
+from aweb.messaging.kinds import MessageKind, MessagePriority
 from aweb.mcp.tools.errors import messaging_tool
-from aweb.messaging.sender_membership import SenderMembership, sender_memberships
+from aweb.messaging.sender_reading import SenderReading, sender_readings
 from aweb.messaging.mail_attribution import incoming_mail_sql
 from aweb.messaging.thread_notices import UNREAD_MAIL_SQL
 
@@ -43,6 +43,7 @@ from aweb.mcp.tools.federation import (
     mcp_messaging_auth,
     mcp_messaging_runtime,
 )
+from aweb.mcp.tools._common import told_of_sender
 from aweb.mcp.tools.refusals import SendRefusalMode, send_refusal
 from aweb.messaging import mail_send
 from aweb.messaging.mail_ack import acknowledge_mail
@@ -51,9 +52,6 @@ from aweb.messaging.address_auth import local_recipient_for_own_route
 from aweb.messaging.handle_addresses import normalize_hosted_handle_reference
 from aweb.messaging.messages import (
     utc_iso as _utc_iso,
-)
-from aweb.messaging.verification import (
-    message_verification_status,
 )
 from aweb.messaging.mail_routing import (
     participant_is_remote,
@@ -75,10 +73,11 @@ async def list_threads(
 ) -> str:
     from aweb.routes.conversations import list_conversations_for_auth
 
+    auth = get_auth()
     try:
         response = await list_conversations_for_auth(
             db,
-            mcp_messaging_auth(get_auth()),
+            mcp_messaging_auth(auth),
             conversation_type="mail",
             limit=limit,
             cursor=cursor or None,
@@ -87,9 +86,57 @@ async def list_threads(
         )
     except HTTPException as exc:
         return json.dumps({"error": exc.detail})
+    threads = response.conversations
+    shown = {
+        message_id
+        for thread in threads
+        for message_id in (thread.first_message_id, thread.last_message_id)
+        if message_id
+    }
+    rows = await db.get_manager("aweb").fetch_all(
+        """
+        SELECT message_id, conversation_id, team_id, from_agent_id, from_did,
+               from_address, signature, signed_payload, content_mode, encrypted_envelope
+        FROM {{tables.messages}} WHERE message_id = ANY($1::uuid[])
+        """,
+        [uuid_mod.UUID(message_id) for message_id in shown],
+    )
+    readings = await sender_readings(
+        auth.request,
+        db,
+        rows,
+        kind=MessageKind.MAIL,
+        own_did_keys=[auth.did_key],
+    )
+    by_id = {
+        str(row["message_id"]): reading
+        for row, reading in zip(rows, readings, strict=True)
+    }
     # The evidence is for a reader that verifies signatures; this one does not.
-    return response.model_dump_json(
+    answer = response.model_dump(
         exclude={"conversations": {"__all__": {"state_evidence", "thread_lines"}}}
+    )
+    answer["conversations"] = [
+        _thread_told_of_senders(
+            item, by_id[thread.first_message_id], by_id[thread.last_message_id]
+        )
+        for item, thread in zip(answer["conversations"], threads, strict=True)
+    ]
+    return json.dumps(answer)
+
+
+def _thread_told_of_senders(
+    item: dict, first: SenderReading, last: SenderReading
+) -> dict:
+    """The title is the first mail's words; the subject and preview, the last's."""
+    return told_of_sender(
+        {
+            **item,
+            "title": "" if first.withheld else item["title"],
+            "title_verification_status": first.status.value,
+            "title_sender_notice": first.notice,
+        },
+        last,
     )
 
 
@@ -99,9 +146,9 @@ VALID_PRIORITIES: set[str] = {priority.value for priority in MessagePriority}
 def mcp_mail_message_from_row(
     row: dict,
     *,
+    reading: SenderReading,
     include_bodies: bool = True,
     hosted_plaintext=None,
-    sender_membership: SenderMembership | None = None,
 ) -> dict:
     content_mode = str(row.get("content_mode") or ContentMode.PLAINTEXT)
     encrypted = content_mode == ContentMode.ENCRYPTED
@@ -135,8 +182,6 @@ def mcp_mail_message_from_row(
         "encrypted": encrypted,
         "decryptable": decryptable,
     }
-    if sender_membership is not None:
-        msg["sender_membership"] = sender_membership.model_dump()
     if encrypted and decryptable and include_bodies:
         msg.update(readable_attachments(getattr(hosted_plaintext, "attachments", None)))
         if not getattr(hosted_plaintext, "attachments_available", True):
@@ -165,8 +210,7 @@ def mcp_mail_message_from_row(
         msg["signature"] = row["signature"]
     if not encrypted and row.get("signed_payload"):
         msg["signed_payload"] = row["signed_payload"]
-    msg["verification_status"] = message_verification_status(dict(row))
-    return msg
+    return told_of_sender(msg, reading)
 
 
 def _signed_recipient(recipient_ref: str, recipient_alias: str) -> str:
@@ -489,7 +533,13 @@ async def check_mail(
         limit_value,
     )
 
-    memberships = await sender_memberships(auth.request, db_infra, rows)
+    readings = await sender_readings(
+        auth.request,
+        db_infra,
+        rows,
+        kind=MessageKind.MAIL,
+        own_did_keys=[auth.did_key],
+    )
 
     # Auto-acknowledge unread messages
     unread_message_ids = [r["message_id"] for r in rows if r["read_at"] is None]
@@ -504,7 +554,7 @@ async def check_mail(
         )
 
     messages = []
-    for r in rows:
+    for r, reading in zip(rows, readings, strict=True):
         hosted_plaintext = None
         try:
             hosted_plaintext = await decrypt_hosted_message_row(
@@ -520,14 +570,16 @@ async def check_mail(
             )
         msg = mcp_mail_message_from_row(
             dict(r),
+            reading=reading,
             include_bodies=include_bodies,
             hosted_plaintext=hosted_plaintext,
-            sender_membership=memberships[
-                (str(r.get("team_id") or ""), str(r.get("from_agent_id") or ""))
-            ],
         )
         if r["message_id"] in unread_message_ids:
             msg["read"] = True
+            if reading.withheld:
+                msg["sender_notice"] += (
+                    " To list it again, call check_mail with unread_only=false."
+                )
         messages.append(msg)
 
     return json.dumps({"messages": messages})

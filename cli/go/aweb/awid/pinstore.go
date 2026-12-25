@@ -199,6 +199,11 @@ func ParsePinStore(data []byte) (*PinStore, error) {
 			ps.unknown[key.Value] = decoded
 		}
 	}
+	if marks, held := ps.unknown[forkedIdentitiesField]; held {
+		if _, err := decodeForkedIdentities(marks); err != nil {
+			return nil, err
+		}
+	}
 
 	if pinsNode != nil && present(pinsNode) {
 		if err := requireMapping(pinsNode, "'pins'"); err != nil {
@@ -572,6 +577,46 @@ func (ps *PinStore) SemanticallyEqual(other *PinStore) bool {
 	return reflect.DeepEqual(ps.Pins, other.Pins) &&
 		reflect.DeepEqual(ps.Addresses, other.Addresses) &&
 		reflect.DeepEqual(ps.unknown, other.unknown)
+}
+
+// SameTrust is SemanticallyEqual without the times: when each identity was
+// last seen, and when each registry head was read. Every read moves them, and
+// nothing is decided by them.
+func (ps *PinStore) SameTrust(other *PinStore) bool {
+	a, errA := ps.timeless()
+	b, errB := other.timeless()
+	return errA == nil && errB == nil && a.SemanticallyEqual(b)
+}
+
+func (ps *PinStore) timeless() (*PinStore, error) {
+	out := NewPinStore()
+	out.Addresses = ps.Addresses
+	for key, pin := range ps.Pins {
+		seen := *pin
+		seen.LastSeen = ""
+		out.Pins[key] = &seen
+	}
+	for field, value := range ps.unknown {
+		if field == receivedHeadsField {
+			heads, err := decodeIdentityHeads(value)
+			if err != nil {
+				return nil, err
+			}
+			for _, ofRegistry := range heads {
+				for _, head := range ofRegistry {
+					if head != nil {
+						head.FetchedAt = time.Time{}
+					}
+				}
+			}
+			value = heads
+		}
+		if out.unknown == nil {
+			out.unknown = map[string]any{}
+		}
+		out.unknown[field] = value
+	}
+	return out, nil
 }
 
 // Save writes the pin store to disk atomically. Creates parent

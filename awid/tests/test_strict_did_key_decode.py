@@ -76,16 +76,15 @@ def test_a_degenerate_public_key_never_verifies(name):
 def test_a_mixed_order_signature_that_libsodium_accepts_is_refused():
     """MixedOrderController's signature verifies under plain cofactorless checking."""
     controller = MixedOrderController()
-    headers = controller.signed_headers(domain="example.com", operation="register")
-    _, did_key, signature = headers["Authorization"].split(" ")
-    payload = canonical_json_bytes(
-        {
-            "domain": "example.com",
-            "operation": "register",
-            "timestamp": headers["X-AWEB-Timestamp"],
-        }
+
+    def payload(timestamp: str) -> bytes:
+        return canonical_json_bytes({"timestamp": timestamp})
+
+    timestamp, signature = controller.sign_timed(payload)
+    assert (
+        verify_signature(controller.did_key, payload(timestamp), signature)
+        == VerifyResult.FAILED
     )
-    assert verify_signature(did_key, payload, signature) == VerifyResult.FAILED
 
 
 def test_an_honest_key_still_decodes_and_verifies():

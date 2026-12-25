@@ -53,7 +53,7 @@ func DescribeHolder(ctx context.Context, origin string) (HolderDescription, erro
 }
 
 func holderDo(request *http.Request) (int, []byte, error) {
-	response, err := awid.NewNoRedirectClient().Do(request)
+	response, err := awid.DoNoRedirect(awid.NewNoRedirectClient(), request)
 	if err != nil {
 		return 0, nil, err
 	}
@@ -83,6 +83,7 @@ var holderSays = map[string]string{
 	"identity_chain_required":      "The key holder acts for a current identity of the organisation; yours was not accepted. Nothing was changed.",
 	"identity_revoked":             "The key holder's operator has ended your ID, so it does nothing more for you. Ask them why.",
 	"id_not_registered":            "Your ID is not registered yet, so it has no address.",
+	"id_already_registered":        "That ID is registered already or was issued to a person, so the key holder claims no address for it.",
 	"name_taken":                   "That name is already held under the domain; choose another with --member-name in a new --home.",
 	"status_unavailable":           "The key holder could not reach the registry; nothing is known to be done. Run the same command again.",
 	"registry_refused":             "The registry refused the act the key holder asked of it; nothing else was changed.",
@@ -93,6 +94,18 @@ var holderSays = map[string]string{
 // and keeps.
 func (a HolderAsker) RegisterTeam(ctx context.Context, name, displayName, teamDIDKey string) error {
 	_, err := a.act(ctx, map[string]any{"operation": "team_register", "name": name, "display_name": displayName, "team_did_key": teamDIDKey})
+	return err
+}
+
+// ClaimAddress has the holder countersign claim, a permanent agent's claim of
+// its ID and address signed with the agent's own key
+// (awid.SignIdentityAddressClaimAt).
+func (a HolderAsker) ClaimAddress(ctx context.Context, claim map[string]any) error {
+	body := map[string]any{"operation": "address_claim"}
+	for name, value := range claim {
+		body[name] = value
+	}
+	_, err := a.act(ctx, body)
 	return err
 }
 

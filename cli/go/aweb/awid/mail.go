@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"slices"
 	"strings"
 	"time"
 	"unicode"
@@ -78,6 +79,8 @@ type SendMessageRequest struct {
 	// asked for its recipient (AddressMailConversation, or
 	// AddressMailConversationFrom on its row).
 	conversationAddressed bool
+	// conversationParticipants are the IDs of its other participants, when known.
+	conversationParticipants []string
 }
 
 // ConfirmedRecipient is the identity the sender's team roster names for the
@@ -137,6 +140,9 @@ func (c *Client) AddressMailConversation(ctx context.Context, req *SendMessageRe
 	}
 	target, err := c.targetForMailConversation(ctx, strings.TrimSpace(req.ConversationID), req.EncryptE2EE)
 	if err != nil {
+		if RegistryUnavailable(err) {
+			return &UnansweredReadError{Err: err}
+		}
 		return err
 	}
 	req.addressTo(target)
@@ -188,7 +194,7 @@ func (r *SendMessageRequest) addressTo(target mailConversationTarget) {
 	case "learned_e2ee":
 		r.E2EERecipient = target.recipient
 	}
-	r.conversationAddressed = true
+	r.conversationAddressed, r.conversationParticipants = true, target.participants
 }
 
 func (c *Client) sendMessage(ctx context.Context, req *SendMessageRequest, identityTarget bool) (*SendMessageResponse, error) {
@@ -523,13 +529,17 @@ func (c *Client) MailReplyRecipient(ctx context.Context, source InboxMessage) (E
 	}
 	from := envelope.From
 	if strings.TrimSpace(from.Address) == "" {
-		recipient, err := E2EERecipientFromEnvelopeSender(envelope, time.Now())
+		recipient, err := replyKey(source.VerificationStatus, source.checked, envelope)
+		var unconfirmed *SenderNotConfirmedError
+		if errors.As(err, &unconfirmed) {
+			return E2EERecipientKey{}, err
+		}
 		if err != nil {
 			return E2EERecipientKey{}, fmt.Errorf("cannot reply: sender's key in the original message is missing, expired or invalid; ask them to send a new message before you reply: %w", err)
 		}
 		return recipient, nil
 	}
-	identity, err := c.ResolveIdentity(ctx, strings.TrimSpace(from.Address))
+	identity, err := c.resolveSealedRecipient(ctx, "mail", strings.TrimSpace(from.Address))
 	if err != nil {
 		return E2EERecipientKey{}, err
 	}
@@ -549,7 +559,17 @@ func (c *Client) MailReplyRecipient(ctx context.Context, source InboxMessage) (E
 	}, nil
 }
 
+// e2eeMailRecipient is the recipient of an encrypted mail with their key. In a
+// conversation it is a participant that the conversation names by ID.
 func (c *Client) e2eeMailRecipient(ctx context.Context, payload *SendMessageRequest) (E2EERecipientKey, error) {
+	recipient, err := c.findE2EEMailRecipient(ctx, payload)
+	if err == nil && len(payload.conversationParticipants) > 0 && !namesIdentity(payload.conversationParticipants, recipient.DID, recipient.StableID) {
+		return E2EERecipientKey{}, fmt.Errorf("%w: %w", &SenderNotConfirmedError{}, errNotTheParticipant)
+	}
+	return recipient, err
+}
+
+func (c *Client) findE2EEMailRecipient(ctx context.Context, payload *SendMessageRequest) (E2EERecipientKey, error) {
 	if payload.E2EERecipient != nil {
 		return *payload.E2EERecipient, nil
 	}
@@ -584,7 +604,7 @@ func (c *Client) e2eeMailRecipient(ctx context.Context, payload *SendMessageRequ
 	if target == "" {
 		return E2EERecipientKey{}, errors.New("E2E mail requires an explicit recipient to resolve an encryption key")
 	}
-	identity, err := c.ResolveIdentity(ctx, target)
+	identity, err := c.resolveSealedRecipient(ctx, "mail", target)
 	if err != nil {
 		return E2EERecipientKey{}, err
 	}
@@ -658,7 +678,10 @@ type mailConversationTarget struct {
 	kind      string
 	value     string
 	recipient *E2EERecipientKey
-	err       error
+	// participants are the IDs that the conversation names beside this
+	// client's own: the key of an encrypted continuation is one of theirs.
+	participants []string
+	err          error
 }
 
 func (c *Client) targetForMailConversation(ctx context.Context, conversationID string, preferAddress bool) (mailConversationTarget, error) {
@@ -666,49 +689,73 @@ func (c *Client) targetForMailConversation(ctx context.Context, conversationID s
 	if conversationID == "" {
 		return mailConversationTarget{}, nil
 	}
-	if resp, err := c.ListConversationsWithParams(ctx, ConversationListParams{
-		Limit:            100,
-		ConversationType: "mail",
-	}); err == nil {
-		for _, item := range resp.Conversations {
-			if strings.TrimSpace(item.ConversationID) != conversationID {
-				continue
-			}
-			if target := c.mailConversationItemTarget(item, preferAddress); target.err != nil || target.value != "" || target.recipient != nil {
-				if target.err != nil {
-					return mailConversationTarget{}, target.err
-				}
-				// An encrypted continuation names a lone did:key participant
-				// that is a current local teammate by that did:key, so
-				// e2eeMailRecipient takes its key from the team's agent list
-				// (localTeammateByDIDKey), as the alias send does. Any other
-				// did:key goes on to the conversation's mails: a key learned from
-				// a verified envelope, or an address the registry resolves.
-				if preferAddress && target.kind == "did" && strings.HasPrefix(strings.TrimSpace(target.value), "did:key:") {
-					if _, teammate, err := c.localTeammateByDIDKey(ctx, strings.TrimSpace(target.value)); err != nil {
-						return mailConversationTarget{}, err
-					} else if !teammate {
-						break
-					}
-				}
-				return target, nil
-			}
-			break
-		}
-	} else if !httpStatusIs(err, http.StatusNotFound) && !httpStatusIs(err, http.StatusUnprocessableEntity) {
+	var participants []string
+	loneID := false
+	item, err := c.GetConversation(ctx, conversationID, false)
+	if err != nil && !httpStatusIs(err, http.StatusNotFound) {
 		return mailConversationTarget{}, err
 	}
-	if resp, err := c.MailConversation(ctx, conversationID, 50); err == nil {
-		if target := c.mailInboxTarget(resp.Messages, preferAddress); target.err != nil || target.value != "" || target.recipient != nil {
-			if target.err != nil {
-				return mailConversationTarget{}, target.err
+	if err == nil {
+		participants, _ = OtherConversationParticipants(item.ParticipantDIDs, item.ParticipantAddresses, c.stableID, c.did, c.address)
+		target := c.mailConversationItemTarget(*item, preferAddress)
+		found := target.value != ""
+		if found && preferAddress && target.kind != "address" && len(participants) == 1 {
+			// The team's list gives the key of a current teammate: a local one, or
+			// a registered one with an address there. For another participant
+			// without an address only a mail of theirs gives it.
+			agent, teammate, err := c.TeamMemberByDID(ctx, participants[0])
+			if err != nil {
+				return mailConversationTarget{}, err
 			}
+			loneID = !isLocalDIDKey(participants[0])
+			found = teammate && (!loneID || strings.TrimSpace(agent.Address) != "")
+		}
+		if found {
+			target.participants = participants
 			return target, nil
 		}
-	} else if !httpStatusIs(err, http.StatusNotFound) && !httpStatusIs(err, http.StatusForbidden) {
+	}
+	target, err := c.targetInMails(ctx, conversationID, preferAddress, participants)
+	var unconfirmed *SenderNotConfirmedError
+	noKey := errors.As(err, &unconfirmed) && !unconfirmed.Unavailable
+	if err != nil && !(loneID && noKey) {
 		return mailConversationTarget{}, err
 	}
-	return mailConversationTarget{}, nil
+	if loneID && (noKey || target.kind != "address" && target.kind != "learned_e2ee") {
+		return mailConversationTarget{}, &SenderNotConfirmedError{reason: "the other participant has no address, and no mail of theirs that aweb has confirmed gives their encryption key; nothing was sent. Ask them for a new message or to use an address, answer in a team that you share with them, or send server-readable text with --plaintext"}
+	}
+	target.participants = participants
+	return target, nil
+}
+
+// targetInMails names the recipient of a continuation from the conversation's
+// mails, the newest first. An encrypted one reads on until a mail says a
+// participant's address or gives their key: they may have written only once,
+// long ago. A mail of theirs that cannot be used is the refusal, unless an
+// older one can.
+func (c *Client) targetInMails(ctx context.Context, conversationID string, preferAddress bool, participants []string) (mailConversationTarget, error) {
+	var first mailConversationTarget
+	params := MailConversationParams{ConversationID: conversationID, Limit: 50, Order: "desc", KeepUndecryptable: true}
+	for {
+		page, err := c.MailConversationWithParams(ctx, params)
+		if httpStatusIs(err, http.StatusNotFound) || httpStatusIs(err, http.StatusForbidden) {
+			return first, first.err
+		}
+		if err != nil {
+			return mailConversationTarget{}, err
+		}
+		target := c.mailInboxTarget(page.Messages, preferAddress, participants)
+		if !preferAddress || target.kind == "address" || target.kind == "learned_e2ee" && target.err == nil {
+			return target, target.err
+		}
+		if first.kind == "" || first.err == nil && target.err != nil {
+			first = target
+		}
+		if !page.HasMore || page.NextCursor == "" || page.NextCursor == params.Cursor {
+			return first, first.err
+		}
+		params.Cursor = page.NextCursor
+	}
 }
 
 func httpStatusIs(err error, status int) bool {
@@ -716,10 +763,37 @@ func httpStatusIs(err error, status int) bool {
 	return ok && code == status
 }
 
+// isOwnID reports whether one of ids is this identity's stable ID or key.
+func (c *Client) isOwnID(ids ...string) bool {
+	for _, id := range ids {
+		if id = strings.TrimSpace(id); id != "" && (strings.EqualFold(id, strings.TrimSpace(c.stableID)) || strings.EqualFold(id, strings.TrimSpace(c.did))) {
+			return true
+		}
+	}
+	return false
+}
+
 func (c *Client) mailConversationItemTarget(item ConversationItem, preferAddress bool) mailConversationTarget {
+	// The details pair each participant's ID with its address. The lists beside
+	// them leave out empty addresses, and this identity may have joined the
+	// conversation under another address than the one it acts with now.
+	dids, addresses := item.ParticipantDIDs, item.ParticipantAddresses
+	if len(item.ParticipantDetails) > 0 {
+		dids, addresses = nil, nil
+		for _, participant := range item.ParticipantDetails {
+			did, address := "", ""
+			if participant.ParticipantRef != nil {
+				did = participant.ParticipantRef.DID
+			}
+			if participant.Address != nil {
+				address = *participant.Address
+			}
+			dids, addresses = append(dids, did), append(addresses, address)
+		}
+	}
 	otherDIDs, otherAddresses := OtherConversationParticipants(
-		item.ParticipantDIDs,
-		item.ParticipantAddresses,
+		dids,
+		addresses,
 		c.stableID,
 		c.did,
 		c.address,
@@ -753,21 +827,57 @@ func (c *Client) mailConversationItemTarget(item ConversationItem, preferAddress
 
 func (c *Client) mailConversationAliasTarget(participants []string) string {
 	selfAlias := c.addressAlias()
-	if selfAlias == "" {
+	// A conversation this identity joined under another alias does not say
+	// which participant it is.
+	if selfAlias == "" || !slices.ContainsFunc(participants, func(alias string) bool { return strings.EqualFold(strings.TrimSpace(alias), selfAlias) }) {
 		return ""
 	}
 	return deterministicTargetList(removeOneSelfIdentifier(participants, selfAlias))
 }
 
-func (c *Client) mailInboxTarget(messages []InboxMessage, preferAddress bool) mailConversationTarget {
+// otherRowAddresses is the addresses that msg's row gives for its ends other
+// than this identity.
+func (c *Client) otherRowAddresses(msg InboxMessage) []string {
+	var addresses []string
+	if !c.isOwnID(msg.FromDID, msg.FromStableID) {
+		addresses = append(addresses, msg.FromAddress)
+	}
+	if !c.isOwnID(msg.ToDID, msg.ToStableID) {
+		addresses = append(addresses, msg.ToAddress)
+	}
+	return addresses
+}
+
+// mailInboxTarget names the recipient of a continuation from the conversation's
+// own mails. An encrypted one says only who its participants are: their address,
+// for the registry to resolve, or the key of a participant who signs none.
+func (c *Client) mailInboxTarget(messages []InboxMessage, preferAddress bool, participants []string) mailConversationTarget {
+	learned := learnedKeys{participants: participants}
+	if preferAddress {
+		for _, msg := range messages {
+			learned.learn(msg.checked, msg.DecryptError, msg.Encrypted)
+		}
+	}
 	for _, msg := range messages {
 		if preferAddress {
-			addressCandidates := []string{msg.FromAddress, msg.ToAddress}
+			var addressCandidates []string
 			if msg.Encrypted != nil {
-				addressCandidates = []string{msg.Encrypted.From.Address}
+				parties := []E2EEIdentityRef{msg.Encrypted.From}
 				for _, recipient := range msg.Encrypted.Recipients {
-					addressCandidates = append(addressCandidates, recipient.Address)
+					parties = append(parties, E2EEIdentityRef{Address: recipient.Address, DID: recipient.DID, StableID: recipient.StableID})
 				}
+				for _, party := range parties {
+					if namesIdentity(participants, party.DID, party.StableID) {
+						addressCandidates = append(addressCandidates, party.Address)
+					}
+				}
+			} else {
+				addressCandidates = c.otherRowAddresses(msg)
+			}
+			if len(participants) > 0 && !slices.ContainsFunc(participants, func(did string) bool { return !isLocalDIDKey(did) }) {
+				// Only an identity with a did:aw has an address (docs/identity.md);
+				// a row gives another a label of that form.
+				addressCandidates = nil
 			}
 			for _, candidate := range addressCandidates {
 				candidate = strings.TrimSpace(candidate)
@@ -778,7 +888,11 @@ func (c *Client) mailInboxTarget(messages []InboxMessage, preferAddress bool) ma
 					return mailConversationTarget{kind: "address", value: candidate}
 				}
 			}
-			if target := c.learnedE2EEMailTarget([]InboxMessage{msg}); target.err != nil || target.recipient != nil {
+			if keys, err := learned.result(); err != nil || len(keys) > 0 {
+				target := mailConversationTarget{kind: "learned_e2ee", err: err}
+				if len(keys) > 0 {
+					target.recipient = &keys[0]
+				}
 				return target
 			}
 			if alias := c.mailInboxAliasTarget(msg); alias != "" {
@@ -786,6 +900,9 @@ func (c *Client) mailInboxTarget(messages []InboxMessage, preferAddress bool) ma
 					return mailConversationTarget{kind: "alias", value: alias}
 				}
 			}
+		}
+		if preferAddress && len(participants) == 1 {
+			return mailConversationTarget{kind: "did", value: participants[0]}
 		}
 		for _, candidate := range []string{msg.FromStableID, msg.ToStableID, msg.FromDID, msg.ToDID} {
 			candidate = strings.TrimSpace(candidate)
@@ -795,26 +912,12 @@ func (c *Client) mailInboxTarget(messages []InboxMessage, preferAddress bool) ma
 				return mailConversationTarget{kind: "did", value: candidate}
 			}
 		}
-		for _, candidate := range []string{msg.FromAddress, msg.ToAddress} {
+		for _, candidate := range c.otherRowAddresses(msg) {
 			candidate = strings.TrimSpace(candidate)
 			if candidate != "" && !strings.EqualFold(candidate, strings.TrimSpace(c.address)) {
 				return mailConversationTarget{kind: "address", value: candidate}
 			}
 		}
-	}
-	return mailConversationTarget{}
-}
-
-func (c *Client) learnedE2EEMailTarget(messages []InboxMessage) mailConversationTarget {
-	for _, msg := range messages {
-		recipient, ok, err := c.learnedE2EERecipientFromEnvelope(msg.Encrypted)
-		if err != nil {
-			return mailConversationTarget{kind: "learned_e2ee", err: err}
-		}
-		if !ok {
-			continue
-		}
-		return mailConversationTarget{kind: "learned_e2ee", recipient: &recipient}
 	}
 	return mailConversationTarget{}
 }
@@ -865,7 +968,47 @@ type InboxMessage struct {
 	// decrypt_failed.
 	DecryptError            string `json:"decrypt_error,omitempty"`
 	authenticatedSenderRead bool
+	senderName              string
+	// checked is the status that this client's check of this read gave.
+	// VerificationStatus shows it, and is also a field of the wire.
+	checked VerificationStatus
+	// marks are of this read's check.
+	marks    senderMarks
+	waitsFor *DomainLookupError
+	leftOut  bool
 }
+
+// LeftOut says that this mail waits because there was no time to ask about its
+// sender: others whose registries do not answer had used it up.
+func (m InboxMessage) LeftOut() bool { return m.leftOut }
+
+// AwaitsEvidence reports whether reading the message again can settle who sent
+// it: evidence for the sender could not be read. A VerificationStale of which
+// this is false had every question answered, and nothing confirms the sender: it
+// stays until something about the sender changes. One of which a question was left
+// out (LeftOut) had not.
+func (m InboxMessage) AwaitsEvidence() bool {
+	return m.VerificationStatus == VerificationStale && (m.leftOut || !m.marks.nothingUnread)
+}
+
+// SenderUnsettled reports, of a message that AwaitsEvidence, that everything
+// could be read: it waits because of what this client saved of the sender's ID
+// before, states at more than one registry or a key that no history has proved.
+func (m InboxMessage) SenderUnsettled() bool { return m.AwaitsEvidence() && m.marks.unsettled }
+
+// RegistryForked reports whether the message is an IdentityMismatch because the
+// sender's registry told this reader two histories of them.
+func (m InboxMessage) RegistryForked() bool {
+	return m.VerificationStatus == IdentityMismatch && m.marks.forked
+}
+
+// WaitsFor is the failed lookup of a domain's registry that keeps this mail
+// from being verified now, or nil.
+func (m InboxMessage) WaitsFor() *DomainLookupError { return m.waitsFor }
+
+// SenderName names the sender by their name, and by their team too when it is
+// not the reader's. It is the service's word, not an address.
+func (m InboxMessage) SenderName() string { return firstNonEmpty(m.senderName, m.FromAlias) }
 
 type InboxResponse struct {
 	Messages   []InboxMessage `json:"messages"`
@@ -934,7 +1077,9 @@ func (item *ConversationItem) noteLines() {
 type ConversationParticipant struct {
 	ParticipantRef *ParticipantRef `json:"participant_ref"`
 	Alias          string          `json:"alias"`
-	Address        *string         `json:"address"`
+	// Address is nil for a participant without a permanent ID, or with no
+	// address.
+	Address *string `json:"address,omitempty"`
 }
 
 // ParticipantRef is a participant's identity: a native DID.
@@ -992,7 +1137,20 @@ func (c *Client) ListConversationsWithParams(ctx context.Context, params Convers
 	if err := c.Get(ctx, path, &out); err != nil {
 		return nil, err
 	}
+	if params.StateEvidence {
+		var lists [][]InboxMessage
+		for _, item := range out.Conversations {
+			for _, mails := range []*[]InboxMessage{item.StateEvidence, item.ThreadLines} {
+				if mails != nil {
+					lists = append(lists, *mails)
+				}
+			}
+		}
+		ctx = c.withSenderReading(ctx, false)
+		c.askMailSenders(ctx, lists...)
+	}
 	for i := range out.Conversations {
+		out.Conversations[i].showAddresses()
 		if err := c.checkConversationEvidence(ctx, &out.Conversations[i], params.StateEvidence); err != nil {
 			return nil, err
 		}
@@ -1009,6 +1167,7 @@ func (c *Client) GetConversation(ctx context.Context, id string, stateEvidence b
 	if err := c.Get(ctx, "/v1/conversations/"+urlPathEscape(strings.TrimSpace(id)), &out); err != nil {
 		return nil, err
 	}
+	out.showAddresses()
 	if err := c.checkConversationEvidence(ctx, &out, stateEvidence); err != nil {
 		return nil, err
 	}
@@ -1182,7 +1341,8 @@ func (c *Client) normalizeMailRows(ctx context.Context, out *InboxResponse, conv
 	if out == nil {
 		return out, nil
 	}
-	ctx = withAddressReads(WithSenderRosterRead(ctx))
+	ctx = c.withSenderReading(withAddressReads(WithSenderRosterRead(ctx)), false)
+	c.askMailSenders(ctx, out.Messages)
 	for i := range out.Messages {
 		m := &out.Messages[i]
 		r := receivedMailMessage(m)
@@ -1191,9 +1351,11 @@ func (c *Client) normalizeMailRows(ctx context.Context, out *InboxResponse, conv
 		if managed {
 			r.providerDecryptable = &m.Decryptable
 		}
-		if err := c.verifyReceived(ctx, &r); err != nil {
+		leftOut, err := senderReadingOf(ctx).judged(m.FromStableID, func() error { return c.verifyReceived(ctx, &r) })
+		if err != nil {
 			return nil, err
 		}
+		m.leftOut = leftOut && r.status == VerificationStale
 		if managed && r.form() != receivedPlaintext && !r.status.Trusted() {
 			r.subject, r.body = "", ""
 		}
@@ -1206,7 +1368,6 @@ func receivedMailMessage(m *InboxMessage) receivedMessage {
 	return receivedMessage{
 		kind:                    receivedMail,
 		fromAlias:               m.FromAlias,
-		trustAlias:              m.FromAlias,
 		toAlias:                 m.ToAlias,
 		priority:                m.Priority,
 		timestamp:               m.CreatedAt,
@@ -1246,11 +1407,13 @@ func (r *receivedMessage) applyToMail(m *InboxMessage) {
 	m.ToDID = r.toDID
 	m.FromStableID = r.fromStableID
 	m.ToStableID = r.toStableID
-	m.FromAddress = r.fromAddress
+	m.senderName = r.senderName
+	m.FromAddress = r.shownAddress
 	m.ToAddress = r.toAddress
 	m.Attachments = r.attachments
 	m.AttachmentsAvailable = r.attachmentsAvailable
-	m.VerificationStatus = r.status
+	m.VerificationStatus, m.checked, m.marks = r.status, r.checked, r.marks
+	m.waitsFor = r.waitsFor
 	m.IsContact = r.isContact
 	m.DecryptError = r.decryptError
 	m.Encrypted, m.Signature, m.SignedPayload = r.encrypted, r.signature, r.signedPayload

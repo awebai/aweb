@@ -13,10 +13,11 @@ from datetime import datetime, timezone
 from typing import Any
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, HTTPException, Query, Request
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, Security
 from pydantic import BaseModel, Field
 
 from awid.pagination import decode_cursor, encode_cursor
+from aweb.auth_context import GRANT_SCOPE_ANY
 from aweb.identity_auth_deps import participant_dids
 from aweb.deps import get_db
 from aweb.identity_auth_deps import MessagingAuth, get_messaging_auth
@@ -44,6 +45,8 @@ class ConversationItem(BaseModel):
     subject: str
     title: str = ""
     first_message_id: str | None = None
+    # For the MCP reader, which says whose the shown words are; not on the wire.
+    last_message_id: str | None = Field(default=None, exclude=True)
     last_message_at: str
     last_message_from: str
     last_message_preview: str
@@ -193,7 +196,7 @@ async def unread_counts(
     participant_did: list[str] = Query(..., min_length=1, max_length=100),
     conversation_type: str = Query("mail"),
     db=Depends(get_db),
-    auth: MessagingAuth = Depends(get_messaging_auth),
+    auth: MessagingAuth = Security(get_messaging_auth, scopes=["mail.read"]),
 ) -> UnreadCountsResponse:
     if conversation_type != "mail":
         raise HTTPException(422, "conversation_type must be mail")
@@ -245,7 +248,7 @@ async def list_conversations(
     participant_did: str | None = Query(None),
     participant_address: str | None = Query(None),
     db=Depends(get_db),
-    auth: MessagingAuth = Depends(get_messaging_auth),
+    auth: MessagingAuth = Security(get_messaging_auth, scopes=[GRANT_SCOPE_ANY]),
 ) -> ConversationsResponse:
     return await list_conversations_for_auth(
         db,
@@ -332,7 +335,7 @@ async def get_conversation(
     conversation_id: str,
     request: Request,
     db=Depends(get_db),
-    auth: MessagingAuth = Depends(get_messaging_auth),
+    auth: MessagingAuth = Security(get_messaging_auth, scopes=[GRANT_SCOPE_ANY]),
 ) -> ConversationItem:
     return await get_conversation_for_auth(
         db, auth, conversation_id, request=request, state_evidence=True
@@ -472,6 +475,7 @@ async def _conversation_items(
                 first_message_id=str(row["first_message_id"])
                 if kind != "chat"
                 else None,
+                last_message_id=str(row["message_id"]) if kind != "chat" else None,
                 last_message_at=row["created_at"].isoformat(),
                 last_message_from=_conversation_label(
                     row["from_alias"], row["from_did"]

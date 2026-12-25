@@ -278,22 +278,7 @@ describe("registry resolver", () => {
     expect(resolveTxt).toHaveBeenCalledTimes(1);
   });
 
-  test.each(["ETIMEOUT", "ESERVFAIL", "EAI_AGAIN", "ECONNREFUSED"])(
-    "falls back for foreign DNS transport failure %s",
-    async (code) => {
-      const resolveTxt = vi.fn(async () => {
-        throw Object.assign(new Error("DNS transport failure"), { code });
-      });
-      const resolver = new RegistryResolver(fetch, resolveTxt, () => Date.now(), {
-        fallbackRegistryURL: "https://home.registry.example",
-        identityAddress: "home.example/alice",
-      });
-
-      await expect(resolver.discoverRegistry("foreign.example")).resolves.toBe("https://home.registry.example");
-    },
-  );
-
-  test.each(["EREFUSED", "EFORMERR", "EBADRESP"])("rejects foreign DNS response error %s", async (code) => {
+  test.each(["ETIMEOUT", "ESERVFAIL", "EAI_AGAIN", "ECONNREFUSED", "EREFUSED", "EFORMERR", "EBADRESP"])("asks no other registry when the look-up of a foreign domain fails with %s", async (code) => {
     const resolveTxt = vi.fn(async () => {
       throw Object.assign(new Error("DNS response error"), { code });
     });
@@ -320,18 +305,6 @@ describe("registry resolver", () => {
     });
 
     await expect(resolver.discoverRegistry("foreign.example")).rejects.toThrow(error as string);
-  });
-
-  test("keeps a hard pin when no concrete identity address is available", async () => {
-    const resolveTxt = vi.fn(async () => {
-      throw new Error("DNS must not be consulted without an own-domain boundary");
-    });
-    const resolver = new RegistryResolver(fetch, resolveTxt, () => Date.now(), {
-      fallbackRegistryURL: "https://home.registry.example",
-    });
-
-    await expect(resolver.discoverRegistry("foreign.example")).resolves.toBe("https://home.registry.example");
-    expect(resolveTxt).not.toHaveBeenCalled();
   });
 
   test("resolves address identity through registry DNS discovery", async () => {

@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from aweb.messaging.kinds import ContentMode
+from aweb.messaging.kinds import ContentMode, MessageKind
 
 from aweb.mcp.tools.errors import messaging_tool
 from aweb.messaging.chat_policy import HumanChatRefused
@@ -25,15 +25,14 @@ from aweb.messaging.chat import (
     get_message_history,
     PENDING_PAGE_DEFAULT,
     get_pending_conversations,
+    last_message_row,
     resolve_session_actor_did,
     wake_chat_session_participants,
 )
 from aweb.messaging.sender_address import sender_address as _sender_address
 from aweb.messaging.handle_addresses import normalize_hosted_handle_reference
-from aweb.messaging.verification import (
-    message_verification_status,
-    verified_signed_recipient_fields,
-)
+from aweb.messaging.sender_reading import sender_readings
+from aweb.messaging.verification import verified_signed_recipient_fields
 from aweb.messaging.waiting import (
     record_session_wait_horizon,
     register_session_waiting,
@@ -53,6 +52,7 @@ from aweb.mcp.signing import (
     encrypt_hosted_message,
     sign_hosted_message,
 )
+from aweb.mcp.tools._common import told_of_sender
 from aweb.mcp.tools.federation import (
     mcp_sender_budget_key,
     mcp_messaging_auth,
@@ -255,7 +255,7 @@ async def _decrypt_chat_row_for_hosted(
 
 
 async def _wait_for_replies(
-    aweb_db,
+    db_infra,
     redis,
     *,
     auth,
@@ -265,6 +265,7 @@ async def _wait_for_replies(
     after_seq: int,
     wait_seconds: int,
 ) -> tuple[list[dict], bool]:
+    aweb_db = db_infra.get_manager("aweb")
     session_id_str = str(session_id)
     start = time.monotonic()
     started_at = datetime.now(timezone.utc)
@@ -296,7 +297,10 @@ async def _wait_for_replies(
 
             new_msgs = await aweb_db.fetch_all(
                 """
-                SELECT message_id, seq, from_did, from_alias, from_address,
+                SELECT message_id, seq, from_did, from_alias, from_address, from_agent_id,
+                       session_id AS conversation_id,
+                       (SELECT s.team_id FROM {{tables.chat_sessions}} s
+                        WHERE s.session_id = m.session_id) AS team_id,
                        CASE WHEN content_mode = 'encrypted_v2' THEN '' ELSE body END AS body,
                        signature, signed_payload,
                        content_mode, message_version, encrypted_envelope, created_at,
@@ -319,7 +323,14 @@ async def _wait_for_replies(
 
             if new_msgs:
                 replies = []
-                for row in new_msgs:
+                readings = await sender_readings(
+                    auth.request,
+                    db_infra,
+                    new_msgs,
+                    kind=MessageKind.CHAT,
+                    own_did_keys=[auth.did_key],
+                )
+                for row, reading in zip(new_msgs, readings, strict=True):
                     content = await _decrypt_chat_row_for_hosted(
                         auth=auth,
                         hosted_decryptor=hosted_decryptor,
@@ -342,30 +353,30 @@ async def _wait_for_replies(
                                 )
                             deadline = extended
                     replies.append(
-                        {
-                            "message_id": str(row["message_id"]),
-                            "from_alias": row["from_alias"],
-                            "from_address": row["from_address"],
-                            "from_did": row["from_did"],
-                            "signature": row.get("signature"),
-                            "signed_payload": row.get("signed_payload"),
-                            **verified_signed_recipient_fields(
-                                {**row, "conversation_id": session_id_str}
-                            ),
-                            "body": content["body"],
-                            "attachments": content.get("attachments", []),
-                            "attachments_available": content.get(
-                                "attachments_available", False
-                            ),
-                            "decryptable": content["decryptable"],
-                            "content_notice": content["content_notice"],
-                            "hang_on": is_hang_on,
-                            "sender_leaving": bool(row["sender_leaving"]),
-                            "timestamp": row["created_at"].isoformat(),
-                            "verification_status": message_verification_status(
-                                {**row, "conversation_id": session_id_str}
-                            ),
-                        }
+                        told_of_sender(
+                            {
+                                "message_id": str(row["message_id"]),
+                                "from_alias": row["from_alias"],
+                                "from_address": row["from_address"],
+                                "from_did": row["from_did"],
+                                "signature": row.get("signature"),
+                                "signed_payload": row.get("signed_payload"),
+                                **verified_signed_recipient_fields(
+                                    {**row, "conversation_id": session_id_str}
+                                ),
+                                "body": content["body"],
+                                "attachments": content.get("attachments", []),
+                                "attachments_available": content.get(
+                                    "attachments_available", False
+                                ),
+                                "decryptable": content["decryptable"],
+                                "content_notice": content["content_notice"],
+                                "hang_on": is_hang_on,
+                                "sender_leaving": bool(row["sender_leaving"]),
+                                "timestamp": row["created_at"].isoformat(),
+                            },
+                            reading,
+                        )
                     )
                 if any(not reply["hang_on"] for reply in replies):
                     return replies, False
@@ -432,7 +443,6 @@ async def send_chat(
         sender_address = _sender_address(auth)
     except HTTPException as exc:
         return send_refusal(exc)
-    aweb_db = db_infra.get_manager("aweb")
     hosted_handle_address = to_alias.strip().startswith("@")
     normalized_alias = normalize_hosted_handle_reference(to_alias, require_agent=True)
     if (
@@ -617,7 +627,7 @@ async def send_chat(
     }
     if wait:
         replies, timed_out = await _wait_for_replies(
-            aweb_db,
+            db_infra,
             redis,
             auth=auth,
             hosted_decryptor=hosted_decryptor,
@@ -670,22 +680,32 @@ async def check_chats(
         row["last_message"] = content["body"]
         row["last_message_decryptable"] = content["decryptable"]
         row["last_message_content_notice"] = content["content_notice"]
+    readings = await sender_readings(
+        auth.request,
+        db_infra,
+        [last_message_row(row) for row in conversations],
+        kind=MessageKind.CHAT,
+        own_did_keys=[auth.did_key],
+    )
     pending = [
-        {
-            "session_id": row["session_id"],
-            "conversation_id": row["session_id"],
-            "participants": row["participants"],
-            "participant_addresses": row.get("participant_addresses") or [],
-            "last_message": row["last_message"],
-            "last_message_decryptable": row.get("last_message_decryptable", True),
-            "last_message_content_notice": row.get("last_message_content_notice"),
-            "last_from": row["last_from"],
-            "unread_count": row["unread_count"],
-            "last_activity": row["last_activity"].isoformat()
-            if row["last_activity"]
-            else "",
-        }
-        for row in conversations
+        told_of_sender(
+            {
+                "session_id": row["session_id"],
+                "conversation_id": row["session_id"],
+                "participants": row["participants"],
+                "participant_addresses": row.get("participant_addresses") or [],
+                "last_message": row["last_message"],
+                "last_message_decryptable": row.get("last_message_decryptable", True),
+                "last_message_content_notice": row.get("last_message_content_notice"),
+                "last_from": row["last_from"],
+                "unread_count": row["unread_count"],
+                "last_activity": row["last_activity"].isoformat()
+                if row["last_activity"]
+                else "",
+            },
+            reading,
+        )
+        for row, reading in zip(conversations, readings, strict=True)
     ]
     return json.dumps({"pending": pending})
 
@@ -708,7 +728,8 @@ async def read_chat(
 
     aweb_db = db_infra.get_manager("aweb")
     sess = await aweb_db.fetch_one(
-        "SELECT 1 FROM {{tables.chat_sessions}} WHERE session_id = $1", session_uuid
+        "SELECT team_id FROM {{tables.chat_sessions}} WHERE session_id = $1",
+        session_uuid,
     )
     if not sess:
         return json.dumps({"error": "Session not found"})
@@ -732,36 +753,48 @@ async def read_chat(
     except ServiceError as exc:
         return json.dumps({"error": exc.detail})
 
+    readings = await sender_readings(
+        auth.request,
+        db_infra,
+        [
+            dict(msg, team_id=sess["team_id"], conversation_id=str(session_uuid))
+            for msg in messages
+        ],
+        kind=MessageKind.CHAT,
+        own_did_keys=[auth.did_key],
+    )
     output_messages = []
-    for msg in messages:
+    for msg, reading in zip(messages, readings, strict=True):
         content = await _decrypt_chat_row_for_hosted(
             auth=auth,
             hosted_decryptor=hosted_decryptor,
             row=msg,
         )
         output_messages.append(
-            {
-                "message_id": msg["message_id"],
-                "conversation_id": str(session_uuid),
-                "from_alias": msg["from_alias"],
-                "from_address": msg.get("from_address") or "",
-                "from_did": msg.get("from_did"),
-                "signature": msg.get("signature"),
-                "signed_payload": msg.get("signed_payload"),
-                **verified_signed_recipient_fields(
-                    {**msg, "conversation_id": str(session_uuid)}
-                ),
-                "body": content["body"],
-                "attachments": content.get("attachments", []),
-                "attachments_available": content.get("attachments_available", False),
-                "decryptable": content["decryptable"],
-                "content_notice": content["content_notice"],
-                "sender_leaving": msg["sender_leaving"],
-                "timestamp": msg["created_at"].isoformat(),
-                "verification_status": message_verification_status(
-                    {**msg, "conversation_id": str(session_uuid)}
-                ),
-            }
+            told_of_sender(
+                {
+                    "message_id": msg["message_id"],
+                    "conversation_id": str(session_uuid),
+                    "from_alias": msg["from_alias"],
+                    "from_address": msg.get("from_address") or "",
+                    "from_did": msg.get("from_did"),
+                    "signature": msg.get("signature"),
+                    "signed_payload": msg.get("signed_payload"),
+                    **verified_signed_recipient_fields(
+                        {**msg, "conversation_id": str(session_uuid)}
+                    ),
+                    "body": content["body"],
+                    "attachments": content.get("attachments", []),
+                    "attachments_available": content.get(
+                        "attachments_available", False
+                    ),
+                    "decryptable": content["decryptable"],
+                    "content_notice": content["content_notice"],
+                    "sender_leaving": msg["sender_leaving"],
+                    "timestamp": msg["created_at"].isoformat(),
+                },
+                reading,
+            )
         )
 
     return json.dumps(

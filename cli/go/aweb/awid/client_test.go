@@ -33,21 +33,44 @@ func (r stubIdentityResolver) Resolve(ctx context.Context, identifier string) (*
 	return r.resolve(ctx, identifier)
 }
 
+// VerifyStableIdentity is that of a registry whose history of the identity
+// verifies up to the key that resolve gives, unless the test has its own.
 func (r stubIdentityResolver) VerifyStableIdentity(ctx context.Context, address, stableID string) *StableIdentityVerification {
-	if r.verify == nil {
-		return nil
+	if r.verify != nil {
+		return r.verify(ctx, address, stableID)
 	}
-	return r.verify(ctx, address, stableID)
+	return historyOf(r.Resolve(ctx, address))(stableID)
+}
+
+// historyOf is the answer of a registry that has the history of the identity it
+// resolves an address to, up to its key.
+func historyOf(identity *ResolvedIdentity, err error) func(stableID string) *StableIdentityVerification {
+	return func(stableID string) *StableIdentityVerification {
+		switch {
+		case err != nil:
+			return &StableIdentityVerification{Outcome: StableIdentityDegraded, ReadError: err}
+		case identity.StableID != "" && identity.StableID != stableID:
+			return &StableIdentityVerification{Outcome: StableIdentityHardError}
+		case identity.DID == "":
+			return nil
+		}
+		return &StableIdentityVerification{Outcome: StableIdentityVerified, CurrentDIDKey: identity.DID}
+	}
 }
 
 func testTeamCertificate(t *testing.T, memberKey ed25519.PrivateKey, alias string) *TeamCertificate {
+	t.Helper()
+	return testTeamCertificateFor(t, memberKey, alias, "backend:acme.com")
+}
+
+func testTeamCertificateFor(t *testing.T, memberKey ed25519.PrivateKey, alias, team string) *TeamCertificate {
 	t.Helper()
 	_, teamKey, err := ed25519.GenerateKey(nil)
 	if err != nil {
 		t.Fatal(err)
 	}
 	cert, err := SignTeamCertificate(teamKey, TeamCertificateFields{
-		Team:          "backend:acme.com",
+		Team:          team,
 		MemberDIDKey:  ComputeDIDKey(memberKey.Public().(ed25519.PublicKey)),
 		Alias:         alias,
 		IdentityScope: IdentityModeLocal,
@@ -883,7 +906,7 @@ func TestGrantEncryptedReadsUseCustodyMetadataAndGrantRosterContinuity(t *testin
 			if got := r.Header.Get("Authorization"); !strings.HasPrefix(got, "AWEB-Grant DIDKey ") {
 				t.Fatalf("Authorization=%q, want grant auth", got)
 			}
-			_ = json.NewEncoder(w).Encode(ListAgentsResponse{TeamID: teamID, Agents: []AgentView{{Alias: "coordinator", DIDKey: sender.did, DIDAW: sender.stableID, Address: sender.address, IdentityScope: IdentityModeLocal}}})
+			_ = json.NewEncoder(w).Encode(ListAgentsResponse{TeamID: teamID, Agents: []AgentView{{Alias: "coordinator", DIDKey: sender.did, DIDAW: sender.stableID, Address: sender.address, IdentityScope: IdentityModeGlobal}}})
 		default:
 			t.Fatalf("unexpected request %s %s", r.Method, r.URL.String())
 		}
@@ -896,7 +919,8 @@ func TestGrantEncryptedReadsUseCustodyMetadataAndGrantRosterContinuity(t *testin
 	}
 	client.SetGrantSubject(teamID, resident.stableID, resident.did, resident.address, "resident")
 	client.SetPlainMessageSigner(&fakeE2EECustody{})
-	client.SetResolver(&ChainResolver{Team: &TeamRosterResolver{Client: client, TeamID: teamID}})
+	registry, _ := registryWithHistory(t, sender.address, sender.priv)
+	client.SetResolver(&ChainResolver{Registry: registry, Team: &TeamRosterResolver{Client: client, TeamID: teamID}})
 
 	mail, err := client.Inbox(context.Background(), InboxParams{MessageID: mailEnvelope.MessageID})
 	if err != nil {
@@ -1151,13 +1175,13 @@ func TestMailE2EEConversationReplyLearnsLocalOnlySenderKey(t *testing.T) {
 			return
 		}
 		switch r.URL.Path {
-		case "/v1/conversations":
-			_ = json.NewEncoder(w).Encode(ConversationsResponse{Conversations: []ConversationItem{{
+		case "/v1/conversations/22222222-2222-4222-8222-222222222231":
+			_ = json.NewEncoder(w).Encode(ConversationItem{
 				ConversationType: "mail",
 				ConversationID:   "22222222-2222-4222-8222-222222222231",
 				Participants:     []string{"self", "remote"},
 				ParticipantDIDs:  []string{self.did, remote.did},
-			}}})
+			})
 		case "/v1/messages/conversations/22222222-2222-4222-8222-222222222231":
 			_ = json.NewEncoder(w).Encode(InboxResponse{Messages: []InboxMessage{{
 				MessageID:      env.MessageID,
@@ -1223,7 +1247,8 @@ func TestChatE2EEContinuationLearnsLocalOnlySenderKey(t *testing.T) {
 	t.Parallel()
 	for _, scenario := range []string{"addressless", "alias_without_published_key", "wrong_history_DID", "expired_history", "invalid_roster_assertion", "reassigned_alias",
 		"absent_roster", "absent_roster_wrong_history_DID", "absent_roster_expired_history",
-		"absent_roster_foreign_history", "absent_roster_empty_history", "absent_roster_mismatched_projection", "lookup_forbidden"} {
+		"absent_roster_foreign_history", "absent_roster_empty_history", "absent_roster_mismatched_projection", "lookup_forbidden",
+		"absent_roster_unreadable_beside", "absent_roster_unreadable_alone"} {
 		t.Run(scenario, func(t *testing.T) {
 			testChatE2EEContinuationLearnsLocalOnlySenderKey(t, scenario)
 		})
@@ -1266,6 +1291,26 @@ func testChatE2EEContinuationLearnsLocalOnlySenderKey(t *testing.T, scenario str
 	})
 	if err != nil {
 		t.Fatalf("EncryptE2EEChat: %v", err)
+	}
+
+	// A message to a key that this client no longer has.
+	former := newE2EETestLocalIdentity(t)
+	formerRaw := former.xPriv.PublicKey().Bytes()
+	formerKey, err := BuildEncryptionKeyAssertion(self.priv, self.did, "", formerRaw, "", time.Date(2026, 5, 25, 12, 0, 0, 0, time.UTC))
+	if err != nil {
+		t.Fatal(err)
+	}
+	formerKey.ExpiresAt = e2eeTestAssertionExpiresAt
+	if err := SignEncryptionKeyAssertion(formerKey, self.priv); err != nil {
+		t.Fatal(err)
+	}
+	unreadable, err := EncryptE2EEChat(E2EEEncryptMessageParams{
+		Sender: E2EESenderKey{DID: remote.did, EncryptionKey: remote.assertion, SigningKey: remote.priv}, Recipients: []E2EERecipientKey{{DID: self.did, EncryptionKey: formerKey}},
+		Body: "to the former key", MessageID: "11111111-1111-4111-8111-111111111131", ConversationID: historySessionID,
+		CreatedAt: time.Date(2026, 5, 26, 12, 1, 0, 0, time.UTC), DeliveryOrigin: "https://alpha.example",
+	})
+	if err != nil {
+		t.Fatal(err)
 	}
 
 	var posted ChatSendMessageRequest
@@ -1318,16 +1363,27 @@ func testChatE2EEContinuationLearnsLocalOnlySenderKey(t *testing.T, scenario str
 				if scenario == "absent_roster_mismatched_projection" {
 					projectedMessageID = "11111111-1111-4111-8111-111111111133"
 				}
-				_ = json.NewEncoder(w).Encode(ChatHistoryResponse{Messages: []ChatMessage{{
-					MessageID:      projectedMessageID,
-					ConversationID: env.ConversationID,
-					FromAgent:      "remote",
-					FromDID:        historySender.did,
-					ContentMode:    ContentModeEncryptedV2,
-					MessageVersion: E2EEMessageVersion,
-					Encrypted:      env,
-					Timestamp:      env.CreatedAt,
-				}}})
+				row := func(id string, envelope *E2EEMessageEnvelope) ChatMessage {
+					return ChatMessage{
+						MessageID:        id,
+						ConversationID:   envelope.ConversationID,
+						FromAgent:        "remote",
+						FromDID:          historySender.did,
+						SenderMembership: memberRow("crew:test.local", "remote", historySender.did),
+						ContentMode:      ContentModeEncryptedV2,
+						MessageVersion:   E2EEMessageVersion,
+						Encrypted:        envelope,
+						Timestamp:        envelope.CreatedAt,
+					}
+				}
+				rows := []ChatMessage{row(projectedMessageID, env)}
+				switch scenario {
+				case "absent_roster_unreadable_beside":
+					rows = []ChatMessage{row(unreadable.MessageID, unreadable), rows[0]}
+				case "absent_roster_unreadable_alone":
+					rows = []ChatMessage{row(unreadable.MessageID, unreadable)}
+				}
+				_ = json.NewEncoder(w).Encode(ChatHistoryResponse{Messages: rows})
 				return
 			}
 			if err := json.NewDecoder(r.Body).Decode(&posted); err != nil {
@@ -1355,7 +1411,13 @@ func testChatE2EEContinuationLearnsLocalOnlySenderKey(t *testing.T, scenario str
 		Body:        "reply chat",
 		EncryptE2EE: true,
 	})
-	if scenario != "addressless" && scenario != "alias_without_published_key" && scenario != "absent_roster" {
+	if scenario == "absent_roster_unreadable_alone" {
+		var undecryptable *DecryptionError
+		if !errors.As(err, &undecryptable) || !strings.Contains(err.Error(), "cannot open their message") {
+			t.Errorf("the refusal does not say why their key cannot be used: %v", err)
+		}
+	}
+	if scenario != "addressless" && scenario != "alias_without_published_key" && scenario != "absent_roster" && scenario != "absent_roster_unreadable_beside" {
 		if err == nil || posted.Encrypted != nil || posted.Body != "" {
 			t.Fatalf("invalid reply authority must refuse without POST: err=%v posted=%#v", err, posted)
 		}
@@ -4215,18 +4277,19 @@ func TestInboxVerifiesSignedMessages(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		_ = json.NewEncoder(w).Encode(map[string]any{
 			"messages": []map[string]any{{
-				"message_id":     "msg-1",
-				"from_agent_id":  "agent-uuid",
-				"from_alias":     "myco/agent",
-				"to_alias":       "otherco/monitor",
-				"subject":        "hello",
-				"body":           "world",
-				"priority":       "normal",
-				"created_at":     "2026-02-22T00:00:00Z",
-				"from_did":       did,
-				"to_did":         "",
-				"signature":      sig,
-				"signing_key_id": did,
+				"message_id":        "msg-1",
+				"from_agent_id":     "agent-uuid",
+				"from_alias":        "myco/agent",
+				"to_alias":          "otherco/monitor",
+				"subject":           "hello",
+				"body":              "world",
+				"priority":          "normal",
+				"created_at":        "2026-02-22T00:00:00Z",
+				"from_did":          did,
+				"sender_membership": memberRow("crew:myco", "agent", did),
+				"to_did":            "",
+				"signature":         sig,
+				"signing_key_id":    did,
 			}},
 		})
 	}))
@@ -4430,14 +4493,15 @@ func TestChatHistoryVerifiesSignedMessages(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		_ = json.NewEncoder(w).Encode(map[string]any{
 			"messages": []map[string]any{{
-				"message_id":      "msg-1",
-				"conversation_id": "sess-1",
-				"from_agent":      "myco/agent",
-				"body":            "hello chat",
-				"timestamp":       "2026-02-22T00:00:00Z",
-				"from_did":        did,
-				"signature":       sig,
-				"signing_key_id":  did,
+				"message_id":        "msg-1",
+				"conversation_id":   "sess-1",
+				"from_agent":        "myco/agent",
+				"body":              "hello chat",
+				"timestamp":         "2026-02-22T00:00:00Z",
+				"from_did":          did,
+				"sender_membership": memberRow("crew:myco", "agent", did),
+				"signature":         sig,
+				"signing_key_id":    did,
 			}},
 		})
 	}))
@@ -5250,17 +5314,18 @@ func TestInboxSenderViewVerifiesOutgoingMessageWithoutRecipientSelfCheck(t *test
 	signedPayload := CanonicalJSON(env)
 
 	message := InboxMessage{
-		MessageID:      env.MessageID,
-		FromAlias:      env.From,
-		ToAlias:        env.To,
-		Body:           env.Body,
-		CreatedAt:      env.Timestamp,
-		FromDID:        senderDID,
-		ToDID:          recipientDID,
-		Signature:      signature,
-		SigningKeyID:   senderDID,
-		SignedPayload:  signedPayload,
-		ConversationID: conversationID,
+		MessageID:        env.MessageID,
+		FromAlias:        env.From,
+		ToAlias:          env.To,
+		Body:             env.Body,
+		CreatedAt:        env.Timestamp,
+		FromDID:          senderDID,
+		SenderMembership: memberRow("crew:team", "sender", senderDID),
+		ToDID:            recipientDID,
+		Signature:        signature,
+		SigningKeyID:     senderDID,
+		SignedPayload:    signedPayload,
+		ConversationID:   conversationID,
 	}
 	invalid := message
 	invalid.MessageID = "msg-outgoing-invalid"
@@ -5715,15 +5780,16 @@ func TestInboxStableRecipientBindingSurvivesLocalKeyRotation(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		_ = json.NewEncoder(w).Encode(map[string]any{
 			"messages": []map[string]any{{
-				"message_id":     "msg-rotation-mail",
-				"from_did":       senderDID,
-				"to_did":         receiverOldDID,
-				"to_stable_id":   receiverStableID,
-				"body":           "hello after your rotation",
-				"created_at":     "2026-04-10T00:00:00Z",
-				"signature":      sig,
-				"signing_key_id": senderDID,
-				"signed_payload": CanonicalJSON(env),
+				"message_id":        "msg-rotation-mail",
+				"from_did":          senderDID,
+				"sender_membership": memberRow("crew:otherco", "alice", senderDID),
+				"to_did":            receiverOldDID,
+				"to_stable_id":      receiverStableID,
+				"body":              "hello after your rotation",
+				"created_at":        "2026-04-10T00:00:00Z",
+				"signature":         sig,
+				"signing_key_id":    senderDID,
+				"signed_payload":    CanonicalJSON(env),
 			}},
 		})
 	}))
@@ -5801,7 +5867,7 @@ func TestInboxTOFUPinFirstContact(t *testing.T) {
 	ps := NewPinStore()
 	c.SetPinStore(ps, "")
 
-	resp, err := c.Inbox(context.Background(), InboxParams{})
+	resp, err := inboxByPin(t, c)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -5822,7 +5888,7 @@ func TestInboxTOFUPinFirstContact(t *testing.T) {
 	firstSeen := ps.Pins[senderDID].FirstSeen
 
 	// Second contact — same sender, same DID → should stay Verified and update last_seen.
-	resp, err = c.Inbox(context.Background(), InboxParams{})
+	resp, err = inboxByPin(t, c)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -5897,7 +5963,7 @@ func TestInboxTOFUPinMismatch(t *testing.T) {
 
 	c.SetPinStore(ps, "")
 
-	resp, err := c.Inbox(context.Background(), InboxParams{})
+	resp, err := inboxByPin(t, c)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -5985,7 +6051,7 @@ func TestInboxRotationAnnouncementAccepted(t *testing.T) {
 	ps.StorePin(oldDID, "otherco/sender", "", "")
 	c.SetPinStore(ps, "")
 
-	resp, err := c.Inbox(context.Background(), InboxParams{})
+	resp, err := inboxByPin(t, c)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -6086,7 +6152,7 @@ func TestInboxRotationAnnouncementInvalid(t *testing.T) {
 	ps.StorePin(oldDID, "otherco/sender", "", "")
 	c.SetPinStore(ps, "")
 
-	resp, err := c.Inbox(context.Background(), InboxParams{})
+	resp, err := inboxByPin(t, c)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -6188,7 +6254,7 @@ func TestInboxRotationAnnouncementUnrelatedOldDID(t *testing.T) {
 	ps.StorePin(pinnedDID, "otherco/sender", "", "")
 	c.SetPinStore(ps, "")
 
-	resp, err := c.Inbox(context.Background(), InboxParams{})
+	resp, err := inboxByPin(t, c)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -6288,7 +6354,7 @@ func TestInboxRotationAnnouncementNewDIDMismatch(t *testing.T) {
 	ps.StorePin(oldDID, "otherco/sender", "", "")
 	c.SetPinStore(ps, "")
 
-	resp, err := c.Inbox(context.Background(), InboxParams{})
+	resp, err := inboxByPin(t, c)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -6370,7 +6436,7 @@ func TestInboxRotationAnnouncementEmptyFields(t *testing.T) {
 	ps.StorePin(oldDID, "otherco/sender", "", "")
 	c.SetPinStore(ps, "")
 
-	resp, err := c.Inbox(context.Background(), InboxParams{})
+	resp, err := inboxByPin(t, c)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -6417,20 +6483,21 @@ func TestInboxUsesFromAddressForVerification(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		_ = json.NewEncoder(w).Encode(map[string]any{
 			"messages": []map[string]any{{
-				"message_id":     "msg-1",
-				"from_agent_id":  "agent-uuid",
-				"from_alias":     "agent",
-				"to_alias":       "monitor",
-				"from_address":   "myco/agent",
-				"to_address":     "otherco/monitor",
-				"subject":        "hello",
-				"body":           "world",
-				"priority":       "normal",
-				"created_at":     "2026-02-22T00:00:00Z",
-				"from_did":       did,
-				"to_did":         "",
-				"signature":      sig,
-				"signing_key_id": did,
+				"message_id":        "msg-1",
+				"from_agent_id":     "agent-uuid",
+				"from_alias":        "agent",
+				"to_alias":          "monitor",
+				"from_address":      "myco/agent",
+				"to_address":        "otherco/monitor",
+				"subject":           "hello",
+				"body":              "world",
+				"priority":          "normal",
+				"created_at":        "2026-02-22T00:00:00Z",
+				"from_did":          did,
+				"sender_membership": memberRow("crew:myco", "agent", did),
+				"to_did":            "",
+				"signature":         sig,
+				"signing_key_id":    did,
 			}},
 		})
 	}))
@@ -6482,15 +6549,16 @@ func TestChatHistoryUsesFromAddressForVerification(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		_ = json.NewEncoder(w).Encode(map[string]any{
 			"messages": []map[string]any{{
-				"message_id":      "msg-chat-1",
-				"conversation_id": "sess-1",
-				"from_agent":      "agent",
-				"from_address":    "myco/agent",
-				"body":            "hi there",
-				"timestamp":       "2026-02-22T00:00:00Z",
-				"from_did":        did,
-				"signature":       sig,
-				"signing_key_id":  did,
+				"message_id":        "msg-chat-1",
+				"conversation_id":   "sess-1",
+				"from_agent":        "agent",
+				"from_address":      "myco/agent",
+				"body":              "hi there",
+				"timestamp":         "2026-02-22T00:00:00Z",
+				"from_did":          did,
+				"sender_membership": memberRow("crew:myco", "agent", did),
+				"signature":         sig,
+				"signing_key_id":    did,
 			}},
 		})
 	}))
@@ -6583,7 +6651,7 @@ func TestCheckTOFUPinEphemeralSkipsPinning(t *testing.T) {
 		},
 	})
 
-	resp, err := c.Inbox(context.Background(), InboxParams{})
+	resp, err := inboxByPin(t, c)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -6672,7 +6740,7 @@ func TestCheckTOFUPinCustodialReturnsVerifiedCustodial(t *testing.T) {
 		},
 	})
 
-	resp, err := c.Inbox(context.Background(), InboxParams{})
+	resp, err := inboxByPin(t, c)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -6751,7 +6819,7 @@ func TestCheckTOFUPinResolverCachesResults(t *testing.T) {
 	})
 
 	// First call: should resolve.
-	resp, err := c.Inbox(context.Background(), InboxParams{})
+	resp, err := inboxByPin(t, c)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -6760,7 +6828,7 @@ func TestCheckTOFUPinResolverCachesResults(t *testing.T) {
 	}
 
 	// Second call: should use cache (no additional resolve).
-	_, err = c.Inbox(context.Background(), InboxParams{})
+	_, err = inboxByPin(t, c)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -6844,7 +6912,7 @@ func TestCheckTOFUPinResolverFailureNotCached(t *testing.T) {
 
 	// First call: the resolver fails, so the address is not confirmed and
 	// nothing is pinned. The failure is not cached.
-	resp, err := c.Inbox(context.Background(), InboxParams{})
+	resp, err := inboxByPin(t, c)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -6860,7 +6928,7 @@ func TestCheckTOFUPinResolverFailureNotCached(t *testing.T) {
 
 	// Second call: resolver now succeeds → should retry (failure not cached).
 	resolverFail = false
-	resp, err = c.Inbox(context.Background(), InboxParams{})
+	resp, err = inboxByPin(t, c)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -6870,187 +6938,6 @@ func TestCheckTOFUPinResolverFailureNotCached(t *testing.T) {
 	// Now that resolver succeeds, custodial custody should be detected.
 	if resp.Messages[0].VerificationStatus != VerifiedCustodial {
 		t.Fatalf("second call: status=%q, want verified_custodial", resp.Messages[0].VerificationStatus)
-	}
-}
-
-func TestInboxCanonicalizesLocalAliasBeforeTOFUPin(t *testing.T) {
-	t.Parallel()
-
-	senderPub, senderPriv, err := ed25519.GenerateKey(nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	senderDID := ComputeDIDKey(senderPub)
-
-	env := &MessageEnvelope{
-		From:      "architect",
-		FromDID:   senderDID,
-		To:        "implementer",
-		Type:      "mail",
-		Subject:   "hello",
-		Body:      "world",
-		Timestamp: "2026-03-24T13:17:17Z",
-		MessageID: "msg-local-1",
-	}
-	sig, err := SignMessage(senderPriv, env)
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	resolvePaths := []string{}
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		_ = json.NewEncoder(w).Encode(map[string]any{
-			"messages": []map[string]any{{
-				"message_id":     "msg-local-1",
-				"from_agent_id":  "identity-uuid-1",
-				"from_alias":     "architect",
-				"from_address":   "architect",
-				"to_alias":       "implementer",
-				"to_address":     "implementer",
-				"subject":        "hello",
-				"body":           "world",
-				"priority":       "normal",
-				"created_at":     "2026-03-24T13:17:17Z",
-				"from_did":       senderDID,
-				"signature":      sig,
-				"signing_key_id": senderDID,
-				"is_contact":     false,
-			}},
-		})
-	}))
-	t.Cleanup(server.Close)
-
-	c, err := New(server.URL)
-	if err != nil {
-		t.Fatal(err)
-	}
-	c.SetAddress("myteam/implementer")
-	ps := NewPinStore()
-	ps.StorePin("did:aw:old-architect", "architect", "", "")
-	c.SetPinStore(ps, "")
-	c.SetResolver(stubIdentityResolver{
-		resolve: func(_ context.Context, identifier string) (*ResolvedIdentity, error) {
-			resolvePaths = append(resolvePaths, identifier)
-			if identifier != "myteam/architect" {
-				return nil, context.Canceled
-			}
-			return &ResolvedIdentity{
-				DID:           senderDID,
-				Address:       identifier,
-				IdentityScope: IdentityModeLocal,
-				Custody:       "self",
-				ResolvedVia:   "registry",
-			}, nil
-		},
-	})
-
-	resp, err := c.Inbox(context.Background(), InboxParams{})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if resp.Messages[0].VerificationStatus != Verified {
-		t.Fatalf("status=%q, want verified", resp.Messages[0].VerificationStatus)
-	}
-	if resp.Messages[0].IsContact != nil {
-		t.Fatalf("ephemeral sender should suppress contact tag, got %v", *resp.Messages[0].IsContact)
-	}
-	if len(resolvePaths) != 1 || resolvePaths[0] != "myteam/architect" {
-		t.Fatalf("resolvePaths=%v, want [myteam/architect]", resolvePaths)
-	}
-	if _, ok := ps.Addresses["myteam/architect"]; ok {
-		t.Fatalf("ephemeral sender should not be pinned under canonical address")
-	}
-	if _, ok := ps.Addresses["architect"]; ok {
-		t.Fatalf("legacy bare alias pin should be pruned for ephemeral sender")
-	}
-}
-
-func TestChatHistoryCanonicalizesLocalAliasBeforeTOFUPin(t *testing.T) {
-	t.Parallel()
-
-	senderPub, senderPriv, err := ed25519.GenerateKey(nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	senderDID := ComputeDIDKey(senderPub)
-
-	env := &MessageEnvelope{
-		From:           "architect",
-		FromDID:        senderDID,
-		To:             "implementer",
-		Type:           "chat",
-		Body:           "hello",
-		Timestamp:      "2026-03-24T13:12:05Z",
-		MessageID:      "msg-chat-local-1",
-		ConversationID: "sess-1",
-	}
-	sig, err := SignMessage(senderPriv, env)
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	resolvePaths := []string{}
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		_ = json.NewEncoder(w).Encode(map[string]any{
-			"messages": []map[string]any{{
-				"message_id":      "msg-chat-local-1",
-				"conversation_id": "sess-1",
-				"from_agent":      "architect",
-				"from_address":    "architect",
-				"to_address":      "implementer",
-				"body":            "hello",
-				"timestamp":       "2026-03-24T13:12:05Z",
-				"from_did":        senderDID,
-				"signature":       sig,
-				"signing_key_id":  senderDID,
-				"is_contact":      false,
-			}},
-		})
-	}))
-	t.Cleanup(server.Close)
-
-	c, err := New(server.URL)
-	if err != nil {
-		t.Fatal(err)
-	}
-	c.SetAddress("myteam/implementer")
-	ps := NewPinStore()
-	ps.StorePin("did:aw:old-architect", "architect", "", "")
-	c.SetPinStore(ps, "")
-	c.SetResolver(stubIdentityResolver{
-		resolve: func(_ context.Context, identifier string) (*ResolvedIdentity, error) {
-			resolvePaths = append(resolvePaths, identifier)
-			if identifier != "myteam/architect" {
-				return nil, context.Canceled
-			}
-			return &ResolvedIdentity{
-				DID:           senderDID,
-				Address:       identifier,
-				IdentityScope: IdentityModeLocal,
-				Custody:       "self",
-				ResolvedVia:   "registry",
-			}, nil
-		},
-	})
-
-	resp, err := c.ChatHistory(context.Background(), ChatHistoryParams{SessionID: "sess-1"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if resp.Messages[0].VerificationStatus != Verified {
-		t.Fatalf("status=%q, want verified", resp.Messages[0].VerificationStatus)
-	}
-	if resp.Messages[0].IsContact != nil {
-		t.Fatalf("ephemeral sender should suppress contact tag, got %v", *resp.Messages[0].IsContact)
-	}
-	if len(resolvePaths) != 1 || resolvePaths[0] != "myteam/architect" {
-		t.Fatalf("resolvePaths=%v, want [myteam/architect]", resolvePaths)
-	}
-	if _, ok := ps.Addresses["myteam/architect"]; ok {
-		t.Fatalf("ephemeral sender should not be pinned under canonical address")
-	}
-	if _, ok := ps.Addresses["architect"]; ok {
-		t.Fatalf("legacy bare alias pin should be pruned for ephemeral sender")
 	}
 }
 

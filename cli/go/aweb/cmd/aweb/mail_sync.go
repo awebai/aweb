@@ -3,6 +3,7 @@ package main
 import (
 	"bufio"
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -28,6 +29,7 @@ import (
 	"github.com/awebai/aw/aweb/internal/localdrafts"
 	"github.com/awebai/aw/aweb/internal/personlocal"
 	"github.com/awebai/aw/aweb/internal/standinghome"
+	"github.com/awebai/aw/aweb/internal/termtext"
 	"github.com/spf13/cobra"
 )
 
@@ -79,6 +81,12 @@ const (
 	// first: a service whose evidence stays unreadable costs at most this
 	// many reads for each wait.
 	mailSyncHeldBatch = 20
+	// mailSyncWaitingNamed is how many senders a waiting line names; its count
+	// is of all the held mails.
+	mailSyncWaitingNamed = 20
+	// mailSyncWaitingName is how many characters of a name stderr shows: a
+	// stranger chose it.
+	mailSyncWaitingName = 80
 )
 
 var (
@@ -155,6 +163,9 @@ type (
 	syncThreadLine struct {
 		Type   string                `json:"type"`
 		Thread awid.ConversationItem `json:"thread"`
+		// HasMore says, in a catch-up of each thread's newest mails only
+		// (mailSync.recent), that the thread has older ones.
+		HasMore bool `json:"has_more,omitempty"`
 	}
 	syncMailLine struct {
 		Type string            `json:"type"`
@@ -179,12 +190,27 @@ type (
 		ConversationID string `json:"conversation_id"`
 		CreatedAt      string `json:"created_at"`
 		Code           string `json:"code"`
+		// Reason says more than the code: registryFork.
+		Reason string `json:"reason,omitempty"`
 	}
 	// syncReplayLine says that the lines up to the next synced line can be of
 	// mails that the program has: it gave no cursor, or the cursor that it
 	// gave, or the one of the change stream, is not served.
 	syncReplayLine struct {
 		Type string `json:"type"`
+	}
+	// syncWaitingLine says that the process holds mails: they have no line of
+	// their own yet, and are read again. Nothing of it is confirmed.
+	syncWaitingLine struct {
+		Type    string              `json:"type"`
+		Count   int                 `json:"count"`
+		Senders []syncWaitingSender `json:"senders"`
+	}
+	syncWaitingSender struct {
+		// ClaimedFrom is the sender as the mail names them: an address, a name
+		// or an ID.
+		ClaimedFrom string `json:"claimed_from"`
+		Reason      string `json:"reason"`
 	}
 	syncSyncedLine struct {
 		Type   string `json:"type"`
@@ -258,6 +284,13 @@ type syncArrival struct {
 	messageID, conversationID, createdAt string
 	// tried is how many retries read it (retryHeld).
 	tried int
+	// sender is whom a held mail's registries are asked about.
+	sender awid.ReceivedSender
+	// leftOut says that there was no time to ask about the sender
+	// (awid.InboxMessage.LeftOut).
+	leftOut bool
+	// waits is, of a held mail, who it claims to be from and why it waits.
+	waits syncWaitingSender
 }
 
 // syncReader is what the process reads mail with: the person's mail client,
@@ -267,6 +300,14 @@ type syncReader interface {
 	ListConversationsWithParams(ctx context.Context, p awid.ConversationListParams) (*awid.ConversationsResponse, error)
 	MailConversationWithParams(ctx context.Context, p awid.MailConversationParams) (*awid.InboxResponse, error)
 }
+
+// senderAsker is a reader that can ask about the senders of several mails at
+// once, so that no sender's registry keeps the others back.
+type senderAsker interface {
+	AskSenders(ctx context.Context, senders []awid.ReceivedSender) context.Context
+}
+
+var _ senderAsker = messaging{}
 
 type mailSync struct {
 	person          *personSelection
@@ -330,6 +371,12 @@ type mailSync struct {
 	// cursor of a synced line never passes it.
 	unheld   bool
 	unheldAt time.Time
+	// saidWaiting are the senders that a waiting line has named (sayWaiting).
+	saidWaiting map[syncWaitingSender]bool
+	// saidKeyless: stderr has said that the service names no member's key.
+	saidKeyless bool
+	// saidLookups is the failed lookup of each domain that stderr has named.
+	saidLookups map[string]*awid.DomainLookupError
 	// cursor is the cursor of the last synced line.
 	cursor string
 	// titles are the titles of threads that the client checked, by
@@ -355,9 +402,21 @@ type mailSync struct {
 	// an act that is not, which ends the process.
 	membership  *syncMembership
 	otherPerson error
-	// seat, when set, is the grant seat that reads for the person, in place
-	// of the person's own custody.
-	seat *standinghome.Home
+	// grantEnded is the end of the grant that the sync reads under, which
+	// ends the sync (endForGrant).
+	grantEnded error
+	// seat, when set, gives the client of the grant seat that reads for the
+	// person, in place of the person's own custody.
+	seat func(context.Context) (messaging, error)
+	// reader, when set, is the connection of `aweb mail serve` that this sync
+	// answers.
+	reader  *mailReader
+	stateMu sync.Mutex
+	// recent, when set, is how many of each thread's newest mails the first
+	// catch-up prints, in place of all.
+	recent *int
+	// localDrafts: also print the drafts of `mail draft --local`.
+	localDrafts bool
 }
 
 // syncMembership is what an act of the process must have in common with its
@@ -375,8 +434,9 @@ func membershipOf(m messaging) syncMembership {
 	if m.standing != nil {
 		// A person's own client: their certificate of the team.
 		membership.certificateID = m.standing.signed.Certificate.CertificateID
-	} else if m.Client != nil {
-		// A grant seat: its grant.
+	} else if m.Client != nil && !m.renewable {
+		// A grant seat: its grant. A renewable one is checked when it is
+		// renewed (mailReader.renew).
 		membership.grantID = m.GrantID()
 	}
 	return membership
@@ -395,12 +455,11 @@ func runMailSync(cmd *cobra.Command, since string) error {
 		return usage("aweb mail sync prints JSON lines for a program: add --json")
 	}
 	keepalive, _ := cmd.Flags().GetBool("keepalive")
-	localDrafts, _ := cmd.Flags().GetBool("local-drafts")
 	person, err := actingPerson(cmd)
 	if err != nil {
 		return err
 	}
-	var seat *standinghome.Home
+	var seat func(context.Context) (messaging, error)
 	if person == nil {
 		// A grant seat whose subject is a person reads as that person
 		// (docs/identity.md, "A grant held by a service").
@@ -408,7 +467,7 @@ func runMailSync(cmd *cobra.Command, since string) error {
 		if homeErr != nil || home.State != standinghome.StateGrantSeat {
 			return usage("aweb mail sync is a person's: name them with --human and --human-domain, or sign in on this machine")
 		}
-		seat = &home
+		seat = seatOfHome(home, selectedTeam(cmd))
 	} else {
 		retainSelection(person)
 		// A signal ends the process in run, which answers the sends first.
@@ -419,12 +478,19 @@ func runMailSync(cmd *cobra.Command, since string) error {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 
-	out := cmd.OutOrStdout()
 	transport := awid.NewSSETransport()
 	defer transport.CloseIdleConnections()
-	s := &mailSync{
-		person: person, seat: seat, team: selectedTeam(cmd), operation: cmd.CommandPath(),
-		lines: &eventOutput{out: out, enc: json.NewEncoder(out)}, errOut: cmd.ErrOrStderr(),
+	s := newMailSync(ctx, cancel, cmd.OutOrStdout(), transport)
+	s.person, s.seat, s.team, s.operation, s.errOut = person, seat, selectedTeam(cmd), cmd.CommandPath(), cmd.ErrOrStderr()
+	s.localDrafts, _ = cmd.Flags().GetBool("local-drafts")
+	return s.run(ctx, cmd.InOrStdin(), since, keepalive)
+}
+
+// newMailSync is a sync that prints to out, whose requests go through
+// transport, and that cancel ends. Its caller sets whom it reads for.
+func newMailSync(ctx context.Context, cancel context.CancelFunc, out io.Writer, transport http.RoundTripper) *mailSync {
+	return &mailSync{
+		lines: &eventOutput{out: out, enc: json.NewEncoder(out)}, errOut: io.Discard,
 		api: &http.Client{Timeout: awid.APITimeout(), Transport: transport}, sse: &http.Client{Transport: transport},
 		cancel: cancel, done: ctx.Done(),
 		arrived: make(chan syncArrival, 256), asked: make(chan struct{}, 1),
@@ -433,7 +499,21 @@ func runMailSync(cmd *cobra.Command, since string) error {
 		held:     map[string]syncArrival{}, heldMore: make(chan struct{}, 1), titles: map[string]syncTitle{},
 		linesDue: true,
 	}
-	return s.run(ctx, cmd.InOrStdin(), since, keepalive, localDrafts)
+}
+
+// seatOfHome gives the messaging client of home's grant seat, which must be a
+// person's.
+func seatOfHome(home standinghome.Home, team string) func(context.Context) (messaging, error) {
+	return func(ctx context.Context) (messaging, error) {
+		c, seat, err := grantSeat(ctx, home, team)
+		if err != nil {
+			return messaging{}, err
+		}
+		if !seatOfPerson(seat) {
+			return messaging{}, usage("aweb mail sync is a person's: the grant seat %s is an agent's", filepath.ToSlash(home.Root))
+		}
+		return seatMessaging(c, seat, home), nil
+	}
 }
 
 // retainSelection keeps the machine's selected person in p, when that is who p
@@ -447,7 +527,7 @@ func retainSelection(p *personSelection) {
 	}
 }
 
-func (s *mailSync) run(ctx context.Context, in io.Reader, since string, keepalive, localDrafts bool) error {
+func (s *mailSync) run(ctx context.Context, in io.Reader, since string, keepalive bool) error {
 	m, err := s.open(ctx)
 	if err != nil {
 		return err
@@ -469,7 +549,10 @@ func (s *mailSync) run(ctx context.Context, in io.Reader, since string, keepaliv
 		m.Close()
 		return s.failed()
 	}
-	if localDrafts {
+	// Before anything runs beside the loop: `aweb mail serve` has no command's
+	// scope, and all that this connection runs shares one.
+	ctx = awid.WithSenderFailures(ctx)
+	if s.localDrafts {
 		// From the ready line to the end, also between two streams: a local
 		// draft needs no server.
 		listener, err := localdrafts.Listen(func(line []byte) { s.lines.localDraft(line, s.errOut) })
@@ -513,7 +596,10 @@ func (s *mailSync) run(ctx context.Context, in io.Reader, since string, keepaliv
 	}()
 
 	s.beginFirstCatchUp(ctx)
-	first := s.catchUp(ctx, m)
+	// The loop asks outside registries for a moment only. Whose does not answer in
+	// it, their mail is held, and asked about beside the loop (askHeld).
+	quick := awid.WithQuickSenders(ctx)
+	first := s.catchUp(quick, m)
 	m.Close()
 	close(firstDone)
 
@@ -522,11 +608,19 @@ func (s *mailSync) run(ctx context.Context, in io.Reader, since string, keepaliv
 	streamEnded := make(chan error, 1)
 	go func() {
 		defer close(streamEnded)
-		streamEnded <- followEvents(ctx, eventsFollow{
-			source: s.events(), lines: s.lines, asJSON: true, keepalive: keepalive,
-			out: s.lines.out, errOut: s.errOut, name: "aweb mail sync", printed: s.eventPrinted,
-			line: syncEventLine,
-		})
+		for {
+			err := followEvents(ctx, eventsFollow{
+				source: s.events(), lines: s.lines, asJSON: true, keepalive: keepalive,
+				out: s.lines.out, errOut: s.errOut, name: "aweb mail sync", printed: s.eventPrinted,
+				line: syncEventLine,
+			})
+			// A stream that ended with a grant that was replaced opens again
+			// under the one that the reader has now.
+			if end := grantEndOf(err); end.reason == "" || s.reader.holds(end.grantID) || !sleepUntil(ctx, mailSyncRetryInitial) {
+				streamEnded <- err
+				return
+			}
+		}
 	}()
 	// Each stream that opens, opens the person's custody, which makes its
 	// folder and its lock file when they are missing. So the process returns
@@ -560,7 +654,7 @@ func (s *mailSync) run(ctx context.Context, in io.Reader, since string, keepaliv
 			return
 		}
 		defer m.Close()
-		after(s.catchUp(ctx, m))
+		after(s.catchUp(quick, m))
 		// A held notice that the catch-up printed: its thread's state.
 		s.heldNoticeStates(ctx, personNotices{s})
 	}
@@ -568,24 +662,53 @@ func (s *mailSync) run(ctx context.Context, in io.Reader, since string, keepaliv
 	// The held mails are read again after mailSyncRetryInitial, and after
 	// twice the last wait each time that a retry printed none, up to
 	// mailSyncRetryMax.
+	// A mail that was left out for want of time does not wait for the end of a
+	// long wait.
 	var heldDue <-chan time.Time
+	var heldAt time.Time
 	heldWait := mailSyncRetryInitial
-	retryHeld := func() {
-		heldDue = nil
-		progress := false
-		m, err := s.open(ctx)
-		if err == nil {
-			progress, err = s.retryHeld(ctx, m)
-			m.Close()
+	retryIn := func(wait time.Duration) {
+		heldWait, heldAt, heldDue = wait, time.Now().Add(wait), time.After(wait)
+	}
+	// asking has the answers about the senders of the next turn, which are asked
+	// for beside the loop, and nil when nobody is asked.
+	type answers struct {
+		ctx   context.Context
+		m     messaging
+		batch []syncArrival
+	}
+	var asking chan answers
+	defer func() {
+		if asking != nil {
+			s.cancel()
+			(<-asking).m.Close()
 		}
+	}()
+	askHeld := func() {
+		heldDue = nil
+		m, err := s.open(ctx)
 		if err != nil {
 			s.readError(err)
+			retryIn(nextHeldWait(heldWait, false))
+			return
+		}
+		batch, answered := s.nextTurn(), make(chan answers, 1)
+		asking = answered
+		go func() { answered <- answers{s.askHeld(ctx, m, batch), m, batch} }()
+	}
+	retryHeld := func(got answers) {
+		asking = nil
+		got.m.Close()
+		progress, err := s.readAsked(got.ctx, got.batch)
+		if err != nil {
+			s.readError(err)
+		} else {
+			s.sayWaiting()
 		}
 		// A held notice whose line is printed now: its thread's state.
 		s.heldNoticeStates(ctx, personNotices{s})
-		heldWait = nextHeldWait(heldWait, progress)
 		if s.holding() {
-			heldDue = time.After(heldWait)
+			retryIn(nextHeldWait(heldWait, progress))
 		}
 	}
 	for {
@@ -598,12 +721,13 @@ func (s *mailSync) run(ctx context.Context, in io.Reader, since string, keepaliv
 		case err := <-streamEnded:
 			// Nil when the process that started this one has ended.
 			s.endForOtherPerson(err)
+			s.endForGrant(err)
 			if failed := s.failed(); failed != nil {
 				return failed
 			}
 			return err
 		case arrival := <-s.arrived:
-			s.fetch(ctx, arrival)
+			s.fetch(quick, arrival)
 		case <-s.asked:
 			if due != nil {
 				continue
@@ -616,12 +740,16 @@ func (s *mailSync) run(ctx context.Context, in io.Reader, since string, keepaliv
 		case <-due:
 			again()
 		case <-s.heldMore:
-			if heldDue == nil {
-				heldWait = mailSyncRetryInitial
-				heldDue = time.After(heldWait)
+			if asking != nil {
+				continue // The next wait begins when these are read.
+			}
+			if heldDue == nil || s.anyLeftOut() && time.Until(heldAt) > mailSyncRetryInitial {
+				retryIn(mailSyncRetryInitial)
 			}
 		case <-heldDue:
-			retryHeld()
+			askHeld()
+		case got := <-asking:
+			retryHeld(got)
 		}
 	}
 }
@@ -663,14 +791,7 @@ func (s *mailSync) client(ctx context.Context) (messaging, error) {
 	if s.seat == nil {
 		return personMessaging(ctx, s.person, s.team, s.operation)
 	}
-	c, seat, err := grantSeat(ctx, *s.seat, s.team)
-	if err != nil {
-		return messaging{}, err
-	}
-	if !seatOfPerson(seat) {
-		return messaging{}, usage("aweb mail sync is a person's: the grant seat %s is an agent's", filepath.ToSlash(s.seat.Root))
-	}
-	return seatMessaging(c, seat, *s.seat), nil
+	return s.seat(ctx)
 }
 
 // adopt makes m, the client of an act or of a stream, one of the process: of
@@ -714,9 +835,65 @@ func (s *mailSync) endForOtherPerson(err error) {
 	}
 	s.mu.Unlock()
 	if first {
-		s.emit(syncErrorLine{Type: "error", Code: syncReadFailed, Reason: otherPersonCode, Message: syncErrorText(err)})
+		s.endLine(syncErrorLine{Type: "error", Code: syncReadFailed, Reason: otherPersonCode, Message: syncErrorText(err)})
 	}
 	s.cancel()
+}
+
+// endForGrant ends a sync that reads under a grant when err says that this
+// grant ended: no later act can go under it. It prints the error line that says
+// so (endLine), with the server's word for the end as its reason.
+// The end of a grant that the reader was given another for ends nothing.
+func (s *mailSync) endForGrant(err error) bool {
+	end := grantEndOf(err)
+	if end.reason == "" || s.seat == nil || !s.reader.holds(end.grantID) {
+		return false
+	}
+	s.mu.Lock()
+	if s.grantEnded == nil {
+		s.grantEnded = withErrorCode(end.reason, errors.New(syncErrorText(err)))
+	}
+	s.mu.Unlock()
+	s.endLine(syncErrorLine{Type: "error", Code: syncReadFailed, Reason: end.reason, Message: syncErrorText(err)})
+	s.cancel()
+	return true
+}
+
+// endLine prints v as the line that says the sync's end: a catch-up or a stream
+// that still runs in another goroutine prints nothing after it. Only the
+// answers of the sends that the sync took come after it.
+func (s *mailSync) endLine(v any) {
+	if err := s.lines.end(v); err != nil {
+		s.mu.Lock()
+		if s.outErr == nil {
+			s.outErr = err
+		}
+		s.mu.Unlock()
+	}
+}
+
+// grantEnd is how a grant ended, and which.
+type grantEnd struct{ reason, grantID string }
+
+// grantEndOf is the end of a grant that err says, with no reason when it says
+// none: the client's own check, the server's refusal of a request, or the event
+// with which it closed a stream.
+func grantEndOf(err error) grantEnd {
+	if reason := awid.GrantRefusalCode(err); reason != "" {
+		var refused *awid.APIError
+		errors.As(err, &refused)
+		return grantEnd{reason, refused.GrantID}
+	}
+	var closed *awid.AgentEventStreamClosedError
+	if errors.As(err, &closed) && strings.HasPrefix(closed.Event, "grant_") {
+		return grantEnd{closed.Event, closed.GrantID}
+	}
+	var seat *seatGrantError
+	var coded *codedError
+	if errors.As(err, &seat) && errors.As(err, &coded) && coded.code == "grant_expired" {
+		return grantEnd{coded.code, seat.grantID}
+	}
+	return grantEnd{}
 }
 
 // otherPersonCode is the code of an act that is refused because the selected
@@ -744,9 +921,21 @@ func (s *mailSync) shareConnections(c *awid.Client) {
 // emit prints v as one line. An output that fails ends the process: nobody
 // reads it any more.
 func (s *mailSync) emit(v any) bool {
-	err := s.lines.line(v)
+	print := s.lines.line
+	switch line := v.(type) {
+	case syncSentLine:
+		print = s.lines.answer
+	case syncErrorLine:
+		if line.ID != "" {
+			print = s.lines.answer
+		}
+	}
+	err := print(v)
 	if err == nil {
 		return true
+	}
+	if errors.Is(err, errOutputEnded) {
+		return false
 	}
 	s.mu.Lock()
 	if s.outErr == nil {
@@ -766,6 +955,9 @@ func (s *mailSync) failed() error {
 	if s.otherPerson != nil {
 		return s.otherPerson
 	}
+	if s.grantEnded != nil {
+		return s.grantEnded
+	}
 	return s.lines.failed()
 }
 
@@ -777,6 +969,14 @@ func (s *mailSync) readError(err error) {
 	}
 	if isOtherPerson(err) {
 		s.endForOtherPerson(err)
+		return
+	}
+	if s.endForGrant(err) {
+		return
+	}
+	if s.seat != nil && grantEndOf(err).reason != "" {
+		// An act of a grant that was replaced, which the next one makes good.
+		s.ask()
 		return
 	}
 	s.emit(syncErrorLine{Type: "error", Code: syncReadFailed, Reason: syncErrorReason(err), Message: syncErrorText(err)})
@@ -1011,10 +1211,86 @@ func (s *mailSync) takeDue() (replay, lines bool) {
 	return replay, lines
 }
 
-// synced prints a synced line (syncedCursor).
+// Why a mail waits: something about its sender could not be read, which is
+// tried again; or this client's own saved keys of the sender leave it open.
+const (
+	waitsUnread    = "evidence_unread"
+	waitsUnsettled = "saved_key_unsettled"
+)
+
+// waitingSender is who a mail that is held claims to be from, and why it waits.
+func waitingSender(mail awid.InboxMessage) syncWaitingSender {
+	waits := syncWaitingSender{ClaimedFrom: firstNonEmpty(mail.FromAddress, mail.FromAlias, mail.FromStableID, mail.FromDID), Reason: waitsUnread}
+	if mail.SenderUnsettled() {
+		waits.Reason = waitsUnsettled
+	}
+	return waits
+}
+
+// sayWaiting says which senders' mails the process holds, in a line and on
+// stderr: before the synced line of a catch-up, and when a retry still holds
+// one. It says it again only for a sender that it has not named.
+func (s *mailSync) sayWaiting() bool {
+	s.mu.Lock()
+	senders := map[syncWaitingSender]bool{}
+	news := false
+	for _, held := range s.held {
+		senders[held.waits] = true
+		news = news || !s.saidWaiting[held.waits]
+	}
+	line := syncWaitingLine{Type: "waiting", Count: len(s.held), Senders: slices.SortedFunc(maps.Keys(senders), func(a, b syncWaitingSender) int {
+		return cmp.Or(strings.Compare(a.ClaimedFrom, b.ClaimedFrom), strings.Compare(a.Reason, b.Reason))
+	})}
+	if news {
+		s.saidWaiting = senders
+	}
+	s.mu.Unlock()
+	if !news {
+		return true
+	}
+	line.Senders = line.Senders[:min(len(line.Senders), mailSyncWaitingNamed)]
+	said := make([]string, 0, len(line.Senders))
+	for _, sender := range line.Senders {
+		name := []rune(sender.ClaimedFrom)
+		if len(name) > mailSyncWaitingName {
+			name = append(name[:mailSyncWaitingName:mailSyncWaitingName], '…')
+		}
+		said = append(said, termtext.Line(string(name))+" ("+sender.Reason+")")
+	}
+	fmt.Fprintf(s.errOut, "aweb mail sync: %d mails wait, since their sender cannot be confirmed now; they claim to be from: %s\n", line.Count, strings.Join(said, ", "))
+	return s.emit(line)
+}
+
+// synced prints a synced line (syncedCursor), after the one of the mails that
+// it does not pass.
 func (s *mailSync) synced() bool {
+	if !s.sayWaiting() {
+		return false
+	}
 	s.cursor = s.syncedCursor()
-	return s.emit(syncSyncedLine{Type: "synced", Cursor: s.cursor})
+	if !s.stateLine() {
+		return false
+	}
+	if !s.emit(syncSyncedLine{Type: "synced", Cursor: s.cursor}) {
+		return false
+	}
+	s.reader.goLive()
+	return true
+}
+
+// stateLine prints what the reader remembers of senders when it learned
+// something since the last such line (mailReader.state).
+func (s *mailSync) stateLine() bool {
+	// Taken and printed as one: the last such line is the newest state, and
+	// whoever finds no news knows that what it learned is printed.
+	s.stateMu.Lock()
+	defer s.stateMu.Unlock()
+	state, news, err := s.reader.state()
+	if err != nil {
+		s.readError(err)
+		return true
+	}
+	return !news || s.emit(syncStateLine{Type: "state", State: state})
 }
 
 // syncedCursor is the cursor of a synced line now: the time of the newest
@@ -1210,19 +1486,34 @@ func (s *mailSync) dueLines() {
 func (s *mailSync) readThread(ctx context.Context, r syncReader, thread awid.ConversationItem, floor time.Time) error {
 	conversationID := strings.TrimSpace(thread.ConversationID)
 	show := func(mail awid.InboxMessage) bool { return s.deliver(rowOfThread(mail, conversationID)) }
-	lined := false
+	lined, hasMore := false, false
 	line := func(read []awid.InboxMessage) bool {
 		if lined {
 			return true
 		}
 		lined = true
 		s.checkTitle(ctx, r, thread, read)
-		return s.threadLine(thread)
+		return s.emit(syncThreadLine{Type: "thread", Thread: s.lineRow(thread), HasMore: hasMore})
+	}
+	// window is how many of the thread's newest mails to print, zero for no
+	// such limit: a first catch-up that is asked for a few of each thread.
+	window := 0
+	if s.recent != nil && !s.caughtUp && floor.IsZero() {
+		if window = *s.recent; window == 0 {
+			hasMore = strings.TrimSpace(thread.FirstMessageID) != ""
+			if !line(nil) {
+				return s.failed()
+			}
+			return nil
+		}
 	}
 	params := awid.MailConversationParams{ConversationID: conversationID, Limit: mailSyncThreadPage, Order: "asc", KeepUndecryptable: true}
 	if !floor.IsZero() {
 		params.Limit, params.Order = mailSyncNewPage, "desc"
+	} else if window > 0 {
+		params.Limit, params.Order = window, "desc"
 	}
+	whole := floor.IsZero() && window == 0
 	// newer are the mails to print, of a read with a floor; read, every mail
 	// that such a read gave, for the title. A whole read gives the first page
 	// for the title, and keeps no mail.
@@ -1232,16 +1523,16 @@ func (s *mailSync) readThread(ctx context.Context, r syncReader, thread awid.Con
 		if err != nil {
 			return err
 		}
-		if !floor.IsZero() {
+		if !whole {
 			read = append(read, page.Messages...)
 		}
-		if floor.IsZero() && !line(page.Messages) {
+		if whole && !line(page.Messages) {
 			// Oldest first: the first page holds the first mail.
 			return s.failed()
 		}
 		reached := false
 		for _, mail := range page.Messages {
-			if floor.IsZero() {
+			if whole {
 				if !show(mail) {
 					return s.failed()
 				}
@@ -1254,6 +1545,9 @@ func (s *mailSync) readThread(ctx context.Context, r syncReader, thread awid.Con
 			newer = append(newer, mail)
 		}
 		params.Cursor = strings.TrimSpace(page.NextCursor)
+		if window > 0 && len(newer) == window && page.HasMore {
+			reached, hasMore = true, true
+		}
 		if reached || !page.HasMore || params.Cursor == "" {
 			break
 		}
@@ -1389,7 +1683,7 @@ func rowOfThread(mail awid.InboxMessage, conversationID string) awid.InboxMessag
 // the code of the mail's withheld line: the decryption error of a mail that
 // this client cannot decrypt (awid.DecryptionError's code), or the
 // verification status of a mail that is not verified. stale is a mail whose evidence could not be
-// read for now (awid.VerificationStale): it has no line yet, and is read
+// read for now (InboxMessage.AwaitsEvidence): it has no line yet, and is read
 // again.
 func syncWithheldCode(mail awid.InboxMessage) (code string, stale bool) {
 	switch {
@@ -1397,7 +1691,7 @@ func syncWithheldCode(mail awid.InboxMessage) (code string, stale bool) {
 		return mail.DecryptError, false
 	case mail.VerificationStatus == awid.Verified || mail.VerificationStatus == awid.VerifiedCustodial:
 		return "", false
-	case mail.VerificationStatus == awid.VerificationStale:
+	case mail.AwaitsEvidence():
 		return "", true
 	case mail.VerificationStatus == "":
 		return string(awid.Unverified), false
@@ -1414,9 +1708,18 @@ func (s *mailSync) deliver(mail awid.InboxMessage) bool {
 		s.hold(mail)
 		return true
 	}
+	// Before the mail that the reader learned it from; in a catch-up, before
+	// the synced line that covers them (synced).
+	if s.reader.live() && !s.stateLine() {
+		return false
+	}
 	s.remember(mail)
 	if code != "" {
-		return s.emit(syncWithheldLine{Type: "withheld", MessageID: mail.MessageID, ConversationID: mail.ConversationID, CreatedAt: mail.CreatedAt, Code: code})
+		line := syncWithheldLine{Type: "withheld", MessageID: mail.MessageID, ConversationID: mail.ConversationID, CreatedAt: mail.CreatedAt, Code: code}
+		if mail.RegistryForked() {
+			line.Reason = registryFork
+		}
+		return s.emit(line)
 	}
 	line := syncMailLine{Type: "mail", ThreadAct: checkedAct(mail)}
 	switch signed, source := typedThreadLine(mail); source {
@@ -1460,11 +1763,30 @@ func (s *mailSync) hold(mail awid.InboxMessage) {
 		return
 	}
 	_, already := s.held[mail.MessageID]
+	keyless := !s.saidKeyless && senderKeyNotSent(mail)
+	s.saidKeyless = s.saidKeyless || keyless
+	lookup := mail.WaitsFor()
+	if lookup != nil && s.saidLookups[lookup.Domain] != lookup {
+		if s.saidLookups == nil {
+			s.saidLookups = map[string]*awid.DomainLookupError{}
+		}
+		s.saidLookups[lookup.Domain] = lookup
+	} else {
+		lookup = nil
+	}
 	full := !already && len(s.held) >= mailSyncSeenLimit
-	if !already && !full {
-		s.held[mail.MessageID] = syncArrival{messageID: mail.MessageID, conversationID: mail.ConversationID, createdAt: mail.CreatedAt}
+	if !full {
+		held := s.held[mail.MessageID]
+		s.held[mail.MessageID] = syncArrival{messageID: mail.MessageID, conversationID: mail.ConversationID, createdAt: mail.CreatedAt, tried: held.tried,
+			sender: awid.MailSender(mail), leftOut: mail.LeftOut(), waits: waitingSender(mail)}
 	}
 	s.mu.Unlock()
+	if keyless {
+		fmt.Fprintln(s.errOut, "aweb mail sync: this server does not say whose key signed a mail, so mail of senders with no permanent ID waits; upgrade the server")
+	}
+	if lookup != nil {
+		fmt.Fprintf(s.errOut, "aweb mail sync: mail of senders at %s waits: %s\n", termtext.Line(lookup.Domain), termtext.Line(lookup.Error()))
+	}
 	if full {
 		s.mu.Lock()
 		if at := syncTime(mail.CreatedAt); !s.unheld || at.Before(s.unheldAt) {
@@ -1480,6 +1802,13 @@ func (s *mailSync) hold(mail awid.InboxMessage) {
 	}
 }
 
+// senderKeyNotSent says whether mail waits because the service holds its sender
+// as an active member and does not send the member's key.
+func senderKeyNotSent(mail awid.InboxMessage) bool {
+	member := mail.SenderMembership
+	return member != nil && member.State == "active" && member.MemberDIDAW == "" && member.MemberDIDKey == ""
+}
+
 // holding says whether a mail is held.
 func (s *mailSync) holding() bool {
 	s.mu.Lock()
@@ -1487,9 +1816,48 @@ func (s *mailSync) holding() bool {
 	return len(s.held) > 0
 }
 
-// retryHeld reads held mails again, at most mailSyncHeldBatch, and prints the
-// line of each whose evidence it reads now (printMail): first the ones that
-// the fewest retries read, and of these the oldest. A read that fails ends the
+// heldTurn is the held mails that the next retry reads, at most
+// mailSyncHeldBatch: first those that were left out for want of time, then the
+// ones that the fewest retries read, and of these the oldest. Each sender has one
+// before any has two, so that whoever writes much keeps nobody back.
+func heldTurn(held []syncArrival) []syncArrival {
+	slices.SortFunc(held, func(a, b syncArrival) int {
+		if a.leftOut != b.leftOut {
+			if a.leftOut {
+				return -1
+			}
+			return 1
+		}
+		return cmp.Or(a.tried-b.tried, syncTime(a.createdAt).Compare(syncTime(b.createdAt)), strings.Compare(a.messageID, b.messageID))
+	})
+	var first, more []syncArrival
+	seen := map[string]bool{}
+	for _, one := range held {
+		if who := cmp.Or(one.sender.StableID, one.sender.DID, one.messageID); !seen[who] {
+			seen[who] = true
+			first = append(first, one)
+		} else {
+			more = append(more, one)
+		}
+	}
+	turn := append(first, more...)
+	return turn[:min(len(turn), mailSyncHeldBatch)]
+}
+
+// anyLeftOut says whether a held mail was left out for want of time.
+func (s *mailSync) anyLeftOut() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, held := range s.held {
+		if held.leftOut {
+			return true
+		}
+	}
+	return false
+}
+
+// retryHeld reads held mails again (heldTurn), and prints the
+// line of each whose evidence it reads now (printMail). A read that fails ends the
 // retry, because the service may not answer at all; the next one starts with
 // the others, so no mail that keeps failing, or waiting, keeps them back. A
 // mail that the service no longer gives is held no more, with a word on stderr.
@@ -1497,24 +1865,47 @@ func (s *mailSync) holding() bool {
 // catch-up has run, it prints a synced line whose cursor has moved, but not
 // in a replay, which ends with its own.
 func (s *mailSync) retryHeld(ctx context.Context, r syncReader) (progress bool, err error) {
+	batch := s.nextTurn()
+	return s.readHeld(s.askHeld(ctx, r, batch), r, batch)
+}
+
+// nextTurn is the held mails that the next retry reads.
+func (s *mailSync) nextTurn() []syncArrival {
 	s.mu.Lock()
 	batch := make([]syncArrival, 0, len(s.held))
 	for _, held := range s.held {
 		batch = append(batch, held)
 	}
 	s.mu.Unlock()
-	slices.SortFunc(batch, func(a, b syncArrival) int {
-		if a.tried != b.tried {
-			return a.tried - b.tried
+	return heldTurn(batch)
+}
+
+// askHeld asks about the senders of batch, all at once and with the full time. It
+// prints nothing, so it runs beside the loop.
+func (s *mailSync) askHeld(ctx context.Context, r syncReader, batch []syncArrival) context.Context {
+	if asker, ok := r.(senderAsker); ok {
+		senders := make([]awid.ReceivedSender, 0, len(batch))
+		for _, held := range batch {
+			senders = append(senders, held.sender)
 		}
-		if c := syncTime(a.createdAt).Compare(syncTime(b.createdAt)); c != 0 {
-			return c
-		}
-		return strings.Compare(a.messageID, b.messageID)
-	})
-	if len(batch) > mailSyncHeldBatch {
-		batch = batch[:mailSyncHeldBatch]
+		return asker.AskSenders(ctx, senders)
 	}
+	return ctx
+}
+
+// readAsked is readHeld by a client that is opened now: what the loop learnt while
+// batch's senders were asked about is in it. The answers are in ctx.
+func (s *mailSync) readAsked(ctx context.Context, batch []syncArrival) (progress bool, err error) {
+	m, err := s.open(ctx)
+	if err != nil {
+		return false, err
+	}
+	defer m.Close()
+	return s.readHeld(ctx, m, batch)
+}
+
+// readHeld is retryHeld when batch's senders were asked about.
+func (s *mailSync) readHeld(ctx context.Context, r syncReader, batch []syncArrival) (progress bool, err error) {
 	for _, held := range batch {
 		if !s.triesHeld(held.messageID) {
 			// Another act printed it meanwhile.
@@ -1549,6 +1940,7 @@ func (s *mailSync) triesHeld(messageID string) bool {
 	held, still := s.held[messageID]
 	if still {
 		held.tried++
+		held.leftOut = false // It has its turn now; hold says it again when it is left out anew.
 		s.held[messageID] = held
 	}
 	return still
@@ -1637,6 +2029,12 @@ func readSyncLine(reader *bufio.Reader) (line []byte, tooLong bool, err error) {
 }
 
 func (s *mailSync) readLine(ctx context.Context, line []byte, sends chan<- syncOp) {
+	if s.reader.takes(line) {
+		if err := s.reader.renew(line); err != nil {
+			s.emit(syncErrorLine{Type: "error", Code: codeBadSeat, Message: syncErrorText(err)})
+		}
+		return
+	}
 	var op syncOp
 	bad := func(format string, args ...any) {
 		id := op.ID
@@ -1850,6 +2248,8 @@ func syncErrorReason(err error) string {
 		return otherPersonCode
 	case errors.Is(err, errReadingSeat):
 		return codeSendNeedsOwnClient
+	case awid.RecipientRegistryUnavailable(err):
+		return awid.ErrorCodeRecipientRegistryUnavailable
 	}
 	return ""
 }
@@ -1884,6 +2284,9 @@ func (s *mailSync) continueThread(ctx context.Context, c syncThreadReader, req *
 	case awid.ConversationEncrypted:
 		return errSyncEncrypted
 	}
+	if reading.Unanswered != nil {
+		return fmt.Errorf("%w: %w", errSyncNotPlaintext, reading.Unanswered)
+	}
 	return errSyncNotPlaintext
 }
 
@@ -1898,6 +2301,9 @@ func syncSendFailure(err error) string {
 	var standing *awid.MemberStandingError
 	var registry *awid.RegistryError
 	if errors.As(err, &unresolved) || errors.As(err, &standing) || errors.As(err, &registry) || errors.Is(err, errReadingSeat) {
+		return syncNotSent
+	}
+	if awid.RecipientRegistryUnavailable(err) {
 		return syncNotSent
 	}
 	if status, answered := awid.HTTPStatusCode(err); answered && status >= http.StatusBadRequest && status < http.StatusInternalServerError {

@@ -208,7 +208,7 @@ async def test_each_update_preserves_what_it_omits_and_null_clears_the_origin(
     assert await _stored(env) == (DELIVERY, next_signed)
 
 
-async def _refused(env, body, *, status, signer=None, covering=True, overrides=None):
+async def _refused(env, body, *, status, signer=None, overrides=None):
     before = await _stored(env)
     claims = {"domain": DOMAIN, "operation": "update_namespace"}
     if "default_delivery_origin" in body:
@@ -220,23 +220,11 @@ async def _refused(env, body, *, status, signer=None, covering=True, overrides=N
         claims,
         body,
         signer=signer,
-        covering=covering,
         overrides=overrides,
     )
     assert response.status_code == status, response.text
     assert await _stored(env) == before
     return response
-
-
-@pytest.mark.asyncio
-async def test_a_record_write_needs_the_covering_proof(controller_app):
-    env = controller_app
-    await _publish(
-        env, organisation_record=await _signed(_record(env), by=env.controller)
-    )
-    signed = await _signed(_record(env, commit="d" * 40), by=env.controller)
-    # The legacy form signs no body, so it cannot carry a record.
-    await _refused(env, {"organisation_record": signed}, status=401, covering=False)
 
 
 @pytest.mark.asyncio

@@ -31,6 +31,7 @@ import asyncpg.exceptions
 from awid.federation_errors import FederationAuthorityError
 from aweb.federation.lookup_policy import RECIPIENT_ROUTE_MISSING
 from aweb.messaging.refusals import (
+    before_a_message_is_stored,
     encrypted_message_refusal,
     DeliveryRefusalCode,
     signed_chat_payload_refusal,
@@ -89,6 +90,7 @@ from aweb.messaging.address_auth import (
     resolved_recipient_delivery_origin,
 )
 from aweb.messaging.alias_targets import (
+    nameable_addresses,
     resolve_alias_target,
     team_exists,
 )
@@ -131,6 +133,8 @@ from aweb.messaging.sender_address import sender_address as _sender_address
 from aweb.messaging.sender_address import sender_signature_address
 from aweb.messaging.signatures import (
     MessageSignatureShapeError,
+    names_own_sender,
+    require_envelope_sender_address,
     validate_ed25519_message_signature,
     require_verified_message_signature,
 )
@@ -194,9 +198,9 @@ def _payload_is_encrypted(payload: CreateSessionRequest | SendMessageRequest) ->
 
 
 def _chat_envelope_recipients(
-    rows: Sequence[Mapping[str, Any]],
-) -> list[dict[str, str | None]]:
-    recipients: list[dict[str, str | None]] = []
+    rows: Sequence[Recipient], *, team_id: str | None
+) -> list[dict[str, Any]]:
+    recipients: list[dict[str, Any]] = []
     for row in rows:
         recipient_did = str(
             row.get("did_key") or row.get("current_did_key") or row.get("did") or ""
@@ -204,7 +208,7 @@ def _chat_envelope_recipients(
         if not recipient_did:
             recipient_did = _target_did(row)
         stable_id = str(row.get("did_aw") or "").strip()
-        address = str(row.get("address") or "").strip()
+        address = str(row.bound_address or "").strip()
         if recipient_did.startswith("did:key:") and not stable_id.startswith("did:aw:"):
             # Remote local-only did:key chat participants can have stored
             # address/alias transport hints. Those are routing hints only, not
@@ -217,6 +221,7 @@ def _chat_envelope_recipients(
                 "did": recipient_did,
                 "stable_id": stable_id or None,
                 "address": address or None,
+                "nameable": nameable_addresses(row, team_id=team_id),
             }
         )
     return recipients
@@ -271,7 +276,7 @@ def validate_encrypted_chat_payload(
             conversation_id=session_id,
             sender_did=(auth.did_key or actor_did).strip(),
             sender_stable_id=(auth.did_aw or "").strip() or None,
-            recipients=_chat_envelope_recipients(recipient_rows),
+            recipients=_chat_envelope_recipients(recipient_rows, team_id=auth.team_id),
         )
     except E2EEEnvelopeError as exc:
         raise encrypted_message_refusal(detail=str(exc)) from exc
@@ -280,6 +285,9 @@ def validate_encrypted_chat_payload(
             status_code=HTTPStatus.UNPROCESSABLE_ENTITY,
             detail="encrypted envelope signature is required",
         )
+    require_envelope_sender_address(
+        envelope, address=sender_signature_address(auth, _sender_address(auth))
+    )
     return encrypted_message_storage_metadata(envelope)
 
 
@@ -547,18 +555,9 @@ def _validate_signed_chat_payload(
         raise signed_chat_payload_refusal(detail="signed_payload must be a JSON object")
     if payload.get("type") != "chat":
         raise signed_chat_payload_refusal(detail="signed_payload type must be chat")
-    allowed_from_values = {
-        value
-        for value in (
-            str(from_alias or "").strip(),
-            str(from_address or "").strip(),
-            str(from_did or "").strip(),
-            str(from_stable_id or "").strip(),
-        )
-        if value
-    }
-    signed_from = str(payload.get("from") or "").strip()
-    if signed_from and signed_from not in allowed_from_values:
+    if not names_own_sender(
+        payload.get("from"), from_alias, from_address, from_did, from_stable_id
+    ):
         raise signed_chat_payload_refusal(
             detail="signed_payload from must match the authenticated sender"
         )
@@ -600,11 +599,7 @@ def _validate_signed_chat_payload(
         raise signed_chat_payload_refusal(
             detail="signed_payload from_did must match the authenticated sender"
         )
-    signed_from_stable_id = str(payload.get("from_stable_id") or "").strip()
-    if (
-        signed_from_stable_id
-        and signed_from_stable_id != str(from_stable_id or "").strip()
-    ):
+    if not names_own_sender(payload.get("from_stable_id"), from_stable_id):
         raise signed_chat_payload_refusal(
             detail="signed_payload from_stable_id must match the authenticated sender"
         )
@@ -1293,6 +1288,12 @@ async def _resolve_session_recipient_rows(
                 "address": (resolved_projection.get("address") or "").strip()
                 or participant_address
                 or _address_from_alias(participant_alias),
+                # A remote participant's address came from their registry.
+                "registered_address": (
+                    resolved.registered_address if resolved else participant_address
+                )
+                or None,
+                "known_addresses": resolved.known_addresses if resolved else (),
                 "delivery_origin": (participant.get("delivery_origin") or "").strip()
                 or None,
                 "current_did_key": (participant.get("current_did_key") or "").strip()
@@ -1752,9 +1753,10 @@ async def _send_local_chat(
                 payload=payload,
                 runtime=held_runtime,
             )
-            await recheck_request_standing(
-                runtime.standing_request, tx, agent_id=auth.agent_id
-            )
+            with before_a_message_is_stored():
+                await recheck_request_standing(
+                    runtime.standing_request, tx, agent_id=auth.agent_id
+                )
             return sent
 
     async def commit_replay() -> SentChat | None:

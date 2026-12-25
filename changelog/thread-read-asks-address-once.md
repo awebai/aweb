@@ -1,1 +1,0 @@
-- aweb: reading a thread asks the registry for each sender's address once for each time the thread is read, not once for every mail. Showing a thread of 30 mails from one teammate asked the registry 65 times and now asks 7, so a long thread no longer runs into the registry's rate limit and reads as unverified.

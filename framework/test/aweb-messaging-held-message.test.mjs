@@ -63,6 +63,7 @@ test("the turn says of the sender what the seat's channel says, by what the clie
   for (const [name, of, chain, status, given] of cases) {
     const turn = again(of, chain);
     assert.deepEqual(trust(turn), status, name);
+    assert.equal(turn.meta.sender_id, status[1] === "true" ? of.from_stable_id || of.from_did : undefined, name);
     assert.equal(turn.content === "What is 2 + 2?", given, name);
     assert.equal(turn.meta.subject, given ? "The count" : undefined, name);
     if (!given) assert.equal(turn.meta.content_withheld, "true", name);

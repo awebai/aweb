@@ -131,7 +131,7 @@ function trustOf(message, verdict) {
   const status = message.verification_status || "unknown";
   // A word that the bridge does not know is not repeated: it could be any text.
   if (!trusted(status)) return { trust_status: STATUSES.has(status) ? status : "unrecognized_status", verified: "false" };
-  const proved = (responsibility) => ({ trust_status: status, verified: "true", responsibility: JSON.stringify(responsibility) });
+  const proved = (responsibility) => ({ trust_status: status, verified: "true", sender_id: senderOf(message), responsibility: JSON.stringify(responsibility) });
   // The client has no such check for a chat message, so one that waited is never given as the person's.
   const { id, responsibility } = verdict ?? { id: senderOf(message), responsibility: { outcome: "unavailable", human_id: null, identity_valid: null, kind: null, reason: "evidence_unavailable" } };
   if (id === senderOf(message)) {
