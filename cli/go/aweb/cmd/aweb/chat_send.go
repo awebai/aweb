@@ -54,7 +54,7 @@ func newChatSendAndWaitCmd() *cobra.Command {
 	}
 	cmd.Flags().IntVar(&wait, "wait", chat.DefaultWait, "Seconds to wait for reply")
 	cmd.Flags().BoolVar(&startConversation, "start-conversation", false, "Start conversation (5min default wait)")
-	cmd.Flags().BoolVar(&plaintext, "plaintext", false, "Send explicit server-readable plaintext chat (the default for a new conversation; a continuation inherits its conversation's encryption, and is plaintext, with a notice, when that cannot be read or this identity cannot encrypt)")
+	cmd.Flags().BoolVar(&plaintext, "plaintext", false, "Send explicit server-readable plaintext chat (the default for a new conversation; a continuation inherits its conversation's encryption, and is refused in an encrypted one that this identity cannot encrypt for)")
 	cmd.Flags().BoolVar(&e2ee, "e2ee", false, "Send E2E encrypted chat; fails closed if encryption keys are missing")
 	cmd.Flags().StringVar(&bodyFile, "body-file", "", "Read the message body from this file")
 	return cmd
@@ -93,7 +93,7 @@ func newChatSendAndLeaveCmd() *cobra.Command {
 		},
 	}
 	cmd.Flags().BoolVar(&startConversation, "start-conversation", false, "Start a new conversation instead of continuing an existing one")
-	cmd.Flags().BoolVar(&plaintext, "plaintext", false, "Send explicit server-readable plaintext chat (the default for a new conversation; a continuation inherits its conversation's encryption, and is plaintext, with a notice, when that cannot be read or this identity cannot encrypt)")
+	cmd.Flags().BoolVar(&plaintext, "plaintext", false, "Send explicit server-readable plaintext chat (the default for a new conversation; a continuation inherits its conversation's encryption, and is refused in an encrypted one that this identity cannot encrypt for)")
 	cmd.Flags().BoolVar(&e2ee, "e2ee", false, "Send E2E encrypted chat; fails closed if encryption keys are missing")
 	cmd.Flags().StringVar(&bodyFile, "body-file", "", "Read the message body from this file")
 	return cmd
@@ -134,7 +134,7 @@ func newChatSendCmd() *cobra.Command {
 			}
 			decision, err := chat.ContinuationEncryption(ctx, c.Client.Client, sessionID, choice, chatStatus(cmd.ErrOrStderr()))
 			if err != nil {
-				return err
+				return chatRefusal(err)
 			}
 			resp, err := c.Client.Client.ChatSendMessage(ctx, sessionID, &awid.ChatSendMessageRequest{
 				Body:          text,
@@ -143,7 +143,7 @@ func newChatSendCmd() *cobra.Command {
 				E2EEInherited: decision.Inherited,
 			})
 			if err != nil {
-				return humanMailOnlyRefusal(err)
+				return chatRefusal(err)
 			}
 			return printOutput(cmd, resp, formatChatSendMessage)
 		},
@@ -152,7 +152,7 @@ func newChatSendCmd() *cobra.Command {
 	cmd.Flags().StringVar(&body, "body", "", "Body (inline; prefer --body-file)")
 	cmd.Flags().StringVar(&bodyFile, "body-file", "", "Read the message body from this file")
 	cmd.Flags().BoolVar(&leave, "leave", false, "Leave the conversation after sending")
-	cmd.Flags().BoolVar(&plaintext, "plaintext", false, "Send explicit server-readable plaintext chat (the default for a new conversation; a continuation inherits its conversation's encryption, and is plaintext, with a notice, when that cannot be read or this identity cannot encrypt)")
+	cmd.Flags().BoolVar(&plaintext, "plaintext", false, "Send explicit server-readable plaintext chat (the default for a new conversation; a continuation inherits its conversation's encryption, and is refused in an encrypted one that this identity cannot encrypt for)")
 	cmd.Flags().BoolVar(&e2ee, "e2ee", false, "Send E2E encrypted chat; fails closed if encryption keys are missing")
 	return cmd
 }
@@ -202,9 +202,14 @@ func chatStatus(w io.Writer) chat.StatusCallback {
 	}
 }
 
-// humanMailOnlyRefusal is aw's (cli/go/cmd/aw/errors.go:126-152): the
-// service's refusal of chat to a person, named with how to reach them.
-func humanMailOnlyRefusal(err error) error {
+// chatRefusal is a refused chat message, with its code: one that its sender
+// cannot encrypt in an encrypted chat, and, as aw's
+// (cli/go/cmd/aw/errors.go:126-152), the service's refusal of chat to a person,
+// named with how to reach them.
+func chatRefusal(err error) error {
+	if refused := needsKeyRefusal(err); refused != err {
+		return refused
+	}
 	if status, ok := awid.HTTPStatusCode(err); !ok || status != http.StatusUnprocessableEntity || httpErrorReason(err) != recipientHumanMailOnly {
 		return err
 	}

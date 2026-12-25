@@ -1682,18 +1682,22 @@ func ExtendWait(ctx context.Context, client *awid.Client, targetAlias string, me
 	return ExtendWaitWithOptions(ctx, client, targetAlias, message, ExtendWaitOptions{EncryptE2EE: len(encryptE2EE) > 0 && encryptE2EE[0]})
 }
 
-// ContinuationEncryption reads the session's stored mode unless --e2ee decides
-// alone. It preserves whether the decision came from the conversation so the
-// send can account for a verified hosted recipient.
+// ContinuationEncryption asks whether the session is encrypted unless --e2ee
+// decides alone. It preserves whether the decision came from the conversation
+// so the send can account for a verified hosted recipient. The rule is mail's too
+// (awid.ContinuationEncryption).
 func ContinuationEncryption(ctx context.Context, client *awid.Client, sessionID string, choice E2EEChoice, status StatusCallback) (awid.ContinuationDecision, error) {
 	var reading awid.ConversationEncryptionReading
 	if choice != E2EERequired {
 		var err error
-		if reading, err = client.ChatSessionEncryption(ctx, sessionID); err != nil {
+		if reading.State, err = client.ChatSessionEncryption(ctx, sessionID); err != nil {
 			return awid.ContinuationDecision{}, fmt.Errorf("reading whether the conversation is end-to-end encrypted: %w", err)
 		}
 	}
-	decision := awid.ContinuationEncryption(reading, choice, client.E2EESendUnavailable())
+	decision, err := awid.ContinuationEncryption(reading, choice, client.E2EESendUnavailable())
+	if err != nil {
+		return awid.ContinuationDecision{}, err
+	}
 	if decision.Notice != "" && status != nil {
 		status("plaintext", decision.Notice)
 	}

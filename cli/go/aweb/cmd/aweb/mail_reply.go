@@ -201,24 +201,30 @@ func e2eeFlagChoice(cmd *cobra.Command, e2ee, plaintext bool) awid.E2EEChoice {
 	}
 }
 
-// encryptedNeedsKeyCode is the code of a plaintext mail that is refused because
-// its conversation is end-to-end encrypted (mailContinuation, and the sync's
-// continueThread).
+// encryptedNeedsKeyCode is the code of a message that is refused because its
+// conversation is end-to-end encrypted and its sender cannot encrypt
+// (needsKeyRefusal, and the sync's continueThread).
 const encryptedNeedsKeyCode = "encrypted_conversation_needs_key"
 
-// mailContinuation is aw's (cli/go/cmd/aw/mail.go:567-576): the one
-// continuation rule, with its notice on stderr. A mail never falls back to
-// plaintext in a conversation known to be end-to-end encrypted
-// (docs/mail-and-chat.md, Wake, fetch, and reply): where the sender cannot
-// encrypt, the mail is refused, unless --plaintext asks for server-readable
-// text. Only a conversation whose encryption cannot be told is sent
-// plaintext with a notice.
-func mailContinuation(cmd *cobra.Command, c *aweb.Client, conversation awid.ConversationEncryptionReading, choice awid.E2EEChoice) (awid.ContinuationDecision, error) {
-	cannotEncrypt := c.Client.E2EESendUnavailable()
-	if conversation.State == awid.ConversationEncrypted && choice == awid.E2EEInherit && cannotEncrypt != "" {
-		return awid.ContinuationDecision{}, refuse(encryptedNeedsKeyCode, "this conversation is end-to-end encrypted, and %s, so this mail cannot be encrypted; nothing was sent. --plaintext sends server-readable text into it on purpose", cannotEncrypt)
+// needsKeyRefusal is err, with its code when it is the continuation rule's
+// refusal (awid.EncryptedNeedsKeyError).
+func needsKeyRefusal(err error) error {
+	var needsKey *awid.EncryptedNeedsKeyError
+	if errors.As(err, &needsKey) {
+		return refuse(encryptedNeedsKeyCode, "%s", needsKey)
 	}
-	decision := awid.ContinuationEncryption(conversation, choice, cannotEncrypt)
+	return err
+}
+
+// mailContinuation is the one continuation rule (awid.ContinuationEncryption),
+// with its notice on stderr. A mail never falls back to plaintext in a
+// conversation known to be end-to-end encrypted (docs/mail-and-chat.md, Wake,
+// fetch, and reply).
+func mailContinuation(cmd *cobra.Command, c *aweb.Client, conversation awid.ConversationEncryptionReading, choice awid.E2EEChoice) (awid.ContinuationDecision, error) {
+	decision, err := awid.ContinuationEncryption(conversation, choice, c.Client.E2EESendUnavailable())
+	if err != nil {
+		return awid.ContinuationDecision{}, needsKeyRefusal(err)
+	}
 	if decision.Notice != "" {
 		fmt.Fprintf(cmd.ErrOrStderr(), "Note: %s\n", decision.Notice)
 	}

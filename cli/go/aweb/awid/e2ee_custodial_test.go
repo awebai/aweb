@@ -10,6 +10,8 @@ import (
 	"strings"
 	"sync"
 	"testing"
+
+	"github.com/awebai/aw/aweb/internal/chattest"
 )
 
 // newHostedE2EETestIdentity is an identity whose signed encryption key
@@ -70,7 +72,7 @@ const serverCustodialRefusalBody = `{"detail":"recipient_custodial_no_e2ee","rea
 
 func (s *sendRecorder) server(t *testing.T) *httptest.Server {
 	t.Helper()
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	server := httptest.NewServer(chattest.MembersFromList(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if serveUnadvertisedHealth(w, r) {
 			return
 		}
@@ -101,7 +103,7 @@ func (s *sendRecorder) server(t *testing.T) *httptest.Server {
 		default:
 			http.NotFound(w, r)
 		}
-	}))
+	})))
 	t.Cleanup(server.Close)
 	return server
 }

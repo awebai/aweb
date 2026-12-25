@@ -585,9 +585,10 @@ func (c *Client) findE2EEMailRecipient(ctx context.Context, payload *SendMessage
 func (c *Client) e2eeRecipientAgent(ctx context.Context, agentID, alias string) (AgentView, error) {
 	agentID, alias = strings.TrimSpace(agentID), strings.TrimSpace(alias)
 	if alias != "" {
-		// One member by key, never the roster (aweb-aegq.4.9).
+		// One member by key, never the roster (aweb-aegq.4.9). A grant that may
+		// not read the team is told of a participant below.
 		agent, found, err := c.TeamMemberByAlias(ctx, alias)
-		if err != nil {
+		if err != nil && !httpStatusIs(err, http.StatusForbidden) {
 			return AgentView{}, err
 		}
 		if found && (agentID == "" || strings.TrimSpace(agent.AgentID) == agentID) {
@@ -1162,7 +1163,7 @@ func (c *Client) Message(ctx context.Context, messageID string) (*InboxResponse,
 	} else {
 		var apiErr *APIError
 		if !errors.As(err, &apiErr) || apiErr.StatusCode != http.StatusNotFound ||
-			strings.TrimSpace(apiErr.Body) != `{"detail":"Not Found"}` {
+			strings.TrimSpace(apiErr.Body) != routeMissingBody {
 			return nil, err
 		}
 	}

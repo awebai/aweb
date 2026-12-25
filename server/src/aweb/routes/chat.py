@@ -2,7 +2,7 @@ from __future__ import annotations
 
 
 from aweb.messaging.replacement_announcements import announcements_by_message
-from aweb.messaging.kinds import ContentMode
+from aweb.messaging.kinds import SESSION_HOLDS_ENCRYPTED_CHAT_SQL, ContentMode
 
 from aweb.messaging.chat_models import CreateSessionRequest as CreateSessionRequest
 from aweb.messaging.chat_models import SendMessageRequest as SendMessageRequest
@@ -1305,6 +1305,11 @@ class SessionMembers(BaseModel):
     participant_addresses: list[str] = Field(default_factory=list)
 
 
+class SessionMembersResponse(SessionMembers):
+    # Whether the session holds an end-to-end encrypted message.
+    encrypted: bool
+
+
 class SessionListItem(SessionMembers):
     conversation_id: str
     team_id: str = ""
@@ -1348,17 +1353,19 @@ def _other_members(
     }
 
 
-@router.get("/sessions/{session_id}/participants", response_model=SessionMembers)
+@router.get(
+    "/sessions/{session_id}/participants", response_model=SessionMembersResponse
+)
 async def session_members(
     session_id: str,
     db=Depends(get_db),
     auth: MessagingAuth = Security(
         get_messaging_auth, scopes=["chat.read", "chat.send"]
     ),
-) -> SessionMembers:
-    """Who the other members of one session are: what a sender signs for and
-    encrypts to. It says nothing of the messages, so a grant that may only send
-    can read it."""
+) -> SessionMembersResponse:
+    """What a sender needs to know of one session: whom it signs for and encrypts
+    to, and whether the session is encrypted. It gives nothing else of the
+    messages, so a grant that may only send can read it."""
     session_uuid = UUID(_parse_uuid(session_id, field="session_id"))
     actor_dids = _actor_dids(auth)
     rows = [
@@ -1374,8 +1381,14 @@ async def session_members(
     ]
     if not any((row.get("did") or "").strip() in actor_dids for row in rows):
         raise HTTPException(status_code=404, detail="Session not found")
-    return SessionMembers(
+    return SessionMembersResponse(
         session_id=str(session_uuid),
+        encrypted=await db.get_manager("aweb").fetch_value(
+            "SELECT "
+            + SESSION_HOLDS_ENCRYPTED_CHAT_SQL
+            + " FROM {{tables.chat_sessions}} s WHERE s.session_id = $1",
+            session_uuid,
+        ),
         **_other_members(
             rows,
             actor_dids=actor_dids,

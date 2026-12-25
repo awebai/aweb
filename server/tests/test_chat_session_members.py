@@ -51,6 +51,7 @@ async def test_the_members_of_one_session_are_said_as_the_list_says_them(privacy
         members = answer.json()
         assert set(members["participant_dids"]) == others
         [listed] = (await _get(env, actor, "/v1/chat/sessions")).json()["sessions"]
+        assert members.pop("encrypted") is False
         assert members == {key: listed[key] for key in members}
         assert set(members) == {
             "session_id",

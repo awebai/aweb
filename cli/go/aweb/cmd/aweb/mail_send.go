@@ -576,7 +576,7 @@ func resolveLiveTeamMemberAliasTarget(ctx context.Context, c messaging, targetAl
 // 404 names the recipient in --json's message too, beside the service's
 // status and sentence: the service's mail refusal does not name it.
 func networkError(err error, target string) error {
-	if refused := humanMailOnlyRefusal(err); refused != err {
+	if refused := chatRefusal(err); refused != err {
 		return refused
 	}
 	var recipientErr *awid.RecipientResolutionError

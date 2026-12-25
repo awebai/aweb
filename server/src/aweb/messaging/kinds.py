@@ -26,6 +26,14 @@ CONVERSATION_HOLDS_ENCRYPTED_MAIL_SQL = (
 )
 
 
+# The same for the chat session aliased `s`.
+SESSION_HOLDS_ENCRYPTED_CHAT_SQL = (
+    "EXISTS (SELECT 1 FROM {{tables.chat_messages}} em"
+    " WHERE em.session_id = s.session_id"
+    f" AND em.content_mode <> '{ContentMode.PLAINTEXT.value}')"
+)
+
+
 class MessagePriority(StrEnum):
     """Mail priority values retained by the public send contract."""
 

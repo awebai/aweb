@@ -80,17 +80,17 @@ func removeOneSelfIdentifier(values []string, selfIDs ...string) []string {
 }
 
 // sessionParticipant is another member of a chat session: its DID, by which
-// the service holds and checks it, and the address or team name that the
-// session lists for it, if any.
+// the service holds and checks it, its name in the team, and the address that
+// the session lists for it, or that name when it lists none.
 type sessionParticipant struct {
-	did, name string
+	did, alias, name string
 }
 
 // otherSessionParticipants are the members of a session the caller is in, all
 // but the caller. A message is signed for exactly these and encrypted to exactly
 // these, so a session that names one of them with no DID is an error.
 func (c *Client) otherSessionParticipants(ctx context.Context, sessionID string) ([]sessionParticipant, error) {
-	session, err := c.chatSession(ctx, sessionID)
+	session, err := c.chatSessionMembers(ctx, sessionID)
 	if err != nil {
 		return nil, err
 	}
@@ -106,13 +106,14 @@ func (c *Client) otherSessionParticipants(ctx context.Context, sessionID string)
 		if did == strings.TrimSpace(c.stableID) || did == strings.TrimSpace(c.did) {
 			continue
 		}
-		name := strings.TrimSpace(session.Participants[i])
+		alias := strings.TrimSpace(session.Participants[i])
+		name := alias
 		if len(session.ParticipantAddresses) == len(session.ParticipantDIDs) {
 			if address := strings.TrimSpace(session.ParticipantAddresses[i]); address != "" {
 				name = address
 			}
 		}
-		others = append(others, sessionParticipant{did: did, name: name})
+		others = append(others, sessionParticipant{did: did, alias: alias, name: name})
 	}
 	if len(others) == 0 {
 		return nil, fmt.Errorf("chat %s has no other member; nothing was sent", sessionID)
@@ -120,36 +121,30 @@ func (c *Client) otherSessionParticipants(ctx context.Context, sessionID string)
 	return others, nil
 }
 
-// chatSession says who the members of one of the caller's sessions are. A
-// service of 0.1.8 or older has no read of a single session: its list is walked,
-// newest activity first, up to the one.
-func (c *Client) chatSession(ctx context.Context, sessionID string) (ChatSessionItem, error) {
+// chatSessionMembers is what a sender needs to know of one of the caller's
+// sessions: its other members, and whether it is end-to-end encrypted.
+type chatSessionMembers struct {
+	SessionID            string   `json:"session_id"`
+	Participants         []string `json:"participants"`
+	ParticipantDIDs      []string `json:"participant_dids"`
+	ParticipantAddresses []string `json:"participant_addresses"`
+	Encrypted            *bool    `json:"encrypted"`
+}
+
+func (c *Client) chatSessionMembers(ctx context.Context, sessionID string) (chatSessionMembers, error) {
 	sessionID = strings.TrimSpace(sessionID)
-	var session ChatSessionItem
+	var session chatSessionMembers
 	err := c.Get(ctx, "/v1/chat/sessions/"+urlPathEscape(sessionID)+"/participants", &session)
-	if err == nil && !strings.EqualFold(session.SessionID, sessionID) {
-		return ChatSessionItem{}, fmt.Errorf("the service answers for another chat than %s; nothing was sent", sessionID)
+	if body, ok := HTTPErrorBody(err); ok && httpStatusIs(err, http.StatusNotFound) && strings.TrimSpace(body) == routeMissingBody {
+		return session, fmt.Errorf("the service cannot say who is in chat %s: it is older than this client and has to be updated; nothing was sent: %w", sessionID, err)
 	}
-	if !httpStatusIs(err, http.StatusNotFound) {
+	if err != nil {
 		return session, err
 	}
-	cursor := ""
-	for {
-		var page ChatListSessionsResponse
-		if err := c.Get(ctx, "/v1/chat/sessions"+pageQuery(nil, 500, cursor), &page); err != nil {
-			return ChatSessionItem{}, err
-		}
-		for _, session := range page.Sessions {
-			if session.SessionID == sessionID {
-				return session, nil
-			}
-		}
-		if next := strings.TrimSpace(page.NextCursor); page.HasMore && next != "" && next != cursor {
-			cursor = next
-			continue
-		}
-		return ChatSessionItem{}, fmt.Errorf("chat %s is not among this identity's chats; nothing was sent", sessionID)
+	if !strings.EqualFold(session.SessionID, sessionID) || session.Encrypted == nil {
+		return session, fmt.Errorf("the service does not answer for chat %s; nothing was sent", sessionID)
 	}
+	return session, nil
 }
 
 // OtherConversationParticipants removes the caller's single participant row
@@ -553,6 +548,13 @@ func (c *Client) sessionParticipantKey(ctx context.Context, sessionID string, me
 				EncryptionKey:  identity.EncryptionKey,
 				DeliveryOrigin: strings.TrimSpace(identity.DeliveryOrigin),
 			}, nil
+		}
+	}
+	// A teammate without an address can be listed under one made of the team's
+	// domain and its name. The name finds it, if it is still that member's.
+	if len(addresses) == 1 && member.alias != "" {
+		if agent, err := c.e2eeRecipientAgent(ctx, "", member.alias); err == nil && strings.TrimSpace(agent.DIDKey) == member.did && strings.TrimSpace(agent.DIDAW) == "" {
+			return c.e2eeRecipientFromAgent(ctx, agent)
 		}
 	}
 	// A local peer without a current roster publication may supply its key in

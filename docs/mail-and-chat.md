@@ -2141,7 +2141,9 @@ no key, or a custodial recipient that is not a person, sends nothing. It is
 never sent in plaintext unless the sender passes `--plaintext`. `--e2ee` on
 the reply still refuses every custodial recipient. `--encrypt` with `--e2ee`
 or `--plaintext` is refused. A flagless chat continuation inherits
-the session's encryption. When the sole peer's verified key assertion declares
+the session's encryption: a sender that cannot encrypt is refused in an
+encrypted session with `encrypted_conversation_needs_key`, as for mail, and
+nothing is sent unless `--plaintext` asks for it. When the sole peer's verified key assertion declares
 hosted custody, the flagless continuation is signed and server-readable.
 An explicit `--e2ee` request requires valid end-to-end encryption capability
 from both identities and fails closed.

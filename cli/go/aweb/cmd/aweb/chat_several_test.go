@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/ed25519"
 	"encoding/json"
+	"maps"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -23,7 +24,12 @@ type chatOfSeveral struct {
 
 func newChatOfSeveral(t *testing.T, ctx context.Context) chatOfSeveral {
 	t.Helper()
-	w := chatOfSeveral{newTeamWorld(t, ctx), map[string]standinghome.Home{}}
+	return chatOfSeveralIn(t, newTeamWorld(t, ctx))
+}
+
+func chatOfSeveralIn(t *testing.T, team *teamWorld) chatOfSeveral {
+	t.Helper()
+	w := chatOfSeveral{team, map[string]standinghome.Home{}}
 	t.Setenv("HOME", canonicalDir(t))
 	previous := teamServiceResolver
 	teamServiceResolver = w.stack.TXTResolver()
@@ -257,5 +263,76 @@ func TestASeatThatOnlySendsGoesOnInAChatOfSeveral(t *testing.T) {
 	}
 	if r := run("chat", "history", "--session-id", chat.SessionID); r.exit == 0 || strings.Contains(string(r.stdout), "what next?") {
 		t.Fatalf("the seat reads the chat: %s", r.stdout)
+	}
+}
+
+// Nothing plain goes into an encrypted chat that nobody asked for: a seat that
+// may only send is told that the chat is encrypted, and seals its words
+// through its resident's custody. One that cannot seal them is refused, unless
+// it says --plaintext, as for mail.
+func TestASeatThatOnlySendsKeepsAnEncryptedChatEncrypted(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Minute)
+	t.Cleanup(cancel)
+	w := chatOfSeveralIn(t, newServiceTeam(t, ctx).teamWorld)
+	bin := buildAweb(t, ctx)
+	resident, _, _ := registeredMember(t, ctx, w.teamWorld, "resident", "agent")
+	identity, err := awconfig.LoadWorktreeIdentityFrom(filepath.Join(resident.Root, "identity.yaml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	identity.Custody, identity.IdentityScope = awid.CustodySelf, awid.IdentityModeGlobal
+	writeIdentity(t, resident.Root, *identity)
+	w.join(t, "resident", resident)
+	bob, _, _ := member(t, ctx, w.teamWorld, "bob")
+	carol, _, _ := member(t, ctx, w.teamWorld, "carol")
+	w.join(t, "bob", bob)
+	w.join(t, "carol", carol)
+
+	custody := grantCustodyFixtureHome(t, resident)
+	mint := func(socket string) string {
+		t.Helper()
+		seat := seatPath(t)
+		if _, err := executeGrantMint(ctx, resident, w.teamID, grantMintRequest{
+			Scopes: []string{"chat.send"}, TTL: 5 * time.Minute, Out: seat, CustodySocket: socket,
+		}, w.stack.TXTResolver()); err != nil {
+			t.Fatal(err)
+		}
+		return seat
+	}
+	sealing, bare := mint(awconfig.CustodySocketPath(custody)), mint("")
+	startGrantCustodyFixture(t, ctx, buildGrantCustodyFixture(t, ctx), custody, w.stack.ServerURL)
+	session := w.start(t, ctx, true, "bob", "carol", "resident")
+	send := func(seat, body string, more ...string) awebRun {
+		t.Helper()
+		return runAweb(t, ctx, bin, canonicalDir(t), "http://127.0.0.1:9", nil,
+			append([]string{"--identity-home", seat, "--team", w.teamID, "--json", "chat", "send", "--session-id", session, "--body", body}, more...)...)
+	}
+
+	if r := send(sealing, "sealed by the seat"); r.exit != 0 {
+		t.Errorf("the seat with custody cannot go on: exit %d %s%s", r.exit, r.stdout, r.stderr)
+	}
+	if r := send(bare, "not sent"); r.exit == 0 || !strings.Contains(string(r.stdout), `"code":"encrypted_conversation_needs_key"`) {
+		t.Errorf("the seat without custody: exit %d %s%s", r.exit, r.stdout, r.stderr)
+	}
+	if r := send(bare, "plain on purpose", "--plaintext"); r.exit != 0 {
+		t.Errorf("--plaintext: exit %d %s%s", r.exit, r.stdout, r.stderr)
+	}
+
+	_, answer := w.history(t, session, "bob", "")
+	var history awid.ChatHistoryResponse
+	if err := json.Unmarshal(answer.stdout, &history); err != nil {
+		t.Fatalf("%s%s", answer.stdout, answer.stderr)
+	}
+	got := map[string]string{}
+	for _, message := range history.Messages {
+		got[message.Body] = message.ContentMode
+	}
+	want := map[string]string{
+		"started":            awid.ContentModeEncryptedV2,
+		"sealed by the seat": awid.ContentModeEncryptedV2,
+		"plain on purpose":   awid.ContentModeLegacyPlaintextV1,
+	}
+	if !maps.Equal(got, want) {
+		t.Fatalf("the chat holds %v, want %v", got, want)
 	}
 }

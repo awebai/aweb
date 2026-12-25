@@ -90,7 +90,7 @@ func newChatExtendWaitCmd() *cobra.Command {
 			}
 			result, err := chat.ExtendWaitWithStatus(ctx, c.Client.Client, target, message, opts, chatStatus(cmd.ErrOrStderr()))
 			if err != nil {
-				return humanMailOnlyRefusal(err)
+				return chatRefusal(err)
 			}
 			return printOutput(cmd, result, formatChatExtendWait)
 		},

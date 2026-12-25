@@ -18,6 +18,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/awebai/aw/aweb/internal/chattest"
 	"github.com/awebai/aw/aweb/internal/testcapture"
 )
 
@@ -448,7 +449,7 @@ func TestChatSendMessageRefusesAMemberItCannotName(t *testing.T) {
 		"another session":  {SessionID: "sess-2", Participants: []string{"ann"}, ParticipantDIDs: []string{"did:aw:ann"}},
 	} {
 		t.Run(name, func(t *testing.T) {
-			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			server := httptest.NewServer(chattest.MembersFromList(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				if serveUnadvertisedHealth(w, r) {
 					return
 				}
@@ -456,13 +457,13 @@ func TestChatSendMessageRefusesAMemberItCannotName(t *testing.T) {
 					t.Errorf("a message was sent: %s", r.URL.Path)
 				}
 				_ = json.NewEncoder(w).Encode(ChatListSessionsResponse{Sessions: []ChatSessionItem{session}})
-			}))
+			})))
 			t.Cleanup(server.Close)
 			c, err := NewWithIdentity(server.URL, priv, did)
 			if err != nil {
 				t.Fatal(err)
 			}
-			if _, err := c.ChatSendMessage(context.Background(), "sess-1", &ChatSendMessageRequest{Body: "ping"}); err == nil || !strings.Contains(err.Error(), "nothing was sent") {
+			if _, err := c.ChatSendMessage(context.Background(), "sess-1", &ChatSendMessageRequest{Body: "ping"}); err == nil || !strings.Contains(err.Error(), "nothing was sent") && !strings.Contains(err.Error(), "Session not found") {
 				t.Fatalf("err=%v, want a refusal", err)
 			}
 		})
@@ -479,7 +480,7 @@ func TestChatSendMessageSignsDeterministicTo(t *testing.T) {
 	did := ComputeDIDKey(pub)
 
 	var gotSend ChatSendMessageRequest
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	server := httptest.NewServer(chattest.MembersFromList(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if serveUnadvertisedHealth(w, r) {
 			return
 		}
@@ -502,7 +503,7 @@ func TestChatSendMessageSignsDeterministicTo(t *testing.T) {
 		default:
 			t.Fatalf("unexpected path=%s", r.URL.Path)
 		}
-	}))
+	})))
 	t.Cleanup(server.Close)
 
 	c, err := NewWithIdentity(server.URL, priv, did)
@@ -550,7 +551,7 @@ func TestChatSendMessageUsesParticipantStableDIDsForDeterministicTo(t *testing.T
 	did := ComputeDIDKey(pub)
 
 	var gotSend ChatSendMessageRequest
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	server := httptest.NewServer(chattest.MembersFromList(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if serveUnadvertisedHealth(w, r) {
 			return
 		}
@@ -578,7 +579,7 @@ func TestChatSendMessageUsesParticipantStableDIDsForDeterministicTo(t *testing.T
 		default:
 			t.Fatalf("unexpected path=%s", r.URL.Path)
 		}
-	}))
+	})))
 	t.Cleanup(server.Close)
 
 	c, err := NewWithIdentity(server.URL, priv, did)
@@ -862,7 +863,7 @@ func TestChatE2EEContinuationUsesLocalDIDForHistoryLookup(t *testing.T) {
 	did := ComputeDIDKey(pub)
 	stableID := ComputeStableID(pub)
 
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	server := httptest.NewServer(chattest.MembersFromList(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if serveUnadvertisedHealth(w, r) {
 			return
 		}
@@ -879,7 +880,7 @@ func TestChatE2EEContinuationUsesLocalDIDForHistoryLookup(t *testing.T) {
 				},
 			},
 		})
-	}))
+	})))
 	t.Cleanup(server.Close)
 
 	c, err := NewWithIdentity(server.URL, priv, did)
@@ -893,7 +894,7 @@ func TestChatE2EEContinuationUsesLocalDIDForHistoryLookup(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(others) != 1 || others[0] != (sessionParticipant{did: "did:key:monitor", name: "monitor"}) {
+	if len(others) != 1 || others[0] != (sessionParticipant{did: "did:key:monitor", alias: "monitor", name: "monitor"}) {
 		t.Fatalf("others=%+v, want only monitor", others)
 	}
 }
@@ -1170,7 +1171,7 @@ func testChatE2EEContinuationLearnsLocalOnlySenderKey(t *testing.T, scenario str
 	}
 
 	var posted ChatSendMessageRequest
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	server := httptest.NewServer(chattest.MembersFromList(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if olderServerWithoutMemberLookup(w, r) {
 			return
 		}
@@ -1242,7 +1243,7 @@ func testChatE2EEContinuationLearnsLocalOnlySenderKey(t *testing.T, scenario str
 			t.Errorf("unexpected path=%s", r.URL.Path)
 			http.NotFound(w, r)
 		}
-	}))
+	})))
 	t.Cleanup(server.Close)
 
 	c, err := NewWithIdentity(server.URL, self.priv, self.did)
@@ -1294,7 +1295,7 @@ func TestChatSendMessageContinuationPrefersParticipantDIDOverAddress(t *testing.
 	stableID := ComputeStableID(pub)
 
 	var gotSend ChatSendMessageRequest
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	server := httptest.NewServer(chattest.MembersFromList(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if serveUnadvertisedHealth(w, r) {
 			return
 		}
@@ -1322,7 +1323,7 @@ func TestChatSendMessageContinuationPrefersParticipantDIDOverAddress(t *testing.
 		default:
 			t.Fatalf("unexpected path=%s", r.URL.Path)
 		}
-	}))
+	})))
 	t.Cleanup(server.Close)
 
 	c, err := NewWithIdentity(server.URL, priv, did)
@@ -1380,7 +1381,7 @@ func TestChatSendMessageRemovesOneSelfStableDIDFromDeterministicTo(t *testing.T)
 	stableID := ComputeStableID(pub)
 
 	var gotSend ChatSendMessageRequest
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	server := httptest.NewServer(chattest.MembersFromList(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if serveUnadvertisedHealth(w, r) {
 			return
 		}
@@ -1408,7 +1409,7 @@ func TestChatSendMessageRemovesOneSelfStableDIDFromDeterministicTo(t *testing.T)
 		default:
 			t.Fatalf("unexpected path=%s", r.URL.Path)
 		}
-	}))
+	})))
 	t.Cleanup(server.Close)
 
 	c, err := NewWithIdentity(server.URL, priv, did)
@@ -1457,7 +1458,7 @@ func TestChatSendMessageRemovesOneSelfCurrentDIDFromDeterministicTo(t *testing.T
 	stableID := ComputeStableID(pub)
 
 	var gotSend ChatSendMessageRequest
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	server := httptest.NewServer(chattest.MembersFromList(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if serveUnadvertisedHealth(w, r) {
 			return
 		}
@@ -1485,7 +1486,7 @@ func TestChatSendMessageRemovesOneSelfCurrentDIDFromDeterministicTo(t *testing.T
 		default:
 			t.Fatalf("unexpected path=%s", r.URL.Path)
 		}
-	}))
+	})))
 	t.Cleanup(server.Close)
 
 	c, err := NewWithIdentity(server.URL, priv, did)
@@ -1533,7 +1534,7 @@ func TestChatSendMessageRetainsForeignParticipantWithSameAliasAsSelf(t *testing.
 	did := ComputeDIDKey(pub)
 
 	var gotSend ChatSendMessageRequest
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	server := httptest.NewServer(chattest.MembersFromList(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if serveUnadvertisedHealth(w, r) {
 			return
 		}
@@ -1560,7 +1561,7 @@ func TestChatSendMessageRetainsForeignParticipantWithSameAliasAsSelf(t *testing.
 		default:
 			t.Fatalf("unexpected path=%s", r.URL.Path)
 		}
-	}))
+	})))
 	t.Cleanup(server.Close)
 
 	c, err := NewWithIdentity(server.URL, priv, did)
@@ -1603,7 +1604,7 @@ func TestChatSendMessageDoesNotMutateInput(t *testing.T) {
 	}
 	did := ComputeDIDKey(pub)
 
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	server := httptest.NewServer(chattest.MembersFromList(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if serveUnadvertisedHealth(w, r) {
 			return
 		}
@@ -1617,7 +1618,7 @@ func TestChatSendMessageDoesNotMutateInput(t *testing.T) {
 		default:
 			t.Fatalf("path=%s", r.URL.Path)
 		}
-	}))
+	})))
 	t.Cleanup(server.Close)
 
 	c, err := NewWithIdentity(server.URL, priv, did)
@@ -1707,7 +1708,7 @@ func TestChatSendMessageSignedPayloadIncludesLeaving(t *testing.T) {
 	did := ComputeDIDKey(pub)
 
 	var gotBody map[string]any
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	server := httptest.NewServer(chattest.MembersFromList(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if serveUnadvertisedHealth(w, r) {
 			return
 		}
@@ -1731,7 +1732,7 @@ func TestChatSendMessageSignedPayloadIncludesLeaving(t *testing.T) {
 		default:
 			t.Fatalf("path=%s", r.URL.Path)
 		}
-	}))
+	})))
 	t.Cleanup(server.Close)
 
 	c, err := NewWithIdentity(server.URL, priv, did)
@@ -7498,7 +7499,7 @@ func TestGrantClientE2EEInboxUsesCustodyUnwrap(t *testing.T) {
 func newClientJSONRequestServer(t *testing.T, method, path string, response any) (*httptest.Server, func() map[string]any) {
 	t.Helper()
 	bodies := make(chan map[string]any, 1)
-	server := newCompressionTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	server := newCompressionTestServer(t, chattest.MembersFromList(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if serveUnadvertisedHealth(w, r) {
 			return
 		}
@@ -7533,7 +7534,7 @@ func newClientJSONRequestServer(t *testing.T, method, path string, response any)
 		if err := json.NewEncoder(w).Encode(response); err != nil {
 			t.Errorf("encode response: %v", err)
 		}
-	}))
+	})))
 	t.Cleanup(server.Close)
 	return server, func() map[string]any {
 		t.Helper()

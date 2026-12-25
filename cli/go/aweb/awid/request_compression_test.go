@@ -264,12 +264,10 @@ func TestClientRequestCompressionConcurrentCacheAndMountIsolation(t *testing.T) 
 	}
 }
 
-// Existing request fixtures model servers without request-gzip support, and
-// without a read of one chat session's members (0.1.8). Keep their write
-// assertions independent from those GETs.
+// Existing request fixtures model servers without request-gzip support. Keep
+// their write assertions independent from the capability discovery GET.
 func serveUnadvertisedHealth(w http.ResponseWriter, r *http.Request) bool {
-	if r.Method == http.MethodGet && (strings.HasSuffix(r.URL.Path, "/health") ||
-		strings.HasPrefix(r.URL.Path, "/v1/chat/sessions/") && strings.HasSuffix(r.URL.Path, "/participants")) {
+	if r.Method == http.MethodGet && strings.HasSuffix(r.URL.Path, "/health") {
 		w.WriteHeader(http.StatusNotFound)
 		return true
 	}

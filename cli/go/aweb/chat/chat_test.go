@@ -21,6 +21,7 @@ import (
 	"time"
 
 	"github.com/awebai/aw/aweb/awid"
+	"github.com/awebai/aw/aweb/internal/chattest"
 )
 
 func TestClassifyChatTargetsKeepsTildeAliasAsAlias(t *testing.T) {
@@ -90,7 +91,7 @@ func newMockServer(handlers map[string]http.HandlerFunc) *httptest.Server {
 			memberOfSessions(w, r, sessions)
 		}
 	}
-	return httptest.NewServer(&mockHandler{handlers: handlers})
+	return httptest.NewServer(chattest.MembersFromList(&mockHandler{handlers: handlers}))
 }
 
 // aliasDID is the DID the mock server gives a participant a fixture names by
