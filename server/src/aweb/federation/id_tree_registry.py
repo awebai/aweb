@@ -1,6 +1,5 @@
 """ID-tree reads scoped to the authority already admitted by Phase A."""
 
-import logging
 from contextlib import asynccontextmanager
 
 from awid.dns_verify import DomainAuthority
@@ -8,9 +7,7 @@ from awid.federation_errors import FederationAuthorityError
 from awid.registry import CachedRegistryClient
 
 from .authority_state import registry_authority_from_cohort
-from .transport import PinnedTransport, admitted_addresses
-
-logger = logging.getLogger(__name__)
+from .domain_registry import pinned_transport
 
 
 class _ScopedRegistry(CachedRegistryClient):
@@ -44,18 +41,7 @@ async def received_registry_client(activation, token, did_key, redis):
     if row is None:
         raise FederationAuthorityError("federation_authority_cas_conflict")
     authority = registry_authority_from_cohort(row)
-    # Reuse strict resolver address admission, including its isolated-test policy.
-    try:
-        approved_ips = await admitted_addresses(
-            authority.registry_origin,
-            host_resolver=activation.resolver.host_resolver,
-            origin_context=activation.resolver.origin_context,
-        )
-    except TimeoutError as exc:
-        logger.warning(
-            "Federation ID-tree registry host lookup timed out", exc_info=True
-        )
-        raise FederationAuthorityError("sender_registry_unavailable") from exc
+    transport = await pinned_transport(activation, authority)
     domain = token.canonical_address.split("/", 1)[0]
 
     async def verify_domain(requested):
@@ -83,9 +69,7 @@ async def received_registry_client(activation, token, did_key, redis):
     client = _ScopedRegistry(
         registry_url=authority.registry_origin,
         redis_client=redis,
-        transport=PinnedTransport(
-            authority.registry_origin, approved_ips, activation.resolver.ssl_context
-        ),
+        transport=transport,
         domain_verifier=verify_domain,
     )
     object.__setattr__(

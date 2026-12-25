@@ -764,9 +764,18 @@ through one function (`aweb.messaging.sender_reading`):
   | A permanent ID and no address | `verified` when the membership is active and is this ID's, and the registry gives the ID this key; `verification_stale` when the membership is unknown; otherwise `identity_mismatch` |
   | A permanent ID and an address | `verified` when the registry gives the address to this ID with this key, whatever its membership: an agent keeps its address when it leaves a team |
 
-  A registry that cannot be read gives `verification_stale`, never `verified`.
-  One that names another address holder, another key for a chat message, or no
-  such address gives `identity_mismatch`.
+  "The registry" is the one that answers for the domain: of the address, or, for
+  a sender without one, of the member's team. As for a
+  [recipient](#direct-address-send-protocol), it is the server's own registry when
+  that one serves the domain, and otherwise the one that the domain's DNS record
+  names, held there under the key of that record. What another registry has under
+  the same address is not asked and does not count.
+
+  When it cannot be said now which registry answers, or it cannot be read, the word
+  is `verification_stale`, never `verified` and never a mismatch. When it names
+  another address holder, or another key for a chat message, the word is
+  `identity_mismatch`; so it is when it has no such address and the domain's own
+  record names it.
 
   In two cases the word is not the clients', since this reader asks neither the
   ID's log nor a roster. Both are `verification_stale` here, with the text shown,
@@ -800,8 +809,8 @@ through one function (`aweb.messaging.sender_reading`):
 `title_verification_status` and `title_sender_notice` of the first, whose
 subject is the title.
 
-A page reads its senders' memberships once, and asks the registry once for each
-sender, through the server's cache; a cached answer that disagrees with the
+A page reads its senders' memberships once. It asks the DNS of each outside domain
+once, and a registry once for each sender, through the server's cache; a cached answer that disagrees with the
 message is asked again past the cache, once. The word is for display. Whether a
 conversation may continue is decided from the signed bytes alone, so a thread
 can be answered whatever its last writer reads as.

@@ -591,11 +591,13 @@ def test_outbound_client_factories_match_reviewed_inventory():
 
 
 def test_id_tree_registry_reads_use_the_same_pinned_transport():
+    import aweb.federation.domain_registry as domain_registry
     import aweb.federation.id_tree_registry as id_tree_registry
     import aweb.federation.transport as transport
 
-    assert id_tree_registry.PinnedTransport is transport.PinnedTransport
-    assert id_tree_registry.admitted_addresses is transport.admitted_addresses
+    assert id_tree_registry.pinned_transport is domain_registry.pinned_transport
+    assert domain_registry.PinnedTransport is transport.PinnedTransport
+    assert domain_registry.admitted_addresses is transport.admitted_addresses
 
 
 def test_federation_authority_carries_the_delivery_transport(monkeypatch):
@@ -906,7 +908,7 @@ def test_only_the_delivery_transport_receives_the_private_delivery_origins():
                 (path.relative_to(SOURCE).as_posix(), "private_origins" in keywords)
             )
     assert sorted(callers) == [
-        ("federation/id_tree_registry.py", False),
+        ("federation/domain_registry.py", False),
         ("federation/transport.py", True),
     ]
 
