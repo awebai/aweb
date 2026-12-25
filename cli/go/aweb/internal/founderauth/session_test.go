@@ -51,6 +51,7 @@ func TestServiceRefusalsSayWhatToDo(t *testing.T) {
 		"session_gone":              ended,
 		"no_bound_person":           ended,
 		"scope_missing":             "This sign-in does not allow this step. It allows only what was asked for when it was started, and signing in again keeps that, so this cannot be done with it from here yet.",
+		"scope_unknown":             "This version of aweb and the service do not match. Update aweb and sign in again. If aweb is up to date, the service is older than it.",
 		"wrong_key":                 otherKey,
 		"subject_mismatch":          otherKey,
 		"throttled":                 "There have been too many sign-in attempts for this address. Wait a minute, then run this:\n\n  aweb auth login alice@example.test",
