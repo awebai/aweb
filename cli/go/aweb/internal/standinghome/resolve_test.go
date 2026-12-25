@@ -100,6 +100,32 @@ func TestResolvePrecedence(t *testing.T) {
 	}
 }
 
+// In the directory of an agent that was started there, its ID is the default;
+// a home of the directory's own comes first. Naming that directory itself says
+// where the ID is, and nothing of the links that every such directory has.
+func TestResolveFindsTheAgentOfItsDirectory(t *testing.T) {
+	isolate(t)
+	unsetenv(t, EnvVar)
+	work := canonicalTempDir(t)
+	seat := makeStandingHome(t, filepath.Join(work, SeatDirName))
+	if err := os.WriteFile(filepath.Join(work, "AGENTS.md"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("AGENTS.md", filepath.Join(work, "CLAUDE.md")); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := Resolve(work, nil); err != nil || got.Root != seat || got.Source != SourceDefault || got.State != StateStanding {
+		t.Fatalf("in the agent's directory: %+v, %v", got, err)
+	}
+	if _, err := Resolve(work, &work); err == nil || !strings.Contains(err.Error(), "its "+SeatDirName) || strings.Contains(err.Error(), "symbolic link") {
+		t.Fatalf("naming the agent's directory: %v", err)
+	}
+	own := makeStandingHome(t, filepath.Join(work, DefaultDirName))
+	if got, err := Resolve(work, nil); err != nil || got.Root != own {
+		t.Fatalf("beside a home of its own: %+v, %v", got, err)
+	}
+}
+
 func TestResolveRefusesTheDefaultBesideAFrozenSelector(t *testing.T) {
 	for _, selector := range []string{awconfig.IdentityHomeEnv, ".aw"} {
 		t.Run(selector, func(t *testing.T) {

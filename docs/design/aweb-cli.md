@@ -105,7 +105,8 @@ rename of the command tree, and no legacy alias.
   edition's. At the cut the marker changes (section 1.7).
   (contract:21–48, 65–106, 529–540.)
 - Identity selection: an explicit absolute `--identity-home`, then
-  `AWEB_STANDING_IDENTITY_HOME`, then `./.aweb-standing`, all through one
+  `AWEB_STANDING_IDENTITY_HOME`, then `./.aweb-standing`, or without one the
+  `./.aweb-standing-seat` of an agent started in this directory, all through one
   resolver. Keep v1's precedence, its rule that an explicit home is absolute,
   and creation into an explicitly selected fresh recipient. Two cases are kept
   apart and each is tested. An inherited `AWEB_IDENTITY_HOME`, or a `./.aw`,
