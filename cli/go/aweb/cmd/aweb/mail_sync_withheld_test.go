@@ -1009,3 +1009,33 @@ func TestAMailHeldAgainKeepsItsTurnAndItsReason(t *testing.T) {
 		t.Fatalf("held again: %+v", held)
 	}
 }
+
+// failingReader cannot read one mail, whatever the turn.
+type failingReader struct {
+	*syncReaderFake
+	fails string
+}
+
+func (r failingReader) Message(ctx context.Context, messageID string) (*awid.InboxResponse, error) {
+	if messageID == r.fails {
+		return nil, errors.New("the service failed")
+	}
+	return r.syncReaderFake.Message(ctx, messageID)
+}
+
+// A mail that was left out has the next turn once: when its read fails, the turn
+// after is another's.
+func TestAMailWhoseReadFailsDoesNotKeepTheFirstTurn(t *testing.T) {
+	fake := &syncReaderFake{mails: []awid.InboxMessage{syncMailAt("m-fails", "c-1", 1, awid.Verified), syncMailAt("m-good", "c-2", 2, awid.Verified)}}
+	s, out, _ := testSync()
+	for i, id := range []string{"m-fails", "m-good"} {
+		s.held[id] = syncArrival{messageID: id, conversationID: "c-" + strconv.Itoa(i+1), createdAt: syncTestTime(i + 1), leftOut: id == "m-fails", sender: awid.ReceivedSender{StableID: "did:aw:" + id}}
+	}
+	reader := failingReader{fake, "m-fails"}
+	for range 2 {
+		_, _ = s.retryHeld(t.Context(), reader)
+	}
+	if s.isHeld("m-good") {
+		t.Fatalf("two turns, and the other mail is still held: %v", withheldShape(syncLinesOf(t, out)))
+	}
+}

@@ -598,6 +598,9 @@ func (s *mailSync) run(ctx context.Context, in io.Reader, since string, keepaliv
 		m.Close()
 		return s.failed()
 	}
+	// Before anything runs beside the loop: `aweb mail serve` has no command's
+	// scope, and all that this connection runs shares one.
+	ctx = awid.WithSenderFailures(ctx)
 	sends, answered := make(chan syncOp, 64), make(chan struct{})
 	go s.readLines(ctx, in, sends)
 	go func() {
@@ -630,7 +633,6 @@ func (s *mailSync) run(ctx context.Context, in io.Reader, since string, keepaliv
 	s.beginFirstCatchUp(ctx)
 	// The loop asks outside registries for a moment only. Whose does not answer in
 	// it, their mail is held, and asked about beside the loop (askHeld).
-	ctx = awid.WithSenderFailures(ctx) // `aweb mail serve` has no command's scope.
 	quick := awid.WithQuickSenders(ctx)
 	first := s.catchUp(quick, m)
 	m.Close()
@@ -1973,6 +1975,7 @@ func (s *mailSync) triesHeld(messageID string) bool {
 	held, still := s.held[messageID]
 	if still {
 		held.tried++
+		held.leftOut = false // It has its turn now; hold says it again when it is left out anew.
 		s.held[messageID] = held
 	}
 	return still
