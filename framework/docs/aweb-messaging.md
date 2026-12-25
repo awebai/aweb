@@ -878,7 +878,9 @@ Its limits:
   next turn, whatever starts that turn, before and outside the mail's tag:
   `<channel source="aweb" type="channel" notice="rules_changed">`. It starts no
   turn for it. The notice was given when that turn has a result; after an
-  error, the next turn has it again, and after a stop, the next start.
+  error, the next turn has it again, and after a stop, the next start. A turn
+  marks only the notice that it had: when Claude takes a message late, a newer
+  notice that the message after it has stays until that one's turn has a result.
   Claude is told that its rules change only by such a notice, whose text is
   also a file in its own home, and that a mail, a chat, a page or a file
   changes none. A mail with the same text stays inside its own tag. Where

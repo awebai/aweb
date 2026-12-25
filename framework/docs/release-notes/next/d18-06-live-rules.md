@@ -18,8 +18,8 @@
 - **`oats start --continue --no-turn`** loads the conversation and starts no
   turn, for an agent behind the stream bridge.
 - `rules` on the `oats status --json` rows of running agents, and a `rules:`
-  line in its text: current, told at its next turn, needs a restart, or not
-  renewed.
+  line in its text: current, told at its next turn, needs a restart, not
+  renewed, or not checked yet.
 
 ## Changed
 

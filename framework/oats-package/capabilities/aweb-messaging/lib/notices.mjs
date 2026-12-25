@@ -31,6 +31,10 @@ const write = (file, value) => {
   renameSync(`${file}.tmp`, file);
 };
 
+/** A notice and what was given before it: each text on its own, so that a turn's own can be told apart. */
+const partsOf = ({ parts, id, text }) => parts ?? [{ id, text }];
+const joined = (notice, parts) => ({ ...notice, parts, text: parts.map((part) => part.text).join("\n\n") });
+
 /** The notices of one home. */
 export class RuleNotices {
   constructor(home, say) {
@@ -38,8 +42,8 @@ export class RuleNotices {
     this.file = (name) => join(dir, `${name}.json`);
     this.say = say;
   }
-  /** The text of the notice for the turn that starts now (the bridge's rulesNotice), or "". One that an earlier turn had
-   *  and that ended in an error comes again, before the newer one. */
+  /** The notice for the turn that starts now, or null: its `text` is for the agent (the bridge's rulesNotice). One that an
+   *  earlier turn had, and that did not end well, comes again, before the newer one. */
   take() {
     try {
       const left = read(this.file("given"));
@@ -47,19 +51,26 @@ export class RuleNotices {
         renameSync(this.file("waiting"), this.file(left ? "next" : "given"));
         if (left) {
           const next = read(this.file("next"));
-          if (next) write(this.file("given"), { ...next, text: `${left.text}\n\n${next.text}` });
+          if (next) write(this.file("given"), joined(next, [...partsOf(left), ...partsOf(next)]));
           rmSync(this.file("next"), { force: true });
         }
       }
-      const { text } = read(this.file("given")) ?? {};
-      return typeof text === "string" ? text : "";
-    } catch (error) { this.say(`the notice of the changed rules could not be read: ${error.message}`); return ""; }
+      const notice = read(this.file("given"));
+      return typeof notice?.text === "string" ? notice : null;
+    } catch (error) { this.say(`the notice of the changed rules could not be read: ${error.message}`); return null; }
   }
-  /** The turn that had the notice ended: with a result, the agent was told. */
-  given(ok) {
+  /** The turn that had `notice` ended: with a result, the agent was told that one. A newer one, which a turn after it
+   *  has (Claude took this turn late), is not told by it: it stays, and only the texts of this turn go from it. */
+  given(notice, ok) {
+    const now = read(this.file("given"));
+    if (!now && read(this.file("known"))?.id === notice.id) return; // the turn before this one had the same notice
     if (!ok) return this.say("the notice of the changed rules ended in an error: the next turn has it again");
-    try { renameSync(this.file("given"), this.file("known")); }
-    catch (error) { this.say(`the notice of the changed rules could not be marked as given: ${error.message}`); }
+    try {
+      if (!now || now.id === notice.id) return renameSync(this.file("given"), this.file("known"));
+      const parts = partsOf(now);
+      write(this.file("known"), notice);
+      write(this.file("given"), joined(now, parts.slice(parts.findIndex((part) => part.id === notice.id) + 1)));
+    } catch (error) { this.say(`the notice of the changed rules could not be marked as given: ${error.message}`); }
   }
 }
 

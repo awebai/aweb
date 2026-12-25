@@ -25,6 +25,7 @@ import { join } from "node:path";
 import { LIVE_DIR } from "./live-swap.mjs";
 import { contentDigest, OATS_ALIAS_SYMLINK } from "./remote.mjs";
 import { renderChanges, ruleChanges, skillChanges } from "./rule-changes.mjs";
+import { tooLargeToRead } from "./tree-copy.mjs";
 import { writeFileAtomic } from "./write-file-atomic.mjs";
 
 export const NOTICES_DIR = join(LIVE_DIR, "notices");
@@ -42,12 +43,14 @@ const read = (home, name) => {
 };
 const write = (home, name, value) => writeFileAtomic(pathOf(home, name), `${JSON.stringify({ api: API, ...value }, null, 2)}\n`, { mode: 0o600 });
 
-/** The rules of a home now → `{ rules, skills }`: its AGENTS.md, and a digest of each skill. */
+/** The rules of a home now → `{ rules, skills }`: its AGENTS.md, and a digest of each skill. One that is too
+ *  large to read is none of the kernel's: the agent made it, and it has its name only. */
 export function homeRules(home) {
   const dir = join(home, ".agents", "skills");
   const skills = {};
   for (const entry of existsSync(dir) ? readdirSync(dir, { withFileTypes: true }) : []) {
-    if (entry.isDirectory()) skills[entry.name] = contentDigest(join(dir, entry.name), { allowSymlinks: OATS_ALIAS_SYMLINK });
+    const skill = join(dir, entry.name);
+    if (entry.isDirectory()) skills[entry.name] = tooLargeToRead(skill) ? "too large to read" : contentDigest(skill, { allowSymlinks: OATS_ALIAS_SYMLINK });
   }
   return { rules: readFileSync(join(home, "AGENTS.md"), "utf8"), skills };
 }

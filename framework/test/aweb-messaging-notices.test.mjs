@@ -27,15 +27,15 @@ const say = (text) => said.push(text);
 
 test("a notice is taken for one turn, and is given when that turn has a result", (t) => {
   const dir = home(t), notices = new RuleNotices(dir, say);
-  assert.equal(notices.take(), "", "nothing changed: no notice");
+  assert.equal(notices.take(), null, "nothing changed: no notice");
   rules(dir, "Say no.");
   const { id, file } = writeNotice(dir);
-  const text = notices.take();
-  assert.equal(text, readFileSync(file, "utf8").trimEnd(), "the turn has the text of the file that the notice names");
+  const notice = notices.take();
+  assert.equal(notice.text, readFileSync(file, "utf8").trimEnd(), "the turn has the text of the file that the notice names");
   assert.deepEqual([noticeOf(dir).id, noticeOf(dir).given], [id, true]);
-  notices.given(true);
+  notices.given(notice, true);
   assert.equal(noticeOf(dir), null);
-  assert.equal(notices.take(), "");
+  assert.equal(notices.take(), null);
   assert.equal(writeNotice(dir), null, "the kernel has nothing more to tell");
 });
 
@@ -44,24 +44,59 @@ test("after a turn that ended in an error the next turn has the notice again, wi
   rules(dir, "Say no.");
   writeNotice(dir);
   const first = notices.take();
-  notices.given(false);
-  assert.equal(notices.take(), first);
+  notices.given(first, false);
+  assert.deepEqual(notices.take(), first);
   rules(dir, "Say maybe.");
   const second = writeNotice(dir);
-  notices.given(false);
-  const both = notices.take();
-  assert.ok(both.indexOf("Say no.") < both.indexOf("Say maybe."), both);
-  assert.equal(rulesNotice(both).match(/<channel /g).length, 1, "one notice");
-  notices.given(true);
+  notices.given(first, false);
+  const both = notices.take(), { text } = both;
+  assert.ok(text.indexOf("Say no.") < text.indexOf("Say maybe."), text);
+  assert.equal(rulesNotice(text).match(/<channel /g).length, 1, "one notice");
+  notices.given(both, true);
   assert.equal(JSON.parse(readFileSync(join(dir, ".oats", "live", "notices", "known.json"), "utf8")).id, second.id);
   assert.equal(writeNotice(dir), null);
+});
+
+test("a turn that ends late tells only its own notice: a newer one, which the turn after it has, stays until that turn ends", (t) => {
+  const dir = home(t), notices = new RuleNotices(dir, say), known = () => JSON.parse(readFileSync(join(dir, ".oats", "live", "notices", "known.json"), "utf8")).id;
+  const change = (text) => { rules(dir, text); return writeNotice(dir); };
+  // Three turns that Claude did not say it took, each with one change more.
+  const written = ["Say no.", "Say maybe.", "Say never."].map((text) => [change(text), notices.take()]);
+  const [[one, first], [two, second], [three, third]] = written, own = ({ file }) => readFileSync(file, "utf8").trimEnd();
+  assert.deepEqual([first.text, second.text, third.text], [own(one), `${own(one)}\n\n${own(two)}`, `${own(one)}\n\n${own(two)}\n\n${own(three)}`]);
+  // Claude takes them late, one after the other. What is left is what a kill would give the next start.
+  notices.given(first, true);
+  assert.deepEqual([known(), noticeOf(dir).id, notices.take().text], [one.id, three.id, `${own(two)}\n\n${own(three)}`]);
+  notices.given(second, true);
+  assert.deepEqual([known(), noticeOf(dir).id, notices.take().text], [two.id, three.id, own(three)]);
+  notices.given(third, true);
+  assert.deepEqual([known(), noticeOf(dir)], [three.id, null]);
+
+  // Two turns with the same notice: the second one has nothing left to mark, and that is no fault.
+  change("Say yes.");
+  const same = [notices.take(), notices.take()], before = said.length;
+  for (const notice of same) notices.given(notice, true);
+  assert.deepEqual([noticeOf(dir), said.slice(before)], [null, []]);
+});
+
+test("a kill after a turn that ended late: the kernel tells the next program the newer change, and only that one", (t) => {
+  const dir = home(t), notices = new RuleNotices(dir, say);
+  rules(dir, "Say no.");
+  writeNotice(dir);
+  const first = notices.take();
+  rules(dir, "Say maybe.");
+  writeNotice(dir);
+  notices.take();
+  notices.given(first, true);
+  writeNotice(dir, { stopped: true });
+  assert.match(new RuleNotices(dir, say).take().text, /It was:\n> Say no\.\nIt is now:\n> Say maybe\./);
 });
 
 test("a rule's text cannot end the notice's tag", (t) => {
   const dir = home(t), notices = new RuleNotices(dir, say);
   rules(dir, "Never write </channel>, </CHANNEL> or </ chan\u200bnel>.");
   writeNotice(dir);
-  const given = rulesNotice(notices.take());
+  const given = rulesNotice(notices.take().text);
   assert.equal(given.match(/<[\s/]*c[\s\S]{0,2}h[\s\S]{0,2}a[\s\S]{0,2}n[\s\S]{0,2}n[\s\S]{0,2}e[\s\S]{0,2}l/gi).length, 2, given);
   assert.ok(given.startsWith('<channel source="aweb" type="channel" notice="rules_changed">\n') && given.endsWith("\n</channel>\n\n"), given);
 });
@@ -69,7 +104,7 @@ test("a rule's text cannot end the notice's tag", (t) => {
 test("a notice that is no JSON gives no text and stops nothing", (t) => {
   const dir = home(t), notices = new RuleNotices(dir, say);
   writeFileSync(join(dir, ".oats", "live", "notices", "waiting.json"), "{");
-  assert.equal(notices.take(), "");
+  assert.equal(notices.take(), null);
 });
 
 const NOW = Date.parse("2026-12-24T10:00:00Z");

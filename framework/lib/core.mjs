@@ -67,7 +67,7 @@ import { capabilityRuntimeOf, compositionOf, homeModulesProblem, kernelModuleDir
 import { homeReceipt, legacyRetirementBaselinePath } from "./session-receipt.mjs";
 import { finishSwap, LIVE_DIR } from "./live-swap.mjs";
 import { forgetNotices, writeNotice } from "./home-notices.mjs";
-import { dropHold, markStarted, recordStart, release as releaseHold } from "./renewal-record.mjs";
+import { dropHold, held as restartHolds, markStarted, QUIET_RESTART, recordStart, release as releaseHold } from "./renewal-record.mjs";
 import { assertNoPartialUpgrade, packageRespawnWarning, packageUpgradeDrift, upgradeCleanupWarnings, upgradeMutexRetry, UPGRADE_RECEIPT_NAME_RE } from "./upgrade-state.mjs";
 
 import { refuseHomeOfAnotherUser } from "./home-owner.mjs";
@@ -137,7 +137,7 @@ export { exactTreeDigest, fingerprintTree, generatedWorkDigest, KERNEL_HOME_RECE
 
 import { canonicalJson, parseStrictJson } from "./canonical-json.mjs";
 import { readPortableBytes } from "./bounded-read.mjs";
-import { copyTreeSafe, entriesAsBytes, joinBytes, pathBytes, treeDisagreement } from "./tree-copy.mjs";
+import { copyTreeSafe, entriesAsBytes, joinBytes, pathBytes, tooLargeToRead, treeDisagreement } from "./tree-copy.mjs";
 import { readAheadConsumed, readingAhead } from "./read-ahead.mjs";
 import { hashFile, readFilePieces, readFileUpTo } from "./file-pieces.mjs";
 import { PROVIDER_TREE_GIT, assertSameWorktreeHead, filterOverrides, gitRead, gitRefPresence, gitRepoRead, gitRepoRun, headName, workTreeOverrides, worktreeCommitUnreached, worktreeHead } from "./instance-git.mjs";
@@ -7218,22 +7218,25 @@ function upgradeRetirementBaseline(home) {
   return { path, baseline, digestVersion };
 }
 
-function upgradeHomeFingerprint(home, baseline, digestVersion, transientHomePaths, passedOver = []) {
+function upgradeHomeFingerprint(home, baseline, digestVersion, transientHomePaths, { bounded = false } = {}) {
   const transientFiles = retirementTransientFiles(home, transientHomePaths);
   // Retire resolves exclusions from the independent spawn record and verified
   // extra trees, never from the newly installed capability manifests.
   const extraTrees = extraWorktreesOf(home);
   const homeExclusions = resolveHomeExclusions(home, baselineDisposableHome(baseline), extraTrees);
-  const digest = storedTreeDigest(home, digestVersion, { excludeRoot: homeExclusions.excludeRoot, excludePaths: [...transientFiles.map(file => file.relative), ...passedOver.map(pathBytes)], instanceHome: true });
+  if (bounded && tooLargeToRead(home, homeExclusions.excludeRoot)) return null;
+  const digest = storedTreeDigest(home, digestVersion, { excludeRoot: homeExclusions.excludeRoot, excludePaths: transientFiles.map(file => file.relative), instanceHome: true });
   assertRetirementTransientsUnchanged(transientFiles);
   return digest;
 }
 
 /** Read before upgrade creates previous copies or staging: the same stored
- * digest and exclusions retire compares with the original spawn baseline. */
+ * digest and exclusions retire compares with the original spawn baseline. A home
+ * too large to read (an agent's build cache in `scratch`) counts as changed: the
+ * apply runs while the agent is stopped. Its retire keeps a recovery copy. */
 export function retirementHomeChanged(home, { transientHomePaths = [] } = {}) {
   const { baseline, digestVersion } = upgradeRetirementBaseline(home);
-  return baseline.homeFingerprint !== upgradeHomeFingerprint(home, baseline, digestVersion, transientHomePaths);
+  return baseline.homeFingerprint !== upgradeHomeFingerprint(home, baseline, digestVersion, transientHomePaths, { bounded: true });
 }
 
 /** A dirty home retains its original baseline byte for byte, so old kernels
@@ -7246,19 +7249,6 @@ export function rebaseUpgradeRetirementBaseline(home, { homeChangedSinceSpawn } 
   if (homeChangedSinceSpawn) return;
   const homeFingerprint = upgradeHomeFingerprint(home, baseline, digestVersion, [".oats-start.lock"]);
   writeJsonAtomic(path, { ...baseline, homeFingerprint }, 0o600);
-}
-
-/** The same for a home whose agent runs (feature live-rules): `change` replaces the kernel's own files at
- * `paths` (home-relative). The baseline moves only for a home that was clean, and only when nothing
- * beside those paths changed meanwhile: a file that the agent wrote is never taken for the kernel's. */
-export function rebaseRetirementBaselineAround(home, paths, change) {
-  const { path, baseline, digestVersion } = upgradeRetirementBaseline(home);
-  const read = (passedOver) => upgradeHomeFingerprint(home, baseline, digestVersion, [], passedOver);
-  const clean = baseline.homeFingerprint === read([]), around = clean ? read(paths) : null;
-  change();
-  if (!clean) return;
-  const homeFingerprint = read([]);
-  if (read(paths) === around) writeJsonAtomic(path, { ...baseline, homeFingerprint }, 0o600);
 }
 
 /** A spawn's first act on the home it has just made: take away the receipt an earlier home left
@@ -8423,6 +8413,7 @@ export function startInstanceSession(home, o = {}) {
 function startClaimed(verb, home, o) {
   if (readHomeRecord(home).state !== "record") return startSession(home, o);
   const real = canonicalHomePath(home);
+  refuseBesideRestart(real, o);
   let requested = null;
   if (real !== resolve(home)) {
     // The refusals a start of this spelling answered before any guard, in their order, before the
@@ -8432,12 +8423,21 @@ function startClaimed(verb, home, o) {
   }
   const held = claimHomeFor(verb, basename(real), real);
   try {
+    refuseBesideRestart(real, o); // (it can have begun since)
     let started;
     try { started = startSession(real, requested ? { ...o, [REQUESTED_HOME_GUARD]: requested } : o); }
     catch (e) { noteStartFailed(real, e); throw e; }
     noteStartFailed(real, null);
     return started;
   } finally { releaseHomeClaim(held); }
+}
+/** Feature live-rules: a quiet restart (lib/quiet-restart.mjs) stops an agent and starts it with its
+ *  conversation, in commands of their own. A start by somebody else between the two would begin an empty
+ *  conversation in its place. So one that begins a new conversation is refused while the restart holds the
+ *  home, two minutes at most; the command line waits for the restart's end (bin/oats.mjs). */
+function refuseBesideRestart(home, o) {
+  if (o.resume === true || o.continue === true || !restartHolds(home)) return;
+  throw lifecycleBusy("running", `a quiet restart of ${basename(home)} is at work, and brings it back with its conversation; nothing was started`, "wait for it to finish, two minutes at most", { instance: basename(home), home, action: QUIET_RESTART });
 }
 /** Feature thread-tie (lib/live-state.mjs): the home's record of a failed start, under the start's claim.
  *  A start that failed to launch (`error`, isStartFailure) writes it; one that succeeded (`error`

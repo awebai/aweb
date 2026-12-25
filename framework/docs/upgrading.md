@@ -312,6 +312,11 @@ nothing new does nothing.
   swap. A command that is killed in it leaves a home that the next command (a
   renewal, a look for the quiet restart, a start, an upgrade) finishes first; a
   step that fails puts every file back.
+- **The agent's own files are not read.** `scratch` can hold a build cache of
+  many gigabytes, and the agents after this one wait. So a renewal does not
+  compare the home with the one that its spawn made, and leaves the spawn
+  baseline as it is. A renewed home counts as changed since its spawn, and its
+  retire keeps a recovery copy.
 - **There is no undo.** To go back, take the change of the rules back and run
   it again. A renewal also ends the undo of the home's last upgrade.
 - **When a repository does not answer,** no home changes, each agent's row says
@@ -326,11 +331,30 @@ mends it with no help: `sources_unreachable` (a repository did not answer) or
 waits for it). The run has the `code` only when each of its failed rows has one,
 so it never hides a fault.
 
-The agents are renewed one after the other. A run that is ended before the last
+`oats status` says how far each running agent is, on its `rules:` line
+(`rules.state` with `--json`):
+
+- `current`;
+- `told at its next turn` (`waiting`);
+- `needs a restart` (`restart`), with the reasons;
+- `not renewed` (`behind`): the last renewal did not reach it, or only a new agent
+  gets a part;
+- `not checked yet` (`unchecked`): no renewal read its rules, and its program
+  gives no notices, so nobody knows whether they are old. The first `--live` run
+  ends that.
+
+The agents are renewed one after the other, each in 60 seconds at most. One that
+takes longer is `failed`, with `not done in 60 seconds` as its reason and no
+`code`; its home stays as it was, and the run goes on with the next. When not even
+the organisation's file came in that time, each row says `sources unreachable: …`.
+The limit ends a wait for git or the network.
+
+A run that is ended before the last
 one (a time limit) leaves the ones that it did whole, the others as they were,
 and the rest to the next run. A run that is killed also leaves its temporary
-folder (`oats-renew-<process>-…`): the first renewal after an hour removes it, when
-that process is gone.
+folder (`oats-renew-<process>-…`, or `oats-upgrade-plan-<process>-…` for an
+upgrade): the first renewal or upgrade after an hour removes it, when that process
+is gone.
 
 Only a Claude Code agent behind the stream bridge is told of new rules in its
 next turn. The others:
@@ -377,6 +401,9 @@ and Claude gets the bridge's rules for that only at a start.
 - **No turn is cut.** `oats instance rest <instance> --hold` holds the agent's
   next turn for at most two minutes. A turn that starts at that moment wins,
   and the restart waits for the next run.
+- **Somebody else's start waits.** Between the stop and the start of the restart
+  the agent is stopped, and a plain `aweb start` would begin an empty
+  conversation there. It waits for the restart's end, two minutes at most.
 - **The agent is told** at its next turn that its program was started again,
   when, and that its timers and background commands ended. A quiet agent gets
   no turn for it (`oats start --continue --no-turn`). One that can have had a

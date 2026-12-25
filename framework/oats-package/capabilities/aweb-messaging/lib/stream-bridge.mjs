@@ -1135,9 +1135,9 @@ export function runBridge({ argv, env, cwd, io, spawnChild = spawn, now = Date.n
       messages = 0;
       // What changed in the agent's rules goes first, in whatever turn comes next. (The extra turn on a
       // held reply only finishes the turn before it.)
-      const rules = current.short ? "" : notices.take();
-      if (rules) { current.rules = true; say("its rules changed: it is told at the top of this turn"); }
-      toClaude(`${rules && rulesNotice(rules)}${current.input}${current.card && `\n${cardNotice(current.card)}`}`, current.uuid);
+      const rules = current.short ? null : notices.take();
+      if (rules) { current.rules = rules; say("its rules changed: it is told at the top of this turn"); }
+      toClaude(`${rules ? rulesNotice(rules.text) : ""}${current.input}${current.card && `\n${cardNotice(current.card)}`}`, current.uuid);
       waitForEcho();
     };
     // Claude echoed the message: it took it, and the turn starts here. From here a later start of
@@ -1197,6 +1197,7 @@ export function runBridge({ argv, env, cwd, io, spawnChild = spawn, now = Date.n
         // So no more of a mail's turn is shown or sent (finishTurn), and the agent is asked for each reply. A
         // notice of the turn's own mail is for the same reader.
         say(`Claude took this in the middle of another turn: ${turn.label}`);
+        if (turn.rules) current.rules = turn.rules;
         if (current.target && turn.notice?.of !== current) current.mixed = true;
         if (turn.notice) { if (!turn.notice.late) enqueue(noticeOf(turn.notice)); }
         else if (!turn.target) isRead(turn);
@@ -1722,7 +1723,7 @@ export function runBridge({ argv, env, cwd, io, spawnChild = spawn, now = Date.n
       losses.clear();
       io.stdout.write("\n");
       if (result.is_error) say(`the turn ended in an error: ${oneLine(result.result ?? result.subtype ?? "unknown")}`);
-      if (turn.rules) notices.given(!result.is_error);
+      if (turn.rules) notices.given(turn.rules, !result.is_error);
       if (turn.notice) finishNotice(turn, result);
       // The gate reads the thread after the reply was sent, or kept: the reply never waits for it.
       let replied = Promise.resolve(), answered = false;

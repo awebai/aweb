@@ -12,15 +12,14 @@ import {
   writeFileSync,
   lstatSync,
   mkdirSync,
-  mkdtempSync,
   readFileSync,
   readdirSync,
   renameSync,
   rmSync,
 } from "node:fs";
-import { tmpdir } from "node:os";
 import { dirname, join, relative, resolve, sep } from "node:path";
 import { oatsError } from "./errors.mjs";
+import { runFolder } from "./run-folder.mjs";
 import { resolveInstance } from "./instance-lifecycle.mjs";
 import {
   claimHomeFor,
@@ -693,7 +692,7 @@ export async function prepare(ctx, root, name, opts, { own = false, planOnly = f
   const homeChangedSinceSpawn = live ? null : retirementHomeChanged(home, { transientHomePaths: own ? [".oats-start.lock"] : [] });
   const deployment = dirname(root);
   let lock = readLock(deployment);
-  const scratch = mkdtempSync(join(shared?.dir ?? tmpdir(), "oats-upgrade-plan-"));
+  const { dir: scratch, remove: clean } = runFolder("upgrade-plan", shared?.dir);
   try {
     const modules = [],
       existingModules = {},
@@ -1477,12 +1476,12 @@ export async function prepare(ctx, root, name, opts, { own = false, planOnly = f
       blocks,
       workBriefing,
       lock,
-      scratch,
+      clean,
       restored,
       departing,
     };
   } catch (e) {
-    rmSync(scratch, { recursive: true, force: true });
+    clean();
     throw e;
   }
 }
@@ -1491,7 +1490,7 @@ export async function planUpgrade(ctx, root, name, opts = {}) {
   try {
     return p.plan;
   } finally {
-    rmSync(p.scratch, { recursive: true, force: true });
+    p.clean();
   }
 }
 
@@ -2340,7 +2339,7 @@ export async function applyUpgrade(ctx, root, name, opts = {}) {
       // All replacement bytes now belong to the durable staging transaction.
       // Drop temporary planning copies before a killed resumable invocation can
       // strand them outside the receipt's staging tree.
-      rmSync(p.scratch, { recursive: true, force: true });
+      p.clean();
       // A durable partial fence precedes the hook. If the process dies before
       // recording its success, retry re-runs that idempotent hook, never restores.
       writeJson(path, receipt);
@@ -2555,7 +2554,7 @@ export async function applyUpgrade(ctx, root, name, opts = {}) {
     if (rolledBack) error.details = { ...(error.details ?? {}), rolledBack: true };
     throw error;
   } finally {
-    if (p) rmSync(p.scratch, { recursive: true, force: true });
+    if (p) p.clean();
     releaseUpgradeMutex(home, mutexIdentity);
     releaseHomeClaim(holding);
   }

@@ -4537,8 +4537,9 @@ its absence.
   runs has its newest rules, `{state, notice, restart, reason?, checked}`; absent
   on every other row. `state` is `current`, `waiting` (it is told at its next
   turn), `restart` (`restart: {since, reasons}` says which parts are old until its
-  program starts again) or `behind` (the last renewal did not reach it; `reason`
-  says why). `notice` says that a notice waits for its next turn, also beside a
+  program starts again), `behind` (the last renewal did not reach it; `reason`
+  says why) or `unchecked` (no renewal read its rules yet, and its program gives
+  no notices, so nobody knows whether they are old). `notice` says that a notice waits for its next turn, also beside a
   `restart`. `checked` is the time of the last renewal, `null` before the first.
 - <a id="row-board"></a>**`board`** (feature `instance-board`): the agent's
   board, `{facts: [{key, label, value, unit, link, at}], questions: [{id,
@@ -6340,6 +6341,17 @@ nothing, and the command already on the home is not disturbed.
 | a start whose liveness cannot be read holds the claim | `E_LIFECYCLE_BUSY` | `E_LIFECYCLE_BUSY` | `E_LIFECYCLE_BUSY` | not refused | `E_SESSION_START_BUSY` |
 | the claim file is no readable claim | `E_LIFECYCLE_BUSY` | `E_LIFECYCLE_BUSY` | `E_LIFECYCLE_BUSY` | `E_LIFECYCLE_BUSY` | `E_LIFECYCLE_BUSY` |
 | the holder of the claim is gone | not refused | not refused | not refused | not refused | not refused |
+
+A [quiet restart](upgrading.md#the-quiet-restart) (feature `live-rules`) is
+several commands, and between two of them nothing holds the claim. Its hold on
+the home (`.oats/live/hold.json`, two minutes at most) answers there: a start or a
+restart that would begin a new conversation is `E_LIFECYCLE_BUSY` with
+`details.action: "quiet-restart"`. `oats start`, `oats session start` and
+`oats session restart` do not give that answer at once: they say on stderr that
+they wait, and try again until the restart ends. Most often the agent runs then,
+and the answer is `E_SESSION_RUNNING`. A scheduled start is skipped, and tried
+again at its next due minute. A start with `--continue` or `--resume` is not
+refused.
 
 <a id="upgrade-lifecycle-pairs"></a>
 The `instance-upgrade` pairs use the same home's lifecycle claim:

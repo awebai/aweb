@@ -99,6 +99,8 @@ export function hold(home, now = Date.now()) {
   catch (error) { if (error.code === "EEXIST") return false; throw error; }
   return true;
 }
+/** `details.action` of a start that is refused because a quiet restart holds the home (core.mjs startClaimed). */
+export const QUIET_RESTART = "quiet-restart";
 /** Whether a restart holds the home now, and did not start its program yet. */
 export function held(home, now = Date.now()) {
   const value = read(home, "hold.json");
@@ -121,7 +123,8 @@ export function dropHold(home) { if (!held(home)) release(home); }
 
 /** The status row's `rules` of an agent that runs:
  *    state    "current", "waiting" (it is told at its next turn), "restart" (a part of it is old until
- *             its program starts again) or "behind" (the last renewal did not reach it)
+ *             its program starts again), "behind" (the last renewal did not reach it) or "unchecked" (no
+ *             renewal read its rules yet, and its program is one that cannot say that its own are old)
  *    notice   whether a notice waits for its next turn
  *    restart  `{ since, reasons }` or null
  *    reason   for "behind"
@@ -131,13 +134,14 @@ export function rulesRow(home) {
   const restart = restartNeeded(home);
   const behind = renewal?.failed?.reason ?? renewal?.respawn?.join("; ");
   return {
-    state: behind ? "behind" : restart ? "restart" : notice ? "waiting" : "current",
+    state: behind ? "behind" : restart ? "restart" : notice ? "waiting" : renewal || readRunner(home) ? "current" : "unchecked",
     notice, restart, ...(behind ? { reason: behind } : {}), checked: renewal?.at ?? null,
   };
 }
 /** The row in one line, for the text of `oats status`. */
 export function rulesLine({ state, notice, restart, reason }) {
   if (state === "behind") return `not renewed: ${reason}`;
+  if (state === "unchecked") return "not checked yet";
   if (state !== "restart") return notice ? "told at its next turn" : "current";
   const told = restart.reasons.includes(OLD_BRIDGE) ? "told after it" : "told at its next turn";
   return `needs a restart (${restart.reasons.join(", ")})${notice ? `; new rules ${told}` : ""}`;

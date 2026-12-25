@@ -3,14 +3,14 @@ import "../scripts/test-file-tmpdir.mjs";
  *  again in place, the notice of the net change waits, and what the running program holds stays. */
 import test from "node:test";
 import assert from "node:assert/strict";
-import fs, { chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import fs, { chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, truncateSync, writeFileSync } from "node:fs";
 import { syncBuiltinESMExports } from "node:module";
 import { spawnSync } from "node:child_process";
 import { join } from "node:path";
 import { v2Deployment } from "./helpers/v2-deployment.mjs";
 import { briefingCore } from "./helpers/briefing-core.mjs";
 import { recordLaunch } from "./helpers/recorded-tmux-server.mjs";
-import { contentDigest } from "../lib/remote.mjs";
+import { contentDigest, runGit } from "../lib/remote.mjs";
 import { findRetirementBaseline, rebaseUpgradeRetirementBaseline, retirementHomeChanged } from "../lib/core.mjs";
 import { applyUpgrade, planUpgrade, unreadSource } from "../lib/instance-upgrade.mjs";
 import { renewRunning, runCode, SOURCES_UNREACHABLE } from "../lib/live-renewal.mjs";
@@ -47,11 +47,11 @@ const stop = (home) => {
 };
 
 /** A deployment with one soul, one capability of text and a skill, and an agent `seat` that runs. */
-async function running(t, { capabilities = {}, soulCaps = {}, harness = "claude" } = {}) {
+async function running(t, { capabilities = {}, soulCaps = {}, souls = {}, harness = "claude" } = {}) {
   const core = briefingCore()["oats.core"];
   const fx = v2Deployment({
     t,
-    souls: { dev: { soul: { work: "directory", capabilities: { "local.rules": { from: "here" }, ...soulCaps } }, agents: "# Dev\nYou build.\n\n## Colours\nAnswer in red.\n" } },
+    souls: { dev: { soul: { work: "directory", capabilities: { "local.rules": { from: "here" }, ...soulCaps } }, agents: "# Dev\nYou build.\n\n## Colours\nAnswer in red.\n" }, ...souls },
     capabilities: {
       "oats.core": core,
       "local.rules": { manifest: { version: "1.0.0", inject: "inject.md", skills: ["skills"] }, files: { "inject.md": "## Mail\nBe short.", "skills/post/SKILL.md": "---\nname: post\ndescription: post\n---\nv1" } },
@@ -69,7 +69,9 @@ async function running(t, { capabilities = {}, soulCaps = {}, harness = "claude"
 test("renew: the rule text and the skills of a running agent are made again, and the notice waits for its next turn", async (t) => {
   const { fx, home, renew, rules } = await running(t);
   runner(home);
+  assert.deepEqual([rulesRow(home).state, rulesRow(home).checked], ["current", null], "a program that gives notices, before its first renewal");
   assert.equal(retirementHomeChanged(home), false);
+  const spawned = readFileSync(findRetirementBaseline(home), "utf8");
   const first = await renew();
   assert.deepEqual([first.status, first.agents], ["nothing", [{ agent: "seat", status: "current" }]]);
   assert.equal(waiting(home), null);
@@ -88,7 +90,8 @@ test("renew: the rule text and the skills of a running agent are made again, and
   assert.ok(text.includes(file), "the notice names its file");
   assert.equal(readFileSync(file, "utf8"), `${text}\n`);
   assert.deepEqual([rulesRow(home).state, rulesLine(rulesRow(home))], ["waiting", "told at its next turn"]);
-  assert.equal(retirementHomeChanged(home), false, "the kernel's own change is no work of the agent");
+  // Its retire keeps a recovery copy: to know that only the kernel's files changed, all of the home was read.
+  assert.deepEqual([retirementHomeChanged(home), readFileSync(findRetirementBaseline(home), "utf8") === spawned], [true, true], "a renewal leaves the spawn baseline as it is");
   assert.equal(json(join(home, "instance.json")).modules["local.rules"].previous, undefined);
   assert.deepEqual(readdirSync(join(home, LIVE_DIR)).filter((name) => name.startsWith("staging-") || name === "swap.json"), []);
 
@@ -147,8 +150,11 @@ test("renew: what the running program holds stays, and is named as what a restar
 test("renew: an old bridge gives no notices: the files are new, the notice waits, and a start ends the reason", async (t) => {
   const { fx, home, renew } = await running(t);
   fx.commit({ "capabilities/local.rules/inject.md": "## Mail\nBe loud." });
+  // No renewal looked, and the program cannot say it: nobody knows whether its rules are old.
+  assert.deepEqual([rulesRow(home), rulesLine(rulesRow(home))], [{ state: "unchecked", notice: false, restart: null, checked: null }, "not checked yet"]);
   const { agents: [row] } = await renew();
   assert.deepEqual([row.status, row.restart], ["renewed", [OLD_BRIDGE]]);
+  assert.equal(rulesRow(home).state, "restart");
   fx.commit({ "capabilities/local.rules/inject.md": "## Mail\nBe calm." });
   await renew();
   recordStart(home);
@@ -206,6 +212,76 @@ test("renew: an upgrade of the stopped agent leaves the notice of what it change
   assert.equal(readRenewal(home).restart, null);
   assert.match(waiting(home).text, /It was:\n> Held v1\nIt is now:\n> Held v2/);
   assert.equal(retirementHomeChanged(home), false);
+});
+
+test("renew: the agent's own files are never read, and an upgrade does not read a home of many files or of many bytes", async (t) => {
+  const { fx, home, renew, rules } = await running(t);
+  runner(home);
+  // A file that nobody can read: whoever opens it fails.
+  const locked = (path, bytes = 0) => { writeFileSync(path, "x"); if (bytes) truncateSync(path, bytes); chmodSync(path, 0); };
+  const scratch = join(home, "scratch"), own = join(home, ".agents", "skills", "own");
+  mkdirSync(scratch, { recursive: true });
+  mkdirSync(own);
+  locked(join(scratch, "0-locked"));
+  locked(join(own, "0-locked"), 300 * 1024 * 1024);
+  fx.commit({ "capabilities/local.rules/inject.md": "## Mail\nBe loud." });
+  assert.deepEqual((await renew()).agents.map(({ status, reason }) => [status, reason]), [["renewed", undefined]]);
+  assert.match(rules(), /Be loud\./);
+  assert.throws(() => retirementHomeChanged(home), { code: "EACCES" }, "a comparison reads it");
+
+  const upgraded = async (text, idempotencyKey) => {
+    fx.commit({ "capabilities/local.rules/inject.md": text });
+    const options = { remoteOptions: fx.remoteOptions, members: true };
+    const plan = await fx.inEnv(() => planUpgrade(fx.dep, fx.root, "seat", options));
+    await fx.inEnv(() => applyUpgrade(fx.dep, fx.root, "seat", { ...options, planRevision: plan.planRevision, idempotencyKey }));
+    return [plan.homeChangedSinceSpawn, rules().includes(text)];
+  };
+  rmSync(join(scratch, "0-locked"));
+  stop(home);
+  locked(join(scratch, "0-locked"));
+  for (let n = 0; n < 5_000; n++) writeFileSync(join(scratch, `f${n}`), "");
+  assert.deepEqual(await upgraded("## Mail\nBe calm.", "k1"), [true, true], "many files");
+  rmSync(scratch, { recursive: true });
+  mkdirSync(scratch);
+  locked(join(scratch, "0-locked"), 300 * 1024 * 1024);
+  assert.deepEqual(await upgraded("## Mail\nBe brief.", "k2"), [true, true], "one large file");
+});
+
+test("renew: an agent that takes too long is left out and named, and the ones after it get their rules", async (t) => {
+  const { fx, home, renew, rules } = await running(t, {
+    souls: { big: { soul: { work: "directory", capabilities: { "local.rules": { from: "here" }, "local.slow": { from: "here" } } }, agents: "# Big\nYou build.\n" } },
+    soulCaps: { "local.wait": { from: "here" } },
+    capabilities: Object.fromEntries(["slow", "wait"].map((name) => [`local.${name}`, { manifest: { version: "1.0.0", inject: "inject.md" }, files: { "inject.md": `## ${name}\nv1` } }])),
+  });
+  const { home: slow } = await fx.spawn("big", { name: "a-slow", noLaunch: true, harness: "claude" });
+  recordLaunch(slow, "a-slow", join(fx.base, "private-socket"));
+  const names = ["a-slow", "seat"];
+  const both = { exec: (bin, args) => (args.includes("list-windows") ? `${names.join("\n")}\n` : args.includes("-s") && args.includes("list-panes") ? names.map((name, n) => `${name}\t@${n}\t%${n}\t0\tfixture-agent\t999999\t\n`).join("") : io.exec(bin, args)) };
+  fx.commit({ "capabilities/local.rules/inject.md": "## Mail\nBe loud.", "capabilities/local.slow/inject.md": "## slow\nv2", "capabilities/local.wait/inject.md": "## wait\nv2" });
+  let answer;
+  const answered = new Promise((resolve) => { answer = resolve; });
+  // One read that only the first agent needs. Its answer comes when the time of that agent is over, while the
+  // run is at the next one: the work behind the row "failed" goes on then, and must change nothing.
+  const exec = async (args, options) => {
+    if (/:capabilities\/local\.slow$/.test(args.at(-1))) await answered;
+    if (/:capabilities\/local\.wait$/.test(args.at(-1))) { answer(); await new Promise((resolve) => setTimeout(resolve, 1_500)); }
+    return runGit(args, options);
+  };
+  const before = readFileSync(join(slow, "AGENTS.md"), "utf8");
+  const run = await renew({ name: null, io: both, agentMs: 5_000, remoteOptions: { ...fx.remoteOptions, exec } });
+  assert.deepEqual([run.status, run.code], ["failed", undefined], "no code: it is not known that the next run mends it");
+  assert.deepEqual(run.agents.map(({ agent, status, code, reason }) => [agent, status, code, reason]), [
+    ["a-slow", "failed", undefined, "not done in 5 seconds; the run went on without it"],
+    ["seat", "renewed", undefined, undefined],
+  ]);
+  assert.match(rules(), /Be loud\./);
+  assert.equal(readFileSync(join(slow, "AGENTS.md"), "utf8"), before, "the late answer changed the home of a failed row");
+  assert.match(rulesRow(slow).reason, /not done in 5 seconds/);
+  assert.deepEqual(readdirSync(join(slow, LIVE_DIR)).filter((name) => name.startsWith("staging-")), []);
+  // No answer to the first question of the run: it is asked once, not for each agent.
+  const none = await renew({ name: null, io: both, agentMs: 300, remoteOptions: { ...fx.remoteOptions, exec: () => new Promise(() => {}) } });
+  assert.deepEqual([none.code, none.agents.map((row) => row.reason)], [SOURCES_UNREACHABLE, Array(2).fill("sources unreachable: no answer in 0.3 seconds")]);
+  assert.deepEqual((await renew({ name: null, io: both })).agents.map((row) => row.status), ["renewed", "current"], "the next run catches up");
 });
 
 test("renew: when the repositories do not answer, every home stays as it is and the answer says so", async (t) => {
@@ -399,7 +475,6 @@ test("renew: a soul that says now that its thread stays, and nothing else: the r
   await renew();
   assert.equal(json(join(home, "instance.json")).threadStays, true);
   assert.equal(waiting(home), null);
-  assert.equal(retirementHomeChanged(home), false);
 });
 
 test("the bridge says that its rules are old: the agent needs a restart, with no renewal between, and it comes only when the agent is quiet or after a day", async (t) => {

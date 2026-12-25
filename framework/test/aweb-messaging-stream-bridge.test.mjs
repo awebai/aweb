@@ -3079,6 +3079,30 @@ test("a message that Claude did not say it took: its next turn has what changed 
   assert.equal(noticeOf(home), null, "told");
 });
 
+test("a mail that Claude takes late has its own notice only: a newer one stays until the turn that has it ends, also when the program is ended before", async (t) => {
+  const { dir, home, notice } = changedHome(t), known = () => JSON.parse(readFileSync(join(home, ".oats", "live", "notices", "known.json"), "utf8")).id;
+  const { id } = noticeOf(home);
+  let newer = null;
+  // The rules change again after the mail went to Claude, and before the bridge goes on without its echo.
+  const during = async () => {
+    await once(() => noticeOf(home)?.given);
+    writeFileSync(join(home, "AGENTS.md"), "# Rules\n\n## Answer\n\nSay maybe.\n");
+    recordRendered(home);
+    newer = writeNotice(home);
+  };
+  const r = await bridge(t, { dir, own: { ...OWN_FIRST, after: [{ unread: 2 }] }, echoWaitMs: 1000, awakenings: [mail()], turns: [[START, text(0, "Four.")], [START, { hold: true }]], during, stopAtRest: true });
+  assert.equal(r.given.length, 2, r.shown);
+  assert.match(r.shown, /Claude takes it late: mail from/);
+  assert.deepEqual(replies(r), [[MAIL, "Four.\n"]], r.shown);
+  const newerText = readFileSync(newer.file, "utf8").trimEnd();
+  assert.ok(r.given[0].startsWith(notice) && !r.given[0].includes(newerText), r.given[0]);
+  assert.ok(r.given[1].includes(newerText), r.given[1]);
+  assert.deepEqual([known(), noticeOf(home).id, noticeOf(home).given], [id, newer.id, true], "the mail's turn told its own");
+  const next = await bridge(t, { dir, prompt: "Go on.", turns: [[START]] });
+  assert.equal(next.given[0], `<channel source="aweb" type="channel" notice="rules_changed">\n${newerText}\n</channel>\n\nGo on.`);
+  assert.deepEqual([known(), noticeOf(home)], [newer.id, null]);
+});
+
 test("while a restart is near no turn starts: the mail waits in the home, and comes when no restart does", async (t) => {
   const { dir, home } = changedHome(t), near = /a restart is near: the next turn waits for it/;
   const held = await bridge(t, { dir, later: [mail()], turns: [[START]], during: async () => { await holds(home); laterNow(dir); }, stopWhen: near });
