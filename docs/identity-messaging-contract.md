@@ -201,6 +201,11 @@ For a send to a global address (`domain/name`):
    alias may retain its selected member. Receiving services retain known native
    row references for storage and delivery events, without identity/team authority.
    Continuations preserve known references; access still compares participant DIDs.
+   The identity that the registry gives the address to receives a first message
+   to it, wherever that identity lives. A member of a team of that domain who has
+   only the name receives it when nobody holds the address, from its own team;
+   when the registry does not answer, the send is refused with `503` and reason
+   `recipient_registry_unavailable`, and nothing is sent.
    Native admission's actor/team authority uses a separate current-membership
    projection for the target identity in the authenticated endpoint team.
 5. Federation delivery uses the resolved delivery origin and the target identity

@@ -159,13 +159,7 @@ async def route_pair(test_db_factory, monkeypatch):
                 )
             )
             manager = server.db.get_manager("aweb")
-            await manager.execute(
-                "INSERT INTO {{tables.teams}} (team_id, namespace, team_name, team_did_key) "
-                "VALUES ($1,$2,'members',$3)",
-                team_id,
-                domain,
-                team_did,
-            )
+            await _connected_team(manager, team_id, team_did)
             server_calls = _observe(server.app)
             await stack.enter_async_context(_listener(server.app, server_sock))
             client = await stack.enter_async_context(
@@ -190,6 +184,18 @@ async def route_pair(test_db_factory, monkeypatch):
             node.global_actor = await _actor(node, "global", global_identity=True)
             nodes.append(node)
         yield SimpleNamespace(source=nodes[0], target=nodes[1], dns=dns_server)
+
+
+async def _connected_team(manager, team_id, team_did):
+    name, domain = team_id.split(":")
+    await manager.execute(
+        "INSERT INTO {{tables.teams}} (team_id, namespace, team_name, team_did_key) "
+        "VALUES ($1,$2,$3,$4)",
+        team_id,
+        domain,
+        name,
+        team_did,
+    )
 
 
 async def _actor(node, alias, *, global_identity, addressed=True, scope=""):
@@ -253,7 +259,7 @@ async def _actor(node, alias, *, global_identity, addressed=True, scope=""):
     encoded = _encode_certificate(certificate)
     await node.registry_client.register_team_certificate(
         node.domain,
-        "members",
+        node.team_id.split(":")[0],
         team_controller_signing_key=node.team_sk,
         certificate_id=certificate["certificate_id"],
         member_did_key=did,
