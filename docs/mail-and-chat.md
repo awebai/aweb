@@ -1771,7 +1771,7 @@ signed-in browser or app, so one reader works whether the program runs
     act.
   - *It holds the person's key, and a program on their computer reads.* Every
     reading line and `sync`. A `send` is answered `not_sent` with reason
-    `send_needs_browser`
+    `needs_browser`
     ([a held person's own computer](#a-held-persons-own-computer)).
   - *It holds a grant from a person with their own key.* Every reading line
     and `sync`. A `send` is answered with an `error` line that has the
@@ -1869,7 +1869,8 @@ allow it, and cannot act for them.
 | Read the inbox, a mail, a thread and the thread list; follow `aweb mail sync` and the events stream | Yes, in the teams that the person allowed. The lines are the same as above. |
 | Mark a mail read | No: the mark would show on the person's other devices, and nobody would know that the person had seen the mail. |
 | Send, reply, answer, resolve, reopen | No. The person does it in their browser, signed in to the service. |
-| Change contacts or who may write to the person, invite, accept, revoke | No, for the same reason. |
+| Change contacts or who may write to the person, invite a person, accept, revoke | No, for the same reason. |
+| Add an agent of the person's own to a team | Only as the [trust model](trust-model.md#a-person-whose-key-a-service-holds) says. It is no part of reading. |
 | Connect the person to a team's server | Not needed: the service connects them when they accept or found. The command says whether it has. |
 
 - **The person allows it in their browser.** The computer asks, and prints the
@@ -1889,7 +1890,7 @@ allow it, and cannot act for them.
   in their browser is another one: neither ends the other.
 - **In the stream,** an operation that sends a mail is answered with an
   `error` line with the operation's `id`, `code` `not_sent` and `reason`
-  `send_needs_browser`: nothing was signed and nothing was sent. A `read` is
+  `needs_browser`: nothing was signed and nothing was sent. A `read` is
   answered the same way. An app shows the person the way to their browser and
   no field to write in. The address it opens is the service's own origin,
   where the person signed in, and never one that a mail's text gives.

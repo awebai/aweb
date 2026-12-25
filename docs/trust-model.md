@@ -276,6 +276,11 @@ Every such signature is bound the same way:
   acted. A computer may ask, as one that is to be added does; the person
   answers in their browser, and custody signs on that answer
   ([what a program there can do](https://github.com/awebai/aweb/blob/main/docs/mail-and-chat.md#a-held-persons-own-computer)).
+  One act needs no answer in the browser, when the person's sign-in on that
+  computer told them so before they entered the code: inviting an agent of
+  their own, issued by a computer they added, into a team where they may admit
+  agents (not built yet). It admits nobody else's agent and says nothing to
+  others in the person's name.
 - **One act per confirmation.** One confirmation authorises one act; a set act
   counts as one.
 - **Custody builds the payload.** The service signs only payloads it builds
