@@ -27,7 +27,11 @@ from awid.dns_auth import (
 )
 from awid.dns_auth import validate_did_key as _validate_did_key
 from awid.dns_verify import DomainVerifier
-from awid.pagination import encode_cursor, validate_pagination_params
+from awid.pagination import (
+    decode_cursor,
+    encode_cursor,
+    validate_pagination_params,
+)
 from awid.ratelimit import (
     SignerCharge,
     count_signer,
@@ -659,9 +663,9 @@ class CertificateRevokeResponse(BaseModel):
 
 
 # Released clients without pagination read one page as the complete set.
-# Keep their no-limit page at least this large; clients with cursor support
+# Keep a page without a limit at least this large; clients with cursor support
 # must follow has_more until the entire set is read.
-_UNPAGINATED_REVOCATION_PAGE_ROWS = 1000
+_REVOCATION_PAGE_ROWS = 1000
 
 
 class RevocationEntry(BaseModel):
@@ -676,6 +680,11 @@ class RevocationListResponse(BaseModel):
     # that truncates its response at a row limit.
     has_more: bool = False
     next_cursor: str | None = None
+    # Where the list stood before this page was read: a reader sends it as
+    # ``after`` next time. Null for a list that never had a revocation.
+    position: str | None = None
+    # The ``after`` this answer goes on from. Null: it is of the whole list.
+    after: str | None = None
 
 
 class TeamRotateResponse(BaseModel):
@@ -2040,6 +2049,7 @@ async def list_revocations(
     since: str | None = Query(default=None),
     limit: int | None = Query(default=None, ge=1),
     cursor: str | None = Query(default=None),
+    after: str | None = Query(default=None),
     db_infra=Depends(get_db),
 ) -> RevocationListResponse:
     db = db_infra.get_manager("aweb")
@@ -2066,16 +2076,23 @@ async def list_revocations(
     )
 
     try:
-        validated_limit, decoded_cursor = validate_pagination_params(limit, cursor)
+        decoded_cursor, decoded_after = decode_cursor(cursor), decode_cursor(after)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
-    if limit is None:
-        # Released clients without pagination send no limit and read the first
-        # page as complete; their historical page was 1000 rows. Keep that as
-        # this endpoint's no-limit page size so a mixed deployment never gets
-        # a SHORTER complete-looking page than it did before pagination
-        # existed. Explicit limits use the shared clamp.
-        validated_limit = _UNPAGINATED_REVOCATION_PAGE_ROWS
+    validated_limit = min(limit or _REVOCATION_PAGE_ROWS, _REVOCATION_PAGE_ROWS)
+
+    # The position before the page: whatever commits between the two reads is
+    # above it, and is read next time.
+    listed = await db.fetch_one(
+        "SELECT list_id, position FROM {{tables.team_revocation_lists}}"
+        " WHERE domain = $1 AND team_name = $2",
+        domain,
+        name,
+    )
+    from_position = _position_in(listed, decoded_after)
+    position = None
+    if listed is not None:
+        position = encode_cursor(_list_position(listed, listed["position"]))
 
     # A revocation is one-way: the list covers every team ever created under
     # this domain and name, so deleting a team or its namespace and creating
@@ -2092,6 +2109,10 @@ async def list_revocations(
     ]
     params: list[object] = [domain, name]
 
+    if from_position is not None:
+        params.append(from_position)
+        where_clauses.append(f"revocation_position > ${len(params)}::bigint")
+
     if since is not None:
         try:
             since_ts = datetime.fromisoformat(since.replace("Z", "+00:00"))
@@ -2105,7 +2126,16 @@ async def list_revocations(
     # Pagination orders by (revoked_at, id): a mass revocation (team rotation)
     # stamps many rows with one revoked_at, so a timestamp-only cursor would
     # drop rows at page boundaries — the exact rows a verifier most needs.
-    if decoded_cursor is not None:
+    if decoded_cursor is not None and from_position is not None:
+        last_position = _position_in(listed, decoded_cursor)
+        last_id = decoded_cursor.get("id")
+        if last_position is None or not isinstance(last_id, str):
+            raise HTTPException(status_code=400, detail="Invalid cursor")
+        params.extend([last_position, last_id])
+        where_clauses.append(
+            f"(revocation_position, id) > (${len(params) - 1}::bigint, ${len(params)}::uuid)"
+        )
+    elif decoded_cursor is not None:
         cursor_revoked_at = decoded_cursor.get("revoked_at")
         cursor_id = decoded_cursor.get("id")
         if not isinstance(cursor_revoked_at, str) or not isinstance(cursor_id, str):
@@ -2120,10 +2150,11 @@ async def list_revocations(
         )
 
     params.append(validated_limit + 1)
+    order = "revoked_at" if from_position is None else "revocation_position"
     query = (
-        "SELECT id, certificate_id, revoked_at"
+        "SELECT id, certificate_id, revoked_at, revocation_position"
         " FROM {{tables.team_certificates}}"
-        " WHERE " + " AND ".join(where_clauses) + " ORDER BY revoked_at, id"
+        " WHERE " + " AND ".join(where_clauses) + f" ORDER BY {order}, id"
         f" LIMIT ${len(params)}"
     )
     rows = await db.fetch_all(query, *params)
@@ -2132,12 +2163,18 @@ async def list_revocations(
     next_cursor = None
     if has_more and page_rows:
         last = page_rows[-1]
-        next_cursor = encode_cursor(
-            {
-                "revoked_at": last["revoked_at"].isoformat(),
-                "id": str(last["id"]),
-            }
-        )
+        if from_position is not None:
+            next_cursor = encode_cursor(
+                _list_position(listed, last["revocation_position"])
+                | {"id": str(last["id"])}
+            )
+        else:
+            next_cursor = encode_cursor(
+                {
+                    "revoked_at": last["revoked_at"].isoformat(),
+                    "id": str(last["id"]),
+                }
+            )
 
     return RevocationListResponse(
         revocations=[
@@ -2149,12 +2186,33 @@ async def list_revocations(
         ],
         has_more=has_more,
         next_cursor=next_cursor,
+        position=position,
+        after=after if from_position is not None else None,
     )
 
 
 # ---------------------------------------------------------------------------
 # Helpers
 # ---------------------------------------------------------------------------
+
+
+def _list_position(listed, position: int) -> dict[str, Any]:
+    """A position in one list; it reaches the reader encoded, and opaque."""
+    return {"list": str(listed["list_id"]), "position": position}
+
+
+def _position_in(listed, given: dict | None) -> int | None:
+    """The position ``given`` names in this list, or None.
+
+    None for a position in another list, or one this list has not reached: the
+    registry was rebuilt or restored, and the reader gets the whole list.
+    """
+    if listed is None or given is None or given.get("list") != str(listed["list_id"]):
+        return None
+    position = given.get("position")
+    if type(position) is not int or not 0 <= position <= listed["position"]:
+        return None
+    return position
 
 
 def _team_response(row) -> TeamResponse:
