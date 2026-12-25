@@ -7,6 +7,7 @@ import os
 import logging
 from dataclasses import dataclass
 from functools import cached_property
+from typing import Any
 from uuid import uuid4
 
 from awid.external_authority import (
@@ -42,6 +43,14 @@ from .transport import (
 
 
 logger = logging.getLogger(__name__)
+
+FAILURE_SECONDS = 5
+
+
+def _evidence_seconds(evidence: dict[str, Any]) -> int:
+    """How long what was read of an address is shared. That it has no delivery
+    origin is kept as a failure is: who then sets one can soon be written to."""
+    return 60 if evidence.get("delivery_origin") else FAILURE_SECONDS
 
 
 @dataclass(frozen=True)
@@ -127,7 +136,7 @@ class FederationAuthorityActivation:
                     lease,
                     status=AuthorityResultState.FAILED,
                     evidence=evidence,
-                    ttl_seconds=5,
+                    ttl_seconds=FAILURE_SECONDS,
                 )
                 await self.work.release_lease(lease)
             except Exception as exc:
@@ -397,14 +406,14 @@ class FederationAuthorityActivation:
                 resolved = await self._contact_from_result(
                     canonical, result, lookup=lookup
                 )
-                if resolved is None:
+                if result is None or resolved is None:
                     raise FederationAuthorityError(lookup.busy.reason)
                 # The lookups that wait for this discovery wait for the same.
                 await self.work.publish_result(
                     discovery,
                     status=AuthorityResultState.VERIFIED,
                     evidence=result.evidence,
-                    ttl_seconds=60,
+                    ttl_seconds=_evidence_seconds(result.evidence),
                 )
                 result_published = True
                 return resolved
@@ -433,13 +442,13 @@ class FederationAuthorityActivation:
                 evidence_lease,
                 status=AuthorityResultState.VERIFIED,
                 evidence=published_evidence,
-                ttl_seconds=60,
+                ttl_seconds=_evidence_seconds(published_evidence),
             )
             await self.work.publish_result(
                 discovery,
                 status=AuthorityResultState.VERIFIED,
                 evidence=published_evidence,
-                ttl_seconds=60,
+                ttl_seconds=_evidence_seconds(published_evidence),
             )
             result_published = True
             resolved = await self._contact_from_result(

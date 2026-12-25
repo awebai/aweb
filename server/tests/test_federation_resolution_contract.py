@@ -352,6 +352,34 @@ async def test_a_refused_route_leaves_a_result_that_a_recipient_takes_at_once(
 
 
 @pytest.mark.asyncio
+async def test_a_route_that_is_set_after_a_refusal_is_found_as_soon_as_a_failure_is_forgotten(
+    privacy_app, monkeypatch
+):
+    """That an address has no route is kept no longer than a failure: who sets
+    the route, as the refusal says, can send."""
+    env = privacy_app
+    async with _authority(env, monkeypatch, routed=False) as authority:
+        with pytest.raises(FederationAuthorityError) as refused:
+            await _look_up_unrouted_bob(env, authority, "recipient", "203.0.113.8")
+        assert refused.value.reason == "recipient_route_missing"
+        origin = str(env.client.base_url).rstrip("/")
+        controller = await env.registry.ensure_namespace(domain="foreign.test")
+        await env.app.state.awid_registry_client.update_namespace_delivery_origin(
+            "foreign.test", controller, origin
+        )
+        kept = await env.db.fetch_value(
+            "SELECT EXTRACT(EPOCH FROM max(expires_at) - clock_timestamp()) "
+            "FROM {{tables.federation_authority_results}}"
+        )
+        assert kept <= 5
+        await env.db.fetch_value("SELECT pg_sleep($1)", max(0, float(kept)))
+        found = await authority.resolve_contact(
+            "foreign.test/bob", source_ip="203.0.113.8"
+        )
+        assert found.delivery_origin == origin
+
+
+@pytest.mark.asyncio
 async def test_a_sender_that_waited_for_the_evidence_publishes_no_refused_route(
     privacy_app, monkeypatch
 ):
