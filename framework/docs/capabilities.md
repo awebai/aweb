@@ -739,7 +739,12 @@ Hooks receive:
 - the team and workspace variables of
   [Teams in the provider environment](#teams-in-the-provider-environment),
   plus `OATS_WORKSPACE_NAME`, `OATS_WORKSPACE_KEY` and `OATS_TEAM_SCOPE`
-  (the deployment directory). `OATS_TEAM_NAME` is always empty.
+  (the deployment directory). `OATS_TEAM_NAME` is always empty;
+- `OATS_SOUL_REPOSITORY`: in an organization's directory, the address of the
+  repository in which a capability keeps this soul's files: the soul's own,
+  or for a soul from a package the first that `aweb-org.yaml` lists. Empty
+  everywhere else, and when there is none. An instance keeps the one it was
+  spawned with.
 
 A spawn hook also gets `OATS_TASK`, `OATS_REPO`, `OATS_BRANCH`, `OATS_WORK`,
 `OATS_HARNESS`, `OATS_KIND` and, for a spawn a trigger started,

@@ -30,7 +30,7 @@ test("teams known: the default team, the MAPPED rows as OATS_TEAMS, the source; 
     OATS_DEFAULT_TEAM: "cloud", OATS_DEFAULT_TEAM_ID: "aweb:acme.cloud", OATS_DEFAULT_TEAM_FROM: "deployment",
     OATS_TEAMS: JSON.stringify(TEAMS.slice(0, 2)), OATS_TEAMS_SOURCE: "live",
     OATS_TEAM_LABEL: undefined, OATS_TEAM_LABELS: undefined, OATS_TEAM_ID: undefined,
-    OATS_WORKSPACE_NAME: "acme", OATS_WORKSPACE_KEY: "github.com/acme/agents",
+    OATS_WORKSPACE_NAME: "acme", OATS_WORKSPACE_KEY: "github.com/acme/agents", OATS_SOUL_REPOSITORY: "",
   });
 });
 
@@ -64,7 +64,7 @@ test("the messaging payload's `team` never becomes a team fact (0.30); identity 
 
 test("a resolved view with no workspace answers empty identity strings and no team names", () => {
   const empty = {
-    OATS_TEAM_NAME: "", OATS_TEAM_SCOPE: "", OATS_WORKSPACE_NAME: "", OATS_WORKSPACE_KEY: "",
+    OATS_TEAM_NAME: "", OATS_TEAM_SCOPE: "", OATS_WORKSPACE_NAME: "", OATS_WORKSPACE_KEY: "", OATS_SOUL_REPOSITORY: "",
     OATS_DEFAULT_TEAM: undefined, OATS_DEFAULT_TEAM_ID: undefined, OATS_DEFAULT_TEAM_FROM: undefined, OATS_TEAMS: undefined, OATS_TEAMS_SOURCE: undefined,
     OATS_TEAM_LABEL: undefined, OATS_TEAM_LABELS: undefined, OATS_TEAM_ID: undefined,
   };
