@@ -66,6 +66,7 @@ import { BY_TEAM_REMOVED, chosenTeam, reportRows, soulTeams, teamKeyOf, teamMode
 import { bindRemote, packageProviding, readPackageManifests, validateLock } from "./packages.mjs";
 import { APPROVED_HOOKS, settingValueProblems } from "./capability-contract.mjs";
 import { memberRowByKey } from "./workspace.mjs";
+import { DEFAULT_WITHOUT_REPOSITORY, repositoryOfSoul } from "./organisation.mjs";
 import { currentRepoKey, sameRepo } from "./repo-moves.mjs";
 import { clientCommand } from "./framework-pair.mjs";
 
@@ -614,6 +615,14 @@ export async function resolveCapabilityChoice(discovery, soulEntry, { name, from
   const { id, entry, ref } = found;
   return { kind: "package", package: id, version: entry.version, commit: entry.commit, integrity: entry.integrity, repoKey: remote.parseRepoRef(ref).key };
 }
+/** The manifest of the organisation's default capability `name`, at the commit that its package is locked at; it
+ *  throws as startup does (lookupChoice). Only for an organisation that lists no repository of its own: there
+ *  every default comes from a package. */
+export async function packageDefaultManifest(discovery, name, { lock = null, catalog = null, remote: injected, remoteOptions } = {}) {
+  const soul = { name: "the organisation", repoKey: discovery.key, commit: null, path: null };
+  const found = await lookupChoice(discovery, {}, soul, { name, from: "package", via: "defaults.capabilities" }, { lock, catalog, remote: remoteOf({ remote: injected, remoteOptions }) });
+  return found.cap.manifest;
+}
 /** startup's lookup of one choice → the member's discovery row and capability, or the package's lock entry, ref
  *  and capability; the module's ref and repo key are taken by the caller (resolveSoul does so only for a module
  *  it keeps, after a slot `none` has dropped a default). */
@@ -726,14 +735,19 @@ export async function resolveSoul(discovery, soulEntry, { local = null, lock = n
   const viaOf = new Map(declared.map((d) => [d.name, d.via]));
   const filled = (layer) => modules.some((m) => m.layer === layer);
   const lacksLayer = (m) => requiredLayersOf(m.manifest).find((l) => !filled(l));
+  // In an organisation, a default that keeps its files in the soul's repository (manifest `requiresRepository`)
+  // is left out the same way for a soul that has none. One that the soul names itself stays, and says so itself.
+  const homeless = Boolean(workspace?.organisation) && !repositoryOfSoul(workspace, soulEntry);
+  const lacksRepository = (m) => homeless && m.manifest.requiresRepository === true;
   for (;;) {
-    const omitted = modules.map((m) => ({ m, layer: lacksLayer(m) })).filter((x) => x.layer && viaOf.get(x.m.name) !== "soul");
+    const omitted = modules.map((m) => ({ m, layer: lacksLayer(m) })).filter((x) => (x.layer || lacksRepository(x.m)) && viaOf.get(x.m.name) !== "soul");
     if (!omitted.length) break;
     for (const { m, layer } of omitted) {
       modules.splice(modules.indexOf(m), 1);
       for (let i = skills.length - 1; i >= 0; i--) if (skills[i].module === m.name) skills.splice(i, 1);
       for (let i = injects.length - 1; i >= 0; i--) if (injects[i].module === m.name) injects.splice(i, 1);
-      warnings.push({ code: "threads-default-omitted", capability: m.name, layer, message: `${soul.name} has no ${layer} capability, so the workspace default ${m.name} is left out` });
+      if (!layer) warnings.push({ code: DEFAULT_WITHOUT_REPOSITORY, capability: m.name, message: `${soul.name} starts without ${m.name}: ${workspace.organisation} has no repository to keep it in. List one under repositories: in aweb-org.yaml.` });
+      else warnings.push({ code: "threads-default-omitted", capability: m.name, layer, message: `${soul.name} has no ${layer} capability, so the workspace default ${m.name} is left out` });
     }
   }
   // What the soul names and lacks a layer for: composing refuses it first, with the layer to fill, so its
