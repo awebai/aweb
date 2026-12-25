@@ -3028,6 +3028,9 @@ class Journey:
 
     def s(self) -> None:
         self.prepare_spawner()
+        # Her account has this HOME before she founds: only then does the founding make the store of the wake service,
+        # whose key holder keeps main's key.
+        self.founder_account()
         first = self.founded_and_joined()
         founder, here = first["founder_id"], self.fs / "cwd"
         # S1: a HOME where nobody has signed in, the founder's own before her machine is added, and the admin team.
@@ -3035,13 +3038,12 @@ class Journey:
         self.spawn_refused("s1-spawn-stranger", "E_TEAM_MEMBERSHIP", home="/w/stranger")
         self.spawn_refused("s1-spawn-no-machine", "E_MACHINE_NOT_ADDED")
         self.spawn_refused("s1-spawn-admin", "E_TEAM_ADMIN", team="admin")
-        # S2: she adds this computer, signing with no unlock. Her HOME here is not the account's own, so aweb adds
-        # it without its background service, and says so (aweb wake_service.go codeWakeServiceHome).
-        self.add_own_machine(founder, unmanaged="wake_service_home")
+        # S2: she adds this computer, signing with no unlock. No service manager runs here, so aweb adds it without
+        # its background service, and says so (aweb internal/wakeservice CodeUnsupported).
+        self.add_own_machine(founder, unmanaged="wake_service_unsupported")
         # S3: her first agent starts as org create says, and is a member of main that answers to her. Main's key
-        # holder, in her wake service, lets it in, so that runs while an agent starts, under an account that has
-        # this HOME; no broker runs beside the readings after it.
-        self.founder_account()
+        # holder, in her wake service, lets it in, so that runs while an agent starts; no broker runs beside the
+        # readings after it.
         with self.founder_wake("s3"):
             one = self.start_agent("s3", first, here, "claude")
         self.roster(first, agents=[one])
