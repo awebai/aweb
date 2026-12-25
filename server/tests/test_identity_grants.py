@@ -13,7 +13,8 @@ from uuid import uuid4
 from request_signing import signed_request_headers, team_auth
 import pytest
 import pytest_asyncio
-from fastapi import Depends, FastAPI, HTTPException, Request
+from fastapi import Depends, FastAPI, HTTPException, Request, Security
+from fastapi.security import SecurityScopes
 from fastapi.routing import APIRoute
 from httpx import ASGITransport, AsyncClient
 from nacl.signing import SigningKey
@@ -37,7 +38,6 @@ from aweb.grant_streams import (
 )
 from aweb.identity_auth_deps import MessagingAuth, get_messaging_auth
 from aweb.identity_grant_auth import (
-    required_grant_scope,
     verify_identity_grant_team_identity,
 )
 from aweb.coordination.routes.workspaces import router as workspaces_router
@@ -149,15 +149,21 @@ def _build_app(aweb_db) -> FastAPI:
     app.include_router(identity_grants_router)
 
     @app.get("/v1/messages")
-    async def _inbox(auth: MessagingAuth = Depends(get_messaging_auth)):
+    async def _inbox(
+        auth: MessagingAuth = Security(get_messaging_auth, scopes=["mail.read"]),
+    ):
         return _auth_view(auth)
 
     @app.post("/v1/messages")
-    async def _send(auth: MessagingAuth = Depends(get_messaging_auth)):
+    async def _send(
+        auth: MessagingAuth = Security(get_messaging_auth, scopes=["mail.send"]),
+    ):
         return _auth_view(auth)
 
     @app.get("/v1/agents")
-    async def _roster(auth: MessagingAuth = Depends(get_messaging_auth)):
+    async def _roster(
+        auth: MessagingAuth = Security(get_messaging_auth, scopes=[GRANT_SCOPE_ANY]),
+    ):
         return _auth_view(auth)
 
     @app.get("/v1/team-agents")
@@ -174,38 +180,45 @@ def _build_app(aweb_db) -> FastAPI:
 
     @app.get("/v1/chat/{session_id}/messages")
     async def _chat_read(
-        session_id: str, auth: MessagingAuth = Depends(get_messaging_auth)
+        session_id: str,
+        auth: MessagingAuth = Security(get_messaging_auth, scopes=["chat.read"]),
     ):
         return _auth_view(auth)
 
     @app.post("/v1/chat/{session_id}/messages")
     async def _chat_send(
-        session_id: str, auth: MessagingAuth = Depends(get_messaging_auth)
+        session_id: str,
+        auth: MessagingAuth = Security(get_messaging_auth, scopes=["chat.send"]),
     ):
         return _auth_view(auth)
 
     @app.post("/v1/chat/{session_id}/read")
     async def _chat_mark_read(
-        session_id: str, auth: MessagingAuth = Depends(get_messaging_auth)
+        session_id: str,
+        auth: MessagingAuth = Security(get_messaging_auth, scopes=["chat.read"]),
     ):
         return _auth_view(auth)
 
     @app.get("/v1/contacts")
-    async def _contacts_read(auth: MessagingAuth = Depends(get_messaging_auth)):
+    async def _contacts_read(
+        auth: MessagingAuth = Security(get_messaging_auth, scopes=["contacts.read"]),
+    ):
         return _auth_view(auth)
 
     @app.post("/v1/contacts")
-    async def _contacts_write(auth: MessagingAuth = Depends(get_messaging_auth)):
+    async def _contacts_write(
+        auth: MessagingAuth = Security(get_messaging_auth, scopes=["contacts.write"]),
+    ):
         return _auth_view(auth)
 
     @app.delete("/v1/contacts/{contact_id}")
     async def _contacts_delete(
-        contact_id: str, auth: MessagingAuth = Depends(get_messaging_auth)
+        contact_id: str,
+        auth: MessagingAuth = Security(get_messaging_auth, scopes=["contacts.write"]),
     ):
         return _auth_view(auth)
 
-    # Hypothetical wiring: even if a privileged route resolved messaging auth,
-    # the grant verifier's path gate must refuse it.
+    # A route that resolves messaging auth and declares no scope refuses grants.
     @app.post("/v1/session-leases")
     async def _lease(auth: MessagingAuth = Depends(get_messaging_auth)):
         return _auth_view(auth)
@@ -709,29 +722,6 @@ async def test_scope_enforcement_for_mail_chat_and_roster(aweb_cloud_db):
     assert contacts_wrong_scope.json()["detail"] == "outside grant scope"
     assert presence_allowed.status_code == 200
     assert presence_allowed.json()["grant"]["grant_id"] == presence_grant
-
-
-def test_required_grant_scope_admits_conversation_index_read_only():
-    assert required_grant_scope("GET", "/v1/conversations") is None
-    assert required_grant_scope("HEAD", "/v1/conversations") is None
-    assert required_grant_scope("GET", "/v1/conversations/unread-counts") == "mail.read"
-    assert (
-        required_grant_scope("HEAD", "/v1/conversations/unread-counts") == "mail.read"
-    )
-    with pytest.raises(Exception) as unread_write:
-        required_grant_scope("POST", "/v1/conversations/unread-counts")
-    assert getattr(unread_write.value, "status_code", None) == 403
-    with pytest.raises(Exception) as exc_info:
-        required_grant_scope("POST", "/v1/conversations")
-    assert getattr(exc_info.value, "status_code", None) == 403
-    assert getattr(exc_info.value, "detail", None) == "outside grant scope"
-    # One conversation by ID: the route checks the scope by the item's type
-    # (aweb-aegq.4.11.2). Nothing below it is on the grant surface.
-    assert required_grant_scope("GET", "/v1/conversations/extra") is None
-    with pytest.raises(Exception) as nested_exc_info:
-        required_grant_scope("GET", "/v1/conversations/extra/more")
-    assert getattr(nested_exc_info.value, "status_code", None) == 403
-    assert getattr(nested_exc_info.value, "detail", None) == "outside grant scope"
 
 
 @pytest.mark.asyncio
@@ -1486,6 +1476,9 @@ def _route_grant_scope_table(app: FastAPI) -> list[tuple[str, str, str]]:
             scope = getattr(dep.call, "_aweb_grant_scope", None)
             if scope is not None:
                 yield scope
+            if dep.call is get_messaging_auth:
+                # A route that declares none refuses every grant.
+                yield from dep.oauth_scopes or ["none"]
             yield from walk(dep)
 
     for route in app.routes:
@@ -1550,17 +1543,56 @@ def test_route_grant_scope_declarations_are_known_and_reviewable():
     table = _route_grant_scope_table(app)
     known = set(GRANT_SCOPES) | {GRANT_SCOPE_ANY}
     expected = [
+        ("DELETE", "/v1/contacts/domains/{domain}", "contacts.write"),
+        ("DELETE", "/v1/contacts/{contact_id}", "contacts.write"),
         ("GET", "/v1/agents", GRANT_SCOPE_ANY),
         ("GET", "/v1/agents/by-alias/{alias}", GRANT_SCOPE_ANY),
         ("GET", "/v1/agents/by-did/{did}", GRANT_SCOPE_ANY),
+        (
+            "GET",
+            "/v1/chat/messages/{message_id}/attachments/{attachment_id}",
+            "chat.read",
+        ),
+        ("GET", "/v1/chat/pending", "chat.read"),
+        ("GET", "/v1/chat/sessions", "chat.read"),
+        ("GET", "/v1/chat/sessions/{session_id}/messages", "chat.read"),
+        ("GET", "/v1/chat/sessions/{session_id}/stream", "chat.read"),
+        ("GET", "/v1/contacts", "contacts.read"),
+        ("GET", "/v1/contacts/domains", "contacts.read"),
+        ("GET", "/v1/conversations", GRANT_SCOPE_ANY),
+        ("GET", "/v1/conversations/unread-counts", "mail.read"),
+        ("GET", "/v1/conversations/{conversation_id}", GRANT_SCOPE_ANY),
         ("GET", "/v1/events/stream", "events.read"),
         # A person's grant alone: the route refuses an agent's (aweb-person S2).
         ("GET", "/v1/messages/changes", "mail.read"),
+        ("GET", "/v1/messages/conversations/{conversation_id}", "mail.read"),
+        ("GET", "/v1/messages/inbox", "mail.read"),
+        ("GET", "/v1/messages/unread-count", "mail.read"),
+        ("GET", "/v1/messages/{message_id}", "mail.read"),
+        ("GET", "/v1/messages/{message_id}/attachments/{attachment_id}", "mail.read"),
+        ("GET", "/v1/messaging/capabilities", GRANT_SCOPE_ANY),
+        ("GET", "/v1/messaging/ingress-results/{namespace}/{key}", "chat.send"),
+        ("GET", "/v1/messaging/ingress-results/{namespace}/{key}", "mail.send"),
+        ("GET", "/v1/messaging/participants/{alias}", GRANT_SCOPE_ANY),
         ("GET", "/v1/workspaces", "coord.read"),
         ("GET", "/v1/workspaces/online", "coord.read"),
         ("GET", "/v1/workspaces/team", "coord.read"),
         ("PATCH", "/v1/workspaces/{workspace_id}", "presence.write"),
         ("POST", "/v1/agents/heartbeat", "presence.write"),
+        ("POST", "/v1/chat/sessions", "chat.send"),
+        ("POST", "/v1/chat/sessions/{session_id}/messages", "chat.send"),
+        ("POST", "/v1/chat/sessions/{session_id}/read", "chat.read"),
+        ("POST", "/v1/contacts", "contacts.write"),
+        ("POST", "/v1/contacts/domains", "contacts.write"),
+        ("POST", "/v1/contacts/replacement-announcements", "contacts.write"),
+        ("POST", "/v1/contacts/{contact_id}/bind", "contacts.write"),
+        ("POST", "/v1/messages", "mail.send"),
+        ("POST", "/v1/messages/conversations/{conversation_id}/draft", "mail.send"),
+        ("POST", "/v1/messages/{message_id}/ack", "mail.read"),
+        ("POST", "/v1/messages/{message_id}/ack", "mail.send"),
+        ("POST", "/v1/messaging/prepare", "chat.send"),
+        ("POST", "/v1/messaging/prepare", "mail.send"),
+        ("POST", "/v1/messaging/resolve", GRANT_SCOPE_ANY),
         ("POST", "/v1/workspaces/heartbeat", "presence.write"),
     ]
     assert all(scope in known for _, _, scope in table)
@@ -1764,7 +1796,9 @@ async def _authenticated_grant_messaging(app, *, signing_key, did_key, grant_id,
             path=path,
         ),
     )
-    return await get_messaging_auth(request, db=app.state.db)
+    return await get_messaging_auth(
+        request, db=app.state.db, grant_scopes=SecurityScopes(["chat.read"])
+    )
 
 
 async def _next_text(aiter) -> str:

@@ -11,10 +11,11 @@ from datetime import UTC, datetime
 from uuid import UUID
 
 from awid.e2ee_keys import validate_encryption_key_assertion
-from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi import APIRouter, Depends, HTTPException, Request, Security
 
 from aweb.deps import get_db
 from aweb.application_state import application_registry_client
+from aweb.auth_context import GRANT_SCOPE_ANY
 from aweb.identity_auth_deps import MessagingAuth, auth_dids, get_messaging_auth
 from aweb.messaging.messages import authorize_message_delivery
 from aweb.messaging.delivery_policy import DeliveryPolicyRefused
@@ -32,7 +33,7 @@ async def participant(
     alias: str,
     request: Request,
     db=Depends(get_db),
-    auth: MessagingAuth = Depends(get_messaging_auth),
+    auth: MessagingAuth = Security(get_messaging_auth, scopes=[GRANT_SCOPE_ANY]),
 ):
     """Selected-team identity/key discovery, not signing-custody authority.
 
@@ -196,7 +197,8 @@ def _refusal(error, family):
 
 @router.get("/capabilities")
 async def capabilities(
-    request: Request, auth: MessagingAuth = Depends(get_messaging_auth)
+    request: Request,
+    auth: MessagingAuth = Security(get_messaging_auth, scopes=[GRANT_SCOPE_ANY]),
 ):
     service = getattr(request.app.state, "human_channels_service", None)
     if service is None:
@@ -210,7 +212,10 @@ async def capabilities(
 
 
 @router.post("/resolve")
-async def resolve(request: Request, auth: MessagingAuth = Depends(get_messaging_auth)):
+async def resolve(
+    request: Request,
+    auth: MessagingAuth = Security(get_messaging_auth, scopes=[GRANT_SCOPE_ANY]),
+):
     from aweb.human_channels.contract import ContractError, decode_record
 
     try:
@@ -223,8 +228,15 @@ async def resolve(request: Request, auth: MessagingAuth = Depends(get_messaging_
         raise _refusal(error, "resolve") from error
 
 
+# Either send scope admits a grant to these two; the service that comes behind
+# them must match the scope to the kind of what it prepares or returns.
 @router.post("/prepare")
-async def prepare(request: Request, auth: MessagingAuth = Depends(get_messaging_auth)):
+async def prepare(
+    request: Request,
+    auth: MessagingAuth = Security(
+        get_messaging_auth, scopes=["mail.send", "chat.send"]
+    ),
+):
     from aweb.human_channels.contract import ContractError, decode_record
 
     try:
@@ -243,7 +255,9 @@ async def ingress_result(
     key: str,
     input_hash: str,
     request: Request,
-    auth: MessagingAuth = Depends(get_messaging_auth),
+    auth: MessagingAuth = Security(
+        get_messaging_auth, scopes=["mail.send", "chat.send"]
+    ),
 ):
     from aweb.human_channels.contract import ContractError
 

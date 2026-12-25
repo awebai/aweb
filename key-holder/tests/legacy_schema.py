@@ -17,5 +17,6 @@ def remove_issuance_invitations(db):
 
 
 def remove_founding(db):
-    """Remove the version-nine object."""
+    """Remove the version-nine and later objects."""
+    db.execute("DROP TABLE agent_claims")
     db.execute("DROP TABLE founding")
