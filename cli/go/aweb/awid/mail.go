@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"slices"
 	"strings"
 	"time"
 	"unicode"
@@ -649,6 +650,11 @@ func (c *Client) targetForMailConversation(ctx context.Context, conversationID s
 				// (localTeammateByDIDKey), as the alias send does. Any other
 				// did:key goes on to the conversation's mails: a key learned from
 				// a verified envelope, or an address the registry resolves.
+				// So does a participant with a did:aw and no address: no roster
+				// or registry read names its key.
+				if preferAddress && target.kind == "did" && strings.HasPrefix(strings.TrimSpace(target.value), "did:aw:") {
+					break
+				}
 				if preferAddress && target.kind == "did" && strings.HasPrefix(strings.TrimSpace(target.value), "did:key:") {
 					if _, teammate, err := c.localTeammateByDIDKey(ctx, strings.TrimSpace(target.value)); err != nil {
 						return mailConversationTarget{}, err
@@ -681,15 +687,42 @@ func httpStatusIs(err error, status int) bool {
 	return ok && code == status
 }
 
+// isOwnID reports whether one of ids is this identity's stable ID or key.
+func (c *Client) isOwnID(ids ...string) bool {
+	for _, id := range ids {
+		if id = strings.TrimSpace(id); id != "" && (strings.EqualFold(id, strings.TrimSpace(c.stableID)) || strings.EqualFold(id, strings.TrimSpace(c.did))) {
+			return true
+		}
+	}
+	return false
+}
+
 func (c *Client) mailConversationItemTarget(item ConversationItem, preferAddress bool) mailConversationTarget {
+	// The details pair each participant's ID with its address. The lists beside
+	// them leave out empty addresses, and this identity may have joined the
+	// conversation under another address than the one it acts with now.
+	dids, addresses := item.ParticipantDIDs, item.ParticipantAddresses
+	if len(item.ParticipantDetails) > 0 {
+		dids, addresses = nil, nil
+		for _, participant := range item.ParticipantDetails {
+			did, address := "", ""
+			if participant.ParticipantRef != nil {
+				did = participant.ParticipantRef.DID
+			}
+			if participant.Address != nil {
+				address = *participant.Address
+			}
+			dids, addresses = append(dids, did), append(addresses, address)
+		}
+	}
 	otherDIDs, otherAddresses := OtherConversationParticipants(
-		item.ParticipantDIDs,
-		item.ParticipantAddresses,
+		dids,
+		addresses,
 		c.stableID,
 		c.did,
 		c.address,
 	)
-	if preferAddress && len(otherDIDs) == 1 && isLocalDIDKey(otherDIDs[0]) {
+	if preferAddress && len(otherDIDs) == 1 && (isLocalDIDKey(otherDIDs[0]) || len(otherAddresses) == 0) {
 		return mailConversationTarget{kind: "did", value: otherDIDs[0]}
 	}
 	if preferAddress && len(otherAddresses) == 1 {
@@ -718,21 +751,42 @@ func (c *Client) mailConversationItemTarget(item ConversationItem, preferAddress
 
 func (c *Client) mailConversationAliasTarget(participants []string) string {
 	selfAlias := c.addressAlias()
-	if selfAlias == "" {
+	// A conversation this identity joined under another alias does not say
+	// which participant it is.
+	if selfAlias == "" || !slices.ContainsFunc(participants, func(alias string) bool { return strings.EqualFold(strings.TrimSpace(alias), selfAlias) }) {
 		return ""
 	}
 	return deterministicTargetList(removeOneSelfIdentifier(participants, selfAlias))
 }
 
+// otherRowAddresses is the addresses that msg's row gives for its ends other
+// than this identity.
+func (c *Client) otherRowAddresses(msg InboxMessage) []string {
+	var addresses []string
+	if !c.isOwnID(msg.FromDID, msg.FromStableID) {
+		addresses = append(addresses, msg.FromAddress)
+	}
+	if !c.isOwnID(msg.ToDID, msg.ToStableID) {
+		addresses = append(addresses, msg.ToAddress)
+	}
+	return addresses
+}
+
 func (c *Client) mailInboxTarget(messages []InboxMessage, preferAddress bool) mailConversationTarget {
 	for _, msg := range messages {
 		if preferAddress {
-			addressCandidates := []string{msg.FromAddress, msg.ToAddress}
+			var addressCandidates []string
 			if msg.Encrypted != nil {
-				addressCandidates = []string{msg.Encrypted.From.Address}
-				for _, recipient := range msg.Encrypted.Recipients {
-					addressCandidates = append(addressCandidates, recipient.Address)
+				if from := msg.Encrypted.From; !c.isOwnID(from.DID, from.StableID) {
+					addressCandidates = append(addressCandidates, from.Address)
 				}
+				for _, recipient := range msg.Encrypted.Recipients {
+					if !c.isOwnID(recipient.DID, recipient.StableID) {
+						addressCandidates = append(addressCandidates, recipient.Address)
+					}
+				}
+			} else {
+				addressCandidates = c.otherRowAddresses(msg)
 			}
 			for _, candidate := range addressCandidates {
 				candidate = strings.TrimSpace(candidate)
@@ -760,7 +814,7 @@ func (c *Client) mailInboxTarget(messages []InboxMessage, preferAddress bool) ma
 				return mailConversationTarget{kind: "did", value: candidate}
 			}
 		}
-		for _, candidate := range []string{msg.FromAddress, msg.ToAddress} {
+		for _, candidate := range c.otherRowAddresses(msg) {
 			candidate = strings.TrimSpace(candidate)
 			if candidate != "" && !strings.EqualFold(candidate, strings.TrimSpace(c.address)) {
 				return mailConversationTarget{kind: "address", value: candidate}
