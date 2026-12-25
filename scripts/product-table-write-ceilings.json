@@ -143,7 +143,7 @@
     "server/tests/test_workspaces_delete_http.py": 3
   },
   "marked_files": {
-    "awid/tests/test_revocation_position_migration.py": 2,
+    "awid/tests/test_revocation_position_migration.py": 4,
     "awid/tests/test_standing_feed_migration.py": 3,
     "key-holder/tests/attestation_inventory_migration.py": 2,
     "key-holder/tests/test_issuance_names_migration.py": 1,
