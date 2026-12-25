@@ -800,15 +800,20 @@ class RegistryClient:
         return canonical_server_origin(target_registry_url)
 
     async def revocation_feed_range(
-        self, *, registry_url: str, after: int
+        self, *, registry_url: str, after: int | None, mark: str | None
     ) -> dict[str, Any]:
-        """Read one signed revocation feed range after ``after``, uncached.
+        """Read one signed revocation feed range from a place, uncached.
 
-        The caller verifies the range against the registry key it trusts
+        Without ``after`` the registry begins with the recent ends. A registry
+        that knows no marks answers in the form without them, from position 0
+        then. The caller verifies the range against the registry key it trusts
         (docs/awid-sot.md, "Registry revocation feed").
         """
+        query = f"mark={quote(mark or '', safe='')}"
+        if after is not None:
+            query = f"after={int(after)}&{query}"
         return await self._request_json(
-            "GET", f"/v1/revocation-feed?after={int(after)}", registry_url=registry_url
+            "GET", f"/v1/revocation-feed?{query}", registry_url=registry_url
         )
 
     async def registry_signing_key(self, *, registry_url: str) -> str:

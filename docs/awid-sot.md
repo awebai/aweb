@@ -1042,8 +1042,13 @@ POST   /v1/namespaces/{domain}/teams/{name}/certificates
        Response: { "registered": true, "certificate_id": "uuid" }
        One standing certificate for each member. A member is one permanent ID
        or, without one, one key. A certificate stands when it is not revoked,
-       is signed by the team's present key, and its ID has not ended. For a
-       member who has one, the request is refused:
+       is signed by the team's present key, and its ID has not ended. A key
+       that was registered bare and is registered again under its permanent ID
+       without `replaces` counts as two members: each can stand, and ending
+       one leaves the other. A member who was left out at a change of the
+       team's key has no standing certificate, but their old one still holds
+       its name: to give them the same name again, revoke the old one first.
+       For a member who has a standing one, the request is refused:
        409 member_has_certificate, with its alias and certificate_id.
        To issue again (another name, address or key), the request names that
        certificate: "replaces": "uuid". AWID revokes it and registers the new
@@ -1169,7 +1174,10 @@ GET    /v1/namespaces/{domain}/teams/{name}/revocations
        null: the next one issued to the same permanent ID, or to the same key
        without one; else the one whose registration named this one in
        `replaces`. It lets nobody in: a revoked certificate is refused as
-       before, and the one that it names may be revoked too. AWID works it out
+       before, and the one that it names may be revoked too, or be unrevoked
+       and not stand: left out at a change of the team's key, or its ID has
+       ended. A reader that needs to know whether somebody is a member checks
+       that, and does not conclude it from the name. AWID works it out
        when it is read, so certificates from before it have it. A member's new
        certificate gives their last revoked one a new position, so a reader
        that has read past it hears of the change.
@@ -1559,6 +1567,25 @@ inclusive `cut` and ordered `handles`. Each handle advances one position, so
 there are exactly `cut - after` handles. The range also carries `issuer` and
 `observed_at`. These fields and `signature` are the whole response object.
 
+**A place in the feed.** A registry that loses its newest writes, by a restore
+or a switch to a copy without them, takes the same positions again for other
+ends. So each entry also has a random `mark`, and a server names its place by
+position and mark: `GET /v1/revocation-feed?after=100&mark=<uuid>`. The registry
+goes on from a place only when the entry at that position has that mark.
+Position 0 is a place of every feed; its mark is empty. For any other place, and
+for a request with an empty `mark` and no `after`, the range begins with the
+ends of the last hour. Ends from before the marks count from the migration that
+gave them one.
+
+An answer to a request with `mark` has two fields more, and is signed over
+`aweb.revocation-feed/2`. `mark` is the one of its `cut`, or null at position 0.
+`asked` is the place that the request named, `{"after": "100", "mark": "…"}`
+with null for an empty mark, or null when it named none. A server takes only an
+answer to its own question, and moves its place when `after` is not the one that
+it asked for. A request without `mark` gets the form without these fields, and
+`after` beyond the head is refused with 422. A registry of a release before the
+marks answers every request in that form.
+
 For the commit rule, a credential's standing ends when any fact it relies
 on ends. This includes its membership and the identity evidence bound to it
 at live connect. Revoking the identity or any ancestor in its verified chain,
@@ -1586,11 +1613,11 @@ rate outside request verification. Once it learns a change, it refuses
 statements under the old key and members fetch a new statement.
 
 The feed signature uses the same canonical JSON and signature encoding as the
-statement, over the ASCII string `aweb.revocation-feed/1`, one LF and the
+statement, over the ASCII string `aweb.revocation-feed/1` (`/2` with marks), one LF and the
 canonical JSON of the response without `signature`. Verify the signature and
 issuer, then apply only a complete consecutive extension of the local prefix.
 A gap forces resync before new ordinary effects. Do not regress the applied
-point or clear an applicable deny during recovery. An applied deny remains
+point within one history, or clear an applicable deny, during recovery. An applied deny remains
 effective through all the matching statements' possible expiries.
 
 **Freshness at the head.** A response ending at the complete committed head
