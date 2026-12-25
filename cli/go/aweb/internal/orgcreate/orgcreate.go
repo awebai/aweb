@@ -87,6 +87,9 @@ type Result struct {
 	// DefinitionMissing is whether the directory has no aweb-org.yaml, and the
 	// organisation has changed since its founding, whose file would undo that.
 	DefinitionMissing bool `json:"definition_missing,omitempty"`
+	// AlreadyFounded is whether the organisation was founded by an earlier run,
+	// here or on another computer.
+	AlreadyFounded bool `json:"already_founded,omitempty"`
 	// TeamsNotTakenUp is each team made after the founding that the founder is
 	// in and whose membership could not be put on this computer, with why.
 	TeamsNotTakenUp []TeamNotTakenUp `json:"teams_not_taken_up,omitempty"`
@@ -957,7 +960,7 @@ func (op *operation) finish(ctx context.Context, c *awid.RegistryClient, authori
 	case !s.Completed && !bytesEqual(raw, definition):
 		return result, refuse("definition_conflict", "The target definition changed during founding; it was not overwritten.")
 	}
-	takenUp := s.Completed
+	result.AlreadyFounded = s.Completed
 	s.Completed = true
 	if err := op.save(); err != nil {
 		return result, err
@@ -971,7 +974,7 @@ func (op *operation) finish(ctx context.Context, c *awid.RegistryClient, authori
 			return result, err
 		}
 	}
-	if takenUp {
+	if result.AlreadyFounded {
 		if result.TeamsNotTakenUp, err = op.takeUpOtherTeams(ctx, c, keys[1]); err != nil {
 			return result, err
 		}

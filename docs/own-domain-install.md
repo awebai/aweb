@@ -194,15 +194,20 @@ computer still work: whoever has it controls your organization.
 
 The lost machine's own ID still works too, and so do its agents. End them all
 from the new machine, with the ID that `aweb machine add` printed on the lost
-one, or with its name:
+one:
 
 ```sh
 aweb machine remove did:aw:...
 ```
 
+If you do not have the ID, put the computer's name in its place. aweb looks for
+it among your agents and shows you which computer it found. Do not leave out the
+ID or the name: without one, the command removes the machine you are on.
+
 It shows what it will do and asks first. It takes the machine's agents out of
-all your teams, and then ends the machine's ID. Leave out the ID and it removes
-the machine you are on.
+your teams, and then ends the machine's ID. If it names an agent that it could
+not remove, run the command that it prints for that agent. Within about two
+minutes, your teams refuse them.
 
 An agent that never showed your teams' server whose it is can be missing. So
 look at each team's members once more:

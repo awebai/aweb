@@ -283,8 +283,8 @@ func TestAChangedOrganisationIsTakenUpFromABackup(t *testing.T) {
 	}
 	empty := canonicalDir(t)
 	out := create(empty)
-	if !out.DefinitionMissing {
-		t.Fatalf("did not say that the file is missing: %+v", out)
+	if !out.DefinitionMissing || !out.AlreadyFounded {
+		t.Fatalf("did not say that the file is missing, or that the organisation was there: %+v", out)
 	}
 	person, err := loadHumanParent(o.domain, out.FounderID)
 	if err != nil {
