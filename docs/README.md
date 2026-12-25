@@ -176,6 +176,8 @@ presented as shipped.
 - [Agent state](agent-state.md) — built, not yet released: how a computer
   tells the service whether its agents work, are idle, have stopped or need
   somebody, and what a member of their team reads.
+- [Automation runs](automation-runs.md) — proposed contract, not built: which
+  automations a team has, when each ran, what started it and how it ended.
 - [Owner-act delivery](owner-act-delivery.md) — specified contract for how a
   client delivers an app's human-role owner act to the app's declared human
   origin; not shipped.

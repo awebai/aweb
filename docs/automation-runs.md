@@ -1,0 +1,117 @@
+# The runs of an automation, for its team
+
+Status: proposed, not built.
+
+An automation of the organization's file starts an agent at a time, or when
+something happens in a repository. Its team sees which automations it has, when
+each ran, what started it and how it ended; also a run that never started.
+
+It is built on [the state of an agent](agent-state.md): **a run is one agent**,
+made by an automation, and its state is the agent's. What is said there of who
+may report, of time, silence and trust holds here too. Everything here is for
+display.
+
+## What the computer reports
+
+Two lists more in the same signed report. Each holds only what changed; with
+`whole: true` both hold everything that the computer has.
+
+```json
+{"automations": [
+   {"team": "product:example.com", "name": "nightly-knowledge", "commit": "<Git commit>",
+    "when": {"kind": "schedule", "cron": "0 6 * * *", "tz": "Europe/Madrid"},
+    "soul": "librarian", "soul_description": "Keeps the knowledge in order.", "owner": "did:aw:…"}],
+ "runs": [
+   {"id": "<24 hex digits>", "team": "product:example.com", "automation": "nightly-knowledge",
+    "agent": "did:key:…", "started_at": "2026-12-26T05:00:02Z",
+    "cause": {"kind": "schedule", "at": "2026-12-26T05:00:00Z"}},
+   {"id": "<24 hex digits>", "team": "product:example.com", "automation": "review",
+    "agent": null, "started_at": "2026-12-26T09:12:40Z",
+    "cause": {"kind": "trigger", "event": "opened", "subject": "#12", "url": "https://github.com/…/pull/12"}}]}
+```
+
+- `automations` is what the applied file declares for this computer, at the
+  commit that the organization's signed record names. An automation that
+  watches several repositories is one.
+- A run with an `agent` is reported once, when the agent is there. How it goes
+  on is the agent's own state.
+- **`agent: null` is a start that failed.** It is over when it is reported. Its
+  reason stays on the computer: it can hold paths and more.
+- `id` is the computer's and stays the same for the same run. A start that is
+  tried again is another run.
+- At most 200 automations and 1,000 runs in a report, within its bound of
+  bytes.
+
+## What the service takes
+
+The report is checked first, as for the states. Then:
+
+1. The computer's person is an active member of `team`; else `not_a_member`.
+2. A run's `agent` is this computer's, by the same rule as its state, and a
+   member of `team`; else `agent_not_found` or `not_this_computers`. The
+   computer says it again, since it may be reported before it has connected.
+3. A run's automation is one that this computer reported; else
+   `automation_not_found`.
+
+What is not taken stands in `not_taken` and spoils nothing else.
+
+An automation belongs to the computer that reported it. Two computers that
+report one name are two automations: the service cannot read the file, and
+shows whose computer said it.
+
+**What is kept:** the last 50 runs of each automation. With each, the service
+keeps the last state of its agent and since when, so that a run stays when its
+agent is retired and gone. An automation that its computer no longer reports is
+shown with `on: false`, and is deleted with its runs 90 days after its last run.
+
+## How a run ended
+
+The first that applies:
+
+| `result` | When |
+|---|---|
+| `failed` | its start failed, or its agent's state is `failed` |
+| `lost` | its agent's state is `lost` |
+| `needs-you` | a question is open in its thread, or its agent's state is `needs-you` |
+| `done` | its thread is resolved, by its agent or by the automation's owner |
+| `stopped` | its agent has stopped, or is gone, and nothing says that the work was done |
+| `running` | else |
+
+The two rows that speak of a thread hold once a run has one
+([mail-and-chat.md](mail-and-chat.md), "The thread of an automation's run").
+Until that is built no run reads `done`.
+
+`ended_at` is the service's time of the state that ended it, and `null` while it
+is `running` or `needs-you`. While its computer is silent, a run that had not
+ended has `result: "running"` with `machine.offline_since`: nobody knows more.
+
+## What a member reads
+
+`GET /v1/automations`, for the current members of the team:
+
+```json
+{"automations": [{"team": "product:example.com", "name": "nightly-knowledge", "on": true,
+   "when": {…}, "soul": "librarian", "soul_description": "…", "owner": "did:aw:…", "commit": "…",
+   "machine": {"id": "did:aw:…", "offline_since": null},
+   "run_count": 12, "last_run": {…}}]}
+```
+
+`run_count` is `null` when there were more than the 50 that are kept.
+
+`GET /v1/automations/runs?automation=<name>&machine=<did:aw>`, newest first:
+
+```json
+{"runs": [{"id": "…", "result": "failed", "cause": {…},
+   "started_at": "…", "ended_at": "…", "agent": null, "agent_retired": false}]}
+```
+
+`agent` is the agent's `agent_id`, `did_key` and alias; `agent_retired` says
+that it is no longer in the team.
+
+The team's event stream says `automation.runs_changed` when one of these would
+read otherwise, gathered as `agent.states_changed` is. Nobody polls.
+
+## What stays on the computer
+
+The session, its log, the task's text, paths, and why a start failed. A member
+who has that computer opens them there.
