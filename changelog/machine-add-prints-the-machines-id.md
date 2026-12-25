@@ -1,1 +1,0 @@
-- **`aweb machine add` prints the machine's ID.** To end a lost computer, `aweb id revoke` needs its ID, which only `--json` showed. Run the command again on a machine that is already added to see it. The guide for your own domain says to keep it with the copy of your keys.
