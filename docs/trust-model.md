@@ -786,8 +786,10 @@ runtimes read at most 128 KB of an ID's log, about 200 changes of its key, and `
 most 2 MB. A sender whose log is longer than that is not verified by a reader who has to
 read the whole of it: at a first message, or when the key changed more than once since
 the last one. A question left out because a limit was used up makes the message wait
-(`verification_stale`), whatever its key. A home that answers that it has no such ID can
-be read, and then every key is `verification_stale`.
+(`verification_stale`), whatever its key. So does a question whose time ran out while
+the reader itself was held up, by its own work, a busy machine or one that slept: a home
+is silent only when the reader can show that it was listening. A home that answers that
+it has no such ID can be read, and then every key is `verification_stale`.
 
 *With no home yet* the registry to ask is the one that
 [the domain names](#which-registry-answers-for-a-domain). Only a received message that
@@ -807,14 +809,15 @@ is not asked again. What is asked about a sender who was accepted before, at the
 is not in that time: it has 10 seconds of its own for each such sender. The questions
 about who answers for a sender have 10 seconds together, apart from these; they are
 asked only of one who came out verified. Of another's answer about an address, a key or
-a status the channel runtimes read at most 64 KB; an ID's log is checked in pieces, in
-the time of its question. They ask at most four strangers and 64 accepted senders at
-once, and who waited longest is next. `aweb` waits at most 5 seconds for all strangers'
-registries together in one reading and in half a minute, and asks at most 32 at once.
-What it asks about a sender that has a home already has places of its own and 5 seconds
-for each question; those that hang take at most 10 seconds together in half a minute
-when mail comes one by one, and the time of one when it is read together. The time to
-check a history counts in it. It reads at most 64 KB of such an answer as well.
+a status the channel runtimes read at most 64 KB; an ID's log is checked in pieces, one
+log at a time and the shortest first, in the time of its question. They ask at most four
+strangers and 64 accepted senders at once, and who waited longest is next. `aweb` waits
+at most 5 seconds for all strangers' registries together in one reading and in half a
+minute, and asks at most 32 at once. What it asks about a sender that has a home already
+has places of its own and 5 seconds for each question; those that hang take at most 10
+seconds together in half a minute when mail comes one by one, and the time of one when
+it is read together. The time to check a history counts in it. It reads at most 64 KB of
+such an answer as well.
 
 *Whom a client sends to.* The address's registry gives the ID and a current key. With
 a home, the message is made for that key only when it is the home's current one.

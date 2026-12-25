@@ -930,10 +930,15 @@ func TestAForkIsFoundWhenItWasAskedAboutBeforehand(t *testing.T) {
 	second := fork(s.log[0], s.key, seededKey(202), 2)
 	s.log = []*DidKeyEvidence{s.log[0], second, fork(second, seededKey(202), seededKey(203), 3)}
 	w.mailUnder(s, seededKey(203))
-	for _, beforehand := range []bool{false, true} {
+	for _, beforehand := range []bool{true, false} {
 		ctx := shortReading(t.Context())
 		if beforehand {
 			ctx = w.client.AskSenders(ctx, []ReceivedSender{MailSender(w.messages[0])})
+			// To ask takes nothing for known.
+			registry := w.client.addressRegistry()
+			if head := registry.headCache[headCacheKey("https://"+s.registry, s.stableID)]; head != nil && head.Seq != 2 {
+				t.Errorf("asked beforehand, and taken for known: %+v", head)
+			}
 		}
 		if got, _ := w.read(ctx); got["alice"] != IdentityMismatch {
 			t.Errorf("a fork, asked beforehand %v: %s", beforehand, got["alice"])
