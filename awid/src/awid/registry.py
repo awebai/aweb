@@ -385,6 +385,8 @@ class DIDMapping:
     current_did_key: str
     created_at: str
     updated_at: str
+    # After a rotation: how many the identity has left in its life.
+    rotations_remaining: int | None = None
 
 
 @dataclass(frozen=True)
@@ -1680,7 +1682,7 @@ class RegistryClient:
                 timestamp=timestamp,
             ),
         )
-        await self._request_json(
+        answer = await self._request_json(
             "PUT",
             f"/v1/did/{quote(did_aw, safe=':')}",
             json={
@@ -1694,7 +1696,10 @@ class RegistryClient:
                 "signature": signature,
             },
         )
-        return await self.get_mapping(did_aw, new_signing_key)
+        return replace(
+            await self.get_mapping(did_aw, new_signing_key),
+            rotations_remaining=answer.get("rotations_remaining"),
+        )
 
     async def register_namespace(
         self,

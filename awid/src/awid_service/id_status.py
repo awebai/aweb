@@ -14,7 +14,11 @@ from __future__ import annotations
 import json
 
 from awid.dns_verify import DomainAuthority
-from awid.id_certificates import IDChainEvidence, verify_id_chain
+from awid.id_certificates import (
+    check_id_chain,
+    ID_STATUS_MAX_BYTES,
+    IDChainEvidence,
+)
 
 from awid_service.id_tree_clock import Clock, serialization_time
 from awid_service.id_tree_gate import (
@@ -28,8 +32,6 @@ from awid_service.namespace_epochs import (
     delegation_of,
     authority_evidence,
 )
-
-MAX_RESPONSE_BYTES = 131072
 
 
 async def status_snapshot(
@@ -158,7 +160,7 @@ async def read_snapshot(tx, *, domain: str, ids: list[str], clock: Clock) -> dic
             [row for row in logs if row["did_aw"] == id_],
         )
         size += _size(identity) + (1 if snapshot["identities"] else 0)
-        if size > MAX_RESPONSE_BYTES:
+        if size > ID_STATUS_MAX_BYTES:
             raise IdentityTreeRefusal("evidence_unavailable", 503)
         snapshot["identities"].append(identity)
     return snapshot
@@ -185,7 +187,7 @@ async def verify_parent_chain(
         namespace_authority=authority_evidence(domain, dns_authority),
         age_seconds=0,
     )
-    return verify_id_chain(
+    return await check_id_chain(
         None,
         subject={"id": parent, "did_key": parent_key},
         evidence=evidence,

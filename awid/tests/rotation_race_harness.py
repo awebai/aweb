@@ -10,10 +10,12 @@ import asyncio
 from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
-from uuid import UUID, uuid4
+from uuid import uuid4
 
 import httpx
 from pgdbm import AsyncDatabaseManager
+
+from awid.did import validate_stable_id
 
 RequestOperation = Callable[[], Awaitable[httpx.Response]]
 
@@ -109,6 +111,21 @@ async def paused_controller_rotation(
 
 
 @asynccontextmanager
+async def paused_revocation(
+    db: AsyncDatabaseManager, *, did_aw: str, revoke: RequestOperation
+) -> AsyncIterator[RotationBarrier]:
+    """Hold a real ID revocation at its UPDATE of the identity row."""
+    async with _paused_update(
+        db,
+        table="id_identities",
+        key="id",
+        row=validate_stable_id(did_aw),
+        rotate=revoke,
+    ) as barrier:
+        yield barrier
+
+
+@asynccontextmanager
 async def _paused_update(
     db: AsyncDatabaseManager,
     *,
@@ -123,12 +140,13 @@ async def _paused_update(
     removing a competing route's lock makes that request finish before the
     correlated lock-wait witness. All effects still run through HTTP routes.
     """
-    row_id = UUID(str(row))
+    row_id = str(row)
     suffix = uuid4().hex
     function = f"r13_rotation_pause_{suffix}"
     trigger = f"r13_rotation_trigger_{suffix}"
     lock_id = uuid4().int & ((1 << 63) - 1)
-    # Identifiers and trigger arguments are generated UUID/integer values;
+    # Identifiers and trigger arguments are generated UUID/integer values, and
+    # the row is a UUID or a validated did:aw;
     # the table and key names are this module's own.
     await db.execute(
         f"""
@@ -144,7 +162,7 @@ async def _paused_update(
         await db.execute(
             f"""
             CREATE TRIGGER {trigger} BEFORE UPDATE ON {{{{tables.{table}}}}}
-            FOR EACH ROW WHEN (OLD.{key} = '{row_id}'::uuid)
+            FOR EACH ROW WHEN (OLD.{key}::text = '{row_id}')
             EXECUTE FUNCTION {function}('{lock_id}')
             """
         )

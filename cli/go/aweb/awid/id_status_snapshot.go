@@ -165,11 +165,16 @@ func idStatusDiagnostic(err error) string {
 	return ""
 }
 
+// idStatusMaxBytes bounds the canonical status answer, as the registry does: it
+// holds the deepest chain with every identity at its last rotation
+// (docs/id-certificates.md §4).
+const idStatusMaxBytes = 1048576
+
 // parseIDStatus reads one complete snapshot before any chain can consume its
 // facts (docs/id-certificates.md §4). Each check owns one group of invariants.
 func parseIDStatus(evidence *IDChainEvidence, domain string) (*idStatusSnapshot, error) {
 	raw, err := idCertificateCanonical(evidence.Status)
-	if err != nil || len(raw) > 131072 || !idStatusRequired(evidence.Status) {
+	if err != nil || len(raw) > idStatusMaxBytes || !idStatusRequired(evidence.Status) {
 		return nil, idStatusRefusal("snapshot fields or encoding")
 	}
 	var snapshot idStatusSnapshot

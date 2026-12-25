@@ -11,11 +11,11 @@ from types import SimpleNamespace
 from typing import Any
 
 from awid.id_certificates import (
+    check_id_chain,
     IDCertificateError,
     decode_id_chain_header,
     request_disposition,
     status_request,
-    verify_id_chain,
 )
 from awid.log import canonical_server_origin
 from awid.registry import MalformedIDStatusError
@@ -229,7 +229,9 @@ async def selected_id_registry(
         evidence = await read_evidence(bundle, subject, domain=domain)
     except MalformedIDStatusError:
         return None
-    result = verify_id_chain(bundle, subject=subject, evidence=evidence, domain=domain)
+    result = await check_id_chain(
+        bundle, subject=subject, evidence=evidence, domain=domain
+    )
     origin = getattr(evidence, "registry_origin", None)
     if result["identity_valid"] is not True or not origin:
         return None

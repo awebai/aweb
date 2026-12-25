@@ -230,7 +230,8 @@ _BUCKET_DEFAULTS: dict[str, tuple[int, int]] = {
     # Per-signer limits (count_signer). An operation with one counts a write
     # whose signer has proved its authority here, under that signer, and only
     # its other writes in the per-IP bucket above.
-    "did_update_signer": (30, 3600),
+    # An identity has ID_KEY_ROTATIONS_MAX rotations in its life.
+    "did_update_signer": (5, 86400),
     "did_encryption_key_publish_signer": (30, 3600),
     "namespace_rotate_signer": (30, 3600),
     "namespace_update_signer": (30, 3600),

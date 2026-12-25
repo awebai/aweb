@@ -22,7 +22,7 @@ from awid.did import (
     validate_stable_id,
 )
 from awid.e2ee_keys import encryption_key_id, validate_encryption_key_assertion
-from awid.id_certificates import ID_CHAIN_MAX_DEPTH
+from awid.id_certificates import ID_CHAIN_MAX_DEPTH, ID_KEY_ROTATIONS_MAX
 from awid.signing import verify_did_key_signature
 from awid.pagination import encode_cursor, validate_pagination_params
 from awid_service.routes.dns_addresses import (
@@ -857,6 +857,37 @@ async def update_mapping(request: Request, did_aw: str, req: DidUpdateRequest) -
             if req.prev_entry_hash != last["entry_hash"]:
                 raise HTTPException(status_code=409, detail="prev_entry_hash mismatch")
 
+            # A revocation holds this mapping row while it writes, so what is
+            # read here is what it left.
+            revoked = await tx.fetch_value(
+                """
+                SELECT revoked_at IS NOT NULL FROM {{tables.id_identities}}
+                WHERE id = $1
+                """,
+                did_aw,
+            )
+            if revoked:
+                raise HTTPException(
+                    status_code=409,
+                    detail={
+                        "code": "identity_revoked",
+                        "message": "This ID was revoked: its key history is closed. "
+                        "A replacement is a new ID.",
+                    },
+                )
+
+            # Entry 1 registers; every later one is a rotation.
+            rotations_remaining = ID_KEY_ROTATIONS_MAX - last["seq"]
+            if rotations_remaining < 0:
+                raise HTTPException(
+                    status_code=409,
+                    detail={
+                        "code": "rotation_limit_reached",
+                        "message": f"This ID has rotated its key {ID_KEY_ROTATIONS_MAX} "
+                        "times, the most an ID may. A replacement is a new ID.",
+                    },
+                )
+
             await charge(did_aw)
 
             rotated_at = serialization_time(
@@ -884,7 +915,7 @@ async def update_mapping(request: Request, did_aw: str, req: DidUpdateRequest) -
                 created_at=rotated_at,
             )
 
-        return {"updated": True}
+        return {"updated": True, "rotations_remaining": rotations_remaining}
 
     return await write_with_signer_charge(request, write)
 

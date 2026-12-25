@@ -19,9 +19,10 @@ from awid.signing import verify_did_key_signature
 MAX_SAFE_SEQUENCE = 2**53 - 1
 MAX_LOG_ENTRIES = 4096
 _HEX_256 = re.compile(r"^[0-9a-f]{64}$")
-# ASCII digits only; Z or a +hh:mm/-hh:mm offset.
+# ASCII digits only; Z or a +hh:mm/-hh:mm offset. The hour is bounded here, since
+# Python 3.14 reads 24:00:00 as the next midnight and the Go verifier refuses it.
 _TIMESTAMP = re.compile(
-    r"^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(?:Z|[+-](?:[01][0-9]|2[0-3]):[0-5][0-9])$"
+    r"^[0-9]{4}-[0-9]{2}-[0-9]{2}T(?:[01][0-9]|2[0-3]):[0-9]{2}:[0-9]{2}(?:Z|[+-](?:[01][0-9]|2[0-3]):[0-5][0-9])$"
 )
 
 

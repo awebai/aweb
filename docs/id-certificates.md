@@ -580,11 +580,31 @@ Every REGISTERED child, agent or human, uses the issuer key valid at its
 witnessed registration. Its historic signature survives an ordinary parent
 key rotation. Signature-key selection and cascade validity are separate:
 an agent still needs a CURRENTLY valid parent; a human uses parent validity
-at registration subject to effective_from. Existing DID continuity logs
+at registration subject to effective_from. A revoked ID does not rotate its key:
+`PUT /v1/did/{did_aw}` refuses with 409 `identity_revoked`, checked under the row
+lock that serializes a rotation with a revocation. Existing DID continuity logs
 authenticate identity key history; AWID additionally keeps
 witnessed namespace-controller epochs instead of overwriting the only evidence
 of an old root key. No pre-upgrade namespace history is guessed. A local
 `did:key` parent cannot rotate in place; a different key is a different parent.
+
+An identity rotates its key at most **128 times** in its life. Its key history is
+served whole with every status answer, and a verifier checks it from the first
+entry, so its length is what bounds that answer. The registry's reply to a
+rotation carries `rotations_remaining`; the 129th refuses with 409
+`rotation_limit_reached`, and the remedy is replacement, below. A client that
+rotates shows the number and warns from the hundredth rotation. Rotation is no
+remedy for a compromise, so the bound takes nothing that a key holder needs. If
+128 proves too few, the answer is a checkpoint, the registry signing "at entry k
+the key was K"; it is not built. An identity already past the bound is left as it
+is and rotates no more.
+
+A history that long takes most of a second to check, and a server is shown the
+same chain with every request. So a server process may remember a key history that
+it has verified, by the digest of the ID and of exactly the entries it verified,
+signatures included, and skip that check the next time. It remembers no refusal,
+and it judges everything else in the answer every time. It checks a chain off the
+loop that serves its other requests.
 
 ### Human key lifecycle and two machines
 
@@ -626,7 +646,10 @@ children absent from that signer's issuance log. Rotation requires refreshing
 the other machine's keychain from a new encrypted
 export; an old machine cannot keep signing as the current key.
 
-Loss without the old key is replacement, not ordinary did:aw rotation. The
+Loss without the old key is replacement, not ordinary did:aw rotation. It costs a
+person a new identity: their address is reassigned by its controller, their team
+certificates are issued again, and every contact has to trust the new ID. Whoever
+chooses to rotate often reaches it sooner. The
 domain root or a valid parent admits an explicit replacement human ID, and the
 address controller can reassign its address through the existing replacement
 procedure. Kept registered agents re-parent to the replacement with the same
@@ -798,7 +821,9 @@ witnesses. For historical human-parent evaluation the response includes the
 required historic ancestor
 certificates/status as well; identities therefore includes the bounded proof
 closure, not only the requested list. No extra round trip per link. Limit the
-entire uncompressed response to 131072 bytes; incomplete, contradictory,
+entire uncompressed response to 1048576 bytes, one limit for the registry and for
+every client that reads it. It holds the deepest chain, eight identities, each
+rotated to its bound of 128, which measured 726719 bytes; incomplete, contradictory,
 over-depth or over-limit evidence means unavailable, never a partial success.
 `missing` is an explicit unknown-registration result. Invitation/email/account
 details, secrets and a human directory are not exposed by this endpoint.
@@ -1721,7 +1746,8 @@ so AWID chooses its post-lock serialization time. Non-root signers always send
 null. The command uses the target's current head for `expected_head`, including
 on repeats, and preserves §3's idempotence and root-only earlier-cutoff rules.
 A human signature retains the existing keychain and terminal-passphrase rules.
-This revokes ID-tree authority, not team membership, addresses or DID key history.
+This revokes ID-tree authority and closes the ID's key history to further
+rotation; team membership and addresses are not changed by it.
 A revoked ID's team certificates stay until their team revokes them, but they no
 longer hold its address: the namespace controller may delete it, and give it to a
 successor, without the team's key.

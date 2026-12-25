@@ -6,6 +6,7 @@ validity. The chain verifier must check independently supplied authority/status.
 
 from __future__ import annotations
 
+import asyncio
 import base64
 import binascii
 import hashlib
@@ -13,7 +14,9 @@ import inspect
 import json
 import math
 import re
+import threading
 import time
+from collections import OrderedDict
 from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any, Awaitable, Callable
@@ -33,6 +36,12 @@ from awid.utc_timestamps import parse_utc_seconds
 
 ID_CERTIFICATE_PREFIX = b"aweb.id-certificate/1\n"
 ID_CHAIN_MAX_DEPTH = 8
+# An identity rotates its key at most this often in its life. Its history is
+# served whole, so this is what bounds a status answer.
+ID_KEY_ROTATIONS_MAX = 128
+# The canonical status answer, in the registry and in every client. A chain of
+# ID_CHAIN_MAX_DEPTH identities, each rotated to the bound, measured 726,719.
+ID_STATUS_MAX_BYTES = 1048576
 ID_CHAIN_MAX_BYTES = 6144
 ID_CHAIN_HEADER_MAX_BYTES = 8192
 _FIELDS = frozenset(
@@ -665,11 +674,43 @@ def decode_namespace_epoch_snapshot(
         ) from exc
 
 
+# The key histories this process has verified, each as the digest of its ID and
+# of exactly the entries verified, signatures included; latest last. The entries
+# alone decide the answer, so one that verified always does. Only a success is
+# kept. In this process and not in Redis: a verdict there would let whoever
+# writes to Redis vouch for a history.
+_VERIFIED_KEY_HISTORIES: OrderedDict[bytes, None] = OrderedDict()
+_VERIFIED_KEY_HISTORIES_MAX = 4096
+_VERIFIED_KEY_HISTORIES_LOCK = threading.Lock()
+
+
+def _verify_key_history(did_aw: str, entries: list[dict[str, Any]]) -> None:
+    """The signatures and links of ``did_aw``'s whole key history.
+
+    Released DID-log verification: timestamps prove continuity, never admission
+    or an issuer key-version time window.
+    """
+    digest = hashlib.sha256(_canonical([did_aw, entries])).digest()
+    with _VERIFIED_KEY_HISTORIES_LOCK:
+        if digest in _VERIFIED_KEY_HISTORIES:
+            _VERIFIED_KEY_HISTORIES.move_to_end(digest)
+            return
+    verify_identity_log(
+        did_aw=did_aw,
+        entries=entries,
+        expected_current_did_key=entries[-1]["new_did_key"],
+    )
+    with _VERIFIED_KEY_HISTORIES_LOCK:
+        _VERIFIED_KEY_HISTORIES[digest] = None
+        if len(_VERIFIED_KEY_HISTORIES) > _VERIFIED_KEY_HISTORIES_MAX:
+            _VERIFIED_KEY_HISTORIES.popitem(last=False)
+
+
 class _IDStatus:
     def __init__(self, evidence: IDChainEvidence, domain: str):
         s, authority = evidence.status, evidence.namespace_authority
         try:
-            if len(_canonical(s)) > 131072:
+            if len(_canonical(s)) > ID_STATUS_MAX_BYTES:
                 raise IDCertificateError("evidence_unavailable")
             _fields(s, "v domain observed_at namespace identities missing")
             if type(s["v"]) is not int or s["v"] != 1 or s["domain"] != domain:
@@ -714,13 +755,7 @@ class _IDStatus:
                     entries.append(w["entry"])
                 if _sequence(row["current_key_seq"]) != len(entries):
                     raise IDCertificateError("evidence_unavailable")
-                # Released DID-log verification: timestamps prove continuity,
-                # never admission or an issuer key-version time window.
-                verify_identity_log(
-                    did_aw=row["id"],
-                    entries=entries,
-                    expected_current_did_key=entries[-1]["new_did_key"],
-                )
+                _verify_key_history(row["id"], entries)
                 if type(row["certificates"]) is not list or not row["certificates"]:
                     raise IDCertificateError("evidence_unavailable")
                 digests = set()
@@ -1094,3 +1129,20 @@ def verify_id_chain(
             "kind": None,
             "reason": reason,
         }
+
+
+async def check_id_chain(
+    bundle: dict[str, Any] | None,
+    *,
+    subject: dict[str, Any],
+    evidence: IDChainEvidence | None,
+    domain: str | None = None,
+) -> dict[str, Any]:
+    """verify_id_chain, off the event loop: what a server calls with evidence.
+
+    The first check of a long key history takes most of a second
+    (docs/id-certificates.md §4), and one that fails is never remembered.
+    """
+    return await asyncio.to_thread(
+        verify_id_chain, bundle, subject=subject, evidence=evidence, domain=domain
+    )

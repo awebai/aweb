@@ -1,0 +1,1 @@
+- awid: a revoked ID no longer rotates its key. `PUT /v1/did/{did_aw}` answers 409 `identity_revoked`; a person who lost a key gets a new ID, as before.
