@@ -150,8 +150,8 @@ async def verify_controller_json_request(
             detail={
                 "code": COVERING_REQUEST_REQUIRED,
                 "message": "This request is signed in a form that the registry no longer "
-                "accepts. Update aw to 1.36.59 or later, or use aweb (any version), and "
-                "run the command again. Nothing was changed.",
+                "accepts. Nothing was changed. Run it again with aweb (any version), or "
+                "with aw 1.36.59 or later, which does everything here except create a team.",
             },
         )
     try:
