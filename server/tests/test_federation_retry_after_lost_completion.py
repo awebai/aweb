@@ -105,11 +105,13 @@ def prepare_send(
     )
 
 
-async def post_send(client, *, prepared: PreparedSend, actor, certificate: str):
+async def post_send(
+    client, *, prepared: PreparedSend, actor, certificate: str, origin: str
+):
     return await client.post(
         prepared.path,
         content=prepared.content,
-        auth=team_auth(actor.sk, actor.did, TEAM, certificate),
+        auth=team_auth(actor.sk, actor.did, TEAM, certificate, origin=origin),
         headers={"Content-Type": "application/json"},
     )
 
@@ -210,7 +212,11 @@ async def test_plaintext_outbound_and_ingress_retry_after_completion_fault_cross
             attempts = [
                 asyncio.create_task(
                     post_send(
-                        interrupted, prepared=item, actor=actor, certificate=certificate
+                        interrupted,
+                        prepared=item,
+                        actor=actor,
+                        certificate=certificate,
+                        origin=env.app.state.public_origin,
                     )
                 )
                 for item in prepared
@@ -296,7 +302,11 @@ async def test_plaintext_outbound_and_ingress_retry_after_completion_fault_cross
             )
         for item in prepared:
             retried = await post_send(
-                env.client, prepared=item, actor=actor, certificate=certificate
+                env.client,
+                prepared=item,
+                actor=actor,
+                certificate=certificate,
+                origin=env.app.state.public_origin,
             )
             assert retried.status_code == 200, retried.text
             assert retried.json() == originals[str(item.message_id)]
