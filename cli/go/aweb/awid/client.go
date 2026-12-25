@@ -2017,6 +2017,7 @@ func (c *Client) DoRawWithHeaders(ctx context.Context, method, path, accept stri
 	standingRenewed := false
 	sendID := repeatableSendID(method, path, bodyBytes)
 	mayBeStored := false // An earlier try of this send may have made the message.
+	standingWaits := 0
 	for attempt := 0; ; attempt++ {
 		req, err := buildRequest()
 		if err != nil {
@@ -2069,6 +2070,17 @@ func (c *Client) DoRawWithHeaders(ctx context.Context, method, path, accept stri
 				continue
 			}
 		}
+		again, err := waitForStandingCheck(ctx, resp, standingWaits)
+		if err != nil {
+			_ = resp.Body.Close()
+			return nil, err
+		}
+		if again {
+			_ = resp.Body.Close()
+			standingWaits++
+			attempt-- // It is no failure of the service.
+			continue
+		}
 		if shouldRetryAPIResponse(ctx, method, sendID, attempt, resp) {
 			mayBeStored = mayBeStored || !RecipientRegistryUnavailable(c.refusal(resp, ReadErrorExcerpt(resp.Body)))
 			_ = resp.Body.Close()
@@ -2105,7 +2117,8 @@ func shouldRetryAPITransportError(ctx context.Context, method, sendID string, at
 // shouldRetryAPIResponse retries a bare 503 a few times, briefly. A 503 that
 // carries Retry-After is returned at once: the service has said when to come
 // back, a blind retry before then cannot succeed, and the caller decides
-// whether to wait.
+// whether to wait. waitForStandingCheck has waited out the one that every
+// caller would.
 func shouldRetryAPIResponse(ctx context.Context, method, sendID string, attempt int, resp *http.Response) bool {
 	if resp == nil || resp.StatusCode != http.StatusServiceUnavailable || attempt >= apiTransientMaxRetries || ctx.Err() != nil {
 		return false
