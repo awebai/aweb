@@ -1091,7 +1091,10 @@ func (c *Client) resolveAgentMetaFresh(ctx context.Context, address string, forc
 		} else {
 			resolutionError = "unavailable"
 			if code, ok := HTTPStatusCode(err); ok && code == http.StatusNotFound {
-				resolutionError = "not_found"
+				var unanswered *addressUnansweredError
+				if !errors.As(err, &unanswered) {
+					resolutionError = "not_found"
+				}
 				errors.As(err, &addressGone)
 			} else if errors.Is(err, errAddressOfAnother) {
 				resolutionError = resolutionAnotherID
@@ -1155,7 +1158,7 @@ func (c *Client) normalizeSenderTrust(ctx context.Context, status VerificationSt
 	if evidence.forked && evidence.status == IdentityMismatch {
 		return sender.mismatchByFork(), isContact
 	}
-	if evidence.forked && c.addressIsGone(meta.addressGone, fromStableID) {
+	if evidence.forked && c.addressIsGone(ctx, meta.addressGone, fromStableID) {
 		// No other registry can answer for an address that does not exist.
 		return sender.staleForGood(), isContact
 	}
@@ -1348,15 +1351,16 @@ type resolvedSenderPinCheck struct {
 // none, the reader's selected one. Not that one while this client holds the
 // sender's ID as verified at another registry only: the domain may live there,
 // and its record be away.
-func (c *Client) addressIsGone(gone *addressGoneError, stableID string) bool {
-	if gone == nil {
+func (c *Client) addressIsGone(ctx context.Context, gone *addressGoneError, stableID string) bool {
+	if gone == nil || !gone.stillAnswers(ctx) {
 		return false
 	}
-	if gone.own {
+	if gone.authority.own {
 		return true
 	}
-	here, err := c.identityCheckpoint(gone.registryURL, stableID)
-	return err == nil && (here != nil || !c.identityCheckpointedElsewhere(gone.registryURL, stableID))
+	registryURL := gone.authority.RegistryURL
+	here, err := c.identityCheckpoint(registryURL, stableID)
+	return err == nil && (here != nil || !c.identityCheckpointedElsewhere(registryURL, stableID))
 }
 
 func (c *Client) checkResolvedSenderPin(ctx context.Context, check resolvedSenderPinCheck) VerificationStatus {
@@ -1383,12 +1387,23 @@ func (c *Client) checkResolvedSenderPin(ctx context.Context, check resolvedSende
 	// stable identity's current key, or the authority for the address named
 	// the signing key and the stable identity the sender claims.
 	confirmed := registryConfirmedCurrentKey || meta.names(fromDID, fromStableID)
+	settledGone := c.addressIsGone(ctx, meta.addressGone, fromStableID)
+	if meta.registrySaysNoSuchAddress() && !settledGone {
+		// Not the last word: the next check of the address asks again.
+		c.metaCache.Delete(trustAddress)
+	}
+	unconfirmed := func() VerificationStatus {
+		if meta.addressGone != nil && !settledGone {
+			return VerificationStale
+		}
+		return unconfirmedSenderStatus(meta, fromStableID)
+	}
 	if meta.Resolved && meta.IdentityScope == IdentityModeLocal && fromStableID != "" {
 		return rosterSenderStatus(meta, fromDID, fromStableID)
 	}
 	if c.pinStore == nil {
 		if !confirmed {
-			return unconfirmedSenderStatus(meta, fromStableID)
+			return unconfirmed()
 		}
 		if meta.Custody == CustodyCustodial && status == Verified {
 			return VerifiedCustodial
@@ -1400,7 +1415,6 @@ func (c *Client) checkResolvedSenderPin(ctx context.Context, check resolvedSende
 		status = VerifiedCustodial
 	}
 
-	settledGone := c.addressIsGone(meta.addressGone, fromStableID)
 	c.pinStore.mu.Lock()
 	defer c.pinStore.mu.Unlock()
 
@@ -1417,7 +1431,7 @@ func (c *Client) checkResolvedSenderPin(ctx context.Context, check resolvedSende
 				// An entry under the key vouches for an ID only when it names it,
 				// as the second address of an ID that was confirmed at two does.
 				if !confirmed && existingPin.StableID != fromStableID {
-					return unconfirmedSenderStatus(meta, fromStableID)
+					return unconfirmed()
 				}
 				// A stable id is one key and a pin carries one address, so an
 				// identity already pinned at another address cannot also move
@@ -1443,7 +1457,7 @@ func (c *Client) checkResolvedSenderPin(ctx context.Context, check resolvedSende
 	case PinNew:
 		// A pin is written only for a sender the registry confirmed.
 		if !confirmed {
-			return unconfirmedSenderStatus(meta, fromStableID)
+			return unconfirmed()
 		}
 		c.pinStore.StorePin(pinKey, trustAddress, "", "")
 		c.pinStore.Pins[pinKey].ConfirmedBy = "registry"

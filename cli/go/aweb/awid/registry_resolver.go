@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/ed25519"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"strings"
@@ -726,15 +727,63 @@ func (r *RegistryResolver) resolveAddress(ctx context.Context, domain, name stri
 	return r.resolveAddressFresh(ctx, domain, name, false)
 }
 
-// addressGoneError is a registry's own answer, with its code, that it holds no
-// such address; a 404 without the code is not one. own is DomainAuthority's.
+// addressGoneError is a registry's own answer that it holds no such address. A
+// 404 that is not one, as of a proxy, is an addressUnansweredError.
 type addressGoneError struct {
 	error
-	registryURL string
-	own         bool
+	authority DomainAuthority
+	domain    string
+	resolver  *RegistryResolver
 }
 
 func (e *addressGoneError) Unwrap() error { return e.error }
+
+type addressUnansweredError struct{ error }
+
+func (e *addressUnansweredError) Unwrap() error { return e.error }
+
+// addressMissing is err, the failed read of an address of domain at authority's
+// registry, as one of the two when it is a 404. The registry's own answer has
+// its code, or is one of the two details that a registry gives without one
+// (is_address_not_found, awid/src/awid/registry_types.py); readBodyString has
+// taken the detail out of its JSON.
+func (r *RegistryResolver) addressMissing(err error, domain string, authority DomainAuthority) error {
+	var answer *APIError
+	if !errors.As(err, &answer) || answer.StatusCode != http.StatusNotFound {
+		return err
+	}
+	switch code, body := RefusalCode(err), strings.TrimSpace(answer.Body); {
+	case code == "address_not_found", body == "Address not found", body == "Namespace not found":
+		return &addressGoneError{error: err, authority: authority, domain: domain, resolver: r}
+	}
+	return &addressUnansweredError{err}
+}
+
+// stillAnswers reports whether the registry that gave this answer is the one
+// that the domain's record names now, or that stands in for it. What the client
+// remembers of the record may be old, so it is looked up again: once in
+// registryForcedReadInterval for a domain, however many ask.
+func (e *addressGoneError) stillAnswers(ctx context.Context) bool {
+	r := e.resolver
+	if pinned, _, _ := r.registryPolicy(e.domain); pinned != "" {
+		return pinned == e.authority.RegistryURL
+	}
+	key := "record:" + e.domain
+	allowed, lastFailed := r.claimForcedRead(key)
+	if !allowed && lastFailed {
+		return false
+	}
+	if allowed {
+		r.mu.Lock()
+		delete(r.registryCache, e.domain)
+		r.mu.Unlock()
+	}
+	now, err := r.discoverAuthority(ctx, e.domain)
+	if allowed {
+		r.recordForcedRead(key, err != nil)
+	}
+	return err == nil && now.RegistryURL == e.authority.RegistryURL
+}
 
 func (r *RegistryResolver) resolveAddressFresh(ctx context.Context, domain, name string, forceRefresh bool) (*registryAddressCacheValue, error) {
 	cacheKey := domain + "/" + name
@@ -749,10 +798,7 @@ func (r *RegistryResolver) resolveAddressFresh(ctx context.Context, domain, name
 	}
 	var resp registryAddressResponse
 	if err := r.getAddressJSON(ctx, authority.RegistryURL, domain, name, forceRefresh, &resp); err != nil {
-		if code, ok := HTTPStatusCode(err); ok && code == http.StatusNotFound && RefusalCode(err) == "address_not_found" {
-			return nil, &addressGoneError{error: err, registryURL: authority.RegistryURL, own: authority.own}
-		}
-		return nil, err
+		return nil, r.addressMissing(err, canonicalizeDomain(domain), authority)
 	}
 	value := &registryAddressCacheValue{
 		authority: authority,

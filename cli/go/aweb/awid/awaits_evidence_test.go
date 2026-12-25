@@ -26,7 +26,7 @@ func TestAMailAwaitsEvidenceOnlyWhenSomethingWasNotRead(t *testing.T) {
 		registry error
 		awaits   bool
 	}{
-		"the registry has no such address":         {id: id, from: address, member: noRow, entry: true, registry: &addressGoneError{error: &RegistryError{StatusCode: http.StatusNotFound}, own: true}},
+		"the registry has no such address":         {id: id, from: address, member: noRow, entry: true, registry: settledGone()},
 		"an ID, and the service holds no row":      {id: id, member: noRow},
 		"a label, and the service holds no row":    {from: address, member: noRow},
 		"an ID, a member of another team":          {id: id, member: elsewhere},
@@ -71,4 +71,12 @@ func TestAMailAwaitsEvidenceOnlyWhenSomethingWasNotRead(t *testing.T) {
 			t.Errorf("%s: %s, awaits evidence %v; want %v", name, m.VerificationStatus, m.AwaitsEvidence(), c.awaits)
 		}
 	}
+}
+
+// settledGone is the answer of a registry that is pinned for the domain.
+func settledGone() error {
+	resolver := NewRegistryResolver(nil, staticTXTResolver{})
+	resolver.setRegistryPolicy("https://registry.example", "other.example")
+	return &addressGoneError{error: &RegistryError{StatusCode: http.StatusNotFound}, domain: "other.example", resolver: resolver,
+		authority: DomainAuthority{RegistryURL: "https://registry.example", own: true}}
 }

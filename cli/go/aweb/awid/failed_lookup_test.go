@@ -31,6 +31,7 @@ func TestOnlyTheSendersOwnRegistrySaysThatTheirAddressIsGone(t *testing.T) {
 	}
 	gone := answers(`{"detail":{"code":"address_not_found","message":"Address not found"}}`)
 	noAPI := answers(`{"detail":"Not Found"}`)
+	domainGone := answers(`{"detail":"Namespace not found"}`)
 
 	env := &MessageEnvelope{Type: "mail", From: "acme.com/alice", FromDID: id.oldDID, FromStableID: id.stableID, To: "reader.example/bob", Body: "text",
 		Timestamp: "2026-12-24T00:00:00Z", MessageID: "22222222-2222-4222-8222-222222222222", ConversationID: "33333333-3333-4333-8333-333333333333"}
@@ -118,6 +119,7 @@ func TestOnlyTheSendersOwnRegistrySaysThatTheirAddressIsGone(t *testing.T) {
 		"a reader with no address, and a domain without a record":             {none, none, "", gone, false},
 		"the reader's, while the record that names another one is away":       {named, none, reader, gone, true},
 		"a reader with no address, the record that names another one away":    {named, none, "", gone, true},
+		"the registry holds the domain no more":                               {named, named, reader, domainGone, false},
 		"a 404 without the registry's code, at the one that the record names": {named, named, reader, noAPI, true},
 	} {
 		pins := confirmed(c.before, c.own)
@@ -135,6 +137,12 @@ func TestOnlyTheSendersOwnRegistrySaysThatTheirAddressIsGone(t *testing.T) {
 	atReaders.Store(gone)
 	if m := read(NewPinStore(), none, reader); m.VerificationStatus != IdentityMismatch {
 		t.Errorf("a first mail: %s, want identity_mismatch", m.VerificationStatus)
+	}
+	for body, want := range map[*httptest.Server]VerificationStatus{domainGone: IdentityMismatch, noAPI: VerificationStale} {
+		atDomains.Store(body)
+		if m := read(NewPinStore(), named, reader); m.VerificationStatus != want || m.AwaitsEvidence() != (want == VerificationStale) {
+			t.Errorf("a first mail, 404 of the registry itself %v: %s, awaits evidence %v", body == domainGone, m.VerificationStatus, m.AwaitsEvidence())
+		}
 	}
 	old := NewPinStore()
 	pinFor(old, id, id.oldDID)
@@ -203,6 +211,76 @@ func TestOnlyTheSendersOwnRegistrySaysThatTheirAddressIsGone(t *testing.T) {
 			if own, err := resolver.discoverAuthority(context.Background(), reader); err != nil || own.RegistryURL != readers {
 				t.Errorf("%s, the reader's own domain: %+v, %v", failure, own, err)
 			}
+		}
+	}
+}
+
+// Before a client says for good that an address is gone, it looks the domain's
+// record up again: the one that it remembers may be from before the domain
+// moved. A hundred mails of one domain are one look.
+func TestTheRecordIsLookedUpAgainBeforeAnAddressIsGone(t *testing.T) {
+	id := newCheckpointIdentity(t)
+	gone := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusNotFound)
+		_, _ = io.WriteString(w, `{"detail":{"code":"address_not_found","message":"Address not found"}}`)
+	}))
+	defer gone.Close()
+	holds := identityRegistry(t, id, id.oldDID, id.create)
+	names := func(registry string) registryTXTLookup {
+		return registryTXTLookup{records: []string{"awid=v1; controller=" + id.newDID + "; registry=" + registry + ";"}}
+	}
+	const before, now = "https://registry.acme.com", "https://moved.acme.com"
+	for name, c := range map[string]struct {
+		record      registryTXTLookup
+		known       bool // this client has confirmed the sender before
+		first, then VerificationStatus
+	}{
+		"the record is the same":                     {names(before), false, IdentityMismatch, IdentityMismatch},
+		"the domain moved":                           {names(now), false, VerificationStale, Verified},
+		"the record cannot be found":                 {registryTXTLookup{err: &net.DNSError{Err: "i/o timeout", IsTimeout: true}}, false, VerificationStale, VerificationStale},
+		"a confirmed sender, the record is the same": {names(before), true, VerificationStale, VerificationStale},
+		"a confirmed sender whose domain moved":      {names(now), true, VerificationStale, Verified},
+	} {
+		dns := &registryTXTResolver{lookups: map[string]registryTXTLookup{"_awid.acme.com": names(before)}}
+		resolver := NewRegistryResolver(&http.Client{Transport: &http.Transport{
+			TLSClientConfig: &tls.Config{InsecureSkipVerify: true},
+			DialContext: func(ctx context.Context, network, address string) (net.Conn, error) {
+				to := gone
+				if address == "moved.acme.com:443" {
+					to = holds
+				}
+				return (&net.Dialer{}).DialContext(ctx, network, to.Listener.Addr().String())
+			},
+		}}, dns)
+		routeUntrustedResolverRegistriesToInjectedClient(resolver)
+		resolver.setRegistryPolicy("https://registry.reader.example", "reader.example")
+		if _, err := resolver.discoverAuthority(context.Background(), "acme.com"); err != nil {
+			t.Fatal(err)
+		}
+		dns.mu.Lock()
+		dns.lookups["_awid.acme.com"] = c.record
+		dns.mu.Unlock()
+		client, err := New("http://example")
+		if err != nil {
+			t.Fatal(err)
+		}
+		pins := NewPinStore()
+		if c.known {
+			pinFor(pins, id, id.oldDID)
+		}
+		client.SetPinStore(pins, "")
+		client.SetResolver(&ChainResolver{Registry: resolver, Pin: &PinResolver{Store: pins}})
+		for mail := range 100 {
+			want := c.then
+			if mail == 0 {
+				want = c.first
+			}
+			if status, _ := client.NormalizeSenderTrust(context.Background(), Verified, "acme.com/alice", id.oldDID, id.stableID, nil, nil, nil); status != want {
+				t.Fatalf("%s, mail %d: %s, want %s", name, mail+1, status, want)
+			}
+		}
+		if calls := dns.callCount(); calls != 2 && c.record.err == nil {
+			t.Errorf("%s: %d lookups for a hundred mails, want the first and one more", name, calls)
 		}
 	}
 }

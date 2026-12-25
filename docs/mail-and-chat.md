@@ -1593,11 +1593,13 @@ That an address does not exist is the word of the registry that the domain's
 record names. For a domain whose record names none it is the word of the
 reader's selected registry, but not while this client holds the sender's ID as
 verified at another registry only. While the record cannot be looked up it is
-nobody's. It can come
-too early: a client goes on for a while with the registry that a record named
-before the domain moved, and a registry that has verified an ID need not be the
-one that answers for the address. Then a good mail is `withheld`; a sync without
-`--since` reads it again.
+nobody's. The answer has to be the registry's own: after any other 404, as of a
+proxy, the mail waits. Before the client believes it, it looks the record up
+again, at most once in 30 seconds for a domain, since what it remembers may be
+from before the domain moved. One case remains in which the answer comes too
+early: while the record of a domain that lives at another registry is away, the
+reader's registry answers for it, and the mail of a sender whose ID this client
+has verified nowhere is `withheld`. A sync without `--since` reads it again.
 
 Ignore any line type you do not know: later versions may add some within
 `v: 1`.
