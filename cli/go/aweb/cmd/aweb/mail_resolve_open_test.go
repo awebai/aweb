@@ -170,6 +170,11 @@ func TestMatterOfEscape(t *testing.T) {
 	dropped := plainMailOf("m2", agent, person, "dropped: The person chose another fix.")
 	moved := plainMailOf("m2", agent, person, "moved: "+testParentUUID1)
 	later := plainMailOf("m3", person, agent, "Wait, I still want it.")
+	checked := func(status awid.VerificationStatus, decryptError string) awid.InboxMessage {
+		row := later
+		row.VerificationStatus, row.DecryptError = status, decryptError
+		return row
+	}
 	for _, tc := range []struct {
 		name string
 		rows []awid.InboxMessage
@@ -181,6 +186,11 @@ func TestMatterOfEscape(t *testing.T) {
 		{"dropped, then the person's message", resolveRows(person, agent, dropped, later), false},
 		{"moved, then the person's message", resolveRows(person, agent, moved, later), false},
 		{"the person's message, then dropped", resolveRows(person, agent, later, plainMailOf("m4", agent, person, "dropped: Dropped again.")), true},
+		{"dropped, then a mail that failed its check", resolveRows(person, agent, dropped, checked(awid.Failed, "")), true},
+		{"dropped, then a mail with an identity mismatch", resolveRows(person, agent, dropped, checked(awid.IdentityMismatch, "")), true},
+		{"dropped, then a mail with no signature", resolveRows(person, agent, dropped, checked(awid.Unverified, "")), true},
+		{"dropped, then a message not checked yet", resolveRows(person, agent, dropped, checked(awid.VerificationStale, "")), false},
+		{"dropped, then a message not decrypted", resolveRows(person, agent, dropped, checked(awid.Failed, "encryption_key_missing")), false},
 		{"dropped, then the person's act", resolveRows(person, agent, dropped, threadMailOf("m3", person, agent, awid.ThreadAct{Act: awid.ThreadReopen})), true},
 		{"dropped, then the person's rename", resolveRows(person, agent, dropped, plainMailOf("m3", person, agent, "title: A better title")), true},
 		{"dropped, then the agent's message", resolveRows(person, agent, dropped, plainMailOf("m3", agent, person, "One more word.")), true},

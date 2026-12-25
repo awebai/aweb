@@ -40,18 +40,30 @@ func resolveThreadPersonID(messages []awid.InboxMessage, personID string) string
 	return ""
 }
 
-// isPersonSender reports whether msg was sent by personID.
+// isPersonSender reports whether msg counts as sent by personID. A mail that
+// failed its check (failed, identity_mismatch) or has no signature to check
+// (unverified) is not counted as the person's. Every other mail with their name
+// is, so that no word of theirs is lost: also a row that is not checked yet, a
+// mail whose evidence cannot be got now, one whose signature names no
+// conversation (verified_legacy), and one that this reader cannot decrypt (its
+// status is failed too). A caller that acts on what the person said asks for a
+// verified mail itself.
 func isPersonSender(msg awid.InboxMessage, personID string) bool {
-	if personID == "" {
+	switch msg.VerificationStatus {
+	case awid.IdentityMismatch, awid.Unverified:
 		return false
+	case awid.Failed:
+		if msg.DecryptError == "" {
+			return false
+		}
 	}
-	if msg.FromStableID == personID || msg.FromDID == personID {
-		return true
-	}
-	if sender, _ := msg.SignedMailParties(); sender != "" && sender == personID {
-		return true
-	}
-	return false
+	return namesPersonSender(msg, personID)
+}
+
+// namesPersonSender reports whether msg names personID as its sender, whatever
+// its check says.
+func namesPersonSender(msg awid.InboxMessage, personID string) bool {
+	return personID != "" && (msg.FromStableID == personID || msg.FromDID == personID)
 }
 
 // isMessageFrom reports whether msg was sent by id.
