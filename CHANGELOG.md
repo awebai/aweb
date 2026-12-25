@@ -2499,7 +2499,10 @@ tag `aweb-v0.1.10` of this repository, both from the same commit.
 
 - Update `aweb` before you next sign in to the hosted service. It takes sign-ins
   from 0.1.10 on. Somebody who is signed in stays so until that sign-in ends.
-- Update and restart your agents together.
+- Update every `aweb` that uses the same home directory, and restart the ones
+  that run: your agents' sessions, and `aweb wake`.
+- If you come from 0.1.8 or earlier, read "Before you install it" of 0.1.9 as
+  well.
 - An invitation to a team made before this release gives no ID to a person who
   has none. Invite them again.
 - If you run your own server: under a session grant of a person it takes only
@@ -2518,8 +2521,6 @@ tag `aweb-v0.1.10` of this repository, both from the same commit.
 - Join a team by one email: somebody without an ID gets one, with an address, from
   the organization that invited them. The invitation says so before it is sent,
   and `aweb team join --name` takes another name than the one proposed.
-- Read your mail on your own computer when the service holds your key: `aweb mail
-  inbox`, `mail show`, `mail threads` and `mail sync`. You write from the browser.
 
 **For programs**
 
