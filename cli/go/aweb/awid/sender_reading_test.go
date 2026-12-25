@@ -1012,12 +1012,15 @@ func TestAKeyThatChangesBetweenTwoQuestionsIsNotRemembered(t *testing.T) {
 	s := w.sender("ann", "")
 	w.know(s)
 	w.rotate(s)
-	next := seededKey(222)
-	did := ComputeDIDKey(next.Public().(ed25519.PublicKey))
-	before, second := s.log, s.log[1]
-	third := signedDidKeyResolution(t, seededKey(201), &DidKeyResolution{DIDAW: s.stableID, CurrentDIDKey: did, LogHead: &DidKeyEvidence{Seq: 3, Operation: "rotate_key",
-		PreviousDIDKey: &second.NewDIDKey, NewDIDKey: did, PrevEntryHash: &second.EntryHash, AuthorizedBy: second.NewDIDKey, Timestamp: "2026-11-03T00:00:00Z"}}).LogHead
-	after := append(slices.Clone(before), third)
+	between, next := seededKey(222), seededKey(223)
+	change := func(from *DidKeyEvidence, signer, to ed25519.PrivateKey) *DidKeyEvidence {
+		did := ComputeDIDKey(to.Public().(ed25519.PublicKey))
+		return signedDidKeyResolution(t, signer, &DidKeyResolution{DIDAW: s.stableID, CurrentDIDKey: did, LogHead: &DidKeyEvidence{Seq: from.Seq + 1, Operation: "rotate_key",
+			PreviousDIDKey: &from.NewDIDKey, NewDIDKey: did, PrevEntryHash: &from.EntryHash, AuthorizedBy: from.NewDIDKey, Timestamp: fmt.Sprintf("2026-11-0%dT00:00:00Z", from.Seq+1)}}).LogHead
+	}
+	// Twice, so that the new key is proved by the history alone.
+	third := change(s.log[1], seededKey(201), between)
+	after := append(slices.Clone(s.log), third, change(third, between, next))
 	w.logOf = func(*readingSender, int) []*DidKeyEvidence { return after }
 	command := shortReading(t.Context())
 	w.mail(s) // Under an earlier key, so that the history is asked for.
