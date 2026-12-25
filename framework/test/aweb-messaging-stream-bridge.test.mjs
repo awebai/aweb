@@ -1390,7 +1390,7 @@ test("the first task, a chat and a typed line are turns whose text reaches nobod
   const r = await bridge(t, { prompt: "Read TASK.md and start.", awakenings: [chat], typed: "status?\n", turns: [[START, text(0, "Started.")], [START, text(0, "I answer with the client.")], [START, text(0, "Fine.")]] });
   assert.equal(r.given.length, 3, r.shown);
   assert.equal(r.given[0], "Read TASK.md and start.");
-  assert.deepEqual(r.given.slice(1).sort(), [`<channel source="aweb" type="chat" from="acme.com/joan" message_id="${MAIL}" session_id="s-1" sender_waiting="true" trust_status="unverified" verified="false">\nAre you there?\n</channel>`, "status?"].sort());
+  assert.deepEqual(r.given.slice(1).sort(), [`<channel source="aweb" type="chat" from="joan (team not known)" message_id="${MAIL}" session_id="s-1" sender_waiting="true" trust_status="unverified" verified="false">\nAre you there?\n</channel>`, "status?"].sort());
   assert.deepEqual(r.drafts, []);
   assert.deepEqual(r.client.map((c) => c.args), [["chat", "read", "--session-id=s-1", `--message-id=${MAIL}`]]);
   assert.match(r.shown, /Started\./, "the terminal shows what Claude writes");
@@ -1398,6 +1398,30 @@ test("the first task, a chat and a typed line are turns whose text reaches nobod
 
 const FIRST = "33333333-3333-4333-8333-333333333333";
 const SECOND = "44444444-4444-4444-8444-444444444444";
+
+// Three senders of one name: a teammate, one of another team, and one whose team the service does not name.
+const LUNAS = [
+  ["luna", { ...FROM_AGENT, ...MEMBER }],
+  ["luna of ops:other.example", { ...FROM_AGENT, sender_team_id: "ops:other.example", sender_membership_state: "active" }],
+  ["luna (team not known)", FROM_AGENT],
+];
+const lunaChats = LUNAS.map(([, meta], n) => ({ kind: "chat", content: `Chat ${n}.`, deliveryIntent: "wake", meta: { ...meta, from: "luna", message_id: `99999999-9999-4999-8999-${String(n).padStart(12, "0")}`, session_id: `s-${n}`, sender_waiting: "true", trust_status: "verified" } }));
+
+test("the label names the sender's team in the turn, the terminal and the waiting record, and the rules say by it how a chat is answered", async (t) => {
+  const r = await bridge(t, { awakenings: lunaChats, turns: LUNAS.map(() => [START, text(0, "Seen.")]) });
+  assert.equal(r.given.length, LUNAS.length, r.shown);
+  LUNAS.forEach(([label], n) => {
+    const given = r.given.find((turn) => turn.includes(`\nChat ${n}.\n`));
+    assert.ok(given.startsWith(`<channel source="aweb" type="chat" from="${label}" `) && headOf(given).includes(` session_id="s-${n}" `), given);
+    assert.ok(r.shown.includes(`chat from ${label} (${lunaChats[n].meta.message_id})`), r.shown);
+    assert.equal(/^[a-z]+$/.test(label), n === 0, "only a teammate's name stands alone");
+  });
+  const busy = await stoppedWith(t, lunaChats), records = readdirSync(waitingDir(busy)).sort().map((name) => JSON.parse(readFileSync(join(waitingDir(busy), name), "utf8")).awakening.meta);
+  assert.deepEqual(records.map(({ from, session_id: session }) => [from, session]), LUNAS.map(([label], n) => [label, `s-${n}`]));
+  for (const rules of [BRIDGE_RULES, CLOSING_BRIDGE_RULES]) {
+    assert.ok(rules.includes("When from is a name alone, the sender is of your team: chat send-and-wait <from> --body-file <file>. For every other sender: chat send --session-id <session_id> --body-file <file>, never to the name."));
+  }
+});
 
 // Seen on 19 December 2026: a mail that comes while the agent is in a turn waits in the bridge
 // until the turn ends (a developer's mails waited for hours). The seat's channel counts it as
@@ -1852,7 +1876,7 @@ test("each form of a live mail reaches Claude with its text and is answered, and
 test("the notice of a room's post reaches Claude with its words, and never as verified", async (t) => {
   const room = { kind: "room", content: "New team room post from ana: The count.", deliveryIntent: "wake", meta: { type: "room", message_id: MAIL, room_id: FIRST, team_id: TEAM, from: "ana", trust_status: "verified", verified: "true", responsibility: said(PERSON, "human") } };
   const r = await bridge(t, { awakenings: [room], turns: [[START, text(0, "Seen.")]] });
-  assert.deepEqual(r.given, [`<channel source="aweb" type="room" message_id="${MAIL}" room_id="${FIRST}" team_id="${TEAM}" from="ana" trust_status="unverified" verified="false">\n${room.content}\n</channel>`], r.shown);
+  assert.deepEqual(r.given, [`<channel source="aweb" type="room" message_id="${MAIL}" room_id="${FIRST}" team_id="${TEAM}" from="ana (team not known)" trust_status="unverified" verified="false">\n${room.content}\n</channel>`], r.shown);
 });
 
 test("each form of a mail that waited across a stop, too", async (t) => {

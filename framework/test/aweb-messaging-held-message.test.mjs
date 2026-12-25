@@ -6,6 +6,7 @@ import "../scripts/test-file-tmpdir.mjs";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { asCounted, awakeningAgain, heldMessage, insideTeam, messageAgain, needsVerdict, readAgainArgs, uncheckedLive, verdictOf } from "../oats-package/capabilities/aweb-messaging/lib/held-message.mjs";
+import { waitingLine } from "../oats-package/capabilities/aweb-messaging/lib/mail-waits.mjs";
 import { fromPerson } from "../oats-package/capabilities/aweb-messaging/lib/stream-bridge.mjs";
 
 const MAIL = "11111111-1111-4111-8111-111111111111", THREAD = "22222222-2222-4222-8222-222222222222";
@@ -178,6 +179,47 @@ test("a message counts as from inside the team only when the service and the che
   for (const seat of [{ team: SEAT.team, humanId: "" }, { team: "", humanId: PERSON }]) assert.equal(inside({}, seat), "no");
   assert.equal(inside({ responsibility: says({ human_id: "" }) }, { ...SEAT, humanId: "" }), "no");
   assert.equal(inside({ sender_team_id: "" }, { ...SEAT, team: "" }), "no");
+});
+
+// Who a turn says that a message is from, as the channel hands it over and as the bridge reads it again.
+const YARA = { ...TEAMMATE, from: "yara" }, NO_ROW = { sender_team_id: undefined, sender_membership_state: undefined };
+const LABELS = [
+  ["a teammate", {}, "yara"],
+  ["a teammate whose sender the client did not verify", { trust_status: "verification_stale", verified: "false" }, "yara"],
+  ["a teammate with a registered address", { from: "acme.com/yara" }, "acme.com/yara"],
+  ["a verified sender of another team with the name of a teammate", { sender_team_id: "ops:other.example" }, "yara of ops:other.example"],
+  ["a sender of another team of the same domain", { sender_team_id: "ops:acme.com" }, "yara of ops:acme.com"],
+  ["a sender who left the team", { sender_membership_state: "inactive" }, "yara of crew:acme.com"],
+  ["a sender of another team with a registered address", { from: "other.example/yara", sender_team_id: "ops:other.example" }, "other.example/yara"],
+  ["a sender of another team with an address that nothing confirmed", { from: "other.example/yara", sender_team_id: "ops:other.example", verified: "false" }, "yara of ops:other.example"],
+  ["a sender with no member row", NO_ROW, "yara (team not known)"],
+  ["a sender with no member row, and an address that nothing confirmed", { ...NO_ROW, from: "other.example/yara", verified: "false" }, "yara (team not known)"],
+  ["a sender with an ID and no name", { ...NO_ROW, from: "did:key:z6MkSender" }, "did:key:z6MkSender (team not known)"],
+  ["a team that is not in aweb's form", { sender_team_id: "ops of:other.example" }, "yara (team not known)"],
+  ["a name that is not in aweb's form", { from: "yara of crew:acme.com", sender_team_id: "ops:other.example" }, "a sender whose name cannot be shown of ops:other.example"],
+];
+
+test("the label names the sender's team, unless the sender is an active member of the seat's own", () => {
+  for (const kind of ["mail", "chat"]) {
+    for (const [name, more, label] of LABELS) {
+      const turn = asCounted({ kind, content: "Hello.", meta: Object.fromEntries(Object.entries({ ...YARA, ...more }).filter(([, value]) => value !== undefined)) }, SEAT);
+      assert.equal(turn.meta.from, label, `${kind}: ${name}`);
+      // The hook tells the record of it by the same label.
+      const { meta } = heldMessage({ kind, meta: { ...turn.meta, message_id: MAIL } });
+      assert.equal(waitingLine({ state: "waiting", awakening: { kind, meta } }), `${kind === "mail" ? "Mail" : "A chat message"} waits behind this turn: from ${label}, message ${MAIL}.`, `${kind}: ${name}`);
+    }
+  }
+  // While the seat's own team is not known, every label names a team.
+  assert.equal(asCounted({ kind: "mail", content: "", meta: YARA }, {}).meta.from, "yara of crew:acme.com");
+  assert.equal("from" in asCounted({ kind: "mail", content: "", meta: { content_withheld: "true", trust_status: "failed", verified: "false" } }, SEAT).meta, false);
+});
+
+test("a message that is read again is named by its member row, with the label of its turn", () => {
+  const label = (more) => asCounted(again(message({ from_address: undefined, from_alias: "yara", ...more }), verdict(LOCAL, "unregistered_identity")), SEAT).meta.from;
+  assert.equal(label({ sender_membership: { team_id: SEAT.team, state: "active", member_alias: "yara" } }), "yara");
+  assert.equal(label({ sender_membership: { team_id: SEAT.team, state: "active", member_alias: "ana" } }), "ana");
+  assert.equal(label({ sender_membership: { team_id: "ops:other.example", state: "active", member_alias: "yara" } }), "yara of ops:other.example");
+  assert.equal(label({}), "yara (team not known)");
 });
 
 test("a message that is not from inside the team keeps its text and its IDs, and says that it is not verified", () => {

@@ -84,6 +84,30 @@ export function senderAddress(from) {
   const [domain, alias, extra] = from.split("/");
   return extra === undefined && alias !== undefined && ALIAS.test(alias) && DOMAIN.test(domain) && !isIP(domain) ? from : null;
 }
+
+const TEAM = /^[a-z0-9](?:[a-z0-9-]{0,126}[a-z0-9])?$/;
+const isTeam = (id) => { const [name, domain, extra] = String(id ?? "").split(":"); return extra === undefined && domain !== undefined && TEAM.test(name) && DOMAIN.test(domain); };
+const NAMELESS = "a sender whose name cannot be shown";
+
+/** The label of a message's sender, in its turn and in the hook's line. `meta` is the message's metadata as
+ *  the channel gives them, `team` the seat's own team. A sender that the service's member row shows as an
+ *  active member of that team stays as the channel names it. Any other one is its registered address, when
+ *  the client verified the message, else its name with its team: `<name> of <team>:<domain>`, or
+ *  `<name> (team not known)` when nothing names the team. */
+export function senderLabel({ from, verified, sender_team_id: its, sender_membership_state: state }, team) {
+  if (team && its === team && state === "active") return from;
+  const known = senderAddress(from), alias = known?.split("/")[1];
+  if (alias && verified === "true") return known;
+  return `${alias ?? known ?? NAMELESS} ${isTeam(its) ? `of ${its}` : "(team not known)"}`;
+}
+
+/** The sender of a record as the line shows it: a label of senderLabel, or NAMELESS for any other text. */
+function shownLabel(from) {
+  if (senderAddress(from)) return from;
+  const [, name, its] = /^(.+) (?:of (\S+)|\(team not known\))$/.exec(from) ?? [];
+  return (name === NAMELESS || senderAddress(name)) && (its === undefined || isTeam(its)) ? from : NAMELESS;
+}
+
 const KINDS = { mail: "Mail", chat: "A chat message" };
 
 /** The line that tells one waiting record, or null for a record that is not told. */
@@ -94,7 +118,7 @@ export function waitingLine(record) {
   const what = KINDS[awakening?.kind];
   const meta = awakening?.meta;
   if (!what || !meta || typeof meta !== "object") return null;
-  const from = senderAddress(meta.from) ?? "a sender whose name cannot be shown";
+  const from = shownLabel(meta.from);
   const id = typeof meta.message_id === "string" && UUID.test(meta.message_id) ? `, message ${meta.message_id}` : "";
   const sent = [meta.sent_at, record.since].find((at) => typeof at === "string" && TIME.test(at));
   return `${what} waits behind this turn: from ${from}${id}${sent ? `, sent ${sent}` : ""}.`;
