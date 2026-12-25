@@ -192,6 +192,9 @@ For a send to a global address (`domain/name`):
    signed bytes or a signature are absent; storage alone never establishes
    `verified`. These checks preserve the original signed bytes and conversation
    ID.
+   An encrypted message is held to the same sender: the ID its envelope names
+   for the sender must be the authenticated sender's, and an address it names
+   must be the sender's own. A sender without an ID names none.
    A thread participant is the identity (`did:aw` for a global identity), not
    a per-team actor. The address selects identity and route, not a membership.
    Originating address sends leave recipient membership metadata null; a team

@@ -242,14 +242,14 @@ func TestAddressMailConversationIsTheSendsOwnFirstRead(t *testing.T) {
 			return
 		}
 		switch r.URL.Path {
-		case "/v1/conversations":
+		case "/v1/conversations/" + conversationID:
 			lists.Add(1)
-			_ = json.NewEncoder(w).Encode(ConversationsResponse{Conversations: []ConversationItem{{
+			_ = json.NewEncoder(w).Encode(ConversationItem{
 				ConversationType: "mail",
 				ConversationID:   conversationID,
 				Participants:     []string{"self", "remote"},
 				ParticipantDIDs:  []string{self.did, remote.did},
-			}}})
+			})
 		case "/v1/messages":
 			posted = SendMessageRequest{}
 			if err := json.NewDecoder(r.Body).Decode(&posted); err != nil {
@@ -307,9 +307,9 @@ func TestAddressMailConversationWithNoRecipientIsNotAskedAgain(t *testing.T) {
 			return
 		}
 		switch r.URL.Path {
-		case "/v1/conversations":
+		case "/v1/conversations/" + conversationID:
 			reads.Add(1)
-			_ = json.NewEncoder(w).Encode(ConversationsResponse{})
+			http.Error(w, `{"detail":{"code":"conversation_not_found"}}`, http.StatusNotFound)
 		case "/v1/messages/conversations/" + conversationID:
 			reads.Add(1)
 			_ = json.NewEncoder(w).Encode(InboxResponse{})

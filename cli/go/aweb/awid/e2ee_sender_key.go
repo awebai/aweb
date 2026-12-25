@@ -22,9 +22,14 @@ const (
 type SenderNotConfirmedError struct {
 	// Unavailable: the evidence could not be read, so nothing is decided.
 	Unavailable bool
+	// reason replaces the general words.
+	reason string
 }
 
 func (e *SenderNotConfirmedError) Error() string {
+	if e.reason != "" {
+		return e.reason
+	}
 	if e.Unavailable {
 		return "aweb could not confirm who sent this message, because the evidence for its sender could not be read; nothing was sent. Try again"
 	}
@@ -94,12 +99,17 @@ type learnedKeys struct {
 // learn takes the key of the message's sender, if it is a participant whose key
 // only a message can give: one who signs no address. A message of theirs that
 // cannot be used is the refusal, unless another one can.
-func (l *learnedKeys) learn(checked VerificationStatus, envelope *E2EEMessageEnvelope) {
+// decryptError is why this client could not open it, when it could not.
+func (l *learnedKeys) learn(checked VerificationStatus, decryptError string, envelope *E2EEMessageEnvelope) {
 	if envelope == nil || strings.TrimSpace(envelope.From.Address) != "" || !isLocalDIDKey(envelope.From.DID) ||
 		!namesIdentity(l.participants, envelope.From.DID, envelope.From.StableID) {
 		return
 	}
 	key, err := senderKey(checked, envelope, time.Now().UTC())
+	if decryptError != "" {
+		// It is this client's own key that is missing, not the sender's word.
+		err = &DecryptionError{Code: decryptError, err: errors.New("this client cannot open their message, so it cannot confirm it")}
+	}
 	if err != nil {
 		if l.refused == nil {
 			l.refused = fmt.Errorf("local-only E2E reply target %s cannot be used: %w", strings.TrimSpace(envelope.From.DID), err)

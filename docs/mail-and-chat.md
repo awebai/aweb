@@ -2033,6 +2033,13 @@ not evidence of self-custodial E2E behavior. For cryptographic and routing
 details, use the canonical messaging and identity contracts from the
 [documentation map](README.md).
 
+An encrypted reply, continued mail or continued chat is refused, with nothing
+sent, when `aweb` has not confirmed who the key belongs to. Under `--json` the
+`error.code` says what to do: `sender_not_confirmed` is final for that message, and
+with `sender_check_unavailable` the evidence could not be read now, so the same
+command can succeed later. The rule is in the
+[encryption contract](e2e-messaging-contract.md).
+
 ## Wake and reconnect
 
 See [Receiving events and waking agents](receiving-events.md) for raw SSE,

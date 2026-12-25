@@ -97,6 +97,7 @@ func TestAnEncryptedReplyGoesOnlyToAConfirmedSender(t *testing.T) {
 		{"a reply to a sender with a permanent ID", sam, fromSam, "mail", []string{"mail", "reply", fromSam.MessageID}},
 		{"a reply to a sender without one", ola, fromOla, "mail", []string{"mail", "reply", fromOla.MessageID}},
 		{"a continued mail", ola, fromOla, "mail", []string{"mail", "send", "--conversation-id", fromOla.ConversationID}},
+		{"a continued mail to a sender with a permanent ID", sam, fromSam, "mail", []string{"mail", "send", "--conversation-id", fromSam.ConversationID}},
 		{"a continued chat", ola, chatOla, "chat", []string{"chat", "send", "--session-id", chatOla.SessionID}},
 	}
 	// received is how many answers the addressee and the stranger can read.
@@ -166,14 +167,14 @@ func TestAnEncryptedReplyGoesOnlyToAConfirmedSender(t *testing.T) {
 	seal(fromSam, "mail", fromSam.ConversationID, samID)
 	seal(fromOla, "mail", fromOla.ConversationID, "")
 	seal(chatOla, "chat", chatOla.SessionID, "")
-	for way, code := range []string{"sender_not_confirmed", "sender_not_confirmed", noKey, noKey} {
+	for way, code := range []string{"sender_not_confirmed", "sender_not_confirmed", noKey, "sender_not_confirmed", noKey} {
 		try("by a stranger's key", way, code)
 	}
 	mu.Lock()
 	clear(sealed)
 	membershipUnknown = true
 	mu.Unlock()
-	for way, code := range []string{"sender_check_unavailable", "", "", ""} {
+	for way, code := range []string{"sender_check_unavailable", "", "", "sender_check_unavailable", ""} {
 		try("with the sender's evidence away", way, code)
 	}
 	mu.Lock()
@@ -182,4 +183,12 @@ func TestAnEncryptedReplyGoesOnlyToAConfirmedSender(t *testing.T) {
 	for way := range ways {
 		try("with the evidence back", way, "")
 	}
+
+	// Ola wrote once, before fifty mails of Bob's.
+	for i := range 50 {
+		if got := run(bob, "mail", "send", "--conversation-id", fromOla.ConversationID, "--plaintext", "--body-file", bodyFile(t, "more")); got.exit != 0 {
+			t.Fatalf("mail %d: exit %d; stdout=%s stderr=%s", i, got.exit, got.stdout, got.stderr)
+		}
+	}
+	try("behind fifty of the reader's own", 2, "")
 }

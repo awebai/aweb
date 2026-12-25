@@ -592,7 +592,7 @@ func (c *Client) learnedE2EEChatRecipients(ctx context.Context, sessionID string
 		if msg.ConversationID != sessionID || msg.Encrypted == nil || msg.Encrypted.ConversationID != sessionID {
 			continue
 		}
-		learned.learn(msg.checked, msg.Encrypted)
+		learned.learn(msg.checked, msg.DecryptError, msg.Encrypted)
 	}
 	return learned.result()
 }
