@@ -1,0 +1,1 @@
+- `aweb chat`: an encrypted answer to somebody without a published key goes out though an older message in the conversation can no longer be opened. Their key is taken from another message of theirs that can.
