@@ -230,8 +230,9 @@ func (e *RecipientKeyUnknownError) Error() string {
 // service's row or both, or "" for none: when it is another one nothing is sent,
 // since a message that is not sent can be sent later. target is the address, or
 // what else the message is sent to. It makes no home. at is the registry whose
-// key it is.
-func (c *Client) recipientKey(ctx context.Context, registry *RegistryResolver, target, asked, stableID, named string) (key, at string, err error) {
+// key it is. A kept key that is not the named one is read once more, and fresh
+// passes the kept one.
+func (c *Client) recipientKey(ctx context.Context, registry *RegistryResolver, target, asked, stableID, named string, fresh bool) (key, at string, err error) {
 	unknown := &RecipientKeyUnknownError{Domain: target}
 	if domain, _, ok := splitRegistryAddress(target); ok {
 		unknown.Domain = domain
@@ -248,7 +249,7 @@ func (c *Client) recipientKey(ctx context.Context, registry *RegistryResolver, t
 		seed, _ = c.pinAnchor(stableID)
 	}
 	registry.SeedVerifiedHeadAt(at, stableID, seed)
-	result := registry.verifyStableIdentityAtRegistry(ctx, at, stableID, "", false)
+	result := registry.verifyStableIdentityAtRegistry(ctx, at, stableID, named, fresh)
 	switch {
 	case result.Outcome == StableIdentityHardError:
 		return "", "", unknown
@@ -262,6 +263,9 @@ func (c *Client) recipientKey(ctx context.Context, registry *RegistryResolver, t
 			return "", "", errors.Join(errHomeUnread, err)
 		}
 		if named != "" && named != key {
+			if SameRegistryOrigin(asked, at) {
+				return "", "", errHomeUnread // One registry: one of the two answers is old.
+			}
 			unknown.Asked, unknown.Home = asked, at
 			return "", "", unknown
 		}
@@ -297,7 +301,7 @@ func (c *Client) checkRecipient(ctx context.Context, target string, identity *Re
 			return nil // Its history was verified as it was read.
 		}
 	}
-	key, _, err := c.recipientKey(ctx, c.addressRegistry(), target, asked, stableID, named)
+	key, _, err := c.recipientKey(ctx, c.addressRegistry(), target, asked, stableID, named, false)
 	if err != nil {
 		return err
 	}
@@ -327,7 +331,7 @@ func (c *Client) recipientByID(ctx context.Context, agent AgentView) (E2EERecipi
 	if err != nil {
 		return refuse(errors.Join(errHomeUnread, err))
 	}
-	key, at, err := c.recipientKey(ctx, registry, agent.Alias, teamURL, stableID, named)
+	key, at, err := c.recipientKey(ctx, registry, agent.Alias, teamURL, stableID, named, true)
 	if err != nil {
 		return refuse(err)
 	}
@@ -339,7 +343,7 @@ func (c *Client) recipientByID(ctx context.Context, agent AgentView) (E2EERecipi
 	}
 	assertion := agent.EncryptionKey
 	if assertion == nil || named == "" {
-		published, err := registry.resolveKeyFresh(ctx, at, stableID, true)
+		published, err := registry.resolveKeyFresh(ctx, at, stableID, false) // Read just now.
 		if err != nil {
 			return refuse(errors.Join(errHomeUnread, err))
 		}
