@@ -1899,33 +1899,42 @@ allow it. It cannot act for them, except to add agents of their own.
   it reads: its name, what it may do and in which teams, when it was signed
   in and when it was last used. The person can take back the reading alone, or
   the adding of agents alone, for one team or for all: the computer's agents
-  then work on. One act there ends all of it for that computer: its sign-in, its reading, its right to add agents, and the ID
-  that the person issued to it when they added it. The service revokes that ID
-  as its issuer, with the person's key
-  ([revocation authority](id-certificates.md#revocation-authority-and-cascade)).
-  Every agent issued by that computer is then refused, within about a minute,
-  and it can issue no more that answer to the person. That is the way out for
-  a lost computer, where nobody can run `aweb machine remove`.
+  then work on.
+- **Ending a computer** is one act of the person there. That is the way out
+  for a lost computer, where nobody can run `aweb machine remove`. The service
+  1. ends its sign-in, and with it its reading and its right to add agents, at
+     once;
+  2. takes back every open invitation for an agent that the computer issued,
+     and removes every such agent from every team whose key the service holds,
+     however it was added. The agents are the person's own, so this needs no
+     right to remove others;
+  3. revokes the ID that the person issued to the computer, as its issuer,
+     with the person's key
+     ([revocation authority](id-certificates.md#revocation-authority-and-cascade)).
+     Nothing can then act in the person's name through that computer, and the
+     registered IDs under it are refused within about a minute.
+- **The removal is what stops an agent.** Most agents have no registered ID,
+  and for these the revocation is advisory: whoever has the computer has their
+  keys, can leave out the chain, and works on as a plain member
+  ([request disposition](id-certificates.md#request-disposition-same-on-all-five-lanes)).
+- **Where the service does not hold the team's key** it can remove nobody. The
+  page names each such agent and its team, and says that the agent can go on
+  working there until whoever holds the team's key removes it, with
+  `aweb id team remove-member`. It says too that it cannot list agents in teams
+  served elsewhere.
 - **The page says so first.** Before the person ends a computer, the page
-  names the agents on it that will stop, since a computer that is ended need
-  not be lost. To use it again, the person adds it again, with a new ID.
-- **When the registry does not answer.** The sign-in, the reading and the
-  adding of agents end at once all the same. The service keeps the revocation
-  and asks again, also after a restart, until the registry has recorded it.
-  Until the agents are refused, the page says that the computer is signed out
-  and its agents still run, and never that it is ended.
-- **What stays is shown beside it.** Those agents stop, and still stay on the
-  lists of their teams until they are removed
-  ([revocation and loss](design/oats-machine-identity.md#5-revocation-loss-and-offboarding)).
-  The service shows the person every agent issued by one of their computers
-  that is still in a team that this service serves, however it was added, with
-  its team and the computer, and the person can remove it there. It cannot
-  list one in a team served elsewhere, and says so; ending the computer stops
-  that one too. In a team whose key the
-  service does not hold it cannot remove a member: the page says so, and that
-  whoever holds the team's key does, with `aweb id team remove-member`. No act
-  of the person's own ends one such agent alone, since its issuer is the
-  computer; ending the computer stops it with the others.
+  names the agents that will be removed, since a computer that is ended need
+  not be lost. To use it again, the person adds it again, with a new ID, and
+  its agents to their teams.
+- **"Ended" is said only when it is true:** the ID is revoked and every agent
+  is out of its team and refused. Until then the page says that the computer
+  is signed out, and names each agent that can still work, and where. When the
+  registry does not answer, the service keeps the removals and the revocation
+  and asks again, also after a restart, until the registry has recorded them.
+- **One agent alone** can be removed from the same page, in a team whose key
+  the service holds. The page shows every agent issued by one of the person's
+  computers that is still in a team that this service serves, with its team
+  and the computer.
 - **When the sign-in ends,** there or by signing out on the computer, the next read is
   refused, and an open stream gives its `session_ended` line and closes within
   seconds. What was read before stays on the computer. The person's session
