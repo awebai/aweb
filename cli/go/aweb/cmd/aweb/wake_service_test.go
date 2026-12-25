@@ -11,6 +11,7 @@ import (
 	"regexp"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/awebai/aw/aweb/internal/wakeservice"
@@ -397,7 +398,16 @@ func TestAWakeServiceThatDoesNotStartSaysWhereToLook(t *testing.T) {
 	service := take("darwin")
 	service.Broker = func() (wakeservice.Daemon, error) { return wakeservice.Daemon{}, nil }
 	var refused *wakeservice.Error
-	_, _, err := service.Install(ctx)
+	var err error
+	// The client waits its real time for the start, on the bubble's clock:
+	// that clock moves only while nothing runs.
+	synctest.Test(t, func(t *testing.T) {
+		began := time.Now()
+		_, _, err = service.Install(t.Context())
+		if waited := time.Since(began); waited < 30*time.Second || waited > 35*time.Second {
+			t.Errorf("gave up after %s, want 30 seconds", waited)
+		}
+	})
 	want := "aweb's background service is installed but did not start. To see why, read its log in "
 	if !errors.As(err, &refused) || refused.Code != wakeservice.CodeNotRunning || !strings.HasPrefix(refused.Message, want) ||
 		!strings.HasSuffix(refused.Message, ". When that is fixed, run:\n\n  aweb wake service install") {
