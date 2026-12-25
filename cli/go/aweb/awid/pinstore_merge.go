@@ -166,21 +166,10 @@ func mergePins(base, ours, current *Pin) (*Pin, bool) {
 // verified sequence, or the later reading of the same entry; the same
 // sequence with another entry is a fork.
 func mergeIdentityCheckpoints(base, ours, current any, conflicts *[]string) (any, bool, bool) {
-	decode := func(raw any) (map[string]map[string]*VerifiedLogHead, bool) {
-		heads := map[string]map[string]*VerifiedLogHead{}
-		if raw == nil {
-			return heads, true
-		}
-		data, err := json.Marshal(raw)
-		if err != nil || json.Unmarshal(data, &heads) != nil || heads == nil {
-			return nil, false
-		}
-		return heads, true
-	}
-	b, bok := decode(base)
-	o, ook := decode(ours)
-	c, cok := decode(current)
-	if !bok || !ook || !cok {
+	b, baseErr := decodeIdentityHeads(base)
+	o, oursErr := decodeIdentityHeads(ours)
+	c, currentErr := decodeIdentityHeads(current)
+	if baseErr != nil || oursErr != nil || currentErr != nil {
 		*conflicts = append(*conflicts, receivedHeadsField)
 		return nil, false, false
 	}
@@ -223,6 +212,23 @@ func mergeIdentityCheckpoints(base, ours, current any, conflicts *[]string) (any
 	return plain, true, true
 }
 
+// decodeIdentityHeads reads the checkpoint map of a store's metadata, empty
+// when it has none.
+func decodeIdentityHeads(raw any) (map[string]map[string]*VerifiedLogHead, error) {
+	heads := map[string]map[string]*VerifiedLogHead{}
+	if raw == nil {
+		return heads, nil
+	}
+	data, err := json.Marshal(raw)
+	if err == nil {
+		err = json.Unmarshal(data, &heads)
+	}
+	if err != nil || heads == nil {
+		return nil, fmt.Errorf("invalid identity checkpoints")
+	}
+	return heads, nil
+}
+
 func higherCheckpoint(_, ours, current *VerifiedLogHead) (*VerifiedLogHead, bool) {
 	switch {
 	case ours.Seq > current.Seq:
@@ -253,4 +259,98 @@ func unionKeys[V any](maps ...map[string]V) []string {
 	}
 	sort.Strings(keys)
 	return keys
+}
+
+// JoinPinStores makes one store of several of the same reader that grew apart
+// and whose common ancestor is not at hand, for example what two connections
+// of one person remembered. Nothing that any of them learned is forgotten:
+//   - of two registry heads of one identity the later stays, and two different
+//     entries at one sequence are a fork, which is refused;
+//   - of two pins of one identity that differ, the one whose key is the current
+//     key of the latest head stays, else the one seen last. It keeps the
+//     earlier first_seen;
+//   - an address that two identities claim stays with the one seen last.
+func JoinPinStores(stores ...*PinStore) (*PinStore, error) {
+	joined := NewPinStore()
+	var conflicts []string
+	for _, store := range stores {
+		for _, field := range unionKeys(store.unknown) {
+			value := store.unknown[field]
+			if field == receivedHeadsField {
+				merged, present, ok := mergeIdentityCheckpoints(nil, joined.unknown[field], value, &conflicts)
+				if !ok {
+					return nil, &PinStoreConflictError{Keys: conflicts}
+				}
+				if !present {
+					continue
+				}
+				value = merged
+			}
+			if joined.unknown == nil {
+				joined.unknown = map[string]any{}
+			}
+			joined.unknown[field] = value
+		}
+	}
+	current, err := currentHeadKeys(joined.unknown[receivedHeadsField])
+	if err != nil {
+		return nil, err
+	}
+	for _, store := range stores {
+		for _, key := range unionKeys(store.Pins) {
+			pin, held := *store.Pins[key], joined.Pins[key]
+			if held != nil {
+				pin = laterPin(*held, pin, current[key])
+			}
+			joined.Pins[key] = &pin
+		}
+	}
+	for _, key := range unionKeys(joined.Pins) {
+		address := joined.Pins[key].Address
+		if other, claimed := joined.Addresses[address]; claimed {
+			if joined.Pins[other].LastSeen >= joined.Pins[key].LastSeen {
+				delete(joined.Pins, key)
+				continue
+			}
+			delete(joined.Pins, other)
+		}
+		joined.Addresses[address] = key
+	}
+	// The joined store must be one a reader accepts.
+	data, err := joined.Encode()
+	if err != nil {
+		return nil, err
+	}
+	return ParsePinStore(data)
+}
+
+// currentHeadKeys is the current key of each identity by its latest head.
+func currentHeadKeys(raw any) (map[string]string, error) {
+	heads, err := decodeIdentityHeads(raw)
+	if err != nil {
+		return nil, err
+	}
+	keys, latest := map[string]string{}, map[string]int{}
+	for _, registry := range unionKeys(heads) {
+		for id, head := range heads[registry] {
+			if head != nil && head.Seq > latest[id] {
+				latest[id], keys[id] = head.Seq, head.CurrentDIDKey
+			}
+		}
+	}
+	return keys, nil
+}
+
+// laterPin is the one of two pins of one identity that a joined store keeps;
+// currentKey is the identity's current key by its latest head, or empty.
+func laterPin(a, b Pin, currentKey string) Pin {
+	kept := a
+	aCurrent, bCurrent := currentKey != "" && a.DIDKey == currentKey, currentKey != "" && b.DIDKey == currentKey
+	if bCurrent && !aCurrent || aCurrent == bCurrent && b.LastSeen > a.LastSeen {
+		kept = b
+	}
+	if first := min(a.FirstSeen, b.FirstSeen); first != "" {
+		kept.FirstSeen = first
+	}
+	return kept
 }

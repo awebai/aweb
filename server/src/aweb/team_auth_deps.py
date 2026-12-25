@@ -59,6 +59,7 @@ from aweb.identity_address import AddressResolution, AddressResolutionState
 from aweb.identity_binding import (
     BindingFallback,
     IdentityBinding,
+    lock_identity_rows,
     refresh_projection_binding,
     verify_identity_binding,
 )
@@ -604,6 +605,15 @@ async def resolve_team_membership(
     if binding_refusal is None and (binding.fresh_observation or changed):
         overlay_sql = snapshot._overlay_sql if snapshot is not None else None
         async with db.transaction() as tx:
+            if binding.fresh_observation:
+                # The team before its members, as the locked read below does.
+                await tx.fetch_value(
+                    "SELECT 1 FROM {{tables.teams}} WHERE team_id=$1 FOR SHARE",
+                    team_id,
+                )
+                await lock_identity_rows(
+                    tx, team_id=team_id, did_key=did_key, did_aw=binding.did_aw
+                )
             snapshot = await _read_team_member_snapshot(
                 tx,
                 credential,

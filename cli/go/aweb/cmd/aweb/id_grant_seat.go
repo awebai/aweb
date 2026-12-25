@@ -104,22 +104,43 @@ func writeGrantSeatFromFile(from, out string) (grantSeatOutput, error) {
 	if err != nil {
 		return grantSeatOutput{}, err
 	}
+	seat, err := file.seat()
+	if err != nil {
+		return grantSeatOutput{}, err
+	}
+	if err := writeGrantSeat(out, seat.SessionKey, seat.Service, seat.Grant); err != nil {
+		return grantSeatOutput{}, err
+	}
+	// The seat must read back as this client reads every seat, or it is not one.
+	home, err := standinghome.Resolve("", &out)
+	if err == nil {
+		_, err = standinghome.LoadGrantSeat(home, file.TeamID)
+	}
+	if err != nil {
+		return grantSeatOutput{}, fmt.Errorf("the seat written to %s does not read back: %w; remove the directory and write it again", filepath.ToSlash(out), err)
+	}
+	return grantSeatOutput{GrantID: file.GrantID, TeamID: file.TeamID, Alias: file.Subject.Alias, Kind: file.Subject.Kind, Out: out}, nil
+}
+
+// seat is the grant seat that a checked file describes, in memory.
+func (file grantSeatFile) seat() (standinghome.GrantSeat, error) {
+	var none standinghome.GrantSeat
 	base, audience, err := awid.CanonicalTeamServerURL(file.AwebURL)
 	if err != nil || base != file.AwebURL {
-		return grantSeatOutput{}, usage("aweb_url %q is not a canonical service base", file.AwebURL)
+		return none, usage("aweb_url %q is not a canonical service base", file.AwebURL)
 	}
 	seed, err := base64.RawStdEncoding.DecodeString(file.SessionKey)
 	if err != nil {
-		return grantSeatOutput{}, usage("session_key is not an Ed25519 seed in standard base64 without padding")
+		return none, usage("session_key is not an Ed25519 seed in standard base64 without padding")
 	}
 	key, err := awid.SigningKeyFromSeed(seed)
 	if err != nil {
-		return grantSeatOutput{}, usage("session_key: %v", err)
+		return none, usage("session_key: %v", err)
 	}
 	socket := ""
 	if strings.TrimSpace(file.CustodySocket) != "" {
 		if socket, err = grantCustodySocket(file.CustodySocket); err != nil {
-			return grantSeatOutput{}, err
+			return none, err
 		}
 	}
 	kind := ""
@@ -141,27 +162,24 @@ func writeGrantSeatFromFile(from, out string) (grantSeatOutput, error) {
 		TeamDIDKey: file.TeamDIDKey,
 	}
 	state.Custody.SocketPath = socket
-	service := standinghome.Service{Base: base, Audience: audience, Registry: file.RegistryURL, IdentityRegistry: file.IdentityRegistryURL, Team: file.TeamID}
-	if err := writeGrantSeat(out, key, service, state); err != nil {
-		return grantSeatOutput{}, err
-	}
-	// The seat must read back as this client reads every seat, or it is not one.
-	home, err := standinghome.Resolve("", &out)
-	if err == nil {
-		_, err = standinghome.LoadGrantSeat(home, file.TeamID)
-	}
-	if err != nil {
-		return grantSeatOutput{}, fmt.Errorf("the seat written to %s does not read back: %w; remove the directory and write it again", filepath.ToSlash(out), err)
-	}
-	return grantSeatOutput{GrantID: file.GrantID, TeamID: file.TeamID, Alias: file.Subject.Alias, Kind: file.Subject.Kind, Out: out}, nil
+	return standinghome.GrantSeat{
+		Grant: state, SessionKey: key,
+		Service: standinghome.Service{Base: base, Audience: audience, Registry: file.RegistryURL, IdentityRegistry: file.IdentityRegistryURL, Team: file.TeamID},
+	}, nil
 }
 
 func readGrantSeatFile(path string) (grantSeatFile, error) {
-	var file grantSeatFile
 	raw, err := readFileBounded(path, maxGrantSeatFileBytes)
 	if err != nil {
-		return file, err
+		return grantSeatFile{}, err
 	}
+	return parseGrantSeatFile(raw, path)
+}
+
+// parseGrantSeatFile reads and checks a seat file's bytes; path names them in
+// a refusal.
+func parseGrantSeatFile(raw []byte, path string) (grantSeatFile, error) {
+	var file grantSeatFile
 	decoder := json.NewDecoder(bytes.NewReader(raw))
 	decoder.DisallowUnknownFields()
 	if err := decoder.Decode(&file); err != nil {

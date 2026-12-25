@@ -1,0 +1,1 @@
+- aweb: `aweb mail sync` from a person's grant seat ends when the grant has ended, with an `error` line `read_failed` whose `reason` says how (`grant_expired`, `grant_revoked`, `grant_issuer_revoked`, `grant_subject_inactive`). It printed the refusal at each try and went on.
