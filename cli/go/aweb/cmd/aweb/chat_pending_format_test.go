@@ -68,76 +68,6 @@ func TestFormatChatPendingPrefersLastFromAddress(t *testing.T) {
 	}
 }
 
-func TestFormatChatPendingPrefersParticipantAddressWhenLastFromIsAliasOnly(t *testing.T) {
-	result := &chat.PendingResult{
-		Pending: []chat.PendingConversation{
-			{
-				Participants:         []string{"carol"},
-				ParticipantAddresses: []string{"otherco/carol"},
-				LastFrom:             "carol",
-				LastFromAddress:      "",
-				UnreadCount:          1,
-				SenderWaiting:        true,
-			},
-		},
-	}
-
-	out := formatChatPending(result)
-	if !strings.Contains(out, "CHAT WAITING: otherco/carol") {
-		t.Fatalf("pending output should prefer participant address over alias-only last_from:\n%s", out)
-	}
-	if strings.Contains(out, "CHAT WAITING: carol") {
-		t.Fatalf("pending output should not collapse to alias-only sender label:\n%s", out)
-	}
-}
-
-func TestFormatChatPendingMapsLastFromAliasToParticipantAddress(t *testing.T) {
-	result := &chat.PendingResult{
-		Pending: []chat.PendingConversation{
-			{
-				Participants:         []string{"alice", "carol"},
-				ParticipantAddresses: []string{"acme/alice", "otherco/carol"},
-				LastFrom:             "carol",
-				LastFromAddress:      "",
-				UnreadCount:          1,
-				SenderWaiting:        true,
-			},
-		},
-	}
-
-	out := formatChatPending(result)
-	if !strings.Contains(out, "CHAT WAITING: otherco/carol") {
-		t.Fatalf("pending output should map last_from alias to participant address:\n%s", out)
-	}
-	if strings.Contains(out, "CHAT WAITING: carol") {
-		t.Fatalf("pending output should not collapse to alias-only sender label when participant address is aligned:\n%s", out)
-	}
-}
-
-func TestFormatChatPendingMapsLastFromAliasToParticipantStableID(t *testing.T) {
-	result := &chat.PendingResult{
-		Pending: []chat.PendingConversation{
-			{
-				Participants:         []string{"alice", "carol"},
-				ParticipantDIDs:      []string{"did:aw:alice", "did:aw:carol"},
-				ParticipantAddresses: []string{"", ""},
-				LastFrom:             "carol",
-				LastFromDID:          "",
-				UnreadCount:          1,
-				SenderWaiting:        true,
-			},
-		},
-	}
-
-	out := formatChatPending(result)
-	if !strings.Contains(out, "CHAT WAITING: did:aw:carol") {
-		t.Fatalf("pending output should map last_from alias to participant stable id:\n%s", out)
-	}
-	if strings.Contains(out, "CHAT WAITING: carol") {
-		t.Fatalf("pending output should not collapse to alias-only sender label when participant stable id is aligned:\n%s", out)
-	}
-}
-
 func TestFormatChatPendingFallsBackToStableID(t *testing.T) {
 	result := &chat.PendingResult{
 		Pending: []chat.PendingConversation{
@@ -160,31 +90,6 @@ func TestFormatChatPendingFallsBackToStableID(t *testing.T) {
 	}
 	if strings.Contains(out, "Run ") {
 		t.Fatalf("a row without a session id should teach no command:\n%s", out)
-	}
-}
-
-func TestFormatChatPendingPrefersParticipantStableIDOverLastFromCurrentDID(t *testing.T) {
-	result := &chat.PendingResult{
-		Pending: []chat.PendingConversation{
-			{
-				Participants:         []string{""},
-				ParticipantDIDs:      []string{"did:aw:carol"},
-				ParticipantAddresses: []string{""},
-				LastFrom:             "",
-				LastFromDID:          "did:key:z6MkCarolCurrent",
-				LastFromStableID:     "did:aw:carol",
-				LastFromAddress:      "",
-				UnreadCount:          1,
-			},
-		},
-	}
-
-	out := formatChatPending(result)
-	if !strings.Contains(out, "CHAT: did:aw:carol") {
-		t.Fatalf("pending output should prefer participant stable identity over last-from current did:\n%s", out)
-	}
-	if strings.Contains(out, "did:key:z6MkCarolCurrent") {
-		t.Fatalf("pending output should not leak current did when participant stable identity is known:\n%s", out)
 	}
 }
 

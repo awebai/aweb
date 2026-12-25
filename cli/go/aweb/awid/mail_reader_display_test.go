@@ -20,7 +20,7 @@ func TestMailReaderRecipientDisplay(t *testing.T) {
 			c.did = did
 			c.stableID = stable
 			signed := map[string]any{"type": "mail", "from_did": did, "to": "reader", "to_did": "", "body": "body", "subject": "subject", "message_id": "message", "conversation_id": "conversation"}
-			raw := map[string]any{"from_did": did, "to_did": did, "body": "body", "subject": "subject", "message_id": "message", "conversation_id": "conversation"}
+			raw := map[string]any{"sender_membership": memberRow("crew:test.local", "sender", did), "from_did": did, "to_did": did, "body": "body", "subject": "subject", "message_id": "message", "conversation_id": "conversation"}
 			switch mode {
 			case "own_stable":
 				raw["to_did"] = stable
@@ -89,7 +89,7 @@ func TestOwnSentLegacyMailDisplay(t *testing.T) {
 		for _, mode := range []string{"matching", "stable_sender", "unrelated_sender", "unsigned_sender", "body", "recipient_claim", "present_empty_stable", "bad_signature"} {
 			t.Run(surface+"/"+mode, func(t *testing.T) {
 				signed := map[string]any{"type": "mail", "from_did": did, "to_did": "", "body": "body", "subject": "subject", "message_id": "message", "conversation_id": "conversation"}
-				raw := map[string]any{"from_did": did, "to_did": "did:key:other-recipient", "body": "body", "subject": "subject", "message_id": "message", "conversation_id": "conversation"}
+				raw := map[string]any{"sender_membership": memberRow("crew:test.local", "sender", did), "from_did": did, "to_did": "did:key:other-recipient", "body": "body", "subject": "subject", "message_id": "message", "conversation_id": "conversation"}
 				switch mode {
 				case "stable_sender":
 					signed["from_stable_id"] = "did:aw:sender"

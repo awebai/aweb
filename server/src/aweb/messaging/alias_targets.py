@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from typing import Any
 
 from awid.team_ids import build_team_id, parse_team_id
@@ -127,10 +127,12 @@ def derive_team_address(team_id: str | None, alias: str | None) -> str:
     return f"{namespace}/{alias}"
 
 
-async def get_agent_by_namespace_alias(
+async def members_by_namespace_alias(
     db, *, namespace: str, alias: str
-) -> Mapping[str, Any] | None:
-    rows = [
+) -> list[dict[str, Any]]:
+    """The member rows that hold this name in the namespace's teams, which may be
+    several rows of one identity."""
+    return [
         messaging_identity_projection(row)
         for row in await current_member_projections(
             db, namespace=namespace, aliases=[alias]
@@ -138,17 +140,23 @@ async def get_agent_by_namespace_alias(
         if (not row["did_aw"] and not row["address"])
         or row.verified_identity().get("did_aw")
     ]
+
+
+def one_identity(
+    rows: Sequence[Mapping[str, Any]], *, address: str
+) -> Mapping[str, Any] | None:
+    """The one identity that these rows are of, or None."""
     if len(rows) > 1:
         if all(row.get("did_aw") for row in rows):
             identities = {(row["did_aw"], row["did_key"]) for row in rows}
             if len(identities) == 1:
                 from aweb.messaging.address_auth import identity_recipient
 
-                return identity_recipient(rows[0], f"{namespace}/{alias}")
+                return identity_recipient(rows[0], address)
             # Membership labels cannot disambiguate global identities or keys.
             # The caller must obtain the authoritative address binding instead.
             return None
         raise AmbiguousLocalAddressError(
-            f"Address {namespace}/{alias} matches multiple local agents"
+            f"Address {address} matches multiple local agents"
         )
     return None if not rows else dict(rows[0])

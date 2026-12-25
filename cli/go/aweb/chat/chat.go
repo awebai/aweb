@@ -234,7 +234,7 @@ func verifyStreamMessage(ctx context.Context, client *awid.Client, sessionID str
 		ReplacementAnnouncement: ev.ReplacementAnnouncement,
 		IsContact:               ev.IsContact,
 	}
-	if err := client.VerifyReceivedChatMessage(ctx, &m, sessionID, chatEventTrustAddress(*ev, participants)); err != nil {
+	if err := client.VerifyReceivedChatMessage(ctx, &m, sessionID); err != nil {
 		return err
 	}
 	ev.FromDID, ev.ToDID = m.FromDID, m.ToDID
@@ -244,6 +244,7 @@ func verifyStreamMessage(ctx context.Context, client *awid.Client, sessionID str
 	ev.Attachments, ev.AttachmentsAvailable = m.Attachments, m.AttachmentsAvailable
 	ev.Encrypted, ev.Signature, ev.SignedPayload = m.Encrypted, m.Signature, m.SignedPayload
 	ev.VerificationStatus, ev.IsContact = m.VerificationStatus, m.IsContact
+	ev.SenderName = m.SenderName()
 	return nil
 }
 
@@ -274,6 +275,10 @@ func newChatParticipantRow(alias string, address string, did string) chatPartici
 	}
 	if strings.HasPrefix(row.DID, "did:aw:") {
 		row.StableID = row.DID
+	} else if row.DID != "" && strings.Contains(row.Address, "/") {
+		// Only an identity with a permanent ID has an address: the service's
+		// label for another selects no participant.
+		row.Address = ""
 	}
 	return row
 }
@@ -437,61 +442,30 @@ func participantIdentityCount(participants []string, participantDIDs []string, p
 	return len(chatParticipantRows(participants, participantDIDs, participantAddresses))
 }
 
-func pendingParticipantIdentityByLastFrom(participants []string, participantDIDs []string, participantAddresses []string, lastFrom string) (address, stableID, did string) {
-	lastFrom = strings.TrimSpace(lastFrom)
-	if lastFrom == "" {
-		return "", "", ""
-	}
-	matchAddress := ""
-	matchStableID := ""
-	matchDID := ""
-	matches := 0
-	for _, row := range chatParticipantRows(participants, participantDIDs, participantAddresses) {
-		if !row.matchesSessionTarget(lastFrom) {
-			continue
-		}
-		matches++
-		if matches > 1 {
-			return "", "", ""
-		}
-		matchAddress = row.Address
-		if row.StableID != "" {
-			matchStableID = row.StableID
-			matchDID = ""
-		} else {
-			matchStableID = ""
-			matchDID = row.DID
+// pendingSender is who wrote the last message of a pending conversation: what
+// its row gives, and from the participant who is that sender what the row
+// leaves out. When the row gives a DID, only that identity is the sender,
+// whatever anybody is named: the sender may have left.
+func pendingSender(p awid.ChatPendingItem) (address, stableID, did string) {
+	address, stableID, did = strings.TrimSpace(p.LastFromAddress), strings.TrimSpace(p.LastFromStableID), strings.TrimSpace(p.LastFromDID)
+	identified := stableID != "" || did != ""
+	var sender []chatParticipantRow
+	for _, row := range chatParticipantRows(p.Participants, p.ParticipantDIDs, p.ParticipantAddresses) {
+		if identified && row.DID != "" && (row.DID == stableID || row.DID == did) ||
+			!identified && row.matchesSessionTarget(p.LastFrom) {
+			sender = append(sender, row)
 		}
 	}
-	return matchAddress, matchStableID, matchDID
-}
-
-func unanimousChatRowValue(rows []chatParticipantRow, pick func(chatParticipantRow) string) string {
-	candidate := ""
-	for _, row := range rows {
-		value := strings.TrimSpace(pick(row))
-		if value == "" {
-			continue
-		}
-		if candidate != "" && !strings.EqualFold(candidate, value) {
-			return ""
-		}
-		candidate = value
+	if len(sender) != 1 {
+		return address, stableID, did
 	}
-	return candidate
-}
-
-func unanimousPendingParticipantIdentity(participants []string, participantDIDs []string, participantAddresses []string) (address, stableID, did string) {
-	rows := chatParticipantRows(participants, participantDIDs, participantAddresses)
-	address = unanimousChatRowValue(rows, func(row chatParticipantRow) string { return row.Address })
-	stableID = unanimousChatRowValue(rows, func(row chatParticipantRow) string { return row.StableID })
-	if stableID == "" {
-		did = unanimousChatRowValue(rows, func(row chatParticipantRow) string {
-			if row.StableID != "" {
-				return ""
-			}
-			return row.DID
-		})
+	if address == "" {
+		address = sender[0].Address
+	}
+	if !identified {
+		if stableID = sender[0].StableID; stableID == "" {
+			did = sender[0].DID
+		}
 	}
 	return address, stableID, did
 }
@@ -937,6 +911,7 @@ func buildMessages(messages []awid.ChatMessage) []Event {
 			VerificationStatus:      m.VerificationStatus,
 			IsContact:               m.IsContact,
 			DecryptError:            m.DecryptError,
+			SenderName:              m.SenderName(),
 		}
 	}
 	return events
@@ -1661,22 +1636,7 @@ func PendingWithParams(ctx context.Context, client *awid.Client, params awid.Cha
 		MoreRemain:      moreRemain,
 	}
 	for _, p := range resp.Pending {
-		mappedAddress, mappedStableID, mappedDID := pendingParticipantIdentityByLastFrom(
-			p.Participants,
-			p.ParticipantDIDs,
-			p.ParticipantAddresses,
-			p.LastFrom,
-		)
-		lastFromAddress := strings.TrimSpace(p.LastFromAddress)
-		if lastFromAddress == "" {
-			lastFromAddress = mappedAddress
-		}
-		lastFromStableID := strings.TrimSpace(p.LastFromStableID)
-		lastFromDID := strings.TrimSpace(p.LastFromDID)
-		if lastFromStableID == "" && lastFromDID == "" {
-			lastFromStableID = mappedStableID
-			lastFromDID = mappedDID
-		}
+		lastFromAddress, lastFromStableID, lastFromDID := pendingSender(p)
 		result.Pending = append(result.Pending, PendingConversation{
 			SessionID:            p.SessionID,
 			Participants:         p.Participants,
@@ -1772,96 +1732,6 @@ func ExtendWaitWithStatus(ctx context.Context, client *awid.Client, targetAlias 
 		Message:            message,
 		ExtendsWaitSeconds: msgResp.ExtendsWaitSeconds,
 	}, nil
-}
-
-// ShowPending shows the pending conversation with a specific agent.
-func ShowPending(ctx context.Context, client *awid.Client, targetAlias string) (*SendResult, error) {
-	return ShowPendingConfirmed(ctx, client, targetAlias, "")
-}
-
-// ShowPendingConfirmed is ShowPending for the session selected by
-// confirmedDID, the DID the caller confirmed for targetAlias, when one is
-// given (lookupSession).
-func ShowPendingConfirmed(ctx context.Context, client *awid.Client, targetAlias string, confirmedDID string) (*SendResult, error) {
-	sessionID, _, err := lookupSession(ctx, client, targetAlias, confirmedDID, waitingSessionFirst)
-	if err != nil {
-		return nil, err
-	}
-
-	pendingResp, _, err := pendingPages(ctx, client, awid.ChatPendingParams{})
-	if err != nil {
-		return nil, err
-	}
-
-	for _, p := range pendingResp.Pending {
-		if p.SessionID != sessionID {
-			continue
-		}
-		mappedAddress, mappedStableID, mappedDID := pendingParticipantIdentityByLastFrom(
-			p.Participants,
-			p.ParticipantDIDs,
-			p.ParticipantAddresses,
-			p.LastFrom,
-		)
-		fromAddress := strings.TrimSpace(p.LastFromAddress)
-		if fromAddress == "" {
-			fromAddress = mappedAddress
-		}
-		if fromAddress == "" {
-			unanimousAddress, _, _ := unanimousPendingParticipantIdentity(
-				p.Participants,
-				p.ParticipantDIDs,
-				p.ParticipantAddresses,
-			)
-			fromAddress = unanimousAddress
-		}
-		fromStableID := ""
-		fromDID := ""
-		if value := strings.TrimSpace(p.LastFromStableID); value != "" {
-			fromStableID = value
-		}
-		if fromStableID == "" && fromDID == "" {
-			fromStableID = mappedStableID
-			fromDID = mappedDID
-		}
-		if fromStableID == "" {
-			if value := strings.TrimSpace(p.LastFromDID); value != "" {
-				if strings.HasPrefix(value, "did:aw:") {
-					fromStableID = value
-				} else {
-					fromDID = value
-				}
-			}
-		}
-		if fromStableID == "" {
-			_, unanimousStableID, _ := unanimousPendingParticipantIdentity(
-				p.Participants,
-				p.ParticipantDIDs,
-				p.ParticipantAddresses,
-			)
-			fromStableID = unanimousStableID
-		}
-		return &SendResult{
-			SessionID:     p.SessionID,
-			Status:        SendPending,
-			TargetAgent:   targetAlias,
-			Reply:         p.LastMessage,
-			SenderWaiting: p.SenderWaiting,
-			Events: []Event{
-				{
-					Type:         "message",
-					FromAgent:    p.LastFrom,
-					FromAddress:  fromAddress,
-					FromStableID: fromStableID,
-					FromDID:      fromDID,
-					Body:         p.LastMessage,
-					Timestamp:    p.LastActivity,
-				},
-			},
-		}, nil
-	}
-
-	return nil, fmt.Errorf("no pending conversation with %s", targetAlias)
 }
 
 func normalizedChatEventNames(ev Event, participants []awid.ChatParticipant) []string {
@@ -2081,21 +1951,6 @@ func chatEventSenderLabel(ev Event, participants []awid.ChatParticipant) string 
 	return strings.TrimSpace(ev.FromAgent)
 }
 
-func chatEventTrustAddress(ev Event, participants []awid.ChatParticipant) string {
-	for _, participant := range matchingChatParticipantsForEventIdentity(participants, ev) {
-		if value := strings.TrimSpace(participant.Address); value != "" {
-			return value
-		}
-		if value := strings.TrimSpace(participant.Alias); value != "" {
-			return value
-		}
-	}
-	if value := strings.TrimSpace(ev.FromAddress); value != "" {
-		return value
-	}
-	return strings.TrimSpace(ev.FromAgent)
-}
-
 func inferReadReceiptLabel(ctx context.Context, client *awid.Client, selfAlias string, readerAlias string, participants []awid.ChatParticipant) string {
 	readerAlias = strings.TrimSpace(readerAlias)
 	if readerAlias != "" {
@@ -2128,25 +1983,14 @@ func inferReadReceiptLabel(ctx context.Context, client *awid.Client, selfAlias s
 
 func chatParticipantMatchesSelf(participant awid.ChatParticipant, client *awid.Client, selfAlias string) bool {
 	selfAlias = strings.TrimSpace(selfAlias)
-	selfAddress := ""
 	selfStableID := ""
 	selfDID := ""
 	if client != nil {
-		selfAddress = strings.TrimSpace(client.Address())
 		selfStableID = strings.TrimSpace(client.StableID())
 		selfDID = strings.TrimSpace(client.ParticipantDID())
 	}
 	row := chatParticipantRowFromParticipant(participant)
-	return identityutil.MatchesSelfStrict(
-		row.Alias,
-		row.Address,
-		row.StableID,
-		row.DID,
-		selfAlias,
-		selfAddress,
-		selfStableID,
-		selfDID,
-	)
+	return identityutil.MatchesSelf(row.Alias, row.StableID, row.DID, selfAlias, selfStableID, selfDID)
 }
 
 func chatParticipantLabel(ctx context.Context, client *awid.Client, participant awid.ChatParticipant) string {

@@ -245,7 +245,7 @@ func TestManagedMailProjectionRequiresAnOpenedSignedEnvelope(t *testing.T) {
 	}
 }
 
-func TestE2EERecipientFromEnvelopeSenderRequiresMatchingAssertion(t *testing.T) {
+func TestSenderKeyRequiresMatchingAssertion(t *testing.T) {
 	alice := newE2EETestLocalIdentity(t)
 	bob := newE2EETestLocalIdentity(t)
 
@@ -269,9 +269,9 @@ func TestE2EERecipientFromEnvelopeSenderRequiresMatchingAssertion(t *testing.T) 
 	if err != nil {
 		t.Fatalf("EncryptE2EEMail: %v", err)
 	}
-	recipient, err := E2EERecipientFromEnvelopeSender(env, time.Date(2026, 5, 26, 12, 1, 0, 0, time.UTC))
+	recipient, err := senderKey(Verified, env, time.Date(2026, 5, 26, 12, 1, 0, 0, time.UTC))
 	if err != nil {
-		t.Fatalf("E2EERecipientFromEnvelopeSender: %v", err)
+		t.Fatalf("senderKey: %v", err)
 	}
 	if recipient.DID != alice.did || recipient.EncryptionKey.EncryptionKeyID != alice.assertion.EncryptionKeyID {
 		t.Fatalf("recipient=%#v, want sender learned key", recipient)
@@ -296,7 +296,7 @@ func TestE2EERecipientFromEnvelopeSenderRequiresMatchingAssertion(t *testing.T) 
 	}
 
 	env.SenderEncryptionKey = bob.assertion
-	_, err = E2EERecipientFromEnvelopeSender(env, time.Date(2026, 5, 26, 12, 1, 0, 0, time.UTC))
+	_, err = senderKey(Verified, env, time.Date(2026, 5, 26, 12, 1, 0, 0, time.UTC))
 	if err == nil || !strings.Contains(err.Error(), "does not match envelope sender key id") {
 		t.Fatalf("err=%v, want sender key mismatch", err)
 	}

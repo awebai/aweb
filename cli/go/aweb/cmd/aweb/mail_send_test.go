@@ -546,6 +546,13 @@ func registeredMemberUnder(t *testing.T, ctx context.Context, w *teamWorld, alia
 // address at the registry or in their certificate.
 func registeredMemberAt(t *testing.T, ctx context.Context, w *teamWorld, alias, kind string, owner *idHolder, custody string) (standinghome.Home, ed25519.PrivateKey, string) {
 	t.Helper()
+	return registeredMemberNamed(t, ctx, w, alias, alias, kind, owner, custody)
+}
+
+// registeredMemberNamed is registeredMemberAt with an address of another name
+// than the member's in the team.
+func registeredMemberNamed(t *testing.T, ctx context.Context, w *teamWorld, alias, addressName, kind string, owner *idHolder, custody string) (standinghome.Home, ed25519.PrivateKey, string) {
+	t.Helper()
 	key := newKey(t)
 	didKey := didOf(key)
 	didAW := awid.ComputeStableID(key.Public().(ed25519.PublicKey))
@@ -579,13 +586,13 @@ func registeredMemberAt(t *testing.T, ctx context.Context, w *teamWorld, alias, 
 	switch awid.AddressClaimCustody(custody) {
 	case "":
 	case awid.AddressClaimCustodySelf:
-		address = w.domain + "/" + alias
-		if _, err := w.registry.RegisterAddressAt(ctx, url, w.domain, alias, didAW, didKey, w.namespaceKey); err != nil {
+		address = w.domain + "/" + addressName
+		if _, err := w.registry.RegisterAddressAt(ctx, url, w.domain, addressName, didAW, didKey, w.namespaceKey); err != nil {
 			t.Fatalf("register %s's address: %v", alias, err)
 		}
 	default:
-		address = w.domain + "/" + alias
-		registerAddressWithCustody(t, ctx, w, alias, didAW, didKey, custody)
+		address = w.domain + "/" + addressName
+		registerAddressWithCustody(t, ctx, w, addressName, didAW, didKey, custody)
 	}
 	cert, err := awid.SignTeamCertificate(w.teamKey, awid.TeamCertificateFields{
 		Team: w.teamID, MemberDIDKey: didKey, MemberDIDAW: didAW, MemberAddress: address, Alias: alias, IdentityScope: awid.IdentityModeGlobal,
