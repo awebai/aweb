@@ -283,16 +283,28 @@ async def test_another_address_in_the_envelope_is_refused(
 
 
 @pytest.mark.asyncio
-async def test_the_hosted_chat_tool_refuses_another_address(chat_server):
+@pytest.mark.parametrize("address", ["acme.com/bob", "pilot"], ids=["bobs", "alias"])
+async def test_the_hosted_chat_tool_refuses_another_address(chat_server, address):
+    """The sender's own alias is a name, and no address either."""
     server = chat_server
     sent = await server.mcp_chat("pilot", to="acme.com/bob", message="mine")
     assert "error" not in sent, sent
     stored = "SELECT count(*) FROM {{tables.chat_messages}}"
     assert await server.db.fetch_value(stored) == 1
-    server.custody["pilot"]["address"] = "acme.com/bob"
+    server.custody["pilot"]["address"] = address
     refused = await server.mcp_chat("pilot", to="acme.com/bob", message="not mine")
     assert "update aweb" in refused["error"], refused
     assert await server.db.fetch_value(stored) == 1
+
+
+@pytest.mark.asyncio
+async def test_the_hosted_chat_tool_takes_an_envelope_without_an_address(chat_server):
+    server = chat_server
+    server.custody["pilot"].pop("address", None)
+    sent = await server.mcp_chat("pilot", to="acme.com/bob", message="mine")
+    assert "error" not in sent, sent
+    stored = await server.db.fetch_one("SELECT * FROM {{tables.chat_messages}}")
+    assert not json.loads(stored["encrypted_envelope"])["from"].get("address")
 
 
 def _encrypted_under(writer, reader, kind, stable_id, continuation=None):

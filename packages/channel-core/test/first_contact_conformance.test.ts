@@ -56,10 +56,9 @@ function registryOf(vector: FirstContactVector) {
     },
     verifyStableIdentity: async () => {
       if (!vector.stable_identity) return { outcome: "HARD_ERROR", error: "unexpected stable identity lookup" };
-      return {
-        outcome: STABLE_OUTCOMES[vector.stable_identity.outcome],
-        currentDidKey: vector.stable_identity.current_did_key || undefined,
-      };
+      const outcome = STABLE_OUTCOMES[vector.stable_identity.outcome], currentDidKey = vector.stable_identity.current_did_key || undefined;
+      return { outcome, currentDidKey, registryURL: "https://registry.example",
+        ...(outcome === "OK_VERIFIED" && currentDidKey ? { verifiedHead: { seq: 1, entryHash: "a".repeat(64), stateHash: "", currentDidKey, fetchedAt: 1 } } : {}) };
     },
   };
 }

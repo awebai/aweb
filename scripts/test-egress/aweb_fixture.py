@@ -191,16 +191,47 @@ def refuse_first_id_certificate_registration(app: FastAPI) -> None:
 
 
 def fail_address_reads_while(app: FastAPI, away: Path) -> None:
-    """The registry answers each read of an address with a 503 while the file
-    ``away`` exists."""
+    """The registry answers 503 to each read of an address while the file
+    ``away`` exists and is empty."""
 
     @app.middleware("http")
     async def unavailable(request, call_next):
-        if "/addresses/" in request.url.path and away.exists():
+        if "/addresses/" in request.url.path and _away(away) == "":
             return JSONResponse(
                 {"detail": "fixture registry unavailable"}, status_code=503
             )
         return await call_next(request)
+
+
+def _away(away: Path) -> str | None:
+    try:
+        return away.read_text()
+    except FileNotFoundError:
+        return None
+
+
+class AwayTransport(httpx.AsyncBaseTransport):
+    """The service's way to its registry, which the clients still reach.
+
+    While the file ``away`` says ``unavailable`` each request is answered 503;
+    while it says ``refused`` each goes to a port on which nobody listens.
+    """
+
+    def __init__(self, inner: httpx.AsyncBaseTransport, away: Path) -> None:
+        self.inner, self.away = inner, away
+        self.network = httpx.AsyncHTTPTransport()
+        closed, self.nobody = bind_loopback_listener()
+        closed.close()
+
+    async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
+        away = _away(self.away)
+        if away == "unavailable":
+            return httpx.Response(503, json={"detail": "away"}, request=request)
+        if away == "refused":
+            return await self.network.handle_async_request(
+                httpx.Request(request.method, self.nobody)
+            )
+        return await self.inner.handle_async_request(request)
 
 
 def write_zone_files(directory: Path, answers) -> None:
@@ -604,7 +635,7 @@ async def main(stop: asyncio.Event) -> None:
             )
         if os.environ.get("AW_COMMAND_ID_CERTIFICATE_REFUSAL") == "true":
             refuse_first_id_certificate_registration(registry.app)
-        away = os.environ.get("AW_COMMAND_ADDRESSES_AWAY_FILE")
+        away = os.environ.get("AW_COMMAND_REGISTRY_AWAY_FILE")
         if away:
             fail_address_reads_while(registry.app, Path(away))
         registry_apps = [registry.app]
@@ -654,6 +685,8 @@ async def main(stop: asyncio.Event) -> None:
                     team_registry_url: team_registry.transport,
                 }
             )
+        if away:
+            awid_transport = AwayTransport(awid_transport, Path(away))
         server = await resources.enter_async_context(
             running_server(
                 dsn,
@@ -681,7 +714,7 @@ async def main(stop: asyncio.Event) -> None:
                     max_connections=COMMAND_POOL_MAX_CONNECTIONS,
                 )
             )
-        if peer_registry_url:
+        if peer_registry_url or team_registry_url:
             # The servers discover and verify federation authority over the
             # fixture's real DNS and TLS endpoints.
             host_resolver = FixtureHostResolver(resolver)

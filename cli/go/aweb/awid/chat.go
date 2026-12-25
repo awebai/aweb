@@ -550,7 +550,7 @@ func (c *Client) addressedSessionParticipant(ctx context.Context, sessionID stri
 		if len(addresses) != 1 {
 			return E2EERecipientKey{}, false, nil
 		}
-		identity, err := c.ResolveIdentity(ctx, otherAddresses[0])
+		identity, err := c.resolveSealedRecipient(ctx, "chat", otherAddresses[0])
 		if err != nil || identity == nil || identity.EncryptionKey == nil || strings.TrimSpace(identity.DID) != strings.TrimSpace(otherDIDs[0]) {
 			return E2EERecipientKey{}, false, nil
 		}
@@ -581,7 +581,7 @@ func isLocalDIDKey(did string) bool {
 // learnedE2EEChatRecipients are the keys that the session's own messages give for
 // its participants dids.
 func (c *Client) learnedE2EEChatRecipients(ctx context.Context, sessionID string, dids []string) ([]E2EERecipientKey, error) {
-	history, err := c.ChatHistory(ctx, ChatHistoryParams{SessionID: sessionID, Limit: 50})
+	history, err := c.ChatHistory(ctx, ChatHistoryParams{SessionID: sessionID, Limit: 50, KeepUndecryptable: true})
 	if err != nil {
 		return nil, err
 	}
@@ -667,7 +667,7 @@ func (c *Client) e2eeChatRecipients(ctx context.Context, aliases []string, dids 
 		recipients = append(recipients, recipient)
 	}
 	for _, target := range addresses {
-		identity, err := c.ResolveIdentity(ctx, target)
+		identity, err := c.resolveSealedRecipient(ctx, "chat", target)
 		if err != nil {
 			return nil, err
 		}
@@ -683,7 +683,7 @@ func (c *Client) e2eeChatRecipients(ctx context.Context, aliases []string, dids 
 		})
 	}
 	for _, target := range dids {
-		identity, err := c.ResolveIdentity(ctx, target)
+		identity, err := c.resolveSealedRecipient(ctx, "chat", target)
 		if err != nil {
 			return nil, err
 		}
@@ -929,10 +929,15 @@ func (c *Client) ChatHistory(ctx context.Context, p ChatHistoryParams) (*ChatHis
 	if err := c.Get(ctx, path, &out); err != nil {
 		return nil, err
 	}
-	ctx = withAddressReads(WithSenderRosterRead(ctx))
+	ctx = c.withSenderReading(withAddressReads(WithSenderRosterRead(ctx)), false)
+	senders := make([]ReceivedSender, 0, len(out.Messages))
+	for _, m := range out.Messages {
+		senders = append(senders, ReceivedSender{Address: m.FromAddress, DID: m.FromDID, StableID: m.FromStableID, IDChain: m.IDChain})
+	}
+	c.askSenders(ctx, senders, 2)
 	for i := range out.Messages {
 		m := &out.Messages[i]
-		if err := c.verifyReceivedChatMessage(ctx, m, p.SessionID, p.KeepUndecryptable); err != nil {
+		if _, err := senderReadingOf(ctx).judged(m.FromStableID, func() error { return c.verifyReceivedChatMessage(ctx, m, p.SessionID, p.KeepUndecryptable) }); err != nil {
 			return nil, err
 		}
 	}
@@ -949,6 +954,7 @@ func (c *Client) VerifyReceivedChatMessage(ctx context.Context, m *ChatMessage, 
 }
 
 func (c *Client) verifyReceivedChatMessage(ctx context.Context, m *ChatMessage, conversationID string, keepUndecryptable bool) error {
+	ctx = c.withSenderReading(ctx, false)
 	r := receivedChatMessage(m)
 	r.requestedConversationID = strings.TrimSpace(conversationID)
 	r.keepUndecryptable = keepUndecryptable

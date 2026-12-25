@@ -14,29 +14,32 @@ import (
 )
 
 // hostedJoinContext is what a hosted team join pins, one per invitation:
-// before sign-in, the service, the signed-in address, the branch (an
-// existing ID or a new one) and the chosen person's ID, key, domain and
-// custody; after inspection, the invitation's target and the digest of the
+// before sign-in, the service, the address and the person: their ID, key,
+// domain and custody, or, for one the invitation gives their ID, that ID and
+// the sign-in whose key it is; after inspection, the invitation's target and the digest of the
 // acceptance's exact bytes. A resume must present the same; nothing in it is
 // replaced.
 type hostedJoinContext struct {
-	V          int                `json:"v"`
-	Origin     string             `json:"origin"`
-	Address    string             `json:"address"`
-	Branch     string             `json:"branch"` // "existing" or "new"
+	V       int    `json:"v"`
+	Origin  string `json:"origin"`
+	Address string `json:"address"`
+	// Branch is hostedJoinNew for somebody whose ID the invitation issues, and
+	// hostedJoinExisting for a person who has one.
+	Branch     string             `json:"branch"`
 	Subject    *hostedJoinSubject `json:"subject"`
 	Target     *hostedJoinTarget  `json:"target,omitempty"`
 	Acceptance string             `json:"acceptance_sha256,omitempty"`
 }
 
+const hostedJoinNew, hostedJoinExisting = "new", "existing"
+
 type hostedJoinSubject struct {
 	ID  string `json:"did_aw"`
 	Key string `json:"did_key"`
-	// Domain is an existing person's. A new person's is the one the pinned
-	// origin's service issues IDs under, which their sign-in keeps.
+	// Domain is empty for an ID the invitation issues.
 	Domain string `json:"domain"`
-	// Custody is where the person's key is held: their record directory for
-	// an existing person, the sign-in's protected home for a new one.
+	// Custody is where the person's key is held: their record directory, or
+	// the home of the sign-in whose key it is, for an ID the invitation issues.
 	Custody string `json:"custody"`
 }
 
@@ -111,8 +114,7 @@ func (j *hostedJoin) Close() {
 func (j *hostedJoin) Pinned() *hostedJoinContext { return j.pinned }
 
 // Pin records want as the invitation's intent the first time, and
-// afterwards accepts only the same address, branch, person, key and
-// custody, refusing a change as join_subject_changed.
+// afterwards accepts only the same address, person, key and custody, refusing a change as join_subject_changed.
 func (j *hostedJoin) Pin(want hostedJoinContext) error {
 	want.V = 1
 	if j.pinned == nil {

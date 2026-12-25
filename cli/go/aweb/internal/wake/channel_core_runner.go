@@ -396,7 +396,7 @@ func (c *ChannelCoreChild) runOnce(ctx context.Context) (runErr error) {
 	childCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	cmd := exec.CommandContext(childCtx, node, bundle.Path)
-	cmd.Env = childenv.WithoutFrozenSelectors(os.Environ())
+	cmd.Env = childenv.ForNode(os.Environ())
 	configureChildProcess(cmd)
 	pipes, err := openChildPipes()
 	if err != nil {

@@ -2128,12 +2128,14 @@ import { createHash as createHash2 } from "node:crypto";
 // packages/channel-core/src/api/response.ts
 var MAX_HTTP_RESPONSE_BYTES = 10 * 1024 * 1024;
 var MAX_HTTP_ERROR_BYTES = 64 * 1024;
+var ResponseTooLargeError = class extends Error {
+};
 async function readBoundedResponse(response, maxBytes = MAX_HTTP_RESPONSE_BYTES) {
   const declaredLength = Number(response.headers.get("Content-Length"));
   if (Number.isFinite(declaredLength) && declaredLength > maxBytes) {
     await response.body?.cancel().catch(() => {
     });
-    throw new Error(`HTTP response exceeds maximum size of ${maxBytes} bytes`);
+    throw new ResponseTooLargeError(`HTTP response exceeds maximum size of ${maxBytes} bytes`);
   }
   if (!response.body) return "";
   const reader = response.body.getReader();
@@ -2147,7 +2149,7 @@ async function readBoundedResponse(response, maxBytes = MAX_HTTP_RESPONSE_BYTES)
       if (total > maxBytes) {
         await reader.cancel().catch(() => {
         });
-        throw new Error(`HTTP response exceeds maximum size of ${maxBytes} bytes`);
+        throw new ResponseTooLargeError(`HTTP response exceeds maximum size of ${maxBytes} bytes`);
       }
       chunks.push(value);
     }
@@ -3654,8 +3656,8 @@ var APIClient = class {
       "X-AWEB-Signed-Payload": signed["X-AWEB-Signed-Payload"]
     };
   }
-  rootAuthHeaders(method, path, bodyText, claim, value, standing) {
-    const signed = signRequestHeaders({ baseURL: this.baseURL, path, method, bodyText, signingKey: this.auth.signingKey, claim, value, timestamp: canonicalTimestamp(), standing });
+  rootAuthHeaders(method, path, bodyText, claim2, value, standing) {
+    const signed = signRequestHeaders({ baseURL: this.baseURL, path, method, bodyText, signingKey: this.auth.signingKey, claim: claim2, value, timestamp: canonicalTimestamp(), standing });
     return {
       Authorization: signed.Authorization,
       "X-AWEB-Timestamp": signed["X-AWEB-Timestamp"],
@@ -3960,9 +3962,9 @@ function envelopeForSignature(value) {
 }
 var hash = (value) => `sha256:${createHash3("sha256").update(value).digest("base64").replace(/=+$/, "")}`;
 function confirms(signer, row) {
-  const named = row.did ? row.did === signer.did || row.did === signer.stableID : !!row.stableID && row.stableID === signer.stableID;
+  const named2 = row.did ? row.did === signer.did || row.did === signer.stableID : !!row.stableID && row.stableID === signer.stableID;
   const differs = (given, signed) => !!given && !!signed && given !== signed;
-  if (!named || differs(row.stableID, signer.stableID) || differs(row.address, signer.address)) return void 0;
+  if (!named2 || differs(row.stableID, signer.stableID) || differs(row.address, signer.address)) return void 0;
   return {
     did: signer.did,
     // A row may give the stable ID in the place of its DID.
@@ -4056,28 +4058,37 @@ function everyClaimMatches(signed, displayed) {
       continue;
     }
     const shown = value ?? "";
-    const claim = signed[name];
-    if (typeof claim !== "string") return false;
-    if (claim === shown) continue;
-    if (stableIdentityStandsFor(signed, name, shown, claim, displayed)) continue;
+    const claim2 = signed[name];
+    if (typeof claim2 !== "string") return false;
+    if (claim2 === shown) continue;
+    if (stableIdentityStandsFor(signed, name, shown, claim2, displayed)) continue;
     return false;
   }
   return true;
 }
-function stableIdentityStandsFor(signed, name, shown, claim, displayed) {
+function stableIdentityStandsFor(signed, name, shown, claim2, displayed) {
   if (name !== "from_did" && name !== "to_did") return false;
   if (!shown.startsWith("did:aw:")) return false;
   const stable = signed[name === "from_did" ? "from_stable_id" : "to_stable_id"];
-  if (claim.startsWith("did:key:")) return stable === shown;
-  return name === "to_did" && claim === "" && stable === shown && typeof signed.conversation_id === "string" && signed.conversation_id !== "" && signed.conversation_id === (displayed.conversation_id ?? "");
+  if (claim2.startsWith("did:key:")) return stable === shown;
+  return name === "to_did" && claim2 === "" && stable === shown && typeof signed.conversation_id === "string" && signed.conversation_id !== "" && signed.conversation_id === (displayed.conversation_id ?? "");
 }
 
 // packages/channel-core/src/api/mail.ts
+async function fetchUnreadPage(client, limit, cursor, log, reader, signal) {
+  const params = new URLSearchParams({ unread_only: "true", limit: String(limit) });
+  if (cursor) params.set("cursor", cursor);
+  const page = await readInbox(client, params, log, reader, signal);
+  return { messages: page.messages, next: page.has_more && page.next_cursor || void 0 };
+}
 async function fetchInbox(client, unreadOnly = true, limit = 50, messageID, log = (message) => console.error(message), reader = { did: "", stableID: "" }, signal) {
   const params = new URLSearchParams();
   if (unreadOnly) params.set("unread_only", "true");
   if (limit > 0) params.set("limit", String(limit));
   if ((messageID || "").trim()) params.set("message_id", messageID.trim());
+  return (await readInbox(client, params, log, reader, signal)).messages;
+}
+async function readInbox(client, params, log, reader, signal) {
   const path = `/v1/messages/inbox?${params}`;
   const resp = await client.get(path, ...signal ? [signal] : []);
   let verificationErrors = 0;
@@ -4107,7 +4118,7 @@ async function fetchInbox(client, unreadOnly = true, limit = 50, messageID, log 
     const verb = verificationErrors === 1 ? "it remains" : "they remain";
     log(`aweb: skipped verification for ${verificationErrors} inbox ${noun}; ${verb} unread`);
   }
-  return resp.messages;
+  return resp;
 }
 function displayMatchesSignedClaims(msg, reader) {
   if (!msg.signed_payload) return true;
@@ -4339,10 +4350,12 @@ async function verifyChatMessage(msg) {
 }
 
 // packages/channel-core/src/api/room.ts
+var RoomPostRefusedError = class extends Error {
+};
 async function fetchRoomMessage(client, team, room, id) {
   const message = await client.get(`/v1/room/messages/${encodeURIComponent(id)}`);
   const status2 = await verifySignedPayload(message.signed_payload || "", message.signature || "", message.from_did || "", message.signing_key_id || "");
-  if (status2 !== "verified") throw new Error("room post signature failed");
+  if (status2 !== "verified") throw new RoomPostRefusedError("room post signature failed");
   const signed = JSON.parse(message.signed_payload);
   const displayed = {
     type: "chat",
@@ -4356,7 +4369,7 @@ async function fetchRoomMessage(client, team, room, id) {
     timestamp: message.timestamp
   };
   if (message.team_id !== team || message.room_id !== room || message.conversation_id !== room || message.message_id !== id || signed.to_did || signed.to_stable_id || message.signing_key_id !== message.from_did || (signed.from_stable_id || "") !== (message.from_stable_id || "") || message.from_address && message.from_address !== signed.from || !signedClaimsEqual(message.signed_payload, displayed)) {
-    throw new Error("room post signed bindings failed");
+    throw new RoomPostRefusedError("room post signed bindings failed");
   }
   message.verification_status = status2;
   message.projected_from_did = message.from_did;
@@ -8340,6 +8353,56 @@ function idRequestDisposition(result, subject, originalAuthPassed) {
 
 // packages/channel-core/src/identity/id_status.ts
 import * as dns from "node:dns/promises";
+
+// packages/channel-core/src/identity/kept_answers.ts
+var KEPT_MAX_BYTES = 16 * 1024 * 1024;
+var KeptAnswers = class {
+  constructor(most = 4e3) {
+    this.most = most;
+  }
+  most;
+  slots = /* @__PURE__ */ new Set();
+  bytes = 0;
+  map(bytesOf = (value) => JSON.stringify(value)?.length ?? 0) {
+    return new KeptMap(this, bytesOf);
+  }
+  add(slot) {
+    this.slots.add(slot);
+    this.bytes += slot.bytes;
+    while (this.slots.size > this.most || this.bytes > KEPT_MAX_BYTES) this.slots.values().next().value.drop();
+  }
+  remove(slot) {
+    if (this.slots.delete(slot)) this.bytes -= slot.bytes;
+  }
+};
+var KeptMap = class extends Map {
+  constructor(kept, bytesOf) {
+    super();
+    this.kept = kept;
+    this.bytesOf = bytesOf;
+  }
+  kept;
+  bytesOf;
+  slotOf = /* @__PURE__ */ new Map();
+  set(key, value) {
+    this.delete(key);
+    const slot = { bytes: key.length + this.bytesOf(value), drop: () => {
+      this.delete(key);
+    } };
+    super.set(key, value);
+    this.slotOf.set(key, slot);
+    this.kept.add(slot);
+    return this;
+  }
+  delete(key) {
+    const slot = this.slotOf.get(key);
+    if (slot) this.kept.remove(slot);
+    this.slotOf.delete(key);
+    return super.delete(key);
+  }
+};
+
+// packages/channel-core/src/identity/id_status.ts
 var IdStatusClient = class {
   constructor(fetchImpl = fetch, resolveTxt3 = dns.resolveTxt, now = Date.now, options = {}) {
     this.fetchImpl = fetchImpl;
@@ -8351,41 +8414,20 @@ var IdStatusClient = class {
   resolveTxt;
   now;
   options;
-  cache = /* @__PURE__ */ new Map();
+  kept = new KeptAnswers();
+  cache = this.kept.map();
   inflight = /* @__PURE__ */ new Map();
-  enrollment = /* @__PURE__ */ new Map();
   /** The status request that each subject's last message needed. */
-  lastRequest = /* @__PURE__ */ new Map();
+  lastRequest = this.kept.map();
   async authority(domain) {
     const defaultRegistryURL = this.options.defaultRegistryURL === void 0 ? DEFAULT_AWID_REGISTRY_URL : this.options.defaultRegistryURL;
     const authority = await discoverAuthoritativeRegistry(domain, this.resolveTxt, defaultRegistryURL);
     return defaultRegistryURL === null ? selectedRegistryAuthority(authority, this.options.fallbackRegistryURL || "") : authority;
   }
-  async enrollmentFor(id, address) {
-    const domain = address.includes("/") ? address.split("/")[0] : "";
-    if (!domain) return { state: "unknown", domain: null };
-    const key = `${domain}/${id}`;
-    const cached = this.enrollment.get(key);
-    if (cached && this.fresh(cached.at)) return cached.value;
-    try {
-      const value = await this.bounded(async (signal) => {
-        const authority = await this.authority(domain);
-        const response = await this.fetchImpl(`${authority.registryURL}/v1/did/${encodeURIComponent(id)}/key`, { redirect: "error", signal });
-        if (!response.ok && response.status !== 404) throw Error("identity enrollment unavailable");
-        return keyResponseIdTree(await readBoundedJSON(response));
-      });
-      this.trim(this.enrollment);
-      this.enrollment.set(key, { at: this.now(), value });
-      return value;
-    } catch {
-      return { state: "unknown", domain: null };
-    }
-  }
   async evidence(chain, subject, domain) {
     const plan = idStatusRequest(chain, subject, domain);
     if (plan.lookup !== "status") return null;
     const key = canonicalJSONValue(plan.request, "invalid status request");
-    if (!this.lastRequest.has(subject.id)) this.trim(this.lastRequest);
     this.lastRequest.set(subject.id, { key, request: plan.request });
     const cached = this.cache.get(key);
     if (cached && this.fresh(cached.at)) return { ...cached.evidence, age_seconds: (this.now() - cached.at) / 1e3 };
@@ -8419,9 +8461,6 @@ var IdStatusClient = class {
     const age = this.now() - at;
     return age >= 0 && age <= 6e4;
   }
-  trim(cache) {
-    if (cache.size >= 256) cache.delete(cache.keys().next().value);
-  }
   async refresh(key, request) {
     this.cache.delete(key);
     try {
@@ -8440,7 +8479,6 @@ var IdStatusClient = class {
         if (!isRecord(status2)) throw Error("malformed identity status");
         return { status: status2, namespace_authority: { domain: request.domain, dns_name: authority.dnsName, inherited: authority.inherited, controller_key: authority.controllerDid }, age_seconds: 0 };
       });
-      this.trim(this.cache);
       this.cache.set(key, { at: this.now(), evidence });
       return evidence;
     } catch {
@@ -8468,10 +8506,267 @@ var IdStatusClient = class {
 import * as dns2 from "node:dns/promises";
 import { isIP } from "node:net";
 var import_tldts = __toESM(require_cjs(), 1);
+
+// packages/channel-core/src/identity/listening.ts
+var TICK_MS = 100;
+var Listening = class {
+  open = 0;
+  timer;
+  last = 0;
+  lost = 0;
+  /** Watch from now until end; heldUp says for how long, of that time, nobody was listening. */
+  begin() {
+    if (this.open++ === 0) {
+      this.last = Date.now();
+      this.timer = setInterval(() => this.look(true), TICK_MS);
+      this.timer.unref?.();
+    }
+    this.look();
+    const before = this.lost;
+    return {
+      heldUp: () => {
+        this.look();
+        return this.lost - before;
+      },
+      end: () => {
+        if (--this.open === 0) clearInterval(this.timer);
+      }
+    };
+  }
+  look(tick = false) {
+    const now = Date.now(), late = now - this.last - TICK_MS;
+    if (late > 0) this.lost += late;
+    if (tick || late > 0) this.last = now;
+  }
+};
+var nextTurn = setImmediate;
+var Pieces = class {
+  waiting = [];
+  going = false;
+  /** Resolves when the next piece of a work with so much left may be done, at once and without a pause in it. */
+  turn(left) {
+    return new Promise((go) => {
+      this.waiting.push({ left, go });
+      if (!this.going) this.next();
+    });
+  }
+  next() {
+    this.going = this.waiting.length > 0;
+    if (!this.going) return;
+    nextTurn(() => {
+      let least = 0;
+      this.waiting.forEach(({ left }, i) => {
+        if (left < this.waiting[least].left) least = i;
+      });
+      this.waiting.splice(least, 1)[0].go();
+      this.next();
+    });
+  }
+};
+
+// packages/channel-core/src/identity/registry_reads.ts
+var WINDOW_MS = 3e4;
+var OTHERS_TIME_MS = 1e4;
+var OTHERS_READ_MS = 5e3;
+var OWN_READ_MS = 1e4;
+var OTHERS_MAX_BYTES = 64 * 1024;
+var OTHERS_LOG_MAX_BYTES = 128 * 1024;
+var OWN_MAX_BYTES = 10 * 1024 * 1024;
+var HELD_UP_MS = 1e3;
+var STRANGERS_AT_ONCE = 4;
+var ACCEPTED_AT_ONCE = 64;
+var NotAsked = class extends Error {
+};
+function answered(error) {
+  const status2 = error?.statusCode;
+  return typeof status2 === "number" && !isSilent(status2);
+}
+function isSilent(status2) {
+  return status2 >= 500 || status2 === 429;
+}
+var RegistryReads = class {
+  constructor(fetchImpl, resolveTxtImpl, now, own) {
+    this.fetchImpl = fetchImpl;
+    this.resolveTxtImpl = resolveTxtImpl;
+    this.now = now;
+    this.own = own;
+  }
+  fetchImpl;
+  resolveTxtImpl;
+  now;
+  own;
+  /** For all that is remembered of answers, here and by those that ask. */
+  kept = new KeptAnswers();
+  strangers = { spent: new Spent(), places: new Places(STRANGERS_AT_ONCE) };
+  acceptedPlaces = new Places(ACCEPTED_AT_ONCE);
+  /** By a registry and an ID whose home it is. */
+  homes = this.kept.map();
+  /** By registry or DNS name: when it last took all its time and gave nothing. */
+  silent = this.kept.map();
+  /** By registry and what was asked about: how that question failed. */
+  unanswered = this.kept.map(({ error }) => error.message.length);
+  /** The same question, asked by several at a time, is asked once. */
+  open = /* @__PURE__ */ new Map();
+  /** registryURL is the home of stableID, whom the reader has accepted. */
+  asHome(registryURL, stableID) {
+    const key = `${new URL(registryURL).origin} ${stableID}`;
+    this.homes.set(key, this.homes.get(key) ?? new Spent());
+  }
+  /**
+   * What understand makes of the answer at url, all in the time of the question.
+   * What it throws means that the registry gave none, but for a refusal
+   * (answered); NotAsked, that it was not asked. One that is asked alone serves
+   * nobody else.
+   */
+  async read(url, headers, understand, alone = false) {
+    const ask = () => this.askAt(url, { method: "GET", redirect: "error", headers }, understand, () => false);
+    if (alone) return ask();
+    const key = `${url} ${JSON.stringify(headers)}`;
+    let asked = this.open.get(key);
+    if (!asked) {
+      asked = ask().finally(() => this.open.delete(key));
+      this.open.set(key, asked);
+    }
+    return asked;
+  }
+  /** As fetch, with the answer read whole. A status is the answer's. */
+  fetch = async (input, init) => this.askAt(input instanceof Request ? input.url : String(input), init, async (answer) => answer, ({ status: status2 }) => isSilent(status2));
+  resolveTxt = (name) => this.ask(`dns:${name}`, name, () => this.resolveTxtImpl(name), () => false);
+  askAt(address, init, understand, isNone) {
+    const url = new URL(address);
+    const maxBytes = this.own.has(url.origin) ? OWN_MAX_BYTES : url.pathname.endsWith("/log") ? OTHERS_LOG_MAX_BYTES : OTHERS_MAX_BYTES;
+    return this.ask(url.origin, askedAbout(url), async (signal, read) => {
+      const response = await this.fetchImpl(address, { ...init, signal: init?.signal ? AbortSignal.any([init.signal, signal]) : signal });
+      const text2 = await readBoundedResponse(response, maxBytes);
+      read();
+      return understand(new Response(
+        [101, 204, 205, 304].includes(response.status) ? null : text2,
+        { status: response.status, headers: { "Content-Type": response.headers.get("Content-Type") ?? "" } }
+      ), signal);
+    }, isNone);
+  }
+  failed(who, about, error, whole = false) {
+    if (this.own.has(who) && !whole && !(error instanceof NotAsked)) return;
+    this.unanswered.set(`${who} ${about}`, { at: this.now(), error });
+    if (whole) this.silent.set(who, this.now());
+  }
+  async ask(who, about, question, isNone) {
+    const own = this.own.has(who), home = this.homes.get(`${who} ${about}`);
+    const places = own ? void 0 : home ? this.acceptedPlaces : this.strangers.places;
+    await places?.take();
+    const started = this.now();
+    try {
+      const lately = (at) => at !== void 0 && started - at < WINDOW_MS;
+      const before = this.unanswered.get(`${who} ${about}`);
+      if (before && lately(before.at)) throw before.error;
+      if (!home && lately(this.silent.get(who))) throw new NotAsked(`${who} is not asked: it did not answer another question a moment ago`);
+      const spent = own ? void 0 : home ?? this.strangers.spent;
+      const whole = own ? OWN_READ_MS : OTHERS_READ_MS;
+      const limit = Math.min(whole, spent ? OTHERS_TIME_MS - spent.at(started) : whole);
+      if (limit <= 0) throw new NotAsked(`${who} is not asked: ${home ? "it" : "the registries of strangers"} took all the time there is for now`);
+      spent?.begin(started);
+      try {
+        return await this.within(who, about, limit, limit < whole, question, isNone);
+      } finally {
+        spent?.end(this.now());
+      }
+    } finally {
+      places?.leave();
+    }
+  }
+  async within(who, about, limit, cutShort, question, isNone) {
+    const controller = new AbortController(), started = this.now(), watch = listening.begin();
+    const heldUp = () => watch.heldUp() > HELD_UP_MS || this.now() - started > limit + HELD_UP_MS;
+    let late, read = false, again = false, timer;
+    const timeout = new Promise((_, reject) => {
+      const up = () => {
+        if (!cutShort && !again && heldUp()) {
+          again = true;
+          timer = setTimeout(up, HELD_UP_MS);
+          return;
+        }
+        late = cutShort ? new NotAsked(`${who} had only the time that was left`) : again ? new NotAsked(`the reader was held up while it asked ${who}`) : read ? new NotAsked(`the answer of ${who} takes longer to check than there is time`) : new Error(`${who} did not answer in ${limit / 1e3} s`);
+        controller.abort(late);
+        reject(late);
+      };
+      timer = setTimeout(up, limit);
+    });
+    try {
+      const answer = await Promise.race([question(controller.signal, () => {
+        read = true;
+      }), timeout]);
+      if (isNone(answer)) this.failed(who, about, new Error(`${who} did not answer a moment ago`));
+      return answer;
+    } catch (error) {
+      if (isDNSAnswer(error) || answered(error)) throw error;
+      if (late instanceof NotAsked) throw late;
+      if (!late && !(error instanceof ResponseTooLargeError) && heldUp()) throw new NotAsked(`the reader was held up while it asked ${who}`);
+      const failure = error instanceof ResponseTooLargeError ? new NotAsked(`the answer of ${who} is longer than the limit to what is read of it`) : error instanceof Error ? error : new Error(String(error));
+      this.failed(who, about, failure, !!late);
+      throw failure;
+    } finally {
+      clearTimeout(timer);
+      watch.end();
+    }
+  }
+};
+var listening = new Listening();
+var Spent = class {
+  since = -Infinity;
+  ms = 0;
+  open = 0;
+  from = 0;
+  at(now) {
+    if (now - this.since >= WINDOW_MS) {
+      this.since = this.from = now;
+      this.ms = 0;
+    }
+    return this.ms + (this.open ? Math.max(0, now - this.from) : 0);
+  }
+  begin(now) {
+    if (this.open++ === 0) this.from = now;
+  }
+  end(now) {
+    if (--this.open === 0) this.ms += Math.max(0, now - this.from);
+  }
+};
+var Places = class {
+  constructor(most) {
+    this.most = most;
+  }
+  most;
+  taken = 0;
+  waiting = [];
+  async take() {
+    if (this.taken < this.most) this.taken += 1;
+    else await new Promise((resolve2) => this.waiting.push(resolve2));
+  }
+  leave() {
+    const next = this.waiting.shift();
+    if (next) next();
+    else this.taken -= 1;
+  }
+};
+function askedAbout({ pathname }) {
+  const id = /^\/v1\/did\/([^/]+)\//.exec(pathname)?.[1];
+  return id ? decodeURIComponent(id) : pathname;
+}
+function isDNSAnswer(error) {
+  return ["ENOTFOUND", "ENODATA", "ENOENT"].includes(error?.code ?? "");
+}
+
+// packages/channel-core/src/identity/registry.ts
 var DEFAULT_AWID_REGISTRY_URL = "https://api.awid.ai";
 var REGISTRY_DISCOVERY_TTL_MS = 15 * 60 * 1e3;
 var REGISTRY_ADDRESS_TTL_MS = 5 * 60 * 1e3;
 var REGISTRY_KEY_TTL_MS = 15 * 60 * 1e3;
+var FAILED_DOMAINS_MAX = 256;
+var RESOLVER_BYTES = 4 * 1024;
+var ENROLLMENT_MAX_AGE_MS = 6e4;
+var BAD_LOG_MS = 3e4;
+var LOG_PIECE = 8;
+var DATED_AHEAD_MAX_MS = 5 * 6e4;
+var DATED_AHEAD = "the sender's key history has an entry dated ahead of this clock";
 var REGISTRY_FORCED_READ_INTERVAL_MS = 30 * 1e3;
 var EARLY_KEY_READ_MAX_AGE_MS = 5 * 1e3;
 var EarlyReceivedKeyRead = class {
@@ -8497,7 +8792,7 @@ var EarlyReceivedKeyRead = class {
     return teamID === this.teamID && stableID === this.stableID && age >= 0 && age <= EARLY_KEY_READ_MAX_AGE_MS ? this.answer : void 0;
   }
 };
-function headCacheKey(registryURL, stableID) {
+function registryKey(registryURL, stableID) {
   return `${registryURL.trim().replace(/\/+$/, "")}|${stableID.trim()}`;
 }
 function pathSafeSegment(value) {
@@ -8507,10 +8802,10 @@ function isValidDidLogSequence(seq2) {
   return Number.isSafeInteger(seq2) && seq2 >= 1;
 }
 function selectedRegistryAuthority(authority, fallbackRegistryURL) {
-  const named = authority.registryURL;
-  if (named) {
-    if (isFrozenRegistry(named)) {
-      throw new Error(`${authority.dnsName} names the frozen registry ${named}`);
+  const named2 = authority.registryURL;
+  if (named2) {
+    if (isFrozenRegistry(named2)) {
+      throw new Error(`${authority.dnsName} names the frozen registry ${named2}`);
     }
     return authority;
   }
@@ -8523,16 +8818,32 @@ function isFrozenRegistry(origin) {
   return canonicalServerOrigin(origin) === canonicalServerOrigin(DEFAULT_AWID_REGISTRY_URL);
 }
 var RegistryResolver = class _RegistryResolver {
-  constructor(fetchImpl = fetch, resolveTxtImpl = dns2.resolveTxt, now = () => Date.now(), options) {
-    this.fetchImpl = fetchImpl;
-    this.resolveTxtImpl = resolveTxtImpl;
+  constructor(fetchImpl = fetch, resolveTxtImpl = dns2.resolveTxt, now = () => Date.now(), options, reads) {
     this.now = now;
+    this.options = options;
     this.defaultRegistryURL = options?.defaultRegistryURL === void 0 ? DEFAULT_AWID_REGISTRY_URL : options.defaultRegistryURL;
-    this.fallbackRegistryURL = options?.fallbackRegistryURL ? canonicalServerOrigin(options.fallbackRegistryURL) : "";
-    if (this.defaultRegistryURL === null && this.fallbackRegistryURL && isFrozenRegistry(this.fallbackRegistryURL)) {
-      throw new Error(`the selected registry ${this.fallbackRegistryURL} is the frozen registry`);
-    }
-    this.idStatus = new IdStatusClient(fetchImpl, resolveTxtImpl, now, {
+    const selected = (value) => {
+      const registryURL = value?.trim() ? canonicalServerOrigin(value) : "";
+      if (this.defaultRegistryURL === null && registryURL && isFrozenRegistry(registryURL)) {
+        throw new Error(`the selected registry ${registryURL} is the frozen registry`);
+      }
+      return registryURL;
+    };
+    this.teamRegistryURL = selected(options?.teamRegistryURL);
+    this.fallbackRegistryURL = selected(options?.fallbackRegistryURL) || this.teamRegistryURL;
+    const own = new Set([this.teamRegistryURL, this.fallbackRegistryURL].filter(Boolean).map((url) => new URL(url).origin));
+    this.reads = reads ?? new RegistryReads(fetchImpl, resolveTxtImpl, now, own);
+    const { kept } = this.reads;
+    this.registryCache = kept.map();
+    this.addressCache = kept.map();
+    this.keyCache = kept.map();
+    this.headCache = kept.map();
+    this.receivedRegistries = kept.map(() => RESOLVER_BYTES);
+    this.forcedReads = kept.map();
+    this.failedDomains = new KeptAnswers(FAILED_DOMAINS_MAX).map();
+    this.badLogs = kept.map();
+    const accountability = new RegistryReads(fetchImpl, resolveTxtImpl, now, own);
+    this.idStatus = new IdStatusClient(accountability.fetch, accountability.resolveTxt, now, {
       defaultRegistryURL: this.defaultRegistryURL,
       fallbackRegistryURL: this.fallbackRegistryURL
     });
@@ -8541,23 +8852,32 @@ var RegistryResolver = class _RegistryResolver {
     if (identityAddress && !splitIdentityAddress) {
       throw new Error("identity address must be domain/name");
     }
-    this.identityDomain = splitIdentityAddress?.domain || "";
+    this.ownDomain = splitIdentityAddress?.domain || canonicalizeDomain(teamNamespace(options?.teamID || ""));
+    this.ownRegistryURL = !splitIdentityAddress && this.teamRegistryURL || this.fallbackRegistryURL;
   }
-  fetchImpl;
-  resolveTxtImpl;
   now;
+  options;
   idStatus;
-  registryCache = /* @__PURE__ */ new Map();
-  addressCache = /* @__PURE__ */ new Map();
-  keyCache = /* @__PURE__ */ new Map();
-  headCache = /* @__PURE__ */ new Map();
-  receivedRegistries = /* @__PURE__ */ new Map();
+  registryCache;
+  addressCache;
+  /** By registry and ID: one registry's answer is not another's. */
+  keyCache;
+  headCache;
+  receivedRegistries;
+  reads;
   /** The last read a disagreeing cached answer forced, per sender address or key. */
-  forcedReads = /* @__PURE__ */ new Map();
+  forcedReads;
   fallbackRegistryURL;
-  identityDomain;
+  teamRegistryURL;
+  /** Asked at ownRegistryURL with no look-up. */
+  ownDomain;
+  ownRegistryURL;
+  /** The domains whose failed look-up was reported, until one answers. */
+  failedDomains;
+  /** By ID and the log itself: one that does not verify, which is not checked again at once. */
+  badLogs;
   defaultRegistryURL;
-  async verifyStableIdentity(address, stableID, expectedCurrentDidKey = "", checkpointFor) {
+  async verifyStableIdentity(address, stableID, expectedCurrentDidKey = "", home, checkpointFor) {
     const split2 = splitRegistryAddress(address);
     if (!split2 || !stableID.trim()) {
       return { outcome: "OK_DEGRADED" };
@@ -8566,31 +8886,38 @@ var RegistryResolver = class _RegistryResolver {
     try {
       resolvedAddress = await this.resolveAddress(split2.domain, split2.name);
     } catch (error) {
-      return { outcome: "OK_DEGRADED", error: String(error) };
+      if (home && !answered(error)) return this.verifyAtHome(stableID, expectedCurrentDidKey, home, "unread");
+      return { outcome: "OK_DEGRADED", error: String(error), countsForNone: answered(error) };
     }
     if (resolvedAddress.response.did_aw !== stableID) {
       const readKey = `address:${split2.domain}/${split2.name}`;
-      const claim = this.claimForcedRead(readKey);
-      if (!claim.allowed && claim.lastFailed) {
-        return { outcome: "STALE_CACHE", error: "registry address could not be read again in this interval" };
-      }
-      if (claim.allowed) {
+      const claim2 = this.claimForcedRead(readKey);
+      const notReadAgain = (error) => home ? this.verifyAtHome(stableID, expectedCurrentDidKey, home, "anothers") : { outcome: "STALE_CACHE", error, countsForNone: true, claimedAddress: "anothers" };
+      if (!claim2.allowed && claim2.lastFailed) return notReadAgain("registry address could not be read again in this interval");
+      if (claim2.allowed) {
         try {
           resolvedAddress = await this.resolveAddress(split2.domain, split2.name, true);
           this.recordForcedRead(readKey, false);
         } catch (error) {
           this.recordForcedRead(readKey, true);
-          return { outcome: "STALE_CACHE", error: String(error) };
+          return notReadAgain(String(error));
         }
       }
       if (resolvedAddress.response.did_aw !== stableID) {
         return { outcome: "HARD_ERROR", error: "registry address did:aw mismatch" };
       }
     }
-    const checkpoint = checkpointFor?.(resolvedAddress.registryURL);
-    if (checkpoint) this.seedVerifiedHead(resolvedAddress.registryURL, stableID, checkpoint);
-    const result = await this.verifyStableIdentityAtRegistry(resolvedAddress.registryURL, stableID, expectedCurrentDidKey);
-    return { ...result, registryURL: resolvedAddress.registryURL, newCheckpoint: !checkpoint };
+    const registryURL = home?.registryURL ?? resolvedAddress.registryURL;
+    if (home) this.reads.asHome(registryURL, stableID);
+    const checkpoint = home?.head ?? checkpointFor?.(registryURL);
+    if (checkpoint) this.seedVerifiedHead(registryURL, stableID, checkpoint);
+    return { ...await this.verifyStableIdentityAtRegistry(registryURL, stableID, expectedCurrentDidKey), registryURL };
+  }
+  /** The key of stableID at its home, while the registry of the claimed address cannot say whose that is. */
+  async verifyAtHome(stableID, expectedCurrentDidKey, { registryURL, head }, claimedAddress) {
+    this.reads.asHome(registryURL, stableID);
+    this.seedVerifiedHead(registryURL, stableID, head);
+    return { ...await this.verifyStableIdentityAtRegistry(registryURL, stableID, expectedCurrentDidKey), registryURL, claimedAddress };
   }
   /**
    * Whether a cached answer that disagrees with a signed message may be read
@@ -8616,28 +8943,30 @@ var RegistryResolver = class _RegistryResolver {
    * this exact sender and key, otherwise at the selected delivery team's
    * (docs/identity-messaging-contract.md, "Received global senders without an
    * address"; aweb-adyx.43.2). Each registry has independent key/log caches;
-   * no address is manufactured. An ID the team's registry already verified
-   * (checkpointHeldAt) is not moved to another registry by a chain. */
-  async verifyReceivedIdentity(teamID, stableID, did, checkpointFor, idChain, checkpointHeldAt, early) {
+   * no address is manufactured. An ID that has a home is read there, whatever a
+   * chain names. */
+  async verifyReceivedIdentity(teamID, stableID, did, home, idChain, early) {
     try {
-      const teamRegistryURL = await this.teamRegistry(teamID);
-      const registryURL = await this.senderChainRegistry(teamRegistryURL, idChain, stableID, did);
-      if (registryURL === null) throw new Error("the registry the sender's ID chain selects does not verify it");
-      if (registryURL !== teamRegistryURL && checkpointHeldAt?.(teamRegistryURL)) {
-        throw new Error("the team's registry already verified this ID; its chain does not move it");
-      }
+      const teamRegistryURL = home && !early ? "" : await this.teamRegistry(teamID).catch((error) => {
+        if (home) return "";
+        throw error;
+      });
+      const registryURL = home?.registryURL ?? await this.senderChainRegistry(teamRegistryURL, idChain, stableID, did);
+      if (registryURL === null) throw new Error("the domain of the sender's ID chain could not be looked up, or the registry it names does not verify the chain");
       let scoped = this.receivedRegistries.get(registryURL);
       if (!scoped) {
-        scoped = new _RegistryResolver(this.fetchImpl, this.resolveTxtImpl, this.now, { defaultRegistryURL: this.defaultRegistryURL });
+        scoped = new _RegistryResolver(void 0, void 0, this.now, { defaultRegistryURL: this.defaultRegistryURL }, this.reads);
         this.receivedRegistries.set(registryURL, scoped);
       }
-      const checkpoint = checkpointFor?.(registryURL);
-      if (checkpoint) scoped.seedVerifiedHead(registryURL, stableID, checkpoint);
+      if (home) {
+        this.reads.asHome(registryURL, stableID);
+        scoped.seedVerifiedHead(registryURL, stableID, home.head);
+      }
       const taken = early?.take(teamID, stableID, this.now());
       const answer = registryURL === teamRegistryURL ? taken : void 0;
-      return { registryURL, result: await scoped.verifyStableIdentityAtRegistry(registryURL, stableID, did, true, answer) };
+      return { ...await scoped.verifyStableIdentityAtRegistry(registryURL, stableID, did, true, answer), registryURL };
     } catch (error) {
-      return { registryURL: "", result: { outcome: "OK_DEGRADED", error: String(error) } };
+      return { outcome: "OK_DEGRADED", error: String(error) };
     }
   }
   /**
@@ -8652,18 +8981,19 @@ var RegistryResolver = class _RegistryResolver {
     const startedAt = this.now();
     const answer = (async () => {
       const registryURL = await this.teamRegistry(teamID);
-      const response = await this.readDidKey(registryURL, stableID, true);
+      const response = await this.readDidKey(registryURL, stableID, true, true);
       return { registryURL, response, readAt: this.now() };
     })();
     answer.catch(() => {
     });
     return new EarlyReceivedKeyRead(teamID, stableID, startedAt, answer);
   }
-  /** The registry of a delivery team, by its domain. */
+  /** The registry of a delivery team: the one the home pins for its own team, else by the team's domain. */
   async teamRegistry(teamID) {
-    const separator = teamID.indexOf(":");
-    if (separator < 1 || teamID.indexOf(":", separator + 1) !== -1) throw new Error("invalid delivery team");
-    return (await this.discoverRegistry(teamID.slice(separator + 1))).replace(/\/+$/, "");
+    const domain = teamNamespace(teamID);
+    if (!domain) throw new Error("invalid delivery team");
+    if (this.teamRegistryURL && teamID === this.options?.teamID) return this.teamRegistryURL;
+    return (await this.discoverRegistry(domain)).replace(/\/+$/, "");
   }
   /** The registry a presented ID chain selects for an addressless sender, the
    * team's registry when it selects none, or null when the selection decides
@@ -8671,7 +9001,8 @@ var RegistryResolver = class _RegistryResolver {
    * independently of the team's pin, names the registry, and a registry other
    * than the team's is used only when its status evidence verifies the chain
    * for this sender and key, as the server's selected_id_registry requires.
-   * The team's registry is never asked in place of a selection that fails. */
+   * The team's registry is never asked in place of a selection that fails, nor
+   * of a domain that cannot be looked up: the first registry stays the ID's home. */
   async senderChainRegistry(teamRegistryURL, idChain, stableID, did) {
     if (idChain === void 0 || idChain === null) return teamRegistryURL;
     let chain;
@@ -8688,9 +9019,9 @@ var RegistryResolver = class _RegistryResolver {
     const domain = plan.request.domain;
     let authority;
     try {
-      authority = await discoverAuthoritativeRegistry(domain, this.resolveTxtImpl, null);
+      authority = await discoverAuthoritativeRegistry(domain, this.reads.resolveTxt, null);
     } catch {
-      return teamRegistryURL;
+      return null;
     }
     if (!authority.registryURL) return teamRegistryURL;
     if (isFrozenRegistry(authority.registryURL)) return null;
@@ -8705,7 +9036,7 @@ var RegistryResolver = class _RegistryResolver {
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), 5e3);
     try {
-      const response = await this.fetchImpl(`${selected}/v1/id-certificates/status`, {
+      const response = await this.reads.fetch(`${selected}/v1/id-certificates/status`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(plan.request),
@@ -8727,63 +9058,68 @@ var RegistryResolver = class _RegistryResolver {
       clearTimeout(timer);
     }
   }
-  /** Enrollment from the very key snapshot used to authenticate an addressless sender. */
-  async receivedIdEnrollment(teamID, stableID, did) {
-    const unknown = { state: "unknown", domain: null };
+  /**
+   * Whether stableID is enrolled. Key and enrollment come from one answer
+   * (docs/id-certificates.md), so the one that proved the key did says it, for a
+   * minute; older, or without it, that same registry is asked again. No other
+   * registry's word counts, nor an older one of its own.
+   */
+  async enrollmentAt(registryURL, stableID, did, proved) {
+    const age = this.now() - (proved?.readAt ?? NaN);
+    if (proved && age >= 0 && age <= ENROLLMENT_MAX_AGE_MS) return { state: proved.state, domain: proved.domain };
     try {
-      const registryURL = await this.teamRegistry(teamID);
-      const cached = this.receivedRegistries.get(registryURL)?.keyCache.get(stableID);
-      if (!cached) return unknown;
-      const age = this.now() - (cached.expiresAt - REGISTRY_KEY_TTL_MS);
-      if (age < 0 || age > 6e4 || cached.value.did_aw !== stableID || cached.value.current_did_key !== did) return unknown;
-      return keyResponseIdTree(cached.value);
+      const answer = await this.resolveDidKey(registryURL, stableID, true);
+      if (answer.did_aw === stableID && answer.current_did_key === did) return keyResponseIdTree(answer);
     } catch {
-      return unknown;
     }
+    return { state: "unknown", domain: null };
   }
   async verifyStableIdentityAtRegistry(registryURL, stableID, expectedCurrentDidKey, fresh = false, early) {
     let resolution;
     try {
       resolution = await this.resolveDidKey(registryURL, stableID, fresh, early);
     } catch (error) {
-      return { outcome: "OK_DEGRADED", error: String(error) };
+      return { outcome: "OK_DEGRADED", error: String(error), countsForNone: answered(error) || error instanceof NotAsked };
     }
     const expectedKey = expectedCurrentDidKey.trim();
     if (expectedKey && resolution.current_did_key !== expectedKey && !fresh) {
       const readKey = `key:${registryURL}|${stableID}`;
-      const claim = this.claimForcedRead(readKey);
-      if (!claim.allowed && claim.lastFailed) {
+      const claim2 = this.claimForcedRead(readKey);
+      if (!claim2.allowed && claim2.lastFailed) {
         return {
           outcome: "STALE_CACHE",
           currentDidKey: resolution.current_did_key,
           error: "registry key could not be read again in this interval"
         };
       }
-      if (claim.allowed) {
+      if (claim2.allowed) {
         const staleKey = resolution.current_did_key;
         try {
           resolution = await this.resolveDidKey(registryURL, stableID, true);
           this.recordForcedRead(readKey, false);
         } catch (error) {
           this.recordForcedRead(readKey, true);
-          return { outcome: "STALE_CACHE", currentDidKey: staleKey, error: String(error) };
+          return { outcome: "STALE_CACHE", currentDidKey: staleKey, error: String(error), countsForNone: answered(error) || error instanceof NotAsked };
         }
       }
-    }
-    if (expectedKey && resolution.current_did_key !== expectedKey) {
-      return {
-        outcome: "HARD_ERROR",
-        currentDidKey: resolution.current_did_key,
-        error: "registry key does not match the signed current key"
-      };
     }
     if (resolution.did_aw !== stableID) {
       return { outcome: "HARD_ERROR", error: "registry key did:aw mismatch" };
     }
-    const cached = this.headCache.get(headCacheKey(registryURL, stableID));
+    if (resolution.log_head && datedAhead(resolution.log_head, this.now())) {
+      return { outcome: "OK_DEGRADED", error: DATED_AHEAD, countsForNone: true };
+    }
+    const kept = this.keyCache.get(registryKey(registryURL, stableID));
+    const readAt = kept?.value === resolution ? kept.expiresAt - REGISTRY_KEY_TTL_MS : this.now();
+    const verified = await this.verifyCurrentKey(registryURL, stableID, resolution);
+    return verified.outcome === "OK_VERIFIED" && expectedKey && resolution.current_did_key !== expectedKey ? { ...verified, outcome: "HARD_ERROR", error: "registry key does not match the signed current key" } : { ...verified, enrollment: { ...keyResponseIdTree(resolution), readAt } };
+  }
+  /** The key that a registry gives for stableID, by the head it gives with it or by the whole log. */
+  async verifyCurrentKey(registryURL, stableID, resolution) {
+    const cached = this.headCache.get(registryKey(registryURL, stableID));
     const verification = verifyDidKeyResolution(resolution, cached, this.now());
     if (verification.outcome === "OK_VERIFIED" && verification.nextHead) {
-      this.headCache.set(headCacheKey(registryURL, stableID), verification.nextHead);
+      this.headCache.set(registryKey(registryURL, stableID), verification.nextHead);
     }
     if (verification.outcome === "OK_DEGRADED" && !verification.error) {
       return this.verifyStableIdentityViaFullLog(
@@ -8810,21 +9146,24 @@ var RegistryResolver = class _RegistryResolver {
   seedVerifiedHead(registryURL, stableID, head) {
     const id = stableID.trim();
     if (!id || !head || !isValidDidLogSequence(head.seq) || !isLowerHex(head.entryHash.trim())) return;
-    const key = headCacheKey(registryURL, id);
+    const key = registryKey(registryURL, id);
     const existing = this.headCache.get(key);
     if (existing && existing.seq >= head.seq) return;
     this.headCache.set(key, head);
   }
   async verifyStableIdentityViaFullLog(registryURL, stableID, currentDidKey) {
-    let entries;
+    let log;
     try {
-      entries = await this.fetchDidLog(registryURL, stableID);
+      log = await this.readDidLog(registryURL, stableID);
     } catch (error2) {
-      return { outcome: "OK_DEGRADED", currentDidKey, error: String(error2) };
+      return { outcome: "OK_DEGRADED", currentDidKey, error: String(error2), countsForNone: answered(error2) || error2 instanceof NotAsked };
     }
-    const { head, error } = verifyDidLogEntries(stableID, entries, this.now());
+    const { entries, head, error } = log;
     if (error) {
       return { outcome: "HARD_ERROR", currentDidKey, error };
+    }
+    if (entries.some((entry) => datedAhead(entry, this.now()))) {
+      return { outcome: "OK_DEGRADED", error: DATED_AHEAD, countsForNone: true };
     }
     if (!head) {
       return { outcome: "OK_DEGRADED", currentDidKey, error: "missing verified audit log head" };
@@ -8832,7 +9171,7 @@ var RegistryResolver = class _RegistryResolver {
     if (head.currentDidKey.trim() !== currentDidKey.trim()) {
       return { outcome: "HARD_ERROR", currentDidKey, error: "audit log current did:key mismatch" };
     }
-    const checkpoint = this.headCache.get(headCacheKey(registryURL, stableID));
+    const checkpoint = this.headCache.get(registryKey(registryURL, stableID));
     if (checkpoint) {
       if (head.seq < checkpoint.seq) {
         return { outcome: "HARD_ERROR", currentDidKey, error: "audit log behind verified checkpoint" };
@@ -8845,27 +9184,67 @@ var RegistryResolver = class _RegistryResolver {
         };
       }
     }
-    this.headCache.set(headCacheKey(registryURL, stableID), head);
+    this.headCache.set(registryKey(registryURL, stableID), head);
     return { outcome: "OK_VERIFIED", currentDidKey, verifiedHead: head };
   }
-  async fetchDidLog(registryURL, stableID) {
+  /**
+   * Every key that stableID has had by registryURL's own log, which must end in
+   * current and hold the head that was verified. Undefined for one that
+   * could not be read, does not verify, or moved on meanwhile.
+   */
+  async historyKeys(registryURL, stableID, current, verified) {
+    let log;
+    try {
+      log = await this.readDidLog(registryURL, stableID);
+    } catch {
+      return void 0;
+    }
+    const { entries, head, error } = log;
+    if (error || !head || entries.some((entry) => datedAhead(entry, this.now()))) return void 0;
+    if (head.currentDidKey !== current || verified && !didLogContainsEntry(entries, verified.seq, verified.entryHash)) return void 0;
+    return entries.map((entry) => entry.new_did_key);
+  }
+  /** An ID's whole log, read and checked in the time of one question. */
+  async readDidLog(registryURL, stableID) {
     return this.getJSON(
       registryURL,
       `/v1/did/${pathSafeSegment(stableID)}/log`,
-      true
+      true,
+      (answer) => Array.isArray(answer) && answer.length > 0 && answer.every((entry) => named(entry, "new_did_key", "entry_hash")),
+      async (entries, signal) => {
+        const key = `${stableID} ${bytesToHex2(sha256(new TextEncoder().encode(JSON.stringify(entries))))}`;
+        const bad = this.badLogs.get(key);
+        if (bad && this.now() - bad.at < BAD_LOG_MS) return { entries, error: bad.error };
+        const check = await checkDidLogInPieces(stableID, entries, this.now(), signal);
+        if (check.error) this.badLogs.set(key, { at: this.now(), error: check.error });
+        return { entries, ...check };
+      }
     );
   }
   async resolveAddressIdentity(address) {
     const identity = await this.resolveIdentity(address);
     return { did: identity.did, stableID: identity.stableID };
   }
-  async resolveIdentity(address) {
+  /**
+   * Whose address it is, as its domain's registry says, and that ID's key there.
+   * Without withKey the key is not read, and did is "": of a sender with a
+   * permanent ID, the ID's home says the key (docs/trust-model.md).
+   */
+  async resolveIdentity(address, withKey = true) {
     const split2 = splitRegistryAddress(address);
     if (!split2) {
       throw new Error(`invalid address ${address}`);
     }
     const authority = await this.discoverAuthority(split2.domain);
     const resolvedAddress = await this.resolveAddress(split2.domain, split2.name);
+    const holder = {
+      stableID: resolvedAddress.response.did_aw,
+      address: `${split2.domain}/${split2.name}`,
+      controllerDid: authority.controllerDid,
+      custody: "self",
+      identityScope: "global"
+    };
+    if (!withKey) return { did: "", ...holder };
     const resolution = await this.resolveDidKey(resolvedAddress.registryURL, resolvedAddress.response.did_aw);
     if (resolution.did_aw !== resolvedAddress.response.did_aw) {
       throw new Error("registry key did:aw mismatch");
@@ -8875,33 +9254,26 @@ var RegistryResolver = class _RegistryResolver {
     }
     const verification = verifyDidKeyResolution(
       resolution,
-      this.headCache.get(headCacheKey(resolvedAddress.registryURL, resolvedAddress.response.did_aw)),
+      this.headCache.get(registryKey(resolvedAddress.registryURL, resolvedAddress.response.did_aw)),
       this.now()
     );
     if (verification.outcome === "HARD_ERROR") {
       throw new Error(verification.error || "invalid log head");
     }
     if (verification.outcome === "OK_VERIFIED" && verification.nextHead) {
-      this.headCache.set(headCacheKey(resolvedAddress.registryURL, resolvedAddress.response.did_aw), verification.nextHead);
+      this.headCache.set(registryKey(resolvedAddress.registryURL, resolvedAddress.response.did_aw), verification.nextHead);
     }
-    return {
-      did: resolution.current_did_key,
-      stableID: resolution.did_aw,
-      address: `${split2.domain}/${split2.name}`,
-      controllerDid: authority.controllerDid,
-      custody: "self",
-      identityScope: "global"
-    };
+    return { did: resolution.current_did_key, ...holder };
   }
   async discoverRegistry(domain) {
     return (await this.discoverAuthority(domain)).registryURL;
   }
   async discoverAuthority(domain) {
     domain = canonicalizeDomain(domain);
-    if (this.fallbackRegistryURL && (!this.identityDomain || domain === this.identityDomain)) {
+    if (this.ownRegistryURL && domain === this.ownDomain) {
       return {
         controllerDid: "",
-        registryURL: this.fallbackRegistryURL,
+        registryURL: this.ownRegistryURL,
         dnsName: awidTXTName(domain),
         inherited: false
       };
@@ -8912,15 +9284,14 @@ var RegistryResolver = class _RegistryResolver {
     }
     let authority;
     try {
-      authority = await discoverAuthoritativeRegistry(domain, this.resolveTxtImpl, this.defaultRegistryURL);
+      authority = await discoverAuthoritativeRegistry(domain, this.reads.resolveTxt, this.defaultRegistryURL);
+      this.failedDomains.delete(domain);
     } catch (error) {
-      if (!this.fallbackRegistryURL || !isDnsTransportFailure(error)) throw error;
-      return {
-        controllerDid: "",
-        registryURL: this.fallbackRegistryURL,
-        dnsName: awidTXTName(domain),
-        inherited: false
-      };
+      if (!this.failedDomains.has(domain)) {
+        this.failedDomains.set(domain, true);
+        console.error(`aweb: the registry of ${quoted(domain)} could not be looked up, so its senders cannot be checked now: ${quoted(error instanceof Error ? error.message : String(error))}`);
+      }
+      throw error;
     }
     const resolvedAuthority = this.defaultRegistryURL === null ? selectedRegistryAuthority(authority, this.fallbackRegistryURL) : !authority.controllerDid && this.fallbackRegistryURL ? { ...authority, registryURL: this.fallbackRegistryURL } : authority;
     this.registryCache.set(domain, {
@@ -8939,53 +9310,70 @@ var RegistryResolver = class _RegistryResolver {
     const response = await this.getJSON(
       registryURL,
       `/v1/namespaces/${pathSafeSegment(domain)}/addresses/${pathSafeSegment(name)}`,
-      fresh
+      fresh,
+      (answer) => named(answer, "did_aw")
     );
     const value = { registryURL, response };
     this.addressCache.set(key, { value, expiresAt: this.now() + REGISTRY_ADDRESS_TTL_MS });
     return value;
   }
   async resolveDidKey(registryURL, stableID, fresh = false, early) {
-    const cached = this.keyCache.get(stableID);
+    const cached = this.keyCache.get(registryKey(registryURL, stableID));
     if (!fresh && cached && this.now() <= cached.expiresAt) {
       return cached.value;
     }
     if (fresh && early) {
       const answer = await early;
       if (answer.registryURL === registryURL) {
-        this.keyCache.set(stableID, { value: answer.response, expiresAt: answer.readAt + REGISTRY_KEY_TTL_MS });
+        this.keyCache.set(registryKey(registryURL, stableID), { value: answer.response, expiresAt: answer.readAt + REGISTRY_KEY_TTL_MS });
         return answer.response;
       }
     }
     const response = await this.readDidKey(registryURL, stableID, fresh);
-    this.keyCache.set(stableID, {
+    this.keyCache.set(registryKey(registryURL, stableID), {
       value: response,
       expiresAt: this.now() + REGISTRY_KEY_TTL_MS
     });
     return response;
   }
-  readDidKey(registryURL, stableID, fresh) {
-    return this.getJSON(registryURL, `/v1/did/${pathSafeSegment(stableID)}/key`, fresh);
+  /** Alone: a read that another check may not join, since how old it may be is its taker's rule. */
+  readDidKey(registryURL, stableID, fresh, alone = false) {
+    return this.getJSON(
+      registryURL,
+      `/v1/did/${pathSafeSegment(stableID)}/key`,
+      fresh,
+      (answer) => named(answer, "did_aw", "current_did_key"),
+      async (answer) => answer,
+      alone
+    );
   }
-  async getJSON(baseURL, path, bypassCache = false) {
-    const response = await this.fetchImpl(`${baseURL.replace(/\/+$/, "")}${path}`, {
-      method: "GET",
-      redirect: "error",
-      headers: {
-        Accept: "application/json",
-        ...bypassCache ? { "Cache-Control": "no-cache" } : {}
-      },
-      signal: AbortSignal.timeout(1e4)
-    });
-    if (!response.ok) {
-      throw Object.assign(
-        new Error(await readSafeErrorExcerpt(response).catch(() => `${response.status}`)),
-        { statusCode: response.status }
-      );
-    }
-    return readBoundedJSON(response);
+  getJSON(baseURL, path, bypassCache, says, check, alone = false) {
+    const headers = { Accept: "application/json", ...bypassCache ? { "Cache-Control": "no-cache" } : {} };
+    return this.reads.read(`${baseURL.replace(/\/+$/, "")}${path}`, headers, async (response, signal) => {
+      if (!response.ok) {
+        throw Object.assign(
+          new Error(await readSafeErrorExcerpt(response).catch(() => `${response.status}`)),
+          { statusCode: response.status }
+        );
+      }
+      let answer;
+      try {
+        answer = await readBoundedJSON(response);
+      } catch {
+        answer = void 0;
+      }
+      if (!isText(answer) || !says(answer)) throw new Error(`${new URL(baseURL).origin} gave an answer that names nobody`);
+      return check ? check(answer, signal) : answer;
+    }, alone);
   }
 };
+function isText(answer) {
+  if (typeof answer === "string") return !/\p{Surrogate}/u.test(answer);
+  return typeof answer !== "object" || answer === null || Object.entries(answer).every(([name, value]) => isText(name) && isText(value));
+}
+function named(answer, ...fields) {
+  return typeof answer === "object" && answer !== null && fields.every((field) => typeof answer[field] === "string" && answer[field].trim() !== "");
+}
 async function discoverAuthoritativeRegistry(domain, resolveTxtImpl = dns2.resolveTxt, defaultRegistryURL = DEFAULT_AWID_REGISTRY_URL) {
   const canonical = canonicalizeDomain(domain);
   const candidates = candidateDomainsForLookup(canonical);
@@ -9191,6 +9579,24 @@ function verifyDidKeyResolution(resolution, cached, nowMs) {
   };
 }
 function verifyDidLogEntries(didAW, entries, nowMs) {
+  const check = checkDidLog(didAW, entries, nowMs);
+  let step = check.next();
+  while (!step.done) step = check.next();
+  return step.value;
+}
+var logPieces = new Pieces();
+async function checkDidLogInPieces(didAW, entries, nowMs, signal) {
+  const check = checkDidLog(didAW, entries, nowMs);
+  for (let left = entries.length; ; left -= LOG_PIECE) {
+    await logPieces.turn(left);
+    signal.throwIfAborted();
+    for (let i = 0; i < LOG_PIECE; i += 1) {
+      const step = check.next();
+      if (step.done) return step.value;
+    }
+  }
+}
+function* checkDidLog(didAW, entries, nowMs) {
   didAW = didAW.trim();
   if (!didAW.startsWith("did:aw:")) {
     return { error: `invalid did:aw ${didAW}` };
@@ -9219,6 +9625,7 @@ function verifyDidLogEntries(didAW, entries, nowMs) {
       return { error: `audit log sequence gap at seq ${entry.seq}` };
     }
     cached = result.nextHead;
+    yield;
   }
   return { head: cached };
 }
@@ -9240,8 +9647,18 @@ function canonicalDidLogPayload(didAW, head) {
   ];
   return `{${fields.join(",")}}`;
 }
+function quoted(text2) {
+  return JSON.stringify(text2.slice(0, 300)).replace(/[\u007f-\u009f\u2028\u2029]/g, (char) => `\\u${char.charCodeAt(0).toString(16).padStart(4, "0")}`);
+}
+function datedAhead(entry, nowMs) {
+  return Date.parse(entry.timestamp) > nowMs + DATED_AHEAD_MAX_MS;
+}
 function canonicalizeDomain(domain) {
   return domain.trim().toLowerCase().replace(/\.$/, "");
+}
+function teamNamespace(teamID) {
+  const parts = teamID.split(":");
+  return parts.length === 2 && parts[0] && parts[1] ? parts[1] : "";
 }
 function splitRegistryAddress(address) {
   const trimmed = address.trim();
@@ -9255,10 +9672,6 @@ function splitRegistryAddress(address) {
 function isTxtNotFound(error) {
   const code = error?.code;
   return code === "ENOTFOUND" || code === "ENODATA" || code === "ENOENT";
-}
-function isDnsTransportFailure(error) {
-  const code = error?.code;
-  return code === "ETIMEOUT" || code === "ESERVFAIL" || code === "EAI_AGAIN" || code === "ECONNREFUSED" || code === "ENETUNREACH" || code === "EHOSTUNREACH";
 }
 function validateRegistryOrigin(value) {
   const canonical = canonicalServerOrigin(value);
@@ -9546,6 +9959,16 @@ var PinStore = class _PinStore {
     });
     return attempt;
   }
+  /** Whether a reader's joined stores had two histories of stableID from registryURL (docs/trust-model.md). Shared with Go, which writes the mark. */
+  identityForkedAt(registryURL, stableID) {
+    const marks = this.unknownRootFields.get("forked_identities");
+    if (marks === void 0 || marks === null) return false;
+    if (typeof marks !== "object" || Array.isArray(marks)) throw new Error("invalid fork marks");
+    const identities = marks[registryURL];
+    if (identities === void 0 || identities === null) return false;
+    if (typeof identities !== "object" || Array.isArray(identities)) throw new Error("invalid fork marks");
+    return identities[stableID] !== void 0;
+  }
   // Shared with Go; addressless receive checkpoints never create address pins.
   receivedIdentityCheckpoint(registryURL, stableID) {
     const raw = this.unknownRootFields.get("received_identity_heads");
@@ -9572,6 +9995,9 @@ var PinStore = class _PinStore {
     };
   }
   advanceReceivedIdentityCheckpoint(registryURL, stableID, head) {
+    if (this.identityCheckpointRegistries(stableID).some((registry2) => registry2 !== registryURL)) {
+      throw new Error("the ID has its state at another registry");
+    }
     const previous = this.receivedIdentityCheckpoint(registryURL, stableID);
     if (previous && (head.seq < previous.seq || head.seq === previous.seq && head.entryHash !== previous.entryHash)) {
       throw new Error("received identity checkpoint rollback or fork");
@@ -9818,8 +10244,9 @@ async function readReceivedIdChain(message, authenticated, status2) {
     return verifyIdChain(null, subject, null);
   }
   let domain;
+  const enrollment = subject.id.startsWith("did:aw:") ? await status2.enrollmentFor?.(subject.id) : void 0;
+  if (chain && enrollment?.state === "enrolled" && enrollment.domain !== chain.certificates[0].certificate.domain) return refused("domain_mismatch");
   if (chain === null) {
-    const enrollment = await status2.enrollmentFor?.(subject.id, message.from_address || "");
     if (enrollment?.state === "not_enrolled") return { outcome: "unknown", human_id: null, identity_valid: null, kind: null, reason: "unregistered_identity" };
     if (enrollment?.state !== "enrolled" || !enrollment.domain) return verifyIdChain(null, subject, null);
     domain = enrollment.domain;
@@ -9890,7 +10317,7 @@ var SenderTrustManager = class {
   selfStableID;
   now;
   random;
-  metaCache = /* @__PURE__ */ new Map();
+  metaCache = new KeptAnswers().map();
   preparedMetadata = /* @__PURE__ */ new WeakSet();
   teamRosterCache;
   teamRosterRequest;
@@ -9932,10 +10359,11 @@ var SenderTrustManager = class {
     this.registry.idStatus.refreshIfStale(stableID);
     return this.registry.startReceivedKeyRead(this.teamID, stableID);
   }
-  verifyResponsibility(message, authenticated) {
+  /** keyFrom is what proved the sender's key (TrustResult): it says whether the ID is enrolled. */
+  verifyResponsibility(message, authenticated, keyFrom) {
     return readReceivedIdChain(message, authenticated, {
       evidence: (chain, subject, domain) => this.registry.idStatus.evidence(chain, subject, domain),
-      enrollmentFor: (id, address) => address.includes("/") ? this.registry.idStatus.enrollmentFor(id, address) : this.registry.receivedIdEnrollment(this.teamID, id, message.from_did || "")
+      enrollmentFor: async (id) => keyFrom ? this.registry.enrollmentAt(keyFrom.registryURL, id, message.from_did || "", keyFrom.enrollment) : { state: "unknown", domain: null }
     });
   }
   async resolveTrustMetadata(verificationStatus, rawAddress, fromStableID, toDID, toStableID, context) {
@@ -9964,26 +10392,37 @@ var SenderTrustManager = class {
     if (context && !context.fromDID && isTrustedVerificationStatus(status2)) {
       return void 0;
     }
-    const rosterAlias = this.teamRosterAliasReference(trimmedAddress);
+    const rosterAlias = this.teamRosterAliasReference(trimmedAddress, !!fromStableID);
     const trustAddress = this.canonicalTrustAddress(trimmedAddress);
     const presentationRoster = rosterAlias !== void 0 && isTrustedVerificationStatus(status2) ? context?.presentationRoster : void 0;
+    const withID = !!fromStableID;
     let meta;
     if (presentationRoster) {
       meta = await this.resolveAgentMeta(
         trimmedAddress,
+        withID,
         (alias) => presentationRoster(alias, context?.fromDID)
       );
     } else {
-      meta = await this.resolveAgentMeta(trimmedAddress);
+      meta = await this.resolveAgentMeta(trimmedAddress, withID);
     }
-    const stableIdentityCheck = context && meta.resolved && meta.identityScope !== "local" ? await this.prepareStableIdentityRegistry(
+    const addressUnread = withID && !meta.resolved && meta.resolutionError === "unavailable";
+    const stableIdentityCheck = context && (addressUnread || meta.resolved && meta.identityScope !== "local") ? await this.prepareStableIdentityRegistry(
       context.pinStore,
       status2,
       context.verificationAddress,
       context.fromDID,
-      fromStableID
+      fromStableID,
+      addressUnread
     ) : void 0;
-    const resolved = { trustAddress, meta, stableIdentityCheck };
+    const signedName = context && signsOnlyAName(context.signedName) ? signedLabel(context.signedName) : void 0;
+    let nameStatus, receivedSender;
+    if (signedName && withID) {
+      const { registryURL, claimedAddress } = stableIdentityCheck?.result ?? {};
+      if (!registryURL || claimedAddress) receivedSender = await this.prepareReceivedSender(status2, fromStableID, context);
+      else nameStatus = this.signedNameStatus(signedName, trimmedAddress, fromStableID, context.senderMembership);
+    }
+    const resolved = receivedSender ? { trustAddress, meta: this.unavailableAgentMeta(), receivedSender, withoutAddress: true } : { trustAddress, meta, stableIdentityCheck, nameStatus };
     this.preparedMetadata.add(resolved);
     return resolved;
   }
@@ -10026,7 +10465,7 @@ var SenderTrustManager = class {
   }
   async normalizeResolvedTrust(store, verificationStatus, rawAddress, fromDID, fromStableID, toDID, toStableID, rotationAnnouncement, replacementAnnouncement, _verificationAddress, resolvedMetadata) {
     const resolved = this.consumeResolvedMetadata(rawAddress, resolvedMetadata);
-    return checkedAsVerified(verificationStatus, (status2) => this.normalizeTrustDecision(
+    const result = checkedAsVerified(verificationStatus, (status2) => this.normalizeTrustDecision(
       store,
       status2,
       rawAddress,
@@ -10038,6 +10477,12 @@ var SenderTrustManager = class {
       replacementAnnouncement,
       resolved
     ));
+    const { registryURL, enrollment } = (resolved?.receivedSender?.answer ?? resolved?.stableIdentityCheck)?.result ?? {};
+    return {
+      ...result,
+      ...registryURL && isTrustedVerificationStatus(result.status) ? { keyFrom: { registryURL, ...enrollment ? { enrollment } : {} } } : {},
+      ...resolved?.withoutAddress ? { withoutAddress: true } : {}
+    };
   }
   consumeResolvedMetadata(rawAddress, resolvedMetadata) {
     if (!resolvedMetadata || !this.preparedMetadata.delete(resolvedMetadata)) return void 0;
@@ -10060,21 +10505,11 @@ var SenderTrustManager = class {
       if (received.fromDID !== fromDID || received.stableID !== fromStableID) {
         return { status: "verification_stale", stored: false };
       }
-      if (received.status !== "verified" || !received.registryURL || !received.head) {
-        return { status: received.status, stored: false };
-      }
-      try {
-        const checkpoint = store.receivedIdentityCheckpoint(received.registryURL, received.stableID);
-        if (!this.sameCheckpoint(checkpoint, received.checkpoint) && !this.sameCheckpoint(checkpoint, received.head)) return { status: "verification_stale", stored: false };
-        return { status: "verified", stored: store.advanceReceivedIdentityCheckpoint(
-          received.registryURL,
-          received.stableID,
-          received.head
-        ) };
-      } catch (error) {
-        console.error("aweb: received sender checkpoint unavailable:", error);
-        return { status: "verification_stale", stored: false };
-      }
+      if (!received.answer) return { status: received.status, stored: false };
+      const judged2 = this.judgeIdentity(store, received.stableID, fromDID, received.answer, { rowKey: received.rowKey });
+      if (judged2.moved) return { status: judged2.status, stored: false, moved: true };
+      const recorded2 = judged2.record && this.recordState(store, received.stableID, judged2.record);
+      return { status: recorded2 === "refused" && judged2.status === "verified" ? "verification_stale" : judged2.status, stored: recorded2 === true };
     }
     if (!status2 || !rawAddress.trim()) return { status: status2, stored: false };
     const acceptedSignature = isTrustedVerificationStatus(status2);
@@ -10082,23 +10517,39 @@ var SenderTrustManager = class {
     const trustAddress = this.canonicalTrustAddress(rawAddress);
     const meta = resolved?.meta || this.unavailableAgentMeta();
     if (!meta.resolved) {
-      if (meta.resolutionError === "unavailable" && this.pinnedToKey(store, trustAddress, fromDID, fromStableID)) {
+      if (meta.resolutionError === "unavailable" && !fromStableID && store.addresses.get(trustAddress) === fromDID) {
         return { status: status2, stored: false };
       }
       if (meta.resolutionError === "not_found" && this.pinnedToKey(store, trustAddress, fromDID, fromStableID)) {
         return { status: "verification_stale", stored: false };
       }
-      return this.unresolvedMetadataResult(meta);
+      if (meta.resolutionError !== "unavailable" || !resolved?.stableIdentityCheck) return this.unresolvedMetadataResult(meta);
     }
     if (meta.identityScope === "local") return { status: "identity_mismatch", stored: false };
-    const registryCheck = this.applyPreparedStableIdentityRegistry(
-      store,
-      status2,
-      fromDID,
-      fromStableID,
-      resolved?.stableIdentityCheck
-    );
-    status2 = registryCheck.status;
+    if (!this.requiresStableIdentityCheck(status2, fromDID, fromStableID)) {
+      return this.checkTOFUPinWithMeta(
+        store,
+        status2,
+        rawAddress.trim(),
+        trustAddress,
+        fromDID,
+        fromStableID,
+        rotationAnnouncement,
+        replacementAnnouncement,
+        meta,
+        { confirmedCurrentKey: false }
+      );
+    }
+    if (!resolved?.stableIdentityCheck) return { status: "verification_stale", stored: false };
+    const judged = this.judgeIdentity(store, fromStableID, fromDID, resolved.stableIdentityCheck, { address: trustAddress });
+    if (judged.moved) return { status: judged.status, stored: false, moved: true };
+    const holder = store.addresses.get(trustAddress);
+    const another = meta.resolved && holder !== void 0 && holder !== fromStableID && holder !== fromDID && !this.verifyReplacementAnnouncement(trustAddress, replacementAnnouncement, fromDID, holder, meta);
+    const verdict = another ? "identity_mismatch" : judged.status === "verified" && resolved.nameStatus ? resolved.nameStatus : judged.status === "verification_stale" && meta.resolved && meta.stableID !== fromStableID && !resolved.stableIdentityCheck.result.claimedAddress ? "identity_mismatch" : judged.status;
+    const recorded = judged.record && (verdict === "verified" || !judged.makesHome) ? this.recordState(store, fromStableID, judged.record) : false;
+    if (verdict !== "verified") return { status: verdict, stored: recorded === true };
+    if (recorded === "refused") return { status: "verification_stale", stored: false };
+    if (!judged.record) return { status: status2, stored: false };
     const pinResult = this.checkTOFUPinWithMeta(
       store,
       status2,
@@ -10108,21 +10559,10 @@ var SenderTrustManager = class {
       fromStableID,
       rotationAnnouncement,
       replacementAnnouncement,
-      meta,
-      registryCheck
+      meta.resolved ? meta : { ...meta, stableID: fromStableID, resolved: true },
+      { confirmedCurrentKey: true }
     );
-    const persisted = this.persistIdentityCheckpoint(store, {
-      registryURL: registryCheck.registryURL,
-      stableID: fromStableID,
-      head: registryCheck.verifiedHead,
-      carriesPinAnchor: registryCheck.carriesPinAnchor
-    });
-    if (persisted === "refused") {
-      const verified = pinResult.status === "verified" || pinResult.status === "verified_custodial";
-      return { status: verified ? "verification_stale" : pinResult.status, stored: pinResult.stored };
-    }
-    const checkpointAdvanced = persisted;
-    return checkpointAdvanced ? { ...pinResult, stored: true } : pinResult;
+    return recorded ? { ...pinResult, stored: true } : pinResult;
   }
   /**
    * A sender whose message claims no permanent ID (docs/identity-messaging-contract.md,
@@ -10166,6 +10606,15 @@ var SenderTrustManager = class {
       return false;
     }
   }
+  /**
+   * Whether a name that the message signs is the sender's, whose address was
+   * confirmed: the name in that address, or theirs as an active member of a team.
+   */
+  signedNameStatus({ did, name }, address, stableID, row) {
+    if (did || !name || name.toLowerCase() === address.slice(address.lastIndexOf("/") + 1).toLowerCase()) return void 0;
+    const alias = row?.state === "active" && row.member_did_aw === stableID ? row.member_alias : void 0;
+    return alias === name ? void 0 : alias ? "identity_mismatch" : "verification_stale";
+  }
   async prepareReceivedSender(status2, stableID, context) {
     const check = { fromDID: context.fromDID || "", stableID, status: status2 || "unverified" };
     if (!isTrustedVerificationStatus(check.status) || !context.fromDID) return check;
@@ -10177,26 +10626,17 @@ var SenderTrustManager = class {
       return check;
     }
     if (!this.teamID || membership.team_id !== this.teamID) return check;
-    const verified = await this.registry.verifyReceivedIdentity(
-      this.teamID,
-      stableID,
-      context.fromDID,
-      (registryURL) => {
-        const head = context.pinStore.receivedIdentityCheckpoint(registryURL, stableID);
-        check.checkpoint = head;
-        return head;
-      },
-      context.senderIdChain,
-      (registryURL) => context.pinStore.receivedIdentityCheckpoint(registryURL, stableID) !== void 0,
-      context.earlyKeyRead
-    );
-    if (verified.result.error) console.error("aweb: received sender identity verification:", verified.result.error);
-    if (verified.result.outcome === "HARD_ERROR") check.status = "identity_mismatch";
-    if (verified.result.outcome === "OK_VERIFIED" && verified.result.currentDidKey === context.fromDID && verified.result.verifiedHead) {
-      check.status = "verified";
-      check.registryURL = verified.registryURL;
-      check.head = verified.result.verifiedHead;
+    if (signsOnlyAName(context.signedName)) {
+      const { did, name } = signedLabel(context.signedName);
+      if (!did && membership.member_alias && membership.member_alias !== name) {
+        check.status = "identity_mismatch";
+        return check;
+      }
     }
+    check.status = "verified";
+    check.rowKey = membership.member_did_key || void 0;
+    check.answer = await this.askIdentity(context.pinStore, stableID, context.fromDID, (home) => this.registry.verifyReceivedIdentity(this.teamID, stableID, context.fromDID, home, context.senderIdChain, context.earlyKeyRead));
+    if (check.answer.result.error) console.error("aweb: received sender identity verification:", check.answer.result.error);
     return check;
   }
   checkRecipientBinding(status2, toDID, toStableID) {
@@ -10251,65 +10691,110 @@ var SenderTrustManager = class {
       stored: false
     };
   }
-  async prepareStableIdentityRegistry(store, status2, trustAddress, fromDID, fromStableID) {
-    if (!this.requiresStableIdentityCheck(status2, fromDID, fromStableID)) return void 0;
-    let seed;
-    const result = await this.registry.verifyStableIdentity(trustAddress, fromStableID, fromDID, (registryURL) => {
-      const held = this.heldCheckpoint(store, registryURL, fromStableID);
-      seed = { registryURL, checkpoint: held?.checkpoint, fromPin: held?.fromPin ?? false };
-      return held?.head;
-    });
-    return { seed, result };
+  /**
+   * The home of stableID: the registry of the one state that this reader has of
+   * it. No other registry's word about the ID's key is taken, and none adds a
+   * state. States at several registries leave it open. A state that cannot be
+   * read throws.
+   */
+  homeOf(store, stableID) {
+    const registries = store.identityCheckpointRegistries(stableID);
+    if (registries.length > 1) return "several";
+    return registries.length === 0 ? void 0 : { registryURL: registries[0], head: store.receivedIdentityCheckpoint(registries[0], stableID) };
+  }
+  /** Whether the reader's entry for stableID is at trustAddress. */
+  entryHolds(store, trustAddress, stableID) {
+    const pinKey = store.addresses.get(trustAddress);
+    return pinKey !== void 0 && (pinKey === stableID || store.pins.get(pinKey)?.stable_id === stableID);
   }
   /**
-   * The checkpoint held for stableID at registryURL; without one, the anchor an
-   * earlier client kept on the pin, offered as the seed it is carried from. An
-   * unreadable checkpoint seeds nothing: verification then runs from the log.
+   * Whether a message under fromDID stays verified while the ID's home cannot be
+   * read: only under the key of the state accepted there, not of the entry. From
+   * an address, only from the one that the entry holds; without one, only when a
+   * member row that names a key names this one.
    */
-  heldCheckpoint(store, registryURL, stableID) {
-    let mapped;
+  silentHomeVouches(store, stableID, fromDID, way) {
     try {
-      mapped = store.receivedIdentityCheckpoint(registryURL, stableID);
+      const home = this.homeOf(store, stableID);
+      return !!home && home !== "several" && home.head.currentDidKey === fromDID && !store.identityForkedAt(home.registryURL, stableID) && ("address" in way ? this.entryHolds(store, way.address, stableID) : !way.rowKey || way.rowKey === fromDID);
     } catch {
-      mapped = void 0;
+      return false;
     }
-    if (mapped) return { head: mapped, checkpoint: { seq: mapped.seq, entryHash: mapped.entryHash }, fromPin: false };
-    const anchor = this.pinCheckpoint(store, stableID);
-    if (!anchor) return void 0;
-    return {
-      head: {
-        seq: anchor.seq,
-        entryHash: anchor.entryHash,
-        stateHash: "",
-        currentDidKey: store.pins.get(stableID)?.did_key ?? "",
-        fetchedAt: 0
-      },
-      checkpoint: anchor,
-      fromPin: true
-    };
   }
-  applyPreparedStableIdentityRegistry(store, status2, fromDID, fromStableID, prepared) {
-    const none = (result) => ({ status: result, confirmedCurrentKey: false, movedRegistry: false, carriesPinAnchor: false });
-    if (!this.requiresStableIdentityCheck(status2, fromDID, fromStableID)) return none(status2);
-    if (!prepared) return none("verification_stale");
-    if (prepared.seed) {
-      const held = this.heldCheckpoint(store, prepared.seed.registryURL, fromStableID);
-      if (!this.sameCheckpoint(held?.checkpoint, prepared.seed.checkpoint) && !(held && this.sameCheckpoint(held.checkpoint, prepared.result.verifiedHead))) return none("verification_stale");
+  /** The key of the entry for stableID, when a registry confirmed it. */
+  confirmedEntryKey(store, stableID) {
+    const pin = store.pins.get(stableID);
+    return pin?.confirmed_by === "registry" ? pin.did_key : void 0;
+  }
+  /** Ask for the key of stableID, at its home when it has one, else where ask finds. */
+  async askIdentity(store, stableID, fromDID, ask) {
+    const unasked = { outcome: "OK_DEGRADED" };
+    let home;
+    try {
+      home = this.homeOf(store, stableID);
+    } catch (error) {
+      return { result: { ...unasked, error: String(error) } };
     }
-    const registryResult = prepared.result;
-    if (registryResult.outcome === "STALE_CACHE") return none("verification_stale");
-    if (registryResult.outcome === "HARD_ERROR") return none("identity_mismatch");
-    if (registryResult.outcome === "OK_VERIFIED" && registryResult.currentDidKey && registryResult.currentDidKey !== fromDID) {
-      return none("identity_mismatch");
+    if (home === "several") return { home, result: { ...unasked, error: "states of the sender's ID at more than one registry" } };
+    const answer = { home, anchor: home ? void 0 : this.pinCheckpoint(store, stableID), result: await ask(home) };
+    const { registryURL, currentDidKey: current, verifiedHead } = answer.result;
+    const entryKey = home ? void 0 : this.confirmedEntryKey(store, stableID);
+    if (registryURL && current && entryKey && (entryKey !== current || current !== fromDID)) {
+      answer.history = await this.registry.historyKeys(registryURL, stableID, current, verifiedHead);
     }
-    const registryURL = registryResult.registryURL;
-    return {
-      status: status2,
-      confirmedCurrentKey: registryResult.outcome === "OK_VERIFIED" && registryResult.currentDidKey === fromDID,
-      movedRegistry: !!registryResult.newCheckpoint && !!registryURL && store.identityCheckpointRegistries(fromStableID).some((registry) => registry !== registryURL),
-      verifiedHead: registryResult.verifiedHead,
-      registryURL,
-      carriesPinAnchor: prepared.seed?.fromPin ?? false
+    return answer;
+  }
+  /**
+   * What the answer about stableID says of a message that fromDID signed
+   * (docs/trust-model.md, "One ID, one home registry"). For the trust critical
+   * section: decided on the newest state, and stale when that is not the one
+   * that was asked about.
+   */
+  judgeIdentity(store, stableID, fromDID, answer, way) {
+    const stale = { status: "verification_stale" }, mismatch = { status: "identity_mismatch" };
+    const { result } = answer, { registryURL, currentDidKey: current, verifiedHead: head } = result;
+    try {
+      const home = this.homeOf(store, stableID);
+      if (home === "several" || answer.home === "several") return stale;
+      if (!registryURL) return result.outcome === "HARD_ERROR" ? mismatch : stale;
+      if (home ? home.registryURL !== registryURL || !(this.sameCheckpoint(home.head, answer.home?.head) || this.sameCheckpoint(home.head, head)) : answer.home) return { ...stale, moved: true };
+      if (!home && !this.sameCheckpoint(this.pinCheckpoint(store, stableID), answer.anchor)) return { ...stale, moved: true };
+      if (store.identityForkedAt(registryURL, stableID)) return mismatch;
+      const record = current && head ? { registryURL, head } : void 0;
+      if (home) {
+        const claimed = !result.claimedAddress || result.claimedAddress === "unread" && "address" in way && this.entryHolds(store, way.address, stableID);
+        if (record) return { status: current !== fromDID ? "identity_mismatch" : claimed ? "verified" : "verification_stale", record };
+        if (result.outcome === "HARD_ERROR") return mismatch;
+        return !result.countsForNone && result.claimedAddress !== "anothers" && this.silentHomeVouches(store, stableID, fromDID, way) ? { status: "verified" } : stale;
+      }
+      const verified = record && current === fromDID;
+      const entryKey = this.confirmedEntryKey(store, stableID);
+      if (entryKey) {
+        if (!("address" in way) || !this.entryHolds(store, way.address, stableID)) return stale;
+        const contains = (key) => record && key === current || !!answer.history?.includes(key);
+        if (!contains(entryKey)) return stale;
+        if (!verified) return contains(fromDID) ? stale : mismatch;
+      }
+      if (verified) return { status: "verified", record, makesHome: true };
+      return record || result.outcome === "HARD_ERROR" ? mismatch : stale;
+    } catch (error) {
+      console.error("aweb: sender state unavailable:", error);
+      return stale;
+    }
+  }
+  async prepareStableIdentityRegistry(store, status2, trustAddress, fromDID, fromStableID, addressUnread) {
+    if (!this.requiresStableIdentityCheck(status2, fromDID, fromStableID)) return void 0;
+    return this.askIdentity(store, fromStableID, fromDID, async (home) => addressUnread ? home ? this.registry.verifyAtHome(fromStableID, fromDID, home, "unread") : { outcome: "OK_DEGRADED" } : this.registry.verifyStableIdentity(trustAddress, fromStableID, fromDID, home, () => this.pinAnchorHead(store, fromStableID)));
+  }
+  /** The anchor an earlier client kept on the pin, offered as the seed it is carried from. */
+  pinAnchorHead(store, stableID) {
+    const anchor = this.pinCheckpoint(store, stableID);
+    return anchor && {
+      seq: anchor.seq,
+      entryHash: anchor.entryHash,
+      stateHash: "",
+      currentDidKey: store.pins.get(stableID)?.did_key ?? "",
+      fetchedAt: 0
     };
   }
   pinCheckpoint(store, stableID) {
@@ -10322,21 +10807,19 @@ var SenderTrustManager = class {
     return left.seq === right.seq && left.entryHash === right.entryHash;
   }
   /**
-   * Record a verified head as the checkpoint for (registry, stable ID). Only
-   * ever advances; a rollback or fork is refused, and the message is then
-   * stale. A head carried from the anchor kept on the pin clears the pin's copy.
+   * Record the state that a check established at the ID's home, or that makes
+   * its registry the home. Only ever advances; a rollback, a fork or a state
+   * that cannot be read is refused, and the message is then stale. A head
+   * carried from the anchor kept on the pin clears the pin's copy.
    */
-  persistIdentityCheckpoint(store, write) {
-    const { registryURL, stableID, head } = write;
-    if (!registryURL || !stableID || !head || !isValidDidLogSequence(head.seq) || !head.entryHash.trim()) return false;
-    let advanced;
+  recordState(store, stableID, { registryURL, head }) {
+    if (!isValidDidLogSequence(head.seq) || !head.entryHash.trim()) return "refused";
     try {
-      advanced = store.advanceReceivedIdentityCheckpoint(registryURL, stableID, head);
+      const advanced = store.advanceReceivedIdentityCheckpoint(registryURL, stableID, head);
+      return store.clearPinLogAnchor(stableID) || advanced;
     } catch {
       return "refused";
     }
-    const cleared = write.carriesPinAnchor ? store.clearPinLogAnchor(stableID) : false;
-    return advanced || cleared;
   }
   checkTOFUPinWithMeta(store, status2, rawAddress, trustAddress, fromDID, fromStableID, rotationAnnouncement, replacementAnnouncement, meta, registry) {
     const registryConfirmedCurrentKey = registry.confirmedCurrentKey;
@@ -10373,13 +10856,9 @@ var SenderTrustManager = class {
         if (fromStableID) {
           const pin = store.pins.get(pinKey);
           if (pin?.did_key && pin.did_key !== fromDID) {
-            if (registryConfirmedCurrentKey && !registry.movedRegistry) {
-              store.recordVerifiedIdentity(pinKey, trustAddress, fromStableID, fromDID);
-              return { status: status2, stored: true };
-            }
-            if (!this.verifyRotationAnnouncement(rotationAnnouncement, fromDID, pin.did_key) && !this.verifyReplacementAnnouncement(trustAddress, replacementAnnouncement, fromDID, pin.did_key, meta)) {
-              return { status: "identity_mismatch", stored: false };
-            }
+            if (!registryConfirmedCurrentKey) return unconfirmed;
+            store.recordVerifiedIdentity(pinKey, trustAddress, fromStableID, fromDID);
+            return { status: status2, stored: true };
           }
         }
         return { status: status2, stored: store.recordVerifiedIdentity(pinKey, trustAddress, fromStableID, fromDID) };
@@ -10392,12 +10871,11 @@ var SenderTrustManager = class {
             store.recordVerifiedIdentity(pinnedKey, trustAddress, fromStableID);
             return { status: status2, stored: true };
           }
-          if (pin?.did_key && (this.verifyRotationAnnouncement(rotationAnnouncement, fromDID, pin.did_key) || this.verifyReplacementAnnouncement(trustAddress, replacementAnnouncement, fromDID, pin.did_key, meta))) {
-            store.recordVerifiedIdentity(pinnedKey, trustAddress, fromStableID, fromDID);
-            return { status: status2, stored: true };
-          }
+          if (!registryConfirmedCurrentKey) return unconfirmed;
+          store.recordVerifiedIdentity(pinnedKey, trustAddress, fromStableID, fromDID);
+          return { status: status2, stored: true };
         }
-        if (this.verifyRotationAnnouncement(rotationAnnouncement, fromDID, pinnedKey) || this.verifyReplacementAnnouncement(trustAddress, replacementAnnouncement, fromDID, pinnedKey, meta)) {
+        if (!fromStableID && this.verifyRotationAnnouncement(rotationAnnouncement, fromDID, pinnedKey) || this.verifyReplacementAnnouncement(trustAddress, replacementAnnouncement, fromDID, pinnedKey, meta)) {
           store.replaceVerifiedIdentity(pinnedKey, pinKey, trustAddress, fromStableID, fromDID);
           return { status: status2, stored: true };
         }
@@ -10455,18 +10933,19 @@ var SenderTrustManager = class {
     }
     return this.teamID ? `${this.teamID}/${trimmed}` : trimmed;
   }
-  async resolveAgentMeta(address, presentationRoster) {
+  async resolveAgentMeta(address, withID, presentationRoster) {
     const rawAddress = address.trim();
     const trustAddress = this.canonicalTrustAddress(rawAddress);
     if (!trustAddress) {
       return { identityScope: "global", custody: "self", resolved: false };
     }
-    const cached = this.metaCache.get(trustAddress);
+    const cacheKey = `${withID ? "id" : "key"}:${trustAddress}`;
+    const cached = this.metaCache.get(cacheKey);
     if (!presentationRoster && cached && this.now() <= cached.expiresAt) return cached.meta;
     try {
-      const identity = await this.resolveIdentity(rawAddress, presentationRoster);
+      const identity = await this.resolveIdentity(rawAddress, withID, presentationRoster);
       const meta = {
-        did: identity.did,
+        did: withID && identity.identityScope !== "local" ? void 0 : identity.did,
         stableID: identity.stableID,
         identityScope: identity.identityScope,
         custody: identity.custody || "self",
@@ -10474,7 +10953,7 @@ var SenderTrustManager = class {
         resolved: true
       };
       if (!presentationRoster) {
-        this.metaCache.set(trustAddress, { meta, expiresAt: this.now() + AGENT_META_CACHE_TTL_MS });
+        this.metaCache.set(cacheKey, { meta, expiresAt: this.now() + AGENT_META_CACHE_TTL_MS });
       }
       return meta;
     } catch (error) {
@@ -10486,7 +10965,7 @@ var SenderTrustManager = class {
         resolutionError: error instanceof IncompleteTeamRosterError ? "incomplete" : statusCode === 404 ? "not_found" : "unavailable"
       };
       if (!presentationRoster) {
-        this.metaCache.set(trustAddress, {
+        this.metaCache.set(cacheKey, {
           meta,
           expiresAt: this.now() + this.jitteredTTL(
             AGENT_META_FAILURE_CACHE_MIN_MS,
@@ -10501,7 +10980,13 @@ var SenderTrustManager = class {
     const random = Math.max(0, Math.min(0.999999999, this.random()));
     return minimum + Math.floor(random * jitter);
   }
-  teamRosterAliasReference(address) {
+  /**
+   * The member of the reader's team that address names. An address is no
+   * membership: of a sender with a permanent ID, its domain's registry says whose
+   * it is, for the reader's own domain too.
+   */
+  teamRosterAliasReference(address, withID) {
+    if (withID && address.includes("/") && !address.trim().toLowerCase().startsWith(`${this.teamID.toLowerCase()}/`)) return void 0;
     const client = this.client;
     return teamRosterAliasReference(
       address,
@@ -10509,15 +10994,15 @@ var SenderTrustManager = class {
       typeof client.hasTeamCertificateAuth === "function"
     );
   }
-  async resolveIdentity(address, presentationRoster) {
+  async resolveIdentity(address, withID, presentationRoster) {
     const trimmed = address.trim();
     if (!trimmed) {
       throw new Error("missing address");
     }
-    const localAlias = this.teamRosterAliasReference(trimmed);
+    const localAlias = this.teamRosterAliasReference(trimmed, withID);
     if (localAlias === void 0) {
       if (trimmed.includes("/")) {
-        return this.registry.resolveIdentity(trimmed);
+        return this.registry.resolveIdentity(trimmed, !withID);
       }
       throw new Error(`unsupported local address ${trimmed}`);
     }
@@ -10537,7 +11022,7 @@ var SenderTrustManager = class {
     if (!response) {
       if (roster.incomplete) throw new IncompleteTeamRosterError();
       if (trimmed.includes("/") && !trimmed.toLowerCase().startsWith(qualifiedTeamPrefix)) {
-        return this.registry.resolveIdentity(trimmed);
+        return this.registry.resolveIdentity(trimmed, !withID);
       }
       throw Object.assign(new Error(`local alias ${localAlias} is absent from the authenticated team roster`), {
         statusCode: 404
@@ -10644,9 +11129,8 @@ function teamRosterAliasReference(value, teamID, includeProjectedAddress) {
 function claimsNoPermanentID(stableID) {
   return !!stableID && !stableID.startsWith("did:aw:");
 }
-function teamNamespace(teamID) {
-  const parts = teamID.split(":");
-  return parts.length === 2 && parts[0] && parts[1] ? parts[1] : "";
+function signsOnlyAName(signedName) {
+  return !!signedName?.trim() && !signedName.includes("/");
 }
 function signedLabel(value) {
   const label = value.trim();
@@ -10690,15 +11174,290 @@ function checkedAsVerified(status2, check) {
 var import_proper_lockfile3 = __toESM(require_proper_lockfile(), 1);
 import { dirname as dirname2, join as join2 } from "node:path";
 import { homedir } from "node:os";
+import { statSync } from "node:fs";
 import { appendFile, mkdir, open, readFile as readFile4, rename, rm } from "node:fs/promises";
+
+// packages/channel-core/src/set_aside.ts
+import { createHash as createHash4 } from "node:crypto";
+var ROUND_MS = 1e4;
+var ROUND_SENDERS = 16;
+var ROUND_TIME_MS = 1e4;
+var ROUND_PAGES = 4;
+var WAITING_DELAYS_MS = [1e4, 10 * 6e4];
+var REFUSED_DELAYS_MS = [30 * 6e4, 6 * 60 * 6e4];
+var TOLD_AGAIN_MS = 60 * 6e4;
+var HELD_MAX = 1e3;
+var HELD_OF_ONE_SENDER_MAX = 100;
+function senderKey(row) {
+  return createHash4("sha256").update(JSON.stringify([row.from_did ?? "", row.from_stable_id ?? "", row.from_address ?? ""])).digest("hex").slice(0, 24);
+}
+var SetAside = class {
+  constructor(options) {
+    this.options = options;
+    this.now = options.now ?? Date.now;
+    for (const key of options.record.heldKeys()) {
+      const message = parseKey(key);
+      if (message) this.put(message);
+      else options.record.release(key);
+    }
+  }
+  options;
+  senders = /* @__PURE__ */ new Map();
+  told = { waiting: { some: false, at: -Infinity }, refused: { some: false, at: -Infinity } };
+  now;
+  /** Some of what waits has no place here; it is only unread at the service. */
+  beyond = false;
+  /** Changes of the record, and how many of them are on disk. */
+  changes = 0;
+  saved = 0;
+  trying;
+  /** Whether anything waits. */
+  get size() {
+    return [...this.senders.values()].reduce((sum, { messages, more }) => sum + messages.size + (more ? 1 : 0), 0);
+  }
+  /** Durable when it returns: only then may the event count as applied. */
+  async add(message) {
+    const tried = this.trying?.message;
+    if (tried && (messageKey(tried) === messageKey(message) || tried.messageID === "" && tried.kind === message.kind && tried.conversationID === message.conversationID && tried.sender === message.sender)) this.trying.heldAgain = true;
+    if (this.put(message)) this.changes += 1;
+    await this.save();
+  }
+  /** The agent is told, and some of what waits is tried again. */
+  async round() {
+    await this.tell();
+    const started = this.now(), inTime = () => this.now() - started < ROUND_TIME_MS;
+    const due = [...this.senders.values()].filter((sender) => sender.due <= started).sort((a, b) => a.tried - b.tried).slice(0, ROUND_SENDERS);
+    let changed = false;
+    try {
+      for (const sender of due) {
+        if (!inTime()) break;
+        sender.tried = this.now();
+        while (inTime()) {
+          if (sender.messages.size === 0 && sender.more) await this.refill(sender);
+          const [id, message] = sender.messages.entries().next().value ?? [];
+          if (!id || !message) break;
+          this.trying = { message, heldAgain: false };
+          const tried = await this.options.attempt(message);
+          const heldAgain = this.trying.heldAgain || !tried;
+          const still = sender.messages.get(id);
+          changed = true;
+          if (heldAgain) {
+            if (still) {
+              sender.messages.delete(id);
+              sender.messages.set(id, still);
+              sender.delay = Math.min(sender.delay * 2, delays(sender)[1]);
+              this.options.record.hold(recordKey(still));
+            }
+            sender.due = this.now() + sender.delay;
+            break;
+          }
+          sender.messages.delete(id);
+          this.options.record.release(recordKey(still ?? message));
+          sender.delay = delays(sender)[0];
+          sender.due = this.now();
+        }
+        if (sender.messages.size > 0) continue;
+        if (sender.more) sender.tried = 0;
+        else this.senders.delete(groupKey(sender));
+      }
+    } catch (error) {
+      this.options.log(`aweb: messages that wait are tried again later: ${error instanceof Error ? error.message : String(error)}`);
+    } finally {
+      this.trying = void 0;
+      this.count();
+      if (changed) this.changes += 1;
+      await this.save();
+    }
+  }
+  async save() {
+    const { changes } = this;
+    if (this.saved >= changes) return;
+    await this.options.record.save();
+    this.saved = Math.max(this.saved, changes);
+  }
+  /** Rounds, until the signal ends them. */
+  async run(signal, everyMs = ROUND_MS) {
+    while (!signal.aborted) {
+      await new Promise((resolve2) => {
+        const done = () => {
+          clearTimeout(timer);
+          signal.removeEventListener("abort", done);
+          resolve2();
+        };
+        const timer = setTimeout(done, everyMs);
+        signal.addEventListener("abort", done, { once: true });
+      });
+      if (signal.aborted) return;
+      try {
+        await this.round();
+      } catch (error) {
+        this.options.log(`aweb: messages that wait: ${error instanceof Error ? error.message : String(error)}`);
+      }
+    }
+  }
+  put(message) {
+    const id = messageKey(message);
+    if (this.senders.get(groupKey({ key: message.sender, refused: message.refused }))?.messages.has(id)) return false;
+    const other = this.senders.get(groupKey({ key: message.sender, refused: !message.refused })), before = other?.messages.get(id);
+    if (other && before) {
+      other.messages.delete(id);
+      this.options.record.release(recordKey(before));
+    }
+    const sender = this.group(message);
+    if (!sender) {
+      this.beyond = true;
+      return !!before;
+    }
+    if (message.kind === "mail" && message.messageID === "") return this.markMore(sender);
+    if (message.messageID !== "" && (sender.messages.size >= HELD_OF_ONE_SENDER_MAX || this.size >= HELD_MAX && !this.makeRoom())) return this.instead(message, sender) || !!before;
+    sender.messages.set(id, message);
+    this.options.record.hold(recordKey(message));
+    return true;
+  }
+  /** Those of the message's sender and kind; undefined when there is no room for more. */
+  group(message) {
+    const key = groupKey({ key: message.sender, refused: message.refused }), there = this.senders.get(key);
+    if (there || this.size >= HELD_MAX && !this.makeRoom()) return there;
+    const [delay2] = delays(message);
+    const sender = { messages: /* @__PURE__ */ new Map(), more: false, key: message.sender, refused: message.refused, delay: delay2, due: this.now() + delay2, tried: 0 };
+    this.senders.set(key, sender);
+    return sender;
+  }
+  /** What stands for a message that has no place of its own. False when nothing new does. */
+  instead(message, sender) {
+    if (message.kind === "mail" && !message.refused) return this.markMore(sender);
+    if (message.kind === "chat") {
+      const mark = { ...message, messageID: "" };
+      if (sender.messages.has(messageKey(mark))) return false;
+      sender.messages.set(messageKey(mark), mark);
+      this.options.record.hold(recordKey(mark));
+      return true;
+    }
+    this.beyond = true;
+    return false;
+  }
+  markMore(sender) {
+    sender.cursor = void 0;
+    if (sender.more) return false;
+    sender.more = true;
+    this.options.record.hold(moreKey(sender.key));
+    return true;
+  }
+  makeRoom() {
+    const [most] = [...this.senders.values()].sort((a, b) => b.messages.size - a.messages.size);
+    const last = most && most.messages.size > 1 ? [...most.messages.values()].filter(({ messageID }) => messageID !== "").at(-1) : void 0;
+    if (last) {
+      most.messages.delete(messageKey(last));
+      this.options.record.release(recordKey(last));
+      this.instead(last, most);
+      return true;
+    }
+    const refused = [...this.senders].find(([, sender]) => sender.refused);
+    if (!refused) return false;
+    this.beyond = true;
+    for (const message of refused[1].messages.values()) this.options.record.release(recordKey(message));
+    return this.senders.delete(refused[0]);
+  }
+  /**
+   * More of a sender who came out, from the unread mail. Others' mail may lie
+   * before it, so the next round reads on, and only its end says that there is no more.
+   */
+  async refill(sender) {
+    for (let page = 0; page < ROUND_PAGES; page += 1) {
+      const { messages, next } = await this.options.unread(sender.cursor);
+      for (const message of messages) {
+        if (message.sender !== sender.key) continue;
+        if (sender.messages.size >= HELD_OF_ONE_SENDER_MAX) return this.save();
+        sender.messages.set(messageKey(message), message);
+        this.options.record.hold(recordKey(message));
+        this.changes += 1;
+      }
+      sender.cursor = next;
+      if (next) continue;
+      sender.more = false;
+      this.options.record.release(moreKey(sender.key));
+      this.changes += 1;
+      break;
+    }
+    await this.save();
+  }
+  count() {
+    const count = { waiting: 0, refused: 0 }, kinds = /* @__PURE__ */ new Map();
+    if (this.senders.size === 0) this.beyond = false;
+    let more = this.beyond;
+    for (const sender of this.senders.values()) {
+      more ||= sender.more;
+      for (const { refused, kind, messageID } of sender.messages.values()) {
+        if (messageID === "") {
+          more = true;
+          continue;
+        }
+        count[refused ? "refused" : "waiting"] += 1;
+        kinds.set(kind, (kinds.get(kind) ?? 0) + 1);
+      }
+    }
+    for (const kind of ["waiting", "refused"]) if (count[kind] === 0) this.told[kind].some = false;
+    return { count, kinds, more };
+  }
+  async tell() {
+    const { count, kinds, more } = this.count();
+    if (!["waiting", "refused"].some((kind) => count[kind] > 0 && !this.told[kind].some && this.now() - this.told[kind].at >= TOLD_AGAIN_MS)) return;
+    const parts = [
+      ...count.waiting ? [`${count.waiting} whose sender cannot be checked now (tried again by itself)`] : [],
+      ...count.refused ? [`${count.refused} refused (the sender is contradicted, or the text cannot be opened)`] : []
+    ];
+    const { command, roomCommand } = this.options, rooms = kinds.get("room");
+    const list = [...kinds.has("mail") ? [`${command} mail inbox`] : [], ...kinds.has("chat") ? [`${command} chat pending`] : [], ...rooms && roomCommand ? [roomCommand] : []];
+    try {
+      await this.options.tell(`[aweb] Messages wait that were not shown: ${parts.join(", ")}${more ? ", and more than are counted here" : ""}${rooms ? `; ${rooms} of them in the team room` : ""}.${list.length ? ` To list them: ${list.join(" ; ")}` : ""}`);
+    } catch {
+      return;
+    }
+    for (const kind of ["waiting", "refused"]) if (count[kind] > 0) this.told[kind] = { some: true, at: this.now() };
+  }
+};
+function delays({ refused }) {
+  return refused ? REFUSED_DELAYS_MS : WAITING_DELAYS_MS;
+}
+function groupKey({ key, refused }) {
+  return `${key} ${refused}`;
+}
+function messageKey({ kind, conversationID, messageID }) {
+  return JSON.stringify([kind, conversationID, messageID]);
+}
+function recordKey({ kind, conversationID, messageID, sender, refused }) {
+  return JSON.stringify([kind, conversationID, messageID, sender, refused]);
+}
+function moreKey(sender) {
+  return recordKey({ kind: "mail", conversationID: "", messageID: "", sender, refused: false });
+}
+function parseKey(key) {
+  try {
+    const [kind, conversationID, messageID, sender, refused] = JSON.parse(key);
+    if (kind !== "mail" && kind !== "chat" && kind !== "room" || typeof conversationID !== "string" || typeof messageID !== "string" || typeof sender !== "string" || typeof refused !== "boolean") return void 0;
+    return { kind, conversationID, messageID, sender, refused };
+  } catch {
+    return void 0;
+  }
+}
 
 // packages/channel-core/src/message_presentation.ts
 import { isIP as isIP2 } from "node:net";
 var aliasPattern = /^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/;
 var noticeIDPattern = /^(?:[0-9a-f]{32}|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$/i;
+var TEAM_NOT_KNOWN = " (team not known)";
 function claimedSenderIdentifier(raw) {
   const sender = raw?.trim() ?? "";
+  if (sender.endsWith(TEAM_NOT_KNOWN)) {
+    const name = sender.slice(0, -TEAM_NOT_KNOWN.length);
+    return !name.includes("/") && claimedSenderIdentifier(name) ? sender : void 0;
+  }
   if (aliasPattern.test(sender)) return sender;
+  const of = sender.indexOf(":");
+  if (of > 0 && !sender.startsWith("did:") && aliasPattern.test(sender.slice(0, of))) {
+    const address = claimedSenderIdentifier(sender.slice(of + 1));
+    return address?.includes("/") && !address.includes(":") ? `${sender.slice(0, of)}:${address}` : void 0;
+  }
   if (sender.startsWith("did:key:") && sender.length <= 56 && isCanonicalDidKey(sender)) return sender;
   if (sender.startsWith("did:aw:") && sender.length <= 35 && isCanonicalDidAw(sender)) return sender;
   const [rawDomain, alias, extra] = sender.split("/", 3);
@@ -10922,27 +11681,33 @@ var DEFAULT_UNDELIVERED_LOG_PATH = join2(homedir(), ".config", "aw", "channel-un
 var MAX_DISPATCHED_IDS = 2e3;
 var MAX_DELIVERED_IDS = 5e3;
 var DELIVERED_IDS_TTL_MS = 24 * 60 * 60 * 1e3;
+var HELD_PREFIX = "held:";
+var HELD_TTL_MS = 30 * DELIVERED_IDS_TTL_MS;
 var MAIL_FETCH_LIMIT = 200;
 var CHAT_FETCH_LIMIT = 2e3;
+var UNREAD_PAGE = 50;
 var PIN_STORE_CAS_MAX_ATTEMPTS = 3;
 var APP_EVENT_SUMMARY_SEPARATOR = " \u2014 ";
 var MAX_APP_EVENT_VALUE_LENGTH = 160;
 var MAX_APP_EVENT_PAYLOAD_LENGTH = 500;
+var READ_AHEAD_MAX = 16;
+var READ_AHEAD_MAX_AGE_MS = 3e4;
 var LANE_RETRY_DELAYS_MS = [100, 250, 500];
 var FETCH_RETRY_DELAYS_MS = [2e3, 5e3, 15e3, 3e4];
 var FETCH_RETRY_AFTER_MAX_MS = 6e4;
-async function loadPinStore(path = DEFAULT_PIN_STORE_PATH) {
-  let content;
+async function readPins(path) {
   try {
-    content = await readFile4(path, "utf-8");
+    return await readFile4(path, "utf-8");
   } catch (error) {
-    if (error?.code === "ENOENT") {
-      return new PinStore();
-    }
+    if (error?.code === "ENOENT") return void 0;
     throw new Error(
-      `cannot read trust pin store at ${path} (${error?.code ?? "read error"}); refusing to start without the trust database`
+      `cannot read trust pin store at ${path} (${error?.code ?? "read error"}); refusing to go on without the trust database`
     );
   }
+}
+async function loadPinStore(path = DEFAULT_PIN_STORE_PATH) {
+  const content = await readPins(path);
+  if (content === void 0) return new PinStore();
   try {
     return PinStore.fromYAML(content);
   } catch (error) {
@@ -10951,6 +11716,9 @@ async function loadPinStore(path = DEFAULT_PIN_STORE_PATH) {
     );
   }
 }
+function isExpired(key, at, now) {
+  return now - at > (key.startsWith(HELD_PREFIX) ? HELD_TTL_MS : DELIVERED_IDS_TTL_MS);
+}
 var DeliveryStore = class _DeliveryStore {
   constructor(path, entries) {
     this.path = path;
@@ -10958,6 +11726,8 @@ var DeliveryStore = class _DeliveryStore {
   }
   path;
   entries;
+  /** What a save must not take over again from the file. */
+  released = /* @__PURE__ */ new Set();
   static async load(path = DEFAULT_DELIVERY_STORE_PATH) {
     return new _DeliveryStore(path, await _DeliveryStore.readEntries(path));
   }
@@ -10992,7 +11762,7 @@ var DeliveryStore = class _DeliveryStore {
       if (!Number.isFinite(timestamp2)) {
         return _DeliveryStore.quarantine(path, `mark ${JSON.stringify(key)} has an invalid timestamp`);
       }
-      if (now - timestamp2 <= DELIVERED_IDS_TTL_MS) entries.set(key, timestamp2);
+      if (!isExpired(key, timestamp2, now)) entries.set(key, timestamp2);
     }
     return entries;
   }
@@ -11028,6 +11798,19 @@ var DeliveryStore = class _DeliveryStore {
   unmark(key) {
     this.entries.delete(key);
   }
+  /** The messages that are set aside, for after a restart. */
+  heldKeys() {
+    this.prune();
+    return [...this.entries.keys()].filter((key) => key.startsWith(HELD_PREFIX)).map((key) => key.slice(HELD_PREFIX.length));
+  }
+  hold(key) {
+    this.released.delete(HELD_PREFIX + key);
+    this.mark(HELD_PREFIX + key);
+  }
+  release(key) {
+    this.unmark(HELD_PREFIX + key);
+    this.released.add(HELD_PREFIX + key);
+  }
   // Persist marks with an atomic, merge-on-save read-modify-write. A plain
   // overwrite would clobber marks another writer added since we loaded — making
   // delivered messages look undelivered and replay on reconnect (default-aajy).
@@ -11035,7 +11818,6 @@ var DeliveryStore = class _DeliveryStore {
   // can each observe success before a later rename silently replaces it.
   async save() {
     await mkdir(dirname2(this.path), { recursive: true, mode: 448 });
-    const own = new Map(this.entries);
     let compromised;
     const release = await (0, import_proper_lockfile3.lock)(this.path, {
       realpath: false,
@@ -11054,14 +11836,17 @@ var DeliveryStore = class _DeliveryStore {
     });
     try {
       const merged = await _DeliveryStore.readEntries(this.path);
-      for (const [key, value] of own) {
+      for (const [key, value] of this.entries) {
         const existing = merged.get(key);
         if (existing === void 0 || value > existing) merged.set(key, value);
       }
+      const released = [...this.released];
+      for (const key of released) merged.delete(key);
       this.entries = merged;
       this.prune();
       await this.writeAtomic();
       if (compromised) throw compromised;
+      for (const key of released) this.released.delete(key);
     } finally {
       if (!compromised) await release();
     }
@@ -11092,11 +11877,11 @@ var DeliveryStore = class _DeliveryStore {
   prune() {
     const now = Date.now();
     for (const [key, value] of this.entries) {
-      if (now - value > DELIVERED_IDS_TTL_MS) this.entries.delete(key);
+      if (isExpired(key, value, now)) this.entries.delete(key);
     }
-    if (this.entries.size <= MAX_DELIVERED_IDS) return;
-    const sorted = [...this.entries.entries()].sort((a, b) => a[1] - b[1]);
-    for (const [key] of sorted.slice(0, this.entries.size - MAX_DELIVERED_IDS)) {
+    const delivered = [...this.entries].filter(([key]) => !key.startsWith(HELD_PREFIX));
+    if (delivered.length <= MAX_DELIVERED_IDS) return;
+    for (const [key] of delivered.sort((a, b) => a[1] - b[1]).slice(0, delivered.length - MAX_DELIVERED_IDS)) {
       this.entries.delete(key);
     }
   }
@@ -11116,6 +11901,8 @@ function createRegistryResolver(config, resolveTxt3) {
   return new RegistryResolver(fetch, resolveTxt3, void 0, {
     fallbackRegistryURL: resolveRegistryFallbackURL(config.registryURL),
     identityAddress: config.address,
+    teamID: config.teamID,
+    teamRegistryURL: resolveRegistryFallbackURL(config.teamRegistryURL),
     defaultRegistryURL: config.defaultRegistryURL
   });
 }
@@ -11162,19 +11949,25 @@ async function consumeAgentEvents(options, dispatched, events, log = () => {
 }, receipts) {
   const lanes = /* @__PURE__ */ new Map();
   const pending = /* @__PURE__ */ new Set();
+  const over = new AbortController();
+  const asideOptions = options.setAside && setMessagesAside(options, dispatched, log);
+  const asideRuns = asideOptions?.aside.run(options.signal ? AbortSignal.any([options.signal, over.signal]) : over.signal, options.setAside?.everyMs ?? ROUND_MS);
+  const laneOptions = asideOptions?.options ?? options;
   for await (const event of events) {
     const lane = eventDispatchLane(event);
     const streamEnd = receipts?.streamEnd;
     emitTrace(options, "event_enqueued", event, lane);
     announceMailEvent(options, dispatched, event);
-    const previous = lane ? lanes.get(lane) : void 0;
-    const job = (previous || Promise.resolve()).then(async () => {
-      emitTrace(options, "lane_job_started", event, lane);
-      const applied = await dispatchAgentEventWithRetry(options, dispatched, event, log, streamEnd);
+    const before = lane ? lanes.get(lane) ?? [] : [];
+    const turn = (before.at(-1) ?? Promise.resolve()).then(() => emitTrace(options, "lane_job_started", event, lane));
+    const room = before.length < READ_AHEAD_MAX ? Promise.resolve() : before[before.length - READ_AHEAD_MAX];
+    const job = room.then(async () => {
+      const applied = await dispatchAgentEventWithRetry(laneOptions, dispatched, event, log, turn, streamEnd);
       pruneDispatched(dispatched);
       emitTrace(options, "lane_job_completed", event, lane);
       return applied;
-    }).catch((error) => {
+    }).catch(async (error) => {
+      await turn;
       emitTrace(options, "lane_job_failed", event, lane);
       if (error instanceof RetryableAwakeningError && (event.type === "mail_message" || event.type === "chat_message" || event.type === "room_post") && !options.signal?.aborted) {
         emitTrace(options, "delivery_retry_exhausted", event, lane);
@@ -11185,14 +11978,40 @@ async function consumeAgentEvents(options, dispatched, events, log = () => {
     });
     receipts?.track(job, event);
     pending.add(job);
-    if (lane) lanes.set(lane, job);
+    if (lane) lanes.set(lane, [...before, job].slice(-READ_AHEAD_MAX));
     void job.finally(() => {
       pending.delete(job);
-      if (lane && lanes.get(lane) === job) lanes.delete(lane);
+      if (lane && lanes.get(lane)?.at(-1) === job) lanes.delete(lane);
     });
   }
   await Promise.all([...pending]);
+  over.abort();
+  await asideRuns;
   await receipts?.flush?.();
+}
+function setMessagesAside(options, dispatched, log) {
+  const { deliveryStore } = options;
+  if (!deliveryStore) throw new Error("messages can only be set aside with a delivery store");
+  const busy = /* @__PURE__ */ new Set();
+  const aside = new SetAside({
+    record: deliveryStore,
+    command: options.setAside.command,
+    roomCommand: options.roomReader === "" ? void 0 : `${options.setAside.command} room read`,
+    now: options.setAside.now,
+    log,
+    async attempt({ kind, conversationID, messageID, sender }) {
+      const again = { busy: false, sender };
+      const event = kind === "mail" ? { type: "mail_message", message_id: messageID, ...conversationID ? { conversation_id: conversationID } : {} } : kind === "room" ? { type: "room_post", message_id: messageID, room_id: conversationID, team_id: options.teamID } : { type: "chat_message", ...messageID ? { message_id: messageID } : {}, session_id: conversationID, conversation_id: conversationID };
+      await applyAgentEvent({ ...options, aside: { hold: (message) => aside.add(message), busy, again } }, dispatched, event, log, Promise.resolve(), false);
+      return !again.busy;
+    },
+    async unread(cursor) {
+      const page = await fetchUnreadPage(options.client, UNREAD_PAGE, cursor, log, options.self, options.signal);
+      return { next: page.next, messages: page.messages.filter((msg) => !dispatched.has(dispatchKey("mail", msg.conversation_id, msg.message_id)) && !deliveryStore.has(dispatchKey("mail", msg.conversation_id, msg.message_id))).map((msg) => ({ kind: "mail", conversationID: msg.conversation_id || "", messageID: msg.message_id, sender: senderKey(msg), refused: false })) };
+    },
+    tell: (line) => deliverAwakening(options, { kind: "channel", content: line, meta: { type: "held" }, deliveryIntent: "wake" })
+  });
+  return { aside, options: { ...options, aside: { hold: (message) => aside.add(message), busy } } };
 }
 function announceMailEvent(options, dispatched, event) {
   if (!options.onMailEvent || event.type !== "mail_message") return;
@@ -11314,13 +12133,13 @@ async function deliverAwakening(options, awakening) {
     throw new RetryableAwakeningError(error);
   }
 }
-async function dispatchAgentEventWithRetry(options, dispatched, event, log, streamEnd) {
+async function dispatchAgentEventWithRetry(options, dispatched, event, log, turn, streamEnd) {
   let attempt = 0;
   let fetchAttempt = 0;
   while (true) {
     throwIfAborted(options.signal);
     try {
-      return await applyAgentEvent(options, dispatched, event, log, attempt + fetchAttempt === 0);
+      return await applyAgentEvent(options, dispatched, event, log, turn, attempt + fetchAttempt === 0);
     } catch (error) {
       throwIfAborted(options.signal);
       const wait = error instanceof FetchFailedError && options.fetchRetry !== false && !streamEnd?.aborted && shouldRetryEvent(event) ? fetchRetryWait(error, fetchAttempt) : void 0;
@@ -11344,14 +12163,55 @@ async function dispatchAgentEventWithRetry(options, dispatched, event, log, stre
     }
   }
 }
-async function applyAgentEvent(options, dispatched, event, log, firstTry = true) {
+function roomKey({ teamID, self }, messageID) {
+  return `room:${teamID}:${self.stableID || self.did}:${messageID}`;
+}
+async function itsTurn(options, turn) {
+  await turn;
+  throwIfAborted(options.signal);
+}
+async function readAhead(options, turn, read) {
+  const ahead = await read();
+  const readAt = Date.now();
+  await itsTurn(options, turn);
+  return Date.now() - readAt > READ_AHEAD_MAX_AGE_MS ? read() : ahead;
+}
+async function openMessages(rows, open2) {
+  return Promise.all(rows.map(async ({ msg, key, self, skip }) => {
+    if (self || skip) return { msg, key, self, opened: () => open2(msg) };
+    const opening = open2(msg);
+    await opening.then(({ check }) => check?.asked).catch(() => {
+    });
+    return { msg, key, self, opened: () => opening };
+  }));
+}
+async function applyAgentEvent(options, dispatched, event, log, turn, firstTry = true) {
+  const claimed = /* @__PURE__ */ new Set();
+  try {
+    return await applyEvent(options, dispatched, event, log, turn, claimed, firstTry);
+  } finally {
+    for (const key of claimed) options.aside?.busy.delete(key);
+  }
+}
+function claim(aside, claimed, key) {
+  if (!aside || claimed.has(key)) return true;
+  if (aside.busy.has(key)) {
+    if (aside.again) aside.again.busy = true;
+    return false;
+  }
+  aside.busy.add(key);
+  claimed.add(key);
+  return true;
+}
+async function applyEvent(options, dispatched, event, log, turn, claimed, firstTry) {
+  if (!["mail_message", "chat_message", "room_post"].includes(event.type)) await itsTurn(options, turn);
   switch (event.type) {
     case "mail_message":
-      return dispatchMailEvent(options, dispatched, event, log, firstTry);
+      return dispatchMailEvent(options, dispatched, event, log, turn, claimed, firstTry);
     case "chat_message":
-      return dispatchChatEvent(options, dispatched, event);
+      return dispatchChatEvent(options, dispatched, event, turn, claimed);
     case "room_post":
-      await dispatchRoomPostEvent(options, dispatched, event);
+      await dispatchRoomPostEvent(options, dispatched, event, turn, claimed);
       break;
     case "control_pause":
     case "control_resume":
@@ -11398,22 +12258,55 @@ async function dispatchAppEvent(options, dispatched, event) {
   await persistDeliveryMark(options, dispatched, key, event, eventDispatchLane(event));
   return true;
 }
-async function dispatchMailEvent(options, dispatched, event, log, firstTry) {
+async function dispatchMailEvent(options, dispatched, event, log, turn, claimed, firstTry) {
   if (options.cursorPresentation && !event.message_id?.trim()) return false;
   let applied = true;
   const earlyKeyRead = firstTry ? startEarlySenderReads(options, dispatched, event) : void 0;
-  emitTrace(options, "exact_fetch_started", event, "mail");
-  const messages = await fetchForDelivery(() => fetchInbox(options.client, true, MAIL_FETCH_LIMIT, event.message_id, log, options.self, options.signal));
-  emitTrace(options, "exact_fetch_completed", event, "mail");
-  const presentationRoster = options.trust.newPresentationRoster?.();
-  for (const msg of messages) {
+  const delivered = (key) => dispatched.has(key) || !!options.deliveryStore?.has(key);
+  const { aside } = options, senders = /* @__PURE__ */ new Map();
+  const messages = await readAhead(options, turn, async () => {
+    emitTrace(options, "exact_fetch_started", event, "mail");
+    const messages2 = await fetchForDelivery(() => fetchInbox(options.client, true, MAIL_FETCH_LIMIT, event.message_id, log, options.self, options.signal));
+    emitTrace(options, "exact_fetch_completed", event, "mail");
+    const presentationRoster = options.trust.newPresentationRoster?.();
+    const rows = messages2.map((msg) => {
+      const key = dispatchKey("mail", msg.conversation_id || event.conversation_id, msg.message_id);
+      const self = isSelfSender(msg.from_alias, msg.from_address, msg.from_stable_id, msg.from_did, msg.sender_membership, options.self);
+      senders.set(key, senderKey(msg));
+      return { msg, key, self, skip: !!msg.verification_error || delivered(key) };
+    });
+    return openMessages(rows, async (msg) => {
+      const messageEvent = eventForMessage(event, msg.message_id, msg.conversation_id);
+      const encrypted = isEncryptedMessage(msg);
+      emitTrace(options, "decrypt_started", messageEvent, "mail");
+      const decrypt = await resolveMailForDelivery(options, msg);
+      emitTrace(options, "decrypt_completed", messageEvent, "mail");
+      if (!decrypt) return { encrypted };
+      emitTrace(options, "trust_started", messageEvent, "mail");
+      return { encrypted, check: checkMessageSender(
+        options,
+        msg,
+        msg.from_alias,
+        msg.from_address,
+        msg.to_did,
+        msg.to_stable_id,
+        messageEvent,
+        "mail",
+        presentationRoster,
+        msg.message_id === event.message_id ? earlyKeyRead : void 0
+      ) };
+    });
+  });
+  for (const { msg, key, self, opened } of messages) {
     const messageEvent = eventForMessage(event, msg.message_id, msg.conversation_id);
     if (msg.verification_error) {
-      applied = false;
+      const conversationID2 = msg.conversation_id || event.conversation_id || "";
+      if (aside && !delivered(key)) await aside.hold({ kind: "mail", conversationID: conversationID2, messageID: msg.message_id, sender: senders.get(key), refused: true });
+      else applied = false;
       try {
         await options.undeliveredLog?.record({
           messageID: msg.message_id,
-          from: shownSender(msg, msg.from_alias).from,
+          from: shownSender(msg, msg.from_alias, options.teamID).from,
           reason: "verification_error"
         });
       } catch (error) {
@@ -11422,10 +12315,9 @@ async function dispatchMailEvent(options, dispatched, event, log, firstTry) {
       }
       continue;
     }
-    if (isSelfSender(msg.from_alias, msg.from_address, msg.from_stable_id, msg.from_did, msg.sender_membership, options.self)) continue;
+    if (self) continue;
     const conversationID = msg.conversation_id || event.conversation_id;
-    const key = dispatchKey("mail", conversationID, msg.message_id);
-    if (dispatched.has(key) || options.deliveryStore?.has(key)) {
+    if (delivered(key)) {
       if (options.mailAcknowledgment !== "manual" && !msg.read_at) {
         emitTrace(options, "ack_started", messageEvent, "mail");
         await ackMessage(options.client, msg.message_id);
@@ -11435,40 +12327,31 @@ async function dispatchMailEvent(options, dispatched, event, log, firstTry) {
     }
     const transport = { message_id: msg.message_id };
     if (conversationID) transport.conversation_id = conversationID;
-    const encrypted = isEncryptedMessage(msg);
-    emitTrace(options, "decrypt_started", messageEvent, "mail");
-    const decrypt = await resolveMailForDelivery(options, msg);
-    emitTrace(options, "decrypt_completed", messageEvent, "mail");
-    if (!decrypt) {
+    if (!claim(aside, claimed, key)) continue;
+    const { encrypted, check } = await opened();
+    if (!check) {
+      if (aside) {
+        await aside.hold({ kind: "mail", conversationID: conversationID || "", messageID: msg.message_id, sender: senders.get(key), refused: true });
+        continue;
+      }
       applied = false;
       await deliverAwakening(options, presentMessageAwakening({
         kind: "mail",
         content: "",
-        meta: { ...transport, from: shownSender(msg, msg.from_alias).from, decrypted: "false" },
+        meta: { ...transport, from: shownSender(msg, msg.from_alias, options.teamID).from, decrypted: "false" },
         deliveryIntent: "wake"
       }));
       continue;
     }
-    emitTrace(options, "trust_started", messageEvent, "mail");
-    const trust = await normalizeAndPersistMessageTrust(
-      options,
-      msg,
-      msg.from_alias,
-      msg.from_address,
-      msg.to_did,
-      msg.to_stable_id,
-      messageEvent,
-      "mail",
-      presentationRoster,
-      msg.message_id === event.message_id ? earlyKeyRead : void 0
-    );
+    const trust = await check.judge();
     emitTrace(options, "trust_completed", messageEvent, "mail");
+    if (trust.withoutAddress) msg.from_address = void 0;
     msg.verification_status = trust.status;
     const authenticated = isTrustedVerificationStatus(msg.verification_status);
     if (!authenticated) Object.assign(msg, msg.projected_sender);
-    const from = shownSender(msg, msg.from_alias);
+    const from = shownSender(msg, msg.from_alias, options.teamID);
     msg.from_address = from.address;
-    const responsibility = typeof options.trust.verifyResponsibility === "function" ? await options.trust.verifyResponsibility(msg, authenticated) : await readReceivedIdChain(msg, authenticated, { evidence: async () => null });
+    const responsibility = typeof options.trust.verifyResponsibility === "function" ? await options.trust.verifyResponsibility(msg, authenticated, trust.keyFrom) : await readReceivedIdChain(msg, authenticated, { evidence: async () => null });
     const meta = {
       type: "mail",
       from: from.from,
@@ -11480,6 +12363,11 @@ async function dispatchMailEvent(options, dispatched, event, log, firstTry) {
     Object.assign(meta, sentAtMetadata(msg.created_at));
     if (encrypted) Object.assign(meta, { encrypted: "true", decrypted: "true" });
     Object.assign(meta, senderMembershipMetadata(msg.sender_membership));
+    if (aside && !isTrustedVerificationStatus(meta.trust_status)) {
+      const refused = meta.trust_status === "failed" || meta.trust_status === "identity_mismatch";
+      await aside.hold({ kind: "mail", conversationID: conversationID || "", messageID: msg.message_id, sender: senders.get(key), refused });
+      continue;
+    }
     emitTrace(options, "notification_started", messageEvent, "mail");
     await deliverAwakening(options, presentMessageAwakening({
       kind: "mail",
@@ -11497,21 +12385,47 @@ async function dispatchMailEvent(options, dispatched, event, log, firstTry) {
   }
   return applied;
 }
-async function dispatchRoomPostEvent(options, dispatched, event) {
+async function dispatchRoomPostEvent(options, dispatched, event, turn, claimed) {
   if (!options.teamID || event.team_id !== options.teamID || !event.room_id || !event.message_id) {
     throw new Error("room notice does not match the selected team");
   }
-  const key = `room:${options.teamID}:${options.self.stableID || options.self.did}:${event.message_id}`;
-  if (dispatched.has(key) || options.deliveryStore?.has(key)) {
+  const key = roomKey(options, event.message_id);
+  const { teamID } = options, { room_id: roomID, message_id: messageID } = event;
+  const delivered = () => dispatched.has(key) || !!options.deliveryStore?.has(key);
+  const read = async () => {
+    if (delivered()) return void 0;
+    let post2;
+    try {
+      post2 = await fetchRoomMessage(options.client, teamID, roomID, messageID);
+    } catch (error) {
+      if (options.aside && (error instanceof RoomPostRefusedError || error instanceof APIError && [403, 404, 410].includes(error.statusCode))) return "refused";
+      throw error;
+    }
+    const check2 = checkMessageSender(options, post2, post2.from_alias, post2.from_address, void 0, void 0, event, "room");
+    await check2.asked.catch(() => {
+    });
+    return { post: post2, check: check2 };
+  };
+  const ahead = await readAhead(options, turn, read);
+  if (delivered()) {
     await ackRoomNotice(options.client, event.message_id);
     return;
   }
-  const post = await fetchRoomMessage(options.client, options.teamID, event.room_id, event.message_id);
-  const trust = await normalizeAndPersistMessageTrust(options, post, post.from_alias, post.from_address, void 0, void 0, event, "room");
+  if (!claim(options.aside, claimed, key)) return;
+  const answer = ahead ?? await read();
+  const setAside = (refused, sender2) => options.aside.hold({ kind: "room", conversationID: roomID, messageID, sender: sender2, refused });
+  if (answer === "refused") return setAside(true, senderKey({ from_address: `room:${roomID}` }));
+  const { post, check } = answer, sender = senderKey(post);
+  const trust = await check.judge();
+  if (trust.withoutAddress) post.from_address = void 0;
   post.verification_status = trust.status;
   const authenticated = isTrustedVerificationStatus(post.verification_status);
-  const responsibility = typeof options.trust.verifyResponsibility === "function" ? await options.trust.verifyResponsibility(post, authenticated) : await readReceivedIdChain(post, authenticated, { evidence: async () => null });
+  const responsibility = typeof options.trust.verifyResponsibility === "function" ? await options.trust.verifyResponsibility(post, authenticated, trust.keyFrom) : await readReceivedIdChain(post, authenticated, { evidence: async () => null });
   if (!authenticated || idRequestDisposition(responsibility, receivedIdSubject(post), true).ordinary === "refuse") {
+    if (options.aside) {
+      const { trust_status: status2 } = messageTrustMetadata({ status: post.verification_status, subject: receivedIdSubject(post), responsibility });
+      return setAside(status2 === "failed" || status2 === "identity_mismatch", sender);
+    }
     throw new Error("room post sender verification failed");
   }
   const safe = (value) => truncateText(sanitizeSummaryComponent(terminalInputSafeText(value)).replace(/[\u2028\u2029]/g, " "), 160);
@@ -11524,59 +12438,86 @@ async function dispatchRoomPostEvent(options, dispatched, event) {
   await persistDeliveryMark(options, dispatched, key, event, "room");
   await ackRoomNotice(options.client, post.message_id);
 }
-async function dispatchChatEvent(options, dispatched, event) {
-  if (!event.session_id) return false;
+async function dispatchChatEvent(options, dispatched, event, turn, claimed) {
+  const sessionID = event.session_id;
+  if (!sessionID) return false;
   let applied = true;
   const lane = eventDispatchLane(event);
-  emitTrace(options, "exact_fetch_started", event, lane);
-  const messages = await fetchForDelivery(() => fetchHistory(options.client, event.session_id, true, CHAT_FETCH_LIMIT, event.message_id, options.signal));
-  emitTrace(options, "exact_fetch_completed", event, lane);
-  const presentationRoster = options.trust.newPresentationRoster?.();
+  const delivered = (key) => dispatched.has(key) || !!options.deliveryStore?.has(key);
+  const { aside } = options, senders = /* @__PURE__ */ new Map();
+  const messages = await readAhead(options, turn, async () => {
+    emitTrace(options, "exact_fetch_started", event, lane);
+    const messages2 = await fetchForDelivery(async () => {
+      if (!aside?.again) return fetchHistory(options.client, sessionID, true, CHAT_FETCH_LIMIT, event.message_id, options.signal);
+      const { again } = aside, unread = await fetchHistory(options.client, sessionID, true, CHAT_FETCH_LIMIT, void 0, options.signal);
+      if (unread.length >= CHAT_FETCH_LIMIT && !unread.some((msg) => msg.message_id === event.message_id)) again.busy = true;
+      return unread.filter((msg) => msg.message_id === event.message_id || senderKey(msg) === again.sender);
+    });
+    emitTrace(options, "exact_fetch_completed", event, lane);
+    const presentationRoster = options.trust.newPresentationRoster?.();
+    const rows = messages2.map((msg) => {
+      const key = dispatchKey("chat", msg.conversation_id || event.conversation_id || sessionID, msg.message_id);
+      const self = isSelfSender(msg.from_agent, msg.from_address, msg.from_stable_id, msg.from_did, msg.sender_membership, options.self);
+      senders.set(key, senderKey(msg));
+      return { msg, key, self, skip: delivered(key) };
+    });
+    return openMessages(rows, async (msg) => {
+      const messageEvent = eventForMessage(event, msg.message_id, msg.conversation_id || event.conversation_id || sessionID);
+      const encrypted = isEncryptedMessage(msg);
+      emitTrace(options, "decrypt_started", messageEvent, lane);
+      const decrypt = await resolveChatForDelivery(options, sessionID, msg);
+      emitTrace(options, "decrypt_completed", messageEvent, lane);
+      if (!decrypt) return { encrypted };
+      emitTrace(options, "trust_started", messageEvent, lane);
+      return { encrypted, check: checkMessageSender(
+        options,
+        msg,
+        msg.from_agent,
+        msg.from_address,
+        msg.to_did,
+        msg.to_stable_id,
+        messageEvent,
+        lane,
+        presentationRoster
+      ) };
+    });
+  });
   const presentedMessageIds = [];
-  for (const msg of messages) {
-    const conversationID = msg.conversation_id || event.conversation_id || event.session_id;
+  for (const { msg, key, self, opened } of messages) {
+    const conversationID = msg.conversation_id || event.conversation_id || sessionID;
     const messageEvent = eventForMessage(event, msg.message_id, conversationID);
-    if (isSelfSender(msg.from_agent, msg.from_address, msg.from_stable_id, msg.from_did, msg.sender_membership, options.self)) continue;
-    const key = dispatchKey("chat", conversationID, msg.message_id);
-    if (dispatched.has(key) || options.deliveryStore?.has(key)) {
+    if (self) continue;
+    if (delivered(key)) {
       presentedMessageIds.push(msg.message_id);
       continue;
     }
-    const transport = { session_id: event.session_id, message_id: msg.message_id };
+    const transport = { session_id: sessionID, message_id: msg.message_id };
     if (conversationID) transport.conversation_id = conversationID;
-    const encrypted = isEncryptedMessage(msg);
-    emitTrace(options, "decrypt_started", messageEvent, lane);
-    const decrypt = await resolveChatForDelivery(options, event.session_id, msg);
-    emitTrace(options, "decrypt_completed", messageEvent, lane);
-    if (!decrypt) {
+    if (!claim(aside, claimed, key)) continue;
+    const { encrypted, check } = await opened();
+    if (!check) {
+      if (aside) {
+        await aside.hold({ kind: "chat", conversationID: sessionID, messageID: msg.message_id, sender: senders.get(key), refused: true });
+        continue;
+      }
       applied = false;
       await deliverAwakening(options, presentMessageAwakening({
         kind: "chat",
         content: "",
-        meta: { ...transport, from: shownSender(msg, msg.from_agent).from, decrypted: "false" },
+        meta: { ...transport, from: shownSender(msg, msg.from_agent, options.teamID).from, decrypted: "false" },
         deliveryIntent: event.sender_waiting ? "steer" : "wake"
       }));
       continue;
     }
-    emitTrace(options, "trust_started", messageEvent, lane);
-    const trust = await normalizeAndPersistMessageTrust(
-      options,
-      msg,
-      msg.from_agent,
-      msg.from_address,
-      msg.to_did,
-      msg.to_stable_id,
-      messageEvent,
-      lane,
-      presentationRoster
-    );
+    const trust = await check.judge();
     emitTrace(options, "trust_completed", messageEvent, lane);
+    if (trust.withoutAddress) msg.from_address = void 0;
     msg.verification_status = trust.status;
     const authenticated = isTrustedVerificationStatus(msg.verification_status);
     if (!authenticated) Object.assign(msg, msg.projected_sender);
-    const from = shownSender(msg, msg.from_agent);
+    const from = shownSender(msg, msg.from_agent, options.teamID);
     msg.from_address = from.address;
-    const responsibility = typeof options.trust.verifyResponsibility === "function" ? await options.trust.verifyResponsibility(msg, authenticated) : await readReceivedIdChain(msg, authenticated, { evidence: async () => null });
+    const responsibility = typeof options.trust.verifyResponsibility === "function" ? await options.trust.verifyResponsibility(msg, authenticated, trust.keyFrom) : await readReceivedIdChain(msg, authenticated, { evidence: async () => null });
     const meta = {
       type: "chat",
       from: from.from,
@@ -11588,6 +12529,11 @@ async function dispatchChatEvent(options, dispatched, event) {
     Object.assign(meta, sentAtMetadata(msg.timestamp));
     if (encrypted) Object.assign(meta, { encrypted: "true", decrypted: "true" });
     Object.assign(meta, senderMembershipMetadata(msg.sender_membership));
+    if (aside && !isTrustedVerificationStatus(meta.trust_status)) {
+      const refused = meta.trust_status === "failed" || meta.trust_status === "identity_mismatch";
+      await aside.hold({ kind: "chat", conversationID: sessionID, messageID: msg.message_id, sender: senders.get(key), refused });
+      continue;
+    }
     emitTrace(options, "notification_started", messageEvent, lane);
     await deliverAwakening(options, presentMessageAwakening({
       kind: "chat",
@@ -11601,10 +12547,24 @@ async function dispatchChatEvent(options, dispatched, event) {
   }
   if (options.chatAcknowledgment !== "manual" && presentedMessageIds.length > 0) {
     emitTrace(options, "ack_started", event, lane);
-    await markRead(options.client, event.session_id, presentedMessageIds);
+    await markRead(options.client, sessionID, presentedMessageIds);
     emitTrace(options, "ack_completed", event, lane);
   }
   return applied;
+}
+var savedPins = /* @__PURE__ */ new WeakMap();
+async function takeSavedPins(options) {
+  const { pinStore } = options, path = options.pinStorePath || DEFAULT_PIN_STORE_PATH;
+  if (pinStore.hasUndurableChanges()) return;
+  const file = statSync(path, { bigint: true, throwIfNoEntry: false });
+  if (!file) return;
+  const seen = `${file.ino} ${file.size} ${file.mtimeNs}`;
+  if (seen === savedPins.get(pinStore)) return;
+  const text2 = await readPins(path);
+  if (text2 === void 0) return;
+  if (!text2.trim()) throw new Error(`trust pin store at ${path} is empty`);
+  pinStore.replaceWithDurableState(PinStore.fromYAML(text2));
+  savedPins.set(pinStore, seen);
 }
 async function commitPinStore(options) {
   const writer = options.pinStoreWriter || createLocalAWPinStoreWriter({
@@ -11621,63 +12581,87 @@ async function commitPinStore(options) {
     throw error;
   }
 }
-async function normalizeAndPersistMessageTrust(options, msg, fromAlias, fromAddress, toDID, toStableID, event, lane, presentationRoster, earlyKeyRead) {
-  const senderAddress = fromAddress?.trim() || (msg.signed_from?.includes("/") ? msg.signed_from : "");
+function checkMessageSender(options, msg, fromAlias, fromAddress, toDID, toStableID, event, lane, presentationRoster, earlyKeyRead) {
+  const signedAddress = msg.signed_from?.includes("/") ? msg.signed_from.trim() : "";
+  const senderAddress = signedAddress || fromAddress?.trim() || "";
   const trustAddress = senderTrustReference(senderAddress, msg.from_stable_id, msg.from_did);
   const resolveTrustMetadata = options.trust.resolveTrustMetadata;
-  let attempt = 0;
-  while (true) {
-    attempt += 1;
-    const resolvedMetadata = typeof resolveTrustMetadata === "function" ? await resolveTrustMetadata.call(
-      options.trust,
-      msg.verification_status,
-      trustAddress,
-      msg.from_stable_id,
-      toDID,
-      toStableID,
-      {
-        // Read-time attestation stays on the HTTP record; local decrypt and
-        // signed-envelope normalization cannot supply membership authority.
-        senderAddress,
-        senderMembership: msg.sender_membership,
-        senderIdChain: msg.id_chain,
-        presentationRoster,
-        senderTeamID: msg.signed_from_team_id,
-        projectedSenderDID: msg.projected_from_did,
-        signedName: msg.signed_from,
-        senderName: fromAlias,
-        pinStore: options.pinStore,
-        fromDID: msg.from_did,
-        verificationAddress: msg.signed_from || fromAddress || fromAlias || "",
-        // One check takes it: a second attempt reads again.
-        earlyKeyRead
-      }
-    ) : void 0;
-    try {
-      return await options.pinStore.runExclusive(async () => {
-        emitTrace(options, "lock_acquired", event, lane);
-        const trust = await normalizeMessageTrust(
-          options,
-          msg,
-          trustAddress,
-          msg.signed_from || fromAddress || fromAlias || "",
-          toDID,
-          toStableID,
-          resolvedMetadata
-        );
-        if (trust.stored || options.pinStore.hasUndurableChanges()) {
-          emitTrace(options, "pin_commit_started", event, lane);
-          await commitPinStore(options);
-          emitTrace(options, "pin_commit_completed", event, lane);
+  const ask = async () => typeof resolveTrustMetadata === "function" ? resolveTrustMetadata.call(
+    options.trust,
+    msg.verification_status,
+    trustAddress,
+    msg.from_stable_id,
+    toDID,
+    toStableID,
+    {
+      // Read-time attestation stays on the HTTP record; local decrypt and
+      // signed-envelope normalization cannot supply membership authority.
+      senderAddress,
+      senderMembership: msg.sender_membership,
+      senderIdChain: msg.id_chain,
+      presentationRoster,
+      senderTeamID: msg.signed_from_team_id,
+      projectedSenderDID: msg.projected_from_did,
+      signedName: msg.signed_from,
+      senderName: fromAlias,
+      pinStore: options.pinStore,
+      fromDID: msg.from_did,
+      // A message to a name signs a name. The address of the row then says which registry is
+      // asked, and that registry whether the address is this ID's; the home says the key.
+      verificationAddress: senderAddress || fromAlias || "",
+      // One check takes it: a second attempt reads again.
+      earlyKeyRead
+    }
+  ) : void 0;
+  let asked = ask();
+  asked.catch(() => {
+  });
+  const judge = async () => {
+    let attempt = 0;
+    while (true) {
+      attempt += 1;
+      const resolvedMetadata = await (asked ?? ask());
+      asked = void 0;
+      try {
+        const trust = await options.pinStore.runExclusive(async () => {
+          emitTrace(options, "lock_acquired", event, lane);
+          try {
+            await takeSavedPins(options);
+          } catch (error) {
+            console.error("aweb: sender state unavailable:", error);
+            const proved = isTrustedVerificationStatus(msg.verification_status);
+            return { status: proved ? "verification_stale" : msg.verification_status, stored: false };
+          }
+          const trust2 = await normalizeMessageTrust(
+            options,
+            msg,
+            trustAddress,
+            msg.signed_from || fromAddress || fromAlias || "",
+            toDID,
+            toStableID,
+            resolvedMetadata
+          );
+          if (trust2.stored || options.pinStore.hasUndurableChanges()) {
+            emitTrace(options, "pin_commit_started", event, lane);
+            await commitPinStore(options);
+            emitTrace(options, "pin_commit_completed", event, lane);
+          }
+          return trust2;
+        });
+        if (!trust.moved || attempt >= PIN_STORE_CAS_MAX_ATTEMPTS) {
+          if (signedAddress && isTrustedVerificationStatus(trust.status) && msg.from_address !== signedAddress) {
+            msg.from_address = signedAddress.includes(":") ? void 0 : signedAddress;
+          }
+          return trust;
         }
-        return trust;
-      });
-    } catch (error) {
-      if (!(error instanceof PinStoreCASConflictError) || attempt >= PIN_STORE_CAS_MAX_ATTEMPTS) {
-        throw error;
+      } catch (error) {
+        if (!(error instanceof PinStoreCASConflictError) || attempt >= PIN_STORE_CAS_MAX_ATTEMPTS) {
+          throw error;
+        }
       }
     }
-  }
+  };
+  return { asked, judge };
 }
 async function persistDeliveryMark(options, dispatched, key, event, lane) {
   emitTrace(options, "durable_mark_started", event, lane);
@@ -11783,7 +12767,7 @@ var MAIL_THREAD_TEACHING = mailThreadTeaching("aw");
 function awakeningClosingLine(kind, cliName) {
   if (kind === "room") return "No reply is expected.";
   if (kind === "mail") return mailThreadTeaching(cliName);
-  return `Use the ${cliName} CLI to respond when appropriate.`;
+  return `Answer in this chat, by its session and not by the sender's name: ${cliName} chat send --session-id <session_id> --body-file <file>.`;
 }
 function formatAwakeningForAgent(awakening, cliName = "aw") {
   if (awakening.kind === "channel") {
@@ -11865,10 +12849,14 @@ function truncateText(value, maxLength) {
   if (maxLength <= 3) return value.slice(0, maxLength);
   return `${value.slice(0, maxLength - 3)}...`;
 }
-function shownSender(msg, name) {
+function shownSender(msg, name, readerTeam) {
   const permanent = [msg.from_stable_id, msg.from_did, msg.sender_membership?.member_did_aw].some((id) => id?.trim().startsWith("did:aw:"));
   const address = permanent ? (msg.from_address || "").trim() : "";
-  return { from: address || (msg.sender_membership?.member_alias || name || "").trim(), address };
+  if (address) return { from: address, address };
+  const { team_id: teamID = "", state, member_alias: alias } = msg.sender_membership ?? {};
+  const shown = (alias || name || "").trim();
+  if (!shown || state === "active" && teamID === readerTeam) return { from: shown, address };
+  return { from: state === "active" && teamID && !permanent ? `${teamID}/${shown}` : `${shown}${TEAM_NOT_KNOWN}`, address };
 }
 function senderTrustReference(address, stableID, did) {
   return stableID ? address || stableID : did || "";
@@ -11969,6 +12957,7 @@ function textForTerminalAwakening(awakening, cli, receivingIdentityHome) {
 
 Recovery: ${recovery}` : richText;
   }
+  if (awakening.kind === "channel") return awakening.content;
   if (receivingIdentityHome !== void 0 && quotedHome === void 0) return safeAwakeningNotice(awakening, cli.command);
   const notice = safeAwakeningNotice(awakening, quotedHome ? `${cli.command} --identity-home ${quotedHome}` : cli.command);
   return quotedHome ? `${notice}
@@ -12078,7 +13067,7 @@ function createTerminalAwakeningHandler(options) {
     if (state === "blocked" || state === "shell" || state === "stopped" || state === "not-launched") {
       throw new TerminalInactiveError(state);
     }
-    if (awakening.kind === "mail" && state === "working") {
+    if ((awakening.kind === "mail" || awakening.kind === "channel") && state === "working") {
       throw new Error("terminal mail delivery deferred (state=working)");
     }
     if (options.isPaused?.()) throw new Error("terminal delivery is paused");
@@ -12269,6 +13258,8 @@ async function start(init) {
     const pinStore = await loadPinStore(binding.pin_store_path);
     const trust = new SenderTrustManager(client, createRegistryResolver({ ...config, defaultRegistryURL: null }), config.teamID, config.did, config.stableID);
     const deliveryStore = await DeliveryStore.load(binding.delivery_store_path);
+    const several = init.bindings.length > 1;
+    const command = [quotedAbsolutePath(awCommand), ...several ? ["--identity-home", quotedAbsolutePath(binding.identity_home)] : []].join(" ");
     consumers.push(consumeAgentEvents({
       client,
       pinStore,
@@ -12284,7 +13275,8 @@ async function start(init) {
       workdir: init.home,
       awCommand,
       roomReader: "",
-      onAwakening: (awakening) => onAwakening(awakening, init.bindings.length > 1 ? binding.identity_home : void 0),
+      onAwakening: (awakening) => onAwakening(awakening, several ? binding.identity_home : void 0),
+      setAside: { command },
       mailAcknowledgment: config.authMode === "grant" && !grantScopes.has("mail.send") ? "manual" : "delivery",
       onTrace: (entry) => traceStatus(binding.binding_id, entry),
       // A failed fetch is a failed receipt at once: the broker replays it

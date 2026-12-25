@@ -101,7 +101,7 @@ const { receiveAttachment, uploadAttachment, readStreamBounded, MAX_ATTACHMENT_B
 const { observeInstanceGit, diffInstanceFile, NO_FILE_MONITOR } = await kernelImport("instance-git", () => import("../lib/instance-git.mjs"));
 const { planStop, applyStop, planRetire, retireDefaultsLine, stopClosingLine, descendantsOf, resolveInstance: resolveInstanceForCli, setInstanceColor, setInstanceBackground, setInstancePin, setInstanceRelatedWork, STOP_WARNINGS } = await kernelImport("instance-lifecycle", () => import("../lib/instance-lifecycle.mjs"));
 const { extraWorktreeLines, formatBytes, warningLines, workRecoveryLines } = await kernelImport("retire-output", () => import("../lib/retire-output.mjs"));
-const { livenessWord, lostLine, statusWord, waitingLine } = await kernelImport("status-words", () => import("../lib/status-words.mjs"));
+const { livenessWord, wayBackLine, statusWord, waitingLine } = await kernelImport("status-words", () => import("../lib/status-words.mjs"));
 const { retainedRecoveryLines, retainedWorktreeLines, retainedWorktrees } = await kernelImport("retained-after-retire", () => import("../lib/retained-after-retire.mjs"));
 const { retireIncompleteProblems } = await kernelImport("retire-incomplete", () => import("../lib/retire-incomplete.mjs"));
 const await_import_lifecycle = () => ({ resolveInstance: resolveInstanceForCli });
@@ -2967,7 +2967,7 @@ function printStatus({ root, agents: data, ws, problems }, verbose) {
       if (i.rollbackIncomplete && !i.retirePending) { console.log(`      • ${i.instance}  ${statusWord(i)}  its start or its removal did not finish: run \`${clientCommand()} retire ${i.instance}\``); continue; }
       // Feature instance-background: the row is marked; it is listed like any other.
       console.log(`      • ${i.instance}${i.background === true ? " [background]" : ""}  ${statusWord(i)}${isFrameworkPair() ? "" : `  (${i.work === "directory" && !i.branch ? "" : `branch ${i.branch || "?"}, `}${i.work || "?"}${i.session ? `, on ${i.backend}` : ""})`}${i.runtimeError ? `  ${i.runtimeError}` : ""}`);
-      { const lost = lostLine(i); if (lost) console.log(`          ${lost}`); }
+      { const lost = wayBackLine(i); if (lost) console.log(`          ${lost}`); }
       // Feature provider-outside-oats: a harness runs in a provider home OATS recorded stopped.
       if (i.outsideOats) console.log(`          ! ${i.outsideOats.message}`);
       // Feature waiting-on-you: non-null only on a running row; the reader has
@@ -3466,7 +3466,7 @@ async function spawnCmd() {
     try { team = JSON.parse(readFileSync(join(r.home, "instance.json"), "utf8")).defaultTeam?.team; } catch { team = undefined; }
     const to = `${typeof team === "string" && team ? `--team ${/^[A-Za-z0-9._:@-]+$/.test(team) ? team : shellQuote(team)} ` : ""}--to ${shellQuote(r.instance)}`;
     const message = `To message it from here, run:\n\n  aweb mail send ${to} --subject Hello --body "What can you do?"`;
-    if (r.launched) console.log(`${r.instance} is running. To talk to it, run:\n\n  ${r.attach}\n\n(To leave it running, press Ctrl-b, then d.)\n${message}`);
+    if (r.launched) console.log(`${r.instance} is running. To talk to it, run:\n\n  ${r.attach}\n\n(To leave it running, press Ctrl-b, then d.)\n${message}\n\nIf it does not answer, aweb status says why.`);
     else console.log(`${r.instance} is ready but not running. To start it, run:\n\n  aweb start ${r.instance}`);
     return;
   }
@@ -4921,7 +4921,7 @@ async function serverCmd() {
       console.log(g.probe?.ok ? `      reachable, ${g.souls.length} soul(s)` : `      UNREACHABLE: ${g.probe?.error?.message || "?"}`);
       for (const i of g.instances) {
         console.log(`      • ${i.instance}${i.background === true ? " [background]" : ""}  ${i.missingRemotely ? "GONE on the host (saved route is stale: oats server forget)" : livenessWord(i)}${i.retirePending ? " RETIRING" : ""}${i.rollbackIncomplete ? " QUARANTINED" : ""}${i.savedRoute ? "" : "  (observed only, no saved route)"}${i.runtimeError ? `  ${i.runtimeError}` : ""}`);
-        const lost = lostLine(i, { host: g.target.sshHost || g.server }); if (lost) console.log(`          ${lost}`);
+        const lost = wayBackLine(i, { host: g.target.sshHost || g.server }); if (lost) console.log(`          ${lost}`);
         // (Relayed in the kernel's own shape only: one line, lib/servers.mjs rowOutsideOats.)
         if (i.outsideOats) console.log(`          ! ${i.outsideOats.message} (on the host)`);
       }
@@ -5341,7 +5341,7 @@ async function serverRouteCmd() {
       console.log(`  ${a.name}  [work: ${a.work || "checkout"}, repo: ${a.repo || "?"}]`);
       for (const i of a.instances || []) {
         console.log(`      • ${i.instance}${i.background === true ? " [background]" : ""}  ${statusWord(i)}${i.runtimeError ? `  ${i.runtimeError}` : ""}`);
-        const lost = lostLine(i, { host: r.target.sshHost || id }); if (lost) console.log(`          ${lost}`);
+        const lost = wayBackLine(i, { host: r.target.sshHost || id }); if (lost) console.log(`          ${lost}`);
       }
     }
     const snaps = r.snapshots || [];

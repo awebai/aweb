@@ -79,6 +79,12 @@ func senderLabel(name, address, stableID, did string) string {
 // The command carries the mailbox selection the listing was read with
 // (aweb-expert-reviewer's return of PR 565, item 2).
 func writeMailReplyHint(sb *strings.Builder, messages []awid.InboxMessage, selection mailSelection) {
+	if selection.browser != "" {
+		if len(messages) > 0 {
+			sb.WriteString(answerInBrowser(selection.browser))
+		}
+		return
+	}
 	var ids []string
 	for _, msg := range messages {
 		if id := strings.TrimSpace(msg.MessageID); id != "" {
@@ -98,6 +104,14 @@ func writeMailReplyHint(sb *strings.Builder, messages []awid.InboxMessage, selec
 // the commands a listing prints repeat them, so they act on the same mailbox.
 type mailSelection struct {
 	team, identityHome, human, humanDomain string
+	// browser is the origin of the service that holds the person's key: they
+	// answer and mark read there, and no command here does.
+	browser string
+}
+
+// answerInBrowser ends what a person whose key their service holds reads.
+func answerInBrowser(origin string) string {
+	return "\nYour key is at the service, so you answer in your browser, at " + termtext.Line(origin) + ". What you read here stays unread there.\n"
 }
 
 // mailSelectionOf is cmd's mailbox selection flags, as given.
@@ -147,6 +161,9 @@ func formatMailInbox(resp *awid.InboxResponse, continuation inboxContinuation) s
 		if continuation.showAll {
 			return "No messages.\n"
 		}
+		if continuation.browser != "" {
+			return "No new messages. Your threads, with the mail you have already read, are listed with:\n\n  aweb mail threads" + continuation.flags() + "\n"
+		}
 		// The unread inbox marks mail read as it shows it: say where read
 		// mail is (the first-run analysis, J36).
 		return "No new messages. Mail you have already read is listed with:\n\n  aweb mail inbox" + continuation.flags() + " --show-all\n"
@@ -179,6 +196,9 @@ func formatMailInbox(resp *awid.InboxResponse, continuation inboxContinuation) s
 		}
 		if msg.ContentMode == awid.ContentModeEncryptedV2 && !msg.AttachmentsAvailable {
 			sb.WriteString("  Attachments unavailable.\n")
+		}
+		if lookup := msg.WaitsFor(); lookup != nil {
+			sb.WriteString("  Its sender cannot be checked now: " + termtext.Line(lookup.Error()) + "\n")
 		}
 		writeMailMessageID(&sb, msg.MessageID)
 	}
@@ -248,6 +268,9 @@ func formatMailShowResponse(resp *awid.InboxResponse, notice string, selection m
 		}
 		if msg.ContentMode == awid.ContentModeEncryptedV2 && !msg.AttachmentsAvailable {
 			sb.WriteString("  Attachments unavailable.\n")
+		}
+		if lookup := msg.WaitsFor(); lookup != nil {
+			sb.WriteString("  Its sender cannot be checked now: " + termtext.Line(lookup.Error()) + "\n")
 		}
 		writeMailMessageID(&sb, msg.MessageID)
 	}

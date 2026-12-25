@@ -7,6 +7,7 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"net/http/httptest"
 	"slices"
 	"sort"
 	"strconv"
@@ -15,6 +16,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/awebai/aw/aweb"
 	"github.com/awebai/aw/aweb/awid"
 )
 
@@ -330,10 +332,10 @@ func TestMailSyncHoldsAMailWhoseEvidenceCannotBeReadForNow(t *testing.T) {
 		t.Fatalf("catch-up: %v", err)
 	}
 	lines := syncLinesOf(t, out)
-	if got, want := withheldShape(lines), []string{"thread c-1", "mail m-1", "mail m-3", "synced"}; !slices.Equal(got, want) {
+	if got, want := withheldShape(lines), []string{"thread c-1", "mail m-1", "mail m-3", "waiting", "synced"}; !slices.Equal(got, want) {
 		t.Fatalf("the catch-up printed\n%v\nwant\n%v", got, want)
 	}
-	if cursor := lines[3]["cursor"]; cursor != syncCursor(s.scope, syncTime(syncTestTime(2))) {
+	if cursor := lines[4]["cursor"]; cursor != syncCursor(s.scope, syncTime(syncTestTime(2))) {
 		t.Fatalf("the cursor with a held mail is %v; want the held mail's time", cursor)
 	}
 	select {
@@ -895,5 +897,145 @@ func TestMailSyncTakesOnlyATimeFromAnEvent(t *testing.T) {
 		if arrival := <-s.arrived; arrival.createdAt != want || arrival.conversationID != "c-1" || arrival.messageID != "m-1" {
 			t.Errorf("the event %s gave %+v; want the time %q", raw, arrival, want)
 		}
+	}
+}
+
+// askingReader is a reader that notes whom a retry asks about at once.
+type askingReader struct {
+	*syncReaderFake
+	asked []awid.ReceivedSender
+}
+
+func (r *askingReader) AskSenders(ctx context.Context, senders []awid.ReceivedSender) context.Context {
+	r.asked = append(r.asked, senders...)
+	return ctx
+}
+
+// The senders of the held mails are asked about together, before the first is
+// read, so that one whose registry does not answer keeps no other back.
+func TestARetryAsksAboutAllItsSendersAtOnce(t *testing.T) {
+	fake := &syncReaderFake{}
+	for i := range 3 {
+		mail := syncMailAt("m-"+strconv.Itoa(i), "c-1", i, awid.VerificationStale)
+		mail.FromStableID = "did:aw:sender-" + strconv.Itoa(i)
+		fake.mails = append(fake.mails, mail)
+	}
+	s, _, _ := testSync()
+	if err := s.catchUp(t.Context(), fake); err != nil {
+		t.Fatal(err)
+	}
+	reader := &askingReader{syncReaderFake: fake}
+	if _, err := s.retryHeld(t.Context(), reader); err != nil {
+		t.Fatal(err)
+	}
+	if len(reader.asked) != 3 || reader.asked[0].StableID != "did:aw:sender-0" || reader.asked[2].StableID != "did:aw:sender-2" {
+		t.Fatalf("asked about %+v", reader.asked)
+	}
+}
+
+// Whoever was left out for want of time has the next turn, however many mails of
+// others are held, older ones too; and nobody has two before all have one.
+func TestWhoWasLeftOutHasTheNextTurn(t *testing.T) {
+	var held []syncArrival
+	add := func(who string, at, tried int, leftOut bool) {
+		held = append(held, syncArrival{messageID: who + "-" + strconv.Itoa(at), createdAt: syncTestTime(at), tried: tried, leftOut: leftOut,
+			sender: awid.ReceivedSender{StableID: "did:aw:" + who}})
+	}
+	for i := range 40 {
+		add("writes-much", i, 0, false)
+	}
+	for i := range 10 {
+		add("hangs-"+strconv.Itoa(i), i, 3, false)
+	}
+	add("honest", 50, 7, true)
+	add("later", 51, 0, false)
+	turn := heldTurn(held)
+	if len(turn) != mailSyncHeldBatch || turn[0].messageID != "honest-50" {
+		t.Fatalf("the next turn: %+v", turn)
+	}
+	have := map[string]int{}
+	for _, one := range turn[:13] {
+		have[one.sender.StableID]++
+	}
+	if len(have) != 13 || have["did:aw:later"] != 1 {
+		t.Fatalf("one for each sender first: %v", have)
+	}
+}
+
+// Held mail is judged by a client that is opened after its senders were asked
+// about, so that it knows what the loop learnt meanwhile.
+func TestHeldMailIsJudgedByAClientOpenedThen(t *testing.T) {
+	service := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		http.Error(w, `{"detail":"Message not found"}`, http.StatusNotFound)
+	}))
+	defer service.Close()
+	s, _, _ := testSync()
+	s.api, s.sse = service.Client(), service.Client()
+	opened := 0
+	s.seat = func(context.Context) (messaging, error) {
+		opened++
+		raw, err := awid.New(service.URL)
+		return messaging{Client: &aweb.Client{Client: raw}}, err
+	}
+	held := syncArrival{messageID: "m-1", conversationID: "c-1", createdAt: syncTestTime(1)}
+	s.held[held.messageID] = held
+	before, err := s.open(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	batch := s.nextTurn()
+	asked := s.askHeld(t.Context(), before, batch)
+	if _, err := s.readAsked(asked, batch); err != nil || opened != 2 {
+		t.Fatalf("clients opened: %d, want one to ask and one to judge; %v", opened, err)
+	}
+	if s.holding() {
+		t.Fatal("a mail that the service no longer gives is still held")
+	}
+}
+
+// A mail that is held again keeps how often it was read, and what the next turn and
+// the waiting line need of it.
+func TestAMailHeldAgainKeepsItsTurnAndItsReason(t *testing.T) {
+	s, _, _ := testSync()
+	mail := syncMailAt("m-1", "c-1", 1, awid.VerificationStale)
+	mail.FromStableID, mail.FromAddress = "did:aw:sender", "acme.com/sender"
+	s.hold(mail)
+	if !s.triesHeld("m-1") {
+		t.Fatal("not held")
+	}
+	s.hold(mail)
+	held := s.held["m-1"]
+	if held.tried != 1 || held.sender.StableID != "did:aw:sender" || held.waits.ClaimedFrom != "acme.com/sender" || held.waits.Reason != waitsUnread {
+		t.Fatalf("held again: %+v", held)
+	}
+}
+
+// failingReader cannot read one mail, whatever the turn.
+type failingReader struct {
+	*syncReaderFake
+	fails string
+}
+
+func (r failingReader) Message(ctx context.Context, messageID string) (*awid.InboxResponse, error) {
+	if messageID == r.fails {
+		return nil, errors.New("the service failed")
+	}
+	return r.syncReaderFake.Message(ctx, messageID)
+}
+
+// A mail that was left out has the next turn once: when its read fails, the turn
+// after is another's.
+func TestAMailWhoseReadFailsDoesNotKeepTheFirstTurn(t *testing.T) {
+	fake := &syncReaderFake{mails: []awid.InboxMessage{syncMailAt("m-fails", "c-1", 1, awid.Verified), syncMailAt("m-good", "c-2", 2, awid.Verified)}}
+	s, out, _ := testSync()
+	for i, id := range []string{"m-fails", "m-good"} {
+		s.held[id] = syncArrival{messageID: id, conversationID: "c-" + strconv.Itoa(i+1), createdAt: syncTestTime(i + 1), leftOut: id == "m-fails", sender: awid.ReceivedSender{StableID: "did:aw:" + id}}
+	}
+	reader := failingReader{fake, "m-fails"}
+	for range 2 {
+		_, _ = s.retryHeld(t.Context(), reader)
+	}
+	if s.isHeld("m-good") {
+		t.Fatalf("two turns, and the other mail is still held: %v", withheldShape(syncLinesOf(t, out)))
 	}
 }

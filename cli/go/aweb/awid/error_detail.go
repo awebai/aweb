@@ -25,7 +25,8 @@ type ErrorDetail struct {
 // coded alias_active or HTTP 409 alias_taken), the GrantRefusalCode of a
 // grant that ended, outcome_unknown,
 // encryption_key_missing, decrypt_failed, recipient_custodial_no_e2ee,
-// sender_not_confirmed, sender_check_unavailable, recipient_registry_unavailable
+// sender_not_confirmed, sender_check_unavailable, recipient_identity_mismatch,
+// recipient_registry_unavailable
 // for a recipient that this client could not look up before the send, and error
 // for any other error.
 func DescribeError(err error) ErrorDetail {
@@ -60,6 +61,10 @@ func DescribeError(err error) ErrorDetail {
 	if errors.As(err, &unconfirmed) {
 		detail.Code = unconfirmed.code()
 	}
+	var unknownKey *RecipientKeyUnknownError
+	if errors.As(err, &unknownKey) {
+		detail.Code = ErrorCodeRecipientIdentityMismatch
+	}
 	var custodial *CustodialRecipientError
 	if errors.As(err, &custodial) {
 		detail.Code = ErrorCodeRecipientCustodialNoE2EE
@@ -77,11 +82,28 @@ func DescribeError(err error) ErrorDetail {
 // be tried again.
 const ErrorCodeRecipientRegistryUnavailable = "recipient_registry_unavailable"
 
+// UnansweredReadError is a read that a send needs first, of a teammate or of the
+// conversation, that nobody answered now: the service failed or was not
+// reached, or could not say. It says nothing about what it asked for. The send
+// was not made, and can be tried again.
+type UnansweredReadError struct{ Err error }
+
+func (e *UnansweredReadError) Error() string { return e.Err.Error() }
+
+func (e *UnansweredReadError) Unwrap() error { return e.Err }
+
 // RecipientRegistryUnavailable reports whether a send failed for that reason:
-// the service's refusal with that code, or this client's own read of the
-// recipient before the send. Any other 5xx answer does not say that nothing
-// was sent.
+// the service's refusal with that code, or a read before the send that nobody
+// answered. Any other 5xx answer does not say that nothing was sent.
 func RecipientRegistryUnavailable(err error) bool {
+	var unknown *SendOutcomeUnknownError
+	if errors.As(err, &unknown) {
+		return false
+	}
+	var unread *UnansweredReadError
+	if errors.As(err, &unread) {
+		return true
+	}
 	var apiErr *APIError
 	if errors.As(err, &apiErr) {
 		return apiErr.StatusCode == http.StatusServiceUnavailable && RefusalCode(err) == ErrorCodeRecipientRegistryUnavailable
@@ -95,6 +117,12 @@ func RecipientRegistryUnavailable(err error) bool {
 // about what the registry answered, which the caller refuses. The registry
 // client and its resolver give a status in two types; both count.
 func RegistryUnavailable(err error) bool {
+	if errors.Is(err, errHomeUnread) {
+		return true
+	}
+	if errors.As(err, new(*earlierFailure)) || errors.Is(err, errUnreadable) || errors.Is(err, ErrResponseTooLarge) {
+		return true
+	}
 	if status, ok := HTTPStatusCode(err); ok {
 		return status >= http.StatusInternalServerError || status == http.StatusTooManyRequests
 	}

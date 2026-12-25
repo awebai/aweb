@@ -964,9 +964,9 @@ console.log(JSON.stringify({ meta: { retired: existsSync(${JSON.stringify(settle
 test("a lost agent's way back is aweb's", async () => {
   const r = spawnSync(process.execPath, ["--input-type=module", "-e", `
     import { enterFrameworkPair } from ${JSON.stringify(new URL("../lib/framework-pair.mjs", import.meta.url).href)};
-    import { lostLine } from ${JSON.stringify(new URL("../lib/status-words.mjs", import.meta.url).href)};
+    import { wayBackLine } from ${JSON.stringify(new URL("../lib/status-words.mjs", import.meta.url).href)};
     enterFrameworkPair();
-    console.log(lostLine({ instance: "helper-1", home: "/nowhere", running: false, sessionEnd: "lost" }));`], { encoding: "utf8" });
+    console.log(wayBackLine({ instance: "helper-1", home: "/nowhere", running: false, sessionEnd: "lost" }));`], { encoding: "utf8" });
   assert.equal(r.stdout, "lost: `aweb start helper-1 --resume` brings it back\n", r.stderr);
 });
 
@@ -1000,7 +1000,7 @@ test("spawn and status say nothing that means something only to OATS", async (t)
   // inert harness finish before the fixture takes down tmux.
   await waitUntil(() => readStartExited(home) !== null, "the spawned fixture harness to exit");
   assert.deepEqual(readStartExited(home), { startId, status: 0 });
-  assert.equal(said, `helper-2 is running. To talk to it, run:\n\n  tmux -S ${tmux.socket} attach -t ${tmux.session}\n\n(To leave it running, press Ctrl-b, then d.)\nTo message it from here, run:\n\n  aweb mail send --team product:acme.example --to helper-2 --subject Hello --body "What can you do?"\n`);
+  assert.equal(said, `helper-2 is running. To talk to it, run:\n\n  tmux -S ${tmux.socket} attach -t ${tmux.session}\n\n(To leave it running, press Ctrl-b, then d.)\nTo message it from here, run:\n\n  aweb mail send --team product:acme.example --to helper-2 --subject Hello --body "What can you do?"\n\nIf it does not answer, aweb status says why.\n`);
 });
 
 test("a start that loads aweb's channel, as each does, tells its person nothing of it", async (t) => {

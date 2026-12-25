@@ -241,10 +241,10 @@ by the status that its own check gives the message in that same read:
 - a sender with a `did:aw`: the message is `verified`. Otherwise nothing is
   sent, and the refusal is `sender_not_confirmed`, which is final for that
   message, or `sender_check_unavailable` when the evidence could not be read
-  (`verification_stale`): the same send can succeed later. A sender without an
-  address who is a member of another team than the reader's is also shown as
-  `verification_stale`, and no later read confirms them:
-  `sender_not_confirmed`. So is a message signed by a key that its sender has
+  (`verification_stale`): the same send can succeed later. A sender of whom
+  every question was answered and whom nothing confirms is also shown as
+  `verification_stale`, and reading again does not confirm them
+  (`docs/mail-and-chat.md`, the `withheld` line): `sender_not_confirmed`. So is a message signed by a key that its sender has
   since replaced, though it is still `verified`: nothing is encrypted to a
   replaced key;
 - a sender with a `did:key` alone: that key is the identity, and a reply goes to
@@ -518,6 +518,15 @@ Rules:
   remains the source for first contact and same-service alias resolution. The
   learned sender assertion is used only as conversation-local reply continuity
   for a confirmed sender without an address (above).
+- An envelope holds its recipient by ID and key. The server asks it to name the
+  recipient's address only when the address that the message goes to, or that the
+  thread stored for them, is the one the registry gives that ID now. A teammate
+  without a registered address is reached and stored as `<team's domain>/<name>`:
+  that is a label, and an envelope may name it or no address. In a thread whose
+  recipient has changed address since it began, it may name the address that the
+  thread stored, the one registered now, or none. The server refuses any other
+  address: the recipient's client shows it as the "to" of a verified message.
+  A recipient with an address in each of their teams may be named by any of them.
 - `signing_key_id` must match `from.did`.
 - The sender signs the canonical JSON bytes of the full outer envelope with
   `signature` omitted.

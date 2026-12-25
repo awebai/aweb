@@ -1055,7 +1055,8 @@ async def _mcp_continue(
             kind,
             actor,
             first.signed["from_stable_id"],
-            kwargs["payload"],
+            # A chat's payload names the sender's alias; an envelope, its address.
+            {**kwargs["payload"], "from": first.signed["from"]},
             target_key or same_origin.target.did,
             target_sk or same_origin.target.sk,
             same_origin.target_did,

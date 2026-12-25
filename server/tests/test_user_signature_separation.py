@@ -9,6 +9,7 @@ import httpx
 import pytest
 
 from awid.did import stable_id_from_did_key
+from awid.id_tree_requests import covering_payload
 from awid.log import identity_state_hash, log_entry_payload
 from awid.signing import (
     canonical_json_bytes,
@@ -30,7 +31,7 @@ __all__ = ["privacy_app"]
 
 @pytest.mark.usefixtures("source_cli_binary")
 @pytest.mark.asyncio
-@pytest.mark.parametrize("family", ["rotate_key", "team", "identity", "controller_v1"])
+@pytest.mark.parametrize("family", ["rotate_key", "team", "identity", "controller"])
 async def test_user_signature_cannot_authorize_protocol(privacy_app, tmp_path, family):
     env = privacy_app
     async with _local_sender_mail(env, tmp_path, False, False, False) as (
@@ -66,8 +67,19 @@ async def test_user_signature_cannot_authorize_protocol(privacy_app, tmp_path, f
                 )
             )
             claims.pop("timestamp")
-        elif family == "controller_v1":
-            claims = dict(domain="local", operation="register")
+        elif family == "controller":
+            content = json.dumps({"domain": "local"}).encode()
+            claims = json.loads(
+                covering_payload(
+                    aud=env.registry_app.state.awid_public_origins[0],
+                    path="/v1/namespaces",
+                    domain="local",
+                    operation="register",
+                    body=content,
+                    timestamp="",
+                )
+            )
+            claims.pop("timestamp")
         else:
             claims = dict(
                 v=2,
@@ -120,17 +132,22 @@ async def test_user_signature_cannot_authorize_protocol(privacy_app, tmp_path, f
                 body["signature"] = sign_message(actor.sk, canonical)
                 control = await client.put(f"/v1/did/{stable}", json=body)
                 assert control.status_code == 200, control.text
-        elif family == "controller_v1":
+        elif family == "controller":
+            headers["X-AWEB-Signed-Payload"] = (
+                base64.urlsafe_b64encode(canonical).rstrip(b"=").decode()
+            )
+            headers["Content-Type"] = "application/json"
             async with httpx.AsyncClient(base_url=registry.url) as client:
                 response = await client.post(
-                    "/v1/namespaces", json={"domain": "local"}, headers=headers
+                    "/v1/namespaces", content=content, headers=headers
                 )
                 assert response.status_code == 401, response.text
+                assert response.json()["detail"] == "Invalid signature"
                 headers["Authorization"] = (
                     f"DIDKey {actor.did} {sign_message(actor.sk, canonical)}"
                 )
                 control = await client.post(
-                    "/v1/namespaces", json={"domain": "local"}, headers=headers
+                    "/v1/namespaces", content=content, headers=headers
                 )
                 assert control.status_code == 200, control.text
         else:

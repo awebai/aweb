@@ -10,7 +10,7 @@
 // message_presentation.ts, messageTrustMetadata and withheldMessageNotice, and
 // identity/id_verification.ts, idRequestDisposition): a change of the rule there is a change here.
 
-import { senderAddress } from "./mail-waits.mjs";
+import { TEAM_NOT_KNOWN, senderAddress } from "./mail-waits.mjs";
 
 /** What a record keeps of a message's metadata: which message it is, and what the hook tells of one
  *  that waits (lib/mail-waits.mjs). `from` is the address that the message claims. */
@@ -89,13 +89,25 @@ function trustOf(message, humanId, verdict) {
   return { trust_status: "failed", verified: "false" };
 }
 
+/** Who the turn says the message is from, as the seat's channel does (packages/channel-core channel.ts,
+ *  shownSender): the address, which only a sender with a permanent ID has; a name alone only for an
+ *  active member of the seat's own team, `team`; else team:domain/name, or that the team is not known. */
+export function shownSender(message, team) {
+  const { team_id = "", state, member_alias, member_did_aw } = message.sender_membership ?? {};
+  const permanent = [message.from_stable_id, message.from_did, member_did_aw].some((id) => typeof id === "string" && id.startsWith("did:aw:"));
+  const address = permanent ? (message.from_address ?? "").trim() : "";
+  const name = (member_alias || message.from_alias || message.from_agent || "").trim();
+  if (address || !name || (state === "active" && team && team_id === team)) return address || name;
+  return state === "active" && team_id && !permanent ? `${team_id}/${name}` : `${name}${TEAM_NOT_KNOWN}`;
+}
+
 /** The awakening of a held message from what the client says of it now (messageAgain), with the verdict
  *  on its sender's ID chain (verdictOf) where needsVerdict asks for it. A message whose sender fails
  *  the check comes with neither its text nor its subject, as from the channel. `client` is how a
  *  command names the seat's client. */
-export function awakeningAgain(held, message, { humanId = "", verdict = null, client }) {
+export function awakeningAgain(held, message, { humanId = "", verdict = null, client, team = "" }) {
   const { kind, meta: { message_id, conversation_id, session_id, sender_waiting } } = held;
-  const from = (message.from_address || message.from_alias || message.from_agent || "").trim();
+  const from = shownSender(message, team);
   const encrypted = message.encrypted_envelope || message.content_mode === "encrypted_v2" ? { encrypted: "true", decrypted: "true" } : {};
   const ids = { ...(session_id ? { session_id } : {}), message_id, ...(conversation_id ? { conversation_id } : {}) };
   const trust = trustOf(message, humanId, verdict);

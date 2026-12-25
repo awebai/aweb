@@ -527,6 +527,7 @@ func setTeamServer(ctx context.Context, nameFlag, namespace, url string, resolve
 		}
 		return teamServerOutput{}, fmt.Errorf("publish team server for %s: %w", team.teamID, err)
 	}
+	noteTeamServerSet()
 	verified, err := readTeamServerWith(ctx, resolver, team.pin, team.domain, team.name, team.teamID, authority.read)
 	if err != nil {
 		return teamServerOutput{}, fmt.Errorf("read back the published team server for %s: %w", team.teamID, err)

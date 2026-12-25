@@ -287,7 +287,7 @@ describe("bound executable", () => {
     const input = vi.fn(async (_home: string, _text: string) => {});
     await handlerWith(input)(awakening({ kind, meta: { type: kind, message_id: messageID, session_id: sessionID } }), identityHome);
     const text = input.mock.calls[0][1];
-    expect(text).toContain(kind === "mail" ? `Answer in the conversation: ${quoted} mail reply <message_id>` : `Use the ${quoted} CLI to respond`);
+    expect(text).toContain(kind === "mail" ? `Answer in the conversation: ${quoted} mail reply <message_id>` : `Answer in this chat, by its session and not by the sender's name: ${quoted} chat send --session-id <session_id>`);
     expect(text).not.toMatch(/(^|[\s:])aw (mail|chat|--identity-home)/m);
     expect(argv(text.split("\n\nRecovery: ")[1])).toEqual([awCommand, "--identity-home", identityHome, ...(kind === "mail"
       ? ["mail", "show", "--message-id", messageID]

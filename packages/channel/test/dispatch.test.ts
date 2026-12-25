@@ -334,12 +334,13 @@ describe("dispatchEvent", () => {
       }),
       post: vi.fn().mockResolvedValue(undefined),
     };
-    const enrollmentFor = vi.fn(async () => ({ state: "not_enrolled", domain: null }));
+    const enrollmentAt = vi.fn(async () => ({ state: "not_enrolled", domain: null }));
     const trust = new SenderTrustManager(
       { get: vi.fn() } as never,
       {
-        idStatus: { enrollmentFor },
-        verifyStableIdentity: vi.fn(async () => ({ outcome: "OK_DEGRADED" })),
+        enrollmentAt,
+        verifyStableIdentity: vi.fn(async () => ({ outcome: "OK_VERIFIED", currentDidKey: vectors.did, registryURL: "https://registry.example",
+          verifiedHead: { seq: 1, entryHash: "a".repeat(64), stateHash: "", currentDidKey: vectors.did, fetchedAt: 1 } })),
         resolveIdentity: vi.fn(async () => ({
           did: vectors.did,
           stableID: vectors.stableID,
@@ -382,7 +383,7 @@ describe("dispatchEvent", () => {
         },
       },
     });
-    expect(enrollmentFor).toHaveBeenCalledExactlyOnceWith(vectors.stableID, "acme.com/alice");
+    expect(enrollmentAt).toHaveBeenCalledExactlyOnceWith("https://registry.example", vectors.stableID, vectors.did, undefined);
   });
 
   test("fetches mail by triggering message_id instead of a latest-10 window", async () => {

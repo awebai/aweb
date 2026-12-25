@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/awebai/aw/aweb/awid"
+	"github.com/awebai/aw/aweb/internal/standinghome"
 	"github.com/awebai/aw/aweb/internal/termtext"
 	"github.com/spf13/cobra"
 )
@@ -878,6 +879,9 @@ func newMailAnswerCmd() *cobra.Command {
 				return err
 			}
 			if !question.person.is(c.identity()) {
+				if c.Home.Source == standinghome.SourceAgentDirectory {
+					return agentSelectedHere(cmd, c.Home)
+				}
 				return refuse("not_asked", "this question is to %s", question.person.stableID)
 			}
 			choice, err := strconv.Atoi(args[1])
@@ -894,9 +898,10 @@ func newMailAnswerCmd() *cobra.Command {
 				return closedRefusal(question)
 			}
 			text := question.Choices[choice-1]
-			body := fmt.Sprintf("%d. %s", choice, text)
+			act := awid.ThreadAct{Act: awid.ThreadAnswer, Question: questionID, Choice: choice, Text: text}
+			body := act.Words()
 			c.describeMail("question "+questionID, "answer", body)
-			req, err := threadMail(conversationID, messages, awid.ThreadAct{Act: awid.ThreadAnswer, Question: questionID, Choice: choice, Text: text}, body)
+			req, err := threadMail(conversationID, messages, act, body)
 			if err != nil {
 				return err
 			}
@@ -1108,7 +1113,7 @@ func mailTime(message awid.InboxMessage) string {
 // newMailResolveCmd marks a thread resolved, or, with reopen, no longer.
 func newMailResolveCmd(reopen bool) *cobra.Command {
 	var human, humanDomain, dropped string
-	use, short, act, body := "resolve", "Mark a thread resolved", awid.ThreadResolve, "Resolved."
+	use, short, act := "resolve", "Mark a thread resolved", awid.ThreadAct{Act: awid.ThreadResolve}
 	long := "Mark a thread resolved.\n\n" +
 		"An agent's open question keeps the agent from it: the agent withdraws the\n" +
 		"question first, or closes it with the person's words (aweb mail answered).\n" +
@@ -1125,8 +1130,9 @@ func newMailResolveCmd(reopen bool) *cobra.Command {
 		"On a thread that is resolved already, --dropped sends the line and no resolve,\n" +
 		"and nothing when the thread's newest dropped line has the same reason."
 	if reopen {
-		use, short, long, act, body = "reopen", "Reopen a resolved thread", "", awid.ThreadReopen, "Reopened."
+		use, short, long, act = "reopen", "Reopen a resolved thread", "", awid.ThreadAct{Act: awid.ThreadReopen}
 	}
+	body := act.Words()
 	cmd := &cobra.Command{
 		Use:   use + " <conversation-id>",
 		Short: short,
@@ -1169,7 +1175,7 @@ func newMailResolveCmd(reopen bool) *cobra.Command {
 			if open := state.open(); open != nil && !open.person.is(c.identity()) {
 				return refuse("question_open", "this thread has an open question: %s", open.MessageID)
 			}
-			req, err := threadMail(conversationID, messages, awid.ThreadAct{Act: act}, body)
+			req, err := threadMail(conversationID, messages, act, body)
 			if err != nil {
 				return err
 			}

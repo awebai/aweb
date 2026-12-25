@@ -155,3 +155,22 @@ func TestNoDefaultUserAgentLeavesGoDefault(t *testing.T) {
 		t.Fatalf("User-Agent = %q, want Go's default when no default is set", got)
 	}
 }
+
+func TestAPersonReplacementsRequestsCarryTheDefaultUserAgent(t *testing.T) {
+	withDefaultUserAgent(t, "aw/9.9.9 (test/arch)")
+	rec := &userAgentRecorder{}
+	server := httptest.NewServer(rec.handler(`{}`))
+	defer server.Close()
+	_, key, err := GenerateKeypair()
+	if err != nil {
+		t.Fatal(err)
+	}
+	client := PersonReplaceClient{Origin: server.URL, Signer: KeySigner(key), Now: func() string { return time.Now().UTC().Format(time.RFC3339) }}
+	// The empty answer is refused; the request was sent.
+	if _, err := client.Lookup(context.Background(), "did:aw:replaced"); err == nil {
+		t.Fatal("an empty answer was taken as a replacement")
+	}
+	if got := rec.last(t); got != "aw/9.9.9 (test/arch)" {
+		t.Fatalf("User-Agent = %q, want the default", got)
+	}
+}

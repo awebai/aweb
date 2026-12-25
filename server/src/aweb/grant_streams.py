@@ -99,7 +99,9 @@ async def standing_stream_terminal_reason(
     The member's row must still bind the exact admitted credential, and the
     statement that admitted this request must still admit against the applied
     feed: otherwise the stream ends and the member renews and reconnects. No
-    registry read.
+    registry read. Only a denial says that the membership is not current; a
+    statement that cannot be checked now, or has run out, raises its refusal,
+    which a stream reports as verification_unavailable: the member tries again.
     """
     admitted = getattr(request.state, "member_standing", None)
     if admitted is None:
@@ -108,7 +110,9 @@ async def standing_stream_terminal_reason(
     try:
         await require_bound_row(db, agent_id=agent_id, admitted=receipt)
         recheck_member_standing(feeds, receipt)
-    except HTTPException:
+    except HTTPException as exc:
+        if exc.status_code != 403:
+            raise
         return "team_membership_not_current"
     return None
 

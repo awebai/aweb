@@ -20,7 +20,7 @@ const team = "support:acme.com";
 const membership: SenderMembership = { team_id: team, member_did_aw: stableID, state: "active" };
 
 function setup() {
-  let now = 1_000_000, code = 200;
+  let now = Date.parse("2026-12-24T00:00:00Z"), code = 200;
   const requests: Array<{ url: string; cache: string | null }> = [];
   const registry = new RegistryResolver(vi.fn(async (input, init) => {
     requests.push({ url: String(input), cache: new Headers(init?.headers).get("cache-control") });
@@ -123,17 +123,18 @@ describe("the sender's key read begins at the mail's event", () => {
     const env = setup();
     const early = env.trust.startEarlySenderReads(stableID, "");
     await settled();
-    // The registry answered, and no check ran: there is no key snapshot yet.
-    expect(await env.registry.receivedIdEnrollment(team, stableID, initialKey)).toEqual({ state: "unknown", domain: null });
     env.advance(4_000);
-    expect((await env.receive(early)).status).toBe("verified");
-    expect((await env.registry.receivedIdEnrollment(team, stableID, initialKey)).state).toBe("not_enrolled");
+    const { status, keyFrom } = await env.receive(early);
+    expect(status).toBe("verified");
+    const enrollment = () => env.registry.enrollmentAt(keyFrom!.registryURL, stableID, initialKey, keyFrom!.enrollment);
+    expect((await enrollment()).state).toBe("not_enrolled");
     // 60 s from the answer, not from the check that took it 4 s later.
     env.advance(56_000);
-    expect((await env.registry.receivedIdEnrollment(team, stableID, initialKey)).state).toBe("not_enrolled");
-    env.advance(1);
-    expect((await env.registry.receivedIdEnrollment(team, stableID, initialKey)).state).toBe("unknown");
+    expect((await enrollment()).state).toBe("not_enrolled");
     expect(env.requests).toHaveLength(1);
+    env.advance(1);
+    await enrollment();
+    expect(env.requests).toHaveLength(2);
   });
 
   test("a sender with an address, or with no did:aw, starts no read", async () => {
