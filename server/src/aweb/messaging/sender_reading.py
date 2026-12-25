@@ -55,6 +55,12 @@ _SAID = {
     SenderStatus.VERIFICATION_STALE: "Who sent this message could not be checked now.",
     SenderStatus.UNVERIFIED: "This message is not signed: nothing proves who sent it.",
 }
+# Of mail whose signing key the registry no longer names (docs/trust-model.md,
+# "Mail signed by a retired key"). The ID's log can prove it; it is not read here.
+_REPLACED_KEY = (
+    "The sender has replaced the key that signed this message, "
+    "and it is not checked here that the key was theirs when it was sent."
+)
 
 
 @dataclass(frozen=True)
@@ -172,10 +178,11 @@ class _Question:
     did_key: str
 
 
-async def _registry_status(
+async def _registry_word(
     registry, question: _Question, kind: MessageKind
-) -> SenderStatus:
-    """Whether the registry gives this ID, and its address, this signing key.
+) -> tuple[SenderStatus, str]:
+    """Whether the registry gives this ID, and its address, this signing key:
+    the word, and what to say of it.
 
     A cached answer that disagrees is asked again past the cache, once.
     """
@@ -192,28 +199,29 @@ async def _registry_status(
             answer = await read(*arguments)
         except AWID_DEPENDENCY_ERRORS:
             logger.warning("Sender evidence unavailable", exc_info=True)
-            return SenderStatus.VERIFICATION_STALE
+            return _said(SenderStatus.VERIFICATION_STALE)
         if (
             answer is not None
             and answer.did_aw == question.stable_id
             and answer.current_did_key == question.did_key
         ):
-            return SenderStatus.VERIFIED
+            return _said(SenderStatus.VERIFIED)
     if (
         kind is MessageKind.MAIL
         and answer is not None
         and answer.did_aw == question.stable_id
     ):
-        # The ID has another key now. Mail its owner signed before may still be
-        # theirs (docs/trust-model.md, "Mail signed by a retired key"); that
-        # takes the ID's whole log, which is not read here.
-        return SenderStatus.VERIFICATION_STALE
-    return SenderStatus.IDENTITY_MISMATCH
+        return SenderStatus.VERIFICATION_STALE, _REPLACED_KEY
+    return _said(SenderStatus.IDENTITY_MISMATCH)
 
 
-async def _registry_statuses(
+def _said(status: SenderStatus) -> tuple[SenderStatus, str]:
+    return status, _SAID.get(status, "")
+
+
+async def _registry_words(
     request: Request | None, questions: set[_Question], kind: MessageKind
-) -> dict[_Question, SenderStatus]:
+) -> dict[_Question, tuple[SenderStatus, str]]:
     if not questions:
         return {}
     ordered = list(questions)
@@ -222,20 +230,18 @@ async def _registry_statuses(
             raise RegistryClientUnavailable()
         registry = application_registry_client(request.app.state)
     except RegistryClientUnavailable:
-        return dict.fromkeys(ordered, SenderStatus.VERIFICATION_STALE)
+        return dict.fromkeys(ordered, _said(SenderStatus.VERIFICATION_STALE))
     answers = await asyncio.gather(
-        *(_registry_status(registry, question, kind) for question in ordered)
+        *(_registry_word(registry, question, kind) for question in ordered)
     )
     return dict(zip(ordered, answers, strict=True))
 
 
-def _notice(status: SenderStatus, membership: SenderMembership) -> str:
-    said = []
-    if membership.state is SenderMembershipState.INACTIVE:
-        said.append(f"The sender is no longer in the team {membership.team_id}.")
-    if status in _SAID:
-        said.append(_SAID[status])
-    return " ".join(said)
+def _notice(said: str, membership: SenderMembership) -> str:
+    if membership.state is not SenderMembershipState.INACTIVE:
+        return said
+    left = f"The sender is no longer in the team {membership.team_id}."
+    return f"{left} {said}".rstrip()
 
 
 async def sender_readings(
@@ -284,12 +290,12 @@ async def sender_readings(
             decided.append(SenderStatus.IDENTITY_MISMATCH)
         else:
             decided.append(_Question("", claim.stable_id, claim.did_key))
-    answers = await _registry_statuses(
+    answers = await _registry_words(
         request, {item for item in decided if isinstance(item, _Question)}, kind
     )
     readings = []
     for row, item, status, membership in zip(rows, decided, signed, held, strict=True):
-        word = answers[item] if isinstance(item, _Question) else item
+        word, said = answers[item] if isinstance(item, _Question) else _said(item)
         if word is SenderStatus.VERIFIED:
             # verified_legacy names the signed form, not a weaker sender.
             word = status
@@ -297,7 +303,7 @@ async def sender_readings(
             SenderReading(
                 word,
                 membership,
-                _notice(word, membership),
+                _notice(said, membership),
                 has_permanent_id=_text(row.get("from_did")).startswith("did:aw:"),
             )
         )

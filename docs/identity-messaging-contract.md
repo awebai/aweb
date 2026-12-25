@@ -746,10 +746,14 @@ through one function (`aweb.messaging.sender_reading`):
 
   A registry that cannot be read gives `verification_stale`, never `verified`.
   One that names another address holder, another key for a chat message, or no
-  such address gives `identity_mismatch`. Mail signed by a key the registry no
-  longer names is `verification_stale`: a client can still verify it from the
-  ID's whole log ([Mail signed by a retired key](trust-model.md#mail-signed-by-a-retired-key)),
-  which this reader does not read.
+  such address gives `identity_mismatch`.
+
+  In one case the word is not the client's. Mail signed by a key that its owner
+  has since replaced is `verification_stale` here, with its text shown and a
+  `sender_notice` that says so; asking again does not change it. A client proves
+  such mail from the ID's whole log
+  ([Mail signed by a retired key](trust-model.md#mail-signed-by-a-retired-key)),
+  which this reader does not read yet.
 - `sender_membership`, the projection above.
 - `from_address`, empty for a sender without a `did:aw`, who is
   [shown by name and team](#how-a-sender-without-a-didaw-is-shown).

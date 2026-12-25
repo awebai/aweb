@@ -12,6 +12,7 @@ from uuid import UUID, uuid4
 
 import httpx
 import pytest
+from awid.did import did_from_public_key
 from awid.signing import canonical_json_bytes, sign_message
 from messaging_actor_support import (
     add_messaging_contact,
@@ -19,6 +20,7 @@ from messaging_actor_support import (
     messaging_actor_auth,
     record_registry_requests,
 )
+from nacl.signing import SigningKey
 from starlette.requests import Request
 from test_mcp_chat_send_parity import TEAM, chat_server
 from test_mcp_contacts_consumer import _public_mcp_tool
@@ -288,6 +290,31 @@ async def test_a_registry_that_cannot_be_read_confirms_nobody(chat_server):
     assert message["body"] == "words in a mail"
     [message] = (await _read(server, "check_mail", unread_only=False))["messages"]
     assert message["verification_status"] == "verified", message
+
+
+@pytest.mark.asyncio
+async def test_mail_under_a_replaced_key_is_shown_and_says_so(chat_server):
+    server = chat_server
+    reader = server.actors["pilot"]
+    sender = await _sender(server, "address")
+    await _mail(server, sender, "worker", reader, body="words in a mail", subject="s")
+    session = await _chat(server, sender, "worker", reader, body="words in a chat")
+    new = SigningKey.generate()
+    await server.fixture.app.state.awid_registry_client.rotate_key(
+        sender.stable_id,
+        new_did_key=did_from_public_key(bytes(new.verify_key)),
+        old_signing_key=sender.signing_key,
+        new_signing_key=bytes(new),
+    )
+    [mail] = (await _read(server, "check_mail"))["messages"]
+    assert mail["verification_status"] == "verification_stale", mail
+    assert mail["sender_notice"].startswith("The sender has replaced the key"), mail
+    assert mail["body"] == "words in a mail"
+    # A chat message has no receipt time to prove the key by: the client's word.
+    history = (await _read(server, "read_chat", conversation_id=session))["messages"]
+    [chat] = [m for m in history if m["from_did"] != server.dids["pilot"]]
+    assert chat["verification_status"] == "identity_mismatch", chat
+    assert chat["body"] == ""
 
 
 @pytest.mark.asyncio
