@@ -241,7 +241,12 @@ by the status that its own check gives the message in that same read:
 - a sender with a `did:aw`: the message is `verified`. Otherwise nothing is
   sent, and the refusal is `sender_not_confirmed`, which is final for that
   message, or `sender_check_unavailable` when the evidence could not be read
-  (`verification_stale`): the same send can succeed later;
+  (`verification_stale`): the same send can succeed later. A sender without an
+  address who is a member of another team than the reader's is also shown as
+  `verification_stale`, and no later read confirms them:
+  `sender_not_confirmed`. So is a message signed by a key that its sender has
+  since replaced, though it is still `verified`: nothing is encrypted to a
+  replaced key;
 - a sender with a `did:key` alone: that key is the identity, and a reply goes to
   it, also when nothing could check the sender, as for a local agent of another
   service. Not when the message is `identity_mismatch` or `failed`

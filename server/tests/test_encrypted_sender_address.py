@@ -444,9 +444,11 @@ async def test_a_sender_without_an_address_names_none(
 async def test_a_continued_mail_is_never_sent_to_its_own_sender(
     privacy_app, tmp_path, address
 ):
-    """Carol, who has no address, writes to Bob's; he answers in a team whose
-    certificate names another of his addresses, or none. No reader confirms
-    her key, so the encrypted answer is refused and the plaintext one is hers."""
+    """Carol, who has no address, writes to Bob's. He answers in her team, whose
+    members his client confirms: sealed with her key, to her. Or in another
+    team, whose certificate names another of his addresses, or none: his client
+    cannot confirm her, now or later, so the encrypted answer is refused, and
+    the plaintext one is hers."""
     env = privacy_app
     async with _local_sender_mail(
         env, tmp_path, True, False, False, standing=True
@@ -479,13 +481,30 @@ async def test_a_continued_mail_is_never_sent_to_its_own_sender(
             *("--identity-home", home, "mail", "send"),
             *("--conversation-id", conversation_id, "--body", "to carol", "--json"),
         )
-        with pytest.raises(AssertionError, match="has no address"):
-            await _cli_apart(*answer)
+        confirmed = address == "example.test/bob"
+        if confirmed:
+            sent = await _cli_apart(*answer)
+            row = await env.db.fetch_one(
+                "SELECT to_did, encrypted_envelope FROM {{tables.messages}}"
+                " WHERE message_id = $1",
+                sent["message_id"],
+            )
+            assert row["to_did"] == carol.stable_id
+            [recipient] = json.loads(row["encrypted_envelope"])["recipients"]
+            assert (
+                recipient["did"],
+                recipient["stable_id"],
+                recipient["encryption_key_id"],
+            ) == (carol.did, carol.stable_id, own_key["encryption_key_id"])
+        else:
+            with pytest.raises(AssertionError, match="has no address") as refused:
+                await _cli_apart(*answer)
+            assert "sender_not_confirmed" in str(refused.value)
         count = await env.db.fetch_value(
             "SELECT count(*) FROM {{tables.messages}} WHERE conversation_id = $1",
             conversation_id,
         )
-        assert count == 1  # Carol's own
+        assert count == (2 if confirmed else 1)  # Carol's own, and Bob's to her
         sent = await _cli_apart(*answer, "--plaintext")
         row = await env.db.fetch_one(
             "SELECT to_did FROM {{tables.messages}} WHERE message_id = $1",

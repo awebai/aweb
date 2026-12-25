@@ -60,6 +60,16 @@ type ReceivedSender struct {
 	// service received it, which the signer does not control. It decides mail
 	// signed by a key its owner has since rotated; empty for anything else.
 	ReceivedAt string
+	// keyRefused is set when nothing may be encrypted to the key that the
+	// message carries, now or later, whatever its status: it is signed by a key
+	// that the owner has since replaced, or this reader cannot confirm it.
+	keyRefused *bool
+}
+
+func (s ReceivedSender) refuseKey() {
+	if s.keyRefused != nil {
+		*s.keyRefused = true
+	}
 }
 
 // NormalizeReceivedSenderTrust is the released form of
@@ -131,6 +141,8 @@ func (c *Client) normalizeReceivedSender(ctx context.Context, status Verificatio
 		return IdentityMismatch, nil
 	}
 	if teamID == "" || membership.TeamID != teamID {
+		// No later read as this team confirms a member of another.
+		sender.refuseKey()
 		return VerificationStale, nil
 	}
 	teamURL, teamRegistry, err := chain.DeliveryTeamRegistry.receivedRegistry(ctx, teamID)
@@ -166,6 +178,7 @@ func (c *Client) normalizeReceivedSender(ctx context.Context, status Verificatio
 		// A key the owner has rotated away keeps the mail the service
 		// received while it was theirs (aweb-aeif).
 		if result.CurrentDIDKey != did {
+			sender.refuseKey()
 			if kept := registry.retiredKeyStatus(ctx, registryURL, stableID, result.CurrentDIDKey, did, sender.ReceivedAt); kept != Verified {
 				return kept, nil
 			}

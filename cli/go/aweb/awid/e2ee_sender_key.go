@@ -112,7 +112,7 @@ func (l *learnedKeys) learn(checked VerificationStatus, decryptError string, env
 	}
 	if err != nil {
 		if l.refused == nil {
-			l.refused = fmt.Errorf("local-only E2E reply target %s cannot be used: %w", strings.TrimSpace(envelope.From.DID), err)
+			l.refused = fmt.Errorf("the encryption key in a message of %s cannot be used: %w", strings.TrimSpace(envelope.From.DID), err)
 		}
 		return
 	}
