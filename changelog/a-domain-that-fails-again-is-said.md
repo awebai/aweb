@@ -1,0 +1,1 @@
+- `aweb mail sync` says on stderr that a domain fails in DNS again, also when a mail from it had waited for something else meanwhile.
