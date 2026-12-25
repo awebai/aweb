@@ -149,9 +149,9 @@ async def verify_controller_json_request(
             status_code=401,
             detail={
                 "code": COVERING_REQUEST_REQUIRED,
-                "message": "This registry takes controller requests only in the covering "
-                f"form: sign the method, path and body in {signed_payload_header}. "
-                "Upgrade the client that sent this one.",
+                "message": "This request is signed in a form that the registry no longer "
+                "accepts. Update aw to 1.36.59 or later, or use aweb (any version), and "
+                "run the command again. Nothing was changed.",
             },
         )
     try:

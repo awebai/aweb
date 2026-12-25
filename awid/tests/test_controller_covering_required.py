@@ -77,9 +77,7 @@ async def test_a_write_without_the_covering_payload_is_refused(env, operation):
     refused = await send(env, method, path, claims, body, covering=False)
 
     assert refused.status_code == 401, refused.text
-    detail = refused.json()["detail"]
-    assert detail["code"] == "covering_request_required"
-    assert "X-AWEB-Signed-Payload" in detail["message"]
+    assert refused.json()["detail"]["code"] == "covering_request_required"
     assert await _state(env) == before
 
 
