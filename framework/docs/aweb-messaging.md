@@ -1011,6 +1011,42 @@ Its limits:
   15 s, 1 min, 5 min, and then every 15 min. Until then the mail has no
   answer. The next start gives the notice too. `[no reply]` stays no reply,
   and a held reply to which the extra turn added nothing goes as it is.
+  The mail itself is never given again. The notice says that the conversation
+  shows each command that ran and its result, that none of them is to be run
+  again, and that the agent looks at what a background command did before it
+  starts it again. The agent then sends the reply under the mail's own message
+  ID, so the reader gets one answer.
+- **Any other turn that an error of Claude's service ended is asked again
+  too:** one that Claude started itself (the end of a background command, a
+  timer), the first task, a typed line, a chat, a notice, and one that went on
+  after it sent its reply by command in a notice's turn, or after `[no reply]`.
+  The agent gets one
+  notice in a turn of its own (`notice="turn_stopped"`): the error ended the
+  turn at that time, go on where you stopped, and run no command again that
+  ran. One such notice waits at a time, and it says how many turns ended so and
+  when. It comes at the same waits. The file `.aweb-stream/stopped.json` (0600)
+  holds the number and the times, and no text. It goes when a turn on the notice
+  ends well, so until then each start gives the notice again.
+
+  The bridge reads what kind of error it was in Claude's stream (`error` on the
+  `assistant` line before the result), never in the words. This holds for an
+  error of the service (`server_error`, `overloaded`) or of the account (the
+  next point). After any other error, such as a full context, this notice does
+  not come: the same turn would meet it again.
+- **While the account refuses, nothing new is given.** An expired or missing
+  sign-in, a refused subscription, an unpaid bill or a used-up limit refuses
+  every request (`authentication_failed`, `oauth_org_not_allowed`,
+  `account_on_hold`, `verification_required`, `billing_error`, `rate_limit`,
+  `cloud_credential_error`). After a turn that ended so, a mail, a chat or a
+  notice waits as behind a running turn: it is not marked read, and a stop loses
+  no message and no typed line. After 5 s one turn goes as a try, the lost turn's
+  notice first; when it ends in an error too, the next goes after 15 s, 1 min,
+  5 min, and then every 15 min. A verified message of the seat's own person ends
+  the wait, and an agent's does not: the lost turn's notice goes at once as the
+  try, and the person's message after it. When that try is refused, the same wait
+  runs again. The first turn that ends well, also one that Claude started itself,
+  frees the rest, in their order. The terminal says when the hold begins, each
+  wait, and when it ends.
 - **Marking read is tried again.** When the client cannot mark a message read
   (the service answers 503), the bridge tries again after 5 s, 15 s, 1 min,
   and then every 5 min while it runs, and again at the next start. After 7

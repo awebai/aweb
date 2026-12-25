@@ -14,6 +14,13 @@
 // `{ until: <file> }` goes on when the test wrote that file beside these records.
 // `{ unread: <n> }` runs until n messages came that Claude did not take, and a turn with
 // `{ unechoed: true }` is one whose message Claude takes without its echo.
+// `{ fails: <kind> }`: an error ends the turn, in the form that Claude Code 2.1.355 gave (seen on 25 December
+// 2026 with no sign-in, and with a service on the same machine that refused the request): a line with the
+// error's text and its kind, and a result that says `success` and has only the text. `true` is a service that
+// is down. `{ fails: "" }` is an error of Claude Code's own, which has no such line.
+// `{ works: <words> }` is a command of the turn's work, one line in the file `work` for each run: a turn runs
+// it when its message does not have those words, which tell an agent that it ran already.
+// `{ answers: <text> }` runs the command of the turn's message that sends the reply, with that text.
 // `own.json`: a turn of Claude's own, at its start, as when a background task ends; its `init`
 // comes after `initAfter` ms, or with `initAfterRead` when Claude has read a message and not taken
 // it, as a line that the bridge has not read yet. `after`: steps between that turn's end and Claude's
@@ -37,7 +44,22 @@ let linesRead = 0, wrote = 0;
 const rests = (at) => writeFileSync(dir + "/claude-rests", JSON.stringify(at ? { read: linesRead, wrote } : null));
 const out = (o) => { wrote++; if (o.type === "result" || o.subtype === "init") appendFileSync(dir + "/claude-order.jsonl", JSON.stringify(o.type === "result" ? "result" : "init") + "\\n"); process.stdout.write(JSON.stringify(o) + "\\n"); };
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
-let chain = Promise.resolve(), last = "", taken = 0, term = false, failed = false;
+const ERRORS = {
+  authentication_failed: [401, "Failed to authenticate. API Error: 401 OAuth token has expired. Please obtain a new token or refresh your existing token."],
+  no_sign_in: [null, "Not logged in · Please run /login", "authentication_failed"],
+  oauth_org_not_allowed: [403, "Claude Code can't use your Claude subscription, usually because your plan has ended or a payment is past due · Pay or renew at https://claude.ai/settings/billing (if you just paid, try again shortly)"],
+  rate_limit: [429, "You've hit your 5-hour limit · resets 6:29pm (Europe/Madrid)"],
+  billing_error: [400, "Credit balance is too low"],
+  server_error: [529, "API Error: 529 Overloaded. This is a server-side issue, usually temporary — try again in a moment."],
+  invalid_request: [400, "Prompt is too long"],
+};
+const failure = (kind) => {
+  if (kind === "") return { type: "result", subtype: "error_during_execution", is_error: true };
+  const [status, words, error = kind] = ERRORS[kind];
+  out({ type: "assistant", message: { model: "<synthetic>", role: "assistant", content: [{ type: "text", text: words }] }, parent_tool_use_id: null, session_id: "s", error, is_api_error_message: true });
+  return { type: "result", subtype: "success", is_error: true, api_error_status: status, terminal_reason: kind === "invalid_request" ? "prompt_too_long" : "api_error", result: words };
+};
+let chain = Promise.resolve(), last = "", taken = 0, term = false, failed = null;
 const read = [];
 const take = () => {
   const m = JSON.parse(read.shift());
@@ -59,7 +81,13 @@ const run = async (steps) => {
     else if (step.unread) for (let i = 0; i < 2000 && read.length < step.unread; i++) await sleep(10);
     else if (step.until) for (let i = 0; i < 6000 && !existsSync(dir + "/" + step.until); i++) await sleep(10);
     else if (step.hold) { rests(true); while (!term) await sleep(10); rests(false); }
-    else if (step.fails) failed = true;
+    else if ("fails" in step) failed = step.fails === true ? "server_error" : step.fails;
+    else if (step.works) { if (!last.includes(step.works)) appendFileSync(dir + "/work", "ran\\n"); }
+    else if (step.answers) {
+      const [, mail, id] = / mail reply (\\S+) --body-file \\S+(?: --message-id (\\S+))?/.exec(last);
+      writeFileSync(dir + "/answer.md", step.answers);
+      require("node:child_process").spawnSync(process.env.AWEB_STANDING_CLIENT, ["--identity-home", process.env.AWEB_STANDING_IDENTITY_HOME, "mail", "reply", mail, "--body-file", dir + "/answer.md", ...(id ? ["--message-id", id] : [])]);
+    }
     // The file that the turn's message names (--body-file), as a command of the agent's would read it.
     else if (step.copies) require("node:fs").copyFileSync(/ --body-file (\\S+)/.exec(last)[1], dir + "/copied");
     else if (step.hook) {
@@ -79,9 +107,9 @@ const turn = (steps, { initAfter = 0, initAfterRead = false, after = [] } = {}) 
   if (steps === null && !read.length) return rests(true);
   out({ type: "system", subtype: "init", session_id: "s" });
   if (steps === null) steps = take();
-  failed = false;
+  failed = null;
   await run(steps);
-  out(failed ? { type: "result", subtype: "error_during_execution", is_error: true } : { type: "result", subtype: "success", is_error: false });
+  out(failed !== null ? failure(failed) : { type: "result", subtype: "success", is_error: false });
   await run(after);
   if (!read.length) rests(true);
   if (term || (taken >= turns.length && !read.length)) setTimeout(() => process.exit(0), 50);

@@ -16,6 +16,7 @@ import {
   nextTurn, READ_LINE, readAwakening, readBridgeArgs, readMailEvent, repliesByCommand, replyTarget, runBridge, shortNotice, stepText, stepWords, threadOfTurn, WaitingStore, WORKING_LINE,
   CLOSING_BRIDGE_RULES, endOf, startOf, threadsClose,
 } from "../oats-package/capabilities/aweb-messaging/lib/stream-bridge.mjs";
+import { faultOf } from "../oats-package/capabilities/aweb-messaging/lib/service-faults.mjs";
 import { LOST_TEXT } from "../oats-package/capabilities/aweb-messaging/lib/mail-waits.mjs";
 import { noticeOf, recordRendered, rememberRules, writeNotice } from "../lib/home-notices.mjs";
 import { hold as holdTurns, readRunner } from "../lib/renewal-record.mjs";
@@ -444,7 +445,7 @@ async function bridge(t, { turns, awakenings = [], prompt = "", files = [], type
   const dir = earlier ?? realpathSync(mkdtempSync(join(tmpdir(), "stream-bridge-")));
   if (!earlier) t.after(() => rmSync(dir, { recursive: true, force: true }));
   const home = join(dir, "home"), bin = join(dir, "bin");
-  for (const name of ["claude-args.jsonl", "claude-turns.jsonl", "client.jsonl", "drafts.jsonl", "draft-args.jsonl", "own.json", "claude-order.jsonl", "shows.json", "shows-used", "later.jsonl", "later-now", "claude-rests", "card-answered", "stored.jsonl", "claude-bridge-send", "hooks.jsonl", "reads.jsonl", "again.json", "who.json"]) rmSync(join(dir, name), { force: true });
+  for (const name of ["claude-args.jsonl", "claude-turns.jsonl", "client.jsonl", "drafts.jsonl", "draft-args.jsonl", "own.json", "claude-order.jsonl", "shows.json", "shows-used", "later.jsonl", "later-now", "claude-rests", "card-answered", "stored.jsonl", "claude-bridge-send", "work", "hooks.jsonl", "reads.jsonl", "again.json", "who.json"]) rmSync(join(dir, name), { force: true });
   mkdirSync(home, { recursive: true }); mkdirSync(bin, { recursive: true });
   for (const [name, source] of [["claude", CLAUDE], ["aweb", CLIENT]]) { writeFileSync(join(bin, name), source); chmodSync(join(bin, name), 0o755); }
   writeFileSync(join(dir, "turns.json"), JSON.stringify(turns));
@@ -2390,7 +2391,7 @@ test("a mail that Claude takes late, with the notice of it in the middle of its 
 test("a chat message whose echo is lost: the hook does not say that it comes when the turn ends, and the next start gives it again", async (t) => {
   const chat = { kind: "chat", content: "Are you there?", deliveryIntent: "wake", meta: { from: "bea", message_id: FIRST, session_id: "s-1", trust_status: "verified" } };
   const r = await bridge(t, { awakenings: [chat], later: [mail({ message_id: SECOND }, "Second?")], laterWhen: /did not say that it took/, echoWaitMs: 200,
-    turns: [[{ unechoed: true }, START, text(0, "Lost.")], [{ hook: { hook_event_name: "PostToolUse", tool_name: "Bash" } }, START, text(0, "Two.")]] });
+    turns: [[{ unechoed: true }, START, text(0, "Lost.")], [{ ran: "ack", times: 1 }, { hook: { hook_event_name: "PostToolUse", tool_name: "Bash" } }, START, text(0, "Two.")]] });
   assert.deepEqual(replies(r), [[SECOND, "Two.\n"]], r.shown);
   assert.deepEqual(r.hooks, [""], "nothing waits behind this turn");
   assert.deepEqual(waitingRecords(r), [["waiting", FIRST]]);
@@ -3017,7 +3018,8 @@ test("a turn that lost a text and wrote none for the reader is asked too, and `[
 
 // What an error ended is not the whole answer, and nobody can tell how much is missing. It went out as
 // the final reply, and the mail counted as answered.
-const ERROR_NOTICE = (file, two = false) => new RegExp(`^<channel source="aweb" type="channel" notice="reply_cut">\\nAn error ended your turn on the mail ${MAIL} \\(conversation ${THREAD}\\) before ${file ? `your reply was whole, so it was not sent\\. The text that you wrote so far is in ${file}\\.${two ? " It holds two texts: first your short reply, and after it the whole answer" : " Read the mail again"}` : "you wrote any reply: nothing was sent\\. Read the mail again"}`);
+const ONCE = "Your conversation shows each command that ran and its result: run none of them again\\. Look at what a background command did before you start it again\\. Then do what is left of the work\\.";
+const ERROR_NOTICE = (file, two = false) => new RegExp(`^<channel source="aweb" type="channel" notice="reply_cut">\\nAn error ended your turn on the mail ${MAIL} \\(conversation ${THREAD}\\) before ${file ? `your reply was whole, so it was not sent\\. ${ONCE} The text that you wrote so far is in ${file}\\.${two ? " It holds two texts: first your short reply, and after it the whole answer" : " Read the mail again"}` : `you wrote any reply: nothing was sent\\. ${ONCE} Read the mail again`}`);
 
 test("a turn that ends in an error does not send what it wrote so far as the reply: Claude is asked to finish it, and asked again while its turns end in an error", async (t) => {
   const half = [START, text(0, "Half of the answer."), { fails: true }], fails = [START, { fails: true }];
@@ -3046,17 +3048,234 @@ test("a turn that ended in an error is told at the next start when no notice of 
   }));
 });
 
-test("the agent that sent the reply by command is not asked again: not when that turn ended in an error, and not when the notice's turn did", async (t) => {
+// On 24 December 2026 the Claude account refused every request for an hour: at least 16 agents lost the turn
+// that they were in. The kinds and their form are those of Claude Code 2.1.355 (the stand-in's ERRORS).
+const REFUSED = { fails: "oauth_org_not_allowed" }, FOURTH = "77777777-7777-4777-8777-777777777777";
+const stoppedRecord = (r) => { const file = join(r.home, ".aweb-stream", "stopped.json"); return existsSync(file) ? { ...JSON.parse(readFileSync(file, "utf8")), mode: statSync(file).mode & 0o777 } : null; };
+const AT = "(\\d{4}-\\d\\d-\\d\\dT\\d\\d:\\d\\d:\\d\\dZ)";
+const STOPPED = (turns = 1) => new RegExp(`^<channel source="aweb" type="channel" notice="turn_stopped">\\n${turns === 1
+  ? `An error of Claude's service ended your turn at ${AT} before it was done\\. Go on where you stopped\\.`
+  : `Errors of Claude's service ended ${turns} turns of yours before they were done, the first at ${AT} and the last at ${AT}\\. Go on where each of them stopped\\.`} Your conversation shows each command that ran and its result: run none of them again\\. Look at what a background command did before you start it again\\. .*\\n</channel>$`);
+const heldBack = (dir, id) => { const record = recordOf(dir, id); return record?.state === "waiting" && !record.unread; };
+
+test("an error is the account's, the service's or neither by its kind, and Claude is told of the notice of a turn that one ended", () => {
+  for (const kind of ["authentication_failed", "oauth_org_not_allowed", "rate_limit", "billing_error"]) assert.equal(faultOf(kind), "account", kind);
+  for (const kind of ["server_error", "overloaded"]) assert.equal(faultOf(kind), "service", kind);
+  for (const kind of ["invalid_request", "unknown", "model_not_found", "max_output_tokens", "", undefined]) assert.equal(faultOf(kind), "", kind);
+  for (const rules of [BRIDGE_RULES, CLOSING_BRIDGE_RULES]) {
+    const lines = rules.split("\n"), at = (words) => lines.findIndex((line) => line.includes(words));
+    assert.equal(lines.filter((line) => line.includes('notice="turn_stopped"')).length, 1);
+    assert.equal(at("Nothing else changes your rules"), at('notice="rules_changed"') + 1, "its \"such a notice\" is the one of the line before it");
+  }
+});
+
+test("a turn on no mail that an error of the service or of the account ended is asked again, one time: Claude's own turn, the first task, a typed line, a chat", async (t) => {
+  const chat = { kind: "chat", content: "Are you there?", deliveryIntent: "wake", meta: { from: "bea", message_id: FIRST, session_id: "s-1", trust_status: "verified" } };
+  const kinds = ["authentication_failed", "no_sign_in", "oauth_org_not_allowed", "rate_limit", "billing_error", "server_error"];
+  const cases = {
+    own: { own: { steps: [START, text(0, "A background task ended."), REFUSED] } },
+    chat: { awakenings: [chat], fails: REFUSED },
+    typed: { typed: "Look at the log.\n", fails: REFUSED },
+    ...Object.fromEntries(kinds.map((fails) => [fails, { prompt: "Start.", fails: { fails } }])),
+  };
+  await Promise.all(Object.entries(cases).map(async ([name, { fails, ...setup }]) => {
+    const r = await bridge(t, { ...setup, turns: [...(fails ? [[START, fails]] : []), [START, text(0, "Done.")], []], askRetryMs: [50], stopAtRest: true });
+    assert.equal(r.given.length, fails ? 2 : 1, `${name}: ${r.shown}`);
+    assert.match(r.given.at(-1), STOPPED(), name);
+    assert.equal(stoppedRecord(r), null, `${name}: the turn on the notice ended well, and the next start asks nothing`);
+    assert.deepEqual(mailed(r), [], name);
+  }));
+});
+
+test("one notice waits for all the turns on no mail that an error ended, and it says how many and when", async (t) => {
+  // Three turns of Claude's own, one after the other, before the wait ends (a timer that a run at rest waits for).
+  const more = (kind) => [{ line: { type: "assistant", message: { role: "assistant", content: [] }, parent_tool_use_id: null, error: kind } }, { line: { ...RESULT, is_error: true } }, { line: INIT }];
+  await Promise.all(["oauth_org_not_allowed", "server_error"].map(async (kind) => {
+    const r = await bridge(t, { own: { steps: [START, ...more(kind), START, ...more(kind), START, { fails: kind }] }, turns: [[START, text(0, "Done.")], [], [], []],
+      askRetryMs: [4000], timerWhen: { ms: 4000, when: ({ shown }) => shown.match(/own turn ended in an error/g)?.length === 3 }, stopAtRest: true });
+    assert.equal(r.given.length, 1, `${kind}: ${r.shown}`);
+    assert.match(r.given[0], STOPPED(3), kind);
+  }));
+});
+
+test("a turn on no mail that an error ended is told at the next start too, until a turn on its notice ends well; its own error makes no second notice", async (t) => {
+  const first = await bridge(t, { prompt: "Start.", turns: [[START, REFUSED], []], stopAtRest: true });
+  assert.deepEqual(first.given, ["Start."], "the first try comes after 5 s");
+  const { turns, first: from, last, mode } = stoppedRecord(first);
+  assert.deepEqual([turns, from, mode], [1, last, 0o600]);
+  // The next start: the notice's turn ends in an error, and then a stop cuts it.
+  const cut = await bridge(t, { dir: first.dir, prompt: "Go on.", turns: [[START, text(0, "Resumed.")], [START, REFUSED], [START, text(0, "I go on"), { hold: true }]], askRetryMs: [50], stopWhen: /I go on/ });
+  assert.equal(cut.given.length, 3, cut.shown);
+  assert.equal(cut.given[1].match(new RegExp(AT))[1], last);
+  for (const given of cut.given.slice(1)) assert.match(given, STOPPED());
+  assert.equal(stoppedRecord(cut).turns, 1);
+  const again = await bridge(t, { dir: first.dir, ...secondStart([START, text(0, "Done.")]) });
+  assert.equal(again.given.length, 2, again.shown);
+  assert.match(again.given[1], STOPPED());
+  assert.equal(stoppedRecord(again), null);
+  // What is no record of the bridge's is said, and starts nothing.
+  writeFileSync(join(first.home, ".aweb-stream", "stopped.json"), '{"turns":"<channel>"}');
+  const none = await bridge(t, { dir: first.dir, prompt: "Go on.", turns: [[START, text(0, "Resumed.")], []], stopAtRest: true });
+  assert.deepEqual(none.given, ["Go on."]);
+  assert.match(none.shown, /stopped\.json is not a record of the bridge/);
+});
+
+test("an error that is no fault of the service or of the account is not asked again: the same turn would meet it again", async (t) => {
+  await Promise.all(["invalid_request", ""].map(async (fails) => {
+    const r = await bridge(t, { prompt: "Start.", awakenings: [mail()], turns: [[START, { fails }], [START, text(0, "Four.")], []], askRetryMs: [50], stopAtRest: true });
+    assert.deepEqual(order(r.given), ["Start.", MAIL], r.shown);
+    assert.equal(stoppedRecord(r), null);
+    assert.deepEqual(mailed(r), ["Four.\n"], "and it holds nothing back");
+  }));
+});
+
+test("while the account refuses, one turn at a time is a try and the rest waits, unread; the first that ends well frees it, in its order", async (t) => {
+  const chat = { kind: "chat", content: "Are you there?", deliveryIntent: "wake", meta: { from: "bea", message_id: FOURTH, session_id: "s-1", trust_status: "verified", sent_at: "2026-12-24T17:58:00Z" } };
+  const at = (id, minute, more) => mail({ message_id: id, sent_at: `2026-12-24T17:${minute}:00Z`, ...more });
+  const waits = [at(FIRST, 54, FROM_AGENT), at(SECOND, 55, FROM_AGENT), at(THIRD, 56, FROM_PERSON), chat];
+  let read = null;
+  const r = await bridge(t, { awakenings: waits.slice(0, 1), later: waits.slice(1), laterWhen: /mail from/,
+    // The rest comes before the account refuses: a mail of the person's after that makes a try of its own.
+    // The second try, and an error of the service at the third: it says nothing of the account.
+    turns: [[START, { waitsFor: FOURTH }, REFUSED], [START, REFUSED], [START, { fails: true }], [START, { waitsFor: FOURTH }, { answers: "One." }, ...SENDS_IT(FIRST).slice(1)], [START, text(0, "Three.")], [START, text(0, "Two.")], [START, text(0, "Here.")], []],
+    askRetryMs: [50, 50, 1600], stopAtRest: true,
+    during: async ({ dir, shown }) => {
+      await once(() => /may still be refused \(server_error\)/.test(shown()));
+      await once(() => [SECOND, THIRD, FOURTH].every((id) => heldBack(dir, id)));
+      read = readFileSync(join(dir, "client.jsonl"), "utf8");
+    } });
+  for (const id of [SECOND, THIRD, FOURTH]) assert.ok(!read.includes(id), `${id} is not marked read while it waits: ${read}`);
+  const notice = r.given[1];
+  assert.match(notice, new RegExp(`An error ended your turn on the mail ${FIRST} `));
+  assert.deepEqual(order(r.given), [FIRST, notice, notice, notice, THIRD, SECOND, FOURTH], r.shown);
+  assert.deepEqual(r.shown.match(/one turn is tried again in \d+ s/g), ["one turn is tried again in 1 s", "one turn is tried again in 1 s", "one turn is tried again in 2 s"], "each wait is the next of ASK_RETRY_MS");
+  assert.match(r.shown, /Claude's account answers again/);
+  assert.deepEqual(replies(r).filter(([, body]) => !/^state: /.test(body)), [[FIRST, "One."], [THIRD, "Three.\n"], [SECOND, "Two.\n"]]);
+  assert.deepEqual(waitingRecords(r), []);
+});
+
+test("while the account refuses, a mail of the person makes the try at once, and the rest follows; an agent's mail waits for its time", async (t) => {
+  const agents = mail({ ...FROM_AGENT, message_id: SECOND }, "Second?"), persons = mail({ ...FROM_PERSON, message_id: THIRD }, "Third?");
+  const setup = { awakenings: [mail({ ...FROM_AGENT, message_id: FIRST }, "First?")], laterWhen: /one turn is tried again in 900 s/, askRetryMs: [50, 900_000], stopAtRest: true };
+  const lost = [[START, REFUSED], [START, REFUSED]];
+  const [agent, person, still] = await Promise.all([
+    bridge(t, { ...setup, later: [agents], turns: [...lost, []] }),
+    bridge(t, { ...setup, later: [agents, persons], turns: [...lost, SENDS_IT(FIRST), [START, text(0, "Three.")], [START, text(0, "Two.")], []] }),
+    // The wait after the person's try ends by its timer, and that try is refused too.
+    bridge(t, { ...setup, later: [agents, persons], turns: [...lost, [START, REFUSED], [START, REFUSED], []], askRetryMs: [50, 900_000, 1_800_000],
+      timerWhen: { ms: 900_000, when: ({ shown }) => shown.match(/in 900 s/g)?.length === 2 }, stopAtRest: false, stopWhen: /in 1800 s/ }),
+  ]);
+  assert.equal(agent.given.length, 2, agent.shown);
+  assert.deepEqual(waitingRecords(agent), [["waiting", SECOND]]);
+  // The lost turn's notice is the first of those that wait, as always, and then the person's mail.
+  assert.match(person.given[2], new RegExp(`An error ended your turn on the mail ${FIRST} `), person.shown);
+  assert.deepEqual(order(person.given.slice(3)), [THIRD, SECOND], person.shown);
+  assert.deepEqual(replies(person), [[THIRD, "Three.\n"], [SECOND, "Two.\n"]]);
+  // The account refuses that try too: the same wait runs again, and only the timer's own try makes the next
+  // one longer. The mail made one try, and it waits, unread.
+  assert.deepEqual(still.shown.match(/one turn is tried again in \d+ s|the try goes now/g),
+    ["one turn is tried again in 1 s", "one turn is tried again in 900 s", "the try goes now", "one turn is tried again in 900 s", "one turn is tried again in 1800 s"]);
+  assert.equal(still.given.length, 4, still.shown);
+  assert.deepEqual(waitingRecords(still).sort(), [["waiting", SECOND], ["waiting", THIRD]].sort());
+});
+
+test("what waits for the account waits across a stop too: a mail, and a typed line", async (t) => {
+  const r = await bridge(t, { awakenings: [mail({ message_id: FIRST })], later: [mail({ message_id: SECOND })], laterWhen: /can't be used now/, turns: [[START, REFUSED], []], stopAtRest: true,
+    during: async ({ type, shown }) => { await once(() => /can't be used now/.test(shown())); type("Look at the log.\n"); } });
+  // One that is typed while a try runs is kept as well.
+  const during = await bridge(t, { awakenings: [mail({ message_id: FIRST })], turns: [[START, REFUSED], [START, text(0, "I try"), { hold: true }]], askRetryMs: [50],
+    during: async ({ dir, type, stop, shown }) => { await once(() => /I try/.test(shown())); type("Look at the log.\n"); await once(() => existsSync(join(dir, "home", ".aweb-stream", "typed.json"))); stop(); } });
+  assert.deepEqual(JSON.parse(readFileSync(join(during.home, ".aweb-stream", "typed.json"), "utf8")).lines, ["Look at the log."]);
+  assert.deepEqual(order(r.given), [FIRST], r.shown);
+  assert.deepEqual(waitingRecords(r), [["waiting", SECOND]]);
+  const again = await bridge(t, { dir: r.dir, prompt: "Go on.", turns: [[START, text(0, "Resumed.")], SENDS_IT(FIRST), [START, text(0, "Two.")], [START, text(0, "I look.")], []], stopAtRest: true });
+  assert.match(again.given[1], new RegExp(`An error ended your turn on the mail ${FIRST} `));
+  assert.deepEqual(order(again.given).slice(2).sort(), [SECOND, "Look at the log."].sort(), again.shown);
+  assert.deepEqual(mailed(again), ["Two.\n"]);
+});
+
+test("the notice that was the try stays the first of those that wait, also when several turns were lost", async (t) => {
+  const r = await bridge(t, { awakenings: [mail({ message_id: FIRST }), mail({ message_id: SECOND })], turns: [[START, { waitsFor: SECOND }, { fails: true }], [START, { fails: true }], []], stopAtRest: true });
+  assert.equal(records(r).length, 2, r.shown);
+  const again = await bridge(t, { dir: r.dir, prompt: "Go on.", turns: [[START, text(0, "Resumed.")], [START, REFUSED], [START, REFUSED], SENDS_IT(FIRST), SENDS_IT(SECOND), []], askRetryMs: [50], stopAtRest: true });
+  assert.deepEqual(again.given.slice(1).map((given) => given.match(/your turn on the mail (\S+)/)[1]), [FIRST, FIRST, FIRST, SECOND], again.shown);
+  assert.deepEqual(records(again), []);
+});
+
+test("an error of the service holds nothing back: the next mail goes, and the lost one is asked again after its wait", async (t) => {
+  const r = await bridge(t, { awakenings: [mail({ message_id: FIRST }), mail({ message_id: SECOND })], turns: [[START, { waitsFor: SECOND }, { fails: true }], [START, text(0, "Two.")], SENDS_IT(FIRST), []],
+    askRetryMs: [6000], timerWhen: { ms: 6000, when: ({ dir }) => has(dir, "stored.jsonl", "Two.") }, stopWhen: /Sent\./ });
+  assert.deepEqual(order(r.given.slice(0, 2)), [FIRST, SECOND], r.shown);
+  assert.match(r.given[2], new RegExp(`An error ended your turn on the mail ${FIRST} `));
+});
+
+test("a turn of Claude's own that ends well says that the account answers: what waits goes on, with no wait", async (t) => {
+  const own = [{ line: { type: "assistant", message: { role: "assistant", content: [] }, parent_tool_use_id: null, error: "rate_limit" } }, { line: { ...RESULT, is_error: true } }, { waitsFor: MAIL }, { line: INIT }, START, text(0, "It works.")];
+  const r = await bridge(t, { own: { steps: [START, ...own] }, later: [mail()], laterWhen: /can't be used now/, turns: [[START, text(0, "Done.")], [START, text(0, "Four.")], []], stopAtRest: true });
+  assert.match(r.given[0], STOPPED(), r.shown);
+  assert.deepEqual(order(r.given.slice(1)), [MAIL]);
+  assert.deepEqual(mailed(r), ["Four.\n"]);
+});
+
+test("a mail that waits for its thread's card goes back to its place when a turn of Claude's own shows that the account refuses", async (t) => {
+  // The card's read ends after that turn.
+  const own = { steps: [START, text(0, "Up.")], after: [{ ran: "card", times: 1 }, { line: INIT }, START, { line: { type: "assistant", message: { role: "assistant", content: [] }, parent_tool_use_id: null, error: "oauth_org_not_allowed" } }, { line: { ...RESULT, is_error: true } }] };
+  const r = await bridge(t, { own, awakenings: [mail(FROM_PERSON)], cards: [{ card: startCard(), later: true }, { card: startCard() }, { card: cardAnswer(true) }], laterWhen: /own turn ended in an error/, turns: [[START, text(0, "Done.")], [START, text(0, "Four.")], []], askRetryMs: [300], stopAtRest: true });
+  assert.match(r.given[0], STOPPED(), r.shown);
+  assert.equal(r.given.length, 2, r.shown);
+  assert.match(r.given[1], new RegExp(`message_id="${MAIL}"`));
+  assert.deepEqual(mailed(r).filter((body) => !/^state: /.test(body)), ["Four.\n"]);
+});
+
+test("a turn that did half of its work repeats nothing: the notice says that its commands ran, the count of runs stays 1, and the reader gets one reply", async (t) => {
+  const told = "run none of them again";
+  const r = await bridge(t, { awakenings: [mail()], turns: [[START, { works: told }, ...command(0, "toolu_w"), START, text(0, "The count is"), REFUSED], [START, { works: told }, REFUSED], [START, { works: told }, { answers: "The count is 1." }, ...SENDS_IT().slice(1)], []], askRetryMs: [50], stopAtRest: true });
+  assert.equal(readFileSync(join(r.dir, "work"), "utf8"), "ran\n", r.shown);
+  assert.equal(r.given.length, 3, r.shown);
+  for (const given of r.given.slice(1)) {
+    assert.match(given, ERROR_NOTICE(join(unsentDir(r), `${MAIL}.${r.drafts[0].message_id}.md`)));
+    assert.doesNotMatch(given, /What is 2 \+ 2/, "it is not the mail again");
+  }
+  assert.deepEqual(r.stored, [{ id: r.drafts[0].message_id, to: MAIL, body: "The count is 1." }], "one reply, under the ID of the mail's drafts");
+  assert.deepEqual(records(r), []);
+});
+
+test("the agent that sent the reply by command is not asked for it again: not when that turn ended in an error, and not when the notice's turn did, which goes on as a turn with no mail", async (t) => {
   const reply = command(0, "toolu_b", { input: { command: `aweb mail reply ${MAIL} --body-file /tmp/a`, description: "Send the answer" } });
   const [own, notice] = await Promise.all([
     bridge(t, { awakenings: [mail()], turns: [[START, ...reply, START, text(0, "Now the rest"), { fails: true }], [START, text(0, "Fine.")], []], askRetryMs: [50], stopAtRest: true }),
-    bridge(t, { awakenings: [mail()], turns: [[START, text(0, "Half."), { fails: true }], [START, ...reply, { fails: true }], []], askRetryMs: [50], stopAtRest: true }),
+    bridge(t, { awakenings: [mail()], turns: [[START, text(0, "Half."), { fails: true }], [START, ...reply, START, text(0, "Now the rest"), { fails: true }], [START, text(0, "Done.")], []], askRetryMs: [50], stopAtRest: true }),
   ]);
   assert.deepEqual(mailed(own), []);
   assert.equal(own.given.length, 2, own.shown);
   assert.match(own.given[1], new RegExp(`\\nAn error ended your turn on the mail ${MAIL} \\(conversation ${THREAD}\\) after you sent a reply to it by command, so it needs no second reply\\. The text that you wrote in that turn is in `));
-  assert.equal(notice.given.length, 2, `the reply went in the notice's turn: ${notice.shown}`);
-  assert.deepEqual(records(notice), []);
+  assert.equal(notice.given.length, 3, notice.shown);
+  assert.match(notice.given[2], STOPPED(), "the reply went in the notice's turn, and the rest of its work did not end");
+  assert.deepEqual([records(notice), stoppedRecord(notice)], [[], null]);
+});
+
+// The review of #131: the account refused a second time, in a turn that owed no reply any more, and the
+// agent stood still, with no record. Each of these turns said its end for the reader and then went on.
+test("a turn that owes no reply any more and goes on is asked again after an error too, and no reply is asked for", async (t) => {
+  const sent = command(0, "toolu_b", { input: { command: `aweb mail reply ${MAIL} --body-file /tmp/a`, description: "Send the answer" } });
+  const ended = [START, text(0, "[no reply]"), ...command(1, "toolu_c"), START, REFUSED], done = [START, text(0, "Done.")];
+  const cases = {
+    "a reply by command in a notice's turn": [[START, text(0, "Half."), REFUSED], [START, ...sent, START, REFUSED], done, []],
+    "no reply, in a notice's turn": [[START, text(0, "Half."), REFUSED], ended, done, []],
+    "no reply, in the mail's own turn": [ended, done, []],
+  };
+  await Promise.all(Object.entries(cases).map(async ([name, turns]) => {
+    const r = await bridge(t, { awakenings: [mail()], turns, askRetryMs: [50], stopAtRest: true });
+    assert.equal(r.given.length, turns.length - 1, `${name}: ${r.shown}`);
+    assert.match(r.given.at(-1), STOPPED(), name);
+    assert.deepEqual([mailed(r), records(r), stoppedRecord(r)], [[], [], null], name);
+  }));
+  // The same, where Claude took a second mail in the middle of that turn.
+  const one = [START, text(0, "One. "), { ran: "ack", times: 1 }, { absorb: true }, { absorb: true }, ...SENDS_IT(FIRST), REFUSED];
+  const mixed = await bridge(t, { ...TWO_LATE, awakenings: [mail({ message_id: FIRST }, "First?"), mail({ message_id: SECOND }, "Second?")], turns: [one, [], [START, text(0, "Two.")], SENDS_IT(SECOND), done], askRetryMs: [50] });
+  assert.equal(mixed.given.length, 5, mixed.shown);
+  assert.match(mixed.given[3], NOT_TAKEN(SECOND));
+  assert.match(mixed.given[4], STOPPED(), mixed.shown);
 });
 
 test("an extra turn on a held reply that ends in an error after a text: neither goes as the reply, both are kept, the held one first, and Claude is asked", async (t) => {
