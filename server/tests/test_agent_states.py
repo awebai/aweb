@@ -254,6 +254,15 @@ async def test_what_is_refused_costs_no_registry_question(world, monkeypatch):  
         (422, "validation_error", _report(world, {**idle, "state": "asleep"})),
         (404, "machine_unknown", _report(world)),
         (
+            403,
+            "machine_invalid",
+            _report(
+                world,
+                idle,
+                change=lambda r: r["machine"].update(domain="elsewhere.test"),
+            ),
+        ),
+        (
             404,
             "machine_unknown",
             _report(world, {"agent": _did(SigningKey.generate()), "state": "idle"}),
@@ -280,6 +289,19 @@ async def test_what_is_refused_costs_no_registry_question(world, monkeypatch):  
     assert (again.status_code, _code(again)) == (409, "report_not_newer")
     monkeypatch.setattr(agent_states, "REPORTS_APART", timedelta(0))
     assert (await _report(world, idle)).status_code == 200
+    assert len(asked) == 1
+    # Whoever names another domain for it is not worth a question either.
+    elsewhere = {"id": world.machine_id, "domain": "elsewhere.test"}
+    for entries in ((), (idle,)):
+        stranger_key = SigningKey.generate()
+        elsewhere["did_key"] = _did(stranger_key)
+        refused = await _report(
+            world,
+            *entries,
+            change=lambda r: r.update(machine=elsewhere),
+            key=stranger_key,
+        )
+        assert (refused.status_code, _code(refused)) == (403, "machine_invalid")
     assert len(asked) == 1
     monkeypatch.setattr(agent_states, "CHECKED_FOR", timedelta(0))
     assert (await _report(world, idle)).status_code == 200
