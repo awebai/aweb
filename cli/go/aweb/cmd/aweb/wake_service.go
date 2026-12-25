@@ -64,7 +64,7 @@ func newWakeServiceCommand() *cobra.Command {
 					case status.PID == 0:
 						return fmt.Sprintf("The wake service is installed (%s) and not running.\n", status.Path)
 					default:
-						return fmt.Sprintf("The wake service is running (pid %d, %s).\n", status.PID, status.Path) + keyHolderLines(status.Broker.KeyHolder) + machineActsLines(status.Broker.MachineActs)
+						return fmt.Sprintf("The wake service is running (pid %d, %s).\n", status.PID, status.Path) + keyHolderLines(status.Broker.KeyHolder) + machineActsLines(status.Broker.MachineActs) + agentStatesLines(status.Broker.AgentStates)
 					}
 				})
 			},
@@ -244,7 +244,7 @@ func bareWakeService() (wakeservice.Service, error) {
 				// A broker that does not answer is not running.
 				return wakeservice.Daemon{}, err
 			}
-			return wakeservice.Daemon{Running: status.DaemonRunning, PID: status.DaemonPID, Version: status.DaemonVersion, Commit: status.DaemonCommit, KeyHolder: status.KeyHolder, MachineActs: status.MachineActs}, nil
+			return wakeservice.Daemon{Running: status.DaemonRunning, PID: status.DaemonPID, Version: status.DaemonVersion, Commit: status.DaemonCommit, KeyHolder: status.KeyHolder, MachineActs: status.MachineActs, AgentStates: status.AgentStates}, nil
 		},
 	}, nil
 }

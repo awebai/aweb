@@ -1,0 +1,406 @@
+package main
+
+import (
+	"cmp"
+	"context"
+	"encoding/json"
+	"errors"
+	"math/rand/v2"
+	"net/http"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/awebai/aw/aweb/awconfig"
+	"github.com/awebai/aw/aweb/awid"
+	"github.com/awebai/aw/aweb/internal/signaturewire"
+	"github.com/awebai/aw/aweb/internal/standinghome"
+	"github.com/awebai/aw/aweb/internal/wake"
+)
+
+// A machine tells the service of each team what its agents do
+// (docs/agent-state.md): what changed, and at least as often as the service
+// asks that it is there.
+
+const (
+	agentStatesPath   = "/v1/machines/agent-states"
+	agentStatesPrefix = "aweb.agent-states/1\n"
+	runMachinePath    = "/v1/agents/me/machine"
+	// agentStatesApart is the least time between two calls to one service,
+	// more than the 5 seconds that it insists on.
+	agentStatesApart     = 6 * time.Second
+	agentStatesCallLimit = 15 * time.Second
+	agentStatesMost      = 1000
+	codeClockWrong       = "clock_wrong"
+	codeMachineUnknown   = "machine_unknown"
+)
+
+// stateSubject is whom a state is of: an agent by its key, or a permanent
+// agent's run by its grant.
+type stateSubject struct {
+	Agent string `json:"agent,omitempty"`
+	Grant string `json:"grant,omitempty"`
+}
+
+// saidState is one entry of a report; a nil State says that it is not known.
+type saidState struct {
+	stateSubject
+	State *string `json:"state"`
+}
+
+type notTakenState struct {
+	stateSubject
+	Code string `json:"code"`
+}
+
+type agentStatesAnswer struct {
+	NextWithin int64           `json:"next_within"`
+	SendWhole  bool            `json:"send_whole"`
+	NotTaken   []notTakenState `json:"not_taken"`
+}
+
+// toldService is what one service was told, and when it is called again.
+type toldService struct {
+	told map[stateSubject]string
+	// again is when a state that the service did not take is said again: an
+	// agent may be seen before it has connected.
+	again map[stateSubject]retryAt
+	whole bool
+	// next is the soonest next call, and by the latest: a sign of life.
+	next, by time.Time
+	failed   time.Duration
+	status   wake.AgentStatesStatus
+}
+
+type retryAt struct {
+	at   time.Time
+	wait time.Duration
+}
+
+// agentStateLoop tells the services, for as long as the wake service runs. It
+// has its own goroutine: no message waits for it.
+type agentStateLoop struct {
+	// home is the machine's home root, and homes those of the agents that
+	// this service wakes.
+	home     func() (string, error)
+	homes    func() []string
+	resolver awid.TXTResolver
+	now      func() time.Time
+	logf     func(string, ...any)
+	report   func([]wake.AgentStatesStatus)
+	watch    agentWatch
+
+	services map[string]*toldService
+	// named are the grants whose run has said that it is on this machine.
+	named map[string]bool
+	said  []wake.AgentStatesStatus
+}
+
+func (l *agentStateLoop) run(ctx context.Context) {
+	for {
+		l.round(ctx)
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(stateLookEvery):
+		}
+	}
+}
+
+// round looks at the agents and tells each service what it does not know.
+func (l *agentStateLoop) round(ctx context.Context) {
+	root, err := l.home()
+	if err != nil {
+		return
+	}
+	if _, err := os.Lstat(filepath.Join(root, standinghome.InstalledChainFile)); err != nil {
+		// It is no added machine, and has no ID to say anything with.
+		return
+	}
+	directory := ""
+	if record, err := readActService(root); err == nil && record != nil {
+		directory = record.Directory
+	}
+	asked := l.watch.asked
+	l.watch.look(ctx, directory, l.homes())
+	if l.services == nil {
+		l.services, l.named = map[string]*toldService{}, map[string]bool{}
+	}
+	if l.watch.asked.Equal(asked) && !l.due() {
+		return
+	}
+	now := l.states(ctx, root)
+	for service := range now {
+		if l.services[service] == nil {
+			l.services[service] = &toldService{told: map[stateSubject]string{}, again: map[stateSubject]retryAt{}, whole: true}
+		}
+	}
+	for service, to := range l.services {
+		if len(now[service]) == 0 && len(to.told) == 0 {
+			// It has no agent of this machine any more.
+			delete(l.services, service)
+			continue
+		}
+		l.tell(ctx, root, service, to, now[service])
+	}
+	l.say()
+}
+
+// due reports whether a service waits for a call that no new look brings.
+func (l *agentStateLoop) due() bool {
+	now := l.now()
+	for _, to := range l.services {
+		if !now.Before(to.next) && (to.failed != 0 || to.whole || !now.Before(to.by)) {
+			return true
+		}
+		for _, again := range to.again {
+			if !now.Before(again.at) && !now.Before(to.next) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// states is the state of each agent of this machine by the service of its
+// team, "" for one that is not known.
+func (l *agentStateLoop) states(ctx context.Context, root string) map[string]map[stateSubject]string {
+	found := map[string]map[stateSubject]string{}
+	for _, answer := range l.watch.answers {
+		for _, row := range answer.rows {
+			service, subject, ok := l.seat(ctx, root, row.Home)
+			if !ok {
+				continue
+			}
+			state := row.state()
+			if l.now().Sub(answer.at) > stateReadFor {
+				state = ""
+			}
+			if found[service] == nil {
+				found[service] = map[stateSubject]string{}
+			}
+			found[service][subject] = state
+		}
+	}
+	return found
+}
+
+// seat is the service and the name there of the agent whose home is home.
+func (l *agentStateLoop) seat(ctx context.Context, root, agentHome string) (service string, subject stateSubject, ok bool) {
+	dir := filepath.Join(agentHome, standinghome.SeatDirName)
+	home, err := standinghome.Resolve(agentHome, &dir)
+	if err != nil {
+		return "", stateSubject{}, false
+	}
+	if home.State != standinghome.StateGrantSeat {
+		record, err := awconfig.LoadWorktreeIdentityFrom(filepath.Join(home.Root, standinghome.IdentityFile))
+		if err != nil {
+			return "", stateSubject{}, false
+		}
+		binding, err := standinghome.LoadService(home, "")
+		if err != nil {
+			return "", stateSubject{}, false
+		}
+		return binding.Base, stateSubject{Agent: record.DID}, true
+	}
+	seat, err := standinghome.LoadGrantSeat(home, "")
+	if err != nil || seatOfPerson(seat) {
+		return "", stateSubject{}, false
+	}
+	grant := strings.TrimSpace(seat.Grant.GrantID)
+	if !l.named[grant] {
+		if err := l.nameMachine(ctx, root, seat, grant); err != nil {
+			l.logf("agents' states: the run in %s could not say which computer it is on: %v", agentHome, err)
+			return "", stateSubject{}, false
+		}
+		l.named[grant] = true
+	}
+	return seat.Service.Base, stateSubject{Grant: grant}, true
+}
+
+// nameMachine has a permanent agent's run say, under its own grant, that it is
+// on this machine.
+func (l *agentStateLoop) nameMachine(ctx context.Context, root string, seat standinghome.GrantSeat, grant string) error {
+	machine, err := awconfig.LoadWorktreeIdentityFrom(filepath.Join(root, standinghome.IdentityFile))
+	if err != nil {
+		return err
+	}
+	client, err := awid.NewWithGrant(seat.Service.Base, seat.SessionKey, grant)
+	if err != nil {
+		return err
+	}
+	ctx, cancel := context.WithTimeout(ctx, agentStatesCallLimit)
+	defer cancel()
+	return client.Put(ctx, runMachinePath, map[string]string{"machine": machine.StableID}, nil)
+}
+
+// tell calls the service when something is new to it, or a sign of life is due.
+func (l *agentStateLoop) tell(ctx context.Context, root, service string, to *toldService, states map[stateSubject]string) {
+	now := l.now()
+	if now.Before(to.next) {
+		return
+	}
+	for subject := range to.told {
+		if _, here := states[subject]; !here {
+			to.whole = true
+		}
+	}
+	var entries []saidState
+	for subject, state := range states {
+		told, said := to.told[subject]
+		again, refused := to.again[subject]
+		if to.whole || (said && told != state) || (!said && (!refused || !now.Before(again.at))) {
+			entry := saidState{stateSubject: subject}
+			if state != "" {
+				entry.State = &state
+			}
+			entries = append(entries, entry)
+		}
+	}
+	if len(entries) == 0 && !to.whole && now.Before(to.by) {
+		return
+	}
+	slices.SortFunc(entries, func(a, b saidState) int {
+		return cmp.Or(strings.Compare(a.Agent, b.Agent), strings.Compare(a.Grant, b.Grant))
+	})
+	// What one report cannot hold goes with the next, and is then no whole.
+	whole := to.whole && len(entries) <= agentStatesMost
+	entries = entries[:min(len(entries), agentStatesMost)]
+	answer, err := l.send(ctx, root, service, whole, entries)
+	now = l.now()
+	if err != nil {
+		if ctx.Err() != nil {
+			return
+		}
+		to.failed = machineActBackoff(to.failed, machineActRetryFirst)
+		to.next = now.Add(machineActRetryWait(to.failed, rand.Float64()))
+		message := err.Error()
+		var refused *awid.APIError
+		switch code := awid.RefusalCode(err); {
+		case code == codeMachineUnknown:
+			// None of its agents has connected there yet.
+			message = ""
+		case code == codeClockWrong:
+			message = "this computer's clock is wrong. Set it; until then nobody on another computer sees what its agents do"
+		case code == "" && errors.As(err, &refused) && refused.StatusCode == http.StatusNotFound:
+			message = "this service does not take it yet: it is older than this computer's aweb"
+		}
+		if message != to.status.LastError {
+			to.status.LastErrorAt = now.UTC()
+			if message != "" {
+				l.logf("agents' states: %s: %s", service, message)
+			}
+		}
+		to.status.LastError = message
+		return
+	}
+	if whole {
+		to.told = map[stateSubject]string{}
+	}
+	to.failed, to.whole, to.status.LastError, to.status.LastErrorAt = 0, answer.SendWhole, "", time.Time{}
+	refused := map[stateSubject]bool{}
+	for _, not := range answer.NotTaken {
+		refused[not.stateSubject] = true
+		wait := min(max(2*to.again[not.stateSubject].wait, agentStatesApart), machineActAskLatest)
+		to.again[not.stateSubject] = retryAt{at: now.Add(wait), wait: wait}
+		delete(to.told, not.stateSubject)
+	}
+	for _, entry := range entries {
+		if refused[entry.stateSubject] {
+			continue
+		}
+		delete(to.again, entry.stateSubject)
+		to.told[entry.stateSubject] = ""
+		if entry.State != nil {
+			to.told[entry.stateSubject] = *entry.State
+		}
+	}
+	for subject := range to.again {
+		if _, here := states[subject]; !here {
+			delete(to.again, subject)
+		}
+	}
+	to.next = now.Add(agentStatesApart)
+	// A little before the service's time, and not all machines together.
+	within := time.Duration(min(max(answer.NextWithin, 30), 3600)) * time.Second
+	to.by = now.Add(within - time.Duration(rand.Float64()*float64(within)/5))
+}
+
+// send signs one report as the machine and gives it to the service.
+func (l *agentStateLoop) send(ctx context.Context, root, service string, whole bool, entries []saidState) (answer agentStatesAnswer, err error) {
+	home, err := standinghome.Resolve(root, &root)
+	if err != nil {
+		return answer, err
+	}
+	self, err := loadStandingIdentity(home, l.resolver)
+	if err != nil {
+		return answer, err
+	}
+	domain, err := chainDomain(self.chain)
+	if err != nil {
+		return answer, err
+	}
+	report, err := json.Marshal(map[string]any{
+		"machine":     map[string]string{"id": self.id, "did_key": self.record.DID, "domain": domain},
+		"service_url": service,
+		"made_at":     l.now().UTC().Format("2006-01-02T15:04:05.000Z"),
+		"whole":       whole,
+		"agents":      append([]saidState{}, entries...),
+	})
+	if err != nil {
+		return answer, err
+	}
+	body, err := json.Marshal(map[string]string{
+		"report": string(report), "signature": signaturewire.SignStd(self.key, append([]byte(agentStatesPrefix), report...)),
+	})
+	if err != nil {
+		return answer, err
+	}
+	err = postToServiceWithin(ctx, agentStatesCallLimit, "agents' states", service, agentStatesPath, body, &answer)
+	return answer, err
+}
+
+// chainDomain is the domain that an installed chain's own certificate names.
+func chainDomain(chain map[string]any) (string, error) {
+	certificates, _ := chain["certificates"].([]any)
+	if len(certificates) > 0 {
+		signed, _ := certificates[len(certificates)-1].(map[string]any)
+		certificate, _ := signed["certificate"].(map[string]any)
+		if domain, _ := certificate["domain"].(string); domain != "" {
+			return domain, nil
+		}
+	}
+	return "", errors.New("this machine's ID chain names no domain")
+}
+
+func (l *agentStateLoop) say() {
+	if l.report == nil {
+		return
+	}
+	states := []wake.AgentStatesStatus{}
+	for service, to := range l.services {
+		status := to.status
+		status.Service = service
+		states = append(states, status)
+	}
+	slices.SortFunc(states, func(a, b wake.AgentStatesStatus) int { return strings.Compare(a.Service, b.Service) })
+	if !slices.Equal(states, l.said) {
+		l.said = states
+		l.report(states)
+	}
+}
+
+// agentStatesLines is, for a person, which services are told what this
+// computer's agents do, and what failed.
+func agentStatesLines(states []wake.AgentStatesStatus) string {
+	text := ""
+	for _, state := range states {
+		text += "It tells " + state.Service + " what this computer's agents do, for their teams.\n"
+		if state.LastError != "" {
+			text += "That fails since " + state.LastErrorAt.Format(time.RFC3339) + ": " + state.LastError + "\n"
+		}
+	}
+	return text
+}
