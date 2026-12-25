@@ -77,7 +77,12 @@ async def test_a_write_without_the_covering_payload_is_refused(env, operation):
     refused = await send(env, method, path, claims, body, covering=False)
 
     assert refused.status_code == 401, refused.text
-    assert refused.json()["detail"]["code"] == "covering_request_required"
+    detail = refused.json()["detail"]
+    assert detail["code"] == "covering_request_required"
+    # Nobody is sent to a program that cannot do it.
+    sent_to_aweb = "Run it again with aweb" in detail["message"]
+    assert sent_to_aweb is (operation != "rotate_team_key")
+    assert ("aweb has no command for it yet" in detail["message"]) is not sent_to_aweb
     assert await _state(env) == before
 
 

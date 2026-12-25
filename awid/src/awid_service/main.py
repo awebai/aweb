@@ -68,6 +68,22 @@ def _public_health_error(
     checks[component] = "error"
 
 
+def _require_origins(public_origins: tuple[str, ...]) -> None:
+    """Refuse an entry of AWID_PUBLIC_ORIGINS that is not an origin."""
+    for position, origin in enumerate(public_origins, start=1):
+        try:
+            canonical_server_origin(origin)
+        except ValueError:
+            # Neither the value nor the parser's words, which can quote it: this
+            # is logged, and whoever mistakes a URL for an origin may have a
+            # password in it.
+            raise RuntimeError(
+                f"Entry {position} of AWID_PUBLIC_ORIGINS is not an origin: write "
+                "each as https://registry.example.com, a scheme and a host with at "
+                "most a port, and no user name, password, path or query."
+            ) from None
+
+
 def _require_public_origins(app: FastAPI) -> None:
     """Refuse to start a registry that could take no controller request.
 
@@ -76,18 +92,12 @@ def _require_public_origins(app: FastAPI) -> None:
     """
     if not app.state.awid_public_origins:
         raise RuntimeError(
-            "AWID_PUBLIC_ORIGINS is not set: set it to the comma-separated public "
-            "origins clients write to, for example https://registry.example.com. "
-            "Without it this registry can take no controller request."
+            "AWID_PUBLIC_ORIGINS is not set: set it to the public origin clients "
+            "write to, for example https://registry.example.com. A registry with no "
+            "signing key may list several, separated by commas. Without it this "
+            "registry can take no controller request."
         )
-    for origin in app.state.awid_public_origins:
-        try:
-            canonical_server_origin(origin)
-        except ValueError as exc:
-            raise RuntimeError(
-                f"AWID_PUBLIC_ORIGINS names {origin!r}, which is not an origin "
-                f"({exc}): write each as https://registry.example.com, with no path."
-            ) from exc
+    _require_origins(app.state.awid_public_origins)
 
 
 def _make_standalone_lifespan():
@@ -285,6 +295,8 @@ def mount_registry(app: FastAPI) -> None:
         for value in os.getenv("AWID_PUBLIC_ORIGINS", "").split(",")
         if value.strip()
     )
+    # Before the signer reads them: its own parser would quote a bad one.
+    _require_origins(app.state.awid_public_origins)
     app.state.standing_signer = load_standing_signer(
         os.getenv("AWID_STANDING_SIGNING_KEY_FILE"), app.state.awid_public_origins
     )

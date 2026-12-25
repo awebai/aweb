@@ -23,9 +23,11 @@ Source of truth for this guide:
 
 **Set `AWID_PUBLIC_ORIGINS` on your `awid` before you upgrade it to
 `awid-service` 0.5.45 or later: from that release the registry does not start
-without it.** The error names the setting. Its value is every public origin
-clients write to the registry through, comma-separated, for example
-`https://registry.example.com`.
+without it.** The error names the setting. Its value is the public origin
+clients write to the registry through, for example
+`https://registry.example.com`. A registry with a signing key starts with
+exactly one HTTPS origin. One without a key may list several, separated by
+commas.
 
 A controller write is creating or deleting a namespace or a team, team
 visibility and key rotation, registering or revoking a certificate, or an
@@ -230,8 +232,9 @@ proofs and DNS requirements.
 Teams on a registry from `awid-service` 0.5.44 on are created with `aweb`. No
 released `aw` can create one there: the registry requires the team's key in the
 signed request, and answers `aw` with 401 `AWID controller envelope does not
-match request`. This includes `aw init --new-team`. `aw` 1.36.59 or later does the
-other controller writes.
+match request`. This includes `aw init --new-team`. `aw` cannot replace a team's
+key there either, and `aweb` has no command for that yet. `aw` 1.36.59 or later
+does the other controller writes.
 
 This registers the domain at the registry the first time, and creates the team.
 The second command names the server that the team's members connect to:
@@ -408,9 +411,10 @@ For `awid`:
 
 - `AWID_DATABASE_URL`
 - `AWID_REDIS_URL`
-- `AWID_PUBLIC_ORIGINS`: every origin clients write to the registry through,
-  comma-separated. Required: `awid` does not start without it (see "Start
-  `awid` and `aweb`").
+- `AWID_PUBLIC_ORIGINS`: the origin clients write to the registry through.
+  Required: `awid` does not start without it. With a signing key it is exactly
+  one HTTPS origin; without one it may be several, separated by commas (see
+  "Start `awid` and `aweb`").
 - optional `AWID_SKIP_DNS_VERIFY=1` for first-registration namespace bootstrap
   on internal networks; controller replacement still requires recovery proof
 

@@ -1,22 +1,22 @@
 from __future__ import annotations
 
+import base64
 import itertools
-from datetime import datetime, timezone
 import logging
 import os
 import sys
+import traceback
+from datetime import datetime, timezone
 
 import pytest
 from httpx import ASGITransport, AsyncClient
 
 import awid.ratelimit as ratelimit_module
 from awid.did import did_from_public_key, generate_keypair, stable_id_from_did_key
-from awid.signing import canonical_json_bytes
-from awid.signing import sign_message
-from awid.ratelimit import MemoryFixedWindowRateLimiter, normalize_service_token
-from awid.log import identity_state_hash
 from awid.e2ee_keys import build_encryption_key_assertion
-
+from awid.log import identity_state_hash
+from awid.ratelimit import MemoryFixedWindowRateLimiter, normalize_service_token
+from awid.signing import canonical_json_bytes, sign_message
 from awid_service.deps import get_domain_verifier
 from awid_service.main import create_app
 from conftest import controller_auth
@@ -708,10 +708,9 @@ async def test_service_exemption_telemetry_is_aggregated_per_bucket(
         (" , ", "AWID_PUBLIC_ORIGINS is not set"),
         (
             "https://registry.example.com,https://registry.example.com/path",
-            "AWID_PUBLIC_ORIGINS names 'https://registry.example.com/path'.*"
-            "must not include a path",
+            "Entry 2 of AWID_PUBLIC_ORIGINS is not an origin",
         ),
-        ("registry.example.com", "AWID_PUBLIC_ORIGINS names 'registry.example.com'"),
+        ("registry.example.com", "Entry 1 of AWID_PUBLIC_ORIGINS is not an origin"),
     ],
     ids=["unset", "blank", "with-a-path", "without-a-scheme"],
 )
@@ -724,12 +723,69 @@ async def test_a_registry_that_knows_no_public_origin_does_not_start(
         monkeypatch.delenv("AWID_PUBLIC_ORIGINS")
     else:
         monkeypatch.setenv("AWID_PUBLIC_ORIGINS", origins)
-    app = (
-        create_app()
-        if mode == "standalone"
-        else create_app(db_infra=awid_db_infra, redis=fake_redis)
-    )
 
     with pytest.raises(RuntimeError, match=message):
+        app = (
+            create_app()
+            if mode == "standalone"
+            else create_app(db_infra=awid_db_infra, redis=fake_redis)
+        )
         async with app.router.lifespan_context(app):
             pass
+
+
+@pytest.mark.parametrize(
+    "origins",
+    [
+        "https://a.example.com,https://b.example.com",
+        "http://registry.example.com",
+        "https://Registry.example.com",
+        "https://registry.example.com:443",
+    ],
+    ids=["two", "not-https", "uppercase", "default-port"],
+)
+def test_a_registry_with_a_signing_key_takes_one_https_origin(
+    monkeypatch, tmp_path, origins
+):
+    key_file = tmp_path / "standing.pem"
+    seed = base64.b64encode(bytes(range(32))).decode()
+    key_file.write_text(
+        "-----BEGIN ED25519 PRIVATE KEY-----\n"
+        f"{seed}\n"
+        "-----END ED25519 PRIVATE KEY-----\n"
+    )
+    monkeypatch.setenv("AWID_STANDING_SIGNING_KEY_FILE", str(key_file))
+    for issuer in ("https://registry.example.com", "https://registry.example.com:8443"):
+        monkeypatch.setenv("AWID_PUBLIC_ORIGINS", issuer)
+        assert create_app().state.standing_signer.issuer == issuer
+
+    monkeypatch.setenv("AWID_PUBLIC_ORIGINS", origins)
+    with pytest.raises(ValueError, match="exactly one origin in AWID_PUBLIC_ORIGINS"):
+        create_app()
+
+
+@pytest.mark.parametrize(
+    "origin",
+    [
+        "https://operator:hunter2@registry.example.com",
+        "https://operator:hunter2",
+        "https://registry.example.com/?token=hunter2",
+    ],
+    ids=["userinfo", "read-as-a-port", "query"],
+)
+@pytest.mark.parametrize("signing", [False, True], ids=["no-key", "with-a-key"])
+@pytest.mark.asyncio
+async def test_a_secret_in_a_public_origin_is_not_printed(
+    monkeypatch, caplog, tmp_path, origin, signing
+):
+    monkeypatch.setenv("AWID_PUBLIC_ORIGINS", origin)
+    if signing:
+        monkeypatch.setenv("AWID_STANDING_SIGNING_KEY_FILE", str(tmp_path / "key.pem"))
+
+    with pytest.raises(RuntimeError, match="Entry 1 of AWID_PUBLIC_ORIGINS") as refused:
+        app = create_app()
+        async with app.router.lifespan_context(app):
+            pass
+
+    printed = "".join(traceback.format_exception(refused.value)) + caplog.text
+    assert "hunter2" not in printed
