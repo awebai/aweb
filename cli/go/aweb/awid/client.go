@@ -1363,9 +1363,13 @@ func (c *Client) addressIsGone(ctx context.Context, gone *addressGoneError, stab
 	if gone.authority.own {
 		return true
 	}
-	registryURL := gone.authority.RegistryURL
-	here, err := c.identityCheckpoint(registryURL, stableID)
-	return err == nil && (here != nil || !c.identityCheckpointedElsewhere(registryURL, stableID))
+	if c.pinStore == nil {
+		return true
+	}
+	c.pinStore.mu.Lock()
+	defer c.pinStore.mu.Unlock()
+	states, err := c.acceptedStates(stableID)
+	return err == nil && (len(states) == 0 || states[gone.authority.RegistryURL] != nil)
 }
 
 func (c *Client) checkResolvedSenderPin(ctx context.Context, check resolvedSenderPinCheck) VerificationStatus {
