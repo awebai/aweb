@@ -1,0 +1,1 @@
+- **The wake service asks less.** A team that has no server yet was looked up at its registry every 3 seconds, for as long as the computer that holds its key was on. It is now asked about ever less often, down to once a minute, and at once when its server is set on that computer.

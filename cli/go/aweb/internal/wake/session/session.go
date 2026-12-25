@@ -254,6 +254,17 @@ func (c *ExecClient) Input(ctx context.Context, home, text string) error {
 	return nil
 }
 
+// SetAttention runs the launcher's `instance waiting` for home: a claim, with
+// message, that somebody has to look at the agent, or with "" its end.
+func (c *ExecClient) SetAttention(ctx context.Context, home, message string) error {
+	args := []string{"instance", "waiting", "clear"}
+	if message != "" {
+		args = []string{"instance", "waiting", "set", "--reason", "attention", "--message=" + message}
+	}
+	_, err := c.run(ctx, "", append(args, "--producer", "aweb.messaging", "--home", home, "--json")...)
+	return err
+}
+
 func truncate(s string, max int) string {
 	s = strings.TrimSpace(s)
 	if len(s) <= max {
