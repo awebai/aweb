@@ -1861,10 +1861,11 @@ the service's own; the JSON of each line is this contract.
 
 #### A held person's own computer
 
-Reading there is not built, and not yet agreed: until both, every command that
-reads there is refused `service_custody`. The pages in the browser that this
-section names, where a person allows, sees, ends and removes, are not built
-either.
+Agreed on 25 December 2026. `aweb` reads there once a service gives it the
+mail; until one does, every command that reads there is refused
+`service_custody`. Not built yet: how the computer asks for the reading, and
+the pages in the browser that this section names, where a person allows, sees,
+ends and removes.
 
 A person whose key a service holds may also sign in on the command line of
 their own computer. Agents run there too, and a request from that session
