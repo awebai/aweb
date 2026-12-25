@@ -215,6 +215,7 @@ class AwebAdapterTests(HermesTestCase):
             },
             {"trust_status": "unknown", "verified": "false"},
             {"trust_status": "pin_conflict", "verified": "false"},
+            {"trust_status": "a_status_nobody_has_defined", "verified": "false"},
             {"trust_status": "verified"},
             {"verified": "true"},
         ):

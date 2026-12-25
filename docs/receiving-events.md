@@ -185,8 +185,14 @@ who sent a message, compare `sender_id`. `from` is a name or an address, for
 showing only: either can pass to somebody else, and two teams can each have a
 member of one name. A sender who is not verified has no `sender_id`.
 
-For `failed` and `identity_mismatch`, channel-core withholds mail and chat
-subject and body before invoking a host. It presents the status, a claimed
+For `failed` and `identity_mismatch`, and for a status that it does not know,
+channel-core withholds mail and chat subject and body before invoking a host. A
+message with no status is shown with a warning, as is one that is `unverified`,
+`verification_stale` or `pin_conflict`. A status that it does not know is
+presented as `unrecognized_status`, never as the word that came: a client or a
+service can be newer than its reader, and the word could be any text. The
+released `aw` shows the text of a status that it does not know.
+A withheld message presents the status, a claimed
 sender only if it is a valid alias, network address or DID, and a command to
 inspect the durable message. An invalid or absent message ID falls back to an
 inbox or pending-chat check. The Go `aw notify` hook has only pending-chat
