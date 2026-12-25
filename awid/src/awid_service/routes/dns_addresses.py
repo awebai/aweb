@@ -1332,6 +1332,8 @@ async def delete_address(
                     status_code=409, detail="Address changed since it was claimed"
                 )
 
+            # An ended ID's certificate stands for nothing, and its team's key may
+            # be out of the namespace controller's reach.
             active_cert = await tx.fetch_one(
                 """
                 SELECT tc.certificate_id
@@ -1341,6 +1343,11 @@ async def delete_address(
                   AND t.deleted_at IS NULL
                   AND tc.revoked_at IS NULL
                   AND tc.member_address = $2
+                  AND NOT EXISTS (
+                      SELECT 1 FROM {{tables.id_identities}} member
+                      WHERE member.id = tc.member_did_aw
+                        AND member.revoked_at IS NOT NULL
+                  )
                 LIMIT 1
                 """,
                 domain,

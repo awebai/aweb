@@ -2,8 +2,11 @@
 docs/team-auth-envelope-v2.md, for a team certificate or an identity alone.
 
 Give an HTTP client `auth=team_auth(...)` or `auth=identity_auth(...)`: it signs
-the method, target and body that are sent. `signed_request_headers` signs a
-request that no HTTP client sends, or one that a test changes afterwards.
+the method, target and body that are sent, for the origin that is called. When
+the test reaches the server at another address than the server's public origin (a
+proxy, a second listener), say `origin`, as a client signs for the service it is
+set to. `signed_request_headers` signs a request that no HTTP client sends, or
+one that a test changes afterwards.
 """
 
 from __future__ import annotations
@@ -61,11 +64,14 @@ def signed_request_headers(
 class RequestSigner(httpx.Auth):
     requires_request_body = True
 
-    def __init__(self, signing_key: bytes, did_key: str, **claims):
+    def __init__(
+        self, signing_key: bytes, did_key: str, *, origin: str | None = None, **claims
+    ):
         self.signing_key, self.did_key, self.claims = signing_key, did_key, claims
+        self.origin = origin
 
     def auth_flow(self, request: httpx.Request):
-        origin = request.url.copy_with(raw_path=b"/")
+        origin = self.origin or request.url.copy_with(raw_path=b"/")
         request.headers.update(
             signed_request_headers(
                 self.signing_key,
@@ -81,12 +87,23 @@ class RequestSigner(httpx.Auth):
 
 
 def team_auth(
-    signing_key: bytes, did_key: str, team_id: str, certificate: str
+    signing_key: bytes,
+    did_key: str,
+    team_id: str,
+    certificate: str,
+    *,
+    origin: str | None = None,
 ) -> RequestSigner:
-    return RequestSigner(signing_key, did_key, team_id=team_id, certificate=certificate)
+    return RequestSigner(
+        signing_key, did_key, origin=origin, team_id=team_id, certificate=certificate
+    )
 
 
 def identity_auth(
-    signing_key: bytes, did_key: str, did_aw: str | None = ""
+    signing_key: bytes,
+    did_key: str,
+    did_aw: str | None = "",
+    *,
+    origin: str | None = None,
 ) -> RequestSigner:
-    return RequestSigner(signing_key, did_key, did_aw=did_aw or "")
+    return RequestSigner(signing_key, did_key, origin=origin, did_aw=did_aw or "")

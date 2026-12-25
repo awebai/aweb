@@ -72,7 +72,14 @@ func TestBundledHoldsInvalidSenderUntilVerified(t *testing.T) {
 	inputPath := filepath.Join(root, "input.txt")
 	var valid atomic.Bool
 	var acks atomic.Int32
+	// The worker's requests are sent as the broker's own.
+	previous := awid.DefaultUserAgent()
+	awid.SetDefaultUserAgent("aweb-wake/9.9.9 (test/arch)")
+	t.Cleanup(func() { awid.SetDefaultUserAgent(previous) })
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if agent := r.Header.Get("User-Agent"); agent != "aweb-wake/9.9.9 (test/arch)" {
+			t.Errorf("the worker's %s %s was sent as %q", r.Method, r.URL.Path, agent)
+		}
 		if serveWakeSender(w, r) {
 			return
 		}

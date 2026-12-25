@@ -241,6 +241,53 @@ async def test_namespace_or_address_mismatch_never_falls_back() -> None:
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("delivery", "refused", "refused_when_required"),
+    [
+        (None, None, "sender_route_missing"),
+        ({"origin": None}, None, "sender_route_missing"),
+        ({"origin": ""}, None, "sender_route_missing"),
+        ({"origin": "  "}, *["sender_registry_protocol_invalid"] * 2),
+        ({"origin": 7}, *["sender_registry_protocol_invalid"] * 2),
+        (
+            {"origin": "https://Aweb.example/"},
+            *["sender_registry_protocol_invalid"] * 2,
+        ),
+    ],
+)
+async def test_only_an_absent_delivery_origin_is_evidence_without_a_route(
+    delivery, refused, refused_when_required
+) -> None:
+    unrouted = responses()
+    path = "/v1/namespaces/alpha.example.com/addresses/Alice"
+    unrouted[path] = {**unrouted[path], "delivery": delivery}
+    unrouted[path].pop("delivery_origin", None)
+    resolver = StrictExternalRegistry(
+        txt_resolver=DNS(),
+        host_resolver=Hosts(),
+        http_factory=lambda *_args: HTTP(unrouted),
+    )
+
+    async def fetch(**role):
+        return await resolver.fetch_evidence(
+            "alpha.example.com/Alice", authority_generation=9, **role
+        )
+
+    with pytest.raises(FederationAuthorityError) as raised:
+        await fetch()
+    assert raised.value.reason == refused_when_required
+    if refused is None:
+        evidence = await fetch(require_delivery=False)
+        assert evidence.delivery_origin == ""
+        assert evidence.current_did_key == unrouted[path]["current_did_key"]
+        assert evidence.verified_log is not None
+    else:
+        with pytest.raises(FederationAuthorityError) as raised:
+            await fetch(require_delivery=False)
+        assert raised.value.reason == refused
+
+
+@pytest.mark.asyncio
 async def test_resolver_chain_has_one_absolute_deadline() -> None:
     class SlowDNS:
         async def lookup_txt(self, _name: str) -> DNSLookup:

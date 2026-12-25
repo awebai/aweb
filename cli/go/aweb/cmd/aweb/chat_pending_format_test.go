@@ -172,6 +172,7 @@ func TestFormatChatPendingPrefersParticipantStableIDOverLastFromCurrentDID(t *te
 				ParticipantAddresses: []string{""},
 				LastFrom:             "",
 				LastFromDID:          "did:key:z6MkCarolCurrent",
+				LastFromStableID:     "did:aw:carol",
 				LastFromAddress:      "",
 				UnreadCount:          1,
 			},
