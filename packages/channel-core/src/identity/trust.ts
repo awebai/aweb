@@ -342,13 +342,16 @@ export class SenderTrustManager {
     } else {
       meta = await this.resolveAgentMeta(trimmedAddress, withID);
     }
-    const stableIdentityCheck = context && meta.resolved && meta.identityScope !== "local"
+    // Whose the address is may not be told now: the ID's home still says the key.
+    const addressUnread = withID && !meta.resolved && meta.resolutionError === "unavailable";
+    const stableIdentityCheck = context && (addressUnread || (meta.resolved && meta.identityScope !== "local"))
       ? await this.prepareStableIdentityRegistry(
         context.pinStore,
         status,
         context.verificationAddress,
         context.fromDID,
         fromStableID,
+        addressUnread,
       )
       : undefined;
     const resolved = { trustAddress, meta, stableIdentityCheck };
@@ -494,11 +497,8 @@ export class SenderTrustManager {
     const trustAddress = this.canonicalTrustAddress(rawAddress);
     const meta = resolved?.meta || this.unavailableAgentMeta();
     if (!meta.resolved) {
-      // Whose the address is cannot be asked now: a sender accepted before stays
-      // verified, under the key of their ID's home. Nothing is written.
-      if (meta.resolutionError === "unavailable" && (fromStableID
-        ? this.silentHomeVouches(store, fromStableID, fromDID, { address: trustAddress })
-        : store.addresses.get(trustAddress) === fromDID)) {
+      // A key alone that was pinned earlier stands while its address cannot be asked.
+      if (meta.resolutionError === "unavailable" && !fromStableID && store.addresses.get(trustAddress) === fromDID) {
         return { status, stored: false };
       }
       // The registry no longer has a pinned sender's address, and the message
@@ -507,7 +507,8 @@ export class SenderTrustManager {
       if (meta.resolutionError === "not_found" && this.pinnedToKey(store, trustAddress, fromDID, fromStableID)) {
         return { status: "verification_stale", stored: false };
       }
-      return this.unresolvedMetadataResult(meta);
+      // Of a sender with a permanent ID, its home was asked for the key, below.
+      if (meta.resolutionError !== "unavailable" || !resolved?.stableIdentityCheck) return this.unresolvedMetadataResult(meta);
     }
 
     // The message claims a permanent ID, which a local member does not have.
@@ -520,13 +521,13 @@ export class SenderTrustManager {
     if (!resolved?.stableIdentityCheck) return { status: "verification_stale", stored: false };
     const judged = this.judgeIdentity(store, fromStableID!, fromDID, resolved.stableIdentityCheck, { address: trustAddress });
     // An address that is pinned to another identity is not this one's until its
-    // namespace says so.
+    // namespace says so; while that cannot be asked, the message waits (judgeIdentity).
     const holder = store.addresses.get(trustAddress);
-    const another = holder !== undefined && holder !== fromStableID && holder !== fromDID
+    const another = meta.resolved && holder !== undefined && holder !== fromStableID && holder !== fromDID
       && !this.verifyReplacementAnnouncement(trustAddress, replacementAnnouncement, fromDID, holder, meta);
     const verdict = another ? "identity_mismatch"
       // The address is another's, though its ID's key could not be read.
-      : judged.status === "verification_stale" && meta.stableID !== fromStableID ? "identity_mismatch"
+      : judged.status === "verification_stale" && meta.resolved && meta.stableID !== fromStableID ? "identity_mismatch"
       : judged.status;
     // The state first: where it cannot be recorded, no pin is written either.
     // What the home answers is recorded whatever becomes of the message; only
@@ -538,7 +539,7 @@ export class SenderTrustManager {
     // Nothing is written on the word of a silent home.
     if (!judged.record) return { status, stored: false };
     const pinResult = this.checkTOFUPinWithMeta(store, status, rawAddress.trim(), trustAddress, fromDID, fromStableID,
-      rotationAnnouncement, replacementAnnouncement, meta, { confirmedCurrentKey: true });
+      rotationAnnouncement, replacementAnnouncement, meta.resolved ? meta : { ...meta, stableID: fromStableID, resolved: true }, { confirmedCurrentKey: true });
     return recorded ? { ...pinResult, stored: true } : pinResult;
   }
 
@@ -756,12 +757,11 @@ export class SenderTrustManager {
   private judgeIdentity(store: PinStore, stableID: string, fromDID: string, answer: IdentityAnswer, way: SenderWay): JudgedIdentity {
     const stale: JudgedIdentity = { status: "verification_stale" }, mismatch: JudgedIdentity = { status: "identity_mismatch" };
     const { result } = answer, { registryURL, currentDidKey: current, verifiedHead: head } = result;
-    const whenSilent = () => (this.silentHomeVouches(store, stableID, fromDID, way) ? { status: "verified" } as const : stale);
     try {
       const home = this.homeOf(store, stableID);
       if (home === "several" || answer.home === "several") return stale;
-      // The address is another's, or its registry could not say whose it is.
-      if (!registryURL) return result.outcome === "HARD_ERROR" ? mismatch : whenSilent();
+      // The address is another's, or there is no home and nobody could say whose it is.
+      if (!registryURL) return result.outcome === "HARD_ERROR" ? mismatch : stale;
       // Another message of the sender, checked at the same time, may have
       // recorded the very head that this check verified.
       if (home ? home.registryURL !== registryURL || !(this.sameCheckpoint(home.head, answer.home?.head) || this.sameCheckpoint(home.head, head)) : answer.home) return stale;
@@ -771,9 +771,11 @@ export class SenderTrustManager {
       // A key counts only with a history that verifies, up to that key.
       const record = current && head ? { registryURL, head } : undefined;
       if (home) {
-        if (record) return { status: current === fromDID ? "verified" : "identity_mismatch", record };
+        // The right key does not make an address the ID's while nobody can say whose it is.
+        const claimed = !result.addressUnread || ("address" in way && this.entryHolds(store, way.address, stableID));
+        if (record) return { status: current !== fromDID ? "identity_mismatch" : claimed ? "verified" : "verification_stale", record };
         if (result.outcome === "HARD_ERROR") return mismatch;
-        return result.countsForNone ? stale : whenSilent();
+        return !result.countsForNone && this.silentHomeVouches(store, stableID, fromDID, way) ? { status: "verified" } : stale;
       }
       const verified = record && current === fromDID;
       const entryKey = this.confirmedEntryKey(store, stableID);
@@ -801,10 +803,12 @@ export class SenderTrustManager {
     trustAddress: string,
     fromDID: string | undefined,
     fromStableID: string | undefined,
+    addressUnread: boolean,
   ): Promise<IdentityAnswer | undefined> {
     if (!this.requiresStableIdentityCheck(status, fromDID, fromStableID)) return undefined;
-    return this.askIdentity(store, fromStableID!, fromDID!, (home) =>
-      this.registry.verifyStableIdentity(trustAddress, fromStableID!, fromDID, home, () => this.pinAnchorHead(store, fromStableID!)));
+    return this.askIdentity(store, fromStableID!, fromDID!, async (home) =>
+      addressUnread ? home ? this.registry.verifyAtHome(fromStableID!, fromDID!, home) : { outcome: "OK_DEGRADED" }
+      : this.registry.verifyStableIdentity(trustAddress, fromStableID!, fromDID, home, () => this.pinAnchorHead(store, fromStableID!)));
   }
 
   /** The anchor an earlier client kept on the pin, offered as the seed it is carried from. */

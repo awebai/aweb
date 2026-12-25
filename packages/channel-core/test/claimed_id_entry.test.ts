@@ -2,7 +2,7 @@ import { readFileSync } from "node:fs";
 import { expect, test } from "vitest";
 import { PinStore } from "../src/identity/pinstore.js";
 import { SenderTrustManager } from "../src/identity/trust.js";
-import { answeringRegistry, registryOf } from "./support/registry_answer.js";
+import { answeringRegistry, registryOf, silentHome } from "./support/registry_answer.js";
 
 // What a stored entry at the signed address vouches for when a message claims a
 // permanent ID: one file of cases for Go and channel-core.
@@ -22,6 +22,7 @@ test.each(file.vectors.map((vector) => [vector.name, vector] as const))("%s", as
   }
   const registry = {
     verifyStableIdentity: registryOf(vector.registry === "confirms" ? { [vector.claimed_id]: file.from_did } : {}),
+    verifyAtHome: silentHome,
     resolveIdentity: async () => {
       if (vector.registry === "absent") throw Object.assign(new Error("no such address"), { statusCode: 404 });
       if (vector.registry === "unavailable") throw new Error("registry unavailable");

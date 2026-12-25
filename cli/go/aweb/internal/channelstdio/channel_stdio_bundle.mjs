@@ -9154,13 +9154,14 @@ var RegistryResolver = class _RegistryResolver {
     try {
       resolvedAddress = await this.resolveAddress(split2.domain, split2.name);
     } catch (error) {
-      return { outcome: "OK_DEGRADED", error: String(error) };
+      if (home && !answered(error)) return this.verifyAtHome(stableID, expectedCurrentDidKey, home);
+      return { outcome: "OK_DEGRADED", error: String(error), countsForNone: answered(error) };
     }
     if (resolvedAddress.response.did_aw !== stableID) {
       const readKey = `address:${split2.domain}/${split2.name}`;
       const claim = this.claimForcedRead(readKey);
       if (!claim.allowed && claim.lastFailed) {
-        return { outcome: "STALE_CACHE", error: "registry address could not be read again in this interval" };
+        return { outcome: "STALE_CACHE", error: "registry address could not be read again in this interval", countsForNone: true };
       }
       if (claim.allowed) {
         try {
@@ -9168,7 +9169,7 @@ var RegistryResolver = class _RegistryResolver {
           this.recordForcedRead(readKey, false);
         } catch (error) {
           this.recordForcedRead(readKey, true);
-          return { outcome: "STALE_CACHE", error: String(error) };
+          return { outcome: "STALE_CACHE", error: String(error), countsForNone: true };
         }
       }
       if (resolvedAddress.response.did_aw !== stableID) {
@@ -9179,6 +9180,11 @@ var RegistryResolver = class _RegistryResolver {
     const checkpoint = home?.head ?? checkpointFor?.(registryURL);
     if (checkpoint) this.seedVerifiedHead(registryURL, stableID, checkpoint);
     return { ...await this.verifyStableIdentityAtRegistry(registryURL, stableID, expectedCurrentDidKey), registryURL };
+  }
+  /** The key of stableID at its home, while the registry of the claimed address cannot say whose that is. */
+  async verifyAtHome(stableID, expectedCurrentDidKey, { registryURL, head }) {
+    this.seedVerifiedHead(registryURL, stableID, head);
+    return { ...await this.verifyStableIdentityAtRegistry(registryURL, stableID, expectedCurrentDidKey), registryURL, addressUnread: true };
   }
   /**
    * Whether a cached answer that disagrees with a signed message may be read
@@ -10617,12 +10623,14 @@ var SenderTrustManager = class {
     } else {
       meta = await this.resolveAgentMeta(trimmedAddress, withID);
     }
-    const stableIdentityCheck = context && meta.resolved && meta.identityScope !== "local" ? await this.prepareStableIdentityRegistry(
+    const addressUnread = withID && !meta.resolved && meta.resolutionError === "unavailable";
+    const stableIdentityCheck = context && (addressUnread || meta.resolved && meta.identityScope !== "local") ? await this.prepareStableIdentityRegistry(
       context.pinStore,
       status,
       context.verificationAddress,
       context.fromDID,
-      fromStableID
+      fromStableID,
+      addressUnread
     ) : void 0;
     const resolved = { trustAddress, meta, stableIdentityCheck };
     this.preparedMetadata.add(resolved);
@@ -10712,13 +10720,13 @@ var SenderTrustManager = class {
     const trustAddress = this.canonicalTrustAddress(rawAddress);
     const meta = resolved?.meta || this.unavailableAgentMeta();
     if (!meta.resolved) {
-      if (meta.resolutionError === "unavailable" && (fromStableID ? this.silentHomeVouches(store, fromStableID, fromDID, { address: trustAddress }) : store.addresses.get(trustAddress) === fromDID)) {
+      if (meta.resolutionError === "unavailable" && !fromStableID && store.addresses.get(trustAddress) === fromDID) {
         return { status, stored: false };
       }
       if (meta.resolutionError === "not_found" && this.pinnedToKey(store, trustAddress, fromDID, fromStableID)) {
         return { status: "verification_stale", stored: false };
       }
-      return this.unresolvedMetadataResult(meta);
+      if (meta.resolutionError !== "unavailable" || !resolved?.stableIdentityCheck) return this.unresolvedMetadataResult(meta);
     }
     if (meta.identityScope === "local") return { status: "identity_mismatch", stored: false };
     if (!this.requiresStableIdentityCheck(status, fromDID, fromStableID)) {
@@ -10738,8 +10746,8 @@ var SenderTrustManager = class {
     if (!resolved?.stableIdentityCheck) return { status: "verification_stale", stored: false };
     const judged = this.judgeIdentity(store, fromStableID, fromDID, resolved.stableIdentityCheck, { address: trustAddress });
     const holder = store.addresses.get(trustAddress);
-    const another = holder !== void 0 && holder !== fromStableID && holder !== fromDID && !this.verifyReplacementAnnouncement(trustAddress, replacementAnnouncement, fromDID, holder, meta);
-    const verdict = another ? "identity_mismatch" : judged.status === "verification_stale" && meta.stableID !== fromStableID ? "identity_mismatch" : judged.status;
+    const another = meta.resolved && holder !== void 0 && holder !== fromStableID && holder !== fromDID && !this.verifyReplacementAnnouncement(trustAddress, replacementAnnouncement, fromDID, holder, meta);
+    const verdict = another ? "identity_mismatch" : judged.status === "verification_stale" && meta.resolved && meta.stableID !== fromStableID ? "identity_mismatch" : judged.status;
     const recorded = judged.record && (verdict === "verified" || !judged.makesHome) ? this.recordState(store, fromStableID, judged.record) : false;
     if (verdict !== "verified") return { status: verdict, stored: recorded === true };
     if (recorded === "refused") return { status: "verification_stale", stored: false };
@@ -10753,7 +10761,7 @@ var SenderTrustManager = class {
       fromStableID,
       rotationAnnouncement,
       replacementAnnouncement,
-      meta,
+      meta.resolved ? meta : { ...meta, stableID: fromStableID, resolved: true },
       { confirmedCurrentKey: true }
     );
     return recorded ? { ...pinResult, stored: true } : pinResult;
@@ -10931,19 +10939,19 @@ var SenderTrustManager = class {
   judgeIdentity(store, stableID, fromDID, answer, way) {
     const stale = { status: "verification_stale" }, mismatch = { status: "identity_mismatch" };
     const { result } = answer, { registryURL, currentDidKey: current, verifiedHead: head } = result;
-    const whenSilent = () => this.silentHomeVouches(store, stableID, fromDID, way) ? { status: "verified" } : stale;
     try {
       const home = this.homeOf(store, stableID);
       if (home === "several" || answer.home === "several") return stale;
-      if (!registryURL) return result.outcome === "HARD_ERROR" ? mismatch : whenSilent();
+      if (!registryURL) return result.outcome === "HARD_ERROR" ? mismatch : stale;
       if (home ? home.registryURL !== registryURL || !(this.sameCheckpoint(home.head, answer.home?.head) || this.sameCheckpoint(home.head, head)) : answer.home) return stale;
       if (!home && !this.sameCheckpoint(this.pinCheckpoint(store, stableID), answer.anchor)) return stale;
       if (store.identityForkedAt(registryURL, stableID)) return mismatch;
       const record = current && head ? { registryURL, head } : void 0;
       if (home) {
-        if (record) return { status: current === fromDID ? "verified" : "identity_mismatch", record };
+        const claimed = !result.addressUnread || "address" in way && this.entryHolds(store, way.address, stableID);
+        if (record) return { status: current !== fromDID ? "identity_mismatch" : claimed ? "verified" : "verification_stale", record };
         if (result.outcome === "HARD_ERROR") return mismatch;
-        return result.countsForNone ? stale : whenSilent();
+        return !result.countsForNone && this.silentHomeVouches(store, stableID, fromDID, way) ? { status: "verified" } : stale;
       }
       const verified = record && current === fromDID;
       const entryKey = this.confirmedEntryKey(store, stableID);
@@ -10960,9 +10968,9 @@ var SenderTrustManager = class {
       return stale;
     }
   }
-  async prepareStableIdentityRegistry(store, status, trustAddress, fromDID, fromStableID) {
+  async prepareStableIdentityRegistry(store, status, trustAddress, fromDID, fromStableID, addressUnread) {
     if (!this.requiresStableIdentityCheck(status, fromDID, fromStableID)) return void 0;
-    return this.askIdentity(store, fromStableID, fromDID, (home) => this.registry.verifyStableIdentity(trustAddress, fromStableID, fromDID, home, () => this.pinAnchorHead(store, fromStableID)));
+    return this.askIdentity(store, fromStableID, fromDID, async (home) => addressUnread ? home ? this.registry.verifyAtHome(fromStableID, fromDID, home) : { outcome: "OK_DEGRADED" } : this.registry.verifyStableIdentity(trustAddress, fromStableID, fromDID, home, () => this.pinAnchorHead(store, fromStableID)));
   }
   /** The anchor an earlier client kept on the pin, offered as the seed it is carried from. */
   pinAnchorHead(store, stableID) {

@@ -13,7 +13,7 @@ import {
   type RotationAnnouncement,
 } from "../src/index.js";
 import { olderServerWithoutMemberLookup } from "./support/older_server.js";
-import { answeringRegistry, registryOf } from "./support/registry_answer.js";
+import { answeringRegistry, registryOf, silentHome } from "./support/registry_answer.js";
 
 // Delegate to the real verifier while observing whether malformed input reaches it.
 const verifyCalls = vi.hoisted(() => vi.fn());
@@ -610,6 +610,7 @@ describe("SenderTrustManager", () => {
     const registry = {
       verifyStableIdentity: async (address: string, id: string, did: string) =>
         away ? { outcome: "OK_DEGRADED" as const } : registryOf({ "did:aw:alice": sender.did })(address, id, did),
+      verifyAtHome: silentHome,
       resolveIdentity: async (address: string) => {
         if (away) throw new Error("registry unavailable");
         return { did: sender.did, stableID: "did:aw:alice", address, custody: "self", identityScope: "global" };
@@ -632,6 +633,7 @@ describe("SenderTrustManager", () => {
     store.advanceReceivedIdentityCheckpoint(answeringRegistry, "did:aw:alice", { seq: 1, entryHash: "a".repeat(64), currentDidKey: sender.did, stateHash: "", fetchedAt: 1 });
     const trust = new SenderTrustManager({ get: vi.fn() } as never, {
       verifyStableIdentity: async () => ({ outcome: "OK_DEGRADED" }),
+      verifyAtHome: silentHome,
       resolveIdentity: async () => { throw new Error("registry unavailable"); },
     } as never, "backend:acme.com", "");
     const read = async (did: string, stableID: string) => (await trust.normalizeTrust(store, "verified", "acme.com/alice", did, stableID, undefined)).status;
@@ -988,6 +990,30 @@ describe("SenderTrustManager", () => {
     );
     expect(result.status).toBe("verified");
     expect(store.addresses.get("acme.com/alice")).toBe("did:aw:test");
+  });
+
+  test("an address that its domain gives to another ID moves with the controller's announcement, and that ID has a home of its own", async () => {
+    const first = await didFromSeed(61), second = await didFromSeed(62), controller = await didFromSeed(63);
+    const address = "acme.com/alice", ID1 = "did:aw:first", ID2 = "did:aw:second", home1 = "https://first.example";
+    const timestamp = new Date().toISOString().replace(/\.\d{3}Z$/, "Z");
+    const announce = async (old: string): Promise<ReplacementAnnouncement> => ({
+      address, old_did: old, new_did: second.did, controller_did: controller.did, timestamp,
+      controller_signature: b64(await ed.signAsync(new TextEncoder().encode(canonicalReplacementJSON(address, controller.did, old, second.did, timestamp)), controller.seed)),
+    });
+    // A real announcement names the ID that is replaced, and never its key.
+    for (const [announcement, status, holder] of [[await announce(ID1), "verified", ID2], [await announce(first.did), "identity_mismatch", ID1], [undefined, "identity_mismatch", ID1]] as const) {
+      const store = new PinStore();
+      store.recordConfirmedIdentity(ID1, address, ID1, first.did);
+      store.advanceReceivedIdentityCheckpoint(home1, ID1, { seq: 1, entryHash: "c".repeat(64), currentDidKey: first.did, stateHash: "", fetchedAt: 1 });
+      const trust = new SenderTrustManager({ get: vi.fn() } as never, {
+        verifyStableIdentity: registryOf({ [ID2]: second.did }),
+        resolveIdentity: async () => ({ did: "", stableID: ID2, address, controllerDid: controller.did, custody: "self", identityScope: "global" }),
+      } as never, "backend:acme.com", "");
+      expect((await trust.normalizeTrust(store, "verified", address, second.did, ID2, undefined, undefined, undefined, announcement)).status).toBe(status);
+      expect(store.addresses.get(address)).toBe(holder);
+      expect(store.identityCheckpointRegistries(ID1)).toEqual([home1]);
+      expect(store.identityCheckpointRegistries(ID2)).toEqual(status === "verified" ? [answeringRegistry] : []);
+    }
   });
 
   test("authorized replacement cleanup cannot resurrect removed unknown pin fields", async () => {

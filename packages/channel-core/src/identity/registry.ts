@@ -118,6 +118,8 @@ export interface StableIdentityVerification {
    * it, an outcome that is not verified means that it could not be read.
    */
   countsForNone?: boolean;
+  /** The registry of the claimed address could not say whose it is; the ID's home was asked for the key all the same. */
+  addressUnread?: boolean;
 }
 
 /** The one registry that a reader takes an ID's key from, and the state it accepted there (docs/trust-model.md). */
@@ -277,14 +279,15 @@ export class RegistryResolver {
     try {
       resolvedAddress = await this.resolveAddress(split.domain, split.name);
     } catch (error) {
-      return { outcome: "OK_DEGRADED", error: String(error) };
+      if (home && !answered(error)) return this.verifyAtHome(stableID, expectedCurrentDidKey, home);
+      return { outcome: "OK_DEGRADED", error: String(error), countsForNone: answered(error) };
     }
 
     if (resolvedAddress.response.did_aw !== stableID) {
       const readKey = `address:${split.domain}/${split.name}`;
       const claim = this.claimForcedRead(readKey);
       if (!claim.allowed && claim.lastFailed) {
-        return { outcome: "STALE_CACHE", error: "registry address could not be read again in this interval" };
+        return { outcome: "STALE_CACHE", error: "registry address could not be read again in this interval", countsForNone: true };
       }
       if (claim.allowed) {
         try {
@@ -292,7 +295,7 @@ export class RegistryResolver {
           this.recordForcedRead(readKey, false);
         } catch (error) {
           this.recordForcedRead(readKey, true);
-          return { outcome: "STALE_CACHE", error: String(error) };
+          return { outcome: "STALE_CACHE", error: String(error), countsForNone: true };
         }
       }
       if (resolvedAddress.response.did_aw !== stableID) {
@@ -307,6 +310,12 @@ export class RegistryResolver {
     const checkpoint = home?.head ?? checkpointFor?.(registryURL);
     if (checkpoint) this.seedVerifiedHead(registryURL, stableID, checkpoint);
     return { ...await this.verifyStableIdentityAtRegistry(registryURL, stableID, expectedCurrentDidKey), registryURL };
+  }
+
+  /** The key of stableID at its home, while the registry of the claimed address cannot say whose that is. */
+  async verifyAtHome(stableID: string, expectedCurrentDidKey: string, { registryURL, head }: IdentityHome): Promise<StableIdentityVerification> {
+    this.seedVerifiedHead(registryURL, stableID, head);
+    return { ...await this.verifyStableIdentityAtRegistry(registryURL, stableID, expectedCurrentDidKey), registryURL, addressUnread: true };
   }
 
   /**

@@ -753,7 +753,11 @@ messages are `verification_stale` until a person chooses.
 
 **The registry of an address's domain says which ID the address belongs to. The home
 says which key that ID has,** for a sender with a known address, a new one or none,
-with an ID chain or without. Where both are one registry, nothing is asked twice.
+with an ID chain or without. Where both are one registry, nothing is asked twice. The
+silence of one never answers for the other: while the address's registry cannot be
+read, the home is asked all the same. Its present key then makes a message `verified`
+only from the address that the pin holds; from any other, nobody has said that the
+address is this ID's, and the message is `verification_stale`.
 
 *With a home that answers.* Its answer goes on from the checkpoint, or it is refused.
 One that goes on is recorded, whatever becomes of the message; the pin changes only

@@ -38,7 +38,12 @@ async function receive(code: string, known: boolean, answer: () => Response) {
   vi.spyOn(client, "post").mockImplementation(async (path: string) => { acknowledged.push(path); return {} as never; });
   const asked: string[] = [];
   const registry = new RegistryResolver(
-    vi.fn(async (input: RequestInfo | URL) => { asked.push(String(input)); return answer(); }) as typeof fetch,
+    vi.fn(async (input: RequestInfo | URL) => { 
+      // The ID's home, for a sender confirmed before, is asked all the same; here it is silent too.
+      if (String(input).startsWith("https://acme.registry.example/")) return new Response("unavailable", { status: 503 });
+      asked.push(String(input));
+      return answer();
+    }) as typeof fetch,
     async () => { throw Object.assign(new Error(`queryTxt ${code}`), { code }); },
     undefined,
     { fallbackRegistryURL: "https://home.registry.example", identityAddress: self.address },

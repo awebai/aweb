@@ -16,3 +16,6 @@ export function registryOf(keys: Record<string, string>, registryURL = answering
       verifiedHead: { seq: 1, entryHash: "a".repeat(64), stateHash: "b".repeat(64), currentDidKey, fetchedAt: 1 } };
   };
 }
+
+/** verifyAtHome of a home that cannot be read. */
+export const silentHome = async (): Promise<StableIdentityVerification> => ({ outcome: "OK_DEGRADED", registryURL: answeringRegistry, addressUnread: true });

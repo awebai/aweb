@@ -164,9 +164,9 @@ test.each(ways)("a state that cannot be read decides nothing, and nothing is wri
   }
 });
 
-test("while whose the address is cannot be told, the key accepted at the home counts, and not an older entry's", async () => {
+test("while neither the address's registry nor the home can be read, the key accepted at the home counts, and not an older entry's", async () => {
   // The state is newer than the entry: mail without the address moved it.
-  const r = reader({ saved: { [A]: "K1,K2" }, leads_to: B, serves: { [A]: "K1,K2", [B]: null } });
+  const r = reader({ saved: { [A]: "K1,K2" }, leads_to: B, serves: { [A]: null, [B]: null } });
   r.enter("K1");
   expect(await r.receive("known address", "K1", { newClient: true })).toBe("verification_stale");
   r.enter("K2");
