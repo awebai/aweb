@@ -1786,13 +1786,15 @@ export function runBridge({ argv, env, cwd, io, spawnChild = spawn, now = Date.n
       // on the notice ends the matter (finishNotice), so a stop before then leaves it for the next start.
       // `again`: the message ID that the agent sends it under, or "" where the seat cannot choose one.
       const kept = (diagnostic, again, taken = "") => {
-        const mail = turn.target.messageId, stays = owe(turn, { why: "unsent", text: answer, id: again });
+        const mail = turn.target.messageId;
+        owe(turn, { why: "unsent", text: answer, id: again });
         const { record = "" } = turn.owed ?? {};
-        let keep = stays ? turn.owed.file : "";
-        if (ended) return stays && say(`the reply to ${mail} is kept in ${keep}: the next start tells Claude to send it (mail reply ${mail} --body-file ${keep}${again ? ` --message-id ${again}` : ""})`);
+        // The turn's end wrote the reply in the home (owe): it is there, also when the home takes no file now.
+        let keep = turn.owed?.text === answer ? turn.owed.file : "";
+        if (ended) return keep && say(`the reply to ${mail} is kept in ${keep}: the next start tells Claude to send it (mail reply ${mail} --body-file ${keep}${again ? ` --message-id ${again}` : ""})`);
         // Where the turn's record takes no file, the text stays with the bridge's texts for the client until
         // the bridge ends; where these take none either, Claude answers the mail anew.
-        if (!stays) try { keep = texts.write(body); } catch { /* the notice says that it could not be kept */ }
+        if (!keep) try { keep = texts.write(body); } catch { /* the notice says that it could not be kept */ }
         enqueue(noticeOf({ record, mail, conversation: conversationId(turn), messageId: again, file: keep, why: "unsent", problem: diagnostic || "the aweb client failed", taken }));
       };
       // The drafts' ID goes only where the mail is a plain one; an encrypted conversation has no

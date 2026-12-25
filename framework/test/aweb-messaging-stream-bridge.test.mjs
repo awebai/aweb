@@ -3634,6 +3634,18 @@ test("a write that fails never ends the bridge: a reply is given to Claude to se
   assert.equal(quiet.client.filter((c) => c.body === `${READ_LINE}\n`).length, 1, quiet.shown);
 });
 
+test("a reply that the home has already is given to Claude to send, also when the home then takes no file", async (t) => {
+  const dir = closedHome(t), cut = join(streamDir(dir), "cut");
+  openHome(dir);
+  t.after(() => { if (existsSync(cut)) chmodSync(cut, 0o700); });
+  const r = await bridge(t, { dir, env: { TMPDIR: ownTmp(t, true) }, awakenings: [mail(FROM_AGENT)], turns: [[START, text(0, "Yes, here.")], [START, { copies: true }, ...SENDS_IT()]], files: ["unknown-always"], ackRetryMs: [300],
+    during: async ({ shown }) => { await once(() => /its outcome cannot be told; it is tried again/.test(shown())); for (const folder of [cut, streamDir(dir)]) chmodSync(folder, 0o500); } });
+  openHome(dir); chmodSync(cut, 0o700);
+  assert.match(r.shown, /could not be kept in the home/);
+  assert.match(r.given[1], new RegExp(`notice="reply_not_sent">.*Its text is in ${join(streamDir(dir), "unsent")}/`, "s"));
+  assert.equal(readFileSync(join(dir, "copied"), "utf8"), "Yes, here.\n");
+});
+
 test("a mail that waited across a stop is read again when a file for its check could not be written", async (t) => {
   const busy = await stoppedWith(t, [mail({ ...FROM_PERSON }, "Are you there?")]);
   const r = await bridge(t, { dir: closedHome(t, { dir: busy.dir, folders: ["cut", "unsent"] }), env: { TMPDIR: ownTmp(t, true) }, prompt: "Go on.", turns: [RESUMED, [START, text(0, "Yes, here.")]], shows: [RESOLVED], ackRetryMs: [20],
