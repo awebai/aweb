@@ -389,6 +389,14 @@ class FederationAuthorityActivation:
                 )
                 if resolved is None:
                     raise FederationAuthorityError(lookup.busy.reason)
+                # The lookups that wait for this discovery wait for the same.
+                await self.work.publish_result(
+                    discovery,
+                    status=AuthorityResultState.VERIFIED,
+                    evidence=result.evidence,
+                    ttl_seconds=60,
+                )
+                result_published = True
                 return resolved
             authority_generation = evidence_lease.fence
             committed = await self.core.resolve_evidence_and_commit(
