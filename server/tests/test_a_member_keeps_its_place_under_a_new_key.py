@@ -5,6 +5,7 @@ the same name the row takes the new key and certificate and keeps its agent ID,
 chats and workspace. Real server, registry and `aw`.
 """
 
+import asyncio
 import base64
 from datetime import datetime, timezone
 import json
@@ -14,7 +15,7 @@ from nacl.signing import SigningKey
 import pytest
 
 from aweb.application_state import application_registry_client
-from aweb.e2ee_messages import generate_x25519_keypair
+from aweb.e2ee_messages import encrypt_e2ee_message, generate_x25519_keypair
 from awid.did import did_from_public_key
 from awid.e2ee_keys import build_encryption_key_assertion
 from awid.team_certificate import issue_team_certificate
@@ -233,14 +234,7 @@ def bobs(privacy_app):
 async def test_what_the_old_key_had_ends_with_it(privacy_app, bobs):
     env = privacy_app
     bob = await bobs(address="example.test/bob-r")
-    assertion = build_encryption_key_assertion(
-        signing_key=bob.old[0],
-        identity_did=bob.old[1],
-        identity_stable_id=bob.actor.stable_id,
-        encryption_public_key=generate_x25519_keypair()[1],
-        custody="self",
-        now=datetime.now(timezone.utc).replace(microsecond=0),
-    )
+    assertion = _assertion(*bob.old[:2], bob.actor.stable_id)
     published = await bob.request(
         bob.old, "PUT", "/v1/agents/me/encryption-key", assertion
     )
@@ -361,3 +355,139 @@ async def test_a_member_taken_in_again_has_its_place(privacy_app, bobs):
     await bob.replace_key()
     new_key = await bob.connect(bob.new)
     assert new_key.json()["agent_id"] == str(bob.actor.id)
+
+
+def _assertion(key, did, stable_id):
+    return build_encryption_key_assertion(
+        signing_key=key,
+        identity_did=did,
+        identity_stable_id=stable_id or None,
+        encryption_public_key=generate_x25519_keypair()[1],
+        custody="self",
+        now=datetime.now(timezone.utc).replace(microsecond=0),
+    )
+
+
+async def _write_to(bob, kind, *, sealed_to=None, conversation=None):
+    """Alice, a local teammate, writes to Bob, or goes on in a conversation;
+    sealed to one of his keys, or in plaintext."""
+    env = bob.env
+    alice = env.actors["alice"]
+    message_id, conversation_id = str(uuid4()), conversation or str(uuid4())
+    now = datetime.now(timezone.utc).replace(microsecond=0)
+    body = {"subject": "s", "body": "to bob"} if kind == "mail" else {}
+    if kind == "chat":
+        body["body" if conversation else "message"] = "to bob"
+    if sealed_to is not None:
+        key, did, _ = sealed_to
+        body = {
+            **({"body": ""} if kind == "mail" or conversation else {"message": ""}),
+            "message_id": message_id,
+            "content_mode": "encrypted_v2",
+            "message_version": 2,
+            "encrypted_envelope": encrypt_e2ee_message(
+                kind=kind,
+                sender=dict(
+                    did=alice.did,
+                    team_id=TEAM,
+                    signing_key=alice.sk,
+                    encryption_key=_assertion(alice.sk, alice.did, ""),
+                ),
+                recipients=[
+                    dict(
+                        did=did,
+                        stable_id=bob.actor.stable_id,
+                        address=bob.actor.address,
+                        encryption_key=_assertion(key, did, bob.actor.stable_id),
+                    )
+                ],
+                subject="s" if kind == "mail" else "",
+                body="to bob",
+                message_id=message_id,
+                conversation_id=conversation_id,
+                created_at=now,
+            ),
+        }
+        if kind == "chat":
+            body["timestamp"] = now.isoformat()
+    path = "/v1/messages"
+    if kind == "mail":
+        body["conversation_id"] = conversation_id
+        if conversation is None:
+            body["to_alias"] = "bob-r"
+    elif conversation:
+        path = f"/v1/chat/sessions/{conversation}/messages"
+    else:
+        path = "/v1/chat/sessions"
+        body.update(to_aliases=["bob-r"], session_id=conversation_id)
+    response = await env.client.post(
+        path,
+        content=json.dumps(body).encode(),
+        auth=team_auth(alice.sk, alice.did, TEAM, alice.certificate),
+        headers={"Content-Type": "application/json"},
+    )
+    return response, conversation_id
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("kind", ["mail", "chat"])
+async def test_the_others_write_to_the_member_under_its_new_key(
+    privacy_app, bobs, kind
+):
+    """Somebody who had written to Bob before goes on, in plaintext and sealed."""
+    bob = await bobs(address="example.test/bob-r")
+    opened, plain = await _write_to(bob, kind)
+    assert opened.status_code == 200, opened.text
+    # Two agents have one chat, and any number of mail threads.
+    opened, sealed = await _write_to(
+        bob, kind, sealed_to=bob.old, conversation=plain if kind == "chat" else None
+    )
+    assert opened.status_code == 200, opened.text
+
+    await bob.replace_key()
+    assert (await bob.connect(bob.new)).status_code == 200
+
+    threads = (None, plain, sealed) if kind == "mail" else (plain,)
+    for conversation in threads:
+        taken, _ = await _write_to(
+            bob, kind, sealed_to=bob.new, conversation=conversation
+        )
+        assert taken.status_code == 200, taken.text
+        refused, _ = await _write_to(
+            bob, kind, sealed_to=bob.old, conversation=conversation
+        )
+        assert refused.status_code == 422, refused.text
+        assert "recipient did mismatch" in refused.text
+    for conversation in threads[:2]:
+        taken, _ = await _write_to(bob, kind, conversation=conversation)
+        assert taken.status_code == 200, taken.text
+
+    # Bob reads all of the old conversation, from before and after.
+    path = (
+        f"/v1/messages/conversations/{plain}"
+        if kind == "mail"
+        else f"/v1/chat/sessions/{plain}/messages"
+    )
+    read = await bob.request(bob.new, "GET", path)
+    assert read.status_code == 200, read.text
+    assert len(read.json()["messages"]) == (3 if kind == "mail" else 4)
+
+
+@pytest.mark.asyncio
+async def test_the_old_and_the_new_key_connect_at_once(privacy_app, bobs):
+    env = privacy_app
+    bob = await bobs(address="example.test/bob-r")
+    await bob.replace_key()
+    answers = await asyncio.gather(
+        *(bob.connect(key) for key in (bob.old, bob.new) * 3)
+    )
+    assert {a.status_code for a in answers[1::2]} == {200}, [a.text for a in answers]
+    assert all(a.status_code in (401, 403) for a in answers[::2])
+    rows = await env.db.fetch_all(
+        "SELECT agent_id, did_key FROM {{tables.agents}} "
+        "WHERE did_aw=$1 AND deleted_at IS NULL",
+        bob.actor.stable_id,
+    )
+    assert [tuple(row.values()) for row in map(dict, rows)] == [
+        (bob.actor.id, bob.new[1])
+    ]
