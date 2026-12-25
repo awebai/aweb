@@ -2247,3 +2247,17 @@ class Machine(unittest.TestCase):
             ):
                 journey.fs = Path(tempfile.mkdtemp())
                 journey.run()
+
+    def test_a_terminal_answer_is_read_without_the_next_step_after_it(self):
+        """With the reviewed adapter itself, at its pinned bytes."""
+        journey = fj.Journey.__new__(fj.Journey)
+        journey.e5 = journey.adapter()
+        answer = 'Paste: \r\n{\r\n  "team": {\r\n    "name": "main"\r\n  }\r\n}\r\n'
+        for after in ("", "To start your agents:\r\n  cd acme\r\n"):
+            shown = {"stdout": answer + after, "exit": 0}
+            self.assertEqual(
+                journey.terminal_answer("join", shown), {"team": {"name": "main"}}
+            )
+        for after in ('{\r\n  "team": 1\r\n}\r\n', "{"):
+            with self.assertRaises(fj.Unexpected):
+                journey.terminal_answer("join", {"stdout": answer + after, "exit": 0})

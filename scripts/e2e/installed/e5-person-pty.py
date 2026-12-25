@@ -127,16 +127,11 @@ def terminal(argv, prompts=(), timeout=120):
 
 
 def json_answer(result):
-    """One JSON object among native public lines: a terminal shows the command's
-    standard error too, before its answer and after it."""
+    """One JSON object after optional native public progress lines."""
     text = result["stdout"]
     starts = [m.start() for m in re.finditer(r"(?m)^\{", text)]
     require(len(starts) == 1, "native answer did not contain exactly one JSON object")
-    answer, end = json.JSONDecoder().raw_decode(text, starts[0])
-    require(
-        text[end:].lstrip("\r")[:1] in ("", "\n"),
-        "text follows the JSON answer on its line",
-    )
+    answer = json.loads(text[starts[0] :])
     require(isinstance(answer, dict), "native JSON answer is not an object")
     return answer
 

@@ -882,6 +882,15 @@ def check_answers_to(answer: dict, exit_code: int, person: str) -> None:
         )
 
 
+def answer_alone(shown: str) -> str:
+    """What a terminal SHOWN up to the end of the JSON answer: it shows a command's standard error too, which may
+    say what to do next after the answer (aweb join_start.go). Another JSON answer is left in, to be refused."""
+    end = re.search(r"(?m)^\}\r?$", shown)
+    if end is None or re.search(r"(?m)^\{", shown[end.end() :]):
+        return shown
+    return shown[: end.end()]
+
+
 def check_machine_added(answer: dict, person: str) -> None:
     """`aweb machine add`: this machine, which nobody had added, is now PERSON's (aweb machine_add.go)."""
     if (
@@ -1952,7 +1961,9 @@ class Journey:
 
     def terminal_answer(self, name: str, result: dict) -> dict:
         try:
-            return self.e5.json_answer(result)
+            return self.e5.json_answer(
+                result | {"stdout": answer_alone(result["stdout"])}
+            )
         except (RuntimeError, ValueError) as error:
             raise Unexpected(f"{name}: exit {result['exit']}, {error}") from error
 
