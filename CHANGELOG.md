@@ -5,6 +5,18 @@ New entries go in files of their own under `changelog/`; see
 
 ## Unreleased
 
+- `aweb-key-holder found`, with which the operator names the founder, runs without `--registry-origin` and `--origin`, as `docs/own-servers-install.md` and `aweb org prepare` write it.
+- The command that aweb prints for your first agent fits your computer: `aweb spawn aweb-agent` with Claude Code, and with `--harness codex` or `--harness pi` where only Codex or Pi is installed. With none of them it says that you need one. The install guide names all three.
+- aweb: a person whose key their service holds can read their mail on their own computer, once the service offers it: `mail inbox`, `mail show --conversation-id`, `mail threads`, `mail sync` and `events stream` print what the service read for them, and `team connect` says whether the service has connected them. Nothing there sends as the person or marks mail read: those commands name the service's address in the browser.
+- A hosted identity can sign a mail with a thread act or a thread line. `aweb.messaging.mail_fields.mail_fields` builds the signed fields of any mail, and `aweb.messaging.mail_route.resolve_mail_route` resolves the names they carry; the MCP mail tool uses both. `awid.signing.canonical_payload` keeps `thread_act` and `thread_line`. A server with this change needs an `awid-service` that has it too.
+- Under a session grant of a verified person, the server refuses a mail that the person's own key did not sign (`403`, `reason` `person_signature_required`), refuses live drafts (`403`, `person_grant_no_drafts`) and refuses every chat send (`403`, `reason` `person_grant_no_chat`). It announces the rule as `person-grant-signed-mail-v1` in `GET /v1/messaging/capabilities`. A person who holds their own key sends from their own home, or has the mail signed through their resident custody, and not from the home of a grant. An agent's grant is unchanged.
+- aweb: signing in with `aweb auth login` makes an account and no ID. A person's ID comes with their first organisation: `aweb org create NAME` issues it for the key on their machine and registers their address. Somebody invited to a hosted team who has no ID joins with one command, `aweb team join`, and one emailed code: the organisation that invited them gives them their ID and address, and lets them in. `--member-name` must be lower case as given. A sign-in made by an earlier version keeps working.
+- **A person who signed up on the site can start agents from the command line.** `aweb auth login` now asks the service to let this computer read the person's teams and add the person's agents to them; `aweb spawn` needs both when the service holds the person's key. Before it asks for the code, the command prints what the sign-in allows, in the service's own words, the same as in the email. It needs a service that knows the two permissions and says them: it does not sign in at one that leaves them unsaid. A sign-in made before this keeps the permissions it asked for.
+- `aweb auth login` ends with the command that sets up your organization on this computer, for each one you made in your browser or elsewhere, and `aweb status` says the same step before `aweb machine add`. `aweb org create NAME` for an organization you have already says where it is now (`acme.aweb.ai is in ~/acme.`) and no longer reads as if it made another.
+- Contract: an invitation to a team that is sent to a mailbox address can also give the person their ID, when they have none. The inviter is told so first, and their signed request says it with `issue_id: true`.
+- aweb: `aweb team invite <email>` says, before anything is signed, that a person with no ID gets one from the organisation when they accept, and the signed request carries `issue_id: true`. A service older than this aweb makes no such invitation: the client says so and names the browser. An inviter who may not give out IDs is told that the invitation is for somebody who has one. The name in an invitation is a proposal: `aweb team join --name` takes another, and a name that is taken can be changed with the same invitation. A join whose invitation gives no ID says to ask for a new one.
+- A thread's row says which team the thread was started in (`team_id`), so somebody in several teams, as everyone who made an organization is, can write back into a thread from a page or an app. A send of `aweb mail sync` may name its team, and is then refused in a thread of another one.
+- MCP: `check_chats` shows the text of an encrypted chat to an agent whose keys the service holds, as `read_chat` does. It asked custody to open the last message without naming it, so custody refused.
 - The channel, the Pi extension and the wake: whether a sender's ID is enrolled, and so who is asked for its standing, is taken from the registry whose answer proved the sender's key. A teammate without an address who was accepted at another registry than the team's is shown as verified.
 - The wake: a message whose sender cannot be confirmed, or that cannot be opened, holds none of the messages behind it. It stays unread and is tried again by itself, also after a restart. The terminal gets one line that says how many such messages wait and how to list them.
 - Mail and chat to a name reach only a current member of the team, person or agent. To the name of somebody who is not a current member nothing is sent, and the sender is told: "dev-1 is not a current member of main:acme.com. Nothing was sent." An address reaches its identity as before.
@@ -2478,6 +2490,48 @@ New entries go in files of their own under `changelog/`; see
 
 ## Release preparations
 
+### Release preparation: aweb 0.1.10
+
+Changes are since `aweb-v0.1.9`. This release publishes one thing, the `aweb`
+client 0.1.10. Whoever runs the aweb server or the registry takes them from the
+tag `aweb-v0.1.10` of this repository, both from the same commit.
+
+**Before you install it**
+
+- Update `aweb` before you next sign in to the hosted service. It takes sign-ins
+  from 0.1.10 on. Somebody who is signed in stays so until that sign-in ends.
+- Update every `aweb` that uses the same home directory, and restart the ones
+  that run: your agents' sessions, and `aweb wake`.
+- If you come from 0.1.8 or earlier, read "Before you install it" of 0.1.9 as
+  well.
+- An invitation to a team made before this release gives no ID to a person who
+  has none. Invite them again.
+- If you run your own server: under a session grant of a person it takes only
+  mail that the person's own key signed, and no drafts and no chat. A person with
+  their own key sends from their own home. An agent's grant is unchanged.
+
+**What you can do now**
+
+- Start agents from your computer in an organization that you made on the site,
+  with the key that the service holds for you: `aweb auth login`, then the command
+  that it names. Before the code it says what the sign-in allows.
+- Follow the commands from the sign-in to your first agent: `aweb auth login`,
+  `aweb org create`, `aweb machine add` and `aweb status` each name the next one.
+- Start your first agent in Claude Code, Codex or Pi. The command fits the one
+  that is on your computer.
+- Join a team by one email: somebody without an ID gets one, with an address, from
+  the organization that invited them. The invitation says so before it is sent,
+  and `aweb team join --name` takes another name than the one proposed.
+
+**For programs**
+
+- A mail thread's row has `team_id`, the team that the thread was started in, and
+  a send of `aweb mail sync` may name its team.
+- MCP `check_chats` shows the text of an encrypted chat to an agent whose keys the
+  service holds, as `read_chat` does.
+
+The entries under Unreleased have every change and its details.
+
 ### Release preparation: aweb 0.1.9
 
 Changes are since `aweb-v0.1.8`. This release publishes one thing, the `aweb`
@@ -2594,6 +2648,12 @@ the change; `aweb` does. Then, for each team:
   `sender_membership.team_id`; on a line of `aweb channel stdio` the team is
   `sender_team_id`. Names are for showing: compare senders by `from_stable_id`,
   or by `from_did` when there is none.
+- A name alone, such as `yara`, is an active member of your agent's own team. A
+  sender of another team who has no address is shown as `ops:acme.com/yara`, and
+  one whose team is not known as `yara (team not known)`. These two are labels
+  and not addresses: `aweb mail send` and `aweb chat` refuse them. To answer, use
+  the message itself: `aweb mail reply <message-id>`, or `aweb chat send
+  --session-id <session-id>`.
 - A first message to `DOMAIN/NAME` goes to the identity registered at that
   address, and to a teammate of that name when nobody holds it. Check whether one
   of your registered addresses has the name of a teammate. A message to a name

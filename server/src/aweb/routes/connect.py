@@ -478,7 +478,11 @@ async def _ensure_agent(
         if answers_to is None
         else (answers_to.did_aw, answers_to.certificate_id)
     )
-    machine_id = None if answers_to is None else answers_to.machine_id
+    machine_values = (
+        (None, None)
+        if answers_to is None
+        else (answers_to.machine_id, answers_to.machine_domain)
+    )
 
     async def _update_existing_agent(existing_agent) -> str:
         _require_planned_id(existing_agent["agent_id"], planned_agent_id)
@@ -520,6 +524,9 @@ async def _ensure_agent(
                 answers_to_machine_id = CASE
                     WHEN $21::text IS NULL THEN answers_to_machine_id ELSE $24
                 END,
+                answers_to_machine_domain = CASE
+                    WHEN $21::text IS NULL THEN answers_to_machine_domain ELSE $25
+                END,
                 did_key = $23
             WHERE agent_id = $6
             """,
@@ -536,7 +543,7 @@ async def _ensure_agent(
             *standing_values,
             *person_values,
             did_key,
-            machine_id,
+            *machine_values,
         )
         if first_as_person:
             await _close_unchosen_open_mode(db, did_aw)
@@ -603,10 +610,10 @@ async def _ensure_agent(
                      standing_id_chain, standing_id_chain_result,
                      standing_id_certificate_sha256, standing_id_did_key,
                      standing_id_handle, answers_to_did_aw, answers_to_certificate_id,
-                     answers_to_machine_id)
+                     answers_to_machine_id, answers_to_machine_domain)
                 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $12, $10, $11, $13, $14,
                         $15, $16, $17, $18, $19, $20, $21::jsonb, $22::jsonb,
-                        $23, $24, $25, $26, $27, $28)
+                        $23, $24, $25, $26, $27, $28, $29)
                 ON CONFLICT (team_id, did_key) WHERE deleted_at IS NULL DO NOTHING
                 """,
                 agent_id,
@@ -626,7 +633,7 @@ async def _ensure_agent(
                 extract_name_prefix(alias),
                 *standing_values,
                 *person_values,
-                machine_id,
+                *machine_values,
             )
     except (QueryError, asyncpg.exceptions.UniqueViolationError) as exc:
         if isinstance(exc, QueryError) and not isinstance(
@@ -1320,12 +1327,12 @@ async def _answering_person(
             person.certificate_id,
         )
         raise person_removed()
-    return replace(
-        person,
-        machine_id=nearest_machine(
-            request.state.id_chain, did_key=cert_info["did_key"], human_did_aw=human
-        ),
+    machine = nearest_machine(
+        request.state.id_chain, did_key=cert_info["did_key"], human_did_aw=human
     )
+    if machine is None:
+        return person
+    return replace(person, machine_id=machine[0], machine_domain=machine[1])
 
 
 @router.post("/connect", response_model=ConnectResponse)
