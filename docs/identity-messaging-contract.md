@@ -701,6 +701,10 @@ is settled by the projection with no roster read (aweb-aegq.3.1):
 | Projection missing | The authenticated live roster can only contradict: no such member, or one with another key, is `identity_mismatch`; the same key is `verification_stale` |
 | Failed signature or recipient mismatch | Preserve failure; never promote |
 
+The signed name may also be the sender's own `did:key`, which an agent without an
+address signs when it writes to an ID, or be absent: neither contradicts the row.
+Another key there is an `identity_mismatch`.
+
 A sender with no signed stable ID is their key, so nothing is pinned for them:
 another key is another sender, and the member row, read with every message, names
 the member's current key. Their mail reads, writes and frees no trust entry, also
@@ -756,7 +760,7 @@ through one function (`aweb.messaging.sender_reading`):
   | --- | --- |
   | The reader's own key | `verified` |
   | Not the sender, or not the address, the message was accepted from | `identity_mismatch` |
-  | No permanent ID | As the [same-team table](#received-cross-team-local-senders) for a local sender |
+  | No permanent ID | As the [same-team table](#received-cross-team-local-senders) for a local sender, but no roster is asked |
   | A permanent ID and no address | `verified` when the membership is active and is this ID's, and the registry gives the ID this key; `verification_stale` when the membership is unknown; otherwise `identity_mismatch` |
   | A permanent ID and an address | `verified` when the registry gives the address to this ID with this key, whatever its membership: an agent keeps its address when it leaves a team |
 
@@ -764,18 +768,29 @@ through one function (`aweb.messaging.sender_reading`):
   One that names another address holder, another key for a chat message, or no
   such address gives `identity_mismatch`.
 
-  In one case the word is not the client's. Mail signed by a key that its owner
-  has since replaced is `verification_stale` here, with its text shown and a
-  `sender_notice` that says so; asking again does not change it. A client proves
-  such mail from the ID's whole log
-  ([Mail signed by a retired key](trust-model.md#mail-signed-by-a-retired-key)),
-  which this reader does not read yet.
+  In two cases the word is not the clients', since this reader asks neither the
+  ID's log nor a roster. Both are `verification_stale` here, with the text shown,
+  and asking again does not change them:
+
+  - Mail signed by a key that is not the one the registry gives the ID now; the
+    `sender_notice` says so. A client looks in the ID's whole log whether the key
+    was the ID's when the mail was sent
+    ([Mail signed by a retired key](trust-model.md#mail-signed-by-a-retired-key)).
+  - A sender with no permanent ID and no member row. A client asks the reader's
+    own team, and says `identity_mismatch` when it has no such member, or one with
+    another key.
+
+  In all else a sender with no permanent ID reads as the clients read them; the
+  three answer the same shared cases
+  ([`sender-label-v1`](../test-vectors/trust/sender-label-v1.json)).
 - `sender_membership`, the projection above.
 - `from_address`, empty for a sender without a `did:aw`, who is
   [shown by name and team](#how-a-sender-without-a-didaw-is-shown).
 - `sender_notice`, just before the text: what those two mean, in a sentence, for
   a reader that is a model. For an inactive membership it is "The sender is no
   longer in the team `<team ID>`." It is empty when there is nothing to say.
+  `check_mail` marks what it lists as read, so beside a mail that it withholds it
+  says how to list it again.
 - `content_withheld`, true for `failed` and `identity_mismatch`, as
   [channel-core withholds](receiving-events.md#autonomous-message-presentation).
   The text, its subject and attachments, and the signed bytes, which hold the

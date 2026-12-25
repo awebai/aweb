@@ -246,7 +246,8 @@ Vector fields:
 What a reader says of a sender who claims no permanent ID: the status, and
 who the sender is shown to be. The message's signature and recipient are
 already verified, and the row names the key that signed. Go and channel-core
-answer every case alike.
+answer every case alike. The server's MCP readers answer them too, for the
+status, without the roster: a case with `roster` is `verification_stale` there.
 
 Top-level fields:
 
