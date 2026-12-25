@@ -148,6 +148,8 @@ from aweb.request_evidence import request_evidence, sealed_commit
 from aweb.messaging.sender_address import sender_signature_address
 from aweb.messaging.signatures import (
     MessageSignatureShapeError,
+    names_own_sender,
+    require_envelope_sender_address,
     validate_ed25519_message_signature,
     require_verified_message_signature,
 )
@@ -289,18 +291,9 @@ def _validate_signed_mail_payload(
             status_code=HTTPStatus.UNPROCESSABLE_ENTITY,
             detail="signed_payload type must be mail",
         )
-    allowed_from_values = {
-        value
-        for value in (
-            str(from_alias or "").strip(),
-            str(from_address or "").strip(),
-            str(from_did or "").strip(),
-            str(from_stable_id or "").strip(),
-        )
-        if value
-    }
-    signed_from = str(payload.get("from") or "").strip()
-    if signed_from and signed_from not in allowed_from_values:
+    if not names_own_sender(
+        payload.get("from"), from_alias, from_address, from_did, from_stable_id
+    ):
         raise DeliveryRefusal(
             status_code=HTTPStatus.UNPROCESSABLE_ENTITY,
             detail="signed_payload from must match the authenticated sender",
@@ -350,11 +343,7 @@ def _validate_signed_mail_payload(
             status_code=HTTPStatus.UNPROCESSABLE_ENTITY,
             detail="signed_payload from_did must match the authenticated sender",
         )
-    signed_from_stable_id = str(payload.get("from_stable_id") or "").strip()
-    if (
-        signed_from_stable_id
-        and signed_from_stable_id != str(from_stable_id or "").strip()
-    ):
+    if not names_own_sender(payload.get("from_stable_id"), from_stable_id):
         raise DeliveryRefusal(
             status_code=HTTPStatus.UNPROCESSABLE_ENTITY,
             detail="signed_payload from_stable_id must match the authenticated sender",
@@ -468,6 +457,10 @@ def _validate_encrypted_payload(
         )
     except E2EEEnvelopeError as exc:
         raise encrypted_message_refusal(detail=str(exc)) from exc
+    require_envelope_sender_address(
+        payload.encrypted_envelope or {},
+        address=sender_signature_address(auth, _sender_address(auth)),
+    )
     return encrypted_message_storage_metadata(payload.encrypted_envelope or {})
 
 

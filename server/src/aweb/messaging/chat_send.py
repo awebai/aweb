@@ -131,6 +131,8 @@ from aweb.messaging.sender_address import sender_address as _sender_address
 from aweb.messaging.sender_address import sender_signature_address
 from aweb.messaging.signatures import (
     MessageSignatureShapeError,
+    names_own_sender,
+    require_envelope_sender_address,
     validate_ed25519_message_signature,
     require_verified_message_signature,
 )
@@ -280,6 +282,9 @@ def validate_encrypted_chat_payload(
             status_code=HTTPStatus.UNPROCESSABLE_ENTITY,
             detail="encrypted envelope signature is required",
         )
+    require_envelope_sender_address(
+        envelope, address=sender_signature_address(auth, _sender_address(auth))
+    )
     return encrypted_message_storage_metadata(envelope)
 
 
@@ -547,18 +552,9 @@ def _validate_signed_chat_payload(
         raise signed_chat_payload_refusal(detail="signed_payload must be a JSON object")
     if payload.get("type") != "chat":
         raise signed_chat_payload_refusal(detail="signed_payload type must be chat")
-    allowed_from_values = {
-        value
-        for value in (
-            str(from_alias or "").strip(),
-            str(from_address or "").strip(),
-            str(from_did or "").strip(),
-            str(from_stable_id or "").strip(),
-        )
-        if value
-    }
-    signed_from = str(payload.get("from") or "").strip()
-    if signed_from and signed_from not in allowed_from_values:
+    if not names_own_sender(
+        payload.get("from"), from_alias, from_address, from_did, from_stable_id
+    ):
         raise signed_chat_payload_refusal(
             detail="signed_payload from must match the authenticated sender"
         )
@@ -600,11 +596,7 @@ def _validate_signed_chat_payload(
         raise signed_chat_payload_refusal(
             detail="signed_payload from_did must match the authenticated sender"
         )
-    signed_from_stable_id = str(payload.get("from_stable_id") or "").strip()
-    if (
-        signed_from_stable_id
-        and signed_from_stable_id != str(from_stable_id or "").strip()
-    ):
+    if not names_own_sender(payload.get("from_stable_id"), from_stable_id):
         raise signed_chat_payload_refusal(
             detail="signed_payload from_stable_id must match the authenticated sender"
         )

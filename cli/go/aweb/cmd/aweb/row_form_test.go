@@ -259,19 +259,24 @@ func TestAnEnvelopeSuppliesNoSenderFieldTheRowLeavesOut(t *testing.T) {
 	t.Setenv("HOME", canonicalDir(t))
 	bin := buildAweb(t, ctx)
 	var alias atomic.Pointer[string]
+	var signed sync.Map // the envelope a session's row then carries
 	w := newRewrittenWorld(t, ctx, "", func(answer any) bool {
 		page, _ := answer.(map[string]any)
 		listed, _ := page["pending"].([]any)
 		named := alias.Load()
-		if named == nil || *named == "" {
+		if named == nil {
 			return false
 		}
-		for _, row := range listed {
-			row.(map[string]any)["last_from"] = *named
+		for _, value := range listed {
+			row := value.(map[string]any)
+			row["last_encrypted_envelope"], _ = signed.Load(row["session_id"])
+			if *named != "" {
+				row["last_from"] = *named
+			}
 		}
 		return len(listed) > 0
 	})
-	home, _, _ := keyedMember(t, ctx, w, "bob")
+	home, bobKey, _ := keyedMember(t, ctx, w, "bob")
 	_, carolKey, _ := registeredMember(t, ctx, w, "carol", "agent")
 	carolStable, carolAddress := awid.ComputeStableID(carolKey.Public().(ed25519.PublicKey)), w.domain+"/carol"
 
@@ -288,21 +293,24 @@ func TestAnEnvelopeSuppliesNoSenderFieldTheRowLeavesOut(t *testing.T) {
 	}
 	publishAtRegistry(t, ctx, w, samHome, samKey)
 	sam.SetStableID(samStable)
-	sam.SetE2EESenderAddress(carolAddress)
-	lenaHome, lenaKey, lena := member(t, ctx, w, "lena")
-	lena.SetStableID(carolStable)
-	lena.SetE2EESenderAddress(w.domain + "/lena")
-	if _, err := standinghome.AddEncryptionKey(ctx, lenaHome.Root, lenaKey, standinghome.Bound{DIDKey: didOf(lenaKey), DIDAW: carolStable}, time.Now); err != nil {
+	active, err := standinghome.LoadActiveEncryptionKey(samHome.Root)
+	if err != nil {
 		t.Fatal(err)
 	}
-	for home, client := range map[string]*awid.Client{samHome.Root: sam, lenaHome.Root: lena} {
-		active, err := standinghome.LoadActiveEncryptionKey(home)
-		if err != nil {
-			t.Fatal(err)
-		}
-		client.SetE2EEKey(active.Assertion, active.Private)
-	}
+	sam.SetE2EEKey(active.Assertion, active.Private)
+	_, lenaKey, lena := keyedMember(t, ctx, w, "lena")
 
+	// The service takes no envelope that names another address or ID than its
+	// sender's, so each chat's row is given one: Sam's names an address, and
+	// Lena's an ID beside her own address.
+	bobs, err := standinghome.LoadActiveEncryptionKey(home.Root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	named := map[string]awid.E2EESenderKey{
+		"sam":  {Address: carolAddress, DID: didOf(samKey), StableID: samStable, SigningKey: samKey},
+		"lena": {Address: w.domain + "/lena", DID: didOf(lenaKey), StableID: carolStable, SigningKey: lenaKey},
+	}
 	senders := map[string]string{} // the sender's alias, by session ID
 	for alias, sender := range map[string]*awid.Client{"sam": sam, "lena": lena} {
 		session, err := sender.ChatCreateSession(ctx, &awid.ChatCreateSessionRequest{ToAliases: []string{"bob"}, Message: "from " + alias, EncryptE2EE: true})
@@ -310,6 +318,24 @@ func TestAnEnvelopeSuppliesNoSenderFieldTheRowLeavesOut(t *testing.T) {
 			t.Fatalf("%s's chat: %v", alias, err)
 		}
 		senders[session.SessionID] = alias
+		_, public, err := awid.GenerateX25519Keypair()
+		if err != nil {
+			t.Fatal(err)
+		}
+		from := named[alias]
+		from.TeamID = w.teamID
+		if from.EncryptionKey, err = awid.BuildEncryptionKeyAssertion(from.SigningKey, from.DID, from.StableID, public, "", time.Now()); err != nil {
+			t.Fatal(err)
+		}
+		envelope, err := awid.EncryptE2EEChat(awid.E2EEEncryptMessageParams{
+			Sender:     from,
+			Recipients: []awid.E2EERecipientKey{{DID: didOf(bobKey), TeamID: w.teamID, EncryptionKey: bobs.Assertion}},
+			Body:       "from " + alias, MessageID: session.MessageID, ConversationID: session.SessionID, CreatedAt: time.Now(),
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		signed.Store(session.SessionID, envelope)
 	}
 	for name, c := range map[string]struct {
 		alias string // what the rows say in last_from
