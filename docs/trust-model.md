@@ -270,7 +270,11 @@ Every such signature is bound the same way:
 - **The person's own act.** It follows one act by that person in a live
   signed-in session of their own account. Reads are served only within that
   session and stop when it ends. No other account, administrator, support tool
-  or job can cause a signature or a read.
+  or job can cause a signature or a read. For mail and threads the act is made
+  in the person's browser: a command-line session is a key that every program
+  on that computer can use, so a request it signs does not show that the
+  person acted, and custody signs no mail for it
+  ([what a program there can do](https://github.com/awebai/aweb/blob/main/docs/mail-and-chat.md#a-held-persons-own-computer)).
 - **One act per confirmation.** One confirmation authorises one act; a set act
   counts as one.
 - **Custody builds the payload.** The service signs only payloads it builds
@@ -297,8 +301,8 @@ mail itself. The client holds no key of the person. It keeps the person's
 record, key pins and registry checkpoints in a home the service keeps for
 that person.
 
-- **Reading runs under a grant.** When the person signs in, custody mints one
-  session grant for them in each team they read
+- **Reading runs under a grant.** For the person's live session, custody mints
+  a session grant for them in each team they read
   ([a grant held by a service](https://github.com/awebai/aweb/blob/main/docs/identity.md#a-grant-held-by-a-service)).
   The sign-in is the act and the mint is its signature. Every read, the
   stream and the mail watch are then requests signed with the grant's session

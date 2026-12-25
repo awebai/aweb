@@ -1848,6 +1848,35 @@ signed-in browser or app, so one reader works whether the program runs
 How the service carries the lines to a browser (its routes, its framing) is
 the service's own; the JSON of each line is this contract.
 
+#### A held person's own computer
+
+A person whose key a service holds may also sign in on the command line of
+their own computer. Agents run there too, and a request from that session
+shows only that some program on the computer sent it. So a program there, such
+as an app that shows the person their threads, can read for them and cannot
+act for them.
+
+| | On that computer, through `aweb` |
+| --- | --- |
+| Read the inbox, a mail, a thread and the thread list; follow `aweb mail sync` and the events stream | Yes, when the person's sign-in there gave the scope to read. The lines are the same as above. |
+| Mark a mail read | Yes, with the same scope: it signs nothing. |
+| Send, reply, answer, resolve, reopen | No. The person does it in their browser, signed in to the service. The command says where. |
+| Connect the person to a team's server | Not needed: the service connects them when they accept or found. The command says whether it has. |
+
+- **In the stream** each operation that sends a mail is answered with an
+  `error` line with the operation's `id`, `code` `not_sent` and `reason`
+  `send_needs_browser`: nothing was signed and nothing was sent. An app shows
+  the person the way to the thread in their browser, and no field to write in.
+- **Signing the computer out ends the reading at once.** An open stream gives
+  its `session_ended` line and closes, and the next read is refused. It does
+  not end the person's session in their browser, nor does signing out there
+  end this one.
+- **A person with their own key** is not affected: their client on that
+  computer holds the key, reads and signs.
+
+Not built: no service gives the scope to read yet. Until one does, each of
+these commands is refused `service_custody`.
+
 ### Who can write to a person
 
 A person's `inbound_mode` is `team_and_contacts` from their first connect:

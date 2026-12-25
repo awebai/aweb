@@ -1146,14 +1146,22 @@ dashboard has one way to read for both kinds of person
 ([trust model](trust-model.md#a-person-whose-key-a-service-holds)). What
 differs is who mints and what the grant may post.
 
-- **Custody mints, at sign-in.** There is no code and no client of the
-  person's. When the person signs in to their own account, custody signs the
-  mint with the person's key, once for each team they read. The sign-in is
-  the person's act and is recorded as one. No job, administrator or other
-  account causes a mint.
+- **Custody mints, for a live session.** There is no code and no client of the
+  person's. The sign-in to their own account is the person's act. While that
+  session is live, custody signs a mint with the person's key for each team
+  they read, at the session's first read of it. A mint may be for a short time
+  and be renewed, so that its session key is held in memory only. Custody
+  checks that the session is live when it signs, and records each mint and
+  renewal under that session. No job, administrator or other account causes
+  one.
 - **It ends with the session.** The grant has a finite expiry, no later than
-  the session can last, and never `never`. At sign-out the service discards
-  the grant as under Revoking, above.
+  the session can last, and never `never`. At sign-out the service closes the
+  session's streams and discards the grant as under Revoking, above: the
+  reading ends then, and not when the grant would have run out.
+- **On the person's own computer.** A command-line session reads only when the
+  person's sign-in there gave it the scope to read, and its grant has no
+  `mail.send`
+  ([what a program there can do](mail-and-chat.md#a-held-persons-own-computer)).
 - **Scopes.** Those above, `contacts.write` and `mail.send`. The session key uses `mail.send`
   for one thing: to post a mail that custody built and signed with the
   person's key for one recorded act. An own-key person's grant has no
