@@ -3,21 +3,19 @@
 from __future__ import annotations
 
 import asyncio
-import hashlib
 import os
-from datetime import UTC, datetime
 from types import SimpleNamespace
 from uuid import uuid4
 
 import awid.registry as registry_module
 import httpx
+from request_signing import signed_request_headers
 import pytest
 import pytest_asyncio
 from aweb.team_auth_deps import verify_request_certificate
 from awid.registry import CachedRegistryClient
 from certificate_read_support import scheduled_certificate_readers
 from team_facts_fixtures import LegacyTeamFacts
-from awid.signing import canonical_json_bytes, sign_message
 from fastapi import HTTPException
 from redis.asyncio import Redis
 from test_team_auth_deps import (
@@ -160,21 +158,15 @@ async def _verify(
         certificate_id=certificate_id,
         identity_scope="local",
     )
-    timestamp = datetime.now(UTC).isoformat()
-    payload = canonical_json_bytes(
-        {
-            "team_id": cert["team_id"],
-            "timestamp": timestamp,
-            "body_sha256": hashlib.sha256(b"").hexdigest(),
-        }
-    )
-    signature = sign_message(env.team if bad_request else env.member, payload)
     request = _request_with_app_state(
-        {
-            "Authorization": f"DIDKey {env.member_did} {signature}",
-            "X-AWEB-Timestamp": timestamp,
-            "X-AWID-Team-Certificate": _encode_certificate(cert),
-        }
+        signed_request_headers(
+            env.team if bad_request else env.member,
+            env.member_did,
+            audience="https://local.example",
+            path="/v1/tasks",
+            team_id=cert["team_id"],
+            certificate=_encode_certificate(cert),
+        )
     )
     request.app.state.awid_registry_client = registry or env.registry
     return await verify_request_certificate(request, db=env.db)

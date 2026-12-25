@@ -15,6 +15,7 @@ import base64
 import json
 from uuid import UUID, uuid4
 
+from request_signing import identity_auth, team_auth
 import pytest
 from awid.identity_observation import IdentityKind
 from awid.signing import sign_message
@@ -35,8 +36,6 @@ from test_member_team_key import _change_key, _connect
 from test_messages_http import (
     _encode_certificate,
     _make_certificate,
-    _signed_identity_headers,
-    _signed_team_headers,
 )
 from test_team_key_pinning import pinning as pinning
 
@@ -248,16 +247,17 @@ def _reference(actor, selector):
 
 async def _http(env, actor, method, path, payload=None, *, identity_only=False):
     body = b"" if payload is None else json.dumps(payload).encode()
-    headers = (
-        _signed_identity_headers(actor.sk, actor.did, actor.stable, body)
+    auth = (
+        identity_auth(actor.sk, actor.did, actor.stable)
         if identity_only
-        else _signed_team_headers(actor.sk, actor.did, TEAM, actor.certificate, body)
+        else team_auth(actor.sk, actor.did, TEAM, actor.certificate)
     )
     return await env.client.request(
         method,
         path,
         content=body,
-        headers={**headers, "Content-Type": "application/json"},
+        auth=auth,
+        headers={"Content-Type": "application/json"},
     )
 
 
@@ -270,16 +270,16 @@ async def _tool(env, actor, name, arguments, *, identity_only=False):
             "params": {"name": name, "arguments": arguments},
         }
     ).encode()
-    headers = (
-        _signed_identity_headers(actor.sk, actor.did, actor.stable, body)
+    auth = (
+        identity_auth(actor.sk, actor.did, actor.stable)
         if identity_only
-        else _signed_team_headers(actor.sk, actor.did, TEAM, actor.certificate, body)
+        else team_auth(actor.sk, actor.did, TEAM, actor.certificate)
     )
     response = await env.client.post(
         "/mcp/",
         content=body,
+        auth=auth,
         headers={
-            **headers,
             "Content-Type": "application/json",
             "Accept": "application/json, text/event-stream",
         },

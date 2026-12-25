@@ -10,17 +10,17 @@ mail through a recipient index in both the custom and the generic plan.
 import json
 from uuid import uuid4
 
+from request_signing import identity_auth
 import pytest
 
 from aweb.mcp.server import create_mcp_app
 from messaging_actor_support import (
     admit_messaging_actor,
-    messaging_actor_headers,
+    messaging_actor_auth,
     send_messaging_mail,
 )
 from test_dashboard_privacy import TEAM, privacy_stack
 from test_mcp_mail_conversation_parity import mail_server  # noqa: F401
-from test_messages_http import _signed_identity_headers
 from test_participant_identity_migration import seed_thread
 
 __all__ = ["mail_server"]
@@ -182,17 +182,21 @@ async def _observe_reads(env, mcp_mount, reader, sender):
     }
     for name, (method, path, body) in requests.items():
         calls = []
-        headers = messaging_actor_headers(reader, body=body or b"")
+        headers = {}
         if body is not None:
             headers = {
-                **headers,
                 "Content-Type": "application/json",
                 "Accept": "application/json, text/event-stream",
             }
         with pytest.MonkeyPatch.context() as observe:
             _record(observe, env.db, calls)
             response = await env.client.request(
-                method, path, content=body, headers=headers, timeout=120
+                method,
+                path,
+                content=body,
+                auth=messaging_actor_auth(reader),
+                headers=headers,
+                timeout=120,
             )
         assert response.status_code == 200, (name, response.text)
         assert calls, f"{name} issued no mail SELECT"
@@ -239,12 +243,12 @@ async def test_inbox_reads_select_reader_mail_by_recipient(
         await db.execute("ANALYZE {{tables.conversation_participants}}")
 
         response = await env.client.get(
-            "/v1/messages/unread-count", headers=messaging_actor_headers(reader)
+            "/v1/messages/unread-count", auth=messaging_actor_auth(reader)
         )
         assert response.status_code == 200, response.text
         assert response.json() == {"unread_count": READER_MAIL}
         response = await env.client.get(
-            "/v1/messages/inbox?limit=50", headers=messaging_actor_headers(reader)
+            "/v1/messages/inbox?limit=50", auth=messaging_actor_auth(reader)
         )
         assert response.status_code == 200, response.text
         assert len(response.json()["messages"]) == READER_MAIL
@@ -317,9 +321,7 @@ async def test_thread_keys_read_only_their_recorded_threads(mail_server, monkeyp
                     "body": "hi",
                 },
             )
-    headers = _signed_identity_headers(
-        env.pilot_key, env.pilot_did, env.pilot_stable, b""
-    )
+    auth = identity_auth(env.pilot_key, env.pilot_did, env.pilot_stable)
     reads = {
         "unread_count": "/v1/messages/unread-count",
         "inbox": "/v1/messages/inbox?limit=50",
@@ -340,7 +342,7 @@ async def test_thread_keys_read_only_their_recorded_threads(mail_server, monkeyp
             calls = []
             with monkeypatch.context() as observe:
                 _record(observe, db, calls)
-                response = await env.client.get(path, headers=headers)
+                response = await env.client.get(path, auth=auth)
             assert response.status_code == 200, (read, response.text)
             body = response.json()
             if read == "unread_count":
@@ -379,9 +381,7 @@ async def test_exact_message_read_stays_one_probe_as_recorded_threads_grow(
     # The message is addressed to the reader's key in its own recorded thread,
     # so the exact read must still attribute it through that thread's key.
     _, [incoming] = await seed_thread(env, "mail")
-    headers = _signed_identity_headers(
-        env.pilot_key, env.pilot_did, env.pilot_stable, b""
-    )
+    auth = identity_auth(env.pilot_key, env.pilot_did, env.pilot_stable)
     path = f"/v1/messages/inbox?message_id={incoming}"
     measured = {}
     recorded = 1
@@ -403,7 +403,7 @@ async def test_exact_message_read_stays_one_probe_as_recorded_threads_grow(
         calls = []
         with monkeypatch.context() as observe:
             _record(observe, db, calls)
-            response = await env.client.get(path, headers=headers)
+            response = await env.client.get(path, auth=auth)
         assert response.status_code == 200, response.text
         assert [m["message_id"] for m in response.json()["messages"]] == [str(incoming)]
         [(query, args)] = calls

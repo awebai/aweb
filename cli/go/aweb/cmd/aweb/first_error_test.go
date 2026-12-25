@@ -372,7 +372,6 @@ func TestPrintedCommandsAreChecked(t *testing.T) {
 // a retired word. A file may only go down: a new message keeps the standard
 // from its first line, and a head that fixes messages lowers its number.
 var journeyMessageCeilings = map[string]int{
-	"../../internal/founderauth/organisations.go":    3,
 	"../../internal/founderauth/organization.go":     20,
 	"../../internal/founderauth/person.go":           11,
 	"../../internal/founderauth/selected.go":         4,
@@ -394,7 +393,7 @@ var journeyMessageCeilings = map[string]int{
 	"hosted_join_context.go":  3,
 	"mail.go":                 1,
 	"mail_send.go":            1,
-	"mail_sync.go":            2,
+	"mail_sync.go":            1,
 	"mail_team_recipient.go":  1,
 	"org.go":                  2,
 	"person_custody.go":       4,

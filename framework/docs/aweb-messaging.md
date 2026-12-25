@@ -1143,7 +1143,30 @@ seat identity home.
   `aweb id team leave --key-holder`. On a hosted team, the seat's own key
   requests leave through the team's service and retire keeps the home
   until that service confirms revocation.
+- A hosted team's service records a leave and answers it `pending`; its own
+  worker then revokes the certificate, and the same leave asked again
+  answers `left`. Retire asks the same leave again every 5 seconds while
+  less than 20 seconds have passed since the first `pending` answer, and
+  goes on when it answers `left`. Each ask is a call with its own limit, so
+  the last can answer after those 20 seconds. When the last ask answers
+  `pending` again, is refused or does not answer, the home is kept with
+  `seat_member` as before. This holds for
+  the retire that rolls back a failed start too. A leave through the key's
+  holder is not waited for.
 
+- A start a machine ran on its owner's act (`owner_act_file`) in a hosted
+  team, whose accept did not end (admit `intended`), is settled by the
+  seat's own record of that accept. Retire asks for it with
+  `aweb id team accept-invitation --outcome`, on the start's own intent,
+  which reads the record and sends nothing. `not_admitted` (the seat kept no
+  request, or the service refused the one it sent) leaves no member to
+  release: retire removes the invitation file the start wrote for the seat
+  (the path its pinned intent names, outside the home), retire is done and
+  the kernel removes the home, so the owner's next start of that name is a
+  new one. `admitted` names the member, which
+  is released as above. `unknown`, an answer that is not this attempt's, or
+  no answer keeps the home (`seat_admission_unsettled`). A hosted seat that
+  no act started is asked nothing and keeps its home, as before.
 - Retire retries the original request of a start that asked a key holder. A
   confirmed admission can proceed to cleanup. A pending native result keeps
   the home and its receipt (`seat_admission_unsettled`).

@@ -30,11 +30,11 @@ from awid.e2ee_keys import build_encryption_key_assertion
 from awid.registry import RegistryClient
 from awid.signing import canonical_json_bytes, sign_message
 from awid_service.testing import running_registry
+from request_signing import team_auth
 from test_messages_http import (
     _encode_certificate,
     _make_certificate,
     _make_keypair,
-    _signed_team_headers,
     _insert_agent_encryption_assertion,
 )
 from member_rows import member_name_prefix
@@ -383,16 +383,10 @@ async def _send(sender, target, kind, *, encrypted=False, continuation=None):
     response = await sender.node.client.post(
         path,
         content=raw,
-        headers={
-            **_signed_team_headers(
-                sender.sk,
-                sender.did,
-                sender.node.team_id,
-                sender.encoded_certificate,
-                raw,
-            ),
-            "Content-Type": "application/json",
-        },
+        auth=team_auth(
+            sender.sk, sender.did, sender.node.team_id, sender.encoded_certificate
+        ),
+        headers={"Content-Type": "application/json"},
     )
     return response, submitted
 

@@ -8,6 +8,7 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from enum import StrEnum
 
+from request_signing import team_auth
 import pytest
 from aweb.certificate_registration import RegistrationMode
 from aweb.grant_liveness import valid_grant_liveness_by_workspace
@@ -16,7 +17,6 @@ from test_dashboard_privacy import TEAM
 from test_dashboard_privacy import privacy_app as privacy_app
 from test_identity_grants import _grant_headers, _session_keypair
 from test_member_team_key import _certificate, _change_key, _connect, _new_member, _row
-from test_messages_http import _signed_team_headers
 from test_team_key_pinning import pinning as pinning
 
 __all__ = ["pinning"]
@@ -82,10 +82,8 @@ async def test_grant_liveness_and_request_auth_share_current_issuer_eligibility(
     minted = await env.client.post(
         "/v1/identity-grants",
         content=body,
-        headers={
-            **_signed_team_headers(member[0], member[1], TEAM, certificate, body),
-            "Content-Type": "application/json",
-        },
+        auth=team_auth(member[0], member[1], TEAM, certificate),
+        headers={"Content-Type": "application/json"},
     )
     assert minted.status_code == 200, minted.text
     grant = PresenceGrant(signing_key, did_key, minted.json()["grant_id"])

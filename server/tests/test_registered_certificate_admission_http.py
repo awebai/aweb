@@ -16,6 +16,7 @@ from uuid import UUID, uuid4
 import awid.registry as registry_module
 import dns.asyncresolver
 import httpx
+from request_signing import team_auth
 import pytest
 import uvicorn
 from aweb_naapp_testing.network import DnsServer
@@ -39,7 +40,6 @@ from test_messages_http import (
     _encode_certificate,
     _make_certificate,
     _make_keypair,
-    _signed_team_headers,
 )
 
 from aweb.api import _build_awid_registry_client
@@ -197,11 +197,12 @@ async def _local_admissions(env, monkeypatch):
 
             async def connect(credential, *, status=200):
                 cert_id, seed, did, certificate = credential
-                headers = _signed_team_headers(seed, did, TEAM, certificate, body)
+                auth = team_auth(seed, did, TEAM, certificate)
                 response = await env.client.post(
                     "/v1/connect",
                     content=body,
-                    headers={**headers, "Content-Type": "application/json"},
+                    auth=auth,
+                    headers={"Content-Type": "application/json"},
                     timeout=15,
                 )
                 assert response.status_code == status, response.text
@@ -422,7 +423,7 @@ async def test_key_rotation_during_certificate_miss_refuses_both_slots(
         else:
             _, seed, did, certificate = previous
             response = await env.client.get(
-                path, headers=_signed_team_headers(seed, did, TEAM, certificate)
+                path, auth=team_auth(seed, did, TEAM, certificate)
             )
             assert response.status_code == 401, response.text
             error = response.json()
@@ -559,13 +560,12 @@ async def test_newly_admitted_global_human_connects_behind_warm_strict_list(
             certificate=agent_certificate,
         )
         agent_body = b"{}"
-        agent_headers = _signed_team_headers(
-            agent_sk, agent_did, team_id, agent_certificate, agent_body
-        )
+        agent_auth = team_auth(agent_sk, agent_did, team_id, agent_certificate)
         agent = await client.post(
             "/v1/connect",
             content=agent_body,
-            headers={**agent_headers, "Content-Type": "application/json"},
+            auth=agent_auth,
+            headers={"Content-Type": "application/json"},
         )
         assert agent.status_code == 200, agent.text
 
@@ -613,17 +613,15 @@ async def test_newly_admitted_global_human_connects_behind_warm_strict_list(
         assert certificate_id not in {cert.certificate_id for cert in still_cached}
         assert (transport.reads, transport.point_reads) == reads_before
         body = json.dumps({"agent_type": "human"}).encode()
-        headers = {
-            **_signed_team_headers(
-                bytes.fromhex(ALICE["seed_hex"]),
-                ALICE["did_key"],
-                team_id,
-                certificate,
-                body,
-            ),
-            "Content-Type": "application/json",
-        }
-        response = await client.post("/v1/connect", content=body, headers=headers)
+        auth = team_auth(
+            bytes.fromhex(ALICE["seed_hex"]), ALICE["did_key"], team_id, certificate
+        )
+        response = await client.post(
+            "/v1/connect",
+            content=body,
+            auth=auth,
+            headers={"Content-Type": "application/json"},
+        )
         assert response.status_code == 200, response.text
         # The first miss in a fresh budget window refreshes the full list.
         assert (transport.reads, transport.point_reads) == (
@@ -644,7 +642,12 @@ async def test_newly_admitted_global_human_connects_behind_warm_strict_list(
         assert dashboard.status_code == 200, dashboard.text
         assert {agent["alias"] for agent in dashboard.json()["agents"]} == {agent_alias}
 
-        again = await client.post("/v1/connect", content=body, headers=headers)
+        again = await client.post(
+            "/v1/connect",
+            content=body,
+            auth=auth,
+            headers={"Content-Type": "application/json"},
+        )
         assert again.status_code == 200, again.text
         assert (transport.reads, transport.point_reads) == (
             reads_before[0] + 1,

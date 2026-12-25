@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"github.com/awebai/aw/aweb/awconfig"
 	"os"
 	"path/filepath"
@@ -14,7 +15,7 @@ import (
 	"github.com/awebai/aw/aweb/internal/standinghome"
 )
 
-// A start with nobody signed in on the machine (aweb-aein.27). The
+// A start with nobody signed in on the machine. The
 // framework's start asks this client who the person is. For a start an
 // owner's act asked for, the machine hands the act to the framework in a
 // file, `aweb spawn --owner-act FILE`, and the framework gives the file back
@@ -36,18 +37,6 @@ const (
 	codeOwnerActNoInvitation = "owner_act_no_invitation"
 )
 
-// handedMachineAct is the file: the act and what the service carried with
-// it. The act and the certificate are signed and public to the team. The
-// invitation, which a service gives for a team whose key it holds, is the
-// one secret: it admits a seat, though only one this machine states, with
-// its key, that it made on this act.
-type handedMachineAct struct {
-	Act        string `json:"act"`
-	Signature  string `json:"signature"`
-	Membership string `json:"membership"`
-	Invitation string `json:"invitation,omitempty"`
-}
-
 // handedDir is where the machine writes the acts it hands to starts, beside
 // the acts it has seen.
 func (m *machineActs) handedDir() string { return m.seen + "-handed" }
@@ -56,13 +45,22 @@ func (m *machineActs) handedPath(requestID string) string {
 	return filepath.Join(m.handedDir(), requestID+".json")
 }
 
+// isHanded reports whether path is the file this machine handed the act
+// requestID in, which is there: the machine removes it when the start is
+// over, and a path that only has its name is then nothing of the machine's.
+func (m *machineActs) isHanded(requestID, path string) bool {
+	own, ownErr := os.Stat(m.handedPath(requestID))
+	given, givenErr := os.Stat(path)
+	return ownErr == nil && givenErr == nil && os.SameFile(own, given)
+}
+
 // hand writes act, as given, where its start reads it, and returns the
 // file. The start removes it when its run returns.
 func (m *machineActs) hand(act *awid.MachineAct, given signedMachineAct) (string, error) {
 	if err := os.MkdirAll(m.handedDir(), 0o700); err != nil {
 		return "", err
 	}
-	data, err := json.Marshal(handedMachineAct{Act: given.Act, Signature: given.Signature, Membership: given.Membership, Invitation: given.Invitation})
+	data, err := json.Marshal(given)
 	if err != nil {
 		return "", err
 	}
@@ -70,12 +68,68 @@ func (m *machineActs) hand(act *awid.MachineAct, given signedMachineAct) (string
 	return path, atomicfile.Write(path, data, 0o600)
 }
 
+// seatRefusalPath is where the accept of the seat a start makes leaves, for
+// the machine that handed it the act in handed, the code of why the team's
+// service did not admit the seat: one code and a newline, beside the act, in
+// the machine's own directory, and removed with the act.
+func seatRefusalPath(handed string) string { return strings.TrimSuffix(handed, ".json") + ".refused" }
+
+// leftSeatRefusal reports whether the start handed the act in handed left
+// anything there.
+func leftSeatRefusal(handed string) bool {
+	_, err := os.Lstat(seatRefusalPath(handed))
+	return err == nil
+}
+
+// seatLeft is the code the start left, when what it left is exactly one code
+// (readRefusalCode), so nothing left there can hold the act's answer up.
+func seatLeft(handed string) (string, bool) {
+	code, err := readRefusalCode(seatRefusalPath(handed))
+	return code, err == nil
+}
+
+// leaveSeatRefusal is the accept of a seat whose start this machine handed
+// the act in ownerAct, which ended with out and err and left the seat's
+// record saying settled. A seat its record says was not admitted leaves the
+// code of why, when the service or the record gave one. A seat whose record
+// cannot say, as one whose request was sent and whose last answer is a wait
+// or a refusal of a later send, leaves machineActSeatUnsettled: its home is
+// kept. Any other end leaves nothing, and removes what an earlier run of the
+// accept left.
+func leaveSeatRefusal(ownerAct, settled string, out any, err error, resolver awid.TXTResolver) {
+	if acts, actsErr := machineActsOfThisMachine(resolver); actsErr == nil {
+		acts.leaveSeatRefusal(ownerAct, settled, out, err)
+	}
+}
+
+func (m *machineActs) leaveSeatRefusal(ownerAct, settled string, out any, err error) {
+	requestID := strings.TrimSuffix(filepath.Base(ownerAct), ".json")
+	if !m.isHanded(requestID, ownerAct) {
+		return
+	}
+	own := m.handedPath(requestID)
+	code := ""
+	var refused *refusal
+	_, waiting := out.(hostedAcceptPending)
+	switch {
+	case settled == hostedOutcomeNotAdmitted && errors.As(err, &refused):
+		code = refused.notAdmitted
+	case settled == hostedOutcomeUnknown && (waiting || err != nil):
+		code = machineActSeatUnsettled
+	}
+	if !hostedAcceptRefusalCode.MatchString(code) {
+		_ = os.Remove(seatRefusalPath(own))
+		return
+	}
+	_ = atomicfile.Write(seatRefusalPath(own), []byte(code+"\n"), 0o600)
+}
+
 // handed reads the act in path and proves it again: path is the machine's
 // own file for the act; the act is its owner's instruction to this machine,
 // now; and the machine has seen it and not answered it, which is to say it
 // is running it.
-func (m *machineActs) handed(ctx context.Context, path string) (*awid.MachineAct, handedMachineAct, error) {
-	var file handedMachineAct
+func (m *machineActs) handed(ctx context.Context, path string) (*awid.MachineAct, signedMachineAct, error) {
+	var file signedMachineAct
 	data, err := os.ReadFile(path)
 	if err != nil || json.Unmarshal(data, &file) != nil {
 		return nil, file, refuse(codeOwnerActNotHanded, "%s is not an act this machine handed to a start", path)
@@ -84,9 +138,7 @@ func (m *machineActs) handed(ctx context.Context, path string) (*awid.MachineAct
 	if err != nil {
 		return nil, file, refuse(awid.MachineActMalformed, "%s holds no act: %v", path, err)
 	}
-	own, ownErr := os.Stat(m.handedPath(act.RequestID))
-	given, givenErr := os.Stat(path)
-	if act.Act != "agent.start" || ownErr != nil || givenErr != nil || !os.SameFile(own, given) {
+	if act.Act != "agent.start" || !m.isHanded(act.RequestID, path) {
 		return nil, file, refuse(codeOwnerActNotHanded, "%s is not an act this machine handed to a start", path)
 	}
 	self, err := loadStandingIdentity(m.home, m.resolver)
@@ -207,7 +259,7 @@ func (m *machineActs) seatStatement(ctx context.Context, path, token, seatDIDKey
 		return "", "", err
 	}
 	return awid.SignMachineActSeat(self.key, awid.MachineActSeatStatement{
-		Machine: self.id, RequestID: act.RequestID, Token: token, SubjectDIDKey: seatDIDKey, MadeAt: now().UTC().Format("2006-01-02T15:04:05Z"),
+		Machine: self.id, RequestID: act.RequestID, Token: token, SubjectDIDKey: seatDIDKey, MadeAt: awid.OwnerActTime(now()),
 	})
 }
 

@@ -10,6 +10,7 @@ import (
 	"encoding/json"
 	"io"
 	"net/http"
+	"os"
 	"path/filepath"
 	"reflect"
 	"strings"
@@ -18,6 +19,7 @@ import (
 	"time"
 
 	"github.com/awebai/aw/aweb/awid"
+	"github.com/awebai/aw/aweb/internal/appmanifest"
 	"github.com/awebai/aw/aweb/internal/standinghome"
 )
 
@@ -250,6 +252,11 @@ func TestAPersonRegistersAPasskeyAndTheOwnerDesignatesThem(t *testing.T) {
 	app.purpose = "credential"
 	app.scope = map[string]any{"installation_id": installationID, "role": "fixture.owner", "principal": principal}
 	app.answer = map[string]any{"purpose": "credential", "credential": map[string]any{"credential_id": credential.CredentialID, "public_key": credential.PublicKey, "rp_id": "localhost"}}
+	// The app is the team's installation: no home's copy of it is read, the
+	// one that installed it included.
+	if err := os.RemoveAll(pluginStoreDir(w.owner.Root)); err != nil {
+		t.Fatal(err)
+	}
 	receiver := &ownerActReceiver{
 		teamID: w.teamID, teamKeyDID: didOf(w.teamKey), audience: w.humanOrigin,
 		nonces: map[string]bool{}, applied: map[string]bool{},
@@ -275,10 +282,8 @@ func TestAPersonRegistersAPasskeyAndTheOwnerDesignatesThem(t *testing.T) {
 		code string
 		args []string
 	}{
-		{"--app-home is required: the standing home that installed the app, whose manifest names the app's origins", []string{"fixture", "--role", "fixture.owner"}},
-		{"is not a standing home; name the home the app was installed in with aweb plugin install", []string{"fixture", "--role", "fixture.owner", "--app-home", w.other.Root + "-absent"}},
-		{"app_not_installed", []string{"fixture", "--role", "fixture.owner", "--app-home", w.other.Root}},
-		{"role_not_declared", []string{"fixture", "--role", "fixture.none", "--app-home", w.owner.Root}},
+		{"app_installation_inactive", []string{"absent", "--role", "fixture.owner"}},
+		{"role_not_declared", []string{"fixture", "--role", "fixture.none"}},
 	} {
 		if out, code := register(refusal.args...); out.exit == 0 || (code != refusal.code && !strings.Contains(string(out.stdout), refusal.code)) {
 			t.Fatalf("register %v: exit %d code %q, want %s\nstdout: %s\nstderr: %s", refusal.args, out.exit, code, refusal.code, out.stdout, out.stderr)
@@ -291,7 +296,7 @@ func TestAPersonRegistersAPasskeyAndTheOwnerDesignatesThem(t *testing.T) {
 	// The person registers: the export names the holding, the credential the
 	// browser registered, and the person's certificate and chain.
 	path := filepath.Join(t.TempDir(), "export.json")
-	out, _ := register("fixture", "--role", "fixture.owner", "--app-home", w.owner.Root, "--out", path)
+	out, _ := register("fixture", "--role", "fixture.owner", "--out", path)
 	if out.exit != 0 {
 		t.Fatalf("register: exit %d (the app refused %q)\nstdout: %s\nstderr: %s", out.exit, app.refusal, out.stdout, out.stderr)
 	}
@@ -338,7 +343,7 @@ func TestAPersonRegistersAPasskeyAndTheOwnerDesignatesThem(t *testing.T) {
 	app.scope = map[string]any{"installation_id": installationID, "role": "fixture.member", "principal": principal}
 	app.mu.Unlock()
 	memberPath := filepath.Join(t.TempDir(), "member.json")
-	out, _ = register("fixture", "--role", "fixture.member", "--app-home", w.owner.Root, "--out", memberPath)
+	out, _ = register("fixture", "--role", "fixture.member", "--out", memberPath)
 	memberNext := "aweb app role designate fixture --role fixture.member --principal " + principal + " --credential " + memberPath
 	if out.exit != 0 || !strings.HasSuffix(string(out.stderr), "\n  "+memberNext+"\n") {
 		t.Fatalf("register for a role without a notice contact: exit %d\n%s", out.exit, out.stderr)
@@ -352,7 +357,23 @@ func TestAPersonRegistersAPasskeyAndTheOwnerDesignatesThem(t *testing.T) {
 	app.mu.Lock()
 	app.scope = map[string]any{"installation_id": installationID, "role": "fixture.owner", "principal": "did:aw:2Zf4Lq8m3VYb9nKc5RjTs7Hd"}
 	app.mu.Unlock()
-	if out, code := register("fixture", "--role", "fixture.owner", "--app-home", w.owner.Root); out.exit == 0 || code != "handoff_scope_invalid" {
+	if out, code := register("fixture", "--role", "fixture.owner"); out.exit == 0 || code != "handoff_scope_invalid" {
 		t.Fatalf("a refused start: exit %d code %q\nstdout: %s\nstderr: %s", out.exit, code, out.stdout, out.stderr)
 	}
+
+	// Once the app serves another manifest than the one the team installed,
+	// nothing is started or signed from either, until the team takes it.
+	starts, acts := len(app.starts), len(receiver.delivered())
+	revoke := []string{"app", "role", "revoke", "fixture", "--role", "fixture.steward", "--principal", principal, "--yes"}
+	w.ownerActWorld.app.publish(bytes.ReplaceAll(holderManifest(t, w.appOrigin, w.humanOrigin), []byte("fixture.owner"), []byte("fixture.steward")))
+	if out, code := register("fixture", "--role", "fixture.steward"); out.exit == 0 || code != appmanifest.CodeVariantDigestMismatch || !strings.Contains(string(out.stdout), "aweb plugin update fixture") {
+		t.Fatalf("a changed manifest: exit %d code %q\n%s", out.exit, code, out.stdout)
+	}
+	w.run(t, w.owner, revoke...).refused(t, appmanifest.CodeVariantDigestMismatch)
+	if len(app.starts) != starts || len(receiver.delivered()) != acts {
+		t.Fatal("a manifest the team did not install started a handoff or an act")
+	}
+	w.run(t, w.owner, "plugin", "install", w.appOrigin).must(t)
+	receiver.expect(map[string]any{"app_id": "fixture", "installation_id": installationID, "role": "fixture.steward", "principal": principal})
+	w.run(t, w.owner, revoke...).must(t)
 }

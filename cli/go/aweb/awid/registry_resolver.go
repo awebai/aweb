@@ -707,6 +707,58 @@ func (r *RegistryResolver) resolveAddressFresh(ctx context.Context, domain, name
 	return value, nil
 }
 
+// addressReads holds the registry's answers for the addresses the rows of
+// one response were read against: each the address, or that there is none
+// (404).
+type addressReads struct {
+	mu      sync.Mutex
+	answers map[addressReadKey]addressAnswer
+}
+
+type addressReadKey struct {
+	resolver *RegistryResolver
+	address  string
+}
+
+type addressAnswer struct {
+	value *registryAddressCacheValue
+	err   error
+}
+
+type addressReadsKey struct{}
+
+// withAddressReads starts the shared address reads of one response's rows.
+// It is new for every response, whatever ctx already has: a later read of
+// the same command asks the registry again, and nothing outlives the rows.
+// (WithSenderRosterRead's scope is the command's.)
+func withAddressReads(ctx context.Context) context.Context {
+	return context.WithValue(ctx, addressReadsKey{}, &addressReads{answers: map[addressReadKey]addressAnswer{}})
+}
+
+// resolveAddressForRead is resolveAddressFresh for the rows of one response
+// (withAddressReads): a fresh read of an address is made once, and its
+// answer serves every row from that sender, so a thread of mail from one
+// teammate is one registry request and not one per row. Only an answer is
+// shared: a read that failed is made again for the next row. Outside such
+// rows, and when no fresh read is asked, it is resolveAddressFresh.
+func (r *RegistryResolver) resolveAddressForRead(ctx context.Context, domain, name string, forceRefresh bool) (*registryAddressCacheValue, error) {
+	reads, ok := ctx.Value(addressReadsKey{}).(*addressReads)
+	if !forceRefresh || !ok {
+		return r.resolveAddressFresh(ctx, domain, name, forceRefresh)
+	}
+	key := addressReadKey{resolver: r, address: domain + "/" + name}
+	reads.mu.Lock()
+	defer reads.mu.Unlock()
+	if answer, answered := reads.answers[key]; answered {
+		return answer.value, answer.err
+	}
+	address, err := r.resolveAddressFresh(ctx, domain, name, true)
+	if code, isStatus := HTTPStatusCode(err); err == nil || isStatus && code == http.StatusNotFound {
+		reads.answers[key] = addressAnswer{value: address, err: err}
+	}
+	return address, err
+}
+
 func (r *RegistryResolver) resolveTeamMemberFresh(ctx context.Context, teamID, alias string, forceRefresh bool) (*registryTeamMemberCacheValue, error) {
 	cacheKey := teamID + "/" + alias
 	if !forceRefresh {

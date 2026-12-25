@@ -6685,6 +6685,18 @@ oats retire <instance> --plan [--home <abs>] [--dir <d>] --json
 - The plan changes nothing except appending a `retire-planned` event to the
   workspace log. `pullRequest` is always `"unknown"`. Branch actions use the
   worktree's branch, never `recordedBranch`.
+- `facts.rollbackIncomplete` is the home's quarantine marker, the object
+  its [status row](#row-retire) shows under the same key, when a rollback or
+  a retire of the home did not complete, and `null` for every other home. It
+  is always present. It is what tells one quarantined home from another that
+  has taken its name and its path: a caller that decides from the marker
+  (which start left the home, whether it ever ran) applies with the revision
+  of the plan it read the marker in, and the apply is refused `E_PLAN_STALE`
+  when the home under the claim has another marker or none. The marker is
+  part of the revision only when there is one, so the plan of a home that
+  has none keeps the revision it had before the plan showed this key. A
+  spawn in progress, whose marker a status row does not show either, is
+  `null`.
 - `facts.ownWorktree` (0.53.0, #988, feature `retire-plan-own-worktree`) is
   a fact: a boolean, `true` exactly when `work/` is the instance's own work
   tree, the one this retire retains (moved, as described below) or removes
@@ -6804,6 +6816,8 @@ oats retire <instance> --plan [--home <abs>] [--dir <d>] --json
     the record's launch and endpoint decide where the session's receipt
     does not;
   - the home's extra trees (`facts.extraWorktrees`, whole);
+  - the home's quarantine marker (`facts.rollbackIncomplete`, whole), when
+    it has one;
   - where a recovery would be written and the declared roots it leaves
     out, as the spawn's receipt gives them: the roots with their owners,
     not the note made from them, which is shortened past its budget and

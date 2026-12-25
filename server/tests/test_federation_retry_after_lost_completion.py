@@ -8,6 +8,7 @@ from datetime import datetime, timedelta, timezone
 from uuid import UUID, uuid4
 
 import httpx
+from request_signing import team_auth
 import pytest
 
 from aweb.federation.delivery import federation_envelope_hash
@@ -20,7 +21,6 @@ from test_mail_retry_after_lost_completion import (
     INITIAL_ATTESTATION_AGE_SECONDS,
     HeldMailCompletions,
 )
-from test_messages_http import _signed_team_headers
 from test_same_origin_delivery import (
     foreign_receiver as foreign_receiver,
     same_origin as same_origin,
@@ -105,16 +105,14 @@ def prepare_send(
     )
 
 
-async def post_send(client, *, prepared: PreparedSend, actor, certificate: str):
+async def post_send(
+    client, *, prepared: PreparedSend, actor, certificate: str, origin: str
+):
     return await client.post(
         prepared.path,
         content=prepared.content,
-        headers={
-            **_signed_team_headers(
-                actor.sk, actor.did, TEAM, certificate, prepared.content
-            ),
-            "Content-Type": "application/json",
-        },
+        auth=team_auth(actor.sk, actor.did, TEAM, certificate, origin=origin),
+        headers={"Content-Type": "application/json"},
     )
 
 
@@ -186,10 +184,8 @@ async def test_plaintext_outbound_and_ingress_retry_after_completion_fault_cross
     created = await env.client.post(
         "/v1/chat/sessions",
         content=opening_raw,
-        headers={
-            **_signed_team_headers(actor.sk, actor.did, TEAM, certificate, opening_raw),
-            "Content-Type": "application/json",
-        },
+        auth=team_auth(actor.sk, actor.did, TEAM, certificate),
+        headers={"Content-Type": "application/json"},
     )
     assert created.status_code == 200, created.text
     prepared = [
@@ -216,7 +212,11 @@ async def test_plaintext_outbound_and_ingress_retry_after_completion_fault_cross
             attempts = [
                 asyncio.create_task(
                     post_send(
-                        interrupted, prepared=item, actor=actor, certificate=certificate
+                        interrupted,
+                        prepared=item,
+                        actor=actor,
+                        certificate=certificate,
+                        origin=env.app.state.public_origin,
                     )
                 )
                 for item in prepared
@@ -270,12 +270,8 @@ async def test_plaintext_outbound_and_ingress_retry_after_completion_fault_cross
                 conflict = await env.client.post(
                     item.path,
                     content=raw,
-                    headers={
-                        **_signed_team_headers(
-                            actor.sk, actor.did, TEAM, certificate, raw
-                        ),
-                        "Content-Type": "application/json",
-                    },
+                    auth=team_auth(actor.sk, actor.did, TEAM, certificate),
+                    headers={"Content-Type": "application/json"},
                 )
                 assert conflict.status_code == 409, conflict.text
                 assert conflict.json()["detail"] == (
@@ -306,7 +302,11 @@ async def test_plaintext_outbound_and_ingress_retry_after_completion_fault_cross
             )
         for item in prepared:
             retried = await post_send(
-                env.client, prepared=item, actor=actor, certificate=certificate
+                env.client,
+                prepared=item,
+                actor=actor,
+                certificate=certificate,
+                origin=env.app.state.public_origin,
             )
             assert retried.status_code == 200, retried.text
             assert retried.json() == originals[str(item.message_id)]
@@ -334,10 +334,8 @@ async def test_plaintext_outbound_and_ingress_retry_after_completion_fault_cross
             refused = await env.client.post(
                 item.path,
                 content=(raw := json.dumps(payload).encode()),
-                headers={
-                    **_signed_team_headers(actor.sk, actor.did, TEAM, certificate, raw),
-                    "Content-Type": "application/json",
-                },
+                auth=team_auth(actor.sk, actor.did, TEAM, certificate),
+                headers={"Content-Type": "application/json"},
             )
             assert refused.status_code == 422, refused.text
             assert (
@@ -372,10 +370,8 @@ async def test_plaintext_outbound_and_ingress_retry_after_completion_fault_cross
             missing = await env.client.post(
                 item.path,
                 content=(raw := json.dumps(payload).encode()),
-                headers={
-                    **_signed_team_headers(actor.sk, actor.did, TEAM, certificate, raw),
-                    "Content-Type": "application/json",
-                },
+                auth=team_auth(actor.sk, actor.did, TEAM, certificate),
+                headers={"Content-Type": "application/json"},
             )
             assert missing.status_code == 422, missing.text
             assert (

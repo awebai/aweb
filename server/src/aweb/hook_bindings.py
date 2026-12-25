@@ -23,6 +23,7 @@ from uuid import UUID
 
 from aweb_naapp.hooks.owner_act import CORE_ACTS, hook_binding_subject
 from aweb_naapp.hooks.owner_act_nonces import OwnerActVerifier
+from aweb_naapp.restore_ledger import NO_RESTORE_LEDGER
 from aweb_naapp.hooks.strictjson import Refused
 from awid.external_authority import TXTOutcomeResolver
 from awid.registry import RegistryClient
@@ -359,6 +360,9 @@ def core_owner_act_verifier(
             audience=audience,
             acts=CORE_ACTS,
             team_key_for=team_key_for,
+            # This server keeps no restore ledger.
+            reductions=NO_RESTORE_LEDGER,
+            nonces=None,
         )
     except Refused as refused:
         raise _service_error(refused) from refused

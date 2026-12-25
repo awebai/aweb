@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"math/rand/v2"
 	"os"
 	"path/filepath"
 	"slices"
@@ -35,11 +36,16 @@ const (
 	// machineActCallLimit bounds one call, which the service may hold open
 	// for up to a minute while nothing waits.
 	machineActCallLimit = 75 * time.Second
-	// The service says when to ask again, within these bounds; a service
-	// that fails is asked again after the shorter, then twice as long each
-	// time, up to the longer.
+	// The service says when to ask again, within these bounds.
 	machineActAskSoonest = time.Second
 	machineActAskLatest  = 5 * time.Minute
+	// A service that fails, or drops the call, is asked again after a wait
+	// drawn between the soonest and a bound: machineActRetryFirst after the
+	// first failure, twice as long after each one more, up to the latest.
+	// Five seconds: a fleet dropped in one instant calls back over four
+	// seconds, a quarter of it in each, and one machine's act waits three
+	// seconds more, on average, for a single failed call.
+	machineActRetryFirst = 5 * time.Second
 	// machineActIdle is how often a machine with no act service looks for
 	// one.
 	machineActIdle = time.Minute
@@ -231,10 +237,13 @@ type machineActLoop struct {
 	// given are the answers of the last call's acts, which the machine
 	// gives whether or not it keeps them: each until a call has carried it.
 	given []signedAnswer
-	// failed is how long the loop waited after the service last failed, and
+	// failed is the bound of the loop's wait after the service last failed, and
 	// atOnce whether the last call was made without waiting.
 	failed time.Duration
 	atOnce bool
+	// draw, when set, is the uniform draw in [0, 1) for the wait after a
+	// failure, in place of the process's own.
+	draw func() float64
 	// keyAt is when the machine's encryption key is next prepared, keyFailed
 	// how long the loop waited after its publication last failed, and
 	// keyError why it is not published.
@@ -246,6 +255,12 @@ type machineActLoop struct {
 // machineKeyChecked is how long a machine's published encryption key goes
 // unchecked: its assertion's renewal is tried no more than hourly.
 const machineKeyChecked = time.Hour
+
+// machineActBackoff is the wait after one more failure in a row: twice the
+// wait before it, from first, and never past the latest the machine asks.
+func machineActBackoff(before, first time.Duration) time.Duration {
+	return min(max(2*before, first), machineActAskLatest)
+}
 
 // prepareKey makes the machine's own encryption key ready, to which its
 // owner's page seals a typed line: a machine made before machines had one is
@@ -272,7 +287,7 @@ func (l *machineActLoop) prepareKey(ctx context.Context, home standinghome.Home)
 		return err
 	}()
 	if err != nil {
-		l.keyFailed = min(max(2*l.keyFailed, machineActAskSoonest), machineActAskLatest)
+		l.keyFailed = machineActBackoff(l.keyFailed, machineActAskSoonest)
 		l.keyAt, l.keyError = now.Add(l.keyFailed), err.Error()
 		l.logf("machine acts: this machine's encryption key is not published: %v", err)
 		return
@@ -345,8 +360,12 @@ func (l *machineActLoop) round(ctx context.Context) time.Duration {
 			state.LastErrorAt = l.now().UTC()
 		}
 		l.say(state)
-		l.failed = min(max(2*l.failed, machineActAskSoonest), machineActAskLatest)
-		return l.failed
+		l.failed = machineActBackoff(l.failed, machineActRetryFirst)
+		draw := rand.Float64
+		if l.draw != nil {
+			draw = l.draw
+		}
+		return machineActRetryWait(l.failed, draw())
 	}
 	home, err := standinghome.Resolve(root, &root)
 	if err != nil {
@@ -425,7 +444,7 @@ func (l *machineActLoop) ask(ctx context.Context, home standinghome.Home, servic
 		return out, nil, nil, false, err
 	}
 	statement, signature, err := awid.SignMachineActList(self.key, awid.MachineActList{
-		Machine: self.id, ServiceURL: service, MadeAt: l.now().UTC().Format("2006-01-02T15:04:05Z"), Nonce: nonce,
+		Machine: self.id, ServiceURL: service, MadeAt: awid.OwnerActTime(l.now()), Nonce: nonce,
 	})
 	if err != nil {
 		return out, nil, nil, false, err
@@ -512,4 +531,14 @@ func machineActsLines(acts *wake.MachineActsStatus) string {
 		text += "Its last error asking for them, at " + acts.LastErrorAt.Format(time.RFC3339) + ": " + acts.LastError + "\n"
 	}
 	return text
+}
+
+// machineActRetryWait is the wait after a failure whose bound is bound:
+// drawn evenly from machineActAskSoonest up to it, by draw, a uniform draw in
+// [0, 1). The whole range and not, as the event stream's reconnect draws
+// (run.StreamTransientDelay), its upper half: machines whose calls a deploy
+// drops together land in the first range, and half of it left empty is half
+// the spread.
+func machineActRetryWait(bound time.Duration, draw float64) time.Duration {
+	return machineActAskSoonest + time.Duration(draw*float64(bound-machineActAskSoonest))
 }

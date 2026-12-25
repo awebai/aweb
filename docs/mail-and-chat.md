@@ -2037,6 +2037,35 @@ resolve or reopen, the notice's `mail` line comes, and then the thread's line
 with the thread's state under `thread`, as `aweb mail threads --state --json`
 prints it.
 
+**A thread's team** (agreed 24 December 2026, not built: until it is, no line
+has the field and no operation takes it). A thread's row has `team_id`: the
+team the thread was started in, when the person is a current member of it, else
+`null`. The service never names a team that the person is not in. The value is
+the same on every stream of that person. A row with no `team_id` comes from an
+older service and says nothing of the team.
+
+- *One row for a thread.* The list of threads is the person's, so with several
+  connected teams each team's stream brings a thread. The program keeps one row
+  for a `conversation_id`. It takes a thread's lines from the stream of the
+  thread's own team and drops them from its other streams. When `team_id` is
+  `null` or absent, or the program has no stream of that team, it takes them
+  from any stream.
+- *The team of a send.* An operation that sends a mail may carry `team_id`, the
+  team it acts in. Without it, the team is the one the process runs for, or
+  the one the service's route names, and the operation is taken as before, also
+  into a thread of another team. Only a `team_id` that the operation names is
+  refused: as a `bad_line` when it is not the process's or the route's team,
+  and as `not_sent` with `reason` `thread_in_other_team` when the thread has
+  another `team_id`.
+- *Which team a program with several connected teams sends in.* Into a thread
+  with a `team_id`, that team. Into a thread whose `team_id` is `null`, the
+  team the person chose or, where the program offers no choice, the first of
+  the connected teams by `team_id` in byte order: the same one on every device.
+  Into a thread with no `team_id` at all, a page that a service serves sends
+  nothing, since the thread may be another team's; a program that runs `aweb
+  mail sync` on the person's machine sends as before. A new thread is in the team whose
+  members list the recipient was chosen from.
+
 A catch-up follows `ready`. It reads the list of threads, newest activity
 first, and prints a `thread` line and then that thread's `mail` lines, oldest
 first, thread by thread. With no cursor these are all of the person's threads,
@@ -2338,8 +2367,9 @@ signed-in browser or app, so one reader works whether the program runs
   takes one operation for each command the person has, each sending the same
   one mail: `answer` (the question's `message_id` and a `choice`), `resolve`
   and `reopen` (a `conversation_id`), and `read` (a `message_id`, which
-  signs nothing). An answer in words is a `send` into the thread: a v2
-  question stays open until its asker says the words answer it
+  signs nothing). Each that sends a mail may carry `team_id`, as a `send` does
+  ("A thread's team", above). An answer in words is a `send` into the thread:
+  a v2 question stays open until its asker says the words answer it
   (`answered_by`), and the state then says `answered` with no `choice`.
   A service that holds only a grant answers `answer`, `resolve` and `reopen`
   as it answers `send`: `not_sent` with reason `send_needs_own_client`, since
@@ -2497,8 +2527,8 @@ absence and availability cases in the
 At the selected registry it checks the namespace, exact address, current key
 and DID log with fresh reads before signing either recipient identity field.
 A recipient with no delivery origin does not stop the send: the service delivers
-to one that it serves at that address, and refuses another one with HTTP 424
-(`recipient_route_missing` when the namespace is not one that it serves). A
+to an identity that lives on it, whose namespace the address is in or not, and
+refuses another one with HTTP 424 (`recipient_route_missing`). A
 missing key for an existing address leaves the binding unverified. When a
 binding is required, missing or unavailable evidence stops the send. The
 existing optional-binding path submits the signed address without identity

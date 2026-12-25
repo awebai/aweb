@@ -16,7 +16,6 @@ from aweb.auth_context import (
     TeamIdentity,
     has_verified_team_certificate,
 )
-from aweb.auth_metrics import count_legacy_request_auth
 from aweb.deps import get_db
 from aweb.id_chain_auth import authenticate_id_chain
 from aweb.identity_address import AddressResolution, AddressResolutionState
@@ -33,7 +32,7 @@ from aweb.member_team_key import (
 from aweb.request_body import request_body_sha256
 from aweb.service_errors import IdentityBindingError
 from aweb.team_auth_deps import get_team_identity
-from aweb.team_auth_envelope import identity_auth_signature_payload
+from aweb.team_auth_envelope import envelope_refusal, identity_auth_signature_payload
 from aweb.team_registry import (
     native_database_manager,
     request_auth_audiences,
@@ -89,12 +88,10 @@ async def resolve_identity_auth(
             did_aw=did_aw,
             timestamp=timestamp,
             body_sha256=request_body_sha256(request),
-            allowed_audiences=request_auth_audiences(request)
-            if request.headers.get("X-AWEB-Signed-Payload")
-            else [],
+            allowed_audiences=request_auth_audiences(request),
         )
     except ValueError as exc:
-        raise HTTPException(status_code=401, detail=str(exc)) from exc
+        raise envelope_refusal(exc) from exc
     try:
         verify_did_key_signature(
             did_key=did_key,
@@ -108,8 +105,6 @@ async def resolve_identity_auth(
         await authenticate_id_chain(
             request, IdentityBinding(did_key=did_key), live=live
         )
-        if envelope.version == 1:
-            count_legacy_request_auth(request, "identity")
         return IdentityAuth(did_key=did_key, did_aw=None, address=None)
 
     try:
@@ -154,8 +149,6 @@ async def resolve_identity_auth(
             did_key=did_key,
             binding=key_binding if key_binding.fresh_observation else binding,
         )
-    if envelope.version == 1:
-        count_legacy_request_auth(request, "identity")
     return IdentityAuth(
         did_key=did_key, did_aw=did_aw, address=address, address_resolution=outcome
     )

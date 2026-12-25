@@ -7,6 +7,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -14,6 +15,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -128,6 +130,19 @@ const (
 	domainLookedUp = "lookup _awid."
 )
 
+// domainAsked is what a released client says once it has gone on to look
+// domain up: that it has no record or, on a machine that reaches no DNS, that
+// the lookup failed. Our full run has no network, and either answer shows that
+// the client read what these tests are about.
+func domainAsked(domain string) []string {
+	return []string{domain + " has no _awid record", domainLookedUp + domain}
+}
+
+// saysOneOf is whether a client said one of these.
+func saysOneOf(said []byte, these []string) bool {
+	return slices.ContainsFunc(these, func(one string) bool { return strings.Contains(string(said), one) })
+}
+
 // releasedClientOpened runs the released client's `who` on the home in root
 // and reports whether it opened it, with what it said. It opened the home
 // only when it ran and went on to look up the domain of the ID the home
@@ -161,6 +176,42 @@ func releasedClientsOpen(t *testing.T, clients map[string]string, what, root str
 func releasedClientsOpenSeat(t *testing.T, directory, name string) {
 	t.Helper()
 	releasedClientsOpen(t, releasedClientsHere(t), "the seat "+name, filepath.Join(directory, "agents", "reviewer", "instances", name, ".aweb-standing-seat"))
+}
+
+// releasedClientsReadTheAcceptOf fails unless every released client reads the
+// record of the accept of the seat of the reviewer name, that a start made in
+// directory. It runs the fetch of the seat's certificate again, from the
+// input the start kept of it, which reads that record and then asks the team's
+// registry: a test's domain has no record in the DNS that a released client
+// asks.
+func releasedClientsReadTheAcceptOf(t *testing.T, directory, name string) {
+	t.Helper()
+	instance := filepath.Join(directory, "agents", "reviewer", "instances", name)
+	// What the seat start names its certificate step's input
+	// (aweb-messaging's lib/receipt.mjs, artifactRefs).
+	kept := filepath.Join(instance, ".aweb-seat-binding-v1", "08-intent.json")
+	var input struct {
+		Call struct {
+			Arguments struct {
+				Team          string `json:"team"`
+				Namespace     string `json:"namespace"`
+				CertificateID string `json:"certificate_id"`
+			} `json:"arguments"`
+		} `json:"call"`
+	}
+	raw, err := os.ReadFile(kept)
+	if err != nil || json.Unmarshal(raw, &input) != nil {
+		t.Fatalf("the seat %s's fetch: %v %s", name, err, raw)
+	}
+	fetch := input.Call.Arguments
+	for version, client := range releasedClientsHere(t) {
+		command := exec.Command(client, "--identity-home", filepath.Join(instance, ".aweb-standing-seat"), "id", "team", "fetch-cert",
+			"--team", fetch.Team, "--namespace", fetch.Namespace, "--cert-id", fetch.CertificateID, "--expected-binding-file", kept, "--json")
+		command.Env = []string{"HOME=" + t.TempDir(), "PATH=/usr/bin:/bin"}
+		if said, err := command.CombinedOutput(); err == nil || !saysOneOf(said, domainAsked(fetch.Namespace)) {
+			t.Fatalf("aweb %s did not read the record of the seat %s's accept (%v): %s", version, name, err, said)
+		}
+	}
 }
 
 // TestAReleasedClientOpensTheMachinesHome: the machine's home, as this
