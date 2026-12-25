@@ -1,1 +1,0 @@
-- Contract: an invitation to a team that is sent to a mailbox address can also give the person their ID, when they have none. The inviter is told so first, and their signed request says it with `issue_id: true`.
