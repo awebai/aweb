@@ -155,6 +155,9 @@ func (c *Client) normalizeReceivedSender(ctx context.Context, status Verificatio
 	if !decided {
 		return VerificationStale, nil
 	}
+	if c.pinStore.identityForkedAt(registryURL, stableID) {
+		return IdentityMismatch, nil
+	}
 	// Continuity: an ID this team's registry already verified keeps its
 	// continuity there; a presented chain does not move it to another.
 	if registryURL != teamURL {

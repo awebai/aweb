@@ -1574,7 +1574,9 @@ be verified or read, by `message_id`, `conversation_id` and the service's
 Its `code` says why: a decryption error (`encryption_key_missing`, which
 restoring the identity's encryption keys can fix, or `decrypt_failed`), or the
 message's verification status (`failed`, `identity_mismatch`, `unverified`,
-`verified_legacy`). The sync goes on past it. A fresh history read (a sync
+`verified_legacy`). A `reason` beside it says more: `registry_fork` is a sender
+of whom the registry gave two different histories, which only `aweb mail serve`
+tells. The sync goes on past it. A fresh history read (a sync
 without `--since`) evaluates it again, so a restored key recovers it. A
 message whose verification evidence is temporarily unreadable is not reported;
 the sync retries it, waiting longer after each attempt, up to a minute.
