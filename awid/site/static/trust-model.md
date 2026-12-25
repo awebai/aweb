@@ -754,6 +754,13 @@ ever adds a checkpoint, and recording one refuses a second registry. An older st
 or two joined ones, can hold checkpoints of one ID at several registries: its
 messages are `verification_stale` until a person chooses.
 
+The channel runtimes judge a message by the checkpoints and pins that are saved at
+that moment, also by another program of the reader on the same machine. While they
+cannot be read, a message whose signature is right is `verification_stale`. `aweb`
+reads them when a command begins, and `aweb mail sync` at each of its acts. When they
+cannot be read, nothing is judged: the command ends with an error, and a sync that is
+running prints the error and tries again.
+
 **The registry of an address's domain says which ID the address belongs to. The home
 says which key that ID has,** for a sender with a known address, a new one or none,
 with an ID chain or without. Where both are one registry, nothing is asked twice. The
@@ -814,10 +821,12 @@ log at a time and the shortest first, in the time of its question. They ask at m
 strangers and 64 accepted senders at once, and who waited longest is next. `aweb` waits
 at most 5 seconds for all strangers' registries together in one reading and in half a
 minute, and asks at most 32 at once. What it asks about a sender that has a home already
-has places of its own and 5 seconds for each question; those that hang take at most 10
-seconds together in half a minute when mail comes one by one, and the time of one when
-it is read together. The time to check a history counts in it. It reads at most 64 KB of
-such an answer as well.
+has places of its own and 5 seconds for each question; those that hang or break off take
+at most 10 seconds together in half a minute when mail comes one by one, and the time of
+one when it is read together. The time to check a history counts in it. It reads at most
+64 KB of such an answer as well. `aweb mail sync` gives outside registries one second of
+its loop in half a minute, whether they answer or not, and asks about the rest beside
+it.
 
 *Whom a client sends to.* The address's registry gives the ID and a current key. With
 a home, the message is made for that key only when it is the home's current one.
