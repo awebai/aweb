@@ -2,12 +2,13 @@ from __future__ import annotations
 
 import asyncio
 import json
+import re
 from pathlib import Path
 
 import pytest
 
 from awid.external_authority import DNSLookup, OriginContext, compare_claim_to_evidence
-from awid.external_registry import StrictExternalRegistry
+from awid.external_registry import MAX_ANSWER_BYTES, StrictExternalRegistry
 from awid.federation_errors import FederationAuthorityError
 from awid.identity_log_verify import IdentityCheckpoint
 
@@ -421,3 +422,15 @@ async def test_an_answer_of_another_registry_is_read_up_to_its_bound() -> None:
         assert client.max_response_bytes == 128 * 1024
     finally:
         await client.aclose()
+
+
+def test_the_channel_reads_as_much_of_a_log_as_the_server() -> None:
+    """Whoever is over the limit hears it at the send, and is not accepted by a
+    server whose readers can never check them."""
+    source = (
+        _ROOT / "packages/channel-core/src/identity/registry_reads.ts"
+    ).read_text()
+    [channel] = re.findall(
+        r"^const OTHERS_LOG_MAX_BYTES = (\d+) \* 1024;$", source, re.M
+    )
+    assert int(channel) * 1024 == MAX_ANSWER_BYTES
