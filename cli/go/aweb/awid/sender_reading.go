@@ -40,6 +40,9 @@ const (
 	// senderFailureTime is how long a command remembers what failed, and in how
 	// long it waits senderReadingTime at most for registries that do not answer.
 	senderFailureTime = 30 * time.Second
+	// senderFailuresKept is how many failures are remembered in that time. One
+	// more is not: whoever it was is asked again, and the time that takes counts.
+	senderFailuresKept = 1000
 	// quickSenderTime is what a reader that must not stand still gives outside
 	// registries in that time (WithQuickSenders).
 	quickSenderTime = time.Second
@@ -134,7 +137,7 @@ func (f *senderFailures) of(whom string) error {
 func (f *senderFailures) add(whom string, err error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	if f.failed[whom] == nil {
+	if f.failed[whom] == nil && len(f.failed) < senderFailuresKept {
 		f.failed[whom] = err
 	}
 }

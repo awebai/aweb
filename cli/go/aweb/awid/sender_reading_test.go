@@ -1216,3 +1216,23 @@ func TestAReaderOutsideACommandCountsItsTimeToo(t *testing.T) {
 		t.Error("it keeps what it reads of a team")
 	}
 }
+
+// What a reader that runs for weeks remembers has a bound in number, and goes with
+// the half minute.
+func TestWhatIsRememberedOfFailuresHasABound(t *testing.T) {
+	failures, now := newSenderFailures(), time.Now()
+	failures.begin(now)
+	for i := range 3 * senderFailuresKept {
+		failures.add(fmt.Sprintf("registry %d", i), errors.New("silent"))
+	}
+	if n := len(failures.failed); n != senderFailuresKept {
+		t.Errorf("%d are remembered", n)
+	}
+	if failures.of("registry 0") == nil || failures.of(fmt.Sprintf("registry %d", senderFailuresKept)) != nil {
+		t.Error("the first are remembered, and no more")
+	}
+	failures.begin(now.Add(senderFailureTime + time.Second))
+	if n := len(failures.failed); n != 0 {
+		t.Errorf("half a minute later: %d", n)
+	}
+}
