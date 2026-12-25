@@ -1876,7 +1876,8 @@ allow it, and cannot act for them.
   way to the page. The page names the computer and lists the person's teams,
   and the person ticks each team that the computer may read. It says that the
   agents on that computer can then read that mail too, encrypted mail
-  included. A team they join later is not among them until they tick it. The
+  included. No team is ticked beforehand, unless the computer asked for exactly
+  one. A team they join later is not among them until they tick it. The
   sign-in on the computer does not give this by itself.
 - **The person can see it and end it.** The service shows the person each
   computer that reads for them, with its name, its teams, when it was signed
