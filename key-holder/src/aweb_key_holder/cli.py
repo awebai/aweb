@@ -130,10 +130,8 @@ async def operate(args, parser):
         request = parse_controller_request(body())
         if request.domain != store.descriptor().domain:
             raise Refused("organisation_mismatch")
-        return await registry.controller_request(
-            request,
-            controllers={"controller": store.descriptor(team=args.team)},
-            signer=lambda context: store.sign_controller(context, actor="operator"),
+        return await store.request(
+            registry, request, key=store.descriptor(team=args.team), actor="operator"
         )
     finally:
         await registry.aclose()

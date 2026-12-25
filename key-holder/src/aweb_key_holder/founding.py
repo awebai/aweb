@@ -293,11 +293,7 @@ async def _address_claim(holder, caller, asker, *, address_name, **claim):
             "ON CONFLICT(did_aw) DO UPDATE SET name=excluded.name",
             (agent, name),
         )
-    await holder.registry.controller_request(
-        request,
-        controllers={"controller": root},
-        signer=lambda context: holder.store.sign_controller(context, actor=caller.key),
-    )
+    await holder.store.request(holder.registry, request, key=root, actor=caller.key)
     return {"address": address}
 
 

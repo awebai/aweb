@@ -188,13 +188,10 @@ class IssuanceInvitations:
         return claims["certificate_id"]
 
     def _controller(self, root, operation, *, actor, **parameters):
-        return self.registry.controller_request(
-            parse_controller_request(
-                {"operation": operation, "domain": root.domain, **parameters}
-            ),
-            controllers={"controller": root},
-            signer=lambda context: self.store.sign_controller(context, actor=actor),
+        request = parse_controller_request(
+            {"operation": operation, "domain": root.domain, **parameters}
         )
+        return self.store.request(self.registry, request, key=root, actor=actor)
 
     @public_errors
     async def _check_name_free(self, root, name, *, actor, holder=None):

@@ -419,6 +419,17 @@ class KeyStore:
             )
         return expected.did_key, signature
 
+    async def request(self, registry, request, *, key, actor, check_deadline=None):
+        """Send ``request`` to the registry, signed by ``key`` for ``actor``."""
+        return await registry.controller_request(
+            request,
+            controllers={"controller": key},
+            signer=lambda context: self.sign_controller(
+                context, actor=actor, before_sign=check_deadline
+            ),
+            before_send=check_deadline,
+        )
+
     def sign_operator(self, context):
         """The operator's own signature for one OPERATOR act on the holder's
         own organisation, with its current root key; audited before it leaves.

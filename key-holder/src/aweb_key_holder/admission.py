@@ -77,16 +77,12 @@ class Admission:
                 **params,
             }
         )
-        return await self.registry.controller_request(
+        return await self.store.request(
+            self.registry,
             request,
-            controllers={"controller": self.controller},
-            signer=partial(self.signer, check_deadline=check_deadline),
-            before_send=check_deadline,
-        )
-
-    def signer(self, context, *, check_deadline=None):
-        return self.store.sign_controller(
-            context, actor="admission-worker", before_sign=check_deadline
+            key=self.controller,
+            actor="admission-worker",
+            check_deadline=check_deadline,
         )
 
     def _queue_signature(self, kind, text, *, actor, check_deadline):
@@ -166,7 +162,11 @@ class Admission:
             return await sign_controller_object(
                 request,
                 controller=self.controller,
-                signer=partial(self.signer, check_deadline=check_deadline),
+                signer=partial(
+                    self.store.sign_controller,
+                    actor="admission-worker",
+                    before_sign=check_deadline,
+                ),
             )
         if operation == "certificate_register" and set(params) == {
             "encoded_certificate"
