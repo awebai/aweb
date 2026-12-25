@@ -17,6 +17,7 @@ import (
 	"github.com/awebai/aw/aweb/awid"
 	"github.com/awebai/aw/aweb/internal/personlocal"
 	"github.com/awebai/aw/aweb/internal/registrysel"
+	"github.com/awebai/aw/aweb/internal/termtext"
 )
 
 // Ending a computer that is not at hand (aweb-aemf). A person who lost a
@@ -191,7 +192,7 @@ func computerNamed(named string, read ownAgentsRead) (string, error) {
 	}
 	lines := ""
 	for _, id := range ids {
-		lines += fmt.Sprintf("  %s, last seen %s, in %s\n", id, cmp.Or(seen[id], "never"), strings.Join(teams[id], ", "))
+		lines += saidf("  %s, last seen %s, in %s\n", id, cmp.Or(seen[id], "never"), strings.Join(teams[id], ", "))
 	}
 	return "", refuse("computer_ambiguous", "%d computers of yours are named %q:\n\n%s\nGive the ID of the one to remove.", len(ids), named, lines)
 }
@@ -456,7 +457,20 @@ func removeOwnAgent(ctx context.Context, person *personSelection, base string, a
 
 func removeMemberCommand(agent endedAgent) string {
 	domain, team, _ := awid.ParseTeamID(agent.TeamID)
-	return fmt.Sprintf("aweb id team remove-member --team %s --namespace %s --cert-id %s", team, domain, agent.CertificateID)
+	return fmt.Sprintf("aweb id team remove-member --team %s --namespace %s --cert-id %s", shellQuoteIfNeeded(team), shellQuoteIfNeeded(domain), shellQuoteIfNeeded(agent.CertificateID))
+}
+
+// saidf formats text for the person's terminal. Every string in it may be the
+// word of whoever has the lost computer: an agent's name, its host name, what a
+// server answered. So each is escaped, and none can move the cursor, hide a
+// line or add one before the person answers.
+func saidf(format string, args ...any) string {
+	for i, arg := range args {
+		if text, ok := arg.(string); ok {
+			args[i] = termtext.Line(text)
+		}
+	}
+	return fmt.Sprintf(format, args...)
 }
 
 func (o machineEndOutput) computer() string {
@@ -467,13 +481,13 @@ func (o machineEndOutput) computer() string {
 }
 
 func (o machineEndOutput) question() string {
-	text := fmt.Sprintf("Remove the computer %s?\n", o.computer())
+	text := saidf("Remove the computer %s?\n", o.computer())
 	if len(o.Agents) == 0 {
 		text += "No agent is known to be started on it.\n"
 	} else {
 		text += "Its agents are taken out of their teams:\n"
 		for _, agent := range o.Agents {
-			text += fmt.Sprintf("  %s in %s\n", agent.Name, agent.TeamID)
+			text += saidf("  %s in %s\n", agent.Name, agent.TeamID)
 		}
 	}
 	return text + "This cannot be undone: the computer can be added again only with a new ID. [y/N] "
@@ -481,26 +495,26 @@ func (o machineEndOutput) question() string {
 
 func (o machineEndOutput) lines() string {
 	var b strings.Builder
-	fmt.Fprintf(&b, "The computer %s is removed: its ID is ended.\n", o.computer())
+	b.WriteString(saidf("The computer %s is removed: its ID is ended.\n", o.computer()))
 	b.WriteString(o.agentLines())
 	if len(o.Unknown) > 0 {
 		b.WriteString("\nThese agents are yours too, and aweb cannot tell which computer they run on. If one ran on that computer, whoever holds its team's key removes it with:\n")
 		for _, agent := range o.Unknown {
-			fmt.Fprintf(&b, "  %s in %s\n    %s\n", agent.Name, agent.TeamID, agent.Remove)
+			b.WriteString(saidf("  %s in %s\n    %s\n", agent.Name, agent.TeamID, agent.Remove))
 		}
 	}
 	if len(o.Direct) > 0 {
 		b.WriteString("\nThese are not under that computer, and aweb cannot tell where they run. If one of these ran on that computer, end it too:\n")
 		for _, issued := range o.Direct {
-			fmt.Fprintf(&b, "  %s\n    aweb machine remove %s\n", strings.Join(issued.Names, ", "), issued.ID)
+			b.WriteString(saidf("  %s\n    aweb machine remove %s\n", strings.Join(issued.Names, ", "), shellQuoteIfNeeded(issued.ID)))
 		}
 	}
 	for _, team := range o.NotRead {
-		fmt.Fprintf(&b, "\nThe agents in %s could not be read: %s\n", team.TeamID, team.Reason)
+		b.WriteString(saidf("\nThe agents in %s could not be read: %s\n", team.TeamID, team.Reason))
 	}
 	b.WriteString("\nAn agent that never showed whose it is may be missing here. To list all members of a team:\n")
 	for _, team := range o.teams {
-		fmt.Fprintf(&b, "  aweb id team members --team-id %s\n", team)
+		b.WriteString(saidf("  aweb id team members --team-id %s\n", team))
 	}
 	if o.FounderKeys {
 		b.WriteString("\nIf your organization's keys were on that computer, this does not settle that: whoever has them can still let agents in, and replace the keys of your teams. aweb has no command yet that gives you new keys.\n")
@@ -518,16 +532,16 @@ func (o machineEndOutput) agentLines() string {
 		case agentNotRemoved:
 			left = true
 		case "pending":
-			fmt.Fprintf(&b, "  %s in %s (%s): its team's service is removing it\n", agent.Name, agent.TeamID, agent.CertificateID)
+			b.WriteString(saidf("  %s in %s (%s): its team's service is removing it\n", agent.Name, agent.TeamID, agent.CertificateID))
 		default:
-			fmt.Fprintf(&b, "  %s in %s (%s): removed\n", agent.Name, agent.TeamID, agent.CertificateID)
+			b.WriteString(saidf("  %s in %s (%s): removed\n", agent.Name, agent.TeamID, agent.CertificateID))
 		}
 	}
 	if left {
 		b.WriteString("\nThese are NOT removed, and whoever has the computer can go on working with them:\n")
 		for _, agent := range o.Agents {
 			if agent.Status == agentNotRemoved {
-				fmt.Fprintf(&b, "  %s in %s (%s): %s\n    %s\n", agent.Name, agent.TeamID, agent.CertificateID, agent.Reason, agent.Remove)
+				b.WriteString(saidf("  %s in %s (%s): %s\n    %s\n", agent.Name, agent.TeamID, agent.CertificateID, agent.Reason, agent.Remove))
 			}
 		}
 	}

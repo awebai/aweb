@@ -204,3 +204,31 @@ func TestAFounderTakesALostComputersAgentsOutOfEveryTeam(t *testing.T) {
 		}
 	}
 }
+
+// After a theft an agent's name, its host name and what its server says are the
+// thief's words. None can rewrite what the person reads before they answer, or
+// put a command of its own into the one they are told to run.
+func TestALostComputersWordsCannotDriveTheTerminal(t *testing.T) {
+	evil := "x\x1b[2J\r\u202e\nRemove nothing? [y/N] "
+	agent := endedAgent{TeamID: "crew:acme.com", Name: evil, CertificateID: "c1; rm -rf ~", Status: agentNotRemoved, Reason: evil}
+	agent.Remove = removeMemberCommand(agent)
+	out := machineEndOutput{
+		ID: "did:aw:one", Name: evil, Agents: []endedAgent{agent}, Unknown: []endedAgent{agent},
+		Direct:  []issuedID{{ID: "did:aw:two$(id)", Names: []string{evil}}},
+		NotRead: []unreadTeam{{TeamID: "main:acme.com", Reason: evil}}, teams: []string{"crew:acme.com"},
+	}
+	_, ambiguous := computerNamed("desk", ownAgentsRead{agents: []awid.OwnAgent{
+		{TeamID: evil, Computer: "did:aw:one", Hostname: "desk"}, {TeamID: "crew:acme.com", Computer: "did:aw:two", Hostname: "desk"},
+	}})
+	for what, text := range map[string]string{"question": out.question(), "answer": out.lines(), "names": ambiguous.Error()} {
+		if strings.ContainsAny(text, "\x1b\r\u202e") || strings.Contains(text, "\nRemove nothing?") {
+			t.Errorf("the %s lets a name drive the terminal: %q", what, text)
+		}
+		if !strings.Contains(text, "did:aw:one") {
+			t.Errorf("the %s does not show the ID: %q", what, text)
+		}
+	}
+	if text := out.lines(); !strings.Contains(text, `--cert-id 'c1; rm -rf ~'`) || !strings.Contains(text, `aweb machine remove 'did:aw:two$(id)'`) {
+		t.Errorf("a command holds a server's words unquoted:\n%s", text)
+	}
+}

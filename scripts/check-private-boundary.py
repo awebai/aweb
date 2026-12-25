@@ -94,6 +94,11 @@ HOSTED_ENDPOINT_BASELINE = {
     # aweb-cli.md, Own leave). Deliberate public interface: only its team and
     # certificate ids are sent.
     "/api/v1/spawn/agent-leave",
+    # A person ends the membership of an agent that answers to them, the twin of
+    # agent-leave. Deliberate public interface: only the team's and the
+    # certificate's ID, signed by the person's ID alone (aweb-aemf;
+    # aweb-protocol-expert-coordination, 24 December 2026).
+    "/api/v1/spawn/agent-removals",
     # Hosted team creation by a member of the acting team (aweb O8 .33;
     # docs/design/aweb-cli.md section 3.7). Deliberate new public operator
     # interface: the service keeps the new team's key, and the client confirms
