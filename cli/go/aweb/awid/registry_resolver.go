@@ -10,6 +10,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 )
 
 const (
@@ -609,6 +610,9 @@ func (r *RegistryResolver) verifyStableIdentityViaFullLog(ctx context.Context, r
 // genesis, to currentDIDKey and against the checkpoint. The entries are the
 // verified log only when the outcome is StableIdentityVerified.
 func (r *RegistryResolver) verifiedDIDLog(ctx context.Context, registryURL, stableID, currentDIDKey string) ([]DidKeyEvidence, *StableIdentityVerification) {
+	if bad := senderReadingOf(ctx).badLog(ctx, registryURL, stableID); bad != nil {
+		return nil, &StableIdentityVerification{Outcome: StableIdentityHardError, CurrentDIDKey: currentDIDKey, Error: bad.Error()}
+	}
 	entries, err := r.fetchDIDLog(ctx, registryURL, stableID)
 	if err != nil {
 		return nil, &StableIdentityVerification{
@@ -621,6 +625,13 @@ func (r *RegistryResolver) verifiedDIDLog(ctx context.Context, registryURL, stab
 	if len(entries) == 0 {
 		return nil, &StableIdentityVerification{Outcome: StableIdentityDegraded, CurrentDIDKey: currentDIDKey, Error: errNamesNobody.Error(), ReadError: errNamesNobody}
 	}
+	return senderReadingOf(ctx).checkLog(ctx, registryURL, stableID, func() ([]DidKeyEvidence, *StableIdentityVerification) {
+		return r.checkDIDLog(registryURL, stableID, currentDIDKey, entries)
+	})
+}
+
+// checkDIDLog is verifiedDIDLog for the entries that were read.
+func (r *RegistryResolver) checkDIDLog(registryURL, stableID, currentDIDKey string, entries []DidKeyEvidence) ([]DidKeyEvidence, *StableIdentityVerification) {
 	for _, entry := range entries {
 		if datedAhead(entry.Timestamp, r.now()) {
 			return nil, &StableIdentityVerification{Outcome: StableIdentityDegraded, CurrentDIDKey: currentDIDKey, Error: errDatedAhead.Error()}
@@ -701,7 +712,7 @@ func (r *RegistryResolver) resolveAddressFresh(ctx context.Context, domain, name
 	if err := r.getAddressJSON(ctx, authority.RegistryURL, domain, name, forceRefresh, &resp); err != nil {
 		return nil, err
 	}
-	if strings.TrimSpace(resp.DIDAW) == "" {
+	if namesNobody(resp.DIDAW) {
 		return nil, errNamesNobody
 	}
 	value := &registryAddressCacheValue{
@@ -731,6 +742,12 @@ type addressAnswer struct {
 }
 
 type addressReadsKey struct{}
+
+// namesNobody says whether an answer has nothing, or broken text, for an ID or a
+// key. The decoder puts U+FFFD for what is no text.
+func namesNobody(name string) bool {
+	return strings.TrimSpace(name) == "" || strings.ContainsRune(name, utf8.RuneError)
+}
 
 var noCache = map[string]string{"Cache-Control": "no-cache"}
 
@@ -824,7 +841,7 @@ func (r *RegistryResolver) resolveKeyFresh(ctx context.Context, registryURL, did
 	if err != nil {
 		return nil, err
 	}
-	if strings.TrimSpace(wire.DIDAW) == "" || strings.TrimSpace(wire.CurrentDIDKey) == "" {
+	if namesNobody(wire.DIDAW) || namesNobody(wire.CurrentDIDKey) {
 		return nil, errNamesNobody
 	}
 	res := &DidKeyResolution{

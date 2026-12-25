@@ -169,9 +169,10 @@ func datedAhead(timestamp string, now time.Time) bool {
 }
 
 // silent says whether a registry could not be read, and did not answer that it
-// has no such identity. One that was not asked is not silent.
+// has no such identity. One that was not asked is not silent, and one that gave a
+// longer history than this reader reads has answered.
 func silent(result *StableIdentityVerification) bool {
-	if errors.Is(result.ReadError, errNotAsked) {
+	if errors.Is(result.ReadError, errNotAsked) || errors.Is(result.ReadError, ErrResponseTooLarge) {
 		return false
 	}
 	return result.Outcome == StableIdentityStaleCache || result.ReadError != nil && RegistryUnavailable(result.ReadError)

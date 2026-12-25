@@ -34,6 +34,7 @@ type readingWorld struct {
 	client   *Client
 	messages []InboxMessage
 	heap     uint64 // The highest that a registry saw.
+	logs     int    // How many histories were asked for.
 }
 
 type readingSender struct {
@@ -194,14 +195,28 @@ func (w *readingWorld) registry(rw http.ResponseWriter, r *http.Request) {
 		return
 	}
 	head := s.log[len(s.log)-1]
+	if strings.HasSuffix(r.URL.Path, "/log") {
+		w.mu.Lock()
+		w.logs++
+		w.mu.Unlock()
+	}
 	switch {
 	case at == "address" && strings.HasSuffix(r.URL.Path, "/"+s.name):
 		_ = json.NewEncoder(rw).Encode(map[string]any{"address_id": "a", "domain": s.domain, "name": s.name, "did_aw": s.stableID, "current_did_key": head.NewDIDKey})
 	case strings.HasSuffix(r.URL.Path, "/"+s.stableID+"/key"):
 		_ = json.NewEncoder(rw).Encode(map[string]any{"did_aw": s.stableID, "current_did_key": head.NewDIDKey, "log_head": head})
 	case strings.HasSuffix(r.URL.Path, "/"+s.stableID+"/log"):
-		_ = json.NewEncoder(rw).Encode(s.log)
-		if how == "large" {
+		log := s.log
+		if how == "badlog" {
+			bad := *log[0]
+			bad.Signature = "x"
+			log = append([]*DidKeyEvidence{&bad}, log[1:]...)
+		}
+		_ = json.NewEncoder(rw).Encode(log)
+		if how == "large" || how == "toolong" {
+			_, _ = io.WriteString(rw, largeLog)
+		}
+		if how == "toolong" {
 			_, _ = io.WriteString(rw, largeLog)
 		}
 	default:
@@ -363,7 +378,8 @@ func TestAnAnswerThatNamesNobodyContradictsNobody(t *testing.T) {
 	t.Parallel()
 	for what, body := range map[string]string{
 		"an object": "{}", "null": "null", "null fields": `{"did_aw":null,"current_did_key":null}`, "a list": "[]", "text": "<html>", "nothing": " ",
-		"too large": `{"did_aw":"` + strings.Repeat("a", outsideAnswerMax) + `"}`,
+		"broken text": `{"did_aw":"\ud800","current_did_key":"\ud800"}`,
+		"too large":   `{"did_aw":"` + strings.Repeat("a", outsideAnswerMax) + `"}`,
 	} {
 		for _, at := range []string{"address", "did"} {
 			for _, known := range []bool{false, true} {
@@ -374,8 +390,8 @@ func TestAnAnswerThatNamesNobodyContradictsNobody(t *testing.T) {
 				}
 				w.mail(s)
 				want := VerificationStale
-				if known {
-					want = VerifiedLegacy
+				if known && (what != "too large" || at == "address") {
+					want = VerifiedLegacy // More than the reader reads is an answer, and no silence.
 				}
 				if got, _ := w.read(shortReading(t.Context())); got["alice"] != want {
 					t.Errorf("%s, %s, known %v: %s, want %s", at, what, known, got["alice"], want)
@@ -614,8 +630,8 @@ func TestWhatAReadingKeepsHasALimit(t *testing.T) {
 		}
 	}
 	t.Logf("200 senders with the largest histories: %d MB at the highest, %s, %d of them wait", held, took, waits)
-	if held > 200 {
-		t.Errorf("a reading held %d MB", held)
+	if held > 200 || waits > 100 {
+		t.Errorf("a reading held %d MB, and %d wait", held, waits)
 	}
 }
 
@@ -626,5 +642,93 @@ func TestOnlyAHistoryMayBeLarge(t *testing.T) {
 	registry := w.client.addressRegistry()
 	if _, err := registry.resolveAddressFresh(t.Context(), "other.example", "other", true); !errors.Is(err, ErrResponseTooLarge) {
 		t.Errorf("an address of 100 KB: %v", err)
+	}
+}
+
+// What is kept for the rest is not kept for known senders, a refused answer gives
+// its room back, and a question that had none may be asked when there is some.
+func TestTheRoomOfAReading(t *testing.T) {
+	w := newReadingWorld(t)
+	other, known := w.sender("other", ""), w.sender("known", "")
+	registry := w.client.addressRegistry()
+	reading := w.client.withSenderReading(shortReading(t.Context()), false)
+	room := senderReadingOf(reading)
+	ask := func(ctx context.Context, s *readingSender) error {
+		_, err := registry.fetchDIDLog(ctx, "https://"+s.registry, s.stableID)
+		return err
+	}
+	room.kept.Store(senderReadingKeeps)
+	if err := ask(reading, other); !errors.Is(err, errNotAsked) {
+		t.Errorf("no room: %v", err)
+	}
+	if left := room.kept.Load(); left != senderReadingKeeps {
+		t.Errorf("a refused answer kept %d bytes", left-senderReadingKeeps)
+	}
+	if err := ask(knownSender(reading), known); err != nil {
+		t.Errorf("a known sender's: %v", err)
+	}
+	room.kept.Store(0)
+	if err := ask(reading, other); err != nil {
+		t.Errorf("room again: %v", err)
+	}
+}
+
+// The check of histories has a time too, of each kind its own.
+func TestTheCheckOfHistoriesHasItsTime(t *testing.T) {
+	w := newReadingWorld(t)
+	ctx := w.client.withSenderReading(shortReading(t.Context()), false)
+	reading, checks := senderReadingOf(ctx), 0
+	check := func() ([]DidKeyEvidence, *StableIdentityVerification) {
+		checks++
+		return nil, &StableIdentityVerification{Outcome: StableIdentityVerified}
+	}
+	reading.checked.Store(int64(readingLimit))
+	if _, result := reading.checkLog(ctx, "https://other.registry.test", "did:aw:x", check); checks != 0 || silent(result) || !reading.leftOut.Load() {
+		t.Errorf("no time left: %d checks, %+v", checks, result)
+	}
+	reading.checkLog(knownSender(ctx), "https://other.registry.test", "did:aw:x", check)
+	reading.checkLog(ctx, "https://own.registry.test", "did:aw:x", check)
+	if checks != 2 {
+		t.Errorf("a known sender's and one at the own registry: %d checks", checks)
+	}
+}
+
+// A history longer than this reader reads is an answer, and no silence of the
+// home: the mail of its owner waits whatever its key, and nothing is written. It is
+// not asked for again at once, nor is one that is wrong.
+func TestAHistoryThatIsTooLongIsNoSilence(t *testing.T) {
+	for how, c := range map[string]struct {
+		known    bool
+		first    VerificationStatus
+		reported string
+	}{"toolong": {true, VerificationStale, "too long"}, "badlog": {false, IdentityMismatch, "wrong"}} {
+		w := newReadingWorld(t)
+		s := w.sender("alice", how)
+		if c.known {
+			w.know(s)
+		}
+		w.rotate(s)
+		if c.known {
+			head, again := s.log[1], ComputeDIDKey(s.key.Public().(ed25519.PublicKey))
+			s.log = append(s.log, signedDidKeyResolution(t, seededKey(201), &DidKeyResolution{DIDAW: s.stableID, CurrentDIDKey: again,
+				LogHead: &DidKeyEvidence{Seq: 3, Operation: "rotate_key", PreviousDIDKey: &head.NewDIDKey, NewDIDKey: again, PrevEntryHash: &head.EntryHash,
+					AuthorizedBy: head.NewDIDKey, Timestamp: "2026-11-03T00:00:00Z"}}).LogHead)
+		}
+		command := shortReading(t.Context())
+		for range 3 {
+			for _, key := range []ed25519.PrivateKey{s.key, seededKey(201)} {
+				w.messages = nil
+				w.mailUnder(s, key)
+				if got, _ := w.read(command); got["alice"] != c.first {
+					t.Errorf("a history that is %s: %s", c.reported, got["alice"])
+				}
+			}
+		}
+		if w.logs != 1 {
+			t.Errorf("a history that is %s was asked for %d times", c.reported, w.logs)
+		}
+		if state := checkpointsOf(t, w.pins)["https://"+s.registry][s.stableID]; c.known && state.Seq != 1 || !c.known && state != nil {
+			t.Errorf("a history that is %s: written %+v", c.reported, state)
+		}
 	}
 }

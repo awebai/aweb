@@ -92,6 +92,17 @@ func (f *senderFailures) add(whom string, err error, left, known time.Duration) 
 	f.left, f.knownLeft = min(f.left, max(left, 0)), min(f.knownLeft, max(known, 0))
 }
 
+// spend takes from the time that is left what a check of a history took.
+func (f *senderFailures) spend(took time.Duration, known bool) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if known {
+		f.knownLeft = max(f.knownLeft-took, 0)
+	} else {
+		f.left = max(f.left-took, 0)
+	}
+}
+
 type senderReading struct {
 	failures *senderFailures
 	own      func(origin string) bool
@@ -112,7 +123,9 @@ type senderReading struct {
 	// of each identity are still to be judged.
 	kept, knownKept atomic.Int64
 	rows            map[string]int
-	counted         bool
+	// How long the checks of histories took.
+	checked, knownChecked, ownChecked atomic.Int64
+	counted                           bool
 }
 
 // judged runs the judgement of one row, of a message of stableID, and says whether
@@ -133,6 +146,53 @@ func (s *senderReading) judged(stableID string, judge func() error) (leftOut boo
 		}
 	}
 	return s.leftOut.Load(), err
+}
+
+func logKey(ctx context.Context, registryURL, stableID string) string {
+	key := "log " + registryURL + " " + stableID
+	if ctx.Value(knownSenderKey{}) != nil {
+		key = knownFailure + key
+	}
+	return key
+}
+
+// badLog is what was wrong with the history that registryURL gave of stableID
+// lately, or nil: it is not read and checked anew for each message.
+func (s *senderReading) badLog(ctx context.Context, registryURL, stableID string) error {
+	if s == nil {
+		return nil
+	}
+	return s.failures.of(logKey(ctx, registryURL, stableID))
+}
+
+// checkLog runs the check of a history, whose signatures take time: it counts in
+// the time of whoever was asked about, and is left out when that is used up.
+func (s *senderReading) checkLog(ctx context.Context, registryURL, stableID string, check func() ([]DidKeyEvidence, *StableIdentityVerification)) ([]DidKeyEvidence, *StableIdentityVerification) {
+	if s == nil {
+		return check()
+	}
+	used, most := &s.checked, s.failures.limit
+	switch {
+	case ctx.Value(knownSenderKey{}) != nil:
+		used, most = &s.knownChecked, 2*s.failures.limit
+	case s.own(registryURL):
+		used, most = &s.ownChecked, APITimeout()
+	}
+	if time.Duration(used.Load()) >= most {
+		s.leftOut.Store(true)
+		return nil, &StableIdentityVerification{Outcome: StableIdentityDegraded, Error: errNotAsked.Error(), ReadError: errNotAsked}
+	}
+	started := time.Now()
+	entries, result := check()
+	took := time.Since(started)
+	used.Add(int64(took))
+	if used != &s.ownChecked {
+		s.failures.spend(took, used == &s.knownChecked)
+	}
+	if result.Outcome == StableIdentityHardError {
+		s.failures.add(logKey(ctx, registryURL, stableID), errors.New(result.Error), s.failures.limit, 2*s.failures.limit)
+	}
+	return entries, result
 }
 
 func (s *senderReading) keptBy(known bool) *atomic.Int64 {
@@ -405,7 +465,7 @@ func (s *senderReading) once(ctx context.Context, question, whom string, ask fun
 		answer.err = s.knownSlot(ctx, question, whom)
 		ends = time.Now().Add(s.failures.limit)
 	} else {
-		answer.err = s.slot(ctx, whom)
+		answer.err = s.slot(ctx, question, whom)
 	}
 	if answer.err != nil {
 		return answer
@@ -415,7 +475,9 @@ func (s *senderReading) once(ctx context.Context, question, whom string, ask fun
 	defer cancel()
 	answer.err = ask(bounded, answer)
 	switch {
-	case answer.err == nil, errors.Is(answer.err, ErrResponseTooLarge), errors.Is(answer.err, errNotAsked), isTXTNotFound(answer.err):
+	case answer.err == nil, errors.Is(answer.err, errNotAsked), isTXTNotFound(answer.err):
+	case errors.Is(answer.err, ErrResponseTooLarge):
+		s.failures.add(subjectOf(question), answer.err, s.failures.limit, 2*s.failures.limit)
 	case ctx.Err() != nil:
 		answer.err = errors.Join(errNotAsked, answer.err) // The caller's end, not whom's.
 	default:
@@ -452,8 +514,8 @@ func (s *senderReading) knownSlot(ctx context.Context, question, whom string) er
 
 // slot waits for its turn to ask whom, and refuses what need not or can no
 // longer be asked.
-func (s *senderReading) slot(ctx context.Context, whom string) error {
-	if failed := s.failures.of(whom); failed != nil {
+func (s *senderReading) slot(ctx context.Context, question, whom string) error {
+	if failed := cmp.Or(s.failures.of(whom), s.failures.of(subjectOf(question))); failed != nil {
 		return &earlierFailure{failed}
 	}
 	wait := time.NewTimer(time.Until(s.last))
