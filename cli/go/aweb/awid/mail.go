@@ -265,7 +265,7 @@ func (c *Client) sendMessage(ctx context.Context, req *SendMessageRequest, ident
 		}
 		var out SendMessageResponse
 		if err := c.Post(ctx, "/v1/messages", &payload, &out); err != nil {
-			if req.SettleByMessageID {
+			if req.SettleByMessageID || errors.As(err, new(*SendOutcomeUnknownError)) {
 				ours := encryptedChosenMail(payload.Encrypted, req.Subject, req.Body, newThread)
 				return c.settleChosenMail(ctx, ours, serverCustodialRefusal(err, payload.Encrypted))
 			}
@@ -314,7 +314,7 @@ func (c *Client) sendMessage(ctx context.Context, req *SendMessageRequest, ident
 
 	var out SendMessageResponse
 	if err := c.Post(ctx, "/v1/messages", &payload, &out); err != nil {
-		if req.SettleByMessageID {
+		if req.SettleByMessageID || errors.As(err, new(*SendOutcomeUnknownError)) {
 			ours, ok := plainChosenMail(sf.SignedPayload, newThread)
 			if !ok {
 				// A chosen ID with no payload that this client signed:
