@@ -1,6 +1,7 @@
 package awid
 
 import (
+	"bytes"
 	"context"
 	"crypto/ed25519"
 	"crypto/sha256"
@@ -730,6 +731,66 @@ func TestAHistoryThatIsTooLongIsNoSilence(t *testing.T) {
 		}
 		if state := checkpointsOf(t, w.pins)["https://"+s.registry][s.stableID]; c.known && state.Seq != 1 || !c.known && state != nil {
 			t.Errorf("a history that is %s: written %+v", c.reported, state)
+		}
+	}
+}
+
+// A chat message that comes live from a sender whom there was no time to ask about
+// is shown as not checked, whatever its key, and nothing is kept from it: no key to
+// encrypt to, no home and no entry.
+func TestALiveChatMessageThatWasLeftOutLeavesNothing(t *testing.T) {
+	for name, c := range map[string]struct {
+		known, changed, next bool
+		want                 VerificationStatus // When there is time.
+	}{
+		"a first message": {want: VerifiedLegacy}, "a known sender's": {known: true, want: VerifiedLegacy},
+		"under a replaced key": {known: true, changed: true, want: IdentityMismatch}, "under the next key": {known: true, changed: true, next: true, want: VerifiedLegacy},
+	} {
+		w := newReadingWorld(t)
+		from := w.sender("alice", "")
+		key := from.key
+		if c.known {
+			w.know(from)
+		}
+		if c.changed {
+			w.rotate(from)
+		}
+		if c.next {
+			key = seededKey(201)
+		}
+		message := func() *ChatMessage {
+			did := ComputeDIDKey(key.Public().(ed25519.PublicKey))
+			env := &MessageEnvelope{From: from.domain + "/" + from.name, FromDID: did, FromStableID: from.stableID, To: "bob", ToDID: w.client.DID(), Type: "chat", Body: "hello",
+				Timestamp: "2026-12-24T00:00:00Z", MessageID: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"}
+			signature, err := SignMessage(key, env)
+			if err != nil {
+				t.Fatal(err)
+			}
+			return &ChatMessage{MessageID: env.MessageID, ConversationID: "session", FromAgent: from.name, FromAddress: env.From, Body: env.Body, Timestamp: env.Timestamp,
+				FromDID: did, FromStableID: from.stableID, ToDID: env.ToDID, Signature: signature, SigningKeyID: did, SignedPayload: CanonicalJSON(env)}
+		}
+		before, err := w.pins.Encode()
+		if err != nil {
+			t.Fatal(err)
+		}
+		command := shortReading(t.Context())
+		failures := command.Value(senderFailuresKey{}).(*senderFailures)
+		failures.begin(time.Now())
+		failures.left, failures.knownLeft = 0, 0
+		m := message()
+		if err := w.client.VerifyReceivedChatMessage(command, m, "session"); err != nil {
+			t.Fatal(err)
+		}
+		after, err := w.pins.Encode()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if m.VerificationStatus != VerificationStale || m.checked.Trusted() || !bytes.Equal(before, after) {
+			t.Errorf("%s: %s, for its key %s; the store changed: %v", name, m.VerificationStatus, m.checked, !bytes.Equal(before, after))
+		}
+		// The same message where there is time, so that it is the time that decides.
+		if m = message(); w.client.VerifyReceivedChatMessage(shortReading(t.Context()), m, "session") != nil || m.VerificationStatus != c.want {
+			t.Errorf("%s, with time: %s, want %s", name, m.VerificationStatus, c.want)
 		}
 	}
 }
