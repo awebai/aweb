@@ -1601,6 +1601,11 @@ early: while the record of a domain that lives at another registry is away, the
 reader's registry answers for it, and the mail of a sender whose ID this client
 has verified nowhere is `withheld`. A sync without `--since` reads it again.
 
+A mail also waits, with no line and with the `synced` cursor before it, when no
+registry may be asked about its sender: this client has verified the sender's ID
+only at another registry than the team's, and nothing that the mail brings names
+that one.
+
 Ignore any line type you do not know: later versions may add some within
 `v: 1`.
 
