@@ -36,7 +36,9 @@ type hostedInviter struct {
 	invited, signedIn string
 	// answers are the refusals the ID's route gives first, in order, and
 	// acceptsDown is how many acceptances fail.
-	answers     []string
+	answers []string
+	// givesNoID is an invitation that the inspection already says gives no ID.
+	givesNoID   bool
 	acceptsDown int
 	// requests are the distinct ID requests received, codes the sign-in codes
 	// entered.
@@ -86,6 +88,10 @@ func (h *hostedInviter) serve(w http.ResponseWriter, r *http.Request) {
 	}
 	switch route {
 	case "inspect":
+		if h.givesNoID && id == "" {
+			refuse(http.StatusConflict, "invitation_gives_no_id")
+			return
+		}
 		reply(http.StatusOK, map[string]any{"invite_id": hostedInviteID, "team_id": h.teamID, "alias_hint": "bob",
 			"expires_at": time.Now().Add(time.Hour).UTC().Format(time.RFC3339), "status": "open"})
 	case "identity":
@@ -243,6 +249,13 @@ func TestAnInvitedPersonWithNoIDJoinsWithOneCommand(t *testing.T) {
 		t.Fatalf("an inviter who cannot issue: exit %d\n%s", exit, said)
 	}
 	// Or she made it with an aweb that did not tell her that it gives an ID.
+	// The service says so when the invitation is inspected, before any
+	// request, or when the ID is asked for.
+	service.givesNoID = true
+	if exit, _, said := join("bob@example.test", ""); exit != 2 || !strings.Contains(said, "invitation_gives_no_id") || !strings.Contains(said, "Ask them to update aweb and invite you again.") || len(service.requests) != 1 {
+		t.Fatalf("an invitation that gives no ID, inspected: exit %d, %d requests\n%s", exit, len(service.requests), said)
+	}
+	service.givesNoID = false
 	service.answers = []string{"invitation_gives_no_id"}
 	if exit, _, said := join("bob@example.test", ""); exit != 2 || !strings.Contains(said, "invitation_gives_no_id") || !strings.Contains(said, "Ask them to update aweb and invite you again.") {
 		t.Fatalf("an invitation that gives no ID: exit %d\n%s", exit, said)

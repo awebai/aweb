@@ -310,6 +310,7 @@ func (e *Error) Error() string {
 		"invitation_expired":            closed,
 		"invitation_revoked":            closed,
 		"invitation_already_accepted":   "This invitation was already used. Ask the person who invited you for another.",
+		"invitation_gives_no_id":        "You have no ID yet, and this invitation does not give you one: the person who invited you made it with an older aweb. Ask them to update aweb and invite you again.",
 		"issuer_unavailable":            "The organization that invited you cannot give you your ID now, and waiting will not change that. Tell the person who invited you.",
 		"id_bound_other":                "This ID belongs to another account. Sign in with that account's email address, in place of EMAIL:\n\n  aweb auth login EMAIL",
 		"evidence_unavailable":          "Current registry evidence is unavailable. Retry with the same original state when the registry is available.",

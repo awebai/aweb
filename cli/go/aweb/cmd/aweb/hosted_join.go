@@ -445,8 +445,6 @@ func takeInvitedID(ctx context.Context, cmd *cobra.Command, profile *founderauth
 			return false, err
 		case refused.Code == "issuing_team_required":
 			return false, refuse("join_needs_an_id", "%s", joinNeedsAnID)
-		case refused.Code == "invitation_gives_no_id":
-			return false, refuse(refused.Code, "You have no ID yet, and this invitation does not give you one: the person who invited you made it with an older aweb. Ask them to update aweb and invite you again.")
 		case refused.Code != founderauth.IssuerPending:
 			return false, err
 		}
