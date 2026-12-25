@@ -566,6 +566,8 @@ class CertificateRegisterRequest(BaseModel):
     alias: str = Field(..., min_length=1, max_length=128)
     identity_scope: str = Field(default="global", max_length=32)
     certificate: str | None = Field(default=None, max_length=16384)
+    # The member's standing certificate that this one takes the place of.
+    replaces: str | None = Field(default=None, min_length=1, max_length=256)
 
     @model_validator(mode="before")
     @classmethod
@@ -606,6 +608,8 @@ class CertificateStatusResponse(BaseModel):
     team_did_key: str
     status: Literal["active", "revoked"]
     revoked_at: str | None
+    # The member's next certificate after a revoked one, or null.
+    replaced_by: str | None
 
 
 class CertificateResponse(BaseModel):
@@ -664,6 +668,8 @@ _REVOCATION_PAGE_ROWS = 1000
 class RevocationEntry(BaseModel):
     certificate_id: str
     revoked_at: str
+    # The member's next certificate, or null.
+    replaced_by: str | None
 
 
 class RevocationListResponse(BaseModel):
@@ -1298,6 +1304,103 @@ async def rotate_team_key(
     return await write_with_signer_charge(request, write)
 
 
+def _certificate_already_registered() -> HTTPException:
+    return HTTPException(
+        status_code=409,
+        detail={
+            "code": "certificate_already_registered",
+            "message": "Certificate already registered",
+        },
+    )
+
+
+def _stands(certificate: dict[str, Any], team_did_key: str) -> bool:
+    """Whether an unrevoked certificate still makes its holder a member: its ID
+    has not ended, and it is signed under the team's present key."""
+    if certificate["standing_handle_ended"]:
+        return False
+    signed = _parse_certificate_blob(certificate["certificate"])
+    # A record from before blobs were stored cannot show its key.
+    return signed is None or signed.get("team_did_key") == team_did_key
+
+
+async def _end_replaced_certificate(
+    tx, team: dict, body: CertificateRegisterRequest
+) -> bytes | None:
+    """Keep one standing certificate for each member of a team.
+
+    Revokes the one that ``body.replaces`` names and returns its handle. Refuses
+    a name that is not this member's own standing certificate, and a member who
+    has a standing certificate that the request does not name.
+    """
+    # One member is a permanent ID or, without one, a key
+    # (migration 010, team_member_identity).
+    member = body.member_did_aw or body.member_did_key
+    certificates = await tx.fetch_all(
+        """
+        SELECT certificate_id, alias, member_did_key, member_did_aw, certificate,
+               standing_handle, standing_handle_ended,
+               {{tables.team_member_identity}}(member_did_aw, member_did_key) = $2
+                   AS same_member
+        FROM {{tables.team_certificates}}
+        WHERE team_uuid = $1 AND revoked_at IS NULL
+          AND ({{tables.team_member_identity}}(member_did_aw, member_did_key) = $2
+               OR certificate_id = $3)
+        ORDER BY issued_at, id
+        FOR UPDATE
+        """,
+        team["team_uuid"],
+        member,
+        body.replaces,
+    )
+    standing = [c for c in certificates if _stands(c, team["team_did_key"])]
+    replaced = next((c for c in standing if c["certificate_id"] == body.replaces), None)
+    if body.replaces is not None:
+        own = replaced is not None and (
+            replaced["same_member"]
+            # Without a permanent ID: their new key, which only this name links
+            # to the old one, or the same key, which now has a permanent ID.
+            or not replaced["member_did_aw"]
+            and (
+                not body.member_did_aw
+                or replaced["member_did_key"] == body.member_did_key
+            )
+        )
+        if not own:
+            raise HTTPException(
+                status_code=409,
+                detail={
+                    "code": "replaces_another_member",
+                    "message": f"Certificate {body.replaces} is not this member's"
+                    " standing certificate in this team; nothing changed",
+                },
+            )
+    for held in standing:
+        if held["same_member"] and held is not replaced:
+            raise HTTPException(
+                status_code=409,
+                detail={
+                    "code": "member_has_certificate",
+                    "message": "This member already stands in the team as"
+                    f" {held['alias']}, with certificate {held['certificate_id']}."
+                    " To issue again, name that certificate in replaces",
+                    "alias": held["alias"],
+                    "certificate_id": held["certificate_id"],
+                },
+            )
+    if replaced is None:
+        return None
+    await tx.execute(
+        """
+        UPDATE {{tables.team_certificates}} SET revoked_at = NOW()
+        WHERE team_uuid = $1 AND certificate_id = $2
+        """,
+        team["team_uuid"],
+        body.replaces,
+    )
+    return replaced["standing_handle"]
+
+
 @router.post(
     "/{name}/certificates",
     response_model=CertificateRegisterResponse,
@@ -1340,12 +1443,26 @@ async def register_certificate(
             # A namespace or team retired while we waited must resolve as absent.
             await tx.execute("SET TRANSACTION ISOLATION LEVEL READ COMMITTED")
             await _lock_team_authority(tx, team_row)
+            # A request sent again after a lost answer hears that it was done,
+            # before its certificate counts as the member's other one.
+            if await tx.fetch_value(
+                """
+                SELECT EXISTS (
+                    SELECT 1 FROM {{tables.team_certificates}}
+                    WHERE team_uuid = $1 AND certificate_id = $2)
+                """,
+                team_row["team_uuid"],
+                body.certificate_id,
+            ):
+                raise _certificate_already_registered()
+            ended_handle = await _end_replaced_certificate(tx, team_row, body)
             await tx.execute(
                 """
                 INSERT INTO {{tables.team_certificates}}
                     (team_uuid, certificate_id, member_did_key, member_did_aw,
-                     member_address, alias, identity_scope, certificate, standing_handle)
-                VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+                     member_address, alias, identity_scope, certificate,
+                     standing_handle, replaces)
+                VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
                 """,
                 team_row["team_uuid"],
                 body.certificate_id,
@@ -1356,7 +1473,14 @@ async def register_certificate(
                 body.identity_scope,
                 body.certificate,
                 new_handle(),
+                body.replaces,
             )
+            if ended_handle is not None:
+                await append_invalidations(tx, [ended_handle])
+    except StandingFeedUnavailableError as exc:
+        raise HTTPException(
+            status_code=503, detail="Standing feed position unavailable"
+        ) from exc
     except (QueryError, asyncpg.UniqueViolationError) as exc:
         # A transaction's connection raises asyncpg's error unwrapped.
         cause = exc.__cause__ if isinstance(exc, QueryError) else exc
@@ -1371,13 +1495,7 @@ async def register_certificate(
                     "message": "Alias already active in team",
                 },
             )
-        raise HTTPException(
-            status_code=409,
-            detail={
-                "code": "certificate_already_registered",
-                "message": "Certificate already registered",
-            },
-        )
+        raise _certificate_already_registered() from exc
 
     return CertificateRegisterResponse(
         registered=True, certificate_id=body.certificate_id
@@ -1613,7 +1731,13 @@ async def certificate_status(
     row = await db.fetch_one(
         """
         SELECT t.team_did_key,
-               {{tables.first_team_certificate_revocation}}($1, $2, $3) AS first_revoked_at
+               {{tables.first_team_certificate_revocation}}($1, $2, $3) AS first_revoked_at,
+               (SELECT {{tables.team_certificate_replaced_by}}(r.id)
+                FROM {{tables.team_certificates}} r
+                WHERE r.revoked_domain = $1 AND r.revoked_team_name = $2
+                  AND r.certificate_id = $3 AND r.revoked_at IS NOT NULL
+                ORDER BY r.revoked_at
+                LIMIT 1) AS replaced_by
         FROM {{tables.team_certificates}} tc
         JOIN {{tables.teams}} t ON t.team_uuid = tc.team_uuid
         WHERE t.domain = $1 AND t.name = $2 AND t.deleted_at IS NULL
@@ -1631,6 +1755,7 @@ async def certificate_status(
         team_did_key=row["team_did_key"],
         status="revoked" if revoked_at is not None else "active",
         revoked_at=revoked_at.isoformat() if revoked_at is not None else None,
+        replaced_by=row["replaced_by"],
     )
 
 
@@ -2136,7 +2261,8 @@ async def list_revocations(
     params.append(validated_limit + 1)
     order = "revoked_at" if from_position is None else "revocation_position"
     query = (
-        "SELECT id, certificate_id, revoked_at, revocation_position"
+        "SELECT id, certificate_id, revoked_at, revocation_position,"
+        " {{tables.team_certificate_replaced_by}}(id) AS replaced_by"
         " FROM {{tables.team_certificates}}"
         " WHERE " + " AND ".join(where_clauses) + f" ORDER BY {order}, id"
         f" LIMIT ${len(params)}"
@@ -2165,6 +2291,7 @@ async def list_revocations(
             RevocationEntry(
                 certificate_id=r["certificate_id"],
                 revoked_at=r["revoked_at"].isoformat(),
+                replaced_by=r["replaced_by"],
             )
             for r in page_rows
         ],
