@@ -23157,13 +23157,90 @@ function selectDeliveryMode(env = process.env) {
   };
 }
 
+// ../channel-core/dist/identity/kept_answers.js
+var KEPT_MAX_BYTES = 16 * 1024 * 1024;
+
 // ../channel-core/dist/identity/registry.js
 var import_tldts = __toESM(require_cjs(), 1);
+
+// ../channel-core/dist/identity/listening.js
+var TICK_MS = 100;
+var Listening = class {
+  open = 0;
+  timer;
+  last = 0;
+  lost = 0;
+  /** Watch from now until end; heldUp says for how long, of that time, nobody was listening. */
+  begin() {
+    if (this.open++ === 0) {
+      this.last = Date.now();
+      this.timer = setInterval(() => this.look(true), TICK_MS);
+      this.timer.unref?.();
+    }
+    this.look();
+    const before = this.lost;
+    return {
+      heldUp: () => {
+        this.look();
+        return this.lost - before;
+      },
+      end: () => {
+        if (--this.open === 0)
+          clearInterval(this.timer);
+      }
+    };
+  }
+  look(tick = false) {
+    const now = Date.now(), late = now - this.last - TICK_MS;
+    if (late > 0)
+      this.lost += late;
+    if (tick || late > 0)
+      this.last = now;
+  }
+};
+var nextTurn = setImmediate;
+var Pieces = class {
+  waiting = [];
+  going = false;
+  /** Resolves when the next piece of a work with so much left may be done, at once and without a pause in it. */
+  turn(left) {
+    return new Promise((go) => {
+      this.waiting.push({ left, go });
+      if (!this.going)
+        this.next();
+    });
+  }
+  next() {
+    this.going = this.waiting.length > 0;
+    if (!this.going)
+      return;
+    nextTurn(() => {
+      let least = 0;
+      this.waiting.forEach(({ left }, i) => {
+        if (left < this.waiting[least].left)
+          least = i;
+      });
+      this.waiting.splice(least, 1)[0].go();
+      this.next();
+    });
+  }
+};
+
+// ../channel-core/dist/identity/registry_reads.js
+var OTHERS_MAX_BYTES = 64 * 1024;
+var OTHERS_LOG_MAX_BYTES = 128 * 1024;
+var OWN_MAX_BYTES = 10 * 1024 * 1024;
+var listening = new Listening();
+
+// ../channel-core/dist/identity/registry.js
 var REGISTRY_DISCOVERY_TTL_MS = 15 * 60 * 1e3;
 var REGISTRY_ADDRESS_TTL_MS = 5 * 60 * 1e3;
 var REGISTRY_KEY_TTL_MS = 15 * 60 * 1e3;
+var RESOLVER_BYTES = 4 * 1024;
+var DATED_AHEAD_MAX_MS = 5 * 6e4;
 var REGISTRY_FORCED_READ_INTERVAL_MS = 30 * 1e3;
 var EARLY_KEY_READ_MAX_AGE_MS = 5 * 1e3;
+var logPieces = new Pieces();
 
 // ../channel-core/dist/identity/trust.js
 var ANNOUNCEMENT_MAX_AGE_MS = 7 * 24 * 60 * 60 * 1e3;
@@ -23173,6 +23250,11 @@ var AGENT_META_CACHE_TTL_MS = 60 * 60 * 1e3;
 import { dirname, join } from "node:path";
 import { homedir } from "node:os";
 var import_proper_lockfile3 = __toESM(require_proper_lockfile(), 1);
+
+// ../channel-core/dist/set_aside.js
+var WAITING_DELAYS_MS = [1e4, 10 * 6e4];
+var REFUSED_DELAYS_MS = [30 * 6e4, 6 * 60 * 6e4];
+var TOLD_AGAIN_MS = 60 * 6e4;
 
 // ../channel-core/dist/local_aw.js
 import { execFile, spawn } from "node:child_process";
@@ -23184,6 +23266,7 @@ var DEFAULT_PIN_STORE_PATH = join(homedir(), ".config", "aw", "known_agents.yaml
 var DEFAULT_DELIVERY_STORE_PATH = join(homedir(), ".config", "aw", "channel-delivered-ids.json");
 var DEFAULT_UNDELIVERED_LOG_PATH = join(homedir(), ".config", "aw", "channel-undelivered.jsonl");
 var DELIVERED_IDS_TTL_MS = 24 * 60 * 60 * 1e3;
+var HELD_TTL_MS = 30 * DELIVERED_IDS_TTL_MS;
 function mailThreadTeaching(cliName = "aw") {
   return `Answer in the conversation: ${cliName} mail reply <message_id> --body-file <file>. Start a new thread only for a new topic: ${cliName} mail send --to <recipient> --subject <subject> --body-file <file>.`;
 }
