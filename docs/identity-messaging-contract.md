@@ -259,9 +259,9 @@ ingress uses a separate strict external-address authority path:
    evidence; a present origin must equal it.
 4. Verify a genesis-anchored DID log, or an adjacent head extending the exact
    durable checkpoint. Degraded, unavailable, truncated, forked, or rollback
-   evidence never authorizes delivery. The server reads at most 256 entries of an
-   ID's log, and at most 256 KB of any answer of the external registry; more is
-   refused as `sender_identity_evidence_too_large`, which is not retryable.
+   evidence never authorizes delivery. The server reads at most 128 KB of an
+   ID's log, as the channel does, and of any other answer of the external
+   registry; more is refused as `sender_identity_evidence_too_large`, which is not retryable.
 5. Commit the checkpoint and the complete address-authority cohort through
    fenced compare-and-swap in PostgreSQL before recipient policy or message
    effects are accepted.

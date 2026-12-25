@@ -418,6 +418,6 @@ async def test_an_answer_of_another_registry_is_read_up_to_its_bound() -> None:
     resolver = StrictExternalRegistry(txt_resolver=DNS(), host_resolver=Hosts())
     client = resolver.http_factory("https://registry-a.example", ("93.184.216.34",), 1)
     try:
-        assert client.max_response_bytes == 256 * 1024
+        assert client.max_response_bytes == 128 * 1024
     finally:
         await client.aclose()
