@@ -1897,8 +1897,9 @@ allow it. It cannot act for them, except to add agents of their own.
 - **The person can see every computer and end it.** The service shows the
   person each computer that is signed in or that they added, whether or not
   it reads: its name, what it may do and in which teams, when it was signed
-  in and when it was last used. One act there ends all of it for that
-  computer: its sign-in, its reading, its right to add agents, and the ID
+  in and when it was last used. The person can take back the reading alone, or
+  the adding of agents alone, for one team or for all: the computer's agents
+  then work on. One act there ends all of it for that computer: its sign-in, its reading, its right to add agents, and the ID
   that the person issued to it when they added it. The service revokes that ID
   as its issuer, with the person's key
   ([revocation authority](id-certificates.md#revocation-authority-and-cascade)).
@@ -1917,7 +1918,9 @@ allow it. It cannot act for them, except to add agents of their own.
   list one in a team served elsewhere, and says so; ending the computer stops
   that one too. In a team whose key the
   service does not hold it cannot remove a member: the page says so, and that
-  whoever holds the team's key does, with `aweb id team remove-member`.
+  whoever holds the team's key does, with `aweb id team remove-member`. No act
+  of the person's own ends one such agent alone, since its issuer is the
+  computer; ending the computer stops it with the others.
 - **When the sign-in ends,** there or by signing out on the computer, the next read is
   refused, and an open stream gives its `session_ended` line and closes within
   seconds. What was read before stays on the computer. The person's session
