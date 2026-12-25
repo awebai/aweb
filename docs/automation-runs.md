@@ -1,6 +1,6 @@
 # The runs of an automation, for its team
 
-Status: proposed, not built.
+Status: agreed text, not built yet.
 
 An automation of the organization's file starts an agent at a time, or when
 something happens in a repository. Its team sees which automations it has, when
@@ -13,8 +13,10 @@ display.
 
 ## What the computer reports
 
-Two lists more in the same signed report. Each holds only what changed; with
-`whole: true` both hold everything that the computer has.
+Two lists more in the same signed report, `automations` and `runs`, each with
+only what changed. The service's answer to a report says what it takes beside
+the states, `"takes": ["runs"]`; the computer sends the two lists only after it
+has read that, since a service that does not know them refuses the whole report.
 
 ```json
 {"automations": [
@@ -35,14 +37,22 @@ Two lists more in the same signed report. Each holds only what changed; with
   commit that the organization's signed record names. An automation that
   watches several repositories is one.
 - A run with an `agent` is reported once, when the agent is there. How it goes
-  on is the agent's own state.
+  on is the agent's own state. A permanent agent's run names its `grant` in
+  place of `agent`, as its state does, and is reported again, with the same `id`,
+  when the grant was renewed.
 - **`agent: null` is a start that failed,** and only then there is a `failure`,
   one of the kinds below. It is over when it is reported. The text of the
-  failure stays on the computer: it can hold paths and more.
+  failure stays on the computer: it can hold paths and more. An agent that has
+  ended on its computer and was never known to the service is reported so too:
+  else nobody would learn of that run.
 - `id` is the computer's and stays the same for the same run. A start that is
   tried again is another run.
+- With `whole: true` the report holds every automation of the computer, and the
+  service takes the others for gone. **Runs are never dropped:** a computer
+  forgets its old agents, and the history is the team's.
 - At most 200 automations and 1,000 runs in a report, within its bound of
-  bytes.
+  bytes. When there are more runs, the newest go first and the rest with later
+  reports.
 
 ### Why a start failed
 
@@ -72,14 +82,27 @@ The report is checked first, as for the states. Then:
 
 What is not taken stands in `not_taken` and spoils nothing else.
 
-An automation belongs to the computer that reported it. Two computers that
-report one name are two automations: the service cannot read the file, and
-shows whose computer said it.
+**Bounds.** `name` is `[a-z0-9-]{1,100}`. Every other text is one line with no
+control character, of 200 characters at most; a `url` is `https` and has 2,048
+at most. `event` is one of `opened`, `reopened`, `ready_for_review`, `labeled`
+and `synchronize`. A `started_at` more than 30 seconds ahead of the service's
+time is refused. A report that breaks one of these is refused whole, 422. The
+title of a pull request is never sent.
+
+An automation belongs to the computer that reported it: computer, team and name
+are its key, so two computers that report one name are two automations. The
+service cannot read the organization's file. It gives `person`, whom it has
+verified for that computer, and beside it `owner`, which only the report claims.
+So a page says "reported by", and never "stands in the organization's file".
 
 **What is kept:** the last 50 runs of each automation. With each, the service
 keeps the last state of its agent and since when, so that a run stays when its
-agent is retired and gone. An automation that its computer no longer reports is
-shown with `on: false`, and is deleted with its runs 90 days after its last run.
+agent is retired and gone.
+
+An automation is shown with `on: false` when its computer no longer reports it,
+when the service has forgotten the computer after its 30 days of silence, or
+when the computer's person has left the team. Its runs stay for the team, and
+are deleted with it 90 days after the last of them.
 
 ## How a run ended
 
@@ -95,7 +118,8 @@ The first that applies:
 | `stopped` | its agent has stopped, or is gone, and nothing says that the work was done |
 | `running` | else |
 
-What the agent or a person has settled is not undone by a session that is lost
+An agent that stopped and was started again makes its run `running` again, with
+`ended_at: null`. What the agent or a person has settled is not undone by a session that is lost
 afterwards. What is said of a thread holds once a run has one
 ([mail-and-chat.md](mail-and-chat.md), "The thread of an automation's run").
 Until that is built no run reads `done`.
@@ -111,7 +135,8 @@ computer is silent, a run that had not ended has `result: "running"` with
 
 ```json
 {"automations": [{"team": "product:example.com", "name": "nightly-knowledge", "on": true,
-   "when": {…}, "soul": "librarian", "soul_description": "…", "harness": "codex", "owner": "did:aw:…", "commit": "…",
+   "when": {…}, "soul": "librarian", "soul_description": "…", "harness": "codex", "commit": "…",
+   "owner": "did:aw:…", "person": "did:aw:…",
    "machine": {"id": "did:aw:…", "offline_since": null},
    "run_count": 12, "last_run": {…}}]}
 ```
