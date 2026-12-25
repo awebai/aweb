@@ -681,7 +681,7 @@ async def main(stop: asyncio.Event) -> None:
                     max_connections=COMMAND_POOL_MAX_CONNECTIONS,
                 )
             )
-        if peer_registry_url:
+        if peer_registry_url or team_registry_url:
             # The servers discover and verify federation authority over the
             # fixture's real DNS and TLS endpoints.
             host_resolver = FixtureHostResolver(resolver)
