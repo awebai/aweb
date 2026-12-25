@@ -1,1 +1,0 @@
-- The channel, the wake and the Pi extensions: two first messages of one sender that arrive at the same moment are both `verified`.

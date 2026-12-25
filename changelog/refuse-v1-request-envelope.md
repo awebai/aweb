@@ -1,3 +1,0 @@
-- **Breaking** server, awid library: a signed request must carry `X-AWEB-Signed-Payload`, the request-bound v2 envelope that names its method, path and audience. A request without it is refused with HTTP 401, code `client_too_old`, whether it is signed under a team certificate or by an identity alone.
-  Cut off: `@awebai/claude-channel` up to its last release 1.8.3 and `@awebai/pi` up to its last release 0.5.0, on every ordinary request; and `aw` before 1.36.45, which cannot connect, stream or be woken against this server. Use the `aweb` client, which has its own channel.
-  Gone with it: the counter `aweb_legacy_request_auth_accepted_total`, `awid.request_auth.compact_team_auth_payload` and `TeamAuthEnvelope.version`; a verifier that read `version` deletes that check.

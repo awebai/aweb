@@ -1,1 +1,0 @@
-- The stream bridge escapes every `</channel` in a mail's text, in any case and with white space or unseen characters in it, so the text stays inside its own notice.

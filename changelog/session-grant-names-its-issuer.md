@@ -1,1 +1,0 @@
-- server: every session grant names the certificate that issued it, and ends with it. Migration `027_grant_names_its_issuer` deletes the grants stored without their issuer, and the database refuses a grant without one. An agent that ran on such a grant needs a new one (`aweb id grant mint`).

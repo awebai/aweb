@@ -1,1 +1,0 @@
-- `aweb`'s read of a mail thread checks every mail against the thread that was asked for: a mail signed for another thread is `failed` there. A signed payload that names a conversation is `verified` only when that conversation is asked for. A mail whose signature names no thread keeps `verified_legacy`.

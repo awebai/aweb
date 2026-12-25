@@ -1,1 +1,0 @@
-- **`aweb machine add` names the machine's ID also when aweb cannot run in the background.** The machine is added then too, and `aweb id revoke` needs its ID when the machine is lost.

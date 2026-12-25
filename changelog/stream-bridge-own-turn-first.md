@@ -1,1 +1,0 @@
-- The stream bridge sends the text of a turn that Claude started by itself, also right after a start, as no mail's reply: each mail gets its own answer.
