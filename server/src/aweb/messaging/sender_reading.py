@@ -162,8 +162,9 @@ def _local_status(claim: _Claim, membership: SenderMembership) -> SenderStatus:
         return SenderStatus.IDENTITY_MISMATCH
     if not membership.member_did_key or not membership.member_alias:
         return SenderStatus.VERIFICATION_STALE
-    if membership.member_did_key != claim.did_key or not _names_member(
-        claim.name, membership
+    if membership.member_did_key != claim.did_key or not (
+        # A sender with no address that writes to an ID signs its key as its name.
+        claim.name == claim.did_key or _names_member(claim.name, membership)
     ):
         return SenderStatus.IDENTITY_MISMATCH
     return SenderStatus.VERIFIED

@@ -377,3 +377,18 @@ async def test_a_thread_goes_on_whatever_its_last_writer_reads_as(chat_server):
         plaintext=True,
     )
     assert "error" not in answered, answered
+
+
+@pytest.mark.asyncio
+async def test_a_sender_may_sign_its_own_key_as_its_name(chat_server):
+    """An agent with no address that writes to an ID signs its key in the place
+    of a name. The key is the sender, so the words are shown as theirs."""
+    server = chat_server
+    reader = server.actors["pilot"]
+    sender = await _sender(server, "local")
+    await _mail(server, sender, sender.did_key, reader, body="mail", subject="s")
+    session = await _chat(server, sender, sender.did_key, reader, body="chat")
+    for tool, (message, text) in (await _everywhere(server, sender, session)).items():
+        assert message["verification_status"] == "verified", (tool, message)
+        assert message["content_withheld"] is False, (tool, message)
+        assert message[text], (tool, message)
