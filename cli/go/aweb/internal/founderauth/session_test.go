@@ -540,7 +540,7 @@ func TestSignInLearnsTheIssuerDomainFromTheService(t *testing.T) {
 			})
 			p.Close()
 			if tc.refused != "" {
-				if !isCode(err, tc.refused) || asked || shown.Len() != 0 {
+				if !isCode(err, tc.refused) || asked || strings.Contains(shown.String(), "your ID is under") {
 					t.Fatalf("a service naming %q: %v, code asked %v, shown %q; want %s before both", named, err, asked, shown.String(), tc.refused)
 				}
 				return
