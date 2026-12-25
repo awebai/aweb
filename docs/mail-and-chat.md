@@ -1645,12 +1645,12 @@ resolve or reopen, the notice's `mail` line comes, and then the thread's line
 with the thread's state under `thread`, as `aweb mail threads --state --json`
 prints it.
 
-**A thread's team** (agreed 24 December 2026, not built: until it is, no line
-has the field and no operation takes it). A thread's row has `team_id`: the
+**A thread's team.** A thread's row has `team_id`: the
 team the thread was started in, when the person is a current member of it, else
 `null`. The service never names a team that the person is not in. The value is
-the same on every stream of that person. A row with no `team_id` comes from an
-older service and says nothing of the team.
+the same on every stream of that person. A row with no `team_id` says nothing of
+the team: it comes from an older service, or the service could not read just now
+whether the person is still in that team.
 
 - *One row for a thread.* The list of threads is the person's, so with several
   connected teams each team's stream brings a thread. The program keeps one row
