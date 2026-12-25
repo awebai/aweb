@@ -1226,9 +1226,11 @@ Hosted sign-in inputs and custody:
   `--team`, or the person's one team. Two requests serve them, signed with the
   session's key and naming no ID, under
   `/api/v1/cli/sessions/{session_id}/teams/{team_id}/mail`:
-  `GET /stream`, server-sent events, each one line of `mail sync --json`, with
+  `GET /api/v1/cli/sessions/{session_id}/teams/{team_id}/mail/stream`,
+  server-sent events, each one line of `mail sync --json`, with
   `since` a cursor or `recent=0` for no mail before the first `synced` line; and
-  `GET /threads/{conversation_id}` with `newest` (1 to 500) and `before`, the
+  `GET /api/v1/cli/sessions/{session_id}/teams/{team_id}/mail/threads/{conversation_id}`
+  with `newest` (1 to 500) and `before`, the
   answer of `mail show --json`. A stream that is cut, or gives no line for 75
   seconds, is opened again from its last `synced` line, and a program sees one
   sync. An `error` line `session_ended` or `not_a_member` ends the command.
