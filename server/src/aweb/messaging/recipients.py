@@ -67,33 +67,32 @@ async def _resident_at_address(db, *, domain: str, name: str) -> Mapping | None:
 
 
 async def _member_named(
-    db, auth, registry, *, domain: str, name: str
-) -> tuple[Mapping | None, bool]:
-    """The current member of the domain's teams that this name means, and whether
-    the caller is of a team that has it.
+    db, registry, *, domain: str, name: str
+) -> tuple[Mapping | None, list[Mapping], list[Mapping]]:
+    """The current member of the domain's teams that this name means, the rows
+    it was found in, and those of members whom their team has removed.
 
     Each row stands or falls in its own team, before the rows of one identity
-    are joined: it is reached while one of the teams still has it.
+    are joined: it is reached while one of the teams still has it. Two
+    identities make the name ambiguous, and no further team is asked. Local
+    members come first, since one of them among the two decides the refusal.
     """
     address = f"{domain}/{name}"
     current: list[Mapping] = []
+    removed: list[Mapping] = []
     rows = await members_by_namespace_alias(db, namespace=domain, alias=name)
-    for team_id in sorted({str(row["team_id"]) for row in rows}):
-        in_team = [row for row in rows if row["team_id"] == team_id]
-        current += await members_in_standing(registry, team_id, in_team)
-    if rows and not current:
-        if any(local_recipient_visible_to_auth(row, auth) for row in rows):
-            refuse_removed_members(
-                names=[name], team_id=auth.team_id, caller_team_id=auth.team_id
-            )
+    for row in sorted(rows, key=lambda row: (bool(row["did_aw"]), row["team_id"])):
+        standing = await members_in_standing(registry, str(row["team_id"]), [row])
+        (current if standing else removed).append(row)
+        if len({(row["did_aw"], row["did_key"]) for row in current}) > 1:
+            break
     try:
-        local = one_identity(current, address=address)
+        return one_identity(current, address=address), current, removed
     except AmbiguousLocalAddressError as exc:
         raise DeliveryRefusal(
             status_code=HTTPStatus.CONFLICT,
             detail=f"{exc}. Use a team-qualified alias or ask the recipient to check their address.",
         ) from exc
-    return local, any(local_recipient_visible_to_auth(row, auth) for row in current)
 
 
 def _signature_binds_recipient_address(
@@ -254,17 +253,25 @@ async def _resolve_address_identity(
     # an absent registry grants no new key.
     # Somebody outside is told the same of a name that a team removed, of a
     # member they cannot see, and of one that nobody ever held.
-    local, visible = await _member_named(db, auth, registry, domain=domain, name=name)
+    local, current, removed = await _member_named(
+        db, registry, domain=domain, name=name
+    )
     if local is None or (
         registry is not None
         and requires_registry_address_binding(local)
         and not (
-            visible
+            any(local_recipient_visible_to_auth(row, auth) for row in current)
             or _signature_binds_recipient_address(
                 signed, address=address, recipient=local, kind=kind
             )
         )
     ):
+        for row in removed:
+            refuse_removed_members(
+                names=[name],
+                team_id=str(row["team_id"]),
+                caller_team_id=auth.team_id,
+            )
         if await namespace_exists(db, domain):
             raise LocalRecipientNotFoundError(address=address)
         if registry is None:

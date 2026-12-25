@@ -377,6 +377,9 @@ async def test_an_identity_in_two_teams_is_reached_while_it_is_in_one(team):
         assert sent.status_code == 200, sent.text
 
     stored = await _stored(team)
+    # Alice's team has removed dev-1, and says so to a sender who does not name
+    # the identity; that another team still has it is not said.
+    _left(await _write(team, "mail", **to), "dev-1")
     await _remove(team, second, team_id=other)
     _left(await _write_signed(team, **stable), "dev-1")
     _left(await _write(team, "mail", **to), "dev-1")
@@ -418,6 +421,26 @@ async def test_an_outsider_cannot_tell_removed_from_never_there(team):
     never = await _write_from_no_team(team, to_address="acme.com/dev-9")
     assert here.status_code == removed.status_code == never.status_code == 404
     assert _anonymous(here) == _anonymous(removed) == _anonymous(never)
+
+
+@pytest.mark.asyncio
+async def test_an_ambiguous_name_costs_no_more_with_more_teams(team):
+    """Two members of one name decide the answer. The client here keeps nothing,
+    so each team that is asked is a request."""
+    asked = []
+    for count in (2, 5):
+        for number in range(len(asked) and 2, count):
+            namesake = f"team-{number}:acme.com"
+            await register_messaging_team(team.env, team_id=namesake)
+            await admit_messaging_actor(
+                team.env, alias="coordinator", team_id=namesake, local=True
+            )
+        with record_registry_requests(team.env) as requests:
+            answer = await _write(team, "mail", to_address="acme.com/coordinator")
+        assert answer.status_code == 409, answer.text
+        asked.append(sum(path.endswith("/revocations") for _, path in requests))
+    # The sender's own team, and two that have the name.
+    assert asked == [3, 3]
 
 
 def _anonymous(response):
