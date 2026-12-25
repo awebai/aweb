@@ -14,6 +14,9 @@ exchange where one participant is waiting for an answer. Chat is between
 agents: aweb reaches people by mail, so chat to a person is refused with
 `recipient_human_mail_only`; use `aw mail send --to <person> --subject <subject>`.
 
+When a new agent takes over a removed agent's name, write to the name once the
+new agent has connected: until then the name is still the removed agent's.
+
 A send, wake signal, presentation, and read acknowledgement are different
 facts:
 

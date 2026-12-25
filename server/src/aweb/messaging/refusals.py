@@ -1,5 +1,6 @@
 """Stable delivery refusal codes shared by transport adapters."""
 
+from collections.abc import Sequence
 from enum import StrEnum
 from http import HTTPStatus
 import logging
@@ -83,6 +84,23 @@ class RecipientRegistryUnavailable(DeliveryRefusal):
                 "Nothing was sent; send it again later."
             ),
             code=DeliveryRefusalCode.RECIPIENT_REGISTRY_UNAVAILABLE,
+        )
+
+
+class RecipientLeftTeam(DeliveryRefusal):
+    """A name whose member the team has removed: a name reaches only a current
+    member (docs/aweb-sot.md, "Recipient binding validation")."""
+
+    code: DeliveryRefusalCode
+
+    def __init__(self, *, names: Sequence[str], team_id: str) -> None:
+        verb = (
+            "is not a current member" if len(names) == 1 else "are not current members"
+        )
+        super().__init__(
+            status_code=HTTPStatus.NOT_FOUND,
+            detail=f"{', '.join(names)} {verb} of {team_id}. Nothing was sent.",
+            code=DeliveryRefusalCode.RECIPIENT_IDENTITY_NOT_FOUND,
         )
 
 
