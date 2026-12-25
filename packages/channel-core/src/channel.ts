@@ -1172,6 +1172,7 @@ async function dispatchMailEvent(
     }
     const trust = await check.judge();
     emitTrace(options, "trust_completed", messageEvent, "mail");
+    if (trust.withoutAddress) msg.from_address = undefined;
     msg.verification_status = trust.status as InboxMessage["verification_status"];
     const authenticated = isTrustedVerificationStatus(msg.verification_status);
     // What neither the row nor the registry confirmed is not shown.
@@ -1257,6 +1258,7 @@ async function dispatchRoomPostEvent(
   if (answer === "refused") return setAside(true, senderKey({ from_address: `room:${roomID}` }));
   const { post, check } = answer, sender = senderKey(post);
   const trust = await check.judge();
+  if (trust.withoutAddress) post.from_address = undefined;
   post.verification_status = trust.status;
   const authenticated = isTrustedVerificationStatus(post.verification_status);
   const responsibility = typeof options.trust.verifyResponsibility === "function"
@@ -1353,6 +1355,7 @@ async function dispatchChatEvent(
     }
     const trust = await check.judge();
     emitTrace(options, "trust_completed", messageEvent, lane);
+    if (trust.withoutAddress) msg.from_address = undefined;
     msg.verification_status = trust.status as ChatMessage["verification_status"];
     const authenticated = isTrustedVerificationStatus(msg.verification_status);
     if (!authenticated) Object.assign(msg, msg.projected_sender);
@@ -1480,7 +1483,9 @@ function checkMessageSender(
         senderName: fromAlias,
         pinStore: options.pinStore,
         fromDID: msg.from_did,
-        verificationAddress: msg.signed_from || fromAddress || fromAlias || "",
+        // A message to a name signs a name. The address of the row then says which registry is
+        // asked, and that registry whether the address is this ID's; the home says the key.
+        verificationAddress: (msg.signed_from?.includes("/") ? msg.signed_from : senderAddress) || fromAlias || "",
         // One check takes it: a second attempt reads again.
         earlyKeyRead,
       },

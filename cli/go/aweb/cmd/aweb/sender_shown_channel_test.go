@@ -26,11 +26,13 @@ type channelLine struct {
 	Meta    map[string]string `json:"meta"`
 }
 
-// readChannel runs home's channel, with a delivery history of its own, and
+// readChannel runs home's channel, with a delivery history of its own, and a
+// home directory of its own unless one is given, and
 // gives the first awakening of each message until it has want of them or
 // limit has passed.
-func readChannel(t *testing.T, ctx context.Context, stack realStack, home standinghome.Home, want int, limit time.Duration) map[string]channelLine {
+func readChannel(t *testing.T, ctx context.Context, stack realStack, home standinghome.Home, want int, limit time.Duration, userHome ...string) map[string]channelLine {
 	t.Helper()
+	userHome = append(userHome, t.TempDir())
 	ctx, stop := context.WithTimeout(ctx, limit)
 	defer stop()
 	executable, err := os.Executable()
@@ -42,7 +44,7 @@ func readChannel(t *testing.T, ctx context.Context, stack realStack, home standi
 		t.Fatal(err)
 	}
 	cmd := exec.CommandContext(ctx, executable, "--identity-home", home.Root, "channel", "stdio")
-	cmd.Env = append(os.Environ(), "HOME="+t.TempDir(), clientZoneEnv+"="+stack.zoneAddress(),
+	cmd.Env = append(os.Environ(), "HOME="+userHome[0], clientZoneEnv+"="+stack.zoneAddress(),
 		"SSL_CERT_FILE="+stack.RegistryCAFile, "NODE_EXTRA_CA_CERTS="+stack.RegistryCAFile, "NODE_OPTIONS=--require="+preload)
 	cmd.Cancel = func() error { return cmd.Process.Signal(os.Interrupt) }
 	cmd.WaitDelay = 5 * time.Second
