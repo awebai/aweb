@@ -205,32 +205,6 @@ export class PinStore {
     return true;
   }
 
-  /**
-   * Moves the pin bound to address to retiredKey, an address no lookup
-   * reaches, keeping its record and anti-rollback anchor; address is then
-   * free. Returns true when a pin was moved.
-   */
-  retireAddress(address: string, retiredKey: string): boolean {
-    let moved = false;
-    const pinKey = this.addresses.get(address);
-    if (pinKey !== undefined) {
-      this.addresses.delete(address);
-      const pin = this.mutablePins.get(pinKey);
-      if (pin?.address === address) {
-        pin.address = retiredKey;
-        this.addresses.set(retiredKey, pinKey);
-      }
-      moved = true;
-    }
-    for (const [key, pin] of this.mutablePins) {
-      if (pin.address !== address) continue;
-      pin.address = retiredKey;
-      this.addresses.set(retiredKey, key);
-      moved = true;
-    }
-    return moved;
-  }
-
   bindStableIdentity(currentKey: string, stableID: string): RekeyPinResult {
     const rekey = this.rekeyPin(currentKey, stableID);
     if ("pin" in rekey) rekey.pin.stable_id = stableID;
@@ -340,6 +314,17 @@ export class PinStore {
     return attempt;
   }
 
+  /** Whether a reader's joined stores had two histories of stableID from registryURL (docs/trust-model.md). Shared with Go, which writes the mark. */
+  identityForkedAt(registryURL: string, stableID: string): boolean {
+    const marks = this.unknownRootFields.get("forked_identities");
+    if (marks === undefined || marks === null) return false;
+    if (typeof marks !== "object" || Array.isArray(marks)) throw new Error("invalid fork marks");
+    const identities = (marks as Record<string, unknown>)[registryURL];
+    if (identities === undefined || identities === null) return false;
+    if (typeof identities !== "object" || Array.isArray(identities)) throw new Error("invalid fork marks");
+    return (identities as Record<string, unknown>)[stableID] !== undefined;
+  }
+
   // Shared with Go; addressless receive checkpoints never create address pins.
   receivedIdentityCheckpoint(registryURL: string, stableID: string): VerifiedLogHead | undefined {
     const raw = this.unknownRootFields.get("received_identity_heads");
@@ -363,6 +348,10 @@ export class PinStore {
   }
 
   advanceReceivedIdentityCheckpoint(registryURL: string, stableID: string, head: VerifiedLogHead): boolean {
+    // One ID has one home for a reader: no other registry adds a state.
+    if (this.identityCheckpointRegistries(stableID).some((registry) => registry !== registryURL)) {
+      throw new Error("the ID has its state at another registry");
+    }
     const previous = this.receivedIdentityCheckpoint(registryURL, stableID);
     if (previous && (head.seq < previous.seq || (head.seq === previous.seq && head.entryHash !== previous.entryHash))) {
       throw new Error("received identity checkpoint rollback or fork");

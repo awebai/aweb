@@ -296,6 +296,16 @@ class FederationAuthorityActivation:
             refill_per_minute=30,
         )
 
+    async def charge_reader(self, reader: str) -> None:
+        """One outside domain on a page that ``reader`` lists. The budget is apart
+        from the one of their sends, and holds the domains of a whole page."""
+        await self.work.consume_token(
+            bucket_kind="source_ip",
+            bucket_key=f"reader:{reader}",
+            burst=50,
+            refill_per_minute=60,
+        )
+
     async def resolve_contact(
         self, address: str, *, source_ip: str
     ) -> ResolvedContactIdentity:

@@ -23,7 +23,7 @@ func TestReceivedCheckpointMalformedFile(t *testing.T) {
 			}
 			c := &Client{}
 			c.SetPinStore(ps, path)
-			if _, err := c.identityCheckpoint("https://registry.test", "did:aw:sender"); err == nil {
+			if _, err := c.knownIdentity("did:aw:sender"); err == nil {
 				t.Fatal("malformed persisted checkpoint accepted")
 			}
 		})
@@ -86,6 +86,8 @@ func TestReceivedLocalSenderMatrix(t *testing.T) {
 		{name: "wrong-projected-key", want: IdentityMismatch}, {name: "missing-projected-key", want: VerificationStale},
 		{name: "failed-signature", want: Failed}, {name: "wrong-recipient", want: IdentityMismatch},
 		{name: "plaintext-label", want: Verified}, {name: "qualified-team-label", want: Verified},
+		{name: "no-key", want: VerificationStale}, {name: "no-name", want: VerificationStale},
+		{name: "another-member", want: IdentityMismatch}, {name: "another-key-as-label-and-no-name", want: IdentityMismatch},
 		// No row for the sender: the server names no team, and nothing is
 		// contradicted but what the mail itself contradicts.
 		{name: "no-row", want: VerificationStale}, {name: "no-row-plaintext-label", want: VerificationStale},
@@ -103,7 +105,7 @@ func TestReceivedLocalSenderMatrix(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			c := &Client{resolver: &ChainResolver{Team: &TeamRosterResolver{TeamID: "support:acme.com"}}}
 			c.SetPinStore(NewPinStore(), "")
-			member := &SenderMembership{TeamID: "outbound:sender.test", State: "active"}
+			member := &SenderMembership{TeamID: "outbound:sender.test", State: "active", MemberDIDKey: key, MemberAlias: "alice"}
 			binding := ReceivedSenderBinding{ProjectedDID: key, TeamID: "outbound:sender.test"}
 			status, address := Verified, ""
 			if tc.state != "" {
@@ -136,6 +138,14 @@ func TestReceivedLocalSenderMatrix(t *testing.T) {
 			case "qualified-team-label":
 				address = "outbound:sender.test/alice"
 				binding.TeamID = ""
+			case "no-key":
+				member.MemberDIDKey = ""
+			case "another-key-as-label-and-no-name":
+				address, member.MemberAlias = "did:key:other", ""
+			case "no-name":
+				member.MemberAlias = ""
+			case "another-member":
+				address, member.MemberAlias = "sender.test/alice", "bob"
 			case "no-row":
 				member = &SenderMembership{State: "unknown"}
 			case "no-row-plaintext-label":

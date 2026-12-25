@@ -540,7 +540,17 @@ def _participant_identity_projection(
     recipient.update(agent_id=None, team_id=None)
     if len({row.verified_identity().get("address") for row in projections}) != 1:
         recipient["address"] = None
+    recipient["known_addresses"] = verified_addresses(projections)
     return recipient
+
+
+def verified_addresses(projections: Sequence[MemberProjection]) -> tuple[str, ...]:
+    """Each address that the registry gave the one identity of these rows.
+
+    An identity can have an address in each of its teams.
+    """
+    addresses = (row.verified_identity().get("address") for row in projections)
+    return tuple(dict.fromkeys(address for address in addresses if address))
 
 
 class CertificateStandingState(StrEnum):

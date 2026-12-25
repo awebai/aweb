@@ -3,8 +3,10 @@ package main
 import (
 	"bufio"
 	"context"
+	"crypto/ed25519"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"net"
 	"net/http/httptest"
 	"net/http/httputil"
@@ -17,7 +19,10 @@ import (
 	"testing"
 	"time"
 
+	"github.com/awebai/aw/aweb/awconfig"
 	"github.com/awebai/aw/aweb/awid"
+	"github.com/awebai/aw/aweb/internal/registrysel"
+	"github.com/awebai/aw/aweb/internal/standingregistry"
 )
 
 // startMailServe runs one `aweb mail serve` for the test, and gives its socket.
@@ -351,6 +356,240 @@ func TestMailServeOutlivesARenewedGrant(t *testing.T) {
 	if slices.ContainsFunc(append(again, arrived...), lineIs("error")) {
 		t.Fatalf("the end of the replaced grant is an error of the stream: %v", append(again, arrived...))
 	}
+}
+
+// The registry of one sender tells two connections of a person two histories of
+// that sender (docs/trust-model.md): each keeps the one it heard. Given
+// both states, the reader stops that sender alone, whatever the order, and every
+// later state says so. All other mail reads as before.
+func TestMailServeStopsOnlyTheSenderOfAFork(t *testing.T) {
+	// Their registry is found by their address, or by the team's.
+	t.Run("a sender with an address", func(t *testing.T) { stopsOnlyTheSenderOfAFork(t, true) })
+	t.Run("a sender without one", func(t *testing.T) { stopsOnlyTheSenderOfAFork(t, false) })
+}
+
+func stopsOnlyTheSenderOfAFork(t *testing.T, addressed bool) {
+	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Minute)
+	defer cancel()
+	w, agent, _, _ := personAndHelper(t, ctx)
+	resolver := w.op.stack.TXTResolver()
+	previous := teamServiceResolver
+	teamServiceResolver = resolver
+	t.Cleanup(func() { teamServiceResolver = previous })
+	pat := personTeamWorld{op: w.op, person: registeredPerson(t, ctx, w.op.stack, w.op.stack.RegistryURL, w.op.domain, w.op.controller)}
+	id := pat.person.Person.StableID
+	registry, err := registrysel.Client(resolver, pat.person.Person.RegistryURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	address := ""
+	if addressed {
+		address = pat.person.Person.Domain + "/pat"
+		if _, err := registry.RegisterAddressAt(ctx, pat.person.Person.RegistryURL, pat.person.Person.Domain, "pat", id, pat.person.Person.DIDKey, pat.person.NamespaceKey); err != nil {
+			t.Fatal(err)
+		}
+	}
+	added, err := executeTeamAddMember(ctx, resolvedHome(t, w.op.home), teamAddMemberRequest{
+		Team: "crew", Namespace: w.op.domain, DID: pat.person.Person.DIDKey, DIDAW: id, Address: address, Name: "pat", Global: true, Registry: w.op.pin(t),
+	}, resolver)
+	if err != nil {
+		t.Fatalf("add pat to the team: %v", err)
+	}
+	pat.certificateID = added.CertificateID
+	pat = pat.connected(t, ctx)
+	prompts := new(int)
+	pat.asPerson(t, prompts)
+	to := w.person.Person.StableID
+	theirs := pat.personRun(t, prompts, "mail", "send", "--to", "person", "--subject", "From pat", "--body", "Hello.").thread(t)
+	w.asPerson(t, prompts)
+	other := agent("send", "--to-did", to, "--subject", "From the helper", "--body", "Hello too.").thread(t)
+
+	seat, _ := mintReadingSeat(t, ctx, to, w.person.Domain, "person", w.op.teamID)
+	socket := startMailServe(t)
+	reads := func(states ...any) []map[string]any {
+		t.Helper()
+		stream := ask(t, socket, map[string]any{"v": 1, "op": "sync", "seat": seat, "state": states})
+		defer stream.in.Close()
+		return stream.until("the synced line", lineIs("synced"))
+	}
+	stateOf := func(lines []map[string]any) any {
+		t.Helper()
+		at := slices.IndexFunc(lines, lineIs("state"))
+		if at < 0 {
+			t.Fatalf("no state line in %v", shape(lines))
+		}
+		return lines[at]["state"]
+	}
+
+	blob, err := pat.person.Keychain.LoadHumanKey(id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	key, err := awid.ImportHumanKeyBackup(blob, []byte(personPassphrase))
+	if err != nil {
+		t.Fatal(err)
+	}
+	begun := reads()
+	first := mailOf(t, begun, theirs.MessageID)
+	if from, _ := first["from_address"].(string); from != address {
+		t.Fatalf("pat writes from %q, not %q", from, address)
+	}
+	received, err := time.Parse(time.RFC3339Nano, first["created_at"].(string))
+	if err != nil {
+		t.Fatal(err)
+	}
+	awaitSecondAfter(t, ctx, received)
+	// Both connections know the sender, by a mail under the current key: one under
+	// an earlier key makes no registry the home of an identity. Then each hears
+	// another history.
+	known := stateOf(begun)
+	var states []any
+	for range 2 {
+		rewindIdentityLog(t, ctx, w.op.stack, id, pat.person.Person.DIDKey)
+		if _, err := registry.RotateDIDKey(ctx, pat.person.Person.RegistryURL, id, key, newKey(t)); err != nil {
+			t.Fatalf("rotate pat's key: %v", err)
+		}
+		lines := reads(known)
+		if mail := mailOf(t, lines, theirs.MessageID); mail["verification_status"] != string(awid.Verified) {
+			t.Fatalf("a read of the sender after the change: %v", mail)
+		}
+		states = append(states, stateOf(lines))
+	}
+
+	stopped := func(when string, lines []map[string]any) {
+		t.Helper()
+		if mail := mailOf(t, lines, other.MessageID); mail["verification_status"] != string(awid.Verified) {
+			t.Fatalf("%s: another sender's mail reads %v", when, mail)
+		}
+		at := slices.IndexFunc(lines, func(line map[string]any) bool { return line["message_id"] == theirs.MessageID })
+		if at < 0 || lines[at]["type"] != "withheld" || lines[at]["code"] != string(awid.IdentityMismatch) || lines[at]["reason"] != registryFork {
+			t.Fatalf("%s: the forked sender's mail in %v", when, lines)
+		}
+	}
+	both := reads(states...)
+	stopped("both states", both)
+	joined := stateOf(both)
+	stopped("the other order", reads(states[1], states[0]))
+	stopped("the joined state alone", reads(joined))
+	stopped("the joined state beside one that knows of no fork", reads(states[0], joined))
+
+	// The mark decides, and not which of the two histories the joined state kept:
+	// with the one that the registry tells now, and with the other.
+	marked := func(state any, registryURL string) map[string]any {
+		out := maps.Clone(state.(map[string]any))
+		out["pins"] = out["pins"].(string) + "forked_identities:\n  " + registryURL + ":\n    " + id + ": 2\n"
+		return out
+	}
+	stopped("the history told now, marked", reads(marked(states[1], pat.person.Person.RegistryURL)))
+	stopped("the other history, marked", reads(marked(states[0], pat.person.Person.RegistryURL)))
+	// Marked at another registry than the one that answers for pat, pat is not
+	// stopped: a registry can only stop the identities that it answers for.
+	if mail := mailOf(t, reads(marked(states[1], "https://registry.elsewhere.test")), theirs.MessageID); mail["verification_status"] != string(awid.Verified) {
+		t.Fatalf("a mark at a registry that does not answer for the sender: %v", mail)
+	}
+
+	show := ask(t, socket, map[string]any{"v": 1, "op": "show", "seat": seat, "state": states, "conversation_id": other.ConversationID}).answers()
+	if last := show[len(show)-1]; last["messages"] == nil {
+		t.Fatalf("another sender's thread: %v", show)
+	}
+}
+
+// A marked sender from outside the reader's team, whose address now belongs to
+// somebody else: that is a mismatch of its own. The reader says it with a line
+// for the mail, and does not hold the mail back to ask again for ever.
+func TestMailServeSaysTheMismatchOfAMarkedSender(t *testing.T) {
+	t.Setenv("APP_ENV", "development")
+	t.Setenv("AWEB_FEDERATION_TEST", "1")
+	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Minute)
+	defer cancel()
+	outside := &teamWorld{domain: freshDomain(t), namespaceKey: newKey(t), team: "guild", teamKey: newKey(t)}
+	outside.teamID = awid.BuildTeamID(outside.domain, outside.team)
+	w := newPersonTeamWorldWith(t, ctx, false, "SSL_CERT_FILE="+filepath.Join(testRegistryTLSDirectory(t), "ca.pem"),
+		"AW_COMMAND_PEER_DOMAIN="+outside.domain, "AW_COMMAND_PEER_CONTROLLER="+didOf(outside.namespaceKey)).connected(t, ctx)
+	stack, resolver := w.op.stack, w.op.stack.TXTResolver()
+	outside.stack, outside.registry = stack, awid.NewAWIDRegistryClient(stack.RegistryHTTPClient(t), resolver)
+	if err := outside.registry.Resolver.TrustRegistryOrigin(stack.RegistryURL); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := outside.registry.RegisterNamespaceAt(ctx, stack.RegistryURL, outside.domain, didOf(outside.namespaceKey), outside.namespaceKey); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := standingregistry.CreateTeam(ctx, resolver, stack.RegistryURL, outside.domain, outside.team, "Guild", didOf(outside.teamKey), outside.namespaceKey); err != nil {
+		t.Fatal(err)
+	}
+	previous := teamServiceResolver
+	teamServiceResolver = resolver
+	t.Cleanup(func() { teamServiceResolver = previous })
+	prompts := new(int)
+	w.asPerson(t, prompts)
+	t.Chdir(canonicalDir(t))
+	me := w.person.Person
+	if _, err := outside.registry.RegisterAddressAt(ctx, stack.RegistryURL, w.op.domain, "person", me.StableID, me.DIDKey, w.op.controller); err != nil {
+		t.Fatal(err)
+	}
+	if opened := w.personRun(t, prompts, "inbound-mode", "open"); opened.exit != 0 {
+		t.Fatalf("open to strangers: %s %s", opened.stdout, opened.stderr)
+	}
+	pat, patKey, _ := registeredMember(t, ctx, outside, "pat", "agent")
+	id := awid.ComputeStableID(patKey.Public().(ed25519.PublicKey))
+	theirs := runCommandLine(t, resolver, pat.Root, "--team", outside.teamID, "mail", "send", "--to-address", w.op.domain+"/person", "--subject", "From pat", "--body", "Hello.").thread(t)
+
+	seat, _ := mintReadingSeat(t, ctx, me.StableID, w.person.Domain, "person", w.op.teamID)
+	socket := startMailServe(t)
+	read := func(states ...any) (line, state map[string]any) {
+		t.Helper()
+		stream := ask(t, socket, map[string]any{"v": 1, "op": "sync", "seat": seat, "state": states})
+		defer stream.in.Close()
+		for _, got := range stream.until("the synced line", lineIs("synced")) {
+			mail, _ := got["mail"].(map[string]any)
+			if mail != nil && mail["message_id"] == theirs.MessageID || got["message_id"] == theirs.MessageID {
+				line = got
+			}
+			if got["type"] == "state" {
+				state = got["state"].(map[string]any)
+			}
+		}
+		return line, state
+	}
+	line, state := read()
+	if line["type"] != "mail" || state == nil {
+		t.Fatalf("the first read: %v, state %v", line, state)
+	}
+	state["pins"] = state["pins"].(string) + "forked_identities:\n  " + stack.RegistryURL + ":\n    " + id + ": 1\n"
+	if line, _ := read(state); line["type"] != "withheld" {
+		t.Fatalf("the marked sender: %v", line)
+	}
+
+	installed, err := awconfig.LoadInstalledIDChain(pat.Root)
+	if err != nil || installed == nil {
+		t.Fatalf("pat's chain: %v", err)
+	}
+	leaf := leafIDOfChain(t, installed.Bundle)
+	if _, err := outside.registry.RevokeIDCertificateAt(ctx, stack.RegistryURL, outside.domain, id, awid.KeySigner(outside.namespaceKey), &leaf, nil); err != nil {
+		t.Fatalf("revoke pat: %v", err)
+	}
+	if err := outside.registry.DeleteAddressAt(ctx, stack.RegistryURL, outside.domain, "pat", outside.namespaceKey, "left"); err != nil {
+		t.Fatalf("delete pat's address: %v", err)
+	}
+	next := newKey(t)
+	nextID := awid.ComputeStableID(next.Public().(ed25519.PublicKey))
+	if _, err := outside.registry.RegisterIdentity(ctx, stack.RegistryURL, didOf(next), nextID, next); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := outside.registry.RegisterAddressAt(ctx, stack.RegistryURL, outside.domain, "pat", nextID, didOf(next), outside.namespaceKey); err != nil {
+		t.Fatalf("somebody else at pat's address: %v", err)
+	}
+	if line, _ := read(state); line["type"] != "withheld" || line["code"] != string(awid.IdentityMismatch) {
+		t.Fatalf("the marked sender, whose address is somebody else's: %v", line)
+	}
+}
+
+// rewindIdentityLog takes a registry back to where it only knew the identity's
+// first key, as a restored backup does.
+func rewindIdentityLog(t *testing.T, ctx context.Context, stack realStack, didAW, firstKey string) {
+	t.Helper()
+	fixtureSQL(t, ctx, stack, "awid", "DELETE FROM {{tables.did_aw_log}} WHERE did_aw = $1 AND seq > 1", didAW)
+	fixtureSQL(t, ctx, stack, "awid", "UPDATE {{tables.did_aw_mappings}} SET current_did_key = $2 WHERE did_aw = $1", didAW, firstKey)
 }
 
 // What a request may not say is one error line, and the connection closes. No

@@ -151,7 +151,7 @@ func runMachineAddWith(cmd *cobra.Command, add func(context.Context) (machineAdd
 		for _, warning := range started.Warnings {
 			text += "Warning: " + warning + "\n"
 		}
-		return text + out.machineActServiceOutput.lines() + ticked.lines() + "Next, in your organization's directory, start an agent:\n\n  aweb spawn aweb-agent\n"
+		return text + out.machineActServiceOutput.lines() + ticked.lines() + "Next, in your organization's directory, start an agent:\n\n  aweb spawn aweb-agent\n\nDetail: this machine's ID is " + out.ID + "\n"
 	})
 }
 
@@ -450,7 +450,7 @@ func machineNotYours(adderID, personID string) *refusal {
 		you, asYou = name, "as "+name
 	}
 	if adder, ok := signInFor(adderID); ok {
-		return refuse("machine_not_yours", "This machine was added by %s, not by the sign-in you are using now (%s).\nTo carry on as %s, run:\n\n  %s\n\nTo use it %s instead, remove it first: every agent started on it stops working, %s's included.\n\n  aweb machine remove\n\n%s",
+		return refuse("machine_not_yours", "This machine was added by %s, not by the sign-in you are using now (%s).\nTo carry on as %s, run:\n\n  %s\n\nTo use it %s instead, remove it first: the agents started on it, %s's included, cannot be started again.\n\n  aweb machine remove\n\n%s",
 			adder.Name(), you, adder.Name(), adder.SelectCommand(), asYou, adder.Name(), detail)
 	}
 	return refuse("machine_not_yours", "This machine was added by another person, who is not signed in on this machine, so it cannot be added as %s.\n%s\n%s", you, moveOrRemove, detail)

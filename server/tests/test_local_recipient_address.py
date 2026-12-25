@@ -232,7 +232,7 @@ async def test_cross_team_local_address_without_route_refuses_definitely(
 async def test_foreign_discovery_failure_remains_retryable(local_mail, channel):
     response = await local_mail.send("alice", "foreign.example/nobody", channel)
     assert response.status_code == 503, response.text
-    assert response.json()["reason"] == "sender_registry_discovery_failed"
+    assert response.json()["reason"] == "recipient_registry_unavailable"
     assert response.json()["retryable"] is True
     assert local_mail.queries == ["_awid.foreign.example"]
 
@@ -245,7 +245,7 @@ async def test_unverified_home_namespace_does_not_supply_authority(local_mail, c
     )
     response = await local_mail.send("alice", "local/bbo", channel)
     assert response.status_code == 503, response.text
-    assert response.json()["reason"] == "sender_registry_discovery_failed"
+    assert response.json()["reason"] == "recipient_registry_unavailable"
     assert local_mail.queries == ["_awid.local"]
 
 

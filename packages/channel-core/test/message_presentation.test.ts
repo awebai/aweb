@@ -32,6 +32,23 @@ test("message presentation vectors are loaded", () => {
   expect(vector.cases.length).toBeGreaterThan(0);
 });
 
+test("a verified sender's ID is given to compare, and an unverified sender's claim is not", () => {
+  const responsibility = { outcome: "unknown", human_id: null, identity_valid: null, kind: null, reason: "legacy_no_chain" } as const;
+  const subject = { id: "did:aw:44aKNQyvo1xh8rv6TfdfzjTn6nRp", did_key: "did:key:z6Mk", team_member_did_aw: null, team_member_did_key: null };
+  for (const status of ["verified", "verified_legacy", "verified_custodial"] as const) {
+    expect(messageTrustMetadata({ status, subject, responsibility }).sender_id).toBe(subject.id);
+  }
+  for (const status of ["unverified", "failed", "identity_mismatch", "verification_stale", undefined] as const) {
+    expect(messageTrustMetadata({ status, subject, responsibility })).not.toHaveProperty("sender_id");
+  }
+  // A registered sender whose evidence cannot be read, or is refused, is not presented as verified.
+  for (const reason of ["evidence_unavailable", "subject_mismatch"] as const) {
+    const meta = messageTrustMetadata({ status: "verified", subject, responsibility: { ...responsibility, reason } });
+    expect(meta.verified).toBe("false");
+    expect(meta).not.toHaveProperty("sender_id");
+  }
+});
+
 test.each(vector.cases)("message presentation: $name", (row) => {
   const responsibility = row.responsibility_reason ? messageTrustMetadata({
     status: row.sender_authentication_status,

@@ -52,35 +52,25 @@ func messageText(body, decryptError string) string {
 }
 
 func preferredIdentityDisplayLabel(alias string, address string, stableID string, did string, fallback string) string {
-	address = strings.TrimSpace(address)
-	if address != "" {
-		return address
+	for _, label := range []string{address, stableID, alias, did, fallback} {
+		if label = strings.TrimSpace(label); label != "" {
+			return label
+		}
 	}
-	stableID = strings.TrimSpace(stableID)
-	if stableID != "" {
-		return stableID
-	}
-	did = strings.TrimSpace(did)
-	if did != "" {
-		return did
-	}
-	alias = strings.TrimSpace(alias)
-	if alias != "" {
-		return alias
-	}
-	return strings.TrimSpace(fallback)
+	return ""
 }
 
 // senderLabel is who a message is from, for a person reading it: their
-// address, or the name the service knows them by beside their ID, since the
-// name is the service's word and the ID is what their signature is checked
-// against.
-func senderLabel(alias, address, stableID, did string) string {
-	label := preferredIdentityDisplayLabel("", address, stableID, did, alias)
-	if alias = strings.TrimSpace(alias); alias == "" || strings.TrimSpace(address) != "" || label == alias {
+// address; without one, the name the service knows them by beside their
+// permanent ID; and for a sender with no permanent ID, that name, with their
+// team when it is another one. The tag beside it says whether the service or
+// the registry confirms them.
+func senderLabel(name, address, stableID, did string) string {
+	label := preferredIdentityDisplayLabel(name, address, stableID, did, "")
+	if name = strings.TrimSpace(name); name == "" || label != strings.TrimSpace(stableID) {
 		return label
 	}
-	return alias + " (" + label + ")"
+	return name + " (" + label + ")"
 }
 
 // writeMailReplyHint says once how to reply when any listed message has an
@@ -183,12 +173,15 @@ func formatMailInbox(resp *awid.InboxResponse, continuation inboxContinuation) s
 			subj = " — " + subj
 		}
 		tags := formatVerificationTag(msg.VerificationStatus) + formatContactTag(msg.IsContact)
-		sb.WriteString(fmt.Sprintf("- %s%s%s: %s\n", termtext.Line(senderLabel(msg.FromAlias, msg.FromAddress, msg.FromStableID, msg.FromDID)), subj, tags, messageText(msg.Body, msg.DecryptError)))
+		sb.WriteString(fmt.Sprintf("- %s%s%s: %s\n", termtext.Line(senderLabel(msg.SenderName(), msg.FromAddress, msg.FromStableID, msg.FromDID)), subj, tags, messageText(msg.Body, msg.DecryptError)))
 		for _, attachment := range msg.Attachments {
 			sb.WriteString(fmt.Sprintf("  Attachment %s: %s (%s, %d bytes, expires %s)\n", termtext.Line(attachment.ID), termtext.Line(attachment.Filename), termtext.Line(attachment.MediaType), attachment.Size, termtext.Line(attachment.ExpiresAt)))
 		}
 		if msg.ContentMode == awid.ContentModeEncryptedV2 && !msg.AttachmentsAvailable {
 			sb.WriteString("  Attachments unavailable.\n")
+		}
+		if lookup := msg.WaitsFor(); lookup != nil {
+			sb.WriteString("  Its sender cannot be checked now: " + termtext.Line(lookup.Error()) + "\n")
 		}
 		writeMailMessageID(&sb, msg.MessageID)
 	}
@@ -252,12 +245,15 @@ func formatMailShowResponse(resp *awid.InboxResponse, notice string, selection m
 			subj = " — " + subj
 		}
 		tags := formatVerificationTag(msg.VerificationStatus) + formatContactTag(msg.IsContact)
-		sb.WriteString(fmt.Sprintf("- %s%s%s: %s\n", termtext.Line(senderLabel(msg.FromAlias, msg.FromAddress, msg.FromStableID, msg.FromDID)), subj, tags, messageText(msg.Body, msg.DecryptError)))
+		sb.WriteString(fmt.Sprintf("- %s%s%s: %s\n", termtext.Line(senderLabel(msg.SenderName(), msg.FromAddress, msg.FromStableID, msg.FromDID)), subj, tags, messageText(msg.Body, msg.DecryptError)))
 		for _, attachment := range msg.Attachments {
 			sb.WriteString(fmt.Sprintf("  Attachment %s: %s (%s, %d bytes, expires %s)\n", termtext.Line(attachment.ID), termtext.Line(attachment.Filename), termtext.Line(attachment.MediaType), attachment.Size, termtext.Line(attachment.ExpiresAt)))
 		}
 		if msg.ContentMode == awid.ContentModeEncryptedV2 && !msg.AttachmentsAvailable {
 			sb.WriteString("  Attachments unavailable.\n")
+		}
+		if lookup := msg.WaitsFor(); lookup != nil {
+			sb.WriteString("  Its sender cannot be checked now: " + termtext.Line(lookup.Error()) + "\n")
 		}
 		writeMailMessageID(&sb, msg.MessageID)
 	}
@@ -269,7 +265,7 @@ func formatMailShowResponse(resp *awid.InboxResponse, notice string, selection m
 
 func formatChatEventLine(m chat.Event) string {
 	tags := formatVerificationTag(m.VerificationStatus) + formatContactTag(m.IsContact)
-	from := senderLabel(m.FromAgent, m.FromAddress, m.FromStableID, m.FromDID)
+	from := senderLabel(firstNonEmpty(m.SenderName, m.FromAgent), m.FromAddress, m.FromStableID, m.FromDID)
 	ts := ""
 	if m.Timestamp != "" {
 		if t, err := time.Parse(time.RFC3339, m.Timestamp); err == nil {

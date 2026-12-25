@@ -330,10 +330,10 @@ func TestMailSyncHoldsAMailWhoseEvidenceCannotBeReadForNow(t *testing.T) {
 		t.Fatalf("catch-up: %v", err)
 	}
 	lines := syncLinesOf(t, out)
-	if got, want := withheldShape(lines), []string{"thread c-1", "mail m-1", "mail m-3", "synced"}; !slices.Equal(got, want) {
+	if got, want := withheldShape(lines), []string{"thread c-1", "mail m-1", "mail m-3", "waiting", "synced"}; !slices.Equal(got, want) {
 		t.Fatalf("the catch-up printed\n%v\nwant\n%v", got, want)
 	}
-	if cursor := lines[3]["cursor"]; cursor != syncCursor(s.scope, syncTime(syncTestTime(2))) {
+	if cursor := lines[4]["cursor"]; cursor != syncCursor(s.scope, syncTime(syncTestTime(2))) {
 		t.Fatalf("the cursor with a held mail is %v; want the held mail's time", cursor)
 	}
 	select {

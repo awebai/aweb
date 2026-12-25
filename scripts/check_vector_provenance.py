@@ -142,6 +142,12 @@ ROOT_CONSUMERS = {
         "id-certificates-v1.json",
         '"../../../docs/vectors/id-certificates-v1.json"',
     ),
+    PurePosixPath("packages/channel-core/test/identity_home.test.ts"): _consumer(
+        "id-certificates-v1.json", '"docs/vectors/id-certificates-v1.json"'
+    ),
+    PurePosixPath("packages/channel-core/test/registry_asked.test.ts"): _consumer(
+        "id-certificates-v1.json", '"docs/vectors/id-certificates-v1.json"'
+    ),
     PurePosixPath("packages/channel-core/test/early_sender_reads.test.ts"): _consumer(
         {"id-certificates-v1.json", "identity-log-v1.json"},
         '"../../../docs/vectors/id-certificates-v1.json"',

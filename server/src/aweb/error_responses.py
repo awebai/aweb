@@ -10,6 +10,8 @@ from aweb.messaging.refusals import (
     PersonGrantSendsNoChat,
     PersonSignatureRequired,
     RecipientAddressNotFound,
+    RecipientLeftTeam,
+    RecipientRegistryUnavailable,
     SelfSendRefused,
 )
 from aweb.federation.errors import FederationPolicyRefused, authority_error_body
@@ -73,10 +75,14 @@ async def service_error_handler(request: Request, exc: Exception) -> JSONRespons
             PersonGrantSendsNoChat,
             PersonSignatureRequired,
             RecipientAddressNotFound,
+            RecipientLeftTeam,
+            RecipientRegistryUnavailable,
             SelfSendRefused,
         ),
     ):
         content["reason"] = exc.code.value
+        if isinstance(exc, RecipientRegistryUnavailable):
+            content["retryable"] = True
     elif isinstance(exc, CurrentMembershipRefusal):
         content["reason"] = exc.reason
     if exc.recovery_action is not None:

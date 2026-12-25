@@ -11,7 +11,7 @@ from awid.did import did_from_public_key, generate_keypair, stable_id_from_did_k
 from awid.ratelimit import MemoryFixedWindowRateLimiter
 import awid.ratelimit as ratelimit_module
 
-from conftest import build_signed_headers
+from conftest import controller_auth
 from test_certificates import (
     _setup_team,
     _signed_certificate_blob,
@@ -68,9 +68,8 @@ async def _signup_operation(client, controller_identity, operation):
     ):
         name = f"member-{attempt}"
         if operation == "team_create":
-            headers = build_signed_headers(
+            auth = controller_auth(
                 member_key if wrong_controller else ns_key,
-                member_did if wrong_controller else ns_did,
                 domain=domain,
                 operation="create_team",
                 team_did_key=team_did,
@@ -79,12 +78,11 @@ async def _signup_operation(client, controller_identity, operation):
             return (
                 f"/v1/namespaces/{domain}/teams",
                 {"name": name, "team_did_key": team_did},
-                headers,
+                auth,
             )
         if operation == "address_register":
-            headers = build_signed_headers(
+            auth = controller_auth(
                 member_key if wrong_controller else ns_key,
-                member_did if wrong_controller else ns_did,
                 domain=domain,
                 operation="register_address",
                 name=name,
@@ -100,12 +98,11 @@ async def _signup_operation(client, controller_identity, operation):
                 body.update(
                     did_aw=stable_id_from_did_key(other_did), current_did_key=other_did
                 )
-            return f"/v1/namespaces/{domain}/addresses", body, headers
+            return f"/v1/namespaces/{domain}/addresses", body, auth
 
         # Namespace control is not team-controller authority, even with a token.
-        headers = build_signed_headers(
+        auth = controller_auth(
             ns_key if wrong_controller else team_key,
-            ns_did if wrong_controller else team_did,
             domain=domain,
             operation="register_certificate",
             team_name=team_name,
@@ -132,7 +129,7 @@ async def _signup_operation(client, controller_identity, operation):
             document["signature"] = "invalid"
             certificate = base64.b64encode(json.dumps(document).encode()).decode()
         body["certificate"] = certificate
-        return f"/v1/namespaces/{domain}/teams/{team_name}/certificates", body, headers
+        return f"/v1/namespaces/{domain}/teams/{team_name}/certificates", body, auth
 
     table = (
         "teams"
@@ -145,8 +142,8 @@ async def _signup_operation(client, controller_identity, operation):
 
 
 async def _post(client, build, attempt, service_headers, **changes):
-    path, body, headers = build(attempt, **changes)
-    return await client.post(path, json=body, headers={**headers, **service_headers})
+    path, body, auth = build(attempt, **changes)
+    return await client.post(path, json=body, headers=service_headers, auth=auth)
 
 
 def _limited(response, limit):

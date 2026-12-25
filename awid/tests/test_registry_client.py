@@ -16,6 +16,7 @@ import awid.registry as registry_module
 from awid.ratelimit import AWID_SERVICE_TOKEN_HEADER
 from awid.did import generate_keypair
 from awid.external_authority import OriginContext
+from awid.registry_transport import NamedRegistryReads
 from awid.registry import (
     MAX_REGISTRY_ERROR_BYTES,
     MAX_REGISTRY_RESPONSE_BYTES,
@@ -977,6 +978,7 @@ DISTINGUISHABLE_REGISTRY_CLIENT_FIELDS = {
     ),
     "service_token": "distinguishable-service-token-of-sufficient-length",
     "member_signing_keys": {"engineering:example.com": bytes(range(32))},
+    "named_registry_reads": NamedRegistryReads(),
 }
 
 

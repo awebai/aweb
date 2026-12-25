@@ -412,8 +412,9 @@ contract but writes NO epoch; ID-tree authority is unavailable. The reserved
 `local` namespace has no DNS or parent authority, so this path refuses it with
 403 `local_rotation_requires_previous_key`: a new key alone never replaces its
 controller.
-Existing legacy envelopes and other namespace contracts remain accepted.
-No existing request is silently reinterpreted as old-key proof.
+Every request here is in the covering form
+([AWID controller requests](awid-controller-requests.md)); the older form is
+refused. No existing request is silently reinterpreted as old-key proof.
 
 Delegation provenance is stored only after the existing parent proof verifies.
 Existing rows without it require explicit parent-signed registration to reaffirm
@@ -1121,6 +1122,25 @@ Bob verifies the exact invited address through an email verifier the issuer trus
 
 There is no second approval by Alice on the verified-email path. Keep the independent fingerprint comparison where issuer policy requires it, and for the existing manual invitation whose recipient field is only a note. Policy is chosen by the issuer and bound to the invitation; the recipient cannot weaken it. An unavailable verifier leaves the request pending or refused with an actionable result. Reuse the original on retry and preserve existing expiry, conflicting-key and replay protections. Issuer signing custody and Bob’s private-key custody remain distinct. The customer's authorised signer signs for a customer domain even when aweb hosts the infrastructure.
 
+#### An issuer that signs after it answers
+
+An issuer may sign in a worker, after its route has answered. While the
+worker has not signed, the request submission
+(`POST /v1/issuance-invitations/{id}/request`) and the address step
+(`POST /v1/issuance-invitations/{id}/address`) answer 503 with
+`{"error": {"code": "issuer_pending"}}` and `Retry-After` in whole seconds.
+Sending the same request again is safe: it writes nothing twice, and it
+answers the issuance, or the address, once the worker has signed.
+
+A client waits the time the issuer gave and asks again, for about a minute
+from the first such answer. It sends the same request each time, signed
+once, and tells the person once that it is waiting. An issuer still signing
+after that leaves the request pending, and the next run resumes it. An
+issuer that cannot sign answers 503 `issuer_unavailable` with no
+`Retry-After`. A client does not wait on that, or on any answer other than
+`issuer_pending` with `Retry-After`: nothing says that waiting would change
+it.
+
 ### A person's address at issuance
 
 A person an organisation issues gets one address in that organisation's
@@ -1702,6 +1722,9 @@ null. The command uses the target's current head for `expected_head`, including
 on repeats, and preserves §3's idempotence and root-only earlier-cutoff rules.
 A human signature retains the existing keychain and terminal-passphrase rules.
 This revokes ID-tree authority, not team membership, addresses or DID key history.
+A revoked ID's team certificates stay until their team revokes them, but they no
+longer hold its address: the namespace controller may delete it, and give it to a
+successor, without the team's key.
 
 Adoption is explicit and prospective. Retain existing global ID, key, address,
 mailbox and ordinary member certificates when their bindings do not change.

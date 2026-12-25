@@ -30,7 +30,7 @@ from awid.log import identity_state_hash, log_entry_payload, sha256_hex
 from awid.signing import canonical_json_bytes, sign_message
 from awid_service.routes import a2a_publications
 
-from conftest import build_signed_headers
+from conftest import controller_auth
 
 _ROOT = Path(__file__).resolve().parents[2]
 _REGISTRY_URL = "https://API.AWID.AI/"
@@ -89,10 +89,8 @@ def test_a2a_route_id_validation_matches_gateway_path_safe_subset():
 async def _register_namespace(
     client, signing_key, controller_did, domain="example.com"
 ):
-    headers = build_signed_headers(
-        signing_key, controller_did, domain=domain, operation="register"
-    )
-    resp = await client.post("/v1/namespaces", json={"domain": domain}, headers=headers)
+    auth = controller_auth(signing_key, domain=domain, operation="register")
+    resp = await client.post("/v1/namespaces", json={"domain": domain}, auth=auth)
     assert resp.status_code == 200, resp.text
     return resp.json()
 

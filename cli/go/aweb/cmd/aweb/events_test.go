@@ -24,7 +24,7 @@ import (
 const eventsConnected = "event: connected\ndata: {\"agent_id\":\"a-1\",\"team_id\":\"backend:awebai.org\"}\n\n"
 
 func eventsMail(messageID, subject string) string {
-	return fmt.Sprintf("event: actionable_mail\ndata: {\"message_id\":%q,\"from_alias\":\"alice\",\"from_address\":\"acme.com/alice\",\"subject\":%q,\"wake_mode\":\"prompt\",\"unread_count\":2}\n\n", messageID, subject)
+	return fmt.Sprintf("event: actionable_mail\ndata: {\"message_id\":%q,\"from_alias\":\"alice\",\"from_stable_id\":\"did:aw:alice\",\"from_address\":\"acme.com/alice\",\"subject\":%q,\"wake_mode\":\"prompt\",\"unread_count\":2}\n\n", messageID, subject)
 }
 
 // eventsAbruptClose writes an SSE prologue and then kills the connection

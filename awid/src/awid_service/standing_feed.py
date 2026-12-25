@@ -43,11 +43,15 @@ def load_standing_signer(
 ) -> StandingSigner | None:
     if not key_file:
         return None
-    if len(public_origins) != 1:
-        raise ValueError("The standing signer requires one AWID_PUBLIC_ORIGINS issuer")
-    issuer = public_origins[0]
+    issuer = public_origins[0] if len(public_origins) == 1 else ""
     if not issuer.startswith("https://") or canonical_registry_origin(issuer) != issuer:
-        raise ValueError("The standing signer requires a canonical HTTPS issuer")
+        # The registry signs its feed and statements under this one name.
+        raise ValueError(
+            "A registry with a signing key (AWID_STANDING_SIGNING_KEY_FILE) takes "
+            "exactly one origin in AWID_PUBLIC_ORIGINS, in HTTPS, lowercase and with "
+            "nothing after the host but a port other than 443, for example "
+            "https://registry.example.com."
+        )
     seed = load_signing_key_pem(Path(key_file).read_bytes())
     return StandingSigner(issuer, seed, did_key_from_signing_key(seed))
 

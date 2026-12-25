@@ -22,6 +22,8 @@ func TestHumanAliasScopedEncryptionDiscovery(t *testing.T) {
 				if scenario == "invalid" {
 					assertion.Signature = "invalid"
 				}
+				genesis := signedDidKeyResolution(t, priv, &DidKeyResolution{DIDAW: stable, CurrentDIDKey: did,
+					LogHead: &DidKeyEvidence{Seq: 1, Operation: "create", NewDIDKey: did, AuthorizedBy: did, Timestamp: "2026-01-01T00:00:00Z"}}).LogHead
 				team := "backend:example.test"
 				returnedTeam := team
 				if scenario == "wrong-team" {
@@ -37,7 +39,9 @@ func TestHumanAliasScopedEncryptionDiscovery(t *testing.T) {
 					case "/v1/messaging/participants/juan":
 						_ = json.NewEncoder(w).Encode(map[string]any{"alias": "juan", "team_id": returnedTeam, "did_key": did, "did_aw": stable, "agent_type": "human", "status": "active", "encryption_key": assertion})
 					case "/v1/did/" + stable + "/key":
-						_ = json.NewEncoder(w).Encode(map[string]any{"did_aw": stable, "current_did_key": did})
+						_ = json.NewEncoder(w).Encode(map[string]any{"did_aw": stable, "current_did_key": did, "log_head": genesis})
+					case "/v1/did/" + stable + "/log":
+						_ = json.NewEncoder(w).Encode([]any{genesis})
 					default:
 						t.Errorf("unexpected path %s", r.URL.Path)
 						http.NotFound(w, r)

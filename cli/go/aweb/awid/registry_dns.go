@@ -38,6 +38,10 @@ type DomainAuthority struct {
 	RegistryURL   string
 	DNSName       string
 	Inherited     bool
+	// own says that RegistryURL is the domain's own registry: its record names
+	// it, or the domain is the reader's and this is the one it is pinned to. The
+	// reader's selected registry standing in for another domain is not.
+	own bool
 }
 
 func AWIDTXTName(domain string) string {
@@ -73,11 +77,11 @@ func DiscoverAuthoritativeRegistry(ctx context.Context, resolver TXTResolver, do
 			continue
 		}
 		if len(awidRecords) > 1 {
-			return DomainAuthority{}, fmt.Errorf("multiple awid TXT records found at %s", qname)
+			return DomainAuthority{}, unusableRecordError{fmt.Errorf("multiple awid TXT records found at %s", qname)}
 		}
 		authority, err := ParseAWIDTXTRecord(awidRecords[0], qname)
 		if err != nil {
-			return DomainAuthority{}, err
+			return DomainAuthority{}, unusableRecordError{err}
 		}
 		if candidate != canonical {
 			authority.Inherited = true
