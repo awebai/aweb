@@ -785,7 +785,8 @@ through one function (`aweb.messaging.sender_reading`):
 
   A page waits five
   seconds for the senders at home and then five for those outside. The outside
-  domains are asked newest first, eight at once, from a budget that the reader
+  domains are asked newest first, eight at once, for at most eight senders at
+  once and with answers of at most 64 KB, from a budget that the reader
   has apart from sends: 50, and one more each second. A domain that failed is not
   asked again for 30 seconds: its look-up gave an error of its own, or it was
   asked for three seconds without an answer. One that the page or a limit of the

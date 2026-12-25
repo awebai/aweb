@@ -52,8 +52,19 @@ class LookupFailures:
             logger.debug("Look-up failure not kept", exc_info=True)
 
 
-class _PageRegistry(CachedRegistryClient):
-    """Closed with the read it serves, so it leaves no refresh behind."""
+class PageRegistry(CachedRegistryClient):
+    """Closed with the read it serves, so it leaves no refresh behind.
+
+    It reads an address, a key and a namespace, never a list or a log. So an
+    answer is small, and what the shared cache keeps of a stranger's is smaller.
+    """
+
+    named_registry_response_bytes = 64 * 1024
+    _KEPT_BYTES = 8 * 1024
+
+    async def _redis_set(self, key, value, *, ex) -> None:
+        if len(value) <= self._KEPT_BYTES:
+            await super()._redis_set(key, value, ex=ex)
 
     def _schedule_refresh(self, **_) -> bool:
         return False
@@ -80,7 +91,7 @@ async def domain_registry(
 
     # To this client the domain's registry is one that DNS selected: its address
     # is checked, its answers are small, and it is shown none of our credentials.
-    client = _PageRegistry(
+    client = PageRegistry(
         registry_url=home.registry_url,
         redis_client=home.redis_client,
         domain_registry_resolver=selected,
