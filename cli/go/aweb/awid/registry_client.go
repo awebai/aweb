@@ -68,6 +68,9 @@ type DIDMapping struct {
 	CurrentDIDKey string    `json:"current_did_key"`
 	CreatedAt     time.Time `json:"created_at"`
 	UpdatedAt     time.Time `json:"updated_at"`
+	// RotationsRemaining is how many key rotations the identity has left, as the
+	// registry answered the one just made. Nil when that answer was lost.
+	RotationsRemaining *int `json:"-"`
 	// Standing is the registry-signed ID statement for the holder's exact
 	// current registered ID certificate, present when the registry can attest
 	// it (docs/awid-sot.md, "Acquiring the statement"). The holder verifies it
@@ -477,9 +480,12 @@ func (c *RegistryClient) RotateDIDKey(
 	}
 	path := "/v1/did/" + urlPathEscape(strings.TrimSpace(didAW))
 	for retried, hadAmbiguousSubmit := false, false; ; {
-		submitErr := c.requestJSON(ctx, http.MethodPut, registryURL, path, nil, req, nil)
+		var answer struct {
+			RotationsRemaining *int `json:"rotations_remaining"`
+		}
+		submitErr := c.requestJSON(ctx, http.MethodPut, registryURL, path, nil, req, &answer)
 		if submitErr == nil {
-			return &DIDMapping{DIDAW: didAW, CurrentDIDKey: newDID}, nil
+			return &DIDMapping{DIDAW: didAW, CurrentDIDKey: newDID, RotationsRemaining: answer.RotationsRemaining}, nil
 		}
 		ambiguousSubmit := isAmbiguousDIDRotationSubmitError(submitErr)
 		hadAmbiguousSubmit = hadAmbiguousSubmit || ambiguousSubmit

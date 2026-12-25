@@ -236,7 +236,8 @@ answered 429, nothing is written, and the refusal counts against the address.
 | | `team_create`, `team_delete` | 300 |
 | | `team_rotate`, `namespace_update`, `namespace_rotate` | 30 |
 | | `namespace_delete` | 10 |
-| The identity | `did_update`, `did_encryption_key_publish` | 30 |
+| The identity | `did_encryption_key_publish` | 30 |
+| | `did_update` | 5 a day |
 | The issuing identity | `id_certificate_register` | 300 |
 | The revoking identity or namespace | `id_certificate_revoke` | 300 |
 
@@ -1749,7 +1750,7 @@ revisions, DID-log key history and revocation; `missing` lists requested IDs
 not registered in this domain. `observed_at` never precedes the snapshot's
 latest event. No invitation, membership, email or account data appears. While
 the stored controller, the open epoch and exact DNS disagree, or as soon as
-the response being built would exceed 131072 bytes, the endpoint answers 503
+the response being built would exceed 1048576 bytes, the endpoint answers 503
 `evidence_unavailable` with no partial evidence. A root DNS lookup that cannot
 be completed answers 503 `dns_unavailable`.
 

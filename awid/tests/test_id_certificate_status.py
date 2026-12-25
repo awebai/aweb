@@ -20,12 +20,10 @@ from awid.did import did_from_public_key, generate_keypair
 from awid.signing import canonical_json_bytes, sign_message
 from awid.id_certificates import id_certificate_id
 from awid import ratelimit as ratelimit_module
-from awid.ratelimit import NoOpRateLimiter
 from awid_service import id_status
 from awid_service.deps import get_domain_verifier
 
 from conftest import build_signed_headers
-from identity_support import request_rotation
 from id_tree_support import (
     DOMAIN,
     VECTORS,
@@ -579,21 +577,12 @@ async def test_no_status_is_issued_while_root_authority_is_unavailable(dns, tree
 
 
 @pytest.mark.asyncio
-async def test_evidence_over_the_byte_limit_is_unavailable_not_partial(tree):
-    signing_key, current = seed("alice"), did_key("alice")
-    # Setting up a long key history is not what this test measures, so the
-    # rotations run with the deployment's disabled limiter.
-    limiter = tree.client.app.state.rate_limiter
-    tree.client.app.state.rate_limiter = NoOpRateLimiter()
-    for _ in range(200):
-        next_key, next_public = generate_keypair()
-        next_did = did_from_public_key(next_public)
-        resp = await request_rotation(
-            tree.client, signing_key, did_aw("alice"), current, next_did
-        )
-        assert resp.status_code == 200, resp.text
-        signing_key, current = next_key, next_did
-    tree.client.app.state.rate_limiter = limiter
+async def test_evidence_over_the_byte_limit_is_unavailable_not_partial(
+    tree, monkeypatch
+):
+    whole = await _status(tree, _request("alice"))
+    assert whole.status_code == 200, whole.text
+    monkeypatch.setattr(id_status, "ID_STATUS_MAX_BYTES", len(whole.content) - 1)
 
     resp = await _status(tree, _request("alice"))
 

@@ -14,6 +14,7 @@ import json
 import math
 import re
 import time
+from collections import OrderedDict
 from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any, Awaitable, Callable
@@ -33,6 +34,12 @@ from awid.utc_timestamps import parse_utc_seconds
 
 ID_CERTIFICATE_PREFIX = b"aweb.id-certificate/1\n"
 ID_CHAIN_MAX_DEPTH = 8
+# An identity rotates its key at most this often in its life. Its history is
+# served whole, so this is what bounds a status answer.
+ID_KEY_ROTATIONS_MAX = 128
+# The canonical status answer, in the registry and in every client. A chain of
+# ID_CHAIN_MAX_DEPTH identities, each rotated to the bound, measured 726,719.
+ID_STATUS_MAX_BYTES = 1048576
 ID_CHAIN_MAX_BYTES = 6144
 ID_CHAIN_HEADER_MAX_BYTES = 8192
 _FIELDS = frozenset(
@@ -665,11 +672,51 @@ def decode_namespace_epoch_snapshot(
         ) from exc
 
 
+# The digests of key histories this process has verified, latest last. A history
+# only ever grows, so one that verified once always does. Up to 129 signatures
+# an identity and eight identities a chain would otherwise be checked again by
+# every request that presents the chain.
+_VERIFIED_KEY_HISTORIES: OrderedDict[bytes, None] = OrderedDict()
+_VERIFIED_KEY_HISTORIES_MAX = 4096
+
+
+def _verified_key_history(did_aw: str, history: Any) -> list[dict[str, Any]]:
+    """``did_aw``'s complete key history as the registry witnessed it, checked."""
+    if type(history) is not list or not history:
+        raise IDCertificateError("evidence_unavailable")
+    digest = hashlib.sha256(_canonical([did_aw, history])).digest()
+    if digest in _VERIFIED_KEY_HISTORIES:
+        _VERIFIED_KEY_HISTORIES.move_to_end(digest)
+        return history
+    entries = []
+    for w in history:
+        _fields(w, "entry registered_at")
+        _witness(w["registered_at"])
+        _fields(
+            w["entry"],
+            "seq operation previous_did_key new_did_key prev_entry_hash entry_hash state_hash authorized_by signature timestamp",
+        )
+        _id(w["entry"]["new_did_key"], key_only=True)
+        _id(w["entry"]["authorized_by"], key_only=True)
+        entries.append(w["entry"])
+    # Released DID-log verification: timestamps prove continuity,
+    # never admission or an issuer key-version time window.
+    verify_identity_log(
+        did_aw=did_aw,
+        entries=entries,
+        expected_current_did_key=entries[-1]["new_did_key"],
+    )
+    _VERIFIED_KEY_HISTORIES[digest] = None
+    if len(_VERIFIED_KEY_HISTORIES) > _VERIFIED_KEY_HISTORIES_MAX:
+        _VERIFIED_KEY_HISTORIES.popitem(last=False)
+    return history
+
+
 class _IDStatus:
     def __init__(self, evidence: IDChainEvidence, domain: str):
         s, authority = evidence.status, evidence.namespace_authority
         try:
-            if len(_canonical(s)) > 131072:
+            if len(_canonical(s)) > ID_STATUS_MAX_BYTES:
                 raise IDCertificateError("evidence_unavailable")
             _fields(s, "v domain observed_at namespace identities missing")
             if type(s["v"]) is not int or s["v"] != 1 or s["domain"] != domain:
@@ -699,28 +746,10 @@ class _IDStatus:
                 _id(row["id"])
                 if not row["id"].startswith("did:aw:") or row["id"] in self.identities:
                     raise IDCertificateError("evidence_unavailable")
-                if type(row["key_history"]) is not list or not row["key_history"]:
+                if _sequence(row["current_key_seq"]) != len(
+                    _verified_key_history(row["id"], row["key_history"])
+                ):
                     raise IDCertificateError("evidence_unavailable")
-                entries = []
-                for w in row["key_history"]:
-                    _fields(w, "entry registered_at")
-                    _witness(w["registered_at"])
-                    _fields(
-                        w["entry"],
-                        "seq operation previous_did_key new_did_key prev_entry_hash entry_hash state_hash authorized_by signature timestamp",
-                    )
-                    _id(w["entry"]["new_did_key"], key_only=True)
-                    _id(w["entry"]["authorized_by"], key_only=True)
-                    entries.append(w["entry"])
-                if _sequence(row["current_key_seq"]) != len(entries):
-                    raise IDCertificateError("evidence_unavailable")
-                # Released DID-log verification: timestamps prove continuity,
-                # never admission or an issuer key-version time window.
-                verify_identity_log(
-                    did_aw=row["id"],
-                    entries=entries,
-                    expected_current_did_key=entries[-1]["new_did_key"],
-                )
                 if type(row["certificates"]) is not list or not row["certificates"]:
                     raise IDCertificateError("evidence_unavailable")
                 digests = set()

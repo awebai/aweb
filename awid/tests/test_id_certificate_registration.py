@@ -20,6 +20,7 @@ import pytest
 import pytest_asyncio
 from nacl.signing import SigningKey
 
+from awid_service import id_status
 from awid import dns_auth
 from awid import ratelimit as ratelimit_module
 from awid.did import did_from_public_key, generate_keypair
@@ -578,10 +579,11 @@ async def _rotate_many_times(tree, key_name: str, times: int):
 
 @pytest.mark.asyncio
 async def test_a_parent_key_history_too_large_to_snapshot_is_unavailable(
-    tree, awid_db_infra
+    tree, awid_db_infra, monkeypatch
 ):
     await tree.enroll("alice", when=at("2026-10-26T00:01:00Z"))
-    signing_key, current = await _rotate_many_times(tree, "alice", 200)
+    signing_key, current = await _rotate_many_times(tree, "alice", 3)
+    monkeypatch.setattr(id_status, "ID_STATUS_MAX_BYTES", 2048)
     child = copy.deepcopy(certificate("bob")["certificate"])
     child.update(issuer_key=current)
     before = await _revisions(awid_db_infra)
@@ -600,10 +602,11 @@ async def test_a_parent_key_history_too_large_to_snapshot_is_unavailable(
 
 @pytest.mark.asyncio
 async def test_a_parent_whose_evidence_is_unavailable_cannot_revoke(
-    tree, awid_db_infra
+    tree, awid_db_infra, monkeypatch
 ):
     await _enroll_normal_tree(tree)
-    signing_key, current = await _rotate_many_times(tree, "alice", 200)
+    signing_key, current = await _rotate_many_times(tree, "alice", 3)
+    monkeypatch.setattr(id_status, "ID_STATUS_MAX_BYTES", 2048)
     body = json.dumps(
         {
             "domain": DOMAIN,
