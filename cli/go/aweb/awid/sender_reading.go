@@ -162,16 +162,15 @@ func (f *senderFailures) spend(took time.Duration, known bool) {
 type senderReading struct {
 	failures *senderFailures
 	own      func(origin string) bool
-	// No question is begun after last, so that each has at least half the time.
-	last, ends time.Time
-	// knownEnds is when no more is asked about known senders.
-	knownEnds  time.Time
-	slots      chan struct{}
-	knownSlots chan struct{}
-	mu         sync.Mutex
-	answers    map[string]*senderAnswer
-	ownFailed  map[string]error
-	ownUsed    time.Duration // What failures of the own ones took.
+	// times and knownTimes are the time for whoever has no home yet and for known
+	// senders (until).
+	times, knownTimes askTimes
+	slots             chan struct{}
+	knownSlots        chan struct{}
+	mu                sync.Mutex
+	answers           map[string]*senderAnswer
+	ownFailed         map[string]error
+	ownUsed           time.Duration // What failures of the own ones took.
 	// leftOut is set when a question was not asked for want of time. The rows are
 	// judged one after another, and each looks at it (judged).
 	leftOut atomic.Bool
@@ -287,12 +286,38 @@ func (s *senderReading) checkedOf(key string, entries []DidKeyEvidence) *checked
 	return &checked
 }
 
+// askTimes is when the last question of a kind may begin, and when all of them end.
+type askTimes struct{ last, ends time.Time }
+
+// setTimes gives the reading its time from now on: left for whoever has no home
+// yet, known for known senders, which take nothing from each other. A question is
+// begun only while at least half of the time that one has is left.
+func (s *senderReading) setTimes(now time.Time, left, known time.Duration, quick bool) {
+	s.times = askTimes{last: now.Add(left / 2), ends: now.Add(left)}
+	s.knownTimes = askTimes{last: now.Add(known - s.failures.limit/2), ends: now.Add(known)}
+	if quick {
+		s.knownTimes.last = now.Add(known / 2)
+	}
+	s.quick.Store(quick)
+}
+
+// until says until when a question of a kind may begin, and when one that begins
+// now ends. A known sender's has its full time once it has begun, but for a reader
+// that must not stand still.
+func (s *senderReading) until(known bool) askTimes {
+	switch {
+	case !known:
+		return s.times
+	case s.quick.Load():
+		return s.knownTimes
+	}
+	return askTimes{last: s.knownTimes.last, ends: time.Now().Add(s.failures.limit)}
+}
+
 // asked ends the time of a reading whose questions were asked beforehand: what was
 // not foreseen has the short time.
 func (s *senderReading) asked() {
-	now := time.Now()
-	s.last, s.ends, s.knownEnds = now.Add(quickSenderTime/2), now.Add(quickSenderTime), now.Add(quickSenderTime)
-	s.quick.Store(true)
+	s.setTimes(time.Now(), quickSenderTime, quickSenderTime, true)
 	s.beforehand = true
 }
 
@@ -377,7 +402,8 @@ func (s *senderReading) checkLog(ctx context.Context, registryURL, stableID stri
 	case s.own(registryURL):
 		used, most = &s.ownChecked, APITimeout()
 	}
-	late := s.quick.Load() && !s.own(registryURL) && s.checkedOf(logKey(ctx, registryURL, stableID), entries) == nil && !time.Now().Before(s.last)
+	late := s.quick.Load() && !s.own(registryURL) && s.checkedOf(logKey(ctx, registryURL, stableID), entries) == nil &&
+		!time.Now().Before(s.until(ctx.Value(knownSenderKey{}) != nil).last)
 	if late || time.Duration(used.Load()) >= most {
 		s.leftOut.Store(true)
 		return nil, &StableIdentityVerification{Outcome: StableIdentityDegraded, Error: errNotAsked.Error(), ReadError: errNotAsked}
@@ -476,10 +502,10 @@ func (c *Client) withSenderReading(ctx context.Context, whole bool) context.Cont
 		limit, known = min(limit, quickTime), min(known, quickTime)
 	}
 	reading := &senderReading{
-		failures: failures, own: c.ownOrigin, last: now.Add(limit / 2), ends: now.Add(limit), knownEnds: now.Add(known),
+		failures: failures, own: c.ownOrigin,
 		slots: make(chan struct{}, senderReadingAsks), knownSlots: make(chan struct{}, senderReadingAsks), answers: map[string]*senderAnswer{}, ownFailed: map[string]error{}, rows: map[string]int{}, heads: map[string]checkedLog{}, knownThen: map[string]knownIdentity{},
 	}
-	reading.quick.Store(quick)
+	reading.setTimes(now, limit, known, quick)
 	return context.WithValue(ctx, senderReadingKey{}, reading)
 }
 
@@ -688,13 +714,10 @@ func (s *senderReading) once(ctx context.Context, question, whom string, ask fun
 		}
 	}
 	defer close(answer.done)
-	slots, ends := s.slots, s.ends
+	slots := s.slots
 	if known {
 		slots = s.knownSlots
 		answer.err = s.knownSlot(ctx, question, whom)
-		if ends = time.Now().Add(s.failures.limit); s.quick.Load() && s.knownEnds.Before(ends) {
-			ends = s.knownEnds
-		}
 	} else {
 		answer.err = s.slot(ctx, question, whom)
 	}
@@ -702,6 +725,7 @@ func (s *senderReading) once(ctx context.Context, question, whom string, ask fun
 		return answer
 	}
 	defer func() { <-slots }()
+	ends := s.until(known).ends
 	bounded, cancel := context.WithDeadline(ctx, ends)
 	defer cancel()
 	listening, given := s.failures.listen(), time.Until(ends)
@@ -746,7 +770,7 @@ func (s *senderReading) knownSlot(ctx context.Context, question, whom string) er
 	switch {
 	case failed != nil:
 		failed = &earlierFailure{failed}
-	case !s.quick.Load() && time.Until(s.knownEnds) < s.failures.limit/2, s.quick.Load() && !time.Now().Before(s.last):
+	case !time.Now().Before(s.until(true).last):
 		failed = errNotAsked
 	default:
 		return nil
@@ -761,9 +785,10 @@ func (s *senderReading) slot(ctx context.Context, question, whom string) error {
 	if failed := cmp.Or(s.failures.of(whom), s.failures.of(subjectOf(question))); failed != nil {
 		return &earlierFailure{failed}
 	}
-	wait := time.NewTimer(time.Until(s.last))
+	last := s.until(false).last
+	wait := time.NewTimer(time.Until(last))
 	defer wait.Stop()
-	if !time.Now().Before(s.last) {
+	if !time.Now().Before(last) {
 		return errNotAsked
 	}
 	select {

@@ -1236,3 +1236,37 @@ func TestWhatIsRememberedOfFailuresHasABound(t *testing.T) {
 		t.Errorf("half a minute later: %d", n)
 	}
 }
+
+// That others have used up their time takes nothing from known senders in the loop
+// either, for a question and for the check of a history.
+func TestKnownSendersAreAskedWhenTheOthersTimeIsGone(t *testing.T) {
+	for _, quick := range []bool{true, false} {
+		w := newReadingWorld(t)
+		s := w.sender("ann", "")
+		w.know(s)
+		w.rotate(s)
+		w.mail(s) // Under an earlier key: the history is asked for and checked.
+		w.messages[0].CreatedAt = "2026-11-01T18:00:00Z"
+		ctx := shortReading(t.Context())
+		if quick {
+			ctx = WithQuickSenders(ctx)
+		}
+		failures := ctx.Value(senderFailuresKey{}).(*senderFailures)
+		failures.begin(time.Now())
+		failures.left = 0
+		if got, _ := w.read(ctx); got["ann"] != VerifiedLegacy {
+			t.Errorf("quick %v: %s", quick, got["ann"])
+		}
+	}
+}
+
+// A lookup that was not asked for want of time is no failure of the domain's DNS:
+// the person is told what DNS said when it is asked.
+func TestALookupThatWasNotAskedIsNoFailure(t *testing.T) {
+	registry := newReadingWorld(t).client.addressRegistry()
+	registry.noteLookup("ann.example", errNotAsked)
+	registry.noteLookup("ann.example", &net.DNSError{Err: "refused", Name: "ann.example"})
+	if failed := registry.failedLookup("ann.example"); failed == nil || !strings.Contains(failed.Failure, "refused") {
+		t.Errorf("remembered: %+v", failed)
+	}
+}
