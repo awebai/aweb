@@ -1034,3 +1034,25 @@ func TestAChangedKeyIsReadAgainForASend(t *testing.T) {
 		only.Close()
 	}
 }
+
+// A sender whom a fork's mark at the home refuses is nobody to write to either.
+func TestNothingIsSentToAForkedIdentity(t *testing.T) {
+	id := newCheckpointIdentity(t)
+	home := identityRegistry(t, id, id.oldDID, id.create)
+	for _, marked := range []bool{false, true} {
+		pins := NewPinStore()
+		url, client, _ := knownKeyReader(t, id, home, nil, true, pins)
+		saveKnown(t, pins, id, knownState{url, id.create, id.oldDID})
+		if marked {
+			forks := map[string]map[string]int{}
+			markFork(forks, url, id.stableID, 2)
+			if err := pins.setRootField(forkedIdentitiesField, forks, len(forks)); err != nil {
+				t.Fatal(err)
+			}
+		}
+		_, _, err := client.recipientKey(context.Background(), client.addressRegistry(), "acme.com/alice", url, id.stableID, id.oldDID, false)
+		if (err != nil) != marked {
+			t.Errorf("marked %v: %v", marked, err)
+		}
+	}
+}

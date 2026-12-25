@@ -261,6 +261,8 @@ type syncArrival struct {
 	messageID, conversationID, createdAt string
 	// tried is how many retries read it (retryHeld).
 	tried int
+	// sender is whom a held mail's registries are asked about.
+	sender awid.ReceivedSender
 }
 
 // syncReader is what the process reads mail with: the person's mail client,
@@ -270,6 +272,14 @@ type syncReader interface {
 	syncThreads(ctx context.Context, limit int, cursor string) (*syncThreadsPage, error)
 	MailConversationWithParams(ctx context.Context, p awid.MailConversationParams) (*awid.InboxResponse, error)
 }
+
+// senderAsker is a reader that can ask about the senders of several mails at
+// once, so that no sender's registry keeps the others back.
+type senderAsker interface {
+	AskSenders(ctx context.Context, senders []awid.ReceivedSender) context.Context
+}
+
+var _ senderAsker = messaging{}
 
 // syncThreadsPage is one page of the list of the person's threads, the newest
 // activity first.
@@ -1681,7 +1691,7 @@ func (s *mailSync) hold(mail awid.InboxMessage) {
 	}
 	full := !already && len(s.held) >= mailSyncSeenLimit
 	if !already && !full {
-		s.held[mail.MessageID] = syncArrival{messageID: mail.MessageID, conversationID: mail.ConversationID, createdAt: mail.CreatedAt}
+		s.held[mail.MessageID] = syncArrival{messageID: mail.MessageID, conversationID: mail.ConversationID, createdAt: mail.CreatedAt, sender: awid.MailSender(mail)}
 	}
 	s.mu.Unlock()
 	if keyless {
@@ -1746,6 +1756,13 @@ func (s *mailSync) retryHeld(ctx context.Context, r syncReader) (progress bool, 
 	})
 	if len(batch) > mailSyncHeldBatch {
 		batch = batch[:mailSyncHeldBatch]
+	}
+	if asker, ok := r.(senderAsker); ok {
+		senders := make([]awid.ReceivedSender, 0, len(batch))
+		for _, held := range batch {
+			senders = append(senders, held.sender)
+		}
+		ctx = asker.AskSenders(ctx, senders)
 	}
 	for _, held := range batch {
 		if !s.triesHeld(held.messageID) {

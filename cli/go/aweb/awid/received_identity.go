@@ -124,6 +124,7 @@ func (c *Client) normalizeReceivedSender(ctx context.Context, status Verificatio
 		}
 		return status, nil
 	}
+	ctx = c.knownSenderContext(ctx, stableID, address)
 	if strings.TrimSpace(address) != "" {
 		return c.normalizeSenderTrust(ctx, status, address, did, stableID, sender.ReceivedAt, sender.Rotation, sender.Replacement, sender.IsContact)
 	}

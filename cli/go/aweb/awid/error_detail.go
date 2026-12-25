@@ -103,6 +103,9 @@ func RegistryUnavailable(err error) bool {
 	if errors.Is(err, errHomeUnread) {
 		return true
 	}
+	if errors.As(err, new(*earlierFailure)) || errors.Is(err, errUnreadable) || errors.Is(err, ErrResponseTooLarge) {
+		return true
+	}
 	if status, ok := HTTPStatusCode(err); ok {
 		return status >= http.StatusInternalServerError || status == http.StatusTooManyRequests
 	}

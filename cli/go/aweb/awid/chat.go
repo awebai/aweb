@@ -929,7 +929,12 @@ func (c *Client) ChatHistory(ctx context.Context, p ChatHistoryParams) (*ChatHis
 	if err := c.Get(ctx, path, &out); err != nil {
 		return nil, err
 	}
-	ctx = withAddressReads(WithSenderRosterRead(ctx))
+	ctx = c.withSenderReading(withAddressReads(WithSenderRosterRead(ctx)), false)
+	senders := make([]ReceivedSender, 0, len(out.Messages))
+	for _, m := range out.Messages {
+		senders = append(senders, ReceivedSender{Address: m.FromAddress, DID: m.FromDID, StableID: m.FromStableID, IDChain: m.IDChain})
+	}
+	c.askSenders(ctx, senders)
 	for i := range out.Messages {
 		m := &out.Messages[i]
 		if err := c.verifyReceivedChatMessage(ctx, m, p.SessionID, p.KeepUndecryptable); err != nil {
@@ -949,6 +954,7 @@ func (c *Client) VerifyReceivedChatMessage(ctx context.Context, m *ChatMessage, 
 }
 
 func (c *Client) verifyReceivedChatMessage(ctx context.Context, m *ChatMessage, conversationID string, keepUndecryptable bool) error {
+	ctx = c.withSenderReading(ctx, false)
 	r := receivedChatMessage(m)
 	r.requestedConversationID = strings.TrimSpace(conversationID)
 	r.keepUndecryptable = keepUndecryptable

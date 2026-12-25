@@ -1050,6 +1050,18 @@ func (c *Client) ListConversationsWithParams(ctx context.Context, params Convers
 	if err := c.Get(ctx, path, &out); err != nil {
 		return nil, err
 	}
+	if params.StateEvidence {
+		var lists [][]InboxMessage
+		for _, item := range out.Conversations {
+			for _, mails := range []*[]InboxMessage{item.StateEvidence, item.ThreadLines} {
+				if mails != nil {
+					lists = append(lists, *mails)
+				}
+			}
+		}
+		ctx = c.withSenderReading(ctx, false)
+		c.askMailSenders(ctx, lists...)
+	}
 	for i := range out.Conversations {
 		out.Conversations[i].showAddresses()
 		if err := c.checkConversationEvidence(ctx, &out.Conversations[i], params.StateEvidence); err != nil {
@@ -1221,7 +1233,8 @@ func (c *Client) normalizeMailRows(ctx context.Context, out *InboxResponse, conv
 	if out == nil {
 		return out, nil
 	}
-	ctx = withAddressReads(WithSenderRosterRead(ctx))
+	ctx = c.withSenderReading(withAddressReads(WithSenderRosterRead(ctx)), false)
+	c.askMailSenders(ctx, out.Messages)
 	for i := range out.Messages {
 		m := &out.Messages[i]
 		r := receivedMailMessage(m)

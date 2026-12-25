@@ -897,3 +897,36 @@ func TestMailSyncTakesOnlyATimeFromAnEvent(t *testing.T) {
 		}
 	}
 }
+
+// askingReader is a reader that notes whom a retry asks about at once.
+type askingReader struct {
+	*syncReaderFake
+	asked []awid.ReceivedSender
+}
+
+func (r *askingReader) AskSenders(ctx context.Context, senders []awid.ReceivedSender) context.Context {
+	r.asked = append(r.asked, senders...)
+	return ctx
+}
+
+// The senders of the held mails are asked about together, before the first is
+// read, so that one whose registry does not answer keeps no other back.
+func TestARetryAsksAboutAllItsSendersAtOnce(t *testing.T) {
+	fake := &syncReaderFake{}
+	for i := range 3 {
+		mail := syncMailAt("m-"+strconv.Itoa(i), "c-1", i, awid.VerificationStale)
+		mail.FromStableID = "did:aw:sender-" + strconv.Itoa(i)
+		fake.mails = append(fake.mails, mail)
+	}
+	s, _, _ := testSync()
+	if err := s.catchUp(t.Context(), fake); err != nil {
+		t.Fatal(err)
+	}
+	reader := &askingReader{syncReaderFake: fake}
+	if _, err := s.retryHeld(t.Context(), reader); err != nil {
+		t.Fatal(err)
+	}
+	if len(reader.asked) != 3 || reader.asked[0].StableID != "did:aw:sender-0" || reader.asked[2].StableID != "did:aw:sender-2" {
+		t.Fatalf("asked about %+v", reader.asked)
+	}
+}

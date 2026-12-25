@@ -111,7 +111,9 @@ func (a senderKeyAnswer) saves(status VerificationStatus) bool {
 // or "". fresh passes the key cache.
 func (c *Client) senderKey(ctx context.Context, registry *RegistryResolver, known knownIdentity, asked, stableID, address, signedBy, receivedAt string, fresh bool) senderKeyAnswer {
 	at, seed, anchored := known.home, known.state, false
-	if at == "" {
+	if at != "" {
+		ctx = knownSender(ctx)
+	} else {
 		at = asked
 		seed, anchored = c.pinAnchor(stableID)
 	}
@@ -167,8 +169,11 @@ func datedAhead(timestamp string, now time.Time) bool {
 }
 
 // silent says whether a registry could not be read, and did not answer that it
-// has no such identity.
+// has no such identity. One that was not asked is not silent.
 func silent(result *StableIdentityVerification) bool {
+	if errors.Is(result.ReadError, errNotAsked) {
+		return false
+	}
 	return result.Outcome == StableIdentityStaleCache || result.ReadError != nil && RegistryUnavailable(result.ReadError)
 }
 
@@ -247,6 +252,9 @@ func (c *Client) recipientKey(ctx context.Context, registry *RegistryResolver, t
 			return "", "", errHomeUnread
 		}
 		seed, _ = c.pinAnchor(stableID)
+	}
+	if c.pinStore.identityForkedAt(at, stableID) {
+		return "", "", unknown // Whom this client refuses, it writes to neither.
 	}
 	registry.SeedVerifiedHeadAt(at, stableID, seed)
 	result := registry.verifyStableIdentityAtRegistry(ctx, at, stableID, named, fresh)
@@ -378,7 +386,7 @@ func (r *RegistryResolver) askAddress(ctx context.Context, address, stableID str
 		}
 		if allowed {
 			addr, err = r.resolveAddressFresh(ctx, domain, name, true)
-			r.recordForcedRead(readKey, err != nil)
+			r.recordForcedRead(readKey, err)
 			if err != nil {
 				return "", &StableIdentityVerification{Outcome: StableIdentityStaleCache, Error: err.Error(), ReadError: err}
 			}

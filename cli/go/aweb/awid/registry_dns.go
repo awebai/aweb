@@ -55,7 +55,7 @@ func DiscoverAuthoritativeRegistry(ctx context.Context, resolver TXTResolver, do
 	canonical := canonicalizeDomain(domain)
 	for _, candidate := range candidates {
 		qname := AWIDTXTName(candidate)
-		records, err := resolver.LookupTXT(ctx, qname)
+		records, err := lookupTXT(ctx, resolver, qname)
 		if err != nil {
 			if isTXTNotFound(err) {
 				continue
