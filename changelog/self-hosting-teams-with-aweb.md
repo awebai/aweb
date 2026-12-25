@@ -1,0 +1,1 @@
+- **On your own registry, from awid-service 0.5.44 on, create teams with `aweb id team create`.** No released `aw` can: the registry answers 401 `AWID controller envelope does not match request`. `aw` 1.36.59 or later does the other controller writes. The self-hosting guide now uses `aweb`, and says that the registry needs a signing key for `aweb mail` to work.

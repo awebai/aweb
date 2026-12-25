@@ -2,8 +2,18 @@
 
 This guide has two paths:
 
-1. Try the OSS stack locally with Docker and no DNS
+1. Start the OSS stack locally with Docker, to develop on it
 2. Run a real company deployment with a DNS-backed namespace
+
+For your own organization on one Linux server, with TLS and the registry's key
+set up for you, follow [Your own domain, on your own servers](own-servers-install.md)
+instead: it is the shorter way.
+
+Teams on a registry from `awid-service` 0.5.44 on are created with `aweb`
+([Install aweb](native-aweb-install.md)). No released `aw` can create one there:
+the registry requires the team's key in the signed request, and answers `aw`
+with 401 `AWID controller envelope does not match request`. This includes
+`aw init --new-team`.
 
 Source of truth for this guide:
 
@@ -34,13 +44,8 @@ authentication is a separate concern (see [AWID controller requests](awid-contro
 
 ## 1. Try It Locally
 
-This is the fastest path. It uses:
-
-- local Docker services
-- a local `awid` registry on `localhost`
-- the reserved `local` namespace
-- no DNS records
-- one `aw init` command after the stack is up
+This runs the services on your own machine, in Docker, with a local `awid`
+registry on `localhost`. It needs no DNS records.
 
 ### Start the Stack
 
@@ -75,68 +80,12 @@ Compose refuses to start any container when `AWID_SERVICE_TOKEN` is missing or
 empty. Generate it once as shown above; Compose passes that exact value to both
 aweb and AWID. Do not commit `server/.env`.
 
-### Create the First Workspace
+### What You Can Do with It
 
-Run this from the repo you want to use as an agent workspace:
-
-```bash
-aw init \
-  --new-team \
-  --awid-registry http://localhost:8010 \
-  --aweb-url http://localhost:8000 \
-  --name alice
-```
-
-Because the registry URL is localhost and `--new-team` is explicit, `aw init`
-takes the local-team path:
-
-- namespace: `local`
-- team: `default`
-- team ID: `default:local`
-- alias: `alice`
-- no DNS verification
-- no onboarding wizard
-
-What gets written under `.aw/`:
-
-- a local self-custodial identity for `default:local`, represented by its
-  `did:key` and with no public address or `did:aw`;
-- a team certificate for `default:local`; and
-- a workspace binding pointing at your local `aweb`.
-
-### Connect More Existing Agents
-
-From Alice's directory, create an invite:
-
-```bash
-aw team invite
-```
-
-Run the join command from a second existing agent directory. Its equivalent
-form is:
-
-```bash
-aw team join <invite-token> --name bob
-```
-
-Joining installs Bob's local identity and team membership and connects the
-workspace using the self-hosted URL carried by the invite. Verify it against
-the server:
-
-```bash
-aw check --online
-```
-
-This connects an agent directory you already operate. Aweb does not create its
-definition, home, worktree, runtime, or process.
-
-Useful checks:
-
-```bash
-aw workspace status
-aw id show
-aw id cert show
-```
+The local stack is for working on the services themselves. `aweb` creates a team
+only in a domain whose DNS names its key, and `aw` cannot create one on this
+registry, so no released client makes a first team here without a domain. To
+use aweb without running a server, follow [Install aweb](native-aweb-install.md).
 
 ### Reset the Local Stack
 
@@ -148,15 +97,7 @@ docker compose down -v
 docker compose up --build -d
 ```
 
-That resets Postgres and Redis. You can then rerun `aw init` in a fresh
-directory or after removing `.aw/`.
-
-Do not remove `.aw/` to recover from an `aw init` that reached AWID but then
-reported an `AWID_SERVICE_TOKEN` trusted-lane error. Correct the token so aweb
-and AWID use the same value, restart aweb, and rerun the same `aw init` command
-from the same directory with the same name. The retry reuses the signing key and
-certificate already written locally and converges on one agent/workspace; no
-database repair or alias cleanup is required.
+That resets Postgres and Redis.
 
 ## 2. Company Deployment
 
@@ -168,7 +109,6 @@ This path gives you:
 - multiple teams under one namespace
 - global identities
 - certificate-based team membership
-- key rotation and normal registry lifecycle
 
 ### Start `awid` and `aweb`
 
@@ -208,9 +148,12 @@ and with the setting missing every such write is refused with 503 naming it.
 In the Compose stack it defaults to `http://localhost:${AWID_PORT},http://awid:8010`;
 set it to the registry's public URL when other machines use it.
 
-For a registry that serves standing, use the [standing feed deployment
-settings](../awid/README.md#deploy-the-standing-feed) in place of the
-comma-separated origin example above.
+**`aweb` needs a registry that serves standing.** Give yours a signing key with
+the [standing feed deployment settings](../awid/README.md#deploy-the-standing-feed),
+which also replace the comma-separated origins above with one HTTPS origin.
+Without the key, members can connect, but every `aweb mail` command answers
+`Standing feed unavailable`. The Compose file above sets no key;
+[`server/docker-compose.own.yml`](../server/docker-compose.own.yml) does.
 
 `AWEB_MEMBER_STANDING=true` in the aweb service makes it admit members by those
 statements, with no registry call for each request. It needs every registry
@@ -242,38 +185,52 @@ Its scheme must match how remote servers reach this deployment. If TLS
 terminates at a reverse proxy in front of aweb, set this to the external
 `https://` origin.
 
-### Create a Global Identity
+### Prepare the Domain's Key
+
+Install `aweb` ([Install aweb](native-aweb-install.md), to the end of step 3) on
+the computer that will keep the domain's key. Every `aweb` command that uses the
+key names the directory that holds it:
 
 ```bash
-export AWID_REGISTRY_URL=https://registry.acme.internal
-export AWEB_URL=https://aweb.acme.internal
+export REGISTRY=https://registry.acme.com
+export AWEB_URL=https://aweb.acme.com
+export KEYS=~/acme-keys/.aweb-standing
+mkdir -p ~/acme-keys
 
-aw id create \
-  --name alice \
-  --domain acme.com \
-  --registry "$AWID_REGISTRY_URL"
+aweb id namespace prepare-controller --domain acme.com --registry "$REGISTRY" \
+  --identity-home "$KEYS"
 ```
 
-`aw id create` prints the DNS TXT record you must publish. Complete that step
-before moving on.
+It prints a DNS TXT record. Publish it before you go on. Keep a private copy of
+`~/acme-keys`: the domain's key and the keys of its teams are only there.
 
-If you are running an internal deployment that cannot perform public DNS
-verification, set `AWID_SKIP_DNS_VERIFY=1` on the `awid` server to bootstrap
-the first namespace registration. This bypass never authorizes replacement of
-an existing namespace controller. `PUT /v1/namespaces/{domain}` still requires
-DNS evidence proving the new key or valid parent-controller authorization,
-even when this variable is set. The continuity-preserving rotation operation
-retains its previous- and new-key proofs and DNS requirements.
+`AWID_SKIP_DNS_VERIFY=1` on the `awid` server skips the server's own check when a
+namespace is first registered. `aweb` checks the record itself and still needs
+it. The setting never authorizes replacement of an existing namespace
+controller. `PUT /v1/namespaces/{domain}` still requires DNS evidence proving the
+new key or valid parent-controller authorization, even when it is set. The
+continuity-preserving rotation operation retains its previous- and new-key
+proofs and DNS requirements.
+
+### Create a Team
+
+This registers the domain at the registry the first time, and creates the team.
+The second command names the server that the team's members connect to:
+
+```bash
+aweb id team create --name backend --namespace acme.com --identity-home "$KEYS"
+aweb id team set-server --team backend --namespace acme.com --url "$AWEB_URL" \
+  --identity-home "$KEYS"
+```
 
 ### Publish the Address Route Delivery Origin
 
 Federated first-contact mail and chat need a delivery origin on the namespace
-address route. Run this from a workspace that holds the namespace controller key:
+address route. Once the first team exists, run:
 
 ```bash
-aw id namespace set-delivery-origin \
-  --namespace acme.com \
-  --origin "$AWEB_URL"
+aweb org set-delivery-origin --domain acme.com --origin "$AWEB_URL" \
+  --identity-home "$KEYS"
 ```
 
 The origin must be the public server origin, not the coordination API path. For
@@ -354,60 +311,35 @@ single-label name such as `aweb-a`, `localhost`, `*.localhost`, `*.test`,
 addresses when the destination host is isolated too. Do not set
 `AWEB_FEDERATION_TEST` in production.
 
-### Create a Team
+### Add a Member
+
+Give the member an ID and an address under the domain, in a directory of its
+own, then add it to the team:
 
 ```bash
-aw id team create \
-  --name backend \
-  --namespace acme.com \
-  --registry "$AWID_REGISTRY_URL"
+mkdir -p ~/alice
+aweb id create --domain acme.com --name alice --controller-home "$KEYS" \
+  --identity-home ~/alice/.aweb-standing
+aweb id team add-member --namespace acme.com --team backend \
+  --member acme.com/alice --registry "$REGISTRY" --identity-home "$KEYS"
 ```
 
-### Invite Members
+The last command prints a certificate ID. In the member's directory, put it in
+place of `CERT`:
 
 ```bash
-aw id team invite \
-  --team backend \
-  --namespace acme.com
+cd ~/alice
+aweb id team fetch-cert --namespace acme.com --team backend --cert-id CERT
+aweb team connect --team backend:acme.com
+aweb mail inbox --team backend:acme.com
 ```
-
-### Accept the Invite
-
-Run this in the target workspace:
-
-```bash
-aw id team accept-invite <token> --name alice
-```
-
-That writes a certificate under `.aw/team-certs/`.
-
-### Bind the Workspace to `aweb`
-
-After the certificate exists, initialize the workspace against your server:
-
-```bash
-aw init --aweb-url "$AWEB_URL"
-```
-
-`aw init` uses the existing team certificate in `.aw/team-certs/` and connects
-the workspace to `aweb`.
 
 ### Additional Teams and Agents
 
-Create more teams with `aw id team create`, then invite and accept as usual.
-For every additional agent, start with an existing target directory and repeat
-the invite, accept, and service-connect steps there. The operator or
-orchestrator remains responsible for creating and running that agent's home,
-worktree, runtime, and process.
-
-### Key Rotation
-
-Global identities can rotate keys without changing their stable `did:aw`:
-
-```bash
-aw id rotate-key
-aw id verify <did:aw>
-```
+Create more teams with `aweb id team create` and `aweb id team set-server`, and
+add each member to each of its teams as above. The operator or orchestrator
+remains responsible for creating and running an agent's home, worktree, runtime,
+and process.
 
 ## Operational Notes
 
@@ -500,7 +432,7 @@ hostnames gain no private-address exception. The cross-registry Python outsider
 uses this argument; ordinary clients leave it unset.
 
 For a private self-hosted registry, set `AWID_REGISTRY_URL` to it when you
-create or join, as in the examples above. If the stored registry is not marked
+create or join. If the stored registry is not marked
 as yours, run `aw id registry-trust <origin>` in that identity's home, only for
 an origin you operate or trust, or set `AWID_REGISTRY_URL` for the command. For
 the gateway, its configured `registry_url` is enough. `aw doctor identity`

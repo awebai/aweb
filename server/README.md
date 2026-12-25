@@ -136,32 +136,22 @@ Point the CLI at the self-hosted server:
 export AWEB_URL=http://localhost:8000
 ```
 
-Supported OSS bootstrap paths:
+Connect a home that already holds a team certificate:
 
 ```bash
-# Guided BYOD bootstrap in a TTY on a self-hosted server
 aw init --url "$AWEB_URL"
 aw mail inbox
 aw chat pending
-
-# Explicit bootstrap after accepting a team invite
-aw id team accept-invite <token>
-AWEB_URL=http://localhost:8000 aw init
 ```
 
-On a plain self-hosted server, the guided path switches to BYOD because managed
-`aweb.ai` onboarding is not available. Team membership comes from awid-backed
+Team membership comes from awid-backed
 team certificates; see [../docs/aweb-sot.md](../docs/aweb-sot.md) for the
 canonical connect/auth contract.
 
-If you need to create the team first:
-
-```bash
-export AWID_REGISTRY_URL=http://localhost:8010
-aw id create --name <name> --domain <domain> --registry "$AWID_REGISTRY_URL"
-aw id team create --namespace <namespace> --name <team> --registry "$AWID_REGISTRY_URL"
-aw id team invite --namespace <namespace> --team <team>
-```
+Create a team on your own registry with `aweb id team create`: from
+`awid-service` 0.5.44 on, the registry refuses a team created by a released
+`aw`. The steps are in the self-hosting guide,
+["Create a Team"](../docs/self-hosting-guide.md#create-a-team).
 
 See [../docs/aweb-sot.md](../docs/aweb-sot.md) for the lifecycle contract and
 [../docs/self-hosting-guide.md](../docs/self-hosting-guide.md) for the operator runbook.
