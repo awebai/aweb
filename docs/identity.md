@@ -966,7 +966,8 @@ Scopes are `mail.read`, `mail.send`, `chat.read`, `chat.send`,
 all of those scopes for ordinary worker operation; old grants keep exactly the
 scopes they were minted with. Marking a mail read is admitted with `mail.read` or
 `mail.send`, and marking a chat read with `chat.read`; every other write needs the send scope. So `aweb mail inbox`,
-which marks the mail it presents as read, does so from any seat that reads
+which marks the mail it presents as read (but not on
+[a held person's own computer](mail-and-chat.md#a-held-persons-own-computer)), does so from any seat that reads
 mail; `aweb mail sync` marks nothing by itself, so a seat that only follows a
 person's stream leaves their unread mail unread. Grant requests outside their scopes, and root or
 admin surfaces such as team lifecycle, session leases, reservation revoke, and

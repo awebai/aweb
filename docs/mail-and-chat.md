@@ -1859,8 +1859,8 @@ the service's own; the JSON of each line is this contract.
 
 #### A held person's own computer
 
-Not built, and not yet agreed: until both, every command below is refused
-`service_custody`.
+Reading there is not built, and not yet agreed: until both, every command below
+is refused `service_custody`.
 
 A person whose key a service holds may also sign in on the command line of
 their own computer. Agents run there too, and a request from that session
@@ -1871,23 +1871,36 @@ allow it, and cannot act for them.
 | | On that computer, through `aweb` |
 | --- | --- |
 | Read the inbox, a mail, a thread and the thread list; follow `aweb mail sync` and the events stream | Yes, in the teams that the person allowed. The lines are the same as above. |
-| Mark a mail read | No: the mark would show on the person's other devices, and nobody would know that the person had seen the mail. |
+| Mark a mail read | No: the mark would show on the person's other devices, and nobody would know that the person had seen the mail. `aweb mail inbox` marks nothing there. |
 | Send, reply, answer, resolve, reopen | No. The person does it in their browser, signed in to the service. |
 | Change contacts or who may write to the person, invite a person, accept, revoke | No, for the same reason. |
-| Add an agent of the person's own to a team | Only as the [trust model](trust-model.md#a-person-whose-key-a-service-holds) says. It is no part of reading. |
+| Add an agent of the person's own to a team | Yes, within the bounds of the [trust model](trust-model.md#a-person-whose-key-a-service-holds). It is no part of reading. |
 | Connect the person to a team's server | Not needed: the service connects them when they accept or found. The command says whether it has. |
 
 - **The person allows it in their browser.** The computer asks, and prints the
-  way to the page. The page names the computer and lists the person's teams,
-  and the person ticks each team that the computer may read. It says that the
-  agents on that computer can then read that mail too, encrypted mail
-  included. No team is ticked beforehand, unless the computer asked for exactly
-  one. A team they join later is not among them until they tick it. The
-  sign-in on the computer does not give this by itself.
-- **The person can see it and end it.** The service shows the person each
-  computer that reads for them, with its name, its teams, when it was signed
-  in and when it last read, and ends any of them from the browser. That is the
+  way to the page. The page names the computer, by the name recorded when it
+  was signed in and never by one that the request gives, and lists the
+  person's teams. The person ticks each team that the computer may read and
+  add their agents to. It says that the agents on that computer can then read
+  that mail too, encrypted mail included. No team is ticked beforehand: one
+  that the computer asked for is shown as asked for, and the tick is the
+  person's. A team they join later is not among them until they tick it. The
+  sign-in on the computer does not give the reading by itself.
+- **The service refuses the read mark itself.** The grant's `mail.read` would
+  admit one at the server ([scopes](identity.md#session-grants)), so the scope
+  does not hold this rule: the service does. It keeps the grant's key, which
+  never reaches the computer, and sends no mark for this session.
+- **The person can see every computer and end it.** The service shows the
+  person each computer that is signed in or that they added, whether or not
+  it reads: its name, what it may do and in which teams, when it was signed
+  in and when it was last used. One act there ends all of it for that
+  computer: its sign-in, its reading and its right to add agents. That is the
   way out for a lost computer.
+- **What stays is shown beside it.** The agents that the computer added stay
+  members of their teams until they are removed
+  ([revocation and loss](design/oats-machine-identity.md#5-revocation-loss-and-offboarding)).
+  The service shows the person each agent that was added this way, with its
+  team and the computer, and the person can remove it there.
 - **When it ends,** there or by signing out on the computer, the next read is
   refused, and an open stream gives its `session_ended` line and closes within
   seconds. What was read before stays on the computer. The person's session

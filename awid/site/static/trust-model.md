@@ -279,10 +279,14 @@ Every such signature is bound the same way:
   One act needs no answer in the browser, when the person's sign-in on that
   computer told them so before they entered the code: inviting an agent of
   their own, issued by a computer they added, into a team where they may admit
-  agents (not built yet). It admits nobody else's agent and says nothing to
-  others in the person's name.
+  agents. It admits nobody else's agent and says nothing to others in the
+  person's name. The service shows the person each agent that was added this
+  way, and the person can remove it there. Once a person can choose a
+  computer's teams in their browser, it adds agents only to the teams they
+  ticked. (The list, the removal and the choice of teams are not built.)
 - **One act per confirmation.** One confirmation authorises one act; a set act
-  counts as one.
+  counts as one. The exception is the one above: one sign-in lets that computer
+  add any number of the person's own agents, until the person ends it.
 - **Custody builds the payload.** The service signs only payloads it builds
   from the recorded act, naming that person as the signer. It never signs
   bytes, digests or payloads a caller supplies. A mail is no exception:
