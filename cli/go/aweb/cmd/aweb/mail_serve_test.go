@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"net"
 	"net/http/httptest"
 	"net/http/httputil"
@@ -18,6 +19,7 @@ import (
 	"time"
 
 	"github.com/awebai/aw/aweb/awid"
+	"github.com/awebai/aw/aweb/internal/registrysel"
 )
 
 // startMailServe runs one `aweb mail serve` for the test, and gives its socket.
@@ -351,6 +353,145 @@ func TestMailServeOutlivesARenewedGrant(t *testing.T) {
 	if slices.ContainsFunc(append(again, arrived...), lineIs("error")) {
 		t.Fatalf("the end of the replaced grant is an error of the stream: %v", append(again, arrived...))
 	}
+}
+
+// The registry of one sender tells two connections of a person two histories of
+// that sender (docs/trust-model.md): each keeps the one it heard first. Given
+// both states, the reader stops that sender alone, whatever the order, and every
+// later state says so. All other mail reads as before.
+func TestMailServeStopsOnlyTheSenderOfAFork(t *testing.T) {
+	// Their registry is found by their address, or by the team's.
+	t.Run("a sender with an address", func(t *testing.T) { stopsOnlyTheSenderOfAFork(t, true) })
+	t.Run("a sender without one", func(t *testing.T) { stopsOnlyTheSenderOfAFork(t, false) })
+}
+
+func stopsOnlyTheSenderOfAFork(t *testing.T, addressed bool) {
+	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Minute)
+	defer cancel()
+	w, agent, _, _ := personAndHelper(t, ctx)
+	resolver := w.op.stack.TXTResolver()
+	previous := teamServiceResolver
+	teamServiceResolver = resolver
+	t.Cleanup(func() { teamServiceResolver = previous })
+	pat := personTeamWorld{op: w.op, person: registeredPerson(t, ctx, w.op.stack, w.op.stack.RegistryURL, w.op.domain, w.op.controller)}
+	id := pat.person.Person.StableID
+	registry, err := registrysel.Client(resolver, pat.person.Person.RegistryURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	address := ""
+	if addressed {
+		address = pat.person.Person.Domain + "/pat"
+		if _, err := registry.RegisterAddressAt(ctx, pat.person.Person.RegistryURL, pat.person.Person.Domain, "pat", id, pat.person.Person.DIDKey, pat.person.NamespaceKey); err != nil {
+			t.Fatal(err)
+		}
+	}
+	added, err := executeTeamAddMember(ctx, resolvedHome(t, w.op.home), teamAddMemberRequest{
+		Team: "crew", Namespace: w.op.domain, DID: pat.person.Person.DIDKey, DIDAW: id, Address: address, Name: "pat", Global: true, Registry: w.op.pin(t),
+	}, resolver)
+	if err != nil {
+		t.Fatalf("add pat to the team: %v", err)
+	}
+	pat.certificateID = added.CertificateID
+	pat = pat.connected(t, ctx)
+	prompts := new(int)
+	pat.asPerson(t, prompts)
+	to := w.person.Person.StableID
+	theirs := pat.personRun(t, prompts, "mail", "send", "--to", "person", "--subject", "From pat", "--body", "Hello.").thread(t)
+	w.asPerson(t, prompts)
+	other := agent("send", "--to-did", to, "--subject", "From the helper", "--body", "Hello too.").thread(t)
+
+	seat, _ := mintReadingSeat(t, ctx, to, w.person.Domain, "person", w.op.teamID)
+	socket := startMailServe(t)
+	reads := func(states ...any) []map[string]any {
+		t.Helper()
+		stream := ask(t, socket, map[string]any{"v": 1, "op": "sync", "seat": seat, "state": states})
+		defer stream.in.Close()
+		return stream.until("the synced line", lineIs("synced"))
+	}
+	stateOf := func(lines []map[string]any) any {
+		t.Helper()
+		at := slices.IndexFunc(lines, lineIs("state"))
+		if at < 0 {
+			t.Fatalf("no state line in %v", shape(lines))
+		}
+		return lines[at]["state"]
+	}
+
+	blob, err := pat.person.Keychain.LoadHumanKey(id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	key, err := awid.ImportHumanKeyBackup(blob, []byte(personPassphrase))
+	if err != nil {
+		t.Fatal(err)
+	}
+	first := mailOf(t, reads(), theirs.MessageID)
+	if from, _ := first["from_address"].(string); from != address {
+		t.Fatalf("pat writes from %q, not %q", from, address)
+	}
+	received, err := time.Parse(time.RFC3339Nano, first["created_at"].(string))
+	if err != nil {
+		t.Fatal(err)
+	}
+	awaitSecondAfter(t, ctx, received)
+	var states []any
+	for range 2 {
+		rewindIdentityLog(t, ctx, w.op.stack, id, pat.person.Person.DIDKey)
+		if _, err := registry.RotateDIDKey(ctx, pat.person.Person.RegistryURL, id, key, newKey(t)); err != nil {
+			t.Fatalf("rotate pat's key: %v", err)
+		}
+		lines := reads()
+		if mail := mailOf(t, lines, theirs.MessageID); mail["verification_status"] != string(awid.Verified) {
+			t.Fatalf("a first read of the sender: %v", mail)
+		}
+		states = append(states, stateOf(lines))
+	}
+
+	stopped := func(when string, lines []map[string]any) {
+		t.Helper()
+		if mail := mailOf(t, lines, other.MessageID); mail["verification_status"] != string(awid.Verified) {
+			t.Fatalf("%s: another sender's mail reads %v", when, mail)
+		}
+		at := slices.IndexFunc(lines, func(line map[string]any) bool { return line["message_id"] == theirs.MessageID })
+		if at < 0 || lines[at]["type"] != "withheld" || lines[at]["code"] != string(awid.IdentityMismatch) || lines[at]["reason"] != registryFork {
+			t.Fatalf("%s: the forked sender's mail in %v", when, lines)
+		}
+	}
+	both := reads(states...)
+	stopped("both states", both)
+	joined := stateOf(both)
+	stopped("the other order", reads(states[1], states[0]))
+	stopped("the joined state alone", reads(joined))
+	stopped("the joined state beside one that knows of no fork", reads(states[0], joined))
+
+	// The mark decides, and not which of the two histories the joined state kept:
+	// with the one that the registry tells now, and with the other.
+	marked := func(state any, registryURL string) map[string]any {
+		out := maps.Clone(state.(map[string]any))
+		out["pins"] = out["pins"].(string) + "forked_identities:\n  " + registryURL + ":\n    " + id + ": 2\n"
+		return out
+	}
+	stopped("the history told now, marked", reads(marked(states[1], pat.person.Person.RegistryURL)))
+	stopped("the other history, marked", reads(marked(states[0], pat.person.Person.RegistryURL)))
+	// Marked at another registry than the one that answers for pat, pat is not
+	// stopped: a registry can only stop the identities that it answers for.
+	if mail := mailOf(t, reads(marked(states[1], "https://registry.elsewhere.test")), theirs.MessageID); mail["verification_status"] != string(awid.Verified) {
+		t.Fatalf("a mark at a registry that does not answer for the sender: %v", mail)
+	}
+
+	show := ask(t, socket, map[string]any{"v": 1, "op": "show", "seat": seat, "state": states, "conversation_id": other.ConversationID}).answers()
+	if last := show[len(show)-1]; last["messages"] == nil {
+		t.Fatalf("another sender's thread: %v", show)
+	}
+}
+
+// rewindIdentityLog takes a registry back to where it only knew the identity's
+// first key, as a restored backup does.
+func rewindIdentityLog(t *testing.T, ctx context.Context, stack realStack, didAW, firstKey string) {
+	t.Helper()
+	fixtureSQL(t, ctx, stack, "awid", "DELETE FROM {{tables.did_aw_log}} WHERE did_aw = $1 AND seq > 1", didAW)
+	fixtureSQL(t, ctx, stack, "awid", "UPDATE {{tables.did_aw_mappings}} SET current_did_key = $2 WHERE did_aw = $1", didAW, firstKey)
 }
 
 // What a request may not say is one error line, and the connection closes. No

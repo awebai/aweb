@@ -6,7 +6,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"io"
 	"net"
 	"net/http"
@@ -498,6 +497,19 @@ func (r *mailReader) state() (readerState, bool, error) {
 	return r.trust.news()
 }
 
+// registryFork is the reason of a withheld mail whose sender's registry told
+// the person's readers two histories of that sender.
+const registryFork = "registry_fork"
+
+func (r *mailReader) forked(stableID string) bool {
+	if r == nil {
+		return false
+	}
+	r.trust.mu.Lock()
+	defer r.trust.mu.Unlock()
+	return r.trust.current.IdentityForked(stableID)
+}
+
 // readerState is what a reader remembers between connections: the person's
 // trust pins and the registry heads it has seen, as the pin store's document.
 type readerState struct {
@@ -529,7 +541,7 @@ func newMemoryTrust(states []json.RawMessage) (*memoryTrust, error) {
 	}
 	current, err := awid.JoinPinStores(stores...)
 	if err != nil {
-		return nil, fmt.Errorf("the state values do not agree: %w", err)
+		return nil, refuse(codeBadRequest, "the state values do not join: %s", err)
 	}
 	trust := &memoryTrust{current: current}
 	if len(stores) == 1 {

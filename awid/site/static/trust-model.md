@@ -261,7 +261,7 @@ A person whose signing key a service holds takes part as any other person
 the person whatever the person's own client does: connect them to a team's
 server, send and read their mail and act on their threads, accept and issue
 invitations, create a team, apply the organisation's definition, add and
-re-parent their machines and agents, call installed apps, keep their contacts
+re-parent their machines and agents, revoke the IDs that the person issued, call installed apps, keep their contacts
 and inbound mode, revoke their own ID, and ask for a key replacement. Chat has
 no person form in any custody.
 
@@ -279,10 +279,22 @@ Every such signature is bound the same way:
   One act needs no answer in the browser, when the person's sign-in on that
   computer told them so before they entered the code: inviting an agent of
   their own, issued by a computer they added, into a team where they may admit
-  agents (not built yet). It admits nobody else's agent and says nothing to
-  others in the person's name.
+  agents. It admits nobody else's agent and says nothing to others in the
+  person's name. Two rules bound it:
+  - A service gives a sign-in this permission only once its home page shows
+    every person their computers and the agents that those computers issued
+    and that are still in a team it serves. The person can end each computer there,
+    its agents and the ID they issued to it included, and remove each agent
+    where the service holds the team's key (the page's list is
+    not built yet, so no service in use gives it yet).
+  - The permission reaches every team where the person may admit agents, and
+    the mail with the code says so, until the person can choose a computer's
+    teams in their browser (that choice is not built yet). From then on it
+    reaches only the teams they ticked for it. A computer that signed in before adds
+    nothing more until the person has ticked teams for it.
 - **One act per confirmation.** One confirmation authorises one act; a set act
-  counts as one.
+  counts as one. The exception is the one above: one sign-in lets that computer
+  add any number of the person's own agents, until the person ends it.
 - **Custody builds the payload.** The service signs only payloads it builds
   from the recorded act, naming that person as the signer. It never signs
   bytes, digests or payloads a caller supplies. A mail is no exception:
@@ -690,6 +702,14 @@ presents a current key other than the pinned key is an `identity_mismatch`,
 whatever its sequence. A checkpoint an earlier client kept on the pin is carried
 into the map under the registry where it next verifies, and kept on the pin
 until then; it is never dropped.
+
+A reader that joins what several of its connections remembered can find two
+different entries of one identity at one sequence, both told by one registry: a
+fork. It marks that identity at that registry, and trusts neither history, nor a
+longer one told there later: what the identity signed is an `identity_mismatch`
+while that registry answers for it. No other identity is affected, and no other
+registry's answer; a history that is only longer than another is no fork. The mark
+stays in every later join.
 
 A sender already pinned stays verified by its pin while the registry cannot be
 reached. A later registry answer that names another key for a pinned address is

@@ -538,9 +538,11 @@ test-cli-released-home:
 		python3 ../../scripts/released_aw_home_result.py "$$output"
 
 # Exercise current SDK/CLI request auth against actual aweb/AWID/PG/Redis.
+# tests first: its conftest is this stack's, and server/ has one of its own; then
+# server/, from which that conftest imports the tests package.
 test-cli-auth-v2:
 	cd server && uv sync --frozen
-	cd server && PYTHONPATH=tests UV_OFFLINE=1 PYTHONPYCACHEPREFIX=/tmp/pycache $(TEST_EGRESS_RUNNER) uv run --offline --no-sync pytest -q ../cli/tests/test_request_auth_v2_stack.py
+	cd server && PYTHONPATH=tests:. UV_OFFLINE=1 PYTHONPYCACHEPREFIX=/tmp/pycache $(TEST_EGRESS_RUNNER) uv run --offline --no-sync pytest -q ../cli/tests/test_request_auth_v2_stack.py
 
 # test-node-deps and prepare-server-node, which test_server_local_node.py runs.
 include $(dir $(lastword $(MAKEFILE_LIST)))mk/node.mk
