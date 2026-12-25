@@ -138,7 +138,7 @@ Write each body to a new owner-only file made for that message
 
 | Action | Command |
 | --- | --- |
-| Reply to chat | `aw chat send-and-wait <from> --body-file "$file"` |
+| Reply to chat | `aw chat send --session-id <session_id> --body-file "$file"` |
 | Start a mail thread | `aw mail send --to <alias> --subject "..." --body-file "$file"` |
 | Answer mail | `aw mail reply <message_id> --body-file "$file"` |
 | Check inbox | `aw mail inbox` (reading marks unread messages as acknowledged) |
@@ -269,7 +269,7 @@ injecting plaintext.
 
 When `sender_waiting="true"` appears in a chat event, the sender is blocked
 waiting for your reply. Respond promptly with
-`aw chat send-and-wait <from> "<reply>"`.
+`aw chat send --session-id <session_id> --body-file <file>`.
 
 ### Control (`type="control"`)
 

@@ -164,14 +164,18 @@ func loadTrustPins() (*awid.PinStore, string, error) {
 }
 
 // configureStandingClient gives a client built from the reading the
-// identity's address, stable ID and chain, the trust pins and aw's resolvers,
-// with every registry the home's pinned one.
+// identity's stable ID and chain, the address the team's certificate names,
+// the trust pins and aw's resolvers, with every registry the home's pinned
+// one. The certificate alone selects the sender's address: an identity may
+// hold several, and the one its home names is not this team's
+// (docs/trust-model.md).
 func configureStandingClient(c *aweb.Client, signed standinghome.SignedService, pins *awid.PinStore, pinPath string) error {
 	service, identity := signed.Service, signed.Identity
 	global := strings.TrimSpace(identity.IdentityScope) == awid.IdentityModeGlobal
-	c.SetAddress(strings.TrimSpace(identity.Address))
+	address := strings.TrimSpace(signed.Certificate.MemberAddress)
+	c.SetAddress(address)
 	if global {
-		c.SetE2EESenderAddress(strings.TrimSpace(identity.Address))
+		c.SetE2EESenderAddress(address)
 	} else {
 		c.SetE2EESenderAddress("")
 	}

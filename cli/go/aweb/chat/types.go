@@ -47,6 +47,9 @@ type Event struct {
 	IsContact               *bool                         `json:"is_contact,omitempty"`
 	// DecryptError marks a history placeholder this identity could not decrypt.
 	DecryptError string `json:"decrypt_error,omitempty"`
+	// SenderName is awid.ChatMessage's SenderName, for text only: JSON has the
+	// name and the team in from_agent and sender_membership.
+	SenderName string `json:"-"`
 }
 
 // How a chat send ended: the values of SendResult.Status.
@@ -57,8 +60,6 @@ const (
 	SendReplied = "replied"
 	// SendSenderLeft: the target replied and left the conversation.
 	SendSenderLeft = "sender_left"
-	// SendPending: an unread message is waiting in the conversation.
-	SendPending = "pending"
 	// SendTargetsLeft: the target had already left, so nothing waited.
 	SendTargetsLeft = "targets_left"
 	// SendTimeout: the wait ended with no reply.

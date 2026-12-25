@@ -1,0 +1,1 @@
+- An encrypted reply goes only to a sender that `aweb` has confirmed. Nothing is encrypted to a key that its owner has since replaced.

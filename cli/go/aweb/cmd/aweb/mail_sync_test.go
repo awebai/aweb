@@ -782,13 +782,15 @@ func TestMailSyncNamesASendThatFailed(t *testing.T) {
 		err  error
 		code string
 	}{
-		"the service refused it":       {fmt.Errorf("send: %w", &awid.APIError{StatusCode: 403, Body: "no"}), syncRefused},
-		"the service failed":           {fmt.Errorf("send: %w", &awid.APIError{StatusCode: 500}), syncUnknownOutcome},
-		"a proxy answered for it":      {&awid.APIError{StatusCode: 502, Body: "bad gateway"}, syncUnknownOutcome},
-		"nobody has the address":       {fmt.Errorf("send: %w", &awid.RecipientResolutionError{}), syncNotSent},
-		"the registry was not reached": {fmt.Errorf("standing: %w", &awid.RegistryError{}), syncNotSent},
-		"nothing answered":             {&awid.OutcomeUnknownError{}, syncUnknownOutcome},
-		"the connection broke":         {io.ErrUnexpectedEOF, syncUnknownOutcome},
+		"the service refused it":                        {fmt.Errorf("send: %w", &awid.APIError{StatusCode: 403, Body: "no"}), syncRefused},
+		"the service failed":                            {fmt.Errorf("send: %w", &awid.APIError{StatusCode: 500}), syncUnknownOutcome},
+		"a proxy answered for it":                       {&awid.APIError{StatusCode: 502, Body: "bad gateway"}, syncUnknownOutcome},
+		"nobody has the address":                        {fmt.Errorf("send: %w", &awid.RecipientResolutionError{}), syncNotSent},
+		"the registry was not reached":                  {fmt.Errorf("standing: %w", &awid.RegistryError{}), syncNotSent},
+		"nothing answered":                              {&awid.OutcomeUnknownError{}, syncUnknownOutcome},
+		"the connection broke":                          {io.ErrUnexpectedEOF, syncUnknownOutcome},
+		"the service could not ask who has the address": {&awid.APIError{StatusCode: 503, Body: noRegistryAnswer}, syncNotSent},
+		"a 503 that does not say so":                    {&awid.APIError{StatusCode: 503, Body: `{"detail":"later"}`}, syncUnknownOutcome},
 	} {
 		if got := syncSendFailure(c.err); got != c.code {
 			t.Errorf("%s: %s, want %s", name, got, c.code)

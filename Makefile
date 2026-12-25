@@ -421,8 +421,8 @@ test-mailbox-verifier:
 # candidate-gate/Dockerfile.hermes pins the same one; move both together.
 HERMES_SOURCE_SHA := 3b421578588243f920886e6fe79a6faa87ea026e
 HERMES_CACHE ?= $(or $(XDG_CACHE_HOME),$(HOME)/.cache)/aweb-oss/hermes-$(HERMES_SOURCE_SHA)
-HERMES_PLATFORM_TESTS := test_adapter test_content_boundary test_hermes_lifecycle test_home_notice test_startup_health test_team_policy test_live_chat test_live_delivery
-HERMES_PLATFORM_STANDING_TESTS := test_stdio_wire test_adapter test_content_boundary test_hermes_lifecycle test_home_notice test_startup_health test_team_policy test_live_chat test_live_delivery
+HERMES_PLATFORM_TESTS := test_adapter test_content_boundary test_hermes_lifecycle test_home_notice test_sender_id test_startup_health test_team_policy test_live_chat test_live_delivery
+HERMES_PLATFORM_STANDING_TESTS := test_stdio_wire test_adapter test_content_boundary test_hermes_lifecycle test_home_notice test_sender_id test_startup_health test_team_policy test_live_chat test_live_delivery
 
 # The Hermes plugin's controls that need no Hermes run in the server's locked
 # environment, in make test and the gate.

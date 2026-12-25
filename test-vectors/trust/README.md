@@ -219,7 +219,8 @@ sender as a local identity. The roster's key must be the signing key. The
 previous holder of a team-scoped member name (bare, or `team:domain/name`)
 keeps its pin under a retired key that keeps its record and anti-rollback
 anchor; the name itself is then free. A real `domain/name` address is never
-released by this step.
+released by this step. The frozen client reads these; Go and channel-core read
+`sender-label-v1.json`.
 
 Top-level fields:
 
@@ -239,6 +240,43 @@ Vector fields:
 - `expected_pin_store_after`: `null` when the store is unchanged. An address
   written `$RETIRED:<address>` matches `retired:<address>@<RFC3339 UTC>`, in
   the reverse index and in a pin's `address`.
+
+## `sender-label-v1.json`
+
+What a reader says of a sender who claims no permanent ID: the status, and
+who the sender is shown to be. The message's signature and recipient are
+already verified, and the row names the key that signed. Go and channel-core
+answer every case alike. The server's MCP readers answer them too, for the
+status, without the roster: a case with `roster` is `verification_stale` there.
+
+Top-level fields:
+
+- `schema`: must be `aweb.trust.sender-label.v1`.
+- `description`: the rule, in words.
+- `selected_team`: the reader's own team.
+- `vectors`: ordered list of cases.
+
+Vector fields:
+
+- `name`: stable test case identifier.
+- `from_did`: the `did:key` that signed.
+- `from_stable_id`: the permanent ID the message claims, or `null`.
+- `row_alias`, `row_address`: the service's own name and address for the
+  sender in the message's row.
+- `signed_from`, `signed_team`: the name or address, and the team, that the
+  message signs, each `null` when it signs none.
+- `sender_membership`: the service's member row for the sender, as a read
+  gives it.
+- `roster`: present only where the reader asks for one member of its own team
+  by `row_alias`. `answer` is `member` (with its `did_key`), `absent`,
+  `unreadable`, or `unsupported` for a service with no such lookup. A case
+  without it makes no such read.
+- `stored`: present only where the trust store holds an entry before the
+  message: its `address`, and the `did_key` of the identity it is for, with its
+  `stable_id`, or `null` for an entry of a key alone. In every case the store is the same after the message, except that
+  the last case, whose sender has a permanent ID, says nothing of it.
+- `expected`: `status`, and the `name`, `team` and `from_address` shown; `team`
+  and `from_address` are `null` when there is none to show.
 
 ## `team-key-act-timestamp-v1.json`
 
@@ -271,3 +309,37 @@ Vector fields:
 - `offset_us`: for a valid timestamp, its UTC offset in decimal
   microseconds. A zone whose whole seconds are zero is UTC, whatever its
   fraction.
+
+## `row-sender-v1.json`
+
+Row sender vectors start after an encrypted message's envelope was verified and
+opened. They say which sender fields of the envelope the service's row
+confirms. What it does not confirm stays the sender's claim, for the registry
+and pin checks to decide.
+
+Vector fields:
+
+- `name`: stable test case identifier.
+- `signer`: the `did`, `stable_id` and `address` that the envelope signs, each
+  empty when it signs none.
+- `row`: the same fields as the row gives them.
+- `expected`: the confirmed sender, or `null` when the row names another one.
+
+## `claimed-id-entry-v1.json`
+
+What a stored entry vouches for when a message claims a permanent ID. The
+message is signed by `from_did` and names `address`; its signature and
+recipient are already verified, and the service's row gives no ID.
+
+Vector fields:
+
+- `name`: stable test case identifier.
+- `entry`: the entry stored at `address`, or `null`: the ID or key that it is
+  kept `under`, its `stable_id` (`null` when it names none) and its `did_key`.
+- `claimed_id`: the permanent ID that the message claims.
+- `registry`: `confirms` that the address is of `from_did` and the claimed ID;
+  `absent`, it answers that the address does not exist; or `unavailable`, it
+  could not be asked.
+- `expected_status`: the status after the check.
+- `expected_entry`: the entry at `address` afterwards, or `null` for none. A
+  case without this field says nothing of it.
