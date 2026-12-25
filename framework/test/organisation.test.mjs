@@ -1084,3 +1084,35 @@ test("org-souls says from this host's cache whether each team has a soul that ma
   assert.equal(refused.teams, null);
   assert.equal(refused.error.code, "E_ORG_INVALID");
 });
+
+// A default that keeps its files in the soul's repository (`requiresRepository`): an agent whose soul has none
+// starts without it, and its person and `aweb org check` are told; with a repository it is there.
+test("a default that needs a repository is left out, in one sentence, until there is one", (t) => {
+  const notes = { capability: "acme-notes", version: "1.0.0", description: "Keeps notes.", compatibility: { oats: ">=0.24.0" }, requiresRepository: true };
+  const pkg = packageRepo({ souls: { keeper: { soul: { messaging: "none", capabilities: {} } } }, manifest: { capabilities: ["capabilities/acme-tool", "capabilities/acme-notes"] }, files: { "capabilities/acme-notes/oats.json": notes } }); t.after(pkg.cleanup);
+  const org = organisation(t);
+  const souls = repository(org.base, "souls", { souls: ["helper"] });
+  const file = (repositories, extra = "") => org.write(`organization: acme.example\nrepositories: [${repositories}]\npackages: { acme.pkg: "${pkg.ref}@${pkg.commit1}" }\ndefaults: { capabilities: [acme-notes] }\nteams:\n  product: { souls: [acme.pkg/keeper${extra}] }\n`);
+  const start = () => JSON.parse(spawnSync(process.execPath, [CLI, "spawn", "acme.pkg/keeper", "--team", "product", "--preview", "--harness", "claude", "--json"], { cwd: org.dir, env: org.env, encoding: "utf8" }).stdout.trim().split("\n").pop());
+  const check = () => JSON.parse(spawnSync(process.execPath, [LAUNCHER, "org-souls"], { cwd: org.dir, env: org.env, encoding: "utf8" }).stdout).defaults;
+  file("");
+  assert.deepEqual(check(), { withoutRepository: [], unread: ["acme-notes (E_PACKAGE_MISSING)"] });
+  const { home, meta, error } = org.spawn("acme.pkg/keeper", "--team", "product");
+  assert.equal(error, undefined, JSON.stringify(error));
+  assert.deepEqual(Object.keys(meta.modules), [], home);
+  assert.deepEqual((start().result.warnings ?? []).filter((w) => w.startsWith("default-without-repository")), ["default-without-repository: keeper starts without acme-notes: acme.example has no repository to keep it in. List one under repositories: in aweb-org.yaml."]);
+  assert.deepEqual(check(), { withoutRepository: ["acme-notes"], unread: [] });
+  // The person who starts it reads that sentence, without the code.
+  const said = spawnSync(process.execPath, [LAUNCHER, "spawn", "acme.pkg/keeper", "--team", "product", "--no-launch", "--harness", "claude"], { cwd: org.dir, env: org.env, encoding: "utf8" });
+  assert.match(said.stdout, /^Warning: keeper starts without acme-notes: acme\.example has no repository to keep it in\. List one under repositories: in aweb-org\.yaml\.$/m, said.stdout + said.stderr);
+  // A soul in a team's own repository has that one; the package's soul still has none.
+  org.write(`organization: acme.example\npackages: { acme.pkg: "${pkg.ref}@${pkg.commit1}" }\ndefaults: { capabilities: [acme-notes] }\nteams:\n  product: { repositories: [${souls.ref}], souls: [helper, acme.pkg/keeper] }\n`);
+  assert.deepEqual(Object.keys(org.spawn("helper", "--team", "product").meta.modules), ["acme-notes"]);
+  assert.deepEqual(Object.keys(org.spawn("acme.pkg/keeper", "--team", "product").meta.modules), []);
+  // With one for the whole organisation, the package's soul has it too.
+  file(souls.ref);
+  const whole = org.spawn("acme.pkg/keeper", "--team", "product");
+  assert.deepEqual(Object.keys(whole.meta.modules), ["acme-notes"], JSON.stringify(whole.error));
+  assert.deepEqual((start().result.warnings ?? []).filter((w) => w.startsWith("default-without-repository")), []);
+  assert.equal(check(), undefined);
+});
