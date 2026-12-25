@@ -1268,6 +1268,15 @@ Hosted sign-in inputs and custody:
   certificates installed in their record; one whose key the service holds
   keeps nothing here. A list that cannot be read refuses the command, since it
   may hold the name.
+- The sign-in keeps the directory that each organisation was given here
+  (`directories.json` in its home), which counts while its `aweb-org.yaml` names
+  that organisation. `aweb auth login` ends with the command for each of the
+  person's organisations that has none, and for which this computer holds no
+  membership: `mkdir -p ~/NAME && cd ~/NAME && aweb org create NAME`, in
+  `--json` as `next`, one a line. `aweb status` lists the same commands, and
+  gives the first as the next step until this machine is added. Given its
+  directory, an organisation that was there already answers `DOMAIN is in
+  DIRECTORY`, not that it was made.
 - For a person whose key the service holds, what `aweb spawn` reads and does as
   the person, a member of the team the agent joins, the service does in their
   session, under `/api/v1/cli/sessions/{session_id}/teams/{team_id}`:

@@ -666,6 +666,9 @@ func (p *Profile) CreateOrganisation(ctx context.Context, slug, directory, membe
 			return result, err
 		}
 	}
+	if err := p.keepDirectory(domain, directory); err != nil {
+		return result, err
+	}
 	result.Status, result.Code, result.Message = "created", "organisation_ready", "Organisation, current original creator and first-admin membership verified at the selected registry."
 	result.AdminCertificate, result.Organisation = original.Certificate, record
 	if main {

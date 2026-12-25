@@ -87,6 +87,9 @@ type Result struct {
 	// DefinitionMissing is whether the directory has no aweb-org.yaml, and the
 	// organisation has changed since its founding, whose file would undo that.
 	DefinitionMissing bool `json:"definition_missing,omitempty"`
+	// Directory is the one given to an organisation the person had already,
+	// which nothing was made of.
+	Directory string `json:"directory,omitempty"`
 	// KeysDirectory holds an own-domain organisation's keys.
 	KeysDirectory string `json:"keys_directory,omitempty"`
 	// Holder is the key holder that keeps the organisation's namespace key,

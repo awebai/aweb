@@ -12,9 +12,9 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/awebai/aw/aweb/awconfig"
 	"github.com/awebai/aw/aweb/awid"
 	"github.com/awebai/aw/aweb/internal/founderauth"
+	"github.com/awebai/aw/aweb/internal/foundercli"
 	"github.com/awebai/aw/aweb/internal/personlocal"
 	"github.com/awebai/aw/aweb/internal/standinghome"
 	"github.com/awebai/aw/aweb/internal/termtext"
@@ -40,9 +40,10 @@ type statusAnywhere struct {
 	step  string
 	login string // the aweb auth login command of a signed-out person
 	kept  string // where a damaged sign-in is kept
-	// undirected is the name of an organization the person has at their
-	// service that this computer keeps nothing of.
-	undirected string
+	// undirected is the organizations the person has at their
+	// service that have no directory on this computer
+	// (founderauth.Undirected).
+	undirected []founderauth.Organisation
 }
 
 // statusPerson is the person in use on this computer. signed_out is a
@@ -117,7 +118,11 @@ func runStatusAnywhere(cmd *cobra.Command, jsonOutput bool) error {
 	if jsonOutput {
 		return json.NewEncoder(out).Encode(status)
 	}
-	text := strings.Join(status.lines, "\n") + "\n" + status.step + ":\n\n  " + status.Next + "\n"
+	next := "  " + status.Next + "\n"
+	if status.Next == foundercli.FirstAgentCommand() {
+		next = foundercli.FirstAgent()
+	}
+	text := strings.Join(status.lines, "\n") + "\n" + status.step + ":\n\n" + next
 	_, err = io.WriteString(out, termtext.Body(text))
 	return err
 }
@@ -145,23 +150,18 @@ func readStatusAnywhere(cmd *cobra.Command) (statusAnywhere, error) {
 		default:
 			s.lines = append(s.lines, "Signed in as "+selected.Name()+".")
 		}
-		if s.Organizations, err = organizationsOf(selected); err != nil {
+		if s.Organizations, err = personlocal.Organizations(selected); err != nil {
 			return statusAnywhere{}, err
 		}
 		// A person signed in at a service is also in the organizations it
 		// knows: one made on the site, or on another computer.
 		if selected.Kind == "hosted" && session == "held" {
-			served, err := servedOrganizations(cmd.Context(), selected)
+			served, undirected, err := servedOrganizations(cmd.Context(), selected)
 			if err != nil {
 				s.OrganizationsUnread = err.Error()
 			}
+			s.undirected = undirected
 			for _, organization := range served {
-				// One this computer keeps nothing of may have no directory
-				// here: the first such is named, with the command that
-				// gives it one.
-				if organization.Name != "" && s.undirected == "" && !slices.Contains(s.Organizations, organization.Domain) {
-					s.undirected = organization.Name
-				}
 				s.Organizations = append(s.Organizations, organization.Domain)
 			}
 			slices.Sort(s.Organizations)
@@ -184,8 +184,8 @@ func readStatusAnywhere(cmd *cobra.Command) (statusAnywhere, error) {
 	default:
 		s.lines = append(s.lines, "Organizations: "+strings.Join(s.Organizations, ", ")+".")
 	}
-	if s.undirected != "" {
-		s.lines = append(s.lines, "If "+s.undirected+" has no directory on this computer yet, make an empty one and run in it: aweb org create "+s.undirected)
+	for _, o := range s.undirected {
+		s.lines = append(s.lines, "If "+o.Domain+" has no directory on this computer yet, run: "+foundercli.DirectoryCommand(o))
 	}
 
 	if s.Machine, err = thisMachine(); err != nil {
@@ -245,42 +245,14 @@ func nextStep(s statusAnywhere) (string, string) {
 			return "To carry on as " + adder.Name() + ", run", adder.SelectCommand()
 		}
 		return "To remove it, so that you can add it, run", "aweb machine remove"
+	case s.Machine.State != "added" && len(s.undirected) > 0:
+		return foundercli.DirectoryStep(s.undirected[0]), foundercli.DirectoryCommand(s.undirected[0])
 	case s.Machine.State != "added":
 		return "To let your agents run on this computer," + inOrg, "aweb machine add"
 	case s.WakeService.State != "running":
 		return "To start it, run", "aweb wake service install"
 	}
-	return "To start an agent," + inOrg, "aweb spawn aweb-agent"
-}
-
-// organizationsOf is the domains of the organizations the person is in:
-// a founder's own, and every team their record holds a membership of.
-func organizationsOf(person personlocal.Selection) ([]string, error) {
-	domains := []string{}
-	if person.Kind == "founder" && person.Domain != "" {
-		domains = append(domains, person.Domain)
-	}
-	if person.ID == "" {
-		// An account with no ID yet is in no organisation.
-		return domains, nil
-	}
-	dir, err := awconfig.HumanRecordDir(person.Domain, person.ID)
-	if err != nil {
-		return nil, err
-	}
-	state, err := awconfig.LoadTeamStateFromIdentityHome(dir)
-	if err != nil && !errors.Is(err, fs.ErrNotExist) {
-		return nil, err
-	}
-	if state != nil {
-		for _, membership := range state.Memberships {
-			if domain, _, err := awid.ParseTeamID(membership.TeamID); err == nil {
-				domains = append(domains, domain)
-			}
-		}
-	}
-	slices.Sort(domains)
-	return slices.Compact(domains), nil
+	return "To start an agent," + inOrg, foundercli.FirstAgentCommand()
 }
 
 // thisMachine reads this machine's identity from its home: its installed

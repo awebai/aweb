@@ -31,7 +31,7 @@ func TestPeopleAreToldInWords(t *testing.T) {
 		}, "", true},
 		"an organisation": {func(cmd *cobra.Command) error {
 			return WriteAnswer(cmd, false, orgcreate.Result{Status: "created", Name: "acme", Domain: "acme.aweb.ai", FounderID: "did:aw:alice", MainTeamID: "main:acme.aweb.ai"}, nil)
-		}, "acme is ready, at acme.aweb.ai. Its settings are in aweb-org.yaml, in this directory.\n\nNext, so your agents can run on this computer:\n\n  aweb machine add\n\nThen start your first one:\n\n  aweb spawn aweb-agent\n", false},
+		}, "acme is ready, at acme.aweb.ai. Its settings are in aweb-org.yaml, in this directory.\n\nNext, so your agents can run on this computer:\n\n  aweb machine add\n\nThen start your first one:\n\n" + FirstAgent(), false},
 		"an organisation on your own domain": {func(cmd *cobra.Command) error {
 			return WriteAnswer(cmd, false, orgcreate.Result{Status: "created", Name: "bobco", Domain: "bobco.example", KeysDirectory: "/home/bob/keys", Service: "https://dashboard.aweb.ai/api"}, nil)
 		}, "bobco is ready, at bobco.example. Its settings are in aweb-org.yaml, in this directory.\nIts keys are in /home/bob/keys. Back them up, and keep them private: whoever has them controls it.\nIf the key of one of its people or agents is stolen or lost, end that ID: run aweb id revoke ITS-ID --domain bobco.example, with that directory as --founder-home.\nIts teams are served at https://dashboard.aweb.ai/api.\n\nNext, so your agents can run on this computer:\n\n  aweb machine add\n", false},

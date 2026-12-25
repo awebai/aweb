@@ -298,7 +298,7 @@ func TestAnInvitedPersonWithNoIDJoinsWithOneCommand(t *testing.T) {
 	if err != nil || selection.ID != joined.Identity.ID || selection.Domain != alice.domain || selection.Address != "bob@example.test" {
 		t.Fatalf("the person in use: %+v, %v", selection, err)
 	}
-	if organizations, err := organizationsOf(selection); err != nil || !slices.Equal(organizations, []string{alice.domain}) {
+	if organizations, err := personlocal.Organizations(selection); err != nil || !slices.Equal(organizations, []string{alice.domain}) {
 		t.Fatalf("Bob's organizations: %v, %v", organizations, err)
 	}
 
