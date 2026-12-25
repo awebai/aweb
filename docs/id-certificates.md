@@ -598,6 +598,13 @@ remedy for a compromise, so the bound takes nothing that a key holder needs. If
 the key was K"; it is not built. An identity already past the bound is left as it
 is and rotates no more.
 
+A history that long takes most of a second to check, and a server is shown the
+same chain with every request. So a server process may remember a key history that
+it has verified, by the digest of the ID and of exactly the entries it verified,
+signatures included, and skip that check the next time. It remembers no refusal,
+and it judges everything else in the answer every time. It checks a chain off the
+loop that serves its other requests.
+
 ### Human key lifecycle and two machines
 
 The encrypted keychain export/import method below is the current owner-held

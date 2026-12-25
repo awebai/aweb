@@ -15,9 +15,9 @@ import json
 
 from awid.dns_verify import DomainAuthority
 from awid.id_certificates import (
+    check_id_chain,
     ID_STATUS_MAX_BYTES,
     IDChainEvidence,
-    verify_id_chain,
 )
 
 from awid_service.id_tree_clock import Clock, serialization_time
@@ -187,7 +187,7 @@ async def verify_parent_chain(
         namespace_authority=authority_evidence(domain, dns_authority),
         age_seconds=0,
     )
-    return verify_id_chain(
+    return await check_id_chain(
         None,
         subject={"id": parent, "did_key": parent_key},
         evidence=evidence,

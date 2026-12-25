@@ -17,11 +17,11 @@ from typing import Any, Literal
 from awid.did import stable_id_from_did_key
 from awid.log import canonical_server_origin
 from awid.id_certificates import (
+    check_id_chain,
     IDCertificateError,
     RegisteredIdentity,
     nearest_registered_identity,
     status_request,
-    verify_id_chain,
 )
 from awid.registry_types import (
     DIDKeyNotFoundError,
@@ -244,7 +244,7 @@ async def observe_identity_kind(
                         logger.warning("ID-tree cached evidence failed", exc_info=True)
             if evidence is not None:
                 evidence_age_seconds = evidence.age_seconds
-            result = verify_id_chain(
+            result = await check_id_chain(
                 bundle, subject=subject, evidence=evidence, domain=domain
             )
             if result["identity_valid"] is True:

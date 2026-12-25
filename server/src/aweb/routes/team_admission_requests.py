@@ -16,9 +16,9 @@ from datetime import UTC, datetime, timedelta
 
 from awid.dns_auth import enforce_timestamp_skew
 from awid.id_certificates import (
+    check_id_chain,
     IDCertificateError,
     decode_id_chain_header,
-    verify_id_chain,
 )
 from awid.signing import verify_did_key_signature
 from awid.team_certificate import (
@@ -256,7 +256,7 @@ async def _check_machine(request: _Request, member_did_key: str, registry) -> No
         evidence = await registry.id_chain_evidence(
             carried, subject, domain=machine.domain
         )
-        result = verify_id_chain(
+        result = await check_id_chain(
             carried, subject=subject, evidence=evidence, domain=machine.domain
         )
         if result["outcome"] == "unavailable":

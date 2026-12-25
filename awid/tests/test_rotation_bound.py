@@ -6,20 +6,25 @@ status answer inside the size its readers accept.
 
 from __future__ import annotations
 
+import asyncio
 import base64
 import copy
+import threading
 
 import httpx
 import pytest
 import pytest_asyncio
 from nacl.signing import SigningKey
 
+from awid import id_certificates
 from awid.did import did_key_from_signing_key, stable_id_from_did_key
+from awid.federation_errors import FederationAuthorityError
 from awid.id_certificates import (
     ID_CHAIN_MAX_DEPTH,
     ID_KEY_ROTATIONS_MAX,
     ID_STATUS_MAX_BYTES,
     IDChainEvidence,
+    check_id_chain,
     id_certificate_signing_bytes,
     status_request,
     verify_id_chain,
@@ -130,15 +135,20 @@ async def _status(tree, holders, certificates):
     return bundle, subject, answer
 
 
-def _verify(bundle, subject, status):
+def _evidence(status):
     authority = {
         "domain": DOMAIN,
         "dns_name": f"_awid.{DOMAIN}",
         "inherited": False,
         "controller_key": did_key("root"),
     }
-    evidence = IDChainEvidence(status, authority, 0)
-    return verify_id_chain(bundle, subject=subject, evidence=evidence, domain=DOMAIN)
+    return IDChainEvidence(status, authority, 0)
+
+
+def _verify(bundle, subject, status):
+    return verify_id_chain(
+        bundle, subject=subject, evidence=_evidence(status), domain=DOMAIN
+    )
 
 
 @pytest.mark.asyncio
@@ -208,5 +218,43 @@ async def test_a_history_verified_before_vouches_for_no_other(tree):
         move_a_witness,
         swap_two_ids_histories,
     ):
-        assert changed(change) == "evidence_unavailable", change.__name__
+        # Twice: a refusal is not remembered either.
+        for _ in range(2):
+            assert changed(change) == "evidence_unavailable", change.__name__
     assert _verify(bundle, subject, status)["reason"] == "verified"
+
+    # The verifier refuses a borrowed history for more than one reason, so the
+    # memory is asked itself: what one ID's entries proved, they prove for it.
+    one, another = status["identities"][:2]
+    entries = [witnessed["entry"] for witnessed in one["key_history"]]
+    id_certificates._verify_key_history(one["id"], entries)
+    with pytest.raises(FederationAuthorityError):
+        id_certificates._verify_key_history(another["id"], entries)
+
+
+@pytest.mark.asyncio
+async def test_a_server_answers_others_while_it_verifies_a_history(tree, monkeypatch):
+    holders, certificates = await _chain(tree, depth=1, rotations=1)
+    bundle, subject, answer = await _status(tree, holders, certificates)
+    started, answered = asyncio.Event(), threading.Event()
+    loop, verify_log = asyncio.get_running_loop(), id_certificates.verify_identity_log
+
+    def held_until_another_is_answered(**log):
+        loop.call_soon_threadsafe(started.set)
+        assert answered.wait(10), "the verification held the event loop"
+        return verify_log(**log)
+
+    monkeypatch.setattr(
+        id_certificates, "verify_identity_log", held_until_another_is_answered
+    )
+    checking = asyncio.create_task(
+        check_id_chain(
+            bundle, subject=subject, evidence=_evidence(answer.json()), domain=DOMAIN
+        )
+    )
+    await started.wait()
+    other = await tree.client.get(f"/v1/did/{holders[0].did_aw}/key")
+    answered.set()
+
+    assert other.status_code == 200, other.text
+    assert (await checking)["reason"] == "verified"
