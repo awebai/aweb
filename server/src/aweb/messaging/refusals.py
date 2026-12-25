@@ -1,5 +1,6 @@
 """Stable delivery refusal codes shared by transport adapters."""
 
+from collections.abc import Sequence
 from enum import StrEnum
 from http import HTTPStatus
 import logging
@@ -27,6 +28,7 @@ class DeliveryRefusalCode(StrEnum):
     CONTACT_IDENTITY_BINDING_REQUIRED = "contact_identity_binding_required"
     CONVERSATION_EXISTS = "conversation_exists"
     RECIPIENT_IDENTITY_NOT_FOUND = "recipient_identity_not_found"
+    RECIPIENT_REGISTRY_UNAVAILABLE = "recipient_registry_unavailable"
     REQUEST_INVALID = "request_invalid"
     SELF_SEND = "self_send"
 
@@ -65,6 +67,39 @@ class RecipientAddressNotFound(DeliveryRefusal):
         super().__init__(
             status_code=HTTPStatus.NOT_FOUND,
             detail=f"Recipient address not found: {address}. Check the address and try again.",
+            code=DeliveryRefusalCode.RECIPIENT_IDENTITY_NOT_FOUND,
+        )
+
+
+class RecipientRegistryUnavailable(DeliveryRefusal):
+    """Nobody can say now who holds the recipient's address: nothing was sent."""
+
+    code: DeliveryRefusalCode
+
+    def __init__(self, *, address: str) -> None:
+        super().__init__(
+            status_code=HTTPStatus.SERVICE_UNAVAILABLE,
+            detail=(
+                f"The registry that says who holds {address} did not answer. "
+                "Nothing was sent; send it again later."
+            ),
+            code=DeliveryRefusalCode.RECIPIENT_REGISTRY_UNAVAILABLE,
+        )
+
+
+class RecipientLeftTeam(DeliveryRefusal):
+    """A name whose member the team has removed: a name reaches only a current
+    member (docs/aweb-sot.md, "Recipient binding validation")."""
+
+    code: DeliveryRefusalCode
+
+    def __init__(self, *, names: Sequence[str], team_id: str) -> None:
+        verb = (
+            "is not a current member" if len(names) == 1 else "are not current members"
+        )
+        super().__init__(
+            status_code=HTTPStatus.NOT_FOUND,
+            detail=f"{', '.join(names)} {verb} of {team_id}. Nothing was sent.",
             code=DeliveryRefusalCode.RECIPIENT_IDENTITY_NOT_FOUND,
         )
 

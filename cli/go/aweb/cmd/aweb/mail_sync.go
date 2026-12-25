@@ -2046,6 +2046,8 @@ func syncErrorReason(err error) string {
 		return otherPersonCode
 	case errors.Is(err, errReadingSeat):
 		return codeSendNeedsOwnClient
+	case awid.RecipientRegistryUnavailable(err):
+		return awid.ErrorCodeRecipientRegistryUnavailable
 	}
 	return ""
 }
@@ -2083,6 +2085,9 @@ func syncSendFailure(err error) string {
 	var standing *awid.MemberStandingError
 	var registry *awid.RegistryError
 	if errors.As(err, &unresolved) || errors.As(err, &standing) || errors.As(err, &registry) || errors.Is(err, errReadingSeat) {
+		return syncNotSent
+	}
+	if awid.RecipientRegistryUnavailable(err) {
 		return syncNotSent
 	}
 	if status, answered := awid.HTTPStatusCode(err); answered && status >= http.StatusBadRequest && status < http.StatusInternalServerError {
