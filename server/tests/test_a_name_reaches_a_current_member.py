@@ -322,3 +322,21 @@ async def test_a_standing_that_cannot_be_read_is_a_retry_not_a_delivery(team, ch
     assert await _stored(team) == stored
     again = await _write(team, channel, **_by_name(channel, "dev-1"))
     assert again.status_code == 200, again.text
+
+
+@pytest.mark.asyncio
+async def test_only_a_send_says_that_nothing_was_sent(team):
+    """The registry cannot say whether the caller is a member. A question about
+    an earlier message is not answered as if it were a send."""
+    asked = "/v1/messaging/ingress-results/n/k?input_hash=h"
+    with _registry_cannot_say(team):
+        sent = await _write(team, "mail", **_by_name("mail", "alice"))
+        unanswered = await team.env.client.get(
+            asked, auth=messaging_actor_auth(team.alice)
+        )
+    assert sent.status_code == 503, sent.text
+    assert sent.json()["reason"] == "recipient_registry_unavailable"
+    assert "Nothing was sent" in sent.json()["detail"]
+    assert unanswered.status_code == 503, unanswered.text
+    assert "reason" not in unanswered.json(), unanswered.text
+    assert "sent" not in unanswered.text, unanswered.text

@@ -275,7 +275,7 @@ async def get_messaging_auth(
     admits every grant. A route that declares none refuses grants. The scopes
     concern grants alone: a certificate or an identity signature has none.
     """
-    if not grant_scopes.scopes or not _SEND_SCOPES.issuperset(grant_scopes.scopes):
+    if tuple(grant_scopes.scopes) not in _SENDS:
         return await _messaging_auth(request, db, grant_scopes)
     from aweb.messaging.refusals import before_a_message_is_stored
 
@@ -283,7 +283,9 @@ async def get_messaging_auth(
         return await _messaging_auth(request, db, grant_scopes)
 
 
-_SEND_SCOPES = frozenset(("mail.send", "chat.send"))
+# What a route that sends declares: its one scope. A route that prepares a send,
+# or asks what became of one, declares both, and says nothing of a send.
+_SENDS = (("mail.send",), ("chat.send",))
 
 
 async def _messaging_auth(
