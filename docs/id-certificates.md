@@ -745,6 +745,31 @@ delivery. Current owner policy must still recheck membership/session/removal
 in its own mutation transaction, including accepted removal with surviving
 agent rows and a human who remains a member of another org.
 
+### Removing an agent past a computer that was ended
+
+A person who loses a computer ends its ID, and must still be able to remove the
+agents under it from their teams. For those agents every reading above answers
+`revoked`, which says nothing of whose they were. One separate reading,
+`awid.id_certificates.person_may_remove_agent`, answers a single question: may
+this person remove this agent? It is never an admission, never an attribution,
+and says yes for an agent that may no longer act.
+
+- Every certificate in the chain is the registered one, and every signature and
+  parent verifies, as for authority.
+- The walk goes on past a revoked agent, the subject included. A revoked human
+  refuses, so the person must be current in the same evidence. Every agent in a
+  chain stands below its nearest human, since an agent cannot issue a human.
+- Only a revocation counts as ended. `stale_issuer_key`,
+  `superseded_certificate`, `root_replaced` and every other fault refuse.
+- Evidence that could not be read, or is older than the freshness bound, is
+  `unavailable`: ask again. It is never a yes.
+- The chain must be the one the agent presented under its own signature. A
+  parent signs a child's certificate without the child, so a chain the person
+  presents does not show whose agent it is.
+
+It returns the person's ID and the ended IDs between, the agent first. The
+caller records both with the removal, and reads fresh evidence for it.
+
 ## 4. One batch and the production cache
 
 `POST /v1/id-certificates/status` takes exactly `{v:1,domain,ids}`, with 0–8

@@ -1,0 +1,1 @@
+- awid: `awid.id_certificates.person_may_remove_agent` answers whether a person may remove an agent whose computer, or whose own ID, was ended. It goes on past revoked agents below a current person, returns which IDs had ended, and is never an admission.

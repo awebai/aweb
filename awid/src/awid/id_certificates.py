@@ -921,12 +921,27 @@ def _chain_structure(certs: list[dict[str, Any]]) -> None:
                 raise IDCertificateError("human_issuer_is_agent")
 
 
-def _id_chain(
+# The evidence could not be read, or is too old to use: ask again.
+_UNAVAILABLE_REASONS = ("status_expired", "evidence_unavailable")
+
+
+def _refuse_revoked(certificate: dict[str, Any]) -> None:
+    raise IDCertificateError("revoked")
+
+
+def _walk_id_chain(
     bundle: dict[str, Any] | None,
     subject: dict[str, Any],
     evidence: IDChainEvidence | None,
     domain: str | None,
-) -> dict[str, Any]:
+    *,
+    on_revoked: Callable[[dict[str, Any]], None] = _refuse_revoked,
+) -> tuple[str, str | None]:
+    """Verify every link from the subject up; its kind and nearest human.
+
+    ``on_revoked`` is given the certificate of each link revoked at the time the
+    walk asks about. It raises to end the walk there, as authority does.
+    """
     plan = status_request(bundle, subject, domain=domain)
     if plan is None:
         raise IDCertificateError("legacy_no_chain")
@@ -1020,7 +1035,7 @@ def _id_chain(
                 raise IDCertificateError("root_replaced")
             revocation = status.row(identity)["revocation"]
             if revocation and _witness(revocation["effective_from"]) <= at:
-                raise IDCertificateError("revoked")
+                on_revoked(c)
         issuer = status.issuer(c, revision)
         if issuer != c["issuer_key"]:
             raise IDCertificateError("stale_issuer_key")
@@ -1046,13 +1061,7 @@ def _id_chain(
         return identity if c["kind"] == "human" else human
 
     human = evaluate(subject["id"], status.now, frozenset())
-    return {
-        "outcome": "nearest_human" if human else "no_human",
-        "human_id": human,
-        "identity_valid": True,
-        "kind": certs[-1]["certificate"]["kind"],
-        "reason": "verified",
-    }
+    return certs[-1]["certificate"]["kind"], human
 
 
 @dataclass(frozen=True)
@@ -1116,10 +1125,17 @@ def verify_id_chain(
 ) -> dict[str, Any]:
     """Pure authority verification. Original auth and current roles stay separate."""
     try:
-        return _id_chain(bundle, subject, evidence, domain)
+        kind, human = _walk_id_chain(bundle, subject, evidence, domain)
+        return {
+            "outcome": "nearest_human" if human else "no_human",
+            "human_id": human,
+            "identity_valid": True,
+            "kind": kind,
+            "reason": "verified",
+        }
     except IDCertificateError as exc:
         reason = exc.code
-        unavailable = reason in ("status_expired", "evidence_unavailable")
+        unavailable = reason in _UNAVAILABLE_REASONS
         return {
             "outcome": "unavailable" if unavailable else "unknown",
             "human_id": None,
@@ -1146,3 +1162,61 @@ async def check_id_chain(
     return await asyncio.to_thread(
         verify_id_chain, bundle, subject=subject, evidence=evidence, domain=domain
     )
+
+
+@dataclass(frozen=True)
+class AgentRemoval:
+    """Whether a person may remove an agent, and what the answer rests on.
+
+    ``outcome`` is ``allowed``, ``refused`` or ``unavailable``; only the last is
+    worth asking again. ``ended_ids`` are the revoked links between the agent
+    and the person, the agent first, for the caller to record with the removal.
+    """
+
+    outcome: str
+    reason: str
+    person_id: str | None = None
+    ended_ids: tuple[str, ...] = ()
+
+
+def person_may_remove_agent(
+    person_id: str,
+    bundle: dict[str, Any] | None,
+    *,
+    subject: dict[str, Any],
+    evidence: IDChainEvidence | None,
+    domain: str | None = None,
+) -> AgentRemoval:
+    """May this person remove this agent? It answers nothing else.
+
+    Never use it to admit a request or to say who answers for a message: it
+    says yes for an agent that may no longer act. A person who ended a lost
+    computer must still be able to remove the agents under it, so the walk goes
+    on past an agent that was revoked. Everything else holds as in
+    verify_id_chain: every certificate is the registered one and verifies under
+    its parent, and the person at the head is current in this same evidence.
+
+    ``bundle`` is the chain the agent presented for itself with its own
+    signature. A parent signs a child's certificate without the child, so a
+    chain that anybody else presents does not show whose agent it is.
+    """
+    ended: list[str] = []
+
+    def past_an_ended_agent(certificate: dict[str, Any]) -> None:
+        # No human stands below an agent, so every agent here is below the person.
+        if certificate["kind"] != "agent":
+            _refuse_revoked(certificate)
+        ended.append(certificate["id"])
+
+    try:
+        kind, human = _walk_id_chain(
+            bundle, subject, evidence, domain, on_revoked=past_an_ended_agent
+        )
+    except IDCertificateError as exc:
+        unavailable = exc.code in _UNAVAILABLE_REASONS
+        return AgentRemoval("unavailable" if unavailable else "refused", exc.code)
+    if kind != "agent":
+        return AgentRemoval("refused", "not_an_agent")
+    if human is None or human != person_id:
+        return AgentRemoval("refused", "not_the_persons_agent")
+    return AgentRemoval("allowed", "verified", human, tuple(ended))
