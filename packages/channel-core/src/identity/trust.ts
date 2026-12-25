@@ -7,6 +7,7 @@ import { extractPublicKey } from "./did.js";
 import {
   RegistryResolver,
   isValidDidLogSequence,
+  teamNamespace,
   type EarlyReceivedKeyRead,
   type StableIdentityVerification,
   type VerifiedLogHead,
@@ -627,7 +628,7 @@ export class SenderTrustManager {
       const head = context.pinStore.receivedIdentityCheckpoint(registryURL, stableID);
       check.checkpoint = head;
       return head;
-    }, context.senderIdChain, registryURL => context.pinStore.receivedIdentityCheckpoint(registryURL, stableID) !== undefined,
+    }, context.senderIdChain, context.pinStore.identityCheckpointRegistries(stableID),
     context.earlyKeyRead);
     if (verified.result.error) console.error("aweb: received sender identity verification:", verified.result.error);
     if (verified.result.outcome === "HARD_ERROR") check.status = "identity_mismatch";
@@ -1277,12 +1278,6 @@ function teamRosterAliasReference(value: string, teamID: string, includeProjecte
 /** Whether a sender's ID is given and is none that the registry gives: nothing can confirm it. */
 function claimsNoPermanentID(stableID: string | undefined): boolean {
   return !!stableID && !stableID.startsWith("did:aw:");
-}
-
-/** The namespace of team:namespace, or nothing. */
-function teamNamespace(teamID: string): string {
-  const parts = teamID.split(":");
-  return parts.length === 2 && parts[0] && parts[1] ? parts[1] : "";
 }
 
 /** What a message signs for its sender: a did:key, or a name, alone or after its team or namespace. */

@@ -165,8 +165,15 @@ interface CacheEntry<T> {
 export type ResolveTxt = (hostname: string) => Promise<string[][]>;
 
 interface RegistryResolverOptions {
+  /** The identity's selected registry: pinned for the domain of its address, and
+   * asked for a domain whose look-up answers and names none. */
   fallbackRegistryURL?: string;
   identityAddress?: string;
+  /** The reader's team. Its domain is the reader's own when it has no address. */
+  teamID?: string;
+  /** The registry the reader's home pins for its team: asked for its members
+   * with no look-up, and in fallbackRegistryURL's place when there is none. */
+  teamRegistryURL?: string;
   /** The registry a missing _awid record or an omitted registry= selects:
    * DEFAULT_AWID_REGISTRY_URL when undefined. null is the clean client's
    * rule (aweb-cli.md §3): such a domain names no registry, only
@@ -205,22 +212,30 @@ export class RegistryResolver {
   /** The last read a disagreeing cached answer forced, per sender address or key. */
   private forcedReads = new Map<string, { at: number; failed: boolean }>();
   private readonly fallbackRegistryURL: string;
-  private readonly identityDomain: string;
+  private readonly teamRegistryURL: string;
+  /** Asked at ownRegistryURL with no look-up. */
+  private readonly ownDomain: string;
+  private readonly ownRegistryURL: string;
+  /** The domains whose failed look-up was reported, until one answers. */
+  private readonly failedDomains = new Set<string>();
   private readonly defaultRegistryURL: string | null;
 
   constructor(
     private readonly fetchImpl: typeof fetch = fetch,
     private readonly resolveTxtImpl: ResolveTxt = dns.resolveTxt,
     private readonly now: () => number = () => Date.now(),
-    options?: RegistryResolverOptions,
+    private readonly options?: RegistryResolverOptions,
   ) {
     this.defaultRegistryURL = options?.defaultRegistryURL === undefined ? DEFAULT_AWID_REGISTRY_URL : options.defaultRegistryURL;
-    this.fallbackRegistryURL = options?.fallbackRegistryURL
-      ? canonicalServerOrigin(options.fallbackRegistryURL)
-      : "";
-    if (this.defaultRegistryURL === null && this.fallbackRegistryURL && isFrozenRegistry(this.fallbackRegistryURL)) {
-      throw new Error(`the selected registry ${this.fallbackRegistryURL} is the frozen registry`);
-    }
+    const selected = (value: string | undefined) => {
+      const registryURL = value?.trim() ? canonicalServerOrigin(value) : "";
+      if (this.defaultRegistryURL === null && registryURL && isFrozenRegistry(registryURL)) {
+        throw new Error(`the selected registry ${registryURL} is the frozen registry`);
+      }
+      return registryURL;
+    };
+    this.teamRegistryURL = selected(options?.teamRegistryURL);
+    this.fallbackRegistryURL = selected(options?.fallbackRegistryURL) || this.teamRegistryURL;
     this.idStatus = new IdStatusClient(fetchImpl, resolveTxtImpl, now, {
       defaultRegistryURL: this.defaultRegistryURL,
       fallbackRegistryURL: this.fallbackRegistryURL,
@@ -230,7 +245,8 @@ export class RegistryResolver {
     if (identityAddress && !splitIdentityAddress) {
       throw new Error("identity address must be domain/name");
     }
-    this.identityDomain = splitIdentityAddress?.domain || "";
+    this.ownDomain = splitIdentityAddress?.domain || canonicalizeDomain(teamNamespace(options?.teamID || ""));
+    this.ownRegistryURL = (!splitIdentityAddress && this.teamRegistryURL) || this.fallbackRegistryURL;
   }
 
   async verifyStableIdentity(
@@ -306,17 +322,18 @@ export class RegistryResolver {
    * (docs/identity-messaging-contract.md, "Received global senders without an
    * address"; aweb-adyx.43.2). Each registry has independent key/log caches;
    * no address is manufactured. An ID the team's registry already verified
-   * (checkpointHeldAt) is not moved to another registry by a chain. */
+   * (checkpointRegistries) is not moved to another registry by a chain. */
   async verifyReceivedIdentity(
     teamID: string, stableID: string, did: string, checkpointFor?: (registryURL: string) => VerifiedLogHead | undefined,
-    idChain?: unknown, checkpointHeldAt?: (registryURL: string) => boolean,
+    idChain?: unknown, checkpointRegistries: string[] = [],
     early?: EarlyReceivedKeyRead,
   ): Promise<{ registryURL: string; result: StableIdentityVerification }> {
     try {
       const teamRegistryURL = await this.teamRegistry(teamID);
-      const registryURL = await this.senderChainRegistry(teamRegistryURL, idChain, stableID, did);
+      const heldByTeam = checkpointRegistries.includes(teamRegistryURL);
+      const registryURL = await this.senderChainRegistry(teamRegistryURL, idChain, stableID, did, checkpointRegistries.length > 0 && !heldByTeam);
       if (registryURL === null) throw new Error("the registry the sender's ID chain selects does not verify it");
-      if (registryURL !== teamRegistryURL && checkpointHeldAt?.(teamRegistryURL)) {
+      if (registryURL !== teamRegistryURL && heldByTeam) {
         throw new Error("the team's registry already verified this ID; its chain does not move it");
       }
       let scoped = this.receivedRegistries.get(registryURL);
@@ -359,11 +376,12 @@ export class RegistryResolver {
     return new EarlyReceivedKeyRead(teamID, stableID, startedAt, answer);
   }
 
-  /** The registry of a delivery team, by its domain. */
+  /** The registry of a delivery team: the one the home pins for its own team, else by the team's domain. */
   private async teamRegistry(teamID: string): Promise<string> {
-    const separator = teamID.indexOf(":");
-    if (separator < 1 || teamID.indexOf(":", separator + 1) !== -1) throw new Error("invalid delivery team");
-    return (await this.discoverRegistry(teamID.slice(separator + 1))).replace(/\/+$/, "");
+    const domain = teamNamespace(teamID);
+    if (!domain) throw new Error("invalid delivery team");
+    if (this.teamRegistryURL && teamID === this.options?.teamID) return this.teamRegistryURL;
+    return (await this.discoverRegistry(domain)).replace(/\/+$/, "");
   }
 
   /** The registry a presented ID chain selects for an addressless sender, the
@@ -372,8 +390,12 @@ export class RegistryResolver {
    * independently of the team's pin, names the registry, and a registry other
    * than the team's is used only when its status evidence verifies the chain
    * for this sender and key, as the server's selected_id_registry requires.
-   * The team's registry is never asked in place of a selection that fails. */
-  private async senderChainRegistry(teamRegistryURL: string, idChain: unknown, stableID: string, did: string): Promise<string | null> {
+   * The team's registry is never asked in place of a selection that fails. It
+   * stands in when the record cannot be looked up, but not for an ID that this
+   * reader has verified at another registry only (verifiedElsewhere). */
+  private async senderChainRegistry(
+    teamRegistryURL: string, idChain: unknown, stableID: string, did: string, verifiedElsewhere: boolean,
+  ): Promise<string | null> {
     if (idChain === undefined || idChain === null) return teamRegistryURL;
     let chain: IdChain;
     try {
@@ -388,7 +410,7 @@ export class RegistryResolver {
     let authority: DomainAuthority;
     try {
       authority = await discoverAuthoritativeRegistry(domain, this.resolveTxtImpl, null);
-    } catch { return teamRegistryURL; }
+    } catch { return verifiedElsewhere ? null : teamRegistryURL; }
     // No record, or one that names no registry: the chain selects nothing.
     if (!authority.registryURL) return teamRegistryURL;
     if (isFrozenRegistry(authority.registryURL)) return null;
@@ -613,10 +635,10 @@ export class RegistryResolver {
 
   private async discoverAuthority(domain: string): Promise<DomainAuthority> {
     domain = canonicalizeDomain(domain);
-    if (this.fallbackRegistryURL && (!this.identityDomain || domain === this.identityDomain)) {
+    if (this.ownRegistryURL && domain === this.ownDomain) {
       return {
         controllerDid: "",
-        registryURL: this.fallbackRegistryURL,
+        registryURL: this.ownRegistryURL,
         dnsName: awidTXTName(domain),
         inherited: false,
       };
@@ -625,17 +647,18 @@ export class RegistryResolver {
     if (cached && this.now() <= cached.expiresAt) {
       return cached.value;
     }
+    // A look-up that failed is the answer: which registry speaks for the domain
+    // is not known, and no other is asked in its place.
     let authority: DomainAuthority;
     try {
       authority = await discoverAuthoritativeRegistry(domain, this.resolveTxtImpl, this.defaultRegistryURL);
+      this.failedDomains.delete(domain);
     } catch (error) {
-      if (!this.fallbackRegistryURL || !isDnsTransportFailure(error)) throw error;
-      return {
-        controllerDid: "",
-        registryURL: this.fallbackRegistryURL,
-        dnsName: awidTXTName(domain),
-        inherited: false,
-      };
+      if (!this.failedDomains.has(domain)) {
+        this.failedDomains.add(domain);
+        console.error(`aweb: the registry of ${domain} could not be looked up, so its senders cannot be checked now: ${error instanceof Error ? error.message : String(error)}`);
+      }
+      throw error;
     }
     const resolvedAuthority = this.defaultRegistryURL === null
       ? selectedRegistryAuthority(authority, this.fallbackRegistryURL)
@@ -1026,6 +1049,12 @@ function canonicalizeDomain(domain: string): string {
   return domain.trim().toLowerCase().replace(/\.$/, "");
 }
 
+/** The namespace of team:namespace, or nothing. */
+export function teamNamespace(teamID: string): string {
+  const parts = teamID.split(":");
+  return parts.length === 2 && parts[0] && parts[1] ? parts[1] : "";
+}
+
 function splitRegistryAddress(address: string): { domain: string; name: string } | null {
   const trimmed = address.trim();
   const idx = trimmed.indexOf("/");
@@ -1039,16 +1068,6 @@ function splitRegistryAddress(address: string): { domain: string; name: string }
 function isTxtNotFound(error: unknown): boolean {
   const code = (error as { code?: string } | undefined)?.code;
   return code === "ENOTFOUND" || code === "ENODATA" || code === "ENOENT";
-}
-
-function isDnsTransportFailure(error: unknown): boolean {
-  const code = (error as { code?: string } | undefined)?.code;
-  return code === "ETIMEOUT"
-    || code === "ESERVFAIL"
-    || code === "EAI_AGAIN"
-    || code === "ECONNREFUSED"
-    || code === "ENETUNREACH"
-    || code === "EHOSTUNREACH";
 }
 
 function validateRegistryOrigin(value: string): string {

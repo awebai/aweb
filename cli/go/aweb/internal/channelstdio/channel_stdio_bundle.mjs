@@ -9098,11 +9098,17 @@ var RegistryResolver = class _RegistryResolver {
     this.fetchImpl = fetchImpl;
     this.resolveTxtImpl = resolveTxtImpl;
     this.now = now;
+    this.options = options;
     this.defaultRegistryURL = options?.defaultRegistryURL === void 0 ? DEFAULT_AWID_REGISTRY_URL : options.defaultRegistryURL;
-    this.fallbackRegistryURL = options?.fallbackRegistryURL ? canonicalServerOrigin(options.fallbackRegistryURL) : "";
-    if (this.defaultRegistryURL === null && this.fallbackRegistryURL && isFrozenRegistry(this.fallbackRegistryURL)) {
-      throw new Error(`the selected registry ${this.fallbackRegistryURL} is the frozen registry`);
-    }
+    const selected = (value) => {
+      const registryURL = value?.trim() ? canonicalServerOrigin(value) : "";
+      if (this.defaultRegistryURL === null && registryURL && isFrozenRegistry(registryURL)) {
+        throw new Error(`the selected registry ${registryURL} is the frozen registry`);
+      }
+      return registryURL;
+    };
+    this.teamRegistryURL = selected(options?.teamRegistryURL);
+    this.fallbackRegistryURL = selected(options?.fallbackRegistryURL) || this.teamRegistryURL;
     this.idStatus = new IdStatusClient(fetchImpl, resolveTxtImpl, now, {
       defaultRegistryURL: this.defaultRegistryURL,
       fallbackRegistryURL: this.fallbackRegistryURL
@@ -9112,11 +9118,13 @@ var RegistryResolver = class _RegistryResolver {
     if (identityAddress && !splitIdentityAddress) {
       throw new Error("identity address must be domain/name");
     }
-    this.identityDomain = splitIdentityAddress?.domain || "";
+    this.ownDomain = splitIdentityAddress?.domain || canonicalizeDomain(teamNamespace(options?.teamID || ""));
+    this.ownRegistryURL = !splitIdentityAddress && this.teamRegistryURL || this.fallbackRegistryURL;
   }
   fetchImpl;
   resolveTxtImpl;
   now;
+  options;
   idStatus;
   registryCache = /* @__PURE__ */ new Map();
   addressCache = /* @__PURE__ */ new Map();
@@ -9126,7 +9134,12 @@ var RegistryResolver = class _RegistryResolver {
   /** The last read a disagreeing cached answer forced, per sender address or key. */
   forcedReads = /* @__PURE__ */ new Map();
   fallbackRegistryURL;
-  identityDomain;
+  teamRegistryURL;
+  /** Asked at ownRegistryURL with no look-up. */
+  ownDomain;
+  ownRegistryURL;
+  /** The domains whose failed look-up was reported, until one answers. */
+  failedDomains = /* @__PURE__ */ new Set();
   defaultRegistryURL;
   async verifyStableIdentity(address, stableID, expectedCurrentDidKey = "", checkpointFor) {
     const split2 = splitRegistryAddress(address);
@@ -9188,13 +9201,14 @@ var RegistryResolver = class _RegistryResolver {
    * (docs/identity-messaging-contract.md, "Received global senders without an
    * address"; aweb-adyx.43.2). Each registry has independent key/log caches;
    * no address is manufactured. An ID the team's registry already verified
-   * (checkpointHeldAt) is not moved to another registry by a chain. */
-  async verifyReceivedIdentity(teamID, stableID, did, checkpointFor, idChain, checkpointHeldAt, early) {
+   * (checkpointRegistries) is not moved to another registry by a chain. */
+  async verifyReceivedIdentity(teamID, stableID, did, checkpointFor, idChain, checkpointRegistries = [], early) {
     try {
       const teamRegistryURL = await this.teamRegistry(teamID);
-      const registryURL = await this.senderChainRegistry(teamRegistryURL, idChain, stableID, did);
+      const heldByTeam = checkpointRegistries.includes(teamRegistryURL);
+      const registryURL = await this.senderChainRegistry(teamRegistryURL, idChain, stableID, did, checkpointRegistries.length > 0 && !heldByTeam);
       if (registryURL === null) throw new Error("the registry the sender's ID chain selects does not verify it");
-      if (registryURL !== teamRegistryURL && checkpointHeldAt?.(teamRegistryURL)) {
+      if (registryURL !== teamRegistryURL && heldByTeam) {
         throw new Error("the team's registry already verified this ID; its chain does not move it");
       }
       let scoped = this.receivedRegistries.get(registryURL);
@@ -9230,11 +9244,12 @@ var RegistryResolver = class _RegistryResolver {
     });
     return new EarlyReceivedKeyRead(teamID, stableID, startedAt, answer);
   }
-  /** The registry of a delivery team, by its domain. */
+  /** The registry of a delivery team: the one the home pins for its own team, else by the team's domain. */
   async teamRegistry(teamID) {
-    const separator = teamID.indexOf(":");
-    if (separator < 1 || teamID.indexOf(":", separator + 1) !== -1) throw new Error("invalid delivery team");
-    return (await this.discoverRegistry(teamID.slice(separator + 1))).replace(/\/+$/, "");
+    const domain = teamNamespace(teamID);
+    if (!domain) throw new Error("invalid delivery team");
+    if (this.teamRegistryURL && teamID === this.options?.teamID) return this.teamRegistryURL;
+    return (await this.discoverRegistry(domain)).replace(/\/+$/, "");
   }
   /** The registry a presented ID chain selects for an addressless sender, the
    * team's registry when it selects none, or null when the selection decides
@@ -9242,8 +9257,10 @@ var RegistryResolver = class _RegistryResolver {
    * independently of the team's pin, names the registry, and a registry other
    * than the team's is used only when its status evidence verifies the chain
    * for this sender and key, as the server's selected_id_registry requires.
-   * The team's registry is never asked in place of a selection that fails. */
-  async senderChainRegistry(teamRegistryURL, idChain, stableID, did) {
+   * The team's registry is never asked in place of a selection that fails. It
+   * stands in when the record cannot be looked up, but not for an ID that this
+   * reader has verified at another registry only (verifiedElsewhere). */
+  async senderChainRegistry(teamRegistryURL, idChain, stableID, did, verifiedElsewhere) {
     if (idChain === void 0 || idChain === null) return teamRegistryURL;
     let chain;
     try {
@@ -9261,7 +9278,7 @@ var RegistryResolver = class _RegistryResolver {
     try {
       authority = await discoverAuthoritativeRegistry(domain, this.resolveTxtImpl, null);
     } catch {
-      return teamRegistryURL;
+      return verifiedElsewhere ? null : teamRegistryURL;
     }
     if (!authority.registryURL) return teamRegistryURL;
     if (isFrozenRegistry(authority.registryURL)) return null;
@@ -9469,10 +9486,10 @@ var RegistryResolver = class _RegistryResolver {
   }
   async discoverAuthority(domain) {
     domain = canonicalizeDomain(domain);
-    if (this.fallbackRegistryURL && (!this.identityDomain || domain === this.identityDomain)) {
+    if (this.ownRegistryURL && domain === this.ownDomain) {
       return {
         controllerDid: "",
-        registryURL: this.fallbackRegistryURL,
+        registryURL: this.ownRegistryURL,
         dnsName: awidTXTName(domain),
         inherited: false
       };
@@ -9484,14 +9501,13 @@ var RegistryResolver = class _RegistryResolver {
     let authority;
     try {
       authority = await discoverAuthoritativeRegistry(domain, this.resolveTxtImpl, this.defaultRegistryURL);
+      this.failedDomains.delete(domain);
     } catch (error) {
-      if (!this.fallbackRegistryURL || !isDnsTransportFailure(error)) throw error;
-      return {
-        controllerDid: "",
-        registryURL: this.fallbackRegistryURL,
-        dnsName: awidTXTName(domain),
-        inherited: false
-      };
+      if (!this.failedDomains.has(domain)) {
+        this.failedDomains.add(domain);
+        console.error(`aweb: the registry of ${domain} could not be looked up, so its senders cannot be checked now: ${error instanceof Error ? error.message : String(error)}`);
+      }
+      throw error;
     }
     const resolvedAuthority = this.defaultRegistryURL === null ? selectedRegistryAuthority(authority, this.fallbackRegistryURL) : !authority.controllerDid && this.fallbackRegistryURL ? { ...authority, registryURL: this.fallbackRegistryURL } : authority;
     this.registryCache.set(domain, {
@@ -9814,6 +9830,10 @@ function canonicalDidLogPayload(didAW, head) {
 function canonicalizeDomain(domain) {
   return domain.trim().toLowerCase().replace(/\.$/, "");
 }
+function teamNamespace(teamID) {
+  const parts = teamID.split(":");
+  return parts.length === 2 && parts[0] && parts[1] ? parts[1] : "";
+}
 function splitRegistryAddress(address) {
   const trimmed = address.trim();
   const idx = trimmed.indexOf("/");
@@ -9826,10 +9846,6 @@ function splitRegistryAddress(address) {
 function isTxtNotFound(error) {
   const code = error?.code;
   return code === "ENOTFOUND" || code === "ENODATA" || code === "ENOENT";
-}
-function isDnsTransportFailure(error) {
-  const code = error?.code;
-  return code === "ETIMEOUT" || code === "ESERVFAIL" || code === "EAI_AGAIN" || code === "ECONNREFUSED" || code === "ENETUNREACH" || code === "EHOSTUNREACH";
 }
 function validateRegistryOrigin(value) {
   const canonical = canonicalServerOrigin(value);
@@ -10758,7 +10774,7 @@ var SenderTrustManager = class {
         return head;
       },
       context.senderIdChain,
-      (registryURL) => context.pinStore.receivedIdentityCheckpoint(registryURL, stableID) !== void 0,
+      context.pinStore.identityCheckpointRegistries(stableID),
       context.earlyKeyRead
     );
     if (verified.result.error) console.error("aweb: received sender identity verification:", verified.result.error);
@@ -11214,10 +11230,6 @@ function teamRosterAliasReference(value, teamID, includeProjectedAddress) {
 }
 function claimsNoPermanentID(stableID) {
   return !!stableID && !stableID.startsWith("did:aw:");
-}
-function teamNamespace(teamID) {
-  const parts = teamID.split(":");
-  return parts.length === 2 && parts[0] && parts[1] ? parts[1] : "";
 }
 function signedLabel(value) {
   const label = value.trim();
@@ -11709,6 +11721,8 @@ function createRegistryResolver(config, resolveTxt3) {
   return new RegistryResolver(fetch, resolveTxt3, void 0, {
     fallbackRegistryURL: resolveRegistryFallbackURL(config.registryURL),
     identityAddress: config.address,
+    teamID: config.teamID,
+    teamRegistryURL: resolveRegistryFallbackURL(config.teamRegistryURL),
     defaultRegistryURL: config.defaultRegistryURL
   });
 }

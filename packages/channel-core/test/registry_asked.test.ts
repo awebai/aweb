@@ -1,0 +1,61 @@
+import { readFileSync } from "node:fs";
+import { afterEach, expect, test, vi } from "vitest";
+import { APIClient, createRegistryResolver, PinStore, SenderTrustManager } from "../src/index.js";
+
+// Which registry is asked about a sender, over the table Go runs too.
+
+const read = (path: string) => JSON.parse(readFileSync(new URL(`../../../${path}`, import.meta.url), "utf8"));
+interface Case {
+  name: string;
+  reader: { address: string | null; team: string; registry: string | null; team_registry: string | null };
+  dns: Record<string, { answer: "record" | "none" | "fails"; registry?: string | null }>;
+  sender: { address: string | null; id_chain?: boolean; verified_at?: string[] };
+  asked: string | null;
+}
+const { vectors } = read("test-vectors/trust/registry-asked-v1.json") as { vectors: Case[] };
+const ids = read("docs/vectors/id-certificates-v1.json");
+const leaf = ids.verification_cases.find((row: { name: string }) => row.name === "human-leaf-is-itself");
+const chain = { v: 1, type: "aweb.id-chain", certificates: leaf.chain.map((name: string) => ids.certificates[name].signed) };
+const controller = ids.status_fixtures[leaf.status].namespace.epochs.at(-1).did_key;
+const { id: senderID, did_key: senderKey } = leaf.subject;
+
+afterEach(() => { vi.unstubAllGlobals(); vi.unstubAllEnvs(); vi.restoreAllMocks(); });
+
+test.each(vectors)("$name", async ({ reader, dns, sender, asked }) => {
+  vi.stubEnv("AWID_REGISTRY_URL", "");
+  vi.spyOn(console, "error").mockImplementation(() => {});
+  const registries = new Set<string>();
+  const forbidden: string[] = [];
+  vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {
+    registries.add(new URL(String(input)).origin);
+    return Response.json({ detail: "not found" }, { status: 404 });
+  }));
+  const registry = createRegistryResolver({
+    registryURL: reader.registry ?? "", address: reader.address ?? "", teamID: reader.team, teamRegistryURL: reader.team_registry ?? "", defaultRegistryURL: null,
+  }, async (name) => {
+    const domain = name.replace(/^_awid\./, "");
+    const found = dns[domain];
+    if (!found) {
+      forbidden.push(domain);
+      throw new Error(`${domain} must not be looked up`);
+    }
+    if (found.answer !== "record") {
+      const code = found.answer === "fails" ? "ESERVFAIL" : "ENOTFOUND";
+      throw Object.assign(new Error(`queryTxt ${code} ${name}`), { code });
+    }
+    return [[`awid=v1; controller=${controller};${found.registry ? ` registry=${found.registry};` : ""}`]];
+  });
+  const pinStore = new PinStore();
+  for (const verifiedAt of sender.verified_at ?? []) {
+    pinStore.advanceReceivedIdentityCheckpoint(verifiedAt, senderID, { seq: 1, entryHash: "a".repeat(64), currentDidKey: senderKey, stateHash: "", fetchedAt: 0 });
+  }
+  const client = { get: vi.fn(async () => { throw new Error("no roster here"); }) } as unknown as APIClient;
+  const trust = new SenderTrustManager(client, registry, reader.team, "did:key:z6MkhaXgBZDvotDkL5257faiztiGiC2QtKLGpbnnEGta2doK");
+  const address = sender.address ?? "";
+  await trust.resolveTrustMetadata("verified", address || "carol", senderID, undefined, undefined, {
+    pinStore, fromDID: senderKey, verificationAddress: address, senderAddress: address,
+    senderMembership: { team_id: reader.team, member_did_aw: senderID, state: "active" }, senderIdChain: sender.id_chain ? chain : null,
+  });
+  expect(forbidden).toEqual([]);
+  expect([...registries]).toEqual(asked ? [asked] : []);
+});
