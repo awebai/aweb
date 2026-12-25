@@ -260,8 +260,8 @@ A person whose signing key a service holds takes part as any other person
 (Juan, 24 December 2026). The service is that key's holder, so it may do for
 the person whatever the person's own client does: connect them to a team's
 server, send and read their mail and act on their threads, accept and issue
-invitations, create a team, apply the organisation's definition, add and
-re-parent their machines and agents, call installed apps, keep their contacts
+invitations, create a team, apply the organisation's definition, add,
+re-parent and revoke their machines and agents, call installed apps, keep their contacts
 and inbound mode, revoke their own ID, and ask for a key replacement. Chat has
 no person form in any custody.
 
@@ -282,13 +282,14 @@ Every such signature is bound the same way:
   agents. It admits nobody else's agent and says nothing to others in the
   person's name. Two rules bound it:
   - A service gives a sign-in this permission only once its home page shows
-    every person their computers, each with a way to end it, and the agents
-    that those computers added, each with a way to remove it (the page's list
-    is not built yet).
+    every person their computers and the agents that those computers issued
+    and that are still in a team it serves. The person can end each computer there, the
+    ID they issued to it included, and remove each agent (the page's list is
+    not built yet).
   - The permission reaches every team where the person may admit agents, and
     the mail with the code says so, until the person can choose a computer's
     teams in their browser (that choice is not built yet). From then on it
-    reaches only the teams they ticked. A computer that signed in before adds
+    reaches only the teams they ticked for it. A computer that signed in before adds
     nothing more until the person has ticked teams for it.
 - **One act per confirmation.** One confirmation authorises one act; a set act
   counts as one. The exception is the one above: one sign-in lets that computer

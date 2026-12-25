@@ -1882,9 +1882,10 @@ allow it. It cannot act for them, except to add agents of their own.
 - **The person allows it in their browser.** The computer asks, and prints the
   way to the page. The page names the computer, by the name recorded when it
   was signed in and never by one that the request gives, and lists the
-  person's teams. The person ticks each team that the computer may read and
-  add their agents to. It says that the agents on that computer can then read
-  that mail too, encrypted mail included. No team is ticked beforehand: one
+  person's teams. Each team has two ticks: that the computer may read the
+  person's mail there, and that it may add their agents there. Neither brings
+  the other. The page says that the agents on that computer can read the mail
+  that it may read, encrypted mail included. Nothing is ticked beforehand: a team
   that the computer asked for is shown as asked for, and the tick is the
   person's. A team they join later is not among them until they tick it. The
   sign-in on the computer does not give the reading by itself.
@@ -1897,14 +1898,27 @@ allow it. It cannot act for them, except to add agents of their own.
   person each computer that is signed in or that they added, whether or not
   it reads: its name, what it may do and in which teams, when it was signed
   in and when it was last used. One act there ends all of it for that
-  computer: its sign-in, its reading and its right to add agents. That is the
-  way out for a lost computer.
-- **What stays is shown beside it.** The agents that the computer added stay
-  members of their teams until they are removed
+  computer: its sign-in, its reading, its right to add agents, and the ID
+  that the person issued to it when they added it. The service revokes that ID
+  as its issuer, with the person's key
+  ([revocation authority](id-certificates.md#revocation-authority-and-cascade)).
+  Every agent issued by that computer is then refused, within about a minute,
+  and it can issue no more that answer to the person. That is the way out for
+  a lost computer, where nobody can run `aweb machine remove`.
+- **The page says so first.** Before the person ends a computer, the page
+  names the agents on it that will stop, since a computer that is ended need
+  not be lost. To use it again, the person adds it again, with a new ID.
+- **What stays is shown beside it.** Those agents stop, and still stay on the
+  lists of their teams until they are removed
   ([revocation and loss](design/oats-machine-identity.md#5-revocation-loss-and-offboarding)).
-  The service shows the person each agent that was added this way, with its
-  team and the computer, and the person can remove it there.
-- **When it ends,** there or by signing out on the computer, the next read is
+  The service shows the person every agent issued by one of their computers
+  that is still in a team that this service serves, however it was added, with
+  its team and the computer, and the person can remove it there. It cannot
+  list one in a team served elsewhere, and says so; ending the computer stops
+  that one too. In a team whose key the
+  service does not hold it cannot remove a member: the page says so, and that
+  whoever holds the team's key does, with `aweb id team remove-member`.
+- **When the sign-in ends,** there or by signing out on the computer, the next read is
   refused, and an open stream gives its `session_ended` line and closes within
   seconds. What was read before stays on the computer. The person's session
   in their browser is another one: neither ends the other.
