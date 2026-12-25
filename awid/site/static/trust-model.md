@@ -796,9 +796,10 @@ the last one. A question left out because a limit was used up makes the message 
 (`verification_stale`), whatever its key. So does a question whose time ran out while
 the reader itself was held up, by its own work, a busy machine or one that slept: a home
 is silent only when the reader can show that it was listening. A home that answers that
-it has no such ID can be read, and then every key is `verification_stale`. Whether the
-ID has ended cannot be asked then either: the message keeps its status, and the reader
-says that nobody could be asked who answers for the sender.
+it has no such ID can be read, and then every key is `verification_stale`.
+While a home is silent, whether the ID has ended cannot be asked either: the message
+keeps its status, and the reader says that nobody could be asked who answers for the
+sender.
 
 *With no home yet* the registry to ask is the one that
 [the domain names](#which-registry-answers-for-a-domain). Only a received message that
