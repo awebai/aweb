@@ -1479,7 +1479,7 @@ describe("SenderTrustManager", () => {
       undefined, undefined, address, secondPrepared,
     );
     // The second was seeded from the anchor the first replaced: stale.
-    expect(stale).toEqual({ status: "verification_stale", stored: false });
+    expect(stale).toEqual({ status: "verification_stale", stored: false, moved: true });
     expect(store.receivedIdentityCheckpoint(registryURL, stableID)).toMatchObject({ seq: 2, entryHash: "b".repeat(64) });
   });
 

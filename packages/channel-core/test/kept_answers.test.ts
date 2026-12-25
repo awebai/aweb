@@ -1,0 +1,70 @@
+import * as ed from "@noble/ed25519";
+import { sha256 } from "@noble/hashes/sha2.js";
+import { expect, test } from "vitest";
+import { computeDIDKey, RegistryResolver } from "../src/index.js";
+import { computeStableID } from "../src/identity/did.js";
+import { KeptAnswers } from "../src/identity/kept_answers.js";
+import { canonicalDidLogPayload } from "../src/identity/registry.js";
+
+// Strangers choose what is asked and answered: what is kept of it has a bound.
+
+test("all maps together have one bound in number, and the oldest goes first", () => {
+  const kept = new KeptAnswers(3), one = kept.map<number>(), other = kept.map<number>();
+  one.set("a", 1); other.set("b", 2); one.set("c", 3);
+  one.set("a", 4); // the newest again
+  other.set("d", 5);
+  expect([[...one], [...other]]).toEqual([[["c", 3], ["a", 4]], [["d", 5]]]);
+  one.delete("c");
+  other.set("e", 6);
+  expect([[...one], [...other]]).toEqual([[["a", 4]], [["d", 5], ["e", 6]]]);
+});
+
+test("and one in bytes, names included", () => {
+  const map = new KeptAnswers().map<string>();
+  for (let i = 0; i < 40; i++) map.set(`${i}`, "x".repeat(1024 * 1024));
+  expect(map.size).toBe(15);
+  expect(map.has("39")).toBe(true);
+  for (let i = 0; i < 40; i++) map.set(`${i}${"n".repeat(1024 * 1024)}`, "");
+  expect(map.size).toBe(15);
+});
+
+const hash = (text: string) => Buffer.from(sha256(new TextEncoder().encode(text))).toString("hex");
+/** A log that verifies, two keys taking turns. */
+function longLog(length: number) {
+  const seeds = [1, 2].map((n) => new Uint8Array(32).fill(n)), dids = seeds.map((seed) => computeDIDKey(ed.getPublicKey(seed)));
+  const id = computeStableID(ed.getPublicKey(seeds[0])), log: Array<Record<string, unknown> & { entry_hash: string; new_did_key: string }> = [];
+  for (let i = 0; i < length; i++) {
+    const key = dids[i % 2], before = i ? dids[(i + 1) % 2] : null;
+    const entry = { seq: i + 1, operation: i ? "rotate_key" : "register_did", previous_did_key: before, new_did_key: key, prev_entry_hash: log.at(-1)?.entry_hash ?? null,
+      state_hash: hash(`{"current_did_key":"${key}","did_aw":"${id}"}`), authorized_by: before ?? key, timestamp: "2026-11-01T12:00:00Z", entry_hash: "", signature: "" };
+    const payload = canonicalDidLogPayload(id, entry as never);
+    entry.entry_hash = hash(payload);
+    entry.signature = Buffer.from(ed.sign(Buffer.from(payload), seeds[i ? (i + 1) % 2 : 0])).toString("base64").replace(/=+$/, "");
+    log.push(entry);
+  }
+  return { id, log };
+}
+
+test("a long log is checked in pieces, others go on in between, and one that does not verify is not checked again at once", async () => {
+  const { id, log } = longLog(129);
+  expect(JSON.stringify(log).length).toBeLessThan(128 * 1024);
+  let logs = 0, bad = false;
+  const registry = new RegistryResolver((async (input: RequestInfo | URL) => {
+    const { pathname } = new URL(String(input));
+    const now = bad ? [...log.slice(0, -1), { ...log.at(-1)!, signature: log[0].signature }] : log;
+    if (pathname.endsWith("/log")) logs += 1;
+    return Response.json(pathname.includes("/addresses/") ? { did_aw: id } : pathname.endsWith("/log") ? now : { did_aw: id, current_did_key: log.at(-1)!.new_did_key, log_head: log.at(-1) });
+  }) as typeof fetch, async () => [["awid=v1; controller=did:key:z6MkehRgf7yJbgaGfYsdoAsKdBPE3dj2CYhowQdcjqSJgvVd; registry=https://a.registry.test;"]], undefined, { defaultRegistryURL: null });
+  let ticks = 0;
+  const other = setInterval(() => { ticks += 1; }, 1);
+  const check = () => registry.verifyStableIdentity("a.example/x", id, log.at(-1)!.new_did_key);
+  expect((await check()).outcome).toBe("OK_VERIFIED");
+  clearInterval(other);
+  expect(ticks).toBeGreaterThan(8);
+
+  bad = true;
+  const again = new RegistryResolver((registry as unknown as { reads: { fetchImpl: typeof fetch } }).reads.fetchImpl, async () => [["awid=v1; controller=did:key:z6MkehRgf7yJbgaGfYsdoAsKdBPE3dj2CYhowQdcjqSJgvVd; registry=https://a.registry.test;"]], undefined, { defaultRegistryURL: null });
+  logs = 0;
+  for (let i = 0; i < 3; i++) expect((await again.verifyStableIdentity("a.example/x", id, log.at(-1)!.new_did_key)).outcome).toBe("HARD_ERROR");
+  expect(logs).toBe(1);
+}, 30_000);

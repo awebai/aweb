@@ -2066,12 +2066,14 @@ import { createHash as createHash2 } from "node:crypto";
 // packages/channel-core/src/api/response.ts
 var MAX_HTTP_RESPONSE_BYTES = 10 * 1024 * 1024;
 var MAX_HTTP_ERROR_BYTES = 64 * 1024;
+var ResponseTooLargeError = class extends Error {
+};
 async function readBoundedResponse(response, maxBytes = MAX_HTTP_RESPONSE_BYTES) {
   const declaredLength = Number(response.headers.get("Content-Length"));
   if (Number.isFinite(declaredLength) && declaredLength > maxBytes) {
     await response.body?.cancel().catch(() => {
     });
-    throw new Error(`HTTP response exceeds maximum size of ${maxBytes} bytes`);
+    throw new ResponseTooLargeError(`HTTP response exceeds maximum size of ${maxBytes} bytes`);
   }
   if (!response.body) return "";
   const reader = response.body.getReader();
@@ -2085,7 +2087,7 @@ async function readBoundedResponse(response, maxBytes = MAX_HTTP_RESPONSE_BYTES)
       if (total > maxBytes) {
         await reader.cancel().catch(() => {
         });
-        throw new Error(`HTTP response exceeds maximum size of ${maxBytes} bytes`);
+        throw new ResponseTooLargeError(`HTTP response exceeds maximum size of ${maxBytes} bytes`);
       }
       chunks.push(value);
     }
@@ -8911,6 +8913,56 @@ function idRequestDisposition(result, subject, originalAuthPassed) {
 
 // packages/channel-core/src/identity/id_status.ts
 import * as dns from "node:dns/promises";
+
+// packages/channel-core/src/identity/kept_answers.ts
+var KEPT_MAX_BYTES = 16 * 1024 * 1024;
+var KeptAnswers = class {
+  constructor(most = 4e3) {
+    this.most = most;
+  }
+  most;
+  slots = /* @__PURE__ */ new Set();
+  bytes = 0;
+  map(bytesOf = (value) => JSON.stringify(value)?.length ?? 0) {
+    return new KeptMap(this, bytesOf);
+  }
+  add(slot) {
+    this.slots.add(slot);
+    this.bytes += slot.bytes;
+    while (this.slots.size > this.most || this.bytes > KEPT_MAX_BYTES) this.slots.values().next().value.drop();
+  }
+  remove(slot) {
+    if (this.slots.delete(slot)) this.bytes -= slot.bytes;
+  }
+};
+var KeptMap = class extends Map {
+  constructor(kept, bytesOf) {
+    super();
+    this.kept = kept;
+    this.bytesOf = bytesOf;
+  }
+  kept;
+  bytesOf;
+  slotOf = /* @__PURE__ */ new Map();
+  set(key, value) {
+    this.delete(key);
+    const slot = { bytes: key.length + this.bytesOf(value), drop: () => {
+      this.delete(key);
+    } };
+    super.set(key, value);
+    this.slotOf.set(key, slot);
+    this.kept.add(slot);
+    return this;
+  }
+  delete(key) {
+    const slot = this.slotOf.get(key);
+    if (slot) this.kept.remove(slot);
+    this.slotOf.delete(key);
+    return super.delete(key);
+  }
+};
+
+// packages/channel-core/src/identity/id_status.ts
 var IdStatusClient = class {
   constructor(fetchImpl = fetch, resolveTxt3 = dns.resolveTxt, now = Date.now, options = {}) {
     this.fetchImpl = fetchImpl;
@@ -8922,11 +8974,12 @@ var IdStatusClient = class {
   resolveTxt;
   now;
   options;
-  cache = /* @__PURE__ */ new Map();
+  kept = new KeptAnswers();
+  cache = this.kept.map();
   inflight = /* @__PURE__ */ new Map();
-  enrollment = /* @__PURE__ */ new Map();
+  enrollment = this.kept.map();
   /** The status request that each subject's last message needed. */
-  lastRequest = /* @__PURE__ */ new Map();
+  lastRequest = this.kept.map();
   async authority(domain) {
     const defaultRegistryURL = this.options.defaultRegistryURL === void 0 ? DEFAULT_AWID_REGISTRY_URL : this.options.defaultRegistryURL;
     const authority = await discoverAuthoritativeRegistry(domain, this.resolveTxt, defaultRegistryURL);
@@ -8945,7 +8998,6 @@ var IdStatusClient = class {
         if (!response.ok && response.status !== 404) throw Error("identity enrollment unavailable");
         return keyResponseIdTree(await readBoundedJSON(response));
       });
-      this.trim(this.enrollment);
       this.enrollment.set(key, { at: this.now(), value });
       return value;
     } catch {
@@ -8956,7 +9008,6 @@ var IdStatusClient = class {
     const plan = idStatusRequest(chain, subject, domain);
     if (plan.lookup !== "status") return null;
     const key = canonicalJSONValue(plan.request, "invalid status request");
-    if (!this.lastRequest.has(subject.id)) this.trim(this.lastRequest);
     this.lastRequest.set(subject.id, { key, request: plan.request });
     const cached = this.cache.get(key);
     if (cached && this.fresh(cached.at)) return { ...cached.evidence, age_seconds: (this.now() - cached.at) / 1e3 };
@@ -8990,9 +9041,6 @@ var IdStatusClient = class {
     const age = this.now() - at;
     return age >= 0 && age <= 6e4;
   }
-  trim(cache) {
-    if (cache.size >= 256) cache.delete(cache.keys().next().value);
-  }
   async refresh(key, request) {
     this.cache.delete(key);
     try {
@@ -9011,7 +9059,6 @@ var IdStatusClient = class {
         if (!isRecord(status)) throw Error("malformed identity status");
         return { status, namespace_authority: { domain: request.domain, dns_name: authority.dnsName, inherited: authority.inherited, controller_key: authority.controllerDid }, age_seconds: 0 };
       });
-      this.trim(this.cache);
       this.cache.set(key, { at: this.now(), evidence });
       return evidence;
     } catch {
@@ -9045,12 +9092,20 @@ var WINDOW_MS = 3e4;
 var OTHERS_TIME_MS = 1e4;
 var OTHERS_READ_MS = 5e3;
 var OWN_READ_MS = 1e4;
-var OTHERS_MAX_BYTES = 2 * 1024 * 1024;
+var OTHERS_MAX_BYTES = 64 * 1024;
+var OTHERS_LOG_MAX_BYTES = 128 * 1024;
 var OWN_MAX_BYTES = 10 * 1024 * 1024;
 var STRANGERS_AT_ONCE = 4;
-var REMEMBERED_MAX = 1e3;
+var ACCEPTED_AT_ONCE = 64;
 var NotAsked = class extends Error {
 };
+function answered(error) {
+  const status = error?.statusCode;
+  return typeof status === "number" && !isSilent(status);
+}
+function isSilent(status) {
+  return status >= 500 || status === 429;
+}
 var RegistryReads = class {
   constructor(fetchImpl, resolveTxtImpl, now, own) {
     this.fetchImpl = fetchImpl;
@@ -9062,84 +9117,152 @@ var RegistryReads = class {
   resolveTxtImpl;
   now;
   own;
-  strangers = { since: 0, ms: 0 };
-  homes = /* @__PURE__ */ new Map();
-  running = 0;
-  waiting = [];
-  failedAt = /* @__PURE__ */ new Map();
-  /** registryURL is the home of a sender that the reader has accepted. */
-  asHome(registryURL) {
-    const { origin } = new URL(registryURL);
-    if (!this.homes.has(origin)) this.homes.set(origin, { since: 0, ms: 0 });
+  /** For all that is remembered of answers, here and by those that ask. */
+  kept = new KeptAnswers();
+  strangers = { spent: new Spent(), places: new Places(STRANGERS_AT_ONCE) };
+  acceptedPlaces = new Places(ACCEPTED_AT_ONCE);
+  /** By a registry and an ID whose home it is. */
+  homes = this.kept.map();
+  /** By registry or DNS name: when it last took all its time and gave nothing. */
+  silent = this.kept.map();
+  /** By registry and what was asked about: how that question failed. */
+  unanswered = this.kept.map(({ error }) => error.message.length);
+  /** The same question to another's registry, asked by several at a time, is asked once. */
+  open = /* @__PURE__ */ new Map();
+  /** registryURL is the home of stableID, whom the reader has accepted. */
+  asHome(registryURL, stableID) {
+    const key = `${new URL(registryURL).origin} ${stableID}`;
+    this.homes.set(key, this.homes.get(key) ?? new Spent());
   }
-  /** As fetch, with the answer read whole. A status is the answer's; what throws is a registry that could not be read, or NotAsked. */
-  fetch = async (input, init) => {
-    const { origin } = new URL(input instanceof Request ? input.url : String(input));
-    const maxBytes = this.own.has(origin) ? OWN_MAX_BYTES : OTHERS_MAX_BYTES;
-    return this.ask(origin, async (signal) => {
-      const response = await this.fetchImpl(input, { ...init, signal: init?.signal ? AbortSignal.any([init.signal, signal]) : signal });
+  /**
+   * What understand makes of the answer at url, all in the time of the question.
+   * What it throws means that the registry gave none, but for a refusal
+   * (answered); NotAsked, that it was not asked. One that is asked alone serves
+   * nobody else.
+   */
+  async read(url, headers, understand, alone = false) {
+    const ask = () => this.askAt(url, { method: "GET", redirect: "error", headers }, understand, () => false);
+    if (alone || this.own.has(new URL(url).origin)) return ask();
+    const key = `${url} ${JSON.stringify(headers)}`;
+    let asked = this.open.get(key);
+    if (!asked) {
+      asked = ask().finally(() => this.open.delete(key));
+      this.open.set(key, asked);
+    }
+    return asked;
+  }
+  /** As fetch, with the answer read whole. A status is the answer's. */
+  fetch = async (input, init) => this.askAt(input instanceof Request ? input.url : String(input), init, async (answer) => answer, ({ status }) => isSilent(status));
+  resolveTxt = (name) => this.ask(`dns:${name}`, name, () => this.resolveTxtImpl(name), () => false);
+  askAt(address, init, understand, isNone) {
+    const url = new URL(address);
+    const maxBytes = this.own.has(url.origin) ? OWN_MAX_BYTES : url.pathname.endsWith("/log") ? OTHERS_LOG_MAX_BYTES : OTHERS_MAX_BYTES;
+    return this.ask(url.origin, askedAbout(url), async (signal, read) => {
+      const response = await this.fetchImpl(address, { ...init, signal: init?.signal ? AbortSignal.any([init.signal, signal]) : signal });
       const text2 = await readBoundedResponse(response, maxBytes);
-      return new Response([101, 204, 205, 304].includes(response.status) ? null : text2, { status: response.status, headers: { "Content-Type": response.headers.get("Content-Type") ?? "" } });
-    }, ({ status }) => status >= 500 || status === 429);
-  };
-  resolveTxt = (name) => this.ask(`dns:${name}`, () => this.resolveTxtImpl(name), () => false);
-  /** The answer of origin was read, and is none: it is not asked again at once. */
-  failed(who) {
-    this.failedAt.delete(who);
-    if (this.failedAt.size >= REMEMBERED_MAX) this.failedAt.delete(this.failedAt.keys().next().value);
-    this.failedAt.set(who, this.now());
+      read();
+      return understand(new Response(
+        [101, 204, 205, 304].includes(response.status) ? null : text2,
+        { status: response.status, headers: { "Content-Type": response.headers.get("Content-Type") ?? "" } }
+      ), signal);
+    }, isNone);
   }
-  async ask(who, question, silent) {
-    const own = this.own.has(who), home = this.homes.get(who), stranger = !own && !home;
-    if (stranger) await this.turn();
+  failed(who, about, error, whole = false) {
+    if (this.own.has(who) && !whole && !(error instanceof NotAsked)) return;
+    this.unanswered.set(`${who} ${about}`, { at: this.now(), error });
+    if (whole) this.silent.set(who, this.now());
+  }
+  async ask(who, about, question, isNone) {
+    const own = this.own.has(who), home = this.homes.get(`${who} ${about}`);
+    const places = own ? void 0 : home ? this.acceptedPlaces : this.strangers.places;
+    await places?.take();
     const started = this.now();
     try {
-      const failedAt = this.failedAt.get(who);
-      if (failedAt !== void 0 && started - failedAt < WINDOW_MS) throw new Error(`${who} did not answer a moment ago`);
-      const spent = own ? void 0 : home ?? this.strangers;
-      if (spent && started - spent.since >= WINDOW_MS) Object.assign(spent, { since: started, ms: 0 });
+      const lately = (at) => at !== void 0 && started - at < WINDOW_MS;
+      const before = this.unanswered.get(`${who} ${about}`);
+      if (before && lately(before.at)) throw before.error;
+      if (!home && lately(this.silent.get(who))) throw new NotAsked(`${who} is not asked: it did not answer another question a moment ago`);
+      const spent = own ? void 0 : home ?? this.strangers.spent;
       const whole = own ? OWN_READ_MS : OTHERS_READ_MS;
-      const limit = Math.min(whole, spent ? OTHERS_TIME_MS - spent.ms : whole);
+      const limit = Math.min(whole, spent ? OTHERS_TIME_MS - spent.at(started) : whole);
       if (limit <= 0) throw new NotAsked(`${who} is not asked: ${home ? "it" : "the registries of strangers"} took all the time there is for now`);
+      spent?.begin(started);
       try {
-        return await this.within(who, own, limit, limit < whole, question, silent);
+        return await this.within(who, about, limit, limit < whole, question, isNone);
       } finally {
-        if (spent) spent.ms += Math.max(0, this.now() - started);
+        spent?.end(this.now());
       }
     } finally {
-      if (stranger) {
-        this.running -= 1;
-        this.waiting.shift()?.();
-      }
+      places?.leave();
     }
   }
-  async within(who, own, limit, cutShort, question, silent) {
+  async within(who, about, limit, cutShort, question, isNone) {
     const controller = new AbortController();
-    let late, timer;
+    let late, read = false, timer;
     const timeout = new Promise((_, reject) => {
       timer = setTimeout(() => {
-        late = cutShort ? new NotAsked(`${who} had only the time that was left`) : new Error(`${who} did not answer in ${limit / 1e3} s`);
+        late = cutShort ? new NotAsked(`${who} had only the time that was left`) : read ? new NotAsked(`the answer of ${who} takes longer to check than there is time`) : new Error(`${who} did not answer in ${limit / 1e3} s`);
         controller.abort(late);
         reject(late);
       }, limit);
     });
     try {
-      const answer = await Promise.race([question(controller.signal), timeout]);
-      if (!own && silent(answer)) this.failed(who);
+      const answer = await Promise.race([question(controller.signal, () => {
+        read = true;
+      }), timeout]);
+      if (isNone(answer)) this.failed(who, about, new Error(`${who} did not answer a moment ago`));
       return answer;
     } catch (error) {
       if (late && cutShort) throw late;
-      if (late || !own && !isDNSAnswer(error)) this.failed(who);
-      throw error;
+      if (isDNSAnswer(error) || answered(error)) throw error;
+      const failure = error instanceof ResponseTooLargeError ? new NotAsked(`the answer of ${who} is longer than the limit to what is read of it`) : error instanceof Error ? error : new Error(String(error));
+      this.failed(who, about, failure, !!late && !read);
+      throw failure;
     } finally {
       clearTimeout(timer);
     }
   }
-  async turn() {
-    while (this.running >= STRANGERS_AT_ONCE) await new Promise((resolve2) => this.waiting.push(resolve2));
-    this.running += 1;
+};
+var Spent = class {
+  since = -Infinity;
+  ms = 0;
+  open = 0;
+  from = 0;
+  at(now) {
+    if (now - this.since >= WINDOW_MS) {
+      this.since = this.from = now;
+      this.ms = 0;
+    }
+    return this.ms + (this.open ? Math.max(0, now - this.from) : 0);
+  }
+  begin(now) {
+    if (this.open++ === 0) this.from = now;
+  }
+  end(now) {
+    if (--this.open === 0) this.ms += Math.max(0, now - this.from);
   }
 };
+var Places = class {
+  constructor(most) {
+    this.most = most;
+  }
+  most;
+  taken = 0;
+  waiting = [];
+  async take() {
+    if (this.taken < this.most) this.taken += 1;
+    else await new Promise((resolve2) => this.waiting.push(resolve2));
+  }
+  leave() {
+    const next = this.waiting.shift();
+    if (next) next();
+    else this.taken -= 1;
+  }
+};
+function askedAbout({ pathname }) {
+  const id = /^\/v1\/did\/([^/]+)\//.exec(pathname)?.[1];
+  return id ? decodeURIComponent(id) : pathname;
+}
 function isDNSAnswer(error) {
   return ["ENOTFOUND", "ENODATA", "ENOENT"].includes(error?.code ?? "");
 }
@@ -9150,6 +9273,9 @@ var REGISTRY_DISCOVERY_TTL_MS = 15 * 60 * 1e3;
 var REGISTRY_ADDRESS_TTL_MS = 5 * 60 * 1e3;
 var REGISTRY_KEY_TTL_MS = 15 * 60 * 1e3;
 var FAILED_DOMAINS_MAX = 256;
+var RESOLVER_BYTES = 4 * 1024;
+var BAD_LOG_MS = 3e4;
+var LOG_PIECE = 8;
 var DATED_AHEAD_MAX_MS = 5 * 6e4;
 var DATED_AHEAD = "the sender's key history has an entry dated ahead of this clock";
 var REGISTRY_FORCED_READ_INTERVAL_MS = 30 * 1e3;
@@ -9218,6 +9344,15 @@ var RegistryResolver = class _RegistryResolver {
     this.fallbackRegistryURL = selected(options?.fallbackRegistryURL) || this.teamRegistryURL;
     const own = new Set([this.teamRegistryURL, this.fallbackRegistryURL].filter(Boolean).map((url) => new URL(url).origin));
     this.reads = reads ?? new RegistryReads(fetchImpl, resolveTxtImpl, now, own);
+    const { kept } = this.reads;
+    this.registryCache = kept.map();
+    this.addressCache = kept.map();
+    this.keyCache = kept.map();
+    this.headCache = kept.map();
+    this.receivedRegistries = kept.map(() => RESOLVER_BYTES);
+    this.forcedReads = kept.map();
+    this.failedDomains = new KeptAnswers(FAILED_DOMAINS_MAX).map();
+    this.badLogs = kept.map();
     const accountability = new RegistryReads(fetchImpl, resolveTxtImpl, now, own);
     this.idStatus = new IdStatusClient(accountability.fetch, accountability.resolveTxt, now, {
       defaultRegistryURL: this.defaultRegistryURL,
@@ -9234,22 +9369,24 @@ var RegistryResolver = class _RegistryResolver {
   now;
   options;
   idStatus;
-  registryCache = /* @__PURE__ */ new Map();
-  addressCache = /* @__PURE__ */ new Map();
+  registryCache;
+  addressCache;
   /** By registry and ID: one registry's answer is not another's. */
-  keyCache = /* @__PURE__ */ new Map();
-  headCache = /* @__PURE__ */ new Map();
-  receivedRegistries = /* @__PURE__ */ new Map();
+  keyCache;
+  headCache;
+  receivedRegistries;
   reads;
   /** The last read a disagreeing cached answer forced, per sender address or key. */
-  forcedReads = /* @__PURE__ */ new Map();
+  forcedReads;
   fallbackRegistryURL;
   teamRegistryURL;
   /** Asked at ownRegistryURL with no look-up. */
   ownDomain;
   ownRegistryURL;
   /** The domains whose failed look-up was reported, until one answers. */
-  failedDomains = /* @__PURE__ */ new Set();
+  failedDomains;
+  /** By registry and ID: a log that does not verify, which is not checked again at once. */
+  badLogs;
   defaultRegistryURL;
   async verifyStableIdentity(address, stableID, expectedCurrentDidKey = "", home, checkpointFor) {
     const split2 = splitRegistryAddress(address);
@@ -9282,14 +9419,14 @@ var RegistryResolver = class _RegistryResolver {
       }
     }
     const registryURL = home?.registryURL ?? resolvedAddress.registryURL;
-    if (home) this.reads.asHome(registryURL);
+    if (home) this.reads.asHome(registryURL, stableID);
     const checkpoint = home?.head ?? checkpointFor?.(registryURL);
     if (checkpoint) this.seedVerifiedHead(registryURL, stableID, checkpoint);
     return { ...await this.verifyStableIdentityAtRegistry(registryURL, stableID, expectedCurrentDidKey), registryURL };
   }
   /** The key of stableID at its home, while the registry of the claimed address cannot say whose that is. */
   async verifyAtHome(stableID, expectedCurrentDidKey, { registryURL, head }, claimedAddress) {
-    this.reads.asHome(registryURL);
+    this.reads.asHome(registryURL, stableID);
     this.seedVerifiedHead(registryURL, stableID, head);
     return { ...await this.verifyStableIdentityAtRegistry(registryURL, stableID, expectedCurrentDidKey), registryURL, claimedAddress };
   }
@@ -9333,7 +9470,7 @@ var RegistryResolver = class _RegistryResolver {
         this.receivedRegistries.set(registryURL, scoped);
       }
       if (home) {
-        this.reads.asHome(registryURL);
+        this.reads.asHome(registryURL, stableID);
         scoped.seedVerifiedHead(registryURL, stableID, home.head);
       }
       const taken = early?.take(teamID, stableID, this.now());
@@ -9355,7 +9492,7 @@ var RegistryResolver = class _RegistryResolver {
     const startedAt = this.now();
     const answer = (async () => {
       const registryURL = await this.teamRegistry(teamID);
-      const response = await this.readDidKey(registryURL, stableID, true);
+      const response = await this.readDidKey(registryURL, stableID, true, true);
       return { registryURL, response, readAt: this.now() };
     })();
     answer.catch(() => {
@@ -9522,13 +9659,13 @@ var RegistryResolver = class _RegistryResolver {
     this.headCache.set(key, head);
   }
   async verifyStableIdentityViaFullLog(registryURL, stableID, currentDidKey) {
-    let entries;
+    let log;
     try {
-      entries = await this.fetchDidLog(registryURL, stableID);
+      log = await this.readDidLog(registryURL, stableID);
     } catch (error2) {
       return { outcome: "OK_DEGRADED", currentDidKey, error: String(error2), countsForNone: error2 instanceof NotAsked };
     }
-    const { head, error } = verifyDidLogEntries(stableID, entries, this.now());
+    const { entries, head, error } = log;
     if (error) {
       return { outcome: "HARD_ERROR", currentDidKey, error };
     }
@@ -9563,24 +9700,31 @@ var RegistryResolver = class _RegistryResolver {
    * could not be read, does not verify, or moved on meanwhile.
    */
   async historyKeys(registryURL, stableID, current, verified) {
-    let entries;
+    let log;
     try {
-      entries = await this.fetchDidLog(registryURL, stableID);
+      log = await this.readDidLog(registryURL, stableID);
     } catch {
       return void 0;
     }
-    const { head, error } = verifyDidLogEntries(stableID, entries, this.now());
+    const { entries, head, error } = log;
     if (error || !head || entries.some((entry) => datedAhead(entry, this.now()))) return void 0;
     if (head.currentDidKey !== current || verified && !didLogContainsEntry(entries, verified.seq, verified.entryHash)) return void 0;
     return entries.map((entry) => entry.new_did_key);
   }
-  async fetchDidLog(registryURL, stableID) {
-    return this.getJSON(
+  /** An ID's whole log, read and checked in the time of one question. */
+  async readDidLog(registryURL, stableID) {
+    const key = registryKey(registryURL, stableID);
+    const bad = this.badLogs.get(key);
+    if (bad && this.now() - bad.at < BAD_LOG_MS) return { entries: [], error: bad.error };
+    const log = await this.getJSON(
       registryURL,
       `/v1/did/${pathSafeSegment(stableID)}/log`,
       true,
-      (answer) => Array.isArray(answer) && answer.length > 0 && answer.every((entry) => named(entry, "new_did_key", "entry_hash"))
+      (answer) => Array.isArray(answer) && answer.length > 0 && answer.every((entry) => named(entry, "new_did_key", "entry_hash")),
+      async (entries, signal) => ({ entries, ...await checkDidLogInPieces(stableID, entries, this.now(), signal) })
     );
+    if (log.error) this.badLogs.set(key, { at: this.now(), error: log.error });
+    return log;
   }
   async resolveAddressIdentity(address) {
     const identity = await this.resolveIdentity(address);
@@ -9649,8 +9793,7 @@ var RegistryResolver = class _RegistryResolver {
       this.failedDomains.delete(domain);
     } catch (error) {
       if (!this.failedDomains.has(domain)) {
-        if (this.failedDomains.size >= FAILED_DOMAINS_MAX) this.failedDomains.delete(this.failedDomains.values().next().value);
-        this.failedDomains.add(domain);
+        this.failedDomains.set(domain, true);
         console.error(`aweb: the registry of ${quoted(domain)} could not be looked up, so its senders cannot be checked now: ${quoted(error instanceof Error ? error.message : String(error))}`);
       }
       throw error;
@@ -9698,35 +9841,35 @@ var RegistryResolver = class _RegistryResolver {
     });
     return response;
   }
-  readDidKey(registryURL, stableID, fresh) {
-    return this.getJSON(registryURL, `/v1/did/${pathSafeSegment(stableID)}/key`, fresh, (answer) => named(answer, "did_aw", "current_did_key"));
+  /** Alone: a read that another check may not join, since how old it may be is its taker's rule. */
+  readDidKey(registryURL, stableID, fresh, alone = false) {
+    return this.getJSON(
+      registryURL,
+      `/v1/did/${pathSafeSegment(stableID)}/key`,
+      fresh,
+      (answer) => named(answer, "did_aw", "current_did_key"),
+      async (answer) => answer,
+      alone
+    );
   }
-  /** An answer that names nobody, or cannot be parsed, is none: the registry then could not be read. */
-  async getJSON(baseURL, path, bypassCache, says) {
-    const response = await this.reads.fetch(`${baseURL.replace(/\/+$/, "")}${path}`, {
-      method: "GET",
-      redirect: "error",
-      headers: {
-        Accept: "application/json",
-        ...bypassCache ? { "Cache-Control": "no-cache" } : {}
+  getJSON(baseURL, path, bypassCache, says, check, alone = false) {
+    const headers = { Accept: "application/json", ...bypassCache ? { "Cache-Control": "no-cache" } : {} };
+    return this.reads.read(`${baseURL.replace(/\/+$/, "")}${path}`, headers, async (response, signal) => {
+      if (!response.ok) {
+        throw Object.assign(
+          new Error(await readSafeErrorExcerpt(response).catch(() => `${response.status}`)),
+          { statusCode: response.status }
+        );
       }
-    });
-    if (!response.ok) {
-      throw Object.assign(
-        new Error(await readSafeErrorExcerpt(response).catch(() => `${response.status}`)),
-        { statusCode: response.status }
-      );
-    }
-    let answer;
-    try {
-      answer = await readBoundedJSON(response);
-    } catch {
-      answer = void 0;
-    }
-    if (says(answer)) return answer;
-    const { origin } = new URL(baseURL);
-    this.reads.failed(origin);
-    throw new Error(`${origin} gave an answer that names nobody`);
+      let answer;
+      try {
+        answer = await readBoundedJSON(response);
+      } catch {
+        answer = void 0;
+      }
+      if (!says(answer)) throw new Error(`${new URL(baseURL).origin} gave an answer that names nobody`);
+      return check ? check(answer, signal) : answer;
+    }, alone);
   }
 };
 function named(answer, ...fields) {
@@ -9937,6 +10080,23 @@ function verifyDidKeyResolution(resolution, cached, nowMs) {
   };
 }
 function verifyDidLogEntries(didAW, entries, nowMs) {
+  const check = checkDidLog(didAW, entries, nowMs);
+  let step = check.next();
+  while (!step.done) step = check.next();
+  return step.value;
+}
+async function checkDidLogInPieces(didAW, entries, nowMs, signal) {
+  const check = checkDidLog(didAW, entries, nowMs);
+  for (let checked = 1; ; checked += 1) {
+    const step = check.next();
+    if (step.done) return step.value;
+    if (checked % LOG_PIECE === 0) {
+      await new Promise((resolve2) => setImmediate(resolve2));
+      signal.throwIfAborted();
+    }
+  }
+}
+function* checkDidLog(didAW, entries, nowMs) {
   didAW = didAW.trim();
   if (!didAW.startsWith("did:aw:")) {
     return { error: `invalid did:aw ${didAW}` };
@@ -9965,6 +10125,7 @@ function verifyDidLogEntries(didAW, entries, nowMs) {
       return { error: `audit log sequence gap at seq ${entry.seq}` };
     }
     cached = result.nextHead;
+    yield;
   }
   return { head: cached };
 }
@@ -9991,10 +10152,6 @@ function quoted(text2) {
 }
 function datedAhead(entry, nowMs) {
   return Date.parse(entry.timestamp) > nowMs + DATED_AHEAD_MAX_MS;
-}
-function answered(error) {
-  const status = error?.statusCode;
-  return typeof status === "number" && status < 500 && status !== 429;
 }
 function canonicalizeDomain(domain) {
   return domain.trim().toLowerCase().replace(/\.$/, "");
@@ -10659,7 +10816,7 @@ var SenderTrustManager = class {
   selfStableID;
   now;
   random;
-  metaCache = /* @__PURE__ */ new Map();
+  metaCache = new KeptAnswers().map();
   preparedMetadata = /* @__PURE__ */ new WeakSet();
   teamRosterCache;
   teamRosterRequest;
@@ -10835,6 +10992,7 @@ var SenderTrustManager = class {
       }
       if (!received.answer) return { status: received.status, stored: false };
       const judged2 = this.judgeIdentity(store, received.stableID, fromDID, received.answer, { rowKey: received.rowKey });
+      if (judged2.moved) return { status: judged2.status, stored: false, moved: true };
       const recorded2 = judged2.record && this.recordState(store, received.stableID, judged2.record);
       return { status: recorded2 === "refused" && judged2.status === "verified" ? "verification_stale" : judged2.status, stored: recorded2 === true };
     }
@@ -10869,6 +11027,7 @@ var SenderTrustManager = class {
     }
     if (!resolved?.stableIdentityCheck) return { status: "verification_stale", stored: false };
     const judged = this.judgeIdentity(store, fromStableID, fromDID, resolved.stableIdentityCheck, { address: trustAddress });
+    if (judged.moved) return { status: judged.status, stored: false, moved: true };
     const holder = store.addresses.get(trustAddress);
     const another = meta.resolved && holder !== void 0 && holder !== fromStableID && holder !== fromDID && !this.verifyReplacementAnnouncement(trustAddress, replacementAnnouncement, fromDID, holder, meta);
     const verdict = another ? "identity_mismatch" : judged.status === "verification_stale" && meta.resolved && meta.stableID !== fromStableID && !resolved.stableIdentityCheck.result.claimedAddress ? "identity_mismatch" : judged.status;
@@ -11067,8 +11226,8 @@ var SenderTrustManager = class {
       const home = this.homeOf(store, stableID);
       if (home === "several" || answer.home === "several") return stale;
       if (!registryURL) return result.outcome === "HARD_ERROR" ? mismatch : stale;
-      if (home ? home.registryURL !== registryURL || !(this.sameCheckpoint(home.head, answer.home?.head) || this.sameCheckpoint(home.head, head)) : answer.home) return stale;
-      if (!home && !this.sameCheckpoint(this.pinCheckpoint(store, stableID), answer.anchor)) return stale;
+      if (home ? home.registryURL !== registryURL || !(this.sameCheckpoint(home.head, answer.home?.head) || this.sameCheckpoint(home.head, head)) : answer.home) return { ...stale, moved: true };
+      if (!home && !this.sameCheckpoint(this.pinCheckpoint(store, stableID), answer.anchor)) return { ...stale, moved: true };
       if (store.identityForkedAt(registryURL, stableID)) return mismatch;
       const record = current && head ? { registryURL, head } : void 0;
       if (home) {
@@ -11710,6 +11869,8 @@ var PIN_STORE_CAS_MAX_ATTEMPTS = 3;
 var APP_EVENT_SUMMARY_SEPARATOR = " \u2014 ";
 var MAX_APP_EVENT_VALUE_LENGTH = 160;
 var MAX_APP_EVENT_PAYLOAD_LENGTH = 500;
+var READ_AHEAD_MAX = 16;
+var READ_AHEAD_MAX_AGE_MS = 3e4;
 var LANE_RETRY_DELAYS_MS = [100, 250, 500];
 var FETCH_RETRY_DELAYS_MS = [2e3, 5e3, 15e3, 3e4];
 var FETCH_RETRY_AFTER_MAX_MS = 6e4;
@@ -12048,14 +12209,16 @@ async function consumeAgentEvents(options, dispatched, events, log = () => {
     const streamEnd = receipts?.streamEnd;
     emitTrace(options, "event_enqueued", event, lane);
     announceMailEvent(options, dispatched, event);
-    const previous = lane ? lanes.get(lane) : void 0;
-    const job = (previous || Promise.resolve()).then(async () => {
-      emitTrace(options, "lane_job_started", event, lane);
-      const applied = await dispatchAgentEventWithRetry(options, dispatched, event, log, streamEnd);
+    const before = lane ? lanes.get(lane) ?? [] : [];
+    const turn = (before.at(-1) ?? Promise.resolve()).then(() => emitTrace(options, "lane_job_started", event, lane));
+    const room = before.length < READ_AHEAD_MAX ? Promise.resolve() : before[before.length - READ_AHEAD_MAX];
+    const job = room.then(async () => {
+      const applied = await dispatchAgentEventWithRetry(options, dispatched, event, log, turn, streamEnd);
       pruneDispatched(dispatched);
       emitTrace(options, "lane_job_completed", event, lane);
       return applied;
-    }).catch((error) => {
+    }).catch(async (error) => {
+      await turn;
       emitTrace(options, "lane_job_failed", event, lane);
       if (error instanceof RetryableAwakeningError && (event.type === "mail_message" || event.type === "chat_message" || event.type === "room_post") && !options.signal?.aborted) {
         emitTrace(options, "delivery_retry_exhausted", event, lane);
@@ -12066,10 +12229,10 @@ async function consumeAgentEvents(options, dispatched, events, log = () => {
     });
     receipts?.track(job, event);
     pending.add(job);
-    if (lane) lanes.set(lane, job);
+    if (lane) lanes.set(lane, [...before, job].slice(-READ_AHEAD_MAX));
     void job.finally(() => {
       pending.delete(job);
-      if (lane && lanes.get(lane) === job) lanes.delete(lane);
+      if (lane && lanes.get(lane)?.at(-1) === job) lanes.delete(lane);
     });
   }
   await Promise.all([...pending]);
@@ -12195,13 +12358,13 @@ async function deliverAwakening(options, awakening) {
     throw new RetryableAwakeningError(error);
   }
 }
-async function dispatchAgentEventWithRetry(options, dispatched, event, log, streamEnd) {
+async function dispatchAgentEventWithRetry(options, dispatched, event, log, turn, streamEnd) {
   let attempt = 0;
   let fetchAttempt = 0;
   while (true) {
     throwIfAborted(options.signal);
     try {
-      return await applyAgentEvent(options, dispatched, event, log, attempt + fetchAttempt === 0);
+      return await applyAgentEvent(options, dispatched, event, log, turn, attempt + fetchAttempt === 0);
     } catch (error) {
       throwIfAborted(options.signal);
       const wait = error instanceof FetchFailedError && options.fetchRetry !== false && !streamEnd?.aborted && shouldRetryEvent(event) ? fetchRetryWait(error, fetchAttempt) : void 0;
@@ -12225,14 +12388,34 @@ async function dispatchAgentEventWithRetry(options, dispatched, event, log, stre
     }
   }
 }
-async function applyAgentEvent(options, dispatched, event, log, firstTry = true) {
+async function itsTurn(options, turn) {
+  await turn;
+  throwIfAborted(options.signal);
+}
+async function readAhead(options, turn, read) {
+  const ahead = await read();
+  const readAt = Date.now();
+  await itsTurn(options, turn);
+  return Date.now() - readAt > READ_AHEAD_MAX_AGE_MS ? read() : ahead;
+}
+async function openMessages(rows, open3) {
+  return Promise.all(rows.map(async ({ msg, key, self, skip }) => {
+    if (self || skip) return { msg, key, self, opened: () => open3(msg) };
+    const opening = open3(msg);
+    await opening.then(({ check }) => check?.asked).catch(() => {
+    });
+    return { msg, key, self, opened: () => opening };
+  }));
+}
+async function applyAgentEvent(options, dispatched, event, log, turn, firstTry = true) {
+  if (!["mail_message", "chat_message", "room_post"].includes(event.type)) await itsTurn(options, turn);
   switch (event.type) {
     case "mail_message":
-      return dispatchMailEvent(options, dispatched, event, log, firstTry);
+      return dispatchMailEvent(options, dispatched, event, log, turn, firstTry);
     case "chat_message":
-      return dispatchChatEvent(options, dispatched, event);
+      return dispatchChatEvent(options, dispatched, event, turn);
     case "room_post":
-      await dispatchRoomPostEvent(options, dispatched, event);
+      await dispatchRoomPostEvent(options, dispatched, event, turn);
       break;
     case "control_pause":
     case "control_resume":
@@ -12279,15 +12462,44 @@ async function dispatchAppEvent(options, dispatched, event) {
   await persistDeliveryMark(options, dispatched, key, event, eventDispatchLane(event));
   return true;
 }
-async function dispatchMailEvent(options, dispatched, event, log, firstTry) {
+async function dispatchMailEvent(options, dispatched, event, log, turn, firstTry) {
   if (options.cursorPresentation && !event.message_id?.trim()) return false;
   let applied = true;
   const earlyKeyRead = firstTry ? startEarlySenderReads(options, dispatched, event) : void 0;
-  emitTrace(options, "exact_fetch_started", event, "mail");
-  const messages = await fetchForDelivery(() => fetchInbox(options.client, true, MAIL_FETCH_LIMIT, event.message_id, log, options.self, options.signal));
-  emitTrace(options, "exact_fetch_completed", event, "mail");
-  const presentationRoster = options.trust.newPresentationRoster?.();
-  for (const msg of messages) {
+  const delivered = (key) => dispatched.has(key) || !!options.deliveryStore?.has(key);
+  const messages = await readAhead(options, turn, async () => {
+    emitTrace(options, "exact_fetch_started", event, "mail");
+    const messages2 = await fetchForDelivery(() => fetchInbox(options.client, true, MAIL_FETCH_LIMIT, event.message_id, log, options.self, options.signal));
+    emitTrace(options, "exact_fetch_completed", event, "mail");
+    const presentationRoster = options.trust.newPresentationRoster?.();
+    const rows = messages2.map((msg) => {
+      const key = dispatchKey("mail", msg.conversation_id || event.conversation_id, msg.message_id);
+      const self = isSelfSender(msg.from_alias, msg.from_address, msg.from_stable_id, msg.from_did, msg.sender_membership, options.self);
+      return { msg, key, self, skip: !!msg.verification_error || delivered(key) };
+    });
+    return openMessages(rows, async (msg) => {
+      const messageEvent = eventForMessage(event, msg.message_id, msg.conversation_id);
+      const encrypted = isEncryptedMessage(msg);
+      emitTrace(options, "decrypt_started", messageEvent, "mail");
+      const decrypt = await resolveMailForDelivery(options, msg);
+      emitTrace(options, "decrypt_completed", messageEvent, "mail");
+      if (!decrypt) return { encrypted };
+      emitTrace(options, "trust_started", messageEvent, "mail");
+      return { encrypted, check: checkMessageSender(
+        options,
+        msg,
+        msg.from_alias,
+        msg.from_address,
+        msg.to_did,
+        msg.to_stable_id,
+        messageEvent,
+        "mail",
+        presentationRoster,
+        msg.message_id === event.message_id ? earlyKeyRead : void 0
+      ) };
+    });
+  });
+  for (const { msg, key, self, opened } of messages) {
     const messageEvent = eventForMessage(event, msg.message_id, msg.conversation_id);
     if (msg.verification_error) {
       applied = false;
@@ -12303,10 +12515,9 @@ async function dispatchMailEvent(options, dispatched, event, log, firstTry) {
       }
       continue;
     }
-    if (isSelfSender(msg.from_alias, msg.from_address, msg.from_stable_id, msg.from_did, msg.sender_membership, options.self)) continue;
+    if (self) continue;
     const conversationID = msg.conversation_id || event.conversation_id;
-    const key = dispatchKey("mail", conversationID, msg.message_id);
-    if (dispatched.has(key) || options.deliveryStore?.has(key)) {
+    if (delivered(key)) {
       if (options.mailAcknowledgment !== "manual" && !msg.read_at) {
         emitTrace(options, "ack_started", messageEvent, "mail");
         await ackMessage(options.client, msg.message_id);
@@ -12316,11 +12527,8 @@ async function dispatchMailEvent(options, dispatched, event, log, firstTry) {
     }
     const transport = { message_id: msg.message_id };
     if (conversationID) transport.conversation_id = conversationID;
-    const encrypted = isEncryptedMessage(msg);
-    emitTrace(options, "decrypt_started", messageEvent, "mail");
-    const decrypt = await resolveMailForDelivery(options, msg);
-    emitTrace(options, "decrypt_completed", messageEvent, "mail");
-    if (!decrypt) {
+    const { encrypted, check } = await opened();
+    if (!check) {
       applied = false;
       await deliverAwakening(options, presentMessageAwakening({
         kind: "mail",
@@ -12330,19 +12538,7 @@ async function dispatchMailEvent(options, dispatched, event, log, firstTry) {
       }));
       continue;
     }
-    emitTrace(options, "trust_started", messageEvent, "mail");
-    const trust = await normalizeAndPersistMessageTrust(
-      options,
-      msg,
-      msg.from_alias,
-      msg.from_address,
-      msg.to_did,
-      msg.to_stable_id,
-      messageEvent,
-      "mail",
-      presentationRoster,
-      msg.message_id === event.message_id ? earlyKeyRead : void 0
-    );
+    const trust = await check.judge();
     emitTrace(options, "trust_completed", messageEvent, "mail");
     msg.verification_status = trust.status;
     const authenticated = isTrustedVerificationStatus(msg.verification_status);
@@ -12378,17 +12574,28 @@ async function dispatchMailEvent(options, dispatched, event, log, firstTry) {
   }
   return applied;
 }
-async function dispatchRoomPostEvent(options, dispatched, event) {
+async function dispatchRoomPostEvent(options, dispatched, event, turn) {
   if (!options.teamID || event.team_id !== options.teamID || !event.room_id || !event.message_id) {
     throw new Error("room notice does not match the selected team");
   }
   const key = `room:${options.teamID}:${options.self.stableID || options.self.did}:${event.message_id}`;
-  if (dispatched.has(key) || options.deliveryStore?.has(key)) {
+  const { teamID } = options, { room_id: roomID, message_id: messageID } = event;
+  const delivered = () => dispatched.has(key) || !!options.deliveryStore?.has(key);
+  const read = async () => {
+    if (delivered()) return void 0;
+    const post2 = await fetchRoomMessage(options.client, teamID, roomID, messageID);
+    const check2 = checkMessageSender(options, post2, post2.from_alias, post2.from_address, void 0, void 0, event, "room");
+    await check2.asked.catch(() => {
+    });
+    return { post: post2, check: check2 };
+  };
+  const ahead = await readAhead(options, turn, read);
+  if (delivered()) {
     await ackRoomNotice(options.client, event.message_id);
     return;
   }
-  const post = await fetchRoomMessage(options.client, options.teamID, event.room_id, event.message_id);
-  const trust = await normalizeAndPersistMessageTrust(options, post, post.from_alias, post.from_address, void 0, void 0, event, "room");
+  const { post, check } = ahead ?? await read();
+  const trust = await check.judge();
   post.verification_status = trust.status;
   const authenticated = isTrustedVerificationStatus(post.verification_status);
   const responsibility = typeof options.trust.verifyResponsibility === "function" ? await options.trust.verifyResponsibility(post, authenticated) : await readReceivedIdChain(post, authenticated, { evidence: async () => null });
@@ -12405,31 +12612,56 @@ async function dispatchRoomPostEvent(options, dispatched, event) {
   await persistDeliveryMark(options, dispatched, key, event, "room");
   await ackRoomNotice(options.client, post.message_id);
 }
-async function dispatchChatEvent(options, dispatched, event) {
-  if (!event.session_id) return false;
+async function dispatchChatEvent(options, dispatched, event, turn) {
+  const sessionID = event.session_id;
+  if (!sessionID) return false;
   let applied = true;
   const lane = eventDispatchLane(event);
-  emitTrace(options, "exact_fetch_started", event, lane);
-  const messages = await fetchForDelivery(() => fetchHistory(options.client, event.session_id, true, CHAT_FETCH_LIMIT, event.message_id, options.signal));
-  emitTrace(options, "exact_fetch_completed", event, lane);
-  const presentationRoster = options.trust.newPresentationRoster?.();
+  const delivered = (key) => dispatched.has(key) || !!options.deliveryStore?.has(key);
+  const messages = await readAhead(options, turn, async () => {
+    emitTrace(options, "exact_fetch_started", event, lane);
+    const messages2 = await fetchForDelivery(() => fetchHistory(options.client, sessionID, true, CHAT_FETCH_LIMIT, event.message_id, options.signal));
+    emitTrace(options, "exact_fetch_completed", event, lane);
+    const presentationRoster = options.trust.newPresentationRoster?.();
+    const rows = messages2.map((msg) => {
+      const key = dispatchKey("chat", msg.conversation_id || event.conversation_id || sessionID, msg.message_id);
+      const self = isSelfSender(msg.from_agent, msg.from_address, msg.from_stable_id, msg.from_did, msg.sender_membership, options.self);
+      return { msg, key, self, skip: delivered(key) };
+    });
+    return openMessages(rows, async (msg) => {
+      const messageEvent = eventForMessage(event, msg.message_id, msg.conversation_id || event.conversation_id || sessionID);
+      const encrypted = isEncryptedMessage(msg);
+      emitTrace(options, "decrypt_started", messageEvent, lane);
+      const decrypt = await resolveChatForDelivery(options, sessionID, msg);
+      emitTrace(options, "decrypt_completed", messageEvent, lane);
+      if (!decrypt) return { encrypted };
+      emitTrace(options, "trust_started", messageEvent, lane);
+      return { encrypted, check: checkMessageSender(
+        options,
+        msg,
+        msg.from_agent,
+        msg.from_address,
+        msg.to_did,
+        msg.to_stable_id,
+        messageEvent,
+        lane,
+        presentationRoster
+      ) };
+    });
+  });
   const presentedMessageIds = [];
-  for (const msg of messages) {
-    const conversationID = msg.conversation_id || event.conversation_id || event.session_id;
+  for (const { msg, key, self, opened } of messages) {
+    const conversationID = msg.conversation_id || event.conversation_id || sessionID;
     const messageEvent = eventForMessage(event, msg.message_id, conversationID);
-    if (isSelfSender(msg.from_agent, msg.from_address, msg.from_stable_id, msg.from_did, msg.sender_membership, options.self)) continue;
-    const key = dispatchKey("chat", conversationID, msg.message_id);
-    if (dispatched.has(key) || options.deliveryStore?.has(key)) {
+    if (self) continue;
+    if (delivered(key)) {
       presentedMessageIds.push(msg.message_id);
       continue;
     }
-    const transport = { session_id: event.session_id, message_id: msg.message_id };
+    const transport = { session_id: sessionID, message_id: msg.message_id };
     if (conversationID) transport.conversation_id = conversationID;
-    const encrypted = isEncryptedMessage(msg);
-    emitTrace(options, "decrypt_started", messageEvent, lane);
-    const decrypt = await resolveChatForDelivery(options, event.session_id, msg);
-    emitTrace(options, "decrypt_completed", messageEvent, lane);
-    if (!decrypt) {
+    const { encrypted, check } = await opened();
+    if (!check) {
       applied = false;
       await deliverAwakening(options, presentMessageAwakening({
         kind: "chat",
@@ -12439,18 +12671,7 @@ async function dispatchChatEvent(options, dispatched, event) {
       }));
       continue;
     }
-    emitTrace(options, "trust_started", messageEvent, lane);
-    const trust = await normalizeAndPersistMessageTrust(
-      options,
-      msg,
-      msg.from_agent,
-      msg.from_address,
-      msg.to_did,
-      msg.to_stable_id,
-      messageEvent,
-      lane,
-      presentationRoster
-    );
+    const trust = await check.judge();
     emitTrace(options, "trust_completed", messageEvent, lane);
     msg.verification_status = trust.status;
     const authenticated = isTrustedVerificationStatus(msg.verification_status);
@@ -12482,7 +12703,7 @@ async function dispatchChatEvent(options, dispatched, event) {
   }
   if (options.chatAcknowledgment !== "manual" && presentedMessageIds.length > 0) {
     emitTrace(options, "ack_started", event, lane);
-    await markRead(options.client, event.session_id, presentedMessageIds);
+    await markRead(options.client, sessionID, presentedMessageIds);
     emitTrace(options, "ack_completed", event, lane);
   }
   return applied;
@@ -12502,63 +12723,72 @@ async function commitPinStore(options) {
     throw error;
   }
 }
-async function normalizeAndPersistMessageTrust(options, msg, fromAlias, fromAddress, toDID, toStableID, event, lane, presentationRoster, earlyKeyRead) {
+function checkMessageSender(options, msg, fromAlias, fromAddress, toDID, toStableID, event, lane, presentationRoster, earlyKeyRead) {
   const senderAddress = fromAddress?.trim() || (msg.signed_from?.includes("/") ? msg.signed_from : "");
   const trustAddress = senderTrustReference(senderAddress, msg.from_stable_id, msg.from_did);
   const resolveTrustMetadata = options.trust.resolveTrustMetadata;
-  let attempt = 0;
-  while (true) {
-    attempt += 1;
-    const resolvedMetadata = typeof resolveTrustMetadata === "function" ? await resolveTrustMetadata.call(
-      options.trust,
-      msg.verification_status,
-      trustAddress,
-      msg.from_stable_id,
-      toDID,
-      toStableID,
-      {
-        // Read-time attestation stays on the HTTP record; local decrypt and
-        // signed-envelope normalization cannot supply membership authority.
-        senderAddress,
-        senderMembership: msg.sender_membership,
-        senderIdChain: msg.id_chain,
-        presentationRoster,
-        senderTeamID: msg.signed_from_team_id,
-        projectedSenderDID: msg.projected_from_did,
-        signedName: msg.signed_from,
-        senderName: fromAlias,
-        pinStore: options.pinStore,
-        fromDID: msg.from_did,
-        verificationAddress: msg.signed_from || fromAddress || fromAlias || "",
-        // One check takes it: a second attempt reads again.
-        earlyKeyRead
-      }
-    ) : void 0;
-    try {
-      return await options.pinStore.runExclusive(async () => {
-        emitTrace(options, "lock_acquired", event, lane);
-        const trust = await normalizeMessageTrust(
-          options,
-          msg,
-          trustAddress,
-          msg.signed_from || fromAddress || fromAlias || "",
-          toDID,
-          toStableID,
-          resolvedMetadata
-        );
-        if (trust.stored || options.pinStore.hasUndurableChanges()) {
-          emitTrace(options, "pin_commit_started", event, lane);
-          await commitPinStore(options);
-          emitTrace(options, "pin_commit_completed", event, lane);
+  const ask = async () => typeof resolveTrustMetadata === "function" ? resolveTrustMetadata.call(
+    options.trust,
+    msg.verification_status,
+    trustAddress,
+    msg.from_stable_id,
+    toDID,
+    toStableID,
+    {
+      // Read-time attestation stays on the HTTP record; local decrypt and
+      // signed-envelope normalization cannot supply membership authority.
+      senderAddress,
+      senderMembership: msg.sender_membership,
+      senderIdChain: msg.id_chain,
+      presentationRoster,
+      senderTeamID: msg.signed_from_team_id,
+      projectedSenderDID: msg.projected_from_did,
+      signedName: msg.signed_from,
+      senderName: fromAlias,
+      pinStore: options.pinStore,
+      fromDID: msg.from_did,
+      verificationAddress: msg.signed_from || fromAddress || fromAlias || "",
+      // One check takes it: a second attempt reads again.
+      earlyKeyRead
+    }
+  ) : void 0;
+  let asked = ask();
+  asked.catch(() => {
+  });
+  const judge = async () => {
+    let attempt = 0;
+    while (true) {
+      attempt += 1;
+      const resolvedMetadata = await (asked ?? ask());
+      asked = void 0;
+      try {
+        const trust = await options.pinStore.runExclusive(async () => {
+          emitTrace(options, "lock_acquired", event, lane);
+          const trust2 = await normalizeMessageTrust(
+            options,
+            msg,
+            trustAddress,
+            msg.signed_from || fromAddress || fromAlias || "",
+            toDID,
+            toStableID,
+            resolvedMetadata
+          );
+          if (trust2.stored || options.pinStore.hasUndurableChanges()) {
+            emitTrace(options, "pin_commit_started", event, lane);
+            await commitPinStore(options);
+            emitTrace(options, "pin_commit_completed", event, lane);
+          }
+          return trust2;
+        });
+        if (!trust.moved || attempt >= PIN_STORE_CAS_MAX_ATTEMPTS) return trust;
+      } catch (error) {
+        if (!(error instanceof PinStoreCASConflictError) || attempt >= PIN_STORE_CAS_MAX_ATTEMPTS) {
+          throw error;
         }
-        return trust;
-      });
-    } catch (error) {
-      if (!(error instanceof PinStoreCASConflictError) || attempt >= PIN_STORE_CAS_MAX_ATTEMPTS) {
-        throw error;
       }
     }
-  }
+  };
+  return { asked, judge };
 }
 async function persistDeliveryMark(options, dispatched, key, event, lane) {
   emitTrace(options, "durable_mark_started", event, lane);

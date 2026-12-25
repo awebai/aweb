@@ -10,7 +10,8 @@ import { sha256 } from "@noble/hashes/sha2.js";
 import { getDomain } from "tldts";
 import { computeStableID, extractPublicKey } from "./did.js";
 import { decodeRawStdBase64 } from "./base64.js";
-import { NotAsked, RegistryReads } from "./registry_reads.js";
+import { KeptAnswers } from "./kept_answers.js";
+import { answered, NotAsked, RegistryReads } from "./registry_reads.js";
 import { readBoundedJSON, readSafeErrorExcerpt } from "../api/response.js";
 
 export const DEFAULT_AWID_REGISTRY_URL = "https://api.awid.ai";
@@ -21,6 +22,12 @@ const REGISTRY_KEY_TTL_MS = 15 * 60 * 1000;
 /** One read per sender per interval that a disagreeing cached answer may
  * force (docs/trust-model.md, bounded refetch). */
 const FAILED_DOMAINS_MAX = 256;
+/** About what a resolver takes with nothing in it. */
+const RESOLVER_BYTES = 4 * 1024;
+/** A log that does not verify is not checked again for this long. */
+const BAD_LOG_MS = 30_000;
+/** So many entries of a log are checked in one go, about 50 ms. */
+const LOG_PIECE = 8;
 const DATED_AHEAD_MAX_MS = 5 * 60_000;
 const DATED_AHEAD = "the sender's key history has an entry dated ahead of this clock";
 const REGISTRY_FORCED_READ_INTERVAL_MS = 30 * 1000;
@@ -222,22 +229,24 @@ function isFrozenRegistry(origin: string): boolean {
 
 export class RegistryResolver {
   readonly idStatus: IdStatusClient;
-  private registryCache = new Map<string, CacheEntry<DomainAuthority>>();
-  private addressCache = new Map<string, CacheEntry<{ registryURL: string; response: AddressResponse }>>();
+  private readonly registryCache: Map<string, CacheEntry<DomainAuthority>>;
+  private readonly addressCache: Map<string, CacheEntry<{ registryURL: string; response: AddressResponse }>>;
   /** By registry and ID: one registry's answer is not another's. */
-  private keyCache = new Map<string, CacheEntry<DidKeyResolution>>();
-  private headCache = new Map<string, VerifiedLogHead>();
-  private receivedRegistries = new Map<string, RegistryResolver>();
+  private readonly keyCache: Map<string, CacheEntry<DidKeyResolution>>;
+  private readonly headCache: Map<string, VerifiedLogHead>;
+  private readonly receivedRegistries: Map<string, RegistryResolver>;
   private readonly reads: RegistryReads;
   /** The last read a disagreeing cached answer forced, per sender address or key. */
-  private forcedReads = new Map<string, { at: number; failed: boolean }>();
+  private readonly forcedReads: Map<string, { at: number; failed: boolean }>;
   private readonly fallbackRegistryURL: string;
   private readonly teamRegistryURL: string;
   /** Asked at ownRegistryURL with no look-up. */
   private readonly ownDomain: string;
   private readonly ownRegistryURL: string;
   /** The domains whose failed look-up was reported, until one answers. */
-  private readonly failedDomains = new Set<string>();
+  private readonly failedDomains: Map<string, true>;
+  /** By registry and ID: a log that does not verify, which is not checked again at once. */
+  private readonly badLogs: Map<string, { at: number; error: string }>;
   private readonly defaultRegistryURL: string | null;
 
   constructor(
@@ -260,6 +269,15 @@ export class RegistryResolver {
     this.fallbackRegistryURL = selected(options?.fallbackRegistryURL) || this.teamRegistryURL;
     const own = new Set([this.teamRegistryURL, this.fallbackRegistryURL].filter(Boolean).map((url) => new URL(url).origin));
     this.reads = reads ?? new RegistryReads(fetchImpl, resolveTxtImpl, now, own);
+    const { kept } = this.reads;
+    this.registryCache = kept.map();
+    this.addressCache = kept.map();
+    this.keyCache = kept.map();
+    this.headCache = kept.map();
+    this.receivedRegistries = kept.map(() => RESOLVER_BYTES);
+    this.forcedReads = kept.map();
+    this.failedDomains = new KeptAnswers(FAILED_DOMAINS_MAX).map();
+    this.badLogs = kept.map();
     // Who answers for a sender is asked only of one who came out verified, and
     // from a time of its own: strangers who do not use up none of it.
     const accountability = new RegistryReads(fetchImpl, resolveTxtImpl, now, own);
@@ -320,7 +338,7 @@ export class RegistryResolver {
     // has, its home says; without one, this registry. The state accepted there
     // seeds the anchor (seeding only advances).
     const registryURL = home?.registryURL ?? resolvedAddress.registryURL;
-    if (home) this.reads.asHome(registryURL);
+    if (home) this.reads.asHome(registryURL, stableID);
     const checkpoint = home?.head ?? checkpointFor?.(registryURL);
     if (checkpoint) this.seedVerifiedHead(registryURL, stableID, checkpoint);
     return { ...await this.verifyStableIdentityAtRegistry(registryURL, stableID, expectedCurrentDidKey), registryURL };
@@ -330,7 +348,7 @@ export class RegistryResolver {
   async verifyAtHome(
     stableID: string, expectedCurrentDidKey: string, { registryURL, head }: IdentityHome, claimedAddress: "unread" | "anothers",
   ): Promise<StableIdentityVerification> {
-    this.reads.asHome(registryURL);
+    this.reads.asHome(registryURL, stableID);
     this.seedVerifiedHead(registryURL, stableID, head);
     return { ...await this.verifyStableIdentityAtRegistry(registryURL, stableID, expectedCurrentDidKey), registryURL, claimedAddress };
   }
@@ -380,7 +398,7 @@ export class RegistryResolver {
         this.receivedRegistries.set(registryURL, scoped);
       }
       if (home) {
-        this.reads.asHome(registryURL);
+        this.reads.asHome(registryURL, stableID);
         scoped.seedVerifiedHead(registryURL, stableID, home.head);
       }
       // A read that began at this mail's event is this check's own fresh read.
@@ -409,7 +427,7 @@ export class RegistryResolver {
     const startedAt = this.now();
     const answer = (async (): Promise<EarlyKeyAnswer> => {
       const registryURL = await this.teamRegistry(teamID);
-      const response = await this.readDidKey(registryURL, stableID, true);
+      const response = await this.readDidKey(registryURL, stableID, true, true);
       return { registryURL, response, readAt: this.now() };
     })();
     // A read that no check takes must not end the process when it fails.
@@ -583,13 +601,13 @@ export class RegistryResolver {
     stableID: string,
     currentDidKey: string,
   ): Promise<StableIdentityVerification> {
-    let entries: DidKeyEvidence[];
+    let log: CheckedLog;
     try {
-      entries = await this.fetchDidLog(registryURL, stableID);
+      log = await this.readDidLog(registryURL, stableID);
     } catch (error) {
       return { outcome: "OK_DEGRADED", currentDidKey, error: String(error), countsForNone: error instanceof NotAsked };
     }
-    const { head, error } = verifyDidLogEntries(stableID, entries, this.now());
+    const { entries, head, error } = log;
     if (error) {
       return { outcome: "HARD_ERROR", currentDidKey, error };
     }
@@ -630,25 +648,32 @@ export class RegistryResolver {
    * could not be read, does not verify, or moved on meanwhile.
    */
   async historyKeys(registryURL: string, stableID: string, current: string, verified?: VerifiedLogHead): Promise<string[] | undefined> {
-    let entries: DidKeyEvidence[];
+    let log: CheckedLog;
     try {
-      entries = await this.fetchDidLog(registryURL, stableID);
+      log = await this.readDidLog(registryURL, stableID);
     } catch {
       return undefined;
     }
-    const { head, error } = verifyDidLogEntries(stableID, entries, this.now());
+    const { entries, head, error } = log;
     if (error || !head || entries.some((entry) => datedAhead(entry, this.now()))) return undefined;
     if (head.currentDidKey !== current || (verified && !didLogContainsEntry(entries, verified.seq, verified.entryHash))) return undefined;
     return entries.map((entry) => entry.new_did_key);
   }
 
-  private async fetchDidLog(registryURL: string, stableID: string): Promise<DidKeyEvidence[]> {
-    return this.getJSON<DidKeyEvidence[]>(
+  /** An ID's whole log, read and checked in the time of one question. */
+  private async readDidLog(registryURL: string, stableID: string): Promise<CheckedLog> {
+    const key = registryKey(registryURL, stableID);
+    const bad = this.badLogs.get(key);
+    if (bad && this.now() - bad.at < BAD_LOG_MS) return { entries: [], error: bad.error };
+    const log = await this.getJSON(
       registryURL,
       `/v1/did/${pathSafeSegment(stableID)}/log`,
       true,
       (answer): answer is DidKeyEvidence[] => Array.isArray(answer) && answer.length > 0 && answer.every((entry) => named(entry, "new_did_key", "entry_hash")),
+      async (entries, signal) => ({ entries, ...await checkDidLogInPieces(stableID, entries, this.now(), signal) }),
     );
+    if (log.error) this.badLogs.set(key, { at: this.now(), error: log.error });
+    return log;
   }
 
   async resolveAddressIdentity(address: string): Promise<{ did: string; stableID: string }> {
@@ -723,9 +748,8 @@ export class RegistryResolver {
       this.failedDomains.delete(domain);
     } catch (error) {
       if (!this.failedDomains.has(domain)) {
-        // The oldest is forgotten, and at worst named once more.
-        if (this.failedDomains.size >= FAILED_DOMAINS_MAX) this.failedDomains.delete(this.failedDomains.values().next().value!);
-        this.failedDomains.add(domain);
+        // One that is forgotten is at worst named once more.
+        this.failedDomains.set(domain, true);
         console.error(`aweb: the registry of ${quoted(domain)} could not be looked up, so its senders cannot be checked now: ${quoted(error instanceof Error ? error.message : String(error))}`);
       }
       throw error;
@@ -785,34 +809,34 @@ export class RegistryResolver {
     return response;
   }
 
-  private readDidKey(registryURL: string, stableID: string, fresh: boolean): Promise<DidKeyResolution> {
-    return this.getJSON(registryURL, `/v1/did/${pathSafeSegment(stableID)}/key`, fresh, (answer): answer is DidKeyResolution => named(answer, "did_aw", "current_did_key"));
+  /** Alone: a read that another check may not join, since how old it may be is its taker's rule. */
+  private readDidKey(registryURL: string, stableID: string, fresh: boolean, alone = false): Promise<DidKeyResolution> {
+    return this.getJSON(registryURL, `/v1/did/${pathSafeSegment(stableID)}/key`, fresh,
+      (answer): answer is DidKeyResolution => named(answer, "did_aw", "current_did_key"), async (answer) => answer, alone);
   }
 
   /** An answer that names nobody, or cannot be parsed, is none: the registry then could not be read. */
-  private async getJSON<T>(baseURL: string, path: string, bypassCache: boolean, says: (answer: unknown) => answer is T): Promise<T> {
-    const response = await this.reads.fetch(`${baseURL.replace(/\/+$/, "")}${path}`, {
-      method: "GET",
-      redirect: "error",
-      headers: {
-        Accept: "application/json",
-        ...(bypassCache ? { "Cache-Control": "no-cache" } : {}),
-      },
-    });
-    if (!response.ok) {
-      // The status lets trust tell a registry's definitive "no such
-      // identity" (404) from a registry that could not answer.
-      throw Object.assign(
-        new Error(await readSafeErrorExcerpt(response).catch(() => `${response.status}`)),
-        { statusCode: response.status },
-      );
-    }
-    let answer: unknown;
-    try { answer = await readBoundedJSON(response); } catch { answer = undefined; }
-    if (says(answer)) return answer;
-    const { origin } = new URL(baseURL);
-    this.reads.failed(origin);
-    throw new Error(`${origin} gave an answer that names nobody`);
+  private getJSON<T>(baseURL: string, path: string, bypassCache: boolean, says: (answer: unknown) => answer is T): Promise<T>;
+  /** What check makes of the answer, in the time of the question. */
+  private getJSON<T, C>(baseURL: string, path: string, bypassCache: boolean, says: (answer: unknown) => answer is T, check: (answer: T, signal: AbortSignal) => Promise<C>, alone?: boolean): Promise<C>;
+  private getJSON<T, C>(
+    baseURL: string, path: string, bypassCache: boolean, says: (answer: unknown) => answer is T, check?: (answer: T, signal: AbortSignal) => Promise<C>, alone = false,
+  ): Promise<T | C> {
+    const headers = { Accept: "application/json", ...(bypassCache ? { "Cache-Control": "no-cache" } : {}) };
+    return this.reads.read<T | C>(`${baseURL.replace(/\/+$/, "")}${path}`, headers, async (response, signal) => {
+      if (!response.ok) {
+        // The status lets trust tell a registry's definitive "no such
+        // identity" (404) from a registry that could not answer.
+        throw Object.assign(
+          new Error(await readSafeErrorExcerpt(response).catch(() => `${response.status}`)),
+          { statusCode: response.status },
+        );
+      }
+      let answer: unknown;
+      try { answer = await readBoundedJSON(response); } catch { answer = undefined; }
+      if (!says(answer)) throw new Error(`${new URL(baseURL).origin} gave an answer that names nobody`);
+      return check ? check(answer, signal) : answer;
+    }, alone);
   }
 }
 
@@ -1068,13 +1092,33 @@ export function verifyDidKeyResolution(
   };
 }
 
+interface LogCheck { head?: VerifiedLogHead; error?: string }
+type CheckedLog = LogCheck & { entries: DidKeyEvidence[] };
+
 // Mirror of Go VerifyDidLogEntries: verify a full DID log from genesis, walking
 // each entry with the previously verified head as its cached anchor.
-export function verifyDidLogEntries(
-  didAW: string,
-  entries: DidKeyEvidence[],
-  nowMs: number,
-): { head?: VerifiedLogHead; error?: string } {
+export function verifyDidLogEntries(didAW: string, entries: DidKeyEvidence[], nowMs: number): LogCheck {
+  const check = checkDidLog(didAW, entries, nowMs);
+  let step = check.next();
+  while (!step.done) step = check.next();
+  return step.value;
+}
+
+/** As verifyDidLogEntries, letting other work go on in between, until the signal ends it. */
+async function checkDidLogInPieces(didAW: string, entries: DidKeyEvidence[], nowMs: number, signal: AbortSignal): Promise<LogCheck> {
+  const check = checkDidLog(didAW, entries, nowMs);
+  for (let checked = 1; ; checked += 1) {
+    const step = check.next();
+    if (step.done) return step.value;
+    if (checked % LOG_PIECE === 0) {
+      await new Promise((resolve) => setImmediate(resolve));
+      signal.throwIfAborted();
+    }
+  }
+}
+
+/** One step for each entry. */
+function* checkDidLog(didAW: string, entries: DidKeyEvidence[], nowMs: number): Generator<void, LogCheck, void> {
   didAW = didAW.trim();
   if (!didAW.startsWith("did:aw:")) {
     return { error: `invalid did:aw ${didAW}` };
@@ -1103,6 +1147,7 @@ export function verifyDidLogEntries(
       return { error: `audit log sequence gap at seq ${entry.seq}` };
     }
     cached = result.nextHead;
+    yield;
   }
   return { head: cached };
 }
@@ -1140,12 +1185,6 @@ function quoted(text: string): string {
  */
 function datedAhead(entry: DidKeyEvidence, nowMs: number): boolean {
   return Date.parse(entry.timestamp) > nowMs + DATED_AHEAD_MAX_MS;
-}
-
-/** Whether a failed read was an answer: a registry that is silent gives none, a server error or "later". */
-function answered(error: unknown): boolean {
-  const status = (error as { statusCode?: unknown } | null)?.statusCode;
-  return typeof status === "number" && status < 500 && status !== 429;
 }
 
 function canonicalizeDomain(domain: string): string {
