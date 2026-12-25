@@ -203,11 +203,13 @@ For a send to a global address (`domain/name`):
    Continuations preserve known references; access still compares participant DIDs.
    The identity that the registry gives the address to receives a first message
    to it, wherever that identity lives. A member of a team of that domain who has
-   only the name receives it when nobody holds the address, from its own team;
+   only the name receives it when nobody holds the address, from its own team and
+   while it is a current member;
    when the registry does not answer, the send is refused with `503` and reason
    `recipient_registry_unavailable`, and nothing is sent.
-   That nobody holds an address is kept for five minutes, so an identity that is
-   given the address in that time may be missed until it ends. A service without
+   That nobody holds an address is kept for up to ten minutes (after five it is
+   asked again behind a send), so an identity that is given the address in that
+   time may be missed until then. A service without
    DNS or internet cannot ask who holds an address: it refuses a teammate's
    address, and takes the teammate's bare name.
    Native admission's actor/team authority uses a separate current-membership

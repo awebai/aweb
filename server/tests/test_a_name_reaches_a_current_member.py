@@ -163,6 +163,51 @@ async def test_a_removed_member_is_not_reached_by_name(team, kind, channel):
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("channel", ["mail", "chat"])
+@pytest.mark.parametrize("kind", ["local", "addressless"])
+async def test_a_removed_member_is_not_reached_by_domain_and_name(team, kind, channel):
+    """Nobody holds acme.com/dev-1, so it can only mean the team's member."""
+    dev = await admit_messaging_actor(
+        team.env, alias="dev-1", team_id=TEAM, **KINDS[kind]
+    )
+    to = _by_address(channel, "acme.com/dev-1")
+    first = await _write(team, channel, **to)
+    assert first.status_code == 200, first.text
+    stored = await _stored(team)
+    await _remove(team, dev)
+
+    _left(await _write(team, channel, **to), "dev-1")
+    if channel == "mail":
+        outside = await _write_from_no_team(team, **to)
+        assert outside.status_code == 404, outside.text
+        assert TEAM not in outside.text
+    assert await _stored(team) == stored
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("channel", ["mail", "chat"])
+async def test_the_holder_of_the_address_is_reached_and_not_the_removed_member(
+    team, channel
+):
+    dev = await admit_messaging_actor(team.env, alias="dev-1", team_id=TEAM, local=True)
+    await _remove(team, dev)
+    await register_messaging_team(team.env, team_id="other:acme.com")
+    holder = await admit_messaging_actor(
+        team.env, alias="dev-1", team_id="other:acme.com", address="acme.com/dev-1"
+    )
+    sent = await _write(team, channel, **_by_address(channel, "acme.com/dev-1"))
+    assert sent.status_code == 200, sent.text
+    if channel == "mail":
+        to = await team.env.db.fetch_value("SELECT to_did FROM {{tables.messages}}")
+        assert to == holder.stable_id
+    else:
+        rows = await team.env.db.fetch_all(
+            "SELECT did FROM {{tables.chat_participants}}"
+        )
+        assert {row["did"] for row in rows} == {holder.stable_id, team.alice.stable_id}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("channel", ["mail", "chat"])
 async def test_an_address_reaches_its_identity_after_the_team_removed_it(team, channel):
     """The address is the identity's, not the team's."""
     dev = await admit_messaging_actor(

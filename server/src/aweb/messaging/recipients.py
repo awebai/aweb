@@ -9,6 +9,7 @@ from aweb.application_state import RegistryClientUnavailable
 from aweb.messaging.refusals import (
     DeliveryRefusal,
     RecipientAddressNotFound,
+    RecipientLeftTeam,
     RecipientRegistryUnavailable,
     registry_dependency_refusal,
 )
@@ -20,6 +21,7 @@ from aweb.federation.lookup_policy import RECIPIENT_ROUTE_MISSING
 from aweb.awid_error_handling import (
     AWID_DEPENDENCY_ERRORS,
 )
+from aweb.member_team_key import members_in_standing
 from aweb.messaging.address_auth import (
     identity_recipient,
     local_recipient_for_address_binding,
@@ -244,6 +246,12 @@ async def _resolve_address_identity(
         )
     ):
         raise RecipientAddressNotFound(address=address)
+    team_id = str(local.get("team_id") or "").strip()
+    if not await members_in_standing(registry, team_id, [local]):
+        # Who the team has removed is said to its own members only.
+        if not local_recipient_visible_to_auth(local, auth):
+            raise RecipientAddressNotFound(address=address)
+        raise RecipientLeftTeam(names=[name], team_id=team_id)
     recipient = identity_recipient(local, address)
     if not (recipient.get("did_aw") or recipient.get("did_key")):
         raise DeliveryRefusal(
