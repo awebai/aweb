@@ -80,7 +80,7 @@ func TestEachCommandFromTheSignInNamesTheNext(t *testing.T) {
 	}
 	login := []string{"auth", "login", "bea@example.test", "--service", peer.URL, "--registry", h.person.Person.RegistryURL}
 	forAcme, forBobco := "mkdir -p ~/acme && cd ~/acme && aweb org create acme", "mkdir -p ~/bobco && cd ~/bobco && aweb org create bobco"
-	if said, want := run("68195342\n", login...), "Signed in as bea@example.test.\n\nNext, to use one of your organizations on this computer, run its line:\n\n  "+forAcme+"\n  "+forBobco+"\n"; said != want {
+	if said, want := run("68195342\n", login...), "Signed in as bea@example.test.\n\nTo use "+acme.domain+" on this computer:\n\n  "+forAcme+"\n\nTo use "+bobco.domain+" on this computer:\n\n  "+forBobco+"\n"; said != want {
 		t.Fatalf("the sign-in said %q, want %q", said, want)
 	}
 	status := func() string {
@@ -91,7 +91,7 @@ func TestEachCommandFromTheSignInNamesTheNext(t *testing.T) {
 		}
 		return out.String()
 	}
-	if said := status(); !strings.HasSuffix(said, "\nTo use acme on this computer, run:\n\n  "+forAcme+"\n") || !strings.Contains(said, "If bobco has no directory on this computer yet, run: "+forBobco+"\n") {
+	if said := status(); !strings.HasSuffix(said, "\nTo use "+acme.domain+" on this computer:\n\n  "+forAcme+"\n") || !strings.Contains(said, "If "+bobco.domain+" has no directory on this computer yet, run: "+forBobco+"\n") {
 		t.Fatalf("aweb status before the directory:\n%s", said)
 	}
 
@@ -118,7 +118,7 @@ func TestEachCommandFromTheSignInNamesTheNext(t *testing.T) {
 	// From outside it, status knows the directory: it is acme's no more, and
 	// bobco's line stays.
 	t.Chdir(home)
-	if said := status(); strings.Contains(said, forAcme) || !strings.HasSuffix(said, "\nTo use bobco on this computer, run:\n\n  "+forBobco+"\n") {
+	if said := status(); strings.Contains(said, forAcme) || !strings.HasSuffix(said, "\nTo use "+bobco.domain+" on this computer:\n\n  "+forBobco+"\n") {
 		t.Fatalf("aweb status after acme's directory:\n%s", said)
 	}
 	if err := os.Mkdir(filepath.Join(home, "bobco"), 0o755); err != nil {

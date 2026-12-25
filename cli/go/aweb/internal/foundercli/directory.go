@@ -4,45 +4,35 @@ import (
 	"context"
 	"os"
 	"path/filepath"
-	"strings"
 
 	"github.com/awebai/aw/aweb/internal/founderauth"
 )
 
-// DirectoryCommand gives the organization name, which the person has
-// already, its directory on this computer. A name is lowercase letters,
-// digits and hyphens, so nothing in it is the shell's.
-func DirectoryCommand(name string) string {
-	return "mkdir -p ~/" + name + " && cd ~/" + name + " && aweb org create " + name
+// DirectoryCommand gives o, an organization that the person is in already,
+// its directory on this computer. A name is lowercase letters, digits and
+// hyphens, so nothing in it is the shell's.
+func DirectoryCommand(o founderauth.Organisation) string {
+	return "mkdir -p ~/" + o.Name + " && cd ~/" + o.Name + " && aweb org create " + o.Name
 }
 
 // DirectoryStep says what DirectoryCommand is for.
-func DirectoryStep(name string) string { return "To use " + name + " on this computer, run" }
-
-// nextDirectoryStep says what the commands of nextDirectories are for.
-func nextDirectoryStep(commands string) string {
-	if strings.Contains(commands, "\n") {
-		return "Next, to use one of your organizations on this computer, run its line"
-	}
-	return "Next, to use your organization on this computer, run"
+func DirectoryStep(o founderauth.Organisation) string {
+	return "To use " + o.Domain + " on this computer"
 }
 
-// nextDirectories is DirectoryCommand for each organization of p's person
-// that has no directory here, one a line. A list that cannot be read takes
-// nothing from the sign-in, which is done: aweb status says it.
-func nextDirectories(ctx context.Context, p *founderauth.Profile) string {
+// undirected is the organizations of p's person that have no directory
+// here. A list that cannot be read takes nothing from the sign-in, which is
+// done: aweb status says it.
+func undirected(ctx context.Context, p *founderauth.Profile) []founderauth.Organisation {
 	organizations, err := p.Organisations(ctx)
 	if err != nil {
-		return ""
+		return nil
 	}
-	names, err := p.Undirected(organizations)
+	without, err := p.Undirected(organizations)
 	if err != nil {
-		return ""
+		return nil
 	}
-	for i, name := range names {
-		names[i] = DirectoryCommand(name)
-	}
-	return strings.Join(names, "\n")
+	return without
 }
 
 // underHome is path as a person writes it: from ~ when it is in their home.

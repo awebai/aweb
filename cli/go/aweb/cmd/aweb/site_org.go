@@ -14,8 +14,8 @@ import (
 // selection is in at their service: made by them or joined, on the site or
 // from any machine (founderauth.Organisations). It is the service's word
 // for which there are; a command that acts in one reads it at its registry.
-// Beside them, undirected is the names of those that have no directory on this computer.
-func servedOrganizations(ctx context.Context, selection personlocal.Selection) (served []founderauth.Organisation, undirected []string, err error) {
+// Beside them, undirected is those that have no directory on this computer.
+func servedOrganizations(ctx context.Context, selection personlocal.Selection) (served []founderauth.Organisation, undirected []founderauth.Organisation, err error) {
 	p, err := openSignIn(selection)
 	if err != nil {
 		return nil, nil, err

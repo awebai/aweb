@@ -68,20 +68,20 @@ func (p *Profile) directory(domain string) string {
 	return kept[domain]
 }
 
-// Undirected is the names of those of organisations, the person's at this
+// Undirected is those of organisations, the person's at this
 // sign-in's service, that this computer has no directory for, as far as it
 // knows: this sign-in gave them none that is still there, and the person
 // keeps no membership of them here. `aweb org create NAME` gives one.
-func (p *Profile) Undirected(organisations []Organisation) ([]string, error) {
+func (p *Profile) Undirected(organisations []Organisation) ([]Organisation, error) {
 	kept, err := personlocal.Organizations(p.Selection())
 	if err != nil {
 		return nil, err
 	}
-	var names []string
+	var undirected []Organisation
 	for _, o := range organisations {
 		if o.Name != "" && !slices.Contains(kept, o.Domain) && p.directory(o.Domain) == "" {
-			names = append(names, o.Name)
+			undirected = append(undirected, o)
 		}
 	}
-	return names, nil
+	return undirected, nil
 }

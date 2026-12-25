@@ -40,10 +40,10 @@ type statusAnywhere struct {
 	step  string
 	login string // the aweb auth login command of a signed-out person
 	kept  string // where a damaged sign-in is kept
-	// undirected is the names of the organizations the person has at their
+	// undirected is the organizations the person has at their
 	// service that have no directory on this computer
 	// (founderauth.Undirected).
-	undirected []string
+	undirected []founderauth.Organisation
 }
 
 // statusPerson is the person in use on this computer. signed_out is a
@@ -184,8 +184,8 @@ func readStatusAnywhere(cmd *cobra.Command) (statusAnywhere, error) {
 	default:
 		s.lines = append(s.lines, "Organizations: "+strings.Join(s.Organizations, ", ")+".")
 	}
-	for _, name := range s.undirected {
-		s.lines = append(s.lines, "If "+name+" has no directory on this computer yet, run: "+foundercli.DirectoryCommand(name))
+	for _, o := range s.undirected {
+		s.lines = append(s.lines, "If "+o.Domain+" has no directory on this computer yet, run: "+foundercli.DirectoryCommand(o))
 	}
 
 	if s.Machine, err = thisMachine(); err != nil {

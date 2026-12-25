@@ -107,8 +107,9 @@ func codeReader(cmd *cobra.Command, address string) func(context.Context) (strin
 	}
 }
 
-// writeAuth reports a sign-in. A failure is said once, by the caller's error.
-func writeAuth(cmd *cobra.Command, address string, result founderauth.IdentityResult, err error) error {
+// writeAuth reports a sign-in, and how to give each organization of without
+// its directory here. A failure is said once, by the caller's error.
+func writeAuth(cmd *cobra.Command, address string, result founderauth.IdentityResult, err error, without ...founderauth.Organisation) error {
 	code, message := "identity_registered", "Registered human identity and current account binding verified."
 	if address == "" {
 		message = "Selected own-domain founder and current registration verified."
@@ -165,8 +166,8 @@ func writeAuth(cmd *cobra.Command, address string, result founderauth.IdentityRe
 		if result.Selection != nil {
 			fmt.Fprintln(cmd.OutOrStdout(), result.Selection.Message)
 		}
-		if result.Next != "" {
-			fmt.Fprintf(cmd.OutOrStdout(), "\n%s:\n\n  %s\n", nextDirectoryStep(result.Next), strings.ReplaceAll(result.Next, "\n", "\n  "))
+		for _, o := range without {
+			fmt.Fprintf(cmd.OutOrStdout(), "\n%s:\n\n  %s\n", DirectoryStep(o), DirectoryCommand(o))
 		}
 	}
 	return err
@@ -205,10 +206,16 @@ func runEmailLogin(cmd *cobra.Command, address string, resolver awid.TXTResolver
 		return writeAuth(cmd, options.Address, result, err)
 	}
 	result, err = p.Finish(ctx)
+	var without []founderauth.Organisation
 	if err == nil && result.Selection == nil && result.Status != founderauth.StatusAccount {
-		result.Next = nextDirectories(ctx, p)
+		without = undirected(ctx, p)
+		commands := make([]string, len(without))
+		for i, o := range without {
+			commands[i] = DirectoryCommand(o)
+		}
+		result.Next = strings.Join(commands, "\n")
 	}
-	if err := writeAuth(cmd, options.Address, result, err); err != nil {
+	if err := writeAuth(cmd, options.Address, result, err, without...); err != nil {
 		return err
 	}
 	if asJSON, _ := cmd.Root().PersistentFlags().GetBool("json"); !asJSON && result.Selection == nil && result.Status == founderauth.StatusAccount {

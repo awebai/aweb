@@ -59,7 +59,7 @@ func TestStatusNamesAnOrganizationMadeOnTheSite(t *testing.T) {
 	made := "acme." + w.person.Domain
 
 	said := status()
-	if !strings.Contains(said, "Organizations: "+made+".\nIf acme has no directory on this computer yet, run: mkdir -p ~/acme && cd ~/acme && aweb org create acme\n") || strings.Contains(said, "aweb org create NAME") {
+	if !strings.Contains(said, "Organizations: "+made+".\nIf "+made+" has no directory on this computer yet, run: mkdir -p ~/acme && cd ~/acme && aweb org create acme\n") || strings.Contains(said, "aweb org create NAME") {
 		t.Fatalf("aweb status of a person with an organization made on the site:\n%s", said)
 	}
 	var answer struct {
