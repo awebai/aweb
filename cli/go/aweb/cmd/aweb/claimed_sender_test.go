@@ -157,6 +157,8 @@ func TestAMessageIsVerifiedOnlyWithEverySenderFieldItClaims(t *testing.T) {
 		"another's address, from another team, that the service repeats": {sender: "ola", address: address["carol"], want: awid.IdentityMismatch,
 			row: map[string]any{"from_address": address["carol"]}},
 		"their own address and another's ID, from another team": {sender: "ola", stableID: stable["carol"], address: address["ola"], want: awid.IdentityMismatch},
+		// Not taken for a message of the reader's own, which would not be shown.
+		"the reader's own ID":                  {sender: "lena", stableID: bob.StableID, want: awid.IdentityMismatch},
 		"another's ID":                         {sender: "lena", stableID: stable["carol"], want: awid.IdentityMismatch},
 		"their own address and another's ID":   {sender: "lena", stableID: stable["carol"], address: address["lena"], want: awid.IdentityMismatch},
 		"another's ID and address":             {sender: "lena", stableID: stable["carol"], address: address["carol"], want: awid.IdentityMismatch},
