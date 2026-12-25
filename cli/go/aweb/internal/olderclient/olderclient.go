@@ -20,7 +20,7 @@ import (
 
 // whereToKeep is where a new file of a machine's or a seat's home is safe from
 // the clients of releases 0.1.5 to 0.1.8.
-const whereToKeep = "beside the home, or directly in the machine's grants/. " +
+const whereToKeep = "beside the home, for the machine's home through standinghome.WriteBeside. " +
 	"Not at the top level: older clients refuse to open the home. " +
 	"Not in team-certs/ under any name, and no new .json name in requests/, admissions/, admissions/hosted/ or id-issuance/: " +
 	"the home still opens, but the older commands that list that folder refuse. "

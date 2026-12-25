@@ -3,10 +3,10 @@
 import json
 from uuid import UUID
 
+from request_signing import identity_auth
 import pytest
 
 from test_dashboard_privacy import privacy_app  # noqa: F401
-from test_messages_http import _signed_identity_headers
 from test_mcp_mail_conversation_parity import mail_server  # noqa: F401
 
 __all__ = ["privacy_app", "mail_server"]
@@ -18,10 +18,8 @@ async def request(env, path, payload):
     return await env.client.post(
         path,
         content=body,
-        headers={
-            "Content-Type": "application/json",
-            **_signed_identity_headers(sender.sk, sender.did, "", body),
-        },
+        auth=identity_auth(sender.sk, sender.did, ""),
+        headers={"Content-Type": "application/json"},
     )
 
 

@@ -1,7 +1,9 @@
 package main
 
 import (
+	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"io"
 	"net/http"
@@ -113,15 +115,10 @@ func TestMailInboxVerifiesSameTeamSendersFromTheMembershipProjection(t *testing.
 	}
 	newBobKey := newKey(t)
 	newBobCert := w.admit(t, ctx, "bob", newBobKey)
-	if _, err := awid.ReplaceLocalIdentityKey(ctx, awid.LocalIdentityKeyReplacementInput{
-		ServiceURL: w.stack.ServerURL, Alias: "bob", TeamKey: w.teamKey,
-		Request: awid.LocalIdentityKeyReplacementRequest{
-			TeamID: w.teamID, OldDIDKey: didOf(bobKey), NewDIDKey: didOf(newBobKey),
-			OldCertificateID: bobCert.CertificateID, NewCertificateID: newBobCert.CertificateID,
-		},
-	}); err != nil {
-		t.Fatalf("replace bob's key: %v", err)
-	}
+	replaceMemberKey(t, ctx, w, "bob", map[string]string{
+		"team_id": w.teamID, "old_did_key": didOf(bobKey), "new_did_key": didOf(newBobKey),
+		"old_certificate_id": bobCert.CertificateID, "new_certificate_id": newBobCert.CertificateID,
+	})
 	connectMember(t, ctx, w.stack.ServerURL, newBobKey, newBobCert)
 	sendMail(t, ctx, w.stack.ServerURL, newBobKey, newBobCert, 1)
 	statuses = readInbox(51, "after bob's key replacement")
@@ -134,6 +131,45 @@ func TestMailInboxVerifiesSameTeamSendersFromTheMembershipProjection(t *testing.
 	}
 	if counts[awid.IdentityMismatch] != 48 || counts[awid.Verified] != 1 {
 		t.Fatalf("bob's statuses after replace-key: %v; want 48 identity_mismatch (old key) and 1 verified (new key)", counts)
+	}
+}
+
+// replaceMemberKey has the team's controller replace alias's key at the
+// service, as the released aw's `team admin replace-key` does (docs/aweb-sot.md,
+// `POST /v1/agents/{alias}/replace-key`). This client has no command for it.
+func replaceMemberKey(t *testing.T, ctx context.Context, w *teamWorld, alias string, change map[string]string) {
+	t.Helper()
+	body, err := json.Marshal(change)
+	if err != nil {
+		t.Fatal(err)
+	}
+	timestamp := time.Now().UTC().Format(time.RFC3339)
+	signed := map[string]any{"operation": "replace_local_identity_key", "agent_alias": alias, "timestamp": timestamp}
+	for field, value := range change {
+		signed[field] = value
+	}
+	payload, err := awid.CanonicalJSONValue(signed)
+	if err != nil {
+		t.Fatal(err)
+	}
+	controller, signature, err := awid.KeySigner(w.teamKey)([]byte(payload))
+	if err != nil {
+		t.Fatal(err)
+	}
+	request, err := http.NewRequestWithContext(ctx, http.MethodPost, w.stack.ServerURL+"/v1/agents/"+alias+"/replace-key", bytes.NewReader(body))
+	if err != nil {
+		t.Fatal(err)
+	}
+	request.Header.Set("Content-Type", "application/json")
+	request.Header.Set("Authorization", "DIDKey "+controller+" "+base64.RawStdEncoding.EncodeToString(signature))
+	request.Header.Set("X-AWEB-Timestamp", timestamp)
+	response, err := http.DefaultClient.Do(request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer response.Body.Close()
+	if answer, _ := io.ReadAll(response.Body); response.StatusCode != http.StatusOK {
+		t.Fatalf("replace %s's key: HTTP %d: %s", alias, response.StatusCode, answer)
 	}
 }
 

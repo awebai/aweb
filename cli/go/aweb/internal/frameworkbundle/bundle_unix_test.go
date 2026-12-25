@@ -357,7 +357,6 @@ func TestDigestRefusesAControllingDirectoryOwnedByAnotherUser(t *testing.T) {
 }
 
 func TestDigestRefusesAWritableControllingDirectory(t *testing.T) {
-	sharedGroup(t)
 	vector := loadDigestVector(t)
 	cases := []struct {
 		name string
@@ -379,10 +378,23 @@ func TestDigestRefusesAWritableControllingDirectory(t *testing.T) {
 			}
 			chmod(t, parent, tc.mode)
 			t.Cleanup(func() { _ = os.Chmod(parent, 0o755) })
+			notPrivate(t, parent)
 			_, err := Digest(root)
 			wantRefusal(t, err, StepOwnership, parent+" is writable by another user")
 		})
 	}
+	t.Run("group write, the operator's private group", func(t *testing.T) {
+		parent := filepath.Join(canonicalTempDir(t), "release")
+		if err := os.Mkdir(parent, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		root := writeBundle(t, parent, vector.Tree)
+		chmod(t, parent, 0o775)
+		t.Cleanup(func() { _ = os.Chmod(parent, 0o755) })
+		private(t, parent)
+		_, err := Digest(root)
+		wantPrivateGroupAnswer(t, err, StepOwnership, parent)
+	})
 }
 
 func validBinding(digest string) Binding {

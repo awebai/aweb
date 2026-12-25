@@ -10,7 +10,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync,
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import { SEAT_HOME, STEPS, artifactRefs, initialReceipt, withStep } from "../oats-package/capabilities/aweb-messaging/lib/receipt.mjs";
-import { retireSeat } from "../oats-package/capabilities/aweb-messaging/lib/seat-retire.mjs";
+import { LEAVE_ASK_AGAIN_MS, LEAVE_WAIT_MS, retireSeat } from "../oats-package/capabilities/aweb-messaging/lib/seat-retire.mjs";
 import { cli, fixture, hookCapability, pathsNamed, recoveryRootOf, spawn, write } from "./helpers/retire-work-safety-fixture.mjs";
 
 function home(t) {
@@ -67,10 +67,17 @@ function nativeSuccess(argv) {
   return { status: 0, json: {} };
 }
 
-function retire(h, receipt, { env = { OATS_SETTINGS: settings }, answer = nativeSuccess } = {}) {
+/** A clock no test waits on: `sleep` moves `now`, and `slept` lists the waits. */
+function clocked() {
+  let at = 0;
+  const slept = [];
+  return { now: () => at, sleep: (ms) => { slept.push(ms); at += ms; }, slept, pass: (ms) => { at += ms; } };
+}
+
+function retire(h, receipt, { env = { OATS_SETTINGS: settings }, answer = nativeSuccess, clock = clocked() } = {}) {
   const ran = [];
-  const result = retireSeat({ OATS_INSTANCE_HOME: h, OATS_META: JSON.stringify(receipt), ...env }, (argv) => { ran.push(argv); return answer(argv); });
-  return { ...result, ran };
+  const result = retireSeat({ OATS_INSTANCE_HOME: h, OATS_META: JSON.stringify(receipt), ...env }, (argv) => { ran.push(argv); return answer(argv); }, clock);
+  return { ...result, ran, slept: clock.slept };
 }
 const deregister = (h) => ["/pair/aweb", "wake", "deregister", "--home", h];
 const remove = ["/pair/aweb", "id", "team", "remove-member", "--team", "admin", "--namespace", "acme.example", "--cert-id", CERTIFICATE, "--founder-home", "/founder", "--json"];
@@ -157,6 +164,46 @@ test("an agent of a hosted team leaves it with its own key, through the team's s
   assert.match(pending.warning, /revocation is pending/);
 });
 
+test("a hosted team's service answers a leave pending and completes it a little later: the retire asks the same leave again while its wait lasts, and no longer", (t) => {
+  const h = home(t), hosted = { admission: "hosted", api_base: "https://app.example/api" };
+  const leave = ["/pair/aweb", "--identity-home", join(h, SEAT_HOME), "id", "team", "leave", "--team", "admin", "--namespace", "acme.example", "--cert-id", CERTIFICATE, "--service", "https://app.example/api", "--json"];
+  const said = (status) => ({ status: 0, json: { status, team_id: TEAM, certificate_id: CERTIFICATE } });
+  /** A service that answers the leave `answers[n]` the n-th time it is asked, and the last from then on. */
+  const service = (...answers) => { let asked = 0; return (argv) => argv.includes("leave") ? answers[Math.min(asked++, answers.length - 1)] : nativeSuccess(argv); };
+  const leaves = (r) => r.ran.filter((argv) => argv.includes("leave"));
+
+  // Pending, pending, left: asked three times, the same request, five seconds apart, and retired.
+  const settled = retire(h, startedSeat(h, "wake", hosted), { env: { OATS_SETTINGS: "{}" }, answer: service(said("pending"), said("pending"), said("left")) });
+  assert.deepEqual(settled.meta, { retired: true });
+  assert.deepEqual(leaves(settled), [leave, leave, leave]);
+  assert.deepEqual(settled.slept, [LEAVE_ASK_AGAIN_MS, LEAVE_ASK_AGAIN_MS]);
+
+  // Left at once: asked once, and no wait.
+  const atOnce = retire(h, startedSeat(h, "wake", hosted), { env: { OATS_SETTINGS: "{}" }, answer: service(said("left")) });
+  assert.deepEqual([atOnce.meta, leaves(atOnce).length, atOnce.slept], [{ retired: true }, 1, []]);
+
+  // Pending for as long as it is asked: the wait ends, and the home is kept as before.
+  const never = retire(h, startedSeat(h, "wake", hosted), { env: { OATS_SETTINGS: "{}" }, answer: service(said("pending")) });
+  assert.equal(never.meta.reason, "seat_member");
+  assert.match(never.warning, /revocation is pending/);
+  assert.deepEqual(never.slept, Array(LEAVE_WAIT_MS / LEAVE_ASK_AGAIN_MS).fill(LEAVE_ASK_AGAIN_MS));
+  assert.equal(leaves(never).length, 1 + LEAVE_WAIT_MS / LEAVE_ASK_AGAIN_MS);
+
+  // An ask that itself takes the rest of the wait is the last.
+  const slow = clocked();
+  let asked = 0;
+  const outlasted = retire(h, startedSeat(h, "wake", hosted), { env: { OATS_SETTINGS: "{}" }, clock: slow,
+    answer: (argv) => { if (!argv.includes("leave")) return nativeSuccess(argv); if (asked++ === 1) slow.pass(LEAVE_WAIT_MS); return said("pending"); } });
+  assert.deepEqual([outlasted.meta.reason, leaves(outlasted).length, outlasted.slept], ["seat_member", 2, [LEAVE_ASK_AGAIN_MS]]);
+
+  // A refusal, or an answer that is neither, ends the wait where it is given.
+  const refusedLater = retire(h, startedSeat(h, "wake", hosted), { env: { OATS_SETTINGS: "{}" },
+    answer: service(said("pending"), { status: 2, json: { error: { code: "roster_reduction_unavailable", message: "no" } } }, said("left")) });
+  assert.deepEqual([refusedLater.meta.reason, leaves(refusedLater).length], ["seat_member", 2]);
+  assert.match(refusedLater.warning, /aweb id team leave: no;/);
+
+});
+
 test("a start that stopped before its admission has nothing to undo outside the home", (t) => {
   const h = home(t);
   const r = retire(h, startedSeat(h, "import"));
@@ -198,6 +245,10 @@ test("what the key holder was asked is asked again, once its time is past; a mem
 
   const late = retire(h, asked, { env, answer: (argv) => argv.includes("add-member") ? answered() : nativeSuccess(argv) });
   assert.deepEqual([late.ran, late.meta], [[again, leave], { retired: true }]);
+  // The holder answers a leave when a person is there: its pending answer is not waited for.
+  const waiting = retire(h, asked, { env, answer: (argv) => argv.includes("add-member") ? answered()
+    : argv.includes("leave") ? { status: 0, json: { status: "pending", team_id: TEAM, certificate_id: CERTIFICATE } } : nativeSuccess(argv) });
+  assert.deepEqual([waiting.ran, waiting.meta.reason, waiting.slept], [[again, leave], "seat_member", []]);
   for (const not of [{ status: "pending", registration: "unknown" }, { attempt_key: "another" }]) {
     const kept = retire(h, asked, { env, answer: () => answered(not) });
     assert.deepEqual([kept.ran, kept.meta.reason], [[again], "seat_admission_unsettled"]);
@@ -302,6 +353,59 @@ test("a founder home is asked again only for a hand-off binding: a hosted or a t
     const r = retire(h, asked);
     assert.deepEqual([r.ran, r.meta], [[], { retired: false, reason: "seat_admission_unsettled" }], JSON.stringify(team));
   }
+});
+
+test("a hosted seat a machine started on its owner's act: its own record says whether it was admitted, and nothing is sent", (t) => {
+  const h = home(t), team = { admission: "hosted", api_base: "https://app.example/api" };
+  const env = { OATS_SETTINGS: JSON.stringify({ owner_act_file: "/machine/handed/act.json" }) };
+  const intent = artifactRefs(h).intent("admit"), invitation = join(h, "invitation");
+  const started = startedSeat(h, "import", team);
+  const request = JSON.stringify({ call: { arguments: { team: "admin", namespace: "acme.example", name: "dev-1", api_base: team.api_base, invitation_file: invitation } } });
+  writeFileSync(intent, request);
+  const pinned = createHash("sha256").update(request).digest("hex");
+  const asked = withStep(started, "admit", { state: "intended", attempt_key: "k", intent: { path: intent, sha256: pinned } });
+  const { binding } = asked;
+  const seat = ["/pair/aweb", "--identity-home", join(h, SEAT_HOME), "id", "team"];
+  const outcome = [...seat, "accept-invitation", "--team", "admin", "--namespace", "acme.example", "--name", "dev-1", "--service", team.api_base, "--invitation-file", invitation, "--expected-binding-file", intent, "--outcome", "--json"];
+  const leave = [...seat, "leave", "--team", "admin", "--namespace", "acme.example", "--cert-id", CERTIFICATE, "--service", team.api_base, "--json"];
+  const says = (fields) => (argv) => argv.includes("--outcome") ? { status: 0, json: {
+    surface: { name: "standing-seat-binding", version: 1 }, mode: "effect", operation: "accept", binding_id: binding.binding_id, attempt_key: "k", intent_sha256: pinned, ...fields,
+  } } : nativeSuccess(argv);
+  const admission = { team_id: binding.team.id, registry_url: "https://registry.example", member_did_key: MEMBER, certificate_id: CERTIFICATE, certificate_sha256: "0".repeat(64) };
+
+  // Admitted: the member its record names leaves through the team's service.
+  writeFileSync(invitation, "the invitation the start wrote");
+  const member = retire(h, asked, { env, answer: says({ status: "admitted", admission }) });
+  assert.deepEqual([member.ran, member.meta], [[outcome, leave], { retired: true }]);
+  // After a move of its client, the client the settings pin reads that record, and leaves.
+  const moved = join(h, "aweb-new"), movedEnv = { owner_act_file: "/machine/handed/act.json", client_path: moved, client_sha256: createHash("sha256").update("new client bytes\n").digest("hex") };
+  writeFileSync(moved, "new client bytes\n");
+  const after = retire(h, asked, { env: { OATS_SETTINGS: JSON.stringify(movedEnv) }, answer: says({ status: "admitted", admission }) });
+  assert.deepEqual([after.ran, after.meta], [[[moved, ...outcome.slice(1)], [moved, ...leave.slice(1)]], { retired: true }]);
+  // A record that cannot say, or an answer that is not this attempt's, keeps the home.
+  for (const not of [{ status: "unknown" }, { status: "not_admitted", attempt_key: "another" }, { status: "not_admitted", intent_sha256: "1".repeat(64) },
+    { status: "admitted" }, { status: "admitted", admission: { ...admission, team_id: "other:acme.example" } }, { status: "admitted", admission: { ...admission, certificate_id: "" } }]) {
+    const kept = retire(h, asked, { env, answer: says(not) });
+    assert.deepEqual([kept.ran, kept.meta.reason], [[outcome], "seat_admission_unsettled"], JSON.stringify(not));
+  }
+  const held = retire(h, asked, { env, answer: () => ({ status: 1, json: { error: { code: "seat_binding_unavailable", message: "the seat home is held" } } }) });
+  assert.equal(held.meta.reason, "seat_admission_unsettled");
+  assert.match(held.warning, /the seat home is held.*home is kept/);
+  // None of those touched the invitation the start wrote for the seat.
+  assert.equal(existsSync(invitation), true);
+  // Not admitted: no member to remove, the home goes, and that invitation with it.
+  const refused = retire(h, asked, { env, answer: says({ status: "not_admitted", code: "name_taken" }) });
+  assert.deepEqual([refused.ran, refused.meta], [[outcome], { retired: true }]);
+  assert.equal(existsSync(invitation), false);
+  // One whose invitation is already gone retires the same.
+  assert.deepEqual(retire(h, asked, { env, answer: says({ status: "not_admitted" }) }).meta, { retired: true });
+  // A hosted seat no act started is asked nothing, as before.
+  const ordinary = retire(h, asked, { env: { OATS_SETTINGS: "{}" } });
+  assert.deepEqual([ordinary.ran, ordinary.meta], [[], { retired: false, reason: "seat_admission_unsettled" }]);
+  // An intent that is not the bytes the receipt pins runs nothing.
+  writeFileSync(intent, "{}");
+  const changed = retire(h, asked, { env });
+  assert.deepEqual([changed.ran, changed.meta.reason], [[], "seat_admission_unreadable"]);
 });
 
 test("an admission whose outcome is not known, or not the receipt's, keeps the home", (t) => {

@@ -20,6 +20,10 @@ type chatPendingAnswer struct {
 	Pending []struct {
 		SessionID        string  `json:"session_id"`
 		LastMessage      string  `json:"last_message"`
+		LastFrom         string  `json:"last_from"`
+		LastFromDID      string  `json:"last_from_did"`
+		LastFromStableID string  `json:"last_from_stable_id"`
+		LastFromAddress  string  `json:"last_from_address"`
 		LastDecryptError *string `json:"last_decrypt_error"`
 	} `json:"pending"`
 }

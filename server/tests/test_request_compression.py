@@ -1,6 +1,5 @@
 """Request coding is transport: auth and routes consume the original bytes."""
 
-import base64
 import gzip
 import hashlib
 import json
@@ -8,13 +7,12 @@ import random
 from uuid import UUID
 
 import httpx
+from request_signing import signed_request_headers
 import pytest
 from fastapi import Request
 
 from aweb.api import create_app
-from awid.signing import canonical_json_bytes, sign_message
 from test_dashboard_privacy import TEAM, privacy_app  # noqa: F401
-from test_messages_http import _signed_identity_headers, _signed_team_headers
 
 __all__ = ["privacy_app"]
 
@@ -152,7 +150,7 @@ async def test_all_responses_advertise_gzip(path, status):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("auth", ["identity", "team-v2"])
+@pytest.mark.parametrize("auth", ["identity", "team"])
 @pytest.mark.parametrize("encoding", [None, "identity", "gzip"])
 async def test_gzip_signed_mail_uses_decoded_bytes_and_rejects_tampering(
     privacy_app, auth, encoding
@@ -166,30 +164,21 @@ async def test_gzip_signed_mail_uses_decoded_bytes_and_rejects_tampering(
             "body": "hello",
         }
     ).encode()
-    if auth == "identity":
-        headers = _signed_identity_headers(alice.sk, alice.did, "", original)
-    else:
-        headers = _signed_team_headers(
-            alice.sk, alice.did, TEAM, alice.certificate, original
-        )
-        env.app.state.public_origin = "http://compression.test"
-        signed = canonical_json_bytes(
-            {
-                "v": 2,
-                "aud": env.app.state.public_origin,
-                "method": "POST",
-                "path": "/v1/messages",
-                "body_sha256": hashlib.sha256(original).hexdigest(),
-                "team_id": TEAM,
-                "timestamp": headers["X-AWEB-Timestamp"],
-            }
-        )
-        headers["X-AWEB-Signed-Payload"] = (
-            base64.urlsafe_b64encode(signed).rstrip(b"=").decode()
-        )
-        headers["Authorization"] = (
-            f"DIDKey {alice.did} {sign_message(alice.sk, signed)}"
-        )
+    env.app.state.public_origin = "http://compression.test"
+    # The signature covers the decoded bytes, which no HTTP client sees.
+    headers = signed_request_headers(
+        alice.sk,
+        alice.did,
+        audience=env.app.state.public_origin,
+        method="POST",
+        path="/v1/messages",
+        body=original,
+        **(
+            {}
+            if auth == "identity"
+            else {"team_id": TEAM, "certificate": alice.certificate}
+        ),
+    )
     headers["Content-Type"] = "application/json"
     if encoding:
         headers["Content-Encoding"] = encoding

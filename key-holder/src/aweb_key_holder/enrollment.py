@@ -142,16 +142,6 @@ class Holder(IssuanceInvitations):
             policy, organisation=self.store.descriptor().domain, audience=self.origin
         )
 
-    def issue_person_certificate(self, person, identity_key):
-        """Private operator effect: certificate only, never enrollment or evidence."""
-        with self.store._connection() as db, db:
-            db.execute("BEGIN IMMEDIATE")
-            if self.gate(db).policy.grade("organisation.human.add") is not None:
-                raise Refused("human_approval_required")
-            return self._issue_person_certificate(
-                db, person, identity_key, actor="operator"
-            )
-
     def _issue_person_certificate(self, db, person, identity_key, *, actor):
         root = self.store._descriptor(db)
         certificate = self._certificate(root, person, identity_key, now())
@@ -177,35 +167,6 @@ class Holder(IssuanceInvitations):
             "identity_key": identity_key,
             "certificate": {"certificate": certificate, "signature": encode(signature)},
         }
-
-    async def issue_person(self, person, identity_key):
-        if self.gate().policy.grade("organisation.human.add") is not None:
-            raise Refused("human_approval_required")
-        await self._new_identity(person, identity_key)
-        return self.issue_person_certificate(person, identity_key)
-
-    async def issue_for_person(self, caller, *, person, identity_key, chain):
-        root = self.store.descriptor()
-        trust = await self.public.person(
-            chain,
-            person=caller.identity,
-            identity_key=caller.key,
-            organisation=root.domain,
-        )
-        await self._new_identity(person, identity_key)
-        caller.check_time()
-        with self.store._connection() as db, db:
-            db.execute("BEGIN IMMEDIATE")
-            caller.check_time()
-            gate = self.gate(db)
-            if gate.policy.grade("organisation.human.add") is not None:
-                raise Refused("state_changed")
-            gate.evaluate("organisation.human.add")
-            self._check_current_person(db, trust, root, caller.identity)
-            self._check_enrollment_available(db, person)
-            return self._issue_person_certificate(
-                db, person, identity_key, actor=caller.key
-            )
 
     def _check_current_person(self, db, trust, root, person):
         """A person's standing, read outside the lock, still holds under it."""
@@ -630,10 +591,8 @@ class Holder(IssuanceInvitations):
             raise Refused("requester_mismatch")
 
     async def prepare(self, caller, *, person, identity_key, approver, chain):
-        if self.gate().policy.grade("organisation.human.add") is None:
-            return 200, await self.issue_for_person(
-                caller, person=person, identity_key=identity_key, chain=chain
-            )
+        # With no requirement configured, the invitation is the one way a
+        # person is issued: it ends with their address.
         self.require_approval()
         admitted = await self.admit(caller, chain)
         with self.store._connection() as db:

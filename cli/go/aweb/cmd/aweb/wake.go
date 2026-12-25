@@ -54,6 +54,9 @@ type refusal struct {
 	// beside the error: the open children or points of a refused resolve
 	// (mail_resolve_open.go).
 	fields map[string]any
+	// notAdmitted, when set, is the code of why a team's service did not
+	// admit the seat whose accept is refused (id_team_accept_effect.go).
+	notAdmitted string
 }
 
 func (r *refusal) Error() string { return r.message }

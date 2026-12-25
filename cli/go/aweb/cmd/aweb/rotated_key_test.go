@@ -3,6 +3,8 @@ package main
 import (
 	"context"
 	"crypto/ed25519"
+	"io"
+	"net/http"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -19,7 +21,11 @@ import (
 // after a key rotation and before its certificate is reissued.
 func rotateIdentityKey(t *testing.T, ctx context.Context, w *teamWorld, home standinghome.Home, old ed25519.PrivateKey, alias string) ed25519.PrivateKey {
 	t.Helper()
-	stableID := awid.ComputeStableID(old.Public().(ed25519.PublicKey))
+	identity, err := awconfig.LoadWorktreeIdentityFrom(filepath.Join(home.Root, "identity.yaml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	stableID := identity.StableID
 	next := newKey(t)
 	if _, err := w.registry.RotateDIDKey(ctx, w.stack.RegistryURL, stableID, old, next); err != nil {
 		t.Fatalf("rotate %s's key at the registry: %v", alias, err)
@@ -29,6 +35,50 @@ func rotateIdentityKey(t *testing.T, ctx context.Context, w *teamWorld, home sta
 	}
 	writeIdentity(t, home.Root, awconfig.WorktreeIdentity{DID: didOf(next), StableID: stableID, Address: w.domain + "/" + alias, RegistryURL: w.stack.RegistryURL})
 	return next
+}
+
+// reissueMembership ends the member's certificate, which names the key before
+// the rotation, and gives its home one for key, connected to the service.
+func reissueMembership(t *testing.T, ctx context.Context, w *teamWorld, home standinghome.Home, key ed25519.PrivateKey) {
+	t.Helper()
+	old, err := awconfig.LoadTeamCertificateForTeamFromIdentityHome(home.Root, w.teamID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := w.registry.RevokeCertificate(ctx, w.stack.RegistryURL, w.domain, w.team, old.CertificateID, w.teamKey); err != nil {
+		t.Fatal(err)
+	}
+	cert, err := awid.SignTeamCertificate(w.teamKey, awid.TeamCertificateFields{
+		Team: w.teamID, MemberDIDKey: didOf(key), MemberDIDAW: old.MemberDIDAW, MemberAddress: old.MemberAddress, Alias: old.Alias, IdentityScope: old.IdentityScope,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := w.registry.RegisterCertificate(ctx, w.stack.RegistryURL, w.domain, w.team, cert, w.teamKey); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := awconfig.SaveTeamCertificateForTeamToIdentityHome(home.Root, w.teamID, cert); err != nil {
+		t.Fatal(err)
+	}
+	chain, err := awconfig.LoadInstalledIDChain(home.Root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	client, err := awid.NewWithCertificate(w.stack.ServerURL, key, cert)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := client.SetIDChain(chain.Bundle); err != nil {
+		t.Fatal(err)
+	}
+	resp, err := client.DoRaw(ctx, http.MethodPost, "/v1/connect", "application/json", map[string]string{"hostname": "test-host", "workspace_path": t.TempDir()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	if answer, _ := io.ReadAll(resp.Body); resp.StatusCode != http.StatusOK {
+		t.Fatalf("connect %s with its new certificate: %d %s", old.Alias, resp.StatusCode, answer)
+	}
 }
 
 // A global identity whose key rotated keeps its own conversation, as aw's

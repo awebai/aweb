@@ -1,5 +1,6 @@
 """Addressless global sender verification using real apps and the public CLI."""
 
+from request_signing import team_auth
 from identity_binding_support import register_global_identity
 
 import asyncio
@@ -23,7 +24,7 @@ from aweb.e2ee_messages import (
     generate_x25519_keypair,
 )
 from test_cli_human_reply import _cli, _pem, _reply_context
-from test_messages_http import _make_keypair, _make_certificate, _signed_team_headers
+from test_messages_http import _make_keypair, _make_certificate
 from test_dashboard_privacy import TEAM, _request, privacy_app  # noqa: F401
 
 __all__ = ["privacy_app"]
@@ -106,12 +107,12 @@ async def test_addressless_global_sender_verified(
     peer = identities["carol"]
     peer_body = json.dumps(peer["encryption_key"]).encode()
     peer_actor = env.actors["carol"]
-    peer_headers = _signed_team_headers(
-        peer_actor.sk, peer_actor.did, TEAM, peer_actor.certificate, peer_body
-    )
-    peer_headers["Content-Type"] = "application/json"
+    peer_auth = team_auth(peer_actor.sk, peer_actor.did, TEAM, peer_actor.certificate)
     published = await env.client.put(
-        "/v1/agents/me/encryption-key", content=peer_body, headers=peer_headers
+        "/v1/agents/me/encryption-key",
+        content=peer_body,
+        auth=peer_auth,
+        headers={"Content-Type": "application/json"},
     )
     assert published.status_code == 200, published.text
     await env.app.state.awid_registry_client.register_did(

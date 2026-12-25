@@ -37,7 +37,8 @@ from awid.id_tree_requests import (
     rotate_body,
     rotate_claims,
 )
-from awid.log import canonical_server_origin, identity_state_hash, log_entry_payload
+from awid.identity_log_verify import verify_log_entry
+from awid.log import canonical_server_origin
 from awid.organisation_record import (
     organisation_record_signing_bytes,
     validate_organisation_record,
@@ -191,7 +192,7 @@ _REQUESTS = {
     ),
     "namespace_update": (
         "",
-        "default_delivery_origin organisation_record",
+        "default_delivery_origin organisation_record organisation_record_create_only",
         "namespace",
     ),
     "namespace_delete": ("", "reason", "namespace"),
@@ -320,6 +321,12 @@ def _validate(operation, domain, parameters, definitions):
             _require(value is None or type(value) is str)
     if operation == "namespace_update":
         _require(bool(parameters))
+        if "organisation_record_create_only" in parameters:
+            # Fresh founding: the registry refuses a record already published.
+            _require(
+                parameters["organisation_record_create_only"] is True
+                and "organisation_record" in parameters
+            )
         if "organisation_record" in parameters:
             validate_signed_organisation_record(
                 parameters["organisation_record"], domain=domain
@@ -924,40 +931,11 @@ def _claim_fields(request, registry_origin):
             and type(proof["seq"]) is int
             and proof["seq"] >= 1
         )
-        first = proof["seq"] == 1
         _require(
-            proof["operation"] == ("register_did" if first else "rotate_key")
-            and proof["authorized_by"]
-            == (fields.current_did_key if first else proof["previous_did_key"])
+            proof["operation"]
+            == ("register_did" if proof["seq"] == 1 else "rotate_key")
         )
-        if first:
-            from awid.did import stable_id_from_did_key
-
-            _require(
-                proof["previous_did_key"] is None
-                and proof["prev_entry_hash"] is None
-                and stable_id_from_did_key(fields.current_did_key) == fields.did_aw
-            )
-        else:
-            _key(proof["previous_did_key"])
-            _require(
-                type(proof["prev_entry_hash"]) is str
-                and re.fullmatch(r"[0-9a-f]{64}", proof["prev_entry_hash"]) is not None
-            )
-        _require(
-            proof["state_hash"]
-            == identity_state_hash(
-                did_aw=fields.did_aw, current_did_key=fields.current_did_key
-            )
-        )
-        parse_utc_seconds(proof["timestamp"])
-        verify_did_key_signature(
-            did_key=proof["authorized_by"],
-            payload=log_entry_payload(
-                **{k: v for k, v in proof.items() if k != "signature"}
-            ),
-            signature_b64=proof["signature"],
-        )
+        verify_log_entry(did_aw=fields.did_aw, entry=proof)
     return fields
 
 

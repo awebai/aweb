@@ -133,7 +133,10 @@ func encryptedChosenMail(envelope *E2EEMessageEnvelope, subject, body string, ne
 // key, or an encrypted mail whose envelope does. ok is false for a row that
 // proves nothing: it cannot tell what is true.
 func storedChosenMail(row InboxMessage) (chosenMail, bool) {
-	if StoredRowEncrypted(row.ContentMode, row.MessageVersion, row.Encrypted) {
+	switch rowForm(row.ContentMode, row.MessageVersion, row.Encrypted, row.SignedPayload, row.Signature) {
+	case receivedMixed:
+		return chosenMail{}, false
+	case receivedEncrypted:
 		envelope := row.Encrypted
 		if envelope == nil || envelope.Kind != "mail" || envelope.MessageID != row.MessageID ||
 			VerifyE2EEMessageEnvelopeSignature(envelope) != nil {
