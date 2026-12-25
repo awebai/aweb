@@ -3,6 +3,7 @@ package main
 import (
 	"bufio"
 	"context"
+	"crypto/ed25519"
 	"encoding/json"
 	"fmt"
 	"maps"
@@ -18,8 +19,10 @@ import (
 	"testing"
 	"time"
 
+	"github.com/awebai/aw/aweb/awconfig"
 	"github.com/awebai/aw/aweb/awid"
 	"github.com/awebai/aw/aweb/internal/registrysel"
+	"github.com/awebai/aw/aweb/internal/standingregistry"
 )
 
 // startMailServe runs one `aweb mail serve` for the test, and gives its socket.
@@ -483,6 +486,96 @@ func stopsOnlyTheSenderOfAFork(t *testing.T, addressed bool) {
 	show := ask(t, socket, map[string]any{"v": 1, "op": "show", "seat": seat, "state": states, "conversation_id": other.ConversationID}).answers()
 	if last := show[len(show)-1]; last["messages"] == nil {
 		t.Fatalf("another sender's thread: %v", show)
+	}
+}
+
+// A marked sender from outside the reader's team, whose address now belongs to
+// somebody else: that is a mismatch of its own. The reader says it with a line
+// for the mail, and does not hold the mail back to ask again for ever.
+func TestMailServeSaysTheMismatchOfAMarkedSender(t *testing.T) {
+	t.Setenv("APP_ENV", "development")
+	t.Setenv("AWEB_FEDERATION_TEST", "1")
+	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Minute)
+	defer cancel()
+	outside := &teamWorld{domain: freshDomain(t), namespaceKey: newKey(t), team: "guild", teamKey: newKey(t)}
+	outside.teamID = awid.BuildTeamID(outside.domain, outside.team)
+	w := newPersonTeamWorldWith(t, ctx, false, "SSL_CERT_FILE="+filepath.Join(testRegistryTLSDirectory(t), "ca.pem"),
+		"AW_COMMAND_PEER_DOMAIN="+outside.domain, "AW_COMMAND_PEER_CONTROLLER="+didOf(outside.namespaceKey)).connected(t, ctx)
+	stack, resolver := w.op.stack, w.op.stack.TXTResolver()
+	outside.stack, outside.registry = stack, awid.NewAWIDRegistryClient(stack.RegistryHTTPClient(t), resolver)
+	if err := outside.registry.Resolver.TrustRegistryOrigin(stack.RegistryURL); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := outside.registry.RegisterNamespaceAt(ctx, stack.RegistryURL, outside.domain, didOf(outside.namespaceKey), outside.namespaceKey); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := standingregistry.CreateTeam(ctx, resolver, stack.RegistryURL, outside.domain, outside.team, "Guild", didOf(outside.teamKey), outside.namespaceKey); err != nil {
+		t.Fatal(err)
+	}
+	previous := teamServiceResolver
+	teamServiceResolver = resolver
+	t.Cleanup(func() { teamServiceResolver = previous })
+	prompts := new(int)
+	w.asPerson(t, prompts)
+	t.Chdir(canonicalDir(t))
+	me := w.person.Person
+	if _, err := outside.registry.RegisterAddressAt(ctx, stack.RegistryURL, w.op.domain, "person", me.StableID, me.DIDKey, w.op.controller); err != nil {
+		t.Fatal(err)
+	}
+	if opened := w.personRun(t, prompts, "inbound-mode", "open"); opened.exit != 0 {
+		t.Fatalf("open to strangers: %s %s", opened.stdout, opened.stderr)
+	}
+	pat, patKey, _ := registeredMember(t, ctx, outside, "pat", "agent")
+	id := awid.ComputeStableID(patKey.Public().(ed25519.PublicKey))
+	theirs := runCommandLine(t, resolver, pat.Root, "--team", outside.teamID, "mail", "send", "--to-address", w.op.domain+"/person", "--subject", "From pat", "--body", "Hello.").thread(t)
+
+	seat, _ := mintReadingSeat(t, ctx, me.StableID, w.person.Domain, "person", w.op.teamID)
+	socket := startMailServe(t)
+	read := func(states ...any) (line, state map[string]any) {
+		t.Helper()
+		stream := ask(t, socket, map[string]any{"v": 1, "op": "sync", "seat": seat, "state": states})
+		defer stream.in.Close()
+		for _, got := range stream.until("the synced line", lineIs("synced")) {
+			mail, _ := got["mail"].(map[string]any)
+			if mail != nil && mail["message_id"] == theirs.MessageID || got["message_id"] == theirs.MessageID {
+				line = got
+			}
+			if got["type"] == "state" {
+				state = got["state"].(map[string]any)
+			}
+		}
+		return line, state
+	}
+	line, state := read()
+	if line["type"] != "mail" || state == nil {
+		t.Fatalf("the first read: %v, state %v", line, state)
+	}
+	state["pins"] = state["pins"].(string) + "forked_identities:\n  " + stack.RegistryURL + ":\n    " + id + ": 1\n"
+	if line, _ := read(state); line["type"] != "withheld" {
+		t.Fatalf("the marked sender: %v", line)
+	}
+
+	installed, err := awconfig.LoadInstalledIDChain(pat.Root)
+	if err != nil || installed == nil {
+		t.Fatalf("pat's chain: %v", err)
+	}
+	leaf := leafIDOfChain(t, installed.Bundle)
+	if _, err := outside.registry.RevokeIDCertificateAt(ctx, stack.RegistryURL, outside.domain, id, awid.KeySigner(outside.namespaceKey), &leaf, nil); err != nil {
+		t.Fatalf("revoke pat: %v", err)
+	}
+	if err := outside.registry.DeleteAddressAt(ctx, stack.RegistryURL, outside.domain, "pat", outside.namespaceKey, "left"); err != nil {
+		t.Fatalf("delete pat's address: %v", err)
+	}
+	next := newKey(t)
+	nextID := awid.ComputeStableID(next.Public().(ed25519.PublicKey))
+	if _, err := outside.registry.RegisterIdentity(ctx, stack.RegistryURL, didOf(next), nextID, next); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := outside.registry.RegisterAddressAt(ctx, stack.RegistryURL, outside.domain, "pat", nextID, didOf(next), outside.namespaceKey); err != nil {
+		t.Fatalf("somebody else at pat's address: %v", err)
+	}
+	if line, _ := read(state); line["type"] != "withheld" || line["code"] != string(awid.IdentityMismatch) {
+		t.Fatalf("the marked sender, whose address is somebody else's: %v", line)
 	}
 }
 

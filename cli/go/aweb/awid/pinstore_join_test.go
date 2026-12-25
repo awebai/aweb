@@ -95,7 +95,7 @@ func TestJoinMarksAFork(t *testing.T) {
 			t.Fatalf("joined %+v, want %+v", got.unknown, want.unknown)
 		}
 	}
-	if marks := want.forkedIdentities(); len(marks) != 1 || len(marks[joinRegistry]) != 1 {
+	if marks, err := want.forkedIdentities(); err != nil || len(marks) != 1 || len(marks[joinRegistry]) != 1 {
 		t.Fatalf("marks %v", marks)
 	}
 }

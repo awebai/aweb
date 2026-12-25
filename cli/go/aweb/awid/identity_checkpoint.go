@@ -19,14 +19,16 @@ const receivedHeadsField = "received_identity_heads"
 const forkedIdentitiesField = "forked_identities"
 
 // IdentityForked says whether a registry told this reader two histories of
-// stableID.
+// stableID. In a store whose marks do not read, every identity is: such a
+// store is refused where it is read (ParsePinStore), and trusts nobody.
 func (ps *PinStore) IdentityForked(stableID string) bool {
-	for _, ids := range ps.forkedIdentities() {
+	forks, err := ps.forkedIdentities()
+	for _, ids := range forks {
 		if _, forked := ids[strings.TrimSpace(stableID)]; forked {
 			return true
 		}
 	}
-	return false
+	return err != nil
 }
 
 // identityForkedAt is IdentityForked for the registry at registryURL. Neither
@@ -35,32 +37,44 @@ func (ps *PinStore) IdentityForked(stableID string) bool {
 // check of a sender against a registry asks it, for a sender with an address
 // (checkStableIdentityRegistry) and for one without (normalizeReceivedSender).
 func (ps *PinStore) identityForkedAt(registryURL, stableID string) bool {
-	_, forked := ps.forkedIdentities()[registryURL][strings.TrimSpace(stableID)]
-	return forked
+	forks, err := ps.forkedIdentities()
+	_, forked := forks[registryURL][strings.TrimSpace(stableID)]
+	return forked || err != nil
 }
 
-func (ps *PinStore) forkedIdentities() map[string]map[string]int {
+func (ps *PinStore) forkedIdentities() (map[string]map[string]int, error) {
 	if ps == nil {
-		return nil
+		return nil, nil
 	}
 	ps.mu.Lock()
 	defer ps.mu.Unlock()
-	// JoinPinStores, which writes the marks, refuses ones that do not read.
-	forks, _ := decodeForkedIdentities(ps.unknown[forkedIdentitiesField])
-	return forks
+	marks, held := ps.unknown[forkedIdentitiesField]
+	if !held {
+		return nil, nil
+	}
+	return decodeForkedIdentities(marks)
 }
 
+// decodeForkedIdentities reads a store's marks. Marks that do not read are an
+// error, and never no marks.
 func decodeForkedIdentities(raw any) (map[string]map[string]int, error) {
 	forks := map[string]map[string]int{}
-	if raw == nil {
-		return forks, nil
-	}
 	data, err := json.Marshal(raw)
 	if err == nil {
 		err = json.Unmarshal(data, &forks)
 	}
-	if err != nil || forks == nil {
+	if err != nil || len(forks) == 0 {
 		return nil, fmt.Errorf("invalid marks of forked identities")
+	}
+	for _, ids := range forks {
+		if len(ids) == 0 {
+			return nil, fmt.Errorf("invalid marks of forked identities")
+		}
+		for _, seq := range ids {
+			if seq < 1 {
+				return nil, fmt.Errorf("invalid marks of forked identities")
+			}
+		}
 	}
 	return forks, nil
 }
