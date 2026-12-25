@@ -325,7 +325,9 @@ async def test_privacy_actors_have_registered_memberships(registered_privacy_app
 async def _request(env, actor, method, path, body=None):
     identity = env.actors[actor]
     content = json.dumps(body).encode() if body is not None else b""
-    auth = identity_auth(identity.sk, identity.did, "")
+    auth = identity_auth(
+        identity.sk, identity.did, "", origin=env.app.state.public_origin
+    )
     return await env.client.request(
         method,
         path,

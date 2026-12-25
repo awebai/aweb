@@ -170,7 +170,13 @@ async def send_signed_mail(client, env, payload):
     return await client.post(
         "/v1/messages",
         content=body,
-        auth=team_auth(sender.sk, sender.did, TEAM, sender.certificate),
+        auth=team_auth(
+            sender.sk,
+            sender.did,
+            TEAM,
+            sender.certificate,
+            origin=env.app.state.public_origin,
+        ),
         headers={"Content-Type": "application/json"},
     )
 
