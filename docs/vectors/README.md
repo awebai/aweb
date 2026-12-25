@@ -489,6 +489,16 @@ current/deprecated plaintext flags, and rollout requirements; server tests
 consume all three fixtures. The private material must never be reused outside
 tests.
 
+### `e2ee-key-wrap-reader-v1.json`
+
+Which encrypted mail a reader opens
+([Key-Wrap Binding](../e2e-messaging-contract.md#key-wrap-binding)): the
+recipient after its signing key was replaced, the sender's own copy, another
+identity with the same key, a local identity, and envelopes whose wrap or
+encrypted part names its reader otherwise than the signed recipient list. Every
+envelope is signed and encrypted whole, so a refusal has the one cause the case
+names. The X25519 keys are test keys.
+
 ### `team-auth-envelope-v2.json`
 
 Current request-bound team-auth canonical bytes and Ed25519 signatures. It
@@ -1202,6 +1212,7 @@ reference duplication are mutation-tested failures.
 | `atomic-address-claim-v1.json` | Python AWID `test_atomic_claim.py`; Go AWID `atomic_address_claim_test.go` |
 | `dns-txt-v1.json` | Python AWID `test_conformance_vectors.py`; Python aweb `test_identity_conformance_vectors.py`; TypeScript channel-core `registry.test.ts`; Go aweb client AWID `no_default_registry_test.go` |
 | `e2ee-v2-cross-language.json` | Python aweb `test_e2ee_crypto_helpers.py` and pre-activation federation harness; Go AWID `e2ee_cross_language_test.go`; TypeScript channel-core `encrypted_dispatch.test.ts` |
+| `e2ee-key-wrap-reader-v1.json` | Python aweb `test_e2ee_crypto_helpers.py`; Go new client AWID `e2ee_key_wrap_reader_test.go` |
 | `egress-address-v1.json` | vm-gate `test_merak.py`; awebai/naapp naapp-lib `test_addresses.py` |
 | `egress-url-v2.json` | awebai/naapp naapp-lib `test_url_vectors.py` |
 | `id-certificates-v1.json` | Python AWID `test_id_certificate_vectors.py`, `test_id_chain_vectors.py`, `test_id_key_response_vectors.py`; Go shared `id_certificates_test.go`, `id_chain_test.go`, `id_key_response_test.go`; Python AWID `id_tree_support.py`, read by the registry's operation-case and route tests; Python server `test_id_tree_contact_replacement.py` (contact-trust operation), `test_id_chain_request_auth.py` (enrollment carrier and identity-only requests); TypeScript channel-core `received_sender_registry.test.ts` |

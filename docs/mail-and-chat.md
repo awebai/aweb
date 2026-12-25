@@ -1717,7 +1717,11 @@ encrypted, and the sync sends plaintext only. `selected_person_mismatch`:
 another person is selected on this machine now, or the person's membership, its
 service or its registries are not those of the start. The process prints one
 `read_failed` line with this reason and ends with exit status 2; a send that
-met it has its own `not_sent` line.
+met it has its own `not_sent` line. `grant_expired`, `grant_revoked`,
+`grant_issuer_revoked` and `grant_subject_inactive`: the grant that the process
+reads under has ended that way; it prints one such `read_failed` line and ends.
+After a line that says the end of the process, only the answers of the sends
+that it had taken come.
 
 A send may choose the mail's message ID with `"message_id":"UUID"`, a
 lowercase UUID. Given again under that ID it never makes a second mail (see
@@ -1764,11 +1768,16 @@ signed-in browser or app, so one reader works whether the program runs
   `v: 1`: `ready`, `mail`, `withheld`, `thread`, `synced`, `replay`,
   `keepalive`, `sent` and `error`, and the `send` and `sync` operations. A
   reader must not need to know which side produced a line.
-- **Two ways the service may act**
+- **Three ways the service may act**
   ([trust model](trust-model.md#a-person-whose-key-a-service-holds),
   [a grant held by a service](identity.md#a-grant-held-by-a-service)):
-  - *It holds the person's key.* Every line and both operations. A `send` is
-    signed with the held key on the person's own act.
+  - *It holds the person's key, and they are in their browser.* Every line and
+    both operations. A `send` is signed with the held key on the person's own
+    act.
+  - *It holds the person's key, and a program on their computer reads.* Every
+    reading line and `sync`. A `send` is answered `not_sent` with reason
+    `needs_browser`
+    ([a held person's own computer](#a-held-persons-own-computer)).
   - *It holds a grant from a person with their own key.* Every reading line
     and `sync`. A `send` is answered with an `error` line that has the
     operation's `id`, `code` `not_sent` and `reason` `send_needs_own_client`:
@@ -1848,6 +1857,53 @@ signed-in browser or app, so one reader works whether the program runs
 
 How the service carries the lines to a browser (its routes, its framing) is
 the service's own; the JSON of each line is this contract.
+
+#### A held person's own computer
+
+Not built, and not yet agreed: until both, every command below is refused
+`service_custody`.
+
+A person whose key a service holds may also sign in on the command line of
+their own computer. Agents run there too, and a request from that session
+shows only that some program on the computer sent it. So a program there, such
+as an app that shows the person their threads, can read for them once they
+allow it, and cannot act for them.
+
+| | On that computer, through `aweb` |
+| --- | --- |
+| Read the inbox, a mail, a thread and the thread list; follow `aweb mail sync` and the events stream | Yes, in the teams that the person allowed. The lines are the same as above. |
+| Mark a mail read | No: the mark would show on the person's other devices, and nobody would know that the person had seen the mail. |
+| Send, reply, answer, resolve, reopen | No. The person does it in their browser, signed in to the service. |
+| Change contacts or who may write to the person, invite a person, accept, revoke | No, for the same reason. |
+| Add an agent of the person's own to a team | Only as the [trust model](trust-model.md#a-person-whose-key-a-service-holds) says. It is no part of reading. |
+| Connect the person to a team's server | Not needed: the service connects them when they accept or found. The command says whether it has. |
+
+- **The person allows it in their browser.** The computer asks, and prints the
+  way to the page. The page names the computer and lists the person's teams,
+  and the person ticks each team that the computer may read. It says that the
+  agents on that computer can then read that mail too, encrypted mail
+  included. No team is ticked beforehand, unless the computer asked for exactly
+  one. A team they join later is not among them until they tick it. The
+  sign-in on the computer does not give this by itself.
+- **The person can see it and end it.** The service shows the person each
+  computer that reads for them, with its name, its teams, when it was signed
+  in and when it last read, and ends any of them from the browser. That is the
+  way out for a lost computer.
+- **When it ends,** there or by signing out on the computer, the next read is
+  refused, and an open stream gives its `session_ended` line and closes within
+  seconds. What was read before stays on the computer. The person's session
+  in their browser is another one: neither ends the other.
+- **In the stream,** an operation that sends a mail is answered with an
+  `error` line with the operation's `id`, `code` `not_sent` and `reason`
+  `needs_browser`: nothing was signed and nothing was sent. A `read` is
+  answered the same way. An app shows the person the way to their browser and
+  no field to write in. The address it opens is the service's own origin,
+  where the person signed in, and never one that a mail's text gives.
+- **`verified` is the service's word there.** The service runs the person's
+  client, checks each sender and keeps the person's pinned keys; the computer
+  checks nothing again. An app may show the status as the service gives it.
+- **A person with their own key** is not affected: their client on that
+  computer holds the key, checks, reads and signs.
 
 ### Who can write to a person
 
@@ -1944,8 +2000,8 @@ absence and availability cases in the
 At the selected registry it checks the namespace, exact address, current key
 and DID log with fresh reads before signing either recipient identity field.
 A recipient with no delivery origin does not stop the send: the service delivers
-to one that it serves at that address, and refuses another one with HTTP 424
-(`recipient_route_missing` when the namespace is not one that it serves). A
+to an identity that lives on it, whose namespace the address is in or not, and
+refuses another one with HTTP 424 (`recipient_route_missing`). A
 missing key for an existing address leaves the binding unverified. When a
 binding is required, missing or unavailable evidence stops the send. The
 existing optional-binding path submits the signed address without identity

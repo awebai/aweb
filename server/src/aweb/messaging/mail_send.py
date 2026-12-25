@@ -35,6 +35,8 @@ from aweb.messaging.refusals import (
     SelfSendRefused,
 )
 from http import HTTPStatus
+from awid.federation_errors import FederationAuthorityError
+from aweb.federation.lookup_policy import RECIPIENT_ROUTE_MISSING
 from pgdbm.errors import QueryError
 from aweb.messaging.write_conflicts import is_unique_write_conflict
 from aweb.messaging.message_replay import (
@@ -653,10 +655,7 @@ async def deliver_remote_mail_and_project_locally(
     refuse_remote_attachments()
     delivery_origin = _remote_delivery_origin(recipient)
     if not delivery_origin:
-        raise DeliveryRefusal(
-            status_code=HTTPStatus.FAILED_DEPENDENCY,
-            detail="Recipient address has no federated delivery origin",
-        )
+        raise FederationAuthorityError(RECIPIENT_ROUTE_MISSING.reason)
     local = await local_recipient_for_own_route(db, recipient, runtime)
     if local is not None:
         return await send_mail_conversation_continuation(

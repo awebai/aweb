@@ -18,7 +18,7 @@ class GrantContext:
 
     grant_id: str
     session_did_key: str
-    issuing_certificate_id: str | None
+    issuing_certificate_id: str
     scopes: tuple[str, ...]
     expires_at: datetime
     never_expires: bool = False

@@ -989,7 +989,7 @@ Old custody hosts cannot consume the new expiry value and fail closed; both the
 worker and running custody host must support the new contract. Malformed expiry
 values are not never-expiring grants.
 
-**A grant can end itself** (ordered 24 December 2026, not built). A revoke of a
+**A grant can end itself.** A revoke of a
 grant, signed with that grant's own session key, is accepted, whatever its
 scopes, and revokes it as its subject's revoke does. It is the one thing a grant
 may do to a grant: naming any other grant, minting and listing stay refused. So
@@ -997,6 +997,20 @@ whoever holds a session key for someone can end it at the server without that
 person. The same revoke again, after a lost answer, is answered as the first
 was. A grant that ended another way, because it expired or its issuer or subject
 is gone, answers with that condition, and the asker takes it as ended.
+The request is `POST /v1/identity-grants/{grant_id}/revoke` in the
+[grant's own envelope](aweb-sot.md), with no body. The asker reads the answer
+so, and deletes the session key only when the grant has ended:
+
+- **Ended:** `200` with `grant_id`, `status` `revoked` and `revoked_at`; or
+  `403` whose `detail` is `grant expired` or
+  `grant subject identity is not active`, or begins with
+  `grant issuing certificate revoked` or
+  `grant issuing certificate not registered`.
+- **Not ended, a fault of the request:** any other `401` or `403`, such as
+  `identity grant rejected` (a wrong key, a wrong origin, a malformed envelope)
+  or `a grant can revoke itself and no other grant`. Keep the key and report
+  it: the grant may still be live, and this key is what can end it.
+- **Not known now:** `503`. Keep the key and repeat.
 
 Owner revocation, an inactive/deleted subject, and issuing-certificate revocation
 still end delegation. Revocation is enforced on the next authenticated request.
@@ -1007,8 +1021,8 @@ finite notification streams keep their current behavior. Custody's authoritative
 status cache remains bounded to 30 seconds. Registry revocation freshness remains
 subject to the registry client's existing cache policy.
 
-A grant stays tied to the certificate that issued it. When another certificate
-becomes current for the same member, the old grant ends even if the member and
+Every grant names the certificate that issued it, and stays tied to it. When
+another certificate becomes current for the same member, the old grant ends even if the member and
 team keys are unchanged. Ask the issuer for a new grant. For an OATS seat, enable
 renewal on launch and restart the seat so it receives a new delegation from the
 resident's current certificate.
@@ -1132,15 +1146,25 @@ dashboard has one way to read for both kinds of person
 ([trust model](trust-model.md#a-person-whose-key-a-service-holds)). What
 differs is who mints and what the grant may post.
 
-- **Custody mints, at sign-in.** There is no code and no client of the
-  person's. When the person signs in to their own account, custody signs the
-  mint with the person's key, once for each team they read. The sign-in is
-  the person's act and is recorded as one. No job, administrator or other
-  account causes a mint.
+- **Custody mints, for a live session.** There is no code and no client of the
+  person's. The sign-in to their own account is the person's act. While that
+  session is live, custody signs a mint with the person's key for each team
+  they read, at the session's first read of it. A mint may be for a short time
+  and be renewed, so that its session key is held in memory only. Custody
+  checks that the session is live when it signs, and records each mint and
+  renewal under that session. No job, administrator or other account causes
+  one.
 - **It ends with the session.** The grant has a finite expiry, no later than
-  the session can last, and never `never`. At sign-out the service discards
-  the grant as under Revoking, above.
-- **Scopes.** Those above, `contacts.write` and `mail.send`. The session key uses `mail.send`
+  the session can last, and never `never`. At sign-out the service closes the
+  session's streams and discards the grant as under Revoking, above: the
+  reading ends then, and not when the grant would have run out.
+- **On the person's own computer** (not built, and not yet agreed). A
+  command-line session reads only in the teams that the person allowed it in
+  their browser, and its grant has `mail.read`, `events.read` and
+  `contacts.read`, and nothing else
+  ([what a program there can do](mail-and-chat.md#a-held-persons-own-computer)).
+- **Scopes.** For the person's browser session: those above, `contacts.write`
+  and `mail.send`. The session key uses `mail.send`
   for one thing: to post a mail that custody built and signed with the
   person's key for one recorded act. An own-key person's grant has no
   `mail.send`.

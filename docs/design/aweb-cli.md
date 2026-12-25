@@ -1612,6 +1612,7 @@ rather than treating it as naming no registry.
 | `aweb mail send\|reply\|ask` with a body whose first line is `task: `, `parent: `, `state: working`, `state: read`, `agent: ` or `starting: ` | Refused for an agent (exit 2, nothing sent): `task_line_by_hand` (use `--task`), `parent_line_by_hand` (use `--parent`), `working_line_by_hand` (use `aweb mail state working`), `read_line_by_hand` (the stream bridge's alone), `agent_line_by_hand` (`aweb spawn --for-thread C --doing WHAT` sends it, when it starts the agent), `starting_line_by_hand` (`aweb spawn --for-thread C --thread-title TITLE` sends it, when it starts the agent). Only the first line counts, so such text goes as a message after any other first line; the person's mail is never refused. When `aweb who` cannot tell now whether the sender is its own person, the refusal of `send` and `reply` keeps its code and exit and says why first; `ask` is refused before this check, as with no person. The stream bridge's mark lets only its own working and read lines through; spawn's own line goes by `mail send` in the same process, with that exact line in the command's context, which no flag and no environment can give. See [Parent threads](../mail-and-chat.md#parent-threads), "Lines that a command writes". |
 | `aweb mail send ... --parent C\|none` or `aweb mail ask ... --parent C\|none` | An agent sets or clears its child thread's parent using a signed mail line. A new child sends the parent line first. Ordinary participant authorization governs parent reads. `mail show` and `mail threads --state` expose the verified parent ID. See [Parent threads](../mail-and-chat.md#parent-threads). |
 | `aweb mail send --to PERSON --subject S ...` or `aweb mail ask --subject S ...`, with no `--parent` or `--parent none` | Refused `thread_needs_parent` (exit 2, nothing sent) when the agent's own record (the `instance.json` beside its seat, `.aweb-standing-seat`) says `topLevelThreads: false` and `teamTopLevelThreads` names a soul: the text names those souls as the coordinators to ask for the parent. No record, no key, `true` or an empty list refuses nothing; neither does a mail into a thread that exists, a new thread with another agent, or the person's own mail. When the person cannot be told now, `person_check_unavailable` (exit 75). See `docs/mail-and-chat.md`, "A new thread with the person". |
+| `aweb mail serve --socket PATH` | Reads mail for many people, each under their own grant, over a local socket ([below](#one-reader-for-many-people-aweb-mail-serve)). |
 | `aweb mail threads [--state] [--human DID --human-domain D] [--json]` | With `--state`, each thread has its state as `thread`. |
 | `aweb mail send\|inbox\|show\|reply ... [--human DID --human-domain D]` | The person's mail, as the one the selectors name or, without them, as the one signed in here (section 1.2), through their connected membership, as `aw`'s mail under human participation: one signing session per command, `Sending as` or `Reading as` their name in the team, at the service, on stderr, every signature described with `aw`'s text where a passphrase unlocks the key and none where a selected custody signs, no home selected or written, no key exported, and the session wiped when the command ends. Mail with a person is encrypted when the sender passes `--encrypt` ([Mail with a person](../e2e-messaging-contract.md#mail-with-a-person)); the person's encryption key is kept beside their signing key. An explicit `--e2ee` to a recipient whose key a service holds is refused `recipient_custodial_no_e2ee`. Mail before the membership is connected is refused with the connect command. Every ordinary team request carries the person's member standing: the statement is read from the person's registry through the same session, verified as a standing home's is, and renewed through the session after the service refuses one. It is kept with the person's membership, in the person's record, as a standing home keeps its own, so the person's next commands within its life (30 minutes) present it and ask the registry nothing: three requests less in each. A kept statement is used only while it verifies for the membership's exact certificate and lasts; keeping it is best effort and never waits for the record's lock. Received mail is verified as for an agent: a local teammate through the live team roster, read through the person's session. A paged inbox continues with the person's selectors. The chat commands take no person selectors; the service refuses an agent's chat to the person with `recipient_human_mail_only`. |
 | `aweb who --json [--registry R]` | Verify the selected identity's own chain. Keep `id`, `domain`, `outcome`, `human_id`, `identity_valid`, `kind`, `reason` and the optional verified `chain` of `{id, kind}` links. With no home selected, `aweb who` shows the person signed in on this machine: `{id, domain, addresses?}`. `addresses` are the registry addresses bound to their ID, `domain/name`, one for each organisation that gave them one, read at the person's recorded registry; the address they signed in with is a mailbox and is not shown as one (person model, Juan 24 Dec 2026: a person gets an address when they are issued their ID). A registry that cannot be read refuses the command. |
@@ -1675,10 +1676,6 @@ its own beside the record, which it skips because they are not `.json`:
   record, and it is what every POST sends.
 - `admissions/hosted/<binding_id>.refused`, one code and a newline: the
   service's refusal, as below.
-
-A record that a build between 0.1.8 and 0.1.9 wrote with these in it is still
-read. The next accept, or the next step that checks the seat's admission,
-rewrites it.
 
 Each invocation makes at most one accept POST, with no transparent retry or
 fallback. Explicit invocation with the same F sends the retained original
@@ -1785,7 +1782,11 @@ lock, opens only the original namespace controller, and checks the
 founding's pin against D's `_awid` record and current registered namespace.
 This invocation requires the existing namespace and refuses a missing or
 different one. The retained attempt binds the explicit F through retry.
-The controller key stays in its original custody. The command takes no
+The controller key stays in its original custody. For an organisation founded
+with `--holder` that is its key holder, which countersigns the claim that the
+new identity's own key signed, for a current member of the admin team
+([the key holder](../human-approval-architecture.md#the-key-holder)). The
+command takes no
 other controller or registry selector, and a selected founder identity
 does not supply namespace authority.
 
@@ -2054,6 +2055,59 @@ that code. An act on a thread (`mail answer`, `resolve`, `reopen`) is refused
 from every seat by the client's rule that an act is sent only in a mail the
 identity itself signs. An agent's seat is not a person's: `aweb mail sync` from
 it is a usage error.
+
+#### One reader for many people: `aweb mail serve`
+
+A service that reads for people who granted it their mail
+([a grant held by a service](../identity.md#a-grant-held-by-a-service)) runs one
+process, `aweb mail serve --socket PATH`, and not one for each open page. It
+listens on a Unix socket that only its user can open; a path where another
+process listens, or that is no socket of this user, is refused. It writes nothing
+to disk, and holds no key but the session keys that it is given, in memory.
+
+A connection is one request for one person: one JSON line in, `v` 1, an `op`, and
+the op's fields. A field that the op does not take refuses it.
+
+| `op` | Its fields | The answer |
+| --- | --- | --- |
+| `sync` | `seat`; `state`, `connect_url`, `since`, `recent`, `keepalive` | The lines of `aweb mail sync --json`, out and in, until the connection closes. |
+| `show` | `seat`, `conversation_id`; `state`, `connect_url`, `newest`, `before` | One line: the answer of `aweb mail show --conversation-id ID --newest N --json`. `newest` is 1 to 500, 200 when absent. A `before` that names no mail of the thread is the error `mail_not_found_in_thread`. |
+| `ack` | `seat`, `message_id`; `state`, `connect_url` | One line, when the mail is marked read. |
+| `status` | none | `{"type":"status","version":…,"streams":N}`: how many `sync` connections are open. |
+
+- **`seat`** is the object of a seat file (above), whose subject is a person.
+  `{"op":"seat","seat":{…}}` on an open `sync` connection gives the person's
+  next grant, for the same person, team, service and registries; another is
+  answered `bad_seat` and changes nothing. A grant that ends, and that none
+  replaced, ends the stream with one `error` line, the last one, `code`
+  `read_failed` and `reason` how it ended: `grant_expired`, `grant_revoked`, `grant_issuer_revoked`
+  or `grant_subject_inactive`.
+- **`recent`**, 0 to 50 and only with no `since`: the first catch-up has the
+  `thread` line of every thread, and of each thread only its newest `recent`
+  `mail` and `withheld` lines, oldest first. Such a `thread` line has
+  `"has_more": true` beside `thread` when the thread has older mail. After the
+  `synced` line the stream is as without it.
+- **`state`** is what a reader remembers of the person's senders: their pinned
+  keys and the registry heads it has seen, which it needs to notice a sender's
+  key that changed or a registry that went back. The reader keeps it for the
+  connection only, and the service keeps it for the person.
+  `{"type":"state","state":…}` comes when the reader learned something: before
+  the `synced` line of a catch-up, before the `mail` line of a mail that comes in,
+  and before the answer of a `show` or an `ack`. It is all that the reader
+  remembers, and takes the place of the values that this connection was given and
+  of those it gave before; a value that another connection of the person gave
+  stays. The next request gives every value that is kept, as a list, and the
+  reader joins them: of two heads of one identity the later, and of two pins the
+  one whose key that head names. Two heads at one sequence that differ are a
+  fork, and the request is refused.
+- **`connect_url`** is the server's origin to connect to, when it is another than
+  that of the seat's `aweb_url`. What is signed, and the `Host` header, stay
+  `aweb_url`'s.
+
+A request that fails is one line, `{"type":"error","code":CODE,"message":…}`, and
+the connection closes: `bad_request`, `bad_seat`, or the client's own code, with
+the HTTP `status` of a service's refusal. A connection that gives no request for
+10 seconds, or takes no line for 30, is closed.
 
 Mint writes the seat in one locked phase after the grant is minted: the
 marker, then the session key, the registry pin and `grant.yaml`, rechecking

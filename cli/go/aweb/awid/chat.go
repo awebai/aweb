@@ -806,8 +806,7 @@ func (c *Client) ChatPendingWithParams(ctx context.Context, p ChatPendingParams)
 
 // pendingPreview is the text of a session's last message, opened when it is
 // encrypted. An encrypted one has text only when its envelope is this
-// session's and signed by the sender the row names, and then the row names
-// that sender as the envelope does.
+// session's and signed by the sender the row names.
 func (c *Client) pendingPreview(ctx context.Context, item *ChatPendingItem) (string, error) {
 	switch rowForm(item.LastMessageContentMode, item.LastMessageVersion, item.LastEncrypted, "", "") {
 	case receivedPlaintext:
@@ -822,41 +821,60 @@ func (c *Client) pendingPreview(ctx context.Context, item *ChatPendingItem) (str
 	if err != nil {
 		return "", err
 	}
-	if plain.ConversationID != item.SessionID || !item.namesSigner(plain.From) {
+	if plain.ConversationID != item.SessionID || !item.nameSender(plain.From) {
 		return "", &DecryptionError{Code: "decrypt_failed", err: errors.New("the last message's envelope is not this session's, or not signed by the sender it names")}
 	}
-	item.nameAsSigned(plain.From)
 	return plain.Body, nil
 }
 
-// namesSigner reports whether every sender field the row gives is the
-// signer's. A stable ID names the sender alone only when there is no DID; it
-// and the address are compared when both the row and the envelope have one.
-func (item *ChatPendingItem) namesSigner(signer E2EEIdentityRef) bool {
-	did, stableID := item.LastFromDID, item.LastFromStableID
-	if did == "" && stableID == "" || did != "" && !signer.is(did) || did == "" && stableID != signer.StableID {
+// nameSender names the sender as far as the signer confirms the row, and
+// reports false for a row that names another sender. An envelope signs no
+// alias: LastFrom stays only when it is the session's own alias for the sender,
+// and is otherwise their address or ID.
+func (item *ChatPendingItem) nameSender(signer E2EEIdentityRef) bool {
+	sender, ok := signer.confirms(E2EEIdentityRef{DID: item.LastFromDID, StableID: item.LastFromStableID, Address: item.LastFromAddress})
+	if !ok {
 		return false
 	}
-	differs := func(named, signed string) bool { return named != "" && signed != "" && named != signed }
-	return !differs(stableID, signer.StableID) && !differs(item.LastFromAddress, signer.Address)
-}
-
-// nameAsSigned names the signer as the envelope does. An envelope signs no
-// alias: LastFrom stays only when it is the session's own alias for the
-// signer, and is otherwise the signer's signed address or ID.
-func (item *ChatPendingItem) nameAsSigned(signer E2EEIdentityRef) {
-	item.LastFromDID, item.LastFromStableID, item.LastFromAddress = signer.DID, signer.StableID, signer.Address
+	item.LastFromDID, item.LastFromStableID, item.LastFromAddress = sender.DID, sender.StableID, sender.Address
 	for i, alias := range item.Participants {
-		if alias == item.LastFrom && i < len(item.ParticipantDIDs) && signer.is(item.ParticipantDIDs[i]) {
-			return
+		if alias == item.LastFrom && i < len(item.ParticipantDIDs) && sender.is(item.ParticipantDIDs[i]) {
+			return true
 		}
 	}
-	item.LastFrom = firstNonEmpty(signer.Address, signer.StableID, signer.DID)
+	item.LastFrom = firstNonEmpty(sender.Address, sender.StableID, sender.DID)
+	return true
 }
 
 // is reports whether did is one of the identity's two IDs.
 func (ref E2EEIdentityRef) is(did string) bool {
 	return did != "" && (did == ref.DID || did == ref.StableID)
+}
+
+// confirms is the sender of a row that an envelope of this signer came in: the
+// key that signed, and of the stable ID and the address only what the row gives
+// and the envelope signs alike. An envelope's own word for them proves neither,
+// so it supplies none that the row leaves out. It reports false when the row
+// names another sender: by a DID that is not the signer's, by a stable ID that
+// is not when there is no DID, or by a stable ID or an address that differs
+// from the signed one.
+func (ref E2EEIdentityRef) confirms(row E2EEIdentityRef) (E2EEIdentityRef, bool) {
+	if row.DID == "" && row.StableID == "" || row.DID != "" && !ref.is(row.DID) || row.DID == "" && row.StableID != ref.StableID {
+		return E2EEIdentityRef{}, false
+	}
+	differs := func(given, signed string) bool { return given != "" && signed != "" && given != signed }
+	if differs(row.StableID, ref.StableID) || differs(row.Address, ref.Address) {
+		return E2EEIdentityRef{}, false
+	}
+	sender := E2EEIdentityRef{DID: ref.DID}
+	// A row may give the stable ID in the place of its DID.
+	if ref.StableID == row.StableID || ref.StableID == row.DID {
+		sender.StableID = ref.StableID
+	}
+	if ref.Address == row.Address {
+		sender.Address = ref.Address
+	}
+	return sender, true
 }
 
 type ChatHistoryResponse struct {
@@ -1185,7 +1203,7 @@ func (c *Client) openStream(ctx context.Context, path string) (*http.Response, e
 		}
 		body := ReadErrorExcerpt(resp.Body)
 		_ = resp.Body.Close()
-		return nil, newAPIError(resp, body)
+		return nil, c.refusal(resp, body)
 	}
 }
 

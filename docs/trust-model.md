@@ -270,7 +270,17 @@ Every such signature is bound the same way:
 - **The person's own act.** It follows one act by that person in a live
   signed-in session of their own account. Reads are served only within that
   session and stop when it ends. No other account, administrator, support tool
-  or job can cause a signature or a read.
+  or job can cause a signature or a read. The act is made in the person's
+  browser: a command-line session is a key that every program on that
+  computer can use, so a request it signs does not show that the person
+  acted. A computer may ask, as one that is to be added does; the person
+  answers in their browser, and custody signs on that answer
+  ([what a program there can do](https://github.com/awebai/aweb/blob/main/docs/mail-and-chat.md#a-held-persons-own-computer)).
+  One act needs no answer in the browser, when the person's sign-in on that
+  computer told them so before they entered the code: inviting an agent of
+  their own, issued by a computer they added, into a team where they may admit
+  agents (not built yet). It admits nobody else's agent and says nothing to
+  others in the person's name.
 - **One act per confirmation.** One confirmation authorises one act; a set act
   counts as one.
 - **Custody builds the payload.** The service signs only payloads it builds
@@ -297,8 +307,8 @@ mail itself. The client holds no key of the person. It keeps the person's
 record, key pins and registry checkpoints in a home the service keeps for
 that person.
 
-- **Reading runs under a grant.** When the person signs in, custody mints one
-  session grant for them in each team they read
+- **Reading runs under a grant.** For the person's live session, custody mints
+  a session grant for them in each team they read
   ([a grant held by a service](https://github.com/awebai/aweb/blob/main/docs/identity.md#a-grant-held-by-a-service)).
   The sign-in is the act and the mint is its signature. Every read, the
   stream and the mail watch are then requests signed with the grant's session
@@ -921,9 +931,12 @@ history` verifies one. The Go client shows an encrypted preview only when its
 envelope is that session's and every sender field the row gives is the signer's:
 the DID, the stable ID (which names the sender alone only when there is no DID)
 and the address, the last two compared when both the row and the envelope have
-one. The sender beside the text is then the signer as the envelope names it. An
-envelope signs no alias, so `last_from` is the alias that the session's own list
-of participants gives the signer, or else the signer's address or ID. That list,
+one. The sender beside the text is then the key that signed, with the stable ID
+and the address only where the row gives them and the envelope signs the same
+ones: an envelope confirms what the row says of its sender, and supplies nothing
+that the row leaves out. An envelope signs no alias, so `last_from` is the alias
+that the session's own list of participants gives this sender, or else the
+sender's address or ID as shown. That list,
 and an address it gives a signer who signs none, are the service's word. Any
 other encrypted preview, one with no envelope included, is empty with
 `last_decrypt_error: "decrypt_failed"`. A stored row that carries both forms
