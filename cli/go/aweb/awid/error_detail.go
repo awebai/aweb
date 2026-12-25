@@ -22,8 +22,8 @@ type ErrorDetail struct {
 // DescribeError classifies err. Codes: http_error, alias_conflict (a refusal
 // coded alias_active or HTTP 409 alias_taken), the GrantRefusalCode of a
 // grant that ended, outcome_unknown,
-// encryption_key_missing, decrypt_failed, recipient_custodial_no_e2ee, and
-// error for any other error.
+// encryption_key_missing, decrypt_failed, recipient_custodial_no_e2ee,
+// sender_not_confirmed, sender_check_unavailable, and error for any other error.
 func DescribeError(err error) ErrorDetail {
 	detail := ErrorDetail{Code: "error"}
 	body, status, refused := refusalBody(err)
@@ -45,6 +45,10 @@ func DescribeError(err error) ErrorDetail {
 	var decryption *DecryptionError
 	if errors.As(err, &decryption) {
 		detail.Code = decryption.Code
+	}
+	var unconfirmed *SenderNotConfirmedError
+	if errors.As(err, &unconfirmed) {
+		detail.Code = unconfirmed.code()
 	}
 	var custodial *CustodialRecipientError
 	if errors.As(err, &custodial) {

@@ -186,12 +186,12 @@ func TestMailInboxTargetPrefersAddressForE2EE(t *testing.T) {
 		ToAddress:      "beta.test.local/bob",
 	}}
 
-	legacy := client.mailInboxTarget(messages, false)
+	legacy := client.mailInboxTarget(messages, false, nil)
 	if legacy.kind != "did" || legacy.value != "did:aw:other" {
 		t.Fatalf("legacy target=(%q,%q), want did/did:aw:other", legacy.kind, legacy.value)
 	}
 
-	encrypted := client.mailInboxTarget(messages, true)
+	encrypted := client.mailInboxTarget(messages, true, nil)
 	if encrypted.kind != "address" || encrypted.value != "beta.test.local/bob" {
 		t.Fatalf("encrypted target=(%q,%q), want address/beta.test.local/bob", encrypted.kind, encrypted.value)
 	}
@@ -214,12 +214,12 @@ func TestMailInboxTargetPrefersAliasBeforeDIDForE2EE(t *testing.T) {
 		ToDID:          "did:key:bob",
 	}}
 
-	legacy := client.mailInboxTarget(messages, false)
+	legacy := client.mailInboxTarget(messages, false, nil)
 	if legacy.kind != "did" || legacy.value != "did:key:bob" {
 		t.Fatalf("legacy target=(%q,%q), want did/did:key:bob", legacy.kind, legacy.value)
 	}
 
-	encrypted := client.mailInboxTarget(messages, true)
+	encrypted := client.mailInboxTarget(messages, true, nil)
 	if encrypted.kind != "alias" || encrypted.value != "bob" {
 		t.Fatalf("encrypted target=(%q,%q), want alias/bob", encrypted.kind, encrypted.value)
 	}
