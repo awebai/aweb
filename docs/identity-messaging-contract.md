@@ -284,32 +284,15 @@ valid evidence for a concurrent correct claim.
 
 Same-registry outbound resolution first checks locally visible recipients before
 registry resolution and keeps the signed address/DID/key/origin contract. A
-client identity's configured registry is an explicit pin for its own address
-domain. For a foreign first-contact address, the CLI uses
-that domain's valid `_awid` record (including bounded parent inheritance) when
-present; absence of a record, a DNS timeout, a temporary server failure, an
-unreachable resolver, or connection-refused transport falls back to the
-configured identity registry so private/offline deployments retain their
-operator-selected path. Refused or malformed DNS responses and malformed or
-ambiguous AWID records remain errors. This fallback
-is outbound address resolution policy only: explicit registry pins on
-namespace/team/address
-administrative operations always win and never consult DNS, while strict
-inbound federation authority retains its no-fallback rules above.
-
-The channel runtimes check who sent a received message, and pin less. The
-domain of the reader's address is asked at its identity's registry with no
-look-up; a reader with no address has its team's domain instead, at the
-registry that the home pins for the team. That registry is also asked for the
-team's members with no look-up. Every other domain is looked up, parents
-included. A look-up that fails is the answer: nobody is asked in its place, and
-the log names the domain once. A sender confirmed before then stays confirmed,
-and a first message is `verification_stale`. A look-up that answers, and names
-no registry, selects the identity's registry, or the team's when the identity
-has none. One stand-in stays: when the domain that a sender's ID chain names
-cannot be looked up, the team's registry is asked, unless this reader has
-verified that ID at another registry only. The cases are in
-`test-vectors/trust/registry-asked-v1.json`.
+client asks the registry that the rule in [trust-model.md](trust-model.md#which-registry-answers-for-a-domain)
+gives, for a message that it reads and for one that it sends: `aweb`, the
+channel runtimes and the wake alike. A look-up that fails is the answer, so a
+send is refused before anything leaves, with the domain and what DNS said, and
+may be sent again; a first message is `verification_stale`, and a sender
+confirmed before then stays confirmed. A registry that somebody names for an
+administrative operation on a namespace, team or address always wins and never
+consults DNS. Strict inbound federation authority retains its no-fallback rules
+above.
 
 First contact checks target address, DID, current key, and origin. Of these, the client
 leaves only an absent recipient origin to its service. Stored continuation

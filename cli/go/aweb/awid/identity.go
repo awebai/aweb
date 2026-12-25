@@ -320,9 +320,9 @@ func (r *ChainResolver) resolveIdentifier(ctx context.Context, identifier string
 	return identity, nil
 }
 
-// ResolveRecipient binds an outbound address using the configured own-domain
-// pin or its foreign authority, with a configured fallback on DNS absence
-// or availability failures. All three cases require fresh evidence.
+// ResolveRecipient binds an outbound address at the sender's own-domain pin or
+// at the address's authority; the sender's registry stands in only for a domain
+// with no record. Each requires fresh evidence.
 func (r *ChainResolver) ResolveRecipient(ctx context.Context, identifier string) (*ResolvedIdentity, error) {
 	_, _, teamMember := splitTeamMemberReference(identifier)
 	if r.External == nil || teamMember || !strings.Contains(identifier, "/") {

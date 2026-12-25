@@ -18,6 +18,7 @@ import (
 	"github.com/awebai/aw/aweb"
 	"github.com/awebai/aw/aweb/awid"
 	"github.com/awebai/aw/aweb/internal/standinghome"
+	"github.com/awebai/aw/aweb/internal/standingregistry"
 )
 
 // failingRecord is a DNS that cannot look up the _awid record of one domain.
@@ -305,4 +306,57 @@ func recordedSends(t *testing.T, conversation awid.ConversationItem, posted *[]a
 	}))
 	t.Cleanup(service.Close)
 	return service.URL
+}
+
+// On the real service, a first mail from another domain waits while its record
+// cannot be looked up, and the person is told for what: by the inbox under the
+// mail, and by mail sync once, however many mails wait. When DNS answers, the
+// mail's line comes.
+func TestAMailThatWaitsForALookupSaysSo(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
+	defer cancel()
+	w := newFoundedWorld(t, ctx)
+	founder, team, run := w.mailing(t, ctx)
+	asFounder := []string{"--team", team, "--human", founder.ID, "--human-domain", founder.Domain}
+	stack := w.stack
+	stack.RegistryURL = w.pin
+	registry := awid.NewAWIDRegistryClient(stack.RegistryHTTPClient(t), stack.TXTResolver())
+	if err := registry.Resolver.TrustRegistryOrigin(stack.RegistryURL); err != nil {
+		t.Fatal(err)
+	}
+	other := &teamWorld{stack: stack, registry: registry, domain: w.person.Domain, team: "ops", teamID: awid.BuildTeamID(w.person.Domain, "ops"), teamKey: newKey(t), namespaceKey: w.person.NamespaceKey}
+	if _, err := standingregistry.CreateTeam(ctx, stack.TXTResolver(), stack.RegistryURL, other.domain, other.team, "Ops", didOf(other.teamKey), other.namespaceKey); err != nil {
+		t.Fatal(err)
+	}
+	if opened := run(append([]string{"inbound-mode", "open"}, asFounder...)...); opened.exit != 0 {
+		t.Fatalf("open the founder's inbound mode: %s %s", opened.stdout, opened.stderr)
+	}
+	una, _, _ := registeredMember(t, ctx, other, "una", "agent")
+	var ids []string
+	for _, body := range []string{"one", "two"} {
+		ids = append(ids, run("--identity-home", una.Root, "mail", "send", "--to-address", w.domain+"/founder", "--subject", "S", "--plaintext", "--body", body).thread(t).MessageID)
+	}
+
+	previousDNS, previousTeam := net.DefaultResolver, teamServiceResolver
+	t.Cleanup(func() { net.DefaultResolver, teamServiceResolver = previousDNS, previousTeam })
+	net.DefaultResolver, teamServiceResolver = zoneResolver("127.0.0.1:1"), stack.TXTResolver()
+	why := "the registry of " + other.domain + " could not be looked up in DNS ("
+	sync := startMailSync(t, asFounder...)
+	waitFor(t, "mail sync's word on stderr", func() bool { return strings.Contains(sync.stderr.String(), why) })
+	var stdout, stderr bytes.Buffer
+	if exit := runCLI(append([]string{"mail", "inbox", "--show-all"}, asFounder...), &stdout, &stderr); exit != 0 || strings.Count(stdout.String(), "Its sender cannot be checked now: "+why) != 2 {
+		t.Errorf("the inbox: exit %d\n%s%s", exit, stdout.String(), stderr.String())
+	}
+	net.DefaultResolver = zoneResolver(stack.zoneAddress())
+	for range ids {
+		sync.until("the line of a mail that waited", func(line map[string]any) bool {
+			mail, _ := line["mail"].(map[string]any)
+			id, _ := mail["message_id"].(string)
+			return line["type"] == "mail" && (id == ids[0] || id == ids[1])
+		})
+	}
+	if said := strings.Count(sync.stderr.String(), why); said != 1 {
+		t.Errorf("mail sync said it %d times:\n%s", said, sync.stderr.String())
+	}
+	sync.ends()
 }
