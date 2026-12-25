@@ -78,7 +78,7 @@ const ALIAS = /^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/;
 const DOMAIN = /^(?=.{1,253}$)[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+$/;
 const DID = /^(?:did:aw:[1-9A-HJ-NP-Za-km-z]{1,28}|did:key:z[1-9A-HJ-NP-Za-km-z]{1,47})$/;
 
-const TEAM_NOT_KNOWN = " (team not known)";
+export const TEAM_NOT_KNOWN = " (team not known)";
 
 /** The sender as the line shows it, or null when `from` is not in aweb's address form. */
 export function senderAddress(from) {
