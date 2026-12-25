@@ -238,3 +238,28 @@ func checkpointHead(t *testing.T, pins *PinStore, stableID string) VerifiedLogHe
 	}
 	return latest
 }
+
+// First messages of one sender that are checked at the same moment are all
+// verified: the head that another check has just recorded is no change when it
+// is the very same one.
+func TestFirstChecksAtTheSameMomentAllVerify(t *testing.T) {
+	id := newCheckpointIdentity(t)
+	registry := identityRegistry(t, id, id.oldDID, id.create)
+	for range 20 {
+		c := checkpointClient(t, registry, NewPinStore())
+		start, statuses := make(chan struct{}), make(chan VerificationStatus, 4)
+		for range cap(statuses) {
+			go func() {
+				<-start
+				status, _ := c.NormalizeSenderTrust(context.Background(), Verified, "acme.com/alice", id.oldDID, id.stableID, nil, nil, nil)
+				statuses <- status
+			}()
+		}
+		close(start)
+		for range cap(statuses) {
+			if status := <-statuses; status != Verified {
+				t.Fatalf("status=%q, want verified", status)
+			}
+		}
+	}
+}

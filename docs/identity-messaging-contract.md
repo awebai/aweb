@@ -192,12 +192,26 @@ For a send to a global address (`domain/name`):
    signed bytes or a signature are absent; storage alone never establishes
    `verified`. These checks preserve the original signed bytes and conversation
    ID.
+   An encrypted message is held to the same sender: the ID its envelope names
+   for the sender must be the authenticated sender's, and an address it names
+   must be the sender's own. A sender without an ID names none.
    A thread participant is the identity (`did:aw` for a global identity), not
    a per-team actor. The address selects identity and route, not a membership.
    Originating address sends leave recipient membership metadata null; a team
    alias may retain its selected member. Receiving services retain known native
    row references for storage and delivery events, without identity/team authority.
    Continuations preserve known references; access still compares participant DIDs.
+   The identity that the registry gives the address to receives a first message
+   to it, wherever that identity lives. A member of a team of that domain who has
+   only the name receives it when nobody holds the address, from its own team and
+   while it is a current member;
+   when the registry does not answer, the send is refused with `503` and reason
+   `recipient_registry_unavailable`, and nothing is sent.
+   That nobody holds an address is kept for up to ten minutes (after five it is
+   asked again behind a send), so an identity that is given the address in that
+   time may be missed until then. A service without
+   DNS or internet cannot ask who holds an address: it refuses a teammate's
+   address, and takes the teammate's bare name.
    Native admission's actor/team authority uses a separate current-membership
    projection for the target identity in the authenticated endpoint team.
 5. Federation delivery uses the resolved delivery origin and the target identity
@@ -687,10 +701,12 @@ is settled by the projection with no roster read (aweb-aegq.3.1):
 | Projection missing | The authenticated live roster can only contradict: no such member, or one with another key, is `identity_mismatch`; the same key is `verification_stale` |
 | Failed signature or recipient mismatch | Preserve failure; never promote |
 
-The local-sender pin rule is unchanged, with the projection as its evidence: the
-previous holder of a team-scoped name keeps its pin under a retired key, and a
-real domain/name address is never touched
-([`local-sender-v2`](../test-vectors/trust/local-sender-v2.json)).
+A sender with no signed stable ID is their key, so nothing is pinned for them:
+another key is another sender, and the member row, read with every message, names
+the member's current key. Their mail reads, writes and frees no trust entry, also
+not one kept under the same name for the identity that holds the name now. Go and
+channel-core answer the same shared cases
+([`sender-label-v1`](../test-vectors/trust/sender-label-v1.json)).
 
 The encrypted sender's `from.team_id` is protected envelope data, not membership
 authority. The read-time server field supplies membership authority and survives

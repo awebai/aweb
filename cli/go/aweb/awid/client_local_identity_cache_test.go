@@ -36,7 +36,7 @@ func (r *localFreshResolver) ResolveFresh(context.Context, string) (*ResolvedIde
 	return r.fresh, nil
 }
 
-func TestNormalizeSenderTrustVerifiesAuthoritativelyRefreshedLocalSender(t *testing.T) {
+func TestNormalizeSenderTrustReadsAFreshRosterThatVerifiesNobody(t *testing.T) {
 	c, err := New("http://example")
 	if err != nil {
 		t.Fatal(err)
@@ -51,15 +51,15 @@ func TestNormalizeSenderTrustVerifiesAuthoritativelyRefreshedLocalSender(t *test
 	address := "default:acme.com/alice"
 
 	status, _ := c.NormalizeSenderTrust(context.Background(), Verified, address, "did:key:current", "", nil, nil, nil)
-	if status != Verified || resolver.freshes != 1 {
-		t.Fatalf("status=%q fresh resolves=%d, want verified/1", status, resolver.freshes)
+	if status != VerificationStale || resolver.freshes != 1 {
+		t.Fatalf("status=%q fresh resolves=%d, want verification_stale/1", status, resolver.freshes)
 	}
 	if len(pins.Pins) != 0 || len(pins.Addresses) != 0 {
 		t.Fatalf("stale pins were not purged: %+v", pins)
 	}
 	status, _ = c.NormalizeSenderTrust(context.Background(), Verified, address, "did:key:current", "", nil, nil, nil)
-	if status != Verified || resolver.freshes != 2 {
-		t.Fatalf("subsequent status=%q fresh resolves=%d, want verified/2", status, resolver.freshes)
+	if status != VerificationStale || resolver.freshes != 2 {
+		t.Fatalf("subsequent status=%q fresh resolves=%d, want verification_stale/2", status, resolver.freshes)
 	}
 }
 
@@ -116,14 +116,14 @@ func TestNormalizeSenderTrustUsesAuthenticatedNoCacheTeamRosterRefresh(t *testin
 	if got, _ := client.NormalizeSenderTrust(context.Background(), Failed, "alice", currentDID, "", nil, nil, nil); got != Failed || requests != 0 {
 		t.Fatalf("signature-failed status=%q requests=%d, want failed/0", got, requests)
 	}
-	if got, _ := client.NormalizeSenderTrust(context.Background(), Verified, "acme.com/alice", currentDID, "", nil, nil, nil); got != Verified {
-		t.Fatalf("status=%q, want %q", got, Verified)
+	if got, _ := client.NormalizeSenderTrust(context.Background(), Verified, "acme.com/alice", currentDID, "", nil, nil, nil); got != VerificationStale {
+		t.Fatalf("status=%q, want %q", got, VerificationStale)
 	}
 	if requests != 1 || len(store.Pins) != 0 {
 		t.Fatalf("local result requests=%d pins=%d, want 1/0", requests, len(store.Pins))
 	}
-	if got, _ := client.NormalizeSenderTrust(context.Background(), VerifiedLegacy, "alice", currentDID, "", nil, nil, nil); got != VerifiedLegacy {
-		t.Fatalf("legacy local status=%q, want %q", got, VerifiedLegacy)
+	if got, _ := client.NormalizeSenderTrust(context.Background(), VerifiedLegacy, "alice", currentDID, "", nil, nil, nil); got != VerificationStale {
+		t.Fatalf("legacy local status=%q, want %q", got, VerificationStale)
 	}
 	if got, _ := client.NormalizeSenderTrust(context.Background(), Verified, "acme.com/grace", globalDID, "did:aw:grace", nil, nil, nil); got != Verified {
 		t.Fatalf("same-namespace global status=%q, want %q", got, Verified)
@@ -166,7 +166,7 @@ func TestNormalizeSenderTrustRejectsUnauthoritativeRosterRefreshes(t *testing.T)
 	}{
 		{name: "absent", agents: nil, want: IdentityMismatch},
 		{name: "truncated absence", truncated: true, want: VerificationStale},
-		{name: "truncated match", truncated: true, agents: []AgentView{{Alias: "alice", DIDKey: currentDID, IdentityScope: IdentityModeLocal}}, want: Verified},
+		{name: "truncated match", truncated: true, agents: []AgentView{{Alias: "alice", DIDKey: currentDID, IdentityScope: IdentityModeLocal}}, want: VerificationStale},
 		{name: "empty", agents: []AgentView{{Alias: "alice", IdentityScope: IdentityModeLocal}}, want: VerificationStale},
 		{name: "malformed", agents: []AgentView{{Alias: "alice", DIDKey: "did:key:not-valid", IdentityScope: IdentityModeLocal}}, want: VerificationStale},
 		{name: "non-local", agents: []AgentView{{Alias: "alice", DIDKey: currentDID, IdentityScope: IdentityModeGlobal}}, want: IdentityMismatch},
@@ -298,8 +298,7 @@ func TestNormalizeSenderTrustReportsStaleWhenLocalRefreshUnavailable(t *testing.
 	}
 }
 
-// A local sender is verified only through the live roster. Without a formable
-// roster reference the signature alone is not enough.
+// Without a formable roster reference nothing says who a local sender is.
 func TestNormalizeSenderTrustFailsClosedForLocalSenderWithoutRosterReference(t *testing.T) {
 	c, err := New("http://example")
 	if err != nil {
@@ -320,8 +319,7 @@ func TestNormalizeSenderTrustFailsClosedForLocalSenderWithoutRosterReference(t *
 
 // A person's client signs its requests through an interactive signer, holding
 // no raw key: the live team roster is read through that signer, certificate
-// authenticated, so a local teammate's mail is verified for the person as it
-// is for an agent of the team.
+// authenticated, for the person as for an agent of the team.
 func TestTeamRosterResolverReadsThroughAnInteractiveSigner(t *testing.T) {
 	_, personKey, err := ed25519.GenerateKey(nil)
 	if err != nil {
@@ -360,8 +358,8 @@ func TestTeamRosterResolverReadsThroughAnInteractiveSigner(t *testing.T) {
 	client.SetAddress("acme.com/person")
 	client.SetPinStore(NewPinStore(), "")
 	client.SetResolver(&ChainResolver{Team: &TeamRosterResolver{Client: client, TeamID: "backend:acme.com"}})
-	if got, _ := client.NormalizeSenderTrust(context.Background(), Verified, "acme.com/alice", aliceDID, "", nil, nil, nil); got != Verified {
-		t.Fatalf("status %q, want %q", got, Verified)
+	if got, _ := client.NormalizeSenderTrust(context.Background(), Verified, "acme.com/alice", aliceDID, "", nil, nil, nil); got != VerificationStale {
+		t.Fatalf("status %q, want %q", got, VerificationStale)
 	}
 	if requests != 1 || signatures != 1 {
 		t.Fatalf("member requests %d, signatures %d; want one signed read", requests, signatures)
