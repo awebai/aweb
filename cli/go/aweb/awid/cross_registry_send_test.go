@@ -241,63 +241,6 @@ func TestCrossRegistryChatCreateBindsToDIDAndToStableID(t *testing.T) {
 	}
 }
 
-func TestCrossRegistryChatSendBindsSingleAddressOnly(t *testing.T) {
-	for _, addresses := range [][]string{
-		{"alpha.example.com/alice"},
-		{"alpha.example.com/alice", "alpha.example.com/bob"},
-	} {
-		t.Run(strings.Join(addresses, ","), func(t *testing.T) {
-			fx := newCrossRegistryFixture(t, false, false)
-			const sender = "reyero.io/weasley"
-			var posted ChatSendMessageRequest
-			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				switch r.URL.Path {
-				case "/v1/chat/sessions":
-					_ = json.NewEncoder(w).Encode(ChatListSessionsResponse{Sessions: []ChatSessionItem{{
-						SessionID: "session", ParticipantAddresses: append([]string{sender}, addresses...),
-					}}})
-				case "/v1/chat/sessions/session/messages":
-					if err := json.NewDecoder(r.Body).Decode(&posted); err != nil {
-						t.Errorf("decode chat: %v", err)
-					}
-					_ = json.NewEncoder(w).Encode(ChatSendMessageResponse{MessageID: "message", Delivered: true})
-				default:
-					http.NotFound(w, r)
-				}
-			}))
-			defer server.Close()
-			pub, priv, err := ed25519.GenerateKey(nil)
-			if err != nil {
-				t.Fatal(err)
-			}
-			client, err := NewWithIdentity(server.URL, priv, ComputeDIDKey(pub))
-			if err != nil {
-				t.Fatal(err)
-			}
-			client.SetAddress(sender)
-			client.SetResolver(fx.resolver)
-			client.SetRequireRecipientBindingForDirectAddresses(true)
-			if _, err := client.ChatSendMessage(context.Background(), "session", &ChatSendMessageRequest{Body: "hello"}); err != nil {
-				t.Fatal(err)
-			}
-			var signed MessageEnvelope
-			if err := json.Unmarshal([]byte(posted.SignedPayload), &signed); err != nil {
-				t.Fatal(err)
-			}
-			if signed.To != strings.Join(addresses, ",") {
-				t.Fatalf("signed target = %q, want %v", signed.To, addresses)
-			}
-			if len(addresses) == 1 {
-				if signed.ToDID != fx.rotatedDIDKey || signed.ToStableID != fx.didAW || fx.extAsked == 0 {
-					t.Fatalf("single-address binding = %q/%q, authoritative reads = %d", signed.ToStableID, signed.ToDID, fx.extAsked)
-				}
-			} else if signed.ToDID != "" || signed.ToStableID != "" || fx.extAsked != 0 {
-				t.Fatalf("multi-address binding = %q/%q, authoritative reads = %d", signed.ToStableID, signed.ToDID, fx.extAsked)
-			}
-		})
-	}
-}
-
 func TestCrossRegistryRefusesBeforeSendWhenNoRegistryHoldsAddress(t *testing.T) {
 	fx := newCrossRegistryFixture(t, true, false)
 

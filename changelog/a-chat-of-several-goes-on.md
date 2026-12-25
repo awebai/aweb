@@ -1,0 +1,1 @@
+- `aweb chat send --session-id`: every member of a chat of several can go on writing in it. The second message was refused ("signed_payload recipient must match the chat target") for most of them. A message is now signed for, and encrypted to, each member by its ID, and a chat with a member that cannot be named is refused.

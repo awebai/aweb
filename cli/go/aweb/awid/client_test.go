@@ -433,6 +433,42 @@ func TestChatCreateSessionUnsignedPreservesCallerSignatureFields(t *testing.T) {
 	}
 }
 
+// A session that does not name every member by its DID, or that the caller is
+// not in, is no session to write in: nobody is left out silently.
+func TestChatSendMessageRefusesAMemberItCannotName(t *testing.T) {
+	t.Parallel()
+	_, priv, err := ed25519.GenerateKey(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	did := ComputeDIDKey(priv.Public().(ed25519.PublicKey))
+	for name, session := range map[string]ChatSessionItem{
+		"a DID is missing": {SessionID: "sess-1", Participants: []string{"ann", "bob"}, ParticipantDIDs: []string{"did:aw:ann"}},
+		"a DID is empty":   {SessionID: "sess-1", Participants: []string{"ann", "bob"}, ParticipantDIDs: []string{"did:aw:ann", ""}},
+		"another session":  {SessionID: "sess-2", Participants: []string{"ann"}, ParticipantDIDs: []string{"did:aw:ann"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if serveUnadvertisedHealth(w, r) {
+					return
+				}
+				if r.URL.Path != "/v1/chat/sessions" {
+					t.Errorf("a message was sent: %s", r.URL.Path)
+				}
+				_ = json.NewEncoder(w).Encode(ChatListSessionsResponse{Sessions: []ChatSessionItem{session}})
+			}))
+			t.Cleanup(server.Close)
+			c, err := NewWithIdentity(server.URL, priv, did)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := c.ChatSendMessage(context.Background(), "sess-1", &ChatSendMessageRequest{Body: "ping"}); err == nil || !strings.Contains(err.Error(), "nothing was sent") {
+				t.Fatalf("err=%v, want a refusal", err)
+			}
+		})
+	}
+}
+
 func TestChatSendMessageSignsDeterministicTo(t *testing.T) {
 	t.Parallel()
 
@@ -451,7 +487,7 @@ func TestChatSendMessageSignsDeterministicTo(t *testing.T) {
 		case "/v1/chat/sessions":
 			_ = json.NewEncoder(w).Encode(ChatListSessionsResponse{
 				Sessions: []ChatSessionItem{
-					{SessionID: "sess-1", Participants: []string{"agent", "ann", "bob"}, CreatedAt: "2026-02-01T00:00:00Z"},
+					{SessionID: "sess-1", Participants: []string{"agent", "bob", "ann"}, ParticipantDIDs: []string{did, "did:key:bob", "did:aw:ann"}, ParticipantAddresses: []string{"myco/agent", "bob", "otherco/ann"}, CreatedAt: "2026-02-01T00:00:00Z"},
 				},
 			})
 		case "/v1/chat/sessions/sess-1/messages":
@@ -485,147 +521,9 @@ func TestChatSendMessageSignsDeterministicTo(t *testing.T) {
 	}
 
 	env := &MessageEnvelope{
-		From:           "agent",
+		From:           "myco/agent",
 		FromDID:        did,
-		To:             "ann,bob",
-		Type:           "chat",
-		Body:           "ping",
-		ConversationID: "sess-1",
-		Timestamp:      gotSend.Timestamp,
-		MessageID:      gotSend.MessageID,
-		Signature:      gotSend.Signature,
-	}
-	status, verifyErr := VerifyMessage(env)
-	if verifyErr != nil {
-		t.Fatalf("VerifyMessage: %v", verifyErr)
-	}
-	if status != Verified {
-		t.Fatalf("status=%s, want verified", status)
-	}
-}
-
-func TestChatSendMessageSignsLocalAliases(t *testing.T) {
-	t.Parallel()
-
-	pub, priv, err := ed25519.GenerateKey(nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	did := ComputeDIDKey(pub)
-
-	var gotSend ChatSendMessageRequest
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if serveUnadvertisedHealth(w, r) {
-			return
-		}
-		switch r.URL.Path {
-		case "/v1/chat/sessions":
-			_ = json.NewEncoder(w).Encode(ChatListSessionsResponse{
-				Sessions: []ChatSessionItem{
-					{SessionID: "sess-1", Participants: []string{"ann", "bob"}, CreatedAt: "2026-02-01T00:00:00Z"},
-				},
-			})
-		case "/v1/chat/sessions/sess-1/messages":
-			if err := json.NewDecoder(r.Body).Decode(&gotSend); err != nil {
-				t.Fatal(err)
-			}
-			_ = json.NewEncoder(w).Encode(ChatSendMessageResponse{
-				MessageID: "msg-2",
-				Delivered: true,
-			})
-		default:
-			t.Fatalf("unexpected path=%s", r.URL.Path)
-		}
-	}))
-	t.Cleanup(server.Close)
-
-	c, err := NewWithIdentity(server.URL, priv, did)
-	if err != nil {
-		t.Fatal(err)
-	}
-	c.SetAddress("myco/agent")
-
-	_, err = c.ChatSendMessage(context.Background(), "sess-1", &ChatSendMessageRequest{Body: "ping"})
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	env := &MessageEnvelope{
-		From:           "agent",
-		FromDID:        did,
-		To:             "ann,bob",
-		Type:           "chat",
-		Body:           "ping",
-		ConversationID: "sess-1",
-		Timestamp:      gotSend.Timestamp,
-		MessageID:      gotSend.MessageID,
-		Signature:      gotSend.Signature,
-	}
-	status, verifyErr := VerifyMessage(env)
-	if verifyErr != nil {
-		t.Fatalf("VerifyMessage: %v", verifyErr)
-	}
-	if status != Verified {
-		t.Fatalf("status=%s, want verified", status)
-	}
-}
-
-func TestChatSendMessagePrefersParticipantAddressesForDeterministicTo(t *testing.T) {
-	t.Parallel()
-
-	pub, priv, err := ed25519.GenerateKey(nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	did := ComputeDIDKey(pub)
-
-	var gotSend ChatSendMessageRequest
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if serveUnadvertisedHealth(w, r) {
-			return
-		}
-		switch r.URL.Path {
-		case "/v1/chat/sessions":
-			_ = json.NewEncoder(w).Encode(ChatListSessionsResponse{
-				Sessions: []ChatSessionItem{
-					{
-						SessionID:            "sess-1",
-						Participants:         []string{"monitor"},
-						ParticipantAddresses: []string{"otherco/monitor"},
-						CreatedAt:            "2026-02-01T00:00:00Z",
-					},
-				},
-			})
-		case "/v1/chat/sessions/sess-1/messages":
-			if err := json.NewDecoder(r.Body).Decode(&gotSend); err != nil {
-				t.Fatal(err)
-			}
-			_ = json.NewEncoder(w).Encode(ChatSendMessageResponse{
-				MessageID:          "msg-2",
-				Delivered:          true,
-				ExtendsWaitSeconds: 0,
-			})
-		default:
-			t.Fatalf("unexpected path=%s", r.URL.Path)
-		}
-	}))
-	t.Cleanup(server.Close)
-
-	c, err := NewWithIdentity(server.URL, priv, did)
-	if err != nil {
-		t.Fatal(err)
-	}
-	c.SetAddress("example.com/rose")
-
-	_, err = c.ChatSendMessage(context.Background(), "sess-1", &ChatSendMessageRequest{Body: "ping"})
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	env := &MessageEnvelope{
-		From:           "example.com/rose",
-		FromDID:        did,
-		To:             "otherco/monitor",
+		To:             "did:aw:ann,did:key:bob",
 		Type:           "chat",
 		Body:           "ping",
 		ConversationID: "sess-1",
@@ -988,12 +886,12 @@ func TestChatE2EEContinuationUsesLocalDIDForHistoryLookup(t *testing.T) {
 	c.SetAddress("example.com/rose")
 	c.SetStableID(stableID)
 
-	target, err := c.toAddressForSession(context.Background(), "sess-1", true)
+	others, err := c.otherSessionParticipants(context.Background(), "sess-1")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if target != "did:key:monitor" {
-		t.Fatalf("target=%q, want did:key:monitor", target)
+	if len(others) != 1 || others[0] != (sessionParticipant{did: "did:key:monitor", name: "monitor"}) {
+		t.Fatalf("others=%+v, want only monitor", others)
 	}
 }
 
@@ -1622,78 +1520,6 @@ func TestChatSendMessageRemovesOneSelfCurrentDIDFromDeterministicTo(t *testing.T
 	}
 }
 
-func TestChatSendMessageRemovesOneSelfAddressFromDeterministicTo(t *testing.T) {
-	t.Parallel()
-
-	pub, priv, err := ed25519.GenerateKey(nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	did := ComputeDIDKey(pub)
-
-	var gotSend ChatSendMessageRequest
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if serveUnadvertisedHealth(w, r) {
-			return
-		}
-		switch r.URL.Path {
-		case "/v1/chat/sessions":
-			_ = json.NewEncoder(w).Encode(ChatListSessionsResponse{
-				Sessions: []ChatSessionItem{
-					{
-						SessionID:            "sess-1",
-						Participants:         []string{"", ""},
-						ParticipantAddresses: []string{"example.com/rose", "otherco/monitor"},
-						CreatedAt:            "2026-02-01T00:00:00Z",
-					},
-				},
-			})
-		case "/v1/chat/sessions/sess-1/messages":
-			if err := json.NewDecoder(r.Body).Decode(&gotSend); err != nil {
-				t.Fatal(err)
-			}
-			_ = json.NewEncoder(w).Encode(ChatSendMessageResponse{
-				MessageID:          "msg-2",
-				Delivered:          true,
-				ExtendsWaitSeconds: 0,
-			})
-		default:
-			t.Fatalf("unexpected path=%s", r.URL.Path)
-		}
-	}))
-	t.Cleanup(server.Close)
-
-	c, err := NewWithIdentity(server.URL, priv, did)
-	if err != nil {
-		t.Fatal(err)
-	}
-	c.SetAddress("example.com/rose")
-
-	_, err = c.ChatSendMessage(context.Background(), "sess-1", &ChatSendMessageRequest{Body: "ping"})
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	env := &MessageEnvelope{
-		From:           "example.com/rose",
-		FromDID:        did,
-		To:             "otherco/monitor",
-		Type:           "chat",
-		Body:           "ping",
-		ConversationID: "sess-1",
-		Timestamp:      gotSend.Timestamp,
-		MessageID:      gotSend.MessageID,
-		Signature:      gotSend.Signature,
-	}
-	status, verifyErr := VerifyMessage(env)
-	if verifyErr != nil {
-		t.Fatalf("VerifyMessage: %v", verifyErr)
-	}
-	if status != Verified {
-		t.Fatalf("status=%s, want verified (self address should be removed from deterministic To)", status)
-	}
-}
-
 func TestChatSendMessageRetainsForeignParticipantWithSameAliasAsSelf(t *testing.T) {
 	t.Parallel()
 
@@ -1713,9 +1539,10 @@ func TestChatSendMessageRetainsForeignParticipantWithSameAliasAsSelf(t *testing.
 			_ = json.NewEncoder(w).Encode(ChatListSessionsResponse{
 				Sessions: []ChatSessionItem{
 					{
-						SessionID:    "sess-1",
-						Participants: []string{"rose", "rose"},
-						CreatedAt:    "2026-02-01T00:00:00Z",
+						SessionID:       "sess-1",
+						Participants:    []string{"rose", "rose"},
+						ParticipantDIDs: []string{did, "did:key:other-rose"},
+						CreatedAt:       "2026-02-01T00:00:00Z",
 					},
 				},
 			})
@@ -1745,9 +1572,9 @@ func TestChatSendMessageRetainsForeignParticipantWithSameAliasAsSelf(t *testing.
 	}
 
 	env := &MessageEnvelope{
-		From:           "rose",
+		From:           "example.com/rose",
 		FromDID:        did,
-		To:             "rose",
+		To:             "did:key:other-rose",
 		Type:           "chat",
 		Body:           "ping",
 		ConversationID: "sess-1",
@@ -1780,7 +1607,7 @@ func TestChatSendMessageDoesNotMutateInput(t *testing.T) {
 		switch r.URL.Path {
 		case "/v1/chat/sessions":
 			_ = json.NewEncoder(w).Encode(ChatListSessionsResponse{
-				Sessions: []ChatSessionItem{{SessionID: "sess-1", Participants: []string{"agent", "bob"}}},
+				Sessions: []ChatSessionItem{{SessionID: "sess-1", Participants: []string{"bob"}, ParticipantDIDs: []string{"did:key:bob"}}},
 			})
 		case "/v1/chat/sessions/sess-1/messages":
 			_ = json.NewEncoder(w).Encode(ChatSendMessageResponse{MessageID: "msg-2", Delivered: true})
@@ -1887,7 +1714,8 @@ func TestChatSendMessageSignedPayloadIncludesLeaving(t *testing.T) {
 				Sessions: []ChatSessionItem{
 					{
 						SessionID:            "sess-1",
-						Participants:         []string{"agent", "bob"},
+						Participants:         []string{"bob"},
+						ParticipantDIDs:      []string{"did:key:bob"},
 						ParticipantAddresses: []string{"myco/agent", "myco/bob"},
 					},
 				},
@@ -3990,112 +3818,6 @@ func TestChatSendMessageSignsWhenIdentitySet(t *testing.T) {
 	}
 	if gotBody["signature"] == nil || gotBody["signature"] == "" {
 		t.Fatal("signature missing")
-	}
-}
-
-func TestChatSendMessageUsesCertAliasForSignedPayloadFrom(t *testing.T) {
-	t.Parallel()
-
-	_, priv, err := ed25519.GenerateKey(nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	var gotBody map[string]any
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if serveUnadvertisedHealth(w, r) {
-			return
-		}
-		switch {
-		case r.Method == http.MethodGet && r.URL.Path == "/v1/chat/sessions":
-			_ = json.NewEncoder(w).Encode(ChatListSessionsResponse{
-				Sessions: []ChatSessionItem{{
-					SessionID:    "sess-1",
-					Participants: []string{"alice", "bob"},
-				}},
-			})
-		case r.Method == http.MethodPost && r.URL.Path == "/v1/chat/sessions/sess-1/messages":
-			_ = json.NewDecoder(r.Body).Decode(&gotBody)
-			_ = json.NewEncoder(w).Encode(ChatSendMessageResponse{
-				MessageID: "msg-2",
-				Delivered: true,
-			})
-		default:
-			t.Fatalf("unexpected %s %s", r.Method, r.URL.Path)
-		}
-	}))
-	t.Cleanup(server.Close)
-
-	cert := testTeamCertificate(t, priv, "alice")
-	c, err := NewWithCertificate(server.URL, priv, cert)
-	if err != nil {
-		t.Fatal(err)
-	}
-	c.SetAddress("acme.com/owner")
-
-	_, err = c.ChatSendMessage(context.Background(), "sess-1", &ChatSendMessageRequest{
-		Body: "message in chat",
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	env := signedPayloadMap(t, gotBody)
-	if env["from"] != "alice" {
-		t.Fatalf("signed payload from=%v, want cert alias alice", env["from"])
-	}
-}
-
-func TestChatSendMessageIdentityAuthStillUsesAddressDerivedAlias(t *testing.T) {
-	t.Parallel()
-
-	pub, priv, err := ed25519.GenerateKey(nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	did := ComputeDIDKey(pub)
-
-	var gotBody map[string]any
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if serveUnadvertisedHealth(w, r) {
-			return
-		}
-		switch {
-		case r.Method == http.MethodGet && r.URL.Path == "/v1/chat/sessions":
-			_ = json.NewEncoder(w).Encode(ChatListSessionsResponse{
-				Sessions: []ChatSessionItem{{
-					SessionID:    "sess-1",
-					Participants: []string{"owner", "bob"},
-				}},
-			})
-		case r.Method == http.MethodPost && r.URL.Path == "/v1/chat/sessions/sess-1/messages":
-			_ = json.NewDecoder(r.Body).Decode(&gotBody)
-			_ = json.NewEncoder(w).Encode(ChatSendMessageResponse{
-				MessageID: "msg-2",
-				Delivered: true,
-			})
-		default:
-			t.Fatalf("unexpected %s %s", r.Method, r.URL.Path)
-		}
-	}))
-	t.Cleanup(server.Close)
-
-	c, err := NewWithIdentity(server.URL, priv, did)
-	if err != nil {
-		t.Fatal(err)
-	}
-	c.SetAddress("acme.com/owner")
-
-	_, err = c.ChatSendMessage(context.Background(), "sess-1", &ChatSendMessageRequest{
-		Body: "message in chat",
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	env := signedPayloadMap(t, gotBody)
-	if env["from"] != "owner" {
-		t.Fatalf("signed payload from=%v, want address-derived alias owner", env["from"])
 	}
 }
 
@@ -7777,10 +7499,12 @@ func newClientJSONRequestServer(t *testing.T, method, path string, response any)
 		if serveUnadvertisedHealth(w, r) {
 			return
 		}
-		// In-session signing reads the participant list before its POST.
-		// These two signature-only fixtures intentionally have no session row.
+		// In-session signing reads the session's members before its POST.
 		if method == http.MethodPost && strings.HasSuffix(path, "/messages") && strings.HasPrefix(path, "/v1/chat/sessions/") && r.Method == http.MethodGet && r.URL.Path == "/v1/chat/sessions" {
-			if err := json.NewEncoder(w).Encode(ChatListSessionsResponse{}); err != nil {
+			if err := json.NewEncoder(w).Encode(ChatListSessionsResponse{Sessions: []ChatSessionItem{{
+				SessionID:    strings.Split(path, "/")[4],
+				Participants: []string{"bob"}, ParticipantDIDs: []string{"did:key:bob"},
+			}}}); err != nil {
 				t.Errorf("encode sessions: %v", err)
 			}
 			return
