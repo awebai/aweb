@@ -92,9 +92,10 @@ def _require_public_origins(app: FastAPI) -> None:
     """
     if not app.state.awid_public_origins:
         raise RuntimeError(
-            "AWID_PUBLIC_ORIGINS is not set: set it to the comma-separated public "
-            "origins clients write to, for example https://registry.example.com. "
-            "Without it this registry can take no controller request."
+            "AWID_PUBLIC_ORIGINS is not set: set it to the public origin clients "
+            "write to, for example https://registry.example.com. A registry with no "
+            "signing key may list several, separated by commas. Without it this "
+            "registry can take no controller request."
         )
     _require_origins(app.state.awid_public_origins)
 

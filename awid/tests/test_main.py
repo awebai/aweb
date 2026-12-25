@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import base64
 import itertools
 import logging
 import os
@@ -731,6 +732,34 @@ async def test_a_registry_that_knows_no_public_origin_does_not_start(
         )
         async with app.router.lifespan_context(app):
             pass
+
+
+@pytest.mark.parametrize(
+    "origins",
+    [
+        "https://a.example.com,https://b.example.com",
+        "http://registry.example.com",
+        "https://Registry.example.com",
+    ],
+    ids=["two", "not-https", "uppercase"],
+)
+def test_a_registry_with_a_signing_key_takes_one_https_origin(
+    monkeypatch, tmp_path, origins
+):
+    key_file = tmp_path / "standing.pem"
+    seed = base64.b64encode(bytes(range(32))).decode()
+    key_file.write_text(
+        "-----BEGIN ED25519 PRIVATE KEY-----\n"
+        f"{seed}\n"
+        "-----END ED25519 PRIVATE KEY-----\n"
+    )
+    monkeypatch.setenv("AWID_STANDING_SIGNING_KEY_FILE", str(key_file))
+    monkeypatch.setenv("AWID_PUBLIC_ORIGINS", "https://registry.example.com")
+    assert create_app().state.standing_signer.issuer == "https://registry.example.com"
+
+    monkeypatch.setenv("AWID_PUBLIC_ORIGINS", origins)
+    with pytest.raises(ValueError, match="exactly one origin in AWID_PUBLIC_ORIGINS"):
+        create_app()
 
 
 @pytest.mark.parametrize(
