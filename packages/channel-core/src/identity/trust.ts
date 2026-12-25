@@ -487,7 +487,9 @@ export class SenderTrustManager {
       }
       try {
         const checkpoint = store.receivedIdentityCheckpoint(received.registryURL, received.stableID);
-        if (!this.sameCheckpoint(checkpoint, received.checkpoint)) return { status: "verification_stale", stored: false };
+        // Another message of the sender, checked at the same time, may have
+        // recorded the very head that this check verified.
+        if (!this.sameCheckpoint(checkpoint, received.checkpoint) && !this.sameCheckpoint(checkpoint, received.head)) return { status: "verification_stale", stored: false };
         return { status: "verified", stored: store.advanceReceivedIdentityCheckpoint(
           received.registryURL, received.stableID, received.head) };
       } catch (error) {
@@ -777,7 +779,8 @@ export class SenderTrustManager {
     // message rather than resolving again while holding the pin lock.
     if (prepared.seed) {
       const held = this.heldCheckpoint(store, prepared.seed.registryURL, fromStableID!);
-      if (!this.sameCheckpoint(held?.checkpoint, prepared.seed.checkpoint)) return none("verification_stale");
+      if (!this.sameCheckpoint(held?.checkpoint, prepared.seed.checkpoint)
+        && !(held && this.sameCheckpoint(held.checkpoint, prepared.result.verifiedHead))) return none("verification_stale");
     }
 
     const registryResult = prepared.result;

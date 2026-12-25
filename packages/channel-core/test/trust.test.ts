@@ -1357,6 +1357,27 @@ describe("SenderTrustManager", () => {
     expect(store.identityCheckpointRegistries(stableID)).toEqual([]);
   });
 
+  test("two first messages of an addressed sender that are checked at once are both verified", async () => {
+    const identity = await didFromSeed(87);
+    const stableID = "did:aw:atOnce", address = "acme.com/alice", registryURL = "https://registry.example";
+    const head = { seq: 1, entryHash: "a".repeat(64), stateHash: "b".repeat(64), currentDidKey: identity.did, fetchedAt: 1 };
+    const store = new PinStore();
+    const trust = new SenderTrustManager({ get: vi.fn() } as never, {
+      resolveIdentity: async () => ({ did: identity.did, stableID, address, custody: "self", identityScope: "global" }),
+      verifyStableIdentity: async (_address: string, _id: string, _did: string, checkpointFor?: (registry: string) => unknown) => {
+        checkpointFor?.(registryURL);
+        return { outcome: "OK_VERIFIED", currentDidKey: identity.did, verifiedHead: head, registryURL, newCheckpoint: true };
+      },
+    } as never, "backend:acme.com", "");
+    const prepare = () => trust.resolveTrustMetadata("verified", address, stableID, undefined, undefined,
+      { pinStore: store, fromDID: identity.did, verificationAddress: address });
+    const statuses = [];
+    for (const prepared of await Promise.all([prepare(), prepare()])) {
+      statuses.push((await trust.normalizeResolvedTrust(store, "verified", address, identity.did, stableID, undefined, undefined, undefined, undefined, address, prepared)).status);
+    }
+    expect(statuses).toEqual(["verified", "verified"]);
+  });
+
   test("rejects prepared registry evidence when its checkpoint changed in flight", async () => {
     const identity = await didFromSeed(64);
     const stableID = "did:aw:checkpointRace";

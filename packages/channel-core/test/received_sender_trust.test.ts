@@ -71,6 +71,17 @@ describe("addressless received human identity", () => {
     expect(restored.receivedIdentityCheckpoint("https://other.registry.test", stableID)?.seq).toBe(1);
     expect(restored.receivedIdentityCheckpoint("https://team.registry.test", stableID)?.seq).toBe(2);
   });
+  test("two first messages of a sender that are checked at once are both verified", async () => {
+    const env = setup();
+    const prepare = () => env.trust.resolveTrustMetadata("verified", "human", stableID, initialKey, undefined,
+      { pinStore: env.store, fromDID: initialKey, verificationAddress: "", senderAddress: "", senderMembership: membership });
+    const statuses = [];
+    for (const prepared of await Promise.all([prepare(), prepare()])) {
+      statuses.push((await env.trust.normalizeResolvedTrust(env.store, "verified", "human", initialKey, stableID,
+        initialKey, undefined, undefined, undefined, "", prepared)).status);
+    }
+    expect(statuses).toEqual(["verified", "verified"]);
+  });
   test("checkpoint changed while verification awaited cannot apply old evidence", async () => {
     const env = setup();
     const prepared = await env.trust.resolveTrustMetadata("verified", "human", stableID, initialKey, undefined,
