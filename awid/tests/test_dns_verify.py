@@ -84,6 +84,7 @@ async def test_a_failed_look_up_is_not_an_absent_or_an_invalid_record(zone):
     "registry",
     [
         "not-a-url",
+        "/",
         "https://169.254.169.254",
         "http://registry.example",
         "https://user@registry.example",
