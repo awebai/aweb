@@ -39,6 +39,8 @@ signed only the operation's claims and the timestamp, so whoever saw a request
 could send it again with another body. The first versions that write every
 controller request in this form are aw 1.36.59, aweb 0.1.0 and the Python
 package awid-service 0.5.40; an earlier aw or package has to be updated.
+The refusal changes no read: a team's reads and an identity's full record still take
+the path signature, without a signed payload.
 
 `aud` must be a canonical origin from `AWID_PUBLIC_ORIGINS` (comma-separated), or
 an embedding's explicit `app.state.awid_public_origins`. It is never derived
