@@ -5,7 +5,7 @@ import "../scripts/test-file-tmpdir.mjs";
 // (aweb-messaging-stream-bridge.test.mjs), and the stack test with the real one.
 import test from "node:test";
 import assert from "node:assert/strict";
-import { awakeningAgain, heldMessage, messageAgain, needsVerdict, readAgainArgs, uncheckedNow, verdictOf } from "../oats-package/capabilities/aweb-messaging/lib/held-message.mjs";
+import { awakeningAgain, heldMessage, messageAgain, needsVerdict, readAgainArgs, uncheckedLive, uncheckedNow, verdictOf } from "../oats-package/capabilities/aweb-messaging/lib/held-message.mjs";
 import { fromPerson } from "../oats-package/capabilities/aweb-messaging/lib/stream-bridge.mjs";
 
 const MAIL = "11111111-1111-4111-8111-111111111111", THREAD = "22222222-2222-4222-8222-222222222222";
@@ -105,6 +105,19 @@ test("only a sender whose proof could not be read is one that another try can me
     ["a sender that the client names as not verified", message({ verification_status: "unverified" })],
   ];
   for (const [name, of, chain] of said) assert.equal(unchecked(of, chain), false, name);
+});
+
+test("a live mail is one that another try can mend when the channel could not check its sender, and a chat message never is", () => {
+  const live = (meta, kind = "mail") => uncheckedLive({ kind, meta: { ...held.meta, verified: "false", ...meta } });
+  const away = [{ trust_status: "verification_stale" }, { trust_status: "unverified", responsibility_status: "responsibility_unavailable" }];
+  for (const meta of away) assert.deepEqual([live(meta), live(meta, "chat")], [true, false], JSON.stringify(meta));
+  const said = [
+    { trust_status: "verified", verified: "true" },
+    // A local agent: its key goes on without the evidence.
+    { trust_status: "verified", verified: "true", responsibility_status: "responsibility_unavailable" },
+    { trust_status: "unverified" }, { trust_status: "failed" }, { trust_status: "identity_mismatch" }, { trust_status: "unknown" },
+  ];
+  for (const meta of said) assert.equal(live(meta), false, JSON.stringify(meta));
 });
 
 test("a verdict is read only from an answer of `verify`", () => {

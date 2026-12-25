@@ -1,5 +1,6 @@
 // A message that the stream bridge holds until Claude took it and it is marked read (stream-bridge.mjs,
-// WaitingStore), and the second read of one that waited across a stop.
+// WaitingStore), and the second read of one that waited across a stop, or of a live mail whose sender
+// could not be checked when it came (uncheckedLive).
 //
 // The record in the home says which message waits, and never what it says nor whether its sender was
 // verified: the text of an encrypted mail is not kept in plain words, and a file in the home is no
@@ -68,6 +69,13 @@ const ACCEPTED = new Set(["verified", "legacy_no_chain", "unregistered_identity"
 export function uncheckedNow(message, verdict) {
   if (message.verification_status === "verification_stale") return true;
   return Boolean(verdict) && needsVerdict(message) && verdict.id === senderOf(message) && verdict.id.startsWith("did:aw:") && UNAVAILABLE.has(verdict.responsibility.reason);
+}
+
+/** The same of a live mail, by the channel's own words (messageTrustMetadata): it hands the mail over one
+ *  time, whatever its check of the sender said. Not of a chat message: it goes on as it came, because the
+ *  client has no check that a second read could make, and its sender can be waiting. */
+export function uncheckedLive({ kind, meta }) {
+  return kind === "mail" && meta.verified !== "true" && (meta.trust_status === "verification_stale" || meta.responsibility_status === "responsibility_unavailable");
 }
 
 function trustOf(message, verdict) {

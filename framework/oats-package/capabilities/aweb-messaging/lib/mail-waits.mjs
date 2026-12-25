@@ -186,7 +186,11 @@ function tellUnlocked(dir, toldFile, late) {
     try {
       const stat = lstatSync(file);
       if (!stat.isFile() || stat.size > RECORD_MAX_BYTES) { handled.add(name); continue; }
-      const line = waitingLine(JSON.parse(readFileSync(file, "utf8")));
+      const record = JSON.parse(readFileSync(file, "utf8"));
+      // `unread`: the bridge has the client read it again first, so it may not come when this turn ends. It
+      // is told by a later call, when it was read (lib/stream-bridge.mjs, WaitingStore).
+      if (record?.unread) continue;
+      const line = waitingLine(record);
       if (line) lines.push(line);
     } catch { /* not a record: never told */ }
     handled.add(name);
