@@ -84,7 +84,7 @@ func newOrgCheckCommand() *cobra.Command {
 				warnings, soulsUnchecked = append(warnings, defaultWarnings...), append(soulsUnchecked, defaultsUnchecked...)
 			}
 			if asJSON {
-				return json.NewEncoder(out).Encode(map[string]any{"status": "valid", "organization": definition.Organization, "teams": definition.Teams, "not_checked": unchecked, "warnings": warnings, "top_level_threads": threads})
+				return json.NewEncoder(out).Encode(map[string]any{"status": "valid", "organization": definition.Organization, "teams": definition.Teams, "not_checked": unchecked, "warnings": warnings, "top_level_threads": threads, "defaults": defaults})
 			}
 			names := make([]string, len(definition.Teams))
 			for i, team := range definition.Teams {
@@ -134,7 +134,7 @@ type orgDefaults struct {
 
 func (d *orgDefaults) said(organization string) (warnings, unchecked []string) {
 	for _, name := range d.WithoutRepository {
-		warnings = append(warnings, fmt.Sprintf("an agent whose soul comes from a package starts without %s: %s has no repository to keep it in. List one under repositories", name, organization))
+		warnings = append(warnings, fmt.Sprintf("an agent whose soul comes from a package starts without %s, unless the soul itself names it: %s has no repository to keep it in. List one under repositories", name, organization))
 	}
 	for _, name := range d.Unread {
 		unchecked = append(unchecked, fmt.Sprintf("whether the default %s needs a repository", name))
@@ -158,7 +158,7 @@ type orgReadError struct {
 // repository. It never fails the check: what it could not read, it says it did
 // not check.
 func (d *orgDefinition) readSouls(ctx context.Context) (orgTopLevelThreads, *orgDefaults) {
-	lists := false
+	lists := len(d.DefaultCapabilities) > 0 && len(d.Repositories) == 0
 	for _, team := range d.Teams {
 		lists = lists || (team.Name != "admin" && len(team.Souls) > 0)
 	}
