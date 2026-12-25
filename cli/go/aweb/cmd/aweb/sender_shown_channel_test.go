@@ -29,7 +29,7 @@ type channelLine struct {
 // readChannel runs home's channel, with a delivery history of its own, and
 // gives the first awakening of each message until it has want of them or
 // limit has passed.
-func readChannel(t *testing.T, ctx context.Context, w *teamWorld, home standinghome.Home, want int, limit time.Duration) map[string]channelLine {
+func readChannel(t *testing.T, ctx context.Context, stack realStack, home standinghome.Home, want int, limit time.Duration) map[string]channelLine {
 	t.Helper()
 	ctx, stop := context.WithTimeout(ctx, limit)
 	defer stop()
@@ -38,12 +38,12 @@ func readChannel(t *testing.T, ctx context.Context, w *teamWorld, home standingh
 		t.Fatal(err)
 	}
 	preload := filepath.Join(t.TempDir(), "dns.cjs")
-	if err := os.WriteFile(preload, []byte(fmt.Sprintf("require('node:dns').setServers([%q]);\n", w.stack.zoneAddress())), 0o600); err != nil {
+	if err := os.WriteFile(preload, []byte(fmt.Sprintf("require('node:dns').setServers([%q]);\n", stack.zoneAddress())), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	cmd := exec.CommandContext(ctx, executable, "--identity-home", home.Root, "channel", "stdio")
-	cmd.Env = append(os.Environ(), "HOME="+t.TempDir(), clientZoneEnv+"="+w.stack.zoneAddress(),
-		"SSL_CERT_FILE="+w.stack.RegistryCAFile, "NODE_EXTRA_CA_CERTS="+w.stack.RegistryCAFile, "NODE_OPTIONS=--require="+preload)
+	cmd.Env = append(os.Environ(), "HOME="+t.TempDir(), clientZoneEnv+"="+stack.zoneAddress(),
+		"SSL_CERT_FILE="+stack.RegistryCAFile, "NODE_EXTRA_CA_CERTS="+stack.RegistryCAFile, "NODE_OPTIONS=--require="+preload)
 	cmd.Cancel = func() error { return cmd.Process.Signal(os.Interrupt) }
 	cmd.WaitDelay = 5 * time.Second
 	var diagnostics bytes.Buffer
@@ -162,7 +162,7 @@ func TestTheChannelShowsASenderAsTheServiceConfirmsThem(t *testing.T) {
 			send(who)
 		}
 	}
-	for id, line := range readChannel(t, ctx, w, bobHome, len(messages), 2*time.Minute) {
+	for id, line := range readChannel(t, ctx, w.stack, bobHome, len(messages), 2*time.Minute) {
 		m, ours := messages[id]
 		if !ours {
 			t.Errorf("the channel gave a message nobody sent: %+v", line)
@@ -228,7 +228,7 @@ func TestTheChannelShowsASenderAsTheServiceConfirmsThem(t *testing.T) {
 			t.Fatalf("90 s after they ended, the service says %v", standing)
 		}
 	}
-	after := readChannel(t, ctx, w, bobHome, 0, 20*time.Second)
+	after := readChannel(t, ctx, w.stack, bobHome, 0, 20*time.Second)
 	for id, m := range messages {
 		line, came := after[id]
 		if m.who != "ended before" {
@@ -256,6 +256,62 @@ func TestTheChannelShowsASenderAsTheServiceConfirmsThem(t *testing.T) {
 		run := runCommandLine(t, w.stack.TXTResolver(), senders[who].home.Root, "mail", "inbox", "--show-all")
 		if run.exit != 0 || strings.Contains(string(run.stdout), "for the yara of ops") != want {
 			t.Errorf("%s has the answer: want %v; exit %d stdout=%s stderr=%s", who, want, run.exit, run.stdout, run.stderr)
+		}
+	}
+}
+
+// An agent that is its key alone, with an ID chain from its person over their
+// machine, comes with that person, in every form, by name and team and with
+// no address.
+func TestTheChannelNamesThePersonOfAnAgentWithOnlyAKey(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Minute)
+	defer cancel()
+	w := newPersonTeamWorld(t, ctx).connected(t, ctx)
+	machine, machineID, _ := w.person.machineUnderPerson(t, ctx)
+	seat := func(name string) standinghome.Home {
+		t.Helper()
+		home := w.person.seatUnderMachine(t, ctx, machine, machineID)
+		joined(t, ctx, w.op, home, name)
+		key, err := awid.LoadSigningKey(filepath.Join(home.Root, "signing.key"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		cert, err := awconfig.LoadTeamCertificateForTeamFromIdentityHome(home.Root, w.op.teamID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		client, err := awid.NewWithCertificate(w.op.base, key, cert)
+		if err != nil {
+			t.Fatal(err)
+		}
+		publishKey(t, ctx, home, key, client, time.Now)
+		return home
+	}
+	helper, bob := seat("helper"), seat("bob")
+	forms := map[string]string{}
+	for _, form := range []string{"mail --plaintext", "mail --e2ee", "chat --plaintext", "chat --e2ee"} {
+		kind, flag, _ := strings.Cut(form, " ")
+		args := map[string][]string{"mail": {"mail", "send", "--to", "bob", "--subject", "Hello"}, "chat": {"chat", "send-and-leave", "bob", "--start-conversation"}}[kind]
+		run := runCommandLine(t, w.op.stack.TXTResolver(), helper.Root, append(args, flag, "--body-file", bodyFile(t, "the text"))...)
+		var answer struct {
+			MessageID string `json:"message_id"`
+		}
+		if err := json.Unmarshal(run.stdout, &answer); err != nil || run.exit != 0 || answer.MessageID == "" {
+			t.Fatalf("%s: %v: exit %d; stdout=%s stderr=%s", form, err, run.exit, run.stdout, run.stderr)
+		}
+		forms[answer.MessageID] = form
+	}
+	for id, line := range readChannel(t, ctx, w.op.stack, bob, len(forms), 90*time.Second) {
+		var answers struct {
+			Outcome string  `json:"outcome"`
+			HumanID *string `json:"human_id"`
+		}
+		if err := json.Unmarshal([]byte(line.Meta["responsibility"]), &answers); err != nil {
+			t.Errorf("%s: responsibility %q: %v", forms[id], line.Meta["responsibility"], err)
+		}
+		if line.Meta["trust_status"] != string(awid.Verified) || line.Content != "the text" || line.Meta["from"] != "helper" || line.Meta["sender_team_id"] != w.op.teamID ||
+			answers.Outcome != "nearest_human" || answers.HumanID == nil || *answers.HumanID != w.person.Person.StableID {
+			t.Errorf("%s: %+v, want it verified, from helper of %s, with the person %s", forms[id], line, w.op.teamID, w.person.Person.StableID)
 		}
 	}
 }
