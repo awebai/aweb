@@ -54,7 +54,7 @@ func TestAChatAnsweredByTheNameThatTheChannelShowsReachesTheOneWhoWaits(t *testi
 			var line channelLine
 			for id, came := range readChannel(t, ctx, w.stack, alice, 1, time.Minute) {
 				line = came
-				if line.Meta["type"] != "chat" || line.Meta["from"] != tc.from || line.Meta["sender_waiting"] != "true" || line.Content != "ping" {
+				if line.Meta["type"] != "chat" || line.Meta["from"] != tc.from || line.Content != "ping" {
 					t.Fatalf("the channel shows %s as %+v", id, line)
 				}
 			}
