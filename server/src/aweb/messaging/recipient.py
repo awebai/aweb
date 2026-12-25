@@ -38,6 +38,9 @@ class Recipient(Mapping[str, Any]):
     # The identity's own address, which the registry gives it. ``address`` may
     # be a label, <team's domain>/<name>, that a thread stored or a sender wrote.
     registered_address: str | None = None
+    # Every address that this server holds for the identity as registered: one
+    # in each of its teams can differ.
+    known_addresses: tuple[str, ...] = ()
     did_aw: str | None = None
     did_key: str | None = None
     identity_scope: str | None = None
@@ -155,6 +158,7 @@ class Recipient(Mapping[str, Any]):
             alias=resident.alias,
             address=resident.address,
             registered_address=resident.registered_address,
+            known_addresses=resident.known_addresses,
             did_aw=resident.did_aw,
             did_key=resident.did_key,
             identity_scope=resident.identity_scope,

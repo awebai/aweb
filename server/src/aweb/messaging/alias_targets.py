@@ -134,12 +134,13 @@ def nameable_addresses(
     """The addresses that an envelope may name for a recipient who has none.
 
     Their client shows what the envelope names as the "to" of the message, so
-    it is their registered address, or what this server calls them: the address
-    or label that the thread keeps (``stored``) and ``<team's domain>/<name>``.
+    it is a registered address of theirs, or what this server calls them: the
+    address or label that the thread keeps (``stored``) and ``<team's domain>/<name>``.
     """
     labels = (
         recipient.address,
         recipient.registered_address,
+        *recipient.known_addresses,
         stored,
         derive_team_address(team_id, recipient.alias),
         derive_team_address(recipient.team_id, recipient.alias),
