@@ -1591,8 +1591,8 @@ not tell them apart.
 
 That an address does not exist is the word of the registry that the domain's
 record names. For a domain whose record names none it is the word of the
-reader's selected registry, but not while this client holds the sender's ID as
-verified at another registry only. While the record cannot be looked up it is
+reader's selected registry, but not while the sender's ID has its home at another
+one (docs/trust-model.md, "One ID, one home registry"). While the record cannot be looked up it is
 nobody's. The answer has to be the registry's own: after any other 404, as of a
 proxy, the mail waits. Before the client believes it, it looks the record up
 again, at most once in 30 seconds for a domain, since what it remembers may be
@@ -1601,10 +1601,11 @@ early: while the record of a domain that lives at another registry is away, the
 reader's registry answers for it, and the mail of a sender whose ID this client
 has verified nowhere is `withheld`. A sync without `--since` reads it again.
 
-A mail also waits, with no line and with the `synced` cursor before it, when no
-registry may be asked about its sender: this client has verified the sender's ID
-only at another registry than the team's, and nothing that the mail brings names
-a registry. It waits until a DNS record names one for its sender.
+A mail also waits, with no line and with the `synced` cursor before it, when it
+can still be verified later though nothing failed to be read: this client holds
+states of the sender's ID at more than one registry, or it knows the ID by an
+address alone, with no state, and the mail does not come from that address or the
+registry's history lacks the key that it knows.
 
 Ignore any line type you do not know: later versions may add some within
 `v: 1`.
