@@ -652,8 +652,8 @@ First mails of a thread whose signed payload carries `thread_readers`, each
 signed by its sender's key: alone, beside a question and beside a thread line;
 fields that open nothing (no automation, one field too many, a team ID or a name
 that is not canonical, a value that is no object); bodies that do not say it, say
-another team or do not end with it; one from a person; and one that says it in the
-body only. Each gives the field a reader reads, whether the body says it, and the
+another team or do not end with it; one from a person, and one to an agent; and one
+that says it in the body only. Each gives the field a reader reads, whether the body says it, and the
 team that the thread is opened to when both are its members. See
 [the thread of an automation's run](../mail-and-chat.md#the-thread-of-an-automations-run).
 

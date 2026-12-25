@@ -1367,16 +1367,17 @@ nothing, and neither does one whose body does not end with that line.
 - The mail is the first of its thread. A thread that exists is never opened to
   a team, by anybody, and one that is opened stays so.
 - The mail is plain and its signature verifies. Its sender is an agent, and its
-  recipient a person.
+  one recipient a person.
 - Both are active members of that team on this service when the mail is sent.
 
 **What the service refuses.** A mail that carries the field and does not
 count is refused with 409 `thread_readers_refused`, and nothing is stored: it is
 never sent as an ordinary mail instead, because its body would tell the owner
 something that is not so. The `reason` says why: `malformed`, `body_differs`,
-`not_first`, `not_from_agent` or `not_members`. An encrypted mail to a thread
-that is opened to a team is refused the same way, `encrypted`, whoever sends it.
-A client does not send it as plain mail by itself.
+`not_first`, `not_from_agent`, `not_to_person` (the recipient is no person, or
+there is more than one) or `not_members`. An encrypted mail to a thread that is
+opened to a team is refused the same way, `encrypted`, whoever sends it. A client
+does not send it as plain mail by itself.
 
 **Who reads.** The service checks at each read that the reader is an active
 member of the team. Whoever leaves the team reads the thread no more, and a new
