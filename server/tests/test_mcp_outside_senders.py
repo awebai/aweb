@@ -14,8 +14,10 @@ import pytest
 import pytest_asyncio
 from awid.did import did_key_from_signing_key
 from awid.external_authority import RegistryAuthority
-from awid.registry import MAX_NAMED_REGISTRY_RESPONSE_BYTES
-from awid.registry_transport import MAX_NAMED_REGISTRY_READS
+from awid.registry_transport import (
+    MAX_NAMED_REGISTRY_READS,
+    MAX_READS_PER_NAMED_REGISTRY,
+)
 from awid.signing import sign_message
 from chat_pair_support import _actor, _send, _stored
 from chat_pair_support import route_pair as route_pair
@@ -24,7 +26,7 @@ from request_signing import team_auth
 from starlette.requests import Request
 
 from aweb.application_state import application_registry_client
-from aweb.federation.domain_registry import LookupFailures
+from aweb.federation.domain_registry import LookupFailures, PageRegistry
 from aweb.mcp.server import create_mcp_app
 from aweb.messaging.kinds import MessageKind
 from aweb.messaging import sender_reading
@@ -123,8 +125,8 @@ async def _a_moment_later(pair, domain):
 
 
 async def _page(pair, domains, *, before_reading=lambda: None):
-    """The newest mails of a page are from ``domains``, all signed by one outside
-    sender; the oldest is a teammate's. Its readings, and the teammate's."""
+    """The newest mails of a page are from ``domains``, or addresses, all signed by
+    one outside sender; the oldest is a teammate's. Its readings, and the teammate's."""
     outside, reader = pair.source.global_actor, pair.target.global_actor
     teammate = await _actor(pair.target, "teammate", global_identity=True)
     rows = []
@@ -135,7 +137,7 @@ async def _page(pair, domains, *, before_reading=lambda: None):
     stranger, own = rows
     page = []
     for domain in domains:
-        address = f"{domain}/{outside.alias}"
+        address = domain if "/" in domain else f"{domain}/{outside.alias}"
         signed = json.dumps(json.loads(stranger["signed_payload"]) | {"from": address})
         page.append(
             stranger
@@ -491,7 +493,7 @@ async def test_an_outside_registry_has_the_limits_of_one(pair, held):
         }
     ).encode()
     if held == "the size":
-        address += b" " * MAX_NAMED_REGISTRY_RESPONSE_BYTES
+        address += b" " * 64 * 1024
 
     def says(path):
         return _namespace(pair, domain) if path.endswith(domain) else address
@@ -563,3 +565,107 @@ async def test_a_domain_that_the_page_cut_short_is_not_kept_as_failed(
     assert below.status.value == "verified", below
     assert await _kept_as_failed(pair, domains[0])
     assert not await _kept_as_failed(pair, domains[-1])
+
+
+@pytest.mark.asyncio
+async def test_a_large_answer_is_judged_and_not_kept_in_the_cache(pair):
+    sender = pair.source.global_actor
+    domain = f"large-{uuid4().hex[:8]}.test"
+
+    def says(path):
+        if path.endswith(domain):
+            return _namespace(pair, domain)
+        return json.dumps(
+            {
+                "address_id": str(uuid4()),
+                "domain": domain,
+                "name": sender.alias,
+                "did_aw": sender.stable,
+                "current_did_key": sender.did,
+                "created_at": "2026" * 10_000,
+            }
+        ).encode()
+
+    async with _registry_that_answers(says) as origin:
+        _record(pair, pair.source, domain, registry=origin)
+        [reading], _ = await _page(pair, [domain])
+    assert reading.status.value == "verified", reading
+    redis = pair.target.server.app.state.redis
+    sizes = {
+        key: await redis.strlen(key) async for key in redis.scan_iter(f"*{domain}*")
+    }
+    assert sizes and max(sizes.values()) <= PageRegistry._KEPT_BYTES, sizes
+
+
+@contextlib.asynccontextmanager
+async def _registry_that_takes_its_time(pair, domains):
+    """The registry of ``domains``, which has every address the sender signs. Gives
+    how many it is asked at once, and the most there were."""
+    sender = pair.source.global_actor
+    asked = [0, 0]
+
+    async def slow(reader, writer):
+        path = (await reader.readuntil(b"\r\n\r\n")).split(b" ", 2)[1].decode()
+        asked[0] += 1
+        asked[1] = max(asked)
+        await asyncio.sleep(0.05)
+        domain, *address = path.split("/")[3:]
+        if address:
+            body = json.dumps(
+                {
+                    "address_id": str(uuid4()),
+                    "domain": domain,
+                    "name": address[-1],
+                    "did_aw": sender.stable,
+                    "current_did_key": sender.did,
+                    "created_at": "2026-12-24T00:00:00Z",
+                }
+            ).encode()
+        else:
+            body = _namespace(pair, domain)
+        asked[0] -= 1
+        writer.write(
+            f"HTTP/1.1 200 OK\r\nContent-Length: {len(body)}\r\nConnection: close\r\n\r\n".encode()
+            + body
+        )
+        with contextlib.suppress(OSError):
+            await writer.drain()
+        writer.close()
+
+    server = await asyncio.start_server(slow, "127.0.0.1", 0)
+    for domain in domains:
+        port = server.sockets[0].getsockname()[1]
+        _record(pair, pair.source, domain, registry=f"http://127.0.0.1:{port}")
+    try:
+        yield asked
+    finally:
+        server.close()
+
+
+@pytest.mark.asyncio
+async def test_a_page_asks_a_registry_no_more_than_it_admits(pair):
+    """Many senders at one registry are all checked: the page takes turns."""
+    domains = [f"many{n}-{uuid4().hex[:8]}.test" for n in range(3)]
+    async with _registry_that_takes_its_time(pair, domains) as asked:
+        strangers, _ = await _page(
+            pair, [f"{domain}/s{n}" for domain in domains for n in range(8)]
+        )
+    assert [reading.status.value for reading in strangers] == ["verified"] * 24
+    assert asked[1] <= MAX_READS_PER_NAMED_REGISTRY
+
+
+@pytest.mark.asyncio
+async def test_a_domain_that_answers_is_not_kept_as_failed_for_its_many_senders(
+    pair, monkeypatch
+):
+    monkeypatch.setattr(sender_reading, "_PAGE_SECONDS", 4.0)
+    monkeypatch.setattr(sender_reading, "_SILENT_SECONDS", 2.0)
+    # Eight domains share the page's turns, so the busy one is asked one by one.
+    busy, *others = [f"busy{n}-{uuid4().hex[:8]}.test" for n in range(8)]
+    async with _registry_that_takes_its_time(pair, [busy, *others]):
+        strangers, _ = await _page(
+            pair, [*(f"{busy}/s{n}" for n in range(150)), *(f"{d}/s" for d in others)]
+        )
+    words = {reading.status.value for reading in strangers[:150]}
+    assert words == {"verified", "verification_stale"}, "the page ended before it did"
+    assert not await _kept_as_failed(pair, busy)

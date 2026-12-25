@@ -43,13 +43,14 @@ from aweb.team_scope import member_team_scope
 logger = logging.getLogger(__name__)
 
 
-# How many outside domains of a page are asked at once, and how many senders at
-# one registry.
+# How many senders of a page are asked at once: at home, for each domain, and
+# outside in all, shared among up to so many domains. A registry admits no more
+# reads of this process than that at once.
 _AT_ONCE = 8
 # How long a page waits for its senders at home, and then for those outside.
 _PAGE_SECONDS = 5.0
-# How long an outside domain is asked before its silence is its own, and not that
-# the page ended.
+# How long an outside domain answers nothing before its silence is its own, and
+# not that the page ended.
 _SILENT_SECONDS = 3.0
 
 
@@ -329,23 +330,25 @@ async def _registry_words(
     outside: set[str] = set()
     slots = asyncio.Semaphore(_AT_ONCE)
     loop = asyncio.get_running_loop()
-    asked_since: dict[str, float] = {}
+    silent_since: dict[str, float] = {}
     failed: set[str] = set()
 
-    async def ask(registry, domain: str, **answering) -> None:
+    async def ask(registry, domain: str, at_once: int, **answering) -> None:
         async def one(question: _Question) -> None:
-            async with at_once:
+            async with places:
                 words[question] = await _registry_word(
                     registry, question, kind, **answering
                 )
+            if domain in silent_since:
+                silent_since[domain] = loop.time()
 
-        at_once = asyncio.Semaphore(_AT_ONCE)
+        places = asyncio.Semaphore(at_once)
         await asyncio.gather(*(one(question) for question in by_domain[domain]))
 
     async def ask_home(domain: str) -> None:
         try:
             if await namespace_uses_home_registry(db, home, domain, cached=True):
-                await ask(home, domain, named=True)
+                await ask(home, domain, _AT_ONCE, named=True)
             else:
                 outside.add(domain)
         except (DeliveryRefusal, *AWID_DEPENDENCY_ERRORS):
@@ -353,12 +356,13 @@ async def _registry_words(
 
     async def ask_outside(domain: str) -> None:
         async with slots:
-            asked_since[domain] = loop.time()
+            silent_since[domain] = loop.time()
             try:
                 async with domain_registry(authority, domain, home) as answering:
                     await ask(
                         answering.client,
                         domain,
+                        _AT_ONCE // min(len(outside), _AT_ONCE),
                         named=answering.named,
                         origin=answering.origin,
                     )
@@ -368,7 +372,7 @@ async def _registry_words(
                 # A read that this server's own limit refused says nothing of it.
                 if not isinstance(exc.__cause__, httpx.PoolTimeout):
                     failed.add(domain)
-            del asked_since[domain]
+            del silent_since[domain]
 
     # The reader's own domains do not wait for a stranger's.
     try:
@@ -396,7 +400,7 @@ async def _registry_words(
     except TimeoutError:
         logger.warning("Outside senders were not all checked in time")
     ended = loop.time()
-    for domain, since in asked_since.items():
+    for domain, since in silent_since.items():
         if ended - since >= _SILENT_SECONDS:
             failed.add(domain)
     for domain in failed:

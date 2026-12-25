@@ -19,7 +19,7 @@ from enum import StrEnum
 from functools import partial
 from json import loads as json_loads
 from types import MappingProxyType
-from typing import Any, Awaitable, Callable, Literal, TypedDict, cast
+from typing import Any, Awaitable, Callable, ClassVar, Literal, TypedDict, cast
 from urllib.parse import quote
 from uuid import UUID, uuid4
 
@@ -694,6 +694,8 @@ class RegistryClient:
     _override_http_client: httpx.AsyncClient | None = field(
         init=False, repr=False, compare=False
     )
+    # The largest answer of a registry that a domain names.
+    named_registry_response_bytes: ClassVar[int] = MAX_NAMED_REGISTRY_RESPONSE_BYTES
     # The reads at registries that domains name. Clients that live for one page
     # count theirs with the client that lives as long as the process.
     named_registry_reads: NamedRegistryReads = field(
@@ -1048,7 +1050,7 @@ class RegistryClient:
                             request_kind=request_kind,
                             max_response_bytes=MAX_REGISTRY_RESPONSE_BYTES
                             if home_registry
-                            else MAX_NAMED_REGISTRY_RESPONSE_BYTES,
+                            else self.named_registry_response_bytes,
                         )
                     response_content = response.content
                     if response.status_code != 429 or not read_request:
