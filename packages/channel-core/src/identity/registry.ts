@@ -25,6 +25,8 @@ const REGISTRY_KEY_TTL_MS = 15 * 60 * 1000;
 const FAILED_DOMAINS_MAX = 256;
 /** About what a resolver takes with nothing in it. */
 const RESOLVER_BYTES = 4 * 1024;
+/** How old an answer may be to say whether an ID is enrolled. */
+const ENROLLMENT_MAX_AGE_MS = 60_000;
 /** A log that does not verify is not checked again for this long. */
 const BAD_LOG_MS = 30_000;
 /** So many entries of a log are checked in one go, about 50 ms. */
@@ -497,17 +499,22 @@ export class RegistryResolver {
     }
   }
 
-  /** Enrollment from the very key snapshot used to authenticate an addressless sender. */
-  async receivedIdEnrollment(teamID: string, stableID: string, did: string): Promise<IdTreeEnrollment> {
-    const unknown: IdTreeEnrollment = { state: "unknown", domain: null };
+  /**
+   * Whether stableID is enrolled, by the answer that proved its key did at
+   * registryURL: key and enrollment come from one answer (docs/id-certificates.md),
+   * and no other registry's word counts. An answer older than a minute is asked
+   * for again, there.
+   */
+  async enrollmentAt(registryURL: string, stableID: string, did: string): Promise<IdTreeEnrollment> {
+    const key = registryKey(registryURL, stableID);
+    const readers: RegistryResolver[] = [this, this.receivedRegistries.get(registryURL)].filter((reader) => reader !== undefined);
+    const answers = readers.flatMap((reader) => reader.keyCache.get(key) ?? []).filter(({ value }) => value.did_aw === stableID && value.current_did_key === did);
+    const fresh = answers.find(({ expiresAt }) => { const age = this.now() - (expiresAt - REGISTRY_KEY_TTL_MS); return age >= 0 && age <= ENROLLMENT_MAX_AGE_MS; });
     try {
-      const registryURL = await this.teamRegistry(teamID);
-      const cached = this.receivedRegistries.get(registryURL)?.keyCache.get(registryKey(registryURL, stableID));
-      if (!cached) return unknown;
-      const age = this.now() - (cached.expiresAt - REGISTRY_KEY_TTL_MS);
-      if (age < 0 || age > 60_000 || cached.value.did_aw !== stableID || cached.value.current_did_key !== did) return unknown;
-      return keyResponseIdTree(cached.value);
-    } catch { return unknown; }
+      const answer = fresh?.value ?? await this.resolveDidKey(registryURL, stableID, true);
+      if (answer.did_aw === stableID && answer.current_did_key === did) return keyResponseIdTree(answer);
+    } catch { /* A registry that cannot be read says nothing. */ }
+    return { state: "unknown", domain: null };
   }
 
   private async verifyStableIdentityAtRegistry(

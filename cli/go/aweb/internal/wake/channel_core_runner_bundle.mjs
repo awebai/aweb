@@ -8404,32 +8404,12 @@ var IdStatusClient = class {
   kept = new KeptAnswers();
   cache = this.kept.map();
   inflight = /* @__PURE__ */ new Map();
-  enrollment = this.kept.map();
   /** The status request that each subject's last message needed. */
   lastRequest = this.kept.map();
   async authority(domain) {
     const defaultRegistryURL = this.options.defaultRegistryURL === void 0 ? DEFAULT_AWID_REGISTRY_URL : this.options.defaultRegistryURL;
     const authority = await discoverAuthoritativeRegistry(domain, this.resolveTxt, defaultRegistryURL);
     return defaultRegistryURL === null ? selectedRegistryAuthority(authority, this.options.fallbackRegistryURL || "") : authority;
-  }
-  async enrollmentFor(id, address) {
-    const domain = address.includes("/") ? address.split("/")[0] : "";
-    if (!domain) return { state: "unknown", domain: null };
-    const key = `${domain}/${id}`;
-    const cached = this.enrollment.get(key);
-    if (cached && this.fresh(cached.at)) return cached.value;
-    try {
-      const value = await this.bounded(async (signal) => {
-        const authority = await this.authority(domain);
-        const response = await this.fetchImpl(`${authority.registryURL}/v1/did/${encodeURIComponent(id)}/key`, { redirect: "error", signal });
-        if (!response.ok && response.status !== 404) throw Error("identity enrollment unavailable");
-        return keyResponseIdTree(await readBoundedJSON(response));
-      });
-      this.enrollment.set(key, { at: this.now(), value });
-      return value;
-    } catch {
-      return { state: "unknown", domain: null };
-    }
   }
   async evidence(chain, subject, domain) {
     const plan = idStatusRequest(chain, subject, domain);
@@ -8769,6 +8749,7 @@ var REGISTRY_ADDRESS_TTL_MS = 5 * 60 * 1e3;
 var REGISTRY_KEY_TTL_MS = 15 * 60 * 1e3;
 var FAILED_DOMAINS_MAX = 256;
 var RESOLVER_BYTES = 4 * 1024;
+var ENROLLMENT_MAX_AGE_MS = 6e4;
 var BAD_LOG_MS = 3e4;
 var LOG_PIECE = 8;
 var DATED_AHEAD_MAX_MS = 5 * 6e4;
@@ -9064,19 +9045,26 @@ var RegistryResolver = class _RegistryResolver {
       clearTimeout(timer);
     }
   }
-  /** Enrollment from the very key snapshot used to authenticate an addressless sender. */
-  async receivedIdEnrollment(teamID, stableID, did) {
-    const unknown = { state: "unknown", domain: null };
+  /**
+   * Whether stableID is enrolled, by the answer that proved its key did at
+   * registryURL: key and enrollment come from one answer (docs/id-certificates.md),
+   * and no other registry's word counts. An answer older than a minute is asked
+   * for again, there.
+   */
+  async enrollmentAt(registryURL, stableID, did) {
+    const key = registryKey(registryURL, stableID);
+    const readers = [this, this.receivedRegistries.get(registryURL)].filter((reader) => reader !== void 0);
+    const answers = readers.flatMap((reader) => reader.keyCache.get(key) ?? []).filter(({ value }) => value.did_aw === stableID && value.current_did_key === did);
+    const fresh = answers.find(({ expiresAt }) => {
+      const age = this.now() - (expiresAt - REGISTRY_KEY_TTL_MS);
+      return age >= 0 && age <= ENROLLMENT_MAX_AGE_MS;
+    });
     try {
-      const registryURL = await this.teamRegistry(teamID);
-      const cached = this.receivedRegistries.get(registryURL)?.keyCache.get(registryKey(registryURL, stableID));
-      if (!cached) return unknown;
-      const age = this.now() - (cached.expiresAt - REGISTRY_KEY_TTL_MS);
-      if (age < 0 || age > 6e4 || cached.value.did_aw !== stableID || cached.value.current_did_key !== did) return unknown;
-      return keyResponseIdTree(cached.value);
+      const answer = fresh?.value ?? await this.resolveDidKey(registryURL, stableID, true);
+      if (answer.did_aw === stableID && answer.current_did_key === did) return keyResponseIdTree(answer);
     } catch {
-      return unknown;
     }
+    return { state: "unknown", domain: null };
   }
   async verifyStableIdentityAtRegistry(registryURL, stableID, expectedCurrentDidKey, fresh = false, early) {
     let resolution;
@@ -10247,7 +10235,7 @@ async function readReceivedIdChain(message, authenticated, status2) {
   }
   let domain;
   if (chain === null) {
-    const enrollment = await status2.enrollmentFor?.(subject.id, message.from_address || "");
+    const enrollment = await status2.enrollmentFor?.(subject.id);
     if (enrollment?.state === "not_enrolled") return { outcome: "unknown", human_id: null, identity_valid: null, kind: null, reason: "unregistered_identity" };
     if (enrollment?.state !== "enrolled" || !enrollment.domain) return verifyIdChain(null, subject, null);
     domain = enrollment.domain;
@@ -10360,10 +10348,11 @@ var SenderTrustManager = class {
     this.registry.idStatus.refreshIfStale(stableID);
     return this.registry.startReceivedKeyRead(this.teamID, stableID);
   }
-  verifyResponsibility(message, authenticated) {
+  /** keyFrom is the registry whose answer proved the sender's key (TrustResult): it says whether the ID is enrolled. */
+  verifyResponsibility(message, authenticated, keyFrom) {
     return readReceivedIdChain(message, authenticated, {
       evidence: (chain, subject, domain) => this.registry.idStatus.evidence(chain, subject, domain),
-      enrollmentFor: (id, address) => address.includes("/") ? this.registry.idStatus.enrollmentFor(id, address) : this.registry.receivedIdEnrollment(this.teamID, id, message.from_did || "")
+      enrollmentFor: async (id) => keyFrom ? this.registry.enrollmentAt(keyFrom, id, message.from_did || "") : { state: "unknown", domain: null }
     });
   }
   async resolveTrustMetadata(verificationStatus, rawAddress, fromStableID, toDID, toStableID, context) {
@@ -10458,7 +10447,7 @@ var SenderTrustManager = class {
   }
   async normalizeResolvedTrust(store, verificationStatus, rawAddress, fromDID, fromStableID, toDID, toStableID, rotationAnnouncement, replacementAnnouncement, _verificationAddress, resolvedMetadata) {
     const resolved = this.consumeResolvedMetadata(rawAddress, resolvedMetadata);
-    return checkedAsVerified(verificationStatus, (status2) => this.normalizeTrustDecision(
+    const result = checkedAsVerified(verificationStatus, (status2) => this.normalizeTrustDecision(
       store,
       status2,
       rawAddress,
@@ -10470,6 +10459,8 @@ var SenderTrustManager = class {
       replacementAnnouncement,
       resolved
     ));
+    const keyFrom = (resolved?.receivedSender?.answer ?? resolved?.stableIdentityCheck)?.result.registryURL;
+    return keyFrom && isTrustedVerificationStatus(result.status) ? { ...result, keyFrom } : result;
   }
   consumeResolvedMetadata(rawAddress, resolvedMetadata) {
     if (!resolvedMetadata || !this.preparedMetadata.delete(resolvedMetadata)) return void 0;
@@ -12289,7 +12280,7 @@ async function dispatchMailEvent(options, dispatched, event, log, turn, claimed,
     if (!authenticated) Object.assign(msg, msg.projected_sender);
     const from = shownSender(msg, msg.from_alias);
     msg.from_address = from.address;
-    const responsibility = typeof options.trust.verifyResponsibility === "function" ? await options.trust.verifyResponsibility(msg, authenticated) : await readReceivedIdChain(msg, authenticated, { evidence: async () => null });
+    const responsibility = typeof options.trust.verifyResponsibility === "function" ? await options.trust.verifyResponsibility(msg, authenticated, trust.keyFrom) : await readReceivedIdChain(msg, authenticated, { evidence: async () => null });
     const meta = {
       type: "mail",
       from: from.from,
@@ -12357,7 +12348,7 @@ async function dispatchRoomPostEvent(options, dispatched, event, turn, claimed) 
   const trust = await check.judge();
   post.verification_status = trust.status;
   const authenticated = isTrustedVerificationStatus(post.verification_status);
-  const responsibility = typeof options.trust.verifyResponsibility === "function" ? await options.trust.verifyResponsibility(post, authenticated) : await readReceivedIdChain(post, authenticated, { evidence: async () => null });
+  const responsibility = typeof options.trust.verifyResponsibility === "function" ? await options.trust.verifyResponsibility(post, authenticated, trust.keyFrom) : await readReceivedIdChain(post, authenticated, { evidence: async () => null });
   if (!authenticated || idRequestDisposition(responsibility, receivedIdSubject(post), true).ordinary === "refuse") {
     if (options.aside) {
       const { trust_status: status2 } = messageTrustMetadata({ status: post.verification_status, subject: receivedIdSubject(post), responsibility });
@@ -12448,7 +12439,7 @@ async function dispatchChatEvent(options, dispatched, event, turn, claimed) {
     if (!authenticated) Object.assign(msg, msg.projected_sender);
     const from = shownSender(msg, msg.from_agent);
     msg.from_address = from.address;
-    const responsibility = typeof options.trust.verifyResponsibility === "function" ? await options.trust.verifyResponsibility(msg, authenticated) : await readReceivedIdChain(msg, authenticated, { evidence: async () => null });
+    const responsibility = typeof options.trust.verifyResponsibility === "function" ? await options.trust.verifyResponsibility(msg, authenticated, trust.keyFrom) : await readReceivedIdChain(msg, authenticated, { evidence: async () => null });
     const meta = {
       type: "chat",
       from: from.from,

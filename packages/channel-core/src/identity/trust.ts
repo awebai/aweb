@@ -209,6 +209,8 @@ export interface TrustResult {
   stored: boolean;
   /** The reader's state of the sender is not the one that was asked about: ask again. */
   moved?: boolean;
+  /** Of a verified sender with a permanent ID, the registry whose answer proved the key. */
+  keyFrom?: string;
 }
 
 export function normalizeIdentityScope(
@@ -285,12 +287,11 @@ export class SenderTrustManager {
     return this.registry.startReceivedKeyRead(this.teamID, stableID);
   }
 
-  verifyResponsibility(message: ReceivedIdChain, authenticated: boolean) {
+  /** keyFrom is the registry whose answer proved the sender's key (TrustResult): it says whether the ID is enrolled. */
+  verifyResponsibility(message: ReceivedIdChain, authenticated: boolean, keyFrom?: string) {
     return readReceivedIdChain(message, authenticated, {
       evidence: (chain, subject, domain) => this.registry.idStatus.evidence(chain, subject, domain),
-      enrollmentFor: (id, address) => address.includes("/")
-        ? this.registry.idStatus.enrollmentFor(id, address)
-        : this.registry.receivedIdEnrollment(this.teamID, id, message.from_did || ""),
+      enrollmentFor: async (id) => keyFrom ? this.registry.enrollmentAt(keyFrom, id, message.from_did || "") : { state: "unknown", domain: null },
     });
   }
 
@@ -433,7 +434,7 @@ export class SenderTrustManager {
     resolvedMetadata?: ResolvedTrustMetadata,
   ): Promise<TrustResult> {
     const resolved = this.consumeResolvedMetadata(rawAddress, resolvedMetadata);
-    return checkedAsVerified(verificationStatus, (status) => this.normalizeTrustDecision(
+    const result = checkedAsVerified(verificationStatus, (status) => this.normalizeTrustDecision(
       store,
       status,
       rawAddress,
@@ -445,6 +446,8 @@ export class SenderTrustManager {
       replacementAnnouncement,
       resolved,
     ));
+    const keyFrom = (resolved?.receivedSender?.answer ?? resolved?.stableIdentityCheck)?.result.registryURL;
+    return keyFrom && isTrustedVerificationStatus(result.status) ? { ...result, keyFrom } : result;
   }
 
   private consumeResolvedMetadata(

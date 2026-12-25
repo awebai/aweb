@@ -55,7 +55,7 @@ test.each([["mail", false], ["mail", true], ["chat", false], ["chat", true]] as 
     const answer = await stored(kind, own, own);
     let away = true, now = 0;
     const registry = {
-      idStatus: { enrollmentFor: async () => ({ state: "not_enrolled", domain: null }) },
+      enrollmentAt: async () => ({ state: "not_enrolled", domain: null }),
       resolveIdentity: async () => {
         if (away) throw new Error("registry unavailable");
         return { did, stableID: own, address: "acme.com/yara", custody: "self", identityScope: "global" };

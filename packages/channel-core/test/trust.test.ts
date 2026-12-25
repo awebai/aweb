@@ -1469,7 +1469,7 @@ describe("SenderTrustManager", () => {
       store, "verified", address, identity.did, stableID, undefined, undefined,
       undefined, undefined, address, firstPrepared,
     );
-    expect(first).toEqual({ status: "verified", stored: true });
+    expect(first).toEqual({ status: "verified", stored: true, keyFrom: registryURL });
     // The first evidence carries the anchor into the registry's checkpoint.
     expect(store.receivedIdentityCheckpoint(registryURL, stableID)).toMatchObject({ seq: 2, entryHash: "b".repeat(64) });
     expect(store.pins.get(stableID)?.log_seq).toBeUndefined();

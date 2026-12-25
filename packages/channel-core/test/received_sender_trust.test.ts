@@ -193,7 +193,7 @@ test("addressless chainless global sender keeps verified trust and unknown accou
   const env = setup();
   expect((await env.receive()).status).toBe("verified");
   const before = [...env.requests];
-  const accountability = await env.trust.verifyResponsibility({ from_did: initialKey, from_stable_id: stableID }, true);
+  const accountability = await env.trust.verifyResponsibility({ from_did: initialKey, from_stable_id: stableID }, true, "https://team.registry.test");
   expect(accountability).toMatchObject({ outcome: "unknown", reason: "unregistered_identity", human_id: null });
   expect(env.requests).toEqual(before); // Reuse the actual verified key-resolution snapshot.
 });
@@ -203,22 +203,27 @@ test.each([undefined, null, { enrolled: true, domain: "other.example" }])("addre
   const env = setup(enrollment === undefined ? {} : enrollment);
   expect((await env.receive()).status).toBe("verified");
   if (enrollment && typeof enrollment === "object" && "domain" in enrollment) {
-    expect(await env.registry.receivedIdEnrollment(team, stableID, initialKey)).toEqual({ state: "enrolled", domain: "other.example" });
+    expect(await env.registry.enrollmentAt("https://team.registry.test", stableID, initialKey)).toEqual({ state: "enrolled", domain: "other.example" });
   }
-  const responsibility = await env.trust.verifyResponsibility({ from_did: initialKey, from_stable_id: stableID }, true);
+  const responsibility = await env.trust.verifyResponsibility({ from_did: initialKey, from_stable_id: stableID }, true, "https://team.registry.test");
   expect(responsibility.human_id).toBeNull();
   expect(responsibility.outcome).toBe("unavailable");
 });
 
-test("addressless enrollment key snapshots expire beyond 60 seconds and cannot be rebound to another key", async () => {
+test("the answer that proved the key says for 60 seconds whether the ID is enrolled, then it is asked for again, and never for another key", async () => {
   let now = Date.now();
-  const env = setup({ enrolled: false }, () => now);
-  expect((await env.receive()).status).toBe("verified");
-  const sender = { from_did: initialKey, from_stable_id: stableID };
+  const env = setup({ enrolled: false }, () => now), at = "https://team.registry.test";
+  expect(await env.receive()).toMatchObject({ status: "verified", keyFrom: at });
+  const sender = { from_did: initialKey, from_stable_id: stableID }, asked = env.requests.length;
   now += 60_000;
-  expect((await env.trust.verifyResponsibility(sender, true)).reason).toBe("unregistered_identity");
-  now += 1000;
+  expect((await env.trust.verifyResponsibility(sender, true, at)).reason).toBe("unregistered_identity");
+  expect(env.requests).toHaveLength(asked);
+  now += 1;
+  expect((await env.trust.verifyResponsibility(sender, true, at)).reason).toBe("unregistered_identity");
+  expect(env.requests).toHaveLength(asked + 1);
+  expect((await env.trust.verifyResponsibility({ ...sender, from_did: rotatedKey }, true, at)).reason).toBe("evidence_unavailable");
+  // Where nobody proved the key, nobody is asked.
   expect((await env.trust.verifyResponsibility(sender, true)).reason).toBe("evidence_unavailable");
-  now -= 61_000;
-  expect((await env.trust.verifyResponsibility({ ...sender, from_did: rotatedKey }, true)).reason).toBe("evidence_unavailable");
+  env.setCode(503); now += 61_000;
+  expect((await env.trust.verifyResponsibility(sender, true, at)).reason).toBe("evidence_unavailable");
 });

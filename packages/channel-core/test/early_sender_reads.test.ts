@@ -123,17 +123,16 @@ describe("the sender's key read begins at the mail's event", () => {
     const env = setup();
     const early = env.trust.startEarlySenderReads(stableID, "");
     await settled();
-    // The registry answered, and no check ran: there is no key snapshot yet.
-    expect(await env.registry.receivedIdEnrollment(team, stableID, initialKey)).toEqual({ state: "unknown", domain: null });
     env.advance(4_000);
     expect((await env.receive(early)).status).toBe("verified");
-    expect((await env.registry.receivedIdEnrollment(team, stableID, initialKey)).state).toBe("not_enrolled");
+    expect((await env.registry.enrollmentAt("https://team.registry.test", stableID, initialKey)).state).toBe("not_enrolled");
     // 60 s from the answer, not from the check that took it 4 s later.
     env.advance(56_000);
-    expect((await env.registry.receivedIdEnrollment(team, stableID, initialKey)).state).toBe("not_enrolled");
-    env.advance(1);
-    expect((await env.registry.receivedIdEnrollment(team, stableID, initialKey)).state).toBe("unknown");
+    expect((await env.registry.enrollmentAt("https://team.registry.test", stableID, initialKey)).state).toBe("not_enrolled");
     expect(env.requests).toHaveLength(1);
+    env.advance(1);
+    await env.registry.enrollmentAt("https://team.registry.test", stableID, initialKey);
+    expect(env.requests).toHaveLength(2);
   });
 
   test("a sender with an address, or with no did:aw, starts no read", async () => {

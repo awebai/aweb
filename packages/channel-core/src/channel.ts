@@ -1180,7 +1180,7 @@ async function dispatchMailEvent(
     const from = shownSender(msg, msg.from_alias);
     msg.from_address = from.address;
     const responsibility = typeof options.trust.verifyResponsibility === "function"
-      ? await options.trust.verifyResponsibility(msg, authenticated)
+      ? await options.trust.verifyResponsibility(msg, authenticated, trust.keyFrom)
       : await readReceivedIdChain(msg, authenticated, { evidence: async () => null });
     const meta: Record<string, string> = {
       type: "mail",
@@ -1261,7 +1261,7 @@ async function dispatchRoomPostEvent(
   post.verification_status = trust.status;
   const authenticated = isTrustedVerificationStatus(post.verification_status);
   const responsibility = typeof options.trust.verifyResponsibility === "function"
-    ? await options.trust.verifyResponsibility(post, authenticated)
+    ? await options.trust.verifyResponsibility(post, authenticated, trust.keyFrom)
     : await readReceivedIdChain(post, authenticated, { evidence: async () => null });
   if (!authenticated || idRequestDisposition(responsibility, receivedIdSubject(post), true).ordinary === "refuse") {
     if (options.aside) {
@@ -1356,7 +1356,7 @@ async function dispatchChatEvent(
     const from = shownSender(msg, msg.from_agent);
     msg.from_address = from.address;
     const responsibility = typeof options.trust.verifyResponsibility === "function"
-      ? await options.trust.verifyResponsibility(msg, authenticated)
+      ? await options.trust.verifyResponsibility(msg, authenticated, trust.keyFrom)
       : await readReceivedIdChain(msg, authenticated, { evidence: async () => null });
     const meta: Record<string, string> = {
       type: "chat",
