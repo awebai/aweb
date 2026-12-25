@@ -171,7 +171,7 @@ func removeOwnAgent(ctx context.Context, base, teamID, certificateID string, res
 		return untilLeft(ctx, func() (string, error) { return askLeave(ctx, client, awid.AgentRemoval, teamID, certificateID) })
 	})
 	for code, words := range ownAgentRefusals {
-		if refusedWith(err, code) {
+		if refusedAs(err, code) {
 			return "", refuse(code, "this agent's key is gone, and it was not removed: %s", words)
 		}
 	}
@@ -203,9 +203,9 @@ func untilLeft(ctx context.Context, ask func() (string, error)) (string, error) 
 	}
 }
 
-// refusedWith reports whether err is a refusal of code, of this client or of
+// refusedAs reports whether err is a refusal of code, of this client or of
 // a service it asked.
-func refusedWith(err error, code string) bool {
+func refusedAs(err error, code string) bool {
 	var refused *refusal
 	return hasErrorCode(err, code) || (errors.As(err, &refused) && refused.code == code)
 }
