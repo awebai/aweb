@@ -335,6 +335,15 @@ func TestMailSyncNamesADomainThatFailsOnce(t *testing.T) {
 	if !s.saysLookup(failed("acme.com", "port 4", false)) || s.saysLookup(failed("other.org", "port 5", false)) {
 		t.Error("after a mail of acme.com came, only acme.com is news again")
 	}
+
+	// A look at which the lookup worked, and the registry did not answer, leaves it named.
+	s.errOut, s.heldMore = io.Discard, make(chan struct{}, 1)
+	s.held["m-2"] = syncArrival{messageID: "m-2", lookup: "other.org"}
+	s.hold(awid.InboxMessage{MessageID: "m-2", VerificationStatus: awid.VerificationStale})
+	s.remember(awid.InboxMessage{MessageID: "m-2"})
+	if !s.saysLookup(failed("other.org", "port 6", false)) {
+		t.Error("a later failure of other.org is not said, though its mail came")
+	}
 }
 
 // On the real service, a first mail from another domain waits while its record
