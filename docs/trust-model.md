@@ -691,6 +691,14 @@ whatever its sequence. A checkpoint an earlier client kept on the pin is carried
 into the map under the registry where it next verifies, and kept on the pin
 until then; it is never dropped.
 
+A reader that joins what several of its connections remembered can find two
+different entries of one identity at one sequence, both told by one registry: a
+fork. It marks that identity at that registry, and trusts neither history, nor a
+longer one told there later: what the identity signed is an `identity_mismatch`
+while that registry answers for it. No other identity is affected, and no other
+registry's answer; a history that is only longer than another is no fork. The mark
+stays in every later join.
+
 A sender already pinned stays verified by its pin while the registry cannot be
 reached. A later registry answer that names another key for a pinned address is
 an `identity_mismatch`, and the pin is kept. A registry answer that a pinned
