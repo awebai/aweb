@@ -917,7 +917,10 @@ test("a run's sweep removes what a dead run left, its directory (its server SIGK
 // watchPanel). `Q` ends it with status 7.
 const tabProgram = join(base, "tab-program.mjs");
 function writeTabProgram() {
-  writeFileSync(tabProgram, `process.stdin.setRawMode(true);
+  // Its terminal closed: the kernel wakes a reader (EIO) before it sends the SIGHUP, so on a busy
+  // machine the program can hear the error first. It is the terminal's end, not a fault to print.
+  writeFileSync(tabProgram, `process.stdin.on("error", (error) => { if (error.code !== "EIO") throw error; });
+process.stdin.setRawMode(true);
 process.stdin.on("data", (data) => {
   if (data.includes(81)) process.exit(7);
   process.stdout.write([...data].map((b) => (b < 32 ? "^" + String.fromCharCode(b + 64) : String.fromCharCode(b))).join(""));
