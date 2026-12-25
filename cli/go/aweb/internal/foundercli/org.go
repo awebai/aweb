@@ -68,7 +68,7 @@ func formatAnswer(out orgcreate.Result) string {
 			fmt.Fprintln(&b, out.Selection.Message)
 		}
 		for _, team := range out.TeamsNotTakenUp {
-			fmt.Fprintf(&b, "Your membership of %s is not on this computer: %s. To try again, run the same command.\n", team.TeamID, team.Reason)
+			fmt.Fprintf(&b, "Your membership of %s is not on this computer: %s.\n", team.TeamID, team.Reason)
 		}
 		if out.KeysDirectory != "" && out.Holder != "" {
 			fmt.Fprintf(&b, "The keys of its teams are in %s. Back them up, and keep them private: whoever has them controls its teams.\n", out.KeysDirectory)

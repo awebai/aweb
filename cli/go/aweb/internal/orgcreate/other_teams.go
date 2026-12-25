@@ -3,10 +3,12 @@ package orgcreate
 import (
 	"context"
 	"crypto/ed25519"
+	"errors"
 	"fmt"
 
 	"github.com/awebai/aw/aweb/awid"
 	"github.com/awebai/aw/aweb/internal/personlocal"
+	"github.com/awebai/aw/aweb/internal/personmembership"
 )
 
 // takeUpOtherTeams puts on this computer the founder's membership of every
@@ -38,13 +40,14 @@ func (op *operation) takeUpOtherTeams(ctx context.Context, c *awid.RegistryClien
 	return not, nil
 }
 
-// takeUpTeam installs the founder's current certificate of team; a public
-// team that they are not in has none, which is no failure.
+// takeUpTeam installs the founder's current certificate of team. A public team
+// is listed to everybody, so having none of it is no failure. A private one is
+// listed because their key is a member's, so there it is.
 func (op *operation) takeUpTeam(ctx context.Context, c *awid.RegistryClient, team awid.RegistryTeam, founderKey ed25519.PrivateKey) error {
 	s := op.state
 	roster, err := c.ListCertificates(ctx, s.Registry, s.Domain, team.Name, true, founderKey)
 	if err != nil {
-		return err
+		return fmt.Errorf("%w. To try again, run the same command", err)
 	}
 	for _, member := range roster {
 		if member.MemberDIDAW != s.FounderID || member.MemberDIDKey != s.FounderDID {
@@ -65,7 +68,18 @@ func (op *operation) takeUpTeam(ctx context.Context, c *awid.RegistryClient, tea
 		if err := awid.VerifyTeamCertificate(certificate, teamKey); err != nil {
 			return err
 		}
-		return personlocal.InstallMembership(s.FounderID, s.Domain, s.FounderDID, s.Registry, s.Registry, awid.BuildTeamID(s.Domain, team.Name), s.Chain, certificate, false)
+		err = personlocal.InstallMembership(s.FounderID, s.Domain, s.FounderDID, s.Registry, s.Registry, awid.BuildTeamID(s.Domain, team.Name), s.Chain, certificate, false)
+		var refused *personmembership.Refusal
+		if errors.As(err, &refused) && refused.Code == "certificate_conflict" {
+			return err
+		}
+		if err != nil {
+			return fmt.Errorf("%w. To try again, run the same command", err)
+		}
+		return nil
 	}
-	return nil
+	if team.Visibility == "public" {
+		return nil
+	}
+	return fmt.Errorf("your key is in it, under a certificate that does not name your ID; whoever holds the team's key can issue one that does")
 }
