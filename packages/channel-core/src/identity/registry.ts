@@ -10,7 +10,7 @@ import { sha256 } from "@noble/hashes/sha2.js";
 import { getDomain } from "tldts";
 import { computeStableID, extractPublicKey } from "./did.js";
 import { decodeRawStdBase64 } from "./base64.js";
-import { RegistryReads } from "./registry_reads.js";
+import { NotAsked, RegistryReads } from "./registry_reads.js";
 import { readBoundedJSON, readSafeErrorExcerpt } from "../api/response.js";
 
 export const DEFAULT_AWID_REGISTRY_URL = "https://api.awid.ai";
@@ -114,9 +114,10 @@ export interface StableIdentityVerification {
   /** The registry that was asked for the key; a checkpoint belongs to it. */
   registryURL?: string;
   /**
-   * That registry answered, and its answer counts for no key: it has no such ID,
-   * refused the question, or dates an entry ahead of the reader's clock. Without
-   * it, an outcome that is not verified means that it could not be read.
+   * That registry was not silent, and there is nothing that counts for a key: it
+   * has no such ID, refused the question, or dates an entry ahead of the reader's
+   * clock; or it was not asked, since a limit was used up. Without it, an outcome
+   * that is not verified means that it was asked and could not be read.
    */
   countsForNone?: boolean;
   /**
@@ -257,9 +258,12 @@ export class RegistryResolver {
     };
     this.teamRegistryURL = selected(options?.teamRegistryURL);
     this.fallbackRegistryURL = selected(options?.fallbackRegistryURL) || this.teamRegistryURL;
-    this.reads = reads ?? new RegistryReads(fetchImpl, resolveTxtImpl, now, new Set(
-      [this.teamRegistryURL, this.fallbackRegistryURL].filter(Boolean).map((url) => new URL(url).origin)));
-    this.idStatus = new IdStatusClient(this.reads.fetch, this.reads.resolveTxt, now, {
+    const own = new Set([this.teamRegistryURL, this.fallbackRegistryURL].filter(Boolean).map((url) => new URL(url).origin));
+    this.reads = reads ?? new RegistryReads(fetchImpl, resolveTxtImpl, now, own);
+    // Who answers for a sender is asked only of one who came out verified, and
+    // from a time of its own: strangers who do not use up none of it.
+    const accountability = new RegistryReads(fetchImpl, resolveTxtImpl, now, own);
+    this.idStatus = new IdStatusClient(accountability.fetch, accountability.resolveTxt, now, {
       defaultRegistryURL: this.defaultRegistryURL,
       fallbackRegistryURL: this.fallbackRegistryURL,
     });
@@ -316,6 +320,7 @@ export class RegistryResolver {
     // has, its home says; without one, this registry. The state accepted there
     // seeds the anchor (seeding only advances).
     const registryURL = home?.registryURL ?? resolvedAddress.registryURL;
+    if (home) this.reads.asHome(registryURL);
     const checkpoint = home?.head ?? checkpointFor?.(registryURL);
     if (checkpoint) this.seedVerifiedHead(registryURL, stableID, checkpoint);
     return { ...await this.verifyStableIdentityAtRegistry(registryURL, stableID, expectedCurrentDidKey), registryURL };
@@ -325,6 +330,7 @@ export class RegistryResolver {
   async verifyAtHome(
     stableID: string, expectedCurrentDidKey: string, { registryURL, head }: IdentityHome, claimedAddress: "unread" | "anothers",
   ): Promise<StableIdentityVerification> {
+    this.reads.asHome(registryURL);
     this.seedVerifiedHead(registryURL, stableID, head);
     return { ...await this.verifyStableIdentityAtRegistry(registryURL, stableID, expectedCurrentDidKey), registryURL, claimedAddress };
   }
@@ -373,7 +379,10 @@ export class RegistryResolver {
         scoped = new RegistryResolver(undefined, undefined, this.now, { defaultRegistryURL: this.defaultRegistryURL }, this.reads);
         this.receivedRegistries.set(registryURL, scoped);
       }
-      if (home) scoped.seedVerifiedHead(registryURL, stableID, home.head);
+      if (home) {
+        this.reads.asHome(registryURL);
+        scoped.seedVerifiedHead(registryURL, stableID, home.head);
+      }
       // A read that began at this mail's event is this check's own fresh read.
       // One for another sender or team, or one that began too long ago, is not.
       // It was read at the team's registry, so only a check that reads there
@@ -490,7 +499,7 @@ export class RegistryResolver {
     try {
       resolution = await this.resolveDidKey(registryURL, stableID, fresh, early);
     } catch (error) {
-      return { outcome: "OK_DEGRADED", error: String(error), countsForNone: answered(error) };
+      return { outcome: "OK_DEGRADED", error: String(error), countsForNone: answered(error) || error instanceof NotAsked };
     }
     const expectedKey = expectedCurrentDidKey.trim();
     if (expectedKey && resolution.current_did_key !== expectedKey && !fresh) {
@@ -510,7 +519,7 @@ export class RegistryResolver {
           this.recordForcedRead(readKey, false);
         } catch (error) {
           this.recordForcedRead(readKey, true);
-          return { outcome: "STALE_CACHE", currentDidKey: staleKey, error: String(error), countsForNone: answered(error) };
+          return { outcome: "STALE_CACHE", currentDidKey: staleKey, error: String(error), countsForNone: answered(error) || error instanceof NotAsked };
         }
       }
     }
@@ -578,7 +587,7 @@ export class RegistryResolver {
     try {
       entries = await this.fetchDidLog(registryURL, stableID);
     } catch (error) {
-      return { outcome: "OK_DEGRADED", currentDidKey, error: String(error) };
+      return { outcome: "OK_DEGRADED", currentDidKey, error: String(error), countsForNone: error instanceof NotAsked };
     }
     const { head, error } = verifyDidLogEntries(stableID, entries, this.now());
     if (error) {

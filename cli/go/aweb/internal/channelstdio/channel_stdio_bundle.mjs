@@ -9047,8 +9047,10 @@ var OTHERS_READ_MS = 5e3;
 var OWN_READ_MS = 1e4;
 var OTHERS_MAX_BYTES = 2 * 1024 * 1024;
 var OWN_MAX_BYTES = 10 * 1024 * 1024;
-var OTHERS_AT_ONCE = 4;
+var STRANGERS_AT_ONCE = 4;
 var REMEMBERED_MAX = 1e3;
+var NotAsked = class extends Error {
+};
 var RegistryReads = class {
   constructor(fetchImpl, resolveTxtImpl, now, own) {
     this.fetchImpl = fetchImpl;
@@ -9060,57 +9062,65 @@ var RegistryReads = class {
   resolveTxtImpl;
   now;
   own;
-  windowStart = 0;
-  othersSpent = 0;
-  othersRunning = 0;
+  strangers = { since: 0, ms: 0 };
+  homes = /* @__PURE__ */ new Map();
+  running = 0;
   waiting = [];
   failedAt = /* @__PURE__ */ new Map();
-  /** As fetch, with the answer read whole. A status is the answer's; what throws is a registry that cannot be read. */
+  /** registryURL is the home of a sender that the reader has accepted. */
+  asHome(registryURL) {
+    const { origin } = new URL(registryURL);
+    if (!this.homes.has(origin)) this.homes.set(origin, { since: 0, ms: 0 });
+  }
+  /** As fetch, with the answer read whole. A status is the answer's; what throws is a registry that could not be read, or NotAsked. */
   fetch = async (input, init) => {
     const { origin } = new URL(input instanceof Request ? input.url : String(input));
-    const own = this.own.has(origin);
-    return this.ask(origin, own, own ? OWN_READ_MS : OTHERS_READ_MS, async (signal) => {
+    const maxBytes = this.own.has(origin) ? OWN_MAX_BYTES : OTHERS_MAX_BYTES;
+    return this.ask(origin, async (signal) => {
       const response = await this.fetchImpl(input, { ...init, signal: init?.signal ? AbortSignal.any([init.signal, signal]) : signal });
-      const text2 = await readBoundedResponse(response, own ? OWN_MAX_BYTES : OTHERS_MAX_BYTES);
+      const text2 = await readBoundedResponse(response, maxBytes);
       return new Response([101, 204, 205, 304].includes(response.status) ? null : text2, { status: response.status, headers: { "Content-Type": response.headers.get("Content-Type") ?? "" } });
     }, ({ status }) => status >= 500 || status === 429);
   };
-  resolveTxt = (name) => this.ask(`dns:${name}`, false, OTHERS_READ_MS, () => this.resolveTxtImpl(name), () => false);
+  resolveTxt = (name) => this.ask(`dns:${name}`, () => this.resolveTxtImpl(name), () => false);
   /** The answer of origin was read, and is none: it is not asked again at once. */
-  failed(origin) {
-    this.failedAt.delete(origin);
+  failed(who) {
+    this.failedAt.delete(who);
     if (this.failedAt.size >= REMEMBERED_MAX) this.failedAt.delete(this.failedAt.keys().next().value);
-    this.failedAt.set(origin, this.now());
+    this.failedAt.set(who, this.now());
   }
-  async ask(who, own, limit, question, silent) {
-    if (!own) await this.turn();
+  async ask(who, question, silent) {
+    const own = this.own.has(who), home = this.homes.get(who), stranger = !own && !home;
+    if (stranger) await this.turn();
     const started = this.now();
     try {
       const failedAt = this.failedAt.get(who);
       if (failedAt !== void 0 && started - failedAt < WINDOW_MS) throw new Error(`${who} did not answer a moment ago`);
-      if (!own) {
-        if (started - this.windowStart >= WINDOW_MS) [this.windowStart, this.othersSpent] = [started, 0];
-        limit = Math.min(limit, OTHERS_TIME_MS - this.othersSpent);
-        if (limit <= 0) throw new Error(`${who} is not asked: the registries of other senders took all the time there is for now`);
+      const spent = own ? void 0 : home ?? this.strangers;
+      if (spent && started - spent.since >= WINDOW_MS) Object.assign(spent, { since: started, ms: 0 });
+      const whole = own ? OWN_READ_MS : OTHERS_READ_MS;
+      const limit = Math.min(whole, spent ? OTHERS_TIME_MS - spent.ms : whole);
+      if (limit <= 0) throw new NotAsked(`${who} is not asked: ${home ? "it" : "the registries of strangers"} took all the time there is for now`);
+      try {
+        return await this.within(who, own, limit, limit < whole, question, silent);
+      } finally {
+        if (spent) spent.ms += Math.max(0, this.now() - started);
       }
-      return await this.within(who, own, limit, question, silent);
     } finally {
-      if (!own) {
-        this.othersSpent += Math.max(0, this.now() - started);
-        this.othersRunning -= 1;
+      if (stranger) {
+        this.running -= 1;
         this.waiting.shift()?.();
       }
     }
   }
-  async within(who, own, limit, question, silent) {
+  async within(who, own, limit, cutShort, question, silent) {
     const controller = new AbortController();
-    let late = false, timer;
+    let late, timer;
     const timeout = new Promise((_, reject) => {
       timer = setTimeout(() => {
-        late = true;
-        const error = new Error(`${who} did not answer in ${Math.ceil(limit / 1e3)} s`);
-        controller.abort(error);
-        reject(error);
+        late = cutShort ? new NotAsked(`${who} had only the time that was left`) : new Error(`${who} did not answer in ${limit / 1e3} s`);
+        controller.abort(late);
+        reject(late);
       }, limit);
     });
     try {
@@ -9118,6 +9128,7 @@ var RegistryReads = class {
       if (!own && silent(answer)) this.failed(who);
       return answer;
     } catch (error) {
+      if (late && cutShort) throw late;
       if (late || !own && !isDNSAnswer(error)) this.failed(who);
       throw error;
     } finally {
@@ -9125,8 +9136,8 @@ var RegistryReads = class {
     }
   }
   async turn() {
-    while (this.othersRunning >= OTHERS_AT_ONCE) await new Promise((resolve2) => this.waiting.push(resolve2));
-    this.othersRunning += 1;
+    while (this.running >= STRANGERS_AT_ONCE) await new Promise((resolve2) => this.waiting.push(resolve2));
+    this.running += 1;
   }
 };
 function isDNSAnswer(error) {
@@ -9205,10 +9216,10 @@ var RegistryResolver = class _RegistryResolver {
     };
     this.teamRegistryURL = selected(options?.teamRegistryURL);
     this.fallbackRegistryURL = selected(options?.fallbackRegistryURL) || this.teamRegistryURL;
-    this.reads = reads ?? new RegistryReads(fetchImpl, resolveTxtImpl, now, new Set(
-      [this.teamRegistryURL, this.fallbackRegistryURL].filter(Boolean).map((url) => new URL(url).origin)
-    ));
-    this.idStatus = new IdStatusClient(this.reads.fetch, this.reads.resolveTxt, now, {
+    const own = new Set([this.teamRegistryURL, this.fallbackRegistryURL].filter(Boolean).map((url) => new URL(url).origin));
+    this.reads = reads ?? new RegistryReads(fetchImpl, resolveTxtImpl, now, own);
+    const accountability = new RegistryReads(fetchImpl, resolveTxtImpl, now, own);
+    this.idStatus = new IdStatusClient(accountability.fetch, accountability.resolveTxt, now, {
       defaultRegistryURL: this.defaultRegistryURL,
       fallbackRegistryURL: this.fallbackRegistryURL
     });
@@ -9271,12 +9282,14 @@ var RegistryResolver = class _RegistryResolver {
       }
     }
     const registryURL = home?.registryURL ?? resolvedAddress.registryURL;
+    if (home) this.reads.asHome(registryURL);
     const checkpoint = home?.head ?? checkpointFor?.(registryURL);
     if (checkpoint) this.seedVerifiedHead(registryURL, stableID, checkpoint);
     return { ...await this.verifyStableIdentityAtRegistry(registryURL, stableID, expectedCurrentDidKey), registryURL };
   }
   /** The key of stableID at its home, while the registry of the claimed address cannot say whose that is. */
   async verifyAtHome(stableID, expectedCurrentDidKey, { registryURL, head }, claimedAddress) {
+    this.reads.asHome(registryURL);
     this.seedVerifiedHead(registryURL, stableID, head);
     return { ...await this.verifyStableIdentityAtRegistry(registryURL, stableID, expectedCurrentDidKey), registryURL, claimedAddress };
   }
@@ -9319,7 +9332,10 @@ var RegistryResolver = class _RegistryResolver {
         scoped = new _RegistryResolver(void 0, void 0, this.now, { defaultRegistryURL: this.defaultRegistryURL }, this.reads);
         this.receivedRegistries.set(registryURL, scoped);
       }
-      if (home) scoped.seedVerifiedHead(registryURL, stableID, home.head);
+      if (home) {
+        this.reads.asHome(registryURL);
+        scoped.seedVerifiedHead(registryURL, stableID, home.head);
+      }
       const taken = early?.take(teamID, stableID, this.now());
       const answer = registryURL === teamRegistryURL ? taken : void 0;
       return { ...await scoped.verifyStableIdentityAtRegistry(registryURL, stableID, did, true, answer), registryURL };
@@ -9435,7 +9451,7 @@ var RegistryResolver = class _RegistryResolver {
     try {
       resolution = await this.resolveDidKey(registryURL, stableID, fresh, early);
     } catch (error) {
-      return { outcome: "OK_DEGRADED", error: String(error), countsForNone: answered(error) };
+      return { outcome: "OK_DEGRADED", error: String(error), countsForNone: answered(error) || error instanceof NotAsked };
     }
     const expectedKey = expectedCurrentDidKey.trim();
     if (expectedKey && resolution.current_did_key !== expectedKey && !fresh) {
@@ -9455,7 +9471,7 @@ var RegistryResolver = class _RegistryResolver {
           this.recordForcedRead(readKey, false);
         } catch (error) {
           this.recordForcedRead(readKey, true);
-          return { outcome: "STALE_CACHE", currentDidKey: staleKey, error: String(error), countsForNone: answered(error) };
+          return { outcome: "STALE_CACHE", currentDidKey: staleKey, error: String(error), countsForNone: answered(error) || error instanceof NotAsked };
         }
       }
     }
@@ -9510,7 +9526,7 @@ var RegistryResolver = class _RegistryResolver {
     try {
       entries = await this.fetchDidLog(registryURL, stableID);
     } catch (error2) {
-      return { outcome: "OK_DEGRADED", currentDidKey, error: String(error2) };
+      return { outcome: "OK_DEGRADED", currentDidKey, error: String(error2), countsForNone: error2 instanceof NotAsked };
     }
     const { head, error } = verifyDidLogEntries(stableID, entries, this.now());
     if (error) {

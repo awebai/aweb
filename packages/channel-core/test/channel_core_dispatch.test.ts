@@ -654,7 +654,7 @@ describe("channel-core dispatchAgentEvent", () => {
     manager.verifyResponsibility = verifyLegacyResponsibility;
     const statuses: string[] = [];
     const options = {
-      client: client as never, pinStore: new PinStore(), trust: manager, self,
+      client: client as never, pinStore: new PinStore(), pinStoreWriter: acceptingPinStoreWriter, trust: manager, self,
       onAwakening: (awakening: ChannelAwakening) => { statuses.push(awakening.meta.trust_status); },
     };
     const event = { type: "mail_message" } satisfies AgentEvent;

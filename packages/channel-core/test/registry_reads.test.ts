@@ -2,6 +2,7 @@ import * as ed from "@noble/ed25519";
 import { readFileSync } from "node:fs";
 import { afterEach, describe, expect, test, vi } from "vitest";
 import { APIClient, computeDIDKey, consumeAgentEvents, PinStore, RegistryResolver, SenderTrustManager, type AgentEvent, type ChannelAwakening } from "../src/index.js";
+import { NotAsked, RegistryReads } from "../src/identity/registry_reads.js";
 import { canonicalJSON } from "../src/identity/signing.js";
 
 // One sender's registry, or DNS, that does not answer holds the mail of nobody else.
@@ -34,9 +35,13 @@ const dripping = () => new Response(new ReadableStream({ start(controller) {
 
 type Bad = "takes the connection and never answers" | "gives one byte after another" | "answers later than anybody waits, in DNS";
 
-async function deliver(bad: Bad, strangers: Array<{ domain: string }>) {
+const GOOD = "https://good.registry.test", known = "good.example/ann";
+const owner = (key: "K1" | "K2") => ({ seed: Uint8Array.from(Buffer.from(home.key_seeds[key], "hex")), did: home.keys[key], id: home.stable_id, address: known });
+
+/** The strangers' messages, and then one: a teammate's, or one under a key of a sender whose home, another's registry, is well. */
+async function deliver(bad: Bad, strangers: Array<{ domain: string }>, last: { seed: Uint8Array; did: string; id: string; address: string } = mate) {
   vi.spyOn(console, "error").mockImplementation(() => {});
-  const mails = [...strangers.map(({ domain }, i) => mail(i, { seed: seed(90), did: did(seed(90)), id: "did:aw:stranger", address: `${domain}/x${i}` })), mail(99, mate)];
+  const mails = [...strangers.map(({ domain }, i) => mail(i, { seed: seed(90), did: did(seed(90)), id: "did:aw:stranger", address: `${domain}/x${i}` })), mail(99, last)];
   const client = new APIClient("https://aweb.example", { did: self.did, stableID: self.stableID, signingKey: seed(81), teamID: team, authMode: "team", teamCertificateHeader: "synthetic" });
   vi.spyOn(client, "get").mockImplementation(async (path: string) => {
     const id = new URL(path, "https://aweb.example").searchParams.get("message_id");
@@ -47,18 +52,31 @@ async function deliver(bad: Bad, strangers: Array<{ domain: string }>) {
   const registry = new RegistryResolver((async (input: RequestInfo | URL, init?: RequestInit) => {
     const { origin, pathname } = new URL(String(input));
     asked.push(origin);
+    if (origin === GOOD) {
+      const log = home.logs["K1,K2"];
+      return Response.json(pathname.includes("/addresses/") ? { did_aw: mate.id, current_did_key: home.keys.K2 } : pathname.endsWith("/log") ? log
+        : { did_aw: mate.id, current_did_key: home.keys.K2, log_head: log.at(-1), id_tree: { enrolled: false } });
+    }
     if (origin !== OWN) return bad === "gives one byte after another" ? dripping() : never(init?.signal);
     const log = home.logs.K1 as Array<{ new_did_key: string }>;
     return Response.json(pathname.includes("/addresses/") ? { did_aw: mate.id, current_did_key: mate.did } : pathname.endsWith("/log") ? log
       : { did_aw: mate.id, current_did_key: mate.did, log_head: log[0], id_tree: { enrolled: false } });
   }) as typeof fetch, async (name) => {
     if (name.endsWith("home.example")) return [];
+    if (name.endsWith("good.example")) return [[`awid=v1; controller=${mate.did}; registry=${GOOD};`]];
     if (bad === "answers later than anybody waits, in DNS") return never();
     return [[`awid=v1; controller=${mate.did}; registry=https://${name.split(".")[1]}.registry.test;`]];
   }, undefined, { fallbackRegistryURL: OWN, identityAddress: self.address, teamID: team, teamRegistryURL: OWN, defaultRegistryURL: null });
   const started = Date.now(), shown: Array<{ text: string; status: string; at: number }> = [];
   async function* events(): AsyncGenerator<AgentEvent> { for (const { message_id } of mails) yield { type: "mail_message", message_id } as AgentEvent; }
-  await consumeAgentEvents({ client, self, pinStore: new PinStore(), pinStoreWriter: { compareAndSet: async () => {} }, trust: new SenderTrustManager(client, registry, team, self.did, self.stableID),
+  const pinStore = new PinStore();
+  if (last !== mate) {
+    // Accepted under K1, at their home; they have replaced it there since.
+    const [first] = home.logs.K1 as Array<{ seq: number; entry_hash: string }>;
+    pinStore.recordConfirmedIdentity(mate.id, known, mate.id, home.keys.K1);
+    pinStore.advanceReceivedIdentityCheckpoint(GOOD, mate.id, { seq: first.seq, entryHash: first.entry_hash, currentDidKey: home.keys.K1, stateHash: "", fetchedAt: 1 });
+  }
+  await consumeAgentEvents({ client, self, pinStore, pinStoreWriter: { compareAndSet: async () => {} }, trust: new SenderTrustManager(client, registry, team, self.did, self.stableID),
     onAwakening: async ({ content, meta }: ChannelAwakening) => { shown.push({ text: content, status: meta.trust_status, at: Date.now() - started }); } } as never, new Set(), events());
   return { shown, mates: shown.find(({ text }) => text.includes("text 99"))!, asked };
 }
@@ -107,6 +125,21 @@ const right = (what: string) => {
 
 test("the right answers verify", async () => {
   expect((await readOnce(right)).status).toBe("verified");
+});
+
+// Strangers use up what registries of others share; no sender's home is in it.
+describe.each(["takes the connection and never answers", "answers later than anybody waits, in DNS"] as Bad[])("behind ten registries of strangers that %s", (bad) => {
+  const strangers = Array.from({ length: 10 }, (_, i) => ({ domain: `stranger${i}.example` }));
+  test("a sender accepted before is asked about at their home, and verified", async () => {
+    const { mates } = await deliver(bad, strangers, owner("K2"));
+    expect(mates.status).toBe("verified");
+    expect(mates.at).toBeLessThan(12_000);
+  }, 20_000);
+
+  test("a key that they have replaced there is a mismatch, and not vouched for by silence", async () => {
+    const { shown } = await deliver(bad, strangers, owner("K1"));
+    expect(shown.at(-1)!.status).toBe("identity_mismatch");
+  }, 20_000);
 });
 
 describe.each(["address", "key", "log"])("to the question for the %s", (question) => {
@@ -160,4 +193,39 @@ test("no more than four registries of others are asked at once", async () => {
   });
   await Promise.all(Array.from({ length: 12 }, (_, i) => ask(`s${i}.example/x`)));
   expect(most).toBe(4);
+});
+
+test("a home that was not asked is not silent: a message under the key accepted there waits", async () => {
+  // As if the home were in the strangers' time, and they had used it up.
+  vi.spyOn(RegistryReads.prototype, "asHome").mockImplementation(() => {});
+  const { shown } = await deliver("takes the connection and never answers", Array.from({ length: 3 }, (_, i) => ({ domain: `stranger${i}.example` })), owner("K1"));
+  expect(shown.at(-1)!.status).toBe("verification_stale");
+}, 20_000);
+
+test("a home that takes all its time is out by itself, and no other home with it", async () => {
+  let now = 0;
+  const reads = new RegistryReads((async (input: RequestInfo | URL) => {
+    if (String(input).startsWith("https://slow")) now += 4_000;
+    return new Response("{}");
+  }) as typeof fetch, async () => [], () => now, new Set());
+  for (const url of ["https://slow.example", "https://well.example"]) reads.asHome(url);
+  for (let i = 0; i < 3; i++) await reads.fetch("https://slow.example/key");
+  await expect(reads.fetch("https://slow.example/key")).rejects.toBeInstanceOf(NotAsked);
+  expect((await reads.fetch("https://well.example/key")).status).toBe(200);
+  now += 31_000;
+  expect((await reads.fetch("https://slow.example/key")).status).toBe(200);
+});
+
+test("a question cut short by the time that was left says nothing of its registry", async () => {
+  let now = 0;
+  const reads = new RegistryReads((async (input: RequestInfo | URL, init?: RequestInit) => {
+    if (String(input).includes("last")) return never(init?.signal);
+    now += 9_950;
+    return new Response("{}");
+  }) as typeof fetch, async () => [], () => now, new Set());
+  await reads.fetch("https://first.example/key");
+  await expect(reads.fetch("https://last.example/key")).rejects.toBeInstanceOf(NotAsked);
+  // It is not remembered as one that failed.
+  now += 31_000;
+  await expect(Promise.race([reads.fetch("https://last.example/key"), new Promise((resolve) => setTimeout(resolve, 200, "asked"))])).resolves.toBe("asked");
 });

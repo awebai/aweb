@@ -772,7 +772,11 @@ by the home's times alone, and the channel runtimes, which do not, give
 *With a home that cannot be read* nothing is recorded, and a message is `verified`
 only under the key of the checkpoint, not of the pin: from the address that the pin
 holds, or, for a sender without an address, when the member row is active, names this
-ID and names no other key. Any other message is `verification_stale`. A home that
+ID and names no other key. Any other message is `verification_stale`. A home that was
+not asked is not silent. Only a home that was asked itself, in this reading or in the
+last 30 seconds, and failed by its own doing lets the saved key stand. A question left
+out because a limit was used up makes the message wait (`verification_stale`), whatever
+its key. A home that
 answers that it has no such ID can be read, and then every key is
 `verification_stale`.
 
@@ -786,11 +790,16 @@ holds can become the home, and only when its history contains the pin's key;
 otherwise the message is `verification_stale`.
 
 *One sender's registry does not hold the messages of others.* The channel runtimes
-wait at most 5 seconds for a whole answer of another's registry or of DNS, at most 10
-for all of them together in half a minute, and 10 for the reader's own registry. They
-read at most 2 MB of another's answer, ask at most four at once, and do not ask one
-that failed again for half a minute. Whoever cannot be asked for that reason is a
-registry that cannot be read.
+wait at most 5 seconds for a whole answer of another's registry or of DNS, and 10 for
+the reader's own registry. In half a minute the registries and DNS of strangers have 10
+seconds together. The homes of senders who were accepted before are not in that time:
+each has 10 seconds of its own. So have, together, the questions about who answers for a
+sender, which are asked only of one who came out verified. The channel runtimes read at
+most 2 MB of another's answer, ask at most four strangers at once, and do not ask one
+that failed again for half a minute. `aweb` waits at most 5 seconds for all of them
+together in one reading and in half a minute, and asks at most 32 at once. What it
+asks about a sender that has a home already has places and a time of its own. It reads
+as much of an answer, and does not ask one that failed any sooner.
 
 *Whom a client sends to.* The address's registry gives the ID and a current key. With
 a home, the message is made for that key only when it is the home's current one.
