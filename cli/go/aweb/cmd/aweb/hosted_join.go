@@ -379,17 +379,11 @@ func admitHosted(ctx context.Context, cmd *cobra.Command, person *personSelectio
 		}
 		out.identify(profile)
 	}
-	if claim.AliasHint != nil {
-		if name != "" && !strings.EqualFold(strings.TrimSpace(name), *claim.AliasHint) {
-			return none, refuse("commitment_mismatch", "the invitation fixes the name %q; --name %q differs", *claim.AliasHint, name)
-		}
-		name = *claim.AliasHint
-	}
 	if strings.TrimSpace(name) == "" {
-		name = joinName(join.Pinned(), signIn.Address)
+		name = joinName(join.Pinned(), claim.AliasHint, signIn.Address)
 	}
 	if name == "" {
-		return none, usage("--name is required: this invitation leaves your name in the team to you")
+		return none, usage("--name is required: neither the invitation nor your address gives a name for you in the team")
 	}
 	idChain, err := profile.Chain()
 	if err != nil {
@@ -406,12 +400,12 @@ func admitHosted(ctx context.Context, cmd *cobra.Command, person *personSelectio
 	for {
 		admission, err := profile.AcceptTeamInvitation(ctx, accept.Body(), target)
 		var refused *founderauth.Error
-		if errors.As(err, &refused) && refused.Status == http.StatusConflict && refused.Code == nameTaken {
+		if errors.As(err, &refused) && refused.Status == http.StatusConflict && (refused.Code == nameTaken || refused.Code == nameFixed) {
 			if err := join.ReleaseAcceptance(); err != nil {
 				return none, err
 			}
-			if claim.AliasHint != nil {
-				return none, refuse(nameTaken, "%s already has a member named %s, the name this invitation gives you. Ask the person who invited you for an invitation with another name.", target.TeamID, target.Name)
+			if refused.Code == nameFixed {
+				return none, refuse(nameFixed, "This service lets you join only under the name in the invitation. Run the same join again without --name, and paste the same invitation.")
 			}
 			// The first-run analysis, J32: the person's own join, with only the
 			// name changed, keeps every other flag they gave (aweb-expert-
@@ -451,6 +445,8 @@ func takeInvitedID(ctx context.Context, cmd *cobra.Command, profile *founderauth
 			return false, err
 		case refused.Code == "issuing_team_required":
 			return false, refuse("join_needs_an_id", "%s", joinNeedsAnID)
+		case refused.Code == "invitation_gives_no_id":
+			return false, refuse(refused.Code, "You have no ID yet, and this invitation does not give you one: the person who invited you made it with an older aweb. Ask them to update aweb and invite you again.")
 		case refused.Code != founderauth.IssuerPending:
 			return false, err
 		}
@@ -464,12 +460,20 @@ func takeInvitedID(ctx context.Context, cmd *cobra.Command, profile *founderauth
 // member of the team has. It records nothing, so the invitation stays open.
 const nameTaken = "name_taken"
 
-// joinName is the name a person joins under when neither they nor the
-// invitation says one: the one this join was started with, or the part of
+// nameFixed is the refusal, by a service up to the release of 0.1.10, of a
+// name other than the invitation's. It records nothing either: what is sent
+// for an invitation is always the one acceptance recorded here.
+const nameFixed = "commitment_mismatch"
+
+// joinName is the name a person joins under when they say none: the one this
+// join was started with, the one the invitation proposes, or the part of
 // their address before the @. It is empty where that holds no name.
-func joinName(started *hostedJoinContext, address string) string {
+func joinName(started *hostedJoinContext, proposed *string, address string) string {
 	if started != nil && started.Target != nil {
 		return started.Target.Name
+	}
+	if proposed != nil && strings.TrimSpace(*proposed) != "" {
+		return *proposed
 	}
 	local, _, _ := strings.Cut(address, "@")
 	name, _ := orgcreate.PersonName(local)
