@@ -321,7 +321,10 @@ func syncThreadsOf(list *awid.ConversationsResponse) *syncThreadsPage {
 }
 
 type mailSync struct {
-	person          *personSelection
+	person *personSelection
+	// service, when set, is the mail of a person whose key their service holds:
+	// the service reads, and nothing here sends (runHeld).
+	service         *heldMail
 	team, operation string
 	lines           *eventOutput
 	errOut          io.Writer
@@ -447,6 +450,10 @@ func runMailSync(cmd *cobra.Command, since string) error {
 		return usage("aweb mail sync prints JSON lines for a program: add --json")
 	}
 	keepalive, _ := cmd.Flags().GetBool("keepalive")
+	held, err := heldMailOf(cmd)
+	if err != nil {
+		return err
+	}
 	person, err := actingPerson(cmd)
 	if err != nil {
 		return err
@@ -483,6 +490,9 @@ func runMailSync(cmd *cobra.Command, since string) error {
 		expected: map[string]struct{}{},
 		held:     map[string]syncArrival{}, heldMore: make(chan struct{}, 1), titles: map[string]syncTitle{},
 		linesDue: true,
+	}
+	if s.service = held; held != nil {
+		return s.runHeld(ctx, cmd.InOrStdin(), since, keepalive)
 	}
 	return s.run(ctx, cmd.InOrStdin(), since, keepalive)
 }
@@ -1770,6 +1780,10 @@ func (s *mailSync) send(ctx context.Context, op syncOp) {
 		}
 		s.emit(syncErrorLine{Type: "error", ID: op.ID, Code: code, Reason: syncErrorReason(err), Message: syncErrorText(err)})
 	}
+	if s.service != nil {
+		failed(syncNotSent, errNeedsBrowser)
+		return
+	}
 	if err := ctx.Err(); err != nil {
 		failed(syncNotSent, err)
 		return
@@ -1880,6 +1894,8 @@ func syncErrorReason(err error) string {
 		return otherPersonCode
 	case errors.Is(err, errReadingSeat):
 		return codeSendNeedsOwnClient
+	case errors.Is(err, errNeedsBrowser):
+		return codeNeedsBrowser
 	}
 	return ""
 }

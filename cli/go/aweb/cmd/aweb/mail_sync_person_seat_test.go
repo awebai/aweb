@@ -15,7 +15,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/awebai/aw/aweb"
 	"github.com/awebai/aw/aweb/awid"
 )
 
@@ -67,38 +66,7 @@ func TestMailSyncFromAPersonsGrantSeatReadsAsThePerson(t *testing.T) {
 	selected := &personSelection{ID: founder.ID, Domain: founder.Domain, Show: &bytes.Buffer{}}
 	personAt(selected)
 	retainSelection(selected)
-	own, err := personMessaging(ctx, selected, teamID, "mint a reading grant")
-	if err != nil {
-		t.Fatalf("the founder's client: %v", err)
-	}
-	public, session, err := ed25519.GenerateKey(rand.Reader)
-	if err != nil {
-		t.Fatal(err)
-	}
-	scopes := []string{"mail.read", "events.read", "contacts.read", "contacts.write"}
-	grant, err := own.Client.MintIdentityGrant(ctx, &aweb.IdentityGrantMintRequest{
-		GrantDIDKey: awid.ComputeDIDKey(public), Scopes: scopes, TTLSeconds: 600, Label: "https://service.test",
-	})
-	service, founderKey := own.Service, own.DID()
-	own.Close()
-	if err != nil {
-		t.Fatalf("the founder mints: %v", err)
-	}
-	seatFile := filepath.Join(t.TempDir(), "seat.json")
-	raw, _ := json.Marshal(map[string]any{
-		"v": 1, "grant_id": grant.GrantID, "team_id": teamID, "aweb_url": service.Base,
-		"registry_url": service.Registry, "identity_registry_url": service.IdentityRegistry,
-		"expires_at": grant.ExpiresAt, "scopes": scopes,
-		"subject":     map[string]any{"did_aw": founder.ID, "did_key": founderKey, "alias": "founder", "kind": "human"},
-		"session_key": base64.RawStdEncoding.EncodeToString(session.Seed()),
-	})
-	if err := os.WriteFile(seatFile, raw, 0o600); err != nil {
-		t.Fatal(err)
-	}
-	seat := filepath.Join(t.TempDir(), "seat")
-	if written := run("id", "grant", "seat", "--from", seatFile, "--out", seat); written.exit != 0 {
-		t.Fatalf("write the seat: exit %d, %s %s", written.exit, written.stdout, written.stderr)
-	}
+	seat := mintReadingSeat(t, ctx, run, selected, teamID, "founder")
 	fromSeat := []string{"--identity-home", seat}
 
 	// ---- the stream: the same lines as the person's own ----
