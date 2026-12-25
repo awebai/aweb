@@ -16,6 +16,7 @@ import (
 
 	"github.com/awebai/aw/aweb/awconfig"
 	"github.com/awebai/aw/aweb/awid"
+	"github.com/awebai/aw/aweb/internal/founderauth"
 	"github.com/awebai/aw/aweb/internal/pathpreflight"
 	"github.com/awebai/aw/aweb/internal/personlocal"
 	"github.com/awebai/aw/aweb/internal/personmembership"
@@ -82,7 +83,7 @@ func selectedExport(ctx context.Context, p *personSelection, domain, team, certi
 	}
 	// A hosted service holds the keys of the teams of the organisations it
 	// made.
-	person.HostedTeam = hostedTeam(selection, domain)
+	person.HostedTeam = founderauth.MadeAtService(selection, domain)
 	// A missing team or namespace is executeTeamExportCert's to refuse.
 	if strings.TrimSpace(certificateID) != "" || team == "" || domain == "" {
 		return certificateID, person, nil

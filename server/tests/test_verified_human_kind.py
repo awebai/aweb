@@ -297,7 +297,11 @@ async def test_legacy_label_needs_exact_key_marker_on_every_current_surface(
     assert detail.status_code == 404, detail.text
     mcp = await call_mcp(env, name="list_agents")
     assert "bob" not in {r["alias"] for r in mcp["agents"]}
-    looked_up = await get_agent_by_id(env.infra, agent_id=str(bob.id))
+    looked_up = await get_agent_by_id(
+        env.infra,
+        agent_id=str(bob.id),
+        registry_client=env.app.state.awid_registry_client,
+    )
     assert looked_up["agent_type"] == ("human" if human else "unknown")
     for path, payload, expected in [
         (

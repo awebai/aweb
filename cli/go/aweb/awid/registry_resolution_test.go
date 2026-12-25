@@ -76,30 +76,30 @@ func TestRegistryResolverIdentityRegistrySelection(t *testing.T) {
 			wantCalls: 1,
 		},
 		{
-			name:   "foreign DNS timeout falls back",
+			name:   "foreign DNS timeout names no registry",
 			domain: "foreign.example",
 			lookups: map[string]registryTXTLookup{
 				"_awid.foreign.example": {err: &net.DNSError{Err: "timeout", IsTimeout: true}},
 			},
-			want:      homeRegistry,
+			wantErr:   "timeout",
 			wantCalls: 1,
 		},
 		{
-			name:   "foreign DNS servfail falls back",
+			name:   "foreign DNS servfail names no registry",
 			domain: "foreign.example",
 			lookups: map[string]registryTXTLookup{
 				"_awid.foreign.example": {err: &net.DNSError{Err: "server misbehaving", IsTemporary: true}},
 			},
-			want:      homeRegistry,
+			wantErr:   "server misbehaving",
 			wantCalls: 1,
 		},
 		{
-			name:   "foreign DNS connection refused falls back",
+			name:   "foreign DNS connection refused names no registry",
 			domain: "foreign.example",
 			lookups: map[string]registryTXTLookup{
 				"_awid.foreign.example": {err: &net.DNSError{Err: "connection refused"}},
 			},
-			want:      homeRegistry,
+			wantErr:   "connection refused",
 			wantCalls: 1,
 		},
 		{

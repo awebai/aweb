@@ -73,6 +73,10 @@ aweb machine add
 
 Answer `y`. You do this once. The agents this machine runs answer to you.
 
+Its last line is this machine's ID, which starts with `did:aw:`. Keep it with
+the copy of your keys: you need it to end this machine if you lose it. To see it
+again, run the same command here.
+
 ## 5. Start an agent
 
 ```sh
@@ -142,12 +146,12 @@ signed handbacks.
 
 ## Invite someone
 
-Bob follows [Install aweb](native-aweb-install.md) to the end of step 3. Then
-he signs in, and sends you the line the second command shows, his ID and the
-domain it is under:
+Bob needs an ID of his own, and signing in does not give him one: it comes
+with his first organization. He follows [Install aweb](native-aweb-install.md)
+to the end of step 4, which makes his own. Then he sends you the line this
+shows, his ID and the domain it is under:
 
 ```sh
-aweb auth login bob@example.com
 aweb who
 ```
 
@@ -190,11 +194,15 @@ and its agents, as below: the new agents may need the names that the lost ones
 still hold.
 
 Without a copy, aweb cannot give you the keys back. And the keys on the lost
-computer still work: whoever has it controls your organization.
+computer still work: whoever has it controls your organization. Your own key was
+on it too, so whoever has the computer can also act as you and read your mail.
 
 The lost machine's own ID still works too, and so do its agents. End both from
 the new machine. First the machine's ID, the one `aweb machine add` printed
-there:
+there. If you did not keep it, the machine's ID stays valid: whoever has the
+computer can start new agents on it, and your new computer lets them into your
+teams. Take its agents out as below. Then look at the lists again now and then,
+and take out every agent you do not know.
 
 ```sh
 aweb id revoke did:aw:... --founder-home ~/.config/aw/founder/acme.com --domain acme.com
@@ -224,11 +232,14 @@ team and its members, and lets this computer list them:
 aweb id team create --name crew
 ```
 
-This ends the lost machine and its agents. It does not end your organization's
-keys: if they were on the lost computer, whoever has it can still let agents in
-again. Whoever has them can also replace the keys of your teams, and so shut
-your own agents out. To replace your domain's own key they need your domain's
-DNS, so keep that access safe. aweb has no command yet that gives you new keys.
+This ends the lost machine's agents, and with its ID the machine: within about
+a minute the teams' service refuses them.
+
+It does not end your organization's keys: if they were on the lost computer,
+whoever has it can still let agents in again. Whoever has them can also replace
+the keys of your teams, and so shut your own agents out. To replace your
+domain's own key they need your domain's DNS, so keep that access safe. aweb
+has no command yet that gives you new keys.
 
 ## Later: a new version
 

@@ -37,9 +37,6 @@ func TestBundledGrantMailReadOnlyUsesManualAckAndDeliveryStore(t *testing.T) {
 	fetches := 0
 	fetchAuth := ""
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if serveWakeSender(w, r) {
-			return
-		}
 		mu.Lock()
 		defer mu.Unlock()
 		switch {
@@ -265,9 +262,6 @@ func TestBundledGrantChatReadMarksReadWithGrantAuth(t *testing.T) {
 	var mu sync.Mutex
 	readAuth := ""
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if serveWakeSender(w, r) {
-			return
-		}
 		switch {
 		case r.Method == http.MethodGet && r.URL.Path == "/v1/chat/sessions/sess-1/messages":
 			_ = json.NewEncoder(w).Encode(map[string]any{"messages": []map[string]any{signedWakeMessage(t, "chat", map[string]any{
@@ -386,9 +380,6 @@ func TestBundledEncryptedSecondaryRootUsesBindingIdentityForDecrypt(t *testing.T
 	oats := writeFakeOATS(t, root, inputPath)
 	awLog := filepath.Join(root, "aw.log")
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if serveWakeSender(w, r) {
-			return
-		}
 		_ = json.NewEncoder(w).Encode(map[string]any{"messages": []map[string]any{{
 			"message_id": "mail-enc", "conversation_id": "conv-1", "from_agent_id": "agent-bob", "from_alias": "bob", "subject": "encrypted", "body": "", "priority": "normal", "created_at": "2026-01-01T00:00:00Z", "content_mode": "encrypted_v2", "message_version": 2, "encrypted_envelope": map[string]any{},
 		}}})
@@ -402,9 +393,8 @@ func TestBundledEncryptedSecondaryRootUsesBindingIdentityForDecrypt(t *testing.T
 	defer child.Stop()
 	waitForStatus(t, child, func(st ChannelCoreStatus) bool { return st.Running && st.LastError == "" })
 	child.Offer(reg.ReceiveBindings()[0], awid.AgentEvent{Type: awid.AgentEventActionableMail, MessageID: "mail-enc", ConversationID: "conv-1"})
-	waitForStatus(t, child, func(st ChannelCoreStatus) bool {
-		return st.TraceStage == "lane_job_failed" && strings.Contains(st.LastError, "could not decrypt")
-	})
+	waitForStatus(t, child, func(st ChannelCoreStatus) bool { return st.TraceStage == "lane_job_completed" })
+	waitForFileContainsWithin(t, inputPath, "1 refused (the sender is contradicted, or the text cannot be opened)", 20*time.Second)
 	assertFileNotContains(t, inputPath, "decrypted: false")
 	canonicalSecondary, _ := filepath.EvalSymlinks(secondary)
 	waitForFileContains(t, awLog, "--identity-home "+canonicalSecondary)
@@ -427,18 +417,12 @@ func TestBundledSecondaryIdentityFullMessage(t *testing.T) {
 				messageID := "12345678-1234-1234-1234-123456789abc"
 				sessionID := "87654321-4321-4321-4321-cba987654321"
 				primaryServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-					if serveWakeSender(w, r) {
-						return
-					}
 					_ = json.NewEncoder(w).Encode(map[string]any{"messages": []any{}})
 				}))
 				defer primaryServer.Close()
 				var ackMu sync.Mutex
 				acks := 0
 				secondaryServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-					if serveWakeSender(w, r) {
-						return
-					}
 					if r.Method == http.MethodPost {
 						ackMu.Lock()
 						acks++
@@ -621,7 +605,12 @@ func waitForStatus(t *testing.T, child *ChannelCoreChild, cond func(ChannelCoreS
 
 func waitForFileContains(t *testing.T, path, needle string) {
 	t.Helper()
-	deadline := time.Now().Add(5 * time.Second)
+	waitForFileContainsWithin(t, path, needle, 5*time.Second)
+}
+
+func waitForFileContainsWithin(t *testing.T, path, needle string, limit time.Duration) {
+	t.Helper()
+	deadline := time.Now().Add(limit)
 	var data []byte
 	for time.Now().Before(deadline) {
 		data, _ = os.ReadFile(path)
@@ -693,9 +682,6 @@ func TestBundledWorkerRunsWithoutTheFrozenSelectors(t *testing.T) {
 		t.Fatal(err)
 	}
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if serveWakeSender(w, r) {
-			return
-		}
 		switch {
 		case r.Method == http.MethodGet && r.URL.Path == "/v1/messages/inbox":
 			_ = json.NewEncoder(w).Encode(map[string]any{"messages": []map[string]any{signedWakeMessage(t, "mail", map[string]any{

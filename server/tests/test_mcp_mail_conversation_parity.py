@@ -2,6 +2,7 @@
 
 from team_facts_fixtures import LegacyTeamFacts
 
+import base64
 import json
 from datetime import datetime, timezone
 from types import SimpleNamespace
@@ -23,6 +24,8 @@ from awid.registry import Address, Namespace
 from awid.signing import sign_message
 from aweb.internal_auth import build_internal_auth_header_value
 from aweb.messaging.address_auth import unreachable_address_refusal
+from aweb.messaging.mail_fields import mail_fields
+from aweb.messaging.mail_route import named_recipient
 from aweb.messaging.mail_send import _validate_signed_mail_payload
 from aweb.mcp.server import create_mcp_app
 from aweb.mcp.signing import HostedMessageSigningResult, canonical_signed_payload
@@ -112,7 +115,9 @@ async def mail_server(shared_test_pool, monkeypatch):
             human_actor.did_key,
             human_actor.agent_id,
         )
-        custody = SimpleNamespace(payloads=[], wrong_conversation=False)
+        custody = SimpleNamespace(
+            payloads=[], wrong_conversation=False, sender_address="acme.com/pilot"
+        )
 
         async def signer(**kwargs):
             payload = dict(kwargs["payload"])
@@ -136,7 +141,7 @@ async def mail_server(shared_test_pool, monkeypatch):
                 sender_stable_id=pilot_actor.stable_id,
                 recipient_did=recipient["did_key"],
                 recipient_stable_id=recipient["did_aw"],
-                sender_address=payload["from"],
+                sender_address=custody.sender_address,
                 recipient_address=recipient.get("address") or "",
                 message_id=payload["message_id"],
                 conversation_id=payload["conversation_id"],
@@ -740,6 +745,37 @@ async def test_mcp_encrypted_mail_to_a_hosted_recipient_needs_the_senders_hosted
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("tool", ["send_mail", "send_chat"])
+async def test_mcp_does_not_reach_a_removed_member_by_name(mail_server, tool):
+    from messaging_actor_support import admit_messaging_actor
+
+    server = mail_server
+    dev = await admit_messaging_actor(
+        server.fixture, alias="dev-1", team_id="ops:acme.com"
+    )
+    certificate = json.loads(base64.b64decode(dev.certificate))
+    await server.registry.revoke_team_certificate(
+        "acme.com",
+        "ops",
+        team_controller_signing_key=server.fixture.team_sk,
+        certificate_id=certificate["certificate_id"],
+    )
+    before = await _mail_state(server)
+    refused = (
+        await server.mcp_mail(to="dev-1", plaintext=True)
+        if tool == "send_mail"
+        else await server.mcp_call(
+            "send_chat", to="dev-1", message="hello", plaintext=True
+        )
+    )
+    assert refused == {
+        "error": "dev-1 is not a current member of ops:acme.com. Nothing was sent.",
+        "reason": "recipient_identity_not_found",
+    }
+    assert await _mail_state(server) == before
+
+
+@pytest.mark.asyncio
 async def test_mcp_handle_address_outside_the_senders_team_needs_its_registry_binding(
     mail_server,
 ):
@@ -879,23 +915,13 @@ SIGNED_SELECTORS = [
 def test_the_fields_mcp_signs_for_a_first_mail_satisfy_the_send_validation(
     named, field, recipient, priority
 ):
-    from aweb.mcp.auth import AuthContext
-    from aweb.mcp.tools.mail import _signed_mail_fields, _signed_recipient
-
     sender_key, _, sender_did = _make_keypair()
-    auth = AuthContext(
-        team_id="ops:acme.com",
-        agent_id=str(uuid4()),
-        alias="pilot",
-        did_key=sender_did,
-        did_aw="did:aw:pilot",
-        address="acme.com/pilot",
-    )
     message_id, conversation_id = str(uuid4()), str(uuid4())
-    fields = _signed_mail_fields(
-        auth,
-        signed_from="pilot",
-        to=_signed_recipient(named, recipient["alias"]),
+    fields = mail_fields(
+        sender="pilot",
+        sender_did_key=sender_did,
+        sender_did_aw="did:aw:pilot",
+        to=named_recipient(named, recipient["alias"]),
         to_did=recipient["did_key"],
         to_stable_id=recipient["did_aw"] or "",
         subject="status",
@@ -927,23 +953,13 @@ def test_the_fields_mcp_signs_for_a_first_mail_satisfy_the_send_validation(
 
 
 def test_the_fields_mcp_signs_for_a_reply_satisfy_the_send_validation():
-    from aweb.mcp.auth import AuthContext
-    from aweb.mcp.tools.mail import _signed_mail_fields
-
     sender_key, _, sender_did = _make_keypair()
-    auth = AuthContext(
-        team_id="ops:acme.com",
-        agent_id=str(uuid4()),
-        alias="pilot",
-        did_key=sender_did,
-        did_aw="did:aw:pilot",
-        address="acme.com/pilot",
-    )
     message_id, conversation_id = str(uuid4()), str(uuid4())
     # A reply to a local participant names its stable identity and no current key.
-    fields = _signed_mail_fields(
-        auth,
-        signed_from="pilot",
+    fields = mail_fields(
+        sender="pilot",
+        sender_did_key=sender_did,
+        sender_did_aw="did:aw:pilot",
         to="",
         to_did="",
         to_stable_id="did:aw:bob",
@@ -1126,6 +1142,7 @@ def test_an_envelope_for_a_key_this_server_does_not_record_is_refused_as_a_chang
     from aweb.identity_auth_deps import MessagingAuth
     from aweb.mcp.tools.refusals import send_refusal
     from aweb.messaging.mail_send import _validate_encrypted_payload
+    from aweb.messaging.recipient import Recipient
     from aweb.messaging.refusals import DeliveryRefusal
     from aweb.routes.messages import SendMessageRequest
 
@@ -1157,11 +1174,13 @@ def test_an_envelope_for_a_key_this_server_does_not_record_is_refused_as_a_chang
                 did_key=pilot_did, did_aw="did:aw:pilot", address="acme.com/pilot"
             ),
             sender_did="did:aw:pilot",
-            recipient={
-                "did_key": recorded_did,
-                "did_aw": "did:aw:bob",
-                "address": "acme.com/bob",
-            },
+            recipient=Recipient.from_local_projection(
+                {
+                    "did_key": recorded_did,
+                    "did_aw": "did:aw:bob",
+                    "address": "acme.com/bob",
+                }
+            ),
             recipient_did="did:aw:bob",
         )
 

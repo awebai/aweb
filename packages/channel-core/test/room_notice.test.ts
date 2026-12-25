@@ -5,7 +5,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { computeDIDKey } from "../src/identity/did.js";
 import { canonicalJSON, signMessage, type MessageEnvelope } from "../src/identity/signing.js";
-import { dispatchAgentEvent, DeliveryStore, formatAwakeningForAgent, type ChannelAwakening } from "../src/channel.js";
+import { APIError } from "../src/api/client.js";
+import { consumeAgentEvents, dispatchAgentEvent, DeliveryStore, formatAwakeningForAgent, type ChannelAwakening } from "../src/channel.js";
 import { PinStore } from "../src/identity/pinstore.js";
 import { parseAgentEvent } from "../src/api/events.js";
 import { createTerminalAwakeningHandler } from "../src/terminal.js";
@@ -130,4 +131,19 @@ test("a room notice teaches its reader only where the CLI has one, and keeps its
   const aw=await fixture();
   await dispatchAgentEvent(aw.options,new Set(),aw.event);
   expect(aw.presented[0].content).toContain("Read it: aw room read");
+});
+
+test.each([["a signature that is wrong", "signature"], ["a sender who cannot be checked", "sender"], ["a post that is gone", "gone"]])("a room post with %s holds nothing behind it, and comes out when it can", async (_, fault) => {
+  const f = await fixture(), good = f.row.signature;
+  let bad = true;
+  if (fault === "signature") f.row.signature = "bad";
+  if (fault === "sender") Object.assign(f.options.trust, { normalizeResolvedTrust: async () => ({ status: bad ? "verification_stale" : "verified", stored: false }) });
+  if (fault === "gone") f.client.get.mockImplementation(async () => { if (bad) throw new APIError(404, "not found"); return { ...f.row }; });
+  const applied: boolean[] = [];
+  async function* events() { yield f.event; await new Promise((resolve) => setTimeout(resolve, 60)); bad = false; f.row.signature = good; await new Promise((resolve) => setTimeout(resolve, 500)); }
+  await consumeAgentEvents({ ...f.options, roomReader: "", setAside: { command: "aweb", everyMs: 5, now: () => Date.now() * 10_000 } } as never, new Set(), events() as never, () => {}, { track: (delivery) => { void delivery.then((ok) => applied.push(ok)); } });
+  expect(applied).toEqual([true]);
+  expect(f.presented[0]).toMatchObject({ kind: "channel", content: expect.stringMatching(/1 (whose sender|refused).*; 1 of them in the team room\.$/) });
+  expect(f.presented.filter(({ kind }) => kind === "room")).toHaveLength(1);
+  expect(f.client.post).toHaveBeenCalledTimes(1);
 });

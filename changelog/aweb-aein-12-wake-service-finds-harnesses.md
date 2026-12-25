@@ -1,1 +1,0 @@
-- `aweb wake service install` and `aweb machine add` put the directory of each harness they find (`claude`, `codex`) on the wake service's `PATH`, so that it can run the harness's own sign-in command, and name each one they do not find.

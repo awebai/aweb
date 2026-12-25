@@ -24,7 +24,7 @@ from awid.ratelimit import NoOpRateLimiter
 from awid_service import id_status
 from awid_service.deps import get_domain_verifier
 
-from conftest import build_signed_headers
+from conftest import controller_auth
 from identity_support import request_rotation
 from id_tree_support import (
     DOMAIN,
@@ -288,9 +288,8 @@ async def test_public_chain_not_private_team_read_authority(case, tree):
             "team_did_key": did_from_public_key(team_public),
             "visibility": "private",
         },
-        headers=build_signed_headers(
+        auth=controller_auth(
             seed("root"),
-            did_key("root"),
             domain=DOMAIN,
             operation="create_team",
             team_did_key=did_from_public_key(team_public),

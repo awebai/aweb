@@ -1,1 +1,0 @@
-- A machine's identity has its own encryption key: `aweb machine add` and `aweb id create --no-address` at a registry create and publish it, and `aweb wake run` gives one, once, to a machine added before, and publishes and renews it. `aweb wake status` says when it is not published.

@@ -32,7 +32,7 @@ from awid.id_certificates import encode_id_chain_header, id_certificate_signing_
 from awid.signing import canonical_json_bytes, sign_message
 from awid_service.deps import get_domain_verifier
 
-from conftest import build_signed_headers
+from conftest import controller_auth
 from identity_support import register_identity, request_rotation
 
 VECTORS = json.loads(
@@ -199,7 +199,7 @@ class MixedOrderController:
 
     It passes did:key syntax and, whenever the signature's hash scalar is a
     multiple of 8, ordinary cofactorless verification too, so a registry that
-    only checks those would accept it. ``signed_headers`` searches the
+    only checks those would accept it. ``covering_headers`` searches the
     request timestamp, within the allowed skew, until that holds.
     """
 
@@ -226,27 +226,15 @@ class MixedOrderController:
         timestamp, _, signature = self._sign_with_divisible_challenge(payload)
         return timestamp, signature
 
-    def signed_headers(self, *, domain: str, operation: str, **extra) -> dict:
-        """Legacy DIDKey headers over {domain, operation, timestamp, **extra}."""
-
-        def payload(timestamp: str) -> bytes:
-            return canonical_json_bytes(
-                {
-                    "domain": domain,
-                    "operation": operation,
-                    "timestamp": timestamp,
-                    **extra,
-                }
-            )
-
-        timestamp, _, signature = self._sign_with_divisible_challenge(payload)
-        return {
-            "Authorization": f"DIDKey {self.did_key} {signature}",
-            "X-AWEB-Timestamp": timestamp,
-        }
-
     def covering_headers(
-        self, *, method: str, path: str, body: bytes, domain: str, operation: str
+        self,
+        *,
+        method: str,
+        path: str,
+        body: bytes,
+        domain: str,
+        operation: str,
+        **claims,
     ) -> dict:
         """Covering-v2 headers signed by this key."""
 
@@ -262,6 +250,7 @@ class MixedOrderController:
                     "timestamp": timestamp,
                     "domain": domain,
                     "operation": operation,
+                    **claims,
                 }
             )
 
@@ -307,6 +296,7 @@ class Tree:
         self.client = client
         self.clock = clock
         client.app.state.awid_public_origins = (ORIGIN,)
+        client.base_url = ORIGIN
 
     def dns(
         self, controller: str | None, *, inherited: bool = False, domain: str = DOMAIN
@@ -329,16 +319,15 @@ class Tree:
         self.dns(controller, domain=domain)
 
     async def register_namespace(
-        self, controller: str = "root", *, domain: str = DOMAIN, headers=None
+        self, controller: str = "root", *, domain: str = DOMAIN, parent=None
     ):
         """POST /v1/namespaces signed by ``controller``; DNS answers as last set."""
-        signed = build_signed_headers(
-            seed(controller), did_key(controller), domain=domain, operation="register"
-        )
         return await self.client.post(
             "/v1/namespaces",
             json={"domain": domain},
-            headers={**signed, **(headers or {})},
+            auth=controller_auth(
+                seed(controller), domain=domain, operation="register", parent=parent
+            ),
         )
 
     async def root(self, *, controller: str = "root", domain: str = DOMAIN) -> None:
@@ -347,20 +336,19 @@ class Tree:
         assert resp.status_code == 200, resp.text
 
     async def replace_controller(
-        self, new_controller: str, *, domain: str = DOMAIN, headers=None
+        self, new_controller: str, *, domain: str = DOMAIN, parent=None
     ):
         """PUT /v1/namespaces/{domain}, the new-key-only recovery path."""
-        signed = build_signed_headers(
-            seed(new_controller),
-            did_key(new_controller),
-            domain=domain,
-            operation="rotate_controller",
-            new_controller_did=did_key(new_controller),
-        )
         return await self.client.put(
             f"/v1/namespaces/{domain}",
             json={"new_controller_did": did_key(new_controller)},
-            headers={**signed, **(headers or {})},
+            auth=controller_auth(
+                seed(new_controller),
+                domain=domain,
+                operation="rotate_controller",
+                parent=parent,
+                new_controller_did=did_key(new_controller),
+            ),
         )
 
     async def replace_root(self, new_controller: str, domain: str = DOMAIN) -> None:
@@ -369,14 +357,13 @@ class Tree:
         assert resp.status_code == 200, resp.text
 
     async def delete_namespace(self, controller: str = "root", *, domain: str = DOMAIN):
-        headers = build_signed_headers(
+        auth = controller_auth(
             seed(controller),
-            did_key(controller),
             domain=domain,
             operation="delete_namespace",
         )
         return await self.client.request(
-            "DELETE", f"/v1/namespaces/{domain}", headers=headers
+            "DELETE", f"/v1/namespaces/{domain}", auth=auth
         )
 
     async def reverify(self, *, domain: str = DOMAIN):

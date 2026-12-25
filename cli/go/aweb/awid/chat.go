@@ -484,9 +484,9 @@ func (c *Client) e2eeChatRecipientsForSession(ctx context.Context, sessionID str
 		return c.e2eeChatRecipients(ctx, aliases, dids, addresses)
 	}
 	if len(dids) > 0 {
-		if recipients, ok, err := c.learnedE2EEChatRecipients(ctx, sessionID); err != nil {
+		if recipients, err := c.learnedE2EEChatRecipients(ctx, sessionID, dids); err != nil {
 			return nil, err
-		} else if ok {
+		} else if len(recipients) == len(dids) {
 			return recipients, nil
 		}
 	}
@@ -538,21 +538,19 @@ func (c *Client) addressedSessionParticipant(ctx context.Context, sessionID stri
 			}
 			// A local peer without a current roster publication may supply its
 			// key in a verified envelope from this conversation and exact DID.
-			recipients, _, err := c.learnedE2EEChatRecipients(ctx, sessionID)
+			recipients, err := c.learnedE2EEChatRecipients(ctx, sessionID, otherDIDs)
 			if err != nil {
 				return E2EERecipientKey{}, false, err
 			}
-			for _, recipient := range recipients {
-				if strings.TrimSpace(recipient.DID) == strings.TrimSpace(otherDIDs[0]) {
-					return recipient, true, nil
-				}
+			if len(recipients) == 0 {
+				return E2EERecipientKey{}, false, errNoPublishedEncryptionKey
 			}
-			return E2EERecipientKey{}, false, errNoPublishedEncryptionKey
+			return recipients[0], true, nil
 		}
 		if len(addresses) != 1 {
 			return E2EERecipientKey{}, false, nil
 		}
-		identity, err := c.ResolveIdentity(ctx, otherAddresses[0])
+		identity, err := c.resolveSealedRecipient(ctx, "chat", otherAddresses[0])
 		if err != nil || identity == nil || identity.EncryptionKey == nil || strings.TrimSpace(identity.DID) != strings.TrimSpace(otherDIDs[0]) {
 			return E2EERecipientKey{}, false, nil
 		}
@@ -580,37 +578,23 @@ func isLocalDIDKey(did string) bool {
 	return strings.HasPrefix(strings.TrimSpace(did), "did:key:")
 }
 
-func (c *Client) learnedE2EEChatRecipients(ctx context.Context, sessionID string) ([]E2EERecipientKey, bool, error) {
-	history, err := c.ChatHistory(ctx, ChatHistoryParams{SessionID: sessionID, Limit: 50})
+// learnedE2EEChatRecipients are the keys that the session's own messages give for
+// its participants dids.
+func (c *Client) learnedE2EEChatRecipients(ctx context.Context, sessionID string, dids []string) ([]E2EERecipientKey, error) {
+	history, err := c.ChatHistory(ctx, ChatHistoryParams{SessionID: sessionID, Limit: 50, KeepUndecryptable: true})
 	if err != nil {
-		return nil, false, err
+		return nil, err
 	}
-	recipients := make([]E2EERecipientKey, 0, 1)
-	seen := map[string]bool{}
+	learned := learnedKeys{participants: dids}
 	for _, msg := range history.Messages {
-		// A valid envelope from another conversation, or a projection that
-		// failed verification, cannot authorize this conversation's reply key.
-		if msg.VerificationStatus != Verified || msg.ConversationID != sessionID || msg.Encrypted == nil || msg.Encrypted.ConversationID != sessionID {
+		// A valid envelope from another conversation cannot authorize this
+		// conversation's reply key.
+		if msg.ConversationID != sessionID || msg.Encrypted == nil || msg.Encrypted.ConversationID != sessionID {
 			continue
 		}
-		recipient, ok, err := c.learnedE2EERecipientFromEnvelope(msg.Encrypted)
-		if err != nil {
-			return nil, true, err
-		}
-		if !ok {
-			continue
-		}
-		key := strings.TrimSpace(recipient.DID)
-		if key == "" || seen[key] {
-			continue
-		}
-		seen[key] = true
-		recipients = append(recipients, recipient)
+		learned.learn(msg.checked, msg.DecryptError, msg.Encrypted)
 	}
-	if len(recipients) == 0 {
-		return nil, false, nil
-	}
-	return recipients, true, nil
+	return learned.result()
 }
 
 func (c *Client) learnedE2EEChatRecipientForDID(ctx context.Context, did string) (E2EERecipientKey, bool, error) {
@@ -626,17 +610,12 @@ func (c *Client) learnedE2EEChatRecipientForDID(ctx context.Context, did string)
 		if !stringSliceContainsFold(session.ParticipantDIDs, did) {
 			continue
 		}
-		recipients, ok, err := c.learnedE2EEChatRecipients(ctx, session.SessionID)
+		recipients, err := c.learnedE2EEChatRecipients(ctx, session.SessionID, []string{did})
 		if err != nil {
 			return E2EERecipientKey{}, true, err
 		}
-		if !ok {
-			continue
-		}
-		for _, recipient := range recipients {
-			if strings.EqualFold(strings.TrimSpace(recipient.DID), did) {
-				return recipient, true, nil
-			}
+		if len(recipients) > 0 {
+			return recipients[0], true, nil
 		}
 	}
 	return E2EERecipientKey{}, false, nil
@@ -688,7 +667,7 @@ func (c *Client) e2eeChatRecipients(ctx context.Context, aliases []string, dids 
 		recipients = append(recipients, recipient)
 	}
 	for _, target := range addresses {
-		identity, err := c.ResolveIdentity(ctx, target)
+		identity, err := c.resolveSealedRecipient(ctx, "chat", target)
 		if err != nil {
 			return nil, err
 		}
@@ -704,7 +683,7 @@ func (c *Client) e2eeChatRecipients(ctx context.Context, aliases []string, dids 
 		})
 	}
 	for _, target := range dids {
-		identity, err := c.ResolveIdentity(ctx, target)
+		identity, err := c.resolveSealedRecipient(ctx, "chat", target)
 		if err != nil {
 			return nil, err
 		}
@@ -791,6 +770,8 @@ func (c *Client) ChatPendingWithParams(ctx context.Context, p ChatPendingParams)
 		item := &out.Pending[i]
 		item.LastDecryptError = ""
 		preview, err := c.pendingPreview(ctx, item)
+		item.LastFromAddress = addressOf(item.LastFromAddress, item.LastFromStableID, item.LastFromDID)
+		item.ParticipantAddresses = addressesByPosition(item.ParticipantAddresses, item.ParticipantDIDs)
 		var undecryptable *DecryptionError
 		if err != nil && p.KeepUndecryptable && errors.As(err, &undecryptable) {
 			item.LastMessage, item.LastEncrypted, item.LastDecryptError = "", nil, undecryptable.Code
@@ -842,7 +823,7 @@ func (item *ChatPendingItem) nameSender(signer E2EEIdentityRef) bool {
 			return true
 		}
 	}
-	item.LastFrom = firstNonEmpty(sender.Address, sender.StableID, sender.DID)
+	item.LastFrom = firstNonEmpty(addressOf(sender.Address, sender.StableID), sender.StableID, sender.DID)
 	return true
 }
 
@@ -912,7 +893,13 @@ type ChatMessage struct {
 	// DecryptError is as for InboxMessage: set locally on a listing row this
 	// identity could not decrypt, never taken from the server.
 	DecryptError string `json:"decrypt_error,omitempty"`
+	senderName   string
+	// checked is as for InboxMessage.
+	checked VerificationStatus
 }
+
+// SenderName is as for InboxMessage.
+func (m ChatMessage) SenderName() string { return firstNonEmpty(m.senderName, m.FromAgent) }
 
 type ChatHistoryParams struct {
 	SessionID  string
@@ -942,10 +929,15 @@ func (c *Client) ChatHistory(ctx context.Context, p ChatHistoryParams) (*ChatHis
 	if err := c.Get(ctx, path, &out); err != nil {
 		return nil, err
 	}
-	ctx = withAddressReads(WithSenderRosterRead(ctx))
+	ctx = c.withSenderReading(withAddressReads(WithSenderRosterRead(ctx)), false)
+	senders := make([]ReceivedSender, 0, len(out.Messages))
+	for _, m := range out.Messages {
+		senders = append(senders, ReceivedSender{Address: m.FromAddress, DID: m.FromDID, StableID: m.FromStableID, IDChain: m.IDChain})
+	}
+	c.askSenders(ctx, senders, 2)
 	for i := range out.Messages {
 		m := &out.Messages[i]
-		if err := c.verifyReceivedChatMessage(ctx, m, p.SessionID, m.FromAgent, p.KeepUndecryptable); err != nil {
+		if _, err := senderReadingOf(ctx).judged(m.FromStableID, func() error { return c.verifyReceivedChatMessage(ctx, m, p.SessionID, p.KeepUndecryptable) }); err != nil {
 			return nil, err
 		}
 	}
@@ -956,15 +948,14 @@ func (c *Client) ChatHistory(ctx context.Context, p ChatHistoryParams) (*ChatHis
 // verification status and authenticated sender fields, the same way for every
 // reader (chat history and the live stream) and by the rule mail uses
 // (verifyReceived). conversationID is the conversation the reader read the
-// message from; a message from any other conversation is Failed. trustAlias
-// names the sender for trust normalisation when the message carries no
-// address. An error means the message could not be read at all.
-func (c *Client) VerifyReceivedChatMessage(ctx context.Context, m *ChatMessage, conversationID, trustAlias string) error {
-	return c.verifyReceivedChatMessage(ctx, m, conversationID, trustAlias, false)
+// message from; a message from any other conversation is Failed. An error means the message could not be read at all.
+func (c *Client) VerifyReceivedChatMessage(ctx context.Context, m *ChatMessage, conversationID string) error {
+	return c.verifyReceivedChatMessage(ctx, m, conversationID, false)
 }
 
-func (c *Client) verifyReceivedChatMessage(ctx context.Context, m *ChatMessage, conversationID, trustAlias string, keepUndecryptable bool) error {
-	r := receivedChatMessage(m, trustAlias)
+func (c *Client) verifyReceivedChatMessage(ctx context.Context, m *ChatMessage, conversationID string, keepUndecryptable bool) error {
+	ctx = c.withSenderReading(ctx, false)
+	r := receivedChatMessage(m)
 	r.requestedConversationID = strings.TrimSpace(conversationID)
 	r.keepUndecryptable = keepUndecryptable
 	if err := c.verifyReceived(ctx, &r); err != nil {
@@ -974,11 +965,10 @@ func (c *Client) verifyReceivedChatMessage(ctx context.Context, m *ChatMessage, 
 	return nil
 }
 
-func receivedChatMessage(m *ChatMessage, trustAlias string) receivedMessage {
+func receivedChatMessage(m *ChatMessage) receivedMessage {
 	return receivedMessage{
 		kind:                    receivedChat,
 		fromAlias:               m.FromAgent,
-		trustAlias:              trustAlias,
 		timestamp:               m.Timestamp,
 		messageID:               m.MessageID,
 		conversationID:          m.ConversationID,
@@ -1012,11 +1002,12 @@ func (r *receivedMessage) applyToChat(m *ChatMessage) {
 	m.ToDID = r.toDID
 	m.FromStableID = r.fromStableID
 	m.ToStableID = r.toStableID
-	m.FromAddress = r.fromAddress
+	m.senderName = r.senderName
+	m.FromAddress = r.shownAddress
 	m.ToAddress = r.toAddress
 	m.Attachments = r.attachments
 	m.AttachmentsAvailable = r.attachmentsAvailable
-	m.VerificationStatus = r.status
+	m.VerificationStatus, m.checked = r.status, r.checked
 	m.IsContact = r.isContact
 	m.DecryptError = r.decryptError
 	m.Encrypted, m.Signature, m.SignedPayload = r.encrypted, r.signature, r.signedPayload

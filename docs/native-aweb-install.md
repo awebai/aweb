@@ -29,9 +29,11 @@ git config --global user.name "Your Name"
 git config --global user.email you@example.com
 ```
 
-Your first agent runs in Claude Code. Install it as
+An agent runs in Claude Code, Codex or Pi: you need one of them. For Claude
+Code, install it as
 [its guide says](https://code.claude.com/docs/en/setup), run `claude` once,
-and sign in.
+and sign in. For Codex or Pi, install it, run `codex` or `pi` once, and sign
+in.
 
 ## 1. Install
 
@@ -169,6 +171,9 @@ Answer `y`. You do this once. The agents this machine runs answer to you.
 aweb spawn aweb-agent
 ```
 
+With Codex or Pi and no Claude Code, add `--harness codex` or `--harness pi`;
+step 5 printed the command that fits your machine.
+
 This starts the agent that comes with aweb. At the end it prints
 a `tmux` command. Run that command to talk to the agent. Ask it
 to add another kind of agent, or a team. To leave it running, press Ctrl-b,
@@ -196,15 +201,15 @@ aweb team invite bob@example.com
 ```
 
 Send Bob the invitation it prints, privately. Bob follows this guide as far as
-step 3, then signs in and joins:
+step 3, then joins:
 
 ```sh
 cd ~
-aweb auth login bob@example.com
-aweb team join
+aweb team join --address bob@example.com
 ```
 
-`team join` asks for the invitation. Then it makes a directory named after
+`team join` asks for the invitation, then for the code it emails him. If Bob
+has no ID yet, your organization gives him one. Then it makes a directory named after
 the organization, and prints the commands that start an agent of Bob's there.
 
 ## Later: a new version

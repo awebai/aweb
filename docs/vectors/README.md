@@ -124,8 +124,8 @@ checkpoints, rather than evidence those paths have already been implemented.
 Controller HTTP envelopes bind the configured registry audience, protocol type,
 method, external path/query and exact body, retaining the operation discriminator.
 The real AWID route consumes this vector, including wrong-audience and team-auth
-purpose refusals. Legacy forms remain accepted and measured until the operator's
-cutoff; clients emit this shape only after the accepting registry is deployed.
+purpose refusals. It is the only form that the registry takes for a controller
+request; the older ones are refused.
 See [AWID controller requests](../awid-controller-requests.md).
 
 ### `awid-controller-writes-v1.json`
@@ -645,6 +645,15 @@ that is no name, a control character, a line with an act, a line that is no
 object). Each gives the line a reader reads, whether the body says it, and
 the key the service records. See
 [thread lines](../mail-and-chat.md#thread-lines).
+
+### `hosted-mail-fields-v1.json`
+
+Mails that a hosted identity signs, each from the fields of its record: plain
+mail, thread acts and thread lines, with the canonical payload and the
+person's signature; and records that are refused, because a reader would not
+read the act or the line, or the body says something else. A record with no
+`body` gets the words of its act or line. See
+[a person whose key a service holds](../trust-model.md#a-person-whose-key-a-service-holds).
 
 ### `thread-state-evidence-v1.json`
 
@@ -1223,6 +1232,7 @@ reference duplication are mutation-tested failures.
 | `thread-act-v1.json` | Go AWID in the aweb client, `thread_act_test.go`; TypeScript channel-core `thread_act.test.ts` |
 | `thread-act-v2.json` | Go AWID in the aweb client, `thread_act_test.go`; the aweb client's thread state, `mail_question_test.go`; TypeScript channel-core `thread_act.test.ts` |
 | `thread-line-v1.json` | Go AWID in the aweb client, `thread_line_test.go`; Python aweb `test_thread_lines.py` |
+| `hosted-mail-fields-v1.json` | Python aweb `test_hosted_mail_fields.py`, through the hosted signer; Go AWID in the aweb client, `hosted_mail_fields_test.go` |
 | `thread-state-evidence-v1.json` | Python aweb `test_thread_state_evidence.py`, which stores each thread through the real mail storage; the aweb client's summary fold, `mail_state_evidence_test.go` |
 | `trust-web-cases-v1.json` | Python aweb `trust_web_cases.py`, run by `test_trust_web_cases.py` against a real AWID and aweb server |
 | `secrets-runner-protocol-v1.json` | awebai/naapp secrets `test_runner_protocol_vectors.py` and production-server `test_runner_server_protocol.py` |

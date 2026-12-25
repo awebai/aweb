@@ -1,8 +1,12 @@
 """Stable delivery refusal codes shared by transport adapters."""
 
+from collections.abc import Iterator, Sequence
+from contextlib import contextmanager
 from enum import StrEnum
 from http import HTTPStatus
 import logging
+
+from fastapi import HTTPException
 
 from aweb.service_errors import IdentityBindingError, ServiceError
 from aweb.messaging.kinds import MessageKind
@@ -18,6 +22,7 @@ class RecipientIdentityBindingError(IdentityBindingError):
 class DeliveryRefusalCode(StrEnum):
     """Machine-readable reasons supplementing the existing human detail."""
 
+    SENDER_ADDRESS_MISMATCH = "sender_address_mismatch"
     SIGNED_RECIPIENT_MISMATCH = "signed_recipient_mismatch"
     TIMESTAMP_OUTSIDE_SKEW = "message_timestamp_outside_skew"
 
@@ -26,8 +31,11 @@ class DeliveryRefusalCode(StrEnum):
     CONTACT_IDENTITY_BINDING_REQUIRED = "contact_identity_binding_required"
     CONVERSATION_EXISTS = "conversation_exists"
     RECIPIENT_IDENTITY_NOT_FOUND = "recipient_identity_not_found"
+    RECIPIENT_REGISTRY_UNAVAILABLE = "recipient_registry_unavailable"
     REQUEST_INVALID = "request_invalid"
     SELF_SEND = "self_send"
+    PERSON_SIGNATURE_REQUIRED = "person_signature_required"
+    PERSON_GRANT_NO_CHAT = "person_grant_no_chat"
 
 
 CONTACT_REBIND_ACTION = "This address now belongs to a different identity. Check the contact and explicitly bind it again before sending."
@@ -68,6 +76,74 @@ class RecipientAddressNotFound(DeliveryRefusal):
         )
 
 
+class RecipientRegistryUnavailable(DeliveryRefusal):
+    """A send stopped because a registry did not answer: nothing was sent.
+
+    ``address`` is the recipient's, when nobody can say now who holds it.
+    Without one it is another check that comes before a message is stored: the
+    sender's or the recipient's membership.
+    """
+
+    code: DeliveryRefusalCode
+
+    def __init__(self, *, address: str = "", because: str = "") -> None:
+        unanswered = because or (
+            f"The registry that says who holds {address} did not answer."
+            if address
+            else "The registry did not answer a check that this message needs."
+        )
+        super().__init__(
+            status_code=HTTPStatus.SERVICE_UNAVAILABLE,
+            detail=f"{unanswered} Nothing was sent; send it again later.",
+            code=DeliveryRefusalCode.RECIPIENT_REGISTRY_UNAVAILABLE,
+        )
+
+
+@contextmanager
+def before_a_message_is_stored() -> Iterator[None]:
+    """A check of a send that asks the registry. When the registry does not
+    answer, the refusal says that nothing was sent. A registry that answers and
+    refuses this service is another fault, and keeps its own words."""
+    from aweb.awid_error_handling import (
+        AWID_DEPENDENCY_ERRORS,
+        is_private_team_refusal,
+    )
+
+    try:
+        yield
+    except HTTPException as exc:
+        if exc.status_code == 503 and isinstance(exc.detail, dict):
+            if exc.detail.get("code") == "standing_unavailable":
+                # Without a fresh view of the registry's standing feed, too.
+                because = str(exc.detail.get("message") or "")
+                raise RecipientRegistryUnavailable(
+                    because=because.removesuffix(" Retry shortly.")
+                ) from exc
+        cause = exc.__cause__ if exc.status_code == 503 else None
+        while cause is not None and not isinstance(cause, AWID_DEPENDENCY_ERRORS):
+            cause = cause.__cause__
+        if cause is None or is_private_team_refusal(cause):
+            raise
+        raise RecipientRegistryUnavailable() from exc
+
+
+class RecipientLeftTeam(DeliveryRefusal):
+    """A name whose member the team has removed: a name reaches only a current
+    member (docs/aweb-sot.md, "Recipient binding validation")."""
+
+    code: DeliveryRefusalCode
+
+    def __init__(self, *, names: Sequence[str], team_id: str) -> None:
+        verb = (
+            "is not a current member" if len(names) == 1 else "are not current members"
+        )
+        super().__init__(
+            status_code=HTTPStatus.NOT_FOUND,
+            detail=f"{', '.join(names)} {verb} of {team_id}. Nothing was sent.",
+            code=DeliveryRefusalCode.RECIPIENT_IDENTITY_NOT_FOUND,
+        )
+
+
 class SelfSendRefused(DeliveryRefusal):
     """A mail addressed to its own sender (aweb-aegn.16).
 
@@ -85,6 +161,45 @@ class SelfSendRefused(DeliveryRefusal):
                 "To test your address, send to another agent or person."
             ),
             code=DeliveryRefusalCode.SELF_SEND,
+        )
+
+
+class PersonSignatureRequired(DeliveryRefusal):
+    """A mail under a person's grant that the person's key did not sign.
+
+    docs/identity.md, "For a person whose key the service holds".
+    """
+
+    code: DeliveryRefusalCode
+
+    def __init__(self) -> None:
+        super().__init__(
+            status_code=HTTPStatus.FORBIDDEN,
+            detail=(
+                "A person's session grant sends only mail that the person's own key "
+                "signed. Sign the mail with that key, or send it from the person's "
+                "own home."
+            ),
+            code=DeliveryRefusalCode.PERSON_SIGNATURE_REQUIRED,
+        )
+
+
+class PersonGrantSendsNoChat(DeliveryRefusal):
+    """A chat send under a person's grant: chat is between agents.
+
+    docs/identity.md, "The server's rule for a person's grant".
+    """
+
+    code: DeliveryRefusalCode
+
+    def __init__(self) -> None:
+        super().__init__(
+            status_code=HTTPStatus.FORBIDDEN,
+            detail=(
+                "A person's session grant sends no chat: chat is between agents. "
+                "Send a mail that the person's own key signed."
+            ),
+            code=DeliveryRefusalCode.PERSON_GRANT_NO_CHAT,
         )
 
 

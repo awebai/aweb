@@ -192,12 +192,32 @@ For a send to a global address (`domain/name`):
    signed bytes or a signature are absent; storage alone never establishes
    `verified`. These checks preserve the original signed bytes and conversation
    ID.
+   An encrypted message is held to the same sender: the ID its envelope names
+   for the sender must be the authenticated sender's, and an address it names
+   must be the sender's own. A sender without an ID names none.
    A thread participant is the identity (`did:aw` for a global identity), not
    a per-team actor. The address selects identity and route, not a membership.
    Originating address sends leave recipient membership metadata null; a team
    alias may retain its selected member. Receiving services retain known native
    row references for storage and delivery events, without identity/team authority.
    Continuations preserve known references; access still compares participant DIDs.
+   The identity that the registry gives the address to receives a first message
+   to it, wherever that identity lives. A member of a team of that domain who has
+   only the name receives it when nobody holds the address, from its own team and
+   while it is a current member;
+   when the registry does not answer, the send is refused with `503` and reason
+   `recipient_registry_unavailable`, and nothing is sent.
+   That nobody holds an address is kept for up to ten minutes (after five it is
+   asked again behind a send), so an identity that is given the address in that
+   time may be missed until then. A service without
+   DNS or internet cannot ask who holds an address: it refuses a teammate's
+   address, and takes the teammate's bare name.
+   Each send, to a name or into a conversation too, also needs to know that the
+   sender and a teammate are still members. The service keeps those answers, and
+   goes on by them for up to fifteen minutes while the registry does not answer,
+   or for 30 seconds where it requires member standing.
+   Without a kept answer it refuses the send with the same `503` and reason,
+   before anything is stored.
    Native admission's actor/team authority uses a separate current-membership
    projection for the target identity in the authenticated endpoint team.
 5. Federation delivery uses the resolved delivery origin and the target identity
@@ -245,7 +265,9 @@ ingress uses a separate strict external-address authority path:
    evidence; a present origin must equal it.
 4. Verify a genesis-anchored DID log, or an adjacent head extending the exact
    durable checkpoint. Degraded, unavailable, truncated, forked, or rollback
-   evidence never authorizes delivery.
+   evidence never authorizes delivery. The server reads at most 128 KB of an
+   ID's log, as the channel does, and of any other answer of the external
+   registry; more is refused as `sender_identity_evidence_too_large`, which is not retryable.
 5. Commit the checkpoint and the complete address-authority cohort through
    fenced compare-and-swap in PostgreSQL before recipient policy or message
    effects are accepted.
@@ -270,19 +292,17 @@ valid evidence for a concurrent correct claim.
 
 Same-registry outbound resolution first checks locally visible recipients before
 registry resolution and keeps the signed address/DID/key/origin contract. A
-client identity's configured registry is an explicit pin for its own address
-domain. For a foreign first-contact address, the CLI and channel runtimes use
-that domain's valid `_awid` record (including bounded parent inheritance) when
-present; absence of a record, a DNS timeout, a temporary server failure, an
-unreachable resolver, or connection-refused transport falls back to the
-configured identity registry so private/offline deployments retain their
-operator-selected path. Refused or malformed DNS responses and malformed or
-ambiguous AWID records remain errors. This fallback
-is outbound address resolution policy only: explicit registry pins on
-namespace/team/address
-administrative operations always win and never consult DNS, while strict
-inbound federation authority retains its no-fallback rules above. First
-contact checks target address, DID, current key, and origin. Of these, the client
+client asks the registry that the rule in [trust-model.md](trust-model.md#which-registry-answers-for-a-domain)
+gives, for a message that it reads and for one that it sends: `aweb`, the
+channel runtimes and the wake alike. A look-up that fails is the answer, so a
+send is refused before anything leaves, with the domain and what DNS said, and
+may be sent again; a first message is `verification_stale`, and a sender
+confirmed before then stays confirmed. A registry that somebody names for an
+administrative operation on a namespace, team or address always wins and never
+consults DNS. Strict inbound federation authority retains its no-fallback rules
+above.
+
+First contact checks target address, DID, current key, and origin. Of these, the client
 leaves only an absent recipient origin to its service. Stored continuation
 requires exact active conversation/session participants and target current-key
 compatibility. Local `did:key` continuation remains separate: it requires that
@@ -687,10 +707,16 @@ is settled by the projection with no roster read (aweb-aegq.3.1):
 | Projection missing | The authenticated live roster can only contradict: no such member, or one with another key, is `identity_mismatch`; the same key is `verification_stale` |
 | Failed signature or recipient mismatch | Preserve failure; never promote |
 
-The local-sender pin rule is unchanged, with the projection as its evidence: the
-previous holder of a team-scoped name keeps its pin under a retired key, and a
-real domain/name address is never touched
-([`local-sender-v2`](../test-vectors/trust/local-sender-v2.json)).
+The signed name may also be the sender's own `did:key`, which an agent without an
+address signs when it writes to an ID, or be absent: neither contradicts the row.
+Another key there is an `identity_mismatch`.
+
+A sender with no signed stable ID is their key, so nothing is pinned for them:
+another key is another sender, and the member row, read with every message, names
+the member's current key. Their mail reads, writes and frees no trust entry, also
+not one kept under the same name for the identity that holds the name now. Go and
+channel-core answer the same shared cases
+([`sender-label-v1`](../test-vectors/trust/sender-label-v1.json)).
 
 The encrypted sender's `from.team_id` is protected envelope data, not membership
 authority. The read-time server field supplies membership authority and survives
@@ -740,26 +766,67 @@ through one function (`aweb.messaging.sender_reading`):
   | --- | --- |
   | The reader's own key | `verified` |
   | Not the sender, or not the address, the message was accepted from | `identity_mismatch` |
-  | No permanent ID | As the [same-team table](#received-cross-team-local-senders) for a local sender |
+  | No permanent ID | As the [same-team table](#received-cross-team-local-senders) for a local sender, but no roster is asked |
   | A permanent ID and no address | `verified` when the membership is active and is this ID's, and the registry gives the ID this key; `verification_stale` when the membership is unknown; otherwise `identity_mismatch` |
   | A permanent ID and an address | `verified` when the registry gives the address to this ID with this key, whatever its membership: an agent keeps its address when it leaves a team |
 
-  A registry that cannot be read gives `verification_stale`, never `verified`.
-  One that names another address holder, another key for a chat message, or no
-  such address gives `identity_mismatch`.
+  "The registry" is the one that answers for the domain: of the address, or, for
+  a sender without one, of the member's team. As for a
+  [recipient](#direct-address-send-protocol), it is the server's own registry when
+  that one serves the domain, and otherwise the one that the domain's DNS record
+  names, held there under the key of that record. What another registry has under
+  the same address is not asked and does not count.
 
-  In one case the word is not the client's. Mail signed by a key that its owner
-  has since replaced is `verification_stale` here, with its text shown and a
-  `sender_notice` that says so; asking again does not change it. A client proves
-  such mail from the ID's whole log
-  ([Mail signed by a retired key](trust-model.md#mail-signed-by-a-retired-key)),
-  which this reader does not read yet.
+  When it cannot be said now which registry answers, or it cannot be read, the word
+  is `verification_stale`, never `verified` and never a mismatch. When it names
+  another address holder, or another key for a chat message, the word is
+  `identity_mismatch`; so it is when it has no such address and the domain's own
+  record names it.
+
+  The ID's log is not read here; the ID that is signed must be the one that was
+  stored with the message. When the message was accepted, the server compared the
+  key of that ID with its own registry's answer for a sender of its own, and read
+  and verified the ID's log for a sender of another service. `verified` says no
+  more than what the server has checked in one of these two ways.
+
+  A page waits five
+  seconds for the senders at home and then five for those outside. The outside
+  domains are asked newest first, eight at once, for at most eight senders at
+  once and with answers of at most 64 KB, from a budget that the reader
+  has apart from sends: 50, and one more each second. A domain that failed is not
+  asked again for 30 seconds: its look-up gave an error of its own, or it was
+  answered nothing for three seconds. One that the page or a limit of the
+  server cut short has not failed. Whoever is not checked for one of
+  these reasons is `verification_stale`. So is the sender of a registry whose
+  answer cannot be read, and nobody else. A registry that a sender's domain names can see from
+  such a read that their message was listed.
+
+  One limit: a domain that has a team on this server and has moved its record to
+  another registry is still asked at the server's own, as it is for a send.
+
+  In two cases the word is not the clients', since this reader asks neither the
+  ID's log nor a roster. Both are `verification_stale` here, with the text shown,
+  and asking again does not change them:
+
+  - Mail signed by a key that is not the one the registry gives the ID now; the
+    `sender_notice` says so. A client looks in the ID's whole log whether the key
+    was the ID's when the mail was sent
+    ([Mail signed by a retired key](trust-model.md#mail-signed-by-a-retired-key)).
+  - A sender with no permanent ID and no member row. A client asks the reader's
+    own team, and says `identity_mismatch` when it has no such member, or one with
+    another key.
+
+  In all else a sender with no permanent ID reads as the clients read them; the
+  three answer the same shared cases
+  ([`sender-label-v1`](../test-vectors/trust/sender-label-v1.json)).
 - `sender_membership`, the projection above.
 - `from_address`, empty for a sender without a `did:aw`, who is
   [shown by name and team](#how-a-sender-without-a-didaw-is-shown).
 - `sender_notice`, just before the text: what those two mean, in a sentence, for
   a reader that is a model. For an inactive membership it is "The sender is no
   longer in the team `<team ID>`." It is empty when there is nothing to say.
+  `check_mail` marks what it lists as read, so beside a mail that it withholds it
+  says how to list it again.
 - `content_withheld`, true for `failed` and `identity_mismatch`, as
   [channel-core withholds](receiving-events.md#autonomous-message-presentation).
   The text, its subject and attachments, and the signed bytes, which hold the
@@ -769,8 +836,8 @@ through one function (`aweb.messaging.sender_reading`):
 `title_verification_status` and `title_sender_notice` of the first, whose
 subject is the title.
 
-A page reads its senders' memberships once, and asks the registry once for each
-sender, through the server's cache; a cached answer that disagrees with the
+A page reads its senders' memberships once. It asks the DNS of each outside domain
+once, and a registry once for each sender, through the server's cache; a cached answer that disagrees with the
 message is asked again past the cache, once. The word is for display. Whether a
 conversation may continue is decided from the signed bytes alone, so a thread
 can be answered whatever its last writer reads as.
