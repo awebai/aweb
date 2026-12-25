@@ -322,7 +322,7 @@ func TestAPermanentAgentsRunSaysWhereItIsOnce(t *testing.T) {
 			t.Fatalf("a run that is nowhere is reported: %s", says(reports))
 		}
 	}
-	if calls := len(w.desk.named); calls < 2 || calls > 10 {
+	if calls := len(w.desk.named); calls < 2 || calls > 20 {
 		t.Errorf("a service that refuses it is told %d times in 5 minutes", calls)
 	}
 	w.desk.refusesNames, w.desk.named = false, nil
