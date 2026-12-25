@@ -989,7 +989,7 @@ Old custody hosts cannot consume the new expiry value and fail closed; both the
 worker and running custody host must support the new contract. Malformed expiry
 values are not never-expiring grants.
 
-**A grant can end itself** (ordered 24 December 2026, not built). A revoke of a
+**A grant can end itself.** A revoke of a
 grant, signed with that grant's own session key, is accepted, whatever its
 scopes, and revokes it as its subject's revoke does. It is the one thing a grant
 may do to a grant: naming any other grant, minting and listing stay refused. So
@@ -997,6 +997,20 @@ whoever holds a session key for someone can end it at the server without that
 person. The same revoke again, after a lost answer, is answered as the first
 was. A grant that ended another way, because it expired or its issuer or subject
 is gone, answers with that condition, and the asker takes it as ended.
+The request is `POST /v1/identity-grants/{grant_id}/revoke` in the
+[grant's own envelope](aweb-sot.md), with no body. The asker reads the answer
+so, and deletes the session key only when the grant has ended:
+
+- **Ended:** `200` with `grant_id`, `status` `revoked` and `revoked_at`; or
+  `403` whose `detail` is `grant expired` or
+  `grant subject identity is not active`, or begins with
+  `grant issuing certificate revoked` or
+  `grant issuing certificate not registered`.
+- **Not ended, a fault of the request:** any other `401` or `403`, such as
+  `identity grant rejected` (a wrong key, a wrong origin, a malformed envelope)
+  or `a grant can revoke itself and no other grant`. Keep the key and report
+  it: the grant may still be live, and this key is what can end it.
+- **Not known now:** `503`. Keep the key and repeat.
 
 Owner revocation, an inactive/deleted subject, and issuing-certificate revocation
 still end delegation. Revocation is enforced on the next authenticated request.

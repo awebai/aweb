@@ -50,7 +50,7 @@ async def _connect(env, team_sk, team_did, team_id, alias):
             "agent_type": "agent",
         }
     ).encode()
-    headers = _signed_request(agent_sk, agent_did, team_id, body)
+    headers = _signed_request(env, agent_sk, agent_did, team_id, body)
     headers["X-AWID-Team-Certificate"] = _encode_certificate(cert)
     headers["Content-Type"] = "application/json"
     return await env.client.post("/v1/connect", content=body, headers=headers)
