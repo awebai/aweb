@@ -216,20 +216,19 @@ aweb id team remove-member --team main --namespace acme.com --cert-id CERT --fou
 ```
 
 Do the same for `admin` and for every other team you have, with its name in
-place of `main`.
-For a team other than `admin` and `main`, such as `crew`, first run the command
-that made it again, with exactly its name. It keeps the team and its members,
-and lets this computer list them:
+place of `main`. For a team other than `admin` and `main`, such as `crew`,
+first run the command that made it again, with exactly its name. It keeps the
+team and its members, and lets this computer list them:
 
 ```sh
 aweb id team create --name crew
 ```
 
 This ends the lost machine and its agents. It does not end your organization's
-keys: if they were on the lost computer, whoever has it can still let agents
-in again. aweb has no command yet that replaces those keys. Nobody can put a
-key of their own in place of your organization's without changing your domain's
-DNS, so keep that access safe.
+keys: if they were on the lost computer, whoever has it can still let agents in
+again. Whoever has them can also replace the keys of your teams, and so shut
+your own agents out. To replace your domain's own key they need your domain's
+DNS, so keep that access safe. aweb has no command yet that gives you new keys.
 
 ## Later: a new version
 
