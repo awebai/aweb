@@ -14,6 +14,7 @@ import (
 	"github.com/awebai/aw/aweb/awconfig"
 	"github.com/awebai/aw/aweb/awid"
 	"github.com/awebai/aw/aweb/internal/founderauth"
+	"github.com/awebai/aw/aweb/internal/foundercli"
 	"github.com/awebai/aw/aweb/internal/personlocal"
 	"github.com/awebai/aw/aweb/internal/standinghome"
 	"github.com/awebai/aw/aweb/internal/wakeservice"
@@ -134,7 +135,7 @@ func runMachineAddWith(cmd *cobra.Command, add func(context.Context) (machineAdd
 	}
 	started, err := startWakeService(cmd.Context(), service)
 	if err != nil {
-		return serviceNotRunning(added, err)
+		return serviceNotRunning(added, out.ID, err)
 	}
 	ticked, err := tick(cmd.Context())
 	if frameworkUnavailable(err) {
@@ -143,7 +144,7 @@ func runMachineAddWith(cmd *cobra.Command, add func(context.Context) (machineAdd
 	if err != nil {
 		// The service runs and the timer is not installed: one refusal
 		// says so, and a rerun installs the timer.
-		return addNotFinished(timerNotInstalled, added, err)
+		return addNotFinished(timerNotInstalled+machineIDDetail(out.ID), added, err)
 	}
 	out.WakeService, out.Tick = started, ticked
 	return printOutput(cmd, out, func(any) string {
@@ -151,7 +152,7 @@ func runMachineAddWith(cmd *cobra.Command, add func(context.Context) (machineAdd
 		for _, warning := range started.Warnings {
 			text += "Warning: " + warning + "\n"
 		}
-		return text + out.machineActServiceOutput.lines() + ticked.lines() + "Next, in your organization's directory, start an agent:\n\n  aweb spawn aweb-agent\n\nDetail: this machine's ID is " + out.ID + "\n"
+		return text + out.machineActServiceOutput.lines() + ticked.lines() + "Next, in your organization's directory, start an agent:\n\n" + strings.TrimSuffix(foundercli.FirstAgent(), "\n") + machineIDDetail(out.ID) + "\n"
 	})
 }
 
@@ -207,7 +208,7 @@ func (w wrapped) Unwrap() error { return w.err }
 // does not (aweb-expert-reviewer's return of PR 562, round 3). A cause whose
 // own step is that install gets this one in its place; one that says to run
 // aweb by hand, with no service manager, keeps its step.
-func serviceNotRunning(added string, err error) error {
+func serviceNotRunning(added, id string, err error) error {
 	code, cause := "wake_service_failed", err.Error()
 	var not *refusal
 	if errors.As(err, &not) {
@@ -225,7 +226,14 @@ func serviceNotRunning(added string, err error) error {
 	default:
 		text += cause + "\nWhen that is fixed, " + finishAdd
 	}
-	return &refusal{code: code, message: text, exit: 1}
+	return &refusal{code: code, message: text + machineIDDetail(id), exit: 1}
+}
+
+// machineIDDetail is the last line of every answer of an add that added the
+// machine: aweb id revoke needs the ID when the machine is lost, and nothing
+// shows it from another computer.
+func machineIDDetail(id string) string {
+	return "\n\nDetail: this machine's ID is " + id
 }
 
 // finishAdd is the step that finishes a machine add whose service did not

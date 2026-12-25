@@ -35,7 +35,8 @@ func (e unusableRecordError) Unwrap() error { return e.error }
 
 // noteLookup is the error of a domain's lookup, nil when it answered. The
 // resolver keeps the first of a run of failures, so that a mail that waits can
-// say for what, and say it once. A lookup that its caller cancelled says nothing
+// say for what, and say it once. A lookup that its caller cancelled, or
+// that there was no time to ask, says nothing
 // of the domain, and is not kept.
 func (r *RegistryResolver) noteLookup(domain string, err error) *DomainLookupError {
 	r.mu.Lock()
@@ -44,8 +45,11 @@ func (r *RegistryResolver) noteLookup(domain string, err error) *DomainLookupErr
 		delete(r.failedLookups, domain)
 		return nil
 	}
+	if earlier := new(earlierFailure); errors.As(err, &earlier) {
+		err = earlier.err // The person is told what DNS said.
+	}
 	failed := &DomainLookupError{Domain: domain, Unusable: errors.As(err, new(unusableRecordError)), Failure: err.Error(), Err: err}
-	if errors.Is(err, context.Canceled) {
+	if errors.Is(err, context.Canceled) || errors.Is(err, errNotAsked) {
 		return failed
 	}
 	if r.failedLookups == nil {

@@ -6,6 +6,7 @@ from aweb.messaging.conversation_index import (
 from aweb.messaging.thread_evidence import thread_state_evidence
 from aweb.messaging.thread_lines import thread_line_rows
 from aweb.messaging.thread_notices import UNREAD_MAIL_SQL
+from aweb.messaging.thread_team import current_teams
 
 import json
 from collections.abc import Mapping
@@ -14,7 +15,12 @@ from typing import Any
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Security
-from pydantic import BaseModel, Field
+from pydantic import (
+    BaseModel,
+    Field,
+    SerializerFunctionWrapHandler,
+    model_serializer,
+)
 
 from awid.pagination import decode_cursor, encode_cursor
 from aweb.auth_context import GRANT_SCOPE_ANY
@@ -57,6 +63,16 @@ class ConversationItem(BaseModel):
     # The newest quiet line of each key whose newest line holds, in the
     # thread's order, for the reader to verify and fold. None: not asked.
     thread_lines: list[InboxMessage] | None = None
+    # The team a mail thread was started in, None when the caller is no current
+    # member of it. Not on the wire while that is not known, or not asked.
+    team_id: str | None = None
+
+    @model_serializer(mode="wrap")
+    def _without_an_unknown_team(self, handler: SerializerFunctionWrapHandler):
+        item = handler(self)
+        if "team_id" not in self.model_fields_set:
+            item.pop("team_id", None)
+        return item
 
 
 class ConversationsResponse(BaseModel):
@@ -311,7 +327,7 @@ async def list_conversations_for_auth(
         limit,
         requested_type,
     )
-    result = await _conversation_items(db, request, rows, state_evidence)
+    result = await _conversation_items(db, request, actor_dids[0], rows, state_evidence)
 
     next_cursor = None
     if rows and rows[-1]["has_more"]:
@@ -374,12 +390,14 @@ async def get_conversation_for_auth(
             row = None
     if row is None:
         raise HTTPException(status_code=404, detail=CONVERSATION_NOT_FOUND)
-    (item,) = await _conversation_items(db, request, [row], state_evidence)
+    (item,) = await _conversation_items(
+        db, request, actor_dids[0], [row], state_evidence
+    )
     return item
 
 
 async def _conversation_items(
-    db, request: Request | None, rows, state_evidence: bool
+    db, request: Request | None, viewer_did: str, rows, state_evidence: bool
 ) -> list[ConversationItem]:
     """The items of page rows; the list and the read by id share them."""
     aweb_db = db.get_manager("aweb")
@@ -401,11 +419,11 @@ async def _conversation_items(
             )
 
     # Only a reader that verifies signatures asks for the evidence.
-    evidence_rows = await thread_state_evidence(
-        aweb_db, [row for row in rows if state_evidence and row["kind"] == "mail"]
-    )
-    line_rows = await thread_line_rows(
-        aweb_db, [row for row in rows if state_evidence and row["kind"] == "mail"]
+    threads = [row for row in rows if state_evidence and row["kind"] == "mail"]
+    evidence_rows = await thread_state_evidence(aweb_db, threads)
+    line_rows = await thread_line_rows(aweb_db, threads)
+    in_team = await current_teams(
+        request, db, viewer_did, (row["team_id"] for row in threads if row["team_id"])
     )
     evidence_mails = {
         mail.message_id: mail
@@ -457,8 +475,16 @@ async def _conversation_items(
             participant_dids_list = []
             participant_addresses = []
 
+        team = {}
+        if kind == "mail" and state_evidence:
+            if not row["team_id"]:
+                team = {"team_id": None}
+            elif row["team_id"] in in_team:
+                team = {"team_id": row["team_id"] if in_team[row["team_id"]] else None}
+
         result.append(
             ConversationItem(
+                **team,
                 conversation_type="chat" if kind == "chat" else "mail",
                 conversation_id=None if kind == "legacy" else str(row["row_id"]),
                 legacy_message_id=str(row["row_id"]) if kind == "legacy" else None,

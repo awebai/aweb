@@ -25,6 +25,8 @@ const REGISTRY_KEY_TTL_MS = 15 * 60 * 1000;
 const FAILED_DOMAINS_MAX = 256;
 /** About what a resolver takes with nothing in it. */
 const RESOLVER_BYTES = 4 * 1024;
+/** How old an answer may be to say whether an ID is enrolled. */
+const ENROLLMENT_MAX_AGE_MS = 60_000;
 /** A log that does not verify is not checked again for this long. */
 const BAD_LOG_MS = 30_000;
 /** So many entries of a log are checked in one go, about 50 ms. */
@@ -108,7 +110,12 @@ export type StableIdentityOutcome =
   | "STALE_CACHE"
   | "HARD_ERROR";
 
+/** An enrollment, and when the registry gave it. */
+export interface ReadEnrollment extends IdTreeEnrollment { readAt: number }
+
 export interface StableIdentityVerification {
+  /** What the answer that gave the key says of the ID's enrollment. */
+  enrollment?: ReadEnrollment;
   outcome: StableIdentityOutcome;
   currentDidKey?: string;
   error?: string;
@@ -246,7 +253,7 @@ export class RegistryResolver {
   private readonly ownRegistryURL: string;
   /** The domains whose failed look-up was reported, until one answers. */
   private readonly failedDomains: Map<string, true>;
-  /** By registry and ID: a log that does not verify, which is not checked again at once. */
+  /** By ID and the log itself: one that does not verify, which is not checked again at once. */
   private readonly badLogs: Map<string, { at: number; error: string }>;
   private readonly defaultRegistryURL: string | null;
 
@@ -497,17 +504,20 @@ export class RegistryResolver {
     }
   }
 
-  /** Enrollment from the very key snapshot used to authenticate an addressless sender. */
-  async receivedIdEnrollment(teamID: string, stableID: string, did: string): Promise<IdTreeEnrollment> {
-    const unknown: IdTreeEnrollment = { state: "unknown", domain: null };
+  /**
+   * Whether stableID is enrolled. Key and enrollment come from one answer
+   * (docs/id-certificates.md), so the one that proved the key did says it, for a
+   * minute; older, or without it, that same registry is asked again. No other
+   * registry's word counts, nor an older one of its own.
+   */
+  async enrollmentAt(registryURL: string, stableID: string, did: string, proved?: ReadEnrollment): Promise<IdTreeEnrollment> {
+    const age = this.now() - (proved?.readAt ?? NaN);
+    if (proved && age >= 0 && age <= ENROLLMENT_MAX_AGE_MS) return { state: proved.state, domain: proved.domain };
     try {
-      const registryURL = await this.teamRegistry(teamID);
-      const cached = this.receivedRegistries.get(registryURL)?.keyCache.get(registryKey(registryURL, stableID));
-      if (!cached) return unknown;
-      const age = this.now() - (cached.expiresAt - REGISTRY_KEY_TTL_MS);
-      if (age < 0 || age > 60_000 || cached.value.did_aw !== stableID || cached.value.current_did_key !== did) return unknown;
-      return keyResponseIdTree(cached.value);
-    } catch { return unknown; }
+      const answer = await this.resolveDidKey(registryURL, stableID, true);
+      if (answer.did_aw === stableID && answer.current_did_key === did) return keyResponseIdTree(answer);
+    } catch { /* A registry that cannot be read says nothing. */ }
+    return { state: "unknown", domain: null };
   }
 
   private async verifyStableIdentityAtRegistry(
@@ -548,11 +558,13 @@ export class RegistryResolver {
     if (resolution.log_head && datedAhead(resolution.log_head, this.now())) {
       return { outcome: "OK_DEGRADED", error: DATED_AHEAD, countsForNone: true };
     }
+    const kept = this.keyCache.get(registryKey(registryURL, stableID));
+    const readAt = kept?.value === resolution ? kept.expiresAt - REGISTRY_KEY_TTL_MS : this.now();
     const verified = await this.verifyCurrentKey(registryURL, stableID, resolution);
     // A key counts only with a log that verifies, also against the message.
     return verified.outcome === "OK_VERIFIED" && expectedKey && resolution.current_did_key !== expectedKey
       ? { ...verified, outcome: "HARD_ERROR", error: "registry key does not match the signed current key" }
-      : verified;
+      : { ...verified, enrollment: { ...keyResponseIdTree(resolution), readAt } };
   }
 
   /** The key that a registry gives for stableID, by the head it gives with it or by the whole log. */
@@ -606,7 +618,7 @@ export class RegistryResolver {
     try {
       log = await this.readDidLog(registryURL, stableID);
     } catch (error) {
-      return { outcome: "OK_DEGRADED", currentDidKey, error: String(error), countsForNone: error instanceof NotAsked };
+      return { outcome: "OK_DEGRADED", currentDidKey, error: String(error), countsForNone: answered(error) || error instanceof NotAsked };
     }
     const { entries, head, error } = log;
     if (error) {
@@ -663,18 +675,21 @@ export class RegistryResolver {
 
   /** An ID's whole log, read and checked in the time of one question. */
   private async readDidLog(registryURL: string, stableID: string): Promise<CheckedLog> {
-    const key = registryKey(registryURL, stableID);
-    const bad = this.badLogs.get(key);
-    if (bad && this.now() - bad.at < BAD_LOG_MS) return { entries: [], error: bad.error };
-    const log = await this.getJSON(
+    return this.getJSON(
       registryURL,
       `/v1/did/${pathSafeSegment(stableID)}/log`,
       true,
       (answer): answer is DidKeyEvidence[] => Array.isArray(answer) && answer.length > 0 && answer.every((entry) => named(entry, "new_did_key", "entry_hash")),
-      async (entries, signal) => ({ entries, ...await checkDidLogInPieces(stableID, entries, this.now(), signal) }),
+      async (entries, signal) => {
+        // What was found is kept with exactly what was checked: a log that is mended is another.
+        const key = `${stableID} ${bytesToHex(sha256(new TextEncoder().encode(JSON.stringify(entries))))}`;
+        const bad = this.badLogs.get(key);
+        if (bad && this.now() - bad.at < BAD_LOG_MS) return { entries, error: bad.error };
+        const check = await checkDidLogInPieces(stableID, entries, this.now(), signal);
+        if (check.error) this.badLogs.set(key, { at: this.now(), error: check.error });
+        return { entries, ...check };
+      },
     );
-    if (log.error) this.badLogs.set(key, { at: this.now(), error: log.error });
-    return log;
   }
 
   async resolveAddressIdentity(address: string): Promise<{ did: string; stableID: string }> {

@@ -46,6 +46,8 @@ from .transport import (
 
 logger = logging.getLogger(__name__)
 
+FAILURE_SECONDS = 5
+
 
 @dataclass(frozen=True)
 class AuthorizedFederationSender:
@@ -137,7 +139,7 @@ class FederationAuthorityActivation:
                     lease,
                     status=AuthorityResultState.FAILED,
                     evidence=evidence,
-                    ttl_seconds=5,
+                    ttl_seconds=FAILURE_SECONDS,
                 )
                 await self.work.release_lease(lease)
             except Exception as exc:
@@ -322,10 +324,20 @@ class FederationAuthorityActivation:
         """Resolve an address that needs a route: one with none is refused."""
         resolved = await self.resolve_recipient(address, source_ip=source_ip)
         if not resolved.delivery_origin:
+            await self.forget_missing_route(address)
             raise FederationAuthorityError(
                 RECIPIENT_ROUTE_MISSING.reason, did_aw=resolved.did_aw
             )
         return resolved
+
+    async def forget_missing_route(self, address: str) -> None:
+        """Keep the answer that refused a recipient for its missing route no longer
+        than a failure: who then sets one can soon be written to. A resident needs
+        no route, and its answer is kept whole."""
+        await self.work.shorten_result(
+            "discovery:" + canonical_protocol_address(address),
+            ttl_seconds=FAILURE_SECONDS,
+        )
 
     async def resolve_recipient(
         self, address: str, *, source_ip: str

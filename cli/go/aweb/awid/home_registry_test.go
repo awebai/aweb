@@ -517,7 +517,7 @@ func TestAKeyWithoutItsHistoryIsNobodys(t *testing.T) {
 			case strings.Contains(r.URL.Path, "/addresses/"):
 				_ = json.NewEncoder(w).Encode(map[string]any{"address_id": "x", "domain": "acme.com", "name": "alice", "did_aw": id.stableID, "current_did_key": anotherKey, "created_at": "2026-11-01T00:00:00Z"})
 			case strings.HasSuffix(r.URL.Path, "/key"):
-				_ = json.NewEncoder(w).Encode(map[string]any{"did_aw": id.stableID, "current_did_key": anotherKey})
+				_ = json.NewEncoder(w).Encode(map[string]any{"did_aw": id.stableID, "current_did_key": anotherKey, "id_tree": map[string]any{"enrolled": false}})
 			case noLog == http.StatusOK:
 				_ = json.NewEncoder(w).Encode([]any{})
 			default:
@@ -900,7 +900,7 @@ func TestWhoHasNoAddressIsEncryptedToByTheHome(t *testing.T) {
 			http.Error(w, "{}", http.StatusServiceUnavailable)
 			return
 		}
-		_ = json.NewEncoder(w).Encode(map[string]any{"did_aw": id.stableID, "current_did_key": third})
+		_ = json.NewEncoder(w).Encode(map[string]any{"did_aw": id.stableID, "current_did_key": third, "id_tree": map[string]any{"enrolled": false}})
 	}))
 	defer noLog.Close()
 	unknown := httptest.NewTLSServer(http.NotFoundHandler())
@@ -1040,5 +1040,27 @@ func TestAChangedKeyIsReadAgainForASend(t *testing.T) {
 			t.Errorf("%s: the key was asked for %d times, want %d", name, asked.Load(), c.asked)
 		}
 		only.Close()
+	}
+}
+
+// A sender whom a fork's mark at the home refuses is nobody to write to either.
+func TestNothingIsSentToAForkedIdentity(t *testing.T) {
+	id := newCheckpointIdentity(t)
+	home := identityRegistry(t, id, id.oldDID, id.create)
+	for _, marked := range []bool{false, true} {
+		pins := NewPinStore()
+		url, client, _ := knownKeyReader(t, id, home, nil, true, pins)
+		saveKnown(t, pins, id, knownState{url, id.create, id.oldDID})
+		if marked {
+			forks := map[string]map[string]int{}
+			markFork(forks, url, id.stableID, 2)
+			if err := pins.setRootField(forkedIdentitiesField, forks, len(forks)); err != nil {
+				t.Fatal(err)
+			}
+		}
+		_, _, err := client.recipientKey(context.Background(), client.addressRegistry(), "acme.com/alice", url, id.stableID, id.oldDID, false)
+		if (err != nil) != marked {
+			t.Errorf("marked %v: %v", marked, err)
+		}
 	}
 }

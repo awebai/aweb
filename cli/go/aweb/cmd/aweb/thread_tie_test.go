@@ -21,7 +21,7 @@ import (
 func agentSeat(t *testing.T, record map[string]any) standinghome.Home {
 	t.Helper()
 	dir := canonicalDir(t)
-	seat := filepath.Join(dir, agentSeatDir)
+	seat := filepath.Join(dir, standinghome.SeatDirName)
 	if err := os.MkdirAll(seat, 0o700); err != nil {
 		t.Fatal(err)
 	}

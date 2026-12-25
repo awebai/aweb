@@ -377,6 +377,15 @@ ROOT_CONSUMERS = {
     PurePosixPath("cli/go/aweb/awid/thread_line_test.go"): _consumer(
         "thread-line-v1.json", '"../../../../docs/vectors/thread-line-v1.json"'
     ),
+    PurePosixPath("cli/go/aweb/awid/hosted_mail_fields_test.go"): _consumer(
+        "hosted-mail-fields-v1.json",
+        '"../../../../docs/vectors/hosted-mail-fields-v1.json"',
+    ),
+    PurePosixPath("server/tests/test_hosted_mail_fields.py"): _consumer(
+        ("hosted-mail-fields-v1.json", "thread-line-v1.json"),
+        '_VECTORS / "hosted-mail-fields-v1.json"',
+        '_VECTORS / "thread-line-v1.json"',
+    ),
     PurePosixPath("server/tests/test_thread_lines.py"): _consumer(
         "thread-line-v1.json",
         '"docs" / "vectors" / "thread-line-v1.json"',
@@ -812,6 +821,10 @@ ROOT_CONSUMERS = {
     PurePosixPath(
         "packages/channel-core/test/id_signature_non_narrowing.test.ts"
     ): _consumer(
+        "id-certificates-v1.json",
+        'new URL("../../../docs/vectors/id-certificates-v1.json", import.meta.url)',
+    ),
+    PurePosixPath("packages/channel-core/test/home_enrollment.test.ts"): _consumer(
         "id-certificates-v1.json",
         'new URL("../../../docs/vectors/id-certificates-v1.json", import.meta.url)',
     ),

@@ -120,15 +120,20 @@ type ListAgentsResponse struct {
 	NextCursor string      `json:"next_cursor,omitempty"`
 }
 
-type senderRosterScopeKey struct{}
+type (
+	senderRosterScopeKey struct{}
+	senderFailuresKey    struct{}
+)
 
 // WithSenderRosterRead shares one authenticated roster snapshot across a
-// received-message read, including any pages the command reads. Callers start
+// received-message read, including any pages the command reads, and which outside
+// registries failed in it (senderFailures). Callers start
 // a new scope for each command; a direct SDK read creates one for its rows.
 func WithSenderRosterRead(ctx context.Context) context.Context {
 	if ctx.Value(senderRosterScopeKey{}) != nil {
 		return ctx
 	}
+	ctx = WithSenderFailures(ctx)
 	return context.WithValue(ctx, senderRosterScopeKey{}, &sync.Map{})
 }
 

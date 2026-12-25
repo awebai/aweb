@@ -740,6 +740,7 @@ func TestMailSyncRefusesALineThatIsNoOp(t *testing.T) {
 		send(`"body":"b","subject":"A title"`):                             "s",
 		send(`"body":"b","to":"bob"`):                                      "s",
 		send(`"body":"b","message_id":"A1111111"`):                         "s",
+		send(`"body":"b","team_id":"ops:acme.example"`):                    "s",
 		`{"op":"send","id":"s","to":"bob","body":"b"}`:                     "s",
 		`{"op":"send","id":"s","body":"b"}`:                                "s",
 		`{"op":"send","id":" ","to":"b","subject":"s","body":"b"}`:         " ",

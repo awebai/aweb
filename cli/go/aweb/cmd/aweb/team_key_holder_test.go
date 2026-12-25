@@ -539,6 +539,58 @@ func TestKeyHolderServiceLetsAMachinesAgentIn(t *testing.T) {
 	})
 }
 
+// countingResolver counts the lookups that each of the holder's questions to a
+// registry begins with.
+type countingResolver struct {
+	awid.TXTResolver
+	asked int
+}
+
+func (r *countingResolver) LookupTXT(ctx context.Context, name string) ([]string, error) {
+	r.asked++
+	return r.TXTResolver.LookupTXT(ctx, name)
+}
+
+// A team with no server has nobody who could ask for it: its holder asks the
+// registry about it ever less often, and at once when its server is set here.
+func TestKeyHolderLeavesATeamWithNoServerAlone(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Minute)
+	defer cancel()
+	w := newFoundedWorld(t, ctx)
+	selectedFounder(t, w)
+	resolver := &countingResolver{TXTResolver: w.stack.TXTResolver()}
+	holder := newTeamKeyHolder(resolver, func(format string, args ...any) { t.Errorf(format, args...) })
+	round := func() int {
+		before := resolver.asked
+		holder.answerAll(ctx)
+		return resolver.asked - before
+	}
+	main := awid.BuildTeamID(w.domain, "main")
+	if first := round(); first == 0 || holder.faults[main].length != 2*keyHolderAsks {
+		t.Fatalf("the first round asked %d times and left %+v", first, holder.faults[main])
+	}
+	if again := round(); again != 0 {
+		t.Fatalf("the next round asked %d times about teams with no server", again)
+	}
+	for range 5 {
+		for team, pause := range holder.faults {
+			pause.until = time.Now()
+			holder.faults[team] = pause
+		}
+		round()
+	}
+	if holder.faults[main].length != keyHolderRests {
+		t.Fatalf("it asks again after %s, want %s", holder.faults[main].length, keyHolderRests)
+	}
+	if _, err := setTeamServer(ctx, "main", w.domain, w.stack.ServerURL, w.stack.TXTResolver(), founderTeamAuthority(w.home, w.stack.TXTResolver())); err != nil {
+		t.Fatal(err)
+	}
+	round()
+	if holder.services[main].base != w.stack.ServerURL {
+		t.Fatalf("after its server was set it knows %+v, pause %+v", holder.services[main], holder.faults[main])
+	}
+}
+
 // A holder that finds no founding says so once as it starts, naming where it
 // looked, rather than polling nothing in silence.
 func TestKeyHolderWithNoFoundingSaysSo(t *testing.T) {

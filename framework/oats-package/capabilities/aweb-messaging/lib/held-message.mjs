@@ -10,7 +10,7 @@
 // message_presentation.ts, messageTrustMetadata and withheldMessageNotice, and
 // identity/id_verification.ts, idRequestDisposition): a change of the rule there is a change here.
 
-import { senderAddress } from "./mail-waits.mjs";
+import { TEAM_NOT_KNOWN, senderAddress } from "./mail-waits.mjs";
 
 /** What a record keeps of a message's metadata: which message it is, and what the hook tells of one
  *  that waits (lib/mail-waits.mjs). `from` is the address that the message claims. */
@@ -39,6 +39,9 @@ export function messageAgain({ kind, meta }, answer) {
 }
 
 const TRUSTED = new Set(["verified", "verified_legacy", "verified_custodial"]);
+/** The other statuses whose text is shown, with none at all ("unknown"). Every status but these and
+ *  the trusted is withheld, also one that nobody has defined yet (identity/signing.ts). */
+const SHOWN = new Set(["unverified", "verification_stale", "pin_conflict", "unknown"]);
 const WITHHELD = new Set(["failed", "identity_mismatch"]);
 const senderOf = (message) => message.from_stable_id || message.from_did || "";
 
@@ -72,7 +75,8 @@ export function uncheckedNow(message, humanId, verdict) {
 
 function trustOf(message, humanId, verdict) {
   const status = message.verification_status || "unknown";
-  if (!TRUSTED.has(status)) return { trust_status: status, verified: "false" };
+  // A word that is not known is not repeated: it could be any text.
+  if (!TRUSTED.has(status)) return { trust_status: SHOWN.has(status) || WITHHELD.has(status) ? status : "unrecognized_status", verified: "false" };
   const proved = (responsibility) => ({ trust_status: status, verified: "true", sender_id: senderOf(message), responsibility: JSON.stringify(responsibility) });
   if (!needsVerdict(message, humanId)) return proved({ outcome: "nearest_human", human_id: humanId, identity_valid: true, kind: "human", reason: "verified" });
   // The client has no such check for a chat message.
@@ -85,17 +89,29 @@ function trustOf(message, humanId, verdict) {
   return { trust_status: "failed", verified: "false" };
 }
 
+/** Who the turn says the message is from, as the seat's channel does (packages/channel-core channel.ts,
+ *  shownSender): the address, which only a sender with a permanent ID has; a name alone only for an
+ *  active member of the seat's own team, `team`; else team:domain/name, or that the team is not known. */
+export function shownSender(message, team) {
+  const { team_id = "", state, member_alias, member_did_aw } = message.sender_membership ?? {};
+  const permanent = [message.from_stable_id, message.from_did, member_did_aw].some((id) => typeof id === "string" && id.startsWith("did:aw:"));
+  const address = permanent ? (message.from_address ?? "").trim() : "";
+  const name = (member_alias || message.from_alias || message.from_agent || "").trim();
+  if (address || !name || (state === "active" && team && team_id === team)) return address || name;
+  return state === "active" && team_id && !permanent ? `${team_id}/${name}` : `${name}${TEAM_NOT_KNOWN}`;
+}
+
 /** The awakening of a held message from what the client says of it now (messageAgain), with the verdict
  *  on its sender's ID chain (verdictOf) where needsVerdict asks for it. A message whose sender fails
  *  the check comes with neither its text nor its subject, as from the channel. `client` is how a
  *  command names the seat's client. */
-export function awakeningAgain(held, message, { humanId = "", verdict = null, client }) {
+export function awakeningAgain(held, message, { humanId = "", verdict = null, client, team = "" }) {
   const { kind, meta: { message_id, conversation_id, session_id, sender_waiting } } = held;
-  const from = (message.from_address || message.from_alias || message.from_agent || "").trim();
+  const from = shownSender(message, team);
   const encrypted = message.encrypted_envelope || message.content_mode === "encrypted_v2" ? { encrypted: "true", decrypted: "true" } : {};
   const ids = { ...(session_id ? { session_id } : {}), message_id, ...(conversation_id ? { conversation_id } : {}) };
   const trust = trustOf(message, humanId, verdict);
-  if (WITHHELD.has(trust.trust_status)) {
+  if (!TRUSTED.has(trust.trust_status) && !SHOWN.has(trust.trust_status)) {
     const claimed = senderAddress(from);
     const read = kind === "mail" ? `mail show --message-id ${message_id}` : `chat history --session-id ${session_id} --message-id ${message_id}`;
     return { kind, meta: { type: kind, content_withheld: "true", ...trust, ...encrypted, ...(claimed ? { from: claimed } : {}), ...ids },

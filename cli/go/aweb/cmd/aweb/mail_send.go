@@ -203,7 +203,7 @@ func newMailSendCmd() *cobra.Command {
 			}, req, parent, task, bodyless)
 			if err != nil {
 				if targetKind == "conversation" || isChosenSendOutcome(err) {
-					return err
+					return chosenSendError(err)
 				}
 				return networkError(err, targetValue)
 			}
@@ -341,6 +341,9 @@ func resolveMailTarget(f mailSendFlags) (string, string, error) {
 	}
 	if count > 1 {
 		return "", "", errors.New("recipient flags are mutually exclusive: use only one of --to, --to-did, or --to-address")
+	}
+	if err := refuseSenderLabel(f.to + f.toAddress); err != nil {
+		return "", "", err
 	}
 	if value := awid.NormalizeHostedHandleAddress(f.to); value != "" {
 		switch {
@@ -578,6 +581,9 @@ func resolveLiveTeamMemberAliasTarget(ctx context.Context, c messaging, targetAl
 func networkError(err error, target string) error {
 	if refused := humanMailOnlyRefusal(err); refused != err {
 		return refused
+	}
+	if settled := chosenSendError(err); settled != err {
+		return settled
 	}
 	var recipientErr *awid.RecipientResolutionError
 	if errors.As(err, &recipientErr) {

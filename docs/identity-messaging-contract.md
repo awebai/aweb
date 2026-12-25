@@ -274,6 +274,9 @@ ingress uses a separate strict external-address authority path:
    effects are accepted.
 
 A successful cohort may be reused for at most 60 seconds.
+After a send was refused because its recipient has no delivery origin, that answer
+is kept for at most 5 seconds more, as a failure is, so that a send soon finds the
+one that its owner sets.
 `AWEB_FEDERATION_AUTHORITY_REUSE_SECONDS` defaults to 60 and accepts only 1..60.
 Expiry forces a complete DNS/namespace/address/key-or-log/origin read,
 even while general caches remain live. This is a receiver reuse ceiling, not a
@@ -551,7 +554,11 @@ certificates, local aliases, or registry caching must prove:
 A received mail or chat message may be signed by a global `did:aw` identity
 with no address. Its team display alias is not a public address and is never
 expanded to select registry authority. This does not enable bare-`did:aw`
-first-contact sending.
+first-contact sending. When the signed name has no domain and the row gives an
+address, a reader asks that address's registry. Once it confirms that the
+address is this ID's, the message is judged and shown as one from that
+address; otherwise the address counts for nothing, and the sender is one
+without an address.
 
 HTTP and MCP mail/chat preserve an empty sender address when the authenticated
 actor has `identity_scope=global`, a `did:aw`, and no address. Team membership,
@@ -737,7 +744,13 @@ channel-core:
 1. A sender without a `did:aw` is shown by member name and team. For a verified
    sender both are the member row's: `member_alias` and `team_id` of
    `sender_membership`. When the row names no alias, the name is the one the
-   server gives.
+   server gives. In the one field that names the sender to an agent (`from`), a
+   name alone is an active member of the reader's own team. A member of another
+   team is `team:domain/name` there. Anybody else without a confirmed address,
+   also with a `did:aw`, is the name with the words "(team not known)". Those two
+   are labels and no addresses: `mail send` and `chat` refuse them and name the
+   way to answer, the message or the chat's session, which the agent is told with
+   each message.
 2. This holds in every output: text, JSON, the channel's and the wake's lines,
    and the sender that an agent is given. There is no address field for the
    sender, not only no printed one.
@@ -828,7 +841,8 @@ through one function (`aweb.messaging.sender_reading`):
   longer in the team `<team ID>`." It is empty when there is nothing to say.
   `check_mail` marks what it lists as read, so beside a mail that it withholds it
   says how to list it again.
-- `content_withheld`, true for `failed` and `identity_mismatch`, as
+- `content_withheld`, true for `failed` and `identity_mismatch`, and for any
+  status that is not one of those shown, as
   [channel-core withholds](receiving-events.md#autonomous-message-presentation).
   The text, its subject and attachments, and the signed bytes, which hold the
   text too, are then left out.

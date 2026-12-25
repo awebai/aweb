@@ -42,7 +42,9 @@ test.each(file.vectors.map((vector) => [vector.name, vector] as const))("%s", as
         ...(permanent ? { did_aw: vector.from_stable_id, identity_scope: "global" } : { identity_scope: "local" }) };
     },
   };
-  const registry = { verifyStableIdentity: registryOf(vector.from_stable_id ? { [vector.from_stable_id]: vector.from_did } : {}) };
+  const registry = { verifyStableIdentity: registryOf(vector.from_stable_id ? { [vector.from_stable_id]: vector.from_did } : {}),
+    // Whose the address is, its domain's registry says.
+    resolveIdentity: async (address: string) => ({ did: "", stableID: vector.from_stable_id, address, controllerDid: "", custody: "self", identityScope: "global" }) };
   const trust = new SenderTrustManager(client as never, registry as never, file.selected_team, "");
   const store = new PinStore();
   if (vector.stored) store.recordConfirmedIdentity(vector.stored.stable_id ?? vector.stored.did_key, vector.stored.address, vector.stored.stable_id ?? undefined, vector.stored.did_key);
@@ -74,7 +76,9 @@ test.each(file.vectors.map((vector) => [vector.name, vector] as const))("%s", as
   const { status, name, team, from_address } = vector.expected;
   expect(presented).toHaveLength(1);
   expect(presented[0].meta.trust_status).toBe(status);
-  expect(presented[0].meta.from).toBe(from_address ?? name);
+  // A bare name is an active member of the reader's team, and nobody else.
+  const shown = vector.sender_membership.state !== "active" ? `${name} (team not known)` : team === file.selected_team ? name : `${team}/${name}`;
+  expect(presented[0].meta.from).toBe(from_address ?? shown);
   if (status !== "identity_mismatch") expect(presented[0].meta.sender_team_id).toBe(team ?? undefined);
   expect(seen).toEqual([{ status: String(status === "verified"), address: from_address ?? "" }]);
   if (permanent) return;

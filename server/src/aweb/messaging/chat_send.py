@@ -37,7 +37,12 @@ from aweb.messaging.refusals import (
     signed_chat_payload_refusal,
     registry_dependency_refusal,
 )
-from aweb.messaging.refusals import DeliveryRefusal, SignedRecipientMismatch
+from aweb.messaging.refusals import (
+    DeliveryRefusal,
+    PersonGrantSendsNoChat,
+    SignedRecipientMismatch,
+)
+from aweb.person_grant import acts_under_a_persons_grant
 from http import HTTPStatus
 from aweb.message_vocabulary import MessageInputSource, observe_message_vocabulary
 from aweb.identity_address import require_address_evidence
@@ -1606,6 +1611,8 @@ async def send_chat(
     A target that names recipients takes a ``CreateSessionRequest``; a target
     that continues a session takes a ``SendMessageRequest``.
     """
+    if acts_under_a_persons_grant(auth):
+        raise PersonGrantSendsNoChat()
     observe_message_vocabulary(
         source=MessageInputSource.CHAT_SEND,
         content_mode=payload.content_mode,

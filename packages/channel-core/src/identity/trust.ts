@@ -12,6 +12,7 @@ import {
   type EarlyReceivedKeyRead,
   type IdentityHome,
   type StableIdentityVerification,
+  type ReadEnrollment,
   type VerifiedLogHead,
 } from "./registry.js";
 import { PinStore, type IdentityScope } from "./pinstore.js";
@@ -174,6 +175,10 @@ interface ResolvedTrustMetadata {
   stableIdentityCheck?: IdentityAnswer;
   receivedSender?: ReceivedSenderCheck;
   receivedLocalSender?: { did: string; status: VerificationStatus };
+  /** The address that only the row gives was not confirmed. */
+  withoutAddress?: boolean;
+  /** What the name that the message signs makes of a sender who is verified otherwise. */
+  nameStatus?: "identity_mismatch" | "verification_stale";
 }
 
 interface ResolveTrustContext {
@@ -204,11 +209,17 @@ type TeamRosterCacheEntry =
   | { roster: TeamRosterSnapshot; expiresAt: number }
   | { error: unknown; expiresAt: number };
 
+export interface KeyProof { registryURL: string; enrollment?: ReadEnrollment }
+
 export interface TrustResult {
   status: VerificationStatus | undefined;
   stored: boolean;
   /** The reader's state of the sender is not the one that was asked about: ask again. */
   moved?: boolean;
+  /** No registry confirmed the address that the row gives: it is not to be shown. */
+  withoutAddress?: boolean;
+  /** Of a verified sender with a permanent ID, the registry whose answer proved the key, and what that answer says of the enrollment. */
+  keyFrom?: KeyProof;
 }
 
 export function normalizeIdentityScope(
@@ -285,12 +296,11 @@ export class SenderTrustManager {
     return this.registry.startReceivedKeyRead(this.teamID, stableID);
   }
 
-  verifyResponsibility(message: ReceivedIdChain, authenticated: boolean) {
+  /** keyFrom is what proved the sender's key (TrustResult): it says whether the ID is enrolled. */
+  verifyResponsibility(message: ReceivedIdChain, authenticated: boolean, keyFrom?: KeyProof) {
     return readReceivedIdChain(message, authenticated, {
       evidence: (chain, subject, domain) => this.registry.idStatus.evidence(chain, subject, domain),
-      enrollmentFor: (id, address) => address.includes("/")
-        ? this.registry.idStatus.enrollmentFor(id, address)
-        : this.registry.receivedIdEnrollment(this.teamID, id, message.from_did || ""),
+      enrollmentFor: async (id) => keyFrom ? this.registry.enrollmentAt(keyFrom.registryURL, id, message.from_did || "", keyFrom.enrollment) : { state: "unknown", domain: null },
     });
   }
 
@@ -330,7 +340,7 @@ export class SenderTrustManager {
     ) {
       return undefined;
     }
-    const rosterAlias = this.teamRosterAliasReference(trimmedAddress);
+    const rosterAlias = this.teamRosterAliasReference(trimmedAddress, !!fromStableID);
     const trustAddress = this.canonicalTrustAddress(trimmedAddress);
     const presentationRoster = rosterAlias !== undefined && isTrustedVerificationStatus(status)
       ? context?.presentationRoster
@@ -358,7 +368,17 @@ export class SenderTrustManager {
         addressUnread,
       )
       : undefined;
-    const resolved = { trustAddress, meta, stableIdentityCheck };
+    const signedName = context && signsOnlyAName(context.signedName) ? signedLabel(context.signedName!) : undefined;
+    let nameStatus: ResolvedTrustMetadata["nameStatus"], receivedSender: ReceivedSenderCheck | undefined;
+    if (signedName && withID) {
+      // Only the row gives the address. Its registry was asked, and where it does not say
+      // that it is this ID's, the address counts for nothing: a sender without one.
+      const { registryURL, claimedAddress } = stableIdentityCheck?.result ?? {};
+      if (!registryURL || claimedAddress) receivedSender = await this.prepareReceivedSender(status, fromStableID!, context!);
+      else nameStatus = this.signedNameStatus(signedName, trimmedAddress, fromStableID!, context!.senderMembership);
+    }
+    const resolved: ResolvedTrustMetadata = receivedSender ? { trustAddress, meta: this.unavailableAgentMeta(), receivedSender, withoutAddress: true }
+      : { trustAddress, meta, stableIdentityCheck, nameStatus };
     this.preparedMetadata.add(resolved);
     return resolved;
   }
@@ -433,7 +453,7 @@ export class SenderTrustManager {
     resolvedMetadata?: ResolvedTrustMetadata,
   ): Promise<TrustResult> {
     const resolved = this.consumeResolvedMetadata(rawAddress, resolvedMetadata);
-    return checkedAsVerified(verificationStatus, (status) => this.normalizeTrustDecision(
+    const result = checkedAsVerified(verificationStatus, (status) => this.normalizeTrustDecision(
       store,
       status,
       rawAddress,
@@ -445,6 +465,12 @@ export class SenderTrustManager {
       replacementAnnouncement,
       resolved,
     ));
+    const { registryURL, enrollment } = (resolved?.receivedSender?.answer ?? resolved?.stableIdentityCheck)?.result ?? {};
+    return {
+      ...result,
+      ...(registryURL && isTrustedVerificationStatus(result.status) ? { keyFrom: { registryURL, ...(enrollment ? { enrollment } : {}) } } : {}),
+      ...(resolved?.withoutAddress ? { withoutAddress: true } : {}),
+    };
   }
 
   private consumeResolvedMetadata(
@@ -532,6 +558,7 @@ export class SenderTrustManager {
     const another = meta.resolved && holder !== undefined && holder !== fromStableID && holder !== fromDID
       && !this.verifyReplacementAnnouncement(trustAddress, replacementAnnouncement, fromDID, holder, meta);
     const verdict = another ? "identity_mismatch"
+      : judged.status === "verified" && resolved.nameStatus ? resolved.nameStatus
       // The address is another's, though its ID's key could not be read.
       : judged.status === "verification_stale" && meta.resolved && meta.stableID !== fromStableID
         && !resolved.stableIdentityCheck.result.claimedAddress ? "identity_mismatch"
@@ -599,6 +626,16 @@ export class SenderTrustManager {
     }
   }
 
+  /**
+   * Whether a name that the message signs is the sender's, whose address was
+   * confirmed: the name in that address, or theirs as an active member of a team.
+   */
+  private signedNameStatus({ did, name }: ReturnType<typeof signedLabel>, address: string, stableID: string, row: SenderMembership | undefined): "identity_mismatch" | "verification_stale" | undefined {
+    if (did || !name || name.toLowerCase() === address.slice(address.lastIndexOf("/") + 1).toLowerCase()) return undefined;
+    const alias = row?.state === "active" && row.member_did_aw === stableID ? row.member_alias : undefined;
+    return alias === name ? undefined : alias ? "identity_mismatch" : "verification_stale";
+  }
+
   private async prepareReceivedSender(
     status: VerificationStatus | undefined, stableID: string, context: ResolveTrustContext,
   ): Promise<ReceivedSenderCheck> {
@@ -612,6 +649,13 @@ export class SenderTrustManager {
       return check;
     }
     if (!this.teamID || membership.team_id !== this.teamID) return check;
+    if (signsOnlyAName(context.signedName)) {
+      const { did, name } = signedLabel(context.signedName!);
+      if (!did && membership.member_alias && membership.member_alias !== name) {
+        check.status = "identity_mismatch";
+        return check;
+      }
+    }
     check.status = "verified";
     check.rowKey = membership.member_did_key || undefined;
     check.answer = await this.askIdentity(context.pinStore, stableID, context.fromDID, (home) =>
@@ -1114,7 +1158,13 @@ export class SenderTrustManager {
     return minimum + Math.floor(random * jitter);
   }
 
-  private teamRosterAliasReference(address: string): string | undefined {
+  /**
+   * The member of the reader's team that address names. An address is no
+   * membership: of a sender with a permanent ID, its domain's registry says whose
+   * it is, for the reader's own domain too.
+   */
+  private teamRosterAliasReference(address: string, withID: boolean): string | undefined {
+    if (withID && address.includes("/") && !address.trim().toLowerCase().startsWith(`${this.teamID.toLowerCase()}/`)) return undefined;
     const client = this.client as APIClient & { hasTeamCertificateAuth?: (teamID: string) => boolean };
     return teamRosterAliasReference(
       address,
@@ -1130,7 +1180,7 @@ export class SenderTrustManager {
     if (!trimmed) {
       throw new Error("missing address");
     }
-    const localAlias = this.teamRosterAliasReference(trimmed);
+    const localAlias = this.teamRosterAliasReference(trimmed, withID);
     if (localAlias === undefined) {
       if (trimmed.includes("/")) {
         return this.registry.resolveIdentity(trimmed, !withID);
@@ -1276,6 +1326,11 @@ function teamRosterAliasReference(value: string, teamID: string, includeProjecte
 /** Whether a sender's ID is given and is none that the registry gives: nothing can confirm it. */
 function claimsNoPermanentID(stableID: string | undefined): boolean {
   return !!stableID && !stableID.startsWith("did:aw:");
+}
+
+/** Every message to a name signs its sender's name, and no address. */
+function signsOnlyAName(signedName: string | undefined): boolean {
+  return !!signedName?.trim() && !signedName.includes("/");
 }
 
 /** What a message signs for its sender: a did:key, or a name, alone or after its team or namespace. */

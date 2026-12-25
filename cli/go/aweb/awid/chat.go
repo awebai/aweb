@@ -581,7 +581,7 @@ func isLocalDIDKey(did string) bool {
 // learnedE2EEChatRecipients are the keys that the session's own messages give for
 // its participants dids.
 func (c *Client) learnedE2EEChatRecipients(ctx context.Context, sessionID string, dids []string) ([]E2EERecipientKey, error) {
-	history, err := c.ChatHistory(ctx, ChatHistoryParams{SessionID: sessionID, Limit: 50})
+	history, err := c.ChatHistory(ctx, ChatHistoryParams{SessionID: sessionID, Limit: 50, KeepUndecryptable: true})
 	if err != nil {
 		return nil, err
 	}
@@ -863,7 +863,9 @@ type ChatHistoryResponse struct {
 }
 
 type ChatMessage struct {
-	IDChain                 ReceivedIDChain          `json:"id_chain,omitempty"`
+	IDChain ReceivedIDChain `json:"id_chain,omitempty"`
+	// Responsibility is as InboxMessage's.
+	Responsibility          *SenderAnswers           `json:"responsibility,omitempty"`
 	Attachments             []AttachmentDescriptor   `json:"attachments,omitempty"`
 	AttachmentsAvailable    bool                     `json:"attachments_available"`
 	SenderMembership        *SenderMembership        `json:"sender_membership,omitempty"`
@@ -929,10 +931,15 @@ func (c *Client) ChatHistory(ctx context.Context, p ChatHistoryParams) (*ChatHis
 	if err := c.Get(ctx, path, &out); err != nil {
 		return nil, err
 	}
-	ctx = withAddressReads(WithSenderRosterRead(ctx))
+	ctx = c.withSenderReading(withAddressReads(WithSenderRosterRead(ctx)), false)
+	senders := make([]ReceivedSender, 0, len(out.Messages))
+	for _, m := range out.Messages {
+		senders = append(senders, ReceivedSender{Address: m.FromAddress, DID: m.FromDID, StableID: m.FromStableID, IDChain: m.IDChain})
+	}
+	c.askSenders(ctx, senders, 2)
 	for i := range out.Messages {
 		m := &out.Messages[i]
-		if err := c.verifyReceivedChatMessage(ctx, m, p.SessionID, p.KeepUndecryptable); err != nil {
+		if _, err := senderReadingOf(ctx).judged(m.FromStableID, func() error { return c.verifyReceivedChatMessage(ctx, m, p.SessionID, p.KeepUndecryptable) }); err != nil {
 			return nil, err
 		}
 	}
@@ -949,6 +956,7 @@ func (c *Client) VerifyReceivedChatMessage(ctx context.Context, m *ChatMessage, 
 }
 
 func (c *Client) verifyReceivedChatMessage(ctx context.Context, m *ChatMessage, conversationID string, keepUndecryptable bool) error {
+	ctx = c.withSenderReading(ctx, false)
 	r := receivedChatMessage(m)
 	r.requestedConversationID = strings.TrimSpace(conversationID)
 	r.keepUndecryptable = keepUndecryptable
@@ -1001,7 +1009,7 @@ func (r *receivedMessage) applyToChat(m *ChatMessage) {
 	m.ToAddress = r.toAddress
 	m.Attachments = r.attachments
 	m.AttachmentsAvailable = r.attachmentsAvailable
-	m.VerificationStatus, m.checked = r.status, r.checked
+	m.VerificationStatus, m.checked, m.Responsibility = r.status, r.checked, r.answers
 	m.IsContact = r.isContact
 	m.DecryptError = r.decryptError
 	m.Encrypted, m.Signature, m.SignedPayload = r.encrypted, r.signature, r.signedPayload

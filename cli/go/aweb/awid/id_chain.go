@@ -5,6 +5,7 @@ package awid
 import (
 	"math"
 	"strings"
+	"time"
 )
 
 // IDChainSubject binds a chain's subject to its authenticated current key and,
@@ -218,7 +219,11 @@ func idChainStructure(certificates []IDCertificateView) error {
 // no authentication, membership or role. Refusal reasons are typed independently
 // of Go error text; absent and unavailable evidence retain different outcomes.
 func CheckIDChain(bundle map[string]any, subject IDChainSubject, evidence *IDChainEvidence, domain string) IDChainVerdict {
-	result, err := verifyIDChain(bundle, subject, evidence, domain)
+	return checkedIDChain(bundle, subject, evidence, domain, nil)
+}
+
+func checkedIDChain(bundle map[string]any, subject IDChainSubject, evidence *IDChainEvidence, domain string, receivedAt *time.Time) IDChainVerdict {
+	result, err := verifyIDChain(bundle, subject, evidence, domain, receivedAt)
 	if err != nil {
 		code := IDRefusalCode(err)
 		if code == "" {

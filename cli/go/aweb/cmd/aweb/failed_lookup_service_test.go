@@ -308,6 +308,44 @@ func recordedSends(t *testing.T, conversation awid.ConversationItem, posted *[]a
 	return service.URL
 }
 
+// Two lookups of a domain that fail side by side say it in different words, and
+// are one piece of news until the domain answers.
+func TestMailSyncNamesADomainThatFailsOnce(t *testing.T) {
+	s := &mailSync{held: map[string]syncArrival{}, seen: map[string]struct{}{}}
+	failed := func(domain, words string, unusable bool) *awid.DomainLookupError {
+		return &awid.DomainLookupError{Domain: domain, Failure: words, Unusable: unusable}
+	}
+	for _, step := range []struct {
+		what   string
+		failed *awid.DomainLookupError
+		says   bool
+	}{
+		{"the first", failed("acme.com", "port 1", false), true},
+		{"beside it", failed("acme.com", "port 2", false), false},
+		{"another domain", failed("other.org", "port 3", false), true},
+		{"a record that cannot be used", failed("acme.com", "two records", true), true},
+		{"no failure", nil, false},
+	} {
+		if got := s.saysLookup(step.failed); got != step.says {
+			t.Errorf("%s: %v", step.what, got)
+		}
+	}
+	s.held["m-1"] = syncArrival{messageID: "m-1", lookup: "acme.com"}
+	s.remember(awid.InboxMessage{MessageID: "m-1"})
+	if !s.saysLookup(failed("acme.com", "port 4", false)) || s.saysLookup(failed("other.org", "port 5", false)) {
+		t.Error("after a mail of acme.com came, only acme.com is news again")
+	}
+
+	// A look at which the lookup worked, and the registry did not answer, leaves it named.
+	s.errOut, s.heldMore = io.Discard, make(chan struct{}, 1)
+	s.held["m-2"] = syncArrival{messageID: "m-2", lookup: "other.org"}
+	s.hold(awid.InboxMessage{MessageID: "m-2", VerificationStatus: awid.VerificationStale})
+	s.remember(awid.InboxMessage{MessageID: "m-2"})
+	if !s.saysLookup(failed("other.org", "port 6", false)) {
+		t.Error("a later failure of other.org is not said, though its mail came")
+	}
+}
+
 // On the real service, a first mail from another domain waits while its record
 // cannot be looked up, and the person is told for what: by the inbox under the
 // mail, and by mail sync once, however many mails wait. When DNS answers, the

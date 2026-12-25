@@ -39,7 +39,7 @@ func TestHumanAliasScopedEncryptionDiscovery(t *testing.T) {
 					case "/v1/messaging/participants/juan":
 						_ = json.NewEncoder(w).Encode(map[string]any{"alias": "juan", "team_id": returnedTeam, "did_key": did, "did_aw": stable, "agent_type": "human", "status": "active", "encryption_key": assertion})
 					case "/v1/did/" + stable + "/key":
-						_ = json.NewEncoder(w).Encode(map[string]any{"did_aw": stable, "current_did_key": did, "log_head": genesis})
+						_ = json.NewEncoder(w).Encode(map[string]any{"did_aw": stable, "current_did_key": did, "id_tree": map[string]any{"enrolled": false}, "log_head": genesis})
 					case "/v1/did/" + stable + "/log":
 						_ = json.NewEncoder(w).Encode([]any{genesis})
 					default:

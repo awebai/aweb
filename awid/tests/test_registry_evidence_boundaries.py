@@ -283,7 +283,7 @@ async def test_a_fresh_revocation_read_becomes_the_cached_set(peer):
 @pytest.mark.asyncio
 async def test_malformed_later_revocation_page_cannot_publish_partial_evidence(peer):
     path = f"/v1/namespaces/{DOMAIN}/teams/{TEAM}/revocations"
-    peer.replies[("GET", path + "?limit=200")] = (
+    peer.replies[("GET", path + "?limit=1000")] = (
         200,
         b'{"revocations":[{"certificate_id":"first"}],"has_more":true,"next_cursor":"tail"}',
     )
@@ -296,8 +296,8 @@ async def test_malformed_later_revocation_page_cannot_publish_partial_evidence(p
         assert refused.value.status_code == 502
         assert redis.values == {}
         assert [request[1] for request in peer.requests] == [
-            path + "?limit=200",
-            path + "?limit=200&cursor=tail",
+            path + "?limit=1000",
+            path + "?limit=1000&cursor=tail",
         ]
         peer.replies.clear()
         peer.response = b'{"revocations":[{"certificate_id":"first"},{"certificate_id":"last"}],"has_more":false}'

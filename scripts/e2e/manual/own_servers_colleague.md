@@ -83,14 +83,16 @@ mailbox for a code is the operator's own step, outside the record.
    - If it fails, it prints the `down` command for the world it left. Run it,
      and do not go on.
 2. **Colleague's terminal:** `aweb auth login ADDRESS`, with the test address.
-   Type the code from the mailbox, then `clear`. Then `aweb who --json`, and
-   keep `id` and `domain`.
+   Type the code from the mailbox, then `clear`. The sign-in gives no ID: in a
+   new, empty directory, `aweb org create NAME` makes the colleague's own
+   organization, which issues it. Then `aweb who --json`, and keep `id` and
+   `domain`.
 3. **Founder's terminal:**
    `aweb team invite ID --human-domain DOMAIN --name bob --json`, with step 2's
    `id` and `domain`.
    - Keep `certificate_id`, `member_did_aw`, `team_id` and `alias`; the
      `invitation` is not kept.
-   - Note whether `DOMAIN` is the guide's `aweb.ai`.
+   - Note whether `DOMAIN` is `NAME` under the guide's `aweb.ai`.
 4. **Colleague's terminal:** `cd ~; aweb team join --json`. Paste only the
    invitation, type the code if asked, then `clear`.
    - Keep `team_id`, `alias`, `certificate_id` and `connected`.

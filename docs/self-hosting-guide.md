@@ -543,6 +543,23 @@ it restarts every replica during a Redis or database outage, into the same
 outage. The shipped images' `HEALTHCHECK`s probe `/live`, and the compose
 healthchecks, which only order start-up, probe `/ready`.
 
+### Restoring the Registry's Database
+
+A restore of `awid`'s database from a backup undoes every revocation made
+after the backup. Revoke those certificates again. The same holds after a
+switch to a second copy of the database that did not have the newest writes.
+
+You do not have to tell your aweb servers. They notice that the lists of revoked
+certificates are not the ones that they read before, and read them whole again.
+A running server goes on refusing the certificates that it knew to be revoked,
+and its log names the ones to revoke again. It knows them only for as long as it
+keeps the team's list, some minutes after the last use, so revoke them soon.
+
+If the lost writes include a change of a team's key, or a new certificate for a
+member, the registry has the old certificate again and not the new one, and the
+server still refuses the old one. That member cannot connect until the team
+issues them a certificate again.
+
 ## Customer server using the public AWID registry
 
 A standalone aweb server can verify a private team at the public registry

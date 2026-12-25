@@ -10,6 +10,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 )
 
 const (
@@ -175,11 +176,15 @@ func (r *RegistryResolver) claimForcedRead(key string) (allowed bool, lastFailed
 }
 
 // recordForcedRead records how a claimed forced read ended.
-func (r *RegistryResolver) recordForcedRead(key string, failed bool) {
+func (r *RegistryResolver) recordForcedRead(key string, err error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	if errors.Is(err, errNotAsked) {
+		delete(r.forcedReads, key) // It is asked when there is time.
+		return
+	}
 	if read, ok := r.forcedReads[key]; ok {
-		read.failed = failed
+		read.failed = err != nil
 		r.forcedReads[key] = read
 	}
 }
@@ -490,7 +495,7 @@ func (r *RegistryResolver) verifyStableIdentityAtRegistry(ctx context.Context, r
 		}
 		if allowed {
 			keyRes, err = r.resolveKeyFresh(ctx, registryURL, stableID, true)
-			r.recordForcedRead(readKey, err != nil)
+			r.recordForcedRead(readKey, err)
 			if err != nil {
 				return &StableIdentityVerification{
 					Outcome:       StableIdentityStaleCache,
@@ -605,6 +610,9 @@ func (r *RegistryResolver) verifyStableIdentityViaFullLog(ctx context.Context, r
 // genesis, to currentDIDKey and against the checkpoint. The entries are the
 // verified log only when the outcome is StableIdentityVerified.
 func (r *RegistryResolver) verifiedDIDLog(ctx context.Context, registryURL, stableID, currentDIDKey string) ([]DidKeyEvidence, *StableIdentityVerification) {
+	if bad := senderReadingOf(ctx).badLog(ctx, registryURL, stableID); bad != nil {
+		return nil, &StableIdentityVerification{Outcome: StableIdentityHardError, CurrentDIDKey: currentDIDKey, Error: bad.Error()}
+	}
 	entries, err := r.fetchDIDLog(ctx, registryURL, stableID)
 	if err != nil {
 		return nil, &StableIdentityVerification{
@@ -614,12 +622,22 @@ func (r *RegistryResolver) verifiedDIDLog(ctx context.Context, registryURL, stab
 			ReadError:     err,
 		}
 	}
+	if len(entries) == 0 {
+		return nil, &StableIdentityVerification{Outcome: StableIdentityDegraded, CurrentDIDKey: currentDIDKey, Error: errNamesNobody.Error(), ReadError: errNamesNobody}
+	}
+	return senderReadingOf(ctx).checkLog(ctx, registryURL, stableID, entries, func() ([]DidKeyEvidence, *StableIdentityVerification) {
+		return r.checkDIDLog(ctx, registryURL, stableID, currentDIDKey, entries)
+	})
+}
+
+// checkDIDLog is verifiedDIDLog for the entries that were read.
+func (r *RegistryResolver) checkDIDLog(ctx context.Context, registryURL, stableID, currentDIDKey string, entries []DidKeyEvidence) ([]DidKeyEvidence, *StableIdentityVerification) {
 	for _, entry := range entries {
 		if datedAhead(entry.Timestamp, r.now()) {
 			return nil, &StableIdentityVerification{Outcome: StableIdentityDegraded, CurrentDIDKey: currentDIDKey, Error: errDatedAhead.Error()}
 		}
 	}
-	head, err := VerifyDidLogEntries(stableID, entries, r.now())
+	head, err := senderReadingOf(ctx).verifyLog(ctx, registryURL, stableID, entries, r.now())
 	if err != nil {
 		return nil, &StableIdentityVerification{
 			Outcome:       StableIdentityHardError,
@@ -733,7 +751,7 @@ func (e *addressGoneError) stillAnswers(ctx context.Context) (answers, own bool)
 	}
 	now, err := r.discoverAuthority(ctx, e.domain)
 	if allowed {
-		r.recordForcedRead(key, err != nil)
+		r.recordForcedRead(key, err)
 	}
 	return err == nil && now.RegistryURL == e.authority.RegistryURL, now.own
 }
@@ -752,6 +770,9 @@ func (r *RegistryResolver) resolveAddressFresh(ctx context.Context, domain, name
 	var resp registryAddressResponse
 	if err := r.getAddressJSON(ctx, authority.RegistryURL, domain, name, forceRefresh, &resp); err != nil {
 		return nil, r.addressMissing(err, canonicalizeDomain(domain), authority)
+	}
+	if namesNobody(resp.DIDAW) {
+		return nil, errNamesNobody
 	}
 	value := &registryAddressCacheValue{
 		authority: authority,
@@ -780,6 +801,21 @@ type addressAnswer struct {
 }
 
 type addressReadsKey struct{}
+
+// namesNobody says whether an answer has nothing, or broken text, for an ID or a
+// key. The decoder puts U+FFFD for what is no text.
+func namesNobody(name string) bool {
+	return strings.TrimSpace(name) == "" || strings.ContainsRune(name, utf8.RuneError)
+}
+
+var noCache = map[string]string{"Cache-Control": "no-cache"}
+
+// errUnreadable is an answer that says nothing: the registry could not be read,
+// and contradicts nobody (docs/trust-model.md).
+var (
+	errUnreadable  = errors.New("the registry's answer cannot be read")
+	errNamesNobody = fmt.Errorf("%w: it names nobody", errUnreadable)
+)
 
 // withAddressReads starts the shared address reads of one response's rows.
 // It is new for every response, whatever ctx already has: a later read of
@@ -857,12 +893,15 @@ func (r *RegistryResolver) resolveKeyFresh(ctx context.Context, registryURL, did
 	var wire didKeyResolutionWire
 	var err error
 	if forceRefresh {
-		err = r.getJSONWithHeaders(ctx, registryURL, "/v1/did/"+urlPathEscape(didAW)+"/key", map[string]string{"Cache-Control": "no-cache"}, &wire)
+		err = r.getJSONWithHeaders(ctx, registryURL, "/v1/did/"+urlPathEscape(didAW)+"/key", noCache, &wire)
 	} else {
 		err = r.getJSON(ctx, registryURL, "/v1/did/"+urlPathEscape(didAW)+"/key", &wire)
 	}
 	if err != nil {
 		return nil, err
+	}
+	if namesNobody(wire.DIDAW) || namesNobody(wire.CurrentDIDKey) {
+		return nil, errNamesNobody
 	}
 	res := &DidKeyResolution{
 		idTree:          wire.idTreeEnrollment(),
@@ -954,7 +993,7 @@ func (r *RegistryResolver) discoverAuthority(ctx context.Context, domain string)
 func (r *RegistryResolver) getAddressJSON(ctx context.Context, baseURL, domain, name string, bypassCache bool, out any) error {
 	path := "/v1/namespaces/" + urlPathEscape(domain) + "/addresses/" + urlPathEscape(name)
 	if bypassCache {
-		return r.getJSONWithHeaders(ctx, baseURL, path, map[string]string{"Cache-Control": "no-cache"}, out)
+		return r.getJSONWithHeaders(ctx, baseURL, path, noCache, out)
 	}
 	return r.getJSON(ctx, baseURL, path, out)
 }
@@ -980,11 +1019,14 @@ func (r *RegistryResolver) getJSONWithHeaders(ctx context.Context, baseURL, path
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		return newAPIError(resp, readBodyString(resp))
 	}
-	data, err := ReadAllBounded(resp.Body, MaxResponseSize)
+	data, err := ReadAllBounded(resp.Body, r.answerMax(baseURL, path))
 	if err != nil {
 		return err
 	}
-	return json.Unmarshal(data, out)
+	if err := json.Unmarshal(data, out); err != nil {
+		return fmt.Errorf("%w: %w", errUnreadable, err)
+	}
+	return nil
 }
 
 func readBodyString(resp *http.Response) string {
