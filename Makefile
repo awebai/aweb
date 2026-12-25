@@ -544,7 +544,9 @@ test-cli: production-awid-sync
 # cmd/aweb takes about an hour. Each part is a process of its own, with its own
 # test certificate, under the limit of test-cli. A red part does not stop the
 # others.
-AWEB_CLI_PARTS ?= 6
+# By the times of a whole run on the release's machine the longest of ten takes 10
+# minutes, and of six 17 to 20.
+AWEB_CLI_PARTS ?= 10
 test-aweb-cli: prepare-native-cli-tests
 	@export TMPDIR="$$(python3 -c 'import os; print(os.path.realpath("/tmp"))')" GOCACHE=/tmp/go-build; \
 		scripts/test-cmd-aweb.sh --check $(AWEB_CLI_PARTS) || exit; \
