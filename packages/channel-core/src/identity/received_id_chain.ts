@@ -35,8 +35,10 @@ export async function readReceivedIdChain(message: ReceivedIdChain, authenticate
     return verifyIdChain(null, subject, null);
   }
   let domain: string | undefined;
+  const enrollment = subject.id.startsWith("did:aw:") ? await status.enrollmentFor?.(subject.id) : undefined;
+  // Where the ID is enrolled, a presented chain has to agree (docs/id-certificates.md).
+  if (chain && enrollment?.state === "enrolled" && enrollment.domain !== chain.certificates[0].certificate.domain) return refused("domain_mismatch");
   if (chain === null) {
-    const enrollment = await status.enrollmentFor?.(subject.id);
     if (enrollment?.state === "not_enrolled") return { outcome: "unknown", human_id: null, identity_valid: null, kind: null, reason: "unregistered_identity" };
     if (enrollment?.state !== "enrolled" || !enrollment.domain) return verifyIdChain(null, subject, null);
     domain = enrollment.domain;
