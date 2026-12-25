@@ -624,7 +624,9 @@ func (c *Client) askSender(ctx context.Context, registry *RegistryResolver, send
 			if registry.getJSONWithHeaders(ctx, at, "/v1/did/"+urlPathEscape(sender.StableID)+"/key", noCache, &key) != nil {
 				return
 			}
-			if known.state == nil || known.state.CurrentDIDKey != key.CurrentDIDKey || key.CurrentDIDKey != sender.DID {
+			// The first entry of a history proves its key alone.
+			first := key.LogHead != nil && key.LogHead.Seq == 1 && known.state == nil
+			if key.CurrentDIDKey != sender.DID || !first && (known.state == nil || known.state.CurrentDIDKey != key.CurrentDIDKey) {
 				_, _ = registry.fetchDIDLog(ctx, at, sender.StableID)
 			}
 		}

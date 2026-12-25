@@ -610,7 +610,8 @@ func TestWhatAReadingKeepsHasALimit(t *testing.T) {
 	for i := range 200 {
 		s := w.sender(fmt.Sprintf("large%d", i), "large")
 		s.registry = "large.registry.test"
-		w.mail(s)
+		w.rotate(s) // One key alone is proved without the history.
+		w.mailUnder(s, seededKey(201))
 	}
 	good := w.sender("good", "large")
 	w.know(good)
