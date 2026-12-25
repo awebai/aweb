@@ -222,6 +222,9 @@ func addTeamMember(ctx context.Context, request teamAddMemberRequest, resolver a
 		if err != nil {
 			return teamAddMemberOutput{}, fmt.Errorf("resolve member address %s: %w", member, err)
 		}
+		if err := checkSignedFor(ctx, resolver, registry, memberRegistry, domain, address); err != nil {
+			return teamAddMemberOutput{}, err
+		}
 		memberDID = address.CurrentDIDKey
 		memberDIDAW = address.DIDAW
 		memberAddress = member
@@ -239,7 +242,11 @@ func addTeamMember(ctx context.Context, request teamAddMemberRequest, resolver a
 		if err != nil {
 			return teamAddMemberOutput{}, err
 		}
-		if err := validateMemberAddressForCertificate(ctx, registry, addressRegistryURL, memberAddress, memberDIDAW, memberDID, lookupKey); err != nil {
+		address, err := validateMemberAddressForCertificate(ctx, registry, addressRegistryURL, memberAddress, memberDIDAW, memberDID, lookupKey)
+		if err != nil {
+			return teamAddMemberOutput{}, err
+		}
+		if err := checkSignedFor(ctx, resolver, registry, addressRegistryURL, domain, address); err != nil {
 			return teamAddMemberOutput{}, err
 		}
 	}
@@ -263,6 +270,58 @@ func addTeamMember(ctx context.Context, request teamAddMemberRequest, resolver a
 		CertificateID: cert.CertificateID,
 		FetchCommand:  teamFetchCertificateCommand(domain, team, cert.CertificateID),
 	}, nil
+}
+
+// checkSignedFor is what a team asks of an addressed member, named by --member
+// or by --did with --address, before it signs its certificate (product spec v1 section 13: "Every agent has a place in
+// the identity tree. Whoever creates it signs for it. A team asks for that
+// when it admits the agent."). An agent is admitted when its current ID chain
+// verifies and ends in a person, or ends in no person where the organisation
+// of teamDomain has turned off the rule that every agent answers to one. A
+// person is admitted as before.
+func checkSignedFor(ctx context.Context, resolver awid.TXTResolver, registry *awid.RegistryClient, registryURL, teamDomain string, address *awid.RegistryAddress) error {
+	who := address.Domain + "/" + address.Name
+	missing := func(why string) error {
+		return refuse("agent_owner_missing", "%s %s, so it is not admitted and nothing was signed. The person who answers for it starts with %s.",
+			who, why, ownerInvite("", address.DIDAW, address.Name))
+	}
+	checked, inTree, err := registeredIDChain(ctx, resolver, registry, registryURL, address)
+	if err != nil {
+		return err
+	}
+	if !inTree {
+		return missing("has nobody who signed for it")
+	}
+	verdict := checked.verdict
+	switch {
+	case verdict.IdentityValid == nil:
+		return refuse("agent_identity_unverified", "Could not verify the current identity of %s (%s). Nothing was signed.", who, verdict.Refusal)
+	case !*verdict.IdentityValid:
+		return missing(fmt.Sprintf("has no valid signature for its identity (%s)", verdict.Refusal))
+	case verdict.Kind == nil || *verdict.Kind != awid.IDCertificateKindAgent || verdict.Outcome == awid.IDChainOutcomeNearestHuman:
+		return nil
+	}
+	required, err := everyAgentAnswersToAPerson(ctx, resolver, teamDomain)
+	if err != nil {
+		return err
+	}
+	if !required {
+		return nil
+	}
+	return refuse("agent_owner_missing", "%s answers to no person, and %s requires every agent to answer to a person, so it is not admitted and nothing was signed.", who, teamDomain)
+}
+
+// everyAgentAnswersToAPerson is the rule as domain's applied organisation
+// record states it. A domain with no organisation has not turned it off.
+func everyAgentAnswersToAPerson(ctx context.Context, resolver awid.TXTResolver, domain string) (bool, error) {
+	record, err := readOrgRecord(ctx, resolver, domain)
+	if refusalCode(err) == "organization_not_found" {
+		return true, nil
+	}
+	if err != nil {
+		return false, fmt.Errorf("read the rules of %s: %w", domain, err)
+	}
+	return record.current["every_agent_answers_to_a_person"] != false, nil
 }
 
 // teamController is what a controller operation on a team signs with and
@@ -328,40 +387,41 @@ func namespaceAddress(ctx context.Context, registry *awid.RegistryClient, regist
 }
 
 // validateMemberAddressForCertificate is aw's: an address a certificate names
-// must be registered to the member's stable identity and current key.
-func validateMemberAddressForCertificate(ctx context.Context, registry *awid.RegistryClient, registryURL, memberAddress, memberDIDAW, memberDIDKey string, signingKey ed25519.PrivateKey) error {
+// must be registered to the member's stable identity and current key. It
+// returns the address it read.
+func validateMemberAddressForCertificate(ctx context.Context, registry *awid.RegistryClient, registryURL, memberAddress, memberDIDAW, memberDIDKey string, signingKey ed25519.PrivateKey) (*awid.RegistryAddress, error) {
 	memberAddress = strings.TrimSpace(memberAddress)
 	if memberAddress == "" {
-		return nil
+		return nil, nil
 	}
 	memberDIDAW = strings.TrimSpace(memberDIDAW)
 	memberDIDKey = strings.TrimSpace(memberDIDKey)
 	if memberDIDAW == "" {
-		return fmt.Errorf("member address %q requires member_did_aw", memberAddress)
+		return nil, fmt.Errorf("member address %q requires member_did_aw", memberAddress)
 	}
 	if memberDIDKey == "" {
-		return fmt.Errorf("member address %q requires member_did_key", memberAddress)
+		return nil, fmt.Errorf("member address %q requires member_did_key", memberAddress)
 	}
 	domain, name, err := parseAddress(memberAddress)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	address, err := namespaceAddress(ctx, registry, registryURL, domain, name, signingKey)
 	if err != nil {
-		return fmt.Errorf("validate member address %s: %w", memberAddress, err)
+		return nil, fmt.Errorf("validate member address %s: %w", memberAddress, err)
 	}
 	resolvedDIDAW := strings.TrimSpace(address.DIDAW)
 	if resolvedDIDAW != memberDIDAW {
-		return fmt.Errorf("member address %s belongs to %s, not %s", memberAddress, resolvedDIDAW, memberDIDAW)
+		return nil, fmt.Errorf("member address %s belongs to %s, not %s", memberAddress, resolvedDIDAW, memberDIDAW)
 	}
 	resolvedDIDKey := strings.TrimSpace(address.CurrentDIDKey)
 	if resolvedDIDKey == "" {
-		return fmt.Errorf("member address %s registry record is missing current_did_key", memberAddress)
+		return nil, fmt.Errorf("member address %s registry record is missing current_did_key", memberAddress)
 	}
 	if resolvedDIDKey != memberDIDKey {
-		return fmt.Errorf("member address %s resolves to did:key %s, not %s", memberAddress, resolvedDIDKey, memberDIDKey)
+		return nil, fmt.Errorf("member address %s resolves to did:key %s, not %s", memberAddress, resolvedDIDKey, memberDIDKey)
 	}
-	return nil
+	return address, nil
 }
 
 // teamMembershipIssuer is aw's (team_membership_issuer.go): signing and
