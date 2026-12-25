@@ -1,1 +1,1 @@
-- awid-service is 0.5.45: `awid.db_config.pool_sizes_from_env` reads a service's two pool-size settings, for awid-service and the aweb server alike. The aweb server needs this version.
+- awid-service in this commit is 0.5.45: `awid.db_config.pool_sizes_from_env` reads a service's two pool-size settings, for awid-service and the aweb server alike. The aweb server of this commit needs it. It is not published as a package: take the server and the registry from the commit.
