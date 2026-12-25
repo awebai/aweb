@@ -26,7 +26,7 @@ func servedOrganizations(ctx context.Context, selection personlocal.Selection) (
 // openSignIn opens the sign-in selection was made by.
 func openSignIn(selection personlocal.Selection) (*founderauth.Profile, error) {
 	return founderauth.OpenExisting(founderauth.Options{Origin: selection.Origin, Address: selection.Address, Home: selection.Home,
-		Registry: selection.Registry, IssuerDomain: selection.Domain, Resolver: teamServiceResolver})
+		Registry: selection.Registry, Domain: selection.Domain, Resolver: teamServiceResolver})
 }
 
 // connectServedOrganization is `aweb org create NAME` for an organization
@@ -66,7 +66,7 @@ func connectServedOrganization(cmd *cobra.Command, name string, connect func(ctx
 	}
 	var served *founderauth.Organisation
 	for i := range organizations {
-		if organizations[i].Slug(p.Domain()) == name {
+		if organizations[i].Name == name {
 			served = &organizations[i]
 		}
 	}

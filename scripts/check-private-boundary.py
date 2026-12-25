@@ -115,6 +115,7 @@ HOSTED_ENDPOINT_BASELINE = {
     # proofs, never hosted account schemas.
     "/api/v1/organisations/member-invitations",
     "/api/v1/organisations/member-invitations/{invite_id}",
+    "/api/v1/cli/sessions/{session_id}/team-invitations/identity",
     "/api/v1/cli/sessions/{session_id}/team-invitations/inspect",
     "/api/v1/cli/sessions/{session_id}/team-invitations/accept",
     # A person whose key the service holds adds their machine (aweb-aeie,

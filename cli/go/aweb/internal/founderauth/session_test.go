@@ -45,23 +45,21 @@ func TestServiceRefusalsSayWhatToDo(t *testing.T) {
 		elsewhere = "This email address already has an ID whose key is kept somewhere else: on another machine, or by the sign-in in your browser. Use it there; signing in here cannot make a second ID for the same address, and this cannot be changed from here yet."
 	)
 	for code, want := range map[string]string{
-		"code_wrong":                "That code was not accepted. A code expires after a few minutes, and a newer email replaces it. Run this, and enter the code from the newest email:\n\n  aweb auth login alice@example.test",
-		"expired":                   ended,
-		"consumed":                  ended,
-		"session_gone":              ended,
-		"no_bound_person":           ended,
-		"scope_missing":             "This sign-in does not allow this step. It allows only what was asked for when it was started, and signing in again keeps that, so this cannot be done with it from here yet.",
-		"scope_unknown":             "This version of aweb and the service do not match. Update aweb and sign in again. If aweb is up to date, the service is older than it.",
-		"wrong_key":                 otherKey,
-		"subject_mismatch":          otherKey,
-		"throttled":                 "There have been too many sign-in attempts for this address. Wait a minute, then run this:\n\n  aweb auth login alice@example.test",
-		"already_bound":             elsewhere,
-		"slot_taken":                elsewhere,
-		"request_conflict":          elsewhere,
-		"issued_to_another_key":     elsewhere,
-		"address_issued_by_sign_in": elsewhere,
-		"id_bound_other":            "This ID belongs to another account. Sign in with that account's email address, in place of EMAIL:\n\n  aweb auth login EMAIL",
-		"something_new":             "aweb's service refused this request (HTTP 409, something_new). This is not something you caused or can fix here. Run the same command again in a minute; if it is refused again, report that line.",
+		"code_wrong":                    "That code was not accepted. A code expires after a few minutes, and a newer email replaces it. Run this, and enter the code from the newest email:\n\n  aweb auth login alice@example.test",
+		"expired":                       ended,
+		"consumed":                      ended,
+		"session_gone":                  ended,
+		"no_bound_person":               ended,
+		"scope_unknown":                 "This version of aweb and the service do not match. Update aweb and sign in again. If aweb is up to date, the service is older than it.",
+		"scope_missing":                 "This sign-in does not allow this step. It allows only what was asked for when it was started, and signing in again keeps that, so this cannot be done with it from here yet.",
+		"wrong_key":                     otherKey,
+		"subject_mismatch":              otherKey,
+		"throttled":                     "There have been too many sign-in attempts for this address. Wait a minute, then run this:\n\n  aweb auth login alice@example.test",
+		"account_holds_an_id":           elsewhere,
+		"already_creating":              "You are making this organization already, under another name of yours in it, or in your browser. Finish it where you began it, or run the same command with the --member-name you gave first.",
+		"founding_another_organisation": "Your ID is being issued by an organization you began on another machine or in the browser. Finish that one before making another.",
+		"id_bound_other":                "This ID belongs to another account. Sign in with that account's email address, in place of EMAIL:\n\n  aweb auth login EMAIL",
+		"something_new":                 "aweb's service refused this request (HTTP 409, something_new). This is not something you caused or can fix here. Run the same command again in a minute; if it is refused again, report that line.",
 	} {
 		if got := (&Error{Status: 409, Code: code, Login: "aweb auth login alice@example.test"}).Error(); got != want {
 			t.Errorf("%s says %q, want %q", code, got, want)
@@ -473,10 +471,7 @@ func TestSignInLockErrorsSayTheirCause(t *testing.T) {
 	}
 }
 
-func TestTeamAcceptIsAnAdditiveScopeNotADefault(t *testing.T) {
-	if strings.Contains(DefaultScope, "cli.team_accept") {
-		t.Fatal("the founder default scopes request team acceptance")
-	}
+func TestARepeatedScopeIsRefused(t *testing.T) {
 	o := testOptions(t, "https://cloud.example.test")
 	o.Scopes = []string{"cli.team_accept", "cli.team_accept"}
 	if p, err := Open(o); err == nil {
@@ -485,8 +480,8 @@ func TestTeamAcceptIsAnAdditiveScopeNotADefault(t *testing.T) {
 	}
 }
 
-// A new sign-in learns the issuer domain, where the service issues people's
-// IDs, from the service's start answer, before the code is asked for, and
+// A new sign-in learns the issuer domain, the one the service makes
+// organisations under, from the service's start answer, before the code is asked for, and
 // keeps it for the person's later commands. A service that names none, or
 // something that is no domain name, is refused before any code is asked for.
 func TestSignInLearnsTheIssuerDomainFromTheService(t *testing.T) {
@@ -553,8 +548,10 @@ func TestSignInLearnsTheIssuerDomainFromTheService(t *testing.T) {
 				t.Fatal(err)
 			}
 			defer again.Close()
-			if again.Domain() != named {
-				t.Fatalf("the person's issuer domain is %q, want the service's %q", again.Domain(), named)
+			// The service's domain is where organisations made there are; the
+			// sign-in itself has no ID, so no domain of its own.
+			if again.state.IssuerDomain != named || again.Domain() != "" {
+				t.Fatalf("the sign-in's issuer domain is %q and its person's %q, want the service's %q and none", again.state.IssuerDomain, again.Domain(), named)
 			}
 		})
 	}
@@ -619,8 +616,8 @@ func TestResumedSignInKeepsItsOriginalIssuerDomain(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer again.Close()
-	if again.Domain() != "pilot.example" {
-		t.Fatalf("the sign-in's issuer domain became %q", again.Domain())
+	if again.state.IssuerDomain != "pilot.example" {
+		t.Fatalf("the sign-in's issuer domain became %q", again.state.IssuerDomain)
 	}
 }
 
