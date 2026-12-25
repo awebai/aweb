@@ -1380,8 +1380,8 @@ there is more than one) or `not_members`. An encrypted mail to a thread that is
 opened to a team is refused the same way, `encrypted`, whoever sends it. A client
 does not send it as plain mail by itself.
 
-**Who reads.** The service checks at each read that the reader is an active
-member of the team. Whoever leaves the team reads the thread no more, and a new
+**Who reads.** The service checks at each read that the reader, a person or an
+agent, is an active member of the team. Whoever leaves the team reads the thread no more, and a new
 member reads all of it. Anybody else gets the 404 of a thread that is not theirs.
 A participant reads it as a participant, also when they have left the team.
 
@@ -1397,8 +1397,27 @@ A participant reads it as a participant, also when they have left the team.
   whom the mail is for, and does not call that a mismatch. The thread's state is
   the one that the two participants derive.
 
+**It does not spread.** A run has one such thread, and the client puts the field
+in no other. A child thread, a thread that the matter moves to and any other
+thread that the agent opens stay with their participants. A picture or a file in
+a mail of the run's thread is read by whoever may read that mail.
+
+**The thread's record says who reads it.** Each mail thread that the service
+answers, in the list, in the read of one thread and in the `thread` line of the
+stream, has `read_by`:
+
+```json
+{"kind":"participants"}
+{"kind":"team","team_id":"product:acme.com","automation":"nightly-knowledge"}
+```
+
+The service takes it from the first mail's field, and it never changes. A record
+without `read_by` comes from a service that keeps every thread to its
+participants.
+
 **What the owner sees.** The thread is shown as one that the team reads, in the
-thread and where the owner writes in it.
+thread and where the owner writes in it, by `read_by` and not by the words of the
+first mail.
 
 The vector `docs/vectors/thread-readers-v1.json` gives signed first mails, the
 field that a reader reads, whether the body says it, and the team that the
