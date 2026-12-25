@@ -89,6 +89,7 @@ from aweb.messaging.address_auth import (
     resolved_recipient_delivery_origin,
 )
 from aweb.messaging.alias_targets import (
+    nameable_addresses,
     resolve_alias_target,
     team_exists,
 )
@@ -196,9 +197,9 @@ def _payload_is_encrypted(payload: CreateSessionRequest | SendMessageRequest) ->
 
 
 def _chat_envelope_recipients(
-    rows: Sequence[Recipient],
-) -> list[dict[str, str | None]]:
-    recipients: list[dict[str, str | None]] = []
+    rows: Sequence[Recipient], *, team_id: str | None
+) -> list[dict[str, Any]]:
+    recipients: list[dict[str, Any]] = []
     for row in rows:
         recipient_did = str(
             row.get("did_key") or row.get("current_did_key") or row.get("did") or ""
@@ -219,6 +220,7 @@ def _chat_envelope_recipients(
                 "did": recipient_did,
                 "stable_id": stable_id or None,
                 "address": address or None,
+                "nameable": nameable_addresses(row, team_id=team_id),
             }
         )
     return recipients
@@ -273,7 +275,7 @@ def validate_encrypted_chat_payload(
             conversation_id=session_id,
             sender_did=(auth.did_key or actor_did).strip(),
             sender_stable_id=(auth.did_aw or "").strip() or None,
-            recipients=_chat_envelope_recipients(recipient_rows),
+            recipients=_chat_envelope_recipients(recipient_rows, team_id=auth.team_id),
         )
     except E2EEEnvelopeError as exc:
         raise encrypted_message_refusal(detail=str(exc)) from exc

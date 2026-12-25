@@ -13,6 +13,7 @@ from datetime import datetime, timezone
 from uuid import uuid4
 
 import pytest
+from awid.e2ee_keys import build_encryption_key_assertion
 from messaging_actor_support import (
     admit_messaging_actor,
     admit_privacy_actor,
@@ -20,10 +21,9 @@ from messaging_actor_support import (
 )
 from test_coordination_state_http import request_as
 from test_dashboard_privacy import TEAM, privacy_app  # noqa: F401
-from test_encrypted_sender_address import _publish_encryption_key
 
 from aweb.application_state import application_registry_client
-from aweb.e2ee_messages import encrypt_e2ee_message
+from aweb.e2ee_messages import encrypt_e2ee_message, generate_x25519_keypair
 
 __all__ = ["privacy_app"]
 
@@ -31,17 +31,38 @@ LABEL = "example.test/dana"
 MISMATCH = "encrypted envelope recipient address mismatch"
 
 
-async def _people(env, address):
-    """Bob, who writes, and dana, a teammate whose address is ``address``."""
-    await admit_privacy_actor(env, "bob", address="example.test/bob")
+def _key(actor):
+    return build_encryption_key_assertion(
+        signing_key=actor.sk,
+        identity_did=actor.did,
+        identity_stable_id=actor.stable_id or None,
+        encryption_public_key=generate_x25519_keypair()[1],
+        custody="self",
+        now=datetime.now(timezone.utc).replace(microsecond=0),
+    )
+
+
+async def _people(env, address, *, writer_is_a_key=False, reader_is_a_key=False):
+    """Bob, who writes, and dana, a teammate whose address is ``address``.
+
+    Either can be a member with a did:key alone, as an agent under a machine is.
+    """
+    await admit_privacy_actor(
+        env,
+        "bob",
+        address="" if writer_is_a_key else "example.test/bob",
+        local=writer_is_a_key,
+    )
     # The fixture's third member stands for dana, under a new identity.
     await admit_privacy_actor(
-        env, "carol", address=address, member_alias="dana", new_identity=True
+        env,
+        "carol",
+        address=address,
+        member_alias="dana",
+        new_identity=True,
+        local=reader_is_a_key,
     )
-    return {
-        name: await _publish_encryption_key(env, env.actors[name])
-        for name in ("bob", "carol")
-    }
+    return {name: _key(env.actors[name]) for name in ("bob", "carol")}
 
 
 class Thread:
@@ -52,9 +73,10 @@ class Thread:
         self.select, self.others = select, others
         self.id, self.sent = str(uuid4()), 0
 
-    async def write(self, named):
-        """Bob's next message, whose envelope names dana's address as ``named``."""
-        bob, mail = self.env.actors["bob"], self.kind == "mail"
+    async def write(self, named, writer="bob"):
+        """The next message, whose envelope names its reader's address as ``named``."""
+        reader = "carol" if writer == "bob" else "bob"
+        author, mail = self.env.actors[writer], self.kind == "mail"
         message_id = str(uuid4())
         created = datetime.now(timezone.utc).replace(microsecond=0)
 
@@ -62,7 +84,7 @@ class Thread:
             actor = self.env.actors[name]
             return dict(
                 did=actor.did,
-                stable_id=actor.stable_id,
+                stable_id=actor.stable_id or None,
                 address=address,
                 encryption_key=self.keys[name],
             )
@@ -70,12 +92,12 @@ class Thread:
         envelope = encrypt_e2ee_message(
             kind=self.kind,
             sender={
-                **party("bob", bob.address),
+                **party(writer, author.address),
                 "team_id": TEAM,
-                "signing_key": bob.sk,
+                "signing_key": author.sk,
             },
             recipients=[
-                party("carol", named),
+                party(reader, named),
                 *(party(name, self.env.actors[name].address) for name in self.others),
             ],
             body="sealed",
@@ -99,7 +121,8 @@ class Thread:
                 )
         else:
             payload.update(
-                from_did=bob.did, timestamp=created.isoformat().replace("+00:00", "Z")
+                from_did=author.did,
+                timestamp=created.isoformat().replace("+00:00", "Z"),
             )
             path = f"/v1/chat/sessions/{self.id}/messages"
             if not self.sent:
@@ -108,7 +131,7 @@ class Thread:
                 field = "to_addresses" if "/" in self.select else "to_aliases"
                 payload[field] = [self.select, *self.others]
         response = await request_as(
-            self.env, alias="bob", method="POST", path=path, payload=payload
+            self.env, alias=writer, method="POST", path=path, payload=payload
         )
         self.sent += response.status_code == 200
         return response
@@ -149,7 +172,7 @@ async def test_a_chat_of_three_goes_on_with_a_teammate_without_an_address(privac
     env = privacy_app
     keys = await _people(env, "")
     await admit_privacy_actor(env, "alice", address="example.test/alice")
-    keys["alice"] = await _publish_encryption_key(env, env.actors["alice"])
+    keys["alice"] = _key(env.actors["alice"])
     thread = Thread(env, keys, "chat", "dana", others=("alice",))
     for number in range(1, 4):
         response = await thread.write("")
@@ -218,3 +241,52 @@ async def test_a_thread_goes_on_when_the_recipients_address_changes(privacy_app,
     for named in ("", LABEL, moved):
         response = await thread.write(named)
         assert response.status_code == 200, (named, response.text)
+    response = await thread.write("example.test/bob")
+    assert response.status_code == 422, response.text
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("reader_is_a_key", [False, True], ids=["id", "key"])
+@pytest.mark.parametrize("select", ["dana", LABEL], ids=["by-name", "by-label"])
+@pytest.mark.parametrize("kind", ["mail", "chat"])
+async def test_an_address_that_is_not_theirs_is_refused(
+    privacy_app, kind, select, reader_is_a_key
+):
+    """Their client shows the envelope's words as the "to" of a verified message."""
+    env = privacy_app
+    keys = await _people(env, "", reader_is_a_key=reader_is_a_key)
+    others = ("example.test/bob", "example.test/nobody", "anything at all")
+
+    async def refused(thread):
+        for named in others:
+            response = await thread.write(named)
+            assert response.status_code == 422, (named, response.text)
+            assert MISMATCH in response.text
+
+    await refused(Thread(env, keys, kind, select))
+    thread = Thread(env, keys, kind, select)
+    assert (await thread.write("")).status_code == 200
+    await refused(thread)
+    assert (await thread.write("")).status_code == 200
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("kind", ["mail", "chat"])
+async def test_a_sender_with_only_a_key_writes_again_and_again(privacy_app, kind):
+    env = privacy_app
+    thread = Thread(env, await _people(env, "", writer_is_a_key=True), kind, "dana")
+    for number in range(1, 4):
+        response = await thread.write("")
+        assert response.status_code == 200, (number, response.text)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("kind", ["mail", "chat"])
+async def test_the_person_without_an_address_answers_in_the_thread(privacy_app, kind):
+    env = privacy_app
+    thread = Thread(env, await _people(env, ""), kind, LABEL)
+    for number, (writer, named) in enumerate(
+        [("bob", ""), ("carol", "example.test/bob")] * 2, 1
+    ):
+        response = await thread.write(named, writer)
+        assert response.status_code == 200, (number, writer, response.text)

@@ -84,6 +84,7 @@ from aweb.messaging.address_auth import (
 )
 from aweb.messaging.alias_targets import (
     derive_team_address,
+    nameable_addresses,
     resolve_alias_target,
     team_exists,
 )
@@ -444,6 +445,13 @@ def _validate_encrypted_payload(
             recipient_did=expected_recipient_did,
             recipient_stable_id=recipient_stable_id or None,
             recipient_address=recipient_address,
+            nameable_addresses=nameable_addresses(
+                recipient,
+                team_id=auth.team_id,
+                stored=_recipient_conversation_address(recipient, payload),
+            )
+            if recipient
+            else (),
         )
     except E2EEEnvelopeError as exc:
         raise encrypted_message_refusal(detail=str(exc)) from exc
