@@ -1975,6 +1975,7 @@ func (s *mailSync) triesHeld(messageID string) bool {
 	held, still := s.held[messageID]
 	if still {
 		held.tried++
+		held.leftOut = false // It has its turn now; hold says it again when it is left out anew.
 		s.held[messageID] = held
 	}
 	return still
