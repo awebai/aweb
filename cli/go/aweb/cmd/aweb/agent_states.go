@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"math/rand/v2"
 	"net/http"
 	"os"
@@ -95,7 +96,9 @@ type agentStateLoop struct {
 	services map[string]*toldService
 	// named are the grants whose run has said that it is on this machine.
 	named map[string]bool
-	said  []wake.AgentStatesStatus
+	// unread is why an agent's seat could not be read, by its home.
+	unread map[string]string
+	said   []wake.AgentStatesStatus
 }
 
 func (l *agentStateLoop) run(ctx context.Context) {
@@ -167,11 +170,17 @@ func (l *agentStateLoop) due() bool {
 // states is the state of each agent of this machine by the service of its
 // team, "" for one that is not known.
 func (l *agentStateLoop) states(ctx context.Context, root string) map[string]map[stateSubject]string {
-	found := map[string]map[stateSubject]string{}
+	found, unread := map[string]map[stateSubject]string{}, map[string]string{}
 	for _, answer := range l.watch.answers {
 		for _, row := range answer.rows {
-			service, subject, ok := l.seat(ctx, root, row.Home)
-			if !ok {
+			service, subject, err := l.seat(ctx, root, row.Home)
+			if err != nil {
+				unread[row.Home] = err.Error()
+				if l.unread[row.Home] != err.Error() {
+					l.logf("agents' states: what the agent in %s does is told to nobody: %v", row.Home, err)
+				}
+			}
+			if err != nil || service == "" {
 				continue
 			}
 			state := row.state()
@@ -184,40 +193,50 @@ func (l *agentStateLoop) states(ctx context.Context, root string) map[string]map
 			found[service][subject] = state
 		}
 	}
+	l.unread = unread
 	return found
 }
 
-// seat is the service and the name there of the agent whose home is home.
-func (l *agentStateLoop) seat(ctx context.Context, root, agentHome string) (service string, subject stateSubject, ok bool) {
-	dir := filepath.Join(agentHome, standinghome.SeatDirName)
-	home, err := standinghome.Resolve(agentHome, &dir)
+// seat is the service and the name there of the agent whose home is
+// agentHome; the service is "" for one that has no seat of aweb's.
+func (l *agentStateLoop) seat(ctx context.Context, root, agentHome string) (service string, subject stateSubject, err error) {
+	var home standinghome.Home
+	for _, name := range []string{standinghome.SeatDirName, permanentGrantDir} {
+		dir := filepath.Join(agentHome, name)
+		if _, err := os.Lstat(dir); err != nil {
+			continue
+		}
+		if home, err = standinghome.Resolve(agentHome, &dir); err != nil {
+			return "", stateSubject{}, err
+		}
+		break
+	}
+	switch home.State {
+	case "":
+		return "", stateSubject{}, nil
+	case standinghome.StateGrantSeat:
+		seat, err := standinghome.LoadGrantSeat(home, "")
+		if err != nil || seatOfPerson(seat) {
+			return "", stateSubject{}, err
+		}
+		grant := strings.TrimSpace(seat.Grant.GrantID)
+		if !l.named[grant] {
+			if err := l.nameMachine(ctx, root, seat, grant); err != nil {
+				return "", stateSubject{}, fmt.Errorf("its run could not say which computer it is on: %w", err)
+			}
+			l.named[grant] = true
+		}
+		return seat.Service.Base, stateSubject{Grant: grant}, nil
+	}
+	record, err := awconfig.LoadWorktreeIdentityFrom(filepath.Join(home.Root, standinghome.IdentityFile))
 	if err != nil {
-		return "", stateSubject{}, false
+		return "", stateSubject{}, err
 	}
-	if home.State != standinghome.StateGrantSeat {
-		record, err := awconfig.LoadWorktreeIdentityFrom(filepath.Join(home.Root, standinghome.IdentityFile))
-		if err != nil {
-			return "", stateSubject{}, false
-		}
-		binding, err := standinghome.LoadService(home, "")
-		if err != nil {
-			return "", stateSubject{}, false
-		}
-		return binding.Base, stateSubject{Agent: record.DID}, true
+	binding, err := standinghome.LoadService(home, "")
+	if err != nil {
+		return "", stateSubject{}, err
 	}
-	seat, err := standinghome.LoadGrantSeat(home, "")
-	if err != nil || seatOfPerson(seat) {
-		return "", stateSubject{}, false
-	}
-	grant := strings.TrimSpace(seat.Grant.GrantID)
-	if !l.named[grant] {
-		if err := l.nameMachine(ctx, root, seat, grant); err != nil {
-			l.logf("agents' states: the run in %s could not say which computer it is on: %v", agentHome, err)
-			return "", stateSubject{}, false
-		}
-		l.named[grant] = true
-	}
-	return seat.Service.Base, stateSubject{Grant: grant}, true
+	return binding.Base, stateSubject{Agent: record.DID}, nil
 }
 
 // nameMachine has a permanent agent's run say, under its own grant, that it is
