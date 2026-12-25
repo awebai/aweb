@@ -267,3 +267,19 @@ func TestOrgCheckWarnsForATeamNoSoulOfWhichMayHoldTopLevelThreads(t *testing.T) 
 		t.Fatalf("read --json: exit %d, %q, %q", code, out, errOut)
 	}
 }
+
+// An organization without a repository: the check says which of its defaults an
+// agent starts without, or that it has not read them.
+func TestOrgCheckSaysWhichDefaultsWaitForARepository(t *testing.T) {
+	c := newOrgClient(t)
+	c.write(t, "aweb-org.yaml", "organization: acme.com\npackages: { acme.pkg: \"git:github.com/acme/pkg@"+strings.Repeat("0", 40)+"\" }\ndefaults: { capabilities: [acme-notes] }\nteams:\n  main: { souls: [aweb-agent] }\n")
+	code, out, errOut := c.run(t, "org", "check")
+	if code != 0 || errOut != "" || !strings.Contains(out, "\nNot checked: whether the default acme-notes (E_PACKAGE_MISSING) needs a repository.\n") {
+		t.Fatalf("a package this host has not read: exit %d, %q, %q", code, out, errOut)
+	}
+	warnings, unchecked := (&orgDefaults{WithoutRepository: []string{"acme-notes"}}).said("acme.com")
+	want := "an agent whose soul comes from a package starts without acme-notes: acme.com has no repository to keep it in. List one under repositories"
+	if len(warnings) != 1 || warnings[0] != want || len(unchecked) != 0 {
+		t.Fatalf("a default that waits: %q, %q", warnings, unchecked)
+	}
+}

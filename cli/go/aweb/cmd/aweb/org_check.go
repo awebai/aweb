@@ -77,8 +77,12 @@ func newOrgCheckCommand() *cobra.Command {
 				return err
 			}
 			unchecked := definition.unchecked()
-			threads := definition.topLevelThreads(cmd.Context())
-			warnings, threadsUnchecked := threads.said()
+			threads, defaults := definition.readSouls(cmd.Context())
+			warnings, soulsUnchecked := threads.said()
+			if defaults != nil {
+				defaultWarnings, defaultsUnchecked := defaults.said(definition.Organization)
+				warnings, soulsUnchecked = append(warnings, defaultWarnings...), append(soulsUnchecked, defaultsUnchecked...)
+			}
 			if asJSON {
 				return json.NewEncoder(out).Encode(map[string]any{"status": "valid", "organization": definition.Organization, "teams": definition.Teams, "not_checked": unchecked, "warnings": warnings, "top_level_threads": threads})
 			}
@@ -99,7 +103,7 @@ func newOrgCheckCommand() *cobra.Command {
 					return err
 				}
 			}
-			for _, line := range threadsUnchecked {
+			for _, line := range soulsUnchecked {
 				if _, err := fmt.Fprintf(out, "Not checked: %s.\n", strings.TrimRight(termtext.Line(line), ".")); err != nil {
 					return err
 				}
@@ -119,6 +123,25 @@ type orgTopLevelThreads struct {
 	Error *orgReadError    `json:"error,omitempty"`
 }
 
+// orgDefaults is what the same read says of an organization that lists no
+// repository: the default capabilities that keep their files in one, which an
+// agent whose soul comes from a package starts without, and those whose
+// package this host has not read.
+type orgDefaults struct {
+	WithoutRepository []string `json:"withoutRepository"`
+	Unread            []string `json:"unread"`
+}
+
+func (d *orgDefaults) said(organization string) (warnings, unchecked []string) {
+	for _, name := range d.WithoutRepository {
+		warnings = append(warnings, fmt.Sprintf("an agent whose soul comes from a package starts without %s: %s has no repository to keep it in. List one under repositories", name, organization))
+	}
+	for _, name := range d.Unread {
+		unchecked = append(unchecked, fmt.Sprintf("whether the default %s needs a repository", name))
+	}
+	return warnings, unchecked
+}
+
 type orgTeamThreads struct {
 	Team            string   `json:"team"`
 	TopLevelThreads *bool    `json:"topLevelThreads"`
@@ -130,19 +153,20 @@ type orgReadError struct {
 	Message string `json:"message"`
 }
 
-// topLevelThreads reads, from this host's cache only, whether each team of d
-// has a soul that may hold top-level threads. It never fails the check: what
-// it could not read, it says it did not check.
-func (d *orgDefinition) topLevelThreads(ctx context.Context) orgTopLevelThreads {
+// readSouls reads, from this host's cache only, whether each team of d has a
+// soul that may hold top-level threads, and which defaults wait for a
+// repository. It never fails the check: what it could not read, it says it did
+// not check.
+func (d *orgDefinition) readSouls(ctx context.Context) (orgTopLevelThreads, *orgDefaults) {
 	lists := false
 	for _, team := range d.Teams {
 		lists = lists || (team.Name != "admin" && len(team.Souls) > 0)
 	}
 	if !lists {
-		return orgTopLevelThreads{Teams: []orgTeamThreads{}}
+		return orgTopLevelThreads{Teams: []orgTeamThreads{}}, nil
 	}
-	unread := func(format string, args ...any) orgTopLevelThreads {
-		return orgTopLevelThreads{Error: &orgReadError{Code: "souls_reader_failed", Message: fmt.Sprintf(format, args...)}}
+	unread := func(format string, args ...any) (orgTopLevelThreads, *orgDefaults) {
+		return orgTopLevelThreads{Error: &orgReadError{Code: "souls_reader_failed", Message: fmt.Sprintf(format, args...)}}, nil
 	}
 	var stdout, stderr bytes.Buffer
 	reader := exec.CommandContext(ctx, d.node, d.launcher, "org-souls")
@@ -151,7 +175,10 @@ func (d *orgDefinition) topLevelThreads(ctx context.Context) orgTopLevelThreads 
 	if err := reader.Run(); err != nil {
 		return unread("the framework could not read the souls: %v %s", err, strings.TrimSpace(stderr.String()))
 	}
-	var answer orgTopLevelThreads
+	var answer struct {
+		orgTopLevelThreads
+		Defaults *orgDefaults `json:"defaults"`
+	}
 	if err := json.Unmarshal(stdout.Bytes(), &answer); err != nil || (answer.Teams == nil) == (answer.Error == nil) {
 		return unread("the framework's answer about the souls is malformed")
 	}
@@ -160,7 +187,7 @@ func (d *orgDefinition) topLevelThreads(ctx context.Context) orgTopLevelThreads 
 			return unread("the framework's answer about the souls is malformed")
 		}
 	}
-	return answer
+	return answer.orgTopLevelThreads, answer.Defaults
 }
 
 // said is what the check says of t: a warning for each team none of whose
