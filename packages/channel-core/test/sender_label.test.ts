@@ -67,7 +67,7 @@ test.each(file.vectors.map((vector) => [vector.name, vector] as const))("%s", as
   await dispatchAgentEvent({
     client: { get: async () => ({ messages: [row] }), post: async () => ({}) } as never,
     self: { alias: "bob", address: "", did: "did:key:bob", stableID: "" }, teamID: file.selected_team,
-    pinStore: store, trust, onAwakening: async (awakening: ChannelAwakening) => { presented.push(awakening); },
+    pinStore: store, pinStoreWriter: { compareAndSet: async () => {} }, trust, onAwakening: async (awakening: ChannelAwakening) => { presented.push(awakening); },
   } as never, new Set(), { type: "mail_message", message_id: row.message_id } as never);
 
   const { status, name, team, from_address } = vector.expected;
