@@ -1,9 +1,12 @@
 """Stable delivery refusal codes shared by transport adapters."""
 
-from collections.abc import Sequence
+from collections.abc import Iterator, Sequence
+from contextlib import contextmanager
 from enum import StrEnum
 from http import HTTPStatus
 import logging
+
+from fastapi import HTTPException
 
 from aweb.service_errors import IdentityBindingError, ServiceError
 from aweb.messaging.kinds import MessageKind
@@ -72,19 +75,54 @@ class RecipientAddressNotFound(DeliveryRefusal):
 
 
 class RecipientRegistryUnavailable(DeliveryRefusal):
-    """Nobody can say now who holds the recipient's address: nothing was sent."""
+    """A send stopped because a registry did not answer: nothing was sent.
+
+    ``address`` is the recipient's, when nobody can say now who holds it.
+    Without one it is another check that comes before a message is stored: the
+    sender's or the recipient's membership.
+    """
 
     code: DeliveryRefusalCode
 
-    def __init__(self, *, address: str) -> None:
+    def __init__(self, *, address: str = "", because: str = "") -> None:
+        unanswered = because or (
+            f"The registry that says who holds {address} did not answer."
+            if address
+            else "The registry did not answer a check that this message needs."
+        )
         super().__init__(
             status_code=HTTPStatus.SERVICE_UNAVAILABLE,
-            detail=(
-                f"The registry that says who holds {address} did not answer. "
-                "Nothing was sent; send it again later."
-            ),
+            detail=f"{unanswered} Nothing was sent; send it again later.",
             code=DeliveryRefusalCode.RECIPIENT_REGISTRY_UNAVAILABLE,
         )
+
+
+@contextmanager
+def before_a_message_is_stored() -> Iterator[None]:
+    """A check of a send that asks the registry. When the registry does not
+    answer, the refusal says that nothing was sent. A registry that answers and
+    refuses this service is another fault, and keeps its own words."""
+    from aweb.awid_error_handling import (
+        AWID_DEPENDENCY_ERRORS,
+        is_private_team_refusal,
+    )
+
+    try:
+        yield
+    except HTTPException as exc:
+        if exc.status_code == 503 and isinstance(exc.detail, dict):
+            if exc.detail.get("code") == "standing_unavailable":
+                # Without a fresh view of the registry's standing feed, too.
+                because = str(exc.detail.get("message") or "")
+                raise RecipientRegistryUnavailable(
+                    because=because.removesuffix(" Retry shortly.")
+                ) from exc
+        cause = exc.__cause__ if exc.status_code == 503 else None
+        while cause is not None and not isinstance(cause, AWID_DEPENDENCY_ERRORS):
+            cause = cause.__cause__
+        if cause is None or is_private_team_refusal(cause):
+            raise
+        raise RecipientRegistryUnavailable() from exc
 
 
 class RecipientLeftTeam(DeliveryRefusal):

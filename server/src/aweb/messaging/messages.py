@@ -16,6 +16,7 @@ from aweb.member_team_key import (
     member_projection_columns_sql,
 )
 from aweb.messaging.recipient import Recipient
+from aweb.messaging.refusals import before_a_message_is_stored
 
 from aweb.messaging.delivery_policy import (
     DeliveryAttempt,
@@ -109,21 +110,22 @@ async def authorize_message_delivery(
     inbound_modes: Mapping[str, str | Exception] | None = None,
 ) -> None:
     """Compatibility entry; current memberships come only from the shared owner."""
-    await authorize_delivery(
-        db,
-        recipient=recipient_agent,
-        registry_client=registry_client,
-        domain_authority=domain_authority,
-        inbound_modes=inbound_modes,
-        sender=DeliverySender(
-            did=sender_did,
-            address=sender_address,
-            verified_dids=tuple(sender_verified_dids or ()),
-        ),
-        attempt=DeliveryAttempt.STORED_ROUTE
-        if stored_route_continuation
-        else DeliveryAttempt.FIRST_CONTACT,
-    )
+    with before_a_message_is_stored():
+        await authorize_delivery(
+            db,
+            recipient=recipient_agent,
+            registry_client=registry_client,
+            domain_authority=domain_authority,
+            inbound_modes=inbound_modes,
+            sender=DeliverySender(
+                did=sender_did,
+                address=sender_address,
+                verified_dids=tuple(sender_verified_dids or ()),
+            ),
+            attempt=DeliveryAttempt.STORED_ROUTE
+            if stored_route_continuation
+            else DeliveryAttempt.FIRST_CONTACT,
+        )
 
 
 async def admit_message_delivery(

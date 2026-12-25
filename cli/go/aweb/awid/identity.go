@@ -355,6 +355,11 @@ func (r *ChainResolver) ResolveRecipient(ctx context.Context, identifier string)
 			if rosterErr == nil && member.IdentityScope == IdentityModeLocal && member.StableID == "" {
 				return member, nil
 			}
+			// Nobody has the address only when the team has answered too.
+			var unread *UnansweredReadError
+			if errors.As(rosterErr, &unread) {
+				failure.NotFound, failure.Err = false, rosterErr
+			}
 		}
 	}
 	return nil, failure

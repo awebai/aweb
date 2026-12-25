@@ -2182,6 +2182,9 @@ func continueThread(ctx context.Context, c syncEncryptionReader, conversationID 
 	case awid.ConversationEncrypted:
 		return errSyncEncrypted
 	}
+	if reading.Unanswered != nil {
+		return fmt.Errorf("%w: %w", errSyncNotPlaintext, reading.Unanswered)
+	}
 	return errSyncNotPlaintext
 }
 

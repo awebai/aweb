@@ -78,6 +78,9 @@ func (c *Client) lookupMember(ctx context.Context, path string) (AgentView, bool
 		}
 	}
 	if err != nil {
+		if RegistryUnavailable(err) {
+			err = &UnansweredReadError{Err: err}
+		}
 		return AgentView{}, false, err
 	}
 	if strings.TrimSpace(out.TeamID) != strings.TrimSpace(c.TeamID()) {
@@ -88,7 +91,7 @@ func (c *Client) lookupMember(ctx context.Context, path string) (AgentView, bool
 	case "inactive":
 		return AgentView{}, false, nil
 	default:
-		return AgentView{}, false, fmt.Errorf("member %s standing is %q: retry", out.Alias, out.Standing)
+		return AgentView{}, false, &UnansweredReadError{Err: fmt.Errorf("whether %s is still a member of the team could not be checked now", out.Alias)}
 	}
 	agent := out.AgentView
 	if agent.EncryptionKey != nil {

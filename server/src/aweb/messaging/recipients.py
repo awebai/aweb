@@ -11,6 +11,7 @@ from aweb.messaging.refusals import (
     RecipientAddressNotFound,
     RecipientLeftTeam,
     RecipientRegistryUnavailable,
+    before_a_message_is_stored,
     registry_dependency_refusal,
 )
 from http import HTTPStatus
@@ -247,7 +248,9 @@ async def _resolve_address_identity(
     ):
         raise RecipientAddressNotFound(address=address)
     team_id = str(local.get("team_id") or "").strip()
-    if not await members_in_standing(registry, team_id, [local]):
+    with before_a_message_is_stored():
+        current = await members_in_standing(registry, team_id, [local])
+    if not current:
         # Who the team has removed is said to its own members only.
         if not local_recipient_visible_to_auth(local, auth):
             raise RecipientAddressNotFound(address=address)

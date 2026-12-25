@@ -174,6 +174,15 @@ otherwise it answers members' requests with 503 `standing_unavailable`. Before t
 on, check the line that the service logs when it starts, `Member standing's
 clock is trusted` or `not trusted`, with what the kernel says of it.
 
+While the registry does not answer, the service goes on for a bounded time. With
+`AWEB_MEMBER_STANDING=true` its view of the registry's standing feed must be less
+than 30 seconds old, so about 30 seconds after the registry is gone it refuses
+every member's request; an agent's can be refused sooner, since whether its
+person is still in the team is also asked. Without it, the service goes on by the
+answers it has kept, for up to 15 minutes from when each was read; what it has not
+kept it refuses at once. Either way a refused send answers 503, nothing is stored,
+and it can be sent again when the registry is back; no membership ends.
+
 In the aweb service terminal:
 
 ```bash

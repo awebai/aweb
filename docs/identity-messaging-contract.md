@@ -212,6 +212,12 @@ For a send to a global address (`domain/name`):
    time may be missed until then. A service without
    DNS or internet cannot ask who holds an address: it refuses a teammate's
    address, and takes the teammate's bare name.
+   Each send, to a name or into a conversation too, also needs to know that the
+   sender and a teammate are still members. The service keeps those answers, and
+   goes on by them for up to fifteen minutes while the registry does not answer,
+   or for 30 seconds where it requires member standing.
+   Without a kept answer it refuses the send with the same `503` and reason,
+   before anything is stored.
    Native admission's actor/team authority uses a separate current-membership
    projection for the target identity in the authenticated endpoint team.
 5. Federation delivery uses the resolved delivery origin and the target identity
