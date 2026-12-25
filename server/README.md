@@ -56,6 +56,7 @@ cd ../awid
 uv sync
 AWID_TOKEN_FILE="${XDG_CONFIG_HOME:-$HOME/.config}/aweb/awid-service-token"
 export AWID_SERVICE_TOKEN="$(tr -d '\r\n' < "$AWID_TOKEN_FILE")"
+export AWID_PUBLIC_ORIGINS=http://localhost:8010
 uv run awid
 ```
 
