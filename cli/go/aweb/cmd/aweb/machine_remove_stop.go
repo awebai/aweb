@@ -10,12 +10,13 @@ import (
 	"strings"
 )
 
-// elsewhereStops is what is true of the agents remove cannot reach: those
-// started on this machine in another organisation's directory. Measured on
-// a service with member standing off (Gate VMs at aac9ef6d, Fable 62a81a12),
-// a running one is refused within about 60 seconds and its next connect at
-// once (aweb-aeho).
-const elsewhereStops = "Agents started on it in other directories are refused by their team's service within a minute; to stop one now, run aweb stop NAME in its organisation's directory.\n"
+// agentsLeft is what is true of the agents started on a removed machine.
+// Those in another organisation's directory still run. A service refuses an
+// agent whose chain names the removed machine, but one with no registered ID
+// can leave its chain out: what ends it is its removal from its team
+// (docs/id-certificates.md, "Request disposition"; aweb-aemf).
+const agentsLeft = "Agents started on it in other directories may still run: to stop one, run aweb stop NAME in its organisation's directory.\n" +
+	"The agents started on it stay members of their teams: to remove one, run aweb retire NAME in its organisation's directory.\n"
 
 // stopAgentsHere stops each running agent that aweb status lists in the
 // directory aweb runs in, through the framework's stop, as aweb stop does
