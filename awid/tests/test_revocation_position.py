@@ -16,7 +16,7 @@ import asyncpg
 import httpx
 import pytest
 from awid import registry as registry_module
-from awid.pagination import encode_cursor
+from awid.pagination import decode_cursor, encode_cursor
 from awid.registry import CachedRegistryClient, RegistryClient
 from awid_service.testing import REGISTRY_URL, SERVICE_TOKEN, running_registry
 from nacl.signing import SigningKey
@@ -232,12 +232,14 @@ async def test_a_rebuilt_registry_is_read_whole(test_db_factory, monkeypatch, ca
             await registry.revoke(certificate_id)
         assert await reader.read() == ({"gone"}, [["gone"]])
 
-        # The same address and the same position, in another list.
+        # The same address and the same position, in another list. What the
+        # reader knew stays revoked, and is named once.
         reader.transport.inner = new.transport
         caplog.set_level(logging.WARNING, logger="awid.registry")
-        assert await reader.read() == ({"kept"}, [["kept"]])
-        assert await reader.read() == ({"kept"}, [[]])
+        assert await reader.read() == ({"gone", "kept"}, [["kept"]])
+        assert await reader.read() == ({"gone", "kept"}, [[]])
         assert caplog.text.count("answered with the whole revocation list") == 1
+        assert caplog.text.count("revoke them again: gone") == 1
 
 
 async def test_what_changed_is_paged(test_db_factory):
@@ -270,7 +272,10 @@ async def test_what_changed_is_paged(test_db_factory):
                     break
                 cursor = {"cursor": answer["next_cursor"]}
             assert read == [["c-1", "c-2"], ["c-3", "c-4"], ["c-5"]]
-            for unknown in ("no position", encode_cursor({"position": 1})):
+            # The registry's own position, as it was before it had a mark.
+            unmarked = decode_cursor(whole["position"])
+            assert unmarked.pop("mark")
+            for unknown in ("no position", encode_cursor(unmarked)):
                 assert (await page(after=unknown))["after"] is None
             bad = await client.get(path, params={"cursor": "no cursor"})
             assert bad.status_code == 400
@@ -323,11 +328,11 @@ async def test_a_registry_that_lost_its_newest_revocation(
         taken = "next" if again == "another" else "lost"
         await _revoke(new, domain, key, taken)
         revoked, pages = await reader.read()
-        assert taken in revoked
+        assert revoked == {"first", "lost", taken}
         assert pages == [["first", taken]], "a repeated position is read whole"
         await _revoke(new, domain, key, "after")
         revoked, pages = await reader.read()
-        assert {"first", taken, "after"} <= revoked
+        assert revoked == {"first", "lost", taken, "after"}
         assert pages == [["after"]], "and the reader goes on from there"
 
 
@@ -348,8 +353,8 @@ async def test_a_registry_behind_its_reader_is_read_whole(test_db_factory, monke
         await _revoke(old, domain, key, "lost")
         await reader.read()
         reader.transport.inner = new.transport
-        assert (await reader.read())[1] == [["first"]]
-        assert (await reader.read())[1] == [[]]
+        assert await reader.read() == ({"first", "lost"}, [["first"]])
+        assert await reader.read() == ({"first", "lost"}, [[]])
 
 
 async def test_a_list_keeps_the_marks_of_its_newest_positions(test_db_factory):
