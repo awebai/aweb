@@ -1,16 +1,17 @@
-"""Migrations 006 to 009: lists from before positions, and from before marks."""
+"""Migrations 006 to 010: lists from before positions, marks and replaced_by."""
 
 import asyncio
 import shutil
 from uuid import uuid4
 
+import httpx
 import pytest
-from awid_service.testing import running_registry
+from awid_service.testing import REGISTRY_URL, running_registry
 from awid_service.testing_templates import AWID_MIGRATION_DIRECTORY
 from nacl.signing import SigningKey
 from pgdbm import AsyncDatabaseManager, AsyncMigrationManager, DatabaseConfig
 from rotation_race_harness import blocked_backend
-from test_revocation_position import _reader, _redis
+from test_revocation_position import _reader, _redis, _team
 from test_revocation_scan_late_commit import NAME, _did_key
 
 
@@ -53,6 +54,14 @@ async def test_a_list_from_before_positions_goes_on_from_its_start(
             team,
             "did:key:zOld",
         )
+        # unreachable-state: old-1's next certificate, from before positions.
+        await db.execute(
+            "INSERT INTO {{tables.team_certificates}}"
+            " (team_uuid, certificate_id, member_did_key, alias)"
+            " VALUES ($1, 'new-1', $2, 'new-1')",
+            team,
+            "did:key:zOld1",
+        )
     finally:
         await pool.close()
 
@@ -64,6 +73,16 @@ async def test_a_list_from_before_positions_goes_on_from_its_start(
         revoked, _ = await reader.read()
         assert revoked == {"old-1", "old-2"}
         assert await reader.read() == ({"old-1", "old-2"}, [[]])
+        async with httpx.AsyncClient(
+            transport=registry.transport, base_url=REGISTRY_URL
+        ) as client:
+            path = f"/v1/namespaces/{domain}/teams/{NAME}/certificates"
+            replaced_by = {}
+            for old in ("old-1", "old-2"):
+                status = await client.get(f"{path}/{old}/status")
+                assert status.status_code == 200, status.text
+                replaced_by[old] = status.json()["replaced_by"]
+        assert replaced_by == {"old-1": "new-1", "old-2": None}
 
 
 @pytest.mark.asyncio
@@ -125,3 +144,33 @@ async def test_writers_in_progress_leave_no_position_without_a_mark(
         assert [(r["position"], r["marked"]) for r in rows] == [(2, 1), (2, 2)]
     finally:
         await pool.close()
+
+
+@pytest.mark.asyncio
+async def test_a_mark_ahead_of_its_list_stops_no_revocation(
+    test_db_factory, monkeypatch
+):
+    """After a restore of single tables; the position gets a new mark."""
+    domain = f"ahead-{uuid4().hex}.example"
+    database = await test_db_factory.create_db(suffix="revocation_position_ahead_mark")
+    async with (
+        _redis() as redis,
+        running_registry(database.config.get_dsn(), redis=redis) as registry,
+        _reader(registry, redis, monkeypatch, domain) as reader,
+    ):
+        await _team(registry, domain, "one", "two")
+        await registry.revoke("one")
+        # unreachable-state: a mark for a position that its list has not taken.
+        before = await registry.db.fetch_value(
+            "INSERT INTO {{tables.team_revocation_positions}} (list_id, position)"
+            " SELECT list_id, position + 1 FROM {{tables.team_revocation_lists}}"
+            " RETURNING mark"
+        )
+        await registry.revoke("two")
+        after = await registry.db.fetch_value(
+            "SELECT p.mark FROM {{tables.team_revocation_positions}} p"
+            " JOIN {{tables.team_revocation_lists}} l"
+            " ON l.list_id = p.list_id AND l.position = p.position"
+        )
+        assert after != before
+        assert (await reader.read())[0] == {"one", "two"}

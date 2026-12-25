@@ -212,7 +212,8 @@ See [the CLI integration contract](../cli-integration-contract.md).
 ### `team-certificate-status-v1.json`
 
 Anonymous status response for one published certificate, public or private team:
-exactly the team ID, current team key, active/revoked status, and revocation time.
+exactly the team ID, current team key, active/revoked status, revocation time, and
+the member's next certificate, if any.
 Unknown team and unknown/mismatched certificate share one 404 response. The AWID
 real-route tests consume these bytes; active status does not authenticate an
 old-key certificate after rotation. See [the team contract](../awid-sot.md#teams).

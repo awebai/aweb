@@ -11,6 +11,7 @@ from test_dashboard_privacy import TEAM, TEAM_NAME, privacy_app as privacy_app
 from test_messages_http import (
     _encode_certificate,
     _make_certificate,
+    _make_keypair,
 )
 from team_member_http import admit_team_member
 
@@ -19,13 +20,15 @@ __all__ = ["privacy_app"]
 HISTORY_WRITER_DEADLINE_SECONDS = 120.0
 
 
-async def _write_revoked_history(env, writer, alice, history):
+async def _write_revoked_history(env, writer, history):
+    """Certificates of a former member: a member has one standing certificate."""
+    _, _, former_did = _make_keypair()
     for number in range(history):
         certificate_id = f"old-inbox-{number}"
         certificate = _make_certificate(
             env.team_sk,
             env.team_did,
-            alice.did,
+            former_did,
             team_id=TEAM,
             alias=certificate_id,
             identity_scope="local",
@@ -36,7 +39,7 @@ async def _write_revoked_history(env, writer, alice, history):
             TEAM_NAME,
             team_controller_signing_key=env.team_sk,
             certificate_id=certificate_id,
-            member_did_key=alice.did,
+            member_did_key=former_did,
             member_did_aw=None,
             member_address=None,
             alias=certificate_id,
@@ -79,7 +82,7 @@ async def _warm_inbox_registration_cost(privacy_app, monkeypatch, history, *, en
         domain_verifier=env.registry.namespace_authority,
     )
     try:
-        await _write_revoked_history(env, history_writer, alice, history)
+        await _write_revoked_history(env, history_writer, history)
     finally:
         await history_writer.aclose()
     pages = []

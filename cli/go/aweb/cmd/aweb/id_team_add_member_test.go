@@ -262,8 +262,8 @@ func TestIDTeamAddMemberFromFounderHome(t *testing.T) {
 		cert.MemberAddress != member || cert.IdentityScope != awid.IdentityModeGlobal || cert.Team != teamID {
 		t.Fatalf("resident certificate: %+v, %v", cert, err)
 	}
-	if status, out := admit(world.domain, "crew", member); status == 0 || !strings.Contains(out, "Alias already active") {
-		t.Fatalf("repeat should retain the registry's active-alias refusal: exit %d %s", status, out)
+	if status, out := admit(world.domain, "crew", member); status == 0 || !strings.Contains(out, "already stands in the team as keeper") {
+		t.Fatalf("repeat should retain the registry's refusal of a second certificate: exit %d %s", status, out)
 	}
 	fetch("already_installed")
 	for _, test := range []struct{ namespace, team, member, want string }{
