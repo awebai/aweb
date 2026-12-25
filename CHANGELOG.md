@@ -2623,8 +2623,11 @@ the change; `aweb` does. Then, for each team:
 - A sender whose registry or DNS does not answer holds nobody else's messages.
   Their own wait and are tried again.
 - A sender without a permanent ID is shown by name and team, never under an
-  address. Programs that read the JSON find no `from_address` for them: compare
-  senders by `from_stable_id`, or by `from_did` when there is none.
+  address. For programs that read the JSON: `from_address` is absent for them.
+  Their name is in `from_alias`, in a chat in `from_agent`, and their team in
+  `sender_membership.team_id`; on a line of `aweb channel stdio` the team is
+  `sender_team_id`. Names are for showing: compare senders by `from_stable_id`,
+  or by `from_did` when there is none.
 - A first message to `DOMAIN/NAME` goes to the identity registered at that
   address, and to a teammate of that name when nobody holds it. Check whether one
   of your registered addresses has the name of a teammate. A message to a name

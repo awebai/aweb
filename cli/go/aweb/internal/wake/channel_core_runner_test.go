@@ -477,7 +477,7 @@ func TestBundledSecondaryIdentityFullMessage(t *testing.T) {
 				// The notice teaches the executable the runner was bound to, never
 				// an aw found on PATH.
 				bound := shellQuoteForTest(awCommand)
-				teaching := "Use the " + bound + " CLI to respond"
+				teaching := "Answer in this chat, by its session and not by the sender's name: " + bound + " chat send --session-id <session_id>"
 				if kind == "mail" {
 					teaching = "Answer in the conversation: " + bound + " mail reply <message_id>"
 				}

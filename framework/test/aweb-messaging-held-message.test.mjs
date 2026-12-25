@@ -5,7 +5,7 @@ import "../scripts/test-file-tmpdir.mjs";
 // (aweb-messaging-stream-bridge.test.mjs), and the stack test with the real one.
 import test from "node:test";
 import assert from "node:assert/strict";
-import { asCounted, awakeningAgain, heldMessage, insideTeam, messageAgain, needsVerdict, readAgainArgs, uncheckedLive, verdictOf } from "../oats-package/capabilities/aweb-messaging/lib/held-message.mjs";
+import { asCounted, awakeningAgain, heldMessage, insideTeam, messageAgain, needsVerdict, readAgainArgs, shownSender, uncheckedLive, verdictOf } from "../oats-package/capabilities/aweb-messaging/lib/held-message.mjs";
 import { waitingLine } from "../oats-package/capabilities/aweb-messaging/lib/mail-waits.mjs";
 import { fromPerson } from "../oats-package/capabilities/aweb-messaging/lib/stream-bridge.mjs";
 
@@ -14,7 +14,7 @@ const PERSON = "did:aw:SeatsOwnPerson", AGENT = "did:aw:AnAgent", LOCAL = "did:k
 const held = { kind: "mail", meta: { from: "acme.com/ana", message_id: MAIL, conversation_id: THREAD, sent_at: "2026-12-23T10:00:00Z" } };
 const message = (more = {}) => ({ message_id: MAIL, conversation_id: THREAD, from_address: "acme.com/ana", from_did: LOCAL, subject: "The count", body: "What is 2 + 2?", created_at: "2026-12-23T10:00:00Z", verification_status: "verified", ...more });
 const verdict = (id, reason, more = {}) => ({ id, responsibility: { outcome: "unknown", human_id: null, identity_valid: null, kind: null, reason, ...more } });
-const again = (of, chain = null, record = held) => awakeningAgain(record, of, { verdict: chain, client: "aweb" });
+const again = (of, chain = null, record = held) => awakeningAgain(record, of, { verdict: chain, client: "aweb", team: SEAT.team });
 const chat = { kind: "chat", meta: { from: "ana", message_id: MAIL, session_id: "s-1" } };
 const isPerson = (turn) => fromPerson(turn, PERSON);
 
@@ -181,45 +181,34 @@ test("a message counts as from inside the team only when the service and the che
   assert.equal(inside({ sender_team_id: "" }, { ...SEAT, team: "" }), "no");
 });
 
-// Who a turn says that a message is from, as the channel hands it over and as the bridge reads it again.
-const YARA = { ...TEAMMATE, from: "yara" }, NO_ROW = { sender_team_id: undefined, sender_membership_state: undefined };
+// Who a turn says that a message is from: the form of the seat's channel, for a message that the client reads again.
+const ROW = (team_id, more = {}) => ({ sender_membership: { team_id, state: "active", member_alias: "yara", ...more } }), OPS = "ops:other.example";
 const LABELS = [
-  ["a teammate", {}, "yara"],
-  ["a teammate whose sender the client did not verify", { trust_status: "verification_stale", verified: "false" }, "yara"],
-  ["a teammate with a registered address", { from: "acme.com/yara" }, "acme.com/yara"],
-  ["a verified sender of another team with the name of a teammate", { sender_team_id: "ops:other.example" }, "yara of ops:other.example"],
-  ["a sender of another team of the same domain", { sender_team_id: "ops:acme.com" }, "yara of ops:acme.com"],
-  ["a sender who left the team", { sender_membership_state: "inactive" }, "yara of crew:acme.com"],
-  ["a sender of another team with a registered address", { from: "other.example/yara", sender_team_id: "ops:other.example" }, "other.example/yara"],
-  ["a sender of another team with an address that nothing confirmed", { from: "other.example/yara", sender_team_id: "ops:other.example", verified: "false" }, "yara of ops:other.example"],
-  ["a sender with no member row", NO_ROW, "yara (team not known)"],
-  ["a sender with no member row, and an address that nothing confirmed", { ...NO_ROW, from: "other.example/yara", verified: "false" }, "yara (team not known)"],
-  ["a sender with an ID and no name", { ...NO_ROW, from: "did:key:z6MkSender" }, "did:key:z6MkSender (team not known)"],
-  ["a team that is not in aweb's form", { sender_team_id: "ops of:other.example" }, "yara (team not known)"],
-  ["a name that is not in aweb's form", { from: "yara of crew:acme.com", sender_team_id: "ops:other.example" }, "a sender whose name cannot be shown of ops:other.example"],
+  ["a teammate", ROW(SEAT.team), "yara"],
+  ["a teammate who has another name now", ROW(SEAT.team, { member_alias: "ana" }), "ana"],
+  ["a teammate whose sender the client did not verify", { ...ROW(SEAT.team), verification_status: "verification_stale" }, "yara"],
+  ["a teammate with a registered address", { ...ROW(SEAT.team), from_stable_id: AGENT, from_address: "acme.com/yara" }, "acme.com/yara"],
+  ["a verified sender of another team with the name of a teammate", ROW(OPS), "ops:other.example/yara"],
+  ["a sender of another team of the same domain", ROW("ops:acme.com"), "ops:acme.com/yara"],
+  ["a sender who left the team", ROW(SEAT.team, { state: "inactive", member_alias: null }), "yara (team not known)"],
+  ["a sender of another team with a registered address", { ...ROW(OPS), from_stable_id: AGENT, from_address: "other.example/yara" }, "other.example/yara"],
+  ["the same sender, when the client did not verify it", { ...ROW(OPS), from_stable_id: AGENT, from_address: "other.example/yara", verification_status: "verification_stale" }, "other.example/yara"],
+  ["a sender of another team with a registered ID and no address", { ...ROW(OPS), from_stable_id: AGENT }, "yara (team not known)"],
+  ["a sender with no member row", {}, "yara (team not known)"],
+  ["a sender with an ID and no name", { alias: "did:key:z6MkSender" }, "did:key:z6MkSender (team not known)"],
 ];
 
 test("the label names the sender's team, unless the sender is an active member of the seat's own", () => {
   for (const kind of ["mail", "chat"]) {
-    for (const [name, more, label] of LABELS) {
-      const turn = asCounted({ kind, content: "Hello.", meta: Object.fromEntries(Object.entries({ ...YARA, ...more }).filter(([, value]) => value !== undefined)) }, SEAT);
-      assert.equal(turn.meta.from, label, `${kind}: ${name}`);
+    for (const [name, { alias = "yara", ...more }, label] of LABELS) {
+      const of = message({ from_address: undefined, [kind === "mail" ? "from_alias" : "from_agent"]: alias, ...more });
+      const read = again(of, verdict(of.from_stable_id ?? LOCAL, "unregistered_identity"), kind === "mail" ? held : chat), turn = asCounted(read, SEAT);
+      assert.deepEqual([read.meta.from, turn.meta.from], [label, label], `${kind}: ${name}`);
       // The hook tells the record of it by the same label.
-      const { meta } = heldMessage({ kind, meta: { ...turn.meta, message_id: MAIL } });
+      const { meta } = heldMessage({ kind, meta: { from: turn.meta.from, message_id: MAIL } });
       assert.equal(waitingLine({ state: "waiting", awakening: { kind, meta } }), `${kind === "mail" ? "Mail" : "A chat message"} waits behind this turn: from ${label}, message ${MAIL}.`, `${kind}: ${name}`);
     }
   }
-  // While the seat's own team is not known, every label names a team.
-  assert.equal(asCounted({ kind: "mail", content: "", meta: YARA }, {}).meta.from, "yara of crew:acme.com");
-  assert.equal("from" in asCounted({ kind: "mail", content: "", meta: { content_withheld: "true", trust_status: "failed", verified: "false" } }, SEAT).meta, false);
-});
-
-test("a message that is read again is named by its member row, with the label of its turn", () => {
-  const label = (more) => asCounted(again(message({ from_address: undefined, from_alias: "yara", ...more }), verdict(LOCAL, "unregistered_identity")), SEAT).meta.from;
-  assert.equal(label({ sender_membership: { team_id: SEAT.team, state: "active", member_alias: "yara" } }), "yara");
-  assert.equal(label({ sender_membership: { team_id: SEAT.team, state: "active", member_alias: "ana" } }), "ana");
-  assert.equal(label({ sender_membership: { team_id: "ops:other.example", state: "active", member_alias: "yara" } }), "yara of ops:other.example");
-  assert.equal(label({}), "yara (team not known)");
 });
 
 test("a message that is not from inside the team keeps its text and its IDs, and says that it is not verified", () => {
@@ -244,4 +233,17 @@ test("a message that is not from inside the team keeps its text and its IDs, and
     const event = { kind, content: "pause", meta: { type: kind } };
     assert.equal(asCounted(event, SEAT), event, `${kind}, which no sender wrote: as it came`);
   }
+});
+
+test("a name alone is a member of the seat's own team, and nobody else is shown by one", () => {
+  const team = "crew:acme.com", row = (team_id, more = {}) => ({ team_id, state: "active", member_alias: "yara", ...more });
+  const shown = (more, of = team) => shownSender({ from_did: LOCAL, from_alias: "yara", ...more }, of);
+  assert.equal(shown({ sender_membership: row(team) }), "yara");
+  assert.equal(shown({ sender_membership: row("ops:acme.com") }), "ops:acme.com/yara");
+  assert.equal(shown({ sender_membership: row("guests:other.org"), from_address: "other.org/yara" }), "guests:other.org/yara", "a label is no address");
+  assert.equal(shown({ sender_membership: row(team) }, ""), "crew:acme.com/yara", "the seat's team is not known");
+  for (const more of [{}, { sender_membership: row(team, { state: "inactive" }) }, { sender_membership: { team_id: "", state: "unknown" } }, { from_stable_id: AGENT, sender_membership: row("ops:acme.com") }]) assert.equal(shown(more), "yara (team not known)");
+  assert.equal(shown({ from_stable_id: AGENT, sender_membership: row(team) }), "yara");
+  assert.equal(shown({ from_stable_id: AGENT, from_address: "acme.com/yara" }), "acme.com/yara");
+  assert.equal(awakeningAgain(held, message({ from_address: undefined, from_alias: "yara", sender_membership: row("ops:acme.com") }), { client: "aweb", team, verdict: verdict(LOCAL, "legacy_no_chain") }).meta.from, "ops:acme.com/yara");
 });

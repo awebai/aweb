@@ -71,43 +71,27 @@ const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 const TIME = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,9})?Z$/;
 // A sender in aweb's address form, as aweb's channel itself shows a sender that it cannot verify
 // (packages/channel-core message_presentation.ts, claimedSenderIdentifier): an alias,
-// `<domain>/<alias>` (`acme.com/reviewer`), or a did:aw or did:key. Never spaces or
+// `<domain>/<alias>` (`acme.com/reviewer`), a member of another team
+// (`ops:other.org/yara`), or a did:aw or did:key. Never spaces or
 // other words of the sender; an alias can still be words with dashes, as in the channel's own tag.
 const ALIAS = /^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/;
 const DOMAIN = /^(?=.{1,253}$)[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+$/;
 const DID = /^(?:did:aw:[1-9A-HJ-NP-Za-km-z]{1,28}|did:key:z[1-9A-HJ-NP-Za-km-z]{1,47})$/;
 
+export const TEAM_NOT_KNOWN = " (team not known)";
+
 /** The sender as the line shows it, or null when `from` is not in aweb's address form. */
 export function senderAddress(from) {
   if (typeof from !== "string") return null;
-  if (ALIAS.test(from) || DID.test(from)) return from;
-  const [domain, alias, extra] = from.split("/");
+  // As channel-core shows a sender with no address: of another team, or of none that is known.
+  const name = from.endsWith(TEAM_NOT_KNOWN) ? from.slice(0, -TEAM_NOT_KNOWN.length) : from;
+  if (ALIAS.test(name) || DID.test(name)) return from;
+  if (name !== from) return null;
+  const team = /^([^:/]+):(?=[^:]+$)/.exec(from);
+  if (team && !ALIAS.test(team[1])) return null;
+  const [domain, alias, extra] = from.slice(team ? team[0].length : 0).split("/");
   return extra === undefined && alias !== undefined && ALIAS.test(alias) && DOMAIN.test(domain) && !isIP(domain) ? from : null;
 }
-
-const TEAM = /^[a-z0-9](?:[a-z0-9-]{0,126}[a-z0-9])?$/;
-const isTeam = (id) => { const [name, domain, extra] = String(id ?? "").split(":"); return extra === undefined && domain !== undefined && TEAM.test(name) && DOMAIN.test(domain); };
-const NAMELESS = "a sender whose name cannot be shown";
-
-/** The label of a message's sender, in its turn and in the hook's line. `meta` is the message's metadata as
- *  the channel gives them, `team` the seat's own team. A sender that the service's member row shows as an
- *  active member of that team stays as the channel names it. Any other one is its registered address, when
- *  the client verified the message, else its name with its team: `<name> of <team>:<domain>`, or
- *  `<name> (team not known)` when nothing names the team. */
-export function senderLabel({ from, verified, sender_team_id: its, sender_membership_state: state }, team) {
-  if (team && its === team && state === "active") return from;
-  const known = senderAddress(from), alias = known?.split("/")[1];
-  if (alias && verified === "true") return known;
-  return `${alias ?? known ?? NAMELESS} ${isTeam(its) ? `of ${its}` : "(team not known)"}`;
-}
-
-/** The sender of a record as the line shows it: a label of senderLabel, or NAMELESS for any other text. */
-function shownLabel(from) {
-  if (senderAddress(from)) return from;
-  const [, name, its] = /^(.+) (?:of (\S+)|\(team not known\))$/.exec(from) ?? [];
-  return (name === NAMELESS || senderAddress(name)) && (its === undefined || isTeam(its)) ? from : NAMELESS;
-}
-
 const KINDS = { mail: "Mail", chat: "A chat message" };
 
 /** The line that tells one waiting record, or null for a record that is not told. */
@@ -118,7 +102,7 @@ export function waitingLine(record) {
   const what = KINDS[awakening?.kind];
   const meta = awakening?.meta;
   if (!what || !meta || typeof meta !== "object") return null;
-  const from = shownLabel(meta.from);
+  const from = senderAddress(meta.from) ?? "a sender whose name cannot be shown";
   const id = typeof meta.message_id === "string" && UUID.test(meta.message_id) ? `, message ${meta.message_id}` : "";
   const sent = [meta.sent_at, record.since].find((at) => typeof at === "string" && TIME.test(at));
   return `${what} waits behind this turn: from ${from}${id}${sent ? `, sent ${sent}` : ""}.`;

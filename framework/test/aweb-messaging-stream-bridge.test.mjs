@@ -298,10 +298,12 @@ if (args[0] === "channel") {
   if (first && args[1] === "show" && !args.includes("--envelope")) { first.now = first.reads > 0; first.reads -= 1; writeFileSync(dir + "/again.json", JSON.stringify(now)); }
   if (first?.now) { change.message = { ...change.message, ...first.message }; change.verdict = { ...change.verdict, ...first.verdict }; }
   const chain = JSON.parse(meta.responsibility || "null");
+  // Only a sender with a permanent ID has an address; every other one has a name and its member row.
   const sender = chain && chain.kind === "human" ? { from_stable_id: chain.human_id } : { from_did: "did:key:z6MkSender" };
+  const name = meta.from.replace(" (team not known)", "").split("/").at(-1);
   if (args.includes("--envelope")) console.log(JSON.stringify({ message_id: id }));
   else if (args[0] === "verify") console.log(JSON.stringify({ id: sender.from_stable_id || sender.from_did, domain: "", ...(chain || { outcome: "unknown", human_id: null, identity_valid: null, kind: null, reason: "legacy_no_chain" }), ...change.verdict }));
-  else console.log(JSON.stringify({ messages: [{ message_id: id, conversation_id: meta.conversation_id, [kind === "mail" ? "from_address" : "from_agent"]: meta.from, subject: meta.subject || "", body: content, priority: "normal", [kind === "mail" ? "created_at" : "timestamp"]: meta.sent_at, verification_status: meta.trust_status, sender_membership: { team_id: meta.sender_team_id, state: meta.sender_membership_state }, ...(meta.encrypted ? { content_mode: "encrypted_v2" } : {}), ...sender, ...change.message, ...(stale ? { verification_status: "verification_stale" } : {}) }] }));
+  else console.log(JSON.stringify({ messages: [{ message_id: id, conversation_id: meta.conversation_id, ...(sender.from_stable_id ? { from_address: meta.from } : {}), [kind === "mail" ? "from_alias" : "from_agent"]: name, subject: meta.subject || "", body: content, priority: "normal", [kind === "mail" ? "created_at" : "timestamp"]: meta.sent_at, verification_status: meta.trust_status, sender_membership: { team_id: meta.sender_team_id, state: meta.sender_membership_state, member_alias: name }, ...(meta.encrypted ? { content_mode: "encrypted_v2" } : {}), ...sender, ...change.message, ...(stale ? { verification_status: "verification_stale" } : {}) }] }));
 } else if (args[0] === "thread") {
   // \`aweb thread card --turn\`: the next answer of cards.json, after its \`wait\`; \`fail\` is a read
   // that failed. With \`until\`, the later mail comes when this read starts, and the read ends when
@@ -1412,7 +1414,7 @@ test("the first task, a chat and a typed line are turns whose text reaches nobod
   const r = await bridge(t, { prompt: "Read TASK.md and start.", awakenings: [chat], typed: "status?\n", turns: [[START, text(0, "Started.")], [START, text(0, "I answer with the client.")], [START, text(0, "Fine.")]] });
   assert.equal(r.given.length, 3, r.shown);
   assert.equal(r.given[0], "Read TASK.md and start.");
-  assert.deepEqual(r.given.slice(1).sort(), [`<channel source="aweb" type="chat" from="joan (team not known)" message_id="${MAIL}" session_id="s-1" sender_waiting="true" trust_status="unverified" verified="false">\nAre you there?\n</channel>`, "status?"].sort());
+  assert.deepEqual(r.given.slice(1).sort(), [`<channel source="aweb" type="chat" from="acme.com/joan" message_id="${MAIL}" session_id="s-1" sender_waiting="true" trust_status="unverified" verified="false">\nAre you there?\n</channel>`, "status?"].sort());
   assert.deepEqual(r.drafts, []);
   assert.deepEqual(r.client.map((c) => c.args), [["chat", "read", "--session-id=s-1", `--message-id=${MAIL}`]]);
   assert.match(r.shown, /Started\./, "the terminal shows what Claude writes");
@@ -1421,13 +1423,13 @@ test("the first task, a chat and a typed line are turns whose text reaches nobod
 const FIRST = "33333333-3333-4333-8333-333333333333";
 const SECOND = "44444444-4444-4444-8444-444444444444";
 
-// Three senders of one name: a teammate, one of another team, and one whose team the service does not name.
+// Three senders of one name, as the channel shows them: a teammate, one of another team, and one whose team the service does not name.
 const LUNAS = [
   ["luna", { ...FROM_AGENT, ...MEMBER }],
-  ["luna of ops:other.example", { ...FROM_AGENT, sender_team_id: "ops:other.example", sender_membership_state: "active" }],
+  ["ops:other.example/luna", { ...FROM_AGENT, sender_team_id: "ops:other.example", sender_membership_state: "active" }],
   ["luna (team not known)", FROM_AGENT],
 ];
-const lunaChats = LUNAS.map(([, meta], n) => ({ kind: "chat", content: `Chat ${n}.`, deliveryIntent: "wake", meta: { ...meta, from: "luna", message_id: `99999999-9999-4999-8999-${String(n).padStart(12, "0")}`, session_id: `s-${n}`, sender_waiting: "true", trust_status: "verified" } }));
+const lunaChats = LUNAS.map(([from, meta], n) => ({ kind: "chat", content: `Chat ${n}.`, deliveryIntent: "wake", meta: { ...meta, from, message_id: `99999999-9999-4999-8999-${String(n).padStart(12, "0")}`, session_id: `s-${n}`, sender_waiting: "true", trust_status: "verified" } }));
 
 test("the label names the sender's team in the turn, the terminal and the waiting record, and the rules say by it how a chat is answered", async (t) => {
   const r = await bridge(t, { awakenings: lunaChats, turns: LUNAS.map(() => [START, text(0, "Seen.")]) });
@@ -1467,8 +1469,8 @@ test("a mail that waits behind a turn outlives a stop: the next bridge in the ho
   assert.equal(again.given[0], "OATS continued this session.", "the start's own prompt comes first");
   // The client read each again and checked its sender again: the turn says what it found.
   const checked = `trust_status="verified" verified="true" sender_id="${AGENT}" responsibility="${said(PERSON, "agent").replaceAll('"', "&quot;")}" ${MEMBER_WORDS}`;
-  assert.equal(again.given[1], `<channel source="aweb" type="mail" from="acme.com/an-agent" message_id="${FIRST}" conversation_id="${THREAD}" ${checked}>\nFirst?\n</channel>`);
-  assert.equal(again.given[2], `<channel source="aweb" type="mail" from="acme.com/an-agent" message_id="${SECOND}" conversation_id="${THREAD}" ${checked}>\nSecond?\n</channel>`);
+  assert.equal(again.given[1], `<channel source="aweb" type="mail" from="an-agent" message_id="${FIRST}" conversation_id="${THREAD}" ${checked}>\nFirst?\n</channel>`);
+  assert.equal(again.given[2], `<channel source="aweb" type="mail" from="an-agent" message_id="${SECOND}" conversation_id="${THREAD}" ${checked}>\nSecond?\n</channel>`);
   assert.deepEqual(acts(again), [`ack ${FIRST}`, `reply ${FIRST}`, `ack ${SECOND}`, `reply ${SECOND}`]);
   assert.deepEqual(again.client.filter((c) => c.args[1] === "reply").map((c) => c.body), ["One.\n", "Two.\n"]);
 
@@ -1543,7 +1545,7 @@ test("a sender that no longer passes the client's check is given as such: with n
     assert.equal(r.given[1].includes(TITLE), shown, name);
     // What only cannot be checked now is tried again first; what the check refused is said at once.
     assert.equal(r.reads.filter((args) => args[1] === "show" && !args.includes("--envelope")).length, shown ? 6 : 1, `${name}: ${r.shown}`);
-    if (!shown) assert.match(r.given[1], new RegExp(`content_withheld="true".*>\\nWithheld mail from claimed sender "acme.com/an-agent": ${status}\\. .*mail show --message-id ${MAIL}`), name);
+    if (!shown) assert.match(r.given[1], new RegExp(`content_withheld="true".*>\\nWithheld mail from claimed sender "an-agent": ${status}\\. .*mail show --message-id ${MAIL}`), name);
     assert.ok(!r.client.some((c) => c.body === `${WORKING_LINE}\n`), `${name}: no thread of the person`);
   }));
 });
@@ -1812,6 +1814,20 @@ test("a live chat message whose sender cannot be checked now is given at once, a
   assert.deepEqual(r.reads, []);
 });
 
+// Only a member of the agent's own team is shown by a name alone: an answer to that name reaches the teammate.
+test("a sender of another team is shown with that team, also when the message waited across a stop", async (t) => {
+  const row = (team_id) => ({ message: { sender_membership: { team_id, state: "active", member_alias: "yara" } } });
+  const chat = { kind: "chat", content: "Chat?", deliveryIntent: "wake", meta: { from: "yara", message_id: FIRST, session_id: "s-1", trust_status: "verified" } };
+  const shown = async (team) => {
+    const busy = await stoppedWith(t, [mail({ ...FROM_AGENT }, "Mail?"), chat]);
+    const r = await bridge(t, { dir: busy.dir, prompt: "Go on.", turns: [RESUMED, [START, text(0, "One.")], [START, text(0, "Two.")]], again: { [MAIL]: row(team), [FIRST]: row(team) }, ackRetryMs: [20] });
+    assert.equal(r.given.length, 3, r.shown);
+    return r.given.slice(1).map((given) => / from="([^"]*)"/.exec(given)[1]);
+  };
+  assert.deepEqual(await shown("ops:acme.com"), ["ops:acme.com/yara", "ops:acme.com/yara"]);
+  assert.deepEqual(await shown("crew:acme.com"), ["yara", "yara"], "a teammate, by the name alone");
+});
+
 test("a file in the waiting records that is not a record is named and left, and a write that did not end is removed", async (t) => {
   const first = await bridge(t, { prompt: "Start.", turns: [[START, text(0, "Started.")]] });
   const records = join(first.home, ".aweb-stream", "waiting");
@@ -1898,7 +1914,7 @@ test("each form of a live mail reaches Claude with its text and is answered, and
 test("the notice of a room's post reaches Claude with its words, and never as verified", async (t) => {
   const room = { kind: "room", content: "New team room post from ana: The count.", deliveryIntent: "wake", meta: { type: "room", message_id: MAIL, room_id: FIRST, team_id: TEAM, from: "ana", trust_status: "verified", verified: "true", responsibility: said(PERSON, "human") } };
   const r = await bridge(t, { awakenings: [room], turns: [[START, text(0, "Seen.")]] });
-  assert.deepEqual(r.given, [`<channel source="aweb" type="room" message_id="${MAIL}" room_id="${FIRST}" team_id="${TEAM}" from="ana (team not known)" trust_status="unverified" verified="false">\n${room.content}\n</channel>`], r.shown);
+  assert.deepEqual(r.given, [`<channel source="aweb" type="room" message_id="${MAIL}" room_id="${FIRST}" team_id="${TEAM}" from="ana" trust_status="unverified" verified="false">\n${room.content}\n</channel>`], r.shown);
 });
 
 test("each form of a mail that waited across a stop, too", async (t) => {
@@ -1990,6 +2006,15 @@ test("a mail that comes before the seat's person is known is in the home from th
   assert.equal(r.given.length, 1, r.shown);
   assert.ok(r.given[0].includes(VERIFIED_PERSON), r.given[0]);
   assert.deepEqual(r.reads, [], "it needs no second read");
+});
+
+test("a message that comes before the seat's team is known has its label in the waiting record from that moment", async (t) => {
+  let first = null;
+  const labels = (dir) => lunaChats.map(({ meta }) => recordOf(dir, meta.message_id)?.awakening.meta.from);
+  const r = await bridge(t, { awakenings: lunaChats, turns: LUNAS.map(() => [START, text(0, "Seen.")]), files: ["slow-who"],
+    during: async ({ dir }) => { await once(() => labels(dir).every(Boolean)); first = labels(dir); writeFileSync(join(dir, "who-now"), ""); } });
+  assert.deepEqual(first, LUNAS.map(([label]) => label), r.shown);
+  assert.deepEqual(r.given.map((given) => / from="([^"]*)"/.exec(given)[1]), first, "its turn has the same label");
 });
 
 // The seat's person's mail goes before the agents' that wait (the expert's word on task-d13-21,

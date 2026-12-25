@@ -842,14 +842,6 @@ export class WaitingStore {
     return record;
   }
 
-  /** The record names the sender as the message's turn does (`from`, senderLabel): the hook tells it so. */
-  names(record, from) {
-    if (record.awakening.meta.from === from) return;
-    const { kind, meta } = record.awakening;
-    record.awakening = heldMessage({ kind, meta: { ...meta, from } });
-    this.#write(record);
-  }
-
   /** The record's message is with Claude now. */
   give(record) { record.state = "given"; this.#write(record); }
 
@@ -1423,7 +1415,6 @@ export function runBridge({ argv, env, cwd, io, spawnChild = spawn, now = Date.n
      *  message's turn is made here, so the bridge and Claude have each message as asCounted says. */
     const turnOf = (message, mark, record, why = "") => {
       const awakening = asCounted(message, { team, humanId });
-      if (record) store.names(record, awakening.meta.from);
       const target = replyTarget(awakening);
       const from = awakening.meta.from ? ` from ${oneLine(awakening.meta.from, 80)}` : "";
       return { label: `${why}${awakening.kind}${from}${awakening.meta.message_id ? ` (${awakening.meta.message_id})` : ""}${target ? "" : ": its text reaches nobody"}`,
@@ -1462,7 +1453,7 @@ export function runBridge({ argv, env, cwd, io, spawnChild = spawn, now = Date.n
         verdict = verdictOf((await ask(["verify", BODY, "--json"], `checking the sender of mail ${id}`, envelope.stdout)).stdout);
         if (!verdict) return null;
       }
-      const again = awakeningAgain(awakening, message, { verdict, client: CLIENT });
+      const again = awakeningAgain(awakening, message, { verdict, client: CLIENT, team });
       return { unchecked: uncheckedLive(again, { team, humanId }), awakening: again };
     };
     const readAgain = async (record, key, attempt = 0) => {
@@ -1508,10 +1499,9 @@ export function runBridge({ argv, env, cwd, io, spawnChild = spawn, now = Date.n
     // The message was read: its turn, with the mark that its reader has while there is one.
     const giveRead = (record, awakening) => {
       const why = record.live ? "it waited for the check of its sender: " : "waited across a stop: ";
-      const turn = turnOf(awakening, markOf(awakening), record, why);
       store.reads(record, 0);
       delete record.live;
-      enqueue(turn);
+      enqueue(turnOf(awakening, markOf(awakening), record, why));
     };
     // The start's answers on the seat's person and team came, or the start stopped waiting for them: who a
     // mail is from is told against them. So the messages of before the stop are read now, and what the channel
@@ -2032,7 +2022,7 @@ export function runBridge({ argv, env, cwd, io, spawnChild = spawn, now = Date.n
         }
         const key = heldKey(awakening), again = Boolean(key) && held.has(key);
         // From now on the message is in the home, also while the start waits for the seat's person and team.
-        const record = key && !again ? store.add(asCounted(awakening, { team, humanId }), now()) : null;
+        const record = key && !again ? store.add(awakening, now()) : null;
         if (record) held.set(key, record);
         whenAsked(() => { if (!ended) (again ? cameAgain : came)(awakening, key, record); });
       });

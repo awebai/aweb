@@ -178,7 +178,7 @@ describe.each(["mail", "chat"] as const)("encrypted %s trust", kind => {
   test("shows a sender whose claimed address nobody confirms by the row's word", async () => {
     const { awakenings } = await dispatch(kind, "row-names-no-address");
     expect(awakenings).toHaveLength(1);
-    expect(awakenings[0].meta).toMatchObject({ trust_status: "verification_stale", from: "alice" });
+    expect(awakenings[0].meta).toMatchObject({ trust_status: "verification_stale", from: "alice (team not known)" });
     expect(JSON.stringify(awakenings[0])).not.toContain(alice.address);
   });
   test("shows a message whose envelope claims the reader's own ID, and does not take it for one of the reader's", async () => {
