@@ -96,5 +96,6 @@ require("node:readline").createInterface({ input: process.stdin }).on("line", (l
   rests(false);
   read.push(line);
   turn(null);
-});
+  // The bridge keeps this stdin open for as long as it runs: with the bridge gone, also this ends.
+}).on("close", () => process.exit(0));
 `;
