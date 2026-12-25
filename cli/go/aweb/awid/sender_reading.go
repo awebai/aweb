@@ -39,6 +39,9 @@ const (
 	// senderFailureTime is how long a command remembers what failed, and in how
 	// long it waits senderReadingTime at most for registries that do not answer.
 	senderFailureTime = 30 * time.Second
+	// quickSenderTime is what a reader that must not stand still gives outside
+	// registries in that time (WithQuickSenders).
+	quickSenderTime = time.Second
 )
 
 // errNotAsked is a question that a reading had no time left for. It says nothing
@@ -92,19 +95,21 @@ type senderFailures struct {
 	left  time.Duration
 	// knownLeft is what is left for the known senders' registries, together.
 	knownLeft time.Duration
+	// quickLeft is what is left for readings that must not stand still.
+	quickLeft time.Duration
 	failed    map[string]error
 }
 
 func newSenderFailures() *senderFailures { return &senderFailures{limit: senderReadingTime} }
 
 // begin gives the time that a reading may take from now, and for known senders.
-func (f *senderFailures) begin(now time.Time) (left, known time.Duration) {
+func (f *senderFailures) begin(now time.Time) (left, known, quick time.Duration) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if f.failed == nil || now.Sub(f.since) > senderFailureTime {
-		f.since, f.left, f.knownLeft, f.failed = now, f.limit, 2*f.limit, map[string]error{}
+		f.since, f.left, f.knownLeft, f.quickLeft, f.failed = now, f.limit, 2*f.limit, min(quickSenderTime, f.limit), map[string]error{}
 	}
-	return f.left, f.knownLeft
+	return f.left, f.knownLeft, f.quickLeft
 }
 
 func (f *senderFailures) of(whom string) error {
@@ -122,6 +127,12 @@ func (f *senderFailures) add(whom string, err error, left, known time.Duration) 
 		f.failed[whom] = err
 	}
 	f.left, f.knownLeft = min(f.left, max(left, 0)), min(f.knownLeft, max(known, 0))
+}
+
+func (f *senderFailures) spendQuick(took time.Duration) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.quickLeft = max(f.quickLeft-took, 0)
 }
 
 // spend takes from the time that is left what a check of a history took.
@@ -158,6 +169,51 @@ type senderReading struct {
 	// How long the checks of histories took.
 	checked, knownChecked, ownChecked atomic.Int64
 	counted                           bool
+	// quick is a reading of a reader that must not stand still.
+	quick atomic.Bool
+	// heads are the histories whose signatures were checked, for the rows that
+	// follow.
+	heads map[string]checkedLog
+}
+
+// checkedLog is what the check of a history's own entries and signatures found.
+type checkedLog struct {
+	head *VerifiedLogHead
+	err  error
+}
+
+// verifyLog is VerifyDidLogEntries, done once for each history of the reading. It
+// says nothing of what this reader knew before, which every judgement compares.
+func (s *senderReading) verifyLog(ctx context.Context, registryURL, stableID string, entries []DidKeyEvidence, now time.Time) (*VerifiedLogHead, error) {
+	if s == nil {
+		return VerifyDidLogEntries(stableID, entries, now)
+	}
+	key := logKey(ctx, registryURL, stableID)
+	s.mu.Lock()
+	checked, done := s.heads[key]
+	s.mu.Unlock()
+	if !done {
+		checked.head, checked.err = VerifyDidLogEntries(stableID, entries, now)
+		s.mu.Lock()
+		s.heads[key] = checked
+		s.mu.Unlock()
+	}
+	return checked.head, checked.err
+}
+
+func (s *senderReading) logChecked(ctx context.Context, registryURL, stableID string) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	_, checked := s.heads[logKey(ctx, registryURL, stableID)]
+	return checked
+}
+
+// asked ends the time of a reading whose questions were asked beforehand: what was
+// not foreseen has the short time.
+func (s *senderReading) asked() {
+	now := time.Now()
+	s.last, s.ends, s.knownEnds = now.Add(quickSenderTime/2), now.Add(quickSenderTime), now.Add(quickSenderTime)
+	s.quick.Store(true)
 }
 
 // judged runs the judgement of one row, of a message of stableID, and says whether
@@ -174,6 +230,11 @@ func (s *senderReading) judged(stableID string, judge func() error) (leftOut boo
 			if strings.Contains(question, about) {
 				s.keptBy(strings.HasPrefix(question, knownFailure)).Add(-int64(len(answer.body)))
 				delete(s.answers, question)
+			}
+		}
+		for key := range s.heads {
+			if strings.HasSuffix(key, " "+stableID) {
+				delete(s.heads, key)
 			}
 		}
 	}
@@ -210,7 +271,8 @@ func (s *senderReading) checkLog(ctx context.Context, registryURL, stableID stri
 	case s.own(registryURL):
 		used, most = &s.ownChecked, APITimeout()
 	}
-	if time.Duration(used.Load()) >= most {
+	late := s.quick.Load() && !s.own(registryURL) && !s.logChecked(ctx, registryURL, stableID) && !time.Now().Before(s.last)
+	if late || time.Duration(used.Load()) >= most {
 		s.leftOut.Store(true)
 		return nil, &StableIdentityVerification{Outcome: StableIdentityDegraded, Error: errNotAsked.Error(), ReadError: errNotAsked}
 	}
@@ -218,6 +280,9 @@ func (s *senderReading) checkLog(ctx context.Context, registryURL, stableID stri
 	entries, result := check()
 	took := time.Since(started)
 	used.Add(int64(took))
+	if s.quick.Load() && !s.own(registryURL) {
+		s.failures.spendQuick(took)
+	}
 	if used != &s.ownChecked {
 		s.failures.spend(took, used == &s.knownChecked)
 	}
@@ -265,7 +330,18 @@ type senderAnswer struct {
 	err     error
 }
 
-type senderReadingKey struct{}
+type (
+	senderReadingKey struct{}
+	quickSendersKey  struct{}
+)
+
+// WithQuickSenders is for a reader that must not stand still, as the loop of
+// `aweb mail sync`: its readings give outside registries quickSenderTime in half a
+// minute, all together. Whoever does not answer in it was not asked: the mail is
+// marked (InboxMessage.LeftOut), and AskSenders asks with the full time.
+func WithQuickSenders(ctx context.Context) context.Context {
+	return context.WithValue(ctx, quickSendersKey{}, true)
+}
 
 func senderReadingOf(ctx context.Context) *senderReading {
 	reading, _ := ctx.Value(senderReadingKey{}).(*senderReading)
@@ -284,14 +360,19 @@ func (c *Client) withSenderReading(ctx context.Context, whole bool) context.Cont
 		failures = newSenderFailures()
 	}
 	now := time.Now()
-	limit, known := failures.begin(now)
+	limit, known, quickTime := failures.begin(now)
+	quick := ctx.Value(quickSendersKey{}) != nil && !whole
 	if whole {
 		limit, known = failures.limit, 2*failures.limit
+	} else if quick {
+		limit, known = min(limit, quickTime), min(known, quickTime)
 	}
-	return context.WithValue(ctx, senderReadingKey{}, &senderReading{
+	reading := &senderReading{
 		failures: failures, own: c.ownOrigin, last: now.Add(limit / 2), ends: now.Add(limit), knownEnds: now.Add(known),
-		slots: make(chan struct{}, senderReadingAsks), knownSlots: make(chan struct{}, senderReadingAsks), answers: map[string]*senderAnswer{}, ownFailed: map[string]error{}, rows: map[string]int{},
-	})
+		slots: make(chan struct{}, senderReadingAsks), knownSlots: make(chan struct{}, senderReadingAsks), answers: map[string]*senderAnswer{}, ownFailed: map[string]error{}, rows: map[string]int{}, heads: map[string]checkedLog{},
+	}
+	reading.quick.Store(quick)
+	return context.WithValue(ctx, senderReadingKey{}, reading)
 }
 
 // ownOrigin says whether origin is this reader's own service or registry.
@@ -499,7 +580,9 @@ func (s *senderReading) once(ctx context.Context, question, whom string, ask fun
 	if known {
 		slots = s.knownSlots
 		answer.err = s.knownSlot(ctx, question, whom)
-		ends = time.Now().Add(s.failures.limit)
+		if ends = time.Now().Add(s.failures.limit); s.quick.Load() && s.knownEnds.Before(ends) {
+			ends = s.knownEnds
+		}
 	} else {
 		answer.err = s.slot(ctx, question, whom)
 	}
@@ -518,6 +601,10 @@ func (s *senderReading) once(ctx context.Context, question, whom string, ask fun
 	case ctx.Err() != nil:
 		answer.err = errors.Join(errNotAsked, answer.err) // The caller's end, not whom's.
 	case listening.heldUp(given):
+		answer.err = errors.Join(errNotAsked, answer.err)
+	case s.quick.Load() && bounded.Err() != nil:
+		// Cut short: it had no full time, and says nothing.
+		s.failures.spendQuick(listening.passed())
 		answer.err = errors.Join(errNotAsked, answer.err)
 	case listening.passed() < given/2:
 		// It cost little time, and may be asked at the next look: a registry or
@@ -545,7 +632,7 @@ func (s *senderReading) knownSlot(ctx context.Context, question, whom string) er
 	switch {
 	case failed != nil:
 		failed = &earlierFailure{failed}
-	case time.Until(s.knownEnds) < s.failures.limit/2:
+	case !s.quick.Load() && time.Until(s.knownEnds) < s.failures.limit/2, s.quick.Load() && !time.Now().Before(s.last):
 		failed = errNotAsked
 	default:
 		return nil
@@ -601,7 +688,8 @@ func MailSender(m InboxMessage) ReceivedSender {
 // what their senders' registries have to be asked is asked now, side by side.
 func (c *Client) AskSenders(ctx context.Context, senders []ReceivedSender) context.Context {
 	ctx = c.withSenderReading(ctx, true)
-	c.askSenders(ctx, senders)
+	c.askSenders(ctx, senders, 1)
+	senderReadingOf(ctx).asked()
 	return ctx
 }
 
@@ -612,13 +700,13 @@ func (c *Client) askMailSenders(ctx context.Context, lists ...[]InboxMessage) {
 			senders = append(senders, MailSender(m))
 		}
 	}
-	c.askSenders(ctx, senders)
+	c.askSenders(ctx, senders, 2)
 }
 
 // askSenders asks at once what the rows are judged by, which is then done one
-// after the other. It decides and saves nothing, and what it does not foresee is
-// asked as a row is judged.
-func (c *Client) askSenders(ctx context.Context, senders []ReceivedSender) {
+// after the other, when there are least senders or more. It decides and saves
+// nothing, and what it does not foresee is asked as a row is judged.
+func (c *Client) askSenders(ctx context.Context, senders []ReceivedSender, least int) {
 	registry := c.addressRegistry()
 	if registry == nil || senderReadingOf(ctx) == nil {
 		return
@@ -637,7 +725,7 @@ func (c *Client) askSenders(ctx context.Context, senders []ReceivedSender) {
 			first[who{sender.Address, sender.StableID, sender.DID}] = sender
 		}
 	}
-	if len(first) < 2 {
+	if len(first) < least {
 		return
 	}
 	var all sync.WaitGroup
@@ -645,6 +733,24 @@ func (c *Client) askSenders(ctx context.Context, senders []ReceivedSender) {
 		all.Go(func() { c.askSender(ctx, registry, sender) })
 	}
 	all.Wait()
+}
+
+// checkBeforehand reads a history and checks its signatures, which takes time.
+// Nothing is kept but that: whether it goes on from what this reader knows is
+// judged with the row, so a fork is found there.
+func (r *RegistryResolver) checkBeforehand(ctx context.Context, registryURL, stableID string) {
+	reading := senderReadingOf(ctx)
+	if reading.badLog(ctx, registryURL, stableID) != nil {
+		return
+	}
+	entries, err := r.fetchDIDLog(ctx, registryURL, stableID)
+	if err != nil || len(entries) == 0 {
+		return
+	}
+	reading.checkLog(ctx, registryURL, stableID, func() ([]DidKeyEvidence, *StableIdentityVerification) {
+		_, _ = reading.verifyLog(ctx, registryURL, stableID, entries, r.now())
+		return nil, &StableIdentityVerification{}
+	})
 }
 
 func (c *Client) askSender(ctx context.Context, registry *RegistryResolver, sender ReceivedSender) {
@@ -669,7 +775,7 @@ func (c *Client) askSender(ctx context.Context, registry *RegistryResolver, send
 			// The first entry of a history proves its key alone.
 			first := key.LogHead != nil && key.LogHead.Seq == 1 && known.state == nil
 			if key.CurrentDIDKey != sender.DID || !first && (known.state == nil || known.state.CurrentDIDKey != key.CurrentDIDKey) {
-				_, _ = registry.fetchDIDLog(ctx, at, sender.StableID)
+				registry.checkBeforehand(ctx, at, sender.StableID)
 			}
 		}
 	}

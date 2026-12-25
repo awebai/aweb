@@ -626,18 +626,18 @@ func (r *RegistryResolver) verifiedDIDLog(ctx context.Context, registryURL, stab
 		return nil, &StableIdentityVerification{Outcome: StableIdentityDegraded, CurrentDIDKey: currentDIDKey, Error: errNamesNobody.Error(), ReadError: errNamesNobody}
 	}
 	return senderReadingOf(ctx).checkLog(ctx, registryURL, stableID, func() ([]DidKeyEvidence, *StableIdentityVerification) {
-		return r.checkDIDLog(registryURL, stableID, currentDIDKey, entries)
+		return r.checkDIDLog(ctx, registryURL, stableID, currentDIDKey, entries)
 	})
 }
 
 // checkDIDLog is verifiedDIDLog for the entries that were read.
-func (r *RegistryResolver) checkDIDLog(registryURL, stableID, currentDIDKey string, entries []DidKeyEvidence) ([]DidKeyEvidence, *StableIdentityVerification) {
+func (r *RegistryResolver) checkDIDLog(ctx context.Context, registryURL, stableID, currentDIDKey string, entries []DidKeyEvidence) ([]DidKeyEvidence, *StableIdentityVerification) {
 	for _, entry := range entries {
 		if datedAhead(entry.Timestamp, r.now()) {
 			return nil, &StableIdentityVerification{Outcome: StableIdentityDegraded, CurrentDIDKey: currentDIDKey, Error: errDatedAhead.Error()}
 		}
 	}
-	head, err := VerifyDidLogEntries(stableID, entries, r.now())
+	head, err := senderReadingOf(ctx).verifyLog(ctx, registryURL, stableID, entries, r.now())
 	if err != nil {
 		return nil, &StableIdentityVerification{
 			Outcome:       StableIdentityHardError,

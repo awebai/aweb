@@ -605,7 +605,10 @@ func (s *mailSync) run(ctx context.Context, in io.Reader, since string, keepaliv
 	}()
 
 	s.beginFirstCatchUp(ctx)
-	first := s.catchUp(ctx, m)
+	// The loop asks outside registries for a moment only. Whose does not answer in
+	// it, their mail is held, and asked about beside the loop (askHeld).
+	quick := awid.WithQuickSenders(ctx)
+	first := s.catchUp(quick, m)
 	m.Close()
 	close(firstDone)
 
@@ -660,7 +663,7 @@ func (s *mailSync) run(ctx context.Context, in io.Reader, since string, keepaliv
 			return
 		}
 		defer m.Close()
-		after(s.catchUp(ctx, m))
+		after(s.catchUp(quick, m))
 		// A held notice that the catch-up printed: its thread's state.
 		s.heldNoticeStates(ctx, personNotices{s})
 	}
@@ -676,14 +679,36 @@ func (s *mailSync) run(ctx context.Context, in io.Reader, since string, keepaliv
 	retryIn := func(wait time.Duration) {
 		heldWait, heldAt, heldDue = wait, time.Now().Add(wait), time.After(wait)
 	}
-	retryHeld := func() {
-		heldDue = nil
-		progress := false
-		m, err := s.open(ctx)
-		if err == nil {
-			progress, err = s.retryHeld(ctx, m)
-			m.Close()
+	// asking has the answers about the senders of the next turn, which are asked
+	// for beside the loop, and nil when nobody is asked.
+	type answers struct {
+		ctx   context.Context
+		m     messaging
+		batch []syncArrival
+	}
+	var asking chan answers
+	defer func() {
+		if asking != nil {
+			s.cancel()
+			(<-asking).m.Close()
 		}
+	}()
+	askHeld := func() {
+		heldDue = nil
+		m, err := s.open(ctx)
+		if err != nil {
+			s.readError(err)
+			retryIn(nextHeldWait(heldWait, false))
+			return
+		}
+		batch, answered := s.nextTurn(), make(chan answers, 1)
+		asking = answered
+		go func() { answered <- answers{s.askHeld(ctx, m, batch), m, batch} }()
+	}
+	retryHeld := func(got answers) {
+		asking = nil
+		progress, err := s.readHeld(got.ctx, got.m, got.batch)
+		got.m.Close()
 		if err != nil {
 			s.readError(err)
 		}
@@ -709,7 +734,7 @@ func (s *mailSync) run(ctx context.Context, in io.Reader, since string, keepaliv
 			}
 			return err
 		case arrival := <-s.arrived:
-			s.fetch(ctx, arrival)
+			s.fetch(quick, arrival)
 		case <-s.asked:
 			if due != nil {
 				continue
@@ -722,11 +747,16 @@ func (s *mailSync) run(ctx context.Context, in io.Reader, since string, keepaliv
 		case <-due:
 			again()
 		case <-s.heldMore:
+			if asking != nil {
+				continue // The next wait begins when these are read.
+			}
 			if heldDue == nil || s.anyLeftOut() && time.Until(heldAt) > mailSyncRetryInitial {
 				retryIn(mailSyncRetryInitial)
 			}
 		case <-heldDue:
-			retryHeld()
+			askHeld()
+		case got := <-asking:
+			retryHeld(got)
 		}
 	}
 }
@@ -1790,20 +1820,36 @@ func (s *mailSync) anyLeftOut() bool {
 // catch-up has run, it prints a synced line whose cursor has moved, but not
 // in a replay, which ends with its own.
 func (s *mailSync) retryHeld(ctx context.Context, r syncReader) (progress bool, err error) {
+	batch := s.nextTurn()
+	return s.readHeld(s.askHeld(ctx, r, batch), r, batch)
+}
+
+// nextTurn is the held mails that the next retry reads.
+func (s *mailSync) nextTurn() []syncArrival {
 	s.mu.Lock()
 	batch := make([]syncArrival, 0, len(s.held))
 	for _, held := range s.held {
 		batch = append(batch, held)
 	}
 	s.mu.Unlock()
-	batch = heldTurn(batch)
+	return heldTurn(batch)
+}
+
+// askHeld asks about the senders of batch, all at once and with the full time. It
+// prints nothing, so it runs beside the loop.
+func (s *mailSync) askHeld(ctx context.Context, r syncReader, batch []syncArrival) context.Context {
 	if asker, ok := r.(senderAsker); ok {
 		senders := make([]awid.ReceivedSender, 0, len(batch))
 		for _, held := range batch {
 			senders = append(senders, held.sender)
 		}
-		ctx = asker.AskSenders(ctx, senders)
+		return asker.AskSenders(ctx, senders)
 	}
+	return ctx
+}
+
+// readHeld is retryHeld when batch's senders were asked about.
+func (s *mailSync) readHeld(ctx context.Context, r syncReader, batch []syncArrival) (progress bool, err error) {
 	for _, held := range batch {
 		if !s.triesHeld(held.messageID) {
 			// Another act printed it meanwhile.

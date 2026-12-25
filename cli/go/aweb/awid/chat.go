@@ -934,7 +934,7 @@ func (c *Client) ChatHistory(ctx context.Context, p ChatHistoryParams) (*ChatHis
 	for _, m := range out.Messages {
 		senders = append(senders, ReceivedSender{Address: m.FromAddress, DID: m.FromDID, StableID: m.FromStableID, IDChain: m.IDChain})
 	}
-	c.askSenders(ctx, senders)
+	c.askSenders(ctx, senders, 2)
 	for i := range out.Messages {
 		m := &out.Messages[i]
 		if _, err := senderReadingOf(ctx).judged(m.FromStableID, func() error { return c.verifyReceivedChatMessage(ctx, m, p.SessionID, p.KeepUndecryptable) }); err != nil {

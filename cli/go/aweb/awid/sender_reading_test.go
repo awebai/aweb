@@ -868,3 +868,75 @@ func TestWhatRefusesAtOnceIsAskedAgain(t *testing.T) {
 		}
 	}
 }
+
+// A reader that must not stand still gives a registry that hangs a moment, once in
+// half a minute. What it left out is asked beforehand with the full time, and then
+// judged without a wait.
+func TestAQuickReaderDoesNotStandStill(t *testing.T) {
+	for _, known := range []bool{false, true} {
+		w := newReadingWorld(t)
+		hangs, good := w.sender("hangs", "silent"), w.sender("good", "")
+		if known {
+			w.know(hangs)
+			w.know(good)
+		}
+		w.mail(hangs)
+		w.mail(good)
+		w.mail(w.sender("own", ""))
+		command := WithQuickSenders(WithSenderRosterRead(t.Context()))
+		for look, most := range []time.Duration{quickSenderTime * 3 / 2, quickSenderTime / 2} {
+			out, started := (*InboxResponse)(nil), time.Now()
+			out, err := w.client.Inbox(command, InboxParams{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if took := time.Since(started); took > most {
+				t.Errorf("known %v, look %d: %s", known, look, took)
+			}
+			for _, m := range out.Messages {
+				if m.FromAlias == "hangs" && !m.LeftOut() || m.FromAlias == "own" && m.VerificationStatus != VerifiedLegacy {
+					t.Errorf("known %v, look %d: %s is %s, left out %v", known, look, m.FromAlias, m.VerificationStatus, m.LeftOut())
+				}
+			}
+		}
+		asked := w.client.AskSenders(WithQuickSenders(shortReading(t.Context())), []ReceivedSender{MailSender(w.messages[0])})
+		w.messages = w.messages[:1]
+		want := VerificationStale
+		if known {
+			want = VerifiedLegacy // It had its full time, and is silent.
+		}
+		started := time.Now()
+		if got, _ := w.read(asked); got["hangs"] != want || time.Since(started) > quickSenderTime/2 {
+			t.Errorf("known %v, asked beforehand: %s, %s", known, got["hangs"], time.Since(started))
+		}
+	}
+}
+
+// Asked beforehand or not, a history that does not go on from the saved state is
+// found when the mail is judged.
+func TestAForkIsFoundWhenItWasAskedAboutBeforehand(t *testing.T) {
+	w := newReadingWorld(t)
+	s := w.sender("alice", "")
+	w.know(s)
+	w.rotate(s)
+	pinFor(w.pins, s.id, s.id.oldDID)
+	saveKnown(t, w.pins, s.id, knownState{"https://" + s.registry, s.log[1], ComputeDIDKey(seededKey(201).Public().(ed25519.PublicKey))})
+	// The registry tells another change of the first key, and one more.
+	fork := func(from *DidKeyEvidence, signer, next ed25519.PrivateKey, seq int) *DidKeyEvidence {
+		did := ComputeDIDKey(next.Public().(ed25519.PublicKey))
+		return signedDidKeyResolution(t, signer, &DidKeyResolution{DIDAW: s.stableID, CurrentDIDKey: did, LogHead: &DidKeyEvidence{Seq: seq, Operation: "rotate_key",
+			PreviousDIDKey: &from.NewDIDKey, NewDIDKey: did, PrevEntryHash: &from.EntryHash, AuthorizedBy: from.NewDIDKey, Timestamp: fmt.Sprintf("2026-11-0%dT00:00:00Z", seq+1)}}).LogHead
+	}
+	second := fork(s.log[0], s.key, seededKey(202), 2)
+	s.log = []*DidKeyEvidence{s.log[0], second, fork(second, seededKey(202), seededKey(203), 3)}
+	w.mailUnder(s, seededKey(203))
+	for _, beforehand := range []bool{false, true} {
+		ctx := shortReading(t.Context())
+		if beforehand {
+			ctx = w.client.AskSenders(ctx, []ReceivedSender{MailSender(w.messages[0])})
+		}
+		if got, _ := w.read(ctx); got["alice"] != IdentityMismatch {
+			t.Errorf("a fork, asked beforehand %v: %s", beforehand, got["alice"])
+		}
+	}
+}
