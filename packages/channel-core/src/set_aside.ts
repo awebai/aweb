@@ -85,6 +85,9 @@ export class SetAside {
   private readonly now: () => number;
   /** Some of what waits has no place here; it is only unread at the service. */
   private beyond = false;
+  /** Changes of the record, and how many of them are on disk. */
+  private changes = 0;
+  private saved = 0;
   private trying: { message: HeldMessage; heldAgain: boolean } | undefined;
 
   constructor(private readonly options: SetAsideOptions) {
@@ -107,7 +110,9 @@ export class SetAside {
     const tried = this.trying?.message;
     if (tried && (messageKey(tried) === messageKey(message)
       || (tried.messageID === "" && tried.kind === message.kind && tried.conversationID === message.conversationID && tried.sender === message.sender))) this.trying!.heldAgain = true;
-    if (this.put(message)) await this.options.record.save();
+    if (this.put(message)) this.changes += 1;
+    // Also for one that is here already: its last save may have failed, or be under way.
+    await this.save();
   }
 
   /** The agent is told, and some of what waits is tried again. */
@@ -157,8 +162,16 @@ export class SetAside {
     } finally {
       this.trying = undefined;
       this.count(); // Nothing left is a new start, also between two lines.
-      if (changed) await this.options.record.save();
+      if (changed) this.changes += 1;
+      await this.save();
     }
+  }
+
+  private async save(): Promise<void> {
+    const { changes } = this;
+    if (this.saved >= changes) return;
+    await this.options.record.save();
+    this.saved = Math.max(this.saved, changes);
   }
 
   /** Rounds, until the signal ends them. */
@@ -256,17 +269,19 @@ export class SetAside {
       for (const message of messages) {
         if (message.sender !== sender.key) continue;
         // The page is read again for what has no place now.
-        if (sender.messages.size >= HELD_OF_ONE_SENDER_MAX) return this.options.record.save();
+        if (sender.messages.size >= HELD_OF_ONE_SENDER_MAX) return this.save();
         sender.messages.set(messageKey(message), message);
         this.options.record.hold(recordKey(message));
+        this.changes += 1;
       }
       sender.cursor = next;
       if (next) continue;
       sender.more = false;
       this.options.record.release(moreKey(sender.key));
+      this.changes += 1;
       break;
     }
-    await this.options.record.save();
+    await this.save();
   }
 
   private count() {

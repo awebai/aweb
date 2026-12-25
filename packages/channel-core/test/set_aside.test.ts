@@ -123,19 +123,21 @@ test("the agent is told once, the two apart, and again only when it starts anew,
 });
 
 /** The loop with a side, at a service that keeps what is unread. */
-async function loop(messages: Array<Record<string, any>>, given: { status: (id: string, tries: number) => string; meanwhile?: (unread: Set<string>) => void; until: (state: { shown: string[]; asked: Map<string, number>; held: number }) => boolean; slowSave?: number; steps?: number; events?: string[]; lines?: string[] }) {
+async function loop(messages: Array<Record<string, any>>, given: { status: (id: string, tries: number) => string; meanwhile?: (unread: Set<string>) => void; until: (state: { shown: string[]; asked: Map<string, number>; held: number }) => boolean; slowSave?: number; steps?: number; failSave?: boolean; failAck?: number; unreadMore?: number; replay?: boolean; events?: string[]; lines?: string[] }) {
   const path = join(await mkdtemp(join(tmpdir(), "set-aside-")), "delivered.json"), store = await DeliveryStore.load(path), save = store.save.bind(store);
   let saves = 0;
-  store.save = async () => { if (saves++ === 0 && given.slowSave) await new Promise((resolve) => setTimeout(resolve, given.slowSave)); await save(); };
+  store.save = async () => { if (saves === 0 && given.failSave) { saves++; throw new Error("disk full"); } if (saves++ === 0 && given.slowSave) await new Promise((resolve) => setTimeout(resolve, given.slowSave)); await save(); };
   const unread = new Set(messages.map(({ message_id }) => message_id as string)), shown: string[] = [], marked: string[] = [], asked = new Map<string, number>();
   const client = {
     get: async (url: string) => {
       const { pathname, searchParams } = new URL(url, "https://aweb.example"), id = searchParams.get("message_id");
       const chat = pathname.startsWith("/v1/chat");
+      // Newer unread messages of others fill the page.
+      if (chat && !id && given.unreadMore && given.unreadMore-- > 0) return { messages: Array.from({ length: Number(searchParams.get("limit")) }, (_, n) => row(`other-${n}`, { session_id: "s1", conversation_id: "s1" })) };
       // By its ID a chat message comes also when it was read.
       return { messages: structuredClone(messages.filter((m) => (m.session_id !== undefined) === chat && (id ? m.message_id === id && (chat || unread.has(id)) : unread.has(m.message_id)))) };
     },
-    post: async (url: string, body?: { message_ids?: string[] }) => { for (const id of body?.message_ids ?? [url.split("/")[3]]) { marked.push(id); unread.delete(id); } return {}; },
+    post: async (url: string, body?: { message_ids?: string[] }) => { if (given.failAck && given.failAck-- > 0) throw new Error("ack failed"); for (const id of body?.message_ids ?? [url.split("/")[3]]) { marked.push(id); unread.delete(id); } return {}; },
   };
   const trust = {
     resolveTrustMetadata: async () => undefined,
@@ -143,6 +145,7 @@ async function loop(messages: Array<Record<string, any>>, given: { status: (id: 
   };
   async function* events(): AsyncGenerator<AgentEvent> {
     for (const { message_id, session_id } of messages) if (given.events?.includes(message_id) ?? true) yield (session_id ? { type: "chat_message", message_id, session_id } : { type: "mail_message", message_id }) as AgentEvent;
+    if (given.replay) yield { type: "mail_message", message_id: messages[0].message_id } as AgentEvent;
     for (let i = 0; i < (given.steps ?? 100); i++) { await new Promise((resolve) => setTimeout(resolve, 5)); if (i === 5) given.meanwhile?.(unread); if (given.until({ shown, asked, held: store.heldKeys().length })) return; }
   }
   const applied: boolean[] = [];
@@ -281,3 +284,39 @@ test("one that turns out to be refused leaves those that wait, is told as such, 
   expect(aside.size).toBe(1);
   expect([...record]).toEqual([JSON.stringify(["mail", "c", "ann-0", "ann", true])]);
 });
+
+test("a message is not held before that is on disk: its event has failed, and the next one of it saves it", async () => {
+  const { applied, record } = await loop([row("m0")], { status: () => "verification_stale", failSave: true, replay: true, until: () => false, steps: 5 });
+  expect(applied).toEqual([false, true]);
+  expect(record).toMatch(/held:\[[^\n]*m0/);
+  // Also when nothing saves it, no later event of it counts.
+  let fail = true;
+  const aside = new SetAside({ record: { heldKeys: () => [], hold: () => {}, release: () => {}, save: async () => { if (fail) throw new Error("disk full"); } },
+    attempt: async () => true, unread: async () => ({ messages: [] }), tell: async () => {}, command: "aweb", log: () => {} });
+  for (let i = 0; i < 2; i++) await expect(aside.add(held("ann", 0))).rejects.toThrow("disk full");
+  fail = false;
+  await aside.add(held("ann", 0));
+});
+
+test.each([["mail", {}], ["chat", { session_id: "s1", conversation_id: "s1" }]] as const)("a %s that came out is marked read until that succeeds, and shown once", async (_, more) => {
+  const { shown, marked, record } = await loop([row("m0", more)], { status: (_id, tries) => (tries < 2 ? "verification_stale" : "verified"), failAck: 2, steps: 3_000, until: ({ shown, held }) => shown.length > 0 && held === 0 });
+  expect(shown).toEqual(["m0"]);
+  expect(marked).toEqual(["m0"]);
+  expect(record).not.toContain("held:");
+});
+
+test("a chat message behind a full page of newer unread ones is not taken for read", async () => {
+  const { shown } = await loop([row("m0", { session_id: "s1", conversation_id: "s1" })], { status: (_id, tries) => (tries < 2 ? "verification_stale" : "verified"), unreadMore: 2, steps: 3_000, until: ({ held }) => held === 0 });
+  expect(shown).toEqual(["m0"]);
+});
+
+test("deliveries do not push out what is held", async () => {
+  const path = join(await mkdtemp(join(tmpdir(), "set-aside-")), "delivered.json"), store = await DeliveryStore.load(path);
+  store.hold("a held one");
+  for (let n = 0; n < 5_001; n++) store.mark(`mail:c:${n}`);
+  await store.save();
+  const again = await DeliveryStore.load(path);
+  expect(again.heldKeys()).toEqual(["a held one"]);
+  expect(again.has("mail:c:0")).toBe(false);
+  expect(again.has("mail:c:5000")).toBe(true);
+}, 60_000);

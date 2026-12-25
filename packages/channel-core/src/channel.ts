@@ -394,9 +394,10 @@ export class DeliveryStore {
     for (const [key, value] of this.entries) {
       if (isExpired(key, value, now)) this.entries.delete(key);
     }
-    if (this.entries.size <= MAX_DELIVERED_IDS) return;
-    const sorted = [...this.entries.entries()].sort((a, b) => a[1] - b[1]);
-    for (const [key] of sorted.slice(0, this.entries.size - MAX_DELIVERED_IDS)) {
+    // What is held has its own bound (set_aside.ts), and no delivery pushes it out.
+    const delivered = [...this.entries].filter(([key]) => !key.startsWith(HELD_PREFIX));
+    if (delivered.length <= MAX_DELIVERED_IDS) return;
+    for (const [key] of delivered.sort((a, b) => a[1] - b[1]).slice(0, delivered.length - MAX_DELIVERED_IDS)) {
       this.entries.delete(key);
     }
   }
@@ -717,8 +718,6 @@ function setMessagesAside(options: Omit<ChannelLoopOptions, "signal" | "log"> & 
     now: options.setAside!.now,
     log,
     async attempt({ kind, conversationID, messageID, sender }) {
-      const key = kind === "room" ? roomKey(options, messageID) : dispatchKey(kind, conversationID, messageID);
-      if (dispatched.has(key) || deliveryStore.has(key)) return true; // It came out by an event of its own.
       const again = { busy: false, sender };
       const event: AgentEvent = kind === "mail"
         ? { type: "mail_message", message_id: messageID, ...(conversationID ? { conversation_id: conversationID } : {}) }
@@ -947,7 +946,7 @@ type DispatchOptions = Omit<ChannelLoopOptions, "signal" | "log"> & {
     hold(message: HeldMessage): Promise<void>;
     /** Messages that are being dealt with, by the queue or beside it. */
     busy: Set<string>;
-    /** This is a message that was set aside: one that was read meanwhile is done, and one that is busy is not. */
+    /** This is a message that was set aside: one that was read meanwhile is done, and one that is busy, or was not found, is not. */
     again?: { busy: boolean; sender: string };
   };
 };
@@ -1297,9 +1296,13 @@ async function dispatchChatEvent(
   const messages = await readAhead(options, turn, async () => {
     emitTrace(options, "exact_fetch_started", event, lane);
     // By its ID a chat message comes also when it was read. With one of a sender come the others of theirs.
-    const messages = await fetchForDelivery(async () => aside?.again
-      ? (await fetchHistory(options.client, sessionID, true, CHAT_FETCH_LIMIT, undefined, options.signal)).filter((msg) => msg.message_id === event.message_id || senderKey(msg) === aside.again!.sender)
-      : fetchHistory(options.client, sessionID, true, CHAT_FETCH_LIMIT, event.message_id, options.signal));
+    const messages = await fetchForDelivery(async () => {
+      if (!aside?.again) return fetchHistory(options.client, sessionID, true, CHAT_FETCH_LIMIT, event.message_id, options.signal);
+      const { again } = aside, unread = await fetchHistory(options.client, sessionID, true, CHAT_FETCH_LIMIT, undefined, options.signal);
+      // Behind a full page there may be more: one that is not in it need not have been read.
+      if (unread.length >= CHAT_FETCH_LIMIT && !unread.some((msg) => msg.message_id === event.message_id)) again.busy = true;
+      return unread.filter((msg) => msg.message_id === event.message_id || senderKey(msg) === again.sender);
+    });
     emitTrace(options, "exact_fetch_completed", event, lane);
     const presentationRoster = options.trust.newPresentationRoster?.();
     const rows = messages.map((msg) => {

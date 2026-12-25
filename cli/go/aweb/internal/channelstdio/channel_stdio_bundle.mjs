@@ -9630,21 +9630,16 @@ var RegistryResolver = class _RegistryResolver {
     }
   }
   /**
-   * Whether stableID is enrolled, by the answer that proved its key did at
-   * registryURL: key and enrollment come from one answer (docs/id-certificates.md),
-   * and no other registry's word counts. An answer older than a minute is asked
-   * for again, there.
+   * Whether stableID is enrolled. Key and enrollment come from one answer
+   * (docs/id-certificates.md), so the one that proved the key did says it, for a
+   * minute; older, or without it, that same registry is asked again. No other
+   * registry's word counts, nor an older one of its own.
    */
-  async enrollmentAt(registryURL, stableID, did) {
-    const key = registryKey(registryURL, stableID);
-    const readers = [this, this.receivedRegistries.get(registryURL)].filter((reader) => reader !== void 0);
-    const answers = readers.flatMap((reader) => reader.keyCache.get(key) ?? []).filter(({ value }) => value.did_aw === stableID && value.current_did_key === did);
-    const fresh = answers.find(({ expiresAt }) => {
-      const age = this.now() - (expiresAt - REGISTRY_KEY_TTL_MS);
-      return age >= 0 && age <= ENROLLMENT_MAX_AGE_MS;
-    });
+  async enrollmentAt(registryURL, stableID, did, proved) {
+    const age = this.now() - (proved?.readAt ?? NaN);
+    if (proved && age >= 0 && age <= ENROLLMENT_MAX_AGE_MS) return { state: proved.state, domain: proved.domain };
     try {
-      const answer = fresh?.value ?? await this.resolveDidKey(registryURL, stableID, true);
+      const answer = await this.resolveDidKey(registryURL, stableID, true);
       if (answer.did_aw === stableID && answer.current_did_key === did) return keyResponseIdTree(answer);
     } catch {
     }
@@ -9685,8 +9680,10 @@ var RegistryResolver = class _RegistryResolver {
     if (resolution.log_head && datedAhead(resolution.log_head, this.now())) {
       return { outcome: "OK_DEGRADED", error: DATED_AHEAD, countsForNone: true };
     }
+    const kept = this.keyCache.get(registryKey(registryURL, stableID));
+    const readAt = kept?.value === resolution ? kept.expiresAt - REGISTRY_KEY_TTL_MS : this.now();
     const verified = await this.verifyCurrentKey(registryURL, stableID, resolution);
-    return verified.outcome === "OK_VERIFIED" && expectedKey && resolution.current_did_key !== expectedKey ? { ...verified, outcome: "HARD_ERROR", error: "registry key does not match the signed current key" } : verified;
+    return verified.outcome === "OK_VERIFIED" && expectedKey && resolution.current_did_key !== expectedKey ? { ...verified, outcome: "HARD_ERROR", error: "registry key does not match the signed current key" } : { ...verified, enrollment: { ...keyResponseIdTree(resolution), readAt } };
   }
   /** The key that a registry gives for stableID, by the head it gives with it or by the whole log. */
   async verifyCurrentKey(registryURL, stableID, resolution) {
@@ -10932,11 +10929,11 @@ var SenderTrustManager = class {
     this.registry.idStatus.refreshIfStale(stableID);
     return this.registry.startReceivedKeyRead(this.teamID, stableID);
   }
-  /** keyFrom is the registry whose answer proved the sender's key (TrustResult): it says whether the ID is enrolled. */
+  /** keyFrom is what proved the sender's key (TrustResult): it says whether the ID is enrolled. */
   verifyResponsibility(message, authenticated, keyFrom) {
     return readReceivedIdChain(message, authenticated, {
       evidence: (chain, subject, domain) => this.registry.idStatus.evidence(chain, subject, domain),
-      enrollmentFor: async (id) => keyFrom ? this.registry.enrollmentAt(keyFrom, id, message.from_did || "") : { state: "unknown", domain: null }
+      enrollmentFor: async (id) => keyFrom ? this.registry.enrollmentAt(keyFrom.registryURL, id, message.from_did || "", keyFrom.enrollment) : { state: "unknown", domain: null }
     });
   }
   async resolveTrustMetadata(verificationStatus, rawAddress, fromStableID, toDID, toStableID, context) {
@@ -11043,8 +11040,8 @@ var SenderTrustManager = class {
       replacementAnnouncement,
       resolved
     ));
-    const keyFrom = (resolved?.receivedSender?.answer ?? resolved?.stableIdentityCheck)?.result.registryURL;
-    return keyFrom && isTrustedVerificationStatus(result.status) ? { ...result, keyFrom } : result;
+    const { registryURL, enrollment } = (resolved?.receivedSender?.answer ?? resolved?.stableIdentityCheck)?.result ?? {};
+    return registryURL && isTrustedVerificationStatus(result.status) ? { ...result, keyFrom: { registryURL, ...enrollment ? { enrollment } : {} } } : result;
   }
   consumeResolvedMetadata(rawAddress, resolvedMetadata) {
     if (!resolvedMetadata || !this.preparedMetadata.delete(resolvedMetadata)) return void 0;
@@ -11744,6 +11741,9 @@ var SetAside = class {
   now;
   /** Some of what waits has no place here; it is only unread at the service. */
   beyond = false;
+  /** Changes of the record, and how many of them are on disk. */
+  changes = 0;
+  saved = 0;
   trying;
   /** Whether anything waits. */
   get size() {
@@ -11753,7 +11753,8 @@ var SetAside = class {
   async add(message) {
     const tried = this.trying?.message;
     if (tried && (messageKey(tried) === messageKey(message) || tried.messageID === "" && tried.kind === message.kind && tried.conversationID === message.conversationID && tried.sender === message.sender)) this.trying.heldAgain = true;
-    if (this.put(message)) await this.options.record.save();
+    if (this.put(message)) this.changes += 1;
+    await this.save();
   }
   /** The agent is told, and some of what waits is tried again. */
   async round() {
@@ -11798,8 +11799,15 @@ var SetAside = class {
     } finally {
       this.trying = void 0;
       this.count();
-      if (changed) await this.options.record.save();
+      if (changed) this.changes += 1;
+      await this.save();
     }
+  }
+  async save() {
+    const { changes } = this;
+    if (this.saved >= changes) return;
+    await this.options.record.save();
+    this.saved = Math.max(this.saved, changes);
   }
   /** Rounds, until the signal ends them. */
   async run(signal, everyMs = ROUND_MS) {
@@ -11893,17 +11901,19 @@ var SetAside = class {
       const { messages, next } = await this.options.unread(sender.cursor);
       for (const message of messages) {
         if (message.sender !== sender.key) continue;
-        if (sender.messages.size >= HELD_OF_ONE_SENDER_MAX) return this.options.record.save();
+        if (sender.messages.size >= HELD_OF_ONE_SENDER_MAX) return this.save();
         sender.messages.set(messageKey(message), message);
         this.options.record.hold(recordKey(message));
+        this.changes += 1;
       }
       sender.cursor = next;
       if (next) continue;
       sender.more = false;
       this.options.record.release(moreKey(sender.key));
+      this.changes += 1;
       break;
     }
-    await this.options.record.save();
+    await this.save();
   }
   count() {
     const count = { waiting: 0, refused: 0 }, kinds = /* @__PURE__ */ new Map();
@@ -12399,9 +12409,9 @@ var DeliveryStore = class _DeliveryStore {
     for (const [key, value] of this.entries) {
       if (isExpired(key, value, now)) this.entries.delete(key);
     }
-    if (this.entries.size <= MAX_DELIVERED_IDS) return;
-    const sorted = [...this.entries.entries()].sort((a, b) => a[1] - b[1]);
-    for (const [key] of sorted.slice(0, this.entries.size - MAX_DELIVERED_IDS)) {
+    const delivered = [...this.entries].filter(([key]) => !key.startsWith(HELD_PREFIX));
+    if (delivered.length <= MAX_DELIVERED_IDS) return;
+    for (const [key] of delivered.sort((a, b) => a[1] - b[1]).slice(0, delivered.length - MAX_DELIVERED_IDS)) {
       this.entries.delete(key);
     }
   }
@@ -12609,8 +12619,6 @@ function setMessagesAside(options, dispatched, log) {
     now: options.setAside.now,
     log,
     async attempt({ kind, conversationID, messageID, sender }) {
-      const key = kind === "room" ? roomKey(options, messageID) : dispatchKey(kind, conversationID, messageID);
-      if (dispatched.has(key) || deliveryStore.has(key)) return true;
       const again = { busy: false, sender };
       const event = kind === "mail" ? { type: "mail_message", message_id: messageID, ...conversationID ? { conversation_id: conversationID } : {} } : kind === "room" ? { type: "room_post", message_id: messageID, room_id: conversationID, team_id: options.teamID } : { type: "chat_message", ...messageID ? { message_id: messageID } : {}, session_id: conversationID, conversation_id: conversationID };
       await applyAgentEvent({ ...options, aside: { hold: (message) => aside.add(message), busy, again } }, dispatched, event, log, Promise.resolve(), false);
@@ -13056,7 +13064,12 @@ async function dispatchChatEvent(options, dispatched, event, turn, claimed) {
   const { aside } = options, senders = /* @__PURE__ */ new Map();
   const messages = await readAhead(options, turn, async () => {
     emitTrace(options, "exact_fetch_started", event, lane);
-    const messages2 = await fetchForDelivery(async () => aside?.again ? (await fetchHistory(options.client, sessionID, true, CHAT_FETCH_LIMIT, void 0, options.signal)).filter((msg) => msg.message_id === event.message_id || senderKey(msg) === aside.again.sender) : fetchHistory(options.client, sessionID, true, CHAT_FETCH_LIMIT, event.message_id, options.signal));
+    const messages2 = await fetchForDelivery(async () => {
+      if (!aside?.again) return fetchHistory(options.client, sessionID, true, CHAT_FETCH_LIMIT, event.message_id, options.signal);
+      const { again } = aside, unread = await fetchHistory(options.client, sessionID, true, CHAT_FETCH_LIMIT, void 0, options.signal);
+      if (unread.length >= CHAT_FETCH_LIMIT && !unread.some((msg) => msg.message_id === event.message_id)) again.busy = true;
+      return unread.filter((msg) => msg.message_id === event.message_id || senderKey(msg) === again.sender);
+    });
     emitTrace(options, "exact_fetch_completed", event, lane);
     const presentationRoster = options.trust.newPresentationRoster?.();
     const rows = messages2.map((msg) => {
