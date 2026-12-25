@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -59,9 +60,15 @@ func TestAChatIsContinuedForAnIdentityOfAnotherRegistry(t *testing.T) {
 		}
 		homes[name] = home
 	}
-	run := func(name string, args ...string) commandRun {
+	bin, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	// As a process of its own, which finds the registries' hosts in the zone.
+	run := func(name string, args ...string) awebRun {
 		t.Helper()
-		r := runCommandLine(t, resolver, homes[name].Root, append([]string{"--team", teamID}, args...)...)
+		r := runAweb(t, ctx, bin, canonicalDir(t), "http://127.0.0.1:1", []string{clientZoneEnv + "=" + world.stack.zoneAddress()},
+			append([]string{"--identity-home", homes[name].Root, "--team", teamID, "--json"}, args...)...)
 		if r.exit != 0 {
 			t.Fatalf("%s %q: exit %d %s%s", name, args, r.exit, r.stdout, r.stderr)
 		}
@@ -98,9 +105,10 @@ func TestAChatIsContinuedForAnIdentityOfAnotherRegistry(t *testing.T) {
 					continued = &history.Messages[i]
 				}
 			}
-			// Failed and IdentityMismatch are what a message for somebody else reads as.
-			if continued == nil || continued.VerificationStatus == awid.Failed || continued.VerificationStatus == awid.IdentityMismatch {
-				t.Fatalf("rae does not read the message as theirs: %+v", history.Messages)
+			// Bob is of rae's team, with a permanent ID at rae's registry and
+			// no address.
+			if continued == nil || continued.VerificationStatus != awid.Verified {
+				t.Fatalf("rae does not read bob's message as verified: %+v", history.Messages)
 			}
 			if mode == "--plaintext" {
 				var signed awid.MessageEnvelope
