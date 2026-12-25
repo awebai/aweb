@@ -72,30 +72,47 @@ The first that applies:
 
 ## What the service takes
 
-1. The signature verifies under `machine.did_key`, and `service_url` is the
-   service's own.
-2. `made_at` is within 30 seconds of the service's time and later than that of
-   the last report taken from this computer. So no report counts twice, and no
+In this order, so that a report costs nothing before it has earned it:
+
+1. The body is within its bounds, the signature verifies under
+   `machine.did_key`, and `service_url` is the service's own. Nothing is read
+   or asked before that.
+2. `made_at` is within 30 seconds of the service's time; else 422
+   `clock_wrong` with `service_time`, and `aweb status` on that computer says
+   that its clock is wrong. It is later than that of the last report taken from
+   this computer, else 409 `report_not_newer`: no report counts twice, and no
    older one after a newer.
-3. The computer's ID is valid at its registry, with this key, and answers to a
+3. At least 5 seconds have passed since the last report taken from this
+   computer; else 429.
+4. The service knows this computer: it keeps a row of it, or at least one agent
+   of the report is this computer's, by 6. Else 404 `machine_unknown`; no
+   registry is asked and nothing is kept. A computer whose agents have not
+   connected yet sends again.
+5. The computer's ID is valid at its registry, with this key, and answers to a
    person. The service asks the registry when its last answer for this computer
    is more than an hour old, or names another key.
-4. For each `agent`: a current member whose verified ID chain, which the
+6. For each `agent`: a current member whose verified ID chain, which the
    service keeps since the agent connected, names this computer as its parent.
    Else `agent_not_found` or `not_this_computers`.
 
 The service keeps one row for each computer and one for each agent's state.
 `state_at` is the service's time when it took a state that differs from the
-one it kept; a sign of life or the same state again does not move it.
+one it kept; a sign of life or the same state again does not move it, and
+writes nothing for the agent.
 
 ### A permanent agent
 
 It answers to a person and not to a computer, so two have to agree. Its run
 says once, under its own grant, `PUT /v1/agents/me/machine` with
 `{"machine": "did:aw:…"}`; that computer then reports with `grant`. The
-computer's person is an active member of the agent's team. A second computer
-under the same grant is refused with 409 `machine_already_named`. For 15
-minutes after the grant's end the computer may still say how the run ended.
+computer's person is an active member of the agent's team. For 15 minutes
+after the grant's end the computer may still say how the run ended.
+
+The run's word needs a live grant, of any scope; the agent's root key without
+a grant is refused. The same computer said again is taken; a second one under
+the same grant is refused with 409 `machine_already_named`. A renewed grant
+says it anew. Of two runs at once, `live` shows the one whose grant was issued
+last among those that live; if none lives, the one that ended last.
 
 ## A computer that is gone
 
@@ -125,6 +142,10 @@ Each agent in `GET /v1/agents`, `/v1/agents/by-alias/{alias}` and
 | nothing can tell (`null` reported) | `unknown` | `false` | its time | `offline_since: null` |
 | the computer is silent | `unknown` | `true` | `null` | `offline_since`: its last word |
 | no computer ever reported it | `unknown` | `false` | `null` | `null` |
+
+`state_read: false` means that nobody can read the state, and a page shows
+none. `unknown` with `state_read: true` means that the computer has not been
+heard from, and a page may say so.
 
 For a silent computer `last_known` is `{"state": "working", "state_at": "…"}`,
 what it said last, so that a page can say "working until 10:02, silent since
