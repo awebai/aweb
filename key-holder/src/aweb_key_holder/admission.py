@@ -85,6 +85,11 @@ class Admission:
             check_deadline=check_deadline,
         )
 
+    def signer(self, context, *, check_deadline=None):
+        return self.store.sign_controller(
+            context, actor="admission-worker", before_sign=check_deadline
+        )
+
     def _queue_signature(self, kind, text, *, actor, check_deadline):
         with self.store._connection() as db, db:
             db.execute("BEGIN IMMEDIATE")
@@ -162,11 +167,7 @@ class Admission:
             return await sign_controller_object(
                 request,
                 controller=self.controller,
-                signer=partial(
-                    self.store.sign_controller,
-                    actor="admission-worker",
-                    before_sign=check_deadline,
-                ),
+                signer=partial(self.signer, check_deadline=check_deadline),
             )
         if operation == "certificate_register" and set(params) == {
             "encoded_certificate"
