@@ -527,7 +527,8 @@ export class SenderTrustManager {
       && !this.verifyReplacementAnnouncement(trustAddress, replacementAnnouncement, fromDID, holder, meta);
     const verdict = another ? "identity_mismatch"
       // The address is another's, though its ID's key could not be read.
-      : judged.status === "verification_stale" && meta.resolved && meta.stableID !== fromStableID ? "identity_mismatch"
+      : judged.status === "verification_stale" && meta.resolved && meta.stableID !== fromStableID
+        && !resolved.stableIdentityCheck.result.claimedAddress ? "identity_mismatch"
       : judged.status;
     // The state first: where it cannot be recorded, no pin is written either.
     // What the home answers is recorded whatever becomes of the message; only
@@ -772,10 +773,11 @@ export class SenderTrustManager {
       const record = current && head ? { registryURL, head } : undefined;
       if (home) {
         // The right key does not make an address the ID's while nobody can say whose it is.
-        const claimed = !result.addressUnread || ("address" in way && this.entryHolds(store, way.address, stableID));
+        const claimed = !result.claimedAddress
+          || (result.claimedAddress === "unread" && "address" in way && this.entryHolds(store, way.address, stableID));
         if (record) return { status: current !== fromDID ? "identity_mismatch" : claimed ? "verified" : "verification_stale", record };
         if (result.outcome === "HARD_ERROR") return mismatch;
-        return !result.countsForNone && this.silentHomeVouches(store, stableID, fromDID, way) ? { status: "verified" } : stale;
+        return !result.countsForNone && result.claimedAddress !== "anothers" && this.silentHomeVouches(store, stableID, fromDID, way) ? { status: "verified" } : stale;
       }
       const verified = record && current === fromDID;
       const entryKey = this.confirmedEntryKey(store, stableID);
@@ -807,7 +809,7 @@ export class SenderTrustManager {
   ): Promise<IdentityAnswer | undefined> {
     if (!this.requiresStableIdentityCheck(status, fromDID, fromStableID)) return undefined;
     return this.askIdentity(store, fromStableID!, fromDID!, async (home) =>
-      addressUnread ? home ? this.registry.verifyAtHome(fromStableID!, fromDID!, home) : { outcome: "OK_DEGRADED" }
+      addressUnread ? home ? this.registry.verifyAtHome(fromStableID!, fromDID!, home, "unread") : { outcome: "OK_DEGRADED" }
       : this.registry.verifyStableIdentity(trustAddress, fromStableID!, fromDID, home, () => this.pinAnchorHead(store, fromStableID!)));
   }
 

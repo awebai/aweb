@@ -41,7 +41,7 @@ const rotation = (from: string, to: string): RotationAnnouncement => {
     Buffer.from(canonicalRotationJSON(keys[from], keys[to], timestamp)), Buffer.from(vectors.key_seeds[from], "hex"))).toString("base64").replace(/=+$/, "") };
 };
 
-type World = Pick<Row, "leads_to" | "serves"> & Partial<Pick<Row, "saved" | "unread_history" | "key_without_log" | "row_key" | "for_another" | "forked_at" | "announced_by">> & { onKey?: (store: PinStore) => void };
+type World = Pick<Row, "leads_to" | "serves"> & Partial<Pick<Row, "saved" | "unread_history" | "key_without_log" | "row_key" | "for_another" | "forked_at" | "announced_by">> & { onKey?: (store: PinStore) => void; address?: () => Response };
 
 /** A reader's store, and registries that serve the logs of the table. */
 function reader(world: World) {
@@ -67,6 +67,7 @@ function reader(world: World) {
       if (served === undefined) throw new Error(`${origin} must not be asked`);
       if (served === null) return new Response("unavailable", { status: 503 });
       if (what === "status") return Response.json(ids.status_fixtures[leaf.status]);
+      if (pathname.includes("/addresses/") && world.address) return world.address();
       if (pathname.includes("/addresses/")) return Response.json({ did_aw: stableID, current_did_key: keys.K1 });
       if (served === "no such ID") return missing();
       const bare = world.key_without_log?.[origin];
@@ -181,6 +182,21 @@ test("a history that does not verify gives an entry without a state no home", as
   expect(await r.receive("known address", "K5")).toBe("verification_stale");
   expect([r.saved(), r.entry()]).toEqual([{}, "K2"]);
 });
+
+test.each([["K1", "identity_mismatch"], ["K3", "identity_mismatch"], ["K2", "verification_stale"]] as const)(
+  "the address was last said to be another ID's and cannot be read again: the home is asked all the same (%s)", async (key, status) => {
+    let asked = 0;
+    const address = () => (asked++ === 0 ? Response.json({ did_aw: "did:aw:another", current_did_key: keys.K9 }) : new Response("unavailable", { status: 503 }));
+    const r = reader({ saved: { [A]: "K1" }, leads_to: B, serves: { [A]: "K1,K2", [B]: "K1" }, address });
+    r.enter("K1");
+    expect(await r.receive("known address", key)).toBe(status);
+    expect([r.saved(), r.entry()]).toEqual([{ [A]: "K1,K2" }, "K1"]);
+    // Also with no home, a failed read is no mismatch.
+    asked = 0;
+    const first = reader({ leads_to: B, serves: { [B]: "K1" }, address });
+    expect(await first.receive("new address", "K1")).toBe("verification_stale");
+    expect(first.saved()).toEqual({});
+  });
 
 test("a home that says later is silent, and one that refuses the question is not", async () => {
   for (const [code, status] of [[429, "verified"], [502, "verified"], [403, "verification_stale"], [404, "verification_stale"]] as const) {

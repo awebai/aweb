@@ -118,8 +118,11 @@ export interface StableIdentityVerification {
    * it, an outcome that is not verified means that it could not be read.
    */
   countsForNone?: boolean;
-  /** The registry of the claimed address could not say whose it is; the ID's home was asked for the key all the same. */
-  addressUnread?: boolean;
+  /**
+   * The registry of the claimed address could not say whose it is now ("unread"),
+   * or said another's before ("anothers"); the ID's home was asked all the same.
+   */
+  claimedAddress?: "unread" | "anothers";
 }
 
 /** The one registry that a reader takes an ID's key from, and the state it accepted there (docs/trust-model.md). */
@@ -279,23 +282,23 @@ export class RegistryResolver {
     try {
       resolvedAddress = await this.resolveAddress(split.domain, split.name);
     } catch (error) {
-      if (home && !answered(error)) return this.verifyAtHome(stableID, expectedCurrentDidKey, home);
+      if (home && !answered(error)) return this.verifyAtHome(stableID, expectedCurrentDidKey, home, "unread");
       return { outcome: "OK_DEGRADED", error: String(error), countsForNone: answered(error) };
     }
 
     if (resolvedAddress.response.did_aw !== stableID) {
       const readKey = `address:${split.domain}/${split.name}`;
       const claim = this.claimForcedRead(readKey);
-      if (!claim.allowed && claim.lastFailed) {
-        return { outcome: "STALE_CACHE", error: "registry address could not be read again in this interval", countsForNone: true };
-      }
+      const notReadAgain = (error: string) => (home ? this.verifyAtHome(stableID, expectedCurrentDidKey, home, "anothers")
+        : { outcome: "STALE_CACHE", error, countsForNone: true, claimedAddress: "anothers" } as const);
+      if (!claim.allowed && claim.lastFailed) return notReadAgain("registry address could not be read again in this interval");
       if (claim.allowed) {
         try {
           resolvedAddress = await this.resolveAddress(split.domain, split.name, true);
           this.recordForcedRead(readKey, false);
         } catch (error) {
           this.recordForcedRead(readKey, true);
-          return { outcome: "STALE_CACHE", error: String(error), countsForNone: true };
+          return notReadAgain(String(error));
         }
       }
       if (resolvedAddress.response.did_aw !== stableID) {
@@ -313,9 +316,11 @@ export class RegistryResolver {
   }
 
   /** The key of stableID at its home, while the registry of the claimed address cannot say whose that is. */
-  async verifyAtHome(stableID: string, expectedCurrentDidKey: string, { registryURL, head }: IdentityHome): Promise<StableIdentityVerification> {
+  async verifyAtHome(
+    stableID: string, expectedCurrentDidKey: string, { registryURL, head }: IdentityHome, claimedAddress: "unread" | "anothers",
+  ): Promise<StableIdentityVerification> {
     this.seedVerifiedHead(registryURL, stableID, head);
-    return { ...await this.verifyStableIdentityAtRegistry(registryURL, stableID, expectedCurrentDidKey), registryURL, addressUnread: true };
+    return { ...await this.verifyStableIdentityAtRegistry(registryURL, stableID, expectedCurrentDidKey), registryURL, claimedAddress };
   }
 
   /**

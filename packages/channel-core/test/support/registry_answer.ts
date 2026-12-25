@@ -18,4 +18,4 @@ export function registryOf(keys: Record<string, string>, registryURL = answering
 }
 
 /** verifyAtHome of a home that cannot be read. */
-export const silentHome = async (): Promise<StableIdentityVerification> => ({ outcome: "OK_DEGRADED", registryURL: answeringRegistry, addressUnread: true });
+export const silentHome = async (): Promise<StableIdentityVerification> => ({ outcome: "OK_DEGRADED", registryURL: answeringRegistry, claimedAddress: "unread" });
