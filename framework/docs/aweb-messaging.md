@@ -681,6 +681,20 @@ Its limits:
   so after a stop, the next start tells the agent. The text goes when the agent
   sends the reply by command in the notice's turn. Else it stays for the
   agent, and a start removes it when it is 30 days old and no record names it.
+- **The texts that the bridge hands to the client** (a reply, a thinking line, a
+  `state:` line) are each a file in the home, `.aweb-stream/bodies/<process
+  ID>/` (folders 0700, files 0600), only while the client reads it. The folder
+  is made when a text needs it, so it does not matter how long the bridge was
+  idle, or that somebody removed it. It goes when the bridge ends; what a
+  killed bridge left goes at the next start. Where the home takes no file, the
+  bridge uses a folder of its own in the temporary directory
+  (`$TMPDIR/aweb-stream-…`).
+- **A text that cannot be written anywhere does not end the bridge.** Nothing is
+  sent, and the terminal says so. The agent is told of a reply, and sends it
+  itself (`reply_not_sent`); where the home could not keep its text either,
+  the agent is asked to answer the mail again (`reply_cut`). A read line and
+  the check of a message that waited are tried again. A thinking line and a
+  `state:` line are not.
 - Only the reply and the read line go under a chosen ID. A thinking line and
   the bridge's other `state:` lines are tried once, so the bridge never sends
   them twice.

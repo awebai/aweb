@@ -1690,15 +1690,14 @@ test("a mail that waited across a stop keeps its place before a later one of its
   assert.equal(readdirSync(waitingDir(unread)).length, 1, "it waits on");
 });
 
-test("a held mail whose read meets an error of the bridge's own is read again", async (t) => {
-  const r = await bridge(t, { awakenings: [mail({ ...FROM_PERSON, ...STALE }, SECRET)], turns: [[START, text(0, "Noted.")]], again: { [MAIL]: { ...CHECKED, held: true } }, ackRetryMs: [200],
+test("a held mail is read again when a file for its check could not be written", async (t) => {
+  const r = await bridge(t, { env: { TMPDIR: ownTmp(t, true) }, awakenings: [mail({ ...FROM_PERSON, ...STALE }, SECRET)], turns: [[START, text(0, "Noted.")]], again: { [MAIL]: { ...CHECKED, held: true } }, ackRetryMs: [200],
     during: async ({ dir, shown }) => {
       await once(() => existsSync(join(dir, "held-read")));
-      const temporary = readdirSync(tmpdir()).filter((name) => name.startsWith("aweb-stream-")).map((name) => join(tmpdir(), name));
-      for (const folder of temporary) rmSync(folder, { recursive: true });
+      closedHome(t, { dir, folders: ["cut", "unsent"] });
       writeFileSync(join(dir, "read-ends"), "");
-      await once(() => /reading mail [^ ]* again failed: ENOENT/.test(shown()));
-      for (const folder of temporary) mkdirSync(folder, { mode: 0o700 });
+      await once(() => /checking the sender of mail [^ ]* failed: its text could not be written: E/.test(shown()));
+      openHome(dir);
     } });
   assert.equal(r.given.length, 1, r.shown);
   assert.ok(r.given[0].includes(VERIFIED_PERSON), r.given[0]);
@@ -3364,4 +3363,106 @@ test("a bridge that stops while the card is read keeps the mail for its next sta
   assert.deepEqual(r.given, [], r.shown);
   const again = await bridge(t, { dir: r.dir, turns: [[START, text(0, "Fixed.")]], cards: [{ card: startCard() }, { card: cardAnswer(true) }] });
   assert.deepEqual(replies(again), [[MAIL, "Fixed.\n"]], again.shown);
+});
+
+// A machine's cleaner takes a folder in the temporary directory when nothing was written there for a day.
+// The bridge is idle all that time, so the next mail is the first to need one.
+for (const [who, from, answer, expected] of [
+  ["the person's mail", FROM_PERSON, "Yes, here.", [[MAIL, "Yes, here.\n"]]],
+  ["an agent's mail", FROM_AGENT, "Yes, here.", [[MAIL, "Yes, here.\n"]]],
+  ["an agent's mail that needs no reply", FROM_AGENT, "[no reply]", []],
+]) test(`a bridge whose temporary folder was cleaned away still answers ${who}`, async (t) => {
+  const before = new Set(readdirSync(tmpdir()));
+  const r = await bridge(t, {
+    later: [mail(from, "Are you there?")], turns: [[START, text(0, answer)]], shows: [RESOLVED],
+    during: async ({ dir, shown }) => {
+      await once(() => shown().includes("Claude is "));
+      for (const name of readdirSync(tmpdir())) if (name.startsWith("aweb-stream-") && !before.has(name)) rmSync(join(tmpdir(), name), { recursive: true });
+      writeFileSync(join(dir, "later-now"), "");
+    },
+  });
+  assert.equal(r.status, 0, r.shown);
+  assert.deepEqual(replies(r), expected, r.shown);
+});
+
+const streamDir = (dir) => join(dir, "home", ".aweb-stream");
+const leftIn = (tmp) => readdirSync(tmp).filter((name) => name.startsWith("aweb-stream-"));
+/** A temporary directory of the bridge's own; with `gone`, a path that is not there, so that it takes no file. */
+const ownTmp = (t, gone = false) => {
+  const tmp = realpathSync(mkdtempSync(join(tmpdir(), "stream-bridge-tmp-")));
+  t.after(() => rmSync(tmp, { recursive: true, force: true }));
+  return gone ? join(tmp, "gone") : tmp;
+};
+/** A home where the bridge can make nothing new in `.aweb-stream`, until openHome(): it has the `folders`, and a
+ *  file where the bridge wants a folder of the names in `files`. */
+const closedHome = (t, { dir = realpathSync(mkdtempSync(join(tmpdir(), "stream-bridge-"))), folders = [], files = [] } = {}) => {
+  t.after(() => { if (existsSync(dir)) openHome(dir); rmSync(dir, { recursive: true, force: true }); });
+  for (const name of folders) mkdirSync(join(streamDir(dir), name), { recursive: true, mode: 0o700 });
+  mkdirSync(streamDir(dir), { recursive: true });
+  for (const name of files) writeFileSync(join(streamDir(dir), name), "a file where the bridge wants a folder");
+  chmodSync(streamDir(dir), 0o500);
+  return dir;
+};
+const openHome = (dir) => chmodSync(streamDir(dir), 0o700);
+
+test("the texts that the bridge hands to the client are in the home, only while the bridge runs; the folder is made again when it is gone", async (t) => {
+  const tmp = ownTmp(t), bodies = [];
+  const r = await bridge(t, { env: { TMPDIR: tmp }, awakenings: [mail(FROM_PERSON)], later: [mail({ ...FROM_PERSON, message_id: SECOND }, "And now?")], turns: [[START, text(0, "One.")], [START, text(0, "Two.")]], shows: [RESOLVED, RESOLVED],
+    during: async ({ dir, shown }) => {
+      await once(() => shown().includes(`sent the reply to ${MAIL}`));
+      bodies.push(...readdirSync(streamDir(dir)));
+      assert.equal(statSync(join(streamDir(dir), "bodies")).mode & 0o777, 0o700);
+      assert.deepEqual(readdirSync(join(streamDir(dir), "bodies"), { recursive: true }), [String(process.pid)], "a text goes after its run");
+      rmSync(join(streamDir(dir), "bodies"), { recursive: true });
+      writeFileSync(join(dir, "later-now"), "");
+    } });
+  assert.deepEqual(replies(r), [[MAIL, "One.\n"], [SECOND, "Two.\n"]], r.shown);
+  assert.ok(bodies.includes("bodies"), String(bodies));
+  for (const { args } of r.client) if (args.includes("--body-file")) assert.equal(dirname(args[args.indexOf("--body-file") + 1]), join(streamDir(r.dir), "bodies", String(process.pid)));
+  assert.ok(!existsSync(join(streamDir(r.dir), "bodies")), "an ended bridge leaves none");
+  assert.deepEqual(leftIn(tmp), []);
+  // One that was killed can remove nothing: the next start does. A bridge that still runs keeps its texts.
+  const runs = spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], { stdio: "ignore" });
+  t.after(() => runs.kill("SIGKILL"));
+  const ended = spawnSync(process.execPath, ["-e", ""]).pid;
+  for (const pid of [ended, runs.pid]) { mkdirSync(join(streamDir(r.dir), "bodies", String(pid)), { recursive: true }); writeFileSync(join(streamDir(r.dir), "bodies", String(pid), "left.md"), "Left.\n"); }
+  const next = await bridge(t, { dir: r.dir, prompt: "Go on.", turns: [[START, text(0, "Resumed.")]] });
+  assert.deepEqual(readdirSync(join(streamDir(r.dir), "bodies"), { recursive: true }).sort(), [String(runs.pid), join(String(runs.pid), "left.md")], next.shown);
+});
+
+test("where the folder in the home takes no file, the bridge uses one in the temporary directory, and removes it at its end", async (t) => {
+  const tmp = ownTmp(t);
+  const r = await bridge(t, { dir: closedHome(t), env: { TMPDIR: tmp }, awakenings: [mail(FROM_PERSON)], turns: [[START, text(0, "Yes, here.")]], shows: [RESOLVED] });
+  assert.deepEqual([r.status, replies(r)], [0, [[MAIL, "Yes, here.\n"]]], r.shown);
+  assert.ok(r.client.some((c) => c.body === `${WORKING_LINE}\n`), r.shown);
+  assert.deepEqual(leftIn(tmp), []);
+});
+
+test("a write that fails never ends the bridge: a reply is given to Claude to send, a read line is tried again", async (t) => {
+  const run = (home, more) => bridge(t, { dir: closedHome(t, home), env: { TMPDIR: ownTmp(t, true) }, awakenings: [mail(FROM_PERSON)], shows: [RESOLVED], ...more });
+  const [kept, lost, quiet] = await Promise.all([
+    run({ folders: ["cut", "unsent", "waiting"] }, { turns: [[START, text(0, "Yes, here.")], [START, { copies: true }, ...SENDS_IT()]] }),
+    // No place takes the reply: Claude answers the mail anew.
+    run({ files: ["cut", "unsent", "waiting"] }, { turns: [[START, text(0, "Yes, here.")], [START, ...SENDS_IT()]] }),
+    run({}, { turns: [[START, text(0, "[no reply]")], []], ackRetryMs: [20], stopWhen: /the read line went to/,
+      during: async ({ dir, shown }) => { await once(() => shown().includes("sending the read line is tried again")); openHome(dir); } }),
+  ]);
+  for (const r of [kept, lost, quiet]) {
+    assert.match(r.shown, /sending the working line failed: its text could not be written: E/);
+    assert.ok(!r.client.some((c) => c.args[1] === "reply" && c.body !== `${READ_LINE}\n`), r.shown);
+  }
+  assert.equal(kept.status, 0, kept.shown);
+  assert.match(kept.given[1], /notice="reply_not_sent">\nYour reply to the mail [^ ]* was not sent: its text could not be written: E/);
+  assert.equal(readFileSync(join(kept.dir, "copied"), "utf8"), "Yes, here.\n");
+  assert.equal(lost.status, 0, lost.shown);
+  assert.ok(lost.given[1].startsWith(`<channel source="aweb" type="channel" notice="reply_cut">\nYour reply to the mail ${MAIL} (conversation ${THREAD}) was not sent: its text could not be written: E`), lost.given[1]);
+  assert.match(lost.given[1], / Its text could not be kept\. Look first whether it arrived .*--body-file <a new file> --message-id /);
+  assert.equal(quiet.client.filter((c) => c.body === `${READ_LINE}\n`).length, 1, quiet.shown);
+});
+
+test("a mail that waited across a stop is read again when a file for its check could not be written", async (t) => {
+  const busy = await stoppedWith(t, [mail({ ...FROM_PERSON }, "Are you there?")]);
+  const r = await bridge(t, { dir: closedHome(t, { dir: busy.dir, folders: ["cut", "unsent"] }), env: { TMPDIR: ownTmp(t, true) }, prompt: "Go on.", turns: [RESUMED, [START, text(0, "Yes, here.")]], shows: [RESOLVED], ackRetryMs: [20],
+    during: async ({ dir, shown }) => { await once(() => /reading mail [^ ]* again is tried again/.test(shown())); openHome(dir); } });
+  assert.deepEqual(replies(r), [[MAIL, "Yes, here.\n"]], r.shown);
 });

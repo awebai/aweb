@@ -131,11 +131,12 @@ const lookFirst = (conversation) => `Look first whether it arrived${conversation
  *  it, so that the text can hold words for another reader (`mixed`, echoed).
  *  `two`: the file holds a short reply that was held, and after it the whole answer as far as it came
  *  (shortNotice). `gone`: there was a file, and it is not there any more; then `why` can be `unsent` too.
+ *  `problem`: why a whole reply was not sent (`unsent`), where no place took its text.
  *  `replied`: the agent sent a reply by command in that turn ("yes"), and then none is asked for; or such
  *  a command ran and was cut or failed ("maybe": a joined command can fail after its reply went), and the
  *  agent looks first whether it arrived. After a kill it always does: a command that the bridge does not
  *  know as one (in the background, in a script) can have sent it. */
-export const cutNotice = ({ mail, conversation, messageId, file, two = false, why = "cut", replied = "", gone = false, unseen = 0 }) => {
+export const cutNotice = ({ mail, conversation, messageId, file, two = false, why = "cut", replied = "", gone = false, problem = "", unseen = 0 }) => {
   const turn = `${why === "mixed" ? "You took another message in the middle of" : why === "killed" ? "The bridge was killed in" : why === "error" ? "An error ended" : "A stop or a crash cut"} your turn on the mail ${mail}${conversation ? ` (conversation ${conversation})` : ""}`;
   const read = `Read the mail again (${CLIENT} mail show --message-id ${mail})`;
   // A seat that cannot choose a message ID (ID_NOT_CHOSEN) sends it without one.
@@ -148,7 +149,10 @@ export const cutNotice = ({ mail, conversation, messageId, file, two = false, wh
   else if (replied) words = `${turn}. A command of yours that sends a reply to it ran in that turn, and the bridge did not see that it was sent. ${lookFirst(conversation)} When it did not: ${answer}`;
   else if (why === "mixed") words = `${turn}, so the text of that turn was not sent: it can hold words for another reader.${file ? " Keep in the text only what is for the reader of this mail." : ""} ${answer}`;
   else if (why === "untaken") words = `The bridge gave you a turn on the mail ${mail}${conversation ? ` (conversation ${conversation})` : ""} and did not see that you took it. What you wrote in it can have reached nobody, also when your own context shows it. ${lookFirst(conversation)} When it did not: ${answer}`;
-  else if (why === "unsent") words = `The bridge stopped before the client said that your reply to the mail ${mail}${conversation ? ` (conversation ${conversation})` : ""} was sent, and its text is gone. ${lookFirst(conversation)} When it did not: ${answer}`;
+  else if (why === "unsent") {
+    const reply = `our reply to the mail ${mail}${conversation ? ` (conversation ${conversation})` : ""}`;
+    words = `${problem ? `Y${reply} was not sent: ${wrapped(problem)}. Its text could not be kept.` : `The bridge stopped before the client said that y${reply} was sent, and its text is gone.`} ${lookFirst(conversation)} When it did not: ${answer}`;
+  }
   else if (why === "killed") words = `${turn}, and sent no reply to it. What you wrote as text in that turn reached nobody, also when your own context shows it. A command of yours can have sent a reply. ${lookFirst(conversation)} When it did not: ${answer}`;
   else words = `${turn} before ${gone ? "your reply was sent, and the text that you wrote so far is gone" : !file ? "you wrote any reply: nothing was sent" : why === "error" ? "your reply was whole, so it was not sent" : "your reply was sent"}. ${answer}`;
   return `<channel source="aweb" type="channel" notice="reply_cut">\n${words}${replied === "yes" ? "" : `\n${noticeEnd(unseen)}`}\n</channel>`;
@@ -318,6 +322,8 @@ const PERSON_WAIT_MS = 5_000;
 const READ_AGAIN_WAIT_MS = 30_000;
 /** How the bridge's notices name the seat's client. */
 const CLIENT = `"$AWEB_STANDING_CLIENT" --identity-home "$AWEB_STANDING_IDENTITY_HOME"`;
+/** Stands in the client's arguments for the file of the text that the run gives it (runClient's `body`). */
+const BODY = Symbol("the file of the body");
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 // What Claude is told of the state of a thread with its person: STATE_RULE and RESOLVE_RULE, or,
@@ -813,7 +819,7 @@ export class WaitingStore {
     for (const name of names.sort()) {
       const file = join(this.#dir, name);
       // A write that did not end: the record before it is whole, or there was none.
-      if (name.endsWith(".tmp")) { rmSync(file, { force: true }); continue; }
+      if (name.endsWith(".tmp")) { this.#drop(file); continue; }
       if (!name.endsWith(".json")) continue;
       try {
         const value = JSON.parse(readFileSync(file, "utf8"));
@@ -847,8 +853,10 @@ export class WaitingStore {
    *  does not say that it comes when the turn ends. */
   notice(record) { record.notice = true; this.#write(record); }
 
-  remove(record) {
-    try { rmSync(record.file, { force: true }); } catch (error) { this.#say(`the record ${record.file} could not be removed: ${oneLine(error.message)}`); }
+  remove(record) { this.#drop(record.file); }
+
+  #drop(file) {
+    try { rmSync(file, { force: true }); } catch (error) { this.#say(`the record ${file} could not be removed: ${oneLine(error.message)}`); }
   }
 
   #write(record) {
@@ -859,7 +867,7 @@ export class WaitingStore {
       writeFileSync(tmp, `${JSON.stringify({ state: record.state, ...(record.notice ? { notice: true } : {}), ...(record.unread ? { unread: true } : {}), since: new Date(record.since).toISOString(), awakening: { kind, meta } })}\n`, { mode: 0o600 });
       renameSync(tmp, record.file);
     } catch (error) {
-      rmSync(tmp, { force: true });
+      if (existsSync(tmp)) this.#drop(tmp);
       this.#say(`the record of ${kind} ${meta.message_id} could not be written (${oneLine(error.message)}): a stop of the bridge loses it`);
     }
   }
@@ -886,6 +894,49 @@ export class LostTexts {
 }
 
 /**
+ * The texts that the bridge hands to the client, a file for each run (runClient), in the agent's home:
+ * `.aweb-stream/bodies/<process ID of the bridge>/<a random ID>.md`, mode 0600 in folders of mode 0700. Not
+ * in the temporary directory: a machine's cleaner takes a folder there when nothing was written in it for a
+ * day, and a bridge can be idle for longer. The folder is made when a file needs it. It goes when the bridge
+ * ends, and what a bridge that was killed left goes at the next start. Where the home takes no file, the text
+ * goes in a folder of the bridge's own in the temporary directory (`tmp`); where that takes none either,
+ * write() throws, and the run of the client has failed.
+ */
+export class ClientTexts {
+  #all; #own; #say; #tmp; #spare = "";
+  constructor(home, say, tmp) {
+    this.#all = join(home, ".aweb-stream", "bodies");
+    this.#own = join(this.#all, String(process.pid));
+    this.#say = say;
+    this.#tmp = tmp || tmpdir();
+    let names = [];
+    try { names = readdirSync(this.#all); } catch { /* none yet */ }
+    // A bridge before this one can still send its last reply.
+    for (const name of names) if (/^\d+$/.test(name) && (Number(name) === process.pid || !runs(Number(name)))) this.#remove(join(this.#all, name));
+  }
+  /** The file of a new text. */
+  write(text) {
+    const put = (folder) => { const file = join(folder, `${randomUUID()}.md`); writeFileSync(file, text, { mode: 0o600 }); return file; };
+    try { mkdirSync(this.#own, { recursive: true, mode: 0o700 }); return put(this.#own); } catch (error) {
+      try {
+        if (!this.#spare || !existsSync(this.#spare)) this.#spare = mkdtempSync(join(this.#tmp, "aweb-stream-"));
+        return put(this.#spare);
+      } catch { throw error; }
+    }
+  }
+  end() {
+    this.#remove(this.#own);
+    if (this.#spare) this.#remove(this.#spare);
+    try { rmdirSync(this.#all); } catch { /* another bridge's, or there is none */ }
+  }
+  #remove(folder) {
+    try { rmSync(folder, { recursive: true, force: true }); } catch (error) { this.#say(`the folder ${folder} could not be removed: ${oneLine(error.message)}`); }
+  }
+}
+/** Whether a process of this ID runs. */
+const runs = (pid) => { try { process.kill(pid, 0); return true; } catch (error) { return error.code === "EPERM"; } };
+
+/**
  * Runs the bridge until Claude ends, and resolves with the exit status.
  * `io`: `{ stdin, stdout, stderr }` of the bridge's terminal. `spawnChild` and `timers` are
  * injected by tests.
@@ -901,7 +952,7 @@ export function runBridge({ argv, env, cwd, io, spawnChild = spawn, now = Date.n
     return Promise.resolve(2);
   }
   const clientArgs = (args) => ["--identity-home", seat.identityHome, ...args];
-  const scratch = mkdtempSync(join(tmpdir(), "aweb-stream-"));
+  const texts = new ClientTexts(cwd, say, env.TMPDIR);
   const unsent = join(cwd, ".aweb-stream", "unsent");
   const cutTurns = join(cwd, ".aweb-stream", "cut");
   const notices = new RuleNotices(cwd, say), runner = new RunnerRecord(cwd, say, now), lines = new HeldLines(cwd, say);
@@ -940,14 +991,18 @@ export function runBridge({ argv, env, cwd, io, spawnChild = spawn, now = Date.n
     // `bridgeLine`: the run sends the bridge's own state line (`state: working`, `state: read`),
     // which the client refuses from anyone else; BRIDGE_SEND_ENV tells it that the bridge sends it.
     // `beside`: a read that waits for no other run, and holds none back (readOnce). It ends with the bridge.
+    // `body`: the text of the file that stands as BODY in `args`. It is written when the run's place comes,
+    // and goes after the run. One that cannot be written is a run that failed, with nothing sent.
     let clientRuns = Promise.resolve();
     const besideRuns = new Set();
-    const runClient = (args, what, { capture = false, heldBy = null, bridgeLine = false, beside = false } = {}) => {
+    const runClient = (args, what, { capture = false, heldBy = null, bridgeLine = false, beside = false, body = null } = {}) => {
       const run = (beside ? Promise.resolve() : clientRuns).then(() => {
         const held = heldBy?.();
         if (held) return { ok: false, held, diagnostic: "", stdout: "" };
+        let file = "";
+        if (body !== null) try { file = texts.write(body); } catch (error) { return { ok: false, diagnostic: `its text could not be written: ${oneLine(error.message)}`, stdout: "" }; }
         return new Promise((done) => {
-          const child = spawnChild(seat.client, clientArgs(args), { cwd, env: bridgeLine ? { ...env, [BRIDGE_SEND_ENV]: "1" } : env, stdio: ["ignore", capture ? "pipe" : "ignore", "pipe"] });
+          const child = spawnChild(seat.client, clientArgs(args.map((arg) => (arg === BODY ? file : arg))), { cwd, env: bridgeLine ? { ...env, [BRIDGE_SEND_ENV]: "1" } : env, stdio: ["ignore", capture ? "pipe" : "ignore", "pipe"] });
           if (beside) { besideRuns.add(child); child.once("close", () => besideRuns.delete(child)); }
           let diagnostic = "", bytes = 0, timedOut = false;
           const out = [];
@@ -961,7 +1016,7 @@ export function runBridge({ argv, env, cwd, io, spawnChild = spawn, now = Date.n
             if (bytes > SHOW_MAX_BYTES) return done({ ok: false, diagnostic: `its answer is longer than ${SHOW_MAX_BYTES} bytes`, stdout: "" });
             done({ ok: code === 0, code, diagnostic: oneLine(diagnostic), stdout: Buffer.concat(out).toString("utf8") });
           });
-        });
+        }).finally(() => drop(file));
       });
       const told = run.then((result) => { if (!result.ok && !result.held && !(beside && ended)) say(`${what} failed: ${result.diagnostic || "no diagnostic"}`); });
       if (!beside) clientRuns = told;
@@ -991,7 +1046,6 @@ export function runBridge({ argv, env, cwd, io, spawnChild = spawn, now = Date.n
       child.once("error", (error) => done(null, oneLine(error.message)));
       child.once("close", (code) => (code === 0 && bytes <= SHOW_MAX_BYTES ? done(Buffer.concat(out).toString("utf8")) : done(null, oneLine(diagnostic) || "no diagnostic")));
     });
-    const bodyFile = (name, text) => { const file = join(scratch, name); writeFileSync(file, text, { mode: 0o600 }); return file; };
 
     // ---- drafts: one client for all of them, a line each ----
     let drafter = null, drafterStarted = 0;
@@ -1222,16 +1276,16 @@ export function runBridge({ argv, env, cwd, io, spawnChild = spawn, now = Date.n
     // lost after the service stored it is not a second line; a seat that cannot choose an ID sends
     // it with none. Like a reply, it waits behind an earlier reply in its conversation (`key`) that
     // waits for its next try; it holds no reply back itself.
-    const sendReadLine = (messageId, key, file = bodyFile(`${randomUUID()}.md`, `${READ_LINE}\n`), since = now(), attempt = 0, chosen = randomUUID()) => {
-      const args = ["mail", "reply", messageId, "--body-file", file, ...(chosen ? ["--message-id", chosen] : [])];
-      return runClient(args, "sending the read line", { heldBy: () => replyHeld(key), bridgeLine: true }).then((result) => {
-        if (result.held) return result.held.then(() => sendReadLine(messageId, key, file, since, attempt, chosen));
-        if (result.ok) { say(`the read line went to ${messageId}`); return rmSync(file, { force: true }); }
-        if (ID_TAKEN.test(result.diagnostic)) { rmSync(file, { force: true }); return say(`the read line to ${messageId} is not tried again: another message holds its ID`); }
-        if (chosen && ID_NOT_CHOSEN.test(result.diagnostic)) return sendReadLine(messageId, key, file, since, attempt, "");
+    const sendReadLine = (messageId, key, since = now(), attempt = 0, chosen = randomUUID()) => {
+      const args = ["mail", "reply", messageId, "--body-file", BODY, ...(chosen ? ["--message-id", chosen] : [])];
+      return runClient(args, "sending the read line", { heldBy: () => replyHeld(key), bridgeLine: true, body: `${READ_LINE}\n` }).then((result) => {
+        if (result.held) return result.held.then(() => sendReadLine(messageId, key, since, attempt, chosen));
+        if (result.ok) return say(`the read line went to ${messageId}`);
+        if (ID_TAKEN.test(result.diagnostic)) return say(`the read line to ${messageId} is not tried again: another message holds its ID`);
+        if (chosen && ID_NOT_CHOSEN.test(result.diagnostic)) return sendReadLine(messageId, key, since, attempt, "");
         if (ended) return;
-        if (now() - since > ACK_GIVE_UP_MS) { rmSync(file, { force: true }); return say(`the read line to ${messageId} is not tried again`); }
-        later("sending the read line", attempt, () => sendReadLine(messageId, key, file, since, attempt + 1, chosen));
+        if (now() - since > ACK_GIVE_UP_MS) return say(`the read line to ${messageId} is not tried again`);
+        later("sending the read line", attempt, () => sendReadLine(messageId, key, since, attempt + 1, chosen));
       });
     };
     // ---- a thread's state (U3, U4): a state line is a mail into the thread's conversation, never
@@ -1240,9 +1294,7 @@ export function runBridge({ argv, env, cwd, io, spawnChild = spawn, now = Date.n
     // The gates that did not end yet, each with its thread. `late`: a turn on that thread started since.
     const gates = new Set();
     const sendState = (conversationId, line, what) => {
-      const file = bodyFile(`${randomUUID()}.md`, `${line}\n`);
-      return runClient(["mail", "send", "--conversation-id", conversationId, "--body-file", file], what, { bridgeLine: true }).then((result) => {
-        rmSync(file, { force: true });
+      return runClient(["mail", "send", "--conversation-id", conversationId, "--body-file", BODY], what, { bridgeLine: true, body: `${line}\n` }).then((result) => {
         if (result.ok) say(`${oneLine(line)} went to ${conversationId}`);
         return result;
       });
@@ -1385,7 +1437,7 @@ export function runBridge({ argv, env, cwd, io, spawnChild = spawn, now = Date.n
     // The message as the client reads it now, and whether what proves its sender cannot be read; null: a read that failed.
     const readOnce = async ({ awakening }) => {
       const { kind, meta: { message_id: id } } = awakening;
-      const ask = (args, what) => runClient(args, what, { capture: true, beside: true });
+      const ask = (args, what, body = null) => runClient(args, what, { capture: true, beside: true, body });
       const read = await ask(readAgainArgs(awakening), `reading ${kind} ${id} again`);
       const message = read.ok ? messageAgain(awakening, read.stdout) : null;
       if (read.ok && !message) say(`reading ${kind} ${id} again: the client's answer is not that message`);
@@ -1394,9 +1446,7 @@ export function runBridge({ argv, env, cwd, io, spawnChild = spawn, now = Date.n
       if (kind === "mail" && needsVerdict(message)) {
         const envelope = await ask(["mail", "show", `--message-id=${id}`, "--envelope"], `reading the envelope of mail ${id}`);
         if (!envelope.ok) return null;
-        const file = bodyFile(`${randomUUID()}.json`, envelope.stdout);
-        verdict = verdictOf((await ask(["verify", file, "--json"], `checking the sender of mail ${id}`)).stdout);
-        rmSync(file, { force: true });
+        verdict = verdictOf((await ask(["verify", BODY, "--json"], `checking the sender of mail ${id}`, envelope.stdout)).stdout);
         if (!verdict) return null;
       }
       return { unchecked: uncheckedNow(message, verdict), awakening: awakeningAgain(awakening, message, { verdict, client: CLIENT }) };
@@ -1405,7 +1455,7 @@ export function runBridge({ argv, env, cwd, io, spawnChild = spawn, now = Date.n
       if (ended || !record.unread) return;
       const { kind, meta: { message_id: id, from } } = record.awakening, last = Boolean(record.first);
       record.again = null;
-      // An error of the read's own (the temporary folder is full) is a read that failed.
+      // An error of the read's own is a read that failed.
       const read = await inLane(from, () => readOnce(record)).catch((error) => { if (!ended) say(`reading ${kind} ${id} again failed: ${oneLine(error?.message ?? error)}`); return null; });
       if (ended || !record.unread) return;
       // That the proof of a sender cannot be read now says nothing of the sender, and a start is just when a
@@ -1513,8 +1563,7 @@ export function runBridge({ argv, env, cwd, io, spawnChild = spawn, now = Date.n
       for (const line of lines.slice(turn.mailed)) {
         if (!turn.thread) { say(`thinking, not mailed (not a thread of the person): ${oneLine(line, 120)}`); continue; }
         say(`thinking: ${oneLine(line, 120)}`);
-        const file = bodyFile(`${randomUUID()}.md`, `${THINKING}${line}\n`);
-        runClient(["mail", "reply", turn.target.messageId, "--body-file", file], "sending a thinking line").then(() => rmSync(file, { force: true }));
+        runClient(["mail", "reply", turn.target.messageId, "--body-file", BODY], "sending a thinking line", { body: `${THINKING}${line}\n` });
       }
       turn.mailed = lines.length;
     };
@@ -1723,18 +1772,19 @@ export function runBridge({ argv, env, cwd, io, spawnChild = spawn, now = Date.n
     // until it is sent or kept, it holds its conversation (replyHolds).
     const sendReply = (turn, answer) => {
       const id = turn.draftId, key = conversationOf(turn);
-      const file = bodyFile(`${id}.md`, `${answer}\n`);
-      const reply = ["mail", "reply", turn.target.messageId, "--body-file", file];
-      const sent = () => { say(`sent the reply to ${turn.target.messageId}`); settle(turn); rmSync(file, { force: true }); };
+      const body = `${answer}\n`, reply = ["mail", "reply", turn.target.messageId, "--body-file", BODY];
+      const sent = () => { say(`sent the reply to ${turn.target.messageId}`); settle(turn); };
       // The reply stays in the home, and Claude is told (unsentNotice). The record of it goes when a turn
       // on the notice ends the matter (finishNotice), so a stop before then leaves it for the next start.
       // `again`: the message ID that the agent sends it under, or "" where the seat cannot choose one.
       const kept = (diagnostic, again, taken = "") => {
-        // Where the home takes no file, the text stays in the bridge's own folder until the bridge ends.
         const mail = turn.target.messageId, stays = owe(turn, { why: "unsent", text: answer, id: again });
-        const { record = "" } = turn.owed ?? {}, keep = stays ? turn.owed.file : file;
-        if (stays) rmSync(file, { force: true });
-        if (ended) return say(`the reply to ${mail} is kept in ${keep}: the next start tells Claude to send it (mail reply ${mail} --body-file ${keep}${again ? ` --message-id ${again}` : ""})`);
+        const { record = "" } = turn.owed ?? {};
+        let keep = stays ? turn.owed.file : "";
+        if (ended) return stays && say(`the reply to ${mail} is kept in ${keep}: the next start tells Claude to send it (mail reply ${mail} --body-file ${keep}${again ? ` --message-id ${again}` : ""})`);
+        // Where the turn's record takes no file, the text stays with the bridge's texts for the client until
+        // the bridge ends; where these take none either, Claude answers the mail anew.
+        if (!stays) try { keep = texts.write(body); } catch { /* the notice says that it could not be kept */ }
         enqueue(noticeOf({ record, mail, conversation: conversationId(turn), messageId: again, file: keep, why: "unsent", problem: diagnostic || "the aweb client failed", taken }));
       };
       // The drafts' ID goes only where the mail is a plain one; an encrypted conversation has no
@@ -1758,7 +1808,7 @@ export function runBridge({ argv, env, cwd, io, spawnChild = spawn, now = Date.n
         let chosen = id, waited = false;
         try {
           for (let step = 0; ; step++) {
-            const result = await runClient(args, what, { heldBy: () => replyHeld(key, own) });
+            const result = await runClient(args, what, { heldBy: () => replyHeld(key, own), body });
             if (result.held) {
               if (!waited) say(`the reply to ${turn.target.messageId} waits for the reply before it in its conversation`);
               waited = true; step--;
@@ -1997,8 +2047,8 @@ export function runBridge({ argv, env, cwd, io, spawnChild = spawn, now = Date.n
     // next start gives Claude one notice for each record (loadCuts), next after the start's own prompt.
     // The record goes when a turn on the notice ends the matter (finishNotice): a stop during that turn
     // leaves it for the next start. ----
-    const writeWhole = (file, data) => { writeFileSync(`${file}.tmp`, data, { mode: 0o600 }); renameSync(`${file}.tmp`, file); };
     const drop = (...files) => { for (const file of files) if (file) try { rmSync(file, { force: true }); } catch (error) { say(`${file} could not be removed: ${oneLine(error.message)}`); } };
+    const writeWhole = (file, data) => { writeFileSync(`${file}.tmp`, data, { mode: 0o600 }); renameSync(`${file}.tmp`, file); };
     /** The conversation of the turn's mail, "" when it has none, or not one of the service's. */
     const conversationId = (turn) => { const id = turn.awakening?.meta?.conversation_id ?? ""; return UUID.test(id) ? id : ""; };
     /** The turn that tells Claude of a record: `record` is its file, "" when it could not be written, and the
@@ -2091,7 +2141,7 @@ export function runBridge({ argv, env, cwd, io, spawnChild = spawn, now = Date.n
       sweepUnsent(names);
       for (const name of names.sort()) {
         const file = join(cutTurns, name);
-        if (name.endsWith(".tmp")) { rmSync(file, { force: true }); continue; }
+        if (name.endsWith(".tmp")) { drop(file); continue; }
         if (!name.endsWith(".json")) continue;
         let cut;
         try {
@@ -2148,7 +2198,7 @@ export function runBridge({ argv, env, cwd, io, spawnChild = spawn, now = Date.n
         const tail = clientRuns, gates = [...pending];
         Promise.all([tail, ...gates]).then(() => {
           if (tail !== clientRuns || [...pending].some((gate) => !gates.includes(gate))) return drain();
-          rmSync(scratch, { recursive: true, force: true });
+          texts.end();
           drafted.then(() => resolve(status));
         });
       };
