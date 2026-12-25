@@ -10,11 +10,14 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
+	"fmt"
 	"github.com/awebai/aw/aweb/awconfig"
 	"github.com/awebai/aw/aweb/awid"
+	"github.com/awebai/aw/aweb/internal/idexchange"
 	"github.com/awebai/aw/aweb/internal/orgcreate"
 	"github.com/awebai/aw/aweb/internal/standinghome"
 )
@@ -92,10 +95,19 @@ func TestIDTeamAddMemberAdmitsASeatByItsKey(t *testing.T) {
 func TestIDTeamAddMemberAdmitsAnAddressedMember(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
 	defer cancel()
+	t.Setenv("HOME", canonicalDir(t))
 	world := newTeamWorld(t, ctx)
 	controller := world.controllerHome(t)
-	key := newKey(t)
-	address, didAW := world.addressed(t, ctx, "alice", key)
+	// The team asks who signed for an agent, so alice answers to a person.
+	people := seatBindingMembershipWorld{
+		person:  registeredPerson(t, ctx, world.stack, world.stack.RegistryURL, world.domain, world.namespaceKey),
+		binding: seatBinding{Issuer: seatBindingIssuer{RegistryURL: world.stack.RegistryURL, Domain: world.domain}},
+	}
+	alice := people.registeredUnder(t, ctx, people.personHolder(t))
+	key, didAW, address := alice.key, alice.id, world.domain+"/alice"
+	if _, err := world.registry.RegisterAddressAt(ctx, world.stack.RegistryURL, world.domain, "alice", didAW, alice.didKey, world.namespaceKey); err != nil {
+		t.Fatalf("register alice's address: %v", err)
+	}
 
 	out, err := executeTeamAddMember(ctx, resolvedHome(t, controller), teamAddMemberRequest{
 		Team: world.team, Namespace: world.domain, Member: address, Registry: world.stack.RegistryURL,
@@ -207,6 +219,17 @@ func TestIDTeamAddMemberFromFounderHome(t *testing.T) {
 		t.Fatal(err)
 	}
 	did, key := created["did_aw"].(string), created["did_key"].(string)
+	// The team asks who signed for an agent, so the founder signs for it.
+	people := seatBindingMembershipWorld{person: world.person, binding: seatBinding{
+		Issuer: seatBindingIssuer{RegistryURL: world.pin, Domain: world.person.Domain},
+	}}
+	residentKey, err := awid.LoadSigningKey(filepath.Join(resident.Root, "signing.key"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := registry.RegisterIDCertificateAt(t.Context(), world.pin, people.issues(t, t.Context(), people.personHolder(t), did), awid.KeySigner(residentKey), nil, nil); err != nil {
+		t.Fatalf("register the founder's signature for the resident: %v", err)
+	}
 	controller, err := orgcreate.OpenFounderController(world.home, world.domain)
 	if err != nil {
 		t.Fatal(err)
@@ -313,4 +336,156 @@ func TestIDTeamAddMemberFounderSelectionGuards(t *testing.T) {
 	t.Setenv(standinghome.EnvVar, "")
 	t.Setenv("CODEX_THREAD_ID", "worker")
 	refuses(t, base, "an agent runtime cannot use the founder's team key")
+}
+
+// A team asks who signed for an agent when it admits it (product spec v1
+// section 13; aweb-aegi.13): an addressed agent that nobody signed for is
+// refused with the command its owner starts with, and nothing is signed. One
+// that answers to a person is admitted. One whose chain ends in no person is
+// admitted only once the organisation has turned off the rule that every
+// agent answers to a person. A person is admitted as before.
+func TestIDTeamAddMemberAsksWhoSignedForAnAgent(t *testing.T) {
+	for _, marker := range agentRuntimeMarkers {
+		t.Setenv(marker, "")
+	}
+	receipts := registryRequests{receipts: filepath.Join(canonicalDir(t), "requests.jsonl")}
+	t.Setenv("AW_COMMAND_HTTP_RECEIPTS", receipts.receipts)
+	org := foundOrg(t)
+	org.createTeam(t, "crew")
+	ctx, resolver, registry := t.Context(), org.stack.TXTResolver(), org.client(t)
+	oldResolver := net.DefaultResolver
+	net.DefaultResolver = zoneResolver(org.stack.zoneAddress())
+	t.Cleanup(func() { net.DefaultResolver = oldResolver })
+
+	people := seatBindingMembershipWorld{person: org.person, binding: seatBinding{
+		Issuer: seatBindingIssuer{RegistryURL: org.pin, Domain: org.person.Domain},
+	}}
+	owner := people.personHolder(t)
+	controller, err := orgcreate.OpenFounderController(org.home, org.domain)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The admission opens the founding's home itself, so the fixture lets go
+	// of it once the subjects are registered.
+	release := sync.OnceFunc(controller.Close)
+	t.Cleanup(release)
+	registered := func() idHolder {
+		t.Helper()
+		key := newKey(t)
+		holder := idHolder{id: awid.ComputeStableID(key.Public().(ed25519.PublicKey)), didKey: didOf(key), key: key}
+		if _, err := registry.RegisterIdentity(ctx, org.pin, holder.didKey, holder.id, key); err != nil {
+			t.Fatal(err)
+		}
+		return holder
+	}
+	// rootSigned is a registered agent that the organisation's namespace
+	// signed directly: its chain verifies and ends in no person.
+	rootSigned := func() idHolder {
+		t.Helper()
+		holder := registered()
+		evidence := idexchange.StatusAt(registry, resolver, org.pin).IDChainEvidence(ctx, nil, awid.IDChainSubject{ID: holder.id, DIDKey: holder.didKey}, org.domain)
+		chain, err := awid.IssueIDChild(awconfig.IDIssuanceFileStore{Dir: filepath.Join(canonicalDir(t), "root-issuance")}, awid.IDChild{
+			ID: holder.id, Domain: org.domain, Parent: map[string]any{"kind": "namespace", "id": org.domain}, Kind: "agent",
+		}, nil, evidence, awid.KeySigner(controller.Key), time.Now())
+		if err != nil {
+			t.Fatalf("the root signs an agent: %v", err)
+		}
+		if _, err := registry.RegisterIDCertificateAt(ctx, org.pin, chain, awid.KeySigner(holder.key), nil, nil); err != nil {
+			t.Fatalf("register the root-signed agent: %v", err)
+		}
+		return holder
+	}
+	subjects := map[string]idHolder{
+		"unsigned": registered(), "owned": people.registeredUnder(t, ctx, owner), "rootsigned": rootSigned(), "person": owner,
+	}
+	for name, holder := range subjects {
+		if _, err := registry.RegisterAddressAt(ctx, org.pin, org.domain, name, holder.id, holder.didKey, controller.Key); err != nil {
+			t.Fatalf("register address %s: %v", name, err)
+		}
+	}
+	release()
+
+	const register = "POST /v1/namespaces/{}/teams/{}/certificates"
+	receipts.receiving(t)
+	admit := func(name string) (int, string, bool) {
+		t.Helper()
+		t.Setenv(standinghome.EnvVar, "")
+		t.Setenv("AWEB_IDENTITY_HOME", "")
+		before := len(receipts.since(t, 0))
+		var out, diagnostic bytes.Buffer
+		status := runCLI([]string{"id", "team", "add-member", "--namespace", org.domain, "--team", "crew",
+			"--member", org.domain + "/" + name, "--founder-home", org.home, "--json"}, &out, &diagnostic)
+		return status, out.String() + diagnostic.String(), slices.Contains(receipts.since(t, before), register)
+	}
+	refused := func(name, want string) {
+		t.Helper()
+		status, out, signed := admit(name)
+		if status == 0 || signed || !strings.Contains(out, "agent_owner_missing") || !strings.Contains(out, want) {
+			t.Fatalf("admitting %s: exit %d, certificate registered %v, %s\nwant agent_owner_missing naming %q", name, status, signed, out, want)
+		}
+	}
+	admitted := func(name string) {
+		t.Helper()
+		if status, out, signed := admit(name); status != 0 || !signed {
+			t.Fatalf("admitting %s: exit %d, certificate registered %v, %s", name, status, signed, out)
+		}
+	}
+
+	inUse, _ := selectedFounder(t, org.foundedWorld)
+	// An identity issuer with no _awid record has no controller to check the
+	// chain against: the chain is not read at the address's registry instead.
+	ownedAddress, _, err := registry.GetNamespaceAddressAt(ctx, org.pin, org.domain, "owned")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := registeredIDChain(ctx, withoutRecords{resolver, org.person.Domain}, registry, org.pin, ownedAddress); refusalCode(err) != "agent_identity_unverified" || !strings.Contains(err.Error(), "has no _awid record") {
+		t.Fatalf("an issuer with no _awid record: %v", err)
+	}
+
+	// The same is asked of an agent named by its key with --address.
+	byKey := func(team, name string) error {
+		t.Helper()
+		holder := subjects[name]
+		_, err := addTeamMember(ctx, teamAddMemberRequest{
+			Team: team, Namespace: org.domain, DID: holder.didKey, DIDAW: holder.id, Name: name, Global: true, Address: org.domain + "/" + name,
+		}, resolver, founderTeamController(org.home, resolver))
+		return err
+	}
+	receipts.receiving(t)
+	before := len(receipts.since(t, 0))
+	if err := byKey("main", "unsigned"); refusalCode(err) != "agent_owner_missing" || slices.Contains(receipts.since(t, before), register) {
+		t.Fatalf("an unsigned agent admitted by its key: %v", err)
+	}
+	for _, name := range []string{"owned", "person"} {
+		if err := byKey("main", name); err != nil {
+			t.Fatalf("%s admitted by its key: %v", name, err)
+		}
+	}
+
+	refused("unsigned", fmt.Sprintf("aweb id child invite --human %s --human-domain %s --kind agent --subject-id %s --recipient unsigned",
+		inUse.ID, inUse.Domain, subjects["unsigned"].id))
+	refused("rootsigned", "requires every agent to answer to a person")
+	admitted("owned")
+	admitted("person")
+
+	org.define(t, "  admin: {}\n  main: {}\n  crew: {}\nrules:\n  every-agent-answers-to-a-person: false\n")
+	if out, err := org.apply(t, org.home); err != nil {
+		t.Fatalf("turn the rule off: %v\n%s", err, out)
+	}
+	admitted("rootsigned")
+	refused("unsigned", "aweb id child invite --human")
+}
+
+// withoutRecords answers as base does, except that domain and the names under
+// it have no TXT records.
+type withoutRecords struct {
+	base   awid.TXTResolver
+	domain string
+}
+
+func (r withoutRecords) LookupTXT(ctx context.Context, name string) ([]string, error) {
+	if name == r.domain || strings.HasSuffix(name, "."+r.domain) {
+		return nil, &net.DNSError{Err: "no such host", Name: name, IsNotFound: true}
+	}
+	return r.base.LookupTXT(ctx, name)
 }

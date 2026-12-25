@@ -149,7 +149,7 @@ MAX_NAMED_REGISTRY_RESPONSE_BYTES = 2 * 1024 * 1024
 MAX_REGISTRY_PAGES = 500
 # A registry that allows fewer rows a page answers with fewer.
 _REVOCATION_PAGE_ROWS = 1000
-_LOST_REVOCATIONS_NAMED = 20
+_LOST_REVOCATIONS_A_LINE = 20
 
 
 # One original timeout covers network reads and waits. Keep these aliases
@@ -325,6 +325,24 @@ class _RevocationScan:
     # Where the list stood when the read began, to go on from next time. None
     # from a registry without positions, and for a list that never had one.
     position: str | None
+
+
+def _log_lost_revocations(domain: str, name: str, lost: set[str]) -> None:
+    """Name each one, for whoever has to revoke it again."""
+    ids = sorted(lost)
+    for start in range(0, len(ids), _LOST_REVOCATIONS_A_LINE):
+        line = ids[start : start + _LOST_REVOCATIONS_A_LINE]
+        logger.warning(
+            "AWID has lost revocations of team %s/%s that this server read before "
+            "(%d to %d of %d). It goes on refusing these certificates; revoke them "
+            "again: %s",
+            domain,
+            name,
+            start + 1,
+            start + len(line),
+            len(ids),
+            ", ".join(line),
+        )
 
 
 def _revocation_ids_to_json(scan: _RevocationScan) -> list[str]:
@@ -800,15 +818,20 @@ class RegistryClient:
         return canonical_server_origin(target_registry_url)
 
     async def revocation_feed_range(
-        self, *, registry_url: str, after: int
+        self, *, registry_url: str, after: int | None, mark: str | None
     ) -> dict[str, Any]:
-        """Read one signed revocation feed range after ``after``, uncached.
+        """Read one signed revocation feed range from a place, uncached.
 
-        The caller verifies the range against the registry key it trusts
+        Without ``after`` the registry begins with the recent ends. A registry
+        that knows no marks answers in the form without them, from position 0
+        then. The caller verifies the range against the registry key it trusts
         (docs/awid-sot.md, "Registry revocation feed").
         """
+        query = f"mark={quote(mark or '', safe='')}"
+        if after is not None:
+            query = f"after={int(after)}&{query}"
         return await self._request_json(
-            "GET", f"/v1/revocation-feed?after={int(after)}", registry_url=registry_url
+            "GET", f"/v1/revocation-feed?{query}", registry_url=registry_url
         )
 
     async def registry_signing_key(self, *, registry_url: str) -> str:
@@ -2313,6 +2336,15 @@ class RegistryClient:
                 if page == 0 and is_team_not_found(exc.status_code, exc.body):
                     # Released SDK/Cloud callers interpret this as no team;
                     # their independent key read must still establish authority.
+                    if known and base.position is not None:
+                        # Once: what is kept from here has no position.
+                        logger.warning(
+                            "AWID no longer knows team %s/%s. This server goes on "
+                            "refusing the %d certificates that it read as revoked",
+                            domain,
+                            name,
+                            len(known),
+                        )
                     return _RevocationScan(known, None)
                 raise
             entries = _revocation_page_entries(
@@ -2355,18 +2387,7 @@ class RegistryClient:
                 f"AWID revocations pagination exceeded {MAX_REGISTRY_PAGES} pages",
                 status_code=502,
             )
-        lost = sorted(known - revoked)
-        if lost:
-            logger.warning(
-                "AWID has lost %d revocations of team %s/%s that this server read "
-                "before. It goes on refusing these certificates; revoke them "
-                "again: %s%s",
-                len(lost),
-                domain,
-                name,
-                ", ".join(lost[:_LOST_REVOCATIONS_NAMED]),
-                ", ..." if len(lost) > _LOST_REVOCATIONS_NAMED else "",
-            )
+        _log_lost_revocations(domain, name, known - revoked)
         return _RevocationScan(revoked | known, position)
 
     async def get_team_certificate_status_fresh(

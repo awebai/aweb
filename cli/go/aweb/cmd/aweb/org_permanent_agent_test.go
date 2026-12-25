@@ -6,12 +6,9 @@ import (
 	"bytes"
 	"context"
 	"crypto/ed25519"
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"net"
 	"net/http"
 	"os/exec"
@@ -127,12 +124,16 @@ func TestHostedOrgPermanentAgentPlanUsesVerifiedNamespace(t *testing.T) {
 	if !plan.hosted || plan.registryURL != org.pin || !reflect.DeepEqual(rows, want) {
 		t.Fatalf("hosted configuration: %v", plan.record)
 	}
-	if out, err := org.plan(t); err != nil || !strings.Contains(out, "team membership (unverified)") {
+	if out, err := org.plan(t); err != nil || !strings.Contains(out, permanentMembershipNotCompared) {
 		t.Fatalf("hosted plan with no certificates: %q, %v", out, err)
 	}
 }
 
-func TestOrgPermanentAgentAppliesExistingPrivateTeamMemberships(t *testing.T) {
+// Apply signs the definition only (product spec v1 section 7; docs/awid-sot.md,
+// "The record establishes signed configuration only"): a declared permanent
+// agent is applied on its identity facts, with nobody admitted to the team and
+// no membership handback, and admission stays a separate act at the registry.
+func TestOrgPermanentAgentAppliesTheDefinitionOnly(t *testing.T) {
 	org := foundOrg(t)
 	org.createTeam(t, "crew")
 	ctx, resolver, client := t.Context(), org.stack.TXTResolver(), org.client(t)
@@ -166,7 +167,7 @@ func TestOrgPermanentAgentAppliesExistingPrivateTeamMemberships(t *testing.T) {
 	teamKey := append(ed25519.PrivateKey(nil), authority.Key...)
 	authority.Close()
 	t.Cleanup(func() { clear(teamKey) })
-	issue := func(name string, subject idHolder) (*awid.TeamCertificate, []byte) {
+	issue := func(name string, subject idHolder) *awid.TeamCertificate {
 		t.Helper()
 		issuer := teamMembershipIssuer{TeamID: teamID, Key: teamKey, Registry: client, RegistryURL: org.pin}
 		cert, err := issuer.issue(ctx, awid.TeamCertificateFields{
@@ -176,32 +177,16 @@ func TestOrgPermanentAgentAppliesExistingPrivateTeamMemberships(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		// Use each artifact as its own subject reads it from the real registry.
-		cert, header, err := client.FetchTeamCertificateHeaderWithSigner(ctx, org.pin, org.domain, "crew", cert.CertificateID, subject.didKey, func(payload []byte, _ string) (string, []byte, error) { return awid.KeySigner(subject.key)(payload) })
-		if err != nil {
-			t.Fatal(err)
-		}
-		sum := sha256.Sum256([]byte(header))
-		return cert, encodeMembershipHandback(awid.MembershipHandback{
-			RegistryURL: org.pin, TeamID: teamID, CertificateID: cert.CertificateID,
-			CertificateSHA256: hex.EncodeToString(sum[:]), Certificate: header,
-		})
+		return cert
 	}
-	_, agentHandback := issue("librarian", agent)
-	ownerCert, ownerHandback := issue("person", owner)
-	handbacks := append(bytes.Clone(agentHandback), ownerHandback...)
 
 	before := org.published(t)
 	define := func(name, ownerID string) {
 		org.define(t, fmt.Sprintf("  admin: {}\n  main: {}\n  crew: {souls: [s], machines: {build: {}}, operations: [teams.rotate], permanent-agents: {%s: {soul: s, owner: %s}}}\n", name, ownerID))
 	}
-	apply := func(input []byte, confirm awid.ConfirmPrompt) (string, error) {
+	apply := func(confirm awid.ConfirmPrompt) (string, error) {
 		var out bytes.Buffer
-		var evidence io.Reader
-		if input != nil {
-			evidence = bytes.NewReader(input)
-		}
-		err := runOrgApply(ctx, &out, resolver, orgApply{home: org.home, confirm: confirm, membership: evidence}, false)
+		err := runOrgApply(ctx, &out, resolver, orgApply{home: org.home, confirm: confirm}, false)
 		return out.String(), err
 	}
 	assertUnchanged := func(t *testing.T, want map[string]any) {
@@ -220,7 +205,7 @@ func TestOrgPermanentAgentAppliesExistingPrivateTeamMemberships(t *testing.T) {
 			if _, err := org.plan(t); refusalCode(err) != test.code {
 				t.Fatalf("plan should refuse with %s: %v", test.code, err)
 			}
-			if _, err := apply(handbacks, nil); refusalCode(err) != test.code {
+			if _, err := apply(nil); refusalCode(err) != test.code {
 				t.Fatalf("apply should refuse with %s: %v", test.code, err)
 			}
 			assertUnchanged(t, before)
@@ -232,42 +217,22 @@ func TestOrgPermanentAgentAppliesExistingPrivateTeamMemberships(t *testing.T) {
 		t.Fatalf("check of the current agent and owner: exit %d, %s", exit, check.String())
 	}
 	if plan, err := org.plan(t); err != nil || !strings.Contains(plan, "add permanent agent "+agent.id) ||
-		!strings.Contains(plan, "team membership (unverified)") {
+		!strings.Contains(plan, permanentMembershipNotCompared) || strings.Contains(plan, "unverified") {
 		t.Fatalf("anonymous plan of private team: %q, %v", plan, err)
 	}
 	previousResolver := net.DefaultResolver
 	net.DefaultResolver = zoneResolver(org.stack.zoneAddress())
 	t.Cleanup(func() { net.DefaultResolver = previousResolver })
-	applyCommand := func(input []byte) (string, error) {
-		var out bytes.Buffer
-		root := newRootCommand(&out, io.Discard)
-		args := []string{"org", "apply", "--home", org.home}
-		if input != nil {
-			root.SetIn(bytes.NewReader(input))
-			args = append(args, "--membership-evidence", "-")
-		}
-		root.SetArgs(args)
+	// The released 0.1.5 and 0.1.6 took membership handbacks on standard
+	// input. The flag is still taken, says it is no longer needed, and
+	// reads nothing.
+	applyCommand := func(args ...string) (string, string, error) {
+		var out, said bytes.Buffer
+		root := newRootCommand(&out, &said)
+		root.SetIn(strings.NewReader("not a handback\n"))
+		root.SetArgs(append([]string{"org", "apply", "--home", org.home}, args...))
 		err := root.ExecuteContext(ctx)
-		return out.String(), err
-	}
-	crossed := strings.Replace(string(agentHandback), org.pin, "https://wrong.example", 1)
-	for _, test := range []struct {
-		name  string
-		input []byte
-		code  string
-	}{
-		{"no authorized handback", nil, "membership_unverified"},
-		{"missing owner handback", agentHandback, "membership_unverified"},
-		{"crossed organization registry", append([]byte(crossed), ownerHandback...), "membership_conflict"},
-		{"duplicate subject evidence", append(bytes.Clone(handbacks), ownerHandback...), "membership_evidence_duplicate"},
-		{"malformed handback", []byte("{}\n"), "membership_evidence_invalid"},
-	} {
-		t.Run(test.name, func(t *testing.T) {
-			if _, err := applyCommand(test.input); refusalCode(err) != test.code {
-				t.Fatalf("apply should refuse with %s: %v", test.code, err)
-			}
-			assertUnchanged(t, before)
-		})
+		return out.String(), said.String(), err
 	}
 
 	git := func(args ...string) string {
@@ -282,8 +247,18 @@ func TestOrgPermanentAgentAppliesExistingPrivateTeamMemberships(t *testing.T) {
 	git("init", "-q")
 	git("add", "aweb-org.yaml")
 	git("commit", "-qm", "define the permanent agent")
-	if out, err := applyCommand(handbacks); err != nil || !strings.Contains(out, "Applied.") || !strings.Contains(out, owner.id+" (name unavailable)") {
-		t.Fatalf("apply: %q, %v", out, err)
+	// Nobody is a member of crew yet: neither the agent nor its owner.
+	roster, err := client.ListCertificates(ctx, org.pin, org.domain, "crew", true, teamKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, member := range roster {
+		if member.MemberDIDAW == agent.id || member.MemberDIDAW == owner.id {
+			t.Fatalf("crew should have neither the agent nor its owner before apply: %+v", member)
+		}
+	}
+	if out, said, err := applyCommand(); err != nil || said != "" || !strings.Contains(out, "Applied.") || !strings.Contains(out, owner.id+" (name unavailable)") {
+		t.Fatalf("apply: %q %q, %v", out, said, err)
 	}
 	readback, err := readOrgRecord(ctx, resolver, org.domain)
 	if err != nil {
@@ -299,17 +274,16 @@ func TestOrgPermanentAgentAppliesExistingPrivateTeamMemberships(t *testing.T) {
 		readback.current["definition_commit"] != git("rev-parse", "HEAD") {
 		t.Fatalf("signed declaration and other rows: %v", readback.current)
 	}
-	if out, err := applyCommand(nil); err != nil || !strings.Contains(out, nothingToApply) {
-		t.Fatalf("unchanged reapply: %q, %v", out, err)
-	}
-	if out, err := applyCommand(handbacks); err != nil || !strings.Contains(out, nothingToApply) {
-		t.Fatalf("unchanged reapply with current handbacks: %q, %v", out, err)
+	if out, said, err := applyCommand(); err != nil || said != "" || !strings.Contains(out, nothingToApply) {
+		t.Fatalf("unchanged reapply: %q %q, %v", out, said, err)
 	}
 	assertUnchanged(t, readback.current)
 
 	// Removing the owner from the team is refused while they own the
 	// permanent agent, which answers to them (aweb-aegm.23; who owns it
 	// next is the spec's open point), and nothing is revoked.
+	issue("librarian", agent)
+	ownerCert := issue("person", owner)
 	removal, err := removeTeamMember(ctx, teamRemoveMemberRequest{Team: "crew", Namespace: org.domain, CertificateID: ownerCert.CertificateID},
 		founderTeamController(org.home, resolver), resolver)
 	var refused *refusal
@@ -323,18 +297,15 @@ func TestOrgPermanentAgentAppliesExistingPrivateTeamMemberships(t *testing.T) {
 	if err := client.RevokeCertificate(ctx, org.pin, org.domain, "crew", ownerCert.CertificateID, teamKey); err != nil {
 		t.Fatal(err)
 	}
-	if out, err := applyCommand(handbacks); err == nil || out != "" {
-		t.Fatalf("unchanged reapply with a revoked owner handback: %q, %v", out, err)
-	} else {
-		var standing *awid.CurrentTeamCertificateError
-		if !errors.As(err, &standing) || standing.Code != awid.CurrentCertificateRevoked {
-			t.Fatalf("expected the exact revoked certificate to refuse: %v", err)
-		}
+	// Apply does not read membership: the launch does, so a revoked owner
+	// changes nothing here.
+	if out, _, err := applyCommand(); err != nil || !strings.Contains(out, nothingToApply) {
+		t.Fatalf("unchanged reapply with the owner's membership revoked: %q, %v", out, err)
 	}
 	assertUnchanged(t, readback.current)
 
 	org.define(t, "  admin: {}\n  main: {}\n  crew: {souls: [s], machines: {build: {}}, operations: [teams.rotate]}\n")
-	_, err = apply(nil, func(question string) (bool, error) {
+	_, err = apply(func(question string) (bool, error) {
 		if !strings.Contains(question, "remove permanent agent "+agent.id+" from team crew") {
 			t.Errorf("confirmation omitted the exact removal: %s", question)
 		}
@@ -344,4 +315,50 @@ func TestOrgPermanentAgentAppliesExistingPrivateTeamMemberships(t *testing.T) {
 		t.Fatalf("apply should require confirmation for removal: %v", err)
 	}
 	assertUnchanged(t, readback.current)
+}
+
+// A declared permanent agent that does not exist yet, or that its owner has
+// not signed for yet, is refused by plan and by apply with the command that
+// comes next (product spec section 7, "Permanent agents ... created and
+// admitted by command"; aweb-aegi.13).
+func TestOrgPlanNamesWhatAPermanentAgentNeedsNext(t *testing.T) {
+	org := foundOrg(t)
+	ctx, resolver := t.Context(), org.stack.TXTResolver()
+	owner, _ := selectedFounder(t, org.foundedWorld)
+	org.define(t, fmt.Sprintf("  admin: {}\n  main: {souls: [s], permanent-agents: {librarian: {soul: s, owner: %s}}}\n", owner.ID))
+	refusedWith := func(t *testing.T, code, next string) {
+		t.Helper()
+		var out bytes.Buffer
+		for name, err := range map[string]error{
+			"plan":  runOrgPlan(ctx, &out, resolver, false),
+			"apply": runOrgApply(ctx, &out, resolver, orgApply{home: org.home}, false),
+		} {
+			var refused *refusal
+			if !errors.As(err, &refused) || refused.code != code || !strings.Contains(refused.message, next) {
+				t.Errorf("%s should refuse %s naming %q: %v", name, code, next, err)
+			}
+		}
+	}
+	before := org.published(t)
+	refusedWith(t, "agent_unresolved", fmt.Sprintf(
+		"aweb --identity-home DIR id create --name librarian --domain %s --founder-home %s,", org.domain, shellQuote(org.home)))
+
+	created, err := executeIDCreate(ctx, freshHome(t), idCreateRequest{Name: "librarian", Domain: org.domain, FounderHome: org.home, Resolver: resolver})
+	if err != nil {
+		t.Fatal(err)
+	}
+	refusedWith(t, "agent_identity_unverified", fmt.Sprintf(
+		"aweb id child invite --human %s --human-domain %s --kind agent --subject-id %s --recipient librarian", owner.ID, owner.Domain, created.DIDAW))
+	if got := org.published(t); !reflect.DeepEqual(got, before) {
+		t.Fatalf("a refused declaration changed the signed record: %v", got)
+	}
+
+	// The same invitation asked without naming the person who signs is
+	// refused with that form, not with how to start an agent.
+	var stdout, stderr bytes.Buffer
+	exit := runCLI([]string{"id", "child", "invite", "--kind", "agent", "--subject-id", created.DIDAW, "--recipient", "librarian"}, &stdout, &stderr)
+	want := fmt.Sprintf("--human %s --human-domain %s", owner.ID, owner.Domain)
+	if exit == 0 || !strings.Contains(stderr.String(), want) || strings.Contains(stderr.String(), "aweb spawn") {
+		t.Fatalf("invite without the person: exit %d, %s", exit, stderr.String())
+	}
 }

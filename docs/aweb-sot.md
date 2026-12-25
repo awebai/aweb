@@ -258,7 +258,11 @@ complete head before accepting new ordinary effects. The work for one observed
 head is at most its position minus the retained prefix position in handles,
 read in bounded pages.
 
-Without a verified prefix and deny state, establish an admission floor. Use
+Without a verified prefix and deny state, establish an admission floor. At a
+registry whose feed has marks, ask without a place: the signed answer begins
+with the ends of the last hour, and its `after` is the floor. That is enough,
+since a statement that can still be accepted was issued within the last 30
+minutes, for a member who had not ended then. At a registry without marks, use
 the cut of an independently verified fresh complete head observation if one
 is available. The range read pages from a supplied position and has no
 separate head lookup. Otherwise, a verified unexpired statement from the
@@ -266,7 +270,13 @@ selected issuer supplies a starting cut. Fetch and apply the complete signed
 suffix after that cut through a fresh head in the background. Refuse while
 the floor or suffix is unverified. Keep the floor with the applied cut and
 deny state. A statement below the floor refuses and the member can renew it.
-Do not move a verified applied position backward or clear an applicable deny.
+Within one history, do not move a verified applied position backward. When the
+registry signs that it does not know the server's place, take the place that the
+answer names as position and floor, keep every deny, forget the observations,
+and accept nothing until a fresh complete head is applied. Never clear an
+applicable deny. A statement that is still ahead after a read that began when it
+came and applied a complete head is of a history that the registry has lost:
+refuse it as `standing_invalid`, and the member's client reads a new one.
 
 Issuance attests a credential live at its cut. Any later termination
 advances the feed strictly past that cut, so the verified suffix covers

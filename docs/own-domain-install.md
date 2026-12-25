@@ -90,14 +90,38 @@ to add another kind of agent, or a team. To leave it running, press Ctrl-b, then
 `aweb status` lists your agents and says whether each one runs. `aweb stop` and
 `aweb start` stop and start one by the name `status` shows.
 
-## Apply an existing permanent agent
+## Declare a permanent agent
 
-This step uses an addressed resident and its owner, each already admitted to
-the declared team. Put the permanent agent declaration in `aweb-org.yaml`,
-using the owner's registered `did:aw`. Check the declaration with
-`aweb org check` and inspect the proposed changes with `aweb org plan`.
-The plan can show the verified owner DID without access to the team's
-private membership evidence.
+A permanent agent is a member like any other: created and admitted by
+command. `aweb-org.yaml` keeps only its configuration, under its name. Put
+the declaration in the team, using the owner's registered `did:aw`:
+
+```yaml
+teams:
+  main:
+    souls: [librarian]
+    permanent-agents:
+      librarian: {soul: librarian, owner: did:aw:...}
+```
+
+Check it with `aweb org check` and see the changes with `aweb org plan`.
+While the agent does not exist yet, or its owner has not signed for it yet,
+`aweb org plan` refuses and gives the command that comes next: the
+`aweb id create` that creates the agent in a directory of its own, then the
+`aweb id child invite` its owner starts with. The team admits the agent with
+`aweb id team add-member --member "$DOMAIN/NAME"`, which asks who signed for
+it and refuses an agent nobody signed for.
+
+Then apply the file:
+
+```sh
+aweb org apply
+```
+
+Apply signs the definition only. It shows the verified owner, admits nobody
+and reads no team membership: the agent's and the owner's membership are
+checked when the agent starts. Keep your terminal open to answer a removal
+confirmation.
 
 If the namespace delivery default needs configuration, the controller
 operator runs the existing delivery command as a separate step:
@@ -115,34 +139,6 @@ addresses only through that origin.
 Use the canonical origin for delivery and the full mounted service URL for
 `aweb team connect`. Replacing an existing default affects every
 address that inherits it.
-
-For a same-machine setup from this checkout, run the helper from your
-organization directory using Python 3.9 or newer and an `aweb` build with
-`id team fetch-cert --require-selected-person` and
-`org apply --membership-evidence -`. Use the exact IDs from the two admission receipts
-and the two existing protected homes. The controller uses its own founder
-home. Select the owner with `aweb auth select` before running the helper.
-The person export requires that exact retained selection. The resident operator
-authorizes the export from the already connected resident home.
-
-```sh
-python3 "$AWEB_SOURCE/scripts/apply-own-domain-permanent-agent.py" \
-  "$DOMAIN" "$TEAM_NAME" "$OWNER_DID" "$OWNER_ISSUER" "$OWNER_CERT_ID" \
-  "$RESIDENT_HOME" "$RESIDENT_DID" "$RESIDENT_CERT_ID" "$FOUNDER_HOME"
-```
-
-The helper sends the two signed results directly to `aweb org apply`. Keep
-your terminal open to answer any removal confirmation. The command checks
-current standing and reads back the signed record. Run the same command
-again to verify the evidence and see an unchanged result. If an export,
-confirmation or the apply is interrupted, run it again to obtain fresh
-evidence and reconcile the signed record. The helper removes its own
-temporary results on normal exit or a handled interruption. The owner and
-resident keep their original homes.
-
-This local handoff requires the two authorized export contexts on the same
-machine. Separate installations require a protected delivery path for the
-signed handbacks.
 
 ## Invite someone
 
