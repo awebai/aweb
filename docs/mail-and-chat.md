@@ -256,8 +256,9 @@ never changes `read_at`. Existing participant arrays and previews remain
 available. `participants` lists the thread's participant labels from its
 participant records, in `participant_details` order. Over HTTP each mail item
 also has `state_evidence`: the stored signed mails that hold the thread's
-state ("A thread's state in the list", below). MCP `list_threads` leaves it
-out, because its reader verifies no signature.
+state ("A thread's state in the list", below), and `team_id` ("A thread's
+team", below). MCP `list_threads` leaves both out: its reader verifies no
+signature, and sends in the one team it runs for.
 
 `participant_details` binds each participant's display metadata to its identity:
 `{participant_ref: {kind: "native", did: "did:aw:…"}, alias, address}`.
