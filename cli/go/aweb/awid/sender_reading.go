@@ -174,6 +174,10 @@ type senderReading struct {
 	// heads are the histories whose signatures were checked, for the rows that
 	// follow.
 	heads map[string]checkedLog
+	// beforehand: the questions were asked before the rows are judged, and
+	// knownThen is what was known then of each identity (AskSenders).
+	beforehand bool
+	knownThen  map[string]knownIdentity
 	// The time of the questions that are out: about known senders, about the rest,
 	// and all.
 	knownSpent, spent, allSpent spentTime
@@ -275,6 +279,7 @@ func (s *senderReading) asked() {
 	now := time.Now()
 	s.last, s.ends, s.knownEnds = now.Add(quickSenderTime/2), now.Add(quickSenderTime), now.Add(quickSenderTime)
 	s.quick.Store(true)
+	s.beforehand = true
 }
 
 // judged runs the judgement of one row, of a message of stableID, and says whether
@@ -288,20 +293,44 @@ func (s *senderReading) judged(stableID string, judge func() error) (leftOut boo
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.rows[stableID]--; s.rows[stableID] == 0 {
-		about := "/v1/did/" + urlPathEscape(stableID) + "/"
-		for question, answer := range s.answers {
-			if strings.Contains(question, about) {
-				s.keptBy(strings.HasPrefix(question, knownFailure)).Add(-int64(len(answer.body)))
-				delete(s.answers, question)
-			}
-		}
-		for key := range s.heads {
-			if strings.HasSuffix(key, " "+stableID) {
-				delete(s.heads, key)
-			}
-		}
+		s.letGoLocked(stableID)
 	}
 	return s.leftOut.Load(), err
+}
+
+// letGoLocked forgets what was answered about an identity.
+func (s *senderReading) letGoLocked(stableID string) {
+	about := "/v1/did/" + urlPathEscape(stableID) + "/"
+	for question, answer := range s.answers {
+		if strings.Contains(question, about) {
+			s.keptBy(strings.HasPrefix(question, knownFailure)).Add(-int64(len(answer.body)))
+			delete(s.answers, question)
+		}
+	}
+	for key := range s.heads {
+		if strings.HasSuffix(key, " "+stableID) {
+			delete(s.heads, key)
+		}
+	}
+}
+
+// knownNow compares what is known of an identity as its message is judged with what
+// was known when it was asked about beforehand (AskSenders). When that has moved,
+// the answers are older than what is known, and it is asked about again.
+func (s *senderReading) knownNow(stableID string, known knownIdentity) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if then, asked := s.knownThen[stableID]; asked && s.beforehand && !sameKnown(then, known) {
+		s.letGoLocked(stableID)
+		s.knownThen[stableID] = known
+	}
+}
+
+func sameKnown(a, b knownIdentity) bool {
+	if a.home != b.home || (a.state == nil) != (b.state == nil) {
+		return false
+	}
+	return a.state == nil || a.state.Seq == b.state.Seq && a.state.EntryHash == b.state.EntryHash
 }
 
 func logKey(ctx context.Context, registryURL, stableID string) string {
@@ -434,7 +463,7 @@ func (c *Client) withSenderReading(ctx context.Context, whole bool) context.Cont
 	}
 	reading := &senderReading{
 		failures: failures, own: c.ownOrigin, last: now.Add(limit / 2), ends: now.Add(limit), knownEnds: now.Add(known),
-		slots: make(chan struct{}, senderReadingAsks), knownSlots: make(chan struct{}, senderReadingAsks), answers: map[string]*senderAnswer{}, ownFailed: map[string]error{}, rows: map[string]int{}, heads: map[string]checkedLog{},
+		slots: make(chan struct{}, senderReadingAsks), knownSlots: make(chan struct{}, senderReadingAsks), answers: map[string]*senderAnswer{}, ownFailed: map[string]error{}, rows: map[string]int{}, heads: map[string]checkedLog{}, knownThen: map[string]knownIdentity{},
 	}
 	reading.quick.Store(quick)
 	return context.WithValue(ctx, senderReadingKey{}, reading)
@@ -487,7 +516,11 @@ func (c *Client) knownSenderContext(ctx context.Context, stableID, address strin
 	if c.pinStore == nil || senderReadingOf(ctx) == nil {
 		return ctx
 	}
-	if known, err := c.knownIdentity(stableID); err != nil || known.home == "" {
+	known, err := c.knownIdentity(stableID)
+	if err != nil {
+		return ctx
+	}
+	if senderReadingOf(ctx).knownNow(stableID, known); known.home == "" {
 		return ctx
 	}
 	c.pinStore.mu.Lock()
@@ -825,6 +858,10 @@ func (c *Client) askSender(ctx context.Context, registry *RegistryResolver, send
 	if err != nil {
 		return
 	}
+	reading := senderReadingOf(ctx)
+	reading.mu.Lock()
+	reading.knownThen[sender.StableID] = known
+	reading.mu.Unlock()
 	var all sync.WaitGroup
 	defer all.Wait()
 	home := knownSender(ctx)

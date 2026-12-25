@@ -1088,3 +1088,57 @@ func TestTheTimeThatRegistriesTakeIsCounted(t *testing.T) {
 		})
 	}
 }
+
+// The owner changes the key while the sender of a held mail is asked about, and
+// the loop reads a mail under the new key and saves it. The answers from before are
+// older than what is known now, so the home is asked again, and does not
+// contradict itself.
+func TestAnswersOlderThanWhatIsKnownAreAskedForAgain(t *testing.T) {
+	for _, silent := range []bool{false, true} {
+		w := newReadingWorld(t)
+		s := w.sender("ann", "")
+		w.know(s)
+		w.mail(s) // Under the first key, and theirs then.
+		held := w.messages
+		held[0].CreatedAt = "2026-11-01T18:00:00Z"
+		asked := w.client.AskSenders(shortReading(t.Context()), []ReceivedSender{MailSender(held[0])})
+		w.rotate(s)
+		w.messages = nil
+		w.mailUnder(s, seededKey(201))
+		registry := w.client.addressRegistry() // As the loop's client, which is another.
+		registry.keyCache, registry.forcedReads = map[string]cachedValue[*DidKeyResolution]{}, map[string]forcedRegistryRead{}
+		if got, _ := w.read(shortReading(t.Context())); got["ann"] != VerifiedLegacy {
+			t.Fatalf("the loop's mail: %s", got["ann"])
+		}
+		registry.keyCache, registry.forcedReads = map[string]cachedValue[*DidKeyResolution]{}, map[string]forcedRegistryRead{}
+		want := VerifiedLegacy
+		if silent {
+			w.answers["ann"], want = "silent", VerificationStale
+		}
+		w.messages = held
+		out, err := w.client.Inbox(asked, InboxParams{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := out.Messages[0]; got.VerificationStatus != want || got.LeftOut() != silent {
+			t.Errorf("the held mail, the home silent now %v: %s, left out %v; want %s", silent, got.VerificationStatus, got.LeftOut(), want)
+		}
+	}
+}
+
+// What a page's own mail moves makes its answers no older: nobody is asked twice.
+func TestAPageAsksOnceThoughItsMailMovesWhatIsKnown(t *testing.T) {
+	w := newReadingWorld(t)
+	s := w.sender("ann", "")
+	w.know(s)
+	w.rotate(s)
+	w.mailUnder(s, seededKey(201))
+	w.mailUnder(s, seededKey(201))
+	w.mail(w.sender("other", ""))
+	if got, _ := w.read(WithQuickSenders(shortReading(t.Context()))); got["ann"] != VerifiedLegacy {
+		t.Errorf("the page: %s", got["ann"])
+	}
+	if n := w.asked["ann"]; n > 3 { // The address, the key and the history.
+		t.Errorf("asked %d times", n)
+	}
+}
