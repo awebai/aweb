@@ -273,7 +273,7 @@ func (v *interfaceVerifier) call(ctx context.Context, r *requester, target strin
 		}
 		return &verifierUnreachable{err: err}
 	}
-	response, err := client.Do(request)
+	response, err := awid.DoNoRedirect(client, request)
 	if err != nil {
 		return verifierAnswer{}, sent(err)
 	}

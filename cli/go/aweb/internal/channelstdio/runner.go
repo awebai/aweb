@@ -40,6 +40,8 @@ type Init struct {
 	// ServiceBase exactly.
 	IdentityRegistry string `json:"identity_registry"`
 	TeamRegistry     string `json:"team_registry"`
+	// UserAgent is what node's requests are sent as.
+	UserAgent string `json:"user_agent"`
 }
 
 // Run stages the embedded bundle in a private directory and runs it with the

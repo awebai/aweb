@@ -1,0 +1,1 @@
+- `aweb`: every request to a service, the registry or a key holder says which client and version sent it: `aweb/<version> (<os>/<arch>)`, and `aweb-wake` and `aweb-channel` for the wake service and the channel. They were sent as `Go-http-client`, or as `node`, so a service could not tell which versions were in use. Requests to an app are sent as before.
