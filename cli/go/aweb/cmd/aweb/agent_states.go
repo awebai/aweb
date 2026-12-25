@@ -69,6 +69,8 @@ type toldService struct {
 	// agent may be seen before it has connected.
 	again map[stateSubject]retryAt
 	whole bool
+	// late says that a round had to leave the service alone until next.
+	late bool
 	// next is the soonest next call, and by the latest: a sign of life.
 	next, by time.Time
 	failed   time.Duration
@@ -78,6 +80,11 @@ type toldService struct {
 type retryAt struct {
 	at   time.Time
 	wait time.Duration
+}
+
+type unnamedRun struct {
+	retryAt
+	err error
 }
 
 // agentStateLoop tells the services, for as long as the wake service runs. It
@@ -96,6 +103,8 @@ type agentStateLoop struct {
 	services map[string]*toldService
 	// named are the grants whose run has said that it is on this machine.
 	named map[string]bool
+	// unnamed are those whose service did not take it, and when it is said again.
+	unnamed map[string]unnamedRun
 	// unread is why an agent's seat could not be read, by its home.
 	unread map[string]string
 	said   []wake.AgentStatesStatus
@@ -129,7 +138,7 @@ func (l *agentStateLoop) round(ctx context.Context) {
 	asked := l.watch.asked
 	l.watch.look(ctx, directory, l.homes())
 	if l.services == nil {
-		l.services, l.named = map[string]*toldService{}, map[string]bool{}
+		l.services, l.named, l.unnamed = map[string]*toldService{}, map[string]bool{}, map[string]unnamedRun{}
 	}
 	if l.watch.asked.Equal(asked) && !l.due() {
 		return
@@ -155,7 +164,7 @@ func (l *agentStateLoop) round(ctx context.Context) {
 func (l *agentStateLoop) due() bool {
 	now := l.now()
 	for _, to := range l.services {
-		if !now.Before(to.next) && (to.failed != 0 || to.whole || !now.Before(to.by)) {
+		if !now.Before(to.next) && (to.failed != 0 || to.whole || to.late || !now.Before(to.by)) {
 			return true
 		}
 		for _, again := range to.again {
@@ -221,9 +230,17 @@ func (l *agentStateLoop) seat(ctx context.Context, root, agentHome string) (serv
 		}
 		grant := strings.TrimSpace(seat.Grant.GrantID)
 		if !l.named[grant] {
-			if err := l.nameMachine(ctx, root, seat, grant); err != nil {
-				return "", stateSubject{}, fmt.Errorf("its run could not say which computer it is on: %w", err)
+			before := l.unnamed[grant]
+			if l.now().Before(before.at) {
+				return "", stateSubject{}, before.err
 			}
+			if err := l.nameMachine(ctx, root, seat, grant); err != nil {
+				wait := machineActBackoff(before.wait, machineActRetryFirst)
+				err = fmt.Errorf("its run could not say which computer it is on: %w", err)
+				l.unnamed[grant] = unnamedRun{retryAt{l.now().Add(machineActRetryWait(wait, rand.Float64())), wait}, err}
+				return "", stateSubject{}, err
+			}
+			delete(l.unnamed, grant)
 			l.named[grant] = true
 		}
 		return seat.Service.Base, stateSubject{Grant: grant}, nil
@@ -258,7 +275,7 @@ func (l *agentStateLoop) nameMachine(ctx context.Context, root string, seat stan
 // tell calls the service when something is new to it, or a sign of life is due.
 func (l *agentStateLoop) tell(ctx context.Context, root, service string, to *toldService, states map[stateSubject]string) {
 	now := l.now()
-	if now.Before(to.next) {
+	if to.late = now.Before(to.next); to.late {
 		return
 	}
 	for subject := range to.told {

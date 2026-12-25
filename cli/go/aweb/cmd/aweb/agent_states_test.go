@@ -44,6 +44,8 @@ type statesDesk struct {
 	key     string
 	reports []sentReport
 	named   []string
+	// refusesNames has it take no run's word of its computer.
+	refusesNames bool
 	// answer, when set, is written in place of the next answers.
 	answer func(http.ResponseWriter)
 }
@@ -63,6 +65,10 @@ func (d *statesDesk) serve(w http.ResponseWriter, req *http.Request) {
 	}
 	if req.URL.Path == runMachinePath {
 		d.named = append(d.named, req.Method+" "+strings.Fields(req.Header.Get("Authorization"))[0]+" "+string(body))
+		if d.refusesNames {
+			http.Error(w, "Not Found", http.StatusNotFound)
+			return
+		}
 		_, _ = w.Write(body)
 		return
 	}
@@ -278,14 +284,17 @@ func TestAServiceThatDoesNotTakeAReport(t *testing.T) {
 	}
 }
 
-func TestAPermanentAgentsRunSaysWhereItIsOnce(t *testing.T) {
-	w := newStatesWorld(t)
+const stateRunGrant = "6b1f0b8e-2f0e-4d0c-9c1e-0d5f3f1f2a10"
+
+// permanentRun is the home of a permanent agent's run at the desk's service.
+func (w *statesWorld) permanentRun() string {
+	t := w.t
+	t.Helper()
 	home := canonicalDir(t)
 	seat := filepath.Join(home, permanentGrantDir)
 	if err := standinghome.WriteMarker(seat); err != nil {
 		t.Fatal(err)
 	}
-	const grant = "6b1f0b8e-2f0e-4d0c-9c1e-0d5f3f1f2a10"
 	if err := awid.SaveSigningKey(filepath.Join(seat, standinghome.GrantSigningKeyFile), newKey(t)); err != nil {
 		t.Fatal(err)
 	}
@@ -293,24 +302,78 @@ func TestAPermanentAgentsRunSaysWhereItIsOnce(t *testing.T) {
 		t.Fatal(err)
 	}
 	if err := awconfig.SaveGrantHomeTo(filepath.Join(seat, standinghome.GrantFile), &awconfig.GrantHome{
-		Version: awconfig.GrantHomeSchemaVersion, GrantID: grant, TeamID: w.teamID, ExpiresAt: "never", AwebURL: w.desk.server.URL,
+		Version: awconfig.GrantHomeSchemaVersion, GrantID: stateRunGrant, TeamID: w.teamID, ExpiresAt: "never", AwebURL: w.desk.server.URL,
 		Subject: awconfig.GrantSubject{DIDAW: w.person.Person.StableID, DIDKey: didOf(newKey(t)), Alias: "resident"}, Scopes: []string{"mail.read"},
 	}); err != nil {
 		t.Fatal(err)
 	}
+	return home
+}
+
+func TestAPermanentAgentsRunSaysWhereItIsOnce(t *testing.T) {
+	w := newStatesWorld(t)
+	home := w.permanentRun()
 	w.actWorld.status(working(home))
+	// A service that does not take it is not pressed.
+	w.desk.refusesNames = true
+	for i := range 150 {
+		writeFileMode(t, filepath.Join(home, "instance.json"), strings.Repeat(" ", i), 0o600)
+		if reports := w.after(2 * time.Second); len(reports) != 0 {
+			t.Fatalf("a run that is nowhere is reported: %s", says(reports))
+		}
+	}
+	if calls := len(w.desk.named); calls < 2 || calls > 10 {
+		t.Errorf("a service that refuses it is told %d times in 5 minutes", calls)
+	}
+	w.desk.refusesNames, w.desk.named = false, nil
 	for range 2 {
 		reports := w.after(5 * time.Minute)
 		if len(reports) != 1 {
 			t.Fatalf("it sent %s; it logged %q", says(reports), w.said)
 		}
 	}
-	if agents := w.desk.reports[0].Agents; len(agents) != 1 || agents[0].Grant != grant || agents[0].Agent != "" {
+	if agents := w.desk.reports[0].Agents; len(agents) != 1 || agents[0].Grant != stateRunGrant || agents[0].Agent != "" {
 		t.Fatalf("the run is reported as %+v", agents)
 	}
 	if len(w.desk.named) != 1 || !strings.HasPrefix(w.desk.named[0], "PUT ") || !strings.Contains(w.desk.named[0], w.machineID) {
 		t.Fatalf("the run named its computer %q", w.desk.named)
 	}
+}
+
+// TestAChangeIsToldWithinSeconds, whenever it falls: in the pause that the
+// service is left between two calls, and while the framework answers.
+func TestAChangeIsToldWithinSeconds(t *testing.T) {
+	told := func(w *statesWorld, late time.Duration, reports []sentReport, want string) {
+		t.Helper()
+		for ; len(reports) == 0 && late < 2*time.Minute; late += 2 * time.Second {
+			reports = w.after(2 * time.Second)
+		}
+		if says(reports) != want || late > 10*time.Second {
+			t.Errorf("%q is told after %s, want %q within 10 seconds", says(reports), late, want)
+		}
+	}
+	w := newStatesWorld(t)
+	home, _ := w.agent()
+	record, stop := filepath.Join(home, "instance.json"), filepath.Join(home, ".oats-stop.json")
+	writeFileMode(t, record, "{}", 0o600)
+	w.actWorld.status(working(home))
+	w.after(0)
+	w.actWorld.status(with(working(home), map[string]any{"waitingOnYou": map[string]any{"producer": "claude"}}))
+	writeFileMode(t, record, "{ }", 0o600)
+	told(w, 5*time.Second, w.after(5*time.Second), "false needs-you")
+
+	// The watch reads its clock before it asks, and once it has the answer.
+	w.after(time.Minute)
+	reads := 0
+	w.loop.watch.now = func() time.Time {
+		if reads++; reads == 2 {
+			writeFileMode(t, stop, "{}", 0o600)
+			w.actWorld.status(with(working(home), map[string]any{"running": false, "activity": nil, "liveState": "stopped"}))
+		}
+		return w.clock
+	}
+	writeFileMode(t, record, "{  }", 0o600)
+	told(w, 0, w.after(8*time.Second), "false stopped")
 }
 
 func TestTheStateOfARowOfTheFramework(t *testing.T) {

@@ -238,11 +238,7 @@ func (w *agentWatch) look(ctx context.Context, directory string, homes []string)
 		w.logf("agents' states: %s", failure)
 	}
 	w.failure = failure
-	// A change while the framework answered is news at the next look.
-	w.files = stateFiles(w.rows())
-	for path := range w.files {
-		if before, looked := files[path]; looked {
-			w.files[path] = before
-		}
-	}
+	// As they were before it was asked: a change while it answered is news at
+	// the next look, and so are the files of an agent that it named first.
+	w.files = files
 }
