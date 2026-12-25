@@ -6,7 +6,7 @@ import { mkdirSync, mkdtempSync, realpathSync, rmSync, utimesSync, writeFileSync
 import { dirname, join } from "node:path";
 import { tmpdir } from "node:os";
 import { initializeNativeHistory, nativeHistoryPath, prepareNativeStart, recordNativeStart } from "../lib/native-history.mjs";
-import { lastConversation } from "../lib/last-conversation.mjs";
+import { CODEX_TURN_TAIL_BYTES, codexTurn, codexTurnBoundary, lastConversation } from "../lib/last-conversation.mjs";
 
 const T0 = Date.parse("2020-01-01T00:00:00.000Z"); // before any real recorder startedAt
 const at = minutes => new Date(T0 + minutes * 60_000);
@@ -130,4 +130,49 @@ test("codex: generic format lookup", t => {
   const path = transcript(join(dir, `rollout-2020-01-01T00-10-00-${id}.jsonl`), [{ type: "session_meta", payload: { id, cwd: f.home } }], at(10));
   transcript(join(dir, `rollout-2020-01-01T00-20-00-${randomUUID()}.jsonl`), [{ type: "session_meta", payload: { cwd: join(f.home, "work") } }], at(20));
   assert.deepEqual(lastConversation(f.home, { harness: "codex", since }), { sessionId: id, path });
+});
+
+test("codex: a newer helper session in the home (exec, mcp, a subagent) is never its conversation, for resume or for its turn", t => {
+  const f = fixture(t), since = at(0);
+  start(f, "codex");
+  const dir = join(f.user, ".codex", "sessions", "2020", "01", "01");
+  const turn = (type, minutes) => ({ timestamp: at(minutes).toISOString(), type: "event_msg", payload: { type } });
+  const id = randomUUID();
+  const path = transcript(join(dir, `rollout-2020-01-01T00-10-00-${id}.jsonl`), [{ type: "session_meta", payload: { id, cwd: f.home, source: "cli" } }, turn("task_started", 11)], at(11));
+  // Helpers Codex itself records with the same cwd, each newer than the agent's own session
+  // (SessionSource, codex-cli 0.177.1: exec, mcp, and a subagent's tagged source).
+  const sources = ["exec", "mcp", { subagent: { thread_spawn: { parent_thread_id: id, depth: 1 } } }, { subagent: "review" }];
+  sources.forEach((source, i) => {
+    const helper = randomUUID();
+    transcript(join(dir, `rollout-2020-01-01T00-2${i}-00-${helper}.jsonl`), [{ type: "session_meta", payload: { id: helper, cwd: f.home, source } }, turn("task_started", 20 + i), turn("task_complete", 21 + i)], at(21 + i));
+  });
+  assert.deepEqual(lastConversation(f.home, { harness: "codex", since }), { sessionId: id, path });
+  assert.deepEqual(codexTurn(f.home, since), { event: "turn-start", at: at(11).toISOString() });
+  // A session of another interactive source, or of none recorded, is the agent's.
+  const vscode = randomUUID();
+  const newer = transcript(join(dir, `rollout-2020-01-01T00-30-00-${vscode}.jsonl`), [{ type: "session_meta", payload: { id: vscode, cwd: f.home, source: "vscode" } }], at(30));
+  assert.deepEqual(lastConversation(f.home, { harness: "codex", since }), { sessionId: vscode, path: newer });
+  const bare = randomUUID();
+  const unsourced = transcript(join(dir, `rollout-2020-01-01T00-40-00-${bare}.jsonl`), [{ type: "session_meta", payload: { id: bare, cwd: f.home } }], at(40));
+  assert.deepEqual(lastConversation(f.home, { harness: "codex", since }), { sessionId: bare, path: unsourced });
+});
+
+test("codex: the turn tail reads a first line that starts at its bound, and never a fragment or an unterminated line", t => {
+  const f = fixture(t);
+  const path = join(f.base, "rollout.jsonl");
+  const event = (type, minutes) => JSON.stringify({ timestamp: at(minutes).toISOString(), type: "event_msg", payload: { type } }) + "\n";
+  const started = event("task_started", 1);
+  const filler = n => JSON.stringify({ type: "response_item", payload: { text: "x".repeat(n) } }) + "\n";
+  const fill = (bytes) => { const empty = filler(0).length; return filler(bytes - empty); };
+  // The tail is exactly the last CODEX_TURN_TAIL_BYTES: its first line starts right after a newline.
+  const tail = started + fill(CODEX_TURN_TAIL_BYTES - started.length);
+  assert.equal(Buffer.byteLength(tail), CODEX_TURN_TAIL_BYTES);
+  writeFileSync(path, fill(100) + tail);
+  assert.deepEqual(codexTurnBoundary(path), { event: "turn-start", at: at(1).toISOString() }, "a line aligned with the bound is whole");
+  // One byte more before it, and the bound falls inside that event: a fragment, never read.
+  writeFileSync(path, fill(100) + started + fill(CODEX_TURN_TAIL_BYTES - started.length + 1));
+  assert.equal(codexTurnBoundary(path), null, "a line cut by the bound is a fragment");
+  // A final event with no newline is still being written.
+  writeFileSync(path, event("task_started", 1) + event("task_complete", 2).trimEnd());
+  assert.deepEqual(codexTurnBoundary(path), { event: "turn-start", at: at(1).toISOString() });
 });

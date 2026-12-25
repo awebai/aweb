@@ -34,6 +34,14 @@ import (
 // (internal/testhome), and each start is expected to stop at the session.
 const machineActTmuxEnv = "AWEB_MACHINE_ACT_TMUX"
 
+// machineActCodexEnv names a real Codex. With it and a real tmux, the test
+// also starts a Codex agent on it, behind the stand-in model
+// (framework/test/helpers/stand-in-model.mjs), and types a mail's notice into
+// its session with oats session input, the command the wake broker types it
+// with (Codex has no aweb channel, so the broker delivers its mail). The
+// broker's own path to that command is the wake_run tests'.
+const machineActCodexEnv = "AWEB_MACHINE_ACT_CODEX"
+
 // standInHarness is the harness the framework starts in a real tmux: what it
 // shows is what the framework's own stand-in shows
 // (framework/test/launch-prompt-integration.test.mjs), the confirmation of
@@ -647,6 +655,11 @@ func TestAnOwnersActsRunTheRealFramework(t *testing.T) {
 		time.Sleep(200 * time.Millisecond)
 	}
 	is("a stop of that pi agent", stopAgent("rev-pi2"), awid.MachineActStopped, "")
+
+	if codex := os.Getenv(machineActCodexEnv); codex != "" {
+		codexWakes(t, ctx, codexWorld{codex: codex, pair: pair, directory: w.directory, framework: framework,
+			start: start, stop: stopAgent, is: is, seatOf: seatOf})
+	}
 
 	// The whole start in a team whose key a service holds: the machine runs
 	// its owner's act, the service admits the seat the machine states, and
