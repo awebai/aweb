@@ -194,7 +194,7 @@ async def _verify_identity_grant_row(
     grant = GrantContext(
         grant_id=grant_id,
         session_did_key=did_key,
-        issuing_certificate_id=issuing_certificate_id or None,
+        issuing_certificate_id=issuing_certificate_id,
         scopes=scopes,
         expires_at=row["expires_at"],
         never_expires=never_expires(row.get("issued_at"), row["expires_at"]),
@@ -234,7 +234,7 @@ async def _require_request_grant_validity(request: Request, row) -> str:
             detail="grant issuing certificate not registered. "
             + GRANT_ISSUER_RECOVERY_DETAIL,
         )
-    return str(row.get("issued_by_certificate_id") or "").strip()
+    return row["issued_by_certificate_id"]
 
 
 async def verify_identity_grant_auth(
