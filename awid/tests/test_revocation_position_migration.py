@@ -1,4 +1,4 @@
-"""Migrations 008 to 010: a list with revocations from before positions."""
+"""Migrations 006 to 008: a list with revocations from before positions."""
 
 import shutil
 from uuid import uuid4
@@ -18,7 +18,7 @@ async def test_a_list_from_before_positions_goes_on_from_its_start(
 ):
     domain = f"upgraded-{uuid4().hex}.example"
     for path in AWID_MIGRATION_DIRECTORY.glob("*.sql"):
-        if path.name < "008_":
+        if path.name < "006_":
             shutil.copyfile(path, tmp_path / path.name)
     database = await test_db_factory.create_db(suffix="revocation_position_upgrade")
     url = database.config.get_dsn()
