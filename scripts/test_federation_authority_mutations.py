@@ -113,7 +113,8 @@ def replace_exact(path: Path, old: str, new: str) -> None:
     source = path.read_text(encoding="utf-8")
     if source.count(old) != 1:
         raise SystemExit(
-            f"expected one mutation target in {path}, found {source.count(old)}"
+            f"expected one mutation target in {path}, found {source.count(old)}. "
+            f"The code moved on: name its new line here. Looked for:\n{old}"
         )
     print(f"Mutation target: {path}: {old.splitlines()[0].strip()}", flush=True)
     path.write_text(source.replace(old, new), encoding="utf-8")
@@ -126,7 +127,9 @@ def replace_unique_json(root: Path, old: str, new: str) -> tuple[Path, str]:
         if old in source:
             matches.append((path, source))
     if len(matches) != 1:
-        raise SystemExit(f"expected one JSON mutation target, found {len(matches)}")
+        raise SystemExit(
+            f"expected one JSON mutation target, found {len(matches)}. Looked for:\n{old}"
+        )
     path, source = matches[0]
     replace_exact(path, old, new)
     return path, source
@@ -477,7 +480,7 @@ def main() -> None:
         # Mail and chat first-contact authority now have this single resolver.
         replace_exact(
             recipients,
-            "            resolution = await authority.resolve_contact(address, source_ip=source)\n",
+            "            resolution = await authority.resolve_recipient(address, source_ip=source)\n",
             "            resolution = await registry.resolve_address(domain, name, did_key=auth.did_key)\n",
         )
         require_killed(
