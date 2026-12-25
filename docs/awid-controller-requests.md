@@ -36,9 +36,9 @@ v2 purpose, and team-auth refuses the AWID purpose.
 A request without `X-AWEB-Signed-Payload` is refused with 401 and the code
 `covering_request_required`. That is what a client of the older form meets: it
 signed only the operation's claims and the timestamp, so whoever saw a request
-could send it again with another body. The first versions that write every
-controller request in this form are aw 1.36.59, aweb 0.1.0 and the Python
-package awid-service 0.5.40; an earlier aw or package has to be updated. Two
+could send it again with another body. Controller requests are written in this
+form by aw 1.36.59 and later, by aweb, and by the Python package awid-service
+0.5.40 and later; an earlier aw or package has to be updated. Two
 requests changed again in 0.5.44: creating a team signs its key
 (`team_did_key`), and replacing a team's key signs the key it replaces
 (`expected_team_did_key`). So no aw creates a team or replaces a team's key
