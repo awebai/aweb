@@ -1,6 +1,7 @@
 # The state of an agent on another computer
 
-Status: agreed text, not built yet.
+Status: the service takes reports and gives them to the team; no released client
+sends them yet.
 
 A person sees in the browser whether an agent of their team works, is idle,
 has stopped or needs somebody, also when it runs on another computer. Only

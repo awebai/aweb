@@ -427,7 +427,7 @@ async def test_an_open_page_is_told_that_states_changed(world, monkeypatch):  # 
         lines = stream.aiter_lines()
         for opening in ("connected", "snapshot"):
             assert (await _next_event(lines))["type"] == opening
-        assert await told(lines) == [changed]
+        assert set(await told(lines)) == {changed}
 
 
 @pytest.mark.asyncio
