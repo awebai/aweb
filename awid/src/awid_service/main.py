@@ -81,7 +81,13 @@ def _require_public_origins(app: FastAPI) -> None:
             "Without it this registry can take no controller request."
         )
     for origin in app.state.awid_public_origins:
-        canonical_server_origin(origin)
+        try:
+            canonical_server_origin(origin)
+        except ValueError as exc:
+            raise RuntimeError(
+                f"AWID_PUBLIC_ORIGINS names {origin!r}, which is not an origin "
+                f"({exc}): write each as https://registry.example.com, with no path."
+            ) from exc
 
 
 def _make_standalone_lifespan():

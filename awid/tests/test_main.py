@@ -706,9 +706,14 @@ async def test_service_exemption_telemetry_is_aggregated_per_bucket(
     [
         (None, "AWID_PUBLIC_ORIGINS is not set.*https://registry.example.com"),
         (" , ", "AWID_PUBLIC_ORIGINS is not set"),
-        ("https://registry.example.com/path", "must not include a path"),
+        (
+            "https://registry.example.com,https://registry.example.com/path",
+            "AWID_PUBLIC_ORIGINS names 'https://registry.example.com/path'.*"
+            "must not include a path",
+        ),
+        ("registry.example.com", "AWID_PUBLIC_ORIGINS names 'registry.example.com'"),
     ],
-    ids=["unset", "blank", "not-an-origin"],
+    ids=["unset", "blank", "with-a-path", "without-a-scheme"],
 )
 @pytest.mark.parametrize("mode", ["standalone", "library"])
 @pytest.mark.asyncio
@@ -725,6 +730,6 @@ async def test_a_registry_that_knows_no_public_origin_does_not_start(
         else create_app(db_infra=awid_db_infra, redis=fake_redis)
     )
 
-    with pytest.raises((RuntimeError, ValueError), match=message):
+    with pytest.raises(RuntimeError, match=message):
         async with app.router.lifespan_context(app):
             pass
