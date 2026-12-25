@@ -10,19 +10,26 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+from collections import defaultdict
 from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass
 from enum import StrEnum
+from functools import partial
 from typing import Any
 
+from awid.federation_errors import FederationAuthorityError
 from fastapi import Request
 
 from aweb.application_state import (
     RegistryClientUnavailable,
     application_registry_client,
+    native_application_state,
 )
 from aweb.awid_error_handling import AWID_DEPENDENCY_ERRORS
+from aweb.federation.domain_registry import LookupFailures, domain_registry
+from aweb.messaging.address_auth import namespace_uses_home_registry
 from aweb.messaging.kinds import MessageKind
+from aweb.messaging.refusals import DeliveryRefusal
 from aweb.messaging.sender_membership import (
     SenderMembership,
     SenderMembershipState,
@@ -33,6 +40,13 @@ from aweb.service_errors import AuthenticationError
 from aweb.team_scope import member_team_scope
 
 logger = logging.getLogger(__name__)
+
+
+# How many outside domains of a page are asked at once, and how many senders at
+# one registry.
+_AT_ONCE = 8
+# How long a page waits for its senders at home, and then for those outside.
+_PAGE_SECONDS = 5.0
 
 
 class SenderStatus(StrEnum):
@@ -189,6 +203,8 @@ class _Question:
     address: str
     stable_id: str
     did_key: str
+    # Whose registry answers: the address's, or the member's team's.
+    domain: str
 
 
 def _decide(
@@ -211,7 +227,8 @@ def _decide(
         # An ID that no registry gives, so nothing can confirm it.
         return SenderStatus.IDENTITY_MISMATCH
     if claim.address:
-        return _Question(claim.address, claim.stable_id, claim.did_key)
+        domain, _, _ = claim.address.partition("/")
+        return _Question(claim.address, claim.stable_id, claim.did_key, domain)
     if membership.state is SenderMembershipState.UNKNOWN:
         return SenderStatus.VERIFICATION_STALE
     if (
@@ -219,21 +236,32 @@ def _decide(
         or membership.member_did_aw != claim.stable_id
     ):
         return SenderStatus.IDENTITY_MISMATCH
-    return _Question("", claim.stable_id, claim.did_key)
+    domain, _ = member_team_scope(membership.team_id)
+    return _Question("", claim.stable_id, claim.did_key, domain)
 
 
 async def _registry_word(
-    registry, question: _Question, kind: MessageKind
+    registry,
+    question: _Question,
+    kind: MessageKind,
+    *,
+    named: bool,
+    origin: str | None = None,
 ) -> tuple[SenderStatus, str]:
     """Whether the registry gives this ID, and its address, this signing key:
     the word, and what to say of it.
 
-    A cached answer that disagrees is asked again past the cache, once.
+    A cached answer that disagrees is asked again past the cache, once. An
+    address that the registry does not have counts only where the domain is
+    ``named`` there. ``origin`` is a registry that is not the server's own.
     """
     if question.address:
-        domain, _, name = question.address.partition("/")
+        _, _, name = question.address.partition("/")
         reads = (registry.resolve_address, registry.resolve_address_fresh)
-        arguments = (domain, name)
+        arguments = (question.domain, name)
+    elif origin is not None:
+        reads = (partial(registry.resolve_key_fresh, registry_url=origin),)
+        arguments = (question.stable_id,)
     else:
         reads = (registry.resolve_key, registry.resolve_key_fresh)
         arguments = (question.stable_id,)
@@ -241,7 +269,9 @@ async def _registry_word(
     for read in reads:
         try:
             answer = await read(*arguments)
-        except AWID_DEPENDENCY_ERRORS:
+        except Exception:
+            # Whatever a registry answers, or fails with, is the matter of the one
+            # sender it is asked about: a sender may run the registry.
             logger.warning("Sender evidence unavailable", exc_info=True)
             return _said(SenderStatus.VERIFICATION_STALE)
         if (
@@ -250,6 +280,8 @@ async def _registry_word(
             and answer.current_did_key == question.did_key
         ):
             return _said(SenderStatus.VERIFIED)
+    if answer is None and not named:
+        return _said(SenderStatus.VERIFICATION_STALE)
     if (
         kind is MessageKind.MAIL
         and answer is not None
@@ -264,21 +296,100 @@ def _said(status: SenderStatus) -> tuple[SenderStatus, str]:
 
 
 async def _registry_words(
-    request: Request | None, questions: set[_Question], kind: MessageKind
+    request: Request | None,
+    db,
+    questions: Collection[_Question],
+    kind: MessageKind,
+    *,
+    reader: str,
 ) -> dict[_Question, tuple[SenderStatus, str]]:
+    """The word for each question; the first ones are asked first.
+
+    Whom nobody was asked about, or in time, stays as not checked now.
+    """
     if not questions:
         return {}
-    ordered = list(questions)
+    words = dict.fromkeys(questions, _said(SenderStatus.VERIFICATION_STALE))
     try:
         if request is None:
             raise RegistryClientUnavailable()
-        registry = application_registry_client(request.app.state)
+        home = application_registry_client(request.app.state)
     except RegistryClientUnavailable:
-        return dict.fromkeys(ordered, _said(SenderStatus.VERIFICATION_STALE))
-    answers = await asyncio.gather(
-        *(_registry_word(registry, question, kind) for question in ordered)
+        return words
+    authority = getattr(
+        native_application_state(request.app.state), "federation_authority", None
     )
-    return dict(zip(ordered, answers, strict=True))
+    by_domain: dict[str, list[_Question]] = defaultdict(list)
+    for question in questions:
+        by_domain[question.domain].append(question)
+    outside: set[str] = set()
+    slots = asyncio.Semaphore(_AT_ONCE)
+    unanswered: set[str] = set()
+
+    async def ask(registry, domain: str, **answering) -> None:
+        async def one(question: _Question) -> None:
+            async with at_once:
+                words[question] = await _registry_word(
+                    registry, question, kind, **answering
+                )
+
+        at_once = asyncio.Semaphore(_AT_ONCE)
+        await asyncio.gather(*(one(question) for question in by_domain[domain]))
+
+    async def ask_home(domain: str) -> None:
+        try:
+            if await namespace_uses_home_registry(db, home, domain, cached=True):
+                await ask(home, domain, named=True)
+            else:
+                outside.add(domain)
+        except (DeliveryRefusal, *AWID_DEPENDENCY_ERRORS):
+            logger.warning("Sender evidence unavailable", exc_info=True)
+
+    async def ask_outside(domain: str) -> None:
+        async with slots:
+            unanswered.add(domain)
+            try:
+                async with domain_registry(authority, domain, home) as answering:
+                    await ask(
+                        answering.client,
+                        domain,
+                        named=answering.named,
+                        origin=answering.origin,
+                    )
+            except Exception:
+                # As for one sender: it is this domain's matter alone.
+                logger.warning("Outside registry not available", exc_info=True)
+            else:
+                unanswered.remove(domain)
+
+    # The reader's own domains do not wait for a stranger's.
+    try:
+        async with asyncio.timeout(_PAGE_SECONDS):
+            await asyncio.gather(*(ask_home(domain) for domain in by_domain))
+    except TimeoutError:
+        logger.warning("Senders at home were not all checked in time")
+    if not outside or authority is None:
+        return words
+    failures = LookupFailures(home.redis_client)
+    try:
+        async with (
+            asyncio.timeout(_PAGE_SECONDS),
+            asyncio.TaskGroup() as asking,
+        ):
+            for domain in by_domain:
+                if domain not in outside or await failures.recent(domain):
+                    continue
+                try:
+                    await authority.charge_reader(reader)
+                except FederationAuthorityError:
+                    logger.warning("Outside senders are beyond the reader's budget")
+                    break
+                asking.create_task(ask_outside(domain))
+    except TimeoutError:
+        logger.warning("Outside senders were not all checked in time")
+    for domain in unanswered:
+        await failures.keep(domain)
+    return words
 
 
 def _notice(said: str, membership: SenderMembership) -> str:
@@ -316,7 +427,11 @@ async def sender_readings(
         for row, status, membership in zip(rows, signed, held, strict=True)
     ]
     answers = await _registry_words(
-        request, {item for item in decided if isinstance(item, _Question)}, kind
+        request,
+        db,
+        dict.fromkeys(item for item in decided if isinstance(item, _Question)),
+        kind,
+        reader=next(filter(None, own_did_keys), "unknown"),
     )
     readings = []
     for row, item, status, membership in zip(rows, decided, signed, held, strict=True):

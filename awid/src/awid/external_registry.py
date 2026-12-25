@@ -125,6 +125,32 @@ class ExternalAuthorityEvidence:
 HTTPFactory = Callable[[str, tuple[str, ...], int], RegistryHTTP]
 
 
+def namespace_controlled_by(
+    authority: RegistryAuthority,
+    domain: str,
+    controller_did: str | None,
+    delegation: dict[str, Any] | None,
+) -> bool:
+    """Whether a registry holds ``domain`` under the key that its DNS record names.
+
+    An inherited record also admits a child under its own key, which the parent
+    delegated; one under the parent's key needs no delegation.
+    """
+    if controller_did == authority.controller_did:
+        return True
+    return bool(authority.inherited) and namespace_authority_valid(
+        domain,
+        {
+            "domain": domain,
+            "dns_name": authority.authority_name,
+            "inherited": authority.inherited,
+            "controller_key": authority.controller_did,
+        },
+        controller_did,
+        delegation,
+    )
+
+
 class StrictExternalRegistry:
     def __init__(
         self,
@@ -494,23 +520,10 @@ class StrictExternalRegistry:
             raise FederationAuthorityError("sender_address_did_mismatch")
         if not validate_did(namespace_controller):
             raise FederationAuthorityError("sender_registry_protocol_invalid")
-        if (
-            authority.selection == "dns"
-            and namespace_controller != authority.controller_did
+        if authority.selection == "dns" and not namespace_controlled_by(
+            authority, domain, namespace_controller, namespace.get("delegation")
         ):
-            # Preserve inherited same-key namespaces without a delegation witness.
-            if not authority.inherited or not namespace_authority_valid(
-                domain,
-                {
-                    "domain": domain,
-                    "dns_name": authority.authority_name,
-                    "inherited": authority.inherited,
-                    "controller_key": authority.controller_did,
-                },
-                namespace_controller,
-                namespace.get("delegation"),
-            ):
-                raise FederationAuthorityError("sender_address_did_mismatch")
+            raise FederationAuthorityError("sender_address_did_mismatch")
         return namespace, namespace_controller
 
     async def _object(
