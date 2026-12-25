@@ -29,6 +29,7 @@ from pydantic import BaseModel, Field
 
 from aweb.answering_person import (
     AnsweringPerson,
+    issued_through,
     nearest_human,
     person_removed,
     resolve_answering_person,
@@ -397,9 +398,13 @@ async def _ensure_agent(
     # without them leaves no earlier credential's standing binding.
     standing_values = _standing_columns(standing_credential)
     person_values = (
-        (None, None)
+        (None, None, None)
         if answers_to is None
-        else (answers_to.did_aw, answers_to.certificate_id)
+        else (
+            answers_to.did_aw,
+            answers_to.certificate_id,
+            answers_to.issued_through,
+        )
     )
 
     async def _update_existing_agent(existing_agent) -> str:
@@ -437,6 +442,11 @@ async def _ensure_agent(
                 standing_id_handle = $20,
                 answers_to_certificate_id = CASE
                     WHEN $21::text IS NULL THEN answers_to_certificate_id ELSE $22
+                END,
+                issued_through_id = CASE
+                    WHEN $21::text IS NULL THEN issued_through_id
+                    WHEN $21 = answers_to_did_aw THEN COALESCE($23, issued_through_id)
+                    ELSE $23
                 END,
                 answers_to_did_aw = COALESCE($21, answers_to_did_aw)
             WHERE agent_id = $6
@@ -510,10 +520,11 @@ async def _ensure_agent(
                      standing_did_aw, standing_address, standing_identity_issuer,
                      standing_id_chain, standing_id_chain_result,
                      standing_id_certificate_sha256, standing_id_did_key,
-                     standing_id_handle, answers_to_did_aw, answers_to_certificate_id)
+                     standing_id_handle, answers_to_did_aw, answers_to_certificate_id,
+                     issued_through_id)
                 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $12, $10, $11, $13, $14,
                         $15, $16, $17, $18, $19, $20, $21::jsonb, $22::jsonb,
-                        $23, $24, $25, $26, $27)
+                        $23, $24, $25, $26, $27, $28)
                 ON CONFLICT (team_id, did_key) WHERE deleted_at IS NULL DO NOTHING
                 """,
                 agent_id,
@@ -1224,7 +1235,12 @@ async def _answering_person(
             person.certificate_id,
         )
         raise person_removed()
-    return person
+    return replace(
+        person,
+        issued_through=issued_through(
+            getattr(request.state, "id_chain", None), human=human
+        ),
+    )
 
 
 @router.post("/connect", response_model=ConnectResponse)

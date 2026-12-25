@@ -1,16 +1,5 @@
 from __future__ import annotations
 
-from aweb.member_team_key import (
-    current_member_sql,
-    member_key_columns_sql,
-    members_in_standing,
-)
-from aweb.messaging.sender_membership import SenderMembershipState, sender_memberships
-
-from aweb.identity_binding import IdentityProjectionField, verified_identity_field_sql
-from aweb.application_state import application_registry_client
-from aweb.grant_liveness_policy import GrantLivenessFailurePolicy
-
 import base64
 import binascii
 import json
@@ -35,11 +24,6 @@ from pydantic import (
     model_validator,
 )
 
-from aweb.recipient_changes import (
-    ChangeTarget,
-    append_change_targets,
-    change_transaction,
-)
 from aweb.agent_wake import (
     agent_wake_key,
     agent_wake_publisher,
@@ -47,22 +31,26 @@ from aweb.agent_wake import (
     record_agent_wake,
 )
 from aweb.alias_allocator import candidate_name_prefixes, used_name_prefixes
+from aweb.application_state import application_registry_client
 from aweb.auth_context import GRANT_SCOPE_ANY
 from aweb.certificate_auth import VerifiedCertificateGeneration
-from aweb.coordination.workspace_registry import canonicalize_git_url
-from aweb.coordination.workspace_registry import ensure_repo
+from aweb.config import get_presence_ttl_seconds
+from aweb.coordination.workspace_registry import canonicalize_git_url, ensure_repo
 from aweb.deps import get_db, get_redis
 from aweb.grant_liveness import (
     cleanup_expired_grant_liveness,
     grant_liveness_expiry,
     workspace_grant_liveness_join_sql,
 )
+from aweb.grant_liveness_policy import GrantLivenessFailurePolicy
 from aweb.human_kind import (
     agent_listing_predicate_sql,
     effective_agent_type,
     human_predicate_sql,
 )
 from aweb.identity_address import require_address_evidence
+from aweb.identity_auth_deps import resolve_identity_auth
+from aweb.identity_binding import IdentityProjectionField, verified_identity_field_sql
 from aweb.inbound_modes import (
     INBOUND_MODES,
     effective_inbound_mode,
@@ -72,27 +60,36 @@ from aweb.inbound_modes import (
 from aweb.member_team_key import (
     MemberProjection,
     current_member,
+    current_member_sql,
+    member_key_columns_sql,
+    members_in_standing,
     read_member_projection,
 )
+from aweb.messaging.sender_membership import SenderMembershipState, sender_memberships
+from aweb.own_agents import OWN_AGENTS_PAGE_MAX, own_agents
+from aweb.recipient_changes import (
+    ChangeTarget,
+    append_change_targets,
+    change_transaction,
+)
 from aweb.service_errors import ForbiddenError
-from aweb.team_registry import resolve_team_key
 from aweb.team_auth_deps import (
     TeamIdentity,
     get_live_team_identity,
     get_team_identity,
     team_identity_with_grant_scope,
 )
+from aweb.team_registry import resolve_team_key
+from aweb.workspace_activity import (
+    PresenceStatus,
+    latest_workspace_activity,
+    workspace_activity_by_id,
+)
 
 from ..presence import (
     HostedHeartbeatPresence,
     refresh_agent_presence,
     update_agent_presence,
-)
-from aweb.config import get_presence_ttl_seconds
-from aweb.workspace_activity import (
-    PresenceStatus,
-    workspace_activity_by_id,
-    latest_workspace_activity,
 )
 
 router = APIRouter(prefix="/v1/agents", tags=["agents"])
@@ -585,6 +582,76 @@ async def list_agents(
         agents=agents,
         has_more=has_more,
         next_cursor=next_cursor,
+    )
+
+
+class OwnAgentView(BaseModel):
+    """One member that answers to the reader, in one of their teams or another's.
+
+    ``computer`` is the ID directly under the person in the chain it showed: the
+    computer it was issued through, or its own ID when the person issued it
+    themselves. None while no chain has shown it.
+    """
+
+    team_id: str
+    agent_id: str
+    alias: str
+    did_key: str
+    did_aw: str | None = None
+    certificate_id: str | None = None
+    computer: str | None = None
+    hostname: str | None = None
+    last_seen: datetime | None = None
+
+
+class OwnAgentsResponse(BaseModel):
+    agents: list[OwnAgentView]
+    has_more: bool
+    next_cursor: str | None = None
+
+
+@router.get("/mine", response_model=OwnAgentsResponse)
+async def list_own_agents(
+    request: Request,
+    response: Response,
+    computer: Optional[str] = Query(default=None, min_length=1, max_length=256),
+    limit: int = Query(default=OWN_AGENTS_PAGE_MAX, ge=1, le=OWN_AGENTS_PAGE_MAX),
+    cursor: Optional[UUID] = Query(default=None),
+    db=Depends(get_db),
+) -> OwnAgentsResponse:
+    """The members, in every team here, whose verified chain names the reader.
+
+    The reader signs as their ID alone, with no team certificate, so a person
+    who has left a team still finds an agent of theirs in it.
+    """
+    reader = await resolve_identity_auth(request)
+    if not reader.did_aw:
+        raise HTTPException(status_code=403, detail={"code": "registered_id_required"})
+    rows, has_more = await own_agents(
+        db.get_manager("aweb"),
+        person_did_aw=reader.did_aw,
+        computer=computer,
+        after=cursor,
+        limit=limit,
+    )
+    response.headers["Cache-Control"] = "no-store"
+    return OwnAgentsResponse(
+        agents=[
+            OwnAgentView(
+                team_id=row["team_id"],
+                agent_id=str(row["agent_id"]),
+                alias=row["alias"],
+                did_key=row["did_key"],
+                did_aw=row["did_aw"],
+                certificate_id=row["certificate_id"],
+                computer=row["issued_through_id"],
+                hostname=row["hostname"],
+                last_seen=row["last_seen_at"],
+            )
+            for row in rows
+        ],
+        has_more=has_more,
+        next_cursor=str(rows[-1]["agent_id"]) if has_more else None,
     )
 
 

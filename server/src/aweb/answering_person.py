@@ -49,11 +49,13 @@ class AnsweringPerson:
 
     ``certificate_id`` is None when the person holds no certificate there.
     ``revoked`` marks a person whose only certificates in the team are revoked.
+    ``issued_through`` is the ID directly under them in the member's chain.
     """
 
     did_aw: str
     certificate_id: str | None = None
     revoked: bool = False
+    issued_through: str | None = None
 
 
 def person_removed() -> HTTPException:
@@ -92,6 +94,20 @@ def nearest_human(id_chain_result: object, *, member_did_aw: str) -> str | None:
     if not isinstance(human, str) or not human or human == (member_did_aw or ""):
         return None
     return human
+
+
+def issued_through(id_chain: object, *, human: str) -> str | None:
+    """The ID directly under ``human`` in a verified chain, or None.
+
+    The computer a person's agent was issued through, at whatever depth below
+    it the agent stands; a member the person issued themselves names itself.
+    None when the member showed no chain that holds the person.
+    """
+    if not isinstance(id_chain, Mapping):
+        return None
+    ids = [signed["certificate"]["id"] for signed in id_chain["certificates"]]
+    below = ids[ids.index(human) + 1 :] if human in ids else []
+    return below[0] if below else None
 
 
 async def resolve_answering_person(
@@ -177,6 +193,17 @@ async def require_answering_person(
         getattr(request.state, "id_chain_result", None), member_did_aw=member_did_aw
     )
     resolves = human is not None and human != row["answers_to_did_aw"]
+    through = (
+        issued_through(getattr(request.state, "id_chain", None), human=human)
+        if human
+        else None
+    )
+    if not resolves and through is not None and through != row["issued_through_id"]:
+        await db.execute(
+            "UPDATE {{tables.agents}} SET issued_through_id = $2 WHERE agent_id = $1",
+            row["agent_id"],
+            through,
+        )
     if not resolves and not depends_on:
         return
     registry_client = application_registry_client(request.app.state)
@@ -187,12 +214,14 @@ async def require_answering_person(
         await db.execute(
             """
             UPDATE {{tables.agents}}
-            SET answers_to_did_aw = $2, answers_to_certificate_id = $3
+            SET answers_to_did_aw = $2, answers_to_certificate_id = $3,
+                issued_through_id = $4
             WHERE agent_id = $1
             """,
             row["agent_id"],
             person.did_aw,
             person.certificate_id,
+            through,
         )
         depends_on = person.certificate_id
     if not depends_on:

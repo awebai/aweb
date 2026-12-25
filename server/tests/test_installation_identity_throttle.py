@@ -76,6 +76,7 @@ class Storage:
             "inbound_mode": "open",
             "answers_to_did_aw": None,
             "answers_to_certificate_id": None,
+            "issued_through_id": None,
             "did_aw": self.world.identity,
             "address": "",
         }
