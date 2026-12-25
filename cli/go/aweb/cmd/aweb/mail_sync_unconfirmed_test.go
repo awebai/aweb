@@ -9,13 +9,14 @@ import (
 	"testing"
 	"time"
 
+	"github.com/awebai/aw/aweb/awconfig"
 	"github.com/awebai/aw/aweb/awid"
 	"github.com/awebai/aw/aweb/internal/standingregistry"
 )
 
-// On the real service, a sender with a permanent ID and no address, of another
-// team than the reader's, reads verification_stale though nothing failed to be
-// read. mail sync says so at once in a withheld line, at the start, while it
+// On the real service, two senders read verification_stale though nothing failed
+// to be read: one with a permanent ID and no address, of another team than the
+// reader's, and one who gave up the address that they signed. mail sync says so at once in a withheld line, at the start, while it
 // runs and at a start with its cursor, which passes the mail.
 func TestMailSyncWithholdsAStaleSenderWhoseEvidenceIsRead(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Minute)
@@ -44,12 +45,35 @@ func TestMailSyncWithholdsAStaleSenderWhoseEvidenceIsRead(t *testing.T) {
 	if opened := w.run(append([]string{"inbound-mode", "open"}, w.asFounder...)...); opened.exit != 0 {
 		t.Fatalf("open the founder's inbound mode: exit %d; stdout=%s stderr=%s", opened.exit, opened.stdout, opened.stderr)
 	}
+	// Una has an address, which the founder's client has confirmed, and gives it
+	// up: the registry answers that it does not exist.
+	una, _, _ := registeredMember(t, ctx, other, "una", "agent")
+	fromUna := w.run("--identity-home", una.Root, "mail", "send", "--to-address", w.world.domain+"/founder", "--subject", "S", "--plaintext", "--body", "from una").thread(t).MessageID
+	show := func() string {
+		t.Helper()
+		return string(w.run(append([]string{"mail", "show", "--message-id", fromUna}, w.asFounder...)...).stdout)
+	}
+	if got := show(); !strings.Contains(got, `"verified"`) {
+		t.Fatalf("Una's mail while she has her address: %s", got)
+	}
+	cert, err := awconfig.LoadTeamCertificateForTeamFromIdentityHome(una.Root, other.teamID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := registry.RevokeCertificate(ctx, stack.RegistryURL, other.domain, other.team, cert.CertificateID, other.teamKey); err != nil {
+		t.Fatal(err)
+	}
+	if err := registry.DeleteAddressAt(ctx, stack.RegistryURL, other.domain, "una", other.namespaceKey, ""); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, "the registry's answer that Una's address is gone", func() bool { return strings.Contains(show(), string(awid.VerificationStale)) })
+
 	first, second := fromZed(), fromZed()
 	good := w.agent("send", "--to-did", w.founderID, "--subject", "Good", "--body", "a good mail").thread(t).MessageID
 
 	sync := startMailSync(t, w.asFounder...)
 	lines := sync.until("synced line", lineIs("synced"))
-	for _, id := range []string{first, second} {
+	for _, id := range []string{fromUna, first, second} {
 		if !slices.ContainsFunc(lines, withheld(id)) {
 			t.Errorf("no withheld line for %s: %v", id, shape(lines))
 		}

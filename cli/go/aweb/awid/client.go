@@ -1096,12 +1096,12 @@ func (c *Client) resolveAgentMetaFresh(ctx context.Context, address string, forc
 // then applies continuity pinning using shared resolver metadata.
 func (c *Client) NormalizeSenderTrust(ctx context.Context, status VerificationStatus, rawAddress, fromDID, fromStableID string, ra *RotationAnnouncement, repl *ReplacementAnnouncement, isContact *bool) (VerificationStatus, *bool) {
 	return checkedAsVerified(status, func(status VerificationStatus) (VerificationStatus, *bool) {
-		return c.normalizeSenderTrust(ctx, status, rawAddress, fromDID, fromStableID, "", ra, repl, isContact)
+		return c.normalizeSenderTrust(ctx, status, ReceivedSender{Address: rawAddress, DID: fromDID, StableID: fromStableID, Rotation: ra, Replacement: repl, IsContact: isContact})
 	})
 }
 
-// receivedAt is a mail row's own created_at, empty for anything else.
-func (c *Client) normalizeSenderTrust(ctx context.Context, status VerificationStatus, rawAddress, fromDID, fromStableID, receivedAt string, ra *RotationAnnouncement, repl *ReplacementAnnouncement, isContact *bool) (VerificationStatus, *bool) {
+func (c *Client) normalizeSenderTrust(ctx context.Context, status VerificationStatus, sender ReceivedSender) (VerificationStatus, *bool) {
+	rawAddress, fromDID, fromStableID, isContact := sender.Address, sender.DID, sender.StableID, sender.IsContact
 	// Mail applies recipient binding before sender continuity normalization.
 	// Never let local-sender cache reconciliation weaken that authoritative
 	// recipient mismatch to verification_stale.
@@ -1135,8 +1135,8 @@ func (c *Client) normalizeSenderTrust(ctx context.Context, status VerificationSt
 	if strings.TrimSpace(fromStableID) == "" || (meta.Resolved && meta.IdentityScope == IdentityModeLocal) {
 		isContact = nil
 	}
-	evidence := c.checkStableIdentityRegistry(ctx, status, trustAddress, fromDID, fromStableID, receivedAt)
-	status = c.checkResolvedSenderPin(ctx, resolvedSenderPinCheck{Status: evidence.status, RawAddress: strings.TrimSpace(rawAddress), TrustAddress: trustAddress, FromDID: fromDID, FromStableID: fromStableID, Rotation: ra, Replacement: repl, Metadata: meta, Registry: evidence})
+	evidence := c.checkStableIdentityRegistry(ctx, status, trustAddress, fromDID, fromStableID, sender.ReceivedAt)
+	status = c.checkResolvedSenderPin(ctx, resolvedSenderPinCheck{Status: evidence.status, RawAddress: strings.TrimSpace(rawAddress), TrustAddress: trustAddress, FromDID: fromDID, FromStableID: fromStableID, Rotation: sender.Rotation, Replacement: sender.Replacement, Metadata: meta, Registry: evidence, NothingUnread: sender.nothingUnread})
 	// The registry's verified head is recorded whatever the message's own
 	// status: it is what this client has now seen of that registry's log. An
 	// advanced anti-rollback checkpoint that is not durable would let the next
@@ -1295,6 +1295,8 @@ type resolvedSenderPinCheck struct {
 	Metadata     *agentMeta
 	// Registry is what the registry pass established for this message.
 	Registry registryEvidence
+	// NothingUnread is ReceivedSender.nothingUnread.
+	NothingUnread *bool
 }
 
 func (c *Client) checkResolvedSenderPin(ctx context.Context, check resolvedSenderPinCheck) VerificationStatus {
@@ -1400,7 +1402,7 @@ func (c *Client) checkResolvedSenderPin(ctx context.Context, check resolvedSende
 		// (docs/trust-model.md; Antares 2e8881d7).
 		if meta.registrySaysNoSuchAddress() {
 			if pin, ok := c.pinStore.Pins[pinKey]; !ok || strings.TrimSpace(pin.DIDKey) == "" || pin.DIDKey == fromDID {
-				return VerificationStale
+				return staleWithNothingUnread(check.NothingUnread)
 			}
 		}
 		if fromStableID != "" {

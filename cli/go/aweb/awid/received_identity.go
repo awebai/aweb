@@ -125,10 +125,13 @@ func (c *Client) normalizeReceivedSender(ctx context.Context, status Verificatio
 		return status, nil
 	}
 	if strings.TrimSpace(address) != "" {
-		return c.normalizeSenderTrust(ctx, status, address, did, stableID, sender.ReceivedAt, sender.Rotation, sender.Replacement, sender.IsContact)
+		return c.normalizeSenderTrust(ctx, status, sender)
 	}
 	if !status.Trusted() {
 		return status, nil
+	}
+	if membership.missing() {
+		return staleWithNothingUnread(sender.nothingUnread), nil
 	}
 	if membership == nil || membership.State == "unknown" {
 		return VerificationStale, nil
@@ -147,10 +150,7 @@ func (c *Client) normalizeReceivedSender(ctx context.Context, status Verificatio
 		// This team confirms no member of another. Reading again does not help:
 		// the sender needs an address, or a membership in this team.
 		sender.refuseKey()
-		if sender.nothingUnread != nil {
-			*sender.nothingUnread = true
-		}
-		return VerificationStale, nil
+		return staleWithNothingUnread(sender.nothingUnread), nil
 	}
 	teamURL, teamRegistry, err := chain.DeliveryTeamRegistry.receivedRegistry(ctx, teamID)
 	if err != nil {
@@ -253,6 +253,24 @@ func (c *Client) memberSenderStatus(ctx context.Context, status VerificationStat
 	team := c.readerTeam()
 	if member.TeamID == "" && team != "" && labels(team) && (binding.TeamID == "" || binding.TeamID == team) && strings.TrimSpace(sender.Alias) != "" {
 		return rosterSenderStatus(c.resolveAgentMetaFresh(ctx, team+"/"+strings.TrimSpace(sender.Alias), true), sender.DID, "")
+	}
+	if sender.Membership.missing() {
+		return staleWithNothingUnread(sender.nothingUnread)
+	}
+	return VerificationStale
+}
+
+// missing reports the service's answer that it holds no row for the sender: it
+// names a team for every one that it holds (docs/identity-messaging-contract.md).
+func (m *SenderMembership) missing() bool {
+	return m != nil && m.State == "unknown" && m.TeamID == ""
+}
+
+// staleWithNothingUnread is VerificationStale for a sender of whom every
+// question was answered, and marks it so (ReceivedSender.nothingUnread).
+func staleWithNothingUnread(mark *bool) VerificationStatus {
+	if mark != nil {
+		*mark = true
 	}
 	return VerificationStale
 }

@@ -944,8 +944,8 @@ type InboxMessage struct {
 
 // AwaitsEvidence reports whether reading the message again can settle who sent
 // it: evidence for the sender could not be read. A VerificationStale of which
-// this is false stays as long as the sender is who they are now, a member of
-// another team without an address.
+// this is false had every question answered, and nothing confirms the sender: it
+// stays until something about the sender changes.
 func (m InboxMessage) AwaitsEvidence() bool {
 	return m.VerificationStatus == VerificationStale && !m.nothingUnread
 }
