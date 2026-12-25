@@ -553,6 +553,45 @@ describe("SenderTrustManager", () => {
     expect(get).toHaveBeenCalledTimes(3);
   });
 
+  // An entry from before permanent IDs holds a key alone. It vouches for that
+  // key, never for a permanent ID that the message claims beside it.
+  test.each([
+    ["the registry cannot be asked", undefined, "did:aw:other", "verification_stale", false],
+    ["the address is another ID's, and the claimed ID's log cannot be read", "did:aw:alice", "did:aw:other", "identity_mismatch", false],
+    ["the registry gives the address to the claimed ID", "did:aw:alice", "did:aw:alice", "verified", true],
+  ] as const)("an entry of a key alone, where %s", async (_name, registered, claimed, expected, moves) => {
+    const sender = await didFromSeed(81);
+    const address = "acme.com/alice";
+    const store = new PinStore();
+    store.storePin(sender.did, address, "", "");
+    const before = store.toYAML();
+    const trust = new SenderTrustManager({ get: vi.fn() } as never, {
+      verifyStableIdentity: async () => ({ outcome: "OK_DEGRADED" }),
+      resolveIdentity: async () => {
+        if (!registered) throw new Error("registry unavailable");
+        return { did: sender.did, stableID: registered, address, custody: "self", identityScope: "global" };
+      },
+    } as never, "backend:acme.com", "");
+    const result = await trust.normalizeTrust(store, "verified", address, sender.did, claimed, undefined);
+    expect(result).toEqual({ status: expected, stored: moves });
+    if (moves) expect(store.addresses.get(address)).toBe(claimed);
+    else expect(store.toYAML()).toBe(before);
+  });
+
+  test("an entry under the claimed ID vouches for its key while the registry cannot be asked", async () => {
+    const sender = await didFromSeed(82), other = await didFromSeed(83);
+    const store = new PinStore();
+    store.recordConfirmedIdentity("did:aw:alice", "acme.com/alice", "did:aw:alice", sender.did);
+    const trust = new SenderTrustManager({ get: vi.fn() } as never, {
+      verifyStableIdentity: async () => ({ outcome: "OK_DEGRADED" }),
+      resolveIdentity: async () => { throw new Error("registry unavailable"); },
+    } as never, "backend:acme.com", "");
+    const read = async (did: string, stableID: string) => (await trust.normalizeTrust(store, "verified", "acme.com/alice", did, stableID, undefined)).status;
+    expect(await read(sender.did, "did:aw:alice")).toBe("verified");
+    expect(await read(other.did, "did:aw:alice")).toBe("verification_stale");
+    expect(await read(sender.did, "did:aw:other")).toBe("verification_stale");
+  });
+
   test("prepares public identity resolution before the trust decision", async () => {
     const currentIdentity = await didFromSeed(58);
     const resolveIdentity = vi.fn(async () => ({
