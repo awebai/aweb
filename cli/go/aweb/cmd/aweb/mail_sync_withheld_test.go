@@ -7,6 +7,7 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"net/http/httptest"
 	"slices"
 	"sort"
 	"strconv"
@@ -15,6 +16,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/awebai/aw/aweb"
 	"github.com/awebai/aw/aweb/awid"
 )
 
@@ -957,5 +959,36 @@ func TestWhoWasLeftOutHasTheNextTurn(t *testing.T) {
 	}
 	if len(have) != 13 || have["did:aw:later"] != 1 {
 		t.Fatalf("one for each sender first: %v", have)
+	}
+}
+
+// Held mail is judged by a client that is opened after its senders were asked
+// about, so that it knows what the loop learnt meanwhile.
+func TestHeldMailIsJudgedByAClientOpenedThen(t *testing.T) {
+	service := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		http.Error(w, `{"detail":"Message not found"}`, http.StatusNotFound)
+	}))
+	defer service.Close()
+	s, _, _ := testSync()
+	s.api, s.sse = service.Client(), service.Client()
+	opened := 0
+	s.seat = func(context.Context) (messaging, error) {
+		opened++
+		raw, err := awid.New(service.URL)
+		return messaging{Client: &aweb.Client{Client: raw}}, err
+	}
+	held := syncArrival{messageID: "m-1", conversationID: "c-1", createdAt: syncTestTime(1)}
+	s.held[held.messageID] = held
+	before, err := s.open(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	batch := s.nextTurn()
+	asked := s.askHeld(t.Context(), before, batch)
+	if _, err := s.readAsked(asked, batch); err != nil || opened != 2 {
+		t.Fatalf("clients opened: %d, want one to ask and one to judge; %v", opened, err)
+	}
+	if s.holding() {
+		t.Fatal("a mail that the service no longer gives is still held")
 	}
 }

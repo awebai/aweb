@@ -707,8 +707,8 @@ func (s *mailSync) run(ctx context.Context, in io.Reader, since string, keepaliv
 	}
 	retryHeld := func(got answers) {
 		asking = nil
-		progress, err := s.readHeld(got.ctx, got.m, got.batch)
 		got.m.Close()
+		progress, err := s.readAsked(got.ctx, got.batch)
 		if err != nil {
 			s.readError(err)
 		}
@@ -1846,6 +1846,17 @@ func (s *mailSync) askHeld(ctx context.Context, r syncReader, batch []syncArriva
 		return asker.AskSenders(ctx, senders)
 	}
 	return ctx
+}
+
+// readAsked is readHeld by a client that is opened now: what the loop learnt while
+// batch's senders were asked about is in it. The answers are in ctx.
+func (s *mailSync) readAsked(ctx context.Context, batch []syncArrival) (progress bool, err error) {
+	m, err := s.open(ctx)
+	if err != nil {
+		return false, err
+	}
+	defer m.Close()
+	return s.readHeld(ctx, m, batch)
 }
 
 // readHeld is retryHeld when batch's senders were asked about.

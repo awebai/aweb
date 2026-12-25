@@ -10,6 +10,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"reflect"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -118,15 +119,13 @@ func (f *senderFailures) of(whom string) error {
 	return f.failed[whom]
 }
 
-// add remembers that whom failed, when the reading that asked had left to go, and
-// known for known senders.
-func (f *senderFailures) add(whom string, err error, left, known time.Duration) {
+// add remembers that whom failed.
+func (f *senderFailures) add(whom string, err error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if f.failed[whom] == nil {
 		f.failed[whom] = err
 	}
-	f.left, f.knownLeft = min(f.left, max(left, 0)), min(f.knownLeft, max(known, 0))
 }
 
 func (f *senderFailures) spendQuick(took time.Duration) {
@@ -162,6 +161,7 @@ type senderReading struct {
 	// leftOut is set when a question was not asked for want of time. The rows are
 	// judged one after another, and each looks at it (judged).
 	leftOut atomic.Bool
+	judging atomic.Bool // A row is judged now.
 	// kept and knownKept are the bytes of the answers kept, and rows how many rows
 	// of each identity are still to be judged.
 	kept, knownKept atomic.Int64
@@ -174,12 +174,65 @@ type senderReading struct {
 	// heads are the histories whose signatures were checked, for the rows that
 	// follow.
 	heads map[string]checkedLog
+	// The time of the questions that are out: about known senders, about the rest,
+	// and all.
+	knownSpent, spent, allSpent spentTime
 }
 
-// checkedLog is what the check of a history's own entries and signatures found.
+// spentTime is the time in which questions of one kind were out. Those that are out
+// together count once.
+type spentTime struct {
+	out    int
+	since  time.Time
+	failed bool
+	heldUp bool
+}
+
+// begun counts the time of a question until done says how it ended. For a reader
+// that must not stand still all of it counts, and so it does for whoever has no home
+// yet. Of the questions about known senders only what hangs or breaks off does: a
+// home that answers takes nothing from the next one. Nor does the time count in
+// which the reader itself was held up.
+func (s *senderReading) begun(known bool) (done func(failed, heldUp bool)) {
+	spent := &s.spent
+	if known {
+		spent = &s.knownSpent
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, one := range []*spentTime{spent, &s.allSpent} {
+		if one.out++; one.out == 1 {
+			one.since, one.failed, one.heldUp = time.Now(), false, false
+		}
+	}
+	return func(failed, heldUp bool) {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		for _, one := range []*spentTime{spent, &s.allSpent} {
+			one.failed, one.heldUp = one.failed || failed, one.heldUp || heldUp
+			if one.out--; one.out > 0 || one.heldUp {
+				continue
+			}
+			took := time.Since(one.since)
+			switch {
+			case one == &s.allSpent:
+				if s.quick.Load() {
+					s.failures.spendQuick(took)
+				}
+			case !known || one.failed:
+				s.failures.spend(took, known)
+			}
+		}
+	}
+}
+
+// checkedLog is what the check of a history's own entries and signatures found. It
+// is kept with these entries, and stands for no others: a registry may tell
+// another history of the same identity at the next question.
 type checkedLog struct {
-	head *VerifiedLogHead
-	err  error
+	entries []DidKeyEvidence
+	head    *VerifiedLogHead
+	err     error
 }
 
 // verifyLog is VerifyDidLogEntries, done once for each history of the reading. It
@@ -189,23 +242,31 @@ func (s *senderReading) verifyLog(ctx context.Context, registryURL, stableID str
 		return VerifyDidLogEntries(stableID, entries, now)
 	}
 	key := logKey(ctx, registryURL, stableID)
+	if checked := s.checkedOf(key, entries); checked != nil {
+		return checked.head, checked.err
+	}
+	checked := checkedLog{entries: entries}
+	checked.head, checked.err = VerifyDidLogEntries(stableID, entries, now)
 	s.mu.Lock()
-	checked, done := s.heads[key]
+	s.heads[key] = checked
 	s.mu.Unlock()
-	if !done {
-		checked.head, checked.err = VerifyDidLogEntries(stableID, entries, now)
-		s.mu.Lock()
-		s.heads[key] = checked
-		s.mu.Unlock()
+	if checked.err != nil {
+		// Wrong in itself, whatever this reader knows and whichever key was named
+		// a moment before.
+		s.failures.add(key, checked.err)
 	}
 	return checked.head, checked.err
 }
 
-func (s *senderReading) logChecked(ctx context.Context, registryURL, stableID string) bool {
+// checkedOf is the check of exactly these entries, or nil.
+func (s *senderReading) checkedOf(key string, entries []DidKeyEvidence) *checkedLog {
 	s.mu.Lock()
-	defer s.mu.Unlock()
-	_, checked := s.heads[logKey(ctx, registryURL, stableID)]
-	return checked
+	checked, kept := s.heads[key]
+	s.mu.Unlock()
+	if !kept || !reflect.DeepEqual(checked.entries, entries) {
+		return nil
+	}
+	return &checked
 }
 
 // asked ends the time of a reading whose questions were asked beforehand: what was
@@ -221,7 +282,9 @@ func (s *senderReading) asked() {
 // last row.
 func (s *senderReading) judged(stableID string, judge func() error) (leftOut bool, err error) {
 	s.leftOut.Store(false)
+	s.judging.Store(true)
 	err = judge()
+	s.judging.Store(false)
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.rows[stableID]--; s.rows[stableID] == 0 {
@@ -260,7 +323,7 @@ func (s *senderReading) badLog(ctx context.Context, registryURL, stableID string
 
 // checkLog runs the check of a history, whose signatures take time: it counts in
 // the time of whoever was asked about, and is left out when that is used up.
-func (s *senderReading) checkLog(ctx context.Context, registryURL, stableID string, check func() ([]DidKeyEvidence, *StableIdentityVerification)) ([]DidKeyEvidence, *StableIdentityVerification) {
+func (s *senderReading) checkLog(ctx context.Context, registryURL, stableID string, entries []DidKeyEvidence, check func() ([]DidKeyEvidence, *StableIdentityVerification)) ([]DidKeyEvidence, *StableIdentityVerification) {
 	if s == nil {
 		return check()
 	}
@@ -271,13 +334,13 @@ func (s *senderReading) checkLog(ctx context.Context, registryURL, stableID stri
 	case s.own(registryURL):
 		used, most = &s.ownChecked, APITimeout()
 	}
-	late := s.quick.Load() && !s.own(registryURL) && !s.logChecked(ctx, registryURL, stableID) && !time.Now().Before(s.last)
+	late := s.quick.Load() && !s.own(registryURL) && s.checkedOf(logKey(ctx, registryURL, stableID), entries) == nil && !time.Now().Before(s.last)
 	if late || time.Duration(used.Load()) >= most {
 		s.leftOut.Store(true)
 		return nil, &StableIdentityVerification{Outcome: StableIdentityDegraded, Error: errNotAsked.Error(), ReadError: errNotAsked}
 	}
 	started := time.Now()
-	entries, result := check()
+	verified, result := check()
 	took := time.Since(started)
 	used.Add(int64(took))
 	if s.quick.Load() && !s.own(registryURL) {
@@ -286,10 +349,7 @@ func (s *senderReading) checkLog(ctx context.Context, registryURL, stableID stri
 	if used != &s.ownChecked {
 		s.failures.spend(took, used == &s.knownChecked)
 	}
-	if result.Outcome == StableIdentityHardError {
-		s.failures.add(logKey(ctx, registryURL, stableID), errors.New(result.Error), s.failures.limit, 2*s.failures.limit)
-	}
-	return entries, result
+	return verified, result
 }
 
 func (s *senderReading) keptBy(known bool) *atomic.Int64 {
@@ -301,11 +361,16 @@ func (s *senderReading) keptBy(known bool) *atomic.Int64 {
 
 // keep reads an answer up to limit, while the reading may keep more.
 func (s *senderReading) keep(body io.Reader, limit int64, known bool) ([]byte, error) {
-	kept, read := s.keptBy(known), int64(0)
+	kept, read, room := s.keptBy(known), int64(0), int64(senderReadingKeeps)
+	if s.judging.Load() {
+		// One row is judged at a time, and has a place of its own: what is kept for
+		// the rows after it does not keep it out.
+		room += outsideAnswerMax
+	}
 	data, err := ReadAllBounded(readerFunc(func(p []byte) (int, error) {
 		n, err := body.Read(p)
 		read += int64(n)
-		if kept.Add(int64(n)) > senderReadingKeeps {
+		if kept.Add(int64(n)) > room {
 			return n, errNotAsked
 		}
 		return n, err
@@ -533,11 +598,11 @@ func unconnected(err error) bool {
 func (s *senderReading) fail(ctx context.Context, question, whom string, err error) {
 	switch {
 	case ctx.Value(knownSenderKey{}) == nil:
-		s.failures.add(whom, err, time.Until(s.ends), 2*s.failures.limit)
+		s.failures.add(whom, err)
 	case unconnected(err):
-		s.failures.add(knownFailure+whom, err, s.failures.limit, time.Until(s.knownEnds))
+		s.failures.add(knownFailure+whom, err)
 	default:
-		s.failures.add(subjectOf(question), err, s.failures.limit, time.Until(s.knownEnds))
+		s.failures.add(subjectOf(question), err)
 	}
 }
 
@@ -593,22 +658,24 @@ func (s *senderReading) once(ctx context.Context, question, whom string, ask fun
 	bounded, cancel := context.WithDeadline(ctx, ends)
 	defer cancel()
 	listening, given := s.failures.listen(), time.Until(ends)
+	done := s.begun(known)
 	answer.err = ask(bounded, answer)
+	heldUp := answer.err != nil && listening.heldUp(given)
+	done(answer.err != nil && !errors.Is(answer.err, ErrResponseTooLarge) && !isTXTNotFound(answer.err), heldUp)
 	switch {
 	case answer.err == nil, errors.Is(answer.err, errNotAsked), isTXTNotFound(answer.err):
 	case errors.Is(answer.err, ErrResponseTooLarge):
-		s.failures.add(subjectOf(question), answer.err, s.failures.limit, 2*s.failures.limit)
+		s.failures.add(subjectOf(question), answer.err)
 	case ctx.Err() != nil:
 		answer.err = errors.Join(errNotAsked, answer.err) // The caller's end, not whom's.
-	case listening.heldUp(given):
+	case heldUp:
 		answer.err = errors.Join(errNotAsked, answer.err)
 	case s.quick.Load() && bounded.Err() != nil:
 		// Cut short: it had no full time, and says nothing.
-		s.failures.spendQuick(listening.passed())
 		answer.err = errors.Join(errNotAsked, answer.err)
 	case listening.passed() < given/2:
-		// It cost little time, and may be asked at the next look: a registry or
-		// DNS that refuses at once is often back soon.
+		// It may be asked at the next look: a registry or DNS that refuses at once
+		// is often back soon. The time that it took is counted all the same.
 	default:
 		s.fail(ctx, question, whom, answer.err)
 	}
@@ -747,7 +814,7 @@ func (r *RegistryResolver) checkBeforehand(ctx context.Context, registryURL, sta
 	if err != nil || len(entries) == 0 {
 		return
 	}
-	reading.checkLog(ctx, registryURL, stableID, func() ([]DidKeyEvidence, *StableIdentityVerification) {
+	reading.checkLog(ctx, registryURL, stableID, entries, func() ([]DidKeyEvidence, *StableIdentityVerification) {
 		_, _ = reading.verifyLog(ctx, registryURL, stableID, entries, r.now())
 		return nil, &StableIdentityVerification{}
 	})

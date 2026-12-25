@@ -36,6 +36,9 @@ type readingWorld struct {
 	messages []InboxMessage
 	heap     uint64 // The highest that a registry saw.
 	logs     int    // How many histories were asked for.
+	// logOf, when set, is the history that is told of a sender, by how many were
+	// asked for.
+	logOf func(s *readingSender, asked int) []*DidKeyEvidence
 }
 
 type readingSender struct {
@@ -171,6 +174,20 @@ func (w *readingWorld) registry(rw http.ResponseWriter, r *http.Request) {
 		at = "address"
 	}
 	switch {
+	case target == "after":
+		// It takes its time, and then answers or breaks off.
+		wait, end, _ := strings.Cut(body, ",")
+		late, err := time.ParseDuration(wait)
+		if err != nil {
+			panic(err)
+		}
+		select {
+		case <-r.Context().Done():
+		case <-time.After(late):
+		}
+		if end == "break" {
+			panic(http.ErrAbortHandler)
+		}
 	case how == "refused":
 		panic(http.ErrAbortHandler)
 	case how == "silent":
@@ -213,6 +230,9 @@ func (w *readingWorld) registry(rw http.ResponseWriter, r *http.Request) {
 		_ = json.NewEncoder(rw).Encode(map[string]any{"did_aw": s.stableID, "current_did_key": head.NewDIDKey, "log_head": head})
 	case strings.HasSuffix(r.URL.Path, "/"+s.stableID+"/log"):
 		log := s.log
+		if w.logOf != nil {
+			log = w.logOf(s, w.logs)
+		}
 		if how == "badlog" {
 			bad := *log[0]
 			bad.Signature = "x"
@@ -627,7 +647,8 @@ func TestWhatAReadingKeepsHasALimit(t *testing.T) {
 	var before runtime.MemStats
 	runtime.ReadMemStats(&before)
 	w.heap = 0
-	got, took := w.read(WithSenderRosterRead(t.Context()))
+	// Time enough for each check, whatever the machine: only the room is short.
+	got, took := w.read(context.WithValue(WithSenderRosterRead(t.Context()), senderFailuresKey{}, &senderFailures{limit: 10 * time.Minute}))
 	held, waits := (w.heap-min(w.heap, before.HeapAlloc))>>20, 0
 	for name, status := range got {
 		if strings.HasPrefix(name, "large") && status == VerificationStale {
@@ -637,7 +658,7 @@ func TestWhatAReadingKeepsHasALimit(t *testing.T) {
 		}
 	}
 	t.Logf("200 senders with the largest histories: %d MB at the highest, %s, %d of them wait", held, took, waits)
-	if held > 200 || waits > 100 {
+	if held > 200 || waits > 0 {
 		t.Errorf("a reading held %d MB, and %d wait", held, waits)
 	}
 }
@@ -690,11 +711,11 @@ func TestTheCheckOfHistoriesHasItsTime(t *testing.T) {
 		return nil, &StableIdentityVerification{Outcome: StableIdentityVerified}
 	}
 	reading.checked.Store(int64(readingLimit))
-	if _, result := reading.checkLog(ctx, "https://other.registry.test", "did:aw:x", check); checks != 0 || silent(result) || !reading.leftOut.Load() {
+	if _, result := reading.checkLog(ctx, "https://other.registry.test", "did:aw:x", nil, check); checks != 0 || silent(result) || !reading.leftOut.Load() {
 		t.Errorf("no time left: %d checks, %+v", checks, result)
 	}
-	reading.checkLog(knownSender(ctx), "https://other.registry.test", "did:aw:x", check)
-	reading.checkLog(ctx, "https://own.registry.test", "did:aw:x", check)
+	reading.checkLog(knownSender(ctx), "https://other.registry.test", "did:aw:x", nil, check)
+	reading.checkLog(ctx, "https://own.registry.test", "did:aw:x", nil, check)
 	if checks != 2 {
 		t.Errorf("a known sender's and one at the own registry: %d checks", checks)
 	}
@@ -943,5 +964,124 @@ func TestAForkIsFoundWhenItWasAskedAboutBeforehand(t *testing.T) {
 		if got, _ := w.read(ctx); got["alice"] != IdentityMismatch {
 			t.Errorf("a fork, asked beforehand %v: %s", beforehand, got["alice"])
 		}
+	}
+}
+
+// What was checked of one history says nothing of another that is told for the
+// same identity: the reader's own registry is asked for each row.
+func TestACheckedHistoryStandsForItselfAlone(t *testing.T) {
+	for _, at := range []string{"own.registry.test", "outside.registry.test"} {
+		w := newReadingWorld(t)
+		s := w.sender("ann", "")
+		s.registry = at
+		w.know(s)
+		w.rotate(s)
+		second, never := s.log[1], seededKey(222)
+		neverDID := ComputeDIDKey(never.Public().(ed25519.PublicKey))
+		between := *second
+		between.NewDIDKey, between.Timestamp, between.EntryHash, between.Signature, between.Seq = neverDID, "2026-11-01T12:00:00Z", "00", "x", 99
+		last := *second
+		last.PreviousDIDKey, last.AuthorizedBy = &neverDID, neverDID
+		w.logOf = func(s *readingSender, asked int) []*DidKeyEvidence {
+			if asked == 1 {
+				return s.log
+			}
+			return []*DidKeyEvidence{s.log[0], &between, &last}
+		}
+		dated := func(key ed25519.PrivateKey) {
+			w.mailUnder(s, key)
+			m := &w.messages[len(w.messages)-1]
+			m.CreatedAt = "2026-11-01T18:00:00Z" // From before the change of key.
+		}
+		dated(s.key)
+		dated(never)
+		out, err := w.client.Inbox(shortReading(t.Context()), InboxParams{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if first, second := out.Messages[0].VerificationStatus, out.Messages[1].VerificationStatus; first != VerifiedLegacy || second.Trusted() {
+			t.Errorf("at %s: under the earlier key %s, under one that was never the identity's %s", at, first, second)
+		}
+	}
+}
+
+// An owner who changes the key between the question for it and the one for the
+// history does not have a wrong history: nothing is remembered against it.
+func TestAKeyThatChangesBetweenTwoQuestionsIsNotRemembered(t *testing.T) {
+	w := newReadingWorld(t)
+	s := w.sender("ann", "")
+	w.know(s)
+	w.rotate(s)
+	next := seededKey(222)
+	did := ComputeDIDKey(next.Public().(ed25519.PublicKey))
+	before, second := s.log, s.log[1]
+	third := signedDidKeyResolution(t, seededKey(201), &DidKeyResolution{DIDAW: s.stableID, CurrentDIDKey: did, LogHead: &DidKeyEvidence{Seq: 3, Operation: "rotate_key",
+		PreviousDIDKey: &second.NewDIDKey, NewDIDKey: did, PrevEntryHash: &second.EntryHash, AuthorizedBy: second.NewDIDKey, Timestamp: "2026-11-03T00:00:00Z"}}).LogHead
+	after := append(slices.Clone(before), third)
+	w.logOf = func(*readingSender, int) []*DidKeyEvidence { return after }
+	command := shortReading(t.Context())
+	w.mail(s) // Under an earlier key, so that the history is asked for.
+	w.read(command)
+	s.log = after
+	w.messages = nil
+	w.mailUnder(s, next)
+	registry := w.client.addressRegistry() // As a client that is opened now.
+	registry.keyCache, registry.forcedReads = map[string]cachedValue[*DidKeyResolution]{}, map[string]forcedRegistryRead{}
+	if got, _ := w.read(command); got["ann"] != VerifiedLegacy {
+		t.Errorf("mail under the new key, a moment later: %s", got["ann"])
+	}
+}
+
+// Every second that a registry takes is counted, for mail that comes one by one:
+// whether it hangs, breaks off or answers in the end. Of an accepted sender's home
+// only what hangs or breaks off is, so one that answers takes nothing from the next.
+func TestTheTimeThatRegistriesTakeIsCounted(t *testing.T) {
+	const late = 150 * time.Millisecond
+	for name, c := range map[string]struct {
+		quick, known, answers bool
+		most                  time.Duration
+		good                  bool // An honest one after them is still asked.
+	}{
+		"the loop, breaks off":                         {quick: true, most: quickSenderTime * 2},
+		"the loop, a home breaks off":                  {quick: true, known: true, most: quickSenderTime * 2},
+		"the loop, answers late":                       {quick: true, answers: true, most: quickSenderTime * 2},
+		"the loop, a home answers late":                {quick: true, known: true, answers: true, most: quickSenderTime * 2},
+		"an ordinary reader, breaks off":               {most: readingLimit * 3 / 2},
+		"an ordinary reader, a home breaks off":        {known: true, most: readingLimit * 5 / 2},
+		"an ordinary reader, answers late":             {answers: true, most: readingLimit * 3 / 2},
+		"an ordinary reader, a home that answers late": {known: true, answers: true, most: time.Minute, good: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			w := newReadingWorld(t)
+			how := "after:" + late.String() + ",break"
+			if c.answers {
+				how = "after:" + late.String()
+			}
+			good := w.sender("good", "")
+			w.know(good)
+			command := shortReading(t.Context())
+			if c.quick {
+				command = WithQuickSenders(command)
+			}
+			started := time.Now()
+			for i := range 30 { // 4.5 s at the least, were nothing counted.
+				s := w.sender(fmt.Sprintf("late%d", i), how)
+				if c.known {
+					w.know(s)
+				}
+				w.messages = nil
+				w.mail(s)
+				w.read(command)
+			}
+			if took := time.Since(started); took > c.most {
+				t.Errorf("thirty mails, one by one: %s", took)
+			}
+			w.messages = nil
+			w.mail(good)
+			if got, _ := w.read(command); c.good && got["good"] != VerifiedLegacy {
+				t.Errorf("the next accepted sender's: %s", got["good"])
+			}
+		})
 	}
 }

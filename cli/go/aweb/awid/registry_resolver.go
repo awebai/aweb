@@ -625,7 +625,7 @@ func (r *RegistryResolver) verifiedDIDLog(ctx context.Context, registryURL, stab
 	if len(entries) == 0 {
 		return nil, &StableIdentityVerification{Outcome: StableIdentityDegraded, CurrentDIDKey: currentDIDKey, Error: errNamesNobody.Error(), ReadError: errNamesNobody}
 	}
-	return senderReadingOf(ctx).checkLog(ctx, registryURL, stableID, func() ([]DidKeyEvidence, *StableIdentityVerification) {
+	return senderReadingOf(ctx).checkLog(ctx, registryURL, stableID, entries, func() ([]DidKeyEvidence, *StableIdentityVerification) {
 		return r.checkDIDLog(ctx, registryURL, stableID, currentDIDKey, entries)
 	})
 }
