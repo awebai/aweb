@@ -39,7 +39,7 @@ from awid_service.main import create_app as create_registry_app
 from awid_service.testing import Registry, ServiceTransport
 from dashboard_test_support import _JWT_SECRET, _make_jwt
 from messaging_actor_support import privacy_actor, register_messaging_actors
-from stalled_request import StallReportingClient
+from stalled_request import StallReportingClient, dsn_of
 from test_messages_http import (
     _encode_certificate,
     _make_certificate,
@@ -263,6 +263,7 @@ async def privacy_stack(
                     base_url=base_url,
                     timeout=5,
                     pool=shared_test_pool,
+                    dsn=await dsn_of(shared_test_pool),
                     verify=ssl.create_default_context(cafile=str(certificates.ca_file))
                     if certificates
                     else True,
