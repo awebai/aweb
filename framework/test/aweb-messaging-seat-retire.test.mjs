@@ -188,6 +188,12 @@ test("a hosted team's service answers a leave pending and completes it a little 
   assert.deepEqual([refusedLater.meta.reason, leaves(refusedLater).length], ["seat_member", 2]);
   assert.match(refusedLater.warning, /aweb id team leave: no;/);
 
+  // The agent's key was gone, so its person removed it: the client says so, and has waited itself.
+  const gone = (status) => { const a = said(status); return { ...a, json: { ...a.json, member_key_gone: true } }; };
+  const byPerson = retire(h, startedSeat(h, "wake", hosted), { env: { OATS_SETTINGS: "{}" }, answer: service(gone("left")) });
+  assert.deepEqual([byPerson.meta, byPerson.warning], [{ retired: true }, "aweb.messaging: this agent's key was gone, so it was removed from the team with your authority"]);
+  const waited = retire(h, startedSeat(h, "wake", hosted), { env: { OATS_SETTINGS: "{}" }, answer: service(gone("pending"), gone("left")) });
+  assert.deepEqual([waited.meta.reason, leaves(waited).length], ["seat_member", 1]);
 });
 
 test("a start that stopped before its admission has nothing to undo outside the home", (t) => {

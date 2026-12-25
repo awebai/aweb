@@ -50,6 +50,9 @@ type teamRemoveMemberOutput struct {
 	Agents        []teamRemovedMember `json:"agents,omitempty"`
 	Unattributed  []teamRemovedMember `json:"unattributed,omitempty"`
 	Removal       string              `json:"removal,omitempty"`
+	// MemberKeyGone says that the leaving agent's own key is lost, so its
+	// person asked in its place.
+	MemberKeyGone bool `json:"member_key_gone,omitempty"`
 }
 
 func newTeamRemoveMemberCmd() *cobra.Command {

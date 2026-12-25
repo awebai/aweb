@@ -74,6 +74,11 @@ type heldPersonService struct {
 	mintSettled bool
 	// mintStalls has the service never settle the mint it was asked.
 	mintStalls bool
+	// agents is the certificates of the person's own agents in their teams;
+	// removals the certificates asked to be ended, each pending when first
+	// asked and left from then on.
+	agents   []string
+	removals []string
 }
 
 const heldApproveURL = "https://dashboard.example.test/machines/approve/7f3a"
@@ -250,7 +255,7 @@ func (h *heldPersonService) serveTeam(r *http.Request, raw []byte, sessionPath s
 	}
 	team, what, _ := strings.Cut(rest, "/")
 	scope := "cli.team_read"
-	if strings.HasPrefix(what, "agent-invitations") {
+	if strings.HasPrefix(what, "agent-") {
 		scope = "cli.agent_invite"
 	}
 	if !slices.Contains(h.scopes, any(scope)) {
@@ -273,6 +278,23 @@ func (h *heldPersonService) serveTeam(r *http.Request, raw []byte, sessionPath s
 		_ = json.Unmarshal(raw, &asked)
 		h.mints, h.mintReads, h.mintSettled = append(h.mints, asked), 0, false
 		reply(http.StatusAccepted, map[string]any{"state": "pending", "id": "asking-1", "token": h.mintToken})
+	case "POST agent-removals":
+		var asked map[string]any
+		if json.Unmarshal(raw, &asked) != nil || len(asked) != 1 || asked["certificate_id"] == nil {
+			reply(http.StatusBadRequest, map[string]any{"code": "malformed"})
+			return true
+		}
+		certificate, _ := asked["certificate_id"].(string)
+		if !slices.Contains(h.agents, certificate) {
+			reply(http.StatusNotFound, map[string]any{"code": "membership_unknown"})
+			return true
+		}
+		if !slices.Contains(h.removals, certificate) {
+			h.removals = append(h.removals, certificate)
+			reply(http.StatusAccepted, map[string]any{"state": "pending"})
+			return true
+		}
+		reply(http.StatusOK, map[string]any{"state": "left", "certificate_id": certificate})
 	case "GET agent-invitations/asking-1":
 		// The worker signs between the first read and the second.
 		if h.mintReads++; h.mintReads < 2 || h.mintStalls {

@@ -47,7 +47,7 @@ func TestTeamLeaveAnswers(t *testing.T) {
 			w.WriteHeader(c.status)
 			io.WriteString(w, c.body)
 		}))
-		out, err := executeTeamLeave(context.Background(), standinghome.Home{Root: root}, teamLeaveRequest{Team: "work", Namespace: "acme.example", CertificateID: "c-1", Service: server.URL + "/api"})
+		out, err := executeTeamLeave(context.Background(), standinghome.Home{Root: root}, teamLeaveRequest{Team: "work", Namespace: "acme.example", CertificateID: "c-1", Service: server.URL + "/api"}, nil)
 		server.Close()
 		var refused *refusal
 		if c.left != "" && (err != nil || out.Status != c.left) {

@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"io"
 	"net"
 	"net/http"
@@ -79,9 +80,30 @@ func TestPersonMintsTheirSeatsAgentInvitation(t *testing.T) {
 
 	var base string
 	mints := 0
+	var removals []string
 	var token string
 	peer := httptest.NewUnstartedServer(http.HandlerFunc(func(rw http.ResponseWriter, r *http.Request) {
 		body, _ := io.ReadAll(r.Body)
+		if r.Method+" "+r.URL.Path == "POST /api/v1/spawn/agent-removals" {
+			// As the service reads it: the person's own membership and chain,
+			// and the closed body.
+			if r.Header.Get(awid.HeaderTeamCertificate) != wantCert || r.Header.Get(awid.HeaderIDChain) == "" || r.Header.Get(awid.HeaderSignedPayload) == "" {
+				t.Error("the removal was not signed with the person's membership and chain")
+			}
+			removals = append(removals, string(body))
+			status, answer := http.StatusAccepted, `{"state":"pending"}`
+			switch string(body) {
+			case `{"certificate_id":"seat-certificate","team_id":"` + adminID + `"}`:
+				if len(removals) > 1 {
+					status, answer = http.StatusOK, `{"state":"left","certificate_id":"seat-certificate"}`
+				}
+			default:
+				status, answer = http.StatusConflict, `{"code":"agent_not_attributable"}`
+			}
+			rw.WriteHeader(status)
+			io.WriteString(rw, answer)
+			return
+		}
 		if r.Method+" "+r.URL.Path != "POST /api/v1/spawn/agent-invitations" {
 			t.Errorf("unexpected service operation %s %s", r.Method, r.URL.Path)
 			rw.WriteHeader(500)
@@ -164,5 +186,34 @@ func TestPersonMintsTheirSeatsAgentInvitation(t *testing.T) {
 	// The seat's accept reads exactly this file.
 	if read, err := readHostedSeatInvitation(out); err != nil || read.Encoded() != token {
 		t.Fatalf("the seat's accept reads the invitation file as %v", err)
+	}
+
+	// The seat's key is lost: it can sign no leave, and the person, whose
+	// agent it is, asks the service with their own key and membership.
+	if err := os.Remove(filepath.Join(seat.Root, "signing.key")); err != nil {
+		t.Fatal(err)
+	}
+	leave := func(certificate string) (teamRemoveMemberOutput, error) {
+		return executeTeamLeave(ctx, seat, teamLeaveRequest{Team: "admin", Namespace: w.domain, CertificateID: certificate, Service: base}, resolver)
+	}
+	wait, poll := ownRemovalWait, ownRemovalPoll
+	t.Cleanup(func() { ownRemovalWait, ownRemovalPoll = wait, poll })
+	ownRemovalWait, ownRemovalPoll = 0, time.Millisecond
+	for _, want := range []string{"pending", "left"} {
+		if left, err := leave("seat-certificate"); err != nil || left.Status != want || !left.MemberKeyGone || left.CertificateID != "seat-certificate" {
+			t.Fatalf("the person's removal of a seat whose key is gone, want %s: %+v, %v", want, left, err)
+		}
+	}
+	var refused *refusal
+	if _, err := leave("unattributable"); !errors.As(err, &refused) || refused.code != "agent_not_attributable" || !strings.Contains(refused.message, "cannot tell whose agent this is") {
+		t.Fatalf("a removal the service cannot attribute: %v", err)
+	}
+	if len(removals) != 3 {
+		t.Fatalf("the service was asked %d times: %q", len(removals), removals)
+	}
+	// Pending is waited for in the one command.
+	removals, ownRemovalWait = nil, time.Minute
+	if left, err := leave("seat-certificate"); err != nil || left.Status != "left" || len(removals) != 2 {
+		t.Fatalf("a removal that is pending when first asked: %+v, %v, after %d asks", left, err, len(removals))
 	}
 }

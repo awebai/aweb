@@ -25,6 +25,9 @@ const (
 	MemberInvitationMint
 	// AgentLeave ends the membership an agent's own key was admitted with.
 	AgentLeave
+	// AgentRemoval ends the membership of one of the person's own agents,
+	// asked by the person as a member of the team, without the agent's key.
+	AgentRemoval
 )
 
 // AgentInvitationHTTPResponse is bounded transport data, NOT a verified
@@ -80,6 +83,8 @@ func (c *Client) PostAgentInvitation(ctx context.Context, operation AgentInvitat
 		path = "/api/v1/organisations/member-invitations"
 	case AgentLeave:
 		path = "/api/v1/spawn/agent-leave"
+	case AgentRemoval:
+		path = "/api/v1/spawn/agent-removals"
 	default:
 		return nil, errors.New("select a supported agent invitation operation")
 	}
@@ -88,9 +93,9 @@ func (c *Client) PostAgentInvitation(ctx context.Context, operation AgentInvitat
 	}
 	status, data, err := c.postOnce(ctx, path, body, func(req *http.Request) error {
 		switch operation {
-		case AgentInvitationMint, MemberInvitationMint:
+		case AgentInvitationMint, MemberInvitationMint, AgentRemoval:
 			if c.grantID != "" || (len(c.signingKey) != ed25519.PrivateKeySize && c.interactiveSigner == nil) || c.teamCertificateHeader() == "" {
-				return errors.New("mint requires the starter's identity key and team certificate; select its admitted home")
+				return errors.New("this request requires the member's identity key and team certificate; select its admitted home")
 			}
 			if err := c.signRequest(req, body); err != nil {
 				return invitationRequestError(ctx, err, "could not sign the invitation request; check the starter's current team authority")
