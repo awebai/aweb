@@ -3,6 +3,7 @@ package awid
 import (
 	"context"
 	"crypto/ed25519"
+	"crypto/sha256"
 	"crypto/tls"
 	"encoding/json"
 	"errors"
@@ -11,6 +12,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -31,6 +33,7 @@ type readingWorld struct {
 	pins     *PinStore
 	client   *Client
 	messages []InboxMessage
+	heap     uint64 // The highest that a registry saw.
 }
 
 type readingSender struct {
@@ -108,8 +111,8 @@ func newReadingWorld(t *testing.T) *readingWorld {
 // sender makes a sender whose registry answers how.
 func (w *readingWorld) sender(name, how string) *readingSender {
 	w.t.Helper()
-	seed := byte(20 + len(w.senders))
-	key := seededKey(seed)
+	seed := sha256.Sum256([]byte(name))
+	key := ed25519.NewKeyFromSeed(seed[:])
 	did, stable := ComputeDIDKey(key.Public().(ed25519.PublicKey)), ComputeStableID(key.Public().(ed25519.PublicKey))
 	create := signedDidKeyResolution(w.t, key, &DidKeyResolution{DIDAW: stable, CurrentDIDKey: did,
 		LogHead: &DidKeyEvidence{Seq: 1, Operation: "create", NewDIDKey: did, AuthorizedBy: did, Timestamp: "2026-11-01T00:00:00Z"}}).LogHead
@@ -153,6 +156,9 @@ func (w *readingWorld) registry(rw http.ResponseWriter, r *http.Request) {
 		}
 	}
 	w.asked[name]++
+	var now runtime.MemStats
+	runtime.ReadMemStats(&now)
+	w.heap = max(w.heap, now.HeapAlloc)
 	w.mu.Unlock()
 	target, body, _ := strings.Cut(how, ":")
 	at := "did"
@@ -195,6 +201,9 @@ func (w *readingWorld) registry(rw http.ResponseWriter, r *http.Request) {
 		_ = json.NewEncoder(rw).Encode(map[string]any{"did_aw": s.stableID, "current_did_key": head.NewDIDKey, "log_head": head})
 	case strings.HasSuffix(r.URL.Path, "/"+s.stableID+"/log"):
 		_ = json.NewEncoder(rw).Encode(s.log)
+		if how == "large" {
+			_, _ = io.WriteString(rw, largeLog)
+		}
 	default:
 		http.NotFound(rw, r)
 	}
@@ -496,8 +505,15 @@ func TestHomesThatHangDoNotAddUp(t *testing.T) {
 	for _, m := range all {
 		w.messages = []InboxMessage{m}
 		senders = append(senders, MailSender(m))
-		if got, _ := w.read(command); m.FromAlias == "own" && got["own"] != VerifiedLegacy {
-			t.Errorf("the teammate's: %s", got["own"])
+		out, err := w.client.Inbox(command, InboxParams{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		// The first is asked about, and does not answer. The good one is not asked.
+		status, leftOut := out.Messages[0].VerificationStatus, out.Messages[0].LeftOut()
+		if m.FromAlias == "own" && status != VerifiedLegacy || leftOut != (status == VerificationStale) ||
+			m.FromAlias == "hangs0" && leftOut || m.FromAlias == "good" && !leftOut {
+			t.Errorf("the mail of %s: %s, left out %v", m.FromAlias, status, leftOut)
 		}
 	}
 	if took := time.Since(started); took > 4*readingLimit {
@@ -565,5 +581,50 @@ func TestTheOwnRegistryHoldsOthersToo(t *testing.T) {
 	}
 	if _, took := w.read(WithSenderRosterRead(t.Context())); took > 6*limit {
 		t.Errorf("twelve that the own registry does not answer about: %s", took)
+	}
+}
+
+// largeLog follows a history that is as large as one may be.
+var largeLog = strings.Repeat(" ", outsideAnswerMax-4096)
+
+// One registry that answers at once, with the largest histories, for two hundred
+// senders: what a reading keeps has a limit, and a good home beside them is asked.
+func TestWhatAReadingKeepsHasALimit(t *testing.T) {
+	w := newReadingWorld(t)
+	for i := range 200 {
+		s := w.sender(fmt.Sprintf("large%d", i), "large")
+		s.registry = "large.registry.test"
+		w.mail(s)
+	}
+	good := w.sender("good", "large")
+	w.know(good)
+	w.rotate(good)
+	w.mailUnder(good, seededKey(201))
+	runtime.GC()
+	var before runtime.MemStats
+	runtime.ReadMemStats(&before)
+	w.heap = 0
+	got, took := w.read(WithSenderRosterRead(t.Context()))
+	held, waits := (w.heap-min(w.heap, before.HeapAlloc))>>20, 0
+	for name, status := range got {
+		if strings.HasPrefix(name, "large") && status == VerificationStale {
+			waits++
+		} else if status != VerifiedLegacy {
+			t.Errorf("%s: %s", name, status)
+		}
+	}
+	t.Logf("200 senders with the largest histories: %d MB at the highest, %s, %d of them wait", held, took, waits)
+	if held > 200 {
+		t.Errorf("a reading held %d MB", held)
+	}
+}
+
+// A small answer has a small limit: only a history may be large.
+func TestOnlyAHistoryMayBeLarge(t *testing.T) {
+	w := newReadingWorld(t)
+	w.sender("other", "address:"+strings.Repeat(" ", 100<<10)+"{}")
+	registry := w.client.addressRegistry()
+	if _, err := registry.resolveAddressFresh(t.Context(), "other.example", "other", true); !errors.Is(err, ErrResponseTooLarge) {
+		t.Errorf("an address of 100 KB: %v", err)
 	}
 }

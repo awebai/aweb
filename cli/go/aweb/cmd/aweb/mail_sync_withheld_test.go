@@ -930,3 +930,32 @@ func TestARetryAsksAboutAllItsSendersAtOnce(t *testing.T) {
 		t.Fatalf("asked about %+v", reader.asked)
 	}
 }
+
+// Whoever was left out for want of time has the next turn, however many mails of
+// others are held, older ones too; and nobody has two before all have one.
+func TestWhoWasLeftOutHasTheNextTurn(t *testing.T) {
+	var held []syncArrival
+	add := func(who string, at, tried int, leftOut bool) {
+		held = append(held, syncArrival{messageID: who + "-" + strconv.Itoa(at), createdAt: syncTestTime(at), tried: tried, leftOut: leftOut,
+			sender: awid.ReceivedSender{StableID: "did:aw:" + who}})
+	}
+	for i := range 40 {
+		add("writes-much", i, 0, false)
+	}
+	for i := range 10 {
+		add("hangs-"+strconv.Itoa(i), i, 3, false)
+	}
+	add("honest", 50, 7, true)
+	add("later", 51, 0, false)
+	turn := heldTurn(held)
+	if len(turn) != mailSyncHeldBatch || turn[0].messageID != "honest-50" {
+		t.Fatalf("the next turn: %+v", turn)
+	}
+	have := map[string]int{}
+	for _, one := range turn[:13] {
+		have[one.sender.StableID]++
+	}
+	if len(have) != 13 || have["did:aw:later"] != 1 {
+		t.Fatalf("one for each sender first: %v", have)
+	}
+}

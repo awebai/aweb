@@ -935,7 +935,12 @@ type InboxMessage struct {
 	// VerificationStatus shows it, and is also a field of the wire.
 	checked  VerificationStatus
 	waitsFor *DomainLookupError
+	leftOut  bool
 }
+
+// LeftOut says that this mail waits because there was no time to ask about its
+// sender: others whose registries do not answer had used it up.
+func (m InboxMessage) LeftOut() bool { return m.leftOut }
 
 // WaitsFor is the failed lookup of a domain's registry that keeps this mail
 // from being verified now, or nil.
@@ -1243,9 +1248,11 @@ func (c *Client) normalizeMailRows(ctx context.Context, out *InboxResponse, conv
 		if managed {
 			r.providerDecryptable = &m.Decryptable
 		}
-		if err := c.verifyReceived(ctx, &r); err != nil {
+		leftOut, err := senderReadingOf(ctx).judged(m.FromStableID, func() error { return c.verifyReceived(ctx, &r) })
+		if err != nil {
 			return nil, err
 		}
+		m.leftOut = leftOut && r.status == VerificationStale
 		if managed && r.form() != receivedPlaintext && !r.status.Trusted() {
 			r.subject, r.body = "", ""
 		}

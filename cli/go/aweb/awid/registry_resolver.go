@@ -941,7 +941,7 @@ func (r *RegistryResolver) getJSONWithHeaders(ctx context.Context, baseURL, path
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		return newAPIError(resp, readBodyString(resp))
 	}
-	data, err := ReadAllBounded(resp.Body, r.answerMax(baseURL))
+	data, err := ReadAllBounded(resp.Body, r.answerMax(baseURL, path))
 	if err != nil {
 		return err
 	}

@@ -12,6 +12,7 @@ import (
 	"net/url"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -28,8 +29,13 @@ const (
 	// senderReadingAsks is how many questions are out at once, of those about
 	// known senders and of the rest.
 	senderReadingAsks = 32
-	// outsideAnswerMax is the most that is read of an outside registry's answer.
+	// outsideAnswerMax is the most that is read of an outside registry's history of
+	// an identity, and outsideSmallMax of any other answer.
 	outsideAnswerMax = 2 << 20
+	outsideSmallMax  = 64 << 10
+	// senderReadingKeeps is the most that a reading keeps of outside answers
+	// together, of those about known senders and of the rest.
+	senderReadingKeeps = 32 << 20
 	// senderFailureTime is how long a command remembers what failed, and in how
 	// long it waits senderReadingTime at most for registries that do not answer.
 	senderFailureTime = 30 * time.Second
@@ -99,7 +105,63 @@ type senderReading struct {
 	answers    map[string]*senderAnswer
 	ownFailed  map[string]error
 	ownUsed    time.Duration // What failures of the own ones took.
+	// leftOut is set when a question was not asked for want of time. The rows are
+	// judged one after another, and each looks at it (judged).
+	leftOut atomic.Bool
+	// kept and knownKept are the bytes of the answers kept, and rows how many rows
+	// of each identity are still to be judged.
+	kept, knownKept atomic.Int64
+	rows            map[string]int
+	counted         bool
 }
+
+// judged runs the judgement of one row, of a message of stableID, and says whether
+// a question of it was left out. The history of an identity is let go with its
+// last row.
+func (s *senderReading) judged(stableID string, judge func() error) (leftOut bool, err error) {
+	s.leftOut.Store(false)
+	err = judge()
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.rows[stableID]--; s.rows[stableID] == 0 {
+		about := "/v1/did/" + urlPathEscape(stableID) + "/"
+		for question, answer := range s.answers {
+			if strings.Contains(question, about) {
+				s.keptBy(strings.HasPrefix(question, knownFailure)).Add(-int64(len(answer.body)))
+				delete(s.answers, question)
+			}
+		}
+	}
+	return s.leftOut.Load(), err
+}
+
+func (s *senderReading) keptBy(known bool) *atomic.Int64 {
+	if known {
+		return &s.knownKept
+	}
+	return &s.kept
+}
+
+// keep reads an answer up to limit, while the reading may keep more.
+func (s *senderReading) keep(body io.Reader, limit int64, known bool) ([]byte, error) {
+	kept, read := s.keptBy(known), int64(0)
+	data, err := ReadAllBounded(readerFunc(func(p []byte) (int, error) {
+		n, err := body.Read(p)
+		read += int64(n)
+		if kept.Add(int64(n)) > senderReadingKeeps {
+			return n, errNotAsked
+		}
+		return n, err
+	}), limit)
+	if err != nil {
+		kept.Add(-read)
+	}
+	return data, err
+}
+
+type readerFunc func([]byte) (int, error)
+
+func (f readerFunc) Read(p []byte) (int, error) { return f(p) }
 
 // senderAnswer is what one question was answered, for whoever asks it again.
 type senderAnswer struct {
@@ -136,7 +198,7 @@ func (c *Client) withSenderReading(ctx context.Context, whole bool) context.Cont
 	}
 	return context.WithValue(ctx, senderReadingKey{}, &senderReading{
 		failures: failures, own: c.ownOrigin, last: now.Add(limit / 2), ends: now.Add(limit), knownEnds: now.Add(known),
-		slots: make(chan struct{}, senderReadingAsks), knownSlots: make(chan struct{}, senderReadingAsks), answers: map[string]*senderAnswer{}, ownFailed: map[string]error{},
+		slots: make(chan struct{}, senderReadingAsks), knownSlots: make(chan struct{}, senderReadingAsks), answers: map[string]*senderAnswer{}, ownFailed: map[string]error{}, rows: map[string]int{},
 	})
 }
 
@@ -159,12 +221,19 @@ func (r *RegistryResolver) ownOrigin(origin string) bool {
 	return SameRegistryOrigin(origin, fallback) || SameRegistryOrigin(origin, own) || r.originTrusted(origin)
 }
 
-// answerMax is the most that is read of an answer from registryURL.
-func (r *RegistryResolver) answerMax(registryURL string) int64 {
+// answerMax is the most that is read of an answer from registryURL to path.
+func (r *RegistryResolver) answerMax(registryURL, path string) int64 {
 	if r.ownOrigin(registryURL) {
 		return MaxResponseSize
 	}
-	return outsideAnswerMax
+	return outsideMax(path)
+}
+
+func outsideMax(path string) int64 {
+	if strings.HasPrefix(path, "/v1/did/") && strings.HasSuffix(path, "/log") {
+		return outsideAnswerMax
+	}
+	return outsideSmallMax
 }
 
 type knownSenderKey struct{}
@@ -219,13 +288,12 @@ func (s *senderReading) ask(req *http.Request, send func(*http.Request) (*http.R
 		}
 		defer resp.Body.Close()
 		answer.status, answer.header = resp.StatusCode, resp.Header
-		if answer.body, err = ReadAllBounded(resp.Body, outsideAnswerMax); err != nil {
-			if !errors.Is(err, ErrResponseTooLarge) {
-				err = &url.Error{Op: "Get", URL: origin, Err: err}
-			}
-			return err
+		known := ctx.Value(knownSenderKey{}) != nil
+		answer.body, err = s.keep(resp.Body, outsideMax(req.URL.Path), known)
+		if err != nil && !errors.Is(err, ErrResponseTooLarge) && !errors.Is(err, errNotAsked) {
+			err = &url.Error{Op: "Get", URL: origin, Err: err}
 		}
-		return nil
+		return err
 	})
 	if answer.err != nil {
 		return nil, answer.err
@@ -299,14 +367,25 @@ func (s *senderReading) fail(ctx context.Context, question, whom string, err err
 const knownFailure = "known "
 
 // once asks a question of whom, once in the reading.
-func (s *senderReading) once(ctx context.Context, question, whom string, ask func(context.Context, *senderAnswer) error) *senderAnswer {
+func (s *senderReading) once(ctx context.Context, question, whom string, ask func(context.Context, *senderAnswer) error) (answer *senderAnswer) {
+	defer func() {
+		if errors.Is(answer.err, errNotAsked) {
+			s.leftOut.Store(true)
+			// It may be asked yet, when there is room or a turn for it.
+			s.mu.Lock()
+			if s.answers[question] == answer {
+				delete(s.answers, question)
+			}
+			s.mu.Unlock()
+		}
+	}()
 	known := ctx.Value(knownSenderKey{}) != nil
 	if known {
 		question = knownFailure + question
 	}
 	s.mu.Lock()
-	answer, asked := s.answers[question]
-	if !asked {
+	kept, asked := s.answers[question]
+	if answer = kept; !asked {
 		answer = &senderAnswer{done: make(chan struct{})}
 		s.answers[question] = answer
 	}
@@ -336,7 +415,7 @@ func (s *senderReading) once(ctx context.Context, question, whom string, ask fun
 	defer cancel()
 	answer.err = ask(bounded, answer)
 	switch {
-	case answer.err == nil, errors.Is(answer.err, ErrResponseTooLarge), isTXTNotFound(answer.err):
+	case answer.err == nil, errors.Is(answer.err, ErrResponseTooLarge), errors.Is(answer.err, errNotAsked), isTXTNotFound(answer.err):
 	case ctx.Err() != nil:
 		answer.err = errors.Join(errNotAsked, answer.err) // The caller's end, not whom's.
 	default:
@@ -442,6 +521,13 @@ func (c *Client) askSenders(ctx context.Context, senders []ReceivedSender) {
 	}
 	type who struct{ address, stableID, did string }
 	first := map[who]ReceivedSender{}
+	reading := senderReadingOf(ctx)
+	if !reading.counted {
+		reading.counted = true
+		for _, sender := range senders {
+			reading.rows[sender.StableID]++
+		}
+	}
 	for _, sender := range senders {
 		if hasPermanentID(sender.StableID) {
 			first[who{sender.Address, sender.StableID, sender.DID}] = sender
