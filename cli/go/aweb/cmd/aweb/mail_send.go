@@ -203,7 +203,7 @@ func newMailSendCmd() *cobra.Command {
 			}, req, parent, task, bodyless)
 			if err != nil {
 				if targetKind == "conversation" || isChosenSendOutcome(err) {
-					return err
+					return chosenSendError(err)
 				}
 				return networkError(err, targetValue)
 			}
@@ -581,6 +581,9 @@ func resolveLiveTeamMemberAliasTarget(ctx context.Context, c messaging, targetAl
 func networkError(err error, target string) error {
 	if refused := humanMailOnlyRefusal(err); refused != err {
 		return refused
+	}
+	if settled := chosenSendError(err); settled != err {
+		return settled
 	}
 	var recipientErr *awid.RecipientResolutionError
 	if errors.As(err, &recipientErr) {
