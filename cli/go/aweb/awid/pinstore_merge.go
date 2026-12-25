@@ -2,6 +2,7 @@ package awid
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"reflect"
 	"sort"
@@ -263,34 +264,27 @@ func unionKeys[V any](maps ...map[string]V) []string {
 
 // JoinPinStores makes one store of several of the same reader that grew apart
 // and whose common ancestor is not at hand, for example what two connections
-// of one person remembered. Nothing that any of them learned is forgotten:
-//   - of two registry heads of one identity the later stays, and two different
-//     entries at one sequence are a fork, which is refused;
+// of one person remembered. Nothing that any of them learned is forgotten, and
+// their order does not matter:
+//   - of the registry heads of one identity the latest stays. Two different
+//     entries at one sequence are a fork: the identity is marked
+//     (IdentityForked), and its marks stay in every later join;
 //   - of two pins of one identity that differ, the one whose key is the current
 //     key of the latest head stays, else the one seen last. It keeps the
 //     earlier first_seen;
 //   - an address that two identities claim stays with the one seen last.
 func JoinPinStores(stores ...*PinStore) (*PinStore, error) {
 	joined := NewPinStore()
-	var conflicts []string
 	for _, store := range stores {
 		for _, field := range unionKeys(store.unknown) {
-			value := store.unknown[field]
-			if field == receivedHeadsField {
-				merged, present, ok := mergeIdentityCheckpoints(nil, joined.unknown[field], value, &conflicts)
-				if !ok {
-					return nil, &PinStoreConflictError{Keys: conflicts}
-				}
-				if !present {
-					continue
-				}
-				value = merged
-			}
 			if joined.unknown == nil {
 				joined.unknown = map[string]any{}
 			}
-			joined.unknown[field] = value
+			joined.unknown[field] = store.unknown[field]
 		}
+	}
+	if err := joined.joinIdentityHeads(stores); err != nil {
+		return nil, err
 	}
 	current, err := currentHeadKeys(joined.unknown[receivedHeadsField])
 	if err != nil {
@@ -322,6 +316,64 @@ func JoinPinStores(stores ...*PinStore) (*PinStore, error) {
 		return nil, err
 	}
 	return ParsePinStore(data)
+}
+
+// joinIdentityHeads sets the registry heads and the marks of forks that stores
+// have together.
+func (ps *PinStore) joinIdentityHeads(stores []*PinStore) error {
+	type entry struct {
+		registry, id string
+		seq          int
+	}
+	entries := map[entry]string{}
+	heads := map[string]map[string]*VerifiedLogHead{}
+	forks := map[string]map[string]int{}
+	for _, store := range stores {
+		theirs, err := decodeIdentityHeads(store.unknown[receivedHeadsField])
+		if err != nil {
+			return err
+		}
+		marked, err := decodeForkedIdentities(store.unknown[forkedIdentitiesField])
+		if err != nil {
+			return err
+		}
+		for registry, ids := range marked {
+			for id, seq := range ids {
+				markFork(forks, registry, id, seq)
+			}
+		}
+		for registry, ids := range theirs {
+			for id, head := range ids {
+				if head == nil {
+					return fmt.Errorf("invalid identity checkpoints")
+				}
+				at := entry{registry, id, head.Seq}
+				if other, seen := entries[at]; seen && other != head.EntryHash {
+					markFork(forks, registry, id, head.Seq)
+				}
+				entries[at] = head.EntryHash
+				if heads[registry] == nil {
+					heads[registry] = map[string]*VerifiedLogHead{}
+				}
+				if held := heads[registry][id]; held == nil || laterHead(head, held) {
+					heads[registry][id] = head
+				}
+			}
+		}
+	}
+	return errors.Join(ps.setRootField(receivedHeadsField, heads, len(heads)), ps.setRootField(forkedIdentitiesField, forks, len(forks)))
+}
+
+// laterHead says whether a joined store keeps a rather than b. Of a fork, whose
+// mark decides, it keeps the same one whichever comes first.
+func laterHead(a, b *VerifiedLogHead) bool {
+	switch {
+	case a.Seq != b.Seq:
+		return a.Seq > b.Seq
+	case a.EntryHash != b.EntryHash:
+		return a.EntryHash < b.EntryHash
+	}
+	return a.FetchedAt.After(b.FetchedAt)
 }
 
 // currentHeadKeys is the current key of each identity by its latest head.

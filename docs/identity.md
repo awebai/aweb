@@ -966,7 +966,8 @@ Scopes are `mail.read`, `mail.send`, `chat.read`, `chat.send`,
 all of those scopes for ordinary worker operation; old grants keep exactly the
 scopes they were minted with. Marking a mail read is admitted with `mail.read` or
 `mail.send`, and marking a chat read with `chat.read`; every other write needs the send scope. So `aweb mail inbox`,
-which marks the mail it presents as read, does so from any seat that reads
+which marks the mail it presents as read (but not on
+[a held person's own computer](mail-and-chat.md#a-held-persons-own-computer)), does so from any seat that reads
 mail; `aweb mail sync` marks nothing by itself, so a seat that only follows a
 person's stream leaves their unread mail unread. Grant requests outside their scopes, and root or
 admin surfaces such as team lifecycle, session leases, reservation revoke, and
@@ -1021,8 +1022,8 @@ finite notification streams keep their current behavior. Custody's authoritative
 status cache remains bounded to 30 seconds. Registry revocation freshness remains
 subject to the registry client's existing cache policy.
 
-A grant stays tied to the certificate that issued it. When another certificate
-becomes current for the same member, the old grant ends even if the member and
+Every grant names the certificate that issued it, and stays tied to it. When
+another certificate becomes current for the same member, the old grant ends even if the member and
 team keys are unchanged. Ask the issuer for a new grant. For an OATS seat, enable
 renewal on launch and restart the seat so it receives a new delegation from the
 resident's current certificate.
