@@ -34,8 +34,25 @@ func TestAnAgentsDirectoryActsAsTheAgent(t *testing.T) {
 		t.Helper()
 		return runAweb(t, ctx, awebBinary(t), directory, w.stack.ServerURL, []string{clientZoneEnv + "=" + w.stack.zoneAddress(), "SSL_CERT_FILE=" + w.stack.RegistryCAFile}, args...)
 	}
-	if run := here("mail", "inbox"); run.exit != 0 || !strings.Contains(string(run.stdout), "for bob") {
+	as := " as bob in " + w.teamID + ", the agent of this directory.\n"
+	if run := here("mail", "inbox"); run.exit != 0 || !strings.Contains(string(run.stdout), "for bob") || !strings.Contains(string(run.stderr), "Reading"+as) {
 		t.Fatalf("mail inbox: exit %d; stdout=%s stderr=%s", run.exit, run.stdout, run.stderr)
+	}
+	body := bodyFile(t, "from bob")
+	if run := here("mail", "send", "--to", "yara", "--subject", "S", "--plaintext", "--body-file", body); run.exit != 0 || !strings.Contains(string(run.stderr), "Sending"+as) {
+		t.Fatalf("mail send: exit %d; stdout=%s stderr=%s", run.exit, run.stdout, run.stderr)
+	}
+	// Named, as in the agent's own session, it needs no such line.
+	seat := filepath.Join(directory, standinghome.SeatDirName)
+	if run := here("--identity-home", seat, "mail", "inbox"); run.exit != 0 || strings.Contains(string(run.stderr), "of this directory") {
+		t.Fatalf("with the ID named: exit %d; %s", run.exit, run.stderr)
+	}
+	// What only a person does is refused with the way out.
+	for _, args := range [][]string{{"id", "team", "create", "--name", "new"}, {"team", "remove", "yara"}} {
+		run := here(args...)
+		if run.exit == 0 || !strings.Contains(string(run.stdout)+string(run.stderr), "an agent's identity is selected here ("+seat+"); run this in another directory") {
+			t.Errorf("%v: exit %d; stdout=%s stderr=%s", args, run.exit, run.stdout, run.stderr)
+		}
 	}
 	run := here("--identity-home", directory, "mail", "inbox")
 	if said := string(run.stdout) + string(run.stderr); run.exit == 0 || !strings.Contains(said, "run the command in that directory") || strings.Contains(said, "symbolic link") {

@@ -134,6 +134,9 @@ const (
 	SourceFlag        Source = "flag"
 	SourceEnvironment Source = "environment"
 	SourceDefault     Source = "default"
+	// SourceAgentDirectory is the agent that was started in the working
+	// directory (SeatDirName).
+	SourceAgentDirectory Source = "agent_directory"
 )
 
 type State string
@@ -199,7 +202,7 @@ func Resolve(workingDir string, explicit *string) (Home, error) {
 		}
 		source, root = SourceDefault, filepath.Join(dir, DefaultDirName)
 		if seat := filepath.Join(dir, SeatDirName); !exists(root) && exists(seat) {
-			root = seat
+			source, root = SourceAgentDirectory, seat
 		}
 		if err := checkDefaultSelection(dir, root); err != nil {
 			return Home{}, err

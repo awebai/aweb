@@ -114,7 +114,7 @@ func TestResolveFindsTheAgentOfItsDirectory(t *testing.T) {
 	if err := os.Symlink("AGENTS.md", filepath.Join(work, "CLAUDE.md")); err != nil {
 		t.Fatal(err)
 	}
-	if got, err := Resolve(work, nil); err != nil || got.Root != seat || got.Source != SourceDefault || got.State != StateStanding {
+	if got, err := Resolve(work, nil); err != nil || got.Root != seat || got.Source != SourceAgentDirectory || got.State != StateStanding {
 		t.Fatalf("in the agent's directory: %+v, %v", got, err)
 	}
 	if _, err := Resolve(work, &work); err == nil || !strings.Contains(err.Error(), "its "+SeatDirName) || strings.Contains(err.Error(), "symbolic link") {
