@@ -169,6 +169,73 @@ async def test_the_root_lists_revoked_ids_by_their_revocation(tree):
     ]
 
 
+async def _people(tree, name, **asked):
+    answer = await _list(tree, order="people", parent=did_aw(name), **asked)
+    assert answer.status_code == 200, answer.text
+    return answer.json()
+
+
+@pytest.mark.asyncio
+async def test_the_root_lists_the_people_an_id_gave_an_id_to(tree):
+    """They outlast it: alice is revoked, and bob, whom alice made, is not."""
+    moved = copy.deepcopy(certificate("other-human")["certificate"])
+    moved.update(
+        parent={"kind": "identity", "id": did_aw("bob")},
+        issuer_key=did_key("bob"),
+        issued_at="2026-10-26T00:00:00Z",
+    )
+    answer = await tree.register(
+        [certificate("alice"), certificate("bob"), sign(moved, "bob")],
+        expected_head=certificate_id("other-human"),
+        when=at("2026-10-26T00:06:00Z"),
+    )
+    assert answer.status_code == 200, answer.text
+
+    # Neither global-agent, whom alice made and bob has, nor other-human,
+    # who is bob's: asking again for bob finds that one.
+    under_alice = await _people(tree, "alice")
+    assert [row["id"] for row in under_alice["certificates"]] == [did_aw("bob")]
+    assert under_alice["next_cursor"] is None
+    under_bob = await _people(tree, "bob")
+    assert [row["id"] for row in under_bob["certificates"]] == [did_aw("other_human")]
+    assert (await _people(tree, "other_human"))["certificates"] == []
+
+    answer = await tree.revoke(
+        "root",
+        "alice",
+        expected_head=certificate_id("alice"),
+        effective_from=None,
+        when=at("2026-10-26T00:07:00Z"),
+    )
+    assert answer.status_code == 200, answer.text
+    assert await _people(tree, "alice") == under_alice
+    assert under_alice["certificates"][0]["revocation"] is None
+
+    refused = await _list(tree, order="people", parent=did_aw("alice"), signer="alice")
+    assert refused.status_code == 403, refused.text
+
+
+@pytest.mark.asyncio
+async def test_the_people_an_id_made_are_read_in_pages(tree):
+    moved = copy.deepcopy(certificate("other-human")["certificate"])
+    moved.update(
+        parent={"kind": "identity", "id": did_aw("alice")}, issuer_key=did_key("alice")
+    )
+    answer = await tree.register(
+        [certificate("alice"), sign(moved, "alice")],
+        expected_head=certificate_id("other-human"),
+        when=at("2026-10-26T00:06:00Z"),
+    )
+    assert answer.status_code == 200, answer.text
+    first = await _people(tree, "alice", limit=1)
+    second = await _people(tree, "alice", limit=1, cursor=first["next_cursor"])
+    assert second["next_cursor"] is None
+    assert [row["id"] for page in (first, second) for row in page["certificates"]] == [
+        did_aw("other_human"),
+        did_aw("bob"),
+    ]
+
+
 @pytest.mark.asyncio
 async def test_a_page_is_continued_only_in_its_own_order(tree):
     page = (await _list(tree, limit=1)).json()
@@ -182,6 +249,10 @@ async def test_a_page_is_continued_only_in_its_own_order(tree):
         {"cursor": "nonsense"},
         {"v": 2},
         {"more": 1},
+        {"parent": did_aw("alice")},
+        {"order": "people"},
+        {"order": "people", "parent": None},
+        {"order": "people", "parent": did_key("alice")},
     ):
         answer = await _list(tree, **wrong)
         assert answer.status_code == 400, (wrong, answer.text)
