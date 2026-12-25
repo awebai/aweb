@@ -121,7 +121,7 @@ func TestHostedJoinServiceIsTheInvitationsOwn(t *testing.T) {
 	}
 }
 
-func TestHostedInviteFixedNameIsTheRequestedOne(t *testing.T) {
+func TestHostedInviteProposedNameIsTheRequestedOne(t *testing.T) {
 	hint := func(s string) *string { return &s }
 	for _, c := range []struct {
 		requested string
@@ -132,15 +132,15 @@ func TestHostedInviteFixedNameIsTheRequestedOne(t *testing.T) {
 		{"Bob", hint("bob"), true}, // the global name both become
 		{"bob", hint("mallory"), false},
 		{"bob", nil, false},          // dropped
-		{"", nil, true},              // none fixed, none returned
-		{"", hint("mallory"), false}, // one the inviter did not fix
-		{"", hint(""), false},        // an empty fixed name the join cannot accept
+		{"", nil, true},              // none proposed, none returned
+		{"", hint("mallory"), false}, // one the inviter did not propose
+		{"", hint(""), false},        // an empty name
 		{"", hint("  "), false},
 		{"S", hint("s"), true},
 		{"s", hint("ſ"), false}, // folds to s, but is not a valid global name
 		{"bob", hint(" bob "), true},
 	} {
-		if got := sameFixedName(c.requested, c.hint); got != c.want {
+		if got := sameProposedName(c.requested, c.hint); got != c.want {
 			t.Errorf("requested %q, hint %v: %v, want %v", c.requested, c.hint, got, c.want)
 		}
 	}
@@ -294,17 +294,20 @@ func TestJoinTakesAHostedInvitationWithoutTheFlag(t *testing.T) {
 // A person who gives no name joins as the part of their address before the
 // @, or as they began.
 func TestAPersonJoinsUnderTheirOwnName(t *testing.T) {
+	proposed := "bobby"
 	for _, c := range []struct {
 		started       *hostedJoinContext
+		proposed      *string
 		address, want string
 	}{
-		{nil, "bob@example.com", "bob"},
-		{nil, "Bob.Smith+work@example.com", "bob-smith-work"},
-		{&hostedJoinContext{}, "bob@example.com", "bob"},
-		{&hostedJoinContext{Target: &hostedJoinTarget{Name: "robert"}}, "bob@example.com", "robert"},
-		{nil, "\u00e9\u00e9@example.com", ""},
+		{nil, nil, "bob@example.com", "bob"},
+		{nil, nil, "Bob.Smith+work@example.com", "bob-smith-work"},
+		{&hostedJoinContext{}, nil, "bob@example.com", "bob"},
+		{&hostedJoinContext{Target: &hostedJoinTarget{Name: "robert"}}, &proposed, "bob@example.com", "robert"},
+		{nil, &proposed, "bob@example.com", "bobby"},
+		{nil, nil, "\u00e9\u00e9@example.com", ""},
 	} {
-		if got := joinName(c.started, c.address); got != c.want {
+		if got := joinName(c.started, c.proposed, c.address); got != c.want {
 			t.Errorf("%s joins as %q, want %q", c.address, got, c.want)
 		}
 	}

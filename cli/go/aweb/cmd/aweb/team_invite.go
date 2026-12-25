@@ -117,7 +117,9 @@ func newTeamInviteCmd() *cobra.Command {
 		Long: "Invite a person into one team, by their email address:\n\n" +
 			"  aweb team invite bob@example.com\n\n" +
 			"They are invited into the team you are in; --team says which when you are in\n" +
-			"several. The organisation's admin team is invited into only by --team.\n\n" +
+			"several. The organisation's admin team is invited into only by --team. If they\n" +
+			"have no ID yet, your organisation gives them one when they accept, and it stays\n" +
+			"theirs. --name proposes their name in the team; they may choose another.\n\n" +
 			"You invite as the person signed in on this machine (--human and --human-domain\n" +
 			"name another), as a member of the organisation's admin team (--admission-team\n" +
 			"names another). Give the printed invitation to them privately; they accept it\n" +
@@ -147,7 +149,7 @@ func newTeamInviteCmd() *cobra.Command {
 				if err := personAtTerminal(p); err != nil {
 					return err
 				}
-				out, err := executeHostedInvite(cmd.Context(), p, hostedInviteRequest{Address: request.Recipient, Team: request.Team, Name: request.Name, Service: service, AdmissionTeam: admissionTeam}, teamServiceResolver)
+				out, err := executeHostedInvite(cmd.Context(), p, hostedInviteRequest{Address: request.Recipient, Team: request.Team, Name: request.Name, Service: service, AdmissionTeam: admissionTeam}, teamServiceResolver, cmd.ErrOrStderr())
 				if err != nil {
 					return err
 				}
@@ -188,7 +190,7 @@ func newTeamInviteCmd() *cobra.Command {
 	}
 	cmd.Flags().StringVar(&request.Team, "team", "", "The team, as name:domain (by email: its name is enough, and the one you are in is meant without it)")
 	cmd.Flags().StringVar(&request.HumanDomain, "human-domain", "", "The domain that issued the person's did:aw")
-	cmd.Flags().StringVar(&request.Name, "name", "", "The person's name in the team (an address's name by default)")
+	cmd.Flags().StringVar(&request.Name, "name", "", "The person's name in the team, which by email they may change when they accept (an address's name by default)")
 	cmd.Flags().StringVar(&request.Registry, "registry", "", "The team's registry, when this home records none for it")
 	cmd.Flags().StringVar(&founderHome, "founder-home", "", "Invite into an own-domain founding's team with the key its founder home keeps")
 	cmd.Flags().BoolVar(&hosted, "hosted", false, "Invite an email address; invite knows one without being told")

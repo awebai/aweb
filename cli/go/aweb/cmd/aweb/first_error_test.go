@@ -558,7 +558,7 @@ func TestJourneySuccessesSayWhatIsNext(t *testing.T) {
 				"To reply, write your answer in a file and run this, with the file's name in place of FILE:\n\n  aweb mail reply --team main:acme.aweb.ai --identity-home '/tmp/a home' m-1 --body-file FILE\n"},
 		"J29, an invitation": {formatHostedInvite(hostedInviteOutput{Address: "bob@example.com", TeamID: "main:acme.aweb.ai", AliasHint: "bob",
 			ExpiresAt: "2026-12-28T14:00:00Z", Invitation: "aw_inv_v1_example", Service: "https://dashboard.aweb.ai"}),
-			"Invited bob@example.com to main:acme.aweb.ai, until " + until + ".\nTheir name in the team: bob\n" +
+			"Invited bob@example.com to main:acme.aweb.ai, until " + until + ".\nTheir name will be bob, unless they choose another when they accept.\n" +
 				"Send them this, privately; the invitation works only for bob@example.com:\n\n" +
 				"  1. Install aweb.\n  2. Run: aweb auth login bob@example.com\n  3. Run: aweb auth select bob@example.com\n  4. Run: aweb team join\n     and paste this invitation when it asks:\n\naw_inv_v1_example\n"},
 	} {
