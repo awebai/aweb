@@ -7,6 +7,7 @@ the key read is replaced, in the transport between the two services.
 import asyncio
 import json
 import math
+from dataclasses import replace
 from types import SimpleNamespace
 
 import httpx
@@ -17,6 +18,7 @@ from awid.registry_types import RegistryThrottled
 from messaging_actor_support import admit_privacy_actor
 from nacl.signing import SigningKey
 from request_signing import team_auth
+from test_agents_identity_lookup_plans import _Recorded
 from test_dashboard_privacy import TEAM, privacy_app  # noqa: F401
 
 from aweb.identity_binding import observe_identity_binding
@@ -30,15 +32,24 @@ PATH = "/v1/apps/lfteam-secrets/installation"
 
 
 @pytest_asyncio.fixture
-async def world(privacy_app):
+async def world(privacy_app, monkeypatch):
     """A member with a permanent ID, whose next request reads the registry."""
     env = privacy_app
     member = await admit_privacy_actor(
         env, "bob", member_alias="dana", address="example.test/dana", new_identity=True
     )
     env.app.state.identity_binding_cache.clear()
+    # Records the statements that the service runs, and runs them.
+    installations = _Recorded(monkeypatch, "team_app_installs")
+    installations.recording = True
     transport = env.registry.transport
-    value = SimpleNamespace(env=env, member=member, answer=None, key_reads=0)
+    value = SimpleNamespace(
+        env=env,
+        member=member,
+        answer=None,
+        key_reads=0,
+        installation_reads=installations.statements,
+    )
 
     def key_answer(request, response):
         if request.url.path != f"/v1/did/{member.stable_id}/key":
@@ -72,22 +83,31 @@ UNAVAILABLE = {
 }
 
 
-# An installation that was looked for and is absent answers 404, so any other
-# status below was decided before the installation was read.
 async def test_authenticated_absent_installation_remains_404(world):
     response = await installation_get(world)
     assert response.status_code == 404, response.text
     assert "Retry-After" not in response.headers
     assert world.key_reads == 1
+    assert len(world.installation_reads) == 1
 
 
-async def test_authenticated_installation_throttle_preserves_the_hint(world):
+async def test_authenticated_installation_throttle_preserves_hint_without_reading_installation(
+    world, monkeypatch
+):
+    # Shorter than the hint, so the SDK gives up instead of waiting it out.
+    state = world.env.app.state
+    monkeypatch.setattr(
+        state,
+        "awid_registry_client",
+        replace(state.awid_registry_client, timeout_seconds=30.0),
+    )
     world.answer = refusal(429, **{"Retry-After": "53"})
     response = await installation_get(world)
     assert (response.status_code, response.json()) == (503, UNAVAILABLE)
     assert response.headers.get("Retry-After") == "53"
     assert "private upstream body" not in response.text
-    assert world.key_reads == 1  # The SDK does not sleep past its own bound.
+    assert world.key_reads == 1
+    assert world.installation_reads == []
     assert not world.env.app.state.identity_binding_cache
 
 
@@ -96,9 +116,10 @@ async def test_generic_registry_failure_remains_503_without_hint(world):
     response = await installation_get(world)
     assert (response.status_code, response.json()) == (503, UNAVAILABLE)
     assert "Retry-After" not in response.headers
+    assert world.installation_reads == []
 
 
-async def test_identity_mismatch_remains_403(world):
+async def test_identity_mismatch_remains_403_without_installation_read(world):
     other = did_from_public_key(bytes(SigningKey.generate().verify_key))
     world.answer = lambda response: httpx.Response(
         200, json={**json.loads(response.content), "current_did_key": other}
@@ -112,13 +133,17 @@ async def test_identity_mismatch_remains_403(world):
         },
     )
     assert "Retry-After" not in response.headers
+    assert world.installation_reads == []
 
 
-async def test_forged_request_does_not_read_the_registry(world):
+async def test_forged_request_does_not_read_registry_or_installation(world):
     forger = bytes(SigningKey.generate())
+    calls = world.env.registry.transport.calls
+    before = len(calls)
     response = await installation_get(world, signing_key=forger)
     assert response.status_code == 401
-    assert world.key_reads == 0
+    assert [str(call.url) for call in calls[before:]] == []
+    assert world.installation_reads == []
 
 
 @pytest.mark.parametrize(
