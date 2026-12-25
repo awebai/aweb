@@ -1234,6 +1234,19 @@ signing additionally requires
 the accepting authenticated account's VERIFIED email to equal the fixed
 recipient. Token possession alone may complete ordinary membership, but leaves
 id_registration=pending and emits NO parent signature or registration request.
+A host-managed invitation to a team, sent to a mailbox address, may also be the
+invitation for the ID of a recipient who has none, instead of a separate one.
+The inviter is told so before they confirm it, and their signed request says
+that they were, with `issue_id: true`
+([the mint](design/aweb-cli.md#inviting-an-address-that-may-get-an-id)); no
+other invitation to a team gives an ID. The parent is then the
+namespace root of the team's domain and the kind is human. When it signs, the
+host checks that the inviter's own signed request named that address, that the
+inviter holds `people.issue` at that moment, that the accepting account has no
+ID, and that the invitation is still open and has issued no other ID. An
+inviter who may admit members but not issue people gives no ID this way. The
+ID and the membership stay separate: ending the membership does not revoke the
+ID.
 Do not switch recipient/parent or mint a new key on retry. Record the invitation's
 mode privately at issue: `host_managed` or `self_custodial`. An acceptor cannot
 switch modes. A manual self-custodial invitation uses the independent fingerprint comparison below. For own-domain issuance the issuer may instead authorise verified-email completion when the invitation is created, subject to the rules below. Immediate init/spawn signs directly.
