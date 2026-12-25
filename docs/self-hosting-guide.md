@@ -35,9 +35,9 @@ release the older form is refused, with 401 and the code
 `covering_request_required`. Before the registry, update `aw` to 1.36.59 or
 later, and anything that writes to the registry through the Python `awid` package
 (aweb Cloud, your own scripts) to `awid-service` 0.5.44 or later. No `aw`
-creates a team there: use `aweb`. Every `aweb` writes the covering form, and the
-aweb server itself makes no controller writes. A registry older than
-`awid-service` 0.5.39 may refuse the covering form.
+creates a team there or replaces a team's key: use `aweb` to create one. Every
+`aweb` writes the covering form, and the aweb server itself makes no controller
+writes. A registry older than `awid-service` 0.5.39 may refuse the covering form.
 
 Clients address a registry by its origin; `aw` also accepts its equivalent `/api`
 and `/api/` aliases. A path-prefix reverse proxy is not supported: put the registry

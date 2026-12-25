@@ -41,8 +41,8 @@ controller request in this form are aw 1.36.59, aweb 0.1.0 and the Python
 package awid-service 0.5.40; an earlier aw or package has to be updated. Two
 requests changed again in 0.5.44: creating a team signs its key
 (`team_did_key`), and replacing a team's key signs the key it replaces
-(`expected_team_did_key`). So no aw creates a team here: aweb does, and the
-package from 0.5.44 on.
+(`expected_team_did_key`). So no aw creates a team or replaces a team's key
+here. aweb creates teams, and the package from 0.5.44 on does both.
 The refusal changes no read: a team's reads and an identity's full record still take
 the path signature, without a signed payload.
 
