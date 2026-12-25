@@ -1,6 +1,6 @@
 # The state of an agent on another computer
 
-Status: agreed text, not built yet.
+Status: proposed, not built.
 
 A person sees in the browser whether an agent of their team works, is idle,
 has stopped or needs somebody, also when it runs on another computer. Only
@@ -116,7 +116,7 @@ Each agent in `GET /v1/agents`, `/v1/agents/by-alias/{alias}` and
 
 ```json
 {"state": "working", "state_read": true, "state_at": "2026-12-25T10:00:03Z",
- "machine": {"id": "did:aw:…", "offline_since": null}}
+ "last_known": null, "machine": {"id": "did:aw:…", "offline_since": null}}
 ```
 
 | Case | `state` | `state_read` | `state_at` | `machine` |
@@ -125,6 +125,11 @@ Each agent in `GET /v1/agents`, `/v1/agents/by-alias/{alias}` and
 | nothing can tell (`null` reported) | `unknown` | `false` | its time | `offline_since: null` |
 | the computer is silent | `unknown` | `true` | `null` | `offline_since`: its last word |
 | no computer ever reported it | `unknown` | `false` | `null` | `null` |
+
+For a silent computer `last_known` is `{"state": "working", "state_at": "…"}`,
+what it said last, so that a page can say "working until 10:02, silent since
+10:05". It is `null` in every other case, and where the last word was `null`.
+It is never the agent's state now.
 
 `status`, `online` and `last_seen` stay as they are: they say whether the
 agent is connected, not what it does.
