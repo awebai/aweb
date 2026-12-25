@@ -333,7 +333,7 @@ func (ps *PinStore) joinIdentityHeads(stores []*PinStore) error {
 		if err != nil {
 			return err
 		}
-		marked, err := decodeForkedIdentities(store.unknown[forkedIdentitiesField])
+		marked, err := store.forkedIdentities()
 		if err != nil {
 			return err
 		}
