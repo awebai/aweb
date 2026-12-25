@@ -27,6 +27,7 @@ from starlette.requests import Request
 import asyncpg
 from awid.registry import RegistryError
 from aweb.messaging.refusals import (
+    before_a_message_is_stored,
     encrypted_message_refusal,
     DeliveryRefusal,
     SignedRecipientMismatch,
@@ -1105,9 +1106,10 @@ async def _commit_mail_continuation(
         await touch_conversation_activity(
             send_db, conversation_id=message.conversation_id
         )
-        await recheck_request_standing(
-            standing_request, tx, agent_id=message.sender.agent_id
-        )
+        with before_a_message_is_stored():
+            await recheck_request_standing(
+                standing_request, tx, agent_id=message.sender.agent_id
+            )
     return stored
 
 
@@ -1932,9 +1934,10 @@ async def _commit_new_local_mail(
                 id_availability=replay_lookup.availability,
             ),
         )
-        await recheck_request_standing(
-            runtime.standing_request, tx, agent_id=auth.agent_id
-        )
+        with before_a_message_is_stored():
+            await recheck_request_standing(
+                runtime.standing_request, tx, agent_id=auth.agent_id
+            )
 
     return _LocalMailCommit(
         message_id=message_id,

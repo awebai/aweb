@@ -13,13 +13,26 @@ import (
 	"github.com/awebai/aw/aweb/awid"
 )
 
-// coldService makes a service that has no registry answer kept lose its
-// registry, which the clients still reach, and returns what gives it back.
-func coldService(t *testing.T, stack realStack, away string) (back func()) {
+// loseRegistry makes the service lose its registry, which the clients still
+// reach, in one of two ways: each request is answered 503, or its connection
+// is refused. It returns what gives the registry back.
+func loseRegistry(t *testing.T, away, how string) (back func()) {
 	t.Helper()
-	if err := os.WriteFile(away, []byte("service"), 0o600); err != nil {
+	if err := os.WriteFile(away, []byte(how), 0o600); err != nil {
 		t.Fatal(err)
 	}
+	return func() {
+		t.Helper()
+		if err := os.Remove(away); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+// coldService is loseRegistry for a service that has no registry answer kept.
+func coldService(t *testing.T, stack realStack, away, how string) (back func()) {
+	t.Helper()
+	back = loseRegistry(t, away, how)
 	conn, err := net.Dial("tcp", stack.redis)
 	if err != nil {
 		t.Fatal(err)
@@ -32,21 +45,18 @@ func coldService(t *testing.T, stack realStack, away string) (back func()) {
 	if n, err := conn.Read(answer); err != nil || string(answer[:n]) != "+OK\r\n" {
 		t.Fatalf("FLUSHDB: %q, %v", answer[:n], err)
 	}
-	return func() {
-		if err := os.Remove(away); err != nil {
-			t.Fatal(err)
-		}
-	}
+	return back
 }
 
-// memberStanding runs test against a service that requires member standing,
-// and against one that does not.
-func memberStanding(t *testing.T, test func(t *testing.T)) {
-	for name, value := range map[string]string{"standing required": "true", "standing not required": "false"} {
-		t.Run(name, func(t *testing.T) {
-			t.Setenv("AWEB_MEMBER_STANDING", value)
-			test(t)
-		})
+// eachOutage runs test with member standing required by the service and not,
+// each with the registry lost in one of the two ways.
+func eachOutage(t *testing.T, test func(t *testing.T, standing, how string)) {
+	for _, c := range []struct{ name, standing, how string }{
+		{"standing required, connection refused", "true", "refused"},
+		{"standing not required, connection refused", "false", "refused"},
+		{"standing not required, answered 503", "false", "unavailable"},
+	} {
+		t.Run(c.name, func(t *testing.T) { test(t, "AWEB_MEMBER_STANDING="+c.standing, c.how) })
 	}
 }
 
@@ -55,12 +65,12 @@ func memberStanding(t *testing.T, test func(t *testing.T)) {
 // with the reason, and the same one goes once when the registry is back. That
 // nobody has an address is said only when the team has answered too.
 func TestASendThroughAColdServiceIsNotSentAndGoesLater(t *testing.T) {
-	memberStanding(t, func(t *testing.T) {
+	eachOutage(t, func(t *testing.T, standing, how string) {
 		ctx, cancel := context.WithTimeout(context.Background(), 6*time.Minute)
 		defer cancel()
 		t.Setenv("HOME", canonicalDir(t))
 		away := filepath.Join(t.TempDir(), "away")
-		w := newTeamWorld(t, ctx, "AW_COMMAND_REGISTRY_AWAY_FILE="+away)
+		w := newTeamWorld(t, ctx, standing, "AW_COMMAND_REGISTRY_AWAY_FILE="+away)
 		local, _, _ := keyedMember(t, ctx, w, "lena")
 		registered, _, _ := registeredMemberAt(t, ctx, w, "sam", "agent", nil, "")
 		_, _, _ = keyedMember(t, ctx, w, "zoe")
@@ -86,7 +96,7 @@ func TestASendThroughAColdServiceIsNotSentAndGoesLater(t *testing.T) {
 					send{who + ", chat to " + to, home, "", []string{"chat", "send-and-leave", to, "Later", "--start-conversation"}})
 			}
 		}
-		back := coldService(t, w.stack, away)
+		back := coldService(t, w.stack, away, how)
 		for _, s := range sends {
 			got, failed := run(s.home, s.args...)
 			if got.exit != 2 || failed.Code == "error" || failed.Reason != awid.ErrorCodeRecipientRegistryUnavailable {
@@ -120,11 +130,11 @@ func TestASendThroughAColdServiceIsNotSentAndGoesLater(t *testing.T) {
 // The same for a person, by the command and by mail sync, to a teammate's
 // name and into a thread.
 func TestAPersonsSendThroughAColdServiceGoesLater(t *testing.T) {
-	memberStanding(t, func(t *testing.T) {
+	eachOutage(t, func(t *testing.T, standing, how string) {
 		ctx, cancel := context.WithTimeout(context.Background(), 8*time.Minute)
 		defer cancel()
 		away := filepath.Join(t.TempDir(), "away")
-		proxy, thread, _, asFounder, run := syncBehindIDProxy(t, ctx, "AW_COMMAND_REGISTRY_AWAY_FILE="+away)
+		proxy, thread, _, asFounder, run := syncBehindIDProxy(t, ctx, standing, "AW_COMMAND_REGISTRY_AWAY_FILE="+away)
 		sync := startMailSync(t, asFounder...)
 		sync.until("synced line", lineIs("synced"))
 		apart := &secondApart{}
@@ -151,7 +161,7 @@ func TestAPersonsSendThroughAColdServiceGoesLater(t *testing.T) {
 		commands := map[string][]string{
 			"a name": command("--to", "bob", "--subject", "Later"), "a thread": command("--conversation-id", thread),
 		}
-		back := coldService(t, proxy.world.stack, away)
+		back := coldService(t, proxy.world.stack, away, how)
 		for what, args := range commands {
 			got := run(args...)
 			var failed cliErrorEnvelope
@@ -189,4 +199,65 @@ func TestAPersonsSendThroughAColdServiceGoesLater(t *testing.T) {
 			t.Errorf("%s mails are stored", got)
 		}
 	})
+}
+
+// A service that requires member standing takes no message once its view of
+// the registry's feed is 30 seconds old. It says that nothing was sent, and
+// mail sync goes on trying: an outage ends no membership.
+func TestMailSyncOutlivesAnOutageOfTheRegistry(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Minute)
+	defer cancel()
+	away := filepath.Join(t.TempDir(), "away")
+	_, thread, _, asFounder, run := syncBehindIDProxy(t, ctx, "AWEB_MEMBER_STANDING=true", "AW_COMMAND_REGISTRY_AWAY_FILE="+away)
+	sync := startMailSync(t, asFounder...)
+	sync.until("synced line", lineIs("synced"))
+	back := loseRegistry(t, away, "refused")
+	time.Sleep(45 * time.Second)
+	for id, op := range map[string]syncOp{
+		"name":   {To: "bob", Subject: "Later", Body: "Once"},
+		"thread": {ConversationID: thread, Body: "Once"},
+	} {
+		target := []string{"--to", op.To, "--subject", op.Subject}
+		if op.ConversationID != "" {
+			target = []string{"--conversation-id", op.ConversationID}
+		}
+		args := append(append([]string{"mail", "send"}, target...), "--body", "Once", "--message-id", newMessageID(t))
+		got := run(append(args, asFounder...)...)
+		var failed cliErrorEnvelope
+		if err := json.Unmarshal(got.stdout, &failed); err != nil || got.exit != 2 || failed.Error.Reason != awid.ErrorCodeRecipientRegistryUnavailable {
+			t.Errorf("the command, to a %s: exit %d; %s %s", id, got.exit, got.stdout, got.stderr)
+		}
+		op.Op, op.ID, op.MessageID = "send", id, newMessageID(t)
+		line, err := json.Marshal(op)
+		if err != nil {
+			t.Fatal(err)
+		}
+		answer := func() map[string]any {
+			t.Helper()
+			sync.write(string(line))
+			lines := sync.until("the answer of "+id, func(line map[string]any) bool {
+				return (line["type"] == "sent" || line["type"] == "error") && line["id"] == id
+			})
+			return lines[len(lines)-1]
+		}
+		if said := answer(); said["code"] != syncNotSent || said["reason"] != awid.ErrorCodeRecipientRegistryUnavailable {
+			t.Errorf("mail sync, to a %s: %v", id, said)
+		}
+	}
+	back()
+	deadline := time.Now().Add(90 * time.Second)
+	for {
+		sync.write(`{"op":"send","id":"after","conversation_id":"` + thread + `","body":"After"}`)
+		lines := sync.until("the answer after the outage", func(line map[string]any) bool {
+			return (line["type"] == "sent" || line["type"] == "error") && line["id"] == "after"
+		})
+		last := lines[len(lines)-1]
+		if last["type"] == "sent" {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("mail sync sends nothing after the outage: %v", last)
+		}
+		time.Sleep(2 * time.Second)
+	}
 }

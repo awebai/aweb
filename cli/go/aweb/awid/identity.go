@@ -354,7 +354,7 @@ func (r *ChainResolver) ResolveRecipient(ctx context.Context, identifier string)
 				return member, nil
 			}
 			// Nobody has the address only when the team has answered too.
-			var unread *MemberUnreadError
+			var unread *UnansweredReadError
 			if errors.As(rosterErr, &unread) {
 				failure.NotFound, failure.Err = false, rosterErr
 			}

@@ -84,8 +84,8 @@ class RecipientRegistryUnavailable(DeliveryRefusal):
 
     code: DeliveryRefusalCode
 
-    def __init__(self, *, address: str = "") -> None:
-        unanswered = (
+    def __init__(self, *, address: str = "", because: str = "") -> None:
+        unanswered = because or (
             f"The registry that says who holds {address} did not answer."
             if address
             else "The registry did not answer a check that this message needs."
@@ -110,6 +110,13 @@ def before_a_message_is_stored() -> Iterator[None]:
     try:
         yield
     except HTTPException as exc:
+        if exc.status_code == 503 and isinstance(exc.detail, dict):
+            if exc.detail.get("code") == "standing_unavailable":
+                # Without a fresh view of the registry's standing feed, too.
+                because = str(exc.detail.get("message") or "")
+                raise RecipientRegistryUnavailable(
+                    because=because.removesuffix(" Retry shortly.")
+                ) from exc
         cause = exc.__cause__ if exc.status_code == 503 else None
         while cause is not None and not isinstance(cause, AWID_DEPENDENCY_ERRORS):
             cause = cause.__cause__

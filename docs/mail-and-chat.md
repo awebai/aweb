@@ -1722,7 +1722,8 @@ An `error` line may have a `reason`, one word for a program beside the `code`.
 encrypted, and the sync sends plaintext only. `recipient_registry_unavailable`,
 on `not_sent`: a registry that the send needs did not answer, the service or this
 client: who holds the recipient's address, or whether the sender and the
-recipient are still members. The same send can be tried again.
+recipient are still members; or the service could not read what the send needs
+first. The same send can be tried again.
 `selected_person_mismatch`:
 another person is selected on this machine now, or the person's membership, its
 service or its registries are not those of the start. The process prints one

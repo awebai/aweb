@@ -1735,8 +1735,11 @@ needed for two rare administrative events:
   and keeps its agent ID, chats, workspace and tasks, also when the team had
   removed it and takes it in again, as for the same key, unless another member
   took the name in between. The old key is refused, and its session lease and
-  the session grants issued under it end. A connect whose key was replaced while
-  it was verified changes nothing (`member_key_changed`). Each team is connected
+  the session grants issued under it end for new requests. An event stream that
+  is already open ends within 30 seconds; until then it still gets what the
+  stream carries, the text of plaintext chats and of drafts included. One that
+  is open on a grant with an end date can last up to 5 minutes. A connect whose
+  key was replaced while it was verified changes nothing (`member_key_changed`). Each team is connected
   again. One ID has one row in a team: a certificate for another name is refused
   (`alias_mismatch`, which gives the name to use). Another `did:aw`, or none, under a removed member's name is a new
   agent ("Removal", above).

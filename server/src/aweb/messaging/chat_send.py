@@ -31,6 +31,7 @@ import asyncpg.exceptions
 from awid.federation_errors import FederationAuthorityError
 from aweb.federation.lookup_policy import RECIPIENT_ROUTE_MISSING
 from aweb.messaging.refusals import (
+    before_a_message_is_stored,
     encrypted_message_refusal,
     DeliveryRefusalCode,
     signed_chat_payload_refusal,
@@ -1744,9 +1745,10 @@ async def _send_local_chat(
                 payload=payload,
                 runtime=held_runtime,
             )
-            await recheck_request_standing(
-                runtime.standing_request, tx, agent_id=auth.agent_id
-            )
+            with before_a_message_is_stored():
+                await recheck_request_standing(
+                    runtime.standing_request, tx, agent_id=auth.agent_id
+                )
             return sent
 
     async def commit_replay() -> SentChat | None:
