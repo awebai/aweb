@@ -244,8 +244,9 @@ self-asserted `did:key -> origin` claim is not enough.
 
 A receiving service keeps its configured home AWID client for its own
 identities, teams, and ordinary same-registry reads. It does not widen that
-client, use its fallback registry, or key a cache by bare `did:aw` when a global
-sender's address belongs to another registry. `POST /v1/federation/messages` is
+client or key a cache by bare `did:aw` when a global sender's address belongs to
+another registry. Which registry answers for a domain, including one that has no
+`_awid` record, is stated in `docs/aweb-sot.md`, "Which registry answers". `POST /v1/federation/messages` is
 the single inbound route for plaintext-v1 and encrypted-v2. Cross-registry
 ingress uses a separate strict external-address authority path:
 

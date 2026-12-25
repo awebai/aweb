@@ -35,7 +35,6 @@ async def _authority(env, monkeypatch, *, routed=True):
         )
     async with registry_listener(env) as (_, registry_origin):
         monkeypatch.setenv("AWEB_FEDERATION_TEST", "1")
-        monkeypatch.setenv("AWEB_FEDERATION_TEST_DEFAULT_REGISTRY", "1")
         monkeypatch.setenv("AWID_REGISTRY_URL", registry_origin)
         authority = build_federation_authority_activation(
             env.infra, public_origin=origin

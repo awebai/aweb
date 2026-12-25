@@ -1,0 +1,1 @@
+- `AWEB_REGISTRY_DISCOVERY` is `dns` (the default) or `own`: the server's own registry for every domain, with no look-up. It takes the place of `AWEB_FEDERATION_TEST_DEFAULT_REGISTRY`, which is gone.

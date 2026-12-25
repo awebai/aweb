@@ -9,7 +9,7 @@ from aweb.certificate_evidence import EvidenceMode
 from aweb.team_key_reader import read_team_key
 from awid.did import did_key_from_signing_key
 from awid.external_authority import SystemTXTOutcomeResolver
-from awid.registry import CachedRegistryClient
+from awid.registry import CachedRegistryClient, RegistryDiscovery
 from awid.team_key_acts import TeamKeyMemo
 from test_team_key_rotation_cache import _Redis
 
@@ -51,6 +51,7 @@ async def test_explicit_team_key_reader_uses_borrowed_sdk_strength_and_one_pin_o
             registry_url="http://registry.test",
             redis_client=_Redis([1_000_000]),
             transport=httpx.MockTransport(reply),
+            discovery=RegistryDiscovery.OWN,
         )
     ) as client:
         arguments = dict(

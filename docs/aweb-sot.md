@@ -1003,11 +1003,39 @@ shared team membership authorizes delivery when the recipient uses
    `team_and_contacts` accepts verified same-team members plus exact active
    identity contacts for the verified sender address.
 
+**Which registry answers.** One rule decides for every domain that the server
+reads: an address that it sends to, a contact, a sender's address, a foreign team
+that connects.
+
+- The registry that the domain's nearest `_awid` record names answers. The record
+  may be a parent's, up to the registrable domain, and its controller plays no
+  part in the choice.
+- With no record, or one that names no registry, the server's own registry
+  (`AWID_REGISTRY_URL`) answers. No public default does.
+- A look-up that fails selects no registry: the read is unavailable (`503`). A
+  record that cannot be read, or that names the frozen `https://api.awid.ai`
+  while the server is configured with another, is refused.
+
+`AWEB_REGISTRY_DISCOVERY` is `dns` (this rule, the default) or `own`: a closed
+world, where the server's own registry answers for every domain and nothing is
+looked up. Any other value refuses start-up, and the server logs at start which
+registry it uses. A registry that a record names is reached only over `https`, at
+public addresses that are checked before the connection. The server's own may be
+private, since its operator named it; that admits no message delivery there.
+
+A server looks a domain up at most once in 60 seconds, for all of its processes
+that share a Redis; without Redis, each read looks it up. A domain that moves to
+another registry is therefore read at the old one for up to 60 seconds. A failed
+look-up is not kept.
+
+A permanent ID names no domain. The server reads it at its own registry, and one
+that is not there is not known here.
+
 **Strict cross-registry sender authority:** the receiver's configured home AWID
 client continues to serve its own identities, teams, and ordinary same-registry
 reads. A global sender from an external registry is verified through a separate
 strict external-address path selected only by the client-signed sender address.
-Wrapper registry hints, the home client's fallback, general caches, TOFU pins,
+Wrapper registry hints, general caches, TOFU pins,
 and bare `did:aw` never select external authority. The path verifies DNS
 controller, exact namespace/address/DID/key/origin, and a genesis-anchored DID
 log before PostgreSQL compare-and-swap commits the checkpoint and complete
@@ -2307,8 +2335,11 @@ DATABASE_URL=postgresql://aweb:password@localhost:5432/aweb
 # or
 AWEB_DATABASE_URL=postgresql://aweb:password@localhost:5432/aweb
 
-# awid registry (optional; default https://api.awid.ai)
-AWID_REGISTRY_URL=https://api.awid.ai
+# awid registry, by the public URL that domains' _awid records name
+# (optional; default https://api.awdid.org)
+AWID_REGISTRY_URL=https://api.awdid.org
+# Which registry answers for another domain: dns (default) or own
+AWEB_REGISTRY_DISCOVERY=dns
 # Required trusted caller lane; load the same generated secret on AWID first.
 AWID_SERVICE_TOKEN="${AWID_SERVICE_TOKEN:?load the shared generated secret first}"
 

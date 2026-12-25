@@ -536,7 +536,6 @@ async def _contact_bind_while_the_row_is_held(env, monkeypatch, *, deny: bool):
         )
         monkeypatch.setenv("APP_ENV", "development")
         monkeypatch.setenv("AWEB_FEDERATION_TEST", "1")
-        monkeypatch.setenv("AWEB_FEDERATION_TEST_DEFAULT_REGISTRY", "1")
         monkeypatch.setenv("AWID_REGISTRY_URL", registry_origin)
         env.app.state.federation_authority = build_federation_authority_activation(
             env.infra, public_origin=str(env.client.base_url).rstrip("/")

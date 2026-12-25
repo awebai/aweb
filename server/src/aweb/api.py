@@ -7,12 +7,16 @@ from uuid import uuid4
 
 import httpx
 from awid.dns_verify import DomainVerifier
-from awid.registry import DomainRegistryResolver
-from awid.external_authority import SystemTXTOutcomeResolver
+from awid.external_authority import OriginContext, SystemTXTOutcomeResolver
 from awid.federation_errors import FederationAuthorityError
 from awid.log import canonical_server_origin
 from awid.log_config import configure_logging
-from awid.registry import CachedRegistryClient, RegistryClient
+from awid.registry import (
+    CachedRegistryClient,
+    DomainRegistryResolver,
+    RegistryClient,
+    RegistryDiscovery,
+)
 from fastapi import FastAPI, Request
 from fastapi.exception_handlers import request_validation_exception_handler
 from fastapi.exceptions import RequestValidationError
@@ -31,6 +35,7 @@ from .connection_scope import ConnectionScopeMiddleware
 from .coordination.routes.workspaces import router as workspaces_router
 from .db import DatabaseInfrastructure
 from .db import db_infra as default_db_infra
+from .federation.activation import federation_origin_context
 from .federation.errors import authority_error_body
 from .install_admins import install_admin_setup_message
 from .internal_auth import ProxyVerificationConfig
@@ -211,6 +216,8 @@ class _RegistryClientOptions(TypedDict):
     transport: httpx.AsyncBaseTransport | None
     domain_verifier: DomainVerifier | None
     domain_registry_resolver: DomainRegistryResolver | None
+    discovery: RegistryDiscovery
+    registry_origin_context: OriginContext
 
 
 def _build_awid_registry_client(
@@ -230,7 +237,18 @@ def _build_awid_registry_client(
         "transport": transport,
         "domain_verifier": domain_verifier,
         "domain_registry_resolver": domain_registry_resolver,
+        "discovery": settings.registry_discovery,
+        "registry_origin_context": federation_origin_context(
+            app.state.public_origin or settings.public_origin
+        ),
     }
+    logger.info(
+        "Registry %s; for another domain: %s",
+        registry_url,
+        "the one that its _awid record names, else this one"
+        if settings.registry_discovery is RegistryDiscovery.DNS
+        else "this one, with no look-up (AWEB_REGISTRY_DISCOVERY=own)",
+    )
     if redis is not None:
         return CachedRegistryClient(redis_client=redis, **client_kwargs)
     return RegistryClient(**client_kwargs)
