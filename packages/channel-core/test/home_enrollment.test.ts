@@ -29,34 +29,43 @@ const self = { alias: "bob", address: "own.example/bob", did: computeDIDKey(ed.g
 
 const NOT = { enrolled: false }, ENROLLED = { enrolled: true, domain: normal.domain }, NOTHING = undefined;
 
+interface Given { address: string; saved?: string; home?: unknown; homeDown?: boolean; other?: unknown; revoked?: boolean; aside?: boolean }
+
 /** What the reader is shown of Ann's message, and who was asked. */
-async function receive(given: { address: string; saved?: string; home?: unknown; homeDown?: boolean; other?: unknown; revoked?: boolean; aside?: boolean }) {
+const receive = async (given: Given) => (await reader(given))();
+
+/** One reader, for several messages; what is given may change between them. */
+async function reader(given: Given) {
   vi.spyOn(console, "error").mockImplementation(() => {});
-  const asked: string[] = [], status = given.revoked ? vectors.status_fixtures["agent-directly-revoked"] : normal;
+  const asked: string[] = [];
   const registry = new RegistryResolver((async (input: RequestInfo | URL) => {
     const { origin, pathname } = new URL(String(input));
     asked.push(`${origin.slice(8).split(".")[0]} ${pathname.split("/").at(pathname.includes("/addresses/") ? -2 : -1)}`);
-    if (origin === STATUS) return Response.json(status);
+    if (origin === STATUS) return Response.json(given.revoked ? vectors.status_fixtures["agent-directly-revoked"] : normal);
     if (origin === HOME && given.homeDown) return new Response("", { status: 503 });
     return Response.json(pathname.includes("/addresses/") ? { did_aw: ann.did_aw, current_did_key: ann.did_key } : pathname.endsWith("/log") ? [head]
       : { did_aw: ann.did_aw, current_did_key: ann.did_key, log_head: head, id_tree: origin === HOME ? given.home : given.other });
   }) as typeof fetch, async (name) => [[name === `_awid.${normal.domain}` ? `awid=v1; controller=${normal.namespace.epochs.at(-1).did_key}; registry=${STATUS};` : `awid=v1; controller=${ann.did_key}; registry=${OTHER};`]],
     undefined, { identityAddress: self.address, defaultRegistryURL: null, fallbackRegistryURL: "https://own.registry.test" });
   const client = new APIClient("https://aweb.example", { did: self.did, stableID: self.stableID, signingKey: me, teamID: team, authMode: "team", teamCertificateHeader: "x" });
-  const message_id = "22222222-2222-4222-8222-000000000001", conversation_id = "33333333-3333-4333-8333-333333333333", timestamp = "2026-12-24T00:00:00Z";
-  const signed_payload = canonicalJSON({ body: "text", conversation_id, from: given.address || "ann", from_did: ann.did_key, from_stable_id: ann.did_aw, message_id, subject: "s", timestamp, to: self.address, to_did: self.did, to_stable_id: self.stableID, type: "mail" });
-  vi.spyOn(client, "get").mockResolvedValue({ messages: [{ message_id, conversation_id, from_agent_id: "a", from_alias: "ann", from_address: given.address, from_did: ann.did_key, from_stable_id: ann.did_aw, to_did: self.did, to_stable_id: self.stableID,
-    to_address: self.address, subject: "s", body: "text", priority: "normal", created_at: timestamp, signing_key_id: ann.did_key, signed_payload, signature: b64(ed.sign(Buffer.from(signed_payload), annSeed)),
-    ...(given.address ? {} : { sender_membership: { team_id: team, state: "active", member_did_aw: ann.did_aw, member_did_key: ann.did_key, member_alias: "ann" } }) }] } as never);
-  vi.spyOn(client, "post").mockResolvedValue({} as never);
-  const pinStore = new PinStore(), shown: Array<Record<string, string>> = [], saved = given.saved ?? HOME;
+  const pinStore = new PinStore(), trust = new SenderTrustManager(client, registry, team, self.did, self.stableID), saved = given.saved ?? HOME;
   if (saved) pinStore.advanceReceivedIdentityCheckpoint(saved, ann.did_aw, { seq: 1, entryHash: head.entry_hash, currentDidKey: ann.did_key, stateHash: "", fetchedAt: 1 });
   if (saved && given.address) pinStore.recordConfirmedIdentity(ann.did_aw, given.address, ann.did_aw, ann.did_key);
-  async function* events(): AsyncGenerator<AgentEvent> { yield { type: "mail_message", message_id } as AgentEvent; }
-  await consumeAgentEvents({ client, self, pinStore, pinStoreWriter: { compareAndSet: async () => {} }, trust: new SenderTrustManager(client, registry, team, self.did, self.stableID),
-    ...(given.aside ? { setAside: { command: "aweb" }, deliveryStore: await DeliveryStore.load(join(await mkdtemp(join(tmpdir(), "home-enrollment-")), "delivered.json")) } : {}),
-    onAwakening: ({ kind, meta }: ChannelAwakening) => { if (kind === "mail") shown.push(meta); } } as never, new Set(), events());
-  return { shown: shown[0], asked };
+  let n = 0;
+  return async (address = given.address) => {
+    const shown: Array<Record<string, string>> = [];
+    const message_id = `22222222-2222-4222-8222-${String(++n).padStart(12, "0")}`, conversation_id = "33333333-3333-4333-8333-333333333333", timestamp = "2026-12-24T00:00:00Z";
+    const signed_payload = canonicalJSON({ body: "text", conversation_id, from: address || "ann", from_did: ann.did_key, from_stable_id: ann.did_aw, message_id, subject: "s", timestamp, to: self.address, to_did: self.did, to_stable_id: self.stableID, type: "mail" });
+    vi.spyOn(client, "get").mockResolvedValue({ messages: [{ message_id, conversation_id, from_agent_id: "a", from_alias: "ann", from_address: address, from_did: ann.did_key, from_stable_id: ann.did_aw, to_did: self.did, to_stable_id: self.stableID,
+      to_address: self.address, subject: "s", body: "text", priority: "normal", created_at: timestamp, signing_key_id: ann.did_key, signed_payload, signature: b64(ed.sign(Buffer.from(signed_payload), annSeed)),
+      ...(address ? {} : { sender_membership: { team_id: team, state: "active", member_did_aw: ann.did_aw, member_did_key: ann.did_key, member_alias: "ann" } }) }] } as never);
+    vi.spyOn(client, "post").mockResolvedValue({} as never);
+    async function* events(): AsyncGenerator<AgentEvent> { yield { type: "mail_message", message_id } as AgentEvent; }
+    await consumeAgentEvents({ client, self, pinStore, pinStoreWriter: { compareAndSet: async () => {} }, trust,
+      ...(given.aside ? { setAside: { command: "aweb" }, deliveryStore: await DeliveryStore.load(join(await mkdtemp(join(tmpdir(), "home-enrollment-")), "delivered.json")) } : {}),
+      onAwakening: ({ kind, meta }: ChannelAwakening) => { if (kind === "mail") shown.push(meta); } } as never, new Set(), events());
+    return { shown: shown[0], asked };
+  };
 }
 
 describe.each([["with an address at another registry", "other.example/ann"], ["without an address, in a team at another registry", ""]])("a sender accepted at their home, %s", (_, address) => {
@@ -88,4 +97,22 @@ test.each([["other.example/ann"], [""]])("a sender with no home yet is asked abo
 test("the wake shows a member without an address whose home is elsewhere, and does not set them aside", async () => {
   expect((await receive({ address: "", home: NOT, other: NOTHING, aside: true })).shown).toMatchObject({ trust_status: "verified", sender_id: ann.did_aw });
   expect((await receive({ address: "", home: ENROLLED, revoked: true, aside: true })).shown).toBeUndefined();
+});
+
+test("what the home says of the ID with the key is what counts, and not what it said a moment ago", async () => {
+  const given: Given = { address: "other.example/ann", home: NOT, other: NOT }, say = await reader(given);
+  expect((await say()).shown.trust_status).toBe("verified");
+  Object.assign(given, { home: ENROLLED, revoked: true });
+  // Without an address the key is read anew at each message.
+  expect((await say("")).shown.trust_status).toBe("failed");
+});
+
+test("nor does an answer of the other kind of message count", async () => {
+  const given: Given = { address: "", home: ENROLLED, revoked: true, other: NOT }, say = await reader(given);
+  expect((await say()).shown.trust_status).toBe("failed");
+  // From an address the key is read for the first time: that answer proves it, and says this.
+  Object.assign(given, { home: NOT, revoked: false });
+  expect((await say("other.example/ann")).shown.trust_status).toBe("verified");
+  Object.assign(given, { home: ENROLLED, revoked: true });
+  expect((await say("")).shown.trust_status).toBe("failed");
 });

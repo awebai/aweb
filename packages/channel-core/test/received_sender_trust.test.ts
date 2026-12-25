@@ -191,9 +191,10 @@ describe("a stranger under a name of the reader's own team", () => {
 
 test("addressless chainless global sender keeps verified trust and unknown accountability through the same registry", async () => {
   const env = setup();
-  expect((await env.receive()).status).toBe("verified");
+  const { status, keyFrom } = await env.receive();
+  expect(status).toBe("verified");
   const before = [...env.requests];
-  const accountability = await env.trust.verifyResponsibility({ from_did: initialKey, from_stable_id: stableID }, true, "https://team.registry.test");
+  const accountability = await env.trust.verifyResponsibility({ from_did: initialKey, from_stable_id: stableID }, true, keyFrom);
   expect(accountability).toMatchObject({ outcome: "unknown", reason: "unregistered_identity", human_id: null });
   expect(env.requests).toEqual(before); // Reuse the actual verified key-resolution snapshot.
 });
@@ -201,11 +202,12 @@ test("addressless chainless global sender keeps verified trust and unknown accou
 
 test.each([undefined, null, { enrolled: true, domain: "other.example" }])("addressless enrollment remains unknown or follows its authoritative domain: %j", async enrollment => {
   const env = setup(enrollment === undefined ? {} : enrollment);
-  expect((await env.receive()).status).toBe("verified");
+  const { status, keyFrom } = await env.receive();
+  expect(status).toBe("verified");
   if (enrollment && typeof enrollment === "object" && "domain" in enrollment) {
-    expect(await env.registry.enrollmentAt("https://team.registry.test", stableID, initialKey)).toEqual({ state: "enrolled", domain: "other.example" });
+    expect(await env.registry.enrollmentAt(keyFrom!.registryURL, stableID, initialKey, keyFrom!.enrollment)).toEqual({ state: "enrolled", domain: "other.example" });
   }
-  const responsibility = await env.trust.verifyResponsibility({ from_did: initialKey, from_stable_id: stableID }, true, "https://team.registry.test");
+  const responsibility = await env.trust.verifyResponsibility({ from_did: initialKey, from_stable_id: stableID }, true, keyFrom);
   expect(responsibility.human_id).toBeNull();
   expect(responsibility.outcome).toBe("unavailable");
 });
@@ -213,17 +215,19 @@ test.each([undefined, null, { enrolled: true, domain: "other.example" }])("addre
 test("the answer that proved the key says for 60 seconds whether the ID is enrolled, then it is asked for again, and never for another key", async () => {
   let now = Date.now();
   const env = setup({ enrolled: false }, () => now), at = "https://team.registry.test";
-  expect(await env.receive()).toMatchObject({ status: "verified", keyFrom: at });
+  const { status, keyFrom } = await env.receive();
+  expect(status).toBe("verified");
+  expect(keyFrom!.registryURL).toBe(at);
   const sender = { from_did: initialKey, from_stable_id: stableID }, asked = env.requests.length;
   now += 60_000;
-  expect((await env.trust.verifyResponsibility(sender, true, at)).reason).toBe("unregistered_identity");
+  expect((await env.trust.verifyResponsibility(sender, true, keyFrom)).reason).toBe("unregistered_identity");
   expect(env.requests).toHaveLength(asked);
   now += 1;
-  expect((await env.trust.verifyResponsibility(sender, true, at)).reason).toBe("unregistered_identity");
+  expect((await env.trust.verifyResponsibility(sender, true, keyFrom)).reason).toBe("unregistered_identity");
   expect(env.requests).toHaveLength(asked + 1);
-  expect((await env.trust.verifyResponsibility({ ...sender, from_did: rotatedKey }, true, at)).reason).toBe("evidence_unavailable");
+  expect((await env.trust.verifyResponsibility({ ...sender, from_did: rotatedKey }, true, keyFrom)).reason).toBe("evidence_unavailable");
   // Where nobody proved the key, nobody is asked.
   expect((await env.trust.verifyResponsibility(sender, true)).reason).toBe("evidence_unavailable");
   env.setCode(503); now += 61_000;
-  expect((await env.trust.verifyResponsibility(sender, true, at)).reason).toBe("evidence_unavailable");
+  expect((await env.trust.verifyResponsibility(sender, true, keyFrom)).reason).toBe("evidence_unavailable");
 });

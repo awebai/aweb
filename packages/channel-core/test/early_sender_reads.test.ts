@@ -124,14 +124,16 @@ describe("the sender's key read begins at the mail's event", () => {
     const early = env.trust.startEarlySenderReads(stableID, "");
     await settled();
     env.advance(4_000);
-    expect((await env.receive(early)).status).toBe("verified");
-    expect((await env.registry.enrollmentAt("https://team.registry.test", stableID, initialKey)).state).toBe("not_enrolled");
+    const { status, keyFrom } = await env.receive(early);
+    expect(status).toBe("verified");
+    const enrollment = () => env.registry.enrollmentAt(keyFrom!.registryURL, stableID, initialKey, keyFrom!.enrollment);
+    expect((await enrollment()).state).toBe("not_enrolled");
     // 60 s from the answer, not from the check that took it 4 s later.
     env.advance(56_000);
-    expect((await env.registry.enrollmentAt("https://team.registry.test", stableID, initialKey)).state).toBe("not_enrolled");
+    expect((await enrollment()).state).toBe("not_enrolled");
     expect(env.requests).toHaveLength(1);
     env.advance(1);
-    await env.registry.enrollmentAt("https://team.registry.test", stableID, initialKey);
+    await enrollment();
     expect(env.requests).toHaveLength(2);
   });
 

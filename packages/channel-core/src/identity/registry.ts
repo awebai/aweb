@@ -110,7 +110,12 @@ export type StableIdentityOutcome =
   | "STALE_CACHE"
   | "HARD_ERROR";
 
+/** An enrollment, and when the registry gave it. */
+export interface ReadEnrollment extends IdTreeEnrollment { readAt: number }
+
 export interface StableIdentityVerification {
+  /** What the answer that gave the key says of the ID's enrollment. */
+  enrollment?: ReadEnrollment;
   outcome: StableIdentityOutcome;
   currentDidKey?: string;
   error?: string;
@@ -500,18 +505,16 @@ export class RegistryResolver {
   }
 
   /**
-   * Whether stableID is enrolled, by the answer that proved its key did at
-   * registryURL: key and enrollment come from one answer (docs/id-certificates.md),
-   * and no other registry's word counts. An answer older than a minute is asked
-   * for again, there.
+   * Whether stableID is enrolled. Key and enrollment come from one answer
+   * (docs/id-certificates.md), so the one that proved the key did says it, for a
+   * minute; older, or without it, that same registry is asked again. No other
+   * registry's word counts, nor an older one of its own.
    */
-  async enrollmentAt(registryURL: string, stableID: string, did: string): Promise<IdTreeEnrollment> {
-    const key = registryKey(registryURL, stableID);
-    const readers: RegistryResolver[] = [this, this.receivedRegistries.get(registryURL)].filter((reader) => reader !== undefined);
-    const answers = readers.flatMap((reader) => reader.keyCache.get(key) ?? []).filter(({ value }) => value.did_aw === stableID && value.current_did_key === did);
-    const fresh = answers.find(({ expiresAt }) => { const age = this.now() - (expiresAt - REGISTRY_KEY_TTL_MS); return age >= 0 && age <= ENROLLMENT_MAX_AGE_MS; });
+  async enrollmentAt(registryURL: string, stableID: string, did: string, proved?: ReadEnrollment): Promise<IdTreeEnrollment> {
+    const age = this.now() - (proved?.readAt ?? NaN);
+    if (proved && age >= 0 && age <= ENROLLMENT_MAX_AGE_MS) return { state: proved.state, domain: proved.domain };
     try {
-      const answer = fresh?.value ?? await this.resolveDidKey(registryURL, stableID, true);
+      const answer = await this.resolveDidKey(registryURL, stableID, true);
       if (answer.did_aw === stableID && answer.current_did_key === did) return keyResponseIdTree(answer);
     } catch { /* A registry that cannot be read says nothing. */ }
     return { state: "unknown", domain: null };
@@ -555,11 +558,13 @@ export class RegistryResolver {
     if (resolution.log_head && datedAhead(resolution.log_head, this.now())) {
       return { outcome: "OK_DEGRADED", error: DATED_AHEAD, countsForNone: true };
     }
+    const kept = this.keyCache.get(registryKey(registryURL, stableID));
+    const readAt = kept?.value === resolution ? kept.expiresAt - REGISTRY_KEY_TTL_MS : this.now();
     const verified = await this.verifyCurrentKey(registryURL, stableID, resolution);
     // A key counts only with a log that verifies, also against the message.
     return verified.outcome === "OK_VERIFIED" && expectedKey && resolution.current_did_key !== expectedKey
       ? { ...verified, outcome: "HARD_ERROR", error: "registry key does not match the signed current key" }
-      : verified;
+      : { ...verified, enrollment: { ...keyResponseIdTree(resolution), readAt } };
   }
 
   /** The key that a registry gives for stableID, by the head it gives with it or by the whole log. */

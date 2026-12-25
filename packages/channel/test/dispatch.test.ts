@@ -383,7 +383,7 @@ describe("dispatchEvent", () => {
         },
       },
     });
-    expect(enrollmentAt).toHaveBeenCalledExactlyOnceWith("https://registry.example", vectors.stableID, vectors.did);
+    expect(enrollmentAt).toHaveBeenCalledExactlyOnceWith("https://registry.example", vectors.stableID, vectors.did, undefined);
   });
 
   test("fetches mail by triggering message_id instead of a latest-10 window", async () => {

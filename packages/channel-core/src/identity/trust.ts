@@ -12,6 +12,7 @@ import {
   type EarlyReceivedKeyRead,
   type IdentityHome,
   type StableIdentityVerification,
+  type ReadEnrollment,
   type VerifiedLogHead,
 } from "./registry.js";
 import { PinStore, type IdentityScope } from "./pinstore.js";
@@ -204,13 +205,15 @@ type TeamRosterCacheEntry =
   | { roster: TeamRosterSnapshot; expiresAt: number }
   | { error: unknown; expiresAt: number };
 
+export interface KeyProof { registryURL: string; enrollment?: ReadEnrollment }
+
 export interface TrustResult {
   status: VerificationStatus | undefined;
   stored: boolean;
   /** The reader's state of the sender is not the one that was asked about: ask again. */
   moved?: boolean;
-  /** Of a verified sender with a permanent ID, the registry whose answer proved the key. */
-  keyFrom?: string;
+  /** Of a verified sender with a permanent ID, the registry whose answer proved the key, and what that answer says of the enrollment. */
+  keyFrom?: KeyProof;
 }
 
 export function normalizeIdentityScope(
@@ -287,11 +290,11 @@ export class SenderTrustManager {
     return this.registry.startReceivedKeyRead(this.teamID, stableID);
   }
 
-  /** keyFrom is the registry whose answer proved the sender's key (TrustResult): it says whether the ID is enrolled. */
-  verifyResponsibility(message: ReceivedIdChain, authenticated: boolean, keyFrom?: string) {
+  /** keyFrom is what proved the sender's key (TrustResult): it says whether the ID is enrolled. */
+  verifyResponsibility(message: ReceivedIdChain, authenticated: boolean, keyFrom?: KeyProof) {
     return readReceivedIdChain(message, authenticated, {
       evidence: (chain, subject, domain) => this.registry.idStatus.evidence(chain, subject, domain),
-      enrollmentFor: async (id) => keyFrom ? this.registry.enrollmentAt(keyFrom, id, message.from_did || "") : { state: "unknown", domain: null },
+      enrollmentFor: async (id) => keyFrom ? this.registry.enrollmentAt(keyFrom.registryURL, id, message.from_did || "", keyFrom.enrollment) : { state: "unknown", domain: null },
     });
   }
 
@@ -446,8 +449,8 @@ export class SenderTrustManager {
       replacementAnnouncement,
       resolved,
     ));
-    const keyFrom = (resolved?.receivedSender?.answer ?? resolved?.stableIdentityCheck)?.result.registryURL;
-    return keyFrom && isTrustedVerificationStatus(result.status) ? { ...result, keyFrom } : result;
+    const { registryURL, enrollment } = (resolved?.receivedSender?.answer ?? resolved?.stableIdentityCheck)?.result ?? {};
+    return registryURL && isTrustedVerificationStatus(result.status) ? { ...result, keyFrom: { registryURL, ...(enrollment ? { enrollment } : {}) } } : result;
   }
 
   private consumeResolvedMetadata(
