@@ -42,7 +42,12 @@ from redis.asyncio import Redis
 
 from awid.did import did_key_from_signing_key, generate_keypair
 from awid.external_authority import DNSLookup
-from awid.dns_verify import DomainAuthority, DnsVerificationError, DomainVerifier
+from awid.dns_verify import (
+    DnsRecordAbsentError,
+    DnsVerificationError,
+    DomainAuthority,
+    DomainVerifier,
+)
 from awid.contract import normalize_identity_scope
 from awid.ratelimit import NoOpRateLimiter
 from awid.registry import RegistryClient
@@ -189,7 +194,7 @@ async def fixture_domain_authority(
     """Resolve the fixture's DNS override outside FastAPI dependency injection."""
     factory = overrides.get(get_domain_verifier)
     if factory is None:
-        raise DnsVerificationError(f"No TXT records found for _awid.{domain}")
+        raise DnsRecordAbsentError(f"No TXT records found for _awid.{domain}")
     verifier = factory()
     if isawaitable(verifier):
         verifier = await verifier
@@ -327,7 +332,7 @@ class Registry:
         """The DNS authority published by this fixture's explicit namespace controller."""
         key = self._namespace_keys.get(domain)
         if key is None:
-            raise DnsVerificationError(
+            raise DnsRecordAbsentError(
                 f"No fixture DNS authority exists for {domain}. "
                 "Register the namespace through ensure_namespace first."
             )

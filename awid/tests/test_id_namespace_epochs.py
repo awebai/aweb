@@ -220,6 +220,7 @@ async def test_namespace_delete_with_live_ids_preserves_history(
     )
     tree.clock.now = at(case["expected"]["epoch_retired_at"])
 
+    tree.no_dns_record()
     resp = await tree.delete_namespace()
 
     assert resp.status_code == 200, resp.text
@@ -242,6 +243,7 @@ async def test_namespace_delete_then_reregister_opens_replaced(
 ):
     await tree.enroll("alice", when=at("2026-10-26T00:01:00Z"))
     tree.clock.now = at(case["input"]["deleted_at"])
+    tree.no_dns_record()
     assert (await tree.delete_namespace()).status_code == 200
     controller = "root" if case["input"]["reuse_same_key"] else "root_rotated"
     tree.exact_dns(controller)

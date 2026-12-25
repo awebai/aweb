@@ -44,6 +44,7 @@ CONTROLLER_OPERATIONS = frozenset(
         "read_addresses",
         "register_id_certificate",
         "revoke_id_certificate",
+        "list_id_certificates",
         "rotate_namespace_controller",
         "read_team",
     }
