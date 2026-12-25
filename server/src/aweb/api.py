@@ -45,6 +45,7 @@ from .outbox_recovery import OutboxRecoveryStarter
 from .request_compression import RequestDecompressionFastAPI
 from .resource_startup import start_agent_wakes as start_agent_wakes
 from .resource_startup import stop_agent_wakes as stop_agent_wakes
+from .routes.agent_states import router as agent_states_router
 from .routes.agents import router as agents_router
 from .routes.app_hooks import router as app_hooks_router
 from .routes.apps import router as apps_router
@@ -615,6 +616,7 @@ def create_app(
     app.include_router(session_leases_router)
     app.include_router(service_registration_router)
     app.include_router(team_admission_requests_router)
+    app.include_router(agent_states_router)
     app.include_router(workspaces_router)
 
     if not host_runs_outbox_recovery:

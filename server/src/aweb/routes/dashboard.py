@@ -15,6 +15,7 @@ from aweb.human_kind import agent_listing_predicate_sql, effective_agent_type
 
 import asyncio
 import json
+import random
 import logging
 from datetime import datetime, timezone
 from typing import Any, Optional
@@ -31,7 +32,9 @@ from aweb.awid_error_handling import (
 from aweb.config import get_settings
 from aweb.connection_scope import database_connection_error
 from aweb.deps import get_db, get_redis
+from aweb.event_types import TransportEventType
 from aweb.events import (
+    TeamAgentStatesChangedEvent,
     team_events_channel_name,
 )
 from aweb.grant_liveness_policy import GrantLivenessFailurePolicy
@@ -45,6 +48,12 @@ logger = logging.getLogger(__name__)
 
 DASHBOARD_KEEPALIVE_SECONDS = 30.0
 DASHBOARD_PUBSUB_POLL_SECONDS = 1.0
+# Changes of agents' states within this time are one event on a stream.
+STATES_GATHERED_SECONDS = 5.0
+# A stream says unasked that they may have changed when a time drawn between
+# these has passed: no report tells that a computer has gone silent
+# (docs/agent-state.md), and not all pages read together.
+STATES_READ_AGAIN_SECONDS = (240.0, 360.0)
 
 
 # ---------------------------------------------------------------------------
@@ -236,6 +245,9 @@ async def _sse_dashboard_events(*, request: Request, db, redis, team_id: str):
 
         loop = asyncio.get_running_loop()
         last_keepalive = loop.time()
+        states_changed = False
+        last_states = last_keepalive - STATES_GATHERED_SECONDS
+        read_again = random.uniform(*STATES_READ_AGAIN_SECONDS)
 
         while True:
             if await request.is_disconnected():
@@ -270,8 +282,21 @@ async def _sse_dashboard_events(*, request: Request, db, redis, team_id: str):
                     continue
                 # Older/external publishers may still send sensitive messaging
                 # events. Team access never establishes message participation.
-                if not event_type.startswith(("message.", "chat.")):
+                if event_type == TransportEventType.AGENT_STATES_CHANGED:
+                    states_changed = True
+                elif not event_type.startswith(("message.", "chat.")):
                     yield _format_sse(event_type, payload)
+
+            since_states = now - last_states
+            if (
+                states_changed and since_states >= STATES_GATHERED_SECONDS
+            ) or since_states >= read_again:
+                yield _format_sse(
+                    TransportEventType.AGENT_STATES_CHANGED.value,
+                    TeamAgentStatesChangedEvent(team_id=team_id).to_dict(),
+                )
+                states_changed, last_states = False, now
+                read_again = random.uniform(*STATES_READ_AGAIN_SECONDS)
 
             if now - last_keepalive >= DASHBOARD_KEEPALIVE_SECONDS:
                 yield ": keepalive\n\n"
