@@ -9176,7 +9176,7 @@ var RegistryReads = class {
   silent = this.kept.map();
   /** By registry and what was asked about: how that question failed. */
   unanswered = this.kept.map(({ error }) => error.message.length);
-  /** The same question to another's registry, asked by several at a time, is asked once. */
+  /** The same question, asked by several at a time, is asked once. */
   open = /* @__PURE__ */ new Map();
   /** registryURL is the home of stableID, whom the reader has accepted. */
   asHome(registryURL, stableID) {
@@ -9191,7 +9191,7 @@ var RegistryReads = class {
    */
   async read(url, headers, understand, alone = false) {
     const ask = () => this.askAt(url, { method: "GET", redirect: "error", headers }, understand, () => false);
-    if (alone || this.own.has(new URL(url).origin)) return ask();
+    if (alone) return ask();
     const key = `${url} ${JSON.stringify(headers)}`;
     let asked = this.open.get(key);
     if (!asked) {

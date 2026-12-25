@@ -213,3 +213,15 @@ describe.each([["other.example/ann", undefined], ["", undefined], ["other.exampl
     expect(shown.sender_id).toBe(status === "verified" ? ann.did_aw : undefined);
   });
 });
+
+test("messages that wait together share one question, to the reader's own registry too", async () => {
+  vi.spyOn(console, "error").mockImplementation(() => {});
+  const OWN = "https://own.registry.test", asked: string[] = [];
+  const registry = new RegistryResolver((async (input: RequestInfo | URL) => {
+    asked.push(new URL(String(input)).pathname);
+    await new Promise((resolve) => setTimeout(resolve, 5));
+    return Response.json({ did_aw: ann.did_aw, current_did_key: ann.did_key, log_head: head, id_tree: NOT });
+  }) as typeof fetch, async () => [], undefined, { identityAddress: self.address, defaultRegistryURL: null, fallbackRegistryURL: OWN });
+  await Promise.all(Array.from({ length: 16 }, () => registry.resolveDidKey(OWN, ann.did_aw)));
+  expect(asked).toHaveLength(1);
+});
