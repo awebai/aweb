@@ -1,1 +1,1 @@
-- A server goes on refusing a certificate that it knew to be revoked, also when the registry has lost the revocation, and logs which ones to revoke again.
+- A server goes on refusing a certificate that it knew to be revoked, also when the registry has lost the revocation, and logs every one to revoke again. It also refuses the connect of an agent whose person it knew to be removed.
