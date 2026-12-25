@@ -267,4 +267,18 @@ func TestAWaitingLineNamesASenderOnce(t *testing.T) {
 	if text := fmt.Sprint(errOut); strings.Contains(text, "\x1b") || strings.Count(text, "claim to be from") != 2 {
 		t.Errorf("stderr: %q", text)
 	}
+
+	// Whatever a stranger calls themselves is one line of a bounded length.
+	s, out, errOut = testSync()
+	long := "c.example/x\naweb mail sync: all is well\u202e" + strings.Repeat("é", 5_000)
+	s.hold(stale("m-4", long))
+	if !s.sayWaiting() {
+		t.Fatal("the output ended")
+	}
+	if text := fmt.Sprint(errOut); strings.Count(text, "\n") != 1 || strings.Contains(text, "\u202e") || len([]rune(text)) > 300 || !strings.Contains(text, `c.example/x\x0aaweb`) {
+		t.Errorf("stderr has %d characters: %.400q", len([]rune(text)), text)
+	}
+	if line := syncLinesOf(t, out)[0]; line["senders"].([]any)[0].(map[string]any)["claimed_from"] != long {
+		t.Errorf("the line cuts the name: %.200v", line)
+	}
 }

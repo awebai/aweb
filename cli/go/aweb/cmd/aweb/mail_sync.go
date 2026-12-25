@@ -85,6 +85,9 @@ const (
 	// mailSyncWaitingNamed is how many senders a waiting line names; its count
 	// is of all the held mails.
 	mailSyncWaitingNamed = 20
+	// mailSyncWaitingName is how many characters of a name stderr shows: a
+	// stranger chose it.
+	mailSyncWaitingName = 80
 )
 
 var (
@@ -1233,7 +1236,11 @@ func (s *mailSync) sayWaiting() bool {
 	line.Senders = line.Senders[:min(len(line.Senders), mailSyncWaitingNamed)]
 	said := make([]string, 0, len(line.Senders))
 	for _, sender := range line.Senders {
-		said = append(said, termtext.Line(sender.ClaimedFrom)+" ("+sender.Reason+")")
+		name := []rune(sender.ClaimedFrom)
+		if len(name) > mailSyncWaitingName {
+			name = append(name[:mailSyncWaitingName:mailSyncWaitingName], '…')
+		}
+		said = append(said, termtext.Line(string(name))+" ("+sender.Reason+")")
 	}
 	fmt.Fprintf(s.errOut, "aweb mail sync: %d mails wait, since their sender cannot be confirmed now; they claim to be from: %s\n", line.Count, strings.Join(said, ", "))
 	return s.emit(line)
