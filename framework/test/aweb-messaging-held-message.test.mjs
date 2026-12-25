@@ -21,10 +21,10 @@ const isPerson = (turn) => fromPerson(turn, PERSON);
 const SEAT = { team: "crew:acme.com", humanId: PERSON }, OTHER = "did:aw:SomebodyElse";
 const EVIDENCE_AWAY = { outcome: "unavailable", human_id: null, identity_valid: null, kind: null, reason: "evidence_unavailable" };
 const says = (chain = {}) => JSON.stringify({ outcome: "nearest_human", human_id: PERSON, identity_valid: true, kind: "agent", reason: "verified", ...chain });
-const TEAMMATE = { trust_status: "verified", verified: "true", responsibility: says(), sender_team_id: SEAT.team, sender_membership_state: "active" };
+const TEAMMATE = { trust_status: "verified", verified: "true", sender_id: "did:key:z6MkSender", responsibility: says(), sender_team_id: SEAT.team, sender_membership_state: "active" };
 
 test("a record says which message waits, and nothing of what it says or of who was verified", () => {
-  const meta = { ...held.meta, type: "mail", subject: "The count", trust_status: "verified", verified: "true", responsibility: "{}" };
+  const meta = { ...held.meta, type: "mail", subject: "The count", trust_status: "verified", verified: "true", sender_id: "did:key:z6MkSender", responsibility: "{}" };
   assert.deepEqual(heldMessage({ kind: "mail", content: "What is 2 + 2?", meta }), held);
   assert.deepEqual(readAgainArgs(held), ["mail", "show", `--message-id=${MAIL}`, "--json"]);
   assert.deepEqual(readAgainArgs({ kind: "chat", meta: { message_id: MAIL, session_id: "s-1" } }), ["chat", "history", "--session-id=s-1", `--message-id=${MAIL}`, "--json"]);
@@ -182,7 +182,7 @@ test("a message that is not from inside the team keeps its text and its IDs, and
   for (const kind of ["mail", "chat"]) {
     const [inside, came] = counted({}, kind);
     assert.equal(inside, came, `${kind}: as it came`);
-    const [outside, of] = counted({ sender_membership_state: "unknown" }, kind), { responsibility, ...rest } = of.meta;
+    const [outside, of] = counted({ sender_membership_state: "unknown" }, kind), { responsibility, sender_id, ...rest } = of.meta;
     assert.deepEqual(outside, { ...of, meta: { ...rest, trust_status: "unverified", verified: "false" } }, kind);
   }
   const words = (meta) => { const [{ meta: { trust_status, verified, responsibility_status } }] = counted(meta); return [trust_status, verified, responsibility_status]; };

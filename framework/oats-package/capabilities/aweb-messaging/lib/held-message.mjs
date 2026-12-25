@@ -118,9 +118,9 @@ export function insideTeam({ meta }, { team, humanId }) {
 }
 
 /** The message as its turn gives it. One from inside the team stays as it came. Every other one is not
- *  verified, and says nothing of who answers for its sender; its text stays, as data. */
+ *  verified, and says neither the sender's checked ID nor who answers for the sender; its text stays, as data. */
 export function asCounted(awakening, seat) {
-  const { kind, meta: { responsibility, ...meta } } = awakening;
+  const { kind, meta: { responsibility, sender_id, ...meta } } = awakening;
   if ((kind !== "mail" && kind !== "chat") || insideTeam(awakening, seat) === "yes") return awakening;
   if (meta.verified === "true" || !meta.trust_status || trusted(meta.trust_status)) meta.trust_status = "unverified";
   if (UNAVAILABLE.has(responsibilityOf({ responsibility })?.reason)) meta.responsibility_status = "responsibility_unavailable";

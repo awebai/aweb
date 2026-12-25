@@ -160,7 +160,7 @@ test("a mail is answered by the turn's text: drafts while it is written, the thi
   assert.equal(r.given.length, 1, r.shown);
   assert.match(r.given[0], mailTurn(sent, "What is 2 + 2?"));
   // A teammate: from inside the team, by the service's word and by the ID chain that ends at the seat's person.
-  assert.match(r.given[0], /trust_status="verified" verified="true" responsibility="[^"]*nearest_human[^"]*&quot;kind&quot;:&quot;agent&quot;/);
+  assert.match(r.given[0], /trust_status="verified" verified="true" sender_id="did:[^"]+" responsibility="[^"]*nearest_human[^"]*&quot;kind&quot;:&quot;agent&quot;/);
 
   // The drafts that reach the reader: one mail's, in order of seq and under one ID, the `received`
   // mark's too when it comes. The first that says something is the thinking line, the last the whole answer and the only final one.
@@ -225,7 +225,7 @@ test("a mail of the person that the turn answers with nothing gets one read rece
   assert.equal(r.status, 0, r.shown);
   assert.equal(r.given.length, 1, r.shown);
   assert.match(r.given[0], mailTurn({ message_id, conversation_id }, "Thanks. Go on."));
-  assert.match(r.given[0], /trust_status="verified" verified="true" responsibility="[^"]*nearest_human[^"]*&quot;kind&quot;:&quot;human&quot;/);
+  assert.match(r.given[0], /trust_status="verified" verified="true" sender_id="did:aw:[^"]+" responsibility="[^"]*nearest_human[^"]*&quot;kind&quot;:&quot;human&quot;/);
   const { messages, thread: after } = thread();
   const receipts = messages.filter((m) => m.body.startsWith("state: read"));
   assert.deepEqual(receipts.map((m) => [m.body, JSON.parse(m.signed_payload).thread_line]), [["state: read", { key: "state", value: "read", answers: message_id }]], r.shown);

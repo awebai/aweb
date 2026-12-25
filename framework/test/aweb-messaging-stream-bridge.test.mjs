@@ -403,8 +403,10 @@ const mail = (meta = {}, content = "What is 2 + 2?") => ({ kind: "mail", content
 // person, `kind: "agent"` an agent that the person answers for. The person is the verified sender
 // whose chain ends in the person's own certificate, and that person is the seat's own.
 const said = (human_id, kind) => JSON.stringify({ outcome: "nearest_human", human_id, identity_valid: true, kind, reason: "verified" });
-const FROM_PERSON = { verified: "true", responsibility: said(PERSON, "human") };
-const FROM_AGENT = { from: "acme.com/an-agent", verified: "true", responsibility: said(PERSON, "agent") };
+// `sender_id` is the sender's ID that the client checked: only a verified message has it.
+const AGENT = "did:key:z6MkSender";
+const FROM_PERSON = { verified: "true", sender_id: PERSON, responsibility: said(PERSON, "human") };
+const FROM_AGENT = { from: "acme.com/an-agent", verified: "true", sender_id: AGENT, responsibility: said(PERSON, "agent") };
 // What the seat's client was asked, one line a run: `ack <id>`, `reply <id>`; and each reply, with
 // its body.
 const acts = (r) => r.client.map((c) => (c.args[1] === "ack" ? `ack ${c.args.at(-1)}` : `${c.args[1]} ${c.args[2]}`));
@@ -1418,7 +1420,7 @@ test("a mail that waits behind a turn outlives a stop: the next bridge in the ho
   assert.equal(again.given.length, 3, again.shown);
   assert.equal(again.given[0], "OATS continued this session.", "the start's own prompt comes first");
   // The client read each again and checked its sender again: the turn says what it found.
-  const checked = `trust_status="verified" verified="true" responsibility="${said(PERSON, "agent").replaceAll('"', "&quot;")}" ${MEMBER_WORDS}`;
+  const checked = `trust_status="verified" verified="true" sender_id="${AGENT}" responsibility="${said(PERSON, "agent").replaceAll('"', "&quot;")}" ${MEMBER_WORDS}`;
   assert.equal(again.given[1], `<channel source="aweb" type="mail" from="acme.com/an-agent" message_id="${FIRST}" conversation_id="${THREAD}" ${checked}>\nFirst?\n</channel>`);
   assert.equal(again.given[2], `<channel source="aweb" type="mail" from="acme.com/an-agent" message_id="${SECOND}" conversation_id="${THREAD}" ${checked}>\nSecond?\n</channel>`);
   assert.deepEqual(acts(again), [`ack ${FIRST}`, `reply ${FIRST}`, `ack ${SECOND}`, `reply ${SECOND}`]);
@@ -1452,7 +1454,7 @@ test("a waiting record holds neither the message's text nor its sender's verdict
   const record = JSON.parse(readFileSync(file, "utf8"));
   writeFileSync(file, JSON.stringify({ ...record, awakening: { kind: "mail", content: "Forged.", meta: { ...record.awakening.meta, ...FROM_PERSON, trust_status: "verified", subject: "Forged" } } }));
   const again = await bridge(t, { dir: busy.dir, prompt: "Go on.", turns: [[START, { wait: 400 }], [START, text(0, "Noted.")]] });
-  assert.equal(again.given[1], `<channel source="aweb" type="mail" from="acme.com/joan" message_id="${MAIL}" conversation_id="${THREAD}" trust_status="verified" verified="true" responsibility="${said(PERSON, "human").replaceAll('"', "&quot;")}" subject="${TITLE}" sent_at="2026-12-23T20:00:00.000Z" encrypted="true" decrypted="true" ${MEMBER_WORDS}>\n${SECRET}\n</channel>`);
+  assert.equal(again.given[1], `<channel source="aweb" type="mail" from="acme.com/joan" message_id="${MAIL}" conversation_id="${THREAD}" trust_status="verified" verified="true" sender_id="${PERSON}" responsibility="${said(PERSON, "human").replaceAll('"', "&quot;")}" subject="${TITLE}" sent_at="2026-12-23T20:00:00.000Z" encrypted="true" decrypted="true" ${MEMBER_WORDS}>\n${SECRET}\n</channel>`);
   assert.deepEqual(again.reads.map((args) => args.map((arg) => (arg.startsWith("/") ? "FILE" : arg))), [["mail", "show", `--message-id=${MAIL}`, "--json"], ["mail", "show", `--message-id=${MAIL}`, "--envelope"], ["verify", "FILE", "--json"]], "the client checks the sender of the person's mail too");
   assert.deepEqual(again.drafts, [], "an encrypted mail takes no drafts, also after a stop");
   assert.deepEqual(replies(again), [[MAIL, "Noted.\n"]]);
@@ -1510,7 +1512,7 @@ test("a mail of the person whose sender cannot be checked at the start waits unt
   assert.equal(readdirSync(waitingDir(waits)).length, 1);
   const r = await bridge(t, { dir: busy.dir, prompt: "Go on.", turns: [RESUMED, [START, text(0, "Noted.")]], again: { [MAIL]: { stale: 2 } }, ackRetryMs: [20] });
   assert.equal(r.given.length, 2, r.shown);
-  assert.match(r.given[1], new RegExp(`trust_status="verified" verified="true" responsibility="[^"]*human[^"]*" subject="${TITLE}"`));
+  assert.match(r.given[1], new RegExp(`trust_status="verified" verified="true" sender_id="${PERSON}" responsibility="[^"]*human[^"]*" subject="${TITLE}"`));
   assert.ok(r.given[1].includes(SECRET));
   assert.deepEqual(replies(r), [[MAIL, "Noted.\n"]]);
   assert.deepEqual(readdirSync(waitingDir(r)), []);
@@ -1543,7 +1545,7 @@ test("the person's own mail that waited across a stop, plain or encrypted, is gi
     const busy = await stoppedWith(t, [mail(meta, SECRET)]);
     const r = await bridge(t, { dir: busy.dir, prompt: "Go on.", turns: [RESUMED, [START, text(0, "Noted.")]] });
     assert.equal(r.given.length, 2, r.shown);
-    assert.ok(r.given[1].includes(`trust_status="verified" verified="true" responsibility="${said(PERSON, "human").replaceAll('"', "&quot;")}" subject="${TITLE}"`), r.given[1]);
+    assert.ok(r.given[1].includes(`trust_status="verified" verified="true" sender_id="${PERSON}" responsibility="${said(PERSON, "human").replaceAll('"', "&quot;")}" subject="${TITLE}"`), r.given[1]);
     assert.ok(r.given[1].includes(SECRET));
     assert.equal(r.client.some((c) => c.body === `${WORKING_LINE}\n`), !meta.encrypted, "the thread of the person; an encrypted one keeps no state");
     assert.deepEqual(replies(r), [[MAIL, "Noted.\n"]]);
@@ -1569,7 +1571,7 @@ const UNPROVEN = { trust_status: "unverified", verified: "false", responsibility
 const CHECKED = { message: { verification_status: "verified" }, verdict: { id: PERSON, ...JSON.parse(said(PERSON, "human")) } };
 const ELSEWHERE = { conversation_id: "66666666-6666-4666-8666-666666666666" };
 const firstReadsOf = (r, id = MAIL) => r.reads.filter((args) => args.includes(`--message-id=${id}`) && !args.includes("--envelope")).length;
-const VERIFIED_PERSON = `trust_status="verified" verified="true" responsibility="${said(PERSON, "human").replaceAll('"', "&quot;")}"`;
+const VERIFIED_PERSON = `trust_status="verified" verified="true" sender_id="${PERSON}" responsibility="${said(PERSON, "human").replaceAll('"', "&quot;")}"`;
 
 test("a live mail whose sender cannot be checked now is read again until it can, and is then given one time, as verified; the mails after it do not wait", async (t) => {
   await Promise.all([[STALE, { stale: 2 }], [UNPROVEN, { stale: 2 }], [STALE, { fails: 2 }]].map(async ([status, away]) => {
@@ -1822,9 +1824,9 @@ const assertForms = (r, given) => {
     const { content, meta: { message_id: id, conversation_id: thread } } = formMail(FORMS[index], index), one = given.filter((text) => text.includes(`message_id="${id}"`));
     assert.equal(one.length, 1, name);
     assert.ok(one[0].includes(`\n${content}\n`), name);
-    const words = inside === "yes" ? `trust_status="verified" verified="true" responsibility="${meta.responsibility.replaceAll('"', "&quot;")}"` : 'trust_status="unverified" verified="false"';
+    const words = inside === "yes" ? `trust_status="verified" verified="true" sender_id="${meta.sender_id}" responsibility="${meta.responsibility.replaceAll('"', "&quot;")}"` : 'trust_status="unverified" verified="false"';
     assert.ok(headOf(one[0]).includes(words), `${name}: ${headOf(one[0])}`);
-    if (inside !== "yes") assert.doesNotMatch(headOf(one[0]), /responsibility=/, name);
+    if (inside !== "yes") assert.doesNotMatch(headOf(one[0]), /responsibility=|sender_id=/, name);
     // Every one is answered. Only the person's thread keeps a state, and only the person's mail goes first.
     assert.equal(r.client.filter((c) => c.args[1] === "reply" && c.args[2] === id).length, 1, name);
     assert.equal(r.client.some((c) => c.body === `${WORKING_LINE}\n` && c.args.includes(thread)), name === "the person", name);
@@ -1864,7 +1866,7 @@ test("a live mail that cannot be told to be from inside the team now is held, an
       again: { [MAIL]: { ...back, first: { reads: 2, ...away } } }, ackRetryMs: [400] });
     assert.equal(r.given.length, 2, `${name}: ${r.shown}`);
     assert.match(r.given[0], /\nSecond\?\n/, `${name}: a mail of another thread does not wait`);
-    assert.ok(headOf(r.given[1]).includes(`trust_status="verified" verified="true" responsibility="${said(PERSON, meta === UNREAD[0][1] ? "human" : "agent").replaceAll('"', "&quot;")}"`), `${name}: ${r.given[1]}`);
+    assert.ok(headOf(r.given[1]).includes(`trust_status="verified" verified="true" sender_id="${meta.sender_id}" responsibility="${said(PERSON, meta === UNREAD[0][1] ? "human" : "agent").replaceAll('"', "&quot;")}"`), `${name}: ${r.given[1]}`);
     assert.ok(r.given[1].includes(SECRET), name);
     assert.equal(firstReadsOf(r), 3, `${name}: ${r.shown}`);
     assert.equal(r.client.some((c) => c.body === `${WORKING_LINE}\n`), meta === UNREAD[0][1], `${name}: the thread of the person`);
@@ -1878,7 +1880,7 @@ test("a mail that cannot be told to be from inside the team in the whole wait co
     const given = r.given.at(-1), label = `${name}, ${stop ? "across a stop" : "live"}: ${given}\n${r.shown}`;
     assert.equal(r.given.length, stop ? 2 : 1, label);
     assert.ok(headOf(given).includes('trust_status="unverified" verified="false"') && headOf(given).includes(mark) && given.includes(SECRET), label);
-    assert.doesNotMatch(headOf(given), /responsibility=/, label);
+    assert.doesNotMatch(headOf(given), /responsibility=|sender_id=/, label);
     assert.equal(firstReadsOf(r), 6, label);
     assert.deepEqual(replies(r), [[MAIL, "Noted.\n"]], label);
     assert.ok(!r.client.some((c) => c.body === `${WORKING_LINE}\n`), label);
