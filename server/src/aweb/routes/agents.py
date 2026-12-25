@@ -40,6 +40,7 @@ from aweb.recipient_changes import (
     append_change_targets,
     change_transaction,
 )
+from aweb.agent_state import LiveState, live_states
 from aweb.agent_wake import (
     agent_wake_key,
     agent_wake_publisher,
@@ -104,6 +105,10 @@ logger = logging.getLogger(__name__)
 # ---------------------------------------------------------------------------
 
 
+class RunMachine(BaseModel):
+    machine: str = Field(pattern="^did:aw:", max_length=256)
+
+
 class AgentView(BaseModel):
     agent_id: str
     alias: str
@@ -122,6 +127,8 @@ class AgentView(BaseModel):
     identity_scope: str = "local"
     inbound_mode: Optional[str] = None
     encryption_key: Optional["EncryptionKeyAssertion"] = None
+    # What the agent does, as its computer said (docs/agent-state.md).
+    live: LiveState = Field(default_factory=LiveState)
 
 
 class ListAgentsResponse(BaseModel):
@@ -691,6 +698,7 @@ async def _agent_views(
         failure_policy=GrantLivenessFailurePolicy.OMIT_UNPROVEN,
     )
     context_by_agent = latest_workspace_activity(workspace_rows, activity_by_id)
+    live = await live_states(aweb_db, team_id, rows)
     now = datetime.now(timezone.utc)
 
     agents: list[AgentView] = []
@@ -727,6 +735,7 @@ async def _agent_views(
                 identity_scope=str(r.get("identity_scope") or "local"),
                 inbound_mode=r.get("inbound_mode") or None,
                 encryption_key=_encryption_assertion_from_row(r),
+                live=live.get(agent_id) or LiveState(),
             )
         )
 
@@ -911,6 +920,42 @@ async def _load_current_agent_inbound_mode(
         inbound_mode=inbound_mode,
         configurable=identity_scope == "global",
     )
+
+
+@router.put("/me/machine", response_model=RunMachine)
+async def name_my_machine(
+    payload: RunMachine,
+    db=Depends(get_db),
+    identity: TeamIdentity = Depends(team_identity_with_grant_scope(GRANT_SCOPE_ANY)),
+) -> RunMachine:
+    """A permanent agent's run says which computer it is on, once for its
+    grant: that computer may then say what the run does."""
+    if identity.grant is None:
+        raise HTTPException(
+            status_code=403,
+            detail={
+                "code": "grant_required",
+                "message": "Only a run under a session grant names its computer.",
+            },
+        )
+    named = await db.get_manager("aweb").fetch_one(
+        """
+        UPDATE {{tables.identity_session_grants}} SET machine_id = $2
+        WHERE grant_id = $1::uuid AND (machine_id IS NULL OR machine_id = $2)
+        RETURNING machine_id
+        """,
+        identity.grant.grant_id,
+        payload.machine,
+    )
+    if named is None:
+        raise HTTPException(
+            status_code=409,
+            detail={
+                "code": "machine_already_named",
+                "message": "This run has named another computer.",
+            },
+        )
+    return payload
 
 
 @router.get("/me/inbound-mode", response_model=AgentInboundModeResponse)
