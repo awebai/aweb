@@ -44,7 +44,10 @@ async function receive(code: string, known: boolean, answer: () => Response) {
     { fallbackRegistryURL: "https://home.registry.example", identityAddress: self.address },
   );
   const pinStore = new PinStore();
-  if (known) pinStore.recordConfirmedIdentity(senderID, address, senderID, did(sender));
+  if (known) {
+    pinStore.recordConfirmedIdentity(senderID, address, senderID, did(sender));
+    pinStore.advanceReceivedIdentityCheckpoint("https://acme.registry.example", senderID, { seq: 1, entryHash: "a".repeat(64), currentDidKey: did(sender), stateHash: "", fetchedAt: 1 });
+  }
   const presented: ChannelAwakening[] = [];
   await dispatchAgentEvent({
     client, self, pinStore, trust: new SenderTrustManager(client, registry, team, self.did, self.stableID),

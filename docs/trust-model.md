@@ -256,10 +256,8 @@ they check who sent a message and when they look up whom one is sent to.
   its domain's record. When nothing selects one (no chain, a chain that names no
   domain, no record, a record that names no registry, or a look-up that fails),
   the team's registry is asked, since it confirms only an ID that it holds.
-- **An ID that this reader has verified only at other registries** is asked at the
-  team's only when the record of the chain's domain names it. Otherwise nobody
-  is asked and the message waits: the team's registry may hold an old copy of
-  the ID's key history, in which a replaced key reads as the present one.
+- **An ID that this reader has accepted before** is asked at its
+  [home](#one-id-one-home-registry), whatever a chain or a domain names.
 
 The cases are in `test-vectors/trust/registry-asked-v1.json`, and both clients
 run them.
@@ -725,71 +723,104 @@ built with no registry to ask reports `unverified`: nothing was checked, and a
 retry would not help. A pin written this way records `confirmed_by: registry`;
 pins written before this rule carry no such field. A stable-identity pin keeps
 the identity's key binding: its last verified current key. The anti-rollback
-checkpoint (the highest verified DID-log sequence and entry hash) is kept once
-per registry and stable ID, so rollback detection survives process restarts. A
-move to another registry starts a new checkpoint there and leaves the old one
-alone. Between registries the [known keys](#keys-known-from-another-registry)
-protect. A checkpoint an earlier client kept on the pin is carried into the map
-under the registry where it next verifies, and kept on the pin until then; it is
+checkpoint (the highest verified DID-log sequence and entry hash) is kept per
+stable ID at one registry, the ID's [home](#one-id-one-home-registry), so rollback
+detection survives process restarts. A checkpoint an earlier client kept on the pin is carried into the map
+under the home where it next verifies, and kept on the pin until then; it is
 never dropped.
 
-### Keys known from another registry
+### One ID, one home registry
 
-Each registry answers for an ID with a key history of its own, which may be only
-the start of the owner's: a key that the owner has replaced elsewhere is still
-the current one there. So before a registry's answer about an ID is used, for a
-sender with a known address, a new one or none, **the history that it gives must
-contain every key that this reader knows of the ID**, as the current key or an
-earlier one: the key of each checkpoint accepted at another registry, and the
-pin's key if a registry confirmed it. It must contain, too, the key that each
-other registry with a checkpoint shows now. If one is missing, the message is an
-`identity_mismatch`, and nothing of the answer is recorded, no checkpoint and no
-pin. Neither a time nor a length decides, and an announcement of a new key in the
-message does not count here.
+A reader takes the key of a permanent ID from one registry only, the ID's **home**
+for this reader. No other registry's word about that key is weighed. A sender with
+a `did:key` alone has no home, and nothing here touches them. This is the rule of
+`aweb`, the channel runtimes and the wake.
 
-- The registry of the reader's own team decides alone once it has a checkpoint.
-- The whole history is read only when such a key is not the current one there.
-  Another registry is asked, through the usual cache, only when it has a
-  checkpoint; if it cannot be read, the answer stands when the key accepted there
-  is the current one, and is `verification_stale` when it is an earlier one.
-- A checkpoint or a history that cannot be read, or a key that came in while the
-  message was checked, gives `verification_stale`.
-- Checkpoint and pin are recorded together or not at all.
+**A key counts only with its history.** A registry's answer proves a key only when
+the ID's log was read and verifies up to that key. An answer for an address proves
+whose the address is, never the key. A registry *cannot be read* when there is no
+connection, a time-out, a server error (5xx) or "too many requests" (429); so is one
+that is asked for a first home and shows a key without its log. A log with an entry
+dated more than five minutes after the reader's clock is not accepted: the message is
+`verification_stale` whatever its key, and nothing is recorded. A log that fails its
+check in any other way is an `identity_mismatch`.
 
-*Mail signed under an earlier key.* A client that judges whether that key was the
-sender's when the mail was received asks every registry that knows of the change,
-not only the one that answers now: one that says the key had ended by then makes
-it an `identity_mismatch`; one that cannot be read, `verification_stale`; else
-one that says it was still the sender's, `verified`. The channel runtimes have no
-rule for such mail, and it is an `identity_mismatch` there.
+**The home** is the registry of the one checkpoint that the reader has for the ID.
+There is no exception for the registry of the reader's own team. No other registry
+ever adds a checkpoint, and recording one refuses a second registry. An older store,
+or two joined ones, can hold checkpoints of one ID at several registries: its
+messages are `verification_stale` until a person chooses.
 
-*Whom a client sends to.* The same rule judges the registry's answer about a
-recipient, before a message is encrypted to its key or bound to it. When it
-refuses, nothing is sent (`recipient_identity_mismatch`).
+**The registry of an address's domain says which ID the address belongs to. The home
+says which key that ID has,** for a sender with a known address, a new one or none,
+with an ID chain or without. Where both are one registry, nothing is asked twice.
+
+*With a home that answers.* Its answer goes on from the checkpoint, or it is refused.
+One that goes on is recorded, whatever becomes of the message; the pin changes only
+with a message that is `verified`. A message under the home's current key is
+`verified`; under an earlier key of its history, a client that judges such mail goes
+by the home's times alone, and the channel runtimes, which do not, give
+`identity_mismatch`; under any other key, `identity_mismatch`.
+
+*With a home that cannot be read* nothing is recorded, and a message is `verified`
+only under the key of the checkpoint, not of the pin: from the address that the pin
+holds, or, for a sender without an address, when the member row is active, names this
+ID and names no other key. Any other message is `verification_stale`. A home that
+answers that it has no such ID can be read, and then every key is
+`verification_stale`.
+
+*With no home yet* the registry to ask is the one that
+[the domain names](#which-registry-answers-for-a-domain). Only a received message that
+itself comes out `verified`, under that registry's current key, makes it the home;
+checkpoint and pin are recorded together or not at all. While the history cannot be
+read, the message is `verification_stale`. A pin that a registry confirmed and that
+has no checkpoint was never proved by a log: only the registry of the address that it
+holds can become the home, and only when its history contains the pin's key;
+otherwise the message is `verification_stale`.
+
+*Whom a client sends to.* The address's registry gives the ID and a current key. With
+a home, the message is made for that key only when it is the home's current one.
+Otherwise nothing is sent (`recipient_identity_mismatch`), and the error names both
+registries: the owner has to change the key at the other one too. When the home cannot
+be read, nothing that needs a key is sent; a plain reply that needs none goes as
+before. Without a home, the asked registry's key counts with its history. A send makes
+no home.
+
+An announcement of a new key in a message changes neither the pin nor the checkpoint
+of a sender with a permanent ID. An address that its domain gives to another ID, with
+the controller's replacement announcement, is not touched by this: the other ID has a
+home of its own.
 
 What this costs:
 
-- Somebody else's key that a reader accepted before the owner replaced theirs
-  locks the owner out for this reader, unless the team's registry has a
-  checkpoint: no signature tells which of two histories is the owner's, and both
-  are refused. No command removes a checkpoint yet.
-- An owner who leaves the team's registry changes the key there as well: its copy
-  goes on deciding for the readers of that team.
-- An owner with several registries who leaves a key out at one is refused there.
+- Whoever is accepted first at a registry is that ID for this reader. No signature
+  tells which of two histories is the owner's.
+- Whoever moves to another registry changes the key at the old one too: readers who
+  know them go on asking there, and send them nothing while the two show different
+  keys.
+- While a home cannot be read, a key that was replaced since counts until it can. A
+  home that is gone for good, or that changes its host name, leaves only the key of the
+  checkpoint; no command chooses a new home yet. An operator does not change that name.
+- The first home of a sender without an address can be chosen by the service, by a
+  proxy that sees the request in the clear, or by whoever runs the registry of the
+  reader's team: the ID chain is not signed with the message. With an address it can be
+  chosen only by whoever controls the address's domain or the reader's DNS.
+- The hosted tools keep no store and have no home, so they can show `verified` where a
+  client shows a mismatch.
 
-The cases are in `test-vectors/trust/known-keys-v1.json`.
+The cases are in `test-vectors/trust/identity-home-v1.json`.
 
 A reader that joins what several of its connections remembered can find two
 different entries of one identity at one sequence, both told by one registry: a
 fork. It marks that identity at that registry, and trusts neither history, nor a
 longer one told there later: what the identity signed is an `identity_mismatch`
-while that registry answers for it. No other identity is affected, and no other
-registry's answer; a history that is only longer than another is no fork. The mark
-stays in every later join.
+while that registry is its home. No other identity is affected, and a mark at a
+registry that is not the home says nothing; a history that is only longer than
+another is no fork. The mark stays in every later join.
 
-A sender already pinned stays verified by its pin while the registry cannot be
-reached. A later registry answer that names another key for a pinned address is
-an `identity_mismatch`, and the pin is kept. A registry answer that a pinned
+While a registry cannot be read, a sender who was accepted before stays verified
+as [above](#one-id-one-home-registry). A later answer that names another key for a
+pinned address is an `identity_mismatch`, and the pin is kept. A registry answer that a pinned
 sender's address does not exist, for a message signed by the pinned key, is
 `verification_stale`: not a forgery, and not current verification either. It is
 the same for a message arriving now and for one read again later; the registry
@@ -894,7 +925,7 @@ The new Go client keeps the status of a mail row whose signing key is no
 longer the identity's current key when, and only when, all of this holds
 (vectors: `docs/vectors/registry-rotation-v1.json`):
 
-- the identity's full log, read from the same registry, verifies from its
+- the identity's full log, read from its home, verifies from its
   first entry to the current key and contains the reader's checkpoint. A log
   that fails is an `identity_mismatch`; a log that cannot be read leaves the
   row `verification_stale`, never verified;

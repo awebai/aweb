@@ -52,8 +52,10 @@ test.each(vectors)("$name", async ({ reader, dns, sender, asked }) => {
     return [[`awid=v1; controller=${controller};${found.registry ? ` registry=${found.registry};` : ""}`]];
   });
   const pinStore = new PinStore();
-  for (const verifiedAt of sender.verified_at ?? []) {
-    pinStore.advanceReceivedIdentityCheckpoint(verifiedAt, senderID, { seq: 1, entryHash: "a".repeat(64), currentDidKey: senderKey, stateHash: "", fetchedAt: 0 });
+  // Written as a file gives them: the store itself takes a state of one registry alone.
+  if (sender.verified_at?.length) {
+    const heads = sender.verified_at.map((url) => `  "${url}":\n    "${senderID}": {Seq: 1, EntryHash: ${"a".repeat(64)}, CurrentDIDKey: "${senderKey}"}\n`);
+    Object.assign(pinStore, PinStore.fromYAML(`pins: {}\naddresses: {}\nreceived_identity_heads:\n${heads.join("")}`));
   }
   const client = { get: vi.fn(async () => { throw new Error("no roster here"); }) } as unknown as APIClient;
   const trust = new SenderTrustManager(client, registry, reader.team, "did:key:z6MkhaXgBZDvotDkL5257faiztiGiC2QtKLGpbnnEGta2doK");

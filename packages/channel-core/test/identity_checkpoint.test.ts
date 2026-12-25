@@ -29,7 +29,7 @@ interface Answer {
   verifiedHead: ReturnType<typeof head>;
 }
 
-function trustWith(answer: Answer, seen: { seed?: unknown }) {
+function trustWith(answer: Answer, seen: { seed?: unknown; home?: string }) {
   return new SenderTrustManager(
     { get: vi.fn() } as never,
     {
@@ -38,14 +38,12 @@ function trustWith(answer: Answer, seen: { seed?: unknown }) {
         custody: "self", identityScope: "global",
       })),
       verifyStableIdentity: vi.fn(async (_address: string, _stableID: string, _did: string,
-        checkpointFor?: (registry: string) => unknown) => {
-        seen.seed = checkpointFor?.(answer.registryURL);
+        home?: { registryURL: string; head: unknown }, checkpointFor?: (registry: string) => unknown) => {
+        seen.home = home?.registryURL;
+        seen.seed = home?.head ?? checkpointFor?.(answer.registryURL);
         return { outcome: "OK_VERIFIED", currentDidKey: answer.currentDidKey, verifiedHead: answer.verifiedHead,
           registryURL: answer.registryURL };
       }),
-      isTeamRegistry: vi.fn(async () => false),
-      historyKeys: vi.fn(async () => [answer.currentDidKey]),
-      shownKey: vi.fn(async () => answer.currentDidKey),
     } as never,
     "backend:acme.com",
     "",
@@ -81,7 +79,7 @@ describe("identity checkpoints", () => {
     const key = await did(72);
     const store = new PinStore();
     pinned(store, key, head(2, "b", key));
-    const seen: { seed?: unknown } = {};
+    const seen: { seed?: unknown; home?: string } = {};
     const result = await trustWith(
       { registryURL, currentDidKey: key, verifiedHead: head(2, "b", key) }, seen,
     ).normalizeTrust(store, "verified", address, key, stableID, undefined);
@@ -93,23 +91,24 @@ describe("identity checkpoints", () => {
     expect(store.pins.get(stableID)?.log_entry_hash).toBeUndefined();
   });
 
-  test("a registry move starts a new checkpoint and leaves the old one", async () => {
+  test("the registry of the one state is asked, and its state seeds the check", async () => {
     const key = await did(73);
     const store = new PinStore();
     pinned(store, key);
     store.advanceReceivedIdentityCheckpoint(oldRegistry, stableID, head(2, "c", key));
-    const seen: { seed?: unknown } = {};
+    const seen: { seed?: unknown; home?: string } = {};
     const result = await trustWith(
-      { registryURL, currentDidKey: key, verifiedHead: head(2, "c", key) }, seen,
+      { registryURL: oldRegistry, currentDidKey: key, verifiedHead: head(3, "d", key) }, seen,
     ).normalizeTrust(store, "verified", address, key, stableID, undefined);
 
     expect(result.status).toBe("verified");
-    expect(seen.seed).toBeUndefined();
-    expect(store.receivedIdentityCheckpoint(registryURL, stableID)?.seq).toBe(2);
-    expect(store.receivedIdentityCheckpoint(oldRegistry, stableID)?.entryHash).toBe("c".repeat(64));
+    expect(seen.home).toBe(oldRegistry);
+    expect(seen.seed).toMatchObject({ seq: 2, entryHash: "c".repeat(64) });
+    expect(store.identityCheckpointRegistries(stableID)).toEqual([oldRegistry]);
+    expect(store.receivedIdentityCheckpoint(oldRegistry, stableID)?.seq).toBe(3);
   });
 
-  test("a new registry presenting an older key than the pin is a mismatch", async () => {
+  test("an answer of any other registry is not taken, and records nothing", async () => {
     const olderKey = await did(74);
     const pinnedKey = await did(75);
     const store = new PinStore();
@@ -119,7 +118,8 @@ describe("identity checkpoints", () => {
       { registryURL, currentDidKey: olderKey, verifiedHead: head(1, "e", olderKey) }, {},
     ).normalizeTrust(store, "verified", address, olderKey, stableID, undefined);
 
-    expect(result.status).toBe("identity_mismatch");
+    expect(result).toEqual({ status: "verification_stale", stored: false });
+    expect(store.identityCheckpointRegistries(stableID)).toEqual([oldRegistry]);
     expect(store.pins.get(stableID)?.did_key).toBe(pinnedKey);
   });
 });

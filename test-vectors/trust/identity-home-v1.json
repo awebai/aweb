@@ -1,0 +1,1952 @@
+{
+ "schema": "aweb.trust.identity-home.v1",
+ "description": "One ID has one home registry for a reader (docs/trust-model.md, 'One ID, one home registry'): the registry of the one state that the reader has accepted for it. Only the home says which key the ID has. The signature of every message is verified already, and the member row of a sender without an address is active and names the ID. stable_id, keys, key_seeds and logs belong to one ID; a log is what a registry serves at /v1/did/{id}/log, and its last entry is the answer at /key. saved gives, by registry, the log in whose last entry the state ends that the reader has before. entry is the reader's entry for the ID and whether a registry confirmed it; where it is null, a sender with a known address has a confirmed entry with the key of the state. senders are the ways a sender comes, and each is a case: 'known address' (the reader has the ID's entry at that address), 'new address' (it has none there), 'none' (no address). leads_to is the registry that the record of the address's domain names, or, without an address, the one that is found for a sender with no home; it says that the address belongs to the ID, unless it cannot be read. serves gives the log that each registry has now, null for one that cannot be read, or 'no such ID'. unread_history lists registries that answer /key and cannot serve the log. key_without_log gives, by registry, a key that it answers at /key with no log_head, while its log cannot be read. announced_by is the key that signed an announcement, in the message, of mail_key as its successor; forked_at lists the registries with a fork's mark for the ID. row_key is the key that the member row of a sender without an address names; without it the row names none. for_another: the message is addressed to somebody else. received_at is when the service received the message; it matters only to a client that judges mail under an earlier key. saved_after is every state after the message: what the home answers moves its state on whatever becomes of the message, and only one that is verified makes a home. entry_after is the entry's key where the case names one; where it does not, a verified message under a home that answers leaves its own key, and any other leaves the entry as it was. The same message a second and a third time gives the same status. old_mail: for such a client, mail under an earlier key; channel-core answers identity_mismatch or verification_stale to every one. sends: for a client that sends to an address of the ID; sent_to is the key the message is made for, or null when nothing is sent; code is the refusal's code where the rule gives it one of its own. A send makes no home. The address in the entry is the one that is sent to. In the one case with sent true, no key is needed and no registry asked. replaces: the cases of older shared files that this rule replaces. Those files are also the frozen client's, whose answer there is known to be wrong; nobody builds from them. A client of this rule runs those files with the status given here for the cases named, and for no others.",
+ "stable_id": "did:aw:2CiZ88hVF4JuQim8nnSuyeiV2HF2",
+ "keys": {
+  "K1": "did:key:z6MkehRgf7yJbgaGfYsdoAsKdBPE3dj2CYhowQdcjqSJgvVd",
+  "K2": "did:key:z6Mkgxj2R3HLtQRpPnvfvpuKEceSqf3tZHBjdmZ3fFz3JHGG",
+  "K3": "did:key:z6MkjTspob4uaHBBd25zbkmHkRmuMPP4hww7deDccWqLaboK",
+  "K4": "did:key:z6Mkg9LoYg8rg7tcGRCPJ2jpQEZ4R3p394L2CjadyMjj58qv",
+  "K5": "did:key:z6Mkutmp6VhQMfK5fiKypw7usGoaeQQ4tpiLc1N499piY77P",
+  "K9": "did:key:z6MkgDcFrLvz1KfvVEmGAuzF7HtkLz6VeLnWbFagi4qnpjsv"
+ },
+ "key_seeds": {
+  "K1": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+  "K2": "404142434445464748494a4b4c4d4e4f505152535455565758595a5b5c5d5e5f",
+  "K3": "6060606060606060606060606060606060606060606060606060606060606060",
+  "K4": "7070707070707070707070707070707070707070707070707070707070707070",
+  "K5": "8080808080808080808080808080808080808080808080808080808080808080",
+  "K9": "9090909090909090909090909090909090909090909090909090909090909090"
+ },
+ "logs": {
+  "K1": [
+   {
+    "seq": 1,
+    "operation": "register_did",
+    "previous_did_key": null,
+    "new_did_key": "did:key:z6MkehRgf7yJbgaGfYsdoAsKdBPE3dj2CYhowQdcjqSJgvVd",
+    "prev_entry_hash": null,
+    "state_hash": "a2454771bd0be7cc02175b27a8ae74ebbd9defe13864f9e0c82a90b74c1778ac",
+    "authorized_by": "did:key:z6MkehRgf7yJbgaGfYsdoAsKdBPE3dj2CYhowQdcjqSJgvVd",
+    "timestamp": "2026-11-01T12:00:00Z",
+    "entry_hash": "0251c938be3a35cd81fc10351f01f4c3ae387afdf33bc24c3c77d91ba1b01e2d",
+    "signature": "qHmiWEazm9cHwtU/eXBgai2n2SQWhY59PWpDw8xmwR/pPDSh42JsSitj2M37T12sFROczbP6WrdaAPnK0dFoCQ"
+   }
+  ],
+  "K1,K2": [
+   {
+    "seq": 1,
+    "operation": "register_did",
+    "previous_did_key": null,
+    "new_did_key": "did:key:z6MkehRgf7yJbgaGfYsdoAsKdBPE3dj2CYhowQdcjqSJgvVd",
+    "prev_entry_hash": null,
+    "state_hash": "a2454771bd0be7cc02175b27a8ae74ebbd9defe13864f9e0c82a90b74c1778ac",
+    "authorized_by": "did:key:z6MkehRgf7yJbgaGfYsdoAsKdBPE3dj2CYhowQdcjqSJgvVd",
+    "timestamp": "2026-11-01T12:00:00Z",
+    "entry_hash": "0251c938be3a35cd81fc10351f01f4c3ae387afdf33bc24c3c77d91ba1b01e2d",
+    "signature": "qHmiWEazm9cHwtU/eXBgai2n2SQWhY59PWpDw8xmwR/pPDSh42JsSitj2M37T12sFROczbP6WrdaAPnK0dFoCQ"
+   },
+   {
+    "seq": 2,
+    "operation": "rotate_key",
+    "previous_did_key": "did:key:z6MkehRgf7yJbgaGfYsdoAsKdBPE3dj2CYhowQdcjqSJgvVd",
+    "new_did_key": "did:key:z6Mkgxj2R3HLtQRpPnvfvpuKEceSqf3tZHBjdmZ3fFz3JHGG",
+    "prev_entry_hash": "0251c938be3a35cd81fc10351f01f4c3ae387afdf33bc24c3c77d91ba1b01e2d",
+    "state_hash": "f757dacbf0e5c5a90f1f555067aad6d7bf9760c2daefcffd90452bf28c289f8b",
+    "authorized_by": "did:key:z6MkehRgf7yJbgaGfYsdoAsKdBPE3dj2CYhowQdcjqSJgvVd",
+    "timestamp": "2026-11-10T12:00:00Z",
+    "entry_hash": "d2d78dc8c29406999569f62b2dafb7a9f8625e4eecf247bf9753e94999602d1d",
+    "signature": "eePOIVuL+jbqnRUFbd8gPpxR6Bk15Uoiiywu8vxoraVG9cfRaFXa6zbUfz/iDuk/Cdymq8hdLnNG16yoAmDSBg"
+   }
+  ],
+  "K1,K2, told later": [
+   {
+    "seq": 1,
+    "operation": "register_did",
+    "previous_did_key": null,
+    "new_did_key": "did:key:z6MkehRgf7yJbgaGfYsdoAsKdBPE3dj2CYhowQdcjqSJgvVd",
+    "prev_entry_hash": null,
+    "state_hash": "a2454771bd0be7cc02175b27a8ae74ebbd9defe13864f9e0c82a90b74c1778ac",
+    "authorized_by": "did:key:z6MkehRgf7yJbgaGfYsdoAsKdBPE3dj2CYhowQdcjqSJgvVd",
+    "timestamp": "2026-11-01T12:00:00Z",
+    "entry_hash": "0251c938be3a35cd81fc10351f01f4c3ae387afdf33bc24c3c77d91ba1b01e2d",
+    "signature": "qHmiWEazm9cHwtU/eXBgai2n2SQWhY59PWpDw8xmwR/pPDSh42JsSitj2M37T12sFROczbP6WrdaAPnK0dFoCQ"
+   },
+   {
+    "seq": 2,
+    "operation": "rotate_key",
+    "previous_did_key": "did:key:z6MkehRgf7yJbgaGfYsdoAsKdBPE3dj2CYhowQdcjqSJgvVd",
+    "new_did_key": "did:key:z6Mkgxj2R3HLtQRpPnvfvpuKEceSqf3tZHBjdmZ3fFz3JHGG",
+    "prev_entry_hash": "0251c938be3a35cd81fc10351f01f4c3ae387afdf33bc24c3c77d91ba1b01e2d",
+    "state_hash": "f757dacbf0e5c5a90f1f555067aad6d7bf9760c2daefcffd90452bf28c289f8b",
+    "authorized_by": "did:key:z6MkehRgf7yJbgaGfYsdoAsKdBPE3dj2CYhowQdcjqSJgvVd",
+    "timestamp": "2026-11-25T12:00:00Z",
+    "entry_hash": "71116ab1b834ac4dbb947b38bfc3eae83bf0c419d0b6c0db0e61774b6cbad893",
+    "signature": "vNrybID0+kfHPP6k5WPZeK4P5ofQwHX0hTwsyqLQ1UALdBcdqGlGNOvTbf0xET2ca/ixu+wphmnB5D0zztwfCA"
+   }
+  ],
+  "K1,K2,K5": [
+   {
+    "seq": 1,
+    "operation": "register_did",
+    "previous_did_key": null,
+    "new_did_key": "did:key:z6MkehRgf7yJbgaGfYsdoAsKdBPE3dj2CYhowQdcjqSJgvVd",
+    "prev_entry_hash": null,
+    "state_hash": "a2454771bd0be7cc02175b27a8ae74ebbd9defe13864f9e0c82a90b74c1778ac",
+    "authorized_by": "did:key:z6MkehRgf7yJbgaGfYsdoAsKdBPE3dj2CYhowQdcjqSJgvVd",
+    "timestamp": "2026-11-01T12:00:00Z",
+    "entry_hash": "0251c938be3a35cd81fc10351f01f4c3ae387afdf33bc24c3c77d91ba1b01e2d",
+    "signature": "qHmiWEazm9cHwtU/eXBgai2n2SQWhY59PWpDw8xmwR/pPDSh42JsSitj2M37T12sFROczbP6WrdaAPnK0dFoCQ"
+   },
+   {
+    "seq": 2,
+    "operation": "rotate_key",
+    "previous_did_key": "did:key:z6MkehRgf7yJbgaGfYsdoAsKdBPE3dj2CYhowQdcjqSJgvVd",
+    "new_did_key": "did:key:z6Mkgxj2R3HLtQRpPnvfvpuKEceSqf3tZHBjdmZ3fFz3JHGG",
+    "prev_entry_hash": "0251c938be3a35cd81fc10351f01f4c3ae387afdf33bc24c3c77d91ba1b01e2d",
+    "state_hash": "f757dacbf0e5c5a90f1f555067aad6d7bf9760c2daefcffd90452bf28c289f8b",
+    "authorized_by": "did:key:z6MkehRgf7yJbgaGfYsdoAsKdBPE3dj2CYhowQdcjqSJgvVd",
+    "timestamp": "2026-11-10T12:00:00Z",
+    "entry_hash": "d2d78dc8c29406999569f62b2dafb7a9f8625e4eecf247bf9753e94999602d1d",
+    "signature": "eePOIVuL+jbqnRUFbd8gPpxR6Bk15Uoiiywu8vxoraVG9cfRaFXa6zbUfz/iDuk/Cdymq8hdLnNG16yoAmDSBg"
+   },
+   {
+    "seq": 3,
+    "operation": "rotate_key",
+    "previous_did_key": "did:key:z6Mkgxj2R3HLtQRpPnvfvpuKEceSqf3tZHBjdmZ3fFz3JHGG",
+    "new_did_key": "did:key:z6Mkutmp6VhQMfK5fiKypw7usGoaeQQ4tpiLc1N499piY77P",
+    "prev_entry_hash": "d2d78dc8c29406999569f62b2dafb7a9f8625e4eecf247bf9753e94999602d1d",
+    "state_hash": "ea4d7e811b74a57c280b50863493408a949f66e0b030d741668f0e08fda95576",
+    "authorized_by": "did:key:z6Mkgxj2R3HLtQRpPnvfvpuKEceSqf3tZHBjdmZ3fFz3JHGG",
+    "timestamp": "2026-11-11T12:00:00Z",
+    "entry_hash": "68b26f54e14bc65e390ce069d9e436567821520ff3b89b8c696811b68803eccf",
+    "signature": "QkJUSqiFyA4uLtfdvmKh/AX4TES05wIScjd0t/vdB47h5u+zRC33dI8Y8+t8JZbPzKP5Li79eUyU5UeMZC0hCg"
+   }
+  ],
+  "K1,K3": [
+   {
+    "seq": 1,
+    "operation": "register_did",
+    "previous_did_key": null,
+    "new_did_key": "did:key:z6MkehRgf7yJbgaGfYsdoAsKdBPE3dj2CYhowQdcjqSJgvVd",
+    "prev_entry_hash": null,
+    "state_hash": "a2454771bd0be7cc02175b27a8ae74ebbd9defe13864f9e0c82a90b74c1778ac",
+    "authorized_by": "did:key:z6MkehRgf7yJbgaGfYsdoAsKdBPE3dj2CYhowQdcjqSJgvVd",
+    "timestamp": "2026-11-01T12:00:00Z",
+    "entry_hash": "0251c938be3a35cd81fc10351f01f4c3ae387afdf33bc24c3c77d91ba1b01e2d",
+    "signature": "qHmiWEazm9cHwtU/eXBgai2n2SQWhY59PWpDw8xmwR/pPDSh42JsSitj2M37T12sFROczbP6WrdaAPnK0dFoCQ"
+   },
+   {
+    "seq": 2,
+    "operation": "rotate_key",
+    "previous_did_key": "did:key:z6MkehRgf7yJbgaGfYsdoAsKdBPE3dj2CYhowQdcjqSJgvVd",
+    "new_did_key": "did:key:z6MkjTspob4uaHBBd25zbkmHkRmuMPP4hww7deDccWqLaboK",
+    "prev_entry_hash": "0251c938be3a35cd81fc10351f01f4c3ae387afdf33bc24c3c77d91ba1b01e2d",
+    "state_hash": "2029cb71a534a3342ff2f5ae35a6509d4054b09bf952babd54cd78cc74529418",
+    "authorized_by": "did:key:z6MkehRgf7yJbgaGfYsdoAsKdBPE3dj2CYhowQdcjqSJgvVd",
+    "timestamp": "2026-11-05T12:00:00Z",
+    "entry_hash": "5fe2d35b9e08c526bb253fb62999fc673c43085afccc20957599d0b903e518a4",
+    "signature": "auIoC3tsiw779R2QUfAoePaJ0ZcsUJ5uqvLLPcGPt5uiFnBlbQw3xSnBNCkSg5lXJs6sTdB7ucBdBJVSTTRICA"
+   }
+  ],
+  "K1,K3,K4": [
+   {
+    "seq": 1,
+    "operation": "register_did",
+    "previous_did_key": null,
+    "new_did_key": "did:key:z6MkehRgf7yJbgaGfYsdoAsKdBPE3dj2CYhowQdcjqSJgvVd",
+    "prev_entry_hash": null,
+    "state_hash": "a2454771bd0be7cc02175b27a8ae74ebbd9defe13864f9e0c82a90b74c1778ac",
+    "authorized_by": "did:key:z6MkehRgf7yJbgaGfYsdoAsKdBPE3dj2CYhowQdcjqSJgvVd",
+    "timestamp": "2026-11-01T12:00:00Z",
+    "entry_hash": "0251c938be3a35cd81fc10351f01f4c3ae387afdf33bc24c3c77d91ba1b01e2d",
+    "signature": "qHmiWEazm9cHwtU/eXBgai2n2SQWhY59PWpDw8xmwR/pPDSh42JsSitj2M37T12sFROczbP6WrdaAPnK0dFoCQ"
+   },
+   {
+    "seq": 2,
+    "operation": "rotate_key",
+    "previous_did_key": "did:key:z6MkehRgf7yJbgaGfYsdoAsKdBPE3dj2CYhowQdcjqSJgvVd",
+    "new_did_key": "did:key:z6MkjTspob4uaHBBd25zbkmHkRmuMPP4hww7deDccWqLaboK",
+    "prev_entry_hash": "0251c938be3a35cd81fc10351f01f4c3ae387afdf33bc24c3c77d91ba1b01e2d",
+    "state_hash": "2029cb71a534a3342ff2f5ae35a6509d4054b09bf952babd54cd78cc74529418",
+    "authorized_by": "did:key:z6MkehRgf7yJbgaGfYsdoAsKdBPE3dj2CYhowQdcjqSJgvVd",
+    "timestamp": "2026-11-05T12:00:00Z",
+    "entry_hash": "5fe2d35b9e08c526bb253fb62999fc673c43085afccc20957599d0b903e518a4",
+    "signature": "auIoC3tsiw779R2QUfAoePaJ0ZcsUJ5uqvLLPcGPt5uiFnBlbQw3xSnBNCkSg5lXJs6sTdB7ucBdBJVSTTRICA"
+   },
+   {
+    "seq": 3,
+    "operation": "rotate_key",
+    "previous_did_key": "did:key:z6MkjTspob4uaHBBd25zbkmHkRmuMPP4hww7deDccWqLaboK",
+    "new_did_key": "did:key:z6Mkg9LoYg8rg7tcGRCPJ2jpQEZ4R3p394L2CjadyMjj58qv",
+    "prev_entry_hash": "5fe2d35b9e08c526bb253fb62999fc673c43085afccc20957599d0b903e518a4",
+    "state_hash": "8c49357123b0f000b29bb78d4838662faa00fd138b643d4facd0b36a66c62d21",
+    "authorized_by": "did:key:z6MkjTspob4uaHBBd25zbkmHkRmuMPP4hww7deDccWqLaboK",
+    "timestamp": "2026-11-20T12:00:00Z",
+    "entry_hash": "8b85e1804010425406abab327f4ce3197dcff1df9360b765c4e6407b8629080c",
+    "signature": "bU2Le9KiBwCpLJmL+JIE4M2QJfEUlxytKKgNKkIpchpZZjhZ8uH2rTQC3ax1A6CYUgybQPHSty3JF7Lpo4x2DQ"
+   }
+  ],
+  "K1,K3,K2": [
+   {
+    "seq": 1,
+    "operation": "register_did",
+    "previous_did_key": null,
+    "new_did_key": "did:key:z6MkehRgf7yJbgaGfYsdoAsKdBPE3dj2CYhowQdcjqSJgvVd",
+    "prev_entry_hash": null,
+    "state_hash": "a2454771bd0be7cc02175b27a8ae74ebbd9defe13864f9e0c82a90b74c1778ac",
+    "authorized_by": "did:key:z6MkehRgf7yJbgaGfYsdoAsKdBPE3dj2CYhowQdcjqSJgvVd",
+    "timestamp": "2026-11-01T12:00:00Z",
+    "entry_hash": "0251c938be3a35cd81fc10351f01f4c3ae387afdf33bc24c3c77d91ba1b01e2d",
+    "signature": "qHmiWEazm9cHwtU/eXBgai2n2SQWhY59PWpDw8xmwR/pPDSh42JsSitj2M37T12sFROczbP6WrdaAPnK0dFoCQ"
+   },
+   {
+    "seq": 2,
+    "operation": "rotate_key",
+    "previous_did_key": "did:key:z6MkehRgf7yJbgaGfYsdoAsKdBPE3dj2CYhowQdcjqSJgvVd",
+    "new_did_key": "did:key:z6MkjTspob4uaHBBd25zbkmHkRmuMPP4hww7deDccWqLaboK",
+    "prev_entry_hash": "0251c938be3a35cd81fc10351f01f4c3ae387afdf33bc24c3c77d91ba1b01e2d",
+    "state_hash": "2029cb71a534a3342ff2f5ae35a6509d4054b09bf952babd54cd78cc74529418",
+    "authorized_by": "did:key:z6MkehRgf7yJbgaGfYsdoAsKdBPE3dj2CYhowQdcjqSJgvVd",
+    "timestamp": "2026-11-05T12:00:00Z",
+    "entry_hash": "5fe2d35b9e08c526bb253fb62999fc673c43085afccc20957599d0b903e518a4",
+    "signature": "auIoC3tsiw779R2QUfAoePaJ0ZcsUJ5uqvLLPcGPt5uiFnBlbQw3xSnBNCkSg5lXJs6sTdB7ucBdBJVSTTRICA"
+   },
+   {
+    "seq": 3,
+    "operation": "rotate_key",
+    "previous_did_key": "did:key:z6MkjTspob4uaHBBd25zbkmHkRmuMPP4hww7deDccWqLaboK",
+    "new_did_key": "did:key:z6Mkgxj2R3HLtQRpPnvfvpuKEceSqf3tZHBjdmZ3fFz3JHGG",
+    "prev_entry_hash": "5fe2d35b9e08c526bb253fb62999fc673c43085afccc20957599d0b903e518a4",
+    "state_hash": "f757dacbf0e5c5a90f1f555067aad6d7bf9760c2daefcffd90452bf28c289f8b",
+    "authorized_by": "did:key:z6MkjTspob4uaHBBd25zbkmHkRmuMPP4hww7deDccWqLaboK",
+    "timestamp": "2026-11-20T12:00:00Z",
+    "entry_hash": "541206c288102ec599ab48c6e00b9e0569459f8854ed4e7a44b0323271b657bf",
+    "signature": "fVW5uT7O1KO+VucpSijDSS8YG3bwOMaH7rofyPpyLGBrz5FtNViUphY6JzzCla5mi1rwNuPUbcacq1Xyz6/BBQ"
+   }
+  ],
+  "K1,K2, dated ahead": [
+   {
+    "seq": 1,
+    "operation": "register_did",
+    "previous_did_key": null,
+    "new_did_key": "did:key:z6MkehRgf7yJbgaGfYsdoAsKdBPE3dj2CYhowQdcjqSJgvVd",
+    "prev_entry_hash": null,
+    "state_hash": "a2454771bd0be7cc02175b27a8ae74ebbd9defe13864f9e0c82a90b74c1778ac",
+    "authorized_by": "did:key:z6MkehRgf7yJbgaGfYsdoAsKdBPE3dj2CYhowQdcjqSJgvVd",
+    "timestamp": "2026-11-01T12:00:00Z",
+    "entry_hash": "0251c938be3a35cd81fc10351f01f4c3ae387afdf33bc24c3c77d91ba1b01e2d",
+    "signature": "qHmiWEazm9cHwtU/eXBgai2n2SQWhY59PWpDw8xmwR/pPDSh42JsSitj2M37T12sFROczbP6WrdaAPnK0dFoCQ"
+   },
+   {
+    "seq": 2,
+    "operation": "rotate_key",
+    "previous_did_key": "did:key:z6MkehRgf7yJbgaGfYsdoAsKdBPE3dj2CYhowQdcjqSJgvVd",
+    "new_did_key": "did:key:z6Mkgxj2R3HLtQRpPnvfvpuKEceSqf3tZHBjdmZ3fFz3JHGG",
+    "prev_entry_hash": "0251c938be3a35cd81fc10351f01f4c3ae387afdf33bc24c3c77d91ba1b01e2d",
+    "state_hash": "f757dacbf0e5c5a90f1f555067aad6d7bf9760c2daefcffd90452bf28c289f8b",
+    "authorized_by": "did:key:z6MkehRgf7yJbgaGfYsdoAsKdBPE3dj2CYhowQdcjqSJgvVd",
+    "timestamp": "2099-01-01T12:00:00Z",
+    "entry_hash": "14ba5f798e1a795f53c17b10d2fbe84dabbf06f3eb07ea2d8edd99a7482a64c4",
+    "signature": "fo9rlBMzaAgie/IrfTix7N/lpx8PQxFFlFQZXw9lqnCiql7u2sDZs8K6UlN/yajWyddWUU1BibuPkHeBKKsTCg"
+   }
+  ],
+  "K1,K3,K2, dated ahead": [
+   {
+    "seq": 1,
+    "operation": "register_did",
+    "previous_did_key": null,
+    "new_did_key": "did:key:z6MkehRgf7yJbgaGfYsdoAsKdBPE3dj2CYhowQdcjqSJgvVd",
+    "prev_entry_hash": null,
+    "state_hash": "a2454771bd0be7cc02175b27a8ae74ebbd9defe13864f9e0c82a90b74c1778ac",
+    "authorized_by": "did:key:z6MkehRgf7yJbgaGfYsdoAsKdBPE3dj2CYhowQdcjqSJgvVd",
+    "timestamp": "2026-11-01T12:00:00Z",
+    "entry_hash": "0251c938be3a35cd81fc10351f01f4c3ae387afdf33bc24c3c77d91ba1b01e2d",
+    "signature": "qHmiWEazm9cHwtU/eXBgai2n2SQWhY59PWpDw8xmwR/pPDSh42JsSitj2M37T12sFROczbP6WrdaAPnK0dFoCQ"
+   },
+   {
+    "seq": 2,
+    "operation": "rotate_key",
+    "previous_did_key": "did:key:z6MkehRgf7yJbgaGfYsdoAsKdBPE3dj2CYhowQdcjqSJgvVd",
+    "new_did_key": "did:key:z6MkjTspob4uaHBBd25zbkmHkRmuMPP4hww7deDccWqLaboK",
+    "prev_entry_hash": "0251c938be3a35cd81fc10351f01f4c3ae387afdf33bc24c3c77d91ba1b01e2d",
+    "state_hash": "2029cb71a534a3342ff2f5ae35a6509d4054b09bf952babd54cd78cc74529418",
+    "authorized_by": "did:key:z6MkehRgf7yJbgaGfYsdoAsKdBPE3dj2CYhowQdcjqSJgvVd",
+    "timestamp": "2026-11-05T12:00:00Z",
+    "entry_hash": "5fe2d35b9e08c526bb253fb62999fc673c43085afccc20957599d0b903e518a4",
+    "signature": "auIoC3tsiw779R2QUfAoePaJ0ZcsUJ5uqvLLPcGPt5uiFnBlbQw3xSnBNCkSg5lXJs6sTdB7ucBdBJVSTTRICA"
+   },
+   {
+    "seq": 3,
+    "operation": "rotate_key",
+    "previous_did_key": "did:key:z6MkjTspob4uaHBBd25zbkmHkRmuMPP4hww7deDccWqLaboK",
+    "new_did_key": "did:key:z6Mkgxj2R3HLtQRpPnvfvpuKEceSqf3tZHBjdmZ3fFz3JHGG",
+    "prev_entry_hash": "5fe2d35b9e08c526bb253fb62999fc673c43085afccc20957599d0b903e518a4",
+    "state_hash": "f757dacbf0e5c5a90f1f555067aad6d7bf9760c2daefcffd90452bf28c289f8b",
+    "authorized_by": "did:key:z6MkjTspob4uaHBBd25zbkmHkRmuMPP4hww7deDccWqLaboK",
+    "timestamp": "2099-01-01T12:00:00Z",
+    "entry_hash": "0d895c7c70c25db760f1e5281606ef6fd206c2aaba77476ccdc2ca85c8abf914",
+    "signature": "x1bH07oky3kNVAM/sm9MA83lPP0nDJguiKFAdZWn2ZGsHFvRZ92XMlqQPsHS0Ww1wPpzp7axtZqECAtQySlgDw"
+   }
+  ]
+ },
+ "senders": [
+  {
+   "name": "nothing known: the registry that is asked becomes the home",
+   "senders": [
+    "new address",
+    "none"
+   ],
+   "saved": {},
+   "entry": null,
+   "leads_to": "https://a.registry.test",
+   "serves": {
+    "https://a.registry.test": "K1"
+   },
+   "mail_key": "K1",
+   "received_at": "2026-11-12T12:00:00Z",
+   "status": "verified",
+   "saved_after": {
+    "https://a.registry.test": "K1"
+   },
+   "entry_after": null
+  },
+  {
+   "name": "nothing known, and the message is for somebody else: nothing is written",
+   "senders": [
+    "new address",
+    "none"
+   ],
+   "saved": {},
+   "entry": null,
+   "leads_to": "https://a.registry.test",
+   "serves": {
+    "https://a.registry.test": "K1"
+   },
+   "mail_key": "K1",
+   "received_at": "2026-11-12T12:00:00Z",
+   "status": "identity_mismatch",
+   "saved_after": {},
+   "entry_after": null,
+   "for_another": true
+  },
+  {
+   "name": "the message is for somebody else, and the home is not asked for it",
+   "senders": [
+    "known address",
+    "new address",
+    "none"
+   ],
+   "saved": {
+    "https://a.registry.test": "K1"
+   },
+   "entry": null,
+   "leads_to": "https://a.registry.test",
+   "serves": {
+    "https://a.registry.test": "K1"
+   },
+   "mail_key": "K1",
+   "received_at": "2026-11-12T12:00:00Z",
+   "status": "identity_mismatch",
+   "saved_after": {
+    "https://a.registry.test": "K1"
+   },
+   "entry_after": null,
+   "for_another": true
+  },
+  {
+   "name": "nothing known, and the history cannot be read: nothing is written",
+   "senders": [
+    "new address",
+    "none"
+   ],
+   "saved": {},
+   "entry": null,
+   "leads_to": "https://a.registry.test",
+   "serves": {
+    "https://a.registry.test": "K1,K2"
+   },
+   "mail_key": "K2",
+   "received_at": "2026-11-12T12:00:00Z",
+   "status": "verification_stale",
+   "saved_after": {},
+   "entry_after": null,
+   "unread_history": [
+    "https://a.registry.test"
+   ]
+  },
+  {
+   "name": "the home shows the key that follows",
+   "senders": [
+    "known address",
+    "new address",
+    "none"
+   ],
+   "saved": {
+    "https://a.registry.test": "K1"
+   },
+   "entry": null,
+   "leads_to": "https://a.registry.test",
+   "serves": {
+    "https://a.registry.test": "K1,K2"
+   },
+   "mail_key": "K2",
+   "received_at": "2026-11-12T12:00:00Z",
+   "status": "verified",
+   "saved_after": {
+    "https://a.registry.test": "K1,K2"
+   },
+   "entry_after": null
+  },
+  {
+   "name": "the home shows less than was accepted there",
+   "senders": [
+    "known address",
+    "new address",
+    "none"
+   ],
+   "saved": {
+    "https://a.registry.test": "K1,K2"
+   },
+   "entry": null,
+   "leads_to": "https://a.registry.test",
+   "serves": {
+    "https://a.registry.test": "K1"
+   },
+   "mail_key": "K1",
+   "received_at": "2026-11-12T12:00:00Z",
+   "status": "identity_mismatch",
+   "saved_after": {
+    "https://a.registry.test": "K1,K2"
+   },
+   "entry_after": null
+  },
+  {
+   "name": "the address or the chain leads elsewhere: the home is asked, and no other registry gets a state",
+   "senders": [
+    "known address",
+    "new address",
+    "none"
+   ],
+   "saved": {
+    "https://a.registry.test": "K1"
+   },
+   "entry": null,
+   "leads_to": "https://b.registry.test",
+   "serves": {
+    "https://a.registry.test": "K1",
+    "https://b.registry.test": "K1"
+   },
+   "mail_key": "K1",
+   "received_at": "2026-11-12T12:00:00Z",
+   "status": "verified",
+   "saved_after": {
+    "https://a.registry.test": "K1"
+   },
+   "entry_after": null
+  },
+  {
+   "name": "a replaced key that is still current elsewhere",
+   "senders": [
+    "known address",
+    "new address",
+    "none"
+   ],
+   "saved": {
+    "https://a.registry.test": "K1,K2"
+   },
+   "entry": null,
+   "leads_to": "https://b.registry.test",
+   "serves": {
+    "https://a.registry.test": "K1,K2",
+    "https://b.registry.test": "K1"
+   },
+   "mail_key": "K1",
+   "received_at": "2026-11-12T12:00:00Z",
+   "status": "identity_mismatch",
+   "saved_after": {
+    "https://a.registry.test": "K1,K2"
+   },
+   "entry_after": null
+  },
+  {
+   "name": "another key follows the replaced one elsewhere",
+   "senders": [
+    "known address",
+    "new address",
+    "none"
+   ],
+   "saved": {
+    "https://a.registry.test": "K1,K2"
+   },
+   "entry": null,
+   "leads_to": "https://t.registry.test",
+   "serves": {
+    "https://a.registry.test": "K1,K2",
+    "https://t.registry.test": "K1,K3"
+   },
+   "mail_key": "K3",
+   "received_at": "2026-11-12T12:00:00Z",
+   "status": "identity_mismatch",
+   "saved_after": {
+    "https://a.registry.test": "K1,K2"
+   },
+   "entry_after": null
+  },
+  {
+   "name": "another key, and one more after it",
+   "senders": [
+    "known address",
+    "new address",
+    "none"
+   ],
+   "saved": {
+    "https://a.registry.test": "K1,K2"
+   },
+   "entry": null,
+   "leads_to": "https://t.registry.test",
+   "serves": {
+    "https://a.registry.test": "K1,K2",
+    "https://t.registry.test": "K1,K3,K4"
+   },
+   "mail_key": "K3",
+   "received_at": "2026-11-12T12:00:00Z",
+   "status": "identity_mismatch",
+   "saved_after": {
+    "https://a.registry.test": "K1,K2"
+   },
+   "entry_after": null
+  },
+  {
+   "name": "another key, with the present one written after it",
+   "senders": [
+    "known address",
+    "new address",
+    "none"
+   ],
+   "saved": {
+    "https://a.registry.test": "K1,K2"
+   },
+   "entry": null,
+   "leads_to": "https://t.registry.test",
+   "serves": {
+    "https://a.registry.test": "K1,K2",
+    "https://t.registry.test": "K1,K3,K2"
+   },
+   "mail_key": "K3",
+   "received_at": "2026-11-12T12:00:00Z",
+   "status": "identity_mismatch",
+   "saved_after": {
+    "https://a.registry.test": "K1,K2"
+   },
+   "entry_after": null
+  },
+  {
+   "name": "the key was replaced since the state was accepted, and another key comes from elsewhere",
+   "senders": [
+    "known address"
+   ],
+   "saved": {
+    "https://a.registry.test": "K1"
+   },
+   "entry": null,
+   "leads_to": "https://t.registry.test",
+   "serves": {
+    "https://a.registry.test": "K1,K2",
+    "https://t.registry.test": "K1,K3"
+   },
+   "mail_key": "K3",
+   "received_at": "2026-11-12T12:00:00Z",
+   "status": "identity_mismatch",
+   "saved_after": {
+    "https://a.registry.test": "K1,K2"
+   },
+   "entry_after": "K1"
+  },
+  {
+   "name": "the key was replaced since the state was accepted, and another key comes from elsewhere, for a sender that is not at the entry's address",
+   "senders": [
+    "new address",
+    "none"
+   ],
+   "saved": {
+    "https://a.registry.test": "K1"
+   },
+   "entry": null,
+   "leads_to": "https://t.registry.test",
+   "serves": {
+    "https://a.registry.test": "K1,K2",
+    "https://t.registry.test": "K1,K3"
+   },
+   "mail_key": "K3",
+   "received_at": "2026-11-12T12:00:00Z",
+   "status": "identity_mismatch",
+   "saved_after": {
+    "https://a.registry.test": "K1,K2"
+   },
+   "entry_after": null
+  },
+  {
+   "name": "the key was replaced since the state was accepted, and it is still current elsewhere",
+   "senders": [
+    "known address",
+    "new address",
+    "none"
+   ],
+   "saved": {
+    "https://a.registry.test": "K1"
+   },
+   "entry": null,
+   "leads_to": "https://t.registry.test",
+   "serves": {
+    "https://a.registry.test": "K1,K2",
+    "https://t.registry.test": "K1"
+   },
+   "mail_key": "K1",
+   "received_at": "2026-11-12T12:00:00Z",
+   "status": "identity_mismatch",
+   "saved_after": {
+    "https://a.registry.test": "K1,K2"
+   },
+   "entry_after": null
+  },
+  {
+   "name": "the present key, whatever another registry shows",
+   "senders": [
+    "known address",
+    "new address",
+    "none"
+   ],
+   "saved": {
+    "https://a.registry.test": "K1"
+   },
+   "entry": null,
+   "leads_to": "https://t.registry.test",
+   "serves": {
+    "https://a.registry.test": "K1,K2",
+    "https://t.registry.test": "K1,K3"
+   },
+   "mail_key": "K2",
+   "received_at": "2026-11-12T12:00:00Z",
+   "status": "verified",
+   "saved_after": {
+    "https://a.registry.test": "K1,K2"
+   },
+   "entry_after": null
+  },
+  {
+   "name": "the present key, accepted before, whatever another registry shows",
+   "senders": [
+    "known address",
+    "new address",
+    "none"
+   ],
+   "saved": {
+    "https://a.registry.test": "K1,K2"
+   },
+   "entry": null,
+   "leads_to": "https://t.registry.test",
+   "serves": {
+    "https://a.registry.test": "K1,K2",
+    "https://t.registry.test": "K1,K3,K2"
+   },
+   "mail_key": "K2",
+   "received_at": "2026-11-12T12:00:00Z",
+   "status": "verified",
+   "saved_after": {
+    "https://a.registry.test": "K1,K2"
+   },
+   "entry_after": null
+  },
+  {
+   "name": "another registry dates the change later",
+   "senders": [
+    "known address",
+    "new address",
+    "none"
+   ],
+   "saved": {
+    "https://a.registry.test": "K1,K2"
+   },
+   "entry": null,
+   "leads_to": "https://t.registry.test",
+   "serves": {
+    "https://a.registry.test": "K1,K2",
+    "https://t.registry.test": "K1,K2, told later"
+   },
+   "mail_key": "K1",
+   "received_at": "2026-11-12T12:00:00Z",
+   "status": "identity_mismatch",
+   "saved_after": {
+    "https://a.registry.test": "K1,K2"
+   },
+   "entry_after": null
+  },
+  {
+   "name": "a new key at another registry only",
+   "senders": [
+    "known address",
+    "new address",
+    "none"
+   ],
+   "saved": {
+    "https://a.registry.test": "K1"
+   },
+   "entry": null,
+   "leads_to": "https://b.registry.test",
+   "serves": {
+    "https://a.registry.test": "K1",
+    "https://b.registry.test": "K1,K2"
+   },
+   "mail_key": "K2",
+   "received_at": "2026-11-12T12:00:00Z",
+   "status": "identity_mismatch",
+   "saved_after": {
+    "https://a.registry.test": "K1"
+   },
+   "entry_after": null
+  },
+  {
+   "name": "the registry of the reader's own team is no exception",
+   "senders": [
+    "known address",
+    "new address",
+    "none"
+   ],
+   "saved": {
+    "https://a.registry.test": "K1,K2"
+   },
+   "entry": null,
+   "leads_to": "https://team.registry.test",
+   "serves": {
+    "https://a.registry.test": "K1,K2",
+    "https://team.registry.test": "K1,K3"
+   },
+   "mail_key": "K3",
+   "received_at": "2026-11-12T12:00:00Z",
+   "status": "identity_mismatch",
+   "saved_after": {
+    "https://a.registry.test": "K1,K2"
+   },
+   "entry_after": null
+  },
+  {
+   "name": "whoever was accepted first",
+   "senders": [
+    "known address",
+    "new address",
+    "none"
+   ],
+   "saved": {
+    "https://t.registry.test": "K1,K3"
+   },
+   "entry": null,
+   "leads_to": "https://a.registry.test",
+   "serves": {
+    "https://t.registry.test": "K1,K3",
+    "https://a.registry.test": "K1,K2"
+   },
+   "mail_key": "K2",
+   "received_at": "2026-11-12T12:00:00Z",
+   "status": "identity_mismatch",
+   "saved_after": {
+    "https://t.registry.test": "K1,K3"
+   },
+   "entry_after": null
+  },
+  {
+   "name": "the home cannot be read: the key accepted there",
+   "senders": [
+    "known address",
+    "none"
+   ],
+   "saved": {
+    "https://a.registry.test": "K1,K2"
+   },
+   "entry": null,
+   "leads_to": "https://b.registry.test",
+   "serves": {
+    "https://a.registry.test": null,
+    "https://b.registry.test": "K1"
+   },
+   "mail_key": "K2",
+   "received_at": "2026-11-12T12:00:00Z",
+   "status": "verified",
+   "saved_after": {
+    "https://a.registry.test": "K1,K2"
+   },
+   "entry_after": null
+  },
+  {
+   "name": "the home cannot be read: the key accepted there, from an address that the entry does not hold",
+   "senders": [
+    "new address"
+   ],
+   "saved": {
+    "https://a.registry.test": "K1,K2"
+   },
+   "entry": null,
+   "leads_to": "https://b.registry.test",
+   "serves": {
+    "https://a.registry.test": null,
+    "https://b.registry.test": "K1,K2"
+   },
+   "mail_key": "K2",
+   "received_at": "2026-11-12T12:00:00Z",
+   "status": "verification_stale",
+   "saved_after": {
+    "https://a.registry.test": "K1,K2"
+   },
+   "entry_after": null
+  },
+  {
+   "name": "the home cannot be read: the key of an entry that is older than the state",
+   "senders": [
+    "known address"
+   ],
+   "saved": {
+    "https://a.registry.test": "K1,K2"
+   },
+   "entry": {
+    "key": "K1",
+    "confirmed": true
+   },
+   "leads_to": "https://b.registry.test",
+   "serves": {
+    "https://a.registry.test": null,
+    "https://b.registry.test": "K1"
+   },
+   "mail_key": "K1",
+   "received_at": "2026-11-12T12:00:00Z",
+   "status": "verification_stale",
+   "saved_after": {
+    "https://a.registry.test": "K1,K2"
+   },
+   "entry_after": "K1"
+  },
+  {
+   "name": "the home cannot be read: the key of a state that is newer than the entry",
+   "senders": [
+    "known address"
+   ],
+   "saved": {
+    "https://a.registry.test": "K1,K2"
+   },
+   "entry": {
+    "key": "K1",
+    "confirmed": true
+   },
+   "leads_to": "https://b.registry.test",
+   "serves": {
+    "https://a.registry.test": null,
+    "https://b.registry.test": "K1"
+   },
+   "mail_key": "K2",
+   "received_at": "2026-11-12T12:00:00Z",
+   "status": "verified",
+   "saved_after": {
+    "https://a.registry.test": "K1,K2"
+   },
+   "entry_after": "K1"
+  },
+  {
+   "name": "the home cannot be read, and the member row names the key that signed",
+   "senders": [
+    "none"
+   ],
+   "saved": {
+    "https://a.registry.test": "K1,K2"
+   },
+   "entry": null,
+   "leads_to": "https://a.registry.test",
+   "serves": {
+    "https://a.registry.test": null
+   },
+   "mail_key": "K2",
+   "received_at": "2026-11-12T12:00:00Z",
+   "status": "verified",
+   "saved_after": {
+    "https://a.registry.test": "K1,K2"
+   },
+   "entry_after": null,
+   "row_key": "K2"
+  },
+  {
+   "name": "the home cannot be read, and the member row names another key",
+   "senders": [
+    "none"
+   ],
+   "saved": {
+    "https://a.registry.test": "K1,K2"
+   },
+   "entry": null,
+   "leads_to": "https://a.registry.test",
+   "serves": {
+    "https://a.registry.test": null
+   },
+   "mail_key": "K2",
+   "received_at": "2026-11-12T12:00:00Z",
+   "status": "verification_stale",
+   "saved_after": {
+    "https://a.registry.test": "K1,K2"
+   },
+   "entry_after": null,
+   "row_key": "K5"
+  },
+  {
+   "name": "the home answers, and the member row names another key",
+   "senders": [
+    "none"
+   ],
+   "saved": {
+    "https://a.registry.test": "K1,K2"
+   },
+   "entry": null,
+   "leads_to": "https://a.registry.test",
+   "serves": {
+    "https://a.registry.test": "K1,K2"
+   },
+   "mail_key": "K2",
+   "received_at": "2026-11-12T12:00:00Z",
+   "status": "verified",
+   "saved_after": {
+    "https://a.registry.test": "K1,K2"
+   },
+   "entry_after": null,
+   "row_key": "K5"
+  },
+  {
+   "name": "the home cannot be read: an earlier key",
+   "senders": [
+    "known address",
+    "new address",
+    "none"
+   ],
+   "saved": {
+    "https://a.registry.test": "K1,K2"
+   },
+   "entry": null,
+   "leads_to": "https://b.registry.test",
+   "serves": {
+    "https://a.registry.test": null,
+    "https://b.registry.test": "K1"
+   },
+   "mail_key": "K1",
+   "received_at": "2026-11-12T12:00:00Z",
+   "status": "verification_stale",
+   "saved_after": {
+    "https://a.registry.test": "K1,K2"
+   },
+   "entry_after": null
+  },
+  {
+   "name": "the home cannot be read: a key never seen",
+   "senders": [
+    "known address",
+    "new address",
+    "none"
+   ],
+   "saved": {
+    "https://a.registry.test": "K1,K2"
+   },
+   "entry": null,
+   "leads_to": "https://t.registry.test",
+   "serves": {
+    "https://a.registry.test": null,
+    "https://t.registry.test": "K1,K3"
+   },
+   "mail_key": "K3",
+   "received_at": "2026-11-12T12:00:00Z",
+   "status": "verification_stale",
+   "saved_after": {
+    "https://a.registry.test": "K1,K2"
+   },
+   "entry_after": null
+  },
+  {
+   "name": "the home cannot be read: the key accepted there counts, though it was replaced since",
+   "senders": [
+    "known address",
+    "none"
+   ],
+   "saved": {
+    "https://a.registry.test": "K1"
+   },
+   "entry": null,
+   "leads_to": "https://t.registry.test",
+   "serves": {
+    "https://a.registry.test": null,
+    "https://t.registry.test": "K1"
+   },
+   "mail_key": "K1",
+   "received_at": "2026-11-12T12:00:00Z",
+   "status": "verified",
+   "saved_after": {
+    "https://a.registry.test": "K1"
+   },
+   "entry_after": null
+  },
+  {
+   "name": "the home cannot be read, and is also the registry that is led to",
+   "senders": [
+    "known address",
+    "none"
+   ],
+   "saved": {
+    "https://a.registry.test": "K1,K2"
+   },
+   "entry": null,
+   "leads_to": "https://a.registry.test",
+   "serves": {
+    "https://a.registry.test": null
+   },
+   "mail_key": "K2",
+   "received_at": "2026-11-12T12:00:00Z",
+   "status": "verified",
+   "saved_after": {
+    "https://a.registry.test": "K1,K2"
+   },
+   "entry_after": null
+  },
+  {
+   "name": "the home cannot be read, nor whose the new address is",
+   "senders": [
+    "new address"
+   ],
+   "saved": {
+    "https://a.registry.test": "K1,K2"
+   },
+   "entry": null,
+   "leads_to": "https://a.registry.test",
+   "serves": {
+    "https://a.registry.test": null
+   },
+   "mail_key": "K2",
+   "received_at": "2026-11-12T12:00:00Z",
+   "status": "verification_stale",
+   "saved_after": {
+    "https://a.registry.test": "K1,K2"
+   },
+   "entry_after": null
+  },
+  {
+   "name": "the home cannot be read, and the message announces a new key",
+   "senders": [
+    "known address",
+    "new address",
+    "none"
+   ],
+   "saved": {
+    "https://a.registry.test": "K1"
+   },
+   "entry": null,
+   "leads_to": "https://b.registry.test",
+   "serves": {
+    "https://a.registry.test": null,
+    "https://b.registry.test": "K1"
+   },
+   "mail_key": "K3",
+   "received_at": "2026-11-12T12:00:00Z",
+   "status": "verification_stale",
+   "saved_after": {
+    "https://a.registry.test": "K1"
+   },
+   "entry_after": null,
+   "announced_by": "K1"
+  },
+  {
+   "name": "the home answers, and the message announces another key",
+   "senders": [
+    "known address",
+    "new address",
+    "none"
+   ],
+   "saved": {
+    "https://a.registry.test": "K1"
+   },
+   "entry": null,
+   "leads_to": "https://a.registry.test",
+   "serves": {
+    "https://a.registry.test": "K1"
+   },
+   "mail_key": "K3",
+   "received_at": "2026-11-12T12:00:00Z",
+   "status": "identity_mismatch",
+   "saved_after": {
+    "https://a.registry.test": "K1"
+   },
+   "entry_after": null,
+   "announced_by": "K1"
+  },
+  {
+   "name": "the home answers that it has no such ID",
+   "senders": [
+    "known address",
+    "new address",
+    "none"
+   ],
+   "saved": {
+    "https://a.registry.test": "K1,K2"
+   },
+   "entry": null,
+   "leads_to": "https://b.registry.test",
+   "serves": {
+    "https://a.registry.test": "no such ID",
+    "https://b.registry.test": "K1,K2"
+   },
+   "mail_key": "K2",
+   "received_at": "2026-11-12T12:00:00Z",
+   "status": "verification_stale",
+   "saved_after": {
+    "https://a.registry.test": "K1,K2"
+   },
+   "entry_after": null
+  },
+  {
+   "name": "states at two registries: an earlier key",
+   "senders": [
+    "known address",
+    "new address",
+    "none"
+   ],
+   "saved": {
+    "https://a.registry.test": "K1",
+    "https://b.registry.test": "K1,K2"
+   },
+   "entry": null,
+   "leads_to": "https://a.registry.test",
+   "serves": {
+    "https://a.registry.test": "K1",
+    "https://b.registry.test": "K1,K2"
+   },
+   "mail_key": "K1",
+   "received_at": "2026-11-12T12:00:00Z",
+   "status": "verification_stale",
+   "saved_after": {
+    "https://a.registry.test": "K1",
+    "https://b.registry.test": "K1,K2"
+   },
+   "entry_after": null
+  },
+  {
+   "name": "states at two registries: the present key",
+   "senders": [
+    "known address",
+    "new address",
+    "none"
+   ],
+   "saved": {
+    "https://a.registry.test": "K1",
+    "https://b.registry.test": "K1,K2"
+   },
+   "entry": null,
+   "leads_to": "https://b.registry.test",
+   "serves": {
+    "https://a.registry.test": "K1",
+    "https://b.registry.test": "K1,K2"
+   },
+   "mail_key": "K2",
+   "received_at": "2026-11-12T12:00:00Z",
+   "status": "verification_stale",
+   "saved_after": {
+    "https://a.registry.test": "K1",
+    "https://b.registry.test": "K1,K2"
+   },
+   "entry_after": null
+  },
+  {
+   "name": "the home answers, and nobody says whose the claimed address is",
+   "senders": [
+    "new address"
+   ],
+   "saved": {
+    "https://a.registry.test": "K1,K2"
+   },
+   "entry": {
+    "key": "K2",
+    "confirmed": true
+   },
+   "leads_to": "https://b.registry.test",
+   "serves": {
+    "https://a.registry.test": "K1,K2",
+    "https://b.registry.test": null
+   },
+   "mail_key": "K2",
+   "received_at": "2026-11-12T12:00:00Z",
+   "status": "verification_stale",
+   "saved_after": {
+    "https://a.registry.test": "K1,K2"
+   },
+   "entry_after": "K2"
+  },
+  {
+   "name": "a fork's mark at the home",
+   "senders": [
+    "known address",
+    "new address",
+    "none"
+   ],
+   "saved": {
+    "https://a.registry.test": "K1,K2"
+   },
+   "entry": null,
+   "leads_to": "https://a.registry.test",
+   "serves": {
+    "https://a.registry.test": "K1,K2"
+   },
+   "mail_key": "K2",
+   "received_at": "2026-11-12T12:00:00Z",
+   "status": "identity_mismatch",
+   "saved_after": {
+    "https://a.registry.test": "K1,K2"
+   },
+   "entry_after": null,
+   "forked_at": [
+    "https://a.registry.test"
+   ]
+  },
+  {
+   "name": "a fork's mark at another registry",
+   "senders": [
+    "known address",
+    "new address",
+    "none"
+   ],
+   "saved": {
+    "https://a.registry.test": "K1,K2"
+   },
+   "entry": null,
+   "leads_to": "https://b.registry.test",
+   "serves": {
+    "https://a.registry.test": "K1,K2",
+    "https://b.registry.test": "K1"
+   },
+   "mail_key": "K2",
+   "received_at": "2026-11-12T12:00:00Z",
+   "status": "verified",
+   "saved_after": {
+    "https://a.registry.test": "K1,K2"
+   },
+   "entry_after": null,
+   "forked_at": [
+    "https://b.registry.test"
+   ]
+  },
+  {
+   "name": "nothing known, and a registry gives a key without its log",
+   "senders": [
+    "new address",
+    "none"
+   ],
+   "saved": {},
+   "entry": null,
+   "leads_to": "https://t.registry.test",
+   "serves": {
+    "https://t.registry.test": "K1,K2"
+   },
+   "mail_key": "K9",
+   "received_at": "2026-11-12T12:00:00Z",
+   "status": "verification_stale",
+   "saved_after": {},
+   "entry_after": null,
+   "key_without_log": {
+    "https://t.registry.test": "K9"
+   }
+  },
+  {
+   "name": "another registry gives a key without its log",
+   "senders": [
+    "known address",
+    "new address",
+    "none"
+   ],
+   "saved": {
+    "https://a.registry.test": "K1,K2"
+   },
+   "entry": null,
+   "leads_to": "https://t.registry.test",
+   "serves": {
+    "https://a.registry.test": "K1,K2",
+    "https://t.registry.test": "K1,K2"
+   },
+   "mail_key": "K9",
+   "received_at": "2026-11-12T12:00:00Z",
+   "status": "identity_mismatch",
+   "saved_after": {
+    "https://a.registry.test": "K1,K2"
+   },
+   "entry_after": null,
+   "key_without_log": {
+    "https://t.registry.test": "K9"
+   }
+  },
+  {
+   "name": "the home gives a key without its log: the key accepted there",
+   "senders": [
+    "known address",
+    "none"
+   ],
+   "saved": {
+    "https://a.registry.test": "K1,K2"
+   },
+   "entry": null,
+   "leads_to": "https://a.registry.test",
+   "serves": {
+    "https://a.registry.test": "K1,K2"
+   },
+   "mail_key": "K2",
+   "received_at": "2026-11-12T12:00:00Z",
+   "status": "verified",
+   "saved_after": {
+    "https://a.registry.test": "K1,K2"
+   },
+   "entry_after": null,
+   "key_without_log": {
+    "https://a.registry.test": "K9"
+   }
+  },
+  {
+   "name": "the home gives a key without its log: that key",
+   "senders": [
+    "known address",
+    "new address",
+    "none"
+   ],
+   "saved": {
+    "https://a.registry.test": "K1,K2"
+   },
+   "entry": null,
+   "leads_to": "https://a.registry.test",
+   "serves": {
+    "https://a.registry.test": "K1,K2"
+   },
+   "mail_key": "K9",
+   "received_at": "2026-11-12T12:00:00Z",
+   "status": "verification_stale",
+   "saved_after": {
+    "https://a.registry.test": "K1,K2"
+   },
+   "entry_after": null,
+   "key_without_log": {
+    "https://a.registry.test": "K9"
+   }
+  },
+  {
+   "name": "nothing known, and the history has an entry dated ahead",
+   "senders": [
+    "new address",
+    "none"
+   ],
+   "saved": {},
+   "entry": null,
+   "leads_to": "https://a.registry.test",
+   "serves": {
+    "https://a.registry.test": "K1,K2, dated ahead"
+   },
+   "mail_key": "K2",
+   "received_at": "2026-11-12T12:00:00Z",
+   "status": "verification_stale",
+   "saved_after": {},
+   "entry_after": null
+  },
+  {
+   "name": "the home's history has an entry dated ahead: the key that it names",
+   "senders": [
+    "known address",
+    "new address",
+    "none"
+   ],
+   "saved": {
+    "https://a.registry.test": "K1"
+   },
+   "entry": null,
+   "leads_to": "https://a.registry.test",
+   "serves": {
+    "https://a.registry.test": "K1,K2, dated ahead"
+   },
+   "mail_key": "K2",
+   "received_at": "2026-11-12T12:00:00Z",
+   "status": "verification_stale",
+   "saved_after": {
+    "https://a.registry.test": "K1"
+   },
+   "entry_after": null
+  },
+  {
+   "name": "the home's history has an entry dated ahead: the key accepted before",
+   "senders": [
+    "known address",
+    "new address",
+    "none"
+   ],
+   "saved": {
+    "https://a.registry.test": "K1"
+   },
+   "entry": null,
+   "leads_to": "https://a.registry.test",
+   "serves": {
+    "https://a.registry.test": "K1,K2, dated ahead"
+   },
+   "mail_key": "K1",
+   "received_at": "2026-11-12T12:00:00Z",
+   "status": "verification_stale",
+   "saved_after": {
+    "https://a.registry.test": "K1"
+   },
+   "entry_after": null
+  },
+  {
+   "name": "the state itself ends in an entry dated ahead: the key that it names",
+   "senders": [
+    "known address",
+    "new address",
+    "none"
+   ],
+   "saved": {
+    "https://t.registry.test": "K1,K3,K2, dated ahead"
+   },
+   "entry": null,
+   "leads_to": "https://t.registry.test",
+   "serves": {
+    "https://t.registry.test": "K1,K3,K2, dated ahead"
+   },
+   "mail_key": "K2",
+   "received_at": "2026-11-12T12:00:00Z",
+   "status": "verification_stale",
+   "saved_after": {
+    "https://t.registry.test": "K1,K3,K2, dated ahead"
+   },
+   "entry_after": null
+  },
+  {
+   "name": "the state itself ends in an entry dated ahead: an earlier key",
+   "senders": [
+    "known address",
+    "new address",
+    "none"
+   ],
+   "saved": {
+    "https://t.registry.test": "K1,K3,K2, dated ahead"
+   },
+   "entry": null,
+   "leads_to": "https://t.registry.test",
+   "serves": {
+    "https://t.registry.test": "K1,K3,K2, dated ahead"
+   },
+   "mail_key": "K3",
+   "received_at": "2026-11-12T12:00:00Z",
+   "status": "verification_stale",
+   "saved_after": {
+    "https://t.registry.test": "K1,K3,K2, dated ahead"
+   },
+   "entry_after": null
+  },
+  {
+   "name": "an earlier key of a home that dates the next one ahead",
+   "senders": [
+    "known address",
+    "new address",
+    "none"
+   ],
+   "saved": {
+    "https://t.registry.test": "K1,K3"
+   },
+   "entry": null,
+   "leads_to": "https://t.registry.test",
+   "serves": {
+    "https://t.registry.test": "K1,K3,K2, dated ahead"
+   },
+   "mail_key": "K3",
+   "received_at": "2026-11-12T12:00:00Z",
+   "status": "verification_stale",
+   "saved_after": {
+    "https://t.registry.test": "K1,K3"
+   },
+   "entry_after": null
+  },
+  {
+   "name": "a confirmed entry without a state, and a history that lacks its key",
+   "senders": [
+    "known address",
+    "new address",
+    "none"
+   ],
+   "saved": {},
+   "entry": {
+    "key": "K2",
+    "confirmed": true
+   },
+   "leads_to": "https://b.registry.test",
+   "serves": {
+    "https://b.registry.test": "K1"
+   },
+   "mail_key": "K1",
+   "received_at": "2026-11-12T12:00:00Z",
+   "status": "verification_stale",
+   "saved_after": {},
+   "entry_after": "K2"
+  },
+  {
+   "name": "a confirmed entry without a state, and an earlier key of a history that contains its key",
+   "senders": [
+    "known address",
+    "new address",
+    "none"
+   ],
+   "saved": {},
+   "entry": {
+    "key": "K2",
+    "confirmed": true
+   },
+   "leads_to": "https://t.registry.test",
+   "serves": {
+    "https://t.registry.test": "K1,K3,K2"
+   },
+   "mail_key": "K3",
+   "received_at": "2026-11-12T12:00:00Z",
+   "status": "verification_stale",
+   "saved_after": {},
+   "entry_after": "K2"
+  },
+  {
+   "name": "a confirmed entry without a state, and the present key of a history that contains its key",
+   "senders": [
+    "known address"
+   ],
+   "saved": {},
+   "entry": {
+    "key": "K2",
+    "confirmed": true
+   },
+   "leads_to": "https://a.registry.test",
+   "serves": {
+    "https://a.registry.test": "K1,K2,K5"
+   },
+   "mail_key": "K5",
+   "received_at": "2026-11-12T12:00:00Z",
+   "status": "verified",
+   "saved_after": {
+    "https://a.registry.test": "K1,K2,K5"
+   },
+   "entry_after": "K5"
+  },
+  {
+   "name": "a confirmed entry without a state, and a key that the history does not have",
+   "senders": [
+    "known address"
+   ],
+   "saved": {},
+   "entry": {
+    "key": "K2",
+    "confirmed": true
+   },
+   "leads_to": "https://a.registry.test",
+   "serves": {
+    "https://a.registry.test": "K1,K2,K5"
+   },
+   "mail_key": "K9",
+   "received_at": "2026-11-12T12:00:00Z",
+   "status": "identity_mismatch",
+   "saved_after": {},
+   "entry_after": "K2"
+  },
+  {
+   "name": "a confirmed entry without a state, and a key that the history does not have, for a sender that does not come by its address",
+   "senders": [
+    "new address",
+    "none"
+   ],
+   "saved": {},
+   "entry": {
+    "key": "K2",
+    "confirmed": true
+   },
+   "leads_to": "https://a.registry.test",
+   "serves": {
+    "https://a.registry.test": "K1,K2,K5"
+   },
+   "mail_key": "K9",
+   "received_at": "2026-11-12T12:00:00Z",
+   "status": "verification_stale",
+   "saved_after": {},
+   "entry_after": "K2"
+  },
+  {
+   "name": "a confirmed entry without a state, and its own key",
+   "senders": [
+    "known address"
+   ],
+   "saved": {},
+   "entry": {
+    "key": "K2",
+    "confirmed": true
+   },
+   "leads_to": "https://a.registry.test",
+   "serves": {
+    "https://a.registry.test": "K1,K2"
+   },
+   "mail_key": "K2",
+   "received_at": "2026-11-12T12:00:00Z",
+   "status": "verified",
+   "saved_after": {
+    "https://a.registry.test": "K1,K2"
+   },
+   "entry_after": "K2"
+  },
+  {
+   "name": "a confirmed entry without a state, for a sender that does not come by its address",
+   "senders": [
+    "new address",
+    "none"
+   ],
+   "saved": {},
+   "entry": {
+    "key": "K2",
+    "confirmed": true
+   },
+   "leads_to": "https://a.registry.test",
+   "serves": {
+    "https://a.registry.test": "K1,K2,K5"
+   },
+   "mail_key": "K5",
+   "received_at": "2026-11-12T12:00:00Z",
+   "status": "verification_stale",
+   "saved_after": {},
+   "entry_after": "K2"
+  },
+  {
+   "name": "a confirmed entry without a state, and its own key, for a sender that does not come by its address",
+   "senders": [
+    "new address",
+    "none"
+   ],
+   "saved": {},
+   "entry": {
+    "key": "K2",
+    "confirmed": true
+   },
+   "leads_to": "https://a.registry.test",
+   "serves": {
+    "https://a.registry.test": "K1,K2"
+   },
+   "mail_key": "K2",
+   "received_at": "2026-11-12T12:00:00Z",
+   "status": "verification_stale",
+   "saved_after": {},
+   "entry_after": "K2"
+  },
+  {
+   "name": "a confirmed entry without a state, and a registry that cannot be read",
+   "senders": [
+    "known address",
+    "new address",
+    "none"
+   ],
+   "saved": {},
+   "entry": {
+    "key": "K2",
+    "confirmed": true
+   },
+   "leads_to": "https://a.registry.test",
+   "serves": {
+    "https://a.registry.test": null
+   },
+   "mail_key": "K2",
+   "received_at": "2026-11-12T12:00:00Z",
+   "status": "verification_stale",
+   "saved_after": {},
+   "entry_after": "K2"
+  },
+  {
+   "name": "an entry that no registry confirmed is not compared",
+   "senders": [
+    "known address"
+   ],
+   "saved": {},
+   "entry": {
+    "key": "K9",
+    "confirmed": false
+   },
+   "leads_to": "https://a.registry.test",
+   "serves": {
+    "https://a.registry.test": "K1,K2"
+   },
+   "mail_key": "K2",
+   "received_at": "2026-11-12T12:00:00Z",
+   "status": "verified",
+   "saved_after": {
+    "https://a.registry.test": "K1,K2"
+   },
+   "entry_after": "K2"
+  }
+ ],
+ "old_mail": [
+  {
+   "name": "by the home's times, before the change",
+   "saved": {
+    "https://a.registry.test": "K1,K2"
+   },
+   "leads_to": "https://a.registry.test",
+   "serves": {
+    "https://a.registry.test": "K1,K2"
+   },
+   "mail_key": "K1",
+   "received_at": "2026-11-08T12:00:00Z",
+   "status": "verified",
+   "saved_after": {
+    "https://a.registry.test": "K1,K2"
+   }
+  },
+  {
+   "name": "by the home's times, whatever registry is led to",
+   "saved": {
+    "https://a.registry.test": "K1,K2"
+   },
+   "leads_to": "https://b.registry.test",
+   "serves": {
+    "https://a.registry.test": "K1,K2",
+    "https://b.registry.test": "K1"
+   },
+   "mail_key": "K1",
+   "received_at": "2026-11-08T12:00:00Z",
+   "status": "verified",
+   "saved_after": {
+    "https://a.registry.test": "K1,K2"
+   }
+  },
+  {
+   "name": "by the home's times, after the change, though another registry dates it later",
+   "saved": {
+    "https://a.registry.test": "K1,K2"
+   },
+   "leads_to": "https://t.registry.test",
+   "serves": {
+    "https://a.registry.test": "K1,K2",
+    "https://t.registry.test": "K1,K2, told later"
+   },
+   "mail_key": "K1",
+   "received_at": "2026-11-12T12:00:00Z",
+   "status": "identity_mismatch",
+   "saved_after": {
+    "https://a.registry.test": "K1,K2"
+   }
+  },
+  {
+   "name": "the home cannot be read",
+   "saved": {
+    "https://a.registry.test": "K1,K2"
+   },
+   "leads_to": "https://b.registry.test",
+   "serves": {
+    "https://a.registry.test": null,
+    "https://b.registry.test": "K1"
+   },
+   "mail_key": "K1",
+   "received_at": "2026-11-08T12:00:00Z",
+   "status": "verification_stale",
+   "saved_after": {
+    "https://a.registry.test": "K1,K2"
+   }
+  },
+  {
+   "name": "no home yet: by the times of the registry that is asked, and nothing is written",
+   "saved": {},
+   "leads_to": "https://a.registry.test",
+   "serves": {
+    "https://a.registry.test": "K1,K2"
+   },
+   "mail_key": "K1",
+   "received_at": "2026-11-08T12:00:00Z",
+   "status": "verified",
+   "saved_after": {}
+  }
+ ],
+ "sends": [
+  {
+   "name": "no home: the key of the address's registry, with its log",
+   "saved": {},
+   "entry": null,
+   "leads_to": "https://a.registry.test",
+   "serves": {
+    "https://a.registry.test": "K1"
+   },
+   "sent_to": "K1",
+   "code": null
+  },
+  {
+   "name": "no home, and the address's registry gives a key without its log: nothing is sent",
+   "saved": {},
+   "entry": null,
+   "leads_to": "https://t.registry.test",
+   "serves": {
+    "https://t.registry.test": "K1,K2"
+   },
+   "sent_to": null,
+   "code": null,
+   "key_without_log": {
+    "https://t.registry.test": "K9"
+   }
+  },
+  {
+   "name": "the home is the address's registry",
+   "saved": {
+    "https://a.registry.test": "K1,K2"
+   },
+   "entry": null,
+   "leads_to": "https://a.registry.test",
+   "serves": {
+    "https://a.registry.test": "K1,K2"
+   },
+   "sent_to": "K2",
+   "code": null
+  },
+  {
+   "name": "the home is the address's registry, and shows the key that follows",
+   "saved": {
+    "https://a.registry.test": "K1"
+   },
+   "entry": null,
+   "leads_to": "https://a.registry.test",
+   "serves": {
+    "https://a.registry.test": "K1,K2"
+   },
+   "sent_to": "K2",
+   "code": null
+  },
+  {
+   "name": "the home and the address's registry agree",
+   "saved": {
+    "https://a.registry.test": "K1"
+   },
+   "entry": null,
+   "leads_to": "https://b.registry.test",
+   "serves": {
+    "https://a.registry.test": "K1,K2",
+    "https://b.registry.test": "K1,K2"
+   },
+   "sent_to": "K2",
+   "code": null
+  },
+  {
+   "name": "the address's registry shows an earlier key than the home: nothing is sent",
+   "saved": {
+    "https://a.registry.test": "K1,K2"
+   },
+   "entry": null,
+   "leads_to": "https://b.registry.test",
+   "serves": {
+    "https://a.registry.test": "K1,K2",
+    "https://b.registry.test": "K1"
+   },
+   "sent_to": null,
+   "code": "recipient_identity_mismatch"
+  },
+  {
+   "name": "the address's registry shows another key than the home: nothing is sent",
+   "saved": {
+    "https://t.registry.test": "K1,K3"
+   },
+   "entry": null,
+   "leads_to": "https://a.registry.test",
+   "serves": {
+    "https://t.registry.test": "K1,K3",
+    "https://a.registry.test": "K1,K2"
+   },
+   "sent_to": null,
+   "code": "recipient_identity_mismatch"
+  },
+  {
+   "name": "the home cannot be read: nothing is sent",
+   "saved": {
+    "https://a.registry.test": "K1,K2"
+   },
+   "entry": null,
+   "leads_to": "https://b.registry.test",
+   "serves": {
+    "https://a.registry.test": null,
+    "https://b.registry.test": "K1,K2"
+   },
+   "sent_to": null,
+   "code": null
+  },
+  {
+   "name": "states at two registries: nothing is sent",
+   "saved": {
+    "https://a.registry.test": "K1",
+    "https://b.registry.test": "K1,K2"
+   },
+   "entry": null,
+   "leads_to": "https://b.registry.test",
+   "serves": {
+    "https://a.registry.test": "K1",
+    "https://b.registry.test": "K1,K2"
+   },
+   "sent_to": null,
+   "code": null
+  },
+  {
+   "name": "a plain reply in a thread with a sender without an address, which needs no key, while the home cannot be read: sent as it is",
+   "saved": {
+    "https://a.registry.test": "K1"
+   },
+   "entry": null,
+   "leads_to": "https://a.registry.test",
+   "serves": {
+    "https://a.registry.test": null
+   },
+   "sent_to": null,
+   "code": null,
+   "no_address": true,
+   "plain_reply": true,
+   "sent": true
+  },
+  {
+   "name": "a confirmed entry without a state, and a history that lacks its key: nothing is sent",
+   "saved": {},
+   "entry": {
+    "key": "K2",
+    "confirmed": true
+   },
+   "leads_to": "https://b.registry.test",
+   "serves": {
+    "https://b.registry.test": "K1"
+   },
+   "sent_to": null,
+   "code": null
+  },
+  {
+   "name": "a confirmed entry without a state, and a history that contains its key",
+   "saved": {},
+   "entry": {
+    "key": "K2",
+    "confirmed": true
+   },
+   "leads_to": "https://a.registry.test",
+   "serves": {
+    "https://a.registry.test": "K1,K2,K5"
+   },
+   "sent_to": "K5",
+   "code": null
+  }
+ ],
+ "replaces": [
+  {
+   "file": "registry-v1.json",
+   "name": "registry-verified-empty-current-key-keeps-verified",
+   "status": "verification_stale",
+   "why": "The answer names no key. An ID with no home is not accepted without a key and its verified log."
+  },
+  {
+   "file": "registry-v1.json",
+   "name": "registry-ok-degraded-passes-through",
+   "status": "verification_stale",
+   "why": "The registry could not be read. An ID with no home is not accepted without a key and its verified log."
+  },
+  {
+   "file": "tofu-v2.json",
+   "name": "stable-id-pin-valid-rotation-updates-did-key",
+   "status": "verification_stale",
+   "why": "An announcement in a message changes no entry of a permanent ID. Only its home's log does."
+  }
+ ]
+}

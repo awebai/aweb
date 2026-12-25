@@ -20,6 +20,8 @@ const REGISTRY_KEY_TTL_MS = 15 * 60 * 1000;
 /** One read per sender per interval that a disagreeing cached answer may
  * force (docs/trust-model.md, bounded refetch). */
 const FAILED_DOMAINS_MAX = 256;
+const DATED_AHEAD_MAX_MS = 5 * 60_000;
+const DATED_AHEAD = "the sender's key history has an entry dated ahead of this clock";
 const REGISTRY_FORCED_READ_INTERVAL_MS = 30 * 1000;
 /** How long before its use a key read that began at a mail's event may have
  * begun. An older one is dropped, and the mail's own read runs. */
@@ -104,11 +106,24 @@ export interface StableIdentityVerification {
   /**
    * The log head this verification established, carried out so the caller can
    * persist it as an anti-rollback checkpoint alongside the pin
-   * (default-aajc.8). Set only when outcome is OK_VERIFIED.
+   * (default-aajc.8). Set when outcome is OK_VERIFIED, and when it is a
+   * HARD_ERROR only because the verified current key is not the expected one.
    */
   verifiedHead?: VerifiedLogHead;
-  /** The registry that answered; a checkpoint belongs to it. */
+  /** The registry that was asked for the key; a checkpoint belongs to it. */
   registryURL?: string;
+  /**
+   * That registry answered, and its answer counts for no key: it has no such ID,
+   * refused the question, or dates an entry ahead of the reader's clock. Without
+   * it, an outcome that is not verified means that it could not be read.
+   */
+  countsForNone?: boolean;
+}
+
+/** The one registry that a reader takes an ID's key from, and the state it accepted there (docs/trust-model.md). */
+export interface IdentityHome {
+  registryURL: string;
+  head: VerifiedLogHead;
 }
 
 /** The caller's persisted checkpoint for an identity at one registry. */
@@ -250,6 +265,7 @@ export class RegistryResolver {
     address: string,
     stableID: string,
     expectedCurrentDidKey: string = "",
+    home?: IdentityHome,
     checkpointFor?: CheckpointLookup,
   ): Promise<StableIdentityVerification> {
     const split = splitRegistryAddress(address);
@@ -284,12 +300,13 @@ export class RegistryResolver {
       }
     }
 
-    // The caller's persisted checkpoint for the answering registry seeds the
-    // anchor (seeding only advances).
-    const checkpoint = checkpointFor?.(resolvedAddress.registryURL);
-    if (checkpoint) this.seedVerifiedHead(resolvedAddress.registryURL, stableID, checkpoint);
-    const result = await this.verifyStableIdentityAtRegistry(resolvedAddress.registryURL, stableID, expectedCurrentDidKey);
-    return { ...result, registryURL: resolvedAddress.registryURL };
+    // The address's registry has said whose the address is. Which key that ID
+    // has, its home says; without one, this registry. The state accepted there
+    // seeds the anchor (seeding only advances).
+    const registryURL = home?.registryURL ?? resolvedAddress.registryURL;
+    const checkpoint = home?.head ?? checkpointFor?.(registryURL);
+    if (checkpoint) this.seedVerifiedHead(registryURL, stableID, checkpoint);
+    return { ...await this.verifyStableIdentityAtRegistry(registryURL, stableID, expectedCurrentDidKey), registryURL };
   }
 
   /**
@@ -318,38 +335,36 @@ export class RegistryResolver {
    * this exact sender and key, otherwise at the selected delivery team's
    * (docs/identity-messaging-contract.md, "Received global senders without an
    * address"; aweb-adyx.43.2). Each registry has independent key/log caches;
-   * no address is manufactured. An ID the team's registry already verified
-   * (checkpointRegistries) is not moved to another registry by a chain. */
+   * no address is manufactured. An ID that has a home is read there, whatever a
+   * chain names. */
   async verifyReceivedIdentity(
-    teamID: string, stableID: string, did: string, checkpointFor?: (registryURL: string) => VerifiedLogHead | undefined,
-    idChain?: unknown, checkpointRegistries: string[] = [],
-    early?: EarlyReceivedKeyRead,
-  ): Promise<{ registryURL: string; result: StableIdentityVerification }> {
+    teamID: string, stableID: string, did: string, home?: IdentityHome, idChain?: unknown, early?: EarlyReceivedKeyRead,
+  ): Promise<StableIdentityVerification> {
     try {
-      const teamRegistryURL = await this.teamRegistry(teamID);
-      const heldByTeam = checkpointRegistries.includes(teamRegistryURL);
-      const registryURL = await this.senderChainRegistry(teamRegistryURL, idChain, stableID, did, checkpointRegistries.length > 0 && !heldByTeam);
-      if (registryURL === null) throw new Error("no registry is named for the sender's ID, or the one its chain names does not verify it");
-      if (registryURL !== teamRegistryURL && heldByTeam) {
-        throw new Error("the team's registry already verified this ID; its chain does not move it");
-      }
+      // With a home, the team's registry matters only for a read that began there.
+      const teamRegistryURL = home && !early ? "" : await this.teamRegistry(teamID).catch((error) => {
+        if (home) return "";
+        throw error;
+      });
+      const registryURL = home?.registryURL ?? await this.senderChainRegistry(teamRegistryURL, idChain, stableID, did);
+      if (registryURL === null) throw new Error("the registry the sender's ID chain selects does not verify it");
       let scoped = this.receivedRegistries.get(registryURL);
       if (!scoped) {
         scoped = new RegistryResolver(this.fetchImpl, this.resolveTxtImpl, this.now, { defaultRegistryURL: this.defaultRegistryURL });
         this.receivedRegistries.set(registryURL, scoped);
       }
-      const checkpoint = checkpointFor?.(registryURL);
-      if (checkpoint) scoped.seedVerifiedHead(registryURL, stableID, checkpoint);
+      if (home) scoped.seedVerifiedHead(registryURL, stableID, home.head);
       // A read that began at this mail's event is this check's own fresh read.
       // One for another sender or team, or one that began too long ago, is not.
       // It was read at the team's registry, so only a check that reads there
-      // takes it: a registry the sender's ID chain selects is read anew, and
-      // the team's read, also one that failed, decides nothing there.
+      // takes it: another registry, a home or one that the sender's ID chain
+      // selects, is read anew, and the team's read, also one that failed,
+      // decides nothing there.
       const taken = early?.take(teamID, stableID, this.now());
       const answer = registryURL === teamRegistryURL ? taken : undefined;
-      return { registryURL, result: await scoped.verifyStableIdentityAtRegistry(registryURL, stableID, did, true, answer) };
+      return { ...await scoped.verifyStableIdentityAtRegistry(registryURL, stableID, did, true, answer), registryURL };
     } catch (error) {
-      return { registryURL: "", result: { outcome: "OK_DEGRADED", error: String(error) } };
+      return { outcome: "OK_DEGRADED", error: String(error) };
     }
   }
 
@@ -387,30 +402,25 @@ export class RegistryResolver {
    * independently of the team's pin, names the registry, and a registry other
    * than the team's is used only when its status evidence verifies the chain
    * for this sender and key, as the server's selected_id_registry requires.
-   * The team's registry is never asked in place of a selection that fails. For
-   * an ID that this reader has verified at other registries only
-   * (verifiedElsewhere), it is asked only when the record names it. */
-  private async senderChainRegistry(
-    teamRegistryURL: string, idChain: unknown, stableID: string, did: string, verifiedElsewhere: boolean,
-  ): Promise<string | null> {
-    const unnamed = verifiedElsewhere ? null : teamRegistryURL;
-    if (idChain === undefined || idChain === null) return unnamed;
+   * The team's registry is never asked in place of a selection that fails. */
+  private async senderChainRegistry(teamRegistryURL: string, idChain: unknown, stableID: string, did: string): Promise<string | null> {
+    if (idChain === undefined || idChain === null) return teamRegistryURL;
     let chain: IdChain;
     try {
       const decoded = decodeIdChain(new TextEncoder().encode(canonicalJSONValue(idChain, "invalid chain")));
-      if (!decoded.ok) return unnamed;
+      if (!decoded.ok) return teamRegistryURL;
       chain = decoded.value;
-    } catch { return unnamed; }
+    } catch { return teamRegistryURL; }
     const subject: IdSubject = { id: stableID, did_key: did, team_member_did_aw: null, team_member_did_key: null };
     const plan = idStatusRequest(chain, subject);
-    if (plan.lookup !== "status") return unnamed;
+    if (plan.lookup !== "status") return teamRegistryURL;
     const domain = plan.request.domain;
     let authority: DomainAuthority;
     try {
       authority = await discoverAuthoritativeRegistry(domain, this.resolveTxtImpl, null);
-    } catch { return unnamed; }
+    } catch { return teamRegistryURL; }
     // No record, or one that names no registry: the chain selects nothing.
-    if (!authority.registryURL) return unnamed;
+    if (!authority.registryURL) return teamRegistryURL;
     if (isFrozenRegistry(authority.registryURL)) return null;
     let selected: string;
     try { selected = canonicalServerOrigin(authority.registryURL); } catch { return null; }
@@ -459,7 +469,7 @@ export class RegistryResolver {
     try {
       resolution = await this.resolveDidKey(registryURL, stableID, fresh, early);
     } catch (error) {
-      return { outcome: "OK_DEGRADED", error: String(error) };
+      return { outcome: "OK_DEGRADED", error: String(error), countsForNone: answered(error) };
     }
     const expectedKey = expectedCurrentDidKey.trim();
     if (expectedKey && resolution.current_did_key !== expectedKey && !fresh) {
@@ -479,20 +489,25 @@ export class RegistryResolver {
           this.recordForcedRead(readKey, false);
         } catch (error) {
           this.recordForcedRead(readKey, true);
-          return { outcome: "STALE_CACHE", currentDidKey: staleKey, error: String(error) };
+          return { outcome: "STALE_CACHE", currentDidKey: staleKey, error: String(error), countsForNone: answered(error) };
         }
       }
-    }
-    if (expectedKey && resolution.current_did_key !== expectedKey) {
-      return {
-        outcome: "HARD_ERROR",
-        currentDidKey: resolution.current_did_key,
-        error: "registry key does not match the signed current key",
-      };
     }
     if (resolution.did_aw !== stableID) {
       return { outcome: "HARD_ERROR", error: "registry key did:aw mismatch" };
     }
+    if (resolution.log_head && datedAhead(resolution.log_head, this.now())) {
+      return { outcome: "OK_DEGRADED", error: DATED_AHEAD, countsForNone: true };
+    }
+    const verified = await this.verifyCurrentKey(registryURL, stableID, resolution);
+    // A key counts only with a log that verifies, also against the message.
+    return verified.outcome === "OK_VERIFIED" && expectedKey && resolution.current_did_key !== expectedKey
+      ? { ...verified, outcome: "HARD_ERROR", error: "registry key does not match the signed current key" }
+      : verified;
+  }
+
+  /** The key that a registry gives for stableID, by the head it gives with it or by the whole log. */
+  private async verifyCurrentKey(registryURL: string, stableID: string, resolution: DidKeyResolution): Promise<StableIdentityVerification> {
 
     const cached = this.headCache.get(registryKey(registryURL, stableID));
     const verification = verifyDidKeyResolution(resolution, cached, this.now());
@@ -548,6 +563,9 @@ export class RegistryResolver {
     if (error) {
       return { outcome: "HARD_ERROR", currentDidKey, error };
     }
+    if (entries.some((entry) => datedAhead(entry, this.now()))) {
+      return { outcome: "OK_DEGRADED", error: DATED_AHEAD, countsForNone: true };
+    }
     if (!head) {
       return { outcome: "OK_DEGRADED", currentDidKey, error: "missing verified audit log head" };
     }
@@ -578,10 +596,10 @@ export class RegistryResolver {
 
   /**
    * Every key that stableID has had by registryURL's own log, which must end in
-   * current and hold the head that was verified. "invalid" is a log that does
-   * not verify; undefined one that could not be read, or that moved on meanwhile.
+   * current and hold the head that was verified. Undefined for one that
+   * could not be read, does not verify, or moved on meanwhile.
    */
-  async historyKeys(registryURL: string, stableID: string, current: string, verified?: VerifiedLogHead): Promise<string[] | "invalid" | undefined> {
+  async historyKeys(registryURL: string, stableID: string, current: string, verified?: VerifiedLogHead): Promise<string[] | undefined> {
     let entries: DidKeyEvidence[];
     try {
       entries = await this.fetchDidLog(registryURL, stableID);
@@ -590,29 +608,9 @@ export class RegistryResolver {
       return undefined;
     }
     const { head, error } = verifyDidLogEntries(stableID, entries, this.now());
-    if (error || !head) return "invalid";
+    if (error || !head || entries.some((entry) => datedAhead(entry, this.now()))) return undefined;
     if (head.currentDidKey !== current || (verified && !didLogContainsEntry(entries, verified.seq, verified.entryHash))) return undefined;
     return entries.map((entry) => entry.new_did_key);
-  }
-
-  /**
-   * The key that registryURL shows for stableID now, by the usual cache, when
-   * its answer verifies and goes on from the state accepted there; else undefined.
-   */
-  async shownKey(registryURL: string, stableID: string, accepted: VerifiedLogHead): Promise<string | undefined> {
-    this.seedVerifiedHead(registryURL, stableID, accepted);
-    const shown = await this.verifyStableIdentityAtRegistry(registryURL, stableID, "");
-    return shown.outcome === "OK_VERIFIED" ? shown.currentDidKey : undefined;
-  }
-
-  /** Whether registryURL is the registry of teamID; undefined when that cannot be told now. */
-  async isTeamRegistry(teamID: string, registryURL: string): Promise<boolean | undefined> {
-    if (!teamID) return false;
-    try {
-      return (await this.teamRegistry(teamID)) === registryURL.replace(/\/+$/, "");
-    } catch {
-      return undefined;
-    }
   }
 
   private async fetchDidLog(registryURL: string, stableID: string): Promise<DidKeyEvidence[]> {
@@ -628,13 +626,23 @@ export class RegistryResolver {
     return { did: identity.did, stableID: identity.stableID };
   }
 
-  async resolveIdentity(address: string): Promise<ResolvedRegistryIdentity> {
+  /**
+   * Whose address it is, as its domain's registry says, and that ID's key there.
+   * Without withKey the key is not read, and did is "": of a sender with a
+   * permanent ID, the ID's home says the key (docs/trust-model.md).
+   */
+  async resolveIdentity(address: string, withKey = true): Promise<ResolvedRegistryIdentity> {
     const split = splitRegistryAddress(address);
     if (!split) {
       throw new Error(`invalid address ${address}`);
     }
     const authority = await this.discoverAuthority(split.domain);
     const resolvedAddress = await this.resolveAddress(split.domain, split.name);
+    const holder = {
+      stableID: resolvedAddress.response.did_aw, address: `${split.domain}/${split.name}`, controllerDid: authority.controllerDid,
+      custody: "self", identityScope: "global",
+    } as const;
+    if (!withKey) return { did: "", ...holder };
     const resolution = await this.resolveDidKey(resolvedAddress.registryURL, resolvedAddress.response.did_aw);
     if (resolution.did_aw !== resolvedAddress.response.did_aw) {
       throw new Error("registry key did:aw mismatch");
@@ -656,14 +664,7 @@ export class RegistryResolver {
     if (verification.outcome === "OK_VERIFIED" && verification.nextHead) {
       this.headCache.set(registryKey(resolvedAddress.registryURL, resolvedAddress.response.did_aw), verification.nextHead);
     }
-    return {
-      did: resolution.current_did_key,
-      stableID: resolution.did_aw,
-      address: `${split.domain}/${split.name}`,
-      controllerDid: authority.controllerDid,
-      custody: "self",
-      identityScope: "global",
-    };
+    return { did: resolution.current_did_key, ...holder };
   }
 
   async discoverRegistry(domain: string): Promise<string> {
@@ -1088,6 +1089,21 @@ export function canonicalDidLogPayload(didAW: string, head: DidKeyEvidence): str
 function quoted(text: string): string {
   return JSON.stringify(text.slice(0, 300))
     .replace(/[\u007f-\u009f\u2028\u2029]/g, (char) => `\\u${char.charCodeAt(0).toString(16).padStart(4, "0")}`);
+}
+
+/**
+ * Whether an entry of a key history is dated ahead of the reader's clock. An
+ * honest registry takes none that is; the reader's own clock may be behind, so
+ * such a history is no mismatch, and counts for no key.
+ */
+function datedAhead(entry: DidKeyEvidence, nowMs: number): boolean {
+  return Date.parse(entry.timestamp) > nowMs + DATED_AHEAD_MAX_MS;
+}
+
+/** Whether a failed read was an answer: a registry that is silent gives none, a server error or "later". */
+function answered(error: unknown): boolean {
+  const status = (error as { statusCode?: unknown } | null)?.statusCode;
+  return typeof status === "number" && status < 500 && status !== 429;
 }
 
 function canonicalizeDomain(domain: string): string {

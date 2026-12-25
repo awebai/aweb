@@ -338,18 +338,20 @@ channel-core answer every case alike.
   `verified_at`, or `permanent_id: false`.
 - `asked`: the one registry that is asked, or `null` for none.
 
-## `known-keys-v1.json`
+## `identity-home-v1.json`
 
-What a reader makes of a registry's answer about a permanent ID when it knows a
-key of that ID from elsewhere (docs/trust-model.md, "Keys known from another
-registry"). `description` in the file defines every field.
+One ID has one home registry for a reader (docs/trust-model.md). `description` in
+the file defines every field.
 
-- `stable_id`, `keys` and `logs`: one ID, its keys by name, and the signed logs
-  that registries serve for it.
-- `senders`: the cases for a message received. Go and channel-core answer them
-  alike.
+- `stable_id`, `keys`, `key_seeds` and `logs`: one ID, its keys by name, and the
+  signed logs that registries serve for it.
+- `senders`: the cases for a message received. Go and channel-core answer them alike.
 - `old_mail` and `sends`: the cases of a client that judges mail signed under an
   earlier key, and of one that sends.
+- `replaces`: the cases of `registry-v1.json` and `tofu-v2.json` whose answer this
+  rule changes. Those files are also the frozen client's, and stay as they are;
+  their answer to these cases is known to be wrong. A client of this rule reads its
+  exceptions from here, and has no others.
 
 ## `claimed-id-entry-v1.json`
 

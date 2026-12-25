@@ -20,7 +20,7 @@ const team = "support:acme.com";
 const membership: SenderMembership = { team_id: team, member_did_aw: stableID, state: "active" };
 
 function setup() {
-  let now = 1_000_000, code = 200;
+  let now = Date.parse("2026-12-24T00:00:00Z"), code = 200;
   const requests: Array<{ url: string; cache: string | null }> = [];
   const registry = new RegistryResolver(vi.fn(async (input, init) => {
     requests.push({ url: String(input), cache: new Headers(init?.headers).get("cache-control") });
