@@ -280,10 +280,11 @@ Every such signature is bound the same way:
   computer told them so before they entered the code: inviting an agent of
   their own, issued by a computer they added, into a team where they may admit
   agents. It admits nobody else's agent and says nothing to others in the
-  person's name. The service shows the person each agent that was added this
-  way, and the person can remove it there. Once a person can choose a
-  computer's teams in their browser, it adds agents only to the teams they
-  ticked. (The list, the removal and the choice of teams are not built.)
+  person's name. A service gives a sign-in this permission only when the
+  person can, in their browser, see each agent that was added this way and
+  remove it, and end the computer. (Those are not built yet, so no service
+  gives it to people yet.) Once a person can choose a computer's teams there,
+  it adds agents only to the teams they ticked; that is not built either.
 - **One act per confirmation.** One confirmation authorises one act; a set act
   counts as one. The exception is the one above: one sign-in lets that computer
   add any number of the person's own agents, until the person ends it.
