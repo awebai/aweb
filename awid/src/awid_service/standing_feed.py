@@ -49,7 +49,8 @@ def load_standing_signer(
         raise ValueError(
             "A registry with a signing key (AWID_STANDING_SIGNING_KEY_FILE) takes "
             "exactly one origin in AWID_PUBLIC_ORIGINS, in HTTPS, lowercase and with "
-            "nothing after the host, for example https://registry.example.com."
+            "nothing after the host but a port other than 443, for example "
+            "https://registry.example.com."
         )
     seed = load_signing_key_pem(Path(key_file).read_bytes())
     return StandingSigner(issuer, seed, did_key_from_signing_key(seed))

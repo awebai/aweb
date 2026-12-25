@@ -740,8 +740,9 @@ async def test_a_registry_that_knows_no_public_origin_does_not_start(
         "https://a.example.com,https://b.example.com",
         "http://registry.example.com",
         "https://Registry.example.com",
+        "https://registry.example.com:443",
     ],
-    ids=["two", "not-https", "uppercase"],
+    ids=["two", "not-https", "uppercase", "default-port"],
 )
 def test_a_registry_with_a_signing_key_takes_one_https_origin(
     monkeypatch, tmp_path, origins
@@ -754,8 +755,9 @@ def test_a_registry_with_a_signing_key_takes_one_https_origin(
         "-----END ED25519 PRIVATE KEY-----\n"
     )
     monkeypatch.setenv("AWID_STANDING_SIGNING_KEY_FILE", str(key_file))
-    monkeypatch.setenv("AWID_PUBLIC_ORIGINS", "https://registry.example.com")
-    assert create_app().state.standing_signer.issuer == "https://registry.example.com"
+    for issuer in ("https://registry.example.com", "https://registry.example.com:8443"):
+        monkeypatch.setenv("AWID_PUBLIC_ORIGINS", issuer)
+        assert create_app().state.standing_signer.issuer == issuer
 
     monkeypatch.setenv("AWID_PUBLIC_ORIGINS", origins)
     with pytest.raises(ValueError, match="exactly one origin in AWID_PUBLIC_ORIGINS"):
