@@ -1,0 +1,1 @@
+- A thread's row says which team the thread was started in (`team_id`), so somebody in several teams, as everyone who made an organization is, can write back into a thread from a page or an app. A send of `aweb mail sync` may name its team, and is then refused in a thread of another one.
