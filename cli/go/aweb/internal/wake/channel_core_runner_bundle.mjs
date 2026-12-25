@@ -3947,9 +3947,9 @@ function envelopeForSignature(value) {
 }
 var hash = (value) => `sha256:${createHash3("sha256").update(value).digest("base64").replace(/=+$/, "")}`;
 function confirms(signer, row) {
-  const named = row.did ? row.did === signer.did || row.did === signer.stableID : !!row.stableID && row.stableID === signer.stableID;
+  const named2 = row.did ? row.did === signer.did || row.did === signer.stableID : !!row.stableID && row.stableID === signer.stableID;
   const differs = (given, signed) => !!given && !!signed && given !== signed;
-  if (!named || differs(row.stableID, signer.stableID) || differs(row.address, signer.address)) return void 0;
+  if (!named2 || differs(row.stableID, signer.stableID) || differs(row.address, signer.address)) return void 0;
   return {
     did: signer.did,
     // A row may give the stable ID in the place of its DID.
@@ -8455,6 +8455,101 @@ var IdStatusClient = class {
 import * as dns2 from "node:dns/promises";
 import { isIP } from "node:net";
 var import_tldts = __toESM(require_cjs(), 1);
+
+// packages/channel-core/src/identity/registry_reads.ts
+var WINDOW_MS = 3e4;
+var OTHERS_TIME_MS = 1e4;
+var OTHERS_READ_MS = 5e3;
+var OWN_READ_MS = 1e4;
+var OTHERS_MAX_BYTES = 2 * 1024 * 1024;
+var OWN_MAX_BYTES = 10 * 1024 * 1024;
+var OTHERS_AT_ONCE = 4;
+var REMEMBERED_MAX = 1e3;
+var RegistryReads = class {
+  constructor(fetchImpl, resolveTxtImpl, now, own) {
+    this.fetchImpl = fetchImpl;
+    this.resolveTxtImpl = resolveTxtImpl;
+    this.now = now;
+    this.own = own;
+  }
+  fetchImpl;
+  resolveTxtImpl;
+  now;
+  own;
+  windowStart = 0;
+  othersSpent = 0;
+  othersRunning = 0;
+  waiting = [];
+  failedAt = /* @__PURE__ */ new Map();
+  /** As fetch, with the answer read whole. A status is the answer's; what throws is a registry that cannot be read. */
+  fetch = async (input, init) => {
+    const { origin } = new URL(input instanceof Request ? input.url : String(input));
+    const own = this.own.has(origin);
+    return this.ask(origin, own, own ? OWN_READ_MS : OTHERS_READ_MS, async (signal) => {
+      const response = await this.fetchImpl(input, { ...init, signal: init?.signal ? AbortSignal.any([init.signal, signal]) : signal });
+      const text2 = await readBoundedResponse(response, own ? OWN_MAX_BYTES : OTHERS_MAX_BYTES);
+      return new Response([101, 204, 205, 304].includes(response.status) ? null : text2, { status: response.status, headers: { "Content-Type": response.headers.get("Content-Type") ?? "" } });
+    }, ({ status: status2 }) => status2 >= 500 || status2 === 429);
+  };
+  resolveTxt = (name) => this.ask(`dns:${name}`, false, OTHERS_READ_MS, () => this.resolveTxtImpl(name), () => false);
+  /** The answer of origin was read, and is none: it is not asked again at once. */
+  failed(origin) {
+    this.failedAt.delete(origin);
+    if (this.failedAt.size >= REMEMBERED_MAX) this.failedAt.delete(this.failedAt.keys().next().value);
+    this.failedAt.set(origin, this.now());
+  }
+  async ask(who, own, limit, question, silent) {
+    if (!own) await this.turn();
+    const started = this.now();
+    try {
+      const failedAt = this.failedAt.get(who);
+      if (failedAt !== void 0 && started - failedAt < WINDOW_MS) throw new Error(`${who} did not answer a moment ago`);
+      if (!own) {
+        if (started - this.windowStart >= WINDOW_MS) [this.windowStart, this.othersSpent] = [started, 0];
+        limit = Math.min(limit, OTHERS_TIME_MS - this.othersSpent);
+        if (limit <= 0) throw new Error(`${who} is not asked: the registries of other senders took all the time there is for now`);
+      }
+      return await this.within(who, own, limit, question, silent);
+    } finally {
+      if (!own) {
+        this.othersSpent += Math.max(0, this.now() - started);
+        this.othersRunning -= 1;
+        this.waiting.shift()?.();
+      }
+    }
+  }
+  async within(who, own, limit, question, silent) {
+    const controller = new AbortController();
+    let late = false, timer;
+    const timeout = new Promise((_, reject) => {
+      timer = setTimeout(() => {
+        late = true;
+        const error = new Error(`${who} did not answer in ${Math.ceil(limit / 1e3)} s`);
+        controller.abort(error);
+        reject(error);
+      }, limit);
+    });
+    try {
+      const answer = await Promise.race([question(controller.signal), timeout]);
+      if (!own && silent(answer)) this.failed(who);
+      return answer;
+    } catch (error) {
+      if (late || !own && !isDNSAnswer(error)) this.failed(who);
+      throw error;
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+  async turn() {
+    while (this.othersRunning >= OTHERS_AT_ONCE) await new Promise((resolve2) => this.waiting.push(resolve2));
+    this.othersRunning += 1;
+  }
+};
+function isDNSAnswer(error) {
+  return ["ENOTFOUND", "ENODATA", "ENOENT"].includes(error?.code ?? "");
+}
+
+// packages/channel-core/src/identity/registry.ts
 var DEFAULT_AWID_REGISTRY_URL = "https://api.awid.ai";
 var REGISTRY_DISCOVERY_TTL_MS = 15 * 60 * 1e3;
 var REGISTRY_ADDRESS_TTL_MS = 5 * 60 * 1e3;
@@ -8497,10 +8592,10 @@ function isValidDidLogSequence(seq2) {
   return Number.isSafeInteger(seq2) && seq2 >= 1;
 }
 function selectedRegistryAuthority(authority, fallbackRegistryURL) {
-  const named = authority.registryURL;
-  if (named) {
-    if (isFrozenRegistry(named)) {
-      throw new Error(`${authority.dnsName} names the frozen registry ${named}`);
+  const named2 = authority.registryURL;
+  if (named2) {
+    if (isFrozenRegistry(named2)) {
+      throw new Error(`${authority.dnsName} names the frozen registry ${named2}`);
     }
     return authority;
   }
@@ -8513,9 +8608,7 @@ function isFrozenRegistry(origin) {
   return canonicalServerOrigin(origin) === canonicalServerOrigin(DEFAULT_AWID_REGISTRY_URL);
 }
 var RegistryResolver = class _RegistryResolver {
-  constructor(fetchImpl = fetch, resolveTxtImpl = dns2.resolveTxt, now = () => Date.now(), options) {
-    this.fetchImpl = fetchImpl;
-    this.resolveTxtImpl = resolveTxtImpl;
+  constructor(fetchImpl = fetch, resolveTxtImpl = dns2.resolveTxt, now = () => Date.now(), options, reads) {
     this.now = now;
     this.options = options;
     this.defaultRegistryURL = options?.defaultRegistryURL === void 0 ? DEFAULT_AWID_REGISTRY_URL : options.defaultRegistryURL;
@@ -8528,7 +8621,10 @@ var RegistryResolver = class _RegistryResolver {
     };
     this.teamRegistryURL = selected(options?.teamRegistryURL);
     this.fallbackRegistryURL = selected(options?.fallbackRegistryURL) || this.teamRegistryURL;
-    this.idStatus = new IdStatusClient(fetchImpl, resolveTxtImpl, now, {
+    this.reads = reads ?? new RegistryReads(fetchImpl, resolveTxtImpl, now, new Set(
+      [this.teamRegistryURL, this.fallbackRegistryURL].filter(Boolean).map((url) => new URL(url).origin)
+    ));
+    this.idStatus = new IdStatusClient(this.reads.fetch, this.reads.resolveTxt, now, {
       defaultRegistryURL: this.defaultRegistryURL,
       fallbackRegistryURL: this.fallbackRegistryURL
     });
@@ -8540,8 +8636,6 @@ var RegistryResolver = class _RegistryResolver {
     this.ownDomain = splitIdentityAddress?.domain || canonicalizeDomain(teamNamespace(options?.teamID || ""));
     this.ownRegistryURL = !splitIdentityAddress && this.teamRegistryURL || this.fallbackRegistryURL;
   }
-  fetchImpl;
-  resolveTxtImpl;
   now;
   options;
   idStatus;
@@ -8551,6 +8645,7 @@ var RegistryResolver = class _RegistryResolver {
   keyCache = /* @__PURE__ */ new Map();
   headCache = /* @__PURE__ */ new Map();
   receivedRegistries = /* @__PURE__ */ new Map();
+  reads;
   /** The last read a disagreeing cached answer forced, per sender address or key. */
   forcedReads = /* @__PURE__ */ new Map();
   fallbackRegistryURL;
@@ -8637,7 +8732,7 @@ var RegistryResolver = class _RegistryResolver {
       if (registryURL === null) throw new Error("the domain of the sender's ID chain could not be looked up, or the registry it names does not verify the chain");
       let scoped = this.receivedRegistries.get(registryURL);
       if (!scoped) {
-        scoped = new _RegistryResolver(this.fetchImpl, this.resolveTxtImpl, this.now, { defaultRegistryURL: this.defaultRegistryURL });
+        scoped = new _RegistryResolver(void 0, void 0, this.now, { defaultRegistryURL: this.defaultRegistryURL }, this.reads);
         this.receivedRegistries.set(registryURL, scoped);
       }
       if (home) scoped.seedVerifiedHead(registryURL, stableID, home.head);
@@ -8698,7 +8793,7 @@ var RegistryResolver = class _RegistryResolver {
     const domain = plan.request.domain;
     let authority;
     try {
-      authority = await discoverAuthoritativeRegistry(domain, this.resolveTxtImpl, null);
+      authority = await discoverAuthoritativeRegistry(domain, this.reads.resolveTxt, null);
     } catch {
       return null;
     }
@@ -8715,7 +8810,7 @@ var RegistryResolver = class _RegistryResolver {
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), 5e3);
     try {
-      const response = await this.fetchImpl(`${selected}/v1/id-certificates/status`, {
+      const response = await this.reads.fetch(`${selected}/v1/id-certificates/status`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(plan.request),
@@ -8871,7 +8966,6 @@ var RegistryResolver = class _RegistryResolver {
     let entries;
     try {
       entries = await this.fetchDidLog(registryURL, stableID);
-      if (!Array.isArray(entries)) return void 0;
     } catch {
       return void 0;
     }
@@ -8884,7 +8978,8 @@ var RegistryResolver = class _RegistryResolver {
     return this.getJSON(
       registryURL,
       `/v1/did/${pathSafeSegment(stableID)}/log`,
-      true
+      true,
+      (answer) => Array.isArray(answer) && answer.length > 0 && answer.every((entry) => named(entry, "new_did_key", "entry_hash"))
     );
   }
   async resolveAddressIdentity(address) {
@@ -8950,7 +9045,7 @@ var RegistryResolver = class _RegistryResolver {
     }
     let authority;
     try {
-      authority = await discoverAuthoritativeRegistry(domain, this.resolveTxtImpl, this.defaultRegistryURL);
+      authority = await discoverAuthoritativeRegistry(domain, this.reads.resolveTxt, this.defaultRegistryURL);
       this.failedDomains.delete(domain);
     } catch (error) {
       if (!this.failedDomains.has(domain)) {
@@ -8977,7 +9072,8 @@ var RegistryResolver = class _RegistryResolver {
     const response = await this.getJSON(
       registryURL,
       `/v1/namespaces/${pathSafeSegment(domain)}/addresses/${pathSafeSegment(name)}`,
-      fresh
+      fresh,
+      (answer) => named(answer, "did_aw")
     );
     const value = { registryURL, response };
     this.addressCache.set(key, { value, expiresAt: this.now() + REGISTRY_ADDRESS_TTL_MS });
@@ -9003,17 +9099,17 @@ var RegistryResolver = class _RegistryResolver {
     return response;
   }
   readDidKey(registryURL, stableID, fresh) {
-    return this.getJSON(registryURL, `/v1/did/${pathSafeSegment(stableID)}/key`, fresh);
+    return this.getJSON(registryURL, `/v1/did/${pathSafeSegment(stableID)}/key`, fresh, (answer) => named(answer, "did_aw", "current_did_key"));
   }
-  async getJSON(baseURL, path, bypassCache = false) {
-    const response = await this.fetchImpl(`${baseURL.replace(/\/+$/, "")}${path}`, {
+  /** An answer that names nobody, or cannot be parsed, is none: the registry then could not be read. */
+  async getJSON(baseURL, path, bypassCache, says) {
+    const response = await this.reads.fetch(`${baseURL.replace(/\/+$/, "")}${path}`, {
       method: "GET",
       redirect: "error",
       headers: {
         Accept: "application/json",
         ...bypassCache ? { "Cache-Control": "no-cache" } : {}
-      },
-      signal: AbortSignal.timeout(1e4)
+      }
     });
     if (!response.ok) {
       throw Object.assign(
@@ -9021,9 +9117,21 @@ var RegistryResolver = class _RegistryResolver {
         { statusCode: response.status }
       );
     }
-    return readBoundedJSON(response);
+    let answer;
+    try {
+      answer = await readBoundedJSON(response);
+    } catch {
+      answer = void 0;
+    }
+    if (says(answer)) return answer;
+    const { origin } = new URL(baseURL);
+    this.reads.failed(origin);
+    throw new Error(`${origin} gave an answer that names nobody`);
   }
 };
+function named(answer, ...fields) {
+  return typeof answer === "object" && answer !== null && fields.every((field) => typeof answer[field] === "string" && answer[field].trim() !== "");
+}
 async function discoverAuthoritativeRegistry(domain, resolveTxtImpl = dns2.resolveTxt, defaultRegistryURL = DEFAULT_AWID_REGISTRY_URL) {
   const canonical = canonicalizeDomain(domain);
   const candidates = candidateDomainsForLookup(canonical);

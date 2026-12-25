@@ -741,8 +741,9 @@ a `did:key` alone has no home, and nothing here touches them. This is the rule o
 **A key counts only with its history.** A registry's answer proves a key only when
 the ID's log was read and verifies up to that key. An answer for an address proves
 whose the address is, never the key. A registry *cannot be read* when there is no
-connection, a time-out, a server error (5xx) or "too many requests" (429); so is one
-that is asked for a first home and shows a key without its log. A log with an entry
+connection, a time-out, a server error (5xx), "too many requests" (429), an answer
+that is too large or one that names nobody; so is one that is asked for a first home
+and shows a key without its log. A log with an entry
 dated more than five minutes after the reader's clock is not accepted: the message is
 `verification_stale` whatever its key, and nothing is recorded. A log that fails its
 check in any other way is an `identity_mismatch`.
@@ -783,6 +784,13 @@ read, the message is `verification_stale`. A pin that a registry confirmed and t
 has no checkpoint was never proved by a log: only the registry of the address that it
 holds can become the home, and only when its history contains the pin's key;
 otherwise the message is `verification_stale`.
+
+*One sender's registry does not hold the messages of others.* The channel runtimes
+wait at most 5 seconds for a whole answer of another's registry or of DNS, at most 10
+for all of them together in half a minute, and 10 for the reader's own registry. They
+read at most 2 MB of another's answer, ask at most four at once, and do not ask one
+that failed again for half a minute. Whoever cannot be asked for that reason is a
+registry that cannot be read.
 
 *Whom a client sends to.* The address's registry gives the ID and a current key. With
 a home, the message is made for that key only when it is the home's current one.

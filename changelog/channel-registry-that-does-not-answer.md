@@ -1,0 +1,1 @@
+- The channel, the Pi extension and the wake: a sender whose registry or DNS does not answer no longer holds the messages of others. All such registries together take at most 10 seconds in half a minute, however many messages come from there. A registry's answer that names nobody counts as one that could not be read, and the message is shown as not checked, not as a mismatch.

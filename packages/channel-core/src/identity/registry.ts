@@ -10,6 +10,7 @@ import { sha256 } from "@noble/hashes/sha2.js";
 import { getDomain } from "tldts";
 import { computeStableID, extractPublicKey } from "./did.js";
 import { decodeRawStdBase64 } from "./base64.js";
+import { RegistryReads } from "./registry_reads.js";
 import { readBoundedJSON, readSafeErrorExcerpt } from "../api/response.js";
 
 export const DEFAULT_AWID_REGISTRY_URL = "https://api.awid.ai";
@@ -226,6 +227,7 @@ export class RegistryResolver {
   private keyCache = new Map<string, CacheEntry<DidKeyResolution>>();
   private headCache = new Map<string, VerifiedLogHead>();
   private receivedRegistries = new Map<string, RegistryResolver>();
+  private readonly reads: RegistryReads;
   /** The last read a disagreeing cached answer forced, per sender address or key. */
   private forcedReads = new Map<string, { at: number; failed: boolean }>();
   private readonly fallbackRegistryURL: string;
@@ -238,10 +240,12 @@ export class RegistryResolver {
   private readonly defaultRegistryURL: string | null;
 
   constructor(
-    private readonly fetchImpl: typeof fetch = fetch,
-    private readonly resolveTxtImpl: ResolveTxt = dns.resolveTxt,
+    fetchImpl: typeof fetch = fetch,
+    resolveTxtImpl: ResolveTxt = dns.resolveTxt,
     private readonly now: () => number = () => Date.now(),
     private readonly options?: RegistryResolverOptions,
+    /** Of the resolver that this one reads for. */
+    reads?: RegistryReads,
   ) {
     this.defaultRegistryURL = options?.defaultRegistryURL === undefined ? DEFAULT_AWID_REGISTRY_URL : options.defaultRegistryURL;
     const selected = (value: string | undefined) => {
@@ -253,7 +257,9 @@ export class RegistryResolver {
     };
     this.teamRegistryURL = selected(options?.teamRegistryURL);
     this.fallbackRegistryURL = selected(options?.fallbackRegistryURL) || this.teamRegistryURL;
-    this.idStatus = new IdStatusClient(fetchImpl, resolveTxtImpl, now, {
+    this.reads = reads ?? new RegistryReads(fetchImpl, resolveTxtImpl, now, new Set(
+      [this.teamRegistryURL, this.fallbackRegistryURL].filter(Boolean).map((url) => new URL(url).origin)));
+    this.idStatus = new IdStatusClient(this.reads.fetch, this.reads.resolveTxt, now, {
       defaultRegistryURL: this.defaultRegistryURL,
       fallbackRegistryURL: this.fallbackRegistryURL,
     });
@@ -364,7 +370,7 @@ export class RegistryResolver {
       if (registryURL === null) throw new Error("the domain of the sender's ID chain could not be looked up, or the registry it names does not verify the chain");
       let scoped = this.receivedRegistries.get(registryURL);
       if (!scoped) {
-        scoped = new RegistryResolver(this.fetchImpl, this.resolveTxtImpl, this.now, { defaultRegistryURL: this.defaultRegistryURL });
+        scoped = new RegistryResolver(undefined, undefined, this.now, { defaultRegistryURL: this.defaultRegistryURL }, this.reads);
         this.receivedRegistries.set(registryURL, scoped);
       }
       if (home) scoped.seedVerifiedHead(registryURL, stableID, home.head);
@@ -432,7 +438,7 @@ export class RegistryResolver {
     const domain = plan.request.domain;
     let authority: DomainAuthority;
     try {
-      authority = await discoverAuthoritativeRegistry(domain, this.resolveTxtImpl, null);
+      authority = await discoverAuthoritativeRegistry(domain, this.reads.resolveTxt, null);
     } catch { return null; }
     // No record, or one that names no registry: the chain selects nothing.
     if (!authority.registryURL) return teamRegistryURL;
@@ -444,7 +450,7 @@ export class RegistryResolver {
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), 5000);
     try {
-      const response = await this.fetchImpl(`${selected}/v1/id-certificates/status`, {
+      const response = await this.reads.fetch(`${selected}/v1/id-certificates/status`, {
         method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(plan.request),
         redirect: "error", signal: controller.signal,
       });
@@ -618,7 +624,6 @@ export class RegistryResolver {
     let entries: DidKeyEvidence[];
     try {
       entries = await this.fetchDidLog(registryURL, stableID);
-      if (!Array.isArray(entries)) return undefined;
     } catch {
       return undefined;
     }
@@ -633,6 +638,7 @@ export class RegistryResolver {
       registryURL,
       `/v1/did/${pathSafeSegment(stableID)}/log`,
       true,
+      (answer): answer is DidKeyEvidence[] => Array.isArray(answer) && answer.length > 0 && answer.every((entry) => named(entry, "new_did_key", "entry_hash")),
     );
   }
 
@@ -704,7 +710,7 @@ export class RegistryResolver {
     // is not known, and no other is asked in its place.
     let authority: DomainAuthority;
     try {
-      authority = await discoverAuthoritativeRegistry(domain, this.resolveTxtImpl, this.defaultRegistryURL);
+      authority = await discoverAuthoritativeRegistry(domain, this.reads.resolveTxt, this.defaultRegistryURL);
       this.failedDomains.delete(domain);
     } catch (error) {
       if (!this.failedDomains.has(domain)) {
@@ -738,6 +744,7 @@ export class RegistryResolver {
       registryURL,
       `/v1/namespaces/${pathSafeSegment(domain)}/addresses/${pathSafeSegment(name)}`,
       fresh,
+      (answer): answer is AddressResponse => named(answer, "did_aw"),
     );
     const value = { registryURL, response };
     this.addressCache.set(key, { value, expiresAt: this.now() + REGISTRY_ADDRESS_TTL_MS });
@@ -770,18 +777,18 @@ export class RegistryResolver {
   }
 
   private readDidKey(registryURL: string, stableID: string, fresh: boolean): Promise<DidKeyResolution> {
-    return this.getJSON<DidKeyResolution>(registryURL, `/v1/did/${pathSafeSegment(stableID)}/key`, fresh);
+    return this.getJSON(registryURL, `/v1/did/${pathSafeSegment(stableID)}/key`, fresh, (answer): answer is DidKeyResolution => named(answer, "did_aw", "current_did_key"));
   }
 
-  private async getJSON<T>(baseURL: string, path: string, bypassCache = false): Promise<T> {
-    const response = await this.fetchImpl(`${baseURL.replace(/\/+$/, "")}${path}`, {
+  /** An answer that names nobody, or cannot be parsed, is none: the registry then could not be read. */
+  private async getJSON<T>(baseURL: string, path: string, bypassCache: boolean, says: (answer: unknown) => answer is T): Promise<T> {
+    const response = await this.reads.fetch(`${baseURL.replace(/\/+$/, "")}${path}`, {
       method: "GET",
       redirect: "error",
       headers: {
         Accept: "application/json",
         ...(bypassCache ? { "Cache-Control": "no-cache" } : {}),
       },
-      signal: AbortSignal.timeout(10_000),
     });
     if (!response.ok) {
       // The status lets trust tell a registry's definitive "no such
@@ -791,8 +798,19 @@ export class RegistryResolver {
         { statusCode: response.status },
       );
     }
-    return readBoundedJSON<T>(response);
+    let answer: unknown;
+    try { answer = await readBoundedJSON(response); } catch { answer = undefined; }
+    if (says(answer)) return answer;
+    const { origin } = new URL(baseURL);
+    this.reads.failed(origin);
+    throw new Error(`${origin} gave an answer that names nobody`);
   }
+}
+
+/** Whether an answer is an object that has text in each of these fields. */
+function named(answer: unknown, ...fields: string[]): boolean {
+  return typeof answer === "object" && answer !== null
+    && fields.every((field) => typeof (answer as Record<string, unknown>)[field] === "string" && (answer as Record<string, string>)[field].trim() !== "");
 }
 
 /** defaultRegistryURL is what a missing record or an omitted registry=
