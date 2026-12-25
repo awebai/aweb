@@ -9727,7 +9727,7 @@ var RegistryResolver = class _RegistryResolver {
     try {
       log = await this.readDidLog(registryURL, stableID);
     } catch (error2) {
-      return { outcome: "OK_DEGRADED", currentDidKey, error: String(error2), countsForNone: error2 instanceof NotAsked };
+      return { outcome: "OK_DEGRADED", currentDidKey, error: String(error2), countsForNone: answered(error2) || error2 instanceof NotAsked };
     }
     const { entries, head, error } = log;
     if (error) {
@@ -10815,8 +10815,9 @@ async function readReceivedIdChain(message, authenticated, status) {
     return verifyIdChain(null, subject, null);
   }
   let domain;
+  const enrollment = subject.id.startsWith("did:aw:") ? await status.enrollmentFor?.(subject.id) : void 0;
+  if (chain && enrollment?.state === "enrolled" && enrollment.domain !== chain.certificates[0].certificate.domain) return refused("domain_mismatch");
   if (chain === null) {
-    const enrollment = await status.enrollmentFor?.(subject.id);
     if (enrollment?.state === "not_enrolled") return { outcome: "unknown", human_id: null, identity_valid: null, kind: null, reason: "unregistered_identity" };
     if (enrollment?.state !== "enrolled" || !enrollment.domain) return verifyIdChain(null, subject, null);
     domain = enrollment.domain;
@@ -12383,7 +12384,6 @@ var DeliveryStore = class _DeliveryStore {
   // can each observe success before a later rename silently replaces it.
   async save() {
     await mkdir2(dirname3(this.path), { recursive: true, mode: 448 });
-    const own = new Map(this.entries);
     let compromised;
     const release = await (0, import_proper_lockfile3.lock)(this.path, {
       realpath: false,
@@ -12402,7 +12402,7 @@ var DeliveryStore = class _DeliveryStore {
     });
     try {
       const merged = await _DeliveryStore.readEntries(this.path);
-      for (const [key, value] of own) {
+      for (const [key, value] of this.entries) {
         const existing = merged.get(key);
         if (existing === void 0 || value > existing) merged.set(key, value);
       }
@@ -13237,7 +13237,8 @@ async function commitPinStore(options) {
   }
 }
 function checkMessageSender(options, msg, fromAlias, fromAddress, toDID, toStableID, event, lane, presentationRoster, earlyKeyRead) {
-  const senderAddress = fromAddress?.trim() || (msg.signed_from?.includes("/") ? msg.signed_from : "");
+  const signedAddress = msg.signed_from?.includes("/") ? msg.signed_from.trim() : "";
+  const senderAddress = signedAddress || fromAddress?.trim() || "";
   const trustAddress = senderTrustReference(senderAddress, msg.from_stable_id, msg.from_did);
   const resolveTrustMetadata = options.trust.resolveTrustMetadata;
   const ask = async () => typeof resolveTrustMetadata === "function" ? resolveTrustMetadata.call(
@@ -13262,7 +13263,7 @@ function checkMessageSender(options, msg, fromAlias, fromAddress, toDID, toStabl
       fromDID: msg.from_did,
       // A message to a name signs a name. The address of the row then says which registry is
       // asked, and that registry whether the address is this ID's; the home says the key.
-      verificationAddress: (msg.signed_from?.includes("/") ? msg.signed_from : senderAddress) || fromAlias || "",
+      verificationAddress: senderAddress || fromAlias || "",
       // One check takes it: a second attempt reads again.
       earlyKeyRead
     }
@@ -13302,7 +13303,12 @@ function checkMessageSender(options, msg, fromAlias, fromAddress, toDID, toStabl
           }
           return trust2;
         });
-        if (!trust.moved || attempt >= PIN_STORE_CAS_MAX_ATTEMPTS) return trust;
+        if (!trust.moved || attempt >= PIN_STORE_CAS_MAX_ATTEMPTS) {
+          if (signedAddress && isTrustedVerificationStatus(trust.status) && msg.from_address !== signedAddress) {
+            msg.from_address = signedAddress.includes(":") ? void 0 : signedAddress;
+          }
+          return trust;
+        }
       } catch (error) {
         if (!(error instanceof PinStoreCASConflictError) || attempt >= PIN_STORE_CAS_MAX_ATTEMPTS) {
           throw error;

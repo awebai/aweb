@@ -326,7 +326,6 @@ export class DeliveryStore {
   // can each observe success before a later rename silently replaces it.
   async save(): Promise<void> {
     await mkdir(dirname(this.path), { recursive: true, mode: 0o700 });
-    const own = new Map(this.entries);
     // Node has no portable flock, so use a maintained atomic-directory lock
     // rather than a bespoke stale-lock protocol. A healthy owner heartbeats at
     // 10s and remains live beyond the 30s stale threshold. Each competing save,
@@ -349,7 +348,9 @@ export class DeliveryStore {
     });
     try {
       const merged = await DeliveryStore.readEntries(this.path);
-      for (const [key, value] of own) {
+      // As they are now, and with no wait until they are replaced: what was marked
+      // since this save began is in it, or else stays for the next.
+      for (const [key, value] of this.entries) {
         const existing = merged.get(key);
         if (existing === undefined || value > existing) merged.set(key, value);
       }
@@ -1448,7 +1449,7 @@ async function commitPinStore(
  */
 function checkMessageSender(
   options: Pick<ChannelLoopOptions, "trust" | "pinStore" | "pinStorePath" | "pinStoreWriter" | "workdir" | "awCommand" | "onTrace">,
-  msg: Pick<InboxMessage | ChatMessage, "verification_status" | "from_did" | "from_stable_id" | "rotation_announcement" | "replacement_announcement" | "signed_from" | "signed_from_team_id" | "projected_from_did" | "projected_sender" | "sender_membership" | "id_chain">,
+  msg: Pick<InboxMessage | ChatMessage, "verification_status" | "from_did" | "from_stable_id" | "from_address" | "rotation_announcement" | "replacement_announcement" | "signed_from" | "signed_from_team_id" | "projected_from_did" | "projected_sender" | "sender_membership" | "id_chain">,
   fromAlias: string | undefined,
   fromAddress: string | undefined,
   toDID: string | undefined,
@@ -1458,8 +1459,9 @@ function checkMessageSender(
   presentationRoster?: ReturnType<SenderTrustManager["newPresentationRoster"]>,
   earlyKeyRead?: EarlyReceivedKeyRead,
 ): { asked: Promise<unknown>; judge(): ReturnType<typeof normalizeMessageTrust> } {
-  // The address of the row, or the one that the message signs: a claim, for the registry.
-  const senderAddress = fromAddress?.trim() || (msg.signed_from?.includes("/") ? msg.signed_from : "");
+  // The address that the message signs, else the one of its row: a claim, for the registry.
+  const signedAddress = msg.signed_from?.includes("/") ? msg.signed_from.trim() : "";
+  const senderAddress = signedAddress || fromAddress?.trim() || "";
   const trustAddress = senderTrustReference(senderAddress, msg.from_stable_id, msg.from_did);
   const resolveTrustMetadata = options.trust.resolveTrustMetadata;
   const ask = async () => typeof resolveTrustMetadata === "function"
@@ -1485,7 +1487,7 @@ function checkMessageSender(
         fromDID: msg.from_did,
         // A message to a name signs a name. The address of the row then says which registry is
         // asked, and that registry whether the address is this ID's; the home says the key.
-        verificationAddress: (msg.signed_from?.includes("/") ? msg.signed_from : senderAddress) || fromAlias || "",
+        verificationAddress: senderAddress || fromAlias || "",
         // One check takes it: a second attempt reads again.
         earlyKeyRead,
       },
@@ -1527,7 +1529,14 @@ function checkMessageSender(
           }
           return trust;
         });
-        if (!trust.moved || attempt >= PIN_STORE_CAS_MAX_ATTEMPTS) return trust;
+        if (!trust.moved || attempt >= PIN_STORE_CAS_MAX_ATTEMPTS) {
+          // The signed address was the one checked, so the row's is not shown for it. A name in a
+          // team (team:domain/name) is no address.
+          if (signedAddress && isTrustedVerificationStatus(trust.status) && msg.from_address !== signedAddress) {
+            msg.from_address = signedAddress.includes(":") ? undefined : signedAddress;
+          }
+          return trust;
+        }
       } catch (error) {
         if (!(error instanceof PinStoreCASConflictError) || attempt >= PIN_STORE_CAS_MAX_ATTEMPTS) {
           throw error;

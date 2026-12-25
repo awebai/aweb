@@ -320,3 +320,15 @@ test("deliveries do not push out what is held", async () => {
   expect(again.has("mail:c:0")).toBe(false);
   expect(again.has("mail:c:5000")).toBe(true);
 }, 60_000);
+
+test("what is marked while the record is being saved is not dropped by that save", async () => {
+  const path = join(await mkdtemp(join(tmpdir(), "set-aside-")), "delivered.json"), store = await DeliveryStore.load(path);
+  store.mark("mail:c:first");
+  let saving = true;
+  const held: string[] = [], first = store.save().finally(() => { saving = false; });
+  while (saving) { held.push(`h${held.length}`); store.hold(held.at(-1)!); await new Promise((resolve) => setImmediate(resolve)); }
+  await first;
+  expect(store.heldKeys()).toEqual(held);
+  await store.save();
+  expect((await DeliveryStore.load(path)).heldKeys()).toEqual(held);
+});
