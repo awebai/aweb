@@ -5,6 +5,7 @@ New entries go in files of their own under `changelog/`; see
 
 ## Unreleased
 
+- `aweb-key-holder found`, with which the operator names the founder, runs without `--registry-origin` and `--origin`, as `docs/own-servers-install.md` and `aweb org prepare` write it.
 - The command that aweb prints for your first agent fits your computer: `aweb spawn aweb-agent` with Claude Code, and with `--harness codex` or `--harness pi` where only Codex or Pi is installed. With none of them it says that you need one. The install guide names all three.
 - aweb: a person whose key their service holds can read their mail on their own computer, once the service offers it: `mail inbox`, `mail show --conversation-id`, `mail threads`, `mail sync` and `events stream` print what the service read for them, and `team connect` says whether the service has connected them. Nothing there sends as the person or marks mail read: those commands name the service's address in the browser.
 - A hosted identity can sign a mail with a thread act or a thread line. `aweb.messaging.mail_fields.mail_fields` builds the signed fields of any mail, and `aweb.messaging.mail_route.resolve_mail_route` resolves the names they carry; the MCP mail tool uses both. `awid.signing.canonical_payload` keeps `thread_act` and `thread_line`. A server with this change needs an `awid-service` that has it too.
