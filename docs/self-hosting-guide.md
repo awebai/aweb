@@ -175,7 +175,7 @@ cd server
 uv sync
 export AWEB_DATABASE_URL=postgresql://aweb:password@localhost:5432/aweb
 export AWEB_REDIS_URL=redis://localhost:6379/0
-export AWID_REGISTRY_URL=http://localhost:8010
+export AWID_REGISTRY_URL=https://registry.acme.com
 AWID_TOKEN_FILE="${XDG_CONFIG_HOME:-$HOME/.config}/aweb/awid-service-token"
 export AWID_SERVICE_TOKEN="$(tr -d '\r\n' < "$AWID_TOKEN_FILE")"
 export AWEB_PUBLIC_ORIGIN=https://aweb.acme.com
@@ -183,9 +183,13 @@ export APP_ENV=development
 uv run aweb serve
 ```
 
+`AWID_REGISTRY_URL` is the registry's public URL, the same one as in
+`AWID_PUBLIC_ORIGINS`, also when both services run on one machine: the registry
+signs its statements under that name.
+
 `AWEB_PUBLIC_ORIGIN` is the public origin other aweb servers use for
 federated mail and chat delivery. It must be an origin only, for example
-`https://aweb.acme.internal`; do not include `/api` or another path.
+`https://aweb.acme.com`; do not include `/api` or another path.
 Its scheme must match how remote servers reach this deployment. If TLS
 terminates at a reverse proxy in front of aweb, set this to the external
 `https://` origin.
