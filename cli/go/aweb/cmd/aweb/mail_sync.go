@@ -362,7 +362,10 @@ func syncThreadsOf(list *awid.ConversationsResponse) *syncThreadsPage {
 }
 
 type mailSync struct {
-	person          *personSelection
+	person *personSelection
+	// service, when set, is the mail of a person whose key their service holds:
+	// the service reads, and nothing here sends (runHeld).
+	service         *heldMail
 	team, operation string
 	lines           *eventOutput
 	errOut          io.Writer
@@ -505,6 +508,10 @@ func runMailSync(cmd *cobra.Command, since string) error {
 		return usage("aweb mail sync prints JSON lines for a program: add --json")
 	}
 	keepalive, _ := cmd.Flags().GetBool("keepalive")
+	held, err := heldMailOf(cmd)
+	if err != nil {
+		return err
+	}
 	person, err := actingPerson(cmd)
 	if err != nil {
 		return err
@@ -532,6 +539,9 @@ func runMailSync(cmd *cobra.Command, since string) error {
 	defer transport.CloseIdleConnections()
 	s := newMailSync(ctx, cancel, cmd.OutOrStdout(), transport)
 	s.person, s.seat, s.team, s.operation, s.errOut = person, seat, selectedTeam(cmd), cmd.CommandPath(), cmd.ErrOrStderr()
+	if s.service = held; held != nil {
+		return s.runHeld(ctx, cmd.InOrStdin(), since, keepalive)
+	}
 	return s.run(ctx, cmd.InOrStdin(), since, keepalive)
 }
 
@@ -2166,6 +2176,10 @@ func (s *mailSync) send(ctx context.Context, op syncOp) {
 		}
 		s.emit(syncErrorLine{Type: "error", ID: op.ID, Code: code, Reason: syncErrorReason(err), Message: syncErrorText(err)})
 	}
+	if s.service != nil {
+		failed(syncNotSent, errNeedsBrowser)
+		return
+	}
 	if err := ctx.Err(); err != nil {
 		failed(syncNotSent, err)
 		return
@@ -2278,6 +2292,8 @@ func syncErrorReason(err error) string {
 		return codeSendNeedsOwnClient
 	case awid.RecipientRegistryUnavailable(err):
 		return awid.ErrorCodeRecipientRegistryUnavailable
+	case errors.Is(err, errNeedsBrowser):
+		return codeNeedsBrowser
 	}
 	return ""
 }

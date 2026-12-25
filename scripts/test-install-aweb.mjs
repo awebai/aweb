@@ -379,7 +379,10 @@ test('a Node.js another user could change is refused, naming every path, before 
   mkdirSync(shared, { mode: 0o700 });
   writeFileSync(join(shared, 'node'), `#!/bin/sh\nexec '${process.execPath}' "$@"\n`, { mode: 0o700 });
   chmodSync(shared, 0o770);
-  const own = install({ url: 'https://127.0.0.1:9/never', env: { PATH: `${shared}:${process.env.PATH}` } });
+  // Not on Linux, where a group proven private is excused, as a CI runner's own is: the next test.
+  const elsewhere = join(root, 'not-linux.mjs');
+  writeFileSync(elsewhere, "Object.defineProperty(process, 'platform', { value: 'darwin' });\n");
+  const own = install({ url: 'https://127.0.0.1:9/never', env: { PATH: `${shared}:${process.env.PATH}`, NODE_OPTIONS: `--import=${pathToFileURL(elsewhere)}` } });
   refused(own, /other users may be able to change your Node\.js/);
   says(own, `\n  chmod g-w ${shared}\n`);
   assert.doesNotMatch(own.stderr, /sudo|go-w/);

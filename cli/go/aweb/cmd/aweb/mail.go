@@ -82,6 +82,11 @@ func newMailShowCmd() *cobra.Command {
 			if before != "" && !cmd.Flags().Changed("newest") {
 				return errors.New("--before reads on from a message: pass --newest N with it")
 			}
+			if held, err := heldMailOf(cmd); err != nil {
+				return err
+			} else if held != nil {
+				return held.runShow(cmd, conversationID, newest, before)
+			}
 			ctx := commandContext(cmd)
 			c, err := newMessagingClient(ctx, cmd, keysForReading)
 			if err != nil {

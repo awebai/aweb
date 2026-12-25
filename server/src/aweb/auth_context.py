@@ -22,6 +22,9 @@ class GrantContext:
     scopes: tuple[str, ...]
     expires_at: datetime
     never_expires: bool = False
+    # The subject is a verified person, whose grant posts only mail that the
+    # person's own key signed (person_grant.py).
+    subject_is_person: bool = False
 
 
 GRANT_SCOPE_ANY = "__any_grant__"

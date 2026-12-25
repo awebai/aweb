@@ -528,6 +528,7 @@ the draft, not that a reader got it.
 
 | Refusal | When |
 | --- | --- |
+| `403` | The request is under a session grant of a verified person, which sends no drafts ([the server's rule for a person's grant](identity.md#a-grant-held-by-a-service)): `detail.code` is `person_grant_no_drafts`. |
 | `404` | The conversation does not exist, or the caller is not a participant. The answer is the same for both. |
 | `409` | The conversation is end-to-end encrypted (the server would read the text): `detail.code` is `encrypted_conversation_no_drafts`. Or a mail with this `message_id` is stored in this conversation: `detail.code` is `mail_already_sent`. `detail.message` is the sentence. A program matches the code. |
 | `429` | The same sender sent a draft of this `message_id` less than 100 ms ago, or more than 30 drafts across its mails in this second (with `Retry-After`). The server checks both before it reads anything. Wait, then send the newest draft. `aweb mail draft --stdin` starts each send 100 ms after the last one ended. |
@@ -1914,10 +1915,11 @@ the service's own; the JSON of each line is this contract.
 
 #### A held person's own computer
 
-Reading there is not built, and not yet agreed: until both, every command that
-reads there is refused `service_custody`. The pages in the browser that this
-section names, where a person allows, sees, ends and removes, are not built
-either.
+Agreed on 25 December 2026. `aweb` reads there once a service gives it the
+mail; until one does, every command that reads there is refused
+`service_custody`. Not built yet: how the computer asks for the reading, and
+the pages in the browser that this section names, where a person allows, sees,
+ends and removes.
 
 A person whose key a service holds may also sign in on the command line of
 their own computer. Agents run there too, and a request from that session
