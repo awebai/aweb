@@ -6,9 +6,9 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
 	"path/filepath"
-	"regexp"
 	"slices"
 	"strings"
 	"time"
@@ -20,9 +20,6 @@ import (
 	"gopkg.in/yaml.v3"
 )
 
-// teamNameInFile is a team's name as aweb-org.yaml may hold it.
-var teamNameInFile = regexp.MustCompile(`^[a-z0-9]+(-[a-z0-9]+)*$`)
-
 // startJoined leaves p, who is now in teamID, a directory to start their
 // agents in, as org create does, and says on errOut how. They stay in the
 // team whatever happens here. Nothing is left where an organisation's
@@ -31,7 +28,7 @@ var teamNameInFile = regexp.MustCompile(`^[a-z0-9]+(-[a-z0-9]+)*$`)
 // and this one names no other team.
 func startJoined(ctx context.Context, p *personSelection, teamID string, resolver awid.TXTResolver, errOut io.Writer) {
 	domain, team, err := awid.ParseTeamID(teamID)
-	if err != nil || team == "admin" || !teamNameInFile.MatchString(team) {
+	if err != nil || !orgcreate.TeamInDefinition(team) {
 		return
 	}
 	if admin, err := inTeam(p, awid.BuildTeamID(domain, "admin")); err != nil || admin {
@@ -155,7 +152,7 @@ const (
 // directory of another organisation is never used.
 func machineStartDirectory(teamID string) (directory string, own bool, err error) {
 	domain, team, err := awid.ParseTeamID(teamID)
-	if err != nil || team == "admin" || !teamNameInFile.MatchString(team) {
+	if err != nil || !orgcreate.TeamInDefinition(team) {
 		return "", false, refuse(codeMachineStartDirectory, "No directory can be made to start agents of %s in: it is not a team of an organization that agents join.", teamID)
 	}
 	home, err := os.UserHomeDir()
@@ -196,11 +193,7 @@ func machineStartDirectory(teamID string) (directory string, own bool, err error
 		return "", false, refuse(codeMachineStartDirectory, "%s is not a definition of %s, so its agents are not started in %s.", path, domain, directory)
 	}
 	_, listed := file.Teams[team]
-	// The machine's own file is the bytes it writes for the teams the file
-	// lists, in the file's order, and nothing else.
-	teams := machineDefinitionTeams(held)
-	// A definition that is a link is never the machine's to write.
-	own = at.Mode().IsRegular() && teams != nil && bytes.Equal(held, orgcreate.TeamsDefinition(name, domain, teams...))
+	teams, own := machineOwnTeams(at, held, domain)
 	switch {
 	case listed:
 		return directory, own, nil
@@ -210,17 +203,13 @@ func machineStartDirectory(teamID string) (directory string, own bool, err error
 	return directory, true, atomicfile.Write(path, orgcreate.TeamsDefinition(name, domain, append(teams, team)...), 0o644)
 }
 
-// machineTeamLine is a team's line in a definition the machine wrote.
-var machineTeamLine = regexp.MustCompile(`^  ([a-z0-9]+(?:-[a-z0-9]+)*): \{souls: \[` + orgcreate.FirstSoul + `\]\}$`)
-
-// machineDefinitionTeams is the teams, in order, of the lines of definition
-// that are a team's as the machine writes it, or nil when it has none.
-func machineDefinitionTeams(definition []byte) []string {
-	var teams []string
-	for _, line := range strings.Split(string(definition), "\n") {
-		if found := machineTeamLine.FindStringSubmatch(line); found != nil {
-			teams = append(teams, found[1])
-		}
-	}
-	return teams
+// machineOwnTeams is the teams of the definition held in the file at, when
+// that definition is the machine's own for the organisation domain: the
+// bytes it writes for the teams the file lists, in the file's order, and
+// nothing else, in a file of its own. A definition that is a link is never
+// the machine's, whatever it holds.
+func machineOwnTeams(at fs.FileInfo, held []byte, domain string) (teams []string, own bool) {
+	name, _, _ := strings.Cut(domain, ".")
+	teams, written := orgcreate.WrittenTeams(held, name, domain)
+	return teams, written && at.Mode().IsRegular()
 }

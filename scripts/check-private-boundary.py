@@ -143,7 +143,7 @@ HOSTED_ENDPOINT_BASELINE = {
     # signed in on it (aweb-aein.4, Protocol's ruling of 22 December 2026;
     # docs/design/oats-machine-identity.md §3.2.1, "The enrolment service's
     # interface", which states both routes for any service that rents
-    # machines). Deliberate public operator interface (servers 4094659a):
+    # machines). Deliberate public operator interface:
     # the machine presents a one-time secret with its public did:aw and key,
     # then its own signed request; the answers are the contract's invitation
     # and certificate response, registered by the machine at the registry.

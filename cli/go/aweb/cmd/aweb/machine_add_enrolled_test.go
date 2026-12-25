@@ -35,12 +35,14 @@ const enrolmentSecret = "for_this_machine_only_one_use_0123456789abc"
 // secret on the machine, fixes the invitation's recipient at the secret's
 // single presentation, and its custody signs the machine's parent certificate
 // with nobody approving. Its signing side is heldPersonService's, which is
-// aweb's own. The wire is the one agreed with the service
-// (machine-enrolments/prepare, machine-enrolments/issue).
+// aweb's own. The wire is the enrolment service's interface
+// (docs/design/oats-machine-identity.md §3.2.1).
 type machineEnrolmentService struct {
 	held *heldPersonService
 	mu   sync.Mutex
-	// presented is each secret a prepare carried, and requests each issue.
+	// first is when the machine's first call arrived. presented is each
+	// secret a prepare carried, and requests each issue.
+	first     time.Time
 	presented []string
 	requests  [][]byte
 	// waits is how many issues answer pending before the custody signs.
@@ -59,6 +61,8 @@ type machineEnrolmentService struct {
 	// never makes every answer pending, each with a later time than the
 	// last.
 	never bool
+	// slow says the machine asking it waits a minute between its asks.
+	slow bool
 }
 
 func newMachineEnrolmentService(t *testing.T, w foundedWorld) (*machineEnrolmentService, string) {
@@ -88,6 +92,9 @@ func (s *machineEnrolmentService) serve(w http.ResponseWriter, r *http.Request) 
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	raw, _ := io.ReadAll(r.Body)
+	if s.first.IsZero() {
+		s.first = time.Now()
+	}
 	reply := func(status int, body any) {
 		w.WriteHeader(status)
 		_ = json.NewEncoder(w).Encode(body)
@@ -188,7 +195,7 @@ func keptNowhere(t *testing.T) {
 // the service placed on it, and the service's signature makes it the
 // person's. The secret is presented once and kept nowhere, the machine's
 // chain reads back to that person, and the machine records the service it
-// asks for its owner's acts (aweb-aein.4; aweb-aein.5, ruling d).
+// asks for its owner's acts, so that its wake service has one to ask.
 func TestARentedMachineIsAddedWithNobodyAtItsTerminal(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Minute)
 	defer cancel()
@@ -497,6 +504,10 @@ func TestAFailedEnrolmentNeverShowsOrKeepsTheSecret(t *testing.T) {
 			s.never = true
 			return document
 		}},
+		{"the service answers pending with less than one wait left before the machine's bound", "enrolment_timed_out", func(s *machineEnrolmentService, document string) string {
+			s.never, s.slow = true, true
+			return document
+		}},
 		{"the enrolment has a value more", "enrolment_malformed", func(s *machineEnrolmentService, document string) string {
 			return strings.Replace(document, "{", `{"note":"`+enrolmentSecret+`",`, 1)
 		}},
@@ -526,16 +537,29 @@ func TestAFailedEnrolmentNeverShowsOrKeepsTheSecret(t *testing.T) {
 				// Long enough to ask many times, however slow the machine.
 				life = 2 * time.Second
 			}
-			began := time.Now()
-			out, err := executeEnrolledMachineAdd(ctx, strings.NewReader(fed), w.stack.TXTResolver(), 10*time.Millisecond, life)
+			// A pending answer that leaves less than one wait before the
+			// bound: the machine does not sleep past it.
+			poll := 10 * time.Millisecond
+			if s.never && s.slow {
+				poll, life = time.Minute, 30*time.Second
+			}
+			out, err := executeEnrolledMachineAdd(ctx, strings.NewReader(fed), w.stack.TXTResolver(), poll, life)
 			var not *refusal
 			if !errors.As(err, &not) || not.code != c.code {
 				t.Fatalf("got %+v, %v; want the refusal %s", out, err, c.code)
 			}
-			// The machine's own bound holds for a call the service holds
-			// open, not only between calls.
-			if took := time.Since(began); c.code == "enrolment_timed_out" && took > 5*time.Second {
-				t.Fatalf("the add ended %s after it began, with a bound of %s", took, life)
+			// The machine's own bound runs from its first call, and holds
+			// for a call the service holds open, not only between calls. A
+			// wait it has no time left for is not begun at all.
+			within := 5 * time.Second
+			if s.slow {
+				within = life
+			}
+			s.mu.Lock()
+			took := time.Since(s.first)
+			s.mu.Unlock()
+			if c.code == "enrolment_timed_out" && took > within {
+				t.Fatalf("the add ended %s after its first call, with a bound of %s", took, life)
 			}
 			var plain, asJSON, errOut bytes.Buffer
 			if err := reportRefusal(&plain, &plain, not, false); err != nil {
@@ -564,8 +588,8 @@ func TestAFailedEnrolmentNeverShowsOrKeepsTheSecret(t *testing.T) {
 			} else if c.code == "enrolment_malformed" && record != nil {
 				t.Fatalf("a malformed enrolment left the act service %+v", record)
 			}
-			if s.never && len(s.requests) < 2 {
-				t.Fatalf("the machine asked %d times before its own time ran out, want more than once", len(s.requests))
+			if s.never && (len(s.requests) < 2) != s.slow {
+				t.Fatalf("the machine asked %d times before its own time ran out; want once when it waits longer than its time, and more than once otherwise", len(s.requests))
 			}
 			if _, err := os.Lstat(filepath.Join(root, standinghome.InstalledChainFile)); !errors.Is(err, fs.ErrNotExist) {
 				t.Fatalf("a failed enrolment left the machine a chain: %v", err)

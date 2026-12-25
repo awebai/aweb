@@ -44,57 +44,120 @@ func executeHeldMachineAdd(ctx context.Context, selection personlocal.Selection,
 	} else if !errors.Is(err, fs.ErrNotExist) {
 		return machineAddOutput{}, err
 	}
-	machineID, machineKey, err := machineIdentity(ctx, root, selection.Registry, resolver)
-	if err != nil {
-		return machineAddOutput{}, err
-	}
-	machine, err := standinghome.Resolve(root, &root)
-	if err != nil {
-		return machineAddOutput{}, err
-	}
-	invitation, err := held.MachinePrepare(ctx, machineID, machineKey)
-	if err != nil {
-		return machineAddOutput{}, err
-	}
-	_, request, err := executeIDParentRequest(machine, idParentRequestInput{InvitationID: invitation.ID, Parent: selection.ID, Domain: selection.Domain, Retain: keptMachineRequest})
-	if err != nil {
-		return machineAddOutput{}, err
-	}
-	fingerprint, err := awid.IDKeyFingerprint(machineKey)
-	if err != nil {
-		return machineAddOutput{}, err
-	}
-	issue, err := held.MachineRequest(ctx, request)
-	if err != nil {
-		return machineAddOutput{}, err
-	}
-	if issue.State == "pending" {
-		// The fingerprint shown is the machine's own; the service's must be
-		// the same, or the person would be asked to approve another key.
-		if issue.KeyFingerprint != fingerprint {
-			return machineAddOutput{}, refuse("machine_fingerprint_mismatch", "The service names key %s for this machine, which is %s: nothing was approved. Run aweb machine add again; if it says the same, the service is not answering for this machine.", issue.KeyFingerprint, fingerprint)
-		}
-		fmt.Fprintf(show, "To add this machine, approve it in your browser:\n  %s\nCheck that the page shows this key: %s\nWaiting for your approval…\n", issue.ApproveURL, fingerprint)
-		for issue.State == "pending" {
-			if !time.Now().Before(issue.ExpiresAt) {
-				return machineAddOutput{}, refuse("request_expired", "The approval was not given in time. Run aweb machine add again for a new one.")
+	// The fingerprint shown is the machine's own key's, made before the
+	// service is asked anything.
+	var fingerprint string
+	machineID, _, err := addMachineThrough(ctx, root, selection.Registry, resolver, poll, machineSigner{
+		prepare: func(ctx context.Context, machineID, machineKey string) (founderauth.MachineInvitation, error) {
+			var err error
+			if fingerprint, err = awid.IDKeyFingerprint(machineKey); err != nil {
+				return founderauth.MachineInvitation{}, err
 			}
-			timer := time.NewTimer(poll)
-			select {
-			case <-ctx.Done():
-				timer.Stop()
-				return machineAddOutput{}, refuse("approval_pending", "Still waiting for your approval in the browser. Approve it there, then run aweb machine add again: it goes on with the same request.")
-			case <-timer.C:
+			return held.MachinePrepare(ctx, machineID, machineKey)
+		},
+		request: held.MachineRequest,
+		issued:  func(ctx context.Context, _ []byte) (founderauth.MachineIssue, error) { return held.MachineIssued(ctx) },
+		waiting: func(issue founderauth.MachineIssue) error {
+			// The service's fingerprint must be the machine's own, or the
+			// person would be asked to approve another key.
+			if issue.KeyFingerprint != fingerprint {
+				return refuse("machine_fingerprint_mismatch", "The service names key %s for this machine, which is %s: nothing was approved. Run aweb machine add again; if it says the same, the service is not answering for this machine.", issue.KeyFingerprint, fingerprint)
 			}
-			if issue, err = held.MachineIssued(ctx); err != nil {
-				return machineAddOutput{}, err
-			}
-		}
-	}
-	if _, err := executeIDParentImport(ctx, machine, issue.Response, idParentImportInput{Domain: selection.Domain, Resolver: resolver}); err != nil {
+			fmt.Fprintf(show, "To add this machine, approve it in your browser:\n  %s\nCheck that the page shows this key: %s\nWaiting for your approval…\n", issue.ApproveURL, fingerprint)
+			return nil
+		},
+		late: func() error {
+			return refuse("request_expired", "The approval was not given in time. Run aweb machine add again for a new one.")
+		},
+		stopped: func() error {
+			return refuse("approval_pending", "Still waiting for your approval in the browser. Approve it there, then run aweb machine add again: it goes on with the same request.")
+		},
+	})
+	if err != nil {
 		return machineAddOutput{}, err
 	}
 	return machineAddOutput{Status: "added", ID: machineID, HumanID: selection.ID}, nil
+}
+
+// machineSigner is whoever signs for the person a machine is added for, as
+// the machine reaches them: the signed-in session of a person whose key the
+// service holds, or the service that rents the machine.
+type machineSigner struct {
+	// prepare answers the invitation for the machine, checked to be for
+	// exactly that machine.
+	prepare func(ctx context.Context, machineID, machineKey string) (founderauth.MachineInvitation, error)
+	// request gives the signer the machine's request, and issued asks
+	// whether that request is signed yet.
+	request, issued func(ctx context.Context, request []byte) (founderauth.MachineIssue, error)
+	// waiting is told once that the request waits for the signer, when
+	// somebody is to be shown that.
+	waiting func(issue founderauth.MachineIssue) error
+	// room refuses a wait the signer's own bound leaves no time for, where
+	// it has one.
+	room func(wait time.Duration) error
+	// late refuses a request not signed by the time the signer named, and
+	// stopped one whose wait this command was told to end.
+	late, stopped func() error
+}
+
+// addMachineThrough is the machine's side of its add, whoever signs (docs/
+// design/oats-machine-identity.md §3): it makes the key and genesis of the
+// machine in root at registry (step 1), takes the signer's invitation (2),
+// requests (3), waits every poll for the signature (4), and imports and
+// registers the certificate (5). It answers the machine's ID and the
+// invitation it was added by. A rerun goes on with the same machine and
+// request.
+func addMachineThrough(ctx context.Context, root, registry string, resolver awid.TXTResolver, poll time.Duration, signer machineSigner) (string, founderauth.MachineInvitation, error) {
+	var none founderauth.MachineInvitation
+	machineID, machineKey, err := machineIdentity(ctx, root, registry, resolver)
+	if err != nil {
+		return "", none, err
+	}
+	machine, err := standinghome.Resolve(root, &root)
+	if err != nil {
+		return "", none, err
+	}
+	invitation, err := signer.prepare(ctx, machineID, machineKey)
+	if err != nil {
+		return "", none, err
+	}
+	_, request, err := executeIDParentRequest(machine, idParentRequestInput{InvitationID: invitation.ID, Parent: invitation.Parent.ID, Domain: invitation.Domain, Retain: keptMachineRequest})
+	if err != nil {
+		return "", none, err
+	}
+	issue, err := signer.request(ctx, request)
+	if err != nil {
+		return "", none, err
+	}
+	if issue.State == "pending" && signer.waiting != nil {
+		if err := signer.waiting(issue); err != nil {
+			return "", none, err
+		}
+	}
+	for issue.State == "pending" {
+		if !time.Now().Before(issue.ExpiresAt) {
+			return "", none, signer.late()
+		}
+		if signer.room != nil {
+			if err := signer.room(poll); err != nil {
+				return "", none, err
+			}
+		}
+		timer := time.NewTimer(poll)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return "", none, signer.stopped()
+		case <-timer.C:
+		}
+		if issue, err = signer.issued(ctx, request); err != nil {
+			return "", none, err
+		}
+	}
+	if _, err := executeIDParentImport(ctx, machine, issue.Response, idParentImportInput{Domain: invitation.Domain, Resolver: resolver}); err != nil {
+		return "", none, err
+	}
+	return machineID, invitation, nil
 }
 
 // keptMachineRequest answers the outstanding request the machine already

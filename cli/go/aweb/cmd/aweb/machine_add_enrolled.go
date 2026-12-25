@@ -37,9 +37,9 @@ const (
 	// machineEnrolmentMaxBytes bounds the enrolment read from standard input.
 	machineEnrolmentMaxBytes = 4096
 	// machineEnrolmentLife bounds the whole add, from its first call to the
-	// service: the service lets an enrolment live for 30 minutes from the
-	// machine's creation (agreed with the service, aweb-aein.4), so past it
-	// no answer can add the machine, whatever time the service names.
+	// service: an enrolment lives for 30 minutes from the machine's creation
+	// (docs/design/aweb-cli.md, aweb machine add), so past it no answer can
+	// add the machine, whatever time the service names.
 	machineEnrolmentLife = 30 * time.Minute
 )
 
@@ -69,15 +69,11 @@ func readMachineEnrolment(in io.Reader) (machineEnrolment, error) {
 	serviceURL, _ := object["service_url"].(string)
 	registryURL, _ := object["registry_url"].(string)
 	secret, _ := object["secret"].(string)
-	// The service is named by its origin alone, as the machine's list of
-	// acts names it (aweb-aein.5).
-	base, origin, err := awid.CanonicalTeamServerURL(serviceURL)
-	if err != nil || base != origin {
-		return machineEnrolment{}, malformed
-	}
-	// Its host is a DNS name, or this machine itself: the secret goes there.
-	named, err := url.Parse(origin)
-	if err != nil {
+	// The service is the one the machine then takes its owner's acts from,
+	// and is named as that one is. Its host is a DNS name, or this machine
+	// itself: the secret goes there.
+	named, err := url.Parse(serviceURL)
+	if err != nil || !awid.MachineActService(serviceURL) {
 		return machineEnrolment{}, malformed
 	}
 	if address := net.ParseIP(named.Hostname()); !awid.IDCertificateDomain(named.Hostname()) && (address == nil || !address.IsLoopback()) {
@@ -87,7 +83,7 @@ func readMachineEnrolment(in io.Reader) (machineEnrolment, error) {
 	if err != nil || !machineEnrolmentSecret.MatchString(secret) {
 		return machineEnrolment{}, malformed
 	}
-	return machineEnrolment{service: origin, registry: registry, secret: secret}, nil
+	return machineEnrolment{service: serviceURL, registry: registry, secret: secret}, nil
 }
 
 // postEnrolment posts body to the renting service at url. The service is
@@ -161,94 +157,72 @@ func executeEnrolledMachineAdd(ctx context.Context, in io.Reader, resolver awid.
 	} else if !errors.Is(err, fs.ErrNotExist) {
 		return machineAddOutput{}, err
 	}
-	machineID, machineKey, err := machineIdentity(ctx, root, enrolment.registry, resolver)
-	if err != nil {
-		return machineAddOutput{}, err
-	}
-	if err := rentedBy(root, enrolment.service); err != nil {
-		return machineAddOutput{}, err
-	}
-	machine, err := standinghome.Resolve(root, &root)
-	if err != nil {
-		return machineAddOutput{}, err
-	}
-	// The machine's own bound on the whole exchange with the service, a call
-	// it holds open included: a service that never signs does not hold
-	// root's first boot for ever, and an answer that comes after is not used.
-	latest := time.Now().Add(life)
-	asking, done := context.WithDeadline(ctx, latest)
-	defer done()
+	// The machine's own bound on its whole exchange with the service, from
+	// its first call, a call the service holds open included: a service that
+	// never signs does not hold root's first boot for ever, and an answer
+	// that comes after is not used.
+	var latest time.Time
+	asking, done := ctx, func() {}
+	defer func() { done() }()
 	timedOut := refuse("enrolment_timed_out", "The service did not sign for this machine within %s of being asked, which is as long as an enrolment lives, so the machine was not added.", life)
-	unaccepted := func(err error) error {
-		if !time.Now().Before(latest) {
+	post := func(path string, body map[string]any, out any) error {
+		sent, err := json.Marshal(body)
+		if err != nil {
+			return err
+		}
+		err = postEnrolment(asking, enrolment.service+path, sent, out)
+		switch {
+		case !time.Now().Before(latest):
 			return timedOut
+		case err != nil:
+			return enrolmentRefused(err)
 		}
-		return enrolmentRefused(err)
+		return nil
 	}
-	presented, err := json.Marshal(map[string]any{"secret": enrolment.secret, "subject_did_aw": machineID, "subject_did_key": machineKey})
+	// The same request bytes again ask whether the service has signed.
+	issue := func(_ context.Context, request []byte) (founderauth.MachineIssue, error) {
+		var answer founderauth.MachineIssueAnswer
+		if err := post(machineEnrolmentIssuePath, map[string]any{"request_b64url": base64.RawURLEncoding.EncodeToString(request)}, &answer); err != nil {
+			return founderauth.MachineIssue{}, err
+		}
+		issue, err := answer.Issue()
+		if err != nil {
+			return issue, enrolmentRefused(err)
+		}
+		return issue, nil
+	}
+	_, invitation, err := addMachineThrough(ctx, root, enrolment.registry, resolver, poll, machineSigner{
+		prepare: func(ctx context.Context, machineID, machineKey string) (founderauth.MachineInvitation, error) {
+			var prepared founderauth.MachinePrepared
+			if err := rentedBy(root, enrolment.service); err != nil {
+				return prepared.Invitation, err
+			}
+			latest = time.Now().Add(life)
+			asking, done = context.WithDeadline(ctx, latest)
+			if err := post(machineEnrolmentPreparePath, map[string]any{"secret": enrolment.secret, "subject_did_aw": machineID, "subject_did_key": machineKey}, &prepared); err != nil {
+				return prepared.Invitation, err
+			}
+			if !prepared.For(machineID, machineKey, enrolment.registry) {
+				return prepared.Invitation, refuse("invitation_binding_invalid", "The service returned an invitation for another machine, registry or kind, or an expired one. Nothing was requested, and the machine was not added.")
+			}
+			return prepared.Invitation, nil
+		},
+		request: issue,
+		issued:  issue,
+		room: func(wait time.Duration) error {
+			if !time.Now().Add(wait).Before(latest) {
+				return timedOut
+			}
+			return nil
+		},
+		late: func() error {
+			return refuse("request_expired", "The service did not sign for this machine in time, so the machine was not added.")
+		},
+		stopped: func() error {
+			return refuse("enrolment_pending", "aweb stopped waiting before the service signed for this machine, so the machine was not added.")
+		},
+	})
 	if err != nil {
-		return machineAddOutput{}, err
-	}
-	var prepared struct {
-		Invitation founderauth.MachineInvitation `json:"invitation"`
-		Registry   string                        `json:"registry_origin"`
-	}
-	if err := postEnrolment(asking, enrolment.service+machineEnrolmentPreparePath, presented, &prepared); err != nil {
-		return machineAddOutput{}, unaccepted(err)
-	}
-	invitation := prepared.Invitation
-	if !invitation.For(machineID, machineKey) || !awid.SameRegistryOrigin(prepared.Registry, enrolment.registry) {
-		return machineAddOutput{}, refuse("invitation_binding_invalid", "The service returned an invitation for another machine, registry or kind, or an expired one. Nothing was requested, and the machine was not added.")
-	}
-	_, request, err := executeIDParentRequest(machine, idParentRequestInput{InvitationID: invitation.ID, Parent: invitation.Parent.ID, Domain: invitation.Domain, Retain: keptMachineRequest})
-	if err != nil {
-		return machineAddOutput{}, err
-	}
-	asked, err := json.Marshal(map[string]any{"request_b64url": base64.RawURLEncoding.EncodeToString(request)})
-	if err != nil {
-		return machineAddOutput{}, err
-	}
-	var response []byte
-	for response == nil {
-		var issue struct {
-			State     string `json:"state"`
-			ExpiresAt string `json:"expires_at"`
-			Response  string `json:"response_b64url"`
-		}
-		if err := postEnrolment(asking, enrolment.service+machineEnrolmentIssuePath, asked, &issue); err != nil {
-			return machineAddOutput{}, unaccepted(err)
-		}
-		if !time.Now().Before(latest) {
-			return machineAddOutput{}, timedOut
-		}
-		switch issue.State {
-		case "issued":
-			if response, err = base64.RawURLEncoding.DecodeString(issue.Response); err != nil || len(response) == 0 {
-				return machineAddOutput{}, refuse("enrolment_answer_invalid", "The service's signed answer for this machine is not unpadded base64url, so the machine was not added.")
-			}
-		case "pending":
-			expires, err := time.Parse(time.RFC3339Nano, issue.ExpiresAt)
-			if err != nil {
-				return machineAddOutput{}, refuse("enrolment_answer_invalid", "The service's answer for this machine names no time by which it signs, so the machine was not added.")
-			}
-			if !time.Now().Before(expires) {
-				return machineAddOutput{}, refuse("request_expired", "The service did not sign for this machine in time, so the machine was not added.")
-			}
-			if !time.Now().Add(poll).Before(latest) {
-				return machineAddOutput{}, timedOut
-			}
-			timer := time.NewTimer(poll)
-			select {
-			case <-ctx.Done():
-				timer.Stop()
-				return machineAddOutput{}, refuse("enrolment_pending", "aweb stopped waiting before the service signed for this machine, so the machine was not added.")
-			case <-timer.C:
-			}
-		default:
-			return machineAddOutput{}, refuse("enrolment_answer_invalid", "The service answered this machine's request with a state that is neither pending nor issued, so the machine was not added.")
-		}
-	}
-	if _, err := executeIDParentImport(ctx, machine, response, idParentImportInput{Domain: invitation.Domain, Resolver: resolver}); err != nil {
 		return machineAddOutput{}, err
 	}
 	added, err := addedMachine(ctx, root, invitation.Parent.ID, resolver)

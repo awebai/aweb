@@ -427,8 +427,16 @@ type MachineActList struct {
 	Nonce      string
 }
 
+// MachineActService reports whether value names the service a machine takes
+// its owner's acts from: that service's origin and nothing more, in
+// CanonicalTeamServerURL's form.
+func MachineActService(value string) bool {
+	_, origin, err := CanonicalTeamServerURL(value)
+	return err == nil && origin == value
+}
+
 func (l MachineActList) fields() (map[string]any, error) {
-	if _, origin, err := CanonicalTeamServerURL(l.ServiceURL); err != nil || origin != l.ServiceURL {
+	if !MachineActService(l.ServiceURL) {
 		return nil, strictjson.Refuse("invalid_value", "service_url")
 	}
 	if !ownerDIDAW.MatchString(l.Machine) || !ownerTime.MatchString(l.MadeAt) || !ownerUUID.MatchString(l.Nonce) {

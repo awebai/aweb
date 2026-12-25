@@ -119,10 +119,7 @@ type MachineInvitation struct {
 // subjectKey. It is checked to be exactly that: for this machine, to the held
 // person, kind agent, live.
 func (p *Profile) MachinePrepare(ctx context.Context, subjectID, subjectKey string) (MachineInvitation, error) {
-	var answer struct {
-		Invitation MachineInvitation `json:"invitation"`
-		Registry   string            `json:"registry_origin"`
-	}
+	var answer MachinePrepared
 	held := p.Held()
 	if held == nil {
 		return answer.Invitation, errNotHeld
@@ -135,21 +132,30 @@ func (p *Profile) MachinePrepare(ctx context.Context, subjectID, subjectKey stri
 		return answer.Invitation, err
 	}
 	i := answer.Invitation
-	if !i.For(subjectID, subjectKey) || i.Parent.ID != held.ID || i.Domain != p.state.IssuerDomain || !awid.SameRegistryOrigin(answer.Registry, p.state.Registry) {
+	if !answer.For(subjectID, subjectKey, p.state.Registry) || i.Parent.ID != held.ID || i.Domain != p.state.IssuerDomain {
 		return i, refusal("invitation_binding_invalid", "The service returned an invitation for another machine, person or kind, or an expired one; nothing was requested.")
 	}
 	return i, nil
 }
 
-// For reports whether the invitation is exactly for the machine subjectID
-// with key subjectKey: to a person as its parent, kind agent, live.
-func (i MachineInvitation) For(subjectID, subjectKey string) bool {
-	expires, err := time.Parse(time.RFC3339Nano, i.ExpiresAt)
-	return uuid.MatchString(i.ID) && i.Parent.Kind == "identity" && i.Parent.ID != "" && i.Domain != "" && i.Kind == "agent" &&
-		i.Recipient.ID == subjectID && i.Recipient.Key == subjectKey && err == nil && expires.After(time.Now())
+// MachinePrepared is a service's answer to a machine that asks for its
+// invitation: the invitation, and the registry it is at.
+type MachinePrepared struct {
+	Invitation MachineInvitation `json:"invitation"`
+	Registry   string            `json:"registry_origin"`
 }
 
-// MachineIssue is the state of the session's one machine request.
+// For reports whether the answer invites exactly the machine subjectID with
+// key subjectKey at registry: to a person as its parent, kind agent, live.
+func (p MachinePrepared) For(subjectID, subjectKey, registry string) bool {
+	i := p.Invitation
+	expires, err := time.Parse(time.RFC3339Nano, i.ExpiresAt)
+	return uuid.MatchString(i.ID) && i.Parent.Kind == "identity" && i.Parent.ID != "" && i.Domain != "" && i.Kind == "agent" &&
+		i.Recipient.ID == subjectID && i.Recipient.Key == subjectKey && err == nil && expires.After(time.Now()) &&
+		awid.SameRegistryOrigin(p.Registry, registry)
+}
+
+// MachineIssue is the state of a machine's one request.
 type MachineIssue struct {
 	State          string
 	ApproveURL     string
@@ -158,12 +164,35 @@ type MachineIssue struct {
 	Response       []byte
 }
 
-type machineIssueAnswer struct {
+// MachineIssueAnswer is a service's answer to a machine's request: pending
+// until whoever signs for the person has signed, then issued with the
+// signed response.
+type MachineIssueAnswer struct {
 	State          string `json:"state"`
 	ApproveURL     string `json:"approve_url"`
 	KeyFingerprint string `json:"key_fingerprint"`
 	ExpiresAt      string `json:"expires_at"`
 	Response       string `json:"response_b64url"`
+}
+
+// Issue is the state the answer names. A pending one says by when it is
+// signed; an issued one holds the response.
+func (a MachineIssueAnswer) Issue() (MachineIssue, error) {
+	switch a.State {
+	case "pending":
+		expires, err := time.Parse(time.RFC3339Nano, a.ExpiresAt)
+		if err != nil {
+			return MachineIssue{}, fmt.Errorf("the service's pending machine request names no expiry")
+		}
+		return MachineIssue{State: "pending", ApproveURL: a.ApproveURL, KeyFingerprint: a.KeyFingerprint, ExpiresAt: expires}, nil
+	case "issued":
+		response, err := base64.RawURLEncoding.DecodeString(a.Response)
+		if err != nil || len(response) == 0 {
+			return MachineIssue{}, fmt.Errorf("the service's issued machine response is not unpadded base64url")
+		}
+		return MachineIssue{State: "issued", Response: response}, nil
+	}
+	return MachineIssue{}, fmt.Errorf("the service answered the machine request with state %q", a.State)
 }
 
 // MachineRequest gives the service the machine's request; the same bytes
@@ -187,23 +216,14 @@ func (p *Profile) machineIssue(ctx context.Context, method string, body any) (Ma
 	if err != nil {
 		return out, err
 	}
-	var answer machineIssueAnswer
+	var answer MachineIssueAnswer
 	if err := p.do(ctx, method, path, body, false, &answer); err != nil {
 		return out, err
 	}
-	switch answer.State {
-	case "pending":
-		expires, err := time.Parse(time.RFC3339Nano, answer.ExpiresAt)
-		if err != nil || answer.ApproveURL == "" || answer.KeyFingerprint == "" {
-			return out, fmt.Errorf("the service's pending machine request names no approval page, key or expiry")
-		}
-		return MachineIssue{State: "pending", ApproveURL: answer.ApproveURL, KeyFingerprint: answer.KeyFingerprint, ExpiresAt: expires}, nil
-	case "issued":
-		response, err := base64.RawURLEncoding.DecodeString(answer.Response)
-		if err != nil || len(response) == 0 {
-			return out, fmt.Errorf("the service's issued machine response is not unpadded base64url")
-		}
-		return MachineIssue{State: "issued", Response: response}, nil
+	out, err = answer.Issue()
+	// The person approves in the browser, against the key shown there.
+	if err == nil && out.State == "pending" && (out.ApproveURL == "" || out.KeyFingerprint == "") {
+		return MachineIssue{}, fmt.Errorf("the service's pending machine request names no approval page or key")
 	}
-	return out, fmt.Errorf("the service answered the machine request with state %q", answer.State)
+	return out, err
 }

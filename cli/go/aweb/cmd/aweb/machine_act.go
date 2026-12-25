@@ -1,14 +1,12 @@
 package main
 
 import (
-	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"github.com/awebai/aw/aweb/internal/orgcreate"
 	"gopkg.in/yaml.v3"
 	"io/fs"
 	"os"
@@ -655,22 +653,25 @@ func (m *machineActs) startDirectory(act *awid.MachineAct) string {
 }
 
 // machineMadeDefinition reports whether the definition in directory is one
-// this machine wrote for itself: exactly the bytes machineStartDirectory
-// writes for the teams it lists.
+// this machine wrote for itself, as machineStartDirectory tells it.
 func machineMadeDefinition(directory string) bool {
-	held, err := os.ReadFile(filepath.Join(directory, orgDefinitionFile))
+	path := filepath.Join(directory, orgDefinitionFile)
+	at, err := os.Lstat(path)
+	if err != nil {
+		return false
+	}
+	held, err := os.ReadFile(path)
 	if err != nil {
 		return false
 	}
 	var file struct {
 		Organization string `yaml:"organization"`
 	}
-	teams := machineDefinitionTeams(held)
-	if yaml.Unmarshal(held, &file) != nil || teams == nil {
+	if yaml.Unmarshal(held, &file) != nil {
 		return false
 	}
-	label, _, _ := strings.Cut(file.Organization, ".")
-	return bytes.Equal(held, orgcreate.TeamsDefinition(label, file.Organization, teams...))
+	_, own := machineOwnTeams(at, held, file.Organization)
+	return own
 }
 
 // startMembersAgent starts the agent of an act whose owner is proved a

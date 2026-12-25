@@ -103,11 +103,10 @@ func actServiceRecord(data []byte) *actService {
 // that names another service, or another directory, is replaced only when
 // replace says so.
 func writeActService(root, url, dir string, replace bool) (actService, error) {
-	canonical, origin, err := awid.CanonicalTeamServerURL(url)
-	if err != nil || canonical != origin || canonical != url {
+	if !awid.MachineActService(url) {
 		return actService{}, refuse(codeActServiceInvalid, "the service is an https origin, as https://app.example.org, with no path: %q is not", url)
 	}
-	record := actService{Version: 1, ServiceURL: origin}
+	record := actService{Version: 1, ServiceURL: url}
 	if dir != "" {
 		directory, in := organizationDirectoryOf(dir)
 		if _, err := os.Stat(filepath.Join(directory, orgDefinitionFile)); !in || err != nil {

@@ -402,3 +402,24 @@ func TestAHeldMachineAddRefusesAServiceFingerprintThatIsNotTheMachines(t *testin
 		t.Fatalf("the person was sent to approve: %q (approved %d)", shown.String(), h.approvals)
 	}
 }
+
+// The machine is added for the person who is signed in. A selection that
+// names another person is refused before the service is asked for anything:
+// the request the machine then makes names the invitation's parent, which
+// is that person.
+func TestAHeldMachineAddIsForThePersonSignedIn(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Minute)
+	defer cancel()
+	w := newFoundedWorld(t, ctx)
+	resolver := w.stack.TXTResolver()
+	h := &heldPersonService{t: t, person: w.person, resolver: resolver}
+	another := signInHeld(t, ctx, h)
+	another.ID = "did:aw:2CiZ88iKSbR1sSsXmWnv5ZBKb9aB"
+	var refused *founderauth.Error
+	if out, err := executeHeldMachineAdd(ctx, another, resolver, &bytes.Buffer{}, 10*time.Millisecond); !errors.As(err, &refused) || refused.Code != "selected_person_mismatch" {
+		t.Fatalf("another person: %+v, %v", out, err)
+	}
+	if h.invitation != "" || h.approvals != 0 {
+		t.Fatal("the service was asked to invite a machine")
+	}
+}

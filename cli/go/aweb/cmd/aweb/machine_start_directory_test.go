@@ -83,6 +83,17 @@ func TestAMachineMakesTheDirectoryItsOwnersAgentsStartIn(t *testing.T) {
 	if bytes.Equal(reordered, two) || bytes.Equal(changed, two) {
 		t.Fatal("the test's edits changed nothing")
 	}
+	// A team named as the machine never names one: the person wrote that
+	// line, however like the machine's own the rest is.
+	named := bytes.Replace(two, []byte("  ops: {"), []byte("  personal_team: {"), 1)
+	if bytes.Equal(named, two) {
+		t.Fatal("the test's edit changed nothing")
+	}
+	if err := os.WriteFile(file, named, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	refused("qa:acme.example", codeDefinitionTeamUnlisted)
+	holds("a file with a team the machine never names", named)
 	for _, theirs := range [][]byte{changed, reordered} {
 		if err := os.WriteFile(file, theirs, 0o644); err != nil {
 			t.Fatal(err)
@@ -147,6 +158,10 @@ func TestAMachineNeverStartsItsOwnersAgentsThroughALink(t *testing.T) {
 		t.Fatalf("a team the linked definition lists: %q, %v, %v", directory, own, err)
 	}
 	refused("a team the linked definition does not list", "ops:acme.example", codeDefinitionTeamUnlisted)
+	// What the machine would not write, its status does not call its own.
+	if machineMadeDefinition(filepath.Join(home, "acme")) {
+		t.Fatal("a definition that is a link is said to be one this machine made")
+	}
 	if held, err := os.ReadFile(outside); err != nil || !bytes.Equal(held, one) {
 		t.Fatalf("the definition outside the home was written: %q, %v", held, err)
 	}
