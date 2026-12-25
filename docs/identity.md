@@ -966,7 +966,8 @@ Scopes are `mail.read`, `mail.send`, `chat.read`, `chat.send`,
 all of those scopes for ordinary worker operation; old grants keep exactly the
 scopes they were minted with. Marking a mail read is admitted with `mail.read` or
 `mail.send`, and marking a chat read with `chat.read`; every other write needs the send scope. So `aweb mail inbox`,
-which marks the mail it presents as read, does so from any seat that reads
+which marks the mail it presents as read (but not on
+[a held person's own computer](mail-and-chat.md#a-held-persons-own-computer)), does so from any seat that reads
 mail; `aweb mail sync` marks nothing by itself, so a seat that only follows a
 person's stream leaves their unread mail unread. Grant requests outside their scopes, and root or
 admin surfaces such as team lifecycle, session leases, reservation revoke, and
@@ -1021,8 +1022,8 @@ finite notification streams keep their current behavior. Custody's authoritative
 status cache remains bounded to 30 seconds. Registry revocation freshness remains
 subject to the registry client's existing cache policy.
 
-A grant stays tied to the certificate that issued it. When another certificate
-becomes current for the same member, the old grant ends even if the member and
+Every grant names the certificate that issued it, and stays tied to it. When
+another certificate becomes current for the same member, the old grant ends even if the member and
 team keys are unchanged. Ask the issuer for a new grant. For an OATS seat, enable
 renewal on launch and restart the seat so it receives a new delegation from the
 resident's current certificate.
@@ -1146,15 +1147,25 @@ dashboard has one way to read for both kinds of person
 ([trust model](trust-model.md#a-person-whose-key-a-service-holds)). What
 differs is who mints and what the grant may post.
 
-- **Custody mints, at sign-in.** There is no code and no client of the
-  person's. When the person signs in to their own account, custody signs the
-  mint with the person's key, once for each team they read. The sign-in is
-  the person's act and is recorded as one. No job, administrator or other
-  account causes a mint.
+- **Custody mints, for a live session.** There is no code and no client of the
+  person's. The sign-in to their own account is the person's act. While that
+  session is live, custody signs a mint with the person's key for each team
+  they read, at the session's first read of it. A mint may be for a short time
+  and be renewed, so that its session key is held in memory only. Custody
+  checks that the session is live when it signs, and records each mint and
+  renewal under that session. No job, administrator or other account causes
+  one.
 - **It ends with the session.** The grant has a finite expiry, no later than
-  the session can last, and never `never`. At sign-out the service discards
-  the grant as under Revoking, above.
-- **Scopes.** Those above, `contacts.write` and `mail.send`. The session key uses `mail.send`
+  the session can last, and never `never`. At sign-out the service closes the
+  session's streams and discards the grant as under Revoking, above: the
+  reading ends then, and not when the grant would have run out.
+- **On the person's own computer** (not built, and not yet agreed). A
+  command-line session reads only in the teams that the person allowed it in
+  their browser, and its grant has `mail.read`, `events.read` and
+  `contacts.read`, and nothing else
+  ([what a program there can do](mail-and-chat.md#a-held-persons-own-computer)).
+- **Scopes.** For the person's browser session: those above, `contacts.write`
+  and `mail.send`. The session key uses `mail.send`
   for one thing: to post a mail that custody built and signed with the
   person's key for one recorded act. An own-key person's grant has no
   `mail.send`.

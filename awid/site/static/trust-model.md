@@ -261,7 +261,7 @@ A person whose signing key a service holds takes part as any other person
 the person whatever the person's own client does: connect them to a team's
 server, send and read their mail and act on their threads, accept and issue
 invitations, create a team, apply the organisation's definition, add and
-re-parent their machines and agents, call installed apps, keep their contacts
+re-parent their machines and agents, revoke the IDs that the person issued, call installed apps, keep their contacts
 and inbound mode, revoke their own ID, and ask for a key replacement. Chat has
 no person form in any custody.
 
@@ -270,9 +270,31 @@ Every such signature is bound the same way:
 - **The person's own act.** It follows one act by that person in a live
   signed-in session of their own account. Reads are served only within that
   session and stop when it ends. No other account, administrator, support tool
-  or job can cause a signature or a read.
+  or job can cause a signature or a read. The act is made in the person's
+  browser: a command-line session is a key that every program on that
+  computer can use, so a request it signs does not show that the person
+  acted. A computer may ask, as one that is to be added does; the person
+  answers in their browser, and custody signs on that answer
+  ([what a program there can do](https://github.com/awebai/aweb/blob/main/docs/mail-and-chat.md#a-held-persons-own-computer)).
+  One act needs no answer in the browser, when the person's sign-in on that
+  computer told them so before they entered the code: inviting an agent of
+  their own, issued by a computer they added, into a team where they may admit
+  agents. It admits nobody else's agent and says nothing to others in the
+  person's name. Two rules bound it:
+  - A service gives a sign-in this permission only once its home page shows
+    every person their computers and the agents that those computers issued
+    and that are still in a team it serves. The person can end each computer there,
+    its agents and the ID they issued to it included, and remove each agent
+    where the service holds the team's key (the page's list is
+    not built yet, so no service in use gives it yet).
+  - The permission reaches every team where the person may admit agents, and
+    the mail with the code says so, until the person can choose a computer's
+    teams in their browser (that choice is not built yet). From then on it
+    reaches only the teams they ticked for it. A computer that signed in before adds
+    nothing more until the person has ticked teams for it.
 - **One act per confirmation.** One confirmation authorises one act; a set act
-  counts as one.
+  counts as one. The exception is the one above: one sign-in lets that computer
+  add any number of the person's own agents, until the person ends it.
 - **Custody builds the payload.** The service signs only payloads it builds
   from the recorded act, naming that person as the signer. It never signs
   bytes, digests or payloads a caller supplies. A mail is no exception:
@@ -297,8 +319,8 @@ mail itself. The client holds no key of the person. It keeps the person's
 record, key pins and registry checkpoints in a home the service keeps for
 that person.
 
-- **Reading runs under a grant.** When the person signs in, custody mints one
-  session grant for them in each team they read
+- **Reading runs under a grant.** For the person's live session, custody mints
+  a session grant for them in each team they read
   ([a grant held by a service](https://github.com/awebai/aweb/blob/main/docs/identity.md#a-grant-held-by-a-service)).
   The sign-in is the act and the mint is its signature. Every read, the
   stream and the mail watch are then requests signed with the grant's session

@@ -310,12 +310,13 @@ func (e *Error) Error() string {
 		"invitation_expired":            closed,
 		"invitation_revoked":            closed,
 		"invitation_already_accepted":   "This invitation was already used. Ask the person who invited you for another.",
+		"invitation_gives_no_id":        "You have no ID yet, and this invitation does not give you one: the person who invited you made it with an older aweb. Ask them to update aweb and invite you again.",
 		"issuer_unavailable":            "The organization that invited you cannot give you your ID now, and waiting will not change that. Tell the person who invited you.",
 		"id_bound_other":                "This ID belongs to another account. Sign in with that account's email address, in place of EMAIL:\n\n  aweb auth login EMAIL",
 		"evidence_unavailable":          "Current registry evidence is unavailable. Retry with the same original state when the registry is available.",
 		"request_unauthenticated":       "The service could not verify this exact signed request. Check the device clock, service origin and original key before retrying.",
 		"malformed":                     "The service refused the request shape. Keep the original state and use a client version paired with this service.",
-		"scope_unknown":                 "The service does not support these founder scopes. Check the selected service and client version before retrying.",
+		"scope_unknown":                 "This version of aweb and the service do not match. Update aweb and sign in again. If aweb is up to date, the service is older than it.",
 	}
 	if message := advice[e.Code]; message != "" {
 		return message

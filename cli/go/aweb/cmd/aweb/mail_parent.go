@@ -325,7 +325,7 @@ type parentLineCheck func(ctx context.Context, c messaging, message awid.InboxMe
 
 // verifiedParentAgent checks that the thread's own agent sent a parent line.
 func verifiedParentAgent(ctx context.Context, c messaging, message awid.InboxMessage, sender, other string) parentProof {
-	if c.person == nil {
+	if !c.readsAsPerson() {
 		if sender != c.identity().id() {
 			return parentLineRefused
 		}
