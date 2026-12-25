@@ -1,0 +1,233 @@
+#!/usr/bin/env python3
+"""Which of this machine's agents does the messaging service still accept? One read for each agent, with its own client.
+
+    scripts/service-accepts [--dir <organisation folder>] [--aweb <client>] [--json]
+
+A service that is updated can refuse the requests of an older program. The agent then gets no mail, and it may not
+notice. This asks the service as each agent, and prints the names that it refuses. It is run by hand, after a refresh of
+the agents or an update of the service: nothing installs it or starts it.
+
+It lists the agents with `aweb status --json`. Then it runs, in each agent's home and as that agent, one call:
+
+    <the agent's client> --identity-home <its seat> inbound-mode --json
+
+The call is one signed GET (`/v1/agents/me/inbound-mode`). It carries no mail and marks nothing as read, and the service
+checks how it is signed as it checks a mail. The script changes nothing in an agent's home, but the client may renew the
+seat's member statement in `teams.yaml`, as it does at each command when the old one has ended. A program that is too
+old gets HTTP 401 with the code `client_too_old`. The agent's channel is a part of the same client, and is not asked by
+itself.
+
+The agent's client is the one that its messaging module names, never `launch.executable`: that is the launcher of the
+build that the agent was spawned with, and a refresh moves the client and leaves the launcher.
+
+An old program that still runs is refused, also when the agent's client is new. So where /proc says which programs run
+for the agent (Linux only), another build that runs is asked too. A program whose file was replaced since it started
+cannot be asked, because its path now holds the new one: the agent is named, to be restarted.
+
+A start that failed before the agent joined its team can leave a home behind. That home is no agent: it was never
+launched, nothing runs for it, and it holds no part of a membership. It is listed by itself as "no seat, not asked", and
+it does not change the exit code. An agent that has lost its seat is not one of these: it is "not asked", an error. So is
+a home of which the list cannot say whether it runs.
+
+It starts, stops and refreshes no agent. It prints the agent's name, the client's build and the refusal, and never a key
+or what an accepted call answered.
+
+Exit codes:
+
+  0  the service accepts every agent (homes that never got a seat do not count)
+  1  one or more need a mend: the service refuses it, or it still runs a program that was replaced
+  2  wrong use, or no agents can be listed
+  3  none of these, but one or more are not known: no answer came, or the agent has no seat or no client to ask with;
+     also when the script itself fails
+"""
+
+import argparse
+import json
+import os
+import re
+import subprocess
+import sys
+import traceback
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+
+MODULE = "aweb.messaging"
+PROGRAM = "aweb"  # the client's file, in the folder of each build
+SEAT = ".aweb-standing-seat"
+MEMBERSHIP = ("teams.yaml", "team-certs", "workspace.yaml")  # what a seat holds once its agent is in a team
+AT_ONCE = 6
+CALL_SECONDS = 60
+STATUS_SECONDS = 120
+REPLACED = " (deleted)"  # what Linux adds to the path of a running program whose file is gone
+# What is said of an agent, the worst first. All but the last are printed by name.
+ANSWERS = ("refused", "restart", "no answer", "not asked", "accepted")
+
+
+def environment():
+    """The caller's, without what says who the caller is: an agent that runs this must not answer for the others."""
+    return {name: value for name, value in os.environ.items() if not name.startswith(("AWEB_", "OATS_"))}
+
+
+def fail(text):
+    print(f"service-accepts: {text}", file=sys.stderr)
+    raise SystemExit(2)
+
+
+def agents(aweb, folder):
+    try:
+        done = subprocess.run(
+            [aweb, "status", "--json"],
+            cwd=folder, env=environment(), capture_output=True, text=True, timeout=STATUS_SECONDS,
+        )
+        answer = json.loads(done.stdout)
+        answer = answer.get("result", answer)
+        return [row for agent in answer["agents"] for row in agent["instances"]]
+    except (OSError, subprocess.TimeoutExpired, ValueError, KeyError, TypeError, AttributeError) as error:
+        fail(f"`{aweb} status --json` in {folder} did not list the agents ({type(error).__name__})")
+
+
+def client_of(row):
+    for module in row.get("capabilityRuntime") or []:
+        if module.get("id") == MODULE:
+            return (module.get("settings") or {}).get("client_path")
+    return None
+
+
+def running_clients(seats, proc=Path("/proc")):
+    """The client programs that run as each seat now, each as /proc names it. A program that only starts a client, as
+    `timeout 60 <client> --identity-home <seat> ...` does, has the same words and is no client."""
+    found = {seat: set() for seat in seats}
+    for process in proc.glob("[0-9]*"):
+        try:
+            words = (process / "cmdline").read_text(errors="replace").split("\0")
+            if "--identity-home" in words[:-1]:
+                seat = words[words.index("--identity-home") + 1]
+                program = os.readlink(process / "exe") if seat in found else ""
+                if Path(program.removesuffix(REPLACED)).name == PROGRAM:
+                    found[seat].add(program)
+        except OSError:
+            continue
+    return found
+
+
+def build(client):
+    """The folder of an installed client, which has the name of its version."""
+    return Path(client).parent.name or client
+
+
+def one_line(text):
+    """The words of a service or a client, safe for a terminal: one line, with no control character."""
+    return "".join(letter for letter in re.sub(r"\s+", " ", str(text)) if letter.isprintable()).strip()[:300]
+
+
+def ask(client, home, seat):
+    """What the service says to this client as this agent: ("accepted" | "refused" | "no answer", why)."""
+    try:
+        done = subprocess.run(
+            [client, "--identity-home", seat, "inbound-mode", "--json"],
+            cwd=home, env=environment(), stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=CALL_SECONDS,
+        )
+    except subprocess.TimeoutExpired:
+        return "no answer", f"nothing in {CALL_SECONDS} seconds"
+    except OSError as error:
+        return "no answer", f"the client does not run ({error.strerror})"
+    try:
+        answer = json.loads(done.stdout)
+    except ValueError:
+        answer = None
+    if done.returncode == 0 and isinstance(answer, dict) and answer.get("inbound_mode"):
+        return "accepted", ""
+    error = answer.get("error") if isinstance(answer, dict) else None
+    if not isinstance(error, dict):
+        return "no answer", f"the client ended with {done.returncode} and no error that can be read"
+    status = error.get("http_status")
+    said = error.get("message") or error.get("detail") or ""
+    if isinstance(status, int) and 400 <= status < 500 and status not in (408, 429):
+        return "refused", one_line(f"{error.get('reason') or ''} HTTP {status}: {said}")
+    return "no answer", one_line(f"HTTP {status}: {said}" if status else said)
+
+
+def never_had_a_seat(row, running):
+    """Whether this home is what a failed start left, and no agent. In doubt it is one: a lost seat must not pass."""
+    if row.get("launched") or row.get("running") is not False or running:
+        return False
+    return not any((Path(row["home"]) / SEAT / name).exists() for name in MEMBERSHIP)
+
+
+def check(row, running):
+    """One line for each client of the agent, and for each replaced program that still runs."""
+    name, home = row["instance"], row["home"]
+    seat = str(Path(home) / SEAT)
+    client = client_of(row)
+    has_seat = (Path(seat) / "teams.yaml").is_file()
+    if not has_seat or not client:
+        why = "its home names no client" if has_seat else "it has no seat in a team"
+        return [{"agent": name, "client": None, "answer": "not asked", "why": why}]
+    lines = []
+    for program in [client, *sorted(running - {client})]:
+        if program.endswith(REPLACED):
+            why = "an old program still runs, and its file was replaced: restart the agent"
+            lines.append({"agent": name, "client": build(program), "answer": "restart", "why": why})
+            continue
+        answer, why = ask(program, home, seat)
+        line = {"agent": name, "client": build(program), "answer": answer, "why": why}
+        if program != client:
+            line["why"] = f"this other program still runs: restart the agent. {why}".strip()
+        lines.append(line)
+    return lines
+
+
+def main():
+    parser = argparse.ArgumentParser(
+        description="Print the agents that the messaging service refuses. It is run by hand. It changes nothing in an agent's"
+        " home, but the client may renew the seat's member statement in `teams.yaml`.",
+        epilog=__doc__[__doc__.index("Exit codes:"):],
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+    )
+    parser.add_argument("--dir", default=".", help="the organisation's folder, where `aweb status` runs (default: here)")
+    parser.add_argument("--aweb", default="aweb", help="the client that lists the agents (default: aweb)")
+    parser.add_argument("--json", action="store_true", help="print every agent's answer as JSON")
+    options = parser.parse_args()
+    if not Path(options.dir).is_dir():
+        fail(f"{options.dir} is no folder")
+
+    rows = agents(options.aweb, options.dir)
+    if not rows:
+        fail(f"`{options.aweb} status` lists no agent in {options.dir}")
+    running = running_clients({str(Path(row["home"]) / SEAT) for row in rows})
+    no_seat, homes = [], []  # by the home, not by the name: two souls can each have an agent of one name
+    for row in rows:
+        runs = running[str(Path(row["home"]) / SEAT)]
+        if never_had_a_seat(row, runs):
+            no_seat.append(row["instance"])
+        else:
+            homes.append((row, runs))
+    no_seat.sort()
+    with ThreadPoolExecutor(AT_ONCE) as pool:
+        asked = pool.map(lambda one: check(*one), homes)
+        lines = sorted((line for one in asked for line in one), key=lambda line: line["agent"])
+
+    by = {word: [line for line in lines if line["answer"] == word] for word in ANSWERS}
+    if options.json:
+        print(json.dumps({"schemaVersion": 1, "agents": lines, "homesWithNoSeat": no_seat}, indent=2))
+    else:
+        for name in no_seat:
+            print(f"no seat, not asked: {name}: its start failed before it joined a team")
+        for word in ANSWERS[:-1]:
+            for line in by[word]:
+                print(f"{word}: {line['agent']} ({line['client'] or 'no client'}): {line['why']}")
+        print(", ".join(f"{len(by[word])} {word}" for word in by))
+    if not lines:
+        fail("no home that is listed ever got a seat: nobody was asked")
+    if by["refused"] or by["restart"]:
+        return 1
+    return 3 if by["no answer"] or by["not asked"] else 0
+
+
+if __name__ == "__main__":
+    try:
+        code = main()
+    except Exception:  # Python would end with 1, which says here that an agent needs a mend
+        traceback.print_exc()
+        code = 3
+    raise SystemExit(code)

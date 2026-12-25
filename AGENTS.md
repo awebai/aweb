@@ -59,3 +59,10 @@ merges and pushes nothing. A merge by hand uses a branch `agents/juan-daily-<dat
 too: while a pull request of such a branch is open, no other lead starts. The head
 of the script has the exit codes, what it writes and what its unit needs; `--help`
 has the options.
+
+## Which agents the service still accepts
+
+`scripts/service-accepts --dir <organisation folder>`, run by hand after a refresh
+of a machine's agents or an update of the service, asks the service as each agent
+and names those that it refuses, or that still run an old client. `--help` has the
+exit codes.
