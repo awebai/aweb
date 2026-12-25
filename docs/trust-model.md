@@ -232,6 +232,34 @@ the credential. Keep this token between the services, never in client config.
 See [the AWID contract](https://github.com/awebai/aweb/blob/main/docs/awid-sot.md)
 for the read buckets and authentication boundaries.
 
+## Which registry answers for a domain
+
+This is the client's rule: for `aweb`, the channel runtimes and the wake, when
+they check who sent a message and when they look up whom one is sent to.
+
+- **A domain's own `_awid` record says which registry answers for it.** A domain
+  with no record of its own takes the nearest parent's. The parent's record
+  names the parent's controller, which need not be the child's; that is no
+  reason to refuse.
+- **The reader's own domain is not looked up.** It is the domain of the reader's
+  address, at the registry of its identity. For a reader with no address it is
+  the domain of its team, at the registry that its home pins for the team.
+- **Where there is no record, or it names no registry,** the registry of the
+  reader's identity answers, or its team's when the identity has none. This is
+  how a closed installation with no records works.
+- **A look-up that fails is the answer.** After a timeout, a server failure or a
+  refused connection no registry is asked in the domain's place: the record may
+  name another one. What waits for it says the domain and the failure. A sender
+  who was confirmed before stays confirmed.
+- **A sender with no address** is read at the registry that the reader's home
+  pins for the team. An ID chain on the message may select another registry, by
+  its domain's record. When that look-up fails the team's registry is asked,
+  since it confirms only an ID that it holds, unless this reader has verified
+  that ID at another registry and not there.
+
+The cases are in `test-vectors/trust/registry-asked-v1.json`, and both clients
+run them.
+
 ## Key Storage Summary
 
 ### Self-controlled (BYOT / CLI)
