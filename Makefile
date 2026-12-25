@@ -540,7 +540,7 @@ SERVER_WHEELS := --with $(CURDIR)/awid/dist/awid_service-$(AWID_VERSION)-py3-non
 test-server-wheel:
 	uv build --wheel --project awid --out-dir awid/dist
 	uv build --wheel --project server --out-dir server/dist
-	cd / && uv run --isolated --no-project $(SERVER_WHEELS) -- aweb --help
+	cd / && uv run --isolated --no-project $(SERVER_WHEELS) -- python -c "import shutil, subprocess, sys; own = shutil.which('aweb'); assert own and own.startswith(sys.prefix), f'the wheel brings no aweb command; PATH has {own}'; subprocess.run([own, '--help'], check=True)"
 	cd / && uv run --isolated --no-project $(SERVER_WHEELS) -- python -c "import aweb.api; print(aweb.__file__)"
 
 .PHONY: prepare-native-cli-tests

@@ -173,6 +173,9 @@ presented as shipped.
 - [Machine act](machine-act.md) — experimental contract for the request a
   machine's owner signs so that the machine starts or stops an agent, or says
   what it runs, and for the machine's signed answer.
+- [Agent state](agent-state.md) — agreed contract, not built: how a computer
+  tells the service whether its agents work, are idle, have stopped or need
+  somebody, and what a member of their team reads.
 - [Owner-act delivery](owner-act-delivery.md) — specified contract for how a
   client delivers an app's human-role owner act to the app's declared human
   origin; not shipped.
