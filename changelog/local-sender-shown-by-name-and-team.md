@@ -1,0 +1,1 @@
+- **A sender without a permanent ID is shown by name and team, never under an address.** An address belongs to the identity that the registry gives it to (`docs/identity-messaging-contract.md`, "How a sender without a `did:aw` is shown").

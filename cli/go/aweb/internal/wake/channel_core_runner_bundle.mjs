@@ -3701,6 +3701,16 @@ function retryAfterSeconds(header) {
   return header !== null && /^\d+$/.test(header.trim()) ? Number(header.trim()) : void 0;
 }
 
+// packages/channel-core/src/api/user_agent.ts
+function nameRequests(userAgent) {
+  const send = globalThis.fetch;
+  globalThis.fetch = (input, init) => {
+    const headers = new Headers(init?.headers ?? (input instanceof Request ? input.headers : void 0));
+    headers.set("User-Agent", userAgent);
+    return send(input, { ...init, headers });
+  };
+}
+
 // packages/channel-core/src/presence.ts
 var PRESENCE_HEARTBEAT_INTERVAL_MS = 5 * 60 * 1e3;
 
@@ -12267,6 +12277,7 @@ async function observeStartupPresence(observer) {
   }
 }
 async function start(init) {
+  if (init.userAgent) nameRequests(init.userAgent);
   paused = Boolean(init.paused);
   if (!init.node || !init.launcher) throw new Error("the init line names no proved framework launcher and interpreter, and the runner runs no other");
   const framework = { node: init.node, launcher: init.launcher };
