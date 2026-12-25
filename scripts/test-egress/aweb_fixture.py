@@ -44,7 +44,7 @@ from aweb_naapp_testing.network import (
     make_certificates,
 )
 from awid import registry as awid_registry
-from awid.ratelimit import MemoryFixedWindowRateLimiter
+from awid.ratelimit import MemoryFixedWindowRateLimiter, parse_rate_limits
 from awid_service.testing import REGISTRY_URL, SERVICE_TOKEN, running_registry
 from awid.did import did_key_from_signing_key, generate_keypair
 from awid.dns_verify import discover_registry_override
@@ -562,6 +562,9 @@ async def main(stop: asyncio.Event) -> None:
             )
         )
         registry.app.state.rate_limiter = MemoryFixedWindowRateLimiter()
+        registry.app.state.rate_limits = parse_rate_limits(
+            os.getenv("AWID_RATE_LIMITS")
+        )
         registry.app.state.awid_public_origins = (REGISTRY_URL, registry_url)
         if standing:
             # The fixture owns its loopback issuer and signing key. Use the

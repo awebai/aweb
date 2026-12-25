@@ -48,7 +48,7 @@ func TestAnEncryptedReplyGoesOnlyToAConfirmedSender(t *testing.T) {
 		mu.Lock()
 		defer mu.Unlock()
 		return rewrite(answer)
-	})
+	}, "AWID_RATE_LIMITS=did_log=1000,did_key=1000,did_head=1000") // The test asks more in a minute than one reader does.
 	ops := *w
 	ops.team, ops.teamID, ops.teamKey = "ops", awid.BuildTeamID(w.domain, "ops"), newKey(t)
 	if _, err := standingregistry.CreateTeam(ctx, w.stack.TXTResolver(), w.stack.RegistryURL, w.domain, ops.team, "Ops", didOf(ops.teamKey), w.namespaceKey); err != nil {
