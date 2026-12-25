@@ -254,8 +254,10 @@ they check who sent a message and when they look up whom one is sent to.
 - **A sender with no address** is read at the registry that the reader's home
   pins for the team. An ID chain on the message may select another registry, by
   its domain's record. When nothing selects one (no chain, a chain that names no
-  domain, no record, a record that names no registry, or a look-up that fails),
-  the team's registry is asked, since it confirms only an ID that it holds.
+  domain, no record, or a record that names no registry), the team's registry is
+  asked, since it confirms only an ID that it holds. When the domain of the chain
+  cannot be looked up, nobody is asked and the message waits: the first registry
+  that is taken becomes the ID's home, and a failed look-up does not choose it.
 - **An ID that this reader has accepted before** is asked at its
   [home](#one-id-one-home-registry), whatever a chain or a domain names.
 

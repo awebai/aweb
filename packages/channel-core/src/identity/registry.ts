@@ -356,7 +356,7 @@ export class RegistryResolver {
         throw error;
       });
       const registryURL = home?.registryURL ?? await this.senderChainRegistry(teamRegistryURL, idChain, stableID, did);
-      if (registryURL === null) throw new Error("the registry the sender's ID chain selects does not verify it");
+      if (registryURL === null) throw new Error("the domain of the sender's ID chain could not be looked up, or the registry it names does not verify the chain");
       let scoped = this.receivedRegistries.get(registryURL);
       if (!scoped) {
         scoped = new RegistryResolver(this.fetchImpl, this.resolveTxtImpl, this.now, { defaultRegistryURL: this.defaultRegistryURL });
@@ -411,7 +411,8 @@ export class RegistryResolver {
    * independently of the team's pin, names the registry, and a registry other
    * than the team's is used only when its status evidence verifies the chain
    * for this sender and key, as the server's selected_id_registry requires.
-   * The team's registry is never asked in place of a selection that fails. */
+   * The team's registry is never asked in place of a selection that fails, nor
+   * of a domain that cannot be looked up: the first registry stays the ID's home. */
   private async senderChainRegistry(teamRegistryURL: string, idChain: unknown, stableID: string, did: string): Promise<string | null> {
     if (idChain === undefined || idChain === null) return teamRegistryURL;
     let chain: IdChain;
@@ -427,7 +428,7 @@ export class RegistryResolver {
     let authority: DomainAuthority;
     try {
       authority = await discoverAuthoritativeRegistry(domain, this.resolveTxtImpl, null);
-    } catch { return teamRegistryURL; }
+    } catch { return null; }
     // No record, or one that names no registry: the chain selects nothing.
     if (!authority.registryURL) return teamRegistryURL;
     if (isFrozenRegistry(authority.registryURL)) return null;

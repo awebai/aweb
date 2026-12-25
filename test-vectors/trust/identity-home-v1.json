@@ -1,6 +1,6 @@
 {
  "schema": "aweb.trust.identity-home.v1",
- "description": "One ID has one home registry for a reader (docs/trust-model.md, 'One ID, one home registry'): the registry of the one state that the reader has accepted for it. Only the home says which key the ID has. The signature of every message is verified already, and the member row of a sender without an address is active and names the ID. stable_id, keys, key_seeds and logs belong to one ID; a log is what a registry serves at /v1/did/{id}/log, and its last entry is the answer at /key. saved gives, by registry, the log in whose last entry the state ends that the reader has before. entry is the reader's entry for the ID and whether a registry confirmed it; where it is null, a sender with a known address has a confirmed entry with the key of the state. senders are the ways a sender comes, and each is a case: 'known address' (the reader has the ID's entry at that address), 'new address' (it has none there), 'none' (no address). leads_to is the registry that the record of the address's domain names, or, without an address, the one that is found for a sender with no home; it says that the address belongs to the ID, unless it cannot be read. serves gives the log that each registry has now, null for one that cannot be read, or 'no such ID'. unread_history lists registries that answer /key and cannot serve the log. key_without_log gives, by registry, a key that it answers at /key with no log_head, while its log cannot be read. announced_by is the key that signed an announcement, in the message, of mail_key as its successor; forked_at lists the registries with a fork's mark for the ID. row_key is the key that the member row of a sender without an address names; without it the row names none. for_another: the message is addressed to somebody else. received_at is when the service received the message; it matters only to a client that judges mail under an earlier key. saved_after is every state after the message: what the home answers moves its state on whatever becomes of the message, and only one that is verified makes a home. entry_after is the entry's key where the case names one; where it does not, a verified message under a home that answers leaves its own key, and any other leaves the entry as it was. The same message a second and a third time gives the same status. old_mail: for such a client, mail under an earlier key; channel-core answers identity_mismatch or verification_stale to every one. sends: for a client that sends to an address of the ID; sent_to is the key the message is made for, or null when nothing is sent; code is the refusal's code where the rule gives it one of its own. A send makes no home. The address in the entry is the one that is sent to. In the one case with sent true, no key is needed and no registry asked. replaces: the cases of older shared files that this rule replaces. Those files are also the frozen client's, whose answer there is known to be wrong; nobody builds from them. A client of this rule runs those files with the status given here for the cases named, and for no others.",
+ "description": "One ID has one home registry for a reader (docs/trust-model.md, 'One ID, one home registry'): the registry of the one state that the reader has accepted for it. Only the home says which key the ID has. The signature of every message is verified already, and the member row of a sender without an address is active and names the ID. stable_id, keys, key_seeds and logs belong to one ID; a log is what a registry serves at /v1/did/{id}/log, and its last entry is the answer at /key. saved gives, by registry, the log in whose last entry the state ends that the reader has before. entry is the reader's entry for the ID and whether a registry confirmed it; where it is null, a sender with a known address has a confirmed entry with the key of the state. senders are the ways a sender comes, and each is a case: 'known address' (the reader has the ID's entry at that address), 'new address' (it has none there), 'none' (no address). leads_to is the registry that the record of the address's domain names, or, without an address, the one that is found for a sender with no home; it says that the address belongs to the ID, unless it cannot be read. serves gives the log that each registry has now, null for one that cannot be read, or 'no such ID'. unread_history lists registries that answer /key and cannot serve the log. key_without_log gives, by registry, a key that it answers at /key with no log_head, while its log cannot be read. announced_by is the key that signed an announcement, in the message, of mail_key as its successor; forked_at lists the registries with a fork's mark for the ID. row_key is the key that the member row of a sender without an address names; without it the row names none. for_another: the message is addressed to somebody else. received_at is when the service received the message; it matters only to a client that judges mail under an earlier key. saved_after is every state after the message: what the home answers moves its state on whatever becomes of the message, and only one that is verified makes a home. entry_after is the entry's key where the case names one; where it does not, a verified message under a home that answers leaves its own key, and any other leaves the entry as it was. The same message a second and a third time gives the same status. old_mail: for such a client, mail under an earlier key; channel-core answers identity_mismatch or verification_stale to every one. sends: for a client that sends to an address of the ID; sent_to is the key the message is made for, or null when nothing is sent; code is the refusal's code where the rule gives it one of its own. A send makes no home. The address in the entry is the one that is sent to. With no_address the ID is a member of the reader's team without an address: leads_to is then the team's registry, and row_key the key that its member row names. In the one case with sent true, no key is needed and no registry asked. replaces: the cases of older shared files that this rule replaces. Those files are also the frozen client's, whose answer there is known to be wrong; nobody builds from them. A client of this rule runs those files with the status given here for the cases named, and for no others.",
  "stable_id": "did:aw:2CiZ88hVF4JuQim8nnSuyeiV2HF2",
  "keys": {
   "K1": "did:key:z6MkehRgf7yJbgaGfYsdoAsKdBPE3dj2CYhowQdcjqSJgvVd",
@@ -2033,6 +2033,101 @@
    },
    "sent_to": null,
    "code": null
+  },
+  {
+   "name": "no address, and the member row names another key than the home: nothing is sent",
+   "saved": {
+    "https://a.registry.test": "K1,K2"
+   },
+   "entry": null,
+   "leads_to": "https://team.registry.test",
+   "serves": {
+    "https://a.registry.test": "K1,K2",
+    "https://team.registry.test": "K1,K2"
+   },
+   "sent_to": null,
+   "code": "recipient_identity_mismatch",
+   "no_address": true,
+   "row_key": "K9"
+  },
+  {
+   "name": "no address, and the team's registry shows another key than the home: nothing is sent",
+   "saved": {
+    "https://a.registry.test": "K1,K2"
+   },
+   "entry": null,
+   "leads_to": "https://team.registry.test",
+   "serves": {
+    "https://a.registry.test": "K1,K2",
+    "https://team.registry.test": "K1"
+   },
+   "sent_to": null,
+   "code": "recipient_identity_mismatch",
+   "no_address": true,
+   "row_key": "K2"
+  },
+  {
+   "name": "no address and no home, and a key without its log: nothing is sent",
+   "saved": {},
+   "entry": null,
+   "leads_to": "https://team.registry.test",
+   "serves": {
+    "https://team.registry.test": "K1,K2"
+   },
+   "sent_to": null,
+   "code": null,
+   "no_address": true,
+   "row_key": "K9",
+   "key_without_log": {
+    "https://team.registry.test": "K9"
+   }
+  },
+  {
+   "name": "no address, the member row names the home's key, and the team's registry does not know the ID",
+   "saved": {
+    "https://a.registry.test": "K1,K2"
+   },
+   "entry": null,
+   "leads_to": "https://team.registry.test",
+   "serves": {
+    "https://a.registry.test": "K1,K2",
+    "https://team.registry.test": "no such ID"
+   },
+   "sent_to": "K2",
+   "code": null,
+   "no_address": true,
+   "row_key": "K2"
+  },
+  {
+   "name": "no address, the member row names no key, and the team's registry does not know the ID",
+   "saved": {
+    "https://a.registry.test": "K1,K2"
+   },
+   "entry": null,
+   "leads_to": "https://team.registry.test",
+   "serves": {
+    "https://a.registry.test": "K1,K2",
+    "https://team.registry.test": "no such ID"
+   },
+   "sent_to": "K2",
+   "code": null,
+   "no_address": true
+  },
+  {
+   "name": "a sealed reply to a sender without an address, while the home cannot be read: nothing is sent",
+   "saved": {
+    "https://a.registry.test": "K1,K2"
+   },
+   "entry": null,
+   "leads_to": "https://team.registry.test",
+   "serves": {
+    "https://a.registry.test": null,
+    "https://team.registry.test": "K1,K2"
+   },
+   "sent_to": null,
+   "code": null,
+   "no_address": true,
+   "row_key": "K2"
   },
   {
    "name": "a plain reply in a thread with a sender without an address, which needs no key, while the home cannot be read: sent as it is",
