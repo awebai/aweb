@@ -4,11 +4,13 @@ import (
 	"context"
 	"crypto/ed25519"
 	"encoding/json"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/awebai/aw/aweb/awconfig"
 	"github.com/awebai/aw/aweb/awid"
 	"github.com/awebai/aw/aweb/internal/standinghome"
 )
@@ -203,4 +205,57 @@ func TestAChatOfSeveralGoesOnAfterAMemberReplacesTheirKey(t *testing.T) {
 	}
 	w.reads(t, session, "bob", "from pat after")
 	w.reads(t, session, "carol", "from pat after")
+}
+
+// A seat that may send in chats and not read them goes on writing in one of
+// several, signed through its resident's custody, and learns nothing that is
+// said there.
+func TestASeatThatOnlySendsGoesOnInAChatOfSeveral(t *testing.T) {
+	t.Setenv("HOME", canonicalDir(t))
+	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Minute)
+	t.Cleanup(cancel)
+	bin := buildAweb(t, ctx)
+	w := newServiceTeam(t, ctx).teamWorld
+	resident, _, _ := registeredMember(t, ctx, w, "resident", "agent")
+	identity, err := awconfig.LoadWorktreeIdentityFrom(filepath.Join(resident.Root, "identity.yaml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	identity.Custody, identity.IdentityScope = awid.CustodySelf, awid.IdentityModeGlobal
+	writeIdentity(t, resident.Root, *identity)
+	_, _, bob := member(t, ctx, w, "bob")
+	_, _, carol := member(t, ctx, w, "carol")
+
+	custody := grantCustodyFixtureHome(t, resident)
+	seat := seatPath(t)
+	if _, err := executeGrantMint(ctx, resident, w.teamID, grantMintRequest{
+		Scopes: []string{"chat.send"}, TTL: 5 * time.Minute, Out: seat, CustodySocket: awconfig.CustodySocketPath(custody),
+	}, w.stack.TXTResolver()); err != nil {
+		t.Fatal(err)
+	}
+	startGrantCustodyFixture(t, ctx, buildGrantCustodyFixture(t, ctx), custody, w.stack.ServerURL)
+	run := func(args ...string) awebRun {
+		t.Helper()
+		return runAweb(t, ctx, bin, canonicalDir(t), "http://127.0.0.1:9", nil,
+			append([]string{"--identity-home", seat, "--team", w.teamID, "--json"}, args...)...)
+	}
+
+	chat, err := bob.ChatCreateSession(ctx, &awid.ChatCreateSessionRequest{ToAliases: []string{"carol", "resident"}, Message: "what next?"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r := run("chat", "send", "--session-id", chat.SessionID, "--body", "from the seat", "--plaintext"); r.exit != 0 {
+		t.Fatalf("the seat cannot send: exit %d %s%s", r.exit, r.stdout, r.stderr)
+	}
+	history, err := carol.ChatHistory(ctx, awid.ChatHistoryParams{SessionID: chat.SessionID, Limit: 10})
+	if err != nil || len(history.Messages) != 2 || history.Messages[1].Body != "from the seat" {
+		t.Fatalf("carol reads %+v %v", history, err)
+	}
+	var signed awid.MessageEnvelope
+	if err := json.Unmarshal([]byte(history.Messages[1].SignedPayload), &signed); err != nil || strings.Count(signed.To, "did:") != 2 {
+		t.Fatalf("signed for %q %v, want bob and carol", signed.To, err)
+	}
+	if r := run("chat", "history", "--session-id", chat.SessionID); r.exit == 0 || strings.Contains(string(r.stdout), "what next?") {
+		t.Fatalf("the seat reads the chat: %s", r.stdout)
+	}
 }

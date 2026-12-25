@@ -120,10 +120,19 @@ func (c *Client) otherSessionParticipants(ctx context.Context, sessionID string)
 	return others, nil
 }
 
-// chatSession is one of the caller's sessions. The service has no read of a
-// single one, so this walks the list, newest activity first, up to it.
+// chatSession says who the members of one of the caller's sessions are. A
+// service of 0.1.8 or older has no read of a single session: its list is walked,
+// newest activity first, up to the one.
 func (c *Client) chatSession(ctx context.Context, sessionID string) (ChatSessionItem, error) {
 	sessionID = strings.TrimSpace(sessionID)
+	var session ChatSessionItem
+	err := c.Get(ctx, "/v1/chat/sessions/"+urlPathEscape(sessionID)+"/participants", &session)
+	if err == nil && !strings.EqualFold(session.SessionID, sessionID) {
+		return ChatSessionItem{}, fmt.Errorf("the service answers for another chat than %s; nothing was sent", sessionID)
+	}
+	if !httpStatusIs(err, http.StatusNotFound) {
+		return session, err
+	}
 	cursor := ""
 	for {
 		var page ChatListSessionsResponse
@@ -481,6 +490,9 @@ func (c *Client) e2eeChatRecipientsForSession(ctx context.Context, sessionID str
 	recipients := make([]E2EERecipientKey, 0, len(others))
 	for _, other := range others {
 		recipient, err := c.sessionParticipantKey(ctx, sessionID, other)
+		if err != nil && len(others) > 1 {
+			err = fmt.Errorf("%s: %w", other.name, err)
+		}
 		if err != nil {
 			return nil, err
 		}
