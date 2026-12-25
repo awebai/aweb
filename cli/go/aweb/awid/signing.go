@@ -119,6 +119,8 @@ type MessageEnvelope struct {
 	ThreadAct *ThreadAct `json:"-"`
 	// ThreadLine is signed as thread_line, under the same rule.
 	ThreadLine *ThreadLine `json:"-"`
+	// ThreadReaders is signed as thread_readers, under the same rule.
+	ThreadReaders *ThreadReaders `json:"-"`
 
 	RequireRecipientBinding       bool `json:"-"`
 	AllowStoredRouteGlobalBinding bool `json:"-"`
@@ -491,6 +493,11 @@ func CanonicalJSON(env *MessageEnvelope) string {
 	if env.ThreadLine != nil {
 		if line, ok := env.ThreadLine.fields(); ok {
 			fields["thread_line"] = line
+		}
+	}
+	if env.ThreadReaders != nil {
+		if readers, ok := env.ThreadReaders.fields(); ok {
+			fields["thread_readers"] = readers
 		}
 	}
 	return canonicaljson.Object(fields)

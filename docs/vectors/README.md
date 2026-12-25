@@ -1246,7 +1246,7 @@ reference duplication are mutation-tested failures.
 | `thread-act-v1.json` | Go AWID in the aweb client, `thread_act_test.go`; TypeScript channel-core `thread_act.test.ts` |
 | `thread-act-v2.json` | Go AWID in the aweb client, `thread_act_test.go`; the aweb client's thread state, `mail_question_test.go`; TypeScript channel-core `thread_act.test.ts` |
 | `thread-line-v1.json` | Go AWID in the aweb client, `thread_line_test.go`; Python aweb `test_thread_lines.py` |
-| `thread-readers-v1.json` | None yet: the clients and the service read it when the thread of an automation's run is built |
+| `thread-readers-v1.json` | Its `messages`: Go AWID in the aweb client, `thread_readers_test.go`; Python aweb `test_thread_readers.py`. Its `service` and `reads` cases: none yet, until the service and the client open such threads |
 | `hosted-mail-fields-v1.json` | Python aweb `test_hosted_mail_fields.py`, through the hosted signer; Go AWID in the aweb client, `hosted_mail_fields_test.go` |
 | `thread-state-evidence-v1.json` | Python aweb `test_thread_state_evidence.py`, which stores each thread through the real mail storage; the aweb client's summary fold, `mail_state_evidence_test.go` |
 | `trust-web-cases-v1.json` | Python aweb `trust_web_cases.py`, run by `test_trust_web_cases.py` against a real AWID and aweb server |
