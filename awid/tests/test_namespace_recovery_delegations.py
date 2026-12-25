@@ -358,13 +358,13 @@ async def test_same_key_recovery_retry_preserves_explicitly_restored_child(
 
 
 @consumes("namespace-reverify-before-recovery-withdraws-delegations")
-async def test_reverify_moving_the_row_does_not_hide_replacement(
+async def test_reverify_before_recovery_does_not_hide_replacement(
     case, delegation_world
 ):
     world = delegation_world
     world.dns.records[PARENT] = "root_rotated"
     ok(await world.tree.reverify(domain=PARENT))
-    assert (await namespace(world, PARENT))["controller_did"] == did_key("root_rotated")
+    assert (await namespace(world, PARENT))["controller_did"] == did_key("depth1")
     assert (await epochs(world, PARENT))[-1]["did_key"] == did_key("depth1")
     ok(await recover(world))
     assert "delegation" not in await namespace(world)

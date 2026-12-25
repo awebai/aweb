@@ -51,10 +51,14 @@ from awid.signing import verify_did_key_signature
 from awid_service.controller_authority import (
     authorize_namespace_write,
     lock_namespace,
+    require_undisputed_controller,
 )
 from awid_service.deps import get_db, get_domain_verifier
 from awid_service.did_log import append_entry
-from awid_service.routes.dns_namespace_reverify import reverify_namespace_row
+from awid_service.routes.dns_namespace_reverify import (
+    recheck_disputed_controller,
+    reverify_namespace_row,
+)
 
 _ADDRESS_ALREADY_BOUND_DETAIL = "address already bound to a different did_aw"
 _CUSTODY_DIFFERS_DETAIL = "address already registered with a different identity_custody"
@@ -157,7 +161,7 @@ async def _ensure_fresh_verification(
             if age <= _STALE_THRESHOLD:
                 return ns_row
 
-    result = await reverify_namespace_row(
+    return await reverify_namespace_row(
         db,
         ns_row,
         domain=domain,
@@ -166,7 +170,6 @@ async def _ensure_fresh_verification(
         dns_failure_status=403,
         dns_failure_detail="Namespace DNS verification failed",
     )
-    return result.row
 
 
 def _require_controller(caller_did: str, ns_row) -> None:
@@ -578,7 +581,8 @@ def _validated_did_log_proof(
     "",
     response_model=AddressResponse,
     dependencies=[
-        Depends(rate_limit_dep("address_register", allow_trusted_service=True))
+        Depends(rate_limit_dep("address_register", allow_trusted_service=True)),
+        Depends(recheck_disputed_controller),
     ],
 )
 async def register_address(
@@ -688,7 +692,8 @@ async def register_address(
     response_model=AtomicAddressClaimResponse,
     response_model_exclude_none=True,
     dependencies=[
-        Depends(rate_limit_dep("address_atomic_claim", allow_trusted_service=True))
+        Depends(rate_limit_dep("address_atomic_claim", allow_trusted_service=True)),
+        Depends(recheck_disputed_controller),
     ],
 )
 async def claim_identity_address(
@@ -780,6 +785,7 @@ async def claim_identity_address(
                 _CLAIM_NAMESPACE_AUTHORITY_INVALID,
                 "namespace controller changed before the claim transaction",
             )
+        require_undisputed_controller(ns_locked, fields.domain)
 
         await _lock_did_registration_key(tx, did_aw=fields.did_aw)
         await _lock_address_registration_key(
@@ -1190,7 +1196,8 @@ async def address_holders(
     "/{name}",
     response_model=AddressResponse,
     dependencies=[
-        Depends(rate_limit_dep("address_update", allow_trusted_service=True))
+        Depends(rate_limit_dep("address_update", allow_trusted_service=True)),
+        Depends(recheck_disputed_controller),
     ],
 )
 async def update_address(
@@ -1265,7 +1272,8 @@ async def update_address(
 @router.delete(
     "/{name}",
     dependencies=[
-        Depends(rate_limit_dep("address_delete", allow_trusted_service=True))
+        Depends(rate_limit_dep("address_delete", allow_trusted_service=True)),
+        Depends(recheck_disputed_controller),
     ],
 )
 async def delete_address(
@@ -1381,7 +1389,8 @@ async def delete_address(
     "/{name}/reassign",
     response_model=AddressResponse,
     dependencies=[
-        Depends(rate_limit_dep("address_reassign", allow_trusted_service=True))
+        Depends(rate_limit_dep("address_reassign", allow_trusted_service=True)),
+        Depends(recheck_disputed_controller),
     ],
 )
 async def reassign_address(

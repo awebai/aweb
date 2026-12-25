@@ -60,6 +60,7 @@ from awid_service.delivery_origin import validate_delivery_origin
 from awid_service.controller_authority import authorize_namespace_write
 from awid_service.deps import get_db
 from awid_service.id_tree_clock import Clock, app_clock
+from awid_service.routes.dns_namespace_reverify import recheck_disputed_controller
 from awid_service.standing_feed import (
     MemberStandingStatement,
     StandingFeedUnavailableError,
@@ -708,7 +709,10 @@ async def _record_team_key_act(
 @router.post(
     "",
     response_model=TeamResponse,
-    dependencies=[Depends(rate_limit_dep("team_create", allow_trusted_service=True))],
+    dependencies=[
+        Depends(rate_limit_dep("team_create", allow_trusted_service=True)),
+        Depends(recheck_disputed_controller),
+    ],
 )
 async def create_team(
     request: Request,
@@ -977,7 +981,10 @@ async def get_team_key_act(
 
 @router.delete(
     "/{name}",
-    dependencies=[Depends(rate_limit_dep("team_delete", allow_trusted_service=True))],
+    dependencies=[
+        Depends(rate_limit_dep("team_delete", allow_trusted_service=True)),
+        Depends(recheck_disputed_controller),
+    ],
 )
 async def delete_team(
     request: Request,
@@ -1173,7 +1180,10 @@ async def _replace_member_certificates(
 @router.post(
     "/{name}/rotate",
     response_model=TeamRotateResponse,
-    dependencies=[Depends(rate_limit_dep("team_rotate", allow_trusted_service=True))],
+    dependencies=[
+        Depends(rate_limit_dep("team_rotate", allow_trusted_service=True)),
+        Depends(recheck_disputed_controller),
+    ],
 )
 async def rotate_team_key(
     request: Request,

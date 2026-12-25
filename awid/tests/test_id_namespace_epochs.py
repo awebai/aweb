@@ -528,16 +528,14 @@ async def test_put_parent_authorization_opens_replaced(
     ]
 
 
-@consumes("namespace-reverify-row-change-then-exact-put-opens-replaced")
-async def test_reverify_row_change_then_exact_put_opens_replaced(
-    case, tree, awid_db_infra
-):
+@consumes("namespace-reverify-then-exact-put-opens-replaced")
+async def test_reverify_then_exact_put_opens_replaced(case, tree, awid_db_infra):
     await tree.enroll("alice", when=at("2026-10-26T00:01:00Z"))
     tree.exact_dns("root_rotated")
     assert (await tree.reverify()).status_code == 200
-    assert (await _namespace(tree))["controller_did"] == case["input"][
-        "stored_controller_after_reverify"
-    ]
+    observed = await _namespace(tree)
+    assert observed["controller_did"] == case["input"]["stored_controller"]
+    assert observed["dns_controller_did"] == case["input"]["dns_controller"]
     assert len(await _epochs(awid_db_infra)) == 1
     tree.clock.now = at("2026-10-26T00:10:00Z")
 
@@ -580,6 +578,7 @@ async def test_reverify_to_another_key_writes_no_epoch(case, tree, awid_db_infra
     resp = await tree.reverify()
 
     assert resp.status_code == 200, resp.text
+    assert resp.json()["controller_did"] == case["expected"]["stored_controller"]
     assert await _epochs(awid_db_infra) == epochs
     assert (
         await _root_authority(tree, "other-human")

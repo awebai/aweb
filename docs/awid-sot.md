@@ -350,8 +350,11 @@ authenticated POST with exact DNS for that same key or verified parent
 authorization for that child, rechecked under the namespace row lock while the
 domain has no epoch at all. Verified parent authorization also establishes a
 replaced child epoch on PUT recovery. Inherited DNS alone, failed or skipped
-DNS and reverify never open, replace or retire an epoch; reverify still updates
-the stored controller from exact DNS.
+DNS and reverify never open, replace or retire an epoch, and reverify never
+changes the stored controller: it records in `dns_controller_did` the key exact
+DNS names while that is another one, and until that key signs the PUT every
+write the stored controller signs is refused with 409
+`controller_replaced_in_dns` ([the rule](id-certificates.md#namespace-continuity-and-replacement)).
 Deletion retires the open epoch, and sequences never reset. A controller key
 outside the prime-order Ed25519 subgroup (small- or mixed-order) never opens an
 epoch, even with exact DNS: the namespace write itself keeps its released

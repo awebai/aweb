@@ -205,9 +205,8 @@ async def test_a_member_address_is_taken_only_as_registered(
             "identity_scope": "global",
             **member,
         },
-        headers=_sign(
+        auth=controller_auth(
             team_key,
-            team_did,
             domain="cert.com",
             operation="register_certificate",
             team_name="backend",

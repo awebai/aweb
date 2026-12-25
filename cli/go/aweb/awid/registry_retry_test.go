@@ -329,7 +329,6 @@ func TestRegistryMutationRetryAudit(t *testing.T) {
 		{http.MethodPost, "/v1/namespaces", "conflict-returning create", false},
 		{http.MethodPatch, "/v1/namespaces/acme.com", "authorized state set", false},
 		{http.MethodDelete, "/v1/namespaces/acme.com", "delete with non-identical replay response", false},
-		{http.MethodPost, "/v1/namespaces/acme.com/reverify", "verification state transition", false},
 		{http.MethodPost, "/v1/namespaces/acme.com/addresses", "exact-idempotent create", true},
 		{http.MethodPost, "/v1/namespaces/acme.com/addresses/claims", "conflict-returning claim", false},
 		{http.MethodDelete, "/v1/namespaces/acme.com/addresses/alice", "delete with non-identical replay response", false},
