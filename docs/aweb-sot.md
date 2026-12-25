@@ -1241,7 +1241,8 @@ certificate stands under the team's current key. The answer comes from the same
 cached team lists that admit a member's own request, with the same bounds
 ([Caching from awid](#caching-from-awid)), read once for a send. A name whose
 member the team has removed is refused with 404, `reason`
-`recipient_identity_not_found`, "NAME is no longer in TEAM. Nothing was sent.",
+`recipient_identity_not_found`, "NAME is not a current member of TEAM.
+Nothing was sent.",
 and one name of several refuses the whole send. A name that no current member
 holds, as when its agent has yet to reconnect after the team changed its key,
 is refused with 404 and asks for that. When the lists cannot be read

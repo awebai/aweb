@@ -751,7 +751,7 @@ async def test_mcp_does_not_reach_a_removed_member_by_name(mail_server, tool):
         )
     )
     assert refused == {
-        "error": "dev-1 is no longer in ops:acme.com. Nothing was sent.",
+        "error": "dev-1 is not a current member of ops:acme.com. Nothing was sent.",
         "reason": "recipient_identity_not_found",
     }
     assert await _mail_state(server) == before

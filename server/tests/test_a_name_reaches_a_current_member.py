@@ -127,10 +127,10 @@ async def _stored(team):
 
 
 def _left(response, *names):
-    verb = "is" if len(names) == 1 else "are"
+    verb = "is not a current member" if len(names) == 1 else "are not current members"
     assert response.status_code == 404, response.text
     assert response.json() == {
-        "detail": f"{', '.join(names)} {verb} no longer in {TEAM}. Nothing was sent.",
+        "detail": f"{', '.join(names)} {verb} of {TEAM}. Nothing was sent.",
         "reason": "recipient_identity_not_found",
     }
 
@@ -195,7 +195,7 @@ async def test_a_member_left_out_by_a_change_of_the_teams_key_is_not_reached(
 ):
     """Only a certificate under the team's current key is a membership. The
     member may have a new one and not have connected with it: nobody says that
-    it left."""
+    the team removed it."""
     await admit_messaging_actor(team.env, alias="dev-1", team_id=TEAM, local=True)
     name, domain = TEAM.split(":", 1)
     new_key = bytes(SigningKey.generate())
@@ -215,7 +215,7 @@ async def test_a_member_left_out_by_a_change_of_the_teams_key_is_not_reached(
     refused = await _write(team, channel, **_by_name(channel, "dev-1"))
     assert refused.status_code == 404, refused.text
     assert "ask it to reconnect" in refused.text
-    assert "no longer in" not in refused.text
+    assert "Nothing was sent" not in refused.text
     assert await _stored(team) == stored
 
 
@@ -255,7 +255,7 @@ async def test_several_names_cost_one_read_of_the_team(team):
 async def test_a_name_that_nobody_held_is_not_said_to_have_left(team, channel):
     response = await _write(team, channel, **_by_name(channel, "nobody"))
     assert response.status_code == 404, response.text
-    assert "no longer in" not in response.text
+    assert "Nothing was sent" not in response.text
 
 
 @pytest.mark.asyncio
