@@ -11,6 +11,8 @@ const PRODUCER = "aweb.messaging";
 export const DEAF_AFTER_MS = 20_000;
 const MESSAGE_MAX = 200;
 const CALL_MS = 10_000;
+/** How long after a call that failed it is made again. */
+const RETRY_MS = 60_000;
 
 type Environment = Record<string, string | undefined>;
 interface HearingOptions {
@@ -37,29 +39,36 @@ export function deafMessage(reason: string): string {
 /**
  * Keeps the claim of the agent in whose home this process runs, by the kernel that its start named
  * (AWEB_STANDING_KERNEL, AWEB_STANDING_NODE, OATS_INSTANCE_HOME); without one, nothing is said. A call
- * that fails is made again at the next change, and never stops the listener.
+ * that fails is made again after a minute, or at the next change, and never stops the listener.
  */
 export function hearing(env: Environment, { run = callKernel, afterMs = DEAF_AFTER_MS }: HearingOptions = {}): Hearing {
   const [kernel, node, home] = [env.AWEB_STANDING_KERNEL ?? "", env.AWEB_STANDING_NODE ?? "", env.OATS_INSTANCE_HOME ?? ""];
   const able = [kernel, node, home].every((path) => isAbsolute(path));
-  let timer: ReturnType<typeof setTimeout> | undefined, reason = "";
+  let timer: ReturnType<typeof setTimeout> | undefined, retry: ReturnType<typeof setTimeout> | undefined, stopped = false, reason = "";
   // A listener before this one may have left a claim: until the first call, what the home holds is not known.
   let wanted: string | null | undefined, held: string | null | undefined, settling: Promise<void> | undefined;
   const settle = async () => {
     while (wanted !== held) {
       const next = wanted;
       const args = next ? ["set", "--reason", "attention", `--message=${next}`] : ["clear"];
-      if (!(await run(node, [kernel, "instance", "waiting", ...args, "--producer", PRODUCER, "--home", home, "--json"]))) return;
+      if (!(await run(node, [kernel, "instance", "waiting", ...args, "--producer", PRODUCER, "--home", home, "--json"]))) {
+        // It may have written all the same: what the home holds is not known.
+        held = undefined;
+        if (wanted !== next) continue;
+        if (!stopped) retry = setTimeout(() => { void want(wanted ?? null); }, RETRY_MS).unref();
+        return;
+      }
       held = next;
     }
   };
   const want = (message: string | null): Promise<void> => {
     wanted = message;
+    clearTimeout(retry);
     if (!able) return Promise.resolve();
     settling ??= settle().finally(() => { settling = undefined; });
     return settling;
   };
-  const stop = () => { clearTimeout(timer); timer = undefined; };
+  const soon = () => { clearTimeout(timer); timer = undefined; };
   const away = (why: string | undefined) => {
     reason = why || reason;
     if (wanted) { void want(deafMessage(reason)); return; }
@@ -70,11 +79,11 @@ export function hearing(env: Environment, { run = callKernel, afterMs = DEAF_AFT
   return {
     state({ state, cause, detail }) {
       if (state === "disconnected") away(detail || cause);
-      else if (state === "refused") { stop(); void want(deafMessage(detail || cause || "")); }
-      else { stop(); reason = ""; void want(null); }
+      else if (state === "refused") { soon(); void want(deafMessage(detail || cause || "")); }
+      else { soon(); reason = ""; void want(null); }
     },
-    ended(why) { stop(); return want(deafMessage(why)); },
-    stop,
+    ended(why) { soon(); return want(deafMessage(why)); },
+    stop() { stopped = true; soon(); clearTimeout(retry); },
   };
 }
 

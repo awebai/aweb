@@ -94,7 +94,8 @@ func (h *hearing) look(ctx context.Context, instances []InstanceStatus) {
 		defer func() { <-h.busy }()
 		for _, c := range changes {
 			if err := h.claims.SetAttention(ctx, c.home, c.message); err != nil {
-				c.at.notBefore = h.now().Add(hearingRetry)
+				// It may have written all the same: what the home says is not known.
+				c.at.held, c.at.notBefore = nil, h.now().Add(hearingRetry)
 				h.log("could not say in %s whether its agent hears its mail: %v", c.home, err)
 				continue
 			}
@@ -104,14 +105,18 @@ func (h *hearing) look(ctx context.Context, instances []InstanceStatus) {
 }
 
 // deafness is what an agent's home should say of its streams, "" when all are
-// open, and whether one is refused, which no wait mends.
+// open, and whether one is refused, which no wait mends and which it then names.
 func deafness(row InstanceStatus) (message string, refused bool) {
 	for _, stream := range row.ReceiveIdentities {
 		if stream.StreamAdmitted && stream.StreamPhase == string(StreamLive) {
 			continue
 		}
+		isRefused := stream.StreamPhase == string(StreamRefused)
+		if message != "" && (refused || !isRefused) {
+			continue
+		}
 		reason := firstText(stream.StreamError, stream.StreamCause, "its connection to the service is not open")
-		message, refused = attentionText("It cannot hear its mail: "+reason), refused || stream.StreamPhase == string(StreamRefused)
+		message, refused = attentionText("It cannot hear its mail: "+reason), isRefused
 	}
 	return message, refused
 }

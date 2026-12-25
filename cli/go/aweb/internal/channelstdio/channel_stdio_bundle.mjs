@@ -13513,6 +13513,7 @@ var PRODUCER = "aweb.messaging";
 var DEAF_AFTER_MS = 2e4;
 var MESSAGE_MAX = 200;
 var CALL_MS = 1e4;
+var RETRY_MS = 6e4;
 function deafMessage(reason) {
   const said = reason.replace(/[\p{C}\p{Zl}\p{Zp}\s]+/gu, " ").trim();
   const message = [...`It cannot hear its mail: ${said || "its connection to the service is not open"}`];
@@ -13521,25 +13522,33 @@ function deafMessage(reason) {
 function hearing(env, { run = callKernel, afterMs = DEAF_AFTER_MS } = {}) {
   const [kernel, node, home] = [env.AWEB_STANDING_KERNEL ?? "", env.AWEB_STANDING_NODE ?? "", env.OATS_INSTANCE_HOME ?? ""];
   const able = [kernel, node, home].every((path) => isAbsolute2(path));
-  let timer, reason = "";
+  let timer, retry, stopped = false, reason = "";
   let wanted, held, settling;
   const settle = async () => {
     while (wanted !== held) {
       const next = wanted;
       const args = next ? ["set", "--reason", "attention", `--message=${next}`] : ["clear"];
-      if (!await run(node, [kernel, "instance", "waiting", ...args, "--producer", PRODUCER, "--home", home, "--json"])) return;
+      if (!await run(node, [kernel, "instance", "waiting", ...args, "--producer", PRODUCER, "--home", home, "--json"])) {
+        held = void 0;
+        if (wanted !== next) continue;
+        if (!stopped) retry = setTimeout(() => {
+          void want(wanted ?? null);
+        }, RETRY_MS).unref();
+        return;
+      }
       held = next;
     }
   };
   const want = (message) => {
     wanted = message;
+    clearTimeout(retry);
     if (!able) return Promise.resolve();
     settling ??= settle().finally(() => {
       settling = void 0;
     });
     return settling;
   };
-  const stop = () => {
+  const soon = () => {
     clearTimeout(timer);
     timer = void 0;
   };
@@ -13560,19 +13569,23 @@ function hearing(env, { run = callKernel, afterMs = DEAF_AFTER_MS } = {}) {
     state({ state, cause, detail }) {
       if (state === "disconnected") away(detail || cause);
       else if (state === "refused") {
-        stop();
+        soon();
         void want(deafMessage(detail || cause || ""));
       } else {
-        stop();
+        soon();
         reason = "";
         void want(null);
       }
     },
     ended(why) {
-      stop();
+      soon();
       return want(deafMessage(why));
     },
-    stop
+    stop() {
+      stopped = true;
+      soon();
+      clearTimeout(retry);
+    }
   };
 }
 function callKernel(node, args) {

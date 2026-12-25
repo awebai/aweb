@@ -49,6 +49,17 @@ test("a refusal and the listener's own end are said at once, and a call that fai
   expect(said()).toEqual(["It cannot hear its mail: this agent was removed from the team", "It cannot hear its mail: trust store unreadable"]);
 });
 
+test("what became true while a call failed is said at once", async () => {
+  const said: string[] = [];
+  let fail = (_: boolean) => {};
+  const ears = hearing(ENV, { run: (_node, args) => { said.push(args[3]); return said.length === 1 ? new Promise((done) => { fail = done; }) : Promise.resolve(true); } });
+  ears.state({ state: "refused", cause: "403" });
+  ears.state({ state: "reconnected" });
+  fail(false);
+  await pass();
+  expect(said).toEqual(["set", "clear"]);
+});
+
 test("a stopped agent, and a process in no agent's home, say nothing", async () => {
   const stopped = world();
   stopped.ears.stop();
