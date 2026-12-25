@@ -459,8 +459,7 @@ func (r *RegistryResolver) VerifyStableIdentityCurrent(ctx context.Context, addr
 
 // VerifyStableIdentityCheckpointed is VerifyStableIdentityCurrent against the
 // caller's anti-rollback checkpoint for the registry that answers: checkpoint
-// is asked for that registry before verifying. The result names the registry,
-// and whether it had no checkpoint for this identity (NewCheckpoint).
+// is asked for that registry before verifying. The result names the registry.
 func (r *RegistryResolver) VerifyStableIdentityCheckpointed(ctx context.Context, address, stableID, expectedCurrentDIDKey string, checkpoint func(registryURL string) *VerifiedLogHead) *StableIdentityVerification {
 	domain, name, ok := splitRegistryAddress(address)
 	if !ok || strings.TrimSpace(stableID) == "" {
@@ -495,10 +494,9 @@ func (r *RegistryResolver) VerifyStableIdentityCheckpointed(ctx context.Context,
 		}
 	}
 	registryURL := addr.authority.RegistryURL
-	newCheckpoint := r.seedCheckpoint(registryURL, stableID, checkpoint)
+	r.seedCheckpoint(registryURL, stableID, checkpoint)
 	result := r.verifyStableIdentityAtRegistry(ctx, registryURL, stableID, expectedCurrentDIDKey, false)
 	result.RegistryURL = registryURL
-	result.NewCheckpoint = newCheckpoint
 	return result
 }
 
@@ -632,20 +630,14 @@ func (r *RegistryResolver) seedAnchor(key, stableID string, head *VerifiedLogHea
 }
 
 // seedCheckpoint installs the caller's persisted checkpoint for registryURL
-// (seeding only ever advances the in-memory anchor). It reports whether the
-// caller holds no checkpoint for this identity at that registry: a new
-// checkpoint. A head this resolver cached while resolving the same message is
-// not a checkpoint.
-func (r *RegistryResolver) seedCheckpoint(registryURL, stableID string, checkpoint func(registryURL string) *VerifiedLogHead) bool {
+// (seeding only ever advances the in-memory anchor).
+func (r *RegistryResolver) seedCheckpoint(registryURL, stableID string, checkpoint func(registryURL string) *VerifiedLogHead) {
 	if checkpoint == nil {
-		return true
+		return
 	}
-	head := checkpoint(registryURL)
-	if head == nil {
-		return true
+	if head := checkpoint(registryURL); head != nil {
+		r.SeedVerifiedHeadAt(registryURL, stableID, head)
 	}
-	r.SeedVerifiedHeadAt(registryURL, stableID, head)
-	return false
 }
 
 func (r *RegistryResolver) verifyStableIdentityViaFullLog(ctx context.Context, registryURL, stableID, currentDIDKey string) *StableIdentityVerification {

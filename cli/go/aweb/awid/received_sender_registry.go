@@ -47,11 +47,13 @@ func (r *RegistryResolver) scopedReceivedRegistry(registryURL string) *RegistryR
 func (c *Client) senderChainRegistry(ctx context.Context, chain *ChainResolver, teamURL string, team *RegistryResolver, sender ReceivedSender) (string, *RegistryResolver, bool) {
 	subject := IDChainSubject{ID: strings.TrimSpace(sender.StableID), DIDKey: strings.TrimSpace(sender.DID)}
 	unselected := func() (string, *RegistryResolver, bool) {
-		held, err := c.identityCheckpoint(teamURL, subject.ID)
-		if err != nil {
-			return "", nil, false
+		if c.pinStore == nil {
+			return teamURL, team, true
 		}
-		if elsewhere, err := c.identityCheckpointsElsewhere(teamURL, subject.ID); held == nil && (err != nil || len(elsewhere) > 0) {
+		c.pinStore.mu.Lock()
+		states, err := c.acceptedStates(subject.ID)
+		c.pinStore.mu.Unlock()
+		if err != nil || len(states) > 0 && states[teamURL] == nil {
 			return "", nil, false
 		}
 		return teamURL, team, true

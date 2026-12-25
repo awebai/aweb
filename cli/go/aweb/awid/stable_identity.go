@@ -91,10 +91,6 @@ type StableIdentityVerification struct {
 	VerifiedHead *VerifiedLogHead
 	// RegistryURL is the registry that answered; a checkpoint belongs to it.
 	RegistryURL string
-	// NewCheckpoint says the registry had no checkpoint for this identity
-	// before this verification: across it, only the pin's key binding
-	// protects (docs/trust-model.md).
-	NewCheckpoint bool
 }
 
 type VerifiedLogHead struct {

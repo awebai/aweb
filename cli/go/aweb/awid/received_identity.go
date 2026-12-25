@@ -178,21 +178,17 @@ func (c *Client) normalizeReceivedSender(ctx context.Context, status Verificatio
 	case StableIdentityHardError:
 		return IdentityMismatch, nil
 	case StableIdentityVerified:
-		var elsewhere map[string]VerifiedLogHead
-		if checkpoint == nil {
-			// Across a registry move the known key decides, as for a sender with
-			// an address (docs/trust-model.md, "TOFU pins and durable continuity").
-			if elsewhere, err = c.identityCheckpointsElsewhere(registryURL, stableID); err != nil {
-				return VerificationStale, nil
-			}
-			if !c.keyMovedWithIdentity(elsewhere, result.CurrentDIDKey, sender.Rotation) {
-				return IdentityMismatch, nil
-			}
+		if result.CurrentDIDKey != did {
+			sender.refuseKey()
+		}
+		answer := c.judgeKnownKeys(ctx, registry, registryURL, teamURL, stableID, result.CurrentDIDKey, did, sender.ReceivedAt)
+		if answer.refused {
+			sender.refuseKey()
+			return answer.status, nil
 		}
 		// A key the owner has rotated away keeps the mail the service
 		// received while it was theirs (aweb-aeif).
 		if result.CurrentDIDKey != did {
-			sender.refuseKey()
 			if kept := registry.retiredKeyStatus(ctx, registryURL, stableID, result.CurrentDIDKey, did, sender.ReceivedAt); kept != Verified {
 				return kept, nil
 			}
@@ -200,7 +196,7 @@ func (c *Client) normalizeReceivedSender(ctx context.Context, status Verificatio
 		if result.VerifiedHead == nil {
 			return VerificationStale, nil
 		}
-		if err := c.saveIdentityCheckpoint(identityCheckpointWrite{RegistryURL: registryURL, StableID: stableID, Head: result.VerifiedHead, Elsewhere: elsewhere}); err != nil {
+		if err := c.saveIdentityCheckpoint(identityCheckpointWrite{RegistryURL: registryURL, StableID: stableID, Head: result.VerifiedHead, History: answer.history, TeamURL: teamURL}); err != nil {
 			return VerificationStale, nil
 		}
 		return Verified, nil

@@ -335,7 +335,7 @@ channel-core answer every case alike.
   (or `null`), and the `team_registry` its home pins for the team (or `null`).
 - `dns`: for each domain that may be looked up, what the look-up does.
 - `sender`: the `address`, or, for a sender with none, `id_chain` and
-  `verified_at`.
+  `verified_at`, or `permanent_id: false`.
 - `asked`: the one registry that is asked, or `null` for none.
 
 ## `claimed-id-entry-v1.json`
