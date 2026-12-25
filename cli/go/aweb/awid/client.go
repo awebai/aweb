@@ -1147,6 +1147,13 @@ func (c *Client) normalizeSenderTrust(ctx context.Context, status VerificationSt
 		isContact = nil
 	}
 	evidence := c.checkStableIdentityRegistry(ctx, status, trustAddress, fromDID, fromStableID, sender.ReceivedAt)
+	if evidence.forked && evidence.status == IdentityMismatch {
+		return sender.mismatchByFork(), isContact
+	}
+	if evidence.forked && c.addressIsGone(meta.addressGone, fromStableID) {
+		// No other registry can answer for an address that does not exist.
+		return sender.staleForGood(), isContact
+	}
 	status = c.checkResolvedSenderPin(ctx, resolvedSenderPinCheck{Status: evidence.status, RawAddress: strings.TrimSpace(rawAddress), TrustAddress: trustAddress, FromDID: fromDID, FromStableID: fromStableID, Rotation: sender.Rotation, Replacement: sender.Replacement, Metadata: meta, Registry: evidence, Sender: sender})
 	// The registry's verified head is recorded whatever the message's own
 	// status: it is what this client has now seen of that registry's log. An
@@ -1205,6 +1212,9 @@ type registryEvidence struct {
 	// pinAnchorSeed: the verification was seeded from the pin's legacy
 	// anchor, which the new checkpoint then carries.
 	pinAnchorSeed bool
+	// forked: status is so because a registry told this reader two histories of
+	// the sender.
+	forked bool
 }
 
 func (c *Client) checkStableIdentityRegistry(ctx context.Context, status VerificationStatus, trustAddress, fromDID, fromStableID, receivedAt string) registryEvidence {
@@ -1238,7 +1248,7 @@ func (c *Client) checkStableIdentityRegistry(ctx context.Context, status Verific
 	if result != nil && c.pinStore.identityForkedAt(result.RegistryURL, fromStableID) {
 		// A fork that this reader learned of (JoinPinStores) counts at the
 		// registry that told it, while that one answers for the identity.
-		evidence.status = IdentityMismatch
+		evidence.status, evidence.forked = IdentityMismatch, true
 		return evidence
 	}
 	if c.pinStore.IdentityForked(fromStableID) {
@@ -1248,7 +1258,7 @@ func (c *Client) checkStableIdentityRegistry(ctx context.Context, status Verific
 		case result != nil && result.Outcome == StableIdentityHardError:
 		case result != nil && result.Outcome == StableIdentityVerified && result.RegistryURL != "":
 		default:
-			evidence.status = VerificationStale
+			evidence.status, evidence.forked = VerificationStale, true
 			return evidence
 		}
 	}

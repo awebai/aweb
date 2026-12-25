@@ -1618,7 +1618,7 @@ func (s *mailSync) deliver(mail awid.InboxMessage) bool {
 	s.remember(mail)
 	if code != "" {
 		line := syncWithheldLine{Type: "withheld", MessageID: mail.MessageID, ConversationID: mail.ConversationID, CreatedAt: mail.CreatedAt, Code: code}
-		if code == string(awid.IdentityMismatch) && s.reader.forked(mail.FromStableID) {
+		if mail.RegistryForked() {
 			line.Reason = registryFork
 		}
 		return s.emit(line)

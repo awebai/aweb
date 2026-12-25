@@ -938,8 +938,8 @@ type InboxMessage struct {
 	// checked is the status that this client's check of this read gave.
 	// VerificationStatus shows it, and is also a field of the wire.
 	checked VerificationStatus
-	// nothingUnread is ReceivedSender.nothingUnread, of this read.
-	nothingUnread bool
+	// marks are of this read's check.
+	marks senderMarks
 }
 
 // AwaitsEvidence reports whether reading the message again can settle who sent
@@ -947,7 +947,13 @@ type InboxMessage struct {
 // this is false had every question answered, and nothing confirms the sender: it
 // stays until something about the sender changes.
 func (m InboxMessage) AwaitsEvidence() bool {
-	return m.VerificationStatus == VerificationStale && !m.nothingUnread
+	return m.VerificationStatus == VerificationStale && !m.marks.nothingUnread
+}
+
+// RegistryForked reports whether the message is an IdentityMismatch because the
+// sender's registry told this reader two histories of them.
+func (m InboxMessage) RegistryForked() bool {
+	return m.VerificationStatus == IdentityMismatch && m.marks.forked
 }
 
 // SenderName names the sender by their name, and by their team too when it is
@@ -1298,7 +1304,7 @@ func (r *receivedMessage) applyToMail(m *InboxMessage) {
 	m.ToAddress = r.toAddress
 	m.Attachments = r.attachments
 	m.AttachmentsAvailable = r.attachmentsAvailable
-	m.VerificationStatus, m.checked, m.nothingUnread = r.status, r.checked, r.nothingUnread
+	m.VerificationStatus, m.checked, m.marks = r.status, r.checked, r.marks
 	m.IsContact = r.isContact
 	m.DecryptError = r.decryptError
 	m.Encrypted, m.Signature, m.SignedPayload = r.encrypted, r.signature, r.signedPayload

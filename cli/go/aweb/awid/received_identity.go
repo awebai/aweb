@@ -60,19 +60,38 @@ type ReceivedSender struct {
 	// service received it, which the signer does not control. It decides mail
 	// signed by a key its owner has since rotated; empty for anything else.
 	ReceivedAt string
-	// keyRefused is set when nothing may be encrypted to the key that the
-	// message carries, now or later, whatever its status: it is signed by a key
-	// that the owner has since replaced, or this reader cannot confirm it.
-	keyRefused *bool
-	// nothingUnread is set when the sender is VerificationStale though nothing
-	// failed to be read: the status stays until the sender changes.
-	nothingUnread *bool
+	// marks takes what the check found beside the status; nil for a caller that
+	// asks for the status alone.
+	marks *senderMarks
 }
 
-func (s ReceivedSender) refuseKey() {
-	if s.keyRefused != nil {
-		*s.keyRefused = true
+// senderMarks is what a check of a sender found that its status does not say.
+type senderMarks struct {
+	// keyRefused: nothing may be encrypted to the key that the message carries,
+	// now or later, whatever the status. It is signed by a key that the owner
+	// has since replaced, or this reader cannot confirm it.
+	keyRefused bool
+	// nothingUnread: the sender is VerificationStale though nothing failed to
+	// be read. The status stays until something about the sender changes.
+	nothingUnread bool
+	// forked: the sender is an IdentityMismatch because their registry told
+	// this reader two histories of them.
+	forked bool
+}
+
+func (s ReceivedSender) mark(set func(*senderMarks)) {
+	if s.marks != nil {
+		set(s.marks)
 	}
+}
+
+func (s ReceivedSender) refuseKey() { s.mark(func(m *senderMarks) { m.keyRefused = true }) }
+
+// mismatchByFork is IdentityMismatch for a sender whose registry told two
+// histories, and marks it so.
+func (s ReceivedSender) mismatchByFork() VerificationStatus {
+	s.mark(func(m *senderMarks) { m.forked = true })
+	return IdentityMismatch
 }
 
 // NormalizeReceivedSenderTrust is the released form of
@@ -162,7 +181,7 @@ func (c *Client) normalizeReceivedSender(ctx context.Context, status Verificatio
 		return VerificationStale, nil
 	}
 	if c.pinStore.identityForkedAt(registryURL, stableID) {
-		return IdentityMismatch, nil
+		return sender.mismatchByFork(), nil
 	}
 	// Continuity: an ID this team's registry already verified keeps its
 	// continuity there; a presented chain does not move it to another.
@@ -272,9 +291,7 @@ func (m *SenderMembership) missing() bool {
 // answered, and marks it so (nothingUnread). The key of one with a permanent ID
 // is refused with it; the key of one without is who they are.
 func (s ReceivedSender) staleForGood() VerificationStatus {
-	if s.nothingUnread != nil {
-		*s.nothingUnread = true
-	}
+	s.mark(func(m *senderMarks) { m.nothingUnread = true })
 	if hasPermanentID(s.StableID) {
 		s.refuseKey()
 	}

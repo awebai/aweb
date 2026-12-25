@@ -120,6 +120,38 @@ func TestOnlyTheSendersOwnRegistrySaysThatTheirAddressIsGone(t *testing.T) {
 		}
 	}
 
+	// A sender whom this reader marked for a fork at the domain's registry.
+	marked := func() *PinStore {
+		t.Helper()
+		joined, err := JoinPinStores(confirmed(named, reader), withCheckpoint(t, NewPinStore(), domains, id.stableID, head(1, "b", id.oldDID)))
+		if err != nil || !joined.IdentityForked(id.stableID) {
+			t.Fatalf("no mark: %v", err)
+		}
+		return joined
+	}
+	another := newCheckpointIdentity(t)
+	another.stableID = "did:aw:somebodyelse"
+	taken := identityRegistry(t, another, id.newDID, id.create)
+	for name, c := range map[string]struct {
+		now    registryTXTLookup
+		answer *httptest.Server
+		want   VerificationStatus
+		awaits bool
+		forked bool
+	}{
+		"the registry of the fork answers":        {named, holds, IdentityMismatch, false, true},
+		"their address is gone":                   {named, gone, VerificationStale, false, false},
+		"their address is somebody else's":        {named, taken, IdentityMismatch, false, false},
+		"the domain's record cannot be looked up": {failures["a timeout"], gone, VerificationStale, true, false},
+	} {
+		pins := marked()
+		atDomains.Store(c.answer)
+		atReaders.Store(c.answer)
+		if m := read(pins, c.now, reader); m.VerificationStatus != c.want || m.AwaitsEvidence() != c.awaits || m.RegistryForked() != c.forked {
+			t.Errorf("a marked sender, %s: %s, awaits evidence %v, by the fork %v; want %s, %v, %v", name, m.VerificationStatus, m.AwaitsEvidence(), m.RegistryForked(), c.want, c.awaits, c.forked)
+		}
+	}
+
 	for failure, lookup := range failures {
 		// The reader's registry has no such address: no answer.
 		atDomains.Store(holds)
