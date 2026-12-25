@@ -1,6 +1,7 @@
 # The state of an agent on another computer
 
-Status: agreed text, not built yet.
+Status: the service takes reports and gives them to the team; no released client
+sends them yet.
 
 A person sees in the browser whether an agent of their team works, is idle,
 has stopped or needs somebody, also when it runs on another computer. Only
@@ -112,10 +113,13 @@ after the grant's end the computer may still say how the run ended.
 The run's word needs a live grant, of any scope; the agent's root key without
 a grant is refused. The same computer said again is taken; a second one under
 the same grant is refused with 409 `machine_already_named`. A renewed grant
-says it anew. Of two runs at once, `live` shows the one whose grant was issued
-last among those that live; if none lives, the one that ended last. What a run
-did while it lived is no state of one that ended: 15 minutes after the end
-only `lost`, `failed` and `stopped` are still shown.
+says it anew.
+
+Of two runs at once, `live` shows the one whose grant was issued last among
+those that live; if none lives, the one that ended last. That holds also when
+that run has said nothing yet. A run that has not named its computer does not
+count. What a run did while it lived is no state of one that ended: 15 minutes
+after the end only `lost`, `failed` and `stopped` are still shown.
 
 ## A computer that is gone
 

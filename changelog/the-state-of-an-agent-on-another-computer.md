@@ -1,0 +1,1 @@
+- The service takes a computer's report of what its agents do (working, idle, needs somebody, stopped, failed, lost), and gives it to the members of their team as `live` on each agent (docs/agent-state.md). It says on the team's event stream when to read again. No client sends the report yet.
