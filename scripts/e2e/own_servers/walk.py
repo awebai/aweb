@@ -245,20 +245,31 @@ ADDED_WITHOUT_SERVICE = tuple(
     " your Node.js in place of NODE:\n\n  aweb wake run --framework-node NODE\n"
     for added in ("added", "already added")
 )
+# The last line of every answer of an add that added the machine.
+MACHINE_ID = re.compile(
+    r"\nDetail: this machine's ID is (did:aw:[1-9A-HJ-NP-Za-km-z]+)\n$"
+)
 
 
 def added_without_service(answer):
-    """Whether a terminal ANSWER is machine add's refusal on a machine
-    without a service manager, and nothing else: exit 1, no terminal error,
-    and the complete refusal as the output's last block, starting at a line
-    (what comes before it is the confirmation dialogue)."""
+    """The machine's ID, when a terminal ANSWER is machine add's refusal on a
+    machine without a service manager, and nothing else: exit 1, no terminal
+    error, and the complete refusal as the output's last block, starting at a
+    line (what comes before it is the confirmation dialogue), with the ID as
+    its last line. None for any other answer."""
     if answer["exit"] != 1 or answer["error"]:
-        return False
+        return None
     out = (answer.get("stdout") or "").replace("\r\n", "\n").rstrip() + "\n"
-    return any(
+    named = MACHINE_ID.search(out)
+    if not named:
+        return None
+    out = out[: named.start()]
+    if any(
         out == refusal or out.endswith("\n" + refusal)
         for refusal in ADDED_WITHOUT_SERVICE
-    )
+    ):
+        return named[1]
+    return None
 
 
 def label(argv):
@@ -520,22 +531,23 @@ class Walk:
             step="founder: " + label(command.split()),
         )  # fmt: skip
 
-    def machine_add(self, command):
-        """The founder's machine add. The person's computer has no service
-        manager, so aweb adds it, says it cannot run in the background, and
-        exits 1: that refusal, and only it, is the step done."""
+    def machine_add(self, command, who=PERSON):
+        """The founder's machine add; the machine's ID. The person's computer
+        has no service manager, so aweb adds it, says it cannot run in the
+        background, and exits 1: that refusal, and only it, is the step done."""
         WHERE["step"] = "founder: " + label(command.split())
         say(f"$ {command}")
         answer = self._terminal(
-            f"export PATH=$HOME/aweb:$PATH; {command}", "/home/person/acme", PERSON, ()
+            f"export PATH=$HOME/aweb:$PATH; {command}", "/home/person/acme", who, ()
         )
         say(json.dumps(answer, indent=1).replace("\\n", "\n"))
-        if not added_without_service(answer):
+        machine = added_without_service(answer)
+        if not machine:
             WHERE["terminal"] = terminal_outcome(answer)
             raise SystemExit(f"{command}: exit {answer['exit']}, {answer['error']}")
-        return answer["stdout"]
+        return machine
 
-    def wake_running(self):
+    def wake_running(self, who=PERSON):
         """The founder's background service, which lets an invited person into
         the team. Her computer has no service manager, so it is the command
         that machine add told her to leave running."""
@@ -543,12 +555,12 @@ class Walk:
         WHERE["step"] = "founder: aweb wake run"
         say(f"$ {command}")
         run(
-            "docker", "exec", "-d", "-w", "/home/person", PERSON, "sh", "-c",
+            "docker", "exec", "-d", "-w", "/home/person", who, "sh", "-c",
             f"export PATH=$HOME/aweb:$PATH; exec {command} > wake.log 2>&1",
         )  # fmt: skip
         deadline = time.monotonic() + 60
         while True:
-            log = self.person("cat", "wake.log", check=False)
+            log = self.person("cat", "wake.log", check=False, who=who)
             if f"key holder: holds main:{DOMAIN}" in log:
                 return
             if time.monotonic() > deadline:
@@ -917,12 +929,12 @@ class Walk:
             )
 
 
-def main():
+def main(kind=Walk):
     pair, out = (Path(a).resolve() for a in sys.argv[1:])
     if (ROOT / "server" / ".env").exists():
         raise SystemExit("server/.env exists: the walk writes its own")
     out.mkdir()
-    walk = Walk(pair, out)
+    walk = kind(pair, out)
     try:
         walk.walk()
     except BaseException as failed:
