@@ -246,7 +246,9 @@ def _parse_awid_record(
     explicit = "registry" in fields
     registry = context.own_registry
     # The operator named the server's own, so its scheme and host are no matter.
-    if explicit and fields["registry"].rstrip("/") != context.own_registry:
+    if explicit and not (
+        context.own_registry and fields["registry"].rstrip("/") == context.own_registry
+    ):
         registry = canonical_registry_origin(fields["registry"], context=context)
         if (
             registry == FROZEN_REGISTRY_ORIGIN
