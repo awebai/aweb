@@ -980,11 +980,13 @@ func (op *operation) finish(ctx context.Context, c *awid.RegistryClient, authori
 	} else if !errors.Is(err, os.ErrNotExist) {
 		return result, err
 	}
-	s.Completed = true
-	if err := op.save(); err != nil {
+	// The record before the completion: a founding that stops between the two
+	// is not taken for another computer's when it is run again.
+	if _, err := personlocal.Publish(s.FounderID, s.Domain, s.FounderDID, s.Registry, awconfig.HumanPathRoot, s.Chain, nil); err != nil {
 		return result, err
 	}
-	if _, err := personlocal.Publish(s.FounderID, s.Domain, s.FounderDID, s.Registry, awconfig.HumanPathRoot, s.Chain, nil); err != nil {
+	s.Completed = true
+	if err := op.save(); err != nil {
 		return result, err
 	}
 	// The first team is the one the founder acts in from now on.

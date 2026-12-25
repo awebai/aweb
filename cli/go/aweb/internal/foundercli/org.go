@@ -94,7 +94,7 @@ func formatAnswer(out orgcreate.Result) string {
 		}
 		b.WriteString("\nNext, so your agents can run on this computer:\n\n  aweb machine add\n")
 		if out.TakenUp {
-			b.WriteString("\nIf you lost the computer it was on, then end that one and its agents, before you start any here. The guide for your own domain says how, under \"If you lose this computer\".\n")
+			b.WriteString("\nIf you lost the computer it was on, end that one before you start any agent here: its agents still work, and they still hold their names. The guide for your own domain says how, under \"If you lose this computer\".\n")
 		} else if out.MainTeamID != "" {
 			fmt.Fprintf(&b, "\nThen start your first one:\n\n  aweb spawn %s\n", orgcreate.FirstSoul)
 		}
