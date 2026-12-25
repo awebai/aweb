@@ -118,6 +118,7 @@ func TestPersonProposesTheirIDToADashboardAccount(t *testing.T) {
 	service.status, service.body = http.StatusAccepted, `{"code":"confirm_in_browser"}`
 	term := &linkTerminal{code: service.code(t), confirm: true}
 	p, read := w.linkingAt(term)
+	sentAsAweb(t)
 
 	out, err := executePersonIDLink(ctx, p, read, w.Resolver)
 	if err != nil {
@@ -149,6 +150,9 @@ func TestPersonProposesTheirIDToADashboardAccount(t *testing.T) {
 	got := service.requests[0]
 	if got.path != "/auth/id-link" {
 		t.Fatalf("posted to %s", got.path)
+	}
+	if agent := got.header.Get("User-Agent"); agent != userAgent("aweb") {
+		t.Fatalf("the link was sent as %q", agent)
 	}
 	wantBody := `{"account":"` + linkAccount + `","address":"` + linkAddress + `","challenge":"` + linkChallenge + `"}`
 	if string(got.body) != wantBody {
