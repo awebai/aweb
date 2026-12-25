@@ -818,7 +818,10 @@ Its limits:
   (`mail show --envelope`, `verify`), as the channel did the first time. A mail
   that waited is given as the person's only when that check says so.
   A sender that no longer passes comes as from the channel: with no text and no
-  subject. When what proves the sender cannot be read (the registry or the
+  subject. So does a message with a status that the bridge does not know, as
+  `unrecognized_status`: the text is given only with `verified`,
+  `verified_legacy`, `verified_custodial`, `unverified`, `verification_stale`,
+  `pin_conflict` or no status. When what proves the sender cannot be read (the registry or the
   evidence of the chain is away, which a start after an outage can meet), the
   message waits, and is read and checked again at the steps of a read that
   fails (below). After 6 checks, about 11 minutes, it is given as

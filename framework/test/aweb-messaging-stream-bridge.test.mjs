@@ -1463,6 +1463,7 @@ test("a sender that no longer passes the client's check is given as such: with n
   const cases = {
     "the signature fails": [{ message: { ...human, verification_status: "failed" } }, "failed", false],
     "the address belongs to another key now": [{ message: { ...human, verification_status: "identity_mismatch" } }, "identity_mismatch", false],
+    "a status that the bridge does not know": [{ message: { ...human, verification_status: "a_status_nobody_has_defined" } }, "unrecognized_status", false],
     "the registry could not be read": [{ message: { ...human, verification_status: "verification_stale" } }, "verification_stale", true],
     "the ID chain is refused": [{ message: key, verdict: verdict("did:key:z6MkSender", "certificate_revoked", { identity_valid: false }) }, "failed", false],
     "the verdict is on another sender": [{ message: key, verdict: verdict("did:key:z6MkOther", "verified") }, "failed", false],
@@ -1589,11 +1590,13 @@ test("a live mail whose sender cannot be checked in the whole wait, or that cann
   }));
 });
 
-test("a live mail whose sender the client's check then refuses comes with no text", async (t) => {
-  const r = await bridge(t, { awakenings: [mail({ ...FROM_PERSON, ...STALE, subject: TITLE }, SECRET)], turns: [[START, text(0, "[no reply]")]], again: { [MAIL]: { stale: 1, message: { verification_status: "identity_mismatch" } } }, ackRetryMs: [20] });
-  assert.equal(r.given.length, 1, r.shown);
-  assert.match(r.given[0], /content_withheld="true" trust_status="identity_mismatch" verified="false"/);
-  assert.ok(!r.given[0].includes(SECRET) && !r.given[0].includes(TITLE), r.given[0]);
+test("a live mail whose sender the client's check then refuses, or names with a status that the bridge does not know, comes with no text", async (t) => {
+  await Promise.all([["identity_mismatch", "identity_mismatch"], ["a_status_nobody_has_defined", "unrecognized_status"]].map(async ([status, named]) => {
+    const r = await bridge(t, { awakenings: [mail({ ...FROM_PERSON, ...STALE, subject: TITLE }, SECRET)], turns: [[START, text(0, "[no reply]")]], again: { [MAIL]: { stale: 1, message: { verification_status: status } } }, ackRetryMs: [20] });
+    assert.equal(r.given.length, 1, r.shown);
+    assert.ok(r.given[0].includes(`content_withheld="true" trust_status="${named}" verified="false"`), r.given[0]);
+    for (const hidden of [SECRET, TITLE, "nobody_has_defined"]) assert.ok(!r.given[0].includes(hidden), r.given[0]);
+  }));
 });
 
 test("a live mail that waits for its sender's check: when the channel hands it over again it is one turn, at once when it is verified, and a stop meanwhile loses nothing", async (t) => {

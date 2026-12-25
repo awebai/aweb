@@ -64,6 +64,31 @@ test("the turn says of the sender what the seat's channel says, by what the clie
   }
 });
 
+test("the text is given only with a status that the bridge knows; any other word is withheld, and not repeated", () => {
+  const encrypted = { content_mode: "encrypted_v2" };
+  for (const status of ["a_status_nobody_has_defined", "Verified", "constructor", "two words\nand a line", ["verified"], 7]) {
+    for (const [record, more] of [[held, {}], [held, encrypted], [chat, { conversation_id: undefined }]]) {
+      const turn = again(message({ verification_status: status, from_stable_id: PERSON, ...more }), null, record);
+      const { from, message_id, content_withheld, trust_status, verified, subject, responsibility } = turn.meta;
+      assert.deepEqual([from, message_id, content_withheld, trust_status, verified, subject, responsibility], ["acme.com/ana", MAIL, "true", "unrecognized_status", "false", undefined, undefined], String(status));
+      assert.equal(turn.meta.encrypted, more === encrypted ? "true" : undefined);
+      assert.match(turn.content, /^Withheld (mail|chat) from claimed sender "acme\.com\/ana": unrecognized_status\. Body and subject were not delivered\./);
+      const word = String(status);
+      for (const hidden of ["What is 2", "The count", ...(word.length > 8 ? [word.split("\n")[0]] : [])]) assert.ok(!JSON.stringify(turn).includes(hidden), `${word}: ${JSON.stringify(turn)}`);
+    }
+    assert.equal(needsVerdict(message({ verification_status: status })), false, String(status));
+    assert.equal(uncheckedNow(message({ verification_status: status }), null), false, `${status}: another try mends nothing`);
+  }
+  for (const status of ["unverified", "verification_stale", "pin_conflict", "unknown", "", undefined]) {
+    const turn = again(message({ verification_status: status }));
+    assert.deepEqual([turn.content, turn.meta.subject, turn.meta.trust_status, turn.meta.verified, turn.meta.content_withheld], ["What is 2 + 2?", "The count", status || "unknown", "false", undefined]);
+  }
+  for (const status of ["verified", "verified_legacy", "verified_custodial"]) {
+    const turn = again(message({ verification_status: status }), verdict(LOCAL, "legacy_no_chain"));
+    assert.deepEqual([turn.content, turn.meta.trust_status, turn.meta.verified], ["What is 2 + 2?", status, "true"]);
+  }
+});
+
 test("a message that waited is the person's only by the answer of the check of its sender; a chat message has no such check, and is never", () => {
   const theirs = message({ from_stable_id: PERSON }), human = { outcome: "nearest_human", human_id: PERSON, identity_valid: true, kind: "human" };
   const mail = again(theirs, verdict(PERSON, "verified", human));
