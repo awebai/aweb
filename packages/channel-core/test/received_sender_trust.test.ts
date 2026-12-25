@@ -57,7 +57,7 @@ describe("addressless received human identity", () => {
     if (["failed-signature", "wrong-recipient", "missing", "unknown", "inactive", "wrong-stable", "wrong-team"].includes(variant)) expect(env.requests).toEqual([]);
     expect(env.store.pins.size).toBe(0); expect(env.store.addresses.size).toBe(0);
   });
-  test("rotation checkpoints survive restart, reject rollback, and are scoped by registry", async () => {
+  test("rotation checkpoints survive restart, reject rollback, and hold for another team too", async () => {
     const env = setup();
     expect((await env.receive()).status).toBe("verified");
     env.setKey(rotatedKey); expect((await env.receive()).status).toBe("verified");
@@ -67,8 +67,10 @@ describe("addressless received human identity", () => {
     vi.spyOn(console, "error").mockImplementation(() => {});
     expect((await restarted.receive({ currentStore: restored })).status).toBe("identity_mismatch");
     const other = new SenderTrustManager(restarted.client, restarted.registry, "support:other.com", initialKey);
-    expect((await restarted.receive({ currentStore: restored, manager: other, member: { ...membership, team_id: "support:other.com" } })).status).toBe("verified");
-    expect(restored.receivedIdentityCheckpoint("https://other.registry.test", stableID)?.seq).toBe(1);
+    expect((await restarted.receive({ currentStore: restored, manager: other, member: { ...membership, team_id: "support:other.com" } })).status).toBe("identity_mismatch");
+    // The home was asked, not the other team's registry.
+    expect(restarted.requests.every(url => url.startsWith("https://team.registry.test/"))).toBe(true);
+    expect(restored.receivedIdentityCheckpoint("https://other.registry.test", stableID)).toBeUndefined();
     expect(restored.receivedIdentityCheckpoint("https://team.registry.test", stableID)?.seq).toBe(2);
   });
   test("two first messages of a sender that are checked at once are both verified", async () => {

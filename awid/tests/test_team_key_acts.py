@@ -73,9 +73,8 @@ async def test_new_private_team_has_an_anonymous_controller_key_act(controller_a
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("covering", [False, True])
 async def test_create_requires_the_key_in_its_controller_claims(
-    controller_app, covering
+    controller_app,
 ):
     env = controller_app
     _, team_key = keypair()
@@ -88,7 +87,6 @@ async def test_create_requires_the_key_in_its_controller_claims(
         "/v1/namespaces/local/teams",
         {"domain": "local", "operation": "create_team", "name": "unbound"},
         {"name": "unbound", "team_did_key": team_key},
-        covering=covering,
     )
     assert response.status_code == 401, response.text
     assert (
@@ -137,7 +135,7 @@ async def test_stale_expected_team_key_refuses_without_writing(controller_app):
     )
 
 
-async def _rotate(env, new_did_key, *, covering=True):
+async def _rotate(env, new_did_key):
     expected_key = await env.db.fetch_value(
         "SELECT team_did_key FROM {{tables.teams}} WHERE domain='local' AND name='base'"
     )
@@ -153,7 +151,6 @@ async def _rotate(env, new_did_key, *, covering=True):
             **keys,
         },
         keys,
-        covering=covering,
     )
     assert response.status_code == 200, response.text
 
@@ -171,12 +168,11 @@ def _legacy_act(signer, claims, timestamp=None):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("covering", [True, False])
-async def test_rotation_keeps_a_verifiable_controller_act(controller_app, covering):
+async def test_rotation_keeps_a_verifiable_controller_act(controller_app):
     env = controller_app
     _, new_did_key = keypair()
     before = datetime.now(timezone.utc) - timedelta(seconds=1)
-    await _rotate(env, new_did_key, covering=covering)
+    await _rotate(env, new_did_key)
 
     response = await env.client.get(ACT_PATH)
 

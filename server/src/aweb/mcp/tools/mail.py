@@ -576,6 +576,10 @@ async def check_mail(
         )
         if r["message_id"] in unread_message_ids:
             msg["read"] = True
+            if reading.withheld:
+                msg["sender_notice"] += (
+                    " To list it again, call check_mail with unread_only=false."
+                )
         messages.append(msg)
 
     return json.dumps({"messages": messages})

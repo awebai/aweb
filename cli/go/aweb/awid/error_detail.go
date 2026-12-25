@@ -82,11 +82,28 @@ func DescribeError(err error) ErrorDetail {
 // be tried again.
 const ErrorCodeRecipientRegistryUnavailable = "recipient_registry_unavailable"
 
+// UnansweredReadError is a read that a send needs first, of a teammate or of the
+// conversation, that nobody answered now: the service failed or was not
+// reached, or could not say. It says nothing about what it asked for. The send
+// was not made, and can be tried again.
+type UnansweredReadError struct{ Err error }
+
+func (e *UnansweredReadError) Error() string { return e.Err.Error() }
+
+func (e *UnansweredReadError) Unwrap() error { return e.Err }
+
 // RecipientRegistryUnavailable reports whether a send failed for that reason:
-// the service's refusal with that code, or this client's own read of the
-// recipient before the send. Any other 5xx answer does not say that nothing
-// was sent.
+// the service's refusal with that code, or a read before the send that nobody
+// answered. Any other 5xx answer does not say that nothing was sent.
 func RecipientRegistryUnavailable(err error) bool {
+	var unknown *SendOutcomeUnknownError
+	if errors.As(err, &unknown) {
+		return false
+	}
+	var unread *UnansweredReadError
+	if errors.As(err, &unread) {
+		return true
+	}
 	var apiErr *APIError
 	if errors.As(err, &apiErr) {
 		return apiErr.StatusCode == http.StatusServiceUnavailable && RefusalCode(err) == ErrorCodeRecipientRegistryUnavailable

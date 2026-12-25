@@ -346,7 +346,7 @@ func (r *RegistryResolver) resolve(ctx context.Context, identifier string, force
 					return nil, err
 				}
 				if strings.TrimSpace(addr.response.DIDAW) != stableID {
-					return nil, fmt.Errorf("RegistryResolver: team member address did:aw mismatch for %s", identifier)
+					return nil, fmt.Errorf("RegistryResolver: team member %w for %s", errAddressOfAnother, identifier)
 				}
 				deliveryOrigin, err = canonicalDeliveryOrigin(keyRes, addr.response)
 				if err != nil {
@@ -697,6 +697,65 @@ func (r *RegistryResolver) resolveAddress(ctx context.Context, domain, name stri
 	return r.resolveAddressFresh(ctx, domain, name, false)
 }
 
+// addressGoneError is a registry's own answer that it holds no such address. A
+// 404 that is not one, as of a proxy, is an addressUnansweredError.
+type addressGoneError struct {
+	error
+	authority DomainAuthority
+	domain    string
+	resolver  *RegistryResolver
+}
+
+func (e *addressGoneError) Unwrap() error { return e.error }
+
+type addressUnansweredError struct{ error }
+
+func (e *addressUnansweredError) Unwrap() error { return e.error }
+
+// addressMissing is err, the failed read of an address of domain at authority's
+// registry, as one of the two when it is a 404. The registry's own answer has
+// its code, or is one of the two details that a registry gives without one
+// (is_address_not_found, awid/src/awid/registry_types.py); readBodyString has
+// taken the detail out of its JSON.
+func (r *RegistryResolver) addressMissing(err error, domain string, authority DomainAuthority) error {
+	var answer *APIError
+	if !errors.As(err, &answer) || answer.StatusCode != http.StatusNotFound {
+		return err
+	}
+	switch code, body := RefusalCode(err), strings.TrimSpace(answer.Body); {
+	case code == "address_not_found", body == "Address not found", body == "Namespace not found":
+		return &addressGoneError{error: err, authority: authority, domain: domain, resolver: r}
+	}
+	return &addressUnansweredError{err}
+}
+
+// stillAnswers reports whether the registry that gave this answer is the one
+// that the domain's record names now, or that stands in for it, and which of the
+// two (DomainAuthority.own). What the client
+// remembers of the record may be old, so it is looked up again: once in
+// registryForcedReadInterval for a domain, however many ask.
+func (e *addressGoneError) stillAnswers(ctx context.Context) (answers, own bool) {
+	r := e.resolver
+	if pinned, _, own := r.registryPolicy(e.domain); pinned != "" {
+		return pinned == e.authority.RegistryURL, own
+	}
+	key := "record:" + e.domain
+	allowed, lastFailed := r.claimForcedRead(key)
+	if !allowed && lastFailed {
+		return false, false
+	}
+	if allowed {
+		r.mu.Lock()
+		delete(r.registryCache, e.domain)
+		r.mu.Unlock()
+	}
+	now, err := r.discoverAuthority(ctx, e.domain)
+	if allowed {
+		r.recordForcedRead(key, err)
+	}
+	return err == nil && now.RegistryURL == e.authority.RegistryURL, now.own
+}
+
 func (r *RegistryResolver) resolveAddressFresh(ctx context.Context, domain, name string, forceRefresh bool) (*registryAddressCacheValue, error) {
 	cacheKey := domain + "/" + name
 	if !forceRefresh {
@@ -710,7 +769,7 @@ func (r *RegistryResolver) resolveAddressFresh(ctx context.Context, domain, name
 	}
 	var resp registryAddressResponse
 	if err := r.getAddressJSON(ctx, authority.RegistryURL, domain, name, forceRefresh, &resp); err != nil {
-		return nil, err
+		return nil, r.addressMissing(err, canonicalizeDomain(domain), authority)
 	}
 	if namesNobody(resp.DIDAW) {
 		return nil, errNamesNobody
@@ -899,9 +958,9 @@ func (r *RegistryResolver) DiscoverRegistry(ctx context.Context, domain string) 
 
 func (r *RegistryResolver) discoverAuthority(ctx context.Context, domain string) (DomainAuthority, error) {
 	domain = canonicalizeDomain(domain)
-	pinned, fallback, _ := r.registryPolicy(domain)
+	pinned, fallback, own := r.registryPolicy(domain)
 	if pinned != "" {
-		return DomainAuthority{RegistryURL: pinned}, nil
+		return DomainAuthority{RegistryURL: pinned, own: own}, nil
 	}
 	if cached, ok := r.loadRegistryCache(domain); ok {
 		return cached, nil
@@ -924,6 +983,8 @@ func (r *RegistryResolver) discoverAuthority(ctx context.Context, domain string)
 		// The frozen registry is refused whoever named it, before it is
 		// cached or requested (aweb-cli.md §3).
 		return DomainAuthority{}, &FrozenRegistryError{Origin: authority.RegistryURL, DNSName: authority.DNSName}
+	} else {
+		authority.own = true
 	}
 	r.storeRegistryCache(domain, authority, registryDiscoveryTTL)
 	return authority, nil

@@ -326,6 +326,8 @@ type agentMeta struct {
 	// RegistryAddressMissing says the registry answered that the address does
 	// not exist and the identity came from this client's pin.
 	RegistryAddressMissing bool
+	// addressGone is that answer, when it was one (addressGoneError).
+	addressGone *addressGoneError
 	// ResolutionError says why an address was not resolved: "not_found" when
 	// the authority answered that it does not exist, "unavailable" when it
 	// could not be asked now, "no_resolver" when the client has none to ask.
@@ -338,6 +340,10 @@ func (m *agentMeta) names(did, stableID string) bool {
 	return m.Resolved && m.Authoritative && m.DID != "" && m.DID == did &&
 		(stableID == "" || m.StableID == stableID)
 }
+
+// resolutionAnotherID is an agentMeta.ResolutionError: the registry answered
+// that the address is another ID's.
+const resolutionAnotherID = "another_id"
 
 // registrySaysNoSuchAddress reports a definite answer from the registry that
 // the address does not exist: answered from this client's pin after the
@@ -1066,6 +1072,7 @@ func (c *Client) resolveAgentMetaFresh(ctx context.Context, address string, forc
 		}
 	}
 	resolutionError := "no_resolver"
+	var addressGone *addressGoneError
 	if c.resolver != nil {
 		resolve := c.resolver.Resolve
 		if forceRefresh {
@@ -1084,6 +1091,7 @@ func (c *Client) resolveAgentMetaFresh(ctx context.Context, address string, forc
 				Resolved:               true,
 				Authoritative:          identity.ResolvedVia == "registry" || identity.ResolvedVia == "team_roster",
 				RegistryAddressMissing: identity.ResolvedVia == ResolvedViaPinAfterRegistryMiss,
+				addressGone:            identity.addressGone,
 			}
 			if identity.IdentityScope != "" {
 				meta.IdentityScope = NormalizeIdentityScope(identity.IdentityScope)
@@ -1096,7 +1104,13 @@ func (c *Client) resolveAgentMetaFresh(ctx context.Context, address string, forc
 		} else {
 			resolutionError = "unavailable"
 			if code, ok := HTTPStatusCode(err); ok && code == http.StatusNotFound {
-				resolutionError = "not_found"
+				var unanswered *addressUnansweredError
+				if !errors.As(err, &unanswered) {
+					resolutionError = "not_found"
+				}
+				errors.As(err, &addressGone)
+			} else if errors.Is(err, errAddressOfAnother) {
+				resolutionError = resolutionAnotherID
 			}
 		}
 	}
@@ -1106,7 +1120,7 @@ func (c *Client) resolveAgentMetaFresh(ctx context.Context, address string, forc
 		return &agentMeta{}
 	}
 	// Not cached, so a failure is asked again on the next message.
-	return &agentMeta{ResolutionError: resolutionError}
+	return &agentMeta{ResolutionError: resolutionError, addressGone: addressGone}
 }
 
 // NormalizeSenderTrust applies sender-specific trust normalization after
@@ -1114,12 +1128,12 @@ func (c *Client) resolveAgentMetaFresh(ctx context.Context, address string, forc
 // then applies continuity pinning using shared resolver metadata.
 func (c *Client) NormalizeSenderTrust(ctx context.Context, status VerificationStatus, rawAddress, fromDID, fromStableID string, ra *RotationAnnouncement, repl *ReplacementAnnouncement, isContact *bool) (VerificationStatus, *bool) {
 	return checkedAsVerified(status, func(status VerificationStatus) (VerificationStatus, *bool) {
-		return c.normalizeSenderTrust(ctx, status, rawAddress, fromDID, fromStableID, "", ra, repl, isContact)
+		return c.normalizeSenderTrust(ctx, status, ReceivedSender{Address: rawAddress, DID: fromDID, StableID: fromStableID, Rotation: ra, Replacement: repl, IsContact: isContact})
 	})
 }
 
-// receivedAt is a mail row's own created_at, empty for anything else.
-func (c *Client) normalizeSenderTrust(ctx context.Context, status VerificationStatus, rawAddress, fromDID, fromStableID, receivedAt string, ra *RotationAnnouncement, repl *ReplacementAnnouncement, isContact *bool) (VerificationStatus, *bool) {
+func (c *Client) normalizeSenderTrust(ctx context.Context, status VerificationStatus, sender ReceivedSender) (VerificationStatus, *bool) {
+	rawAddress, fromDID, fromStableID, isContact := sender.Address, sender.DID, sender.StableID, sender.IsContact
 	// Mail applies recipient binding before sender continuity normalization.
 	// Never let local-sender cache reconciliation weaken that authoritative
 	// recipient mismatch to verification_stale.
@@ -1153,8 +1167,14 @@ func (c *Client) normalizeSenderTrust(ctx context.Context, status VerificationSt
 	if strings.TrimSpace(fromStableID) == "" || (meta.Resolved && meta.IdentityScope == IdentityModeLocal) {
 		isContact = nil
 	}
-	evidence := c.checkStableIdentityRegistry(ctx, status, trustAddress, fromDID, fromStableID, receivedAt, meta)
-	status = c.checkResolvedSenderPin(ctx, resolvedSenderPinCheck{Status: evidence.status, RawAddress: strings.TrimSpace(rawAddress), TrustAddress: trustAddress, FromDID: fromDID, FromStableID: fromStableID, Rotation: ra, Replacement: repl, Metadata: meta, Registry: evidence})
+	evidence := c.checkStableIdentityRegistry(ctx, status, trustAddress, fromDID, fromStableID, sender.ReceivedAt, meta)
+	if evidence.answer.forked {
+		return sender.mismatchByFork(), isContact
+	}
+	if evidence.answer.unsettled {
+		sender.waitsUnsettled()
+	}
+	status = c.checkResolvedSenderPin(ctx, resolvedSenderPinCheck{Status: evidence.status, RawAddress: strings.TrimSpace(rawAddress), TrustAddress: trustAddress, FromDID: fromDID, FromStableID: fromStableID, Rotation: sender.Rotation, Replacement: sender.Replacement, Metadata: meta, Registry: evidence, Sender: sender})
 	// A state that comes with a pin is saved with it (checkResolvedSenderPin); what
 	// the home answers is saved whatever became of the mail.
 	// An advanced anti-rollback checkpoint that is not durable would let the
@@ -1170,12 +1190,13 @@ func (c *Client) normalizeSenderTrust(ctx context.Context, status VerificationSt
 
 // rosterSenderStatus is the status of a sender whom the reader's own team
 // roster must hold as a local member. The roster can contradict them: no such
-// member, one with another key or with a permanent ID, or a stable ID that the
+// member, one whose address is another ID's by now, one with another key or with
+// a permanent ID, or a stable ID that the
 // message claims and a local identity does not have. It verifies nobody: it says
 // nothing of the member's certificate, which is the member row's to say.
 func rosterSenderStatus(roster *agentMeta, fromDID, fromStableID string) VerificationStatus {
 	switch {
-	case roster == nil || !roster.Resolved && roster.ResolutionError != "not_found" || roster.Resolved && roster.DID == "":
+	case roster == nil || !roster.Resolved && roster.ResolutionError != "not_found" && roster.ResolutionError != resolutionAnotherID || roster.Resolved && roster.DID == "":
 		return VerificationStale
 	case !roster.Resolved, roster.IdentityScope != IdentityModeLocal,
 		roster.DID != strings.TrimSpace(fromDID), strings.TrimSpace(fromStableID) != "":
@@ -1243,7 +1264,7 @@ func (c *Client) checkStableIdentityRegistry(ctx context.Context, status Verific
 	// Which key that ID has is the word of its home.
 	known, err := c.knownIdentity(fromStableID)
 	if err != nil {
-		evidence.status = VerificationStale
+		evidence.status, evidence.answer.unsettled = VerificationStale, errors.Is(err, errSeveralHomes)
 		return evidence
 	}
 	if known.home == "" && asked == "" {
@@ -1277,7 +1298,9 @@ func (c *Client) checkByVerifier(ctx context.Context, evidence registryEvidence,
 		result = verifier.VerifyStableIdentity(ctx, trustAddress, fromStableID)
 	}
 	if result != nil && c.pinStore.identityForkedAt(result.RegistryURL, fromStableID) {
-		evidence.status = IdentityMismatch
+		// A fork that this reader learned of (JoinPinStores) counts at the
+		// registry that told it, while that one answers for the identity.
+		evidence.status, evidence.answer.forked = IdentityMismatch, true
 		return evidence
 	}
 	if c.pinStore.IdentityForked(fromStableID) {
@@ -1347,6 +1370,27 @@ type resolvedSenderPinCheck struct {
 	Metadata     *agentMeta
 	// Registry is what the registry pass established for this message.
 	Registry registryEvidence
+	// Sender takes the marks of a status that is settled (staleForGood).
+	Sender ReceivedSender
+}
+
+// addressIsGone reports whether gone settles that a sender's address does not
+// exist: the domain's own registry said so, or, for a domain whose record names
+// none, the reader's selected one. Not that one while this client holds the
+// sender's ID as verified at another registry: the domain may live there, and
+// its record be away.
+func (c *Client) addressIsGone(ctx context.Context, gone *addressGoneError, stableID string) bool {
+	if gone == nil {
+		return false
+	}
+	answers, own := gone.stillAnswers(ctx)
+	if !answers || own || c.pinStore == nil {
+		return answers
+	}
+	c.pinStore.mu.Lock()
+	defer c.pinStore.mu.Unlock()
+	home, _, err := c.homeState(stableID)
+	return err == nil && (home == "" || home == gone.authority.RegistryURL)
 }
 
 func (c *Client) checkResolvedSenderPin(ctx context.Context, check resolvedSenderPinCheck) (decided VerificationStatus) {
@@ -1366,10 +1410,25 @@ func (c *Client) checkResolvedSenderPin(ctx context.Context, check resolvedSende
 	if !meta.Resolved && meta.ResolutionError == "" {
 		return status
 	}
+	settledGone := c.addressIsGone(ctx, meta.addressGone, fromStableID)
+	if meta.registrySaysNoSuchAddress() && !settledGone {
+		// Not the last word: the next check of the address asks again.
+		c.metaCache.Delete(trustAddress)
+	}
+	unconfirmed := func() VerificationStatus {
+		if meta.addressGone != nil && !settledGone {
+			return VerificationStale
+		}
+		status := unconfirmedSenderStatus(meta, fromStableID)
+		if settledGone && status == VerificationStale {
+			return check.Sender.staleForGood()
+		}
+		return status
+	}
 	if evidence.judged && (!evidence.answer.present || !evidence.addressIs) {
 		// The key is the sender's. The address must be too, before anything is
 		// written.
-		status := c.unwrittenSenderStatus(status, trustAddress, fromStableID, evidence.addressIs, meta)
+		status := c.unwrittenSenderStatus(status, trustAddress, fromStableID, evidence.addressIs, meta, unconfirmed)
 		if !evidence.answer.present || !status.Trusted() {
 			return status
 		}
@@ -1387,7 +1446,7 @@ func (c *Client) checkResolvedSenderPin(ctx context.Context, check resolvedSende
 	}
 	if c.pinStore == nil {
 		if !confirmed {
-			return unconfirmedSenderStatus(meta, fromStableID)
+			return unconfirmed()
 		}
 		if meta.Custody == CustodyCustodial && status == Verified {
 			return VerifiedCustodial
@@ -1432,7 +1491,7 @@ func (c *Client) checkResolvedSenderPin(ctx context.Context, check resolvedSende
 				// An entry under the key vouches for an ID only when it names it,
 				// as the second address of an ID that was confirmed at two does.
 				if !confirmed && existingPin.StableID != fromStableID {
-					return unconfirmedSenderStatus(meta, fromStableID)
+					return unconfirmed()
 				}
 				// A stable id is one key and a pin carries one address, so an
 				// identity already pinned at another address cannot also move
@@ -1458,7 +1517,7 @@ func (c *Client) checkResolvedSenderPin(ctx context.Context, check resolvedSende
 	case PinNew:
 		// A pin is written only for a sender the registry confirmed.
 		if !confirmed {
-			return unconfirmedSenderStatus(meta, fromStableID)
+			return unconfirmed()
 		}
 		c.pinStore.StorePin(pinKey, trustAddress, "", "")
 		c.pinStore.Pins[pinKey].ConfirmedBy = "registry"
@@ -1478,6 +1537,9 @@ func (c *Client) checkResolvedSenderPin(ctx context.Context, check resolvedSende
 		// (docs/trust-model.md; Antares 2e8881d7).
 		if meta.registrySaysNoSuchAddress() {
 			if pin, ok := c.pinStore.Pins[pinKey]; !ok || strings.TrimSpace(pin.DIDKey) == "" || pin.DIDKey == fromDID {
+				if settledGone {
+					return check.Sender.staleForGood()
+				}
 				return VerificationStale
 			}
 		}

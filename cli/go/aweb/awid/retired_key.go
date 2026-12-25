@@ -88,7 +88,7 @@ func (c *Client) addressRegistry() *RegistryResolver {
 // replaced, or while the home cannot be read. The address must be the sender's:
 // by its registry (addressIs), or by the pin, which holds the address for this
 // identity; one that holds it for another is a mismatch. The store is only read.
-func (c *Client) unwrittenSenderStatus(status VerificationStatus, trustAddress, fromStableID string, addressIs bool, meta *agentMeta) VerificationStatus {
+func (c *Client) unwrittenSenderStatus(status VerificationStatus, trustAddress, fromStableID string, addressIs bool, meta *agentMeta, unconfirmed func() VerificationStatus) VerificationStatus {
 	pinned, held := "", false
 	if c.pinStore != nil {
 		c.pinStore.mu.Lock()
@@ -102,7 +102,7 @@ func (c *Client) unwrittenSenderStatus(status VerificationStatus, trustAddress, 
 	case held && pinned != fromStableID:
 		return IdentityMismatch
 	case !addressIs && meta.registrySaysNoSuchAddress():
-		return unconfirmedSenderStatus(meta, fromStableID)
+		return unconfirmed()
 	case !addressIs && !held:
 		return VerificationStale
 	case meta.Custody == CustodyCustodial && status == Verified:

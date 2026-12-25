@@ -38,6 +38,10 @@ type DomainAuthority struct {
 	RegistryURL   string
 	DNSName       string
 	Inherited     bool
+	// own says that RegistryURL is the domain's own registry: its record names
+	// it, or the domain is the reader's and this is the one it is pinned to. The
+	// reader's selected registry standing in for another domain is not.
+	own bool
 }
 
 func AWIDTXTName(domain string) string {

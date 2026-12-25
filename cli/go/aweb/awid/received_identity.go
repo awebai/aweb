@@ -2,6 +2,7 @@ package awid
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 	"time"
@@ -60,19 +61,46 @@ type ReceivedSender struct {
 	// service received it, which the signer does not control. It decides mail
 	// signed by a key its owner has since rotated; empty for anything else.
 	ReceivedAt string
-	// keyRefused is set when nothing may be encrypted to the key that the
-	// message carries, now or later, whatever its status: it is signed by a key
-	// that the owner has since replaced, or this reader cannot confirm it.
-	keyRefused *bool
-	// keyWaits is set when the message is verified by the key saved from the
-	// sender's home, which could not be asked now.
-	keyWaits *bool
+	// marks takes what the check found beside the status; nil for a caller that
+	// asks for the status alone.
+	marks *senderMarks
 }
 
-func (s ReceivedSender) refuseKey() {
-	if s.keyRefused != nil {
-		*s.keyRefused = true
+// senderMarks is what a check of a sender found that its status does not say.
+type senderMarks struct {
+	// keyRefused: nothing may be encrypted to the key that the message carries,
+	// now or later, whatever the status. It is signed by a key that the owner
+	// has since replaced, or this reader cannot confirm it.
+	keyRefused bool
+	// keyWaits: the message is verified by the key saved from the sender's home,
+	// which could not be asked now, and nothing is encrypted to that key yet.
+	keyWaits bool
+	// nothingUnread: the sender is VerificationStale though nothing failed to
+	// be read. The status stays until something about the sender changes.
+	nothingUnread bool
+	// unsettled: the sender is VerificationStale because of what this reader
+	// saved of them before. Reading again does not settle it by itself.
+	unsettled bool
+	// forked: the sender is an IdentityMismatch because their registry told
+	// this reader two histories of them.
+	forked bool
+}
+
+func (s ReceivedSender) mark(set func(*senderMarks)) {
+	if s.marks != nil {
+		set(s.marks)
 	}
+}
+
+func (s ReceivedSender) waitsUnsettled() { s.mark(func(m *senderMarks) { m.unsettled = true }) }
+
+func (s ReceivedSender) refuseKey() { s.mark(func(m *senderMarks) { m.keyRefused = true }) }
+
+// mismatchByFork is IdentityMismatch for a sender whose registry told two
+// histories, and marks it so.
+func (s ReceivedSender) mismatchByFork() VerificationStatus {
+	s.mark(func(m *senderMarks) { m.forked = true })
+	return IdentityMismatch
 }
 
 // NormalizeReceivedSenderTrust is the released form of
@@ -126,10 +154,13 @@ func (c *Client) normalizeReceivedSender(ctx context.Context, status Verificatio
 	}
 	ctx = c.knownSenderContext(ctx, stableID, address)
 	if strings.TrimSpace(address) != "" {
-		return c.normalizeSenderTrust(ctx, status, address, did, stableID, sender.ReceivedAt, sender.Rotation, sender.Replacement, sender.IsContact)
+		return c.normalizeSenderTrust(ctx, status, sender)
 	}
 	if !status.Trusted() {
 		return status, nil
+	}
+	if membership.missing() {
+		return sender.staleForGood(), nil
 	}
 	if membership == nil || membership.State == "unknown" {
 		return VerificationStale, nil
@@ -145,12 +176,15 @@ func (c *Client) normalizeReceivedSender(ctx context.Context, status Verificatio
 		return IdentityMismatch, nil
 	}
 	if teamID == "" || membership.TeamID != teamID {
-		// No later read as this team confirms a member of another.
-		sender.refuseKey()
-		return VerificationStale, nil
+		// This team confirms no member of another. Reading again does not help:
+		// the sender needs an address, or a membership in this team.
+		return sender.staleForGood(), nil
 	}
 	known, err := c.knownIdentity(stableID)
 	if err != nil {
+		if errors.Is(err, errSeveralHomes) {
+			sender.waitsUnsettled()
+		}
 		return VerificationStale, nil
 	}
 	asked, registry := known.home, chain.DeliveryTeamRegistry.scopedReceivedRegistry(known.home)
@@ -176,11 +210,17 @@ func (c *Client) normalizeReceivedSender(ctx context.Context, status Verificatio
 			answer.status = VerificationStale
 		}
 	}
-	if answer.silent && sender.keyWaits != nil {
-		*sender.keyWaits = true
+	if answer.silent {
+		sender.mark(func(m *senderMarks) { m.keyWaits = true })
 	}
-	if !answer.status.Trusted() || !answer.present && !answer.silent {
-		// Not the present key, as far as can be told.
+	if answer.forked {
+		sender.mismatchByFork()
+	}
+	if answer.unsettled {
+		sender.waitsUnsettled()
+	}
+	if answer.status.Trusted() && !answer.present && !answer.silent {
+		// Theirs, and a key that they have replaced.
 		sender.refuseKey()
 	}
 	return answer.status, nil
@@ -237,6 +277,26 @@ func (c *Client) memberSenderStatus(ctx context.Context, status VerificationStat
 	team := c.readerTeam()
 	if member.TeamID == "" && team != "" && labels(team) && (binding.TeamID == "" || binding.TeamID == team) && strings.TrimSpace(sender.Alias) != "" {
 		return rosterSenderStatus(c.resolveAgentMetaFresh(ctx, team+"/"+strings.TrimSpace(sender.Alias), true), sender.DID, "")
+	}
+	if sender.Membership.missing() {
+		return sender.staleForGood()
+	}
+	return VerificationStale
+}
+
+// missing reports the service's answer that it holds no row for the sender: it
+// names a team for every one that it holds (docs/identity-messaging-contract.md).
+func (m *SenderMembership) missing() bool {
+	return m != nil && m.State == "unknown" && m.TeamID == ""
+}
+
+// staleForGood is VerificationStale for a sender of whom every question was
+// answered, and marks it so (nothingUnread). The key of one with a permanent ID
+// is refused with it; the key of one without is who they are.
+func (s ReceivedSender) staleForGood() VerificationStatus {
+	s.mark(func(m *senderMarks) { m.nothingUnread = true })
+	if hasPermanentID(s.StableID) {
+		s.refuseKey()
 	}
 	return VerificationStale
 }

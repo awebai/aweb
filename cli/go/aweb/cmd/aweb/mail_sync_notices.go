@@ -522,7 +522,7 @@ func (s *mailSync) notice(ctx context.Context, src syncNoticeSource, hint awid.M
 	if mail.ConversationID != hint.ConversationID || s.known(hint.MessageID) {
 		return nil
 	}
-	if mail.VerificationStatus == awid.VerificationStale && looksLikeThreadStateNotice(mail, hint.ConversationID) {
+	if mail.AwaitsEvidence() && looksLikeThreadStateNotice(mail, hint.ConversationID) {
 		s.holdNotice(mail)
 		return nil
 	}

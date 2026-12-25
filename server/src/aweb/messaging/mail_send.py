@@ -27,6 +27,7 @@ from starlette.requests import Request
 import asyncpg
 from awid.registry import RegistryError
 from aweb.messaging.refusals import (
+    before_a_message_is_stored,
     encrypted_message_refusal,
     DeliveryRefusal,
     SignedRecipientMismatch,
@@ -84,6 +85,7 @@ from aweb.messaging.address_auth import (
 )
 from aweb.messaging.alias_targets import (
     derive_team_address,
+    nameable_addresses,
     resolve_alias_target,
     team_exists,
 )
@@ -388,16 +390,6 @@ def _validate_signed_mail_payload(
     )
 
 
-def _recipient_envelope_address(
-    recipient: Mapping[str, Any] | None, payload: SendMessageRequest
-) -> str | None:
-    address = str((recipient or {}).get("address") or "").strip()
-    if address:
-        return address
-    requested_address = str(payload.to_address or "").strip()
-    return requested_address or None
-
-
 def _require_remote_mail_signature(payload: SendMessageRequest) -> None:
     if not payload.signature or not payload.signed_payload:
         raise DeliveryRefusal(
@@ -421,7 +413,7 @@ def _validate_encrypted_payload(
     *,
     auth: MessagingAuth,
     sender_did: str,
-    recipient: Mapping[str, Any] | None,
+    recipient: Recipient | None,
     recipient_did: str,
 ) -> dict | None:
     if payload.content_mode != ContentMode.ENCRYPTED:
@@ -435,7 +427,7 @@ def _validate_encrypted_payload(
         (recipient or {}).get("did_key") or recipient_did
     ).strip()
     recipient_stable_id = str((recipient or {}).get("did_aw") or "").strip()
-    recipient_address = _recipient_envelope_address(recipient, payload)
+    recipient_address = recipient.bound_address if recipient else None
     if expected_recipient_did.startswith(
         "did:key:"
     ) and not recipient_stable_id.startswith("did:aw:"):
@@ -454,6 +446,13 @@ def _validate_encrypted_payload(
             recipient_did=expected_recipient_did,
             recipient_stable_id=recipient_stable_id or None,
             recipient_address=recipient_address,
+            nameable_addresses=nameable_addresses(
+                recipient,
+                team_id=auth.team_id,
+                stored=_recipient_conversation_address(recipient, payload),
+            )
+            if recipient
+            else (),
         )
     except E2EEEnvelopeError as exc:
         raise encrypted_message_refusal(detail=str(exc)) from exc
@@ -1105,9 +1104,10 @@ async def _commit_mail_continuation(
         await touch_conversation_activity(
             send_db, conversation_id=message.conversation_id
         )
-        await recheck_request_standing(
-            standing_request, tx, agent_id=message.sender.agent_id
-        )
+        with before_a_message_is_stored():
+            await recheck_request_standing(
+                standing_request, tx, agent_id=message.sender.agent_id
+            )
     return stored
 
 
@@ -1932,9 +1932,10 @@ async def _commit_new_local_mail(
                 id_availability=replay_lookup.availability,
             ),
         )
-        await recheck_request_standing(
-            runtime.standing_request, tx, agent_id=auth.agent_id
-        )
+        with before_a_message_is_stored():
+            await recheck_request_standing(
+                runtime.standing_request, tx, agent_id=auth.agent_id
+            )
 
     return _LocalMailCommit(
         message_id=message_id,

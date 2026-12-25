@@ -817,7 +817,9 @@ minute, and asks at most 32 at once. What it asks about a sender that has a home
 has places of its own and 5 seconds for each question; those that hang take at most 10
 seconds together in half a minute when mail comes one by one, and the time of one when
 it is read together. The time to check a history counts in it. It reads at most 64 KB of
-such an answer as well.
+such an answer as well. `aweb mail sync` gives outside registries one second of it in its
+loop, and asks about the rest beside it, so mail of a sender whose registry is slower
+comes later than mail after it.
 
 *Whom a client sends to.* The address's registry gives the ID and a current key. With
 a home, the message is made for that key only when it is the home's current one.

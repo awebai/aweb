@@ -72,11 +72,9 @@ type receivedMessage struct {
 	attachmentsAvailable     bool
 	status                   VerificationStatus
 	// checked is status for whoever takes the sender's key (senderKey), and
-	// Unverified when ReceivedSender.keyRefused.
-	checked    VerificationStatus
-	keyRefused bool
-	// keyWaits is ReceivedSender's.
-	keyWaits bool
+	// Failed when marks.keyRefused.
+	checked VerificationStatus
+	marks   senderMarks
 	// waitsFor is the failed lookup that the message waits for, or nil.
 	waitsFor  *DomainLookupError
 	isContact *bool
@@ -144,7 +142,9 @@ func (c *Client) verifyReceived(ctx context.Context, r *receivedMessage) error {
 		r.fromStableID, r.fromAddress = rowStableID, rowAddress
 	}
 	r.status, r.checked = status, status
-	r.waitsFor = c.waitsForLookup(r)
+	if !r.marks.nothingUnread {
+		r.waitsFor = c.waitsForLookup(r)
+	}
 	r.checked = r.checkedAs(status)
 	r.show(c.readerTeam())
 	return nil
@@ -155,9 +155,9 @@ func (c *Client) verifyReceived(ctx context.Context, r *receivedMessage) error {
 // could not be asked for it.
 func (r *receivedMessage) checkedAs(status VerificationStatus) VerificationStatus {
 	switch {
-	case r.keyRefused:
-		return Unverified
-	case r.keyWaits && status.Trusted():
+	case r.marks.keyRefused:
+		return Failed
+	case r.marks.keyWaits && status.Trusted():
 		return VerificationStale
 	}
 	return status
@@ -485,7 +485,7 @@ func (c *Client) receivedSenderStatus(ctx context.Context, r *receivedMessage, s
 	}
 	status, r.isContact = c.NormalizeReceivedSender(ctx, status, ReceivedSender{
 		Address: address, Alias: r.fromAlias, DID: r.fromDID, StableID: r.fromStableID,
-		Membership: r.senderMembership, Rotation: r.rotationAnnouncement, Replacement: r.replacementAnnouncement, keyRefused: &r.keyRefused, keyWaits: &r.keyWaits,
+		Membership: r.senderMembership, Rotation: r.rotationAnnouncement, Replacement: r.replacementAnnouncement, marks: &r.marks,
 		IsContact: r.isContact, Binding: &binding, IDChain: r.idChain, ReceivedAt: r.receivedAt,
 	})
 	return status

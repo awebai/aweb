@@ -49,6 +49,8 @@ type realStack struct {
 	// Database is the PostgreSQL database the stack created, and drops when
 	// it stops.
 	Database string `json:"database"`
+	// redis is the address of the stack's private Redis.
+	redis string
 }
 
 var registryTLSOnce sync.Once
@@ -431,6 +433,7 @@ func runStack(environ []string, settings map[string]string) (_ *stackRun, err er
 	if err := json.Unmarshal(run.output.Bytes(), &run.realStack); err != nil {
 		return nil, fmt.Errorf("real stack readiness %q: %w", run.output.Bytes(), err)
 	}
+	run.realStack.redis = strings.TrimSuffix(strings.TrimPrefix(redisURL, "redis://"), "/0")
 	if run.RegistryURL == "" || run.DNSPort == 0 {
 		return nil, fmt.Errorf("real stack readiness %q lacks the registry or the DNS zone", run.output.Bytes())
 	}

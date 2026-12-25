@@ -81,7 +81,7 @@ func TestRetiredKeyMailNeverMovesAPin(t *testing.T) {
 			}
 			client := &Client{}
 			client.SetPinStore(pins, "")
-			if got := client.unwrittenSenderStatus(Verified, address, stableID, true, &c.meta); got != c.want {
+			if got := client.unwrittenSenderStatus(Verified, address, stableID, true, &c.meta, nil); got != c.want {
 				t.Fatalf("status %s, want %s", got, c.want)
 			}
 			after := map[string]Pin{}

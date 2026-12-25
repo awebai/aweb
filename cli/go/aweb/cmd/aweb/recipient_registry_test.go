@@ -24,7 +24,7 @@ const noRegistryAnswer = `{"detail":"The registry that says who holds acme.com/b
 func addressesAway(t *testing.T) (setting string, away func(bool)) {
 	t.Helper()
 	path := filepath.Join(t.TempDir(), "addresses-away")
-	return "AW_COMMAND_ADDRESSES_AWAY_FILE=" + path, func(on bool) {
+	return "AW_COMMAND_REGISTRY_AWAY_FILE=" + path, func(on bool) {
 		t.Helper()
 		var err error
 		if on {

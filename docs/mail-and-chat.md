@@ -1574,12 +1574,54 @@ be verified or read, by `message_id`, `conversation_id` and the service's
 Its `code` says why: a decryption error (`encryption_key_missing`, which
 restoring the identity's encryption keys can fix, or `decrypt_failed`), or the
 message's verification status (`failed`, `identity_mismatch`, `unverified`,
-`verified_legacy`). A `reason` beside it says more: `registry_fork` is a sender
-of whom the registry gave two different histories, which only `aweb mail serve`
-tells. The sync goes on past it. A fresh history read (a sync
-without `--since`) evaluates it again, so a restored key recovers it. A
-message whose verification evidence is temporarily unreadable is not reported;
-the sync retries it, waiting longer after each attempt, up to a minute.
+`verified_legacy`, `verification_stale`). A `reason` beside it says more:
+`registry_fork` is a sender of whom the registry gave two different histories,
+which only `aweb mail serve` tells. The sync goes on past it. A fresh history
+read (a sync without `--since`) evaluates it again, so a restored key recovers
+it. A message whose verification evidence is temporarily unreadable has no line of
+its own, and a `waiting` line says that it is there; the sync retries it, waiting longer after each attempt, up to a
+minute. So `verification_stale` in a `withheld` line never means that: every
+question about the sender was answered, and nothing confirms them. Either the
+address of a sender whom this client has confirmed before does not exist, or the
+service holds no member row for the sender, or the sender has a permanent ID and
+no address and is a member of another team than the reader's. Reading again
+changes nothing until something about the sender changes, or the reader reads as
+the sender's team. `aweb mail show` gives both as `verification_stale` and does
+not tell them apart.
+
+That an address does not exist is the word of the registry that the domain's
+record names. For a domain whose record names none it is the word of the
+reader's selected registry, but not while the sender's ID has its home at another
+one (docs/trust-model.md, "One ID, one home registry"). While the record cannot be looked up it is
+nobody's. The answer has to be the registry's own: after any other 404, as of a
+proxy, the mail waits. Before the client believes it, it looks the record up
+again, at most once in 30 seconds for a domain, since what it remembers may be
+from before the domain moved. One case remains in which the answer comes too
+early: while the record of a domain that lives at another registry is away, the
+reader's registry answers for it, and the mail of a sender whose ID this client
+has verified nowhere is `withheld`. A sync without `--since` reads it again.
+
+A mail also waits, with no line and with the `synced` cursor before it, when it
+can still be verified later though nothing failed to be read: this client holds
+states of the sender's ID at more than one registry, or it knows the ID by an
+address alone, with no state, and the mail does not come from that address or the
+registry's history lacks the key that it knows.
+
+A mail that waits keeps no other mail back: the mails after it come out, in this
+run and in the next. A `waiting` line says that it is there, before the `synced`
+line, and later when a sender waits whom it has not named; stderr says the same:
+
+```json
+{"type":"waiting","count":2,"senders":[{"claimed_from":"acme.com/una","reason":"saved_key_unsettled"}]}
+```
+
+`count` is of all the mails that wait, and `senders` names at most 20.
+`claimed_from` is what the mail says of its sender, which nothing has confirmed.
+The `reason` is `evidence_unread` when something could not be read, which is tried
+again, or `saved_key_unsettled` for the two cases above, which last until a mail
+that verifies, or a person, settles them. `aweb mail inbox` and `aweb mail show`
+have such a mail, as `verification_stale`.
+
 Ignore any line type you do not know: later versions may add some within
 `v: 1`.
 
@@ -1720,8 +1762,11 @@ uncertain send. A line is limited to 256 KiB and an ID to 64 bytes. After its
 An `error` line may have a `reason`, one word for a program beside the `code`.
 `encrypted_conversation_needs_key`, on `not_sent`: the thread is end-to-end
 encrypted, and the sync sends plaintext only. `recipient_registry_unavailable`,
-on `not_sent`: the registry that says who holds the recipient's address did not
-answer, the service or this client; the same send can be tried again.
+on `not_sent`: a registry that the send needs did not answer, the service or this
+client: who holds the recipient's address, or whether the sender and the
+recipient are still members; or the service could not read what the send needs
+first. It says nothing about an earlier try: send it again under the same
+`message_id`, and it is stored once.
 `selected_person_mismatch`:
 another person is selected on this machine now, or the person's membership, its
 service or its registries are not those of the start. The process prints one
@@ -1774,7 +1819,7 @@ signed-in browser or app, so one reader works whether the program runs
 `aweb mail sync` on the person's machine or asks a service.
 
 - **The lines are the same.** Every line and field above, with format version
-  `v: 1`: `ready`, `mail`, `withheld`, `thread`, `synced`, `replay`,
+  `v: 1`: `ready`, `mail`, `withheld`, `waiting`, `thread`, `synced`, `replay`,
   `keepalive`, `sent` and `error`, and the `send` and `sync` operations. A
   reader must not need to know which side produced a line.
 - **Three ways the service may act**

@@ -98,6 +98,11 @@ type senderKeyAnswer struct {
 	home  bool
 	// silent: the home could not be read, and the key is that of its saved state.
 	silent bool
+	// forked: the registry told this reader two histories of the identity.
+	forked bool
+	// unsettled: status is VerificationStale because of what this reader saved
+	// of the identity before, and not because something could not be read.
+	unsettled bool
 }
 
 // saves says whether the answer's state is saved for a message that came out as
@@ -118,7 +123,7 @@ func (c *Client) senderKey(ctx context.Context, registry *RegistryResolver, know
 		seed, anchored = c.pinAnchor(stableID)
 	}
 	if c.pinStore.identityForkedAt(at, stableID) {
-		return senderKeyAnswer{status: IdentityMismatch}
+		return senderKeyAnswer{status: IdentityMismatch, forked: true}
 	}
 	registry.SeedVerifiedHeadAt(at, stableID, seed)
 	result := registry.verifyStableIdentityAtRegistry(ctx, at, stableID, signedBy, fresh)
@@ -139,19 +144,19 @@ func (c *Client) senderKey(ctx context.Context, registry *RegistryResolver, know
 		// home, by a message from there under the current key, and its history must
 		// contain the pin's key.
 		if address != known.address {
-			return senderKeyAnswer{status: VerificationStale}
+			return senderKeyAnswer{status: VerificationStale, unsettled: true}
 		}
 		if !answer.present || known.confirmed != current {
 			var err error
 			if state.History, err = registry.keyHistory(ctx, at, stableID, current); err != nil || !slices.Contains(state.History, known.confirmed) {
-				return senderKeyAnswer{status: VerificationStale}
+				return senderKeyAnswer{status: VerificationStale, unsettled: err == nil}
 			}
 			if !slices.Contains(state.History, signedBy) {
 				return senderKeyAnswer{status: IdentityMismatch} // Never the ID's.
 			}
 		}
 		if !answer.present {
-			return senderKeyAnswer{status: VerificationStale}
+			return senderKeyAnswer{status: VerificationStale, unsettled: true}
 		}
 	}
 	if !answer.present {

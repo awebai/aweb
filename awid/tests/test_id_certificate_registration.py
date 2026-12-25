@@ -27,7 +27,7 @@ from awid.id_certificates import id_certificate_id, id_certificate_signing_bytes
 from awid.ratelimit import MemoryFixedWindowRateLimiter, NoOpRateLimiter
 from awid.signing import canonical_json_bytes, sign_message
 
-from conftest import build_signed_headers
+from conftest import controller_auth
 from test_certificates import _signed_certificate_blob
 
 import test_id_namespace_epochs  # noqa: F401  (consumes namespace cases by name)
@@ -47,7 +47,6 @@ from id_tree_support import (
     certificate,
     certificate_id,
     consumes,
-    chain_header,
     covering_headers,
     did_aw,
     did_key,
@@ -474,12 +473,8 @@ async def _enroll_normal_tree(tree):
 
 
 async def _delete_namespace(tree, domain):
-    headers = build_signed_headers(
-        seed("root"), did_key("root"), domain=domain, operation="delete_namespace"
-    )
-    return await tree.client.request(
-        "DELETE", f"/v1/namespaces/{domain}", headers=headers
-    )
+    auth = controller_auth(seed("root"), domain=domain, operation="delete_namespace")
+    return await tree.client.request("DELETE", f"/v1/namespaces/{domain}", auth=auth)
 
 
 def _registered_agent(subject: str, parent: str) -> dict:
@@ -1335,28 +1330,6 @@ async def test_the_revoke_body_has_exactly_the_contract_fields(
 
 
 @pytest.mark.asyncio
-async def test_a_validly_signed_legacy_envelope_never_revokes(tree, awid_db_infra):
-    await _enroll_normal_tree(tree)
-    body = json.dumps(
-        {
-            "domain": DOMAIN,
-            "id": did_aw("alice"),
-            "expected_head": certificate_id("alice"),
-            "effective_from": None,
-        },
-    ).encode()
-    headers = build_signed_headers(
-        seed("root"), did_key("root"), domain=DOMAIN, operation="revoke_id_certificate"
-    )
-    headers["Content-Type"] = "application/json"
-
-    resp = await tree.client.post(REVOKE_PATH, content=body, headers=headers)
-
-    assert resp.status_code == 401, resp.text
-    assert await _revocations(awid_db_infra) == []
-
-
-@pytest.mark.asyncio
 async def test_a_revocation_must_name_the_ids_own_domain(tree, awid_db_infra):
     await _enroll_normal_tree(tree)
     body = json.dumps(
@@ -1676,28 +1649,6 @@ async def test_the_body_has_exactly_the_contract_fields(tree, body):
     assert (resp.status_code, _code(resp)) == (400, "invalid_shape"), resp.text
 
 
-@pytest.mark.asyncio
-async def test_a_validly_signed_legacy_envelope_is_never_accepted(tree, awid_db_infra):
-    chain = [certificate("alice")]
-    body = json.dumps(
-        {"certificate": chain[0], "expected_head": None, "invitation_id": None}
-    ).encode()
-    headers = build_signed_headers(
-        seed("alice"),
-        did_key("alice"),
-        domain=DOMAIN,
-        operation="register_id_certificate",
-    )
-    headers.update(
-        {"Content-Type": "application/json", "X-AWID-ID-Chain": chain_header(chain)}
-    )
-
-    resp = await tree.client.post(REGISTER_PATH, content=body, headers=headers)
-
-    assert resp.status_code == 401, resp.text
-    assert await _revisions(awid_db_infra) == []
-
-
 @consumes("register-local-subject-refuses")
 async def test_register_local_subject_refuses(case, tree, awid_db_infra):
     await tree.enroll("alice", when=at("2026-10-26T00:01:00Z"))
@@ -1995,9 +1946,8 @@ async def _team_member(tree, *, member: str) -> tuple[bytes, str, str]:
     created = await tree.client.post(
         f"/v1/namespaces/{DOMAIN}/teams",
         json={"name": "ops", "team_did_key": team_did, "visibility": "private"},
-        headers=build_signed_headers(
+        auth=controller_auth(
             seed("root"),
-            did_key("root"),
             domain=DOMAIN,
             operation="create_team",
             team_did_key=team_did,
@@ -2023,9 +1973,8 @@ async def _team_member(tree, *, member: str) -> tuple[bytes, str, str]:
                 lifetime="local",
             ),
         },
-        headers=build_signed_headers(
+        auth=controller_auth(
             team_key,
-            team_did,
             domain=DOMAIN,
             operation="register_certificate",
             team_name="ops",
@@ -2045,9 +1994,8 @@ async def _address(tree, name: str, owner: str):
             "current_did_key": did_key(owner),
             "reachability": "public",
         },
-        headers=build_signed_headers(
+        auth=controller_auth(
             seed("root"),
-            did_key("root"),
             domain=DOMAIN,
             operation="register_address",
             name=name,
@@ -2101,9 +2049,8 @@ async def test_loss_replacement_is_a_new_human_id(case, tree, awid_db_infra):
             "did_aw": did_aw("replacement_human"),
             "current_did_key": did_key("replacement_human"),
         },
-        headers=build_signed_headers(
+        auth=controller_auth(
             seed("root"),
-            did_key("root"),
             domain=DOMAIN,
             operation="reassign_address",
             name="alice",

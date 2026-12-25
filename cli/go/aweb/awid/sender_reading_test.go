@@ -193,6 +193,13 @@ func (w *readingWorld) registry(rw http.ResponseWriter, r *http.Request) {
 	case how == "silent":
 		<-r.Context().Done()
 		return
+	case strings.HasPrefix(how, "gone") && at == "address":
+		rw.WriteHeader(http.StatusNotFound)
+		_, _ = io.WriteString(rw, `{"detail":{"code":"address_not_found","message":"Address not found"}}`)
+		return
+	case how == "gone, silent":
+		<-r.Context().Done()
+		return
 	case target == at && body == "silent":
 		<-r.Context().Done()
 		return
@@ -1140,5 +1147,50 @@ func TestAPageAsksOnceThoughItsMailMovesWhatIsKnown(t *testing.T) {
 	}
 	if n := w.asked["ann"]; n > 3 { // The address, the key and the history.
 		t.Errorf("asked %d times", n)
+	}
+}
+
+// Mail of which a question was left out waits, and is never settled for good: also
+// when the registry answers that the sender's address is gone, which settles it
+// where nothing was left out.
+func TestLeftOutIsNeverSettledForGood(t *testing.T) {
+	for name, c := range map[string]struct {
+		known  bool
+		silent bool // The home does not answer; the address's registry does.
+	}{
+		"a first mail": {}, "a known sender": {known: true}, "a known sender whose home hangs": {known: true, silent: true},
+	} {
+		w := newReadingWorld(t)
+		s := w.sender("ann", "")
+		if c.known {
+			w.know(s)
+		}
+		w.rotate(s) // The mail is under the replaced key, so that the home decides.
+		w.answers["ann"] = "gone"
+		if c.silent {
+			w.answers["ann"] = "gone, silent"
+		}
+		w.mail(s)
+		for look := range 2 {
+			ctx := WithQuickSenders(shortReading(t.Context()))
+			if look == 1 { // No time is left at all.
+				failures := ctx.Value(senderFailuresKey{}).(*senderFailures)
+				failures.begin(time.Now())
+				failures.left, failures.knownLeft, failures.quickLeft = 0, 0, 0
+			}
+			out, err := w.client.Inbox(ctx, InboxParams{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if m := out.Messages[0]; m.LeftOut() && !m.AwaitsEvidence() || look == 1 && !m.LeftOut() || c.silent && !m.LeftOut() {
+				t.Errorf("%s, look %d: %s, left out %v, awaits evidence %v", name, look, m.VerificationStatus, m.LeftOut(), m.AwaitsEvidence())
+			}
+		}
+	}
+	// Whatever else marks a message as settled.
+	m := InboxMessage{VerificationStatus: VerificationStale, leftOut: true}
+	m.marks.nothingUnread = true
+	if !m.AwaitsEvidence() {
+		t.Error("left out, and settled for good")
 	}
 }

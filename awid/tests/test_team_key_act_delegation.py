@@ -28,7 +28,7 @@ from awid.team_key_acts import (
     verify_team_key_act,
     verify_team_key_change,
 )
-from conftest import build_signed_headers
+from conftest import controller_auth
 from id_tree_support import ORIGIN, did_key, seed
 from test_namespace_recovery_delegations import (  # noqa: F401
     DOMAIN,
@@ -60,15 +60,14 @@ async def _team_with_rotated_key(world, *, domain=DOMAIN, controller="root"):
         ),
     ]:
         signed = {"name": "base", **claims}
-        headers = build_signed_headers(
+        auth = controller_auth(
             seed(controller),
-            did_key(controller),
             domain=domain,
             operation=operation,
             **signed,
         )
         body = claims if operation == "rotate_team_key" else signed
-        ok(await world.tree.client.post(path, json=body, headers=headers))
+        ok(await world.tree.client.post(path, json=body, auth=auth))
     served = await world.tree.client.get(f"/v1/namespaces/{domain}/teams/base/key-act")
     ok(served)
     return served.json(), did_key("bob_agent")

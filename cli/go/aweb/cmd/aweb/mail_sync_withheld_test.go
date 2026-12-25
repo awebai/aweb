@@ -332,10 +332,10 @@ func TestMailSyncHoldsAMailWhoseEvidenceCannotBeReadForNow(t *testing.T) {
 		t.Fatalf("catch-up: %v", err)
 	}
 	lines := syncLinesOf(t, out)
-	if got, want := withheldShape(lines), []string{"thread c-1", "mail m-1", "mail m-3", "synced"}; !slices.Equal(got, want) {
+	if got, want := withheldShape(lines), []string{"thread c-1", "mail m-1", "mail m-3", "waiting", "synced"}; !slices.Equal(got, want) {
 		t.Fatalf("the catch-up printed\n%v\nwant\n%v", got, want)
 	}
-	if cursor := lines[3]["cursor"]; cursor != syncCursor(s.scope, syncTime(syncTestTime(2))) {
+	if cursor := lines[4]["cursor"]; cursor != syncCursor(s.scope, syncTime(syncTestTime(2))) {
 		t.Fatalf("the cursor with a held mail is %v; want the held mail's time", cursor)
 	}
 	select {
@@ -990,5 +990,22 @@ func TestHeldMailIsJudgedByAClientOpenedThen(t *testing.T) {
 	}
 	if s.holding() {
 		t.Fatal("a mail that the service no longer gives is still held")
+	}
+}
+
+// A mail that is held again keeps how often it was read, and what the next turn and
+// the waiting line need of it.
+func TestAMailHeldAgainKeepsItsTurnAndItsReason(t *testing.T) {
+	s, _, _ := testSync()
+	mail := syncMailAt("m-1", "c-1", 1, awid.VerificationStale)
+	mail.FromStableID, mail.FromAddress = "did:aw:sender", "acme.com/sender"
+	s.hold(mail)
+	if !s.triesHeld("m-1") {
+		t.Fatal("not held")
+	}
+	s.hold(mail)
+	held := s.held["m-1"]
+	if held.tried != 1 || held.sender.StableID != "did:aw:sender" || held.waits.ClaimedFrom != "acme.com/sender" || held.waits.Reason != waitsUnread {
+		t.Fatalf("held again: %+v", held)
 	}
 }

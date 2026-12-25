@@ -17,7 +17,7 @@ from awid.dns_verify import DnsVerificationError, DomainAuthority
 from awid.registry import AddressAlreadyBoundError, RegistryClient
 from awid.signing import canonical_json_bytes, sign_message
 
-from conftest import build_signed_headers as _sign
+from conftest import controller_auth, misattributed_auth
 from identity_support import register_identity as _register_identity
 from identity_support import rotate_identity as _rotate_identity
 from awid_service.deps import get_domain_verifier
@@ -50,8 +50,8 @@ async def test_require_registered_did_locks_mapping_row_for_share():
 
 
 async def _register_namespace(client, signing_key, controller_did, domain):
-    headers = _sign(signing_key, controller_did, domain=domain, operation="register")
-    resp = await client.post("/v1/namespaces", json={"domain": domain}, headers=headers)
+    auth = controller_auth(signing_key, domain=domain, operation="register")
+    resp = await client.post("/v1/namespaces", json={"domain": domain}, auth=auth)
     assert resp.status_code == 200, resp.text
     return resp.json()
 
@@ -59,9 +59,8 @@ async def _register_namespace(client, signing_key, controller_did, domain):
 async def _create_team(client, signing_key, controller_did, domain, team_name):
     team_signing_key, team_pub = generate_keypair()
     team_did_key = did_from_public_key(team_pub)
-    headers = _sign(
+    auth = controller_auth(
         signing_key,
-        controller_did,
         domain=domain,
         operation="create_team",
         team_did_key=team_did_key,
@@ -72,7 +71,7 @@ async def _create_team(client, signing_key, controller_did, domain, team_name):
         # Public visibility: these tests read teams anonymously, which the
         # visibility gate only allows for public teams.
         json={"name": team_name, "team_did_key": team_did_key, "visibility": "public"},
-        headers=headers,
+        auth=auth,
     )
     assert resp.status_code == 200, resp.text
     return team_signing_key, team_did_key, resp.json()
@@ -82,9 +81,8 @@ async def _register_address(client, signing_key, controller_did, domain, name):
     member_key, member_pub = generate_keypair()
     member_did_key = did_from_public_key(member_pub)
     await _register_identity(client, member_key, member_did_key)
-    headers = _sign(
+    auth = controller_auth(
         signing_key,
-        controller_did,
         domain=domain,
         operation="register_address",
         name=name,
@@ -97,7 +95,7 @@ async def _register_address(client, signing_key, controller_did, domain, name):
             "current_did_key": member_did_key,
             "reachability": "public",
         },
-        headers=headers,
+        auth=auth,
     )
     assert resp.status_code == 200, resp.text
     return resp.json()
@@ -123,9 +121,8 @@ async def _register_address_for_identity(
             "member_signing_key is required when member_did_key is supplied"
         )
     await _register_identity(client, member_signing_key, member_did_key)
-    headers = _sign(
+    auth = controller_auth(
         signing_key,
-        controller_did,
         domain=domain,
         operation="register_address",
         name=name,
@@ -141,7 +138,7 @@ async def _register_address_for_identity(
     resp = await client.post(
         f"/v1/namespaces/{domain}/addresses",
         json=payload,
-        headers=headers,
+        auth=auth,
     )
     assert resp.status_code == 200, resp.text
     return resp.json()
@@ -260,9 +257,8 @@ async def _register_certificate(
         alias=alias,
         lifetime=lifetime,
     )
-    headers = _sign(
+    auth = controller_auth(
         team_key,
-        team_did,
         domain=domain,
         operation="register_certificate",
         team_name=team_name,
@@ -282,7 +278,7 @@ async def _register_certificate(
     resp = await client.post(
         f"/v1/namespaces/{domain}/teams/{team_name}/certificates",
         json=payload,
-        headers=headers,
+        auth=auth,
     )
     assert resp.status_code == 200, resp.text
     return {
@@ -327,9 +323,8 @@ async def _register_persistent_certificate_for_address(
 async def _revoke_certificate(
     client, team_key, team_did, domain, team_name, certificate_id
 ):
-    headers = _sign(
+    auth = controller_auth(
         team_key,
-        team_did,
         domain=domain,
         operation="revoke_certificate",
         team_name=team_name,
@@ -338,20 +333,9 @@ async def _revoke_certificate(
     resp = await client.post(
         f"/v1/namespaces/{domain}/teams/{team_name}/certificates/revoke",
         json={"certificate_id": certificate_id},
-        headers=headers,
+        auth=auth,
     )
     assert resp.status_code == 200, resp.text
-
-
-def _bad_signature_headers(signing_key, header_did, *, domain, operation, **extra):
-    payload = {"domain": domain, "operation": operation, **extra}
-    headers = _sign(
-        signing_key, header_did, domain=domain, operation=operation, **extra
-    )
-    headers["Authorization"] = (
-        f"DIDKey {header_did} {sign_message(signing_key, canonical_json_bytes(payload | {'timestamp': headers['X-AWEB-Timestamp']}))}"
-    )
-    return headers
 
 
 @pytest.mark.asyncio
@@ -359,10 +343,8 @@ async def test_register_namespace_local_skips_dns_verification(client):
     signing_key, public_key = generate_keypair()
     controller_did = did_from_public_key(public_key)
 
-    headers = _sign(signing_key, controller_did, domain="local", operation="register")
-    resp = await client.post(
-        "/v1/namespaces", json={"domain": "local"}, headers=headers
-    )
+    auth = controller_auth(signing_key, domain="local", operation="register")
+    resp = await client.post("/v1/namespaces", json={"domain": "local"}, auth=auth)
 
     assert resp.status_code == 200, resp.text
     body = resp.json()
@@ -373,14 +355,9 @@ async def test_register_namespace_local_skips_dns_verification(client):
 @pytest.mark.asyncio
 async def test_register_namespace_notlocal_still_requires_dns_verification(client):
     signing_key, public_key = generate_keypair()
-    controller_did = did_from_public_key(public_key)
 
-    headers = _sign(
-        signing_key, controller_did, domain="notlocal", operation="register"
-    )
-    resp = await client.post(
-        "/v1/namespaces", json={"domain": "notlocal"}, headers=headers
-    )
+    auth = controller_auth(signing_key, domain="notlocal", operation="register")
+    resp = await client.post("/v1/namespaces", json={"domain": "notlocal"}, auth=auth)
 
     assert resp.status_code == 403
     assert resp.json()["detail"] == "Signing key does not match DNS controller"
@@ -393,9 +370,8 @@ async def test_namespace_default_delivery_origin_is_controller_authorized(
     signing_key, controller_did = controller_identity
     domain = "delivery.example"
     delivery_origin = "https://aweb.delivery.example"
-    headers = _sign(
+    auth = controller_auth(
         signing_key,
-        controller_did,
         domain=domain,
         operation="register",
         default_delivery_origin=delivery_origin,
@@ -407,7 +383,7 @@ async def test_namespace_default_delivery_origin_is_controller_authorized(
             "domain": domain,
             "default_delivery_origin": delivery_origin,
         },
-        headers=headers,
+        auth=auth,
     )
 
     assert create_resp.status_code == 200, create_resp.text
@@ -426,9 +402,8 @@ async def test_namespace_default_delivery_origin_update_requires_controller(
     domain = "delivery-update.example"
     await _register_namespace(client, signing_key, controller_did, domain)
     delivery_origin = "https://messages.delivery-update.example"
-    headers = _sign(
+    auth = controller_auth(
         signing_key,
-        controller_did,
         domain=domain,
         operation="update_namespace",
         default_delivery_origin=delivery_origin,
@@ -437,18 +412,16 @@ async def test_namespace_default_delivery_origin_update_requires_controller(
     update_resp = await client.patch(
         f"/v1/namespaces/{domain}",
         json={"default_delivery_origin": delivery_origin},
-        headers=headers,
+        auth=auth,
     )
 
     assert update_resp.status_code == 200, update_resp.text
     assert update_resp.json()["default_delivery_origin"] == delivery_origin
 
     wrong_key, wrong_pub = generate_keypair()
-    wrong_did = did_from_public_key(wrong_pub)
     other_origin = "https://other.delivery-update.example"
-    wrong_headers = _sign(
+    wrong_auth = controller_auth(
         wrong_key,
-        wrong_did,
         domain=domain,
         operation="update_namespace",
         default_delivery_origin=other_origin,
@@ -456,7 +429,7 @@ async def test_namespace_default_delivery_origin_update_requires_controller(
     wrong_resp = await client.patch(
         f"/v1/namespaces/{domain}",
         json={"default_delivery_origin": other_origin},
-        headers=wrong_headers,
+        auth=wrong_auth,
     )
 
     assert wrong_resp.status_code == 403
@@ -473,9 +446,8 @@ async def test_namespace_default_delivery_origin_rejects_non_https_public_origin
 ):
     signing_key, controller_did = controller_identity
     bad_origin = "http://aweb.bad-delivery.example"
-    headers = _sign(
+    auth = controller_auth(
         signing_key,
-        controller_did,
         domain="bad-delivery.example",
         operation="register",
         default_delivery_origin=bad_origin,
@@ -487,7 +459,7 @@ async def test_namespace_default_delivery_origin_rejects_non_https_public_origin
             "domain": "bad-delivery.example",
             "default_delivery_origin": bad_origin,
         },
-        headers=headers,
+        auth=auth,
     )
 
     assert resp.status_code == 422
@@ -500,9 +472,8 @@ async def test_namespace_default_delivery_origin_allows_localhost_in_development
 ):
     signing_key, controller_did = controller_identity
     delivery_origin = "http://localhost:8000"
-    headers = _sign(
+    auth = controller_auth(
         signing_key,
-        controller_did,
         domain="local-delivery.example",
         operation="register",
         default_delivery_origin=delivery_origin,
@@ -514,7 +485,7 @@ async def test_namespace_default_delivery_origin_allows_localhost_in_development
             "domain": "local-delivery.example",
             "default_delivery_origin": delivery_origin,
         },
-        headers=headers,
+        auth=auth,
     )
 
     assert resp.status_code == 200, resp.text
@@ -531,9 +502,8 @@ async def test_namespace_default_delivery_origin_allows_insecure_dev_origin_with
     monkeypatch.setenv("AWID_ALLOW_INSECURE_DELIVERY_ORIGIN", "1")
     signing_key, controller_did = controller_identity
     delivery_origin = "http://aweb-alpha:8000"
-    headers = _sign(
+    auth = controller_auth(
         signing_key,
-        controller_did,
         domain="dev-delivery.example",
         operation="register",
         default_delivery_origin=delivery_origin,
@@ -545,7 +515,7 @@ async def test_namespace_default_delivery_origin_allows_insecure_dev_origin_with
             "domain": "dev-delivery.example",
             "default_delivery_origin": delivery_origin,
         },
-        headers=headers,
+        auth=auth,
     )
 
     assert resp.status_code == 200, resp.text
@@ -561,9 +531,8 @@ async def test_namespace_default_delivery_origin_rejects_localhost_outside_devel
     monkeypatch.setenv("APP_ENV", "production")
     signing_key, controller_did = controller_identity
     delivery_origin = "https://localhost:8000"
-    headers = _sign(
+    auth = controller_auth(
         signing_key,
-        controller_did,
         domain="prod-local-delivery.example",
         operation="register",
         default_delivery_origin=delivery_origin,
@@ -575,7 +544,7 @@ async def test_namespace_default_delivery_origin_rejects_localhost_outside_devel
             "domain": "prod-local-delivery.example",
             "default_delivery_origin": delivery_origin,
         },
-        headers=headers,
+        auth=auth,
     )
 
     assert resp.status_code == 422
@@ -588,9 +557,8 @@ async def test_namespace_default_delivery_origin_rejects_literal_ip(
 ):
     signing_key, controller_did = controller_identity
     delivery_origin = "https://127.0.0.1:8000"
-    headers = _sign(
+    auth = controller_auth(
         signing_key,
-        controller_did,
         domain="ip-delivery.example",
         operation="register",
         default_delivery_origin=delivery_origin,
@@ -602,7 +570,7 @@ async def test_namespace_default_delivery_origin_rejects_literal_ip(
             "domain": "ip-delivery.example",
             "default_delivery_origin": delivery_origin,
         },
-        headers=headers,
+        auth=auth,
     )
 
     assert resp.status_code == 422
@@ -618,9 +586,8 @@ async def test_address_resolution_returns_namespace_route_origin(
     identity = await _register_identity(client, identity_key, identity_did_key)
     domain = "address-delivery.example"
     namespace_origin = "https://namespace.address-delivery.example"
-    headers = _sign(
+    auth = controller_auth(
         signing_key,
-        controller_did,
         domain=domain,
         operation="register",
         default_delivery_origin=namespace_origin,
@@ -628,13 +595,12 @@ async def test_address_resolution_returns_namespace_route_origin(
     resp = await client.post(
         "/v1/namespaces",
         json={"domain": domain, "default_delivery_origin": namespace_origin},
-        headers=headers,
+        auth=auth,
     )
     assert resp.status_code == 200, resp.text
 
-    headers = _sign(
+    auth = controller_auth(
         signing_key,
-        controller_did,
         domain=domain,
         operation="register_address",
         name="alice",
@@ -646,7 +612,7 @@ async def test_address_resolution_returns_namespace_route_origin(
             "did_aw": identity["did_aw"],
             "current_did_key": identity_did_key,
         },
-        headers=headers,
+        auth=auth,
     )
     assert address_resp.status_code == 200, address_resp.text
     assert address_resp.json()["delivery"] == {
@@ -682,9 +648,8 @@ async def test_rotate_local_namespace_controller_requires_previous_key(client):
 
     new_signing_key, new_public_key = generate_keypair()
     new_controller_did = did_from_public_key(new_public_key)
-    headers = _sign(
+    auth = controller_auth(
         new_signing_key,
-        new_controller_did,
         domain="local",
         operation="rotate_controller",
         new_controller_did=new_controller_did,
@@ -692,7 +657,7 @@ async def test_rotate_local_namespace_controller_requires_previous_key(client):
     resp = await client.put(
         "/v1/namespaces/local",
         json={"new_controller_did": new_controller_did},
-        headers=headers,
+        auth=auth,
     )
 
     assert resp.status_code == 403, resp.text
@@ -729,9 +694,8 @@ async def test_skip_dns_bootstraps_but_cannot_replace_controller_without_dns(
     response = await client.put(
         f"/v1/namespaces/{domain}",
         json={"new_controller_did": new_did},
-        headers=_sign(
+        auth=controller_auth(
             new_key,
-            new_did,
             domain=domain,
             operation="rotate_controller",
             new_controller_did=new_did,
@@ -782,9 +746,8 @@ async def test_rotate_namespace_controller_recovers_lost_old_key_via_dns(
         async with AsyncClient(
             transport=transport, base_url="http://testserver"
         ) as recovery_client:
-            headers = _sign(
+            auth = controller_auth(
                 new_signing_key,
-                new_controller_did,
                 domain=domain,
                 operation="rotate_controller",
                 new_controller_did=new_controller_did,
@@ -792,7 +755,7 @@ async def test_rotate_namespace_controller_recovers_lost_old_key_via_dns(
             resp = await recovery_client.put(
                 f"/v1/namespaces/{domain}",
                 json={"new_controller_did": new_controller_did},
-                headers=headers,
+                auth=auth,
             )
 
             assert resp.status_code == 200, resp.text
@@ -801,9 +764,8 @@ async def test_rotate_namespace_controller_recovers_lost_old_key_via_dns(
 
             team_signing_key, team_pub = generate_keypair()
             team_did_key = did_from_public_key(team_pub)
-            old_headers = _sign(
+            old_auth = controller_auth(
                 old_signing_key,
-                old_controller_did,
                 domain=domain,
                 operation="create_team",
                 team_did_key=team_did_key,
@@ -812,7 +774,7 @@ async def test_rotate_namespace_controller_recovers_lost_old_key_via_dns(
             old_resp = await recovery_client.post(
                 f"/v1/namespaces/{domain}/teams",
                 json={"name": "backend", "team_did_key": team_did_key},
-                headers=old_headers,
+                auth=old_auth,
             )
             assert old_resp.status_code == 403
             assert (
@@ -856,9 +818,8 @@ async def test_rotate_namespace_controller_rejects_when_dns_still_points_to_old_
         async with AsyncClient(
             transport=transport, base_url="http://testserver"
         ) as recovery_client:
-            headers = _sign(
+            auth = controller_auth(
                 new_signing_key,
-                new_controller_did,
                 domain=domain,
                 operation="rotate_controller",
                 new_controller_did=new_controller_did,
@@ -866,7 +827,7 @@ async def test_rotate_namespace_controller_rejects_when_dns_still_points_to_old_
             resp = await recovery_client.put(
                 f"/v1/namespaces/{domain}",
                 json={"new_controller_did": new_controller_did},
-                headers=headers,
+                auth=auth,
             )
 
     assert resp.status_code == 403
@@ -921,9 +882,8 @@ async def test_reverify_namespace_updates_controller_from_dns(
 
             team_signing_key, team_pub = generate_keypair()
             team_did_key = did_from_public_key(team_pub)
-            old_headers = _sign(
+            old_auth = controller_auth(
                 old_signing_key,
-                old_controller_did,
                 domain=domain,
                 operation="create_team",
                 team_did_key=team_did_key,
@@ -932,7 +892,7 @@ async def test_reverify_namespace_updates_controller_from_dns(
             old_resp = await recovery_client.post(
                 f"/v1/namespaces/{domain}/teams",
                 json={"name": "backend", "team_did_key": team_did_key},
-                headers=old_headers,
+                auth=old_auth,
             )
             assert old_resp.status_code == 403
             assert (
@@ -940,9 +900,8 @@ async def test_reverify_namespace_updates_controller_from_dns(
                 == "Only the namespace controller can manage teams"
             )
 
-            new_headers = _sign(
+            new_auth = controller_auth(
                 new_signing_key,
-                new_controller_did,
                 domain=domain,
                 operation="create_team",
                 team_did_key=team_did_key,
@@ -951,7 +910,7 @@ async def test_reverify_namespace_updates_controller_from_dns(
             new_resp = await recovery_client.post(
                 f"/v1/namespaces/{domain}/teams",
                 json={"name": "backend", "team_did_key": team_did_key},
-                headers=new_headers,
+                auth=new_auth,
             )
             assert new_resp.status_code == 200, new_resp.text
 
@@ -1022,23 +981,22 @@ async def test_reverify_child_namespace_inherits_parent_dns_authority(
 
     child_key, child_pub = generate_keypair()
     child_controller_did = did_from_public_key(child_pub)
-    child_headers = _sign(
-        child_key, child_controller_did, domain=child_domain, operation="register"
-    )
-    parent_headers = _sign(
-        parent_key,
-        parent_controller_did,
-        domain=child_domain,
-        operation="authorize_subdomain_registration",
-        child_domain=child_domain,
-        controller_did=child_controller_did,
-    )
-    child_headers["X-AWEB-Parent-Authorization"] = parent_headers["Authorization"]
-    child_headers["X-AWEB-Parent-Timestamp"] = parent_headers["X-AWEB-Timestamp"]
     child_resp = await client.post(
         "/v1/namespaces",
         json={"domain": child_domain},
-        headers=child_headers,
+        auth=controller_auth(
+            child_key,
+            domain=child_domain,
+            operation="register",
+            parent=(
+                parent_key,
+                "authorize_subdomain_registration",
+                {
+                    "child_domain": child_domain,
+                    "controller_did": child_controller_did,
+                },
+            ),
+        ),
     )
     assert child_resp.status_code == 200, child_resp.text
 
@@ -1183,9 +1141,8 @@ async def test_stale_address_verification_updates_controller_instead_of_revoking
         ) as address_client:
             _, old_member_pub = generate_keypair()
             old_member_did_key = did_from_public_key(old_member_pub)
-            old_headers = _sign(
+            old_auth = controller_auth(
                 old_signing_key,
-                old_controller_did,
                 domain=domain,
                 operation="register_address",
                 name="alice",
@@ -1198,7 +1155,7 @@ async def test_stale_address_verification_updates_controller_instead_of_revoking
                     "current_did_key": old_member_did_key,
                     "reachability": "public",
                 },
-                headers=old_headers,
+                auth=old_auth,
             )
             assert old_resp.status_code == 403
             assert (
@@ -1262,9 +1219,8 @@ async def test_stale_address_dns_failure_does_not_revoke_namespace(
         ) as address_client:
             _, member_pub = generate_keypair()
             member_did_key = did_from_public_key(member_pub)
-            headers = _sign(
+            auth = controller_auth(
                 signing_key,
-                controller_did,
                 domain=domain,
                 operation="register_address",
                 name="alice",
@@ -1277,7 +1233,7 @@ async def test_stale_address_dns_failure_does_not_revoke_namespace(
                     "current_did_key": member_did_key,
                     "reachability": "public",
                 },
-                headers=headers,
+                auth=auth,
             )
             assert resp.status_code == 403
             assert resp.json()["detail"] == "Namespace DNS verification failed"
@@ -1342,9 +1298,8 @@ async def test_delete_namespace_happy_path_cascades(
 
     team_key, team_pub = generate_keypair()
     team_did = did_from_public_key(team_pub)
-    headers = _sign(
+    auth = controller_auth(
         ns_key,
-        ns_did,
         domain=domain,
         operation="create_team",
         team_did_key=team_did,
@@ -1353,18 +1308,18 @@ async def test_delete_namespace_happy_path_cascades(
     resp = await client.post(
         f"/v1/namespaces/{domain}/teams",
         json={"name": "ops", "team_did_key": team_did},
-        headers=headers,
+        auth=auth,
     )
     assert resp.status_code == 200, resp.text
     cert_id = str(uuid4())
     await _register_certificate(client, team_key, team_did, domain, "ops", cert_id)
     await _revoke_certificate(client, team_key, team_did, domain, "ops", cert_id)
 
-    headers = _sign(ns_key, ns_did, domain=domain, operation="delete_namespace")
+    auth = controller_auth(ns_key, domain=domain, operation="delete_namespace")
     resp = await client.request(
         "DELETE",
         f"/v1/namespaces/{domain}",
-        headers=headers,
+        auth=auth,
         json={"reason": "rollback after downstream failure"},
     )
     assert resp.status_code == 200, resp.text
@@ -1423,8 +1378,8 @@ async def test_delete_namespace_with_active_certificates_returns_409(
         client, team_key, team_did, domain, "backend", str(uuid4())
     )
 
-    headers = _sign(ns_key, ns_did, domain=domain, operation="delete_namespace")
-    resp = await client.delete(f"/v1/namespaces/{domain}", headers=headers)
+    auth = controller_auth(ns_key, domain=domain, operation="delete_namespace")
+    resp = await client.delete(f"/v1/namespaces/{domain}", auth=auth)
     assert resp.status_code == 409
     assert "active certificates" in resp.text
 
@@ -1437,12 +1392,12 @@ async def test_delete_namespace_already_deleted_returns_404(
     domain = "deleted-ns.example"
     await _register_namespace(client, ns_key, ns_did, domain)
 
-    headers = _sign(ns_key, ns_did, domain=domain, operation="delete_namespace")
-    resp = await client.delete(f"/v1/namespaces/{domain}", headers=headers)
+    auth = controller_auth(ns_key, domain=domain, operation="delete_namespace")
+    resp = await client.delete(f"/v1/namespaces/{domain}", auth=auth)
     assert resp.status_code == 200
 
-    headers = _sign(ns_key, ns_did, domain=domain, operation="delete_namespace")
-    resp = await client.delete(f"/v1/namespaces/{domain}", headers=headers)
+    auth = controller_auth(ns_key, domain=domain, operation="delete_namespace")
+    resp = await client.delete(f"/v1/namespaces/{domain}", auth=auth)
     assert resp.status_code == 404
 
 
@@ -1453,13 +1408,13 @@ async def test_delete_namespace_bad_signature_returns_401(client, controller_ide
     domain = "bad-sig-ns.example"
     await _register_namespace(client, ns_key, ns_did, domain)
 
-    headers = _bad_signature_headers(
+    auth = misattributed_auth(
         wrong_key,
         ns_did,
         domain=domain,
         operation="delete_namespace",
     )
-    resp = await client.delete(f"/v1/namespaces/{domain}", headers=headers)
+    resp = await client.delete(f"/v1/namespaces/{domain}", auth=auth)
     assert resp.status_code == 401
 
 
@@ -1471,8 +1426,8 @@ async def test_delete_namespace_wrong_operation_returns_401(
     domain = "wrong-op-ns.example"
     await _register_namespace(client, ns_key, ns_did, domain)
 
-    headers = _sign(ns_key, ns_did, domain=domain, operation="delete")
-    resp = await client.delete(f"/v1/namespaces/{domain}", headers=headers)
+    auth = controller_auth(ns_key, domain=domain, operation="delete")
+    resp = await client.delete(f"/v1/namespaces/{domain}", auth=auth)
     assert resp.status_code == 401
 
 
@@ -1483,13 +1438,13 @@ async def test_delete_address_happy_path(client, controller_identity, awid_db_in
     await _register_namespace(client, ns_key, ns_did, domain)
     address = await _register_address(client, ns_key, ns_did, domain, "alice")
 
-    headers = _sign(
-        ns_key, ns_did, domain=domain, operation="delete_address", name="alice"
+    auth = controller_auth(
+        ns_key, domain=domain, operation="delete_address", name="alice"
     )
     resp = await client.request(
         "DELETE",
         f"/v1/namespaces/{domain}/addresses/alice",
-        headers=headers,
+        auth=auth,
         json={"reason": "rollback after downstream failure"},
     )
     assert resp.status_code == 200, resp.text
@@ -1524,9 +1479,8 @@ async def test_conditional_delete_preserves_reassigned_address(
     replacement_did_key = did_from_public_key(replacement_pub)
     replacement_did_aw = stable_id_from_did_key(replacement_did_key)
     await _register_identity(client, replacement_key, replacement_did_key)
-    reassign_headers = _sign(
+    reassign_auth = controller_auth(
         ns_key,
-        ns_did,
         domain=domain,
         operation="reassign_address",
         name="alice",
@@ -1534,7 +1488,7 @@ async def test_conditional_delete_preserves_reassigned_address(
     reassign = await client.post(
         f"/v1/namespaces/{domain}/addresses/alice/reassign",
         json={"did_aw": replacement_did_aw, "current_did_key": replacement_did_key},
-        headers=reassign_headers,
+        auth=reassign_auth,
     )
     assert reassign.status_code == 200, reassign.text
 
@@ -1543,9 +1497,8 @@ async def test_conditional_delete_preserves_reassigned_address(
         "expected_did_aw": original["did_aw"],
         "expected_current_did_key": original["current_did_key"],
     }
-    delete_headers = _sign(
+    delete_auth = controller_auth(
         ns_key,
-        ns_did,
         domain=domain,
         operation="delete_address",
         name="alice",
@@ -1554,7 +1507,7 @@ async def test_conditional_delete_preserves_reassigned_address(
     response = await client.request(
         "DELETE",
         f"/v1/namespaces/{domain}/addresses/alice",
-        headers=delete_headers,
+        auth=delete_auth,
         json={**expected, "reason": "rollback stale claim"},
     )
 
@@ -1587,12 +1540,10 @@ async def test_delete_address_with_active_certificates_returns_409(
         f"{domain}/alice",
     )
 
-    headers = _sign(
-        ns_key, ns_did, domain=domain, operation="delete_address", name="alice"
+    auth = controller_auth(
+        ns_key, domain=domain, operation="delete_address", name="alice"
     )
-    resp = await client.delete(
-        f"/v1/namespaces/{domain}/addresses/alice", headers=headers
-    )
+    resp = await client.delete(f"/v1/namespaces/{domain}/addresses/alice", auth=auth)
     assert resp.status_code == 409
     assert "active certificates" in resp.text
 
@@ -1604,20 +1555,16 @@ async def test_delete_address_already_deleted_returns_404(client, controller_ide
     await _register_namespace(client, ns_key, ns_did, domain)
     await _register_address(client, ns_key, ns_did, domain, "alice")
 
-    headers = _sign(
-        ns_key, ns_did, domain=domain, operation="delete_address", name="alice"
+    auth = controller_auth(
+        ns_key, domain=domain, operation="delete_address", name="alice"
     )
-    resp = await client.delete(
-        f"/v1/namespaces/{domain}/addresses/alice", headers=headers
-    )
+    resp = await client.delete(f"/v1/namespaces/{domain}/addresses/alice", auth=auth)
     assert resp.status_code == 200
 
-    headers = _sign(
-        ns_key, ns_did, domain=domain, operation="delete_address", name="alice"
+    auth = controller_auth(
+        ns_key, domain=domain, operation="delete_address", name="alice"
     )
-    resp = await client.delete(
-        f"/v1/namespaces/{domain}/addresses/alice", headers=headers
-    )
+    resp = await client.delete(f"/v1/namespaces/{domain}/addresses/alice", auth=auth)
     assert resp.status_code == 404
 
 
@@ -1629,16 +1576,14 @@ async def test_delete_address_bad_signature_returns_401(client, controller_ident
     await _register_namespace(client, ns_key, ns_did, domain)
     await _register_address(client, ns_key, ns_did, domain, "alice")
 
-    headers = _bad_signature_headers(
+    auth = misattributed_auth(
         wrong_key,
         ns_did,
         domain=domain,
         operation="delete_address",
         name="alice",
     )
-    resp = await client.delete(
-        f"/v1/namespaces/{domain}/addresses/alice", headers=headers
-    )
+    resp = await client.delete(f"/v1/namespaces/{domain}/addresses/alice", auth=auth)
     assert resp.status_code == 401
 
 
@@ -1649,10 +1594,8 @@ async def test_delete_address_wrong_operation_returns_401(client, controller_ide
     await _register_namespace(client, ns_key, ns_did, domain)
     await _register_address(client, ns_key, ns_did, domain, "alice")
 
-    headers = _sign(ns_key, ns_did, domain=domain, operation="delete", name="alice")
-    resp = await client.delete(
-        f"/v1/namespaces/{domain}/addresses/alice", headers=headers
-    )
+    auth = controller_auth(ns_key, domain=domain, operation="delete", name="alice")
+    resp = await client.delete(f"/v1/namespaces/{domain}/addresses/alice", auth=auth)
     assert resp.status_code == 401
 
 
@@ -1688,11 +1631,11 @@ async def test_nobody_reachability_no_longer_blocks_global_address_get(
         reachability="nobody",
     )
 
-    owner_headers = _sign(
-        owner_key, owner_did_key, domain=domain, operation="get_address", name="alice"
+    owner_auth = controller_auth(
+        owner_key, domain=domain, operation="get_address", name="alice"
     )
     owner_resp = await client.get(
-        f"/v1/namespaces/{domain}/addresses/alice", headers=owner_headers
+        f"/v1/namespaces/{domain}/addresses/alice", auth=owner_auth
     )
     assert owner_resp.status_code == 200, owner_resp.text
     assert owner_resp.json()["address_id"] == address["address_id"]
@@ -1702,12 +1645,11 @@ async def test_nobody_reachability_no_longer_blocks_global_address_get(
     assert anon_resp.json()["address_id"] == address["address_id"]
 
     other_key, other_pub = generate_keypair()
-    other_did_key = did_from_public_key(other_pub)
-    other_headers = _sign(
-        other_key, other_did_key, domain=domain, operation="get_address", name="alice"
+    other_auth = controller_auth(
+        other_key, domain=domain, operation="get_address", name="alice"
     )
     other_resp = await client.get(
-        f"/v1/namespaces/{domain}/addresses/alice", headers=other_headers
+        f"/v1/namespaces/{domain}/addresses/alice", auth=other_auth
     )
     assert other_resp.status_code == 200, other_resp.text
     assert other_resp.json()["address_id"] == address["address_id"]
@@ -1721,7 +1663,6 @@ async def test_address_get_nonexistent_still_returns_404_after_reachability_remo
     owner_key, owner_pub = generate_keypair()
     owner_did_key = did_from_public_key(owner_pub)
     other_key, other_pub = generate_keypair()
-    other_did_key = did_from_public_key(other_pub)
     domain = "nobody-404-shape.example"
     await _register_namespace(client, ns_key, ns_did, domain)
     await _register_address_for_identity(
@@ -1735,20 +1676,20 @@ async def test_address_get_nonexistent_still_returns_404_after_reachability_remo
         reachability="nobody",
     )
 
-    hidden_headers = _sign(
-        other_key, other_did_key, domain=domain, operation="get_address", name="alice"
+    hidden_auth = controller_auth(
+        other_key, domain=domain, operation="get_address", name="alice"
     )
     hidden_resp = await client.get(
-        f"/v1/namespaces/{domain}/addresses/alice", headers=hidden_headers
+        f"/v1/namespaces/{domain}/addresses/alice", auth=hidden_auth
     )
     assert hidden_resp.status_code == 200, hidden_resp.text
     assert hidden_resp.json()["name"] == "alice"
 
-    missing_headers = _sign(
-        other_key, other_did_key, domain=domain, operation="get_address", name="missing"
+    missing_auth = controller_auth(
+        other_key, domain=domain, operation="get_address", name="missing"
     )
     missing_resp = await client.get(
-        f"/v1/namespaces/{domain}/addresses/missing", headers=missing_headers
+        f"/v1/namespaces/{domain}/addresses/missing", auth=missing_auth
     )
     assert missing_resp.status_code == 404
     assert missing_resp.json() == {
@@ -1791,12 +1732,8 @@ async def test_list_addresses_includes_nobody_reachability_for_global_resolution
         "public-alice",
     ]
 
-    owner_headers = _sign(
-        owner_key, owner_did_key, domain=domain, operation="list_addresses"
-    )
-    owner_resp = await client.get(
-        f"/v1/namespaces/{domain}/addresses", headers=owner_headers
-    )
+    owner_auth = controller_auth(owner_key, domain=domain, operation="list_addresses")
+    owner_resp = await client.get(f"/v1/namespaces/{domain}/addresses", auth=owner_auth)
     assert owner_resp.status_code == 200, owner_resp.text
     assert [item["name"] for item in owner_resp.json()["addresses"]] == [
         "nobody-alice",
@@ -1810,7 +1747,6 @@ async def test_list_addresses_no_longer_has_visibility_filters_to_bypass(
 ):
     ns_key, ns_did = controller_identity
     outsider_key, outsider_pub = generate_keypair()
-    outsider_did_key = did_from_public_key(outsider_pub)
     domain = "list-controller-bypass.example"
     await _register_namespace(client, ns_key, ns_did, domain)
     await _register_address_for_identity(
@@ -1830,11 +1766,9 @@ async def test_list_addresses_no_longer_has_visibility_filters_to_bypass(
         reachability="public",
     )
 
-    controller_headers = _sign(
-        ns_key, ns_did, domain=domain, operation="list_addresses"
-    )
+    ns_auth = controller_auth(ns_key, domain=domain, operation="list_addresses")
     controller_resp = await client.get(
-        f"/v1/namespaces/{domain}/addresses", headers=controller_headers
+        f"/v1/namespaces/{domain}/addresses", auth=ns_auth
     )
     assert controller_resp.status_code == 200, controller_resp.text
     assert [item["name"] for item in controller_resp.json()["addresses"]] == [
@@ -1842,11 +1776,11 @@ async def test_list_addresses_no_longer_has_visibility_filters_to_bypass(
         "public-alice",
     ]
 
-    outsider_headers = _sign(
-        outsider_key, outsider_did_key, domain=domain, operation="list_addresses"
+    outsider_auth = controller_auth(
+        outsider_key, domain=domain, operation="list_addresses"
     )
     outsider_resp = await client.get(
-        f"/v1/namespaces/{domain}/addresses", headers=outsider_headers
+        f"/v1/namespaces/{domain}/addresses", auth=outsider_auth
     )
     assert outsider_resp.status_code == 200, outsider_resp.text
     assert [item["name"] for item in outsider_resp.json()["addresses"]] == [
@@ -1872,7 +1806,6 @@ async def test_org_only_address_get_allows_global_resolution_without_team_visibi
     member_key, member_pub = generate_keypair()
     member_did_key = did_from_public_key(member_pub)
     other_key, other_pub = generate_keypair()
-    other_did_key = did_from_public_key(other_pub)
     ephemeral_key, ephemeral_pub = generate_keypair()
     ephemeral_did_key = did_from_public_key(ephemeral_pub)
     domain = "org-only.example"
@@ -1916,51 +1849,56 @@ async def test_org_only_address_get_allows_global_resolution_without_team_visibi
     anon_resp = await client.get(f"/v1/namespaces/{domain}/addresses/alice")
     assert anon_resp.status_code == 200, anon_resp.text
 
-    owner_headers = _sign(
-        owner_key, owner_did_key, domain=domain, operation="get_address", name="alice"
+    owner_auth = controller_auth(
+        owner_key, domain=domain, operation="get_address", name="alice"
     )
     owner_resp = await client.get(
-        f"/v1/namespaces/{domain}/addresses/alice", headers=owner_headers
+        f"/v1/namespaces/{domain}/addresses/alice", auth=owner_auth
     )
     assert owner_resp.status_code == 200, owner_resp.text
     assert "reachability" not in owner_resp.json()
 
-    member_headers = _sign(
-        member_key, member_did_key, domain=domain, operation="get_address", name="alice"
+    member_auth = controller_auth(
+        member_key, domain=domain, operation="get_address", name="alice"
     )
+    member_headers = {}
     member_headers["X-AWID-Team-Certificate"] = member_cert["certificate_header"]
     member_resp = await client.get(
-        f"/v1/namespaces/{domain}/addresses/alice", headers=member_headers
+        f"/v1/namespaces/{domain}/addresses/alice",
+        headers=member_headers,
+        auth=member_auth,
     )
     assert member_resp.status_code == 200, member_resp.text
 
-    member_without_cert_headers = _sign(
-        member_key, member_did_key, domain=domain, operation="get_address", name="alice"
+    member_without_cert_auth = controller_auth(
+        member_key, domain=domain, operation="get_address", name="alice"
     )
     member_without_cert_resp = await client.get(
         f"/v1/namespaces/{domain}/addresses/alice",
-        headers=member_without_cert_headers,
+        auth=member_without_cert_auth,
     )
     assert member_without_cert_resp.status_code == 200, member_without_cert_resp.text
 
-    other_headers = _sign(
-        other_key, other_did_key, domain=domain, operation="get_address", name="alice"
+    other_auth = controller_auth(
+        other_key, domain=domain, operation="get_address", name="alice"
     )
     other_resp = await client.get(
-        f"/v1/namespaces/{domain}/addresses/alice", headers=other_headers
+        f"/v1/namespaces/{domain}/addresses/alice", auth=other_auth
     )
     assert other_resp.status_code == 200, other_resp.text
 
-    ephemeral_headers = _sign(
+    ephemeral_auth = controller_auth(
         ephemeral_key,
-        ephemeral_did_key,
         domain=domain,
         operation="get_address",
         name="alice",
     )
+    ephemeral_headers = {}
     ephemeral_headers["X-AWID-Team-Certificate"] = ephemeral_cert["certificate_header"]
     ephemeral_resp = await client.get(
-        f"/v1/namespaces/{domain}/addresses/alice", headers=ephemeral_headers
+        f"/v1/namespaces/{domain}/addresses/alice",
+        headers=ephemeral_headers,
+        auth=ephemeral_auth,
     )
     assert ephemeral_resp.status_code == 200, ephemeral_resp.text
 
@@ -1990,9 +1928,10 @@ async def test_org_only_address_get_accepts_unpublished_valid_certificate(
         reachability="org_only",
     )
 
-    headers = _sign(
-        member_key, member_did_key, domain=domain, operation="get_address", name="alice"
+    auth = controller_auth(
+        member_key, domain=domain, operation="get_address", name="alice"
     )
+    headers = {}
     headers["X-AWID-Team-Certificate"] = _signed_certificate_header(
         team_key,
         team_did,
@@ -2003,7 +1942,9 @@ async def test_org_only_address_get_accepts_unpublished_valid_certificate(
         member_did_aw=stable_id_from_did_key(member_did_key),
         alias="unpublished-member",
     )
-    resp = await client.get(f"/v1/namespaces/{domain}/addresses/alice", headers=headers)
+    resp = await client.get(
+        f"/v1/namespaces/{domain}/addresses/alice", headers=headers, auth=auth
+    )
 
     assert resp.status_code == 200, resp.text
     assert "reachability" not in resp.json()
@@ -2017,7 +1958,6 @@ async def test_global_address_get_ignores_invalid_legacy_presented_certificate(
     owner_key, owner_pub = generate_keypair()
     owner_did_key = did_from_public_key(owner_pub)
     member_key, member_pub = generate_keypair()
-    member_did_key = did_from_public_key(member_pub)
     domain = "org-only-invalid-cert.example"
     await _register_namespace(client, ns_key, ns_did, domain)
     await _create_team(client, ns_key, ns_did, domain, "backend")
@@ -2032,11 +1972,14 @@ async def test_global_address_get_ignores_invalid_legacy_presented_certificate(
         reachability="org_only",
     )
 
-    headers = _sign(
-        member_key, member_did_key, domain=domain, operation="get_address", name="alice"
+    auth = controller_auth(
+        member_key, domain=domain, operation="get_address", name="alice"
     )
+    headers = {}
     headers["X-AWID-Team-Certificate"] = base64.b64encode(b'{"version": 1}').decode()
-    resp = await client.get(f"/v1/namespaces/{domain}/addresses/alice", headers=headers)
+    resp = await client.get(
+        f"/v1/namespaces/{domain}/addresses/alice", headers=headers, auth=auth
+    )
 
     assert resp.status_code == 200, resp.text
     assert resp.json()["name"] == "alice"
@@ -2079,16 +2022,18 @@ async def test_org_only_legacy_reachability_does_not_require_persistent_certific
         lifetime="ephemeral",
     )
 
-    ephemeral_headers = _sign(
+    ephemeral_auth = controller_auth(
         ephemeral_key,
-        ephemeral_did_key,
         domain=domain,
         operation="get_address",
         name="alice",
     )
+    ephemeral_headers = {}
     ephemeral_headers["X-AWID-Team-Certificate"] = ephemeral_cert["certificate_header"]
     ephemeral_resp = await client.get(
-        f"/v1/namespaces/{domain}/addresses/alice", headers=ephemeral_headers
+        f"/v1/namespaces/{domain}/addresses/alice",
+        headers=ephemeral_headers,
+        auth=ephemeral_auth,
     )
     assert ephemeral_resp.status_code == 200, ephemeral_resp.text
 
@@ -2101,7 +2046,6 @@ async def test_list_addresses_includes_org_only_without_team_cert_visibility_gat
     member_key, member_pub = generate_keypair()
     member_did_key = did_from_public_key(member_pub)
     outsider_key, outsider_pub = generate_keypair()
-    outsider_did_key = did_from_public_key(outsider_pub)
     domain = "list-org-only.example"
     await _register_namespace(client, ns_key, ns_did, domain)
     team_key, team_did, _ = await _create_team(
@@ -2142,11 +2086,11 @@ async def test_list_addresses_includes_org_only_without_team_cert_visibility_gat
         "public-alice",
     ]
 
-    outsider_headers = _sign(
-        outsider_key, outsider_did_key, domain=domain, operation="list_addresses"
+    outsider_auth = controller_auth(
+        outsider_key, domain=domain, operation="list_addresses"
     )
     outsider_resp = await client.get(
-        f"/v1/namespaces/{domain}/addresses", headers=outsider_headers
+        f"/v1/namespaces/{domain}/addresses", auth=outsider_auth
     )
     assert outsider_resp.status_code == 200, outsider_resp.text
     assert [item["name"] for item in outsider_resp.json()["addresses"]] == [
@@ -2154,12 +2098,11 @@ async def test_list_addresses_includes_org_only_without_team_cert_visibility_gat
         "public-alice",
     ]
 
-    member_headers = _sign(
-        member_key, member_did_key, domain=domain, operation="list_addresses"
-    )
+    member_auth = controller_auth(member_key, domain=domain, operation="list_addresses")
+    member_headers = {}
     member_headers["X-AWID-Team-Certificate"] = member_cert["certificate_header"]
     member_resp = await client.get(
-        f"/v1/namespaces/{domain}/addresses", headers=member_headers
+        f"/v1/namespaces/{domain}/addresses", headers=member_headers, auth=member_auth
     )
     assert member_resp.status_code == 200, member_resp.text
     assert [item["name"] for item in member_resp.json()["addresses"]] == [
@@ -2239,46 +2182,53 @@ async def test_team_members_only_address_get_ignores_legacy_team_visibility_gate
     anon_resp = await client.get(f"/v1/namespaces/{domain}/addresses/alice")
     assert anon_resp.status_code == 200, anon_resp.text
 
-    owner_headers = _sign(
-        owner_key, owner_did_key, domain=domain, operation="get_address", name="alice"
+    owner_auth = controller_auth(
+        owner_key, domain=domain, operation="get_address", name="alice"
     )
     owner_resp = await client.get(
-        f"/v1/namespaces/{domain}/addresses/alice", headers=owner_headers
+        f"/v1/namespaces/{domain}/addresses/alice", auth=owner_auth
     )
     assert owner_resp.status_code == 200, owner_resp.text
 
-    member_headers = _sign(
-        member_key, member_did_key, domain=domain, operation="get_address", name="alice"
+    member_auth = controller_auth(
+        member_key, domain=domain, operation="get_address", name="alice"
     )
+    member_headers = {}
     member_headers["X-AWID-Team-Certificate"] = backend_cert["certificate_header"]
     member_resp = await client.get(
-        f"/v1/namespaces/{domain}/addresses/alice", headers=member_headers
+        f"/v1/namespaces/{domain}/addresses/alice",
+        headers=member_headers,
+        auth=member_auth,
     )
     assert member_resp.status_code == 200, member_resp.text
 
-    other_team_headers = _sign(
+    other_team_auth = controller_auth(
         other_team_key,
-        other_team_did_key,
         domain=domain,
         operation="get_address",
         name="alice",
     )
+    other_team_headers = {}
     other_team_headers["X-AWID-Team-Certificate"] = frontend_cert["certificate_header"]
     other_team_resp = await client.get(
-        f"/v1/namespaces/{domain}/addresses/alice", headers=other_team_headers
+        f"/v1/namespaces/{domain}/addresses/alice",
+        headers=other_team_headers,
+        auth=other_team_auth,
     )
     assert other_team_resp.status_code == 200, other_team_resp.text
 
-    ephemeral_headers = _sign(
+    ephemeral_auth = controller_auth(
         ephemeral_key,
-        ephemeral_did_key,
         domain=domain,
         operation="get_address",
         name="alice",
     )
+    ephemeral_headers = {}
     ephemeral_headers["X-AWID-Team-Certificate"] = ephemeral_cert["certificate_header"]
     ephemeral_resp = await client.get(
-        f"/v1/namespaces/{domain}/addresses/alice", headers=ephemeral_headers
+        f"/v1/namespaces/{domain}/addresses/alice",
+        headers=ephemeral_headers,
+        auth=ephemeral_auth,
     )
     assert ephemeral_resp.status_code == 200, ephemeral_resp.text
 
@@ -2347,15 +2297,17 @@ async def test_list_addresses_includes_team_members_only_without_target_team_gat
         "public-alice",
     ]
 
-    frontend_headers = _sign(
+    frontend_auth = controller_auth(
         frontend_member_key,
-        frontend_member_did_key,
         domain=domain,
         operation="list_addresses",
     )
+    frontend_headers = {}
     frontend_headers["X-AWID-Team-Certificate"] = frontend_cert["certificate_header"]
     frontend_resp = await client.get(
-        f"/v1/namespaces/{domain}/addresses", headers=frontend_headers
+        f"/v1/namespaces/{domain}/addresses",
+        headers=frontend_headers,
+        auth=frontend_auth,
     )
     assert frontend_resp.status_code == 200, frontend_resp.text
     assert [item["name"] for item in frontend_resp.json()["addresses"]] == [
@@ -2363,15 +2315,15 @@ async def test_list_addresses_includes_team_members_only_without_target_team_gat
         "public-alice",
     ]
 
-    backend_headers = _sign(
+    backend_auth = controller_auth(
         backend_member_key,
-        backend_member_did_key,
         domain=domain,
         operation="list_addresses",
     )
+    backend_headers = {}
     backend_headers["X-AWID-Team-Certificate"] = backend_cert["certificate_header"]
     backend_resp = await client.get(
-        f"/v1/namespaces/{domain}/addresses", headers=backend_headers
+        f"/v1/namespaces/{domain}/addresses", headers=backend_headers, auth=backend_auth
     )
     assert backend_resp.status_code == 200, backend_resp.text
     assert [item["name"] for item in backend_resp.json()["addresses"]] == [
@@ -2393,8 +2345,8 @@ async def test_register_address_ignores_deprecated_reachability_values(
     domain = f"legacy-{reachability.replace('_', '-')}.example"
     await _register_namespace(client, ns_key, ns_did, domain)
     await _register_identity(client, owner_key, owner_did_key)
-    headers = _sign(
-        ns_key, ns_did, domain=domain, operation="register_address", name="alice"
+    auth = controller_auth(
+        ns_key, domain=domain, operation="register_address", name="alice"
     )
     resp = await client.post(
         f"/v1/namespaces/{domain}/addresses",
@@ -2404,7 +2356,7 @@ async def test_register_address_ignores_deprecated_reachability_values(
             "current_did_key": owner_did_key,
             "reachability": reachability,
         },
-        headers=headers,
+        auth=auth,
     )
     assert resp.status_code == 200, resp.text
     assert "reachability" not in resp.json()
@@ -2419,8 +2371,8 @@ async def test_register_address_requires_registered_did(client, controller_ident
     domain = "unregistered-address-did.example"
     await _register_namespace(client, ns_key, ns_did, domain)
 
-    headers = _sign(
-        ns_key, ns_did, domain=domain, operation="register_address", name="alice"
+    auth = controller_auth(
+        ns_key, domain=domain, operation="register_address", name="alice"
     )
     resp = await client.post(
         f"/v1/namespaces/{domain}/addresses",
@@ -2430,7 +2382,7 @@ async def test_register_address_requires_registered_did(client, controller_ident
             "current_did_key": owner_did_key,
             "reachability": "public",
         },
-        headers=headers,
+        auth=auth,
     )
 
     assert resp.status_code == 409
@@ -2453,8 +2405,8 @@ async def test_register_address_accepts_registered_did_without_extra_identity_ro
     await _register_namespace(client, ns_key, ns_did, domain)
     await _register_identity(client, owner_key, owner_did_key)
 
-    headers = _sign(
-        ns_key, ns_did, domain=domain, operation="register_address", name="alice"
+    auth = controller_auth(
+        ns_key, domain=domain, operation="register_address", name="alice"
     )
     resp = await client.post(
         f"/v1/namespaces/{domain}/addresses",
@@ -2464,7 +2416,7 @@ async def test_register_address_accepts_registered_did_without_extra_identity_ro
             "current_did_key": owner_did_key,
             "reachability": "public",
         },
-        headers=headers,
+        auth=auth,
     )
 
     assert resp.status_code == 200, resp.text
@@ -2507,8 +2459,8 @@ async def test_register_address_is_idempotent_for_same_did_and_key(
     await _register_namespace(client, ns_key, ns_did, domain)
     await _register_identity(client, owner_key, owner_did_key)
 
-    headers = _sign(
-        ns_key, ns_did, domain=domain, operation="register_address", name="alice"
+    auth = controller_auth(
+        ns_key, domain=domain, operation="register_address", name="alice"
     )
     payload = {
         "name": "alice",
@@ -2517,12 +2469,12 @@ async def test_register_address_is_idempotent_for_same_did_and_key(
         "reachability": "public",
     }
     first = await client.post(
-        f"/v1/namespaces/{domain}/addresses", json=payload, headers=headers
+        f"/v1/namespaces/{domain}/addresses", json=payload, auth=auth
     )
     assert first.status_code == 200, first.text
 
     second = await client.post(
-        f"/v1/namespaces/{domain}/addresses", json=payload, headers=headers
+        f"/v1/namespaces/{domain}/addresses", json=payload, auth=auth
     )
     assert second.status_code == 200, second.text
     assert second.json() == first.json()
@@ -2543,8 +2495,8 @@ async def test_register_address_rejects_existing_name_for_different_did_aw(
     await _register_identity(client, first_key, first_did_key)
     await _register_identity(client, second_key, second_did_key)
 
-    headers = _sign(
-        ns_key, ns_did, domain=domain, operation="register_address", name="alice"
+    auth = controller_auth(
+        ns_key, domain=domain, operation="register_address", name="alice"
     )
     first = await client.post(
         f"/v1/namespaces/{domain}/addresses",
@@ -2554,7 +2506,7 @@ async def test_register_address_rejects_existing_name_for_different_did_aw(
             "current_did_key": first_did_key,
             "reachability": "public",
         },
-        headers=headers,
+        auth=auth,
     )
     assert first.status_code == 200, first.text
 
@@ -2566,7 +2518,7 @@ async def test_register_address_rejects_existing_name_for_different_did_aw(
             "current_did_key": second_did_key,
             "reachability": "public",
         },
-        headers=headers,
+        auth=auth,
     )
     assert second.status_code == 409
     assert second.json()["detail"] == "address already bound to a different did_aw"
@@ -2586,8 +2538,8 @@ async def test_reregister_address_rejects_stale_did_key_after_rotation(
     await _register_namespace(client, ns_key, ns_did, domain)
     await _register_identity(client, old_key, old_did_key)
 
-    headers = _sign(
-        ns_key, ns_did, domain=domain, operation="register_address", name="alice"
+    auth = controller_auth(
+        ns_key, domain=domain, operation="register_address", name="alice"
     )
     payload = {
         "name": "alice",
@@ -2596,14 +2548,14 @@ async def test_reregister_address_rejects_stale_did_key_after_rotation(
         "reachability": "public",
     }
     first = await client.post(
-        f"/v1/namespaces/{domain}/addresses", json=payload, headers=headers
+        f"/v1/namespaces/{domain}/addresses", json=payload, auth=auth
     )
     assert first.status_code == 200, first.text
 
     await _rotate_identity(client, old_key, owner_did_aw, old_did_key, new_did_key)
 
     second = await client.post(
-        f"/v1/namespaces/{domain}/addresses", json=payload, headers=headers
+        f"/v1/namespaces/{domain}/addresses", json=payload, auth=auth
     )
     assert second.status_code == 409
     assert second.json()["detail"] == "did_aw current key does not match"
@@ -2623,8 +2575,8 @@ async def test_concurrent_register_address_exact_match_creates_one_row(
     await _register_namespace(client, ns_key, ns_did, domain)
     await _register_identity(client, owner_key, owner_did_key)
 
-    headers = _sign(
-        ns_key, ns_did, domain=domain, operation="register_address", name="alice"
+    auth = controller_auth(
+        ns_key, domain=domain, operation="register_address", name="alice"
     )
     payload = {
         "name": "alice",
@@ -2634,12 +2586,8 @@ async def test_concurrent_register_address_exact_match_creates_one_row(
     }
 
     responses = await asyncio.gather(
-        client.post(
-            f"/v1/namespaces/{domain}/addresses", json=payload, headers=headers
-        ),
-        client.post(
-            f"/v1/namespaces/{domain}/addresses", json=payload, headers=headers
-        ),
+        client.post(f"/v1/namespaces/{domain}/addresses", json=payload, auth=auth),
+        client.post(f"/v1/namespaces/{domain}/addresses", json=payload, auth=auth),
     )
 
     assert [resp.status_code for resp in responses] == [200, 200]
@@ -2736,8 +2684,8 @@ async def test_register_address_rejects_stale_did_key_after_rotation(
     await _register_identity(client, old_key, old_did_key)
     await _rotate_identity(client, old_key, owner_did_aw, old_did_key, new_did_key)
 
-    headers = _sign(
-        ns_key, ns_did, domain=domain, operation="register_address", name="alice"
+    auth = controller_auth(
+        ns_key, domain=domain, operation="register_address", name="alice"
     )
     resp = await client.post(
         f"/v1/namespaces/{domain}/addresses",
@@ -2747,7 +2695,7 @@ async def test_register_address_rejects_stale_did_key_after_rotation(
             "current_did_key": old_did_key,
             "reachability": "public",
         },
-        headers=headers,
+        auth=auth,
     )
 
     assert resp.status_code == 409
@@ -2764,8 +2712,8 @@ async def test_register_address_ignores_deprecated_team_members_only_without_vis
     domain = "missing-team-scope.example"
     await _register_namespace(client, ns_key, ns_did, domain)
     await _register_identity(client, owner_key, owner_did_key)
-    headers = _sign(
-        ns_key, ns_did, domain=domain, operation="register_address", name="alice"
+    auth = controller_auth(
+        ns_key, domain=domain, operation="register_address", name="alice"
     )
     resp = await client.post(
         f"/v1/namespaces/{domain}/addresses",
@@ -2775,7 +2723,7 @@ async def test_register_address_ignores_deprecated_team_members_only_without_vis
             "current_did_key": owner_did_key,
             "reachability": "team_members_only",
         },
-        headers=headers,
+        auth=auth,
     )
     assert resp.status_code == 200, resp.text
     assert "reachability" not in resp.json()
@@ -2793,8 +2741,8 @@ async def test_register_address_ignores_deprecated_visible_to_team_id(
     await _register_namespace(client, ns_key, ns_did, domain)
     await _register_identity(client, owner_key, owner_did_key)
     await _create_team(client, ns_key, ns_did, domain, "backend")
-    headers = _sign(
-        ns_key, ns_did, domain=domain, operation="register_address", name="alice"
+    auth = controller_auth(
+        ns_key, domain=domain, operation="register_address", name="alice"
     )
     resp = await client.post(
         f"/v1/namespaces/{domain}/addresses",
@@ -2805,7 +2753,7 @@ async def test_register_address_ignores_deprecated_visible_to_team_id(
             "reachability": "org_only",
             "visible_to_team_id": f"backend:{domain}",
         },
-        headers=headers,
+        auth=auth,
     )
     assert resp.status_code == 200, resp.text
     assert "reachability" not in resp.json()
@@ -2840,13 +2788,13 @@ async def test_update_address_normalizes_legacy_reachability_metadata(
         visible_to_team_id=f"backend:{domain}",
     )
 
-    headers = _sign(
-        ns_key, ns_did, domain=domain, operation="update_address", name="alice"
+    auth = controller_auth(
+        ns_key, domain=domain, operation="update_address", name="alice"
     )
     resp = await client.put(
         f"/v1/namespaces/{domain}/addresses/alice",
         json={"reachability": "org_only"},
-        headers=headers,
+        auth=auth,
     )
     assert resp.status_code == 200, resp.text
     assert "reachability" not in resp.json()
@@ -2880,13 +2828,13 @@ async def test_update_address_ignores_deprecated_visible_to_team_id(
         reachability="nobody",
     )
 
-    headers = _sign(
-        ns_key, ns_did, domain=domain, operation="update_address", name="alice"
+    auth = controller_auth(
+        ns_key, domain=domain, operation="update_address", name="alice"
     )
     resp = await client.put(
         f"/v1/namespaces/{domain}/addresses/alice",
         json={"reachability": "org_only", "visible_to_team_id": f"backend:{domain}"},
-        headers=headers,
+        auth=auth,
     )
     assert resp.status_code == 200, resp.text
     assert "reachability" not in resp.json()
@@ -2907,9 +2855,8 @@ async def test_same_identity_addresses_resolve_to_distinct_namespace_route_origi
         ("alias-two.example", "https://namespace-two.example"),
     ]
     for domain, namespace_origin in domains:
-        headers = _sign(
+        auth = controller_auth(
             ns_key,
-            ns_did,
             domain=domain,
             operation="register",
             default_delivery_origin=namespace_origin,
@@ -2917,11 +2864,11 @@ async def test_same_identity_addresses_resolve_to_distinct_namespace_route_origi
         ns_resp = await client.post(
             "/v1/namespaces",
             json={"domain": domain, "default_delivery_origin": namespace_origin},
-            headers=headers,
+            auth=auth,
         )
         assert ns_resp.status_code == 200, ns_resp.text
-        address_headers = _sign(
-            ns_key, ns_did, domain=domain, operation="register_address", name="alice"
+        address_auth = controller_auth(
+            ns_key, domain=domain, operation="register_address", name="alice"
         )
         address_resp = await client.post(
             f"/v1/namespaces/{domain}/addresses",
@@ -2931,7 +2878,7 @@ async def test_same_identity_addresses_resolve_to_distinct_namespace_route_origi
                 "current_did_key": identity_did_key,
                 "reachability": "public",
             },
-            headers=address_headers,
+            auth=address_auth,
         )
         assert address_resp.status_code == 200, address_resp.text
 
@@ -2965,9 +2912,8 @@ async def test_legacy_address_request_metadata_does_not_affect_get_or_list(
     ns_key, ns_did = controller_identity
     domain = f"migration-{reachability.replace('_', '-')}.example"
     namespace_origin = f"https://{domain}"
-    headers = _sign(
+    auth = controller_auth(
         ns_key,
-        ns_did,
         domain=domain,
         operation="register",
         default_delivery_origin=namespace_origin,
@@ -2975,7 +2921,7 @@ async def test_legacy_address_request_metadata_does_not_affect_get_or_list(
     ns_resp = await client.post(
         "/v1/namespaces",
         json={"domain": domain, "default_delivery_origin": namespace_origin},
-        headers=headers,
+        auth=auth,
     )
     assert ns_resp.status_code == 200, ns_resp.text
 
@@ -3025,8 +2971,8 @@ async def test_local_did_key_cannot_be_registered_as_global_address_identity(
     local_did_key = did_from_public_key(local_pub)
     domain = "local-did-key-address.example"
     await _register_namespace(client, ns_key, ns_did, domain)
-    headers = _sign(
-        ns_key, ns_did, domain=domain, operation="register_address", name="local"
+    auth = controller_auth(
+        ns_key, domain=domain, operation="register_address", name="local"
     )
     resp = await client.post(
         f"/v1/namespaces/{domain}/addresses",
@@ -3035,7 +2981,7 @@ async def test_local_did_key_cannot_be_registered_as_global_address_identity(
             "did_aw": local_did_key,
             "current_did_key": local_did_key,
         },
-        headers=headers,
+        auth=auth,
     )
     assert resp.status_code == 422, resp.text
 

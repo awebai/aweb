@@ -3,6 +3,7 @@ package awid
 import (
 	"context"
 	"crypto/ed25519"
+	"errors"
 	"fmt"
 	"net/http"
 	"strings"
@@ -24,6 +25,9 @@ type ResolvedIdentity struct {
 	IdentityScope  string // "local" or "global"
 	ResolvedAt     time.Time
 	ResolvedVia    string // "did:key", "registry", "pin", ResolvedViaPinAfterRegistryMiss
+	// addressGone is, with ResolvedViaPinAfterRegistryMiss, the registry's
+	// answer, when it was one (addressGoneError).
+	addressGone *addressGoneError
 }
 
 // ResolvedViaPinAfterRegistryMiss marks an identity answered from a pin
@@ -205,6 +209,10 @@ func (r *ChainResolver) Resolve(ctx context.Context, identifier string) (*Resolv
 	return r.withAddressCustody(ctx, member, false)
 }
 
+// errAddressOfAnother is a registry's answer that an address names another ID
+// than the one asked about.
+var errAddressOfAnother = errors.New("address did:aw mismatch")
+
 // withAddressCustody gives a team member the roster answered who holds their
 // key. The roster carries no custody, so a member with a registered address
 // is read at the registry, as an address is: a teammate reached by name
@@ -232,7 +240,7 @@ func (r *ChainResolver) withAddressCustody(ctx context.Context, member *Resolved
 		return nil, err
 	}
 	if strings.TrimSpace(address.response.DIDAW) != member.StableID {
-		return nil, fmt.Errorf("ChainResolver: team member address did:aw mismatch for %s", member.Address)
+		return nil, fmt.Errorf("ChainResolver: team member %w: %s", errAddressOfAnother, member.Address)
 	}
 	custody, err := addressIdentityCustody(address.response)
 	if err != nil {
@@ -277,6 +285,7 @@ func (r *ChainResolver) resolveIdentifier(ctx context.Context, identifier string
 					// The registry no longer has the address: the answer is the
 					// pin's, and says so (docs/trust-model.md).
 					pinIdentity.ResolvedVia = ResolvedViaPinAfterRegistryMiss
+					errors.As(err, &pinIdentity.addressGone)
 					return pinIdentity, nil
 				}
 			}
@@ -346,6 +355,11 @@ func (r *ChainResolver) ResolveRecipient(ctx context.Context, identifier string)
 			if rosterErr == nil && member.IdentityScope == IdentityModeLocal && member.StableID == "" {
 				return member, nil
 			}
+			// Nobody has the address only when the team has answered too.
+			var unread *UnansweredReadError
+			if errors.As(rosterErr, &unread) {
+				failure.NotFound, failure.Err = false, rosterErr
+			}
 		}
 	}
 	return nil, failure
@@ -371,8 +385,8 @@ func (r *ChainResolver) ResolveFresh(ctx context.Context, identifier string) (*R
 }
 
 func registryMissAllowsPinFallback(err error) bool {
-	apiErr, ok := err.(*APIError)
-	return ok && apiErr.StatusCode == http.StatusNotFound
+	var apiErr *APIError
+	return errors.As(err, &apiErr) && apiErr.StatusCode == http.StatusNotFound
 }
 
 func (r *ChainResolver) VerifyStableIdentity(ctx context.Context, address, stableID string) *StableIdentityVerification {

@@ -8,6 +8,7 @@ import { PinStore } from "../src/identity/pinstore.js";
 import { canonicalJSON, signMessage, type MessageEnvelope } from "../src/identity/signing.js";
 import { SenderTrustManager } from "../src/identity/trust.js";
 import { createTerminalAwakeningHandler } from "../src/terminal.js";
+import { registryOf } from "./support/registry_answer.js";
 
 // Every sender field that a message claims is confirmed, or the message is not
 // verified: in plain text the permanent ID that the signature covers is compared
@@ -59,7 +60,7 @@ test.each([["mail", false], ["mail", true], ["chat", false], ["chat", true]] as 
         if (away) throw new Error("registry unavailable");
         return { did, stableID: own, address: "acme.com/yara", custody: "self", identityScope: "global" };
       },
-      verifyStableIdentity: async () => away ? { outcome: "OK_DEGRADED" } : { outcome: "OK_VERIFIED", currentDidKey: did },
+      verifyStableIdentity: async (address: string, id: string, key: string) => registryOf(away ? {} : { [own]: did })(address, id, key),
     };
     const client = { get: vi.fn(async () => structuredClone(answer)), post: vi.fn(async () => ({})) };
     const trust = new SenderTrustManager(client as never, registry as never, "ops:other.test", "", "", () => now);

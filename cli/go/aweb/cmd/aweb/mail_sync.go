@@ -82,6 +82,12 @@ const (
 	// first: a service whose evidence stays unreadable costs at most this
 	// many reads for each wait.
 	mailSyncHeldBatch = 20
+	// mailSyncWaitingNamed is how many senders a waiting line names; its count
+	// is of all the held mails.
+	mailSyncWaitingNamed = 20
+	// mailSyncWaitingName is how many characters of a name stderr shows: a
+	// stranger chose it.
+	mailSyncWaitingName = 80
 )
 
 var (
@@ -190,6 +196,19 @@ type (
 	syncReplayLine struct {
 		Type string `json:"type"`
 	}
+	// syncWaitingLine says that the process holds mails: they have no line of
+	// their own yet, and are read again. Nothing of it is confirmed.
+	syncWaitingLine struct {
+		Type    string              `json:"type"`
+		Count   int                 `json:"count"`
+		Senders []syncWaitingSender `json:"senders"`
+	}
+	syncWaitingSender struct {
+		// ClaimedFrom is the sender as the mail names them: an address, a name
+		// or an ID.
+		ClaimedFrom string `json:"claimed_from"`
+		Reason      string `json:"reason"`
+	}
 	syncSyncedLine struct {
 		Type   string `json:"type"`
 		Cursor string `json:"cursor"`
@@ -267,6 +286,8 @@ type syncArrival struct {
 	// leftOut says that there was no time to ask about the sender
 	// (awid.InboxMessage.LeftOut).
 	leftOut bool
+	// waits is, of a held mail, who it claims to be from and why it waits.
+	waits syncWaitingSender
 }
 
 // syncReader is what the process reads mail with: the person's mail client,
@@ -402,6 +423,8 @@ type mailSync struct {
 	// cursor of a synced line never passes it.
 	unheld   bool
 	unheldAt time.Time
+	// saidWaiting are the senders that a waiting line has named (sayWaiting).
+	saidWaiting map[syncWaitingSender]bool
 	// saidKeyless: stderr has said that the service names no member's key.
 	saidKeyless bool
 	// saidLookups is the failed lookup of each domain that stderr has named.
@@ -711,6 +734,8 @@ func (s *mailSync) run(ctx context.Context, in io.Reader, since string, keepaliv
 		progress, err := s.readAsked(got.ctx, got.batch)
 		if err != nil {
 			s.readError(err)
+		} else {
+			s.sayWaiting()
 		}
 		// A held notice whose line is printed now: its thread's state.
 		s.heldNoticeStates(ctx, personNotices{s})
@@ -1218,8 +1243,62 @@ func (s *mailSync) takeDue() (replay, lines bool) {
 	return replay, lines
 }
 
-// synced prints a synced line (syncedCursor).
+// Why a mail waits: something about its sender could not be read, which is
+// tried again; or this client's own saved keys of the sender leave it open.
+const (
+	waitsUnread    = "evidence_unread"
+	waitsUnsettled = "saved_key_unsettled"
+)
+
+// waitingSender is who a mail that is held claims to be from, and why it waits.
+func waitingSender(mail awid.InboxMessage) syncWaitingSender {
+	waits := syncWaitingSender{ClaimedFrom: firstNonEmpty(mail.FromAddress, mail.FromAlias, mail.FromStableID, mail.FromDID), Reason: waitsUnread}
+	if mail.SenderUnsettled() {
+		waits.Reason = waitsUnsettled
+	}
+	return waits
+}
+
+// sayWaiting says which senders' mails the process holds, in a line and on
+// stderr: before the synced line of a catch-up, and when a retry still holds
+// one. It says it again only for a sender that it has not named.
+func (s *mailSync) sayWaiting() bool {
+	s.mu.Lock()
+	senders := map[syncWaitingSender]bool{}
+	news := false
+	for _, held := range s.held {
+		senders[held.waits] = true
+		news = news || !s.saidWaiting[held.waits]
+	}
+	line := syncWaitingLine{Type: "waiting", Count: len(s.held), Senders: slices.SortedFunc(maps.Keys(senders), func(a, b syncWaitingSender) int {
+		return cmp.Or(strings.Compare(a.ClaimedFrom, b.ClaimedFrom), strings.Compare(a.Reason, b.Reason))
+	})}
+	if news {
+		s.saidWaiting = senders
+	}
+	s.mu.Unlock()
+	if !news {
+		return true
+	}
+	line.Senders = line.Senders[:min(len(line.Senders), mailSyncWaitingNamed)]
+	said := make([]string, 0, len(line.Senders))
+	for _, sender := range line.Senders {
+		name := []rune(sender.ClaimedFrom)
+		if len(name) > mailSyncWaitingName {
+			name = append(name[:mailSyncWaitingName:mailSyncWaitingName], '…')
+		}
+		said = append(said, termtext.Line(string(name))+" ("+sender.Reason+")")
+	}
+	fmt.Fprintf(s.errOut, "aweb mail sync: %d mails wait, since their sender cannot be confirmed now; they claim to be from: %s\n", line.Count, strings.Join(said, ", "))
+	return s.emit(line)
+}
+
+// synced prints a synced line (syncedCursor), after the one of the mails that
+// it does not pass.
 func (s *mailSync) synced() bool {
+	if !s.sayWaiting() {
+		return false
+	}
 	s.cursor = s.syncedCursor()
 	if !s.stateLine() {
 		return false
@@ -1636,7 +1715,7 @@ func rowOfThread(mail awid.InboxMessage, conversationID string) awid.InboxMessag
 // the code of the mail's withheld line: the decryption error of a mail that
 // this client cannot decrypt (awid.DecryptionError's code), or the
 // verification status of a mail that is not verified. stale is a mail whose evidence could not be
-// read for now (awid.VerificationStale): it has no line yet, and is read
+// read for now (InboxMessage.AwaitsEvidence): it has no line yet, and is read
 // again.
 func syncWithheldCode(mail awid.InboxMessage) (code string, stale bool) {
 	switch {
@@ -1644,7 +1723,7 @@ func syncWithheldCode(mail awid.InboxMessage) (code string, stale bool) {
 		return mail.DecryptError, false
 	case mail.VerificationStatus == awid.Verified || mail.VerificationStatus == awid.VerifiedCustodial:
 		return "", false
-	case mail.VerificationStatus == awid.VerificationStale:
+	case mail.AwaitsEvidence():
 		return "", true
 	case mail.VerificationStatus == "":
 		return string(awid.Unverified), false
@@ -1669,7 +1748,7 @@ func (s *mailSync) deliver(mail awid.InboxMessage) bool {
 	s.remember(mail)
 	if code != "" {
 		line := syncWithheldLine{Type: "withheld", MessageID: mail.MessageID, ConversationID: mail.ConversationID, CreatedAt: mail.CreatedAt, Code: code}
-		if code == string(awid.IdentityMismatch) && s.reader.forked(mail.FromStableID) {
+		if mail.RegistryForked() {
 			line.Reason = registryFork
 		}
 		return s.emit(line)
@@ -1728,12 +1807,10 @@ func (s *mailSync) hold(mail awid.InboxMessage) {
 		lookup = nil
 	}
 	full := !already && len(s.held) >= mailSyncSeenLimit
-	if already {
+	if !full {
 		held := s.held[mail.MessageID]
-		held.leftOut = mail.LeftOut()
-		s.held[mail.MessageID] = held
-	} else if !full {
-		s.held[mail.MessageID] = syncArrival{messageID: mail.MessageID, conversationID: mail.ConversationID, createdAt: mail.CreatedAt, sender: awid.MailSender(mail), leftOut: mail.LeftOut()}
+		s.held[mail.MessageID] = syncArrival{messageID: mail.MessageID, conversationID: mail.ConversationID, createdAt: mail.CreatedAt, tried: held.tried,
+			sender: awid.MailSender(mail), leftOut: mail.LeftOut(), waits: waitingSender(mail)}
 	}
 	s.mu.Unlock()
 	if keyless {
@@ -2214,6 +2291,9 @@ func continueThread(ctx context.Context, c syncEncryptionReader, conversationID 
 		return nil
 	case awid.ConversationEncrypted:
 		return errSyncEncrypted
+	}
+	if reading.Unanswered != nil {
+		return fmt.Errorf("%w: %w", errSyncNotPlaintext, reading.Unanswered)
 	}
 	return errSyncNotPlaintext
 }

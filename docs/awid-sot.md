@@ -987,7 +987,8 @@ GET    /v1/namespaces/{domain}/teams/{name}/key-act
                    "signer_did_key": "did:key:z6Mk...",
                    "signed_payload": "<unpadded base64url of the signed bytes>",
                    "signature": "<base64 Ed25519>" }
-       signed_payload is the original covering-v2 or legacy signed JSON.
+       signed_payload is the original signed JSON: covering-v2, or the older
+       form for an act stored before the registry stopped taking it.
        For creation, `operation` is `create_team` and `team_did_key` names
        the initial key. For rotation, `operation` is `rotate_team_key` and
        `new_team_did_key` names the resulting key. Previously stored rotation
@@ -2106,10 +2107,11 @@ the CLI (BYOD) or the hosted deployment (managed namespaces).
 
 ## Controller HTTP mutation envelopes
 
-Header-authenticated controller mutations accept the additive covering wire in
+Header-authenticated controller mutations are taken only in the covering wire of
 [AWID controller requests](awid-controller-requests.md), with explicit protocol
 type and configured audience, method, external target and exact request-body
-hash. Legacy acceptance remains measured until the operator's separate cutoff.
+hash. A request in the older form, which left those out, is refused with 401
+`covering_request_required`.
 New certificate records require a matching complete team-signed blob;
 historical records remain readable. Identity custody and controller authority
 remain separate, and existing signed body-artifact protocols are unchanged.

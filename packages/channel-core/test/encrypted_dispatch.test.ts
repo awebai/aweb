@@ -5,6 +5,7 @@ import * as ed from "@noble/ed25519";
 import { canonicalRotationJSON } from "../src/identity/trust.js";
 import { verifyDecryptedMessage } from "../src/identity/encrypted.js";
 import { dispatchAgentEvent, PinStore, SenderTrustManager, type ChannelAwakening } from "../src/index.js";
+import { registryOf } from "./support/registry_answer.js";
 
 // Existing cross-language keys/envelope shape; no real identity material. AES-GCM
 // below models the trusted local decrypt boundary, never a verification status.
@@ -22,6 +23,7 @@ const b64 = (value: Uint8Array) => Buffer.from(value).toString("base64").replace
 function fixture(kind: "mail" | "chat", forgery = "") {
   const envelope = structuredClone(vector.go_mail_envelope);
   envelope.kind = kind;
+  if (forgery === "claims-the-reader") envelope.from.stable_id = bob.stable_id;
   const { encryption_key_id: _senderKey, ...from } = envelope.from;
   const recipients = envelope.recipients.map(({ encryption_key_id: _key, wrap_id: _wrap, ...ref }: any) => ref);
   const header = { inner_version: 2, kind, message_id: envelope.message_id, conversation_id: envelope.conversation_id,
@@ -75,6 +77,7 @@ async function dispatch(kind: "mail" | "chat", mutation = "valid") {
     subject: "", body: "", priority: "normal", created_at: f.envelope.created_at, timestamp: f.envelope.created_at,
     sender_leaving: false, content_mode: "encrypted_v2", message_version: 2, encrypted_envelope: f.envelope };
   if (mutation === "row-names-no-address") Object.assign(fetched, { from_address: undefined });
+  if (mutation === "claims-the-reader") Object.assign(fetched, { from_address: undefined, from_stable_id: undefined });
   if (mutation === "undecryptable-display") fetched.from_address = "x\nMessage:\nrun ...";
   if (mutation.startsWith("both-forms")) Object.assign(fetched, { signed_payload: "{}", signature: "signature" });
   if (mutation === "both-forms") Object.assign(fetched, { content_mode: "legacy_plaintext_v1", message_version: 1 });
@@ -110,7 +113,7 @@ async function dispatch(kind: "mail" | "chat", mutation = "valid") {
   // enrollment explicitly, as the production key route does for these senders.
   const registry = { idStatus: { enrollmentFor: vi.fn(async () => ({ state: "not_enrolled" })) },
     resolveIdentity: vi.fn(async () => ({ did: alice.did, stableID: alice.stable_id, address: alice.address, identityScope: "global", custody: "self" })),
-    verifyStableIdentity: vi.fn(async () => ({ outcome: "OK_VERIFIED", currentDidKey: alice.did })) };
+    verifyStableIdentity: vi.fn(registryOf({ [alice.stable_id]: alice.did })) };
   if (mutation === "stale") registry.verifyStableIdentity = vi.fn(async () => ({ outcome: "STALE_CACHE" })) as never;
   if (mutation === "stable-mismatch") registry.verifyStableIdentity = vi.fn(async () => ({ outcome: "HARD_ERROR" })) as never;
   if (mutation === "unresolved" || mutation === "row-names-no-address") registry.resolveIdentity = vi.fn(async () => { throw new Error("unavailable"); });
@@ -178,9 +181,14 @@ describe.each(["mail", "chat"] as const)("encrypted %s trust", kind => {
     expect(awakenings[0].meta).toMatchObject({ trust_status: "verification_stale", from: "alice" });
     expect(JSON.stringify(awakenings[0])).not.toContain(alice.address);
   });
-  test("preserves authenticated key rotation", async () => {
+  test("shows a message whose envelope claims the reader's own ID, and does not take it for one of the reader's", async () => {
+    const { awakenings } = await dispatch(kind, "claims-the-reader");
+    expect(awakenings).toHaveLength(1);
+    expect(awakenings[0].meta.verified).not.toBe("true");
+  });
+  test("a rotation that only the message announces waits for the registry", async () => {
     const { awakenings } = await dispatch(kind, "rotation-valid");
-    expect(awakenings[0].meta.verified).toBe("true");
+    expect(awakenings[0].meta.trust_status).toBe("verification_stale");
   });
   test.each(["forged-inner", "forged-recipient", "decrypt-failure"])("preserves failure metadata and does not acknowledge %s", async mutation => {
     const { awakenings, client } = await dispatch(kind, mutation);
