@@ -61,8 +61,8 @@ def _live(row) -> LiveState:
 async def live_states(db, team_id: str, members: Sequence) -> dict[str, LiveState]:
     """The state of each of the team's members that a computer reported, by
     agent_id, in one query. Of a permanent agent's runs the newest that lives
-    counts, else the one that ended last; what a run did while it lived is no
-    state of one that ended."""
+    counts, else the one that ended last, whether or not it has said anything;
+    what a run did while it lived is no state of one that ended."""
     rows = await db.fetch_all(
         """
         SELECT DISTINCT ON (said.agent_id) said.*, m.heard_at,
@@ -74,14 +74,18 @@ async def live_states(db, team_id: str, members: Sequence) -> dict[str, LiveStat
             JOIN {{tables.agent_states}} s ON s.subject = member.did_key
             UNION ALL
             SELECT run.subject_agent_id, s.machine_id, s.state, s.state_at,
-                   run.ended_at > now(),
-                   CASE WHEN run.ended_at > now() THEN run.issued_at ELSE run.ended_at END
+                   run.lives, run.since
             FROM (
-                SELECT grant_id, subject_agent_id, issued_at,
-                       LEAST(expires_at, revoked_at) AS ended_at
-                FROM {{tables.identity_session_grants}}
-                WHERE team_id = $3 AND subject_agent_id = ANY($1::uuid[])
-                  AND machine_id IS NOT NULL
+                SELECT DISTINCT ON (subject_agent_id) *
+                FROM (
+                    SELECT grant_id, subject_agent_id, ended_at, ended_at > now() AS lives,
+                           CASE WHEN ended_at > now() THEN issued_at ELSE ended_at END AS since
+                    FROM {{tables.identity_session_grants}},
+                         LATERAL (SELECT LEAST(expires_at, revoked_at) AS ended_at) ended
+                    WHERE team_id = $3 AND subject_agent_id = ANY($1::uuid[])
+                      AND machine_id IS NOT NULL
+                ) named
+                ORDER BY subject_agent_id, lives DESC, since DESC
             ) run
             JOIN {{tables.agent_states}} s ON s.subject = run.grant_id::text
             WHERE run.ended_at > now() - $4::int * interval '1 second'
