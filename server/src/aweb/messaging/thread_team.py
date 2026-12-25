@@ -6,6 +6,7 @@ from collections.abc import Iterable
 
 from fastapi import Request
 
+from aweb.identity_binding import IdentityProjectionField, verified_identity_field_sql
 from aweb.messaging.sender_membership import SenderMembershipState, sender_memberships
 
 
@@ -19,24 +20,21 @@ async def current_teams(
     teams = sorted(set(team_ids))
     if not teams:
         return {}
+    stable_did = verified_identity_field_sql(
+        IdentityProjectionField.STABLE_DID, agent="a"
+    )
     rows = await db.get_manager("aweb").fetch_all(
-        """
-        SELECT agent_id AS from_agent_id, team_id
-        FROM {{tables.agents}}
-        WHERE team_id = ANY($1::text[]) AND deleted_at IS NULL
-          AND (did_aw = $2 OR did_key = $2)
+        f"""
+        SELECT a.agent_id AS from_agent_id, a.team_id
+        FROM {{{{tables.agents}}}} a
+        WHERE a.team_id = ANY($1::text[]) AND a.deleted_at IS NULL
+          AND (a.did_key = $2 OR (a.did_aw = $2 AND {stable_did} = $2))
         """,
         teams,
         did,
     )
     states: dict[str, set[SenderMembershipState]] = {team: set() for team in teams}
     for (team, _), member in (await sender_memberships(request, db, rows)).items():
-        if member.state is SenderMembershipState.ACTIVE and did not in (
-            member.member_did_aw,
-            member.member_did_key,
-        ):
-            # The row claims an ID that nobody verified for it.
-            continue
         states[team].add(member.state)
     return {
         team: SenderMembershipState.ACTIVE in seen

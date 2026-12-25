@@ -6,7 +6,7 @@ from aweb.messaging.conversations import create_conversation
 from aweb.messaging.thread_team import current_teams
 from starlette.requests import Request
 from test_dashboard_privacy import TEAM, _request, registered_privacy_app  # noqa: F401
-from test_messages_http import _insert_agent, _make_keypair
+from test_conversations_schema import _insert_agent
 from test_request_auth_v2_http import v2_headers
 from test_standing_gate_http import _revoke_current_certificate, _standing_setup
 
@@ -51,8 +51,22 @@ async def test_a_row_names_its_team_or_null(registered_privacy_app):
         env.infra,
         conversation_type="mail",
         created_by_did=alice.did,
-        initiator={"did": alice.did, "agent_id": str(alice.id), "alias": "alice"},
-        recipients=[{"did": bob.did, "agent_id": str(bob.id), "alias": "bob"}],
+        initiator={
+            "did": alice.did,
+            "agent_id": str(alice.id),
+            "alias": "alice",
+            "current_did_key": alice.did,
+            "transport_hint": "local",
+        },
+        recipients=[
+            {
+                "did": bob.did,
+                "agent_id": str(bob.id),
+                "alias": "bob",
+                "current_did_key": bob.did,
+                "transport_hint": "local",
+            }
+        ],
         team_id=None,
     )
     thread = str(of_none["conversation_id"])
@@ -77,12 +91,11 @@ async def test_only_a_current_member_is_in_a_team(registered_privacy_app, monkey
     # Somebody's row that only claims this ID makes nobody a member.
     claimed = "did:aw:claimed"
     await _insert_agent(
-        env.infra,
+        env.db,
         team_id=TEAM,
         alias="claims",
-        did_key=_make_keypair()[2],
         did_aw=claimed,
-        address=None,
+        address="example.test/claims",
     )
     assert await teams(claimed, TEAM) == {TEAM: False}
 
