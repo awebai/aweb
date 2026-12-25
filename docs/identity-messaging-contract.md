@@ -776,7 +776,8 @@ through one function (`aweb.messaging.sender_reading`):
 - `sender_notice`, just before the text: what those two mean, in a sentence, for
   a reader that is a model. For an inactive membership it is "The sender is no
   longer in the team `<team ID>`." It is empty when there is nothing to say.
-- `content_withheld`, true for `failed` and `identity_mismatch`, as
+- `content_withheld`, true for `failed` and `identity_mismatch`, and for any
+  status that is not one of those shown, as
   [channel-core withholds](receiving-events.md#autonomous-message-presentation).
   The text, its subject and attachments, and the signed bytes, which hold the
   text too, are then left out.

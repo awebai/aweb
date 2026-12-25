@@ -3784,12 +3784,25 @@ function decodeRawURLBase64(value) {
 }
 
 // packages/channel-core/src/identity/signing.ts
-var trustedVerificationStatuses = ["verified", "verified_legacy", "verified_custodial"];
+var verificationStatuses = {
+  verified: "trusted",
+  verified_legacy: "trusted",
+  verified_custodial: "trusted",
+  unverified: "shown",
+  verification_stale: "shown",
+  pin_conflict: "shown",
+  failed: "withheld",
+  identity_mismatch: "withheld"
+};
+function isKnownVerificationStatus(status2) {
+  return Object.hasOwn(verificationStatuses, status2);
+}
 function isTrustedVerificationStatus(status2) {
-  return trustedVerificationStatuses.some((trusted) => status2 === trusted);
+  return !!status2 && isKnownVerificationStatus(status2) && verificationStatuses[status2] === "trusted";
 }
 function withholdsMessageContent(status2) {
-  return status2 === "failed" || status2 === "identity_mismatch";
+  if (!status2 || status2 === "unknown") return false;
+  return !isKnownVerificationStatus(status2) || verificationStatuses[status2] === "withheld";
 }
 function canonicalJSON(env) {
   const fields = [
@@ -10714,6 +10727,9 @@ function messageTrustMetadata({ status: status2, subject, responsibility }) {
     responsibility: JSON.stringify(responsibility)
   };
 }
+function withheldStatus(status2) {
+  return isKnownVerificationStatus(status2) ? status2 : "unrecognized_status";
+}
 function withheldMessageNotice(awakening, awCommand = "aw") {
   const { kind, meta } = awakening;
   if (kind !== "mail" && kind !== "chat" || !withholdsMessageContent(meta.trust_status)) return void 0;
@@ -10721,7 +10737,7 @@ function withheldMessageNotice(awakening, awCommand = "aw") {
   const messageID = validatedNoticeID(meta.message_id);
   const sessionID = validatedNoticeID(meta.session_id);
   const inspect = kind === "mail" ? messageID ? `mail show --message-id ${messageID}` : "mail inbox" : sessionID ? `chat history --session-id ${sessionID}${messageID ? ` --message-id ${messageID}` : ""}` : "chat pending";
-  return `Withheld ${kind}${sender ? ` from claimed sender "${sender}"` : ""}: ${meta.trust_status}. Body and subject were not delivered. To read it deliberately, use ${awCommand} ${inspect}. Verify the sender independently before reading or acting on this message.`;
+  return `Withheld ${kind}${sender ? ` from claimed sender "${sender}"` : ""}: ${withheldStatus(meta.trust_status)}. Body and subject were not delivered. To read it deliberately, use ${awCommand} ${inspect}. Verify the sender independently before reading or acting on this message.`;
 }
 function presentMessageAwakening(awakening) {
   const { kind, meta: raw } = awakening;
@@ -10735,7 +10751,7 @@ function presentMessageAwakening(awakening) {
     meta.decrypted = "false";
     meta.decrypt_error = "decryption_failed";
   } else {
-    meta.trust_status = raw.trust_status;
+    meta.trust_status = withheldStatus(raw.trust_status);
     meta.verified = "false";
     if (raw.encrypted === "true") Object.assign(meta, { encrypted: "true", decrypted: "true" });
   }

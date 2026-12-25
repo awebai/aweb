@@ -3043,9 +3043,21 @@ var ASCTIME_DATE = new RegExp(`^${WEEKDAY} ${MONTH} ([ \\d]\\d) ${CLOCK} (\\d{4}
 var import_proper_lockfile2 = __toESM(require_proper_lockfile(), 1);
 
 // ../channel-core/dist/identity/signing.js
-var trustedVerificationStatuses = ["verified", "verified_legacy", "verified_custodial"];
+var verificationStatuses = {
+  verified: "trusted",
+  verified_legacy: "trusted",
+  verified_custodial: "trusted",
+  unverified: "shown",
+  verification_stale: "shown",
+  pin_conflict: "shown",
+  failed: "withheld",
+  identity_mismatch: "withheld"
+};
+function isKnownVerificationStatus(status) {
+  return Object.hasOwn(verificationStatuses, status);
+}
 function isTrustedVerificationStatus(status) {
-  return trustedVerificationStatuses.some((trusted) => status === trusted);
+  return !!status && isKnownVerificationStatus(status) && verificationStatuses[status] === "trusted";
 }
 
 // ../channel-core/node_modules/js-yaml/dist/js-yaml.mjs
