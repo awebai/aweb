@@ -1612,7 +1612,7 @@ rather than treating it as naming no registry.
 | `aweb mail send\|reply\|ask` with a body whose first line is `task: `, `parent: `, `state: working`, `state: read`, `agent: ` or `starting: ` | Refused for an agent (exit 2, nothing sent): `task_line_by_hand` (use `--task`), `parent_line_by_hand` (use `--parent`), `working_line_by_hand` (use `aweb mail state working`), `read_line_by_hand` (the stream bridge's alone), `agent_line_by_hand` (`aweb spawn --for-thread C --doing WHAT` sends it, when it starts the agent), `starting_line_by_hand` (`aweb spawn --for-thread C --thread-title TITLE` sends it, when it starts the agent). Only the first line counts, so such text goes as a message after any other first line; the person's mail is never refused. When `aweb who` cannot tell now whether the sender is its own person, the refusal of `send` and `reply` keeps its code and exit and says why first; `ask` is refused before this check, as with no person. The stream bridge's mark lets only its own working and read lines through; spawn's own line goes by `mail send` in the same process, with that exact line in the command's context, which no flag and no environment can give. See [Parent threads](../mail-and-chat.md#parent-threads), "Lines that a command writes". |
 | `aweb mail send ... --parent C\|none` or `aweb mail ask ... --parent C\|none` | An agent sets or clears its child thread's parent using a signed mail line. A new child sends the parent line first. Ordinary participant authorization governs parent reads. `mail show` and `mail threads --state` expose the verified parent ID. See [Parent threads](../mail-and-chat.md#parent-threads). |
 | `aweb mail send --to PERSON --subject S ...` or `aweb mail ask --subject S ...`, with no `--parent` or `--parent none` | Refused `thread_needs_parent` (exit 2, nothing sent) when the agent's own record (the `instance.json` beside its seat, `.aweb-standing-seat`) says `topLevelThreads: false` and `teamTopLevelThreads` names a soul: the text names those souls as the coordinators to ask for the parent. No record, no key, `true` or an empty list refuses nothing; neither does a mail into a thread that exists, a new thread with another agent, or the person's own mail. When the person cannot be told now, `person_check_unavailable` (exit 75). See `docs/mail-and-chat.md`, "A new thread with the person". |
-| `aweb mail serve --socket PATH` | Reads mail for many people, each under their own grant, over a local socket ([below](#one-reader-for-many-people-aweb-mail-serve)). |
+| `aweb mail serve --socket PATH [--max-readers N]` | Reads mail for many people, each under their own grant, over a local socket ([below](#one-reader-for-many-people-aweb-mail-serve)). |
 | `aweb mail threads [--state] [--human DID --human-domain D] [--json]` | With `--state`, each thread has its state as `thread`. |
 | `aweb mail send\|inbox\|show\|reply ... [--human DID --human-domain D]` | The person's mail, as the one the selectors name or, without them, as the one signed in here (section 1.2), through their connected membership, as `aw`'s mail under human participation: one signing session per command, `Sending as` or `Reading as` their name in the team, at the service, on stderr, every signature described with `aw`'s text where a passphrase unlocks the key and none where a selected custody signs, no home selected or written, no key exported, and the session wiped when the command ends. Mail with a person is encrypted when the sender passes `--encrypt` ([Mail with a person](../e2e-messaging-contract.md#mail-with-a-person)); the person's encryption key is kept beside their signing key. An explicit `--e2ee` to a recipient whose key a service holds is refused `recipient_custodial_no_e2ee`. Mail before the membership is connected is refused with the connect command. Every ordinary team request carries the person's member standing: the statement is read from the person's registry through the same session, verified as a standing home's is, and renewed through the session after the service refuses one. It is kept with the person's membership, in the person's record, as a standing home keeps its own, so the person's next commands within its life (30 minutes) present it and ask the registry nothing: three requests less in each. A kept statement is used only while it verifies for the membership's exact certificate and lasts; keeping it is best effort and never waits for the record's lock. Received mail is verified as for an agent: a local teammate through the live team roster, read through the person's session. A paged inbox continues with the person's selectors. The chat commands take no person selectors; the service refuses an agent's chat to the person with `recipient_human_mail_only`. |
 | `aweb who --json [--registry R]` | Verify the selected identity's own chain. Keep `id`, `domain`, `outcome`, `human_id`, `identity_valid`, `kind`, `reason` and the optional verified `chain` of `{id, kind}` links. With no home selected, `aweb who` shows the person signed in on this machine: `{id, domain, addresses?}`. `addresses` are the registry addresses bound to their ID, `domain/name`, one for each organisation that gave them one, read at the person's recorded registry; the address they signed in with is a mailbox and is not shown as one (person model, Juan 24 Dec 2026: a person gets an address when they are issued their ID). A registry that cannot be read refuses the command. |
@@ -2073,7 +2073,7 @@ the op's fields. A field that the op does not take refuses it.
 | `sync` | `seat`; `state`, `connect_url`, `since`, `recent`, `keepalive` | The lines of `aweb mail sync --json`, out and in, until the connection closes. |
 | `show` | `seat`, `conversation_id`; `state`, `connect_url`, `newest`, `before` | One line: the answer of `aweb mail show --conversation-id ID --newest N --json`. `newest` is 1 to 500, 200 when absent. A `before` that names no mail of the thread is the error `mail_not_found_in_thread`. |
 | `ack` | `seat`, `message_id`; `state`, `connect_url` | One line, when the mail is marked read. |
-| `status` | none | `{"type":"status","version":…,"streams":N}`: how many `sync` connections are open. |
+| `status` | none | `{"type":"status","version":…,"readers":N,"max_readers":M}`: how many `sync` connections are open, and the most that the process takes. |
 
 - **`seat`** is the object of a seat file (above), whose subject is a person.
   `{"op":"seat","seat":{…}}` on an open `sync` connection gives the person's
@@ -2104,8 +2104,26 @@ the op's fields. A field that the op does not take refuses it.
   that of the seat's `aweb_url`. What is signed, and the `Host` header, stay
   `aweb_url`'s.
 
+**How much one process takes.** `--max-readers`, 500 when absent, is the most
+`sync` connections at once. One more is answered `readers_full`, for the service
+to ask another process: several may run, each on its own socket. A `show`, an
+`ack` and a `status` are answered all the same. Measured on 24 December 2026 with
+one process and a mailbox of 40 threads: about 0.4 MiB of memory for each open
+`sync` connection (heap and stacks), 320 MiB resident at 500. A connection that
+resumes from its cursor asks the service for its two streams and one page of the
+thread list, and one alone was up to date in 84 ms. One that starts with no
+cursor also reads each thread, about two requests for each: give the last cursor
+where there is one, above all when many people reconnect at once. After a restart
+of a full process, expect that to take a while: 200 connections that resumed at
+once were all up to date after 35 s, waiting on one test server whose database
+pool ran out meanwhile.
+
+A `state` value grows with the number of senders the person has had mail from:
+343 KB with 1000 of them. A request's line is at most 12 MiB, and a pin store
+8 MiB.
+
 A request that fails is one line, `{"type":"error","code":CODE,"message":…}`, and
-the connection closes: `bad_request`, `bad_seat`, or the client's own code, with
+the connection closes: `bad_request`, `bad_seat`, `readers_full`, or the client's own code, with
 the HTTP `status` of a service's refusal. A connection that gives no request for
 10 seconds, or takes no line for 30, is closed.
 

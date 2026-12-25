@@ -34,6 +34,8 @@ const (
 	// that a stream's first catch-up and a one-thread read give.
 	mailServeMaxRecent, mailServeMaxNewest = 50, 500
 	mailServeNewest                        = 200
+	// mailServeMaxReaders is the cap of a process that is told none.
+	mailServeMaxReaders = 500
 )
 
 // mailServeRequestWait is how long a connection may take to give its request;
@@ -45,12 +47,14 @@ var (
 
 // The codes of a request that the reader refuses.
 const (
-	codeBadRequest = "bad_request"
-	codeBadSeat    = "bad_seat"
+	codeBadRequest  = "bad_request"
+	codeBadSeat     = "bad_seat"
+	codeReadersFull = "readers_full"
 )
 
 func newMailServeCmd() *cobra.Command {
 	var socket string
+	var maxReaders int
 	cmd := &cobra.Command{
 		Use:   "serve",
 		Short: "Read mail for many people, each under their own grant, over a local socket",
@@ -66,7 +70,8 @@ func newMailServeCmd() *cobra.Command {
 			"  show    one thread, as `aweb mail show --conversation-id --newest --json`:\n" +
 			"          conversation_id, newest (1 to 500, 200 when absent), before.\n" +
 			"  ack     marks the mail message_id read.\n" +
-			"  status  the process: its version and how many streams it serves. No seat.\n" +
+			"  status  the process: its version, how many sync connections it serves and\n" +
+			"          the most that it takes (--max-readers). No seat.\n" +
 			"connect_url says where to connect when that is not the seat's aweb_url, which\n" +
 			"stays what is signed. state is a list of what earlier connections of that\n" +
 			"person gave in a state line; {\"type\":\"state\",\"state\":…} comes when the reader\n" +
@@ -79,16 +84,20 @@ func newMailServeCmd() *cobra.Command {
 			if strings.TrimSpace(socket) == "" {
 				return usage("--socket is required: the path of the socket to listen on")
 			}
+			if maxReaders < 1 {
+				return usage("--max-readers must be 1 or more")
+			}
 			// Not the command's own context: that one keeps what one command
 			// reads of its team for as long as it runs, and this one runs for
 			// weeks and for many people.
 			ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM, syscall.SIGHUP)
 			defer stop()
 			defer context.AfterFunc(commandContext(cmd), stop)()
-			return serveMail(ctx, socket)
+			return serveMail(ctx, socket, maxReaders)
 		},
 	}
 	cmd.Flags().StringVar(&socket, "socket", "", "The path of the Unix socket to listen on")
+	cmd.Flags().IntVar(&maxReaders, "max-readers", mailServeMaxReaders, "The most sync connections at once; one more is answered readers_full, for another process to take")
 	return cmd
 }
 
@@ -97,10 +106,25 @@ type mailServer struct {
 	// transport is shared by the clients of every person: each request is
 	// signed on its own, and nothing of a person is kept on a connection.
 	transport http.RoundTripper
-	streams   atomic.Int64
+	// readers are the sync connections open now, at most maxReaders.
+	readers    atomic.Int64
+	maxReaders int64
 }
 
-func serveMail(ctx context.Context, socket string) error {
+// reserve takes a place for one more sync connection, when there is one.
+func (p *mailServer) reserve() bool {
+	for {
+		open := p.readers.Load()
+		if open >= p.maxReaders {
+			return false
+		}
+		if p.readers.CompareAndSwap(open, open+1) {
+			return true
+		}
+	}
+}
+
+func serveMail(ctx context.Context, socket string, maxReaders int) error {
 	if err := wake.PrepareSocket(socket); err != nil {
 		return err
 	}
@@ -121,7 +145,7 @@ func serveMail(ctx context.Context, socket string) error {
 	}
 	transport := awid.NewSSETransport()
 	defer transport.CloseIdleConnections()
-	return (&mailServer{transport: transport}).serve(ctx, listener)
+	return (&mailServer{transport: transport, maxReaders: int64(maxReaders)}).serve(ctx, listener)
 }
 
 // serve answers the connections of listener until ctx ends, and returns when
@@ -179,9 +203,10 @@ type syncStateLine struct {
 }
 
 type mailServeStatus struct {
-	Type    string `json:"type"`
-	Version string `json:"version"`
-	Streams int64  `json:"streams"`
+	Type       string `json:"type"`
+	Version    string `json:"version"`
+	Readers    int64  `json:"readers"`
+	MaxReaders int64  `json:"max_readers"`
 }
 
 // answer serves one connection.
@@ -192,34 +217,37 @@ func (p *mailServer) answer(ctx context.Context, conn net.Conn) {
 	stop := context.AfterFunc(ctx, func() { conn.Close() })
 	defer stop()
 	out := json.NewEncoder(&deadlineWriter{conn: conn})
-	refuse := func(err error) { _ = out.Encode(serveErrorLine(err)) }
+	fail := func(err error) { _ = out.Encode(serveErrorLine(err)) }
 
 	in := bufio.NewReaderSize(conn, 64*1024)
 	_ = conn.SetReadDeadline(time.Now().Add(mailServeRequestWait))
 	request, err := readServeRequest(in)
 	if err != nil {
-		refuse(err)
+		fail(err)
 		return
 	}
 	_ = conn.SetReadDeadline(time.Time{})
 	if request.Op == "status" {
-		_ = out.Encode(mailServeStatus{Type: "status", Version: version, Streams: p.streams.Load()})
+		_ = out.Encode(mailServeStatus{Type: "status", Version: version, Readers: p.readers.Load(), MaxReaders: p.maxReaders})
 		return
 	}
 	reader, err := newMailReader(request, p.transport)
 	if err != nil {
-		refuse(err)
+		fail(err)
 		return
 	}
 	switch request.Op {
 	case "sync":
-		p.streams.Add(1)
-		defer p.streams.Add(-1)
+		if !p.reserve() {
+			fail(refuse(codeReadersFull, "this process serves the %d sync connections that it takes; ask another", p.maxReaders))
+			return
+		}
+		defer p.readers.Add(-1)
 		s := newMailSync(ctx, cancel, &deadlineWriter{conn: conn}, reader.transport)
 		s.reader, s.seat, s.recent = reader, reader.messaging, request.Recent
 		s.team, s.operation = reader.seat.Service.Team, "aweb mail serve"
 		if err := s.run(ctx, in, request.Since, request.Keepalive); err != nil && s.grantEnded == nil && s.otherPerson == nil {
-			refuse(err)
+			fail(err)
 		}
 	case "show":
 		p.one(ctx, reader, out, func(m messaging) (any, error) {
