@@ -87,20 +87,23 @@ The first that applies:
 
 | `result` | When |
 |---|---|
-| `failed` | its start failed, or its agent's state is `failed` |
-| `lost` | its agent's state is `lost` |
-| `needs-you` | a question is open in its thread, or its agent's state is `needs-you` |
+| `failed` | its start failed |
 | `done` | its thread is resolved, by its agent or by the automation's owner |
+| `stopped` | its thread is resolved as dropped: a normal end |
+| `failed`, `lost` | its agent's state is `failed`, or `lost` |
+| `needs-you` | a question is open in its thread, or its agent's state is `needs-you` |
 | `stopped` | its agent has stopped, or is gone, and nothing says that the work was done |
 | `running` | else |
 
-The two rows that speak of a thread hold once a run has one
+What the agent or a person has settled is not undone by a session that is lost
+afterwards. What is said of a thread holds once a run has one
 ([mail-and-chat.md](mail-and-chat.md), "The thread of an automation's run").
 Until that is built no run reads `done`.
 
-`ended_at` is the service's time of the state that ended it, and `null` while it
-is `running` or `needs-you`. While its computer is silent, a run that had not
-ended has `result: "running"` with `machine.offline_since`: nobody knows more.
+`ended_at` is the service's time of what ended it, the thread's resolve or the
+agent's state, and `null` while it is `running` or `needs-you`. While its
+computer is silent, a run that had not ended has `result: "running"` with
+`machine.offline_since`: nobody knows more.
 
 ## What a member reads
 
@@ -131,6 +134,11 @@ still going also keeps the next from starting.
 
 `agent` is the agent's `agent_id`, `did_key` and alias; `agent_retired` says
 that it is no longer in the team.
+
+**What the page's source makes of these facts,** and the service does not give:
+the line that says a `cause` or a `failure` in words, how long a run took, the
+state of an automation (its newest run's: an open question there is
+`needs-you`), and the counts of what stands still.
 
 The team's event stream says `automation.runs_changed` when one of these would
 read otherwise, gathered as `agent.states_changed` is. Nobody polls.
