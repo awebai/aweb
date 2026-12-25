@@ -198,7 +198,8 @@ An undecryptable message uses the same identifier projection. Its
 no provider diagnostic text.
 
 The native Claude and Pi adapters render the channel-core notice. The terminal
-broker renders it with the receiving identity and leaves held messages unread.
+broker sets such a message aside, unread, and gives one line for all of them
+([Messages that are not shown](terminal-wake-broker.md#messages-that-are-not-shown)).
 When the sender signature passed but current accountability evidence for an
 enrolled sender cannot be established (`stale_issuer_key`, `status_expired`, or
 `evidence_unavailable`), native mail and chat present the content as

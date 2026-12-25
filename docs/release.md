@@ -19,6 +19,11 @@ commit.
 Manifest-backed tags must equal the version in their package manifest. CLI,
 `aweb` and A2A gateway versions are explicit in their tags.
 
+Do not push a final `server-v`, `awid-service-v` or `awid-v` tag from
+`one-organisation`. The released older server installs from those channels, and a
+new final version would become its default. Take the new server and registry from
+their commit.
+
 The naapp applications and their packages (`aweb-naapp`, the Secrets and Logs
 images, the Secrets runner) release from `github.com/awebai/naapp`, not from
 this repository: the release tools refuse their tags before any gate runs.

@@ -1,1 +1,0 @@
-- aweb client: `aweb who`, for the person signed in, shows the registry addresses bound to their ID (`addresses`) and no longer shows the sign-in email as their address. `aweb inbound-mode` takes a person (`--human`, `--human-domain`, or the person signed in), so a person reads and sets who may write to them.

@@ -6,6 +6,8 @@ import { defineConfig } from "vitest/config";
 // that are still making progress.
 export default defineConfig({
   test: {
+    // An empty home and no aw: no test reads or writes the machine's trust store.
+    setupFiles: ["../channel-core/test/scrub_identity_env.ts"],
     testTimeout: 60_000,
     hookTimeout: 60_000,
   },

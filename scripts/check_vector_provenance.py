@@ -824,6 +824,10 @@ ROOT_CONSUMERS = {
         "id-certificates-v1.json",
         'new URL("../../../docs/vectors/id-certificates-v1.json", import.meta.url)',
     ),
+    PurePosixPath("packages/channel-core/test/home_enrollment.test.ts"): _consumer(
+        "id-certificates-v1.json",
+        'new URL("../../../docs/vectors/id-certificates-v1.json", import.meta.url)',
+    ),
     PurePosixPath("packages/channel-core/test/received_id_chain.test.ts"): _consumer(
         "id-certificates-v1.json",
         'new URL("../../../docs/vectors/id-certificates-v1.json", import.meta.url)',
