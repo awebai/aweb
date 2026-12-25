@@ -37,7 +37,11 @@ from aweb.messaging.refusals import (
     signed_chat_payload_refusal,
     registry_dependency_refusal,
 )
-from aweb.messaging.refusals import DeliveryRefusal, SignedRecipientMismatch
+from aweb.messaging.refusals import (
+    DeliveryRefusal,
+    RecipientNotCurrentMember,
+    SignedRecipientMismatch,
+)
 from http import HTTPStatus
 from aweb.message_vocabulary import MessageInputSource, observe_message_vocabulary
 from aweb.identity_address import require_address_evidence
@@ -81,7 +85,6 @@ from aweb.messaging.kinds import ContentModeValue, MessageTransport
 from aweb.identity_auth_deps import MessagingAuth, auth_dids, participant_dids
 from aweb.member_team_key import (
     read_participant_identity_projections,
-    recipient_not_found,
 )
 from aweb.inbound_modes import effective_inbound_modes
 from aweb.messaging.address_auth import (
@@ -1150,7 +1153,7 @@ async def _resolve_named_recipients(
                 registry_client=runtime.registry_client,
             )
             if row is None:
-                raise recipient_not_found(label=alias)
+                raise RecipientNotCurrentMember(label=alias)
             target_rows.append(row)
         if local_aliases:
             local_rows = await messaging_participants_by_aliases(
@@ -1165,7 +1168,7 @@ async def _resolve_named_recipients(
                 alias for alias in local_aliases if alias not in resolved_aliases
             ]
             if missing:
-                raise recipient_not_found(label=", ".join(missing))
+                raise RecipientNotCurrentMember(label=", ".join(missing))
             target_rows.extend(local_rows)
         for row in target_rows:
             target_did = (row.get("did_aw") or row.get("did_key") or "").strip()
@@ -1177,7 +1180,7 @@ async def _resolve_named_recipients(
         if row is None and did.startswith("did:aw:"):
             _raise_bare_did_chat_first_contact_unsupported()
         if row is None:
-            raise recipient_not_found(label=did)
+            raise RecipientNotCurrentMember(label=did)
         resolved[did] = identity_recipient(row)
 
     for address in to_addresses:

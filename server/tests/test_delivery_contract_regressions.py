@@ -165,6 +165,35 @@ async def test_mail_continuation_mismatch_explains_how_to_keep_or_change_the_thr
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("by", ["name", "address"])
+@pytest.mark.parametrize("channel", ["mail", "chat"])
+async def test_a_send_to_a_retired_agent_has_the_code_of_an_unknown_recipient(
+    privacy_app, channel, by
+):
+    env = privacy_app
+    alice, carol = env.actors["alice"], env.actors["carol"]
+    await _self_delete_workspace(env, carol)
+    to = "carol" if by == "name" else f"{TEAM.split(':', 1)[1]}/carol"
+    field = "alias" if by == "name" else "address"
+    if channel == "mail":
+        path, body = "/v1/messages", {f"to_{field}": to, "body": "hello"}
+    else:
+        path, body = "/v1/chat/sessions", {f"to_{field}es": [to], "message": "hello"}
+    refused = await env.client.post(
+        path,
+        content=json.dumps(body).encode(),
+        auth=team_auth(alice.sk, alice.did, TEAM, alice.certificate),
+        headers={"Content-Type": "application/json"},
+    )
+    assert refused.status_code == 404, refused.text
+    assert refused.json()["reason"] == "recipient_identity_not_found"
+    assert await env.db.fetch_value("SELECT count(*) FROM {{tables.messages}}") == 0
+    assert (
+        await env.db.fetch_value("SELECT count(*) FROM {{tables.chat_messages}}") == 0
+    )
+
+
+@pytest.mark.asyncio
 async def test_mail_missing_native_recipient_explains_reconnection_and_keeps_live_neighbour(
     privacy_app,
 ):

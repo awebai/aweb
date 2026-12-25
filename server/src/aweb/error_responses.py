@@ -9,6 +9,7 @@ from aweb.messaging.refusals import (
     DeliveryRefusalCode,
     RecipientAddressNotFound,
     RecipientLeftTeam,
+    RecipientNotCurrentMember,
     RecipientRegistryUnavailable,
     SelfSendRefused,
 )
@@ -72,6 +73,7 @@ async def service_error_handler(request: Request, exc: Exception) -> JSONRespons
             DeliveryPolicyRefused,
             RecipientAddressNotFound,
             RecipientLeftTeam,
+            RecipientNotCurrentMember,
             RecipientRegistryUnavailable,
             SelfSendRefused,
         ),
