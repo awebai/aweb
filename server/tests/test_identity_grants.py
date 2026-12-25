@@ -1146,36 +1146,6 @@ async def test_grant_flag_off_checks_revocation_without_acquiring_registrations(
     assert "cert-1" not in {cert.certificate_id for cert in certificates}
 
 
-@pytest.mark.asyncio
-async def test_legacy_grant_without_issuing_certificate_still_works(aweb_cloud_db):
-    """Grants minted before issued_by_certificate_id was recorded cannot be
-    checked; they keep working, bounded by their own expiry."""
-    app, _ = await _fixture(aweb_cloud_db.env)
-    signing_key, did_key = _session_keypair()
-    async with AsyncClient(
-        transport=ASGITransport(app=app), base_url="http://test"
-    ) as client:
-        grant_id = (
-            await _mint(client, grant_did_key=did_key, scopes=["mail.send"])
-        ).json()["grant_id"]
-        await aweb_cloud_db.aweb_db.execute(
-            "UPDATE {{tables.identity_session_grants}} SET issued_by_certificate_id = NULL WHERE grant_id = $1::UUID",
-            grant_id,
-        )
-        await _revoke_issuer(app)
-        resp = await client.post(
-            "/v1/messages",
-            headers=_grant_headers(
-                signing_key=signing_key,
-                did_key=did_key,
-                grant_id=grant_id,
-                method="POST",
-                path="/v1/messages",
-            ),
-        )
-    assert resp.status_code == 200, resp.text
-
-
 def _build_real_messaging_app(aweb_db) -> FastAPI:
     app = FastAPI()
     install_service_error_handlers(app)
@@ -1387,7 +1357,7 @@ def _grant_identity(scopes: list[str]) -> TeamIdentity:
         grant=GrantContext(
             grant_id="11111111-1111-4111-8111-111111111111",
             session_did_key="did:key:zGrant",
-            issuing_certificate_id=None,
+            issuing_certificate_id="cert-1",
             scopes=tuple(scopes),
             expires_at=datetime.now(timezone.utc) + timedelta(minutes=5),
         ),
