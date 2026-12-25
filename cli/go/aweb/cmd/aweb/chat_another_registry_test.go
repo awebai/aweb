@@ -131,4 +131,44 @@ func TestAChatIsContinuedForAnIdentityOfAnotherRegistry(t *testing.T) {
 			}
 		})
 	}
+
+	// Rae's ID is ended at its own registry, which is not the team's: that one
+	// says who answered for what rae wrote before, and after.
+	run("rae", "mail", "send", "--to", "bob", "--subject", "before", "--body", "before", "--plaintext")
+	awaitSecondAfter(t, ctx, time.Now()) // The service gives a message's time in whole seconds.
+	cutoff := time.Now().UTC().Format("2006-01-02T15:04:05.000000Z")
+	run("rae", "mail", "send", "--to", "bob", "--subject", "after", "--body", "after", "--plaintext")
+	read := func() map[string]answeredMessage {
+		t.Helper()
+		var inbox struct {
+			Messages []answeredMessage `json:"messages"`
+		}
+		if err := json.Unmarshal(run("bob", "mail", "inbox", "--show-all").stdout, &inbox); err != nil {
+			t.Fatal(err)
+		}
+		mails := map[string]answeredMessage{}
+		for _, m := range inbox.Messages {
+			mails[m.Body] = m
+		}
+		return mails
+	}
+	for when, m := range read() {
+		if m.VerificationStatus != awid.Verified || m.Responsibility == nil || m.Responsibility.Reason != "verified" {
+			t.Errorf("%s, while the ID stands: %s, %+v", when, m.VerificationStatus, m.Responsibility)
+		}
+	}
+	head, err := idRevokeHead(ctx, idStatusAt(world.identityRegistry, resolver, world.idRegistry), world.idDomain, identity.StableID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := world.identityRegistry.RevokeIDCertificateAt(ctx, world.idRegistry, world.idDomain, identity.StableID, awid.KeySigner(world.idNamespaceKey), &head, &cutoff); err != nil {
+		t.Fatal(err)
+	}
+	mails := read()
+	if m := mails["before"]; m.VerificationStatus != awid.Verified || m.Responsibility == nil || m.Responsibility.EndedAt == "" {
+		t.Errorf("before the ID ended: %s, %+v", m.VerificationStatus, m.Responsibility)
+	}
+	if m := mails["after"]; m.VerificationStatus != awid.Failed || m.Responsibility == nil || !m.Responsibility.Ended() {
+		t.Errorf("after the ID ended: %s, %+v", m.VerificationStatus, m.Responsibility)
+	}
 }

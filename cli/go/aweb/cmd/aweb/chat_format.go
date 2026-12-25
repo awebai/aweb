@@ -62,7 +62,7 @@ func formatChatSend(v any) string {
 	tags := ""
 	if tagEvent != nil {
 		timestamp = tagEvent.Timestamp
-		tags = formatVerificationTag(tagEvent.VerificationStatus) + formatContactTag(tagEvent.IsContact)
+		tags = formatVerificationTag(tagEvent.VerificationStatus, tagEvent.Responsibility) + formatContactTag(tagEvent.IsContact)
 	}
 	replyFrom := preferredIdentityDisplayLabel(
 		func() string {
@@ -161,7 +161,7 @@ func formatChatSend(v any) string {
 		if messageIndex > 0 {
 			sb.WriteString("\n---\n\n")
 		}
-		tags := formatVerificationTag(event.VerificationStatus) + formatContactTag(event.IsContact)
+		tags := formatVerificationTag(event.VerificationStatus, event.Responsibility) + formatContactTag(event.IsContact)
 		writeChatLine("Chat from", preferredIdentityDisplayLabel(firstNonEmpty(event.SenderName, event.FromAgent), event.FromAddress, event.FromStableID, event.FromDID, "")+tags, event.Timestamp)
 		sb.WriteString(fmt.Sprintf("Body: %s\n", termtext.Block(event.Body)))
 		messageIndex++

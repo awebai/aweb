@@ -234,7 +234,7 @@ func (w *readingWorld) registry(rw http.ResponseWriter, r *http.Request) {
 	case at == "address" && strings.HasSuffix(r.URL.Path, "/"+s.name):
 		_ = json.NewEncoder(rw).Encode(map[string]any{"address_id": "a", "domain": s.domain, "name": s.name, "did_aw": s.stableID, "current_did_key": head.NewDIDKey})
 	case strings.HasSuffix(r.URL.Path, "/"+s.stableID+"/key"):
-		_ = json.NewEncoder(rw).Encode(map[string]any{"did_aw": s.stableID, "current_did_key": head.NewDIDKey, "log_head": head})
+		_ = json.NewEncoder(rw).Encode(map[string]any{"did_aw": s.stableID, "current_did_key": head.NewDIDKey, "id_tree": map[string]any{"enrolled": false}, "log_head": head})
 	case strings.HasSuffix(r.URL.Path, "/"+s.stableID+"/log"):
 		log := s.log
 		if w.logOf != nil {
