@@ -701,7 +701,10 @@ export class SenderTrustManager {
     const pinKey = store.addresses.get(trustAddress);
     if (pinKey === undefined) return false;
     if (!fromStableID) return pinKey === fromDID;
-    return pinKey === fromStableID && store.pins.get(pinKey)?.did_key === fromDID;
+    const pin = store.pins.get(pinKey);
+    // An identity has one entry under its ID. At another address of its own, the
+    // entry stays under the key and names the ID that was confirmed.
+    return pinKey === fromStableID ? pin?.did_key === fromDID : pinKey === fromDID && pin?.stable_id === fromStableID;
   }
 
   private unresolvedMetadataResult(meta: AgentMeta): TrustResult {
