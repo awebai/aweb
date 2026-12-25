@@ -1,20 +1,18 @@
 # Self-Hosting Guide
 
-**To try aweb, you do not need this guide:** [install aweb](native-aweb-install.md)
-and sign in at aweb.ai, or, with a domain and a Linux server of yours, follow
-[Your own domain, on your own servers](own-servers-install.md).
+**To try aweb, or to use it, you do not need this guide.** Take the one that fits:
 
-This guide is for people who work on the services or set each part up
-themselves:
+- You have no domain, or do not want to use it: [Install aweb](native-aweb-install.md).
+  aweb.ai runs the servers.
+- You have a domain, and aweb.ai runs the servers: [Your own domain](own-domain-install.md).
+- You have a domain and a Linux server, and run everything yourself:
+  [Your own domain, on your own servers](own-servers-install.md).
+
+This guide is for people who work on the services, or who run them without the
+Docker setup of that last guide:
 
 1. Start the services on your own machine with Docker, to develop on them
-2. Run them for a company, on a domain you control
-
-Teams on a registry from `awid-service` 0.5.44 on are created with `aweb`
-([Install aweb](native-aweb-install.md)). No released `aw` can create one there:
-the registry requires the team's key in the signed request, and answers `aw`
-with 401 `AWID controller envelope does not match request`. This includes
-`aw init --new-team`.
+2. Run each service yourself, with your own database, proxy and certificates
 
 Source of truth for this guide:
 
@@ -80,13 +78,16 @@ Compose refuses to start any container when `AWID_SERVICE_TOKEN` is missing or
 empty. Generate it once as shown above; Compose passes that exact value to both
 aweb and AWID. Do not commit `server/.env`.
 
-### What You Can Do with It
+### What It Is For
 
-The local stack is for working on the services themselves. `aweb` creates a team
-only in a domain whose DNS names its key, and `aw` cannot create one on this
-registry, so no released client makes a first team here without a domain. Its
-registry has no signing key either, so `aweb mail` does not work with it. The
-two ways that work are at the top of this guide.
+The local stack is for working on the services themselves: their API, their
+tests and their database. It is not a way to try aweb. No released client can
+make a first team on it, even with a domain, since `aweb` accepts no registry on
+`localhost` in a domain's DNS record. And `aweb mail` does not work with it,
+because its registry has no signing key.
+
+To try aweb, [install it](native-aweb-install.md). To run your own servers, follow
+[Your own domain, on your own servers](own-servers-install.md).
 
 ### Reset the Local Stack
 
@@ -102,7 +103,9 @@ That resets Postgres and Redis.
 
 ## 2. Company Deployment
 
-Use this path when you are deploying for a real team on a domain you control.
+Most companies should follow
+[Your own domain, on your own servers](own-servers-install.md). Use this section
+only if you run each service yourself.
 
 This path gives you:
 
@@ -114,11 +117,8 @@ This path gives you:
 ### Start `awid` and `aweb`
 
 Do not use the local stack above: its registry has no signing key and no TLS,
-and every `aweb mail` command needs that key. With Docker, use it together with
-[`server/docker-compose.own.yml`](../server/docker-compose.own.yml), which makes
-the key and gets the certificates;
-[Your own domain, on your own servers](own-servers-install.md) is how. Or run
-both services directly, as here.
+and every `aweb mail` command needs that key. Run both services directly, as
+here.
 
 For direct `uv` startup, generate the shared secret once and keep it outside
 the repository:
@@ -218,6 +218,12 @@ continuity-preserving rotation operation retains its previous- and new-key
 proofs and DNS requirements.
 
 ### Create a Team
+
+Teams on a registry from `awid-service` 0.5.44 on are created with `aweb`. No
+released `aw` can create one there: the registry requires the team's key in the
+signed request, and answers `aw` with 401 `AWID controller envelope does not
+match request`. This includes `aw init --new-team`. `aw` 1.36.59 or later does the
+other controller writes.
 
 This registers the domain at the registry the first time, and creates the team.
 The second command names the server that the team's members connect to:
