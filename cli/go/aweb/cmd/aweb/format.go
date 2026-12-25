@@ -14,12 +14,20 @@ import (
 // The mail text formatters are aw's (cli/go/cmd/aw/format.go:17-88,
 // 252-266, 307-343), with the reply hint naming this client.
 
-func formatVerificationTag(status awid.VerificationStatus) string {
+// formatVerificationTag is what stands beside a sender whom the client does not
+// confirm, and beside one whose identity ended after the message came.
+func formatVerificationTag(status awid.VerificationStatus, answers *awid.SenderAnswers) string {
 	if status.Trusted() {
+		if answers != nil && answers.EndedAt != "" {
+			return " [this identity has ended since]"
+		}
 		return ""
 	}
 	switch status {
 	case awid.Failed:
+		if answers != nil && answers.Ended() {
+			return " [VERIFICATION FAILED: this identity has ended]"
+		}
 		return " [VERIFICATION FAILED]"
 	case awid.IdentityMismatch:
 		return " [IDENTITY MISMATCH]"
@@ -189,7 +197,7 @@ func formatMailInbox(resp *awid.InboxResponse, continuation inboxContinuation) s
 		if subj != "" {
 			subj = " — " + subj
 		}
-		tags := formatVerificationTag(msg.VerificationStatus) + formatContactTag(msg.IsContact)
+		tags := formatVerificationTag(msg.VerificationStatus, msg.Responsibility) + formatContactTag(msg.IsContact)
 		sb.WriteString(fmt.Sprintf("- %s%s%s: %s\n", termtext.Line(senderLabel(msg.SenderName(), msg.FromAddress, msg.FromStableID, msg.FromDID)), subj, tags, messageText(msg.Body, msg.DecryptError)))
 		for _, attachment := range msg.Attachments {
 			sb.WriteString(fmt.Sprintf("  Attachment %s: %s (%s, %d bytes, expires %s)\n", termtext.Line(attachment.ID), termtext.Line(attachment.Filename), termtext.Line(attachment.MediaType), attachment.Size, termtext.Line(attachment.ExpiresAt)))
@@ -261,7 +269,7 @@ func formatMailShowResponse(resp *awid.InboxResponse, notice string, selection m
 		if subj != "" {
 			subj = " — " + subj
 		}
-		tags := formatVerificationTag(msg.VerificationStatus) + formatContactTag(msg.IsContact)
+		tags := formatVerificationTag(msg.VerificationStatus, msg.Responsibility) + formatContactTag(msg.IsContact)
 		sb.WriteString(fmt.Sprintf("- %s%s%s: %s\n", termtext.Line(senderLabel(msg.SenderName(), msg.FromAddress, msg.FromStableID, msg.FromDID)), subj, tags, messageText(msg.Body, msg.DecryptError)))
 		for _, attachment := range msg.Attachments {
 			sb.WriteString(fmt.Sprintf("  Attachment %s: %s (%s, %d bytes, expires %s)\n", termtext.Line(attachment.ID), termtext.Line(attachment.Filename), termtext.Line(attachment.MediaType), attachment.Size, termtext.Line(attachment.ExpiresAt)))
@@ -281,7 +289,7 @@ func formatMailShowResponse(resp *awid.InboxResponse, notice string, selection m
 // The chat history formatters are aw's (cli/go/cmd/aw/format.go:59-68, 744-758).
 
 func formatChatEventLine(m chat.Event) string {
-	tags := formatVerificationTag(m.VerificationStatus) + formatContactTag(m.IsContact)
+	tags := formatVerificationTag(m.VerificationStatus, m.Responsibility) + formatContactTag(m.IsContact)
 	from := senderLabel(firstNonEmpty(m.SenderName, m.FromAgent), m.FromAddress, m.FromStableID, m.FromDID)
 	ts := ""
 	if m.Timestamp != "" {

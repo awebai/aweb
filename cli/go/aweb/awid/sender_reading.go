@@ -923,7 +923,10 @@ func (c *Client) askSender(ctx context.Context, registry *RegistryResolver, send
 		}
 	}
 	if known.home != "" {
-		all.Go(func() { askKey(home, known.home, registry) })
+		all.Go(func() {
+			askKey(home, known.home, registry)
+			c.askSenderAnswers(home, &keyProof{registry: registry, url: known.home}, sender)
+		})
 	}
 	if domain, name, addressed := splitRegistryAddress(sender.Address); addressed {
 		authority, err := registry.discoverAuthority(ctx, domain)
@@ -936,6 +939,7 @@ func (c *Client) askSender(ctx context.Context, registry *RegistryResolver, send
 		})
 		if known.home == "" {
 			askKey(ctx, authority.RegistryURL, registry)
+			c.askSenderAnswers(ctx, &keyProof{registry: registry, url: authority.RegistryURL}, sender)
 		}
 		return
 	}
