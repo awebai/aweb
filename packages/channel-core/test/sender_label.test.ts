@@ -12,7 +12,7 @@ interface Vector {
   name: string; from_did: string; from_stable_id: string | null; row_alias: string; row_address: string | null;
   signed_from: string | null; signed_team: string | null; sender_membership: SenderMembership;
   roster?: { answer: "member" | "absent" | "unreadable" | "unsupported"; did_key?: string };
-  stored?: { address: string; stable_id: string; did_key: string };
+  stored?: { address: string; stable_id: string | null; did_key: string };
   expected: { status: string; name: string; team: string | null; from_address: string | null };
 }
 const file = JSON.parse(readFileSync(new URL("../../../test-vectors/trust/sender-label-v1.json", import.meta.url), "utf8")) as
@@ -44,7 +44,7 @@ test.each(file.vectors.map((vector) => [vector.name, vector] as const))("%s", as
   const registry = { verifyStableIdentity: async () => ({ outcome: "OK_VERIFIED", currentDidKey: vector.from_did }) };
   const trust = new SenderTrustManager(client as never, registry as never, file.selected_team, "");
   const store = new PinStore();
-  if (vector.stored) store.recordConfirmedIdentity(vector.stored.stable_id, vector.stored.address, vector.stored.stable_id, vector.stored.did_key);
+  if (vector.stored) store.recordConfirmedIdentity(vector.stored.stable_id ?? vector.stored.did_key, vector.stored.address, vector.stored.stable_id ?? undefined, vector.stored.did_key);
   const before = store.toYAML();
   // As the message comes to its checks: read, its signature verified, and opened.
   const row = {

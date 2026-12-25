@@ -2,8 +2,9 @@ import { APIError, type APIClient } from "./client.js";
 import type { MessageEnvelope, VerificationStatus } from "../identity/signing.js";
 import type { ReplacementAnnouncement, RotationAnnouncement, SenderMembership } from "../identity/trust.js";
 import { messageRowForm } from "../identity/encrypted.js";
-import { signedDisplayMatches } from "../identity/signed_display.js";
+import { signsAnotherSenderID, signedDisplayMatches } from "../identity/signed_display.js";
 import {
+  isTrustedVerificationStatus,
   signedPayloadConversationStatus,
   verifyMessage,
   verifySignedPayload,
@@ -80,6 +81,10 @@ export async function fetchHistory(
     }
     hydrateAddressesFromSignedPayload(msg);
     msg.verification_status = await verifyChatMessage(msg);
+    // The row's ID, where it gives one, is what the signed claim is compared with.
+    if (isTrustedVerificationStatus(msg.verification_status) && signsAnotherSenderID(msg.signed_payload, msg.from_stable_id)) {
+      msg.verification_status = "identity_mismatch";
+    }
   }
 
   return resp.messages;

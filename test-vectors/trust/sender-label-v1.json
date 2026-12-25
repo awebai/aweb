@@ -745,6 +745,104 @@
       }
     },
     {
+      "name": "an ID that is no permanent ID, and an entry of the sender's key at the address they sign",
+      "from_did": "did:key:z6MktojHN9D8obak7C9wjpTzCRrdE5zC6cxt5ANUFnQskgbs",
+      "from_stable_id": "junk",
+      "row_alias": "yara",
+      "row_address": null,
+      "signed_from": "other.test/yara",
+      "signed_team": null,
+      "sender_membership": {
+        "team_id": "crew:acme.com",
+        "state": "active",
+        "member_did_aw": null,
+        "member_did_key": "did:key:z6MktojHN9D8obak7C9wjpTzCRrdE5zC6cxt5ANUFnQskgbs",
+        "member_alias": "yara"
+      },
+      "stored": {
+        "address": "other.test/yara",
+        "stable_id": null,
+        "did_key": "did:key:z6MktojHN9D8obak7C9wjpTzCRrdE5zC6cxt5ANUFnQskgbs"
+      },
+      "expected": {
+        "status": "identity_mismatch",
+        "name": "yara",
+        "team": "crew:acme.com",
+        "from_address": null
+      }
+    },
+    {
+      "name": "the sender's own key as their permanent ID, and an entry of that key at the address they sign",
+      "from_did": "did:key:z6MktojHN9D8obak7C9wjpTzCRrdE5zC6cxt5ANUFnQskgbs",
+      "from_stable_id": "did:key:z6MktojHN9D8obak7C9wjpTzCRrdE5zC6cxt5ANUFnQskgbs",
+      "row_alias": "yara",
+      "row_address": null,
+      "signed_from": "other.test/yara",
+      "signed_team": null,
+      "sender_membership": {
+        "team_id": "crew:acme.com",
+        "state": "active",
+        "member_did_aw": null,
+        "member_did_key": "did:key:z6MktojHN9D8obak7C9wjpTzCRrdE5zC6cxt5ANUFnQskgbs",
+        "member_alias": "yara"
+      },
+      "stored": {
+        "address": "other.test/yara",
+        "stable_id": null,
+        "did_key": "did:key:z6MktojHN9D8obak7C9wjpTzCRrdE5zC6cxt5ANUFnQskgbs"
+      },
+      "expected": {
+        "status": "identity_mismatch",
+        "name": "yara",
+        "team": "crew:acme.com",
+        "from_address": null
+      }
+    },
+    {
+      "name": "a label that is another's key",
+      "from_did": "did:key:z6MktojHN9D8obak7C9wjpTzCRrdE5zC6cxt5ANUFnQskgbs",
+      "from_stable_id": null,
+      "row_alias": "yara",
+      "row_address": null,
+      "signed_from": "did:key:z6MkhaXgBZDvotDkL5257faiztiGiC2QtKLGpbnnEGta2doK",
+      "signed_team": null,
+      "sender_membership": {
+        "team_id": "crew:acme.com",
+        "state": "active",
+        "member_did_aw": null,
+        "member_did_key": "did:key:z6MktojHN9D8obak7C9wjpTzCRrdE5zC6cxt5ANUFnQskgbs",
+        "member_alias": "yara"
+      },
+      "expected": {
+        "status": "identity_mismatch",
+        "name": "yara",
+        "team": "crew:acme.com",
+        "from_address": null
+      }
+    },
+    {
+      "name": "a label that is the sender's own key",
+      "from_did": "did:key:z6MktojHN9D8obak7C9wjpTzCRrdE5zC6cxt5ANUFnQskgbs",
+      "from_stable_id": null,
+      "row_alias": "yara",
+      "row_address": null,
+      "signed_from": "did:key:z6MktojHN9D8obak7C9wjpTzCRrdE5zC6cxt5ANUFnQskgbs",
+      "signed_team": null,
+      "sender_membership": {
+        "team_id": "crew:acme.com",
+        "state": "active",
+        "member_did_aw": null,
+        "member_did_key": "did:key:z6MktojHN9D8obak7C9wjpTzCRrdE5zC6cxt5ANUFnQskgbs",
+        "member_alias": "yara"
+      },
+      "expected": {
+        "status": "verified",
+        "name": "yara",
+        "team": "crew:acme.com",
+        "from_address": null
+      }
+    },
+    {
       "name": "control: a sender with a permanent ID keeps the address",
       "from_did": "did:key:z6MktojHN9D8obak7C9wjpTzCRrdE5zC6cxt5ANUFnQskgbs",
       "from_stable_id": "did:aw:2CiZ88hVpMFhHrXFhRrpsxVwYqMg",

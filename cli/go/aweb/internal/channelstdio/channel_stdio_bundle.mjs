@@ -4600,6 +4600,10 @@ function signedClaimsEqual(signedPayload, displayed) {
   if (!signed) return false;
   return Object.entries(displayed).every(([name, shown]) => signed[name] === shown);
 }
+function signsAnotherSenderID(signedPayload, rowStableID) {
+  const signed = signedPayload ? claims(signedPayload)?.from_stable_id : void 0;
+  return !!signed && signed !== rowStableID;
+}
 function signedDisplayMatches(signedPayload, displayed) {
   const signed = claims(signedPayload);
   return signed !== null && everyClaimMatches(signed, displayed);
@@ -4659,6 +4663,9 @@ async function fetchInbox(client, unreadOnly = true, limit = 50, messageID, log 
       }
       hydrateAddressesFromSignedPayload(msg);
       msg.verification_status = await verifyInboxMessage(msg);
+      if (isTrustedVerificationStatus(msg.verification_status) && signsAnotherSenderID(msg.signed_payload, msg.from_stable_id)) {
+        msg.verification_status = "identity_mismatch";
+      }
     } catch {
       msg.verification_status = "failed";
       msg.verification_error = true;
@@ -4776,6 +4783,9 @@ async function fetchHistory(client, sessionId, unreadOnly = false, limit = 50, m
     }
     hydrateAddressesFromSignedPayload2(msg);
     msg.verification_status = await verifyChatMessage(msg);
+    if (isTrustedVerificationStatus(msg.verification_status) && signsAnotherSenderID(msg.signed_payload, msg.from_stable_id)) {
+      msg.verification_status = "identity_mismatch";
+    }
   }
   return resp.messages;
 }
@@ -10502,6 +10512,7 @@ var SenderTrustManager = class {
   async resolveTrustMetadata(verificationStatus, rawAddress, fromStableID, toDID, toStableID, context) {
     const status = this.checkRecipientBinding(statusToCheck(verificationStatus), toDID, toStableID);
     const trimmedAddress = rawAddress.trim();
+    if (claimsNoPermanentID(fromStableID)) return void 0;
     if (context && !fromStableID && (this.teamID || context.senderMembership)) {
       const resolved2 = {
         trustAddress: this.canonicalTrustAddress(trimmedAddress),
@@ -10607,6 +10618,7 @@ var SenderTrustManager = class {
     let status = this.checkRecipientBinding(verificationStatus, toDID, toStableID);
     const acceptedInput = isTrustedVerificationStatus(verificationStatus);
     const recipientBindingMismatch = acceptedInput && status === "identity_mismatch";
+    if (acceptedInput && claimsNoPermanentID(fromStableID)) return { status: "identity_mismatch", stored: false };
     if (resolved?.receivedLocalSender) {
       const local = resolved.receivedLocalSender;
       if (!acceptedInput || recipientBindingMismatch) return { status, stored: false };
@@ -10899,9 +10911,6 @@ var SenderTrustManager = class {
     }
     if (meta.custody === "custodial" && status === "verified") {
       status = "verified_custodial";
-    }
-    if (fromStableID && !fromStableID.startsWith("did:aw:")) {
-      fromStableID = void 0;
     }
     let pinKey = fromDID;
     if (fromStableID) {
@@ -11200,6 +11209,9 @@ function teamRosterAliasReference(value, teamID, includeProjectedAddress) {
   const namespace = configuredTeamID.split(":", 2)[1]?.trim().toLowerCase();
   if (qualifier !== configuredTeamID.toLowerCase() && (!includeProjectedAddress || qualifier !== namespace)) return void 0;
   return alias;
+}
+function claimsNoPermanentID(stableID) {
+  return !!stableID && !stableID.startsWith("did:aw:");
 }
 function teamNamespace(teamID) {
   const parts = teamID.split(":");

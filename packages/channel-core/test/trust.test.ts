@@ -606,11 +606,11 @@ describe("SenderTrustManager", () => {
       authenticatedTeamClient({
         get: vi.fn(async () => localRoster({
           did_key: sender.did,
-          did_aw: "not-a-stable-did",
+          did_aw: "did:aw:alice",
           identity_scope: "global",
         })),
       }),
-      { verifyStableIdentity: vi.fn() } as never,
+      { verifyStableIdentity: async () => ({ outcome: "OK_DEGRADED" }) } as never,
       "backend:acme.com",
       "",
     ) as SenderTrustManager & {
@@ -639,7 +639,7 @@ describe("SenderTrustManager", () => {
     const prepared = await trust.resolveTrustMetadata(
       "verified",
       "alice",
-      "not-a-stable-did",
+      "did:aw:alice",
       undefined,
       undefined,
       { pinStore: store, fromDID: sender.did, verificationAddress: "alice" },
@@ -649,7 +649,7 @@ describe("SenderTrustManager", () => {
       lockHeld = true;
       try {
         return await trust.normalizeResolvedTrust(
-          store, "verified", "alice", sender.did, "not-a-stable-did", undefined, undefined,
+          store, "verified", "alice", sender.did, "did:aw:alice", undefined, undefined,
           undefined, undefined, "alice", prepared,
         );
       } finally {

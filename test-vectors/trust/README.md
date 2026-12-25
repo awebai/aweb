@@ -270,8 +270,8 @@ Vector fields:
   `unreadable`, or `unsupported` for a service with no such lookup. A case
   without it makes no such read.
 - `stored`: present only where the trust store holds an entry before the
-  message: its `address`, and the `stable_id` and `did_key` of the identity it
-  is for. In every case the store is the same after the message, except that
+  message: its `address`, and the `did_key` of the identity it is for, with its
+  `stable_id`, or `null` for an entry of a key alone. In every case the store is the same after the message, except that
   the last case, whose sender has a permanent ID, says nothing of it.
 - `expected`: `status`, and the `name`, `team` and `from_address` shown; `team`
   and `from_address` are `null` when there is none to show.

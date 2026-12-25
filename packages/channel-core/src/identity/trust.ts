@@ -303,6 +303,7 @@ export class SenderTrustManager {
   ): Promise<ResolvedTrustMetadata | undefined> {
     const status = this.checkRecipientBinding(statusToCheck(verificationStatus), toDID, toStableID);
     const trimmedAddress = rawAddress.trim();
+    if (claimsNoPermanentID(fromStableID)) return undefined;
     if (context && !fromStableID && (this.teamID || context.senderMembership)) {
       const resolved: ResolvedTrustMetadata = {
         trustAddress: this.canonicalTrustAddress(trimmedAddress), meta: this.unavailableAgentMeta(),
@@ -465,6 +466,7 @@ export class SenderTrustManager {
     let status = this.checkRecipientBinding(verificationStatus, toDID, toStableID);
     const acceptedInput = isTrustedVerificationStatus(verificationStatus);
     const recipientBindingMismatch = acceptedInput && status === "identity_mismatch";
+    if (acceptedInput && claimsNoPermanentID(fromStableID)) return { status: "identity_mismatch", stored: false };
     if (resolved?.receivedLocalSender) {
       const local = resolved.receivedLocalSender;
       if (!acceptedInput || recipientBindingMismatch) return { status, stored: false };
@@ -855,10 +857,6 @@ export class SenderTrustManager {
 
     if (meta.custody === "custodial" && status === "verified") {
       status = "verified_custodial";
-    }
-
-    if (fromStableID && !fromStableID.startsWith("did:aw:")) {
-      fromStableID = undefined;
     }
 
     let pinKey = fromDID;
@@ -1265,6 +1263,11 @@ function teamRosterAliasReference(value: string, teamID: string, includeProjecte
   const namespace = configuredTeamID.split(":", 2)[1]?.trim().toLowerCase();
   if (qualifier !== configuredTeamID.toLowerCase() && (!includeProjectedAddress || qualifier !== namespace)) return undefined;
   return alias;
+}
+
+/** Whether a sender's ID is given and is none that the registry gives: nothing can confirm it. */
+function claimsNoPermanentID(stableID: string | undefined): boolean {
+  return !!stableID && !stableID.startsWith("did:aw:");
 }
 
 /** The namespace of team:namespace, or nothing. */
