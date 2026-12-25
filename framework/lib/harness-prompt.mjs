@@ -12,6 +12,11 @@ import { readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 
+/** Why nothing is typed into an agent on `harness`, whose word harnessPrompt cannot read; null for
+ *  Claude Code, which says when it waits for a message. */
+export const nothingTells = (harness) => harness === "claude" ? null
+  : `${harness ? `its harness, ${harness},` : "its harness"} does not say when it waits for a message, and an Enter would answer any prompt it shows`;
+
 /** The processes of a pane, its own first, then its descendants, nearest first; its own alone when
  *  the process table cannot be read. */
 function paneProcesses(panePid, exec) {

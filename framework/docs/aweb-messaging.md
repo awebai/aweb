@@ -355,8 +355,11 @@ or works, waits, and Claude takes it afterwards.
 Where Claude ignores the channel (a telemetry opt-out, or an account with no
 channels), mail and chat stay unread, and the start [warns of it](configuration.md#the-development-channel-confirmation).
 
-On any other harness the wake broker delivers (`session`). The harness of the
-spawn decides: an agent spawned on Claude and later started on another gets no
+On any other harness the wake broker delivers (`session`). It types a wake
+only where something says that the agent waits for a message: agy's screen.
+On pi, Codex or any other harness its mail waits unread, and the spawn warns:
+`mail does not wake <name>: ... Its mail waits unread: ask it in its terminal
+to read its mail.` The harness of the spawn decides: an agent spawned on Claude and later started on another gets no
 wake there, and one spawned on another and later started on Claude keeps the
 broker's.
 

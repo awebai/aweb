@@ -15,7 +15,7 @@ import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { chmodSync, existsSync, lstatSync, renameSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import { admissionSettings } from "../lib/seat-settings.mjs";
 import { ACCEPT_TIMEOUT_MS, AFTER_RUN_MS, FINISH_TIMEOUT_MS, KEY_HOLDER_TIMEOUT_MS, EFFECT_TIMEOUT_MS, HOOK_BUDGET_MS, ANSWER_POLL_MS, INVITE_EXPIRES_SECONDS, NATIVE_TIMEOUT_MS, PENDING_RETRY_MS, startSeat } from "../oats-package/capabilities/aweb-messaging/lib/seat-start.mjs";
 
@@ -139,6 +139,17 @@ const subcommand = (argv) => { const at = argv.findIndex((a) => ["id", "team", "
 const ORDER = ["id team show-server", "id seat-binding preflight", "id seat-binding preflight", "id create --local", "id child invite", "id parent request", "id child receive", "id child approve", "id parent import", "id team add-member", "id team fetch-cert", "team connect --team", "wake register --registration-json"];
 // A start that ran every step: the answer has nothing to report.
 const completed = (answer, what = "the start completes") => assert.equal(answer.ok, true, `${what}: ${answer.message}`);
+
+// The broker types a wake only where something says the agent waits for a message (agy's screen):
+// on any other harness that the broker serves, whoever spawns is told that its mail waits unread.
+for (const harness of ["codex", "pi", undefined, "antigravity"]) test(`a start on ${harness ?? "no named harness"} ${harness === "antigravity" ? "warns of nothing" : "says that mail does not wake the agent"}`, (t) => {
+  const w = world(t);
+  const answer = startSeat({ env: { ...w.env, ...(harness ? { OATS_HARNESS: harness } : {}) }, run: w.run, publish: w.publish });
+  completed(answer);
+  assert.equal(w.calls.at(-1).includes("register"), true, "the wake is registered all the same");
+  assert.equal(answer.warning, harness === "antigravity" ? undefined
+    : `mail does not wake ${basename(w.home)}: ${harness ? `its harness, ${harness},` : "its harness"} does not say when it waits for a message, and a typed Enter could answer a prompt it shows. Its mail waits unread: ask it in its terminal to read its mail.`);
+});
 
 test("the reads pass, frame 1 binds the seat, each guarded effect runs in order for its published attempt, and the start completes", (t) => {
   const w = world(t);

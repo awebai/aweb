@@ -287,6 +287,9 @@ export function sleepFor(ms) {
  * `publish(receipt)` sends one receipt frame and returns once the kernel acknowledged it; `now()`
  * reads a monotonic clock in milliseconds, and `sleep(ms)` waits.
  */
+/** What the person who spawns an agent on `harness` is told: mail does not wake it. */
+export const unwokenMail = (name, harness) => `mail does not wake ${name}: ${harness ? `its harness, ${harness},` : "its harness"} does not say when it waits for a message, and a typed Enter could answer a prompt it shows. Its mail waits unread: ask it in its terminal to read its mail.`;
+
 export function startSeat({ env, run, publish, now = () => performance.now(), sleep = sleepFor }) {
   const started = now();
   // Whether `ms`, and the time after a run, are still left of the hook's budget.
@@ -581,7 +584,10 @@ export function startSeat({ env, run, publish, now = () => performance.now(), sl
       argv: (f) => ["wake", "register", "--registration-json", W, "--expected-binding-file", f, "--json"],
     });
     if (!registered.ok) return registered;
-    return { ok: true, env: agentEnv };
+    // The broker types a wake into the agent's terminal only where something says that it waits for
+    // a message (agy's screen), as `oats session input` does: anywhere else its mail waits unread.
+    if (env.OATS_HARNESS === "antigravity") return { ok: true, env: agentEnv };
+    return { ok: true, env: agentEnv, warning: unwokenMail(basename(home), env.OATS_HARNESS) };
   } catch (e) {
     if (e instanceof UnsafeArtifacts) return refuse("seat_artifacts_unsafe", e.message);
     throw e;
