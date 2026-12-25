@@ -694,8 +694,10 @@ class RegistryClient:
     _override_http_client: httpx.AsyncClient | None = field(
         init=False, repr=False, compare=False
     )
-    _named_registry_reads: NamedRegistryReads = field(
-        default_factory=NamedRegistryReads, init=False, repr=False, compare=False
+    # The reads at registries that domains name. Clients that live for one page
+    # count theirs with the client that lives as long as the process.
+    named_registry_reads: NamedRegistryReads = field(
+        default_factory=NamedRegistryReads, repr=False, compare=False, kw_only=True
     )
 
     def __post_init__(self, domain_verifier: DomainVerifier | None = None) -> None:
@@ -1034,7 +1036,7 @@ class RegistryClient:
                     with (
                         nullcontext()
                         if home_registry
-                        else self._named_registry_reads.one(origin)
+                        else self.named_registry_reads.one(origin)
                     ):
                         response = await _stream_registry_request(
                             client=http_client,
@@ -2810,6 +2812,7 @@ class CachedRegistryClient(RegistryClient):
         member_signing_keys: dict[str, bytes] | None = None,
         domain_verifier: DomainVerifier | None = None,
         registry_origin_context: OriginContext | None = None,
+        named_registry_reads: NamedRegistryReads | None = None,
     ) -> None:
         super().__init__(
             registry_url=registry_url,
@@ -2820,6 +2823,7 @@ class CachedRegistryClient(RegistryClient):
             service_token=service_token,
             domain_verifier=domain_verifier,
             registry_origin_context=registry_origin_context,
+            named_registry_reads=named_registry_reads or NamedRegistryReads(),
             member_signing_keys=dict(member_signing_keys or {}),
         )
         object.__setattr__(self, "redis_client", redis_client)
