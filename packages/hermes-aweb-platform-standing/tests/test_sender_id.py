@@ -6,6 +6,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).parent))
@@ -19,15 +20,6 @@ use_temp_hermes_home()
 
 from gateway.platform_registry import PlatformEntry, platform_registry  # noqa: E402
 
-platform_registry.register(
-    PlatformEntry(
-        name="aweb_standing",
-        label="Aweb",
-        adapter_factory=lambda cfg: None,
-        check_fn=lambda: True,
-    )
-)
-
 PACKAGE = Path(__file__).parents[1]
 spec = importlib.util.spec_from_file_location(
     "aweb_platform_standing_sender_id", PACKAGE / "adapter.py"
@@ -35,9 +27,18 @@ spec = importlib.util.spec_from_file_location(
 adapter_mod = importlib.util.module_from_spec(spec)
 sys.modules[spec.name] = adapter_mod
 spec.loader.exec_module(adapter_mod)
+# As Hermes registers the plugin: this names the setting that holds the list.
+adapter_mod.register(
+    SimpleNamespace(
+        register_platform=lambda **entry: platform_registry.register(
+            PlatformEntry(**entry)
+        )
+    )
+)
 
 ALICE = "did:aw:3FzG8oBSd9V"
 LOCAL_ALICE = "did:key:z6MksvU2YZCiNo7HwUSPCrjh22GQ5Gz5yq7vYFzjYgyKPkAA"
+OTHER_LOCAL = "did:key:z6MkhaXgBZDvotDkL5257faiztiGiC2QtKLGpbnnEGta2doK"
 LIST = "AWEB_STANDING_ALLOWED_USERS"
 
 
@@ -215,23 +216,59 @@ class AllowedSendersTests(HermesTestCase):
 
 
 class HermesAuthorizationTests(HermesTestCase):
-    async def test_hermes_admits_the_listed_id_and_nobody_of_the_same_name(self):
-        from gateway.authz_mixin import _principal_matches_allowlist
+    async def test_of_two_yaras_in_two_teams_hermes_admits_the_listed_one(self):
         from gateway.config import Platform
-        from gateway.session import SessionSource
+        from gateway.run import GatewayRunner
+
+        runner = GatewayRunner()
+        self.addCleanup(runner.close_all_session_db_handles)
+        if hasattr(runner.session_store, "close_all_db_handles"):
+            self.addCleanup(runner.session_store.close_all_db_handles)
+        adapter = adapter_mod.AwebAdapter(
+            adapter_mod.PlatformConfig(enabled=True, extra={})
+        )
+        runner.adapters[Platform("aweb_standing")] = adapter
 
         def admitted(message):
-            source = SessionSource(
-                platform=Platform("aweb_standing"),
+            source = adapter.build_source(
                 chat_id="mail:1",
+                chat_type="dm",
                 user_id=adapter_mod.sender_id(message),
-                user_name="alice",
+                user_name=adapter_mod.sender_name(
+                    message["from_alias"],
+                    message["sender_membership"]["team_id"],
+                    "main:acme.test",
+                ),
             )
-            return _principal_matches_allowlist(source, source.user_id, {ALICE})
+            return source.user_name, runner._is_user_authorized_for_source(
+                source, allow_adapter_delegation=False
+            )
 
-        alice = {"from_alias": "alice", "verification_status": "verified"}
-        self.assertTrue(admitted({**alice, "from_stable_id": ALICE}))
-        self.assertFalse(admitted({**alice, "from_did": LOCAL_ALICE}))
+        def yara(team, stored="", **ids):
+            return {
+                "from_alias": "yara",
+                "verification_status": "verified",
+                "sender_membership": {
+                    "team_id": team,
+                    "state": "active",
+                    "member_did_aw": stored,
+                },
+                **ids,
+            }
+
+        ours = yara("main:acme.test", from_did=LOCAL_ALICE)
+        theirs = yara("ops:acme.test", from_did=OTHER_LOCAL)
+        permanent = yara("ops:acme.test", stored=ALICE, from_stable_id=ALICE)
+        claimed = yara("ops:acme.test", from_did=OTHER_LOCAL, from_stable_id=ALICE)
+        for listed, admits in (
+            (LOCAL_ALICE, (True, False, False, False)),
+            (ALICE, (False, False, True, False)),
+        ):
+            with self.subTest(listed=listed), patch.dict(os.environ, {LIST: listed}):
+                self.assertEqual(
+                    [admitted(m) for m in (ours, theirs, permanent, claimed)],
+                    list(zip(("yara", "ops~yara", "ops~yara", "ops~yara"), admits)),
+                )
 
 
 if __name__ == "__main__":
