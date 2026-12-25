@@ -1,5 +1,6 @@
 import { readBoundedResponse, ResponseTooLargeError } from "../api/response.js";
 import { KeptAnswers } from "./kept_answers.js";
+import { Listening } from "./listening.js";
 import type { ResolveTxt } from "./registry.js";
 
 /** A failed question is not asked again for this long, nor anything of a registry that took all its time, and the time that others may take is counted over it. */
@@ -12,13 +13,15 @@ const OTHERS_MAX_BYTES = 64 * 1024;
 /** Of an ID's log: about 200 changes of key, whose signatures take about a second to check. */
 const OTHERS_LOG_MAX_BYTES = 128 * 1024;
 const OWN_MAX_BYTES = 10 * 1024 * 1024;
+/** Held up for longer than this, the reader cannot say that nothing came; it then listens as long again. */
+const HELD_UP_MS = 1_000;
 const STRANGERS_AT_ONCE = 4;
 const ACCEPTED_AT_ONCE = 64;
 
 /**
  * A question that was left out, or not followed to its end, because a limit of
- * ours was used up: the time for it, how much is read, or how long it is checked.
- * It says nothing of the registry: one that was not asked is not silent.
+ * ours was used up: the time for it, how much is read, or how long it is checked;
+ * or because the reader itself was held up and did not listen. It says nothing of the registry: one that was not asked is not silent.
  */
 export class NotAsked extends Error {}
 
@@ -140,32 +143,47 @@ export class RegistryReads {
   }
 
   private async within<T>(who: string, about: string, limit: number, cutShort: boolean, question: (signal: AbortSignal, read: () => void) => Promise<T>, isNone: (answer: T) => boolean): Promise<T> {
-    const controller = new AbortController();
-    let late: Error | undefined, read = false, timer: ReturnType<typeof setTimeout> | undefined;
+    const controller = new AbortController(), started = this.now(), watch = listening.begin();
+    // Its timer stands still on a machine that sleeps, and the clock goes on.
+    const heldUp = () => watch.heldUp() > HELD_UP_MS || this.now() - started > limit + HELD_UP_MS;
+    let late: Error | undefined, read = false, again = false, timer: ReturnType<typeof setTimeout> | undefined;
     const timeout = new Promise<never>((_, reject) => {
-      timer = setTimeout(() => {
+      const up = () => {
+        // What came while nobody listened is still read: the answer first, then the clock.
+        if (!cutShort && !again && heldUp()) {
+          again = true;
+          timer = setTimeout(up, HELD_UP_MS);
+          return;
+        }
         late = cutShort ? new NotAsked(`${who} had only the time that was left`)
+          : again ? new NotAsked(`the reader was held up while it asked ${who}`)
           : read ? new NotAsked(`the answer of ${who} takes longer to check than there is time`) : new Error(`${who} did not answer in ${limit / 1000} s`);
         controller.abort(late);
         reject(late);
-      }, limit);
+      };
+      timer = setTimeout(up, limit);
     });
     try {
       const answer = await Promise.race([question(controller.signal, () => { read = true; }), timeout]);
       if (isNone(answer)) this.failed(who, about, new Error(`${who} did not answer a moment ago`));
       return answer;
     } catch (error) {
-      if (late && cutShort) throw late;
       if (isDNSAnswer(error) || answered(error)) throw error;
+      // The next look asks again.
+      if (late instanceof NotAsked) throw late;
+      if (!late && !(error instanceof ResponseTooLargeError) && heldUp()) throw new NotAsked(`the reader was held up while it asked ${who}`);
       const failure = error instanceof ResponseTooLargeError ? new NotAsked(`the answer of ${who} is longer than the limit to what is read of it`)
         : error instanceof Error ? error : new Error(String(error));
-      this.failed(who, about, failure, !!late && !read);
+      this.failed(who, about, failure, !!late);
       throw failure;
     } finally {
       clearTimeout(timer);
+      watch.end();
     }
   }
 }
+
+const listening = new Listening();
 
 /** The time in one window in which there was a question open. Questions side by side take it once. */
 class Spent {
