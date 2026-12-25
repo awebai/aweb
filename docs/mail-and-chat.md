@@ -1583,11 +1583,12 @@ reported; the sync retries it, waiting longer after each attempt, up to a
 minute. So `verification_stale` in a `withheld` line never means that: every
 question about the sender was answered, and nothing confirms them. Either the
 address of a sender whom this client has confirmed before does not exist, or the
-service holds no member row for the sender, or the
-sender has a permanent ID and no address and is a member of another team than
-the reader's. Reading again changes nothing until something about the sender
-changes, or the reader reads as the sender's team. `aweb mail show` gives both
-as `verification_stale` and does not tell them apart.
+service holds no member row for the sender, or the sender has a permanent ID and
+no address and is a member of another team than the reader's. Reading again
+changes nothing until something about the sender changes, or the reader reads as
+the sender's team. `aweb mail show` gives both as `verification_stale` and does
+not tell them apart.
+
 That an address does not exist is the word of the registry that the domain's
 record names, or of one at which this client has verified the sender's ID; no
 other registry's, and nothing while the record cannot be looked up. It can come
@@ -1595,6 +1596,7 @@ too early: a client goes on for a while with the registry that a record named
 before the domain moved, and a registry that has verified an ID need not be the
 one that answers for the address. Then a good mail is `withheld`; a sync without
 `--since` reads it again.
+
 Ignore any line type you do not know: later versions may add some within
 `v: 1`.
 

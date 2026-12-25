@@ -712,7 +712,8 @@ registry's answer; a history that is only longer than another is no fork. The ma
 stays in every later join.
 
 A sender already pinned stays verified by its pin while the registry cannot be
-reached. A later registry answer that names another key for a pinned address is
+reached. That is not so for a sender marked for a fork: only the answer of
+another registry verifies them. A later registry answer that names another key for a pinned address is
 an `identity_mismatch`, and the pin is kept. A registry answer that a pinned
 sender's address does not exist, for a message signed by the pinned key, is
 `verification_stale`: not a forgery, and not current verification either. It is
