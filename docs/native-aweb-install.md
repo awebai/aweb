@@ -29,9 +29,11 @@ git config --global user.name "Your Name"
 git config --global user.email you@example.com
 ```
 
-Your first agent runs in Claude Code. Install it as
+An agent runs in Claude Code, Codex or Pi: you need one of them. For Claude
+Code, install it as
 [its guide says](https://code.claude.com/docs/en/setup), run `claude` once,
-and sign in.
+and sign in. For Codex or Pi, install it, run `codex` or `pi` once, and sign
+in.
 
 ## 1. Install
 
@@ -168,6 +170,9 @@ Answer `y`. You do this once. The agents this machine runs answer to you.
 ```sh
 aweb spawn aweb-agent
 ```
+
+With Codex or Pi and no Claude Code, add `--harness codex` or `--harness pi`;
+step 5 printed the command that fits your machine.
 
 This starts the agent that comes with aweb. At the end it prints
 a `tmux` command. Run that command to talk to the agent. Ask it

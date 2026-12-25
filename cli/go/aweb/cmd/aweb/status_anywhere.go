@@ -118,7 +118,11 @@ func runStatusAnywhere(cmd *cobra.Command, jsonOutput bool) error {
 	if jsonOutput {
 		return json.NewEncoder(out).Encode(status)
 	}
-	text := strings.Join(status.lines, "\n") + "\n" + status.step + ":\n\n  " + status.Next + "\n"
+	next := "  " + status.Next + "\n"
+	if status.Next == foundercli.FirstAgentCommand() {
+		next = foundercli.FirstAgent()
+	}
+	text := strings.Join(status.lines, "\n") + "\n" + status.step + ":\n\n" + next
 	_, err = io.WriteString(out, termtext.Body(text))
 	return err
 }
@@ -248,7 +252,7 @@ func nextStep(s statusAnywhere) (string, string) {
 	case s.WakeService.State != "running":
 		return "To start it, run", "aweb wake service install"
 	}
-	return "To start an agent," + inOrg, "aweb spawn aweb-agent"
+	return "To start an agent," + inOrg, foundercli.FirstAgentCommand()
 }
 
 // thisMachine reads this machine's identity from its home: its installed

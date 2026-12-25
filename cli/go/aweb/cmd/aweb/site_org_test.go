@@ -17,6 +17,7 @@ import (
 
 	"github.com/awebai/aw/aweb/awconfig"
 	"github.com/awebai/aw/aweb/awid"
+	"github.com/awebai/aw/aweb/internal/foundercli"
 	"github.com/awebai/aw/aweb/internal/orgcreate"
 	"github.com/awebai/aw/aweb/internal/registrysel"
 	"github.com/awebai/aw/aweb/internal/standingregistry"
@@ -237,7 +238,7 @@ func TestOrgCreateGivesAnOrganizationMadeOnTheSiteItsDirectory(t *testing.T) {
 	exit, said := create(directory)
 	want := m.domain + " is in " + directory + ".\n" +
 		"\nNext, so your agents can run on this computer:\n\n  aweb machine add\n" +
-		"\nThen start your first one:\n\n  aweb spawn " + orgcreate.FirstSoul + "\n"
+		"\nThen start your first one:\n\n" + foundercli.FirstAgent()
 	if exit != 0 || said != want {
 		t.Fatalf("aweb org create acme: exit %d\n%s\nwant\n%s", exit, said, want)
 	}

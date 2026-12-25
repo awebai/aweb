@@ -96,7 +96,7 @@ func formatAnswer(out orgcreate.Result) string {
 		}
 		b.WriteString("\nNext, so your agents can run on this computer:\n\n  aweb machine add\n")
 		if out.MainTeamID != "" {
-			fmt.Fprintf(&b, "\nThen start your first one:\n\n  aweb spawn %s\n", orgcreate.FirstSoul)
+			b.WriteString("\nThen start your first one:\n\n" + FirstAgent())
 		}
 	} else if out.Code == "dns_pending" && out.Holder != "" {
 		if out.Name != "" {

@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -19,6 +20,7 @@ import (
 	"time"
 
 	"github.com/awebai/aw/aweb/awconfig"
+	"github.com/awebai/aw/aweb/internal/foundercli"
 	"github.com/awebai/aw/aweb/internal/personlocal"
 )
 
@@ -41,7 +43,14 @@ func TestEachCommandFromTheSignInNamesTheNext(t *testing.T) {
 	h.invitations = awconfig.IDInvitationFileStore{Dir: filepath.Join(canonicalDir(t), "service-invitations")}
 	h.issuance = awconfig.IDIssuanceFileStore{Dir: filepath.Join(canonicalDir(t), "service-issuance")}
 	acme := makeOnSiteHeld(t, ctx, w, h, "acme")
-	h.organizations = append(h.organizations, siteOrganization(h, "bobco"))
+	// Of bobco they are a member only: somebody else made it and invited them.
+	acmeListed, acmeMemberships := h.organizations, h.memberships
+	bobco := makeOnSiteHeld(t, ctx, w, h, "bobco")
+	member := siteOrganization(h, "bobco")
+	member["teams"] = []any{"main:" + bobco.domain}
+	delete(bobco.certificates, "admin:"+bobco.domain)
+	maps.Copy(bobco.certificates, acmeMemberships)
+	h.organizations = append(acmeListed, member)
 
 	// Nobody has signed in on their computer. The stand-in signs with the
 	// person's key from this home, so it stays, without the founder's sign-in.
@@ -102,7 +111,7 @@ func TestEachCommandFromTheSignInNamesTheNext(t *testing.T) {
 		t.Fatalf("aweb org create acme said:\n%s", said)
 	}
 	next := regexp.MustCompile(`(?m)^  aweb (.*)$`).FindAllStringSubmatch(said, -1)
-	if len(next) != 2 || next[0][1] != "machine add" || next[1][1] != "spawn aweb-agent" {
+	if len(next) != 2 || next[0][1] != "machine add" || "aweb "+next[1][1] != foundercli.FirstAgentCommand() {
 		t.Fatalf("aweb org create acme names %v next", next)
 	}
 
@@ -112,9 +121,14 @@ func TestEachCommandFromTheSignInNamesTheNext(t *testing.T) {
 	if said := status(); strings.Contains(said, forAcme) || !strings.HasSuffix(said, "\nTo use bobco on this computer, run:\n\n  "+forBobco+"\n") {
 		t.Fatalf("aweb status after acme's directory:\n%s", said)
 	}
-	h.mu.Lock()
-	h.organizations = h.organizations[:1]
-	h.mu.Unlock()
+	if err := os.Mkdir(filepath.Join(home, "bobco"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Chdir(filepath.Join(home, "bobco"))
+	if said := run("", "org", "create", "bobco"); !strings.HasPrefix(said, bobco.domain+" is in ~/bobco.\n") || !strings.HasSuffix(said, "  aweb machine add\n\nThen start your first one:\n\n"+foundercli.FirstAgent()) {
+		t.Fatalf("a member's aweb org create bobco said:\n%s", said)
+	}
+	t.Chdir(home)
 	if said := status(); !strings.HasSuffix(said, "run this in your organization's directory:\n\n  aweb machine add\n") {
 		t.Fatalf("aweb status with every directory there:\n%s", said)
 	}
