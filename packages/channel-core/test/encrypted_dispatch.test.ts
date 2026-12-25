@@ -111,7 +111,7 @@ async function dispatch(kind: "mail" | "chat", mutation = "valid") {
   const client = { get: vi.fn(async () => ({ messages: [structuredClone(fetched)] })), post: vi.fn(async () => {}) };
   // This encryption/trust fixture predates ID-tree enrollment. State its legacy
   // enrollment explicitly, as the production key route does for these senders.
-  const registry = { idStatus: { enrollmentFor: vi.fn(async () => ({ state: "not_enrolled" })) },
+  const registry = { enrollmentAt: vi.fn(async () => ({ state: "not_enrolled" })),
     resolveIdentity: vi.fn(async () => ({ did: alice.did, stableID: alice.stable_id, address: alice.address, identityScope: "global", custody: "self" })),
     verifyStableIdentity: vi.fn(registryOf({ [alice.stable_id]: alice.did })) };
   if (mutation === "stale") registry.verifyStableIdentity = vi.fn(async () => ({ outcome: "STALE_CACHE" })) as never;

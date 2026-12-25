@@ -1,1 +1,0 @@
-- The channel, the Pi extension and the wake judge a sender by the trust store as it is saved at that moment, also when another `aweb` on the same machine changed it since they started. While the store cannot be read, messages are shown as not checked.

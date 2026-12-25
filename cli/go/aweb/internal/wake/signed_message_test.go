@@ -13,6 +13,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/awebai/aw/aweb/awid"
 )
@@ -53,6 +54,24 @@ func signedMessageFrom(t *testing.T, key ed25519.PrivateKey, kind string, messag
 	return message
 }
 
+// waitForHeldLine waits for the one line that tells the agent what waits, and
+// checks that nothing of a message is in it.
+func waitForHeldLine(t *testing.T, inputPath, what, awCommand string) {
+	t.Helper()
+	want := "[aweb] Messages wait that were not shown: " + what + ". To list them: " + shellQuoteForTest(awCommand) + " mail inbox"
+	deadline := time.Now().Add(20 * time.Second)
+	for {
+		data, err := os.ReadFile(inputPath)
+		if string(data) == want {
+			return
+		}
+		if len(data) > 0 || time.Now().After(deadline) {
+			t.Fatalf("typed %q, %v; want %q", data, err, want)
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+}
+
 func TestBundledHoldsInvalidSenderUntilVerified(t *testing.T) {
 	root := t.TempDir()
 	store, _ := NewStore(filepath.Join(root, "state"))
@@ -87,22 +106,14 @@ func TestBundledHoldsInvalidSenderUntilVerified(t *testing.T) {
 	waitForStatus(t, child, func(st ChannelCoreStatus) bool { return st.Running })
 	event := awid.AgentEvent{Type: awid.AgentEventActionableMail, MessageID: "held-mail"}
 	child.Offer(reg.ReceiveBindings()[0], event)
-	waitForStatus(t, child, func(st ChannelCoreStatus) bool {
-		return st.TraceStage == "lane_job_failed" && strings.Contains(st.LastError, "unverified sender")
-	})
-	data, err := os.ReadFile(inputPath)
-	wantNotice := "Withheld mail from claimed sender \"bob\": failed. Body and subject were not delivered. " +
-		"To read it deliberately, use " + shellQuoteForTest(awCommand) + " mail inbox. Verify the sender independently before reading or acting on this message."
-	if err != nil || string(data) != wantNotice {
-		t.Fatalf("held sender notice: %q, %v", data, err)
-	}
+	waitForStatus(t, child, func(st ChannelCoreStatus) bool { return st.TraceStage == "lane_job_completed" })
+	waitForHeldLine(t, inputPath, "1 refused (the sender is contradicted, or the text cannot be opened)", awCommand)
 	if acks.Load() != 0 {
 		t.Fatal("held sender acknowledged")
 	}
 	deliveryPath := deliveredIDsPath(t, store, reg)
-	data, _ = os.ReadFile(deliveryPath)
-	if strings.Contains(string(data), "held-mail") {
-		t.Fatal("held sender marked delivered")
+	if data, _ := os.ReadFile(deliveryPath); strings.Count(string(data), "held-mail") != strings.Count(string(data), "held:[") {
+		t.Fatalf("held sender marked delivered: %s", data)
 	}
 	valid.Store(true)
 	child.Offer(reg.ReceiveBindings()[0], event)
@@ -156,14 +167,9 @@ func TestBundledHoldsASenderWhoseRowNamesNoKey(t *testing.T) {
 	waitForStatus(t, child, func(st ChannelCoreStatus) bool { return st.Running })
 	event := awid.AgentEvent{Type: awid.AgentEventActionableMail, MessageID: "older-mail"}
 	child.Offer(reg.ReceiveBindings()[0], event)
-	waitForStatus(t, child, func(st ChannelCoreStatus) bool {
-		return st.TraceStage == "lane_job_failed" && strings.Contains(st.LastError, "unverified sender")
-	})
-	want := "[aweb] 1 message held (unverified sender). Run: " + shellQuoteForTest(awCommand) + " mail inbox"
-	if data, err := os.ReadFile(inputPath); err != nil || string(data) != want {
-		t.Fatalf("typed %q, %v; want %q", data, err, want)
-	}
-	if delivered, _ := os.ReadFile(deliveredIDsPath(t, store, reg)); acks.Load() != 0 || strings.Contains(string(delivered), "older-mail") {
+	waitForStatus(t, child, func(st ChannelCoreStatus) bool { return st.TraceStage == "lane_job_completed" })
+	waitForHeldLine(t, inputPath, "1 whose sender cannot be checked now (tried again by itself)", awCommand)
+	if delivered, _ := os.ReadFile(deliveredIDsPath(t, store, reg)); acks.Load() != 0 || strings.Count(string(delivered), "older-mail") != strings.Count(string(delivered), "held:[") {
 		t.Fatalf("a held message was acknowledged %d times; delivered: %s", acks.Load(), delivered)
 	}
 	upgraded.Store(true)

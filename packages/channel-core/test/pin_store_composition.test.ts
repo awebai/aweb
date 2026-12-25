@@ -202,7 +202,7 @@ describe("last_seen coalescing composed with the bounded CAS retry", () => {
         trust: new SenderTrustManager(
           rosterClient(did),
           {
-            idStatus: { enrollmentFor: async () => ({ state: "not_enrolled", domain: null }) },
+            enrollmentAt: async () => ({ state: "not_enrolled", domain: null }),
             verifyStableIdentity: async (address: string, id: string, key: string) => registryOf({ [id]: did })(address, id, key),
           } as never,
           TEAM,
