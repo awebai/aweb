@@ -690,11 +690,13 @@ the same for a message arriving now and for one read again later; the registry
 gives one answer for an address that was retired and one that never existed, so
 no history cut is drawn.
 
-The delivering server can never delete a pin or its anti-rollback anchor. Mail
-of a sender without a permanent ID (`did:aw`) reads, writes, moves and frees no
-pin: such a sender is read by the service's member row, and a name they share
-with somebody else changes nothing that is kept about that identity. A
-registered identity
+The delivering server can never delete a pin or its anti-rollback anchor. When
+the team roster or the read's membership projection gives a team-scoped member
+name to a local identity, the name's
+previous holder's pin moves to a retired key (`retired:<name>@<time>`) that no
+lookup reaches, keeping its record and anchor, and the name is free for the
+holder the roster names. A pin at a real `domain/name` address is never touched
+on the word of the roster or a membership attestation. A registered identity
 that is not, or no longer, on the reader's team is verified against the
 registry and its pin: the roster's silence says nothing about it, and leaving a
 team is not a sign of forgery.

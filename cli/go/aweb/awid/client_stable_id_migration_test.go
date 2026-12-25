@@ -2,6 +2,7 @@ package awid
 
 import (
 	"context"
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"testing"
@@ -147,6 +148,82 @@ func TestStableIDMigrationReportsWhyItDeclined(t *testing.T) {
 			}
 			if got[0].StableID != migrationStableID || got[0].Address != "acme.com/alice" {
 				t.Fatalf("decline does not identify the situation: %+v", got[0])
+			}
+		})
+	}
+}
+
+// What a stored entry vouches for when a message claims a permanent ID.
+func TestClaimedIDEntryConformanceVectors(t *testing.T) {
+	raw, err := os.ReadFile(filepath.Join("..", "..", "..", "..", "test-vectors", "trust", "claimed-id-entry-v1.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	type entry struct {
+		Under    string  `json:"under"`
+		StableID *string `json:"stable_id"`
+		DIDKey   string  `json:"did_key"`
+	}
+	var file struct {
+		Schema  string `json:"schema"`
+		Address string `json:"address"`
+		FromDID string `json:"from_did"`
+		Vectors []struct {
+			Name           string             `json:"name"`
+			Entry          *entry             `json:"entry"`
+			ClaimedID      string             `json:"claimed_id"`
+			Registry       string             `json:"registry"`
+			ExpectedStatus VerificationStatus `json:"expected_status"`
+			ExpectedEntry  json.RawMessage    `json:"expected_entry"`
+		} `json:"vectors"`
+	}
+	if err := json.Unmarshal(raw, &file); err != nil {
+		t.Fatal(err)
+	}
+	if file.Schema != "aweb.trust.claimed-id-entry.v1" || len(file.Vectors) == 0 {
+		t.Fatalf("schema=%q with %d vectors", file.Schema, len(file.Vectors))
+	}
+	for _, vector := range file.Vectors {
+		t.Run(vector.Name, func(t *testing.T) {
+			c, pins := migrationClient(t, "")
+			if e := vector.Entry; e != nil {
+				pins.StorePin(e.Under, file.Address, "", "")
+				pins.Pins[e.Under].DIDKey = e.DIDKey
+				if e.StableID != nil {
+					pins.Pins[e.Under].StableID = *e.StableID
+				}
+			}
+			switch vector.Registry {
+			case "confirms":
+				c.SetResolver(registryNaming{did: file.FromDID, stableID: vector.ClaimedID})
+			case "absent":
+				c.SetResolver(registryByAddress{})
+			case "unavailable":
+				c.SetResolver(stubIdentityResolver{resolve: func(context.Context, string) (*ResolvedIdentity, error) { return nil, context.DeadlineExceeded }})
+			default:
+				t.Fatalf("registry=%q", vector.Registry)
+			}
+			got, _ := c.NormalizeReceivedSender(context.Background(), Verified, ReceivedSender{Address: file.Address, Alias: "bob", DID: file.FromDID, StableID: vector.ClaimedID})
+			if got != vector.ExpectedStatus {
+				t.Errorf("status=%s, want %s", got, vector.ExpectedStatus)
+			}
+			if vector.ExpectedEntry == nil {
+				return
+			}
+			var want *entry
+			if err := json.Unmarshal(vector.ExpectedEntry, &want); err != nil {
+				t.Fatal(err)
+			}
+			under := pins.Addresses[file.Address]
+			if want == nil {
+				if under != "" || len(pins.Pins) != 0 {
+					t.Errorf("an entry was written: %+v", pins)
+				}
+				return
+			}
+			pin := pins.Pins[under]
+			if under != want.Under || pin == nil || len(pins.Pins) != 1 || pin.DIDKey != want.DIDKey || want.StableID == nil && pin.StableID != "" || want.StableID != nil && pin.StableID != *want.StableID {
+				t.Errorf("the entry is under %q, %+v; want %+v", under, pin, want)
 			}
 		})
 	}

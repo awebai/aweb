@@ -1,0 +1,159 @@
+{
+  "schema": "aweb.trust.claimed-id-entry.v1",
+  "description": "What a stored entry at the signed address vouches for when a message claims a permanent ID.",
+  "address": "acme.com/bob",
+  "from_did": "did:key:z6Mks3e5U8apRpvF9c8mpPGZ3TQyeG2gXpv4qcbF8DvnVSpB",
+  "vectors": [
+    {
+      "name": "no entry, the registry confirms",
+      "entry": null,
+      "claimed_id": "did:aw:49RVkxsgqYDxawqpb77fvYEmHw1t",
+      "registry": "confirms",
+      "expected_status": "verified",
+      "expected_entry": {
+        "under": "did:aw:49RVkxsgqYDxawqpb77fvYEmHw1t",
+        "stable_id": "did:aw:49RVkxsgqYDxawqpb77fvYEmHw1t",
+        "did_key": "did:key:z6Mks3e5U8apRpvF9c8mpPGZ3TQyeG2gXpv4qcbF8DvnVSpB"
+      }
+    },
+    {
+      "name": "no entry, the registry has no such address",
+      "entry": null,
+      "claimed_id": "did:aw:49RVkxsgqYDxawqpb77fvYEmHw1t",
+      "registry": "absent",
+      "expected_status": "identity_mismatch",
+      "expected_entry": null
+    },
+    {
+      "name": "no entry, the registry cannot be asked",
+      "entry": null,
+      "claimed_id": "did:aw:49RVkxsgqYDxawqpb77fvYEmHw1t",
+      "registry": "unavailable",
+      "expected_status": "verification_stale",
+      "expected_entry": null
+    },
+    {
+      "name": "an entry of the key alone, the registry confirms",
+      "entry": {
+        "under": "did:key:z6Mks3e5U8apRpvF9c8mpPGZ3TQyeG2gXpv4qcbF8DvnVSpB",
+        "stable_id": null,
+        "did_key": "did:key:z6Mks3e5U8apRpvF9c8mpPGZ3TQyeG2gXpv4qcbF8DvnVSpB"
+      },
+      "claimed_id": "did:aw:49RVkxsgqYDxawqpb77fvYEmHw1t",
+      "registry": "confirms",
+      "expected_status": "verified",
+      "expected_entry": {
+        "under": "did:aw:49RVkxsgqYDxawqpb77fvYEmHw1t",
+        "stable_id": "did:aw:49RVkxsgqYDxawqpb77fvYEmHw1t",
+        "did_key": "did:key:z6Mks3e5U8apRpvF9c8mpPGZ3TQyeG2gXpv4qcbF8DvnVSpB"
+      }
+    },
+    {
+      "name": "an entry of the key alone, the registry has no such address",
+      "entry": {
+        "under": "did:key:z6Mks3e5U8apRpvF9c8mpPGZ3TQyeG2gXpv4qcbF8DvnVSpB",
+        "stable_id": null,
+        "did_key": "did:key:z6Mks3e5U8apRpvF9c8mpPGZ3TQyeG2gXpv4qcbF8DvnVSpB"
+      },
+      "claimed_id": "did:aw:49RVkxsgqYDxawqpb77fvYEmHw1t",
+      "registry": "absent",
+      "expected_status": "identity_mismatch",
+      "expected_entry": {
+        "under": "did:key:z6Mks3e5U8apRpvF9c8mpPGZ3TQyeG2gXpv4qcbF8DvnVSpB",
+        "stable_id": null,
+        "did_key": "did:key:z6Mks3e5U8apRpvF9c8mpPGZ3TQyeG2gXpv4qcbF8DvnVSpB"
+      }
+    },
+    {
+      "name": "an entry of the key alone, the registry cannot be asked",
+      "entry": {
+        "under": "did:key:z6Mks3e5U8apRpvF9c8mpPGZ3TQyeG2gXpv4qcbF8DvnVSpB",
+        "stable_id": null,
+        "did_key": "did:key:z6Mks3e5U8apRpvF9c8mpPGZ3TQyeG2gXpv4qcbF8DvnVSpB"
+      },
+      "claimed_id": "did:aw:49RVkxsgqYDxawqpb77fvYEmHw1t",
+      "registry": "unavailable",
+      "expected_status": "verification_stale",
+      "expected_entry": {
+        "under": "did:key:z6Mks3e5U8apRpvF9c8mpPGZ3TQyeG2gXpv4qcbF8DvnVSpB",
+        "stable_id": null,
+        "did_key": "did:key:z6Mks3e5U8apRpvF9c8mpPGZ3TQyeG2gXpv4qcbF8DvnVSpB"
+      }
+    },
+    {
+      "name": "an entry of the key alone, another's ID claimed, the registry cannot be asked",
+      "entry": {
+        "under": "did:key:z6Mks3e5U8apRpvF9c8mpPGZ3TQyeG2gXpv4qcbF8DvnVSpB",
+        "stable_id": null,
+        "did_key": "did:key:z6Mks3e5U8apRpvF9c8mpPGZ3TQyeG2gXpv4qcbF8DvnVSpB"
+      },
+      "claimed_id": "did:aw:2CiZ88hVpMFhHrXFhRrpsxVwYqMg",
+      "registry": "unavailable",
+      "expected_status": "verification_stale",
+      "expected_entry": {
+        "under": "did:key:z6Mks3e5U8apRpvF9c8mpPGZ3TQyeG2gXpv4qcbF8DvnVSpB",
+        "stable_id": null,
+        "did_key": "did:key:z6Mks3e5U8apRpvF9c8mpPGZ3TQyeG2gXpv4qcbF8DvnVSpB"
+      }
+    },
+    {
+      "name": "an entry under the key that names the ID, the registry cannot be asked",
+      "entry": {
+        "under": "did:key:z6Mks3e5U8apRpvF9c8mpPGZ3TQyeG2gXpv4qcbF8DvnVSpB",
+        "stable_id": "did:aw:49RVkxsgqYDxawqpb77fvYEmHw1t",
+        "did_key": "did:key:z6Mks3e5U8apRpvF9c8mpPGZ3TQyeG2gXpv4qcbF8DvnVSpB"
+      },
+      "claimed_id": "did:aw:49RVkxsgqYDxawqpb77fvYEmHw1t",
+      "registry": "unavailable",
+      "expected_status": "verified"
+    },
+    {
+      "name": "an entry under the key that names the ID, another's ID claimed, the registry cannot be asked",
+      "entry": {
+        "under": "did:key:z6Mks3e5U8apRpvF9c8mpPGZ3TQyeG2gXpv4qcbF8DvnVSpB",
+        "stable_id": "did:aw:49RVkxsgqYDxawqpb77fvYEmHw1t",
+        "did_key": "did:key:z6Mks3e5U8apRpvF9c8mpPGZ3TQyeG2gXpv4qcbF8DvnVSpB"
+      },
+      "claimed_id": "did:aw:2CiZ88hVpMFhHrXFhRrpsxVwYqMg",
+      "registry": "unavailable",
+      "expected_status": "verification_stale",
+      "expected_entry": {
+        "under": "did:key:z6Mks3e5U8apRpvF9c8mpPGZ3TQyeG2gXpv4qcbF8DvnVSpB",
+        "stable_id": "did:aw:49RVkxsgqYDxawqpb77fvYEmHw1t",
+        "did_key": "did:key:z6Mks3e5U8apRpvF9c8mpPGZ3TQyeG2gXpv4qcbF8DvnVSpB"
+      }
+    },
+    {
+      "name": "an entry of the ID, the registry has no such address",
+      "entry": {
+        "under": "did:aw:49RVkxsgqYDxawqpb77fvYEmHw1t",
+        "stable_id": "did:aw:49RVkxsgqYDxawqpb77fvYEmHw1t",
+        "did_key": "did:key:z6Mks3e5U8apRpvF9c8mpPGZ3TQyeG2gXpv4qcbF8DvnVSpB"
+      },
+      "claimed_id": "did:aw:49RVkxsgqYDxawqpb77fvYEmHw1t",
+      "registry": "absent",
+      "expected_status": "verification_stale",
+      "expected_entry": {
+        "under": "did:aw:49RVkxsgqYDxawqpb77fvYEmHw1t",
+        "stable_id": "did:aw:49RVkxsgqYDxawqpb77fvYEmHw1t",
+        "did_key": "did:key:z6Mks3e5U8apRpvF9c8mpPGZ3TQyeG2gXpv4qcbF8DvnVSpB"
+      }
+    },
+    {
+      "name": "an entry of the ID, the registry cannot be asked",
+      "entry": {
+        "under": "did:aw:49RVkxsgqYDxawqpb77fvYEmHw1t",
+        "stable_id": "did:aw:49RVkxsgqYDxawqpb77fvYEmHw1t",
+        "did_key": "did:key:z6Mks3e5U8apRpvF9c8mpPGZ3TQyeG2gXpv4qcbF8DvnVSpB"
+      },
+      "claimed_id": "did:aw:49RVkxsgqYDxawqpb77fvYEmHw1t",
+      "registry": "unavailable",
+      "expected_status": "verified",
+      "expected_entry": {
+        "under": "did:aw:49RVkxsgqYDxawqpb77fvYEmHw1t",
+        "stable_id": "did:aw:49RVkxsgqYDxawqpb77fvYEmHw1t",
+        "did_key": "did:key:z6Mks3e5U8apRpvF9c8mpPGZ3TQyeG2gXpv4qcbF8DvnVSpB"
+      }
+    }
+  ]
+}

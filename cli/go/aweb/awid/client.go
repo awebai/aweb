@@ -1351,8 +1351,9 @@ func (c *Client) checkResolvedSenderPin(ctx context.Context, check resolvedSende
 		// and the did:key matches, migrate to stable_id pin before the check.
 		if existingDID, ok := c.pinStore.Addresses[trustAddress]; ok && existingDID == fromDID {
 			if existingPin, hasDIDPin := c.pinStore.Pins[fromDID]; hasDIDPin {
-				// An entry of the key alone says nothing of the ID.
-				if !confirmed {
+				// An entry under the key vouches for an ID only when it names it,
+				// as the second address of an ID that was confirmed at two does.
+				if !confirmed && existingPin.StableID != fromStableID {
 					return unconfirmedSenderStatus(meta, fromStableID)
 				}
 				// A stable id is one key and a pin carries one address, so an

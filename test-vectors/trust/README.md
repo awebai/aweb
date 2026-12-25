@@ -323,3 +323,22 @@ Vector fields:
   empty when it signs none.
 - `row`: the same fields as the row gives them.
 - `expected`: the confirmed sender, or `null` when the row names another one.
+
+## `claimed-id-entry-v1.json`
+
+What a stored entry vouches for when a message claims a permanent ID. The
+message is signed by `from_did` and names `address`; its signature and
+recipient are already verified, and the service's row gives no ID.
+
+Vector fields:
+
+- `name`: stable test case identifier.
+- `entry`: the entry stored at `address`, or `null`: the ID or key that it is
+  kept `under`, its `stable_id` (`null` when it names none) and its `did_key`.
+- `claimed_id`: the permanent ID that the message claims.
+- `registry`: `confirms` that the address is of `from_did` and the claimed ID;
+  `absent`, it answers that the address does not exist; or `unavailable`, it
+  could not be asked.
+- `expected_status`: the status after the check.
+- `expected_entry`: the entry at `address` afterwards, or `null` for none. A
+  case without this field says nothing of it.
