@@ -2,12 +2,17 @@
 
 docs/awid-sot.md, "Not trusted since": what a team has said of its members'
 keys is a list of words that is only added to. This works out from the whole
-list, in its order, which time counts now for each key of one member. The
-registry and every server that reads the list use it, and nobody stores its
-result: when a word falls, all that came after it is worked out again.
+list which time counts now for each key of one member. The registry and every
+server that reads the list use it, and nobody stores its result: when a word
+falls, all that came after it is worked out again.
+
+The words come in their order. At the registry that is the order in which it
+took them. A server numbers them as it first read each one, by its ID: a
+registry that lost its newest writes gives their positions again, and a word
+that is new to the server came later than all it knew.
 """
 
-from collections.abc import Iterable, Sequence
+from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import datetime
 from enum import StrEnum
@@ -16,27 +21,25 @@ from enum import StrEnum
 class WordKind(StrEnum):
     EFFECTIVE_FROM = "effective_from"
     TRUST_AGAIN = "trust_again"
-    # A certificate named the key for the first time.
+    # A certificate named the key for the first time. A member's first word
+    # brings one of these before it for each key that a certificate names then.
     NAMED = "named"
-    # The team's own key was stolen: ``since`` is the time from which its
-    # trust_again words count no more, up to ``until``, the change of the key.
-    TEAM_KEY_STOLEN = "team_key_stolen"
+    # The team's own key was changed. With ``since`` it was stolen: the
+    # trust_again words from that time up to the change count no more. Said
+    # once more, with an earlier time, ``change`` is the ID of the change.
+    TEAM_KEY_CHANGED = "team_key_changed"
 
 
 @dataclass(frozen=True)
 class Word:
-    """One word, at its place in the team's list.
-
-    ``place`` orders the words: the position in the list, then the order within
-    the transaction that took it. ``said_at`` is the registry's time."""
+    """One word of a team. ``said_at`` is the registry's time."""
 
     id: str
-    place: tuple[int, int]
     kind: WordKind
     said_at: datetime
     did_key: str | None = None
     since: datetime | None = None
-    until: tuple[int, int] | None = None
+    change: str | None = None
 
 
 @dataclass(frozen=True)
@@ -53,32 +56,35 @@ def _earlier(one: KeyTime | None, other: KeyTime | None) -> KeyTime | None:
     return other if other.since < one.since else one
 
 
-def fallen(words: Iterable[Word]) -> set[str]:
+def fallen(words: Sequence[Word]) -> set[str]:
     """The IDs of the trust_again words that a stolen team key said."""
-    words = list(words)
-    stolen = [w for w in words if w.kind is WordKind.TEAM_KEY_STOLEN]
+    order = {word.id: n for n, word in enumerate(words)}
+    stolen = [
+        # Without the change that it names, all that came before the word itself.
+        (word.since, order.get(word.change or word.id, order[word.id]))
+        for word in words
+        if word.kind is WordKind.TEAM_KEY_CHANGED and word.since is not None
+    ]
     return {
         word.id
-        for word in words
+        for n, word in enumerate(words)
         if word.kind is WordKind.TRUST_AGAIN
-        and any(word.said_at >= s.since and word.place < s.until for s in stolen)
+        and any(word.said_at >= since and n < change for since, change in stolen)
     }
 
 
 def key_times(
-    words: Iterable[Word], *, named: Iterable[str], key_log: Sequence[str] = ()
+    words: Sequence[Word], *, key_log: Sequence[str] = ()
 ) -> dict[str, KeyTime | None]:
     """The time that counts now for each key of one member, or None.
 
-    ``named`` are the keys that a certificate of the member names. One without a
-    NAMED word was named before the member had any word. ``key_log`` are the keys
-    of the member's permanent ID, oldest first; empty for a member without one.
+    ``words`` are the team's, or those for the member's keys and the changes of
+    the team's key. ``key_log`` are the keys of the member's permanent ID, oldest
+    first; empty for a member without one.
     """
-    words = sorted(words, key=lambda word: word.place)
     dropped = fallen(words)
-    named_by_word = {w.did_key for w in words if w.kind is WordKind.NAMED}
-    named_now = set(named) - named_by_word
-    own: dict[str, KeyTime | None] = dict.fromkeys(named_now)
+    named_now: set[str] = set()
+    own: dict[str, KeyTime | None] = {}
     # For a key that a trust_again named before any certificate did: what was
     # said since for the key that it follows.
     followed: dict[str, KeyTime | None] = {}
