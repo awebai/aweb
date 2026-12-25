@@ -332,12 +332,13 @@ async def test_unread_batch_is_bounded_and_does_not_accept_aliases(human_message
     env = human_messages
     for query in (
         "",
-        "participant_did=alice",
-        "participant_did=" + env.actors["alice"].did + "&conversation_type=chat",
-        urlencode({"participant_did": [env.actors["alice"].did] * 101}, doseq=True),
+        "?participant_did=alice",
+        "?participant_did=" + env.actors["alice"].did + "&conversation_type=chat",
+        "?"
+        + urlencode({"participant_did": [env.actors["alice"].did] * 101}, doseq=True),
     ):
         response = await _request(
-            env, "bob", "GET", "/v1/conversations/unread-counts?" + query
+            env, "bob", "GET", "/v1/conversations/unread-counts" + query
         )
         assert response.status_code == 422, response.text
     response = await _request(
