@@ -854,11 +854,11 @@ func TestListCertificatesRefusesToReturnWhatItGatheredAtThePageCap(t *testing.T)
 	if certs != nil {
 		t.Fatalf("got %d certificates alongside the error; a partial list must not be returned", len(certs))
 	}
-	if !strings.Contains(err.Error(), "after "+strconv.Itoa(certificateListPageCap)+" pages") {
+	if !strings.Contains(err.Error(), "after "+strconv.Itoa(listPageCap)+" pages") {
 		t.Fatalf("err=%v; the error must name the page cap as the cause", err)
 	}
-	if requests != certificateListPageCap {
-		t.Fatalf("made %d requests, want exactly the cap of %d", requests, certificateListPageCap)
+	if requests != listPageCap {
+		t.Fatalf("made %d requests, want exactly the cap of %d", requests, listPageCap)
 	}
 }
 

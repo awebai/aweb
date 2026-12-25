@@ -87,6 +87,9 @@ type Result struct {
 	// DefinitionMissing is whether the directory has no aweb-org.yaml, and the
 	// organisation has changed since its founding, whose file would undo that.
 	DefinitionMissing bool `json:"definition_missing,omitempty"`
+	// TeamsNotTakenUp is each team made after the founding that the founder is
+	// in and whose membership could not be put on this computer, with why.
+	TeamsNotTakenUp []TeamNotTakenUp `json:"teams_not_taken_up,omitempty"`
 	// KeysDirectory holds an own-domain organisation's keys.
 	KeysDirectory string `json:"keys_directory,omitempty"`
 	// Holder is the key holder that keeps the organisation's namespace key,
@@ -102,6 +105,12 @@ type Result struct {
 	Organisation     map[string]any                 `json:"organisation,omitempty"`
 	Selection        *personlocal.SelectionAdvisory `json:"selection,omitempty"`
 	startedHere      bool
+}
+
+// TeamNotTakenUp is one team whose membership is not on this computer.
+type TeamNotTakenUp struct {
+	TeamID string `json:"team_id"`
+	Reason string `json:"reason"`
 }
 
 type Error struct {
@@ -948,6 +957,7 @@ func (op *operation) finish(ctx context.Context, c *awid.RegistryClient, authori
 	case !s.Completed && !bytesEqual(raw, definition):
 		return result, refuse("definition_conflict", "The target definition changed during founding; it was not overwritten.")
 	}
+	takenUp := s.Completed
 	s.Completed = true
 	if err := op.save(); err != nil {
 		return result, err
@@ -958,6 +968,11 @@ func (op *operation) finish(ctx context.Context, c *awid.RegistryClient, authori
 	// The first team is the one the founder acts in from now on.
 	for _, team := range op.teams() {
 		if err := personlocal.InstallMembership(s.FounderID, s.Domain, s.FounderDID, s.Registry, s.Registry, team.id, s.Chain, team.certificate, team.name == MainTeam); err != nil {
+			return result, err
+		}
+	}
+	if takenUp {
+		if result.TeamsNotTakenUp, err = op.takeUpOtherTeams(ctx, c, keys[1]); err != nil {
 			return result, err
 		}
 	}

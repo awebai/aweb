@@ -245,10 +245,18 @@ func TestAChangedOrganisationIsTakenUpFromABackup(t *testing.T) {
 		t.Fatalf("apply: %q, %v", out, err)
 	}
 	applied := o.published(t)
+	// Made after the backup, so its key is not in it.
+	backup := filepath.Join(canonicalDir(t), o.domain)
+	if err := os.CopyFS(backup, os.DirFS(o.home)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := createTeam(t.Context(), idTeamCreateRequest{Name: "crew", Namespace: o.domain, Resolver: o.stack.TXTResolver()}, founderTeamCreator(o.home, o.stack.TXTResolver())); err != nil {
+		t.Fatalf("make a third team: %v", err)
+	}
 
 	t.Setenv("HOME", canonicalDir(t))
 	home := filepath.Join(canonicalDir(t), o.domain)
-	if err := os.CopyFS(home, os.DirFS(o.home)); err != nil {
+	if err := os.CopyFS(home, os.DirFS(backup)); err != nil {
 		t.Fatal(err)
 	}
 	if err := filepath.WalkDir(home, func(path string, entry os.DirEntry, err error) error {
@@ -274,8 +282,21 @@ func TestAChangedOrganisationIsTakenUpFromABackup(t *testing.T) {
 		return out
 	}
 	empty := canonicalDir(t)
-	if out := create(empty); !out.DefinitionMissing {
+	out := create(empty)
+	if !out.DefinitionMissing {
 		t.Fatalf("did not say that the file is missing: %+v", out)
+	}
+	person, err := loadHumanParent(o.domain, out.FounderID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, team := range []string{"admin", "main", "crew"} {
+		if _, err := readPersonMembership(person, awid.BuildTeamID(o.domain, team)); err != nil {
+			t.Errorf("the founder's membership of %s is not on this computer: %v", team, err)
+		}
+	}
+	if len(out.TeamsNotTakenUp) != 0 {
+		t.Errorf("teams not taken up: %+v", out.TeamsNotTakenUp)
 	}
 	if _, err := os.Stat(filepath.Join(empty, "aweb-org.yaml")); !os.IsNotExist(err) {
 		t.Fatalf("wrote a file that undoes the changes: %v", err)
