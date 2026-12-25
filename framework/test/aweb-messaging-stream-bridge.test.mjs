@@ -245,7 +245,8 @@ if (args[0] === "channel") {
   const later = () => process.stdout.write(readFileSync(dir + "/later.jsonl", "utf8"));
   if (existsSync(dir + "/later.jsonl")) { const look = setInterval(() => { if (existsSync(dir + "/later-now")) { clearInterval(look); later(); } }, 10); }
   process.on("SIGTERM", () => process.exit(0));
-  setInterval(() => {}, 1000);
+  // It stays until its stdin ends, as the client's own channel does: also when the test's process is killed.
+  process.stdin.once("end", () => process.exit(0)).resume();
 } else if (args[0] === "who") {
   // The seat's person, as \`aweb who --json\` answers; with the file no-person, no answer.
   // With who.json, that answer; with the file slow-who, it comes when the test wrote the file who-now.
@@ -353,7 +354,7 @@ if (args[0] === "channel") {
     if (before) { console.log("Sent before: message " + id + " is in conversation c already; nothing was sent again."); process.exit(0); }
     appendFileSync(dir + "/stored.jsonl", JSON.stringify({ id, to: args[2], body }) + "\\n");
     if (existsSync(dir + "/unknown-after-store-once")) { require("node:fs").rmSync(dir + "/unknown-after-store-once"); unknown(); }
-    if (existsSync(dir + "/hang-after-store-once")) { require("node:fs").rmSync(dir + "/hang-after-store-once"); setInterval(() => {}, 1000); return; }
+    if (existsSync(dir + "/hang-after-store-once")) { require("node:fs").rmSync(dir + "/hang-after-store-once"); setTimeout(() => {}, 60_000); return; }
   }
   // With the file refuse-waiting, the client refuses a waiting line, as it refuses a wait on the
   // agent itself (exit 2).
@@ -531,6 +532,27 @@ function watched({ dir, messages, timerWhen }) {
   const killAll = () => { over = true; for (const child of children) child.kill("SIGKILL"); };
   return { spawnChild, setTimer, clearTimer, atRest, killAll };
 }
+
+test("the stand-ins of the channel and of Claude end when the program that started them is gone", async (t) => {
+  const dir = realpathSync(mkdtempSync(join(tmpdir(), "stream-bridge-")));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  writeFileSync(join(dir, "awakenings.jsonl"), `${JSON.stringify(mail())}\n`);
+  // In the middle of a turn that waits for a SIGTERM, which nobody sends now.
+  writeFileSync(join(dir, "turns.json"), JSON.stringify([[START, { hold: true }]]));
+  const env = { STAND_IN_DIR: dir, AWEB_CHANNEL_CHAT_READ: "manual", AWEB_CHANNEL_MAIL_EVENTS: "1" };
+  await Promise.all([["aweb", CLIENT, ["--identity-home", dir, "channel", "stdio"], ""], ["claude", CLAUDE, ["-p"], `${JSON.stringify({ message: { content: "Go." } })}\n`]].map(async ([name, source, args, line]) => {
+    writeFileSync(join(dir, name), source, { mode: 0o755 });
+    // The program that starts it is killed, so its end of the stand-in's stdin closes.
+    const starts = `const child = require("node:child_process").spawn(${JSON.stringify(join(dir, name))}, ${JSON.stringify(args)}, { stdio: ["pipe", "pipe", "ignore"] });
+      child.stdin.write(${JSON.stringify(line)}); child.stdout.once("data", () => process.stdout.write(child.pid + "\\n"));`;
+    const starter = spawn(process.execPath, ["-e", starts], { cwd: dir, env, stdio: ["ignore", "pipe", "inherit"] });
+    const pid = Number(await new Promise((resolve) => starter.stdout.once("data", resolve)));
+    const runs = () => { try { process.kill(pid, 0); return true; } catch { return false; } };
+    assert.ok(runs(), `${name} runs`);
+    starter.kill("SIGKILL");
+    await once(() => !runs()).catch((error) => { process.kill(pid, "SIGKILL"); throw error; });
+  }));
+});
 
 // The bridge as its own program, in a process group of its own: the group's other programs, the
 // stand-ins, are ended after it, so that none of them writes into the next start's records.
