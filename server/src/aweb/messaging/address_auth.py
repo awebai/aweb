@@ -100,7 +100,7 @@ async def local_recipient_for_address_binding(
     if row is None:
         return None
     recipient = identity_recipient(row, address)
-    return replace(recipient, did_key=current_did_key)
+    return replace(recipient, did_key=current_did_key, registered_address=address)
 
 
 def requires_registry_address_binding(row: Mapping[str, Any] | None) -> bool:
