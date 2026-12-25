@@ -1859,14 +1859,16 @@ the service's own; the JSON of each line is this contract.
 
 #### A held person's own computer
 
-Reading there is not built, and not yet agreed: until both, every command below
-is refused `service_custody`.
+Reading there is not built, and not yet agreed: until both, every command that
+reads there is refused `service_custody`. The pages in the browser that this
+section names, where a person allows, sees, ends and removes, are not built
+either.
 
 A person whose key a service holds may also sign in on the command line of
 their own computer. Agents run there too, and a request from that session
 shows only that some program on the computer sent it. So a program there, such
 as an app that shows the person their threads, can read for them once they
-allow it, and cannot act for them.
+allow it. It cannot act for them, except to add agents of their own.
 
 | | On that computer, through `aweb` |
 | --- | --- |
