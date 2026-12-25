@@ -67,11 +67,17 @@ func (c *Client) statusReader() *IDStatusClient {
 	return c.idStatus
 }
 
+// isReader reports whether stableID is the reader's own, also when a seat reads
+// for them: nobody is asked who answers for the reader.
+func (c *Client) isReader(stableID string) bool {
+	return c.stableID != "" && strings.TrimSpace(stableID) == c.stableID
+}
+
 // senderAnswers says who answers for r's sender, whose key proof proved, and
 // what that leaves of status.
 func (c *Client) senderAnswers(ctx context.Context, r *receivedMessage, status VerificationStatus) VerificationStatus {
 	proof := r.marks.proof
-	if !status.Trusted() || proof == nil || c.addressRegistry() == nil || !hasPermanentID(r.fromStableID) {
+	if !status.Trusted() || proof == nil || c.addressRegistry() == nil || !hasPermanentID(r.fromStableID) || c.isReader(r.fromStableID) {
 		return status
 	}
 	subject := IDChainSubject{ID: strings.TrimSpace(r.fromStableID), DIDKey: strings.TrimSpace(r.fromDID)}
@@ -120,6 +126,9 @@ func (c *Client) senderAnswers(ctx context.Context, r *receivedMessage, status V
 
 // askSenderAnswers asks beforehand what senderAnswers will need (askSenders).
 func (c *Client) askSenderAnswers(ctx context.Context, proof *keyProof, sender ReceivedSender) {
+	if c.isReader(sender.StableID) {
+		return
+	}
 	enrollment := proof.enrollment(ctx, sender.StableID)
 	if enrollment.State == "enrolled" && enrollment.Domain != nil {
 		c.statusReader().IDChainEvidence(ctx, nil, IDChainSubject{ID: sender.StableID, DIDKey: sender.DID}, *enrollment.Domain)
