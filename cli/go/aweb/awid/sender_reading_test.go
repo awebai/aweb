@@ -55,6 +55,9 @@ func (w *readingWorld) LookupTXT(ctx context.Context, name string) ([]string, er
 	if known == nil {
 		return nil, &notFoundTXT{}
 	}
+	if how == "refused" {
+		return nil, &net.DNSError{Err: "connection refused", Name: name}
+	}
 	if how == "dns" {
 		<-ctx.Done()
 		return nil, ctx.Err()
@@ -168,6 +171,8 @@ func (w *readingWorld) registry(rw http.ResponseWriter, r *http.Request) {
 		at = "address"
 	}
 	switch {
+	case how == "refused":
+		panic(http.ErrAbortHandler)
 	case how == "silent":
 		<-r.Context().Done()
 		return
@@ -791,6 +796,75 @@ func TestALiveChatMessageThatWasLeftOutLeavesNothing(t *testing.T) {
 		// The same message where there is time, so that it is the time that decides.
 		if m = message(); w.client.VerifyReceivedChatMessage(shortReading(t.Context()), m, "session") != nil || m.VerificationStatus != c.want {
 			t.Errorf("%s, with time: %s, want %s", name, m.VerificationStatus, c.want)
+		}
+	}
+}
+
+// A machine that sleeps while it asks was not listening: the home is not silent
+// for that, and it is asked again at the next look.
+func TestAReaderThatWasHeldUpHeardNoSilence(t *testing.T) {
+	for _, own := range []bool{false, true} {
+		if own {
+			t.Setenv(APITimeoutEnvVar, readingLimit.String())
+		}
+		w := newReadingWorld(t)
+		s := w.sender("alice", "did:silent")
+		if own {
+			s.registry = "own.registry.test"
+		}
+		w.know(s)
+		w.rotate(s)
+		command := shortReading(t.Context())
+		// The wall clock goes on by a minute between the two looks at it.
+		failures, looks := command.Value(senderFailuresKey{}).(*senderFailures), 0
+		failures.wall = func() time.Time {
+			looks++
+			return time.Now().Add(time.Duration(looks) * time.Minute)
+		}
+		read := func(key ed25519.PrivateKey) (VerificationStatus, bool) {
+			w.messages = nil
+			w.mailUnder(s, key)
+			out, err := w.client.Inbox(command, InboxParams{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			return out.Messages[0].VerificationStatus, out.Messages[0].LeftOut()
+		}
+		if got, leftOut := read(s.key); got != VerificationStale || !leftOut {
+			t.Errorf("own %v: the replaced key, by a machine that slept: %s, left out %v", own, got, leftOut)
+		}
+		// Awake, and the home answers: nothing was remembered against it.
+		failures.wall = nil
+		w.answers["alice"] = ""
+		if got, _ := read(s.key); got != IdentityMismatch {
+			t.Errorf("own %v: the replaced key, awake: %s", own, got)
+		}
+		if got, _ := read(seededKey(201)); got != VerifiedLegacy {
+			t.Errorf("own %v: the present key, awake: %s", own, got)
+		}
+	}
+}
+
+// DNS or a registry that refuses at once costs no time, so it is asked again at the
+// next look, and mail that waited for it does not wait on when it is back.
+func TestWhatRefusesAtOnceIsAskedAgain(t *testing.T) {
+	for _, known := range []bool{false, true} {
+		w := newReadingWorld(t)
+		s := w.sender("alice", "refused")
+		if known {
+			w.know(s)
+		}
+		w.mail(s)
+		command, want := shortReading(t.Context()), VerificationStale
+		if known {
+			want = VerifiedLegacy // By the key of the saved state.
+		}
+		if got, _ := w.read(command); got["alice"] != want {
+			t.Errorf("known %v, refused: %s", known, got["alice"])
+		}
+		w.answers["alice"] = ""
+		if got, _ := w.read(command); got["alice"] != VerifiedLegacy {
+			t.Errorf("known %v, back again: %s", known, got["alice"])
 		}
 	}
 }

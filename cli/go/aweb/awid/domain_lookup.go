@@ -44,6 +44,9 @@ func (r *RegistryResolver) noteLookup(domain string, err error) *DomainLookupErr
 		delete(r.failedLookups, domain)
 		return nil
 	}
+	if earlier := new(earlierFailure); errors.As(err, &earlier) {
+		err = earlier.err // The person is told what DNS said.
+	}
 	failed := &DomainLookupError{Domain: domain, Unusable: errors.As(err, new(unusableRecordError)), Failure: err.Error(), Err: err}
 	if errors.Is(err, context.Canceled) {
 		return failed

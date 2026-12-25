@@ -46,6 +46,37 @@ const (
 // saved state would vouch for a key.
 var errNotAsked = errors.New("not asked: this reading had no time left for it")
 
+// readerLateness is how much later than its time a question may end and still say
+// something about whom it was asked of. A home is silent only when the reader can
+// show that it was listening (docs/trust-model.md).
+const readerLateness = time.Second
+
+// listening measures one question. The monotonic clock stands still on some
+// systems while the machine sleeps, so the wall clock is looked at too.
+type listening struct {
+	wall  func() time.Time
+	since time.Time
+	at    time.Time
+}
+
+func (f *senderFailures) listen() listening {
+	wall := f.wall
+	if wall == nil {
+		wall = time.Now
+	}
+	return listening{wall: wall, since: time.Now(), at: wall().Round(0)}
+}
+
+// heldUp says whether more time passed than given and readerLateness: the reader
+// was held up, by its own work, a busy machine or one that slept.
+func (l listening) heldUp(given time.Duration) bool {
+	return l.passed() > given+readerLateness
+}
+
+func (l listening) passed() time.Duration {
+	return max(time.Since(l.since), l.wall().Round(0).Sub(l.at))
+}
+
 // earlierFailure is the answer for a registry that failed before in the reading.
 type earlierFailure struct{ err error }
 
@@ -54,6 +85,7 @@ func (e *earlierFailure) Unwrap() error { return e.err }
 
 // senderFailures is what a command remembers from one reading to the next.
 type senderFailures struct {
+	wall  func() time.Time // The wall clock: time.Now, but for tests.
 	limit time.Duration
 	mu    sync.Mutex
 	since time.Time
@@ -377,8 +409,12 @@ func (s *senderReading) askOwn(req *http.Request, origin string, send func(*http
 	case used >= 2*APITimeout():
 		return nil, errNotAsked
 	}
-	started := time.Now()
+	started, listening := time.Now(), s.failures.listen()
 	resp, err := send(req)
+	if err != nil && listening.heldUp(APITimeout()) {
+		s.leftOut.Store(true)
+		return nil, errors.Join(errNotAsked, err)
+	}
 	if err != nil && req.Context().Err() == nil {
 		if unconnected(err) {
 			subject = origin
@@ -473,6 +509,7 @@ func (s *senderReading) once(ctx context.Context, question, whom string, ask fun
 	defer func() { <-slots }()
 	bounded, cancel := context.WithDeadline(ctx, ends)
 	defer cancel()
+	listening, given := s.failures.listen(), time.Until(ends)
 	answer.err = ask(bounded, answer)
 	switch {
 	case answer.err == nil, errors.Is(answer.err, errNotAsked), isTXTNotFound(answer.err):
@@ -480,6 +517,11 @@ func (s *senderReading) once(ctx context.Context, question, whom string, ask fun
 		s.failures.add(subjectOf(question), answer.err, s.failures.limit, 2*s.failures.limit)
 	case ctx.Err() != nil:
 		answer.err = errors.Join(errNotAsked, answer.err) // The caller's end, not whom's.
+	case listening.heldUp(given):
+		answer.err = errors.Join(errNotAsked, answer.err)
+	case listening.passed() < given/2:
+		// It cost little time, and may be asked at the next look: a registry or
+		// DNS that refuses at once is often back soon.
 	default:
 		s.fail(ctx, question, whom, answer.err)
 	}
