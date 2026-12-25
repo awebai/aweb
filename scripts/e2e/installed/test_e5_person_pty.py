@@ -91,8 +91,17 @@ class Terminal(unittest.TestCase):
             adapter.json_answer({"stdout": 'public progress\n{"ok":true}\n'}),
             {"ok": True},
         )
-        with self.assertRaises(RuntimeError):
-            adapter.json_answer({"stdout": '{"ok":true}\n{"ok":false}\n'})
+        self.assertEqual(
+            adapter.json_answer(
+                {"stdout": '{\r\n  "ok": true\r\n}\r\nnext:\r\n  cd acme\r\n'}
+            ),
+            {"ok": True},
+        )
+        for second in ("\n", ""):
+            with self.assertRaises(RuntimeError):
+                adapter.json_answer(
+                    {"stdout": '{"ok":true}' + second + '{"ok":false}\n'}
+                )
 
     def test_host_environment_is_inherited_not_sanitized(self):
         # A scripted child proves only adapter inheritance. The real native

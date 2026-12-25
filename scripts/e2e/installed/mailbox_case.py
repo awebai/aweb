@@ -735,7 +735,7 @@ class Case:
         named = self.operator(
             "alice-found",
             "holder",
-            [*HOLDER, "--state", "/holder/state", "found", "--person", person, "--identity-key", key],
+            [*self.holder_runtime(f"{B}={self.kv}"), "found", "--person", person, "--identity-key", key],
         )  # fmt: skip
         if named.returncode:
             raise Refused(

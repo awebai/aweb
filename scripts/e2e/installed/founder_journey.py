@@ -3016,8 +3016,9 @@ class Journey:
         self.spawn_refused("s1-spawn-stranger", "E_TEAM_MEMBERSHIP", home="/w/stranger")
         self.spawn_refused("s1-spawn-no-machine", "E_MACHINE_NOT_ADDED")
         self.spawn_refused("s1-spawn-admin", "E_TEAM_ADMIN", team="admin")
-        # S2: she adds this computer, signing with no unlock.
-        self.add_own_machine(founder)
+        # S2: she adds this computer, signing with no unlock. The container has no service manager, so the machine is
+        # added and the add exits 1 with that code (aweb internal/wakeservice, CodeUnsupported).
+        self.add_own_machine(founder, unmanaged="wake_service_unsupported")
         # S3: her first agent starts as org create says, and is a member of main that answers to her.
         one = self.start_agent("s3", first, here, "claude")
         self.roster(first, agents=[one])
