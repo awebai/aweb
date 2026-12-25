@@ -78,3 +78,15 @@ test.each(["mail", "chat"] as const)("%s: the IDs say whether a message is my ow
   expect(await shown({ from_address: "acme.com/another", from_alias: self.alias })).toBe(1);
   expect(await shown({ from_alias: self.alias })).toBe(0);
 });
+
+test.each(["mail", "chat"] as const)("%s: my own message signed with a key I have since replaced is mine, by the member row that names my key now", async (kind) => {
+  const oldKey = senderKey;
+  const shown = async (row: Record<string, unknown>) => (await present(kind, { from_alias: self.alias, from_address: self.address, from_did: oldKey, ...row }, "identity_mismatch")).presented.length;
+  const row = (member_did_key: string | null, member_did_aw: string | null = null) => ({ sender_membership: { team_id: "backend:acme.com", state: "active", member_did_aw, member_did_key, member_alias: self.alias } });
+  expect(await shown(row(self.did))).toBe(0);
+  expect(await shown(row(null, self.stableID))).toBe(0);
+  // Another member's row, or none, does not make it mine, whatever it is called.
+  expect(await shown(row(oldKey))).toBe(1);
+  expect(await shown(row(null, permanentID))).toBe(1);
+  expect(await shown({})).toBe(1);
+});
