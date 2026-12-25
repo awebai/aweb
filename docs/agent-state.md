@@ -170,9 +170,11 @@ Nobody polls. The team's event stream that a page holds open,
 
 when something changed in the states of the team's agents. It names no agent
 and no state; the page reads the list once. Changes within 5 seconds are one
-event on a stream. A stream also says it when 5 minutes have passed without
-one, since no report tells that a computer has gone silent. After a stream was
-away the page reads once. Nothing is stored for an event.
+event on a stream. A stream also says it when a time drawn at random between 4
+and 6 minutes has passed without one, since no report tells that a computer has
+gone silent. After a stream was away the page reads once, after a random wait
+of up to 5 seconds, so that a restart of the service does not make every open
+page read together. Nothing is stored for an event.
 
 What stays on the computer: the session, its log, the terminal's text, paths
 and error texts.
