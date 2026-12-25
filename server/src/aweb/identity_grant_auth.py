@@ -10,7 +10,7 @@ grant's revoke, session-leases, federation, workspaces, or admin surfaces.
 from __future__ import annotations
 
 import json
-from collections.abc import Mapping
+from collections.abc import Collection, Mapping
 from datetime import UTC, datetime
 from uuid import UUID
 
@@ -44,88 +44,11 @@ _GENERIC_DETAIL = "identity grant rejected"
 GRANT_ENDS_ITSELF_ONLY = "a grant can revoke itself and no other grant"
 _OUT_OF_SCOPE_DETAIL = "outside grant scope"
 _SUBJECT_INACTIVE_DETAIL = "grant subject identity is not active"
-_READ_METHODS = {"GET", "HEAD"}
-_MARK_MAIL_READ_SCOPES = ("mail.read", "mail.send")
 
 
 def _grant_allowed_audiences(request: Request) -> set[str]:
     configured = str(getattr(request.app.state, "public_origin", "") or "").strip()
     return {canonical_server_origin(configured or get_settings().public_origin)}
-
-
-def _app_relative_path(request: Request) -> str:
-    path = str(request.scope.get("path") or request.url.path or "/")
-    root_path = str(request.scope.get("root_path") or "")
-    if root_path and path.startswith(root_path):
-        path = path[len(root_path) :] or "/"
-    return path
-
-
-def required_grant_scope(method: str, path: str) -> str | tuple[str, ...] | None:
-    """Map a request to the scope it needs, or None for any-grant paths.
-
-    A tuple names scopes of which any one admits the request.
-
-    Raises HTTPException(403) for every path outside the grant surface.
-    """
-    method = method.upper()
-    if (
-        path
-        in (
-            "/v1/messaging/capabilities",
-            "/v1/messaging/resolve",
-            "/v1/messaging/prepare",
-        )
-    ) or (
-        method in _READ_METHODS
-        and (
-            path.startswith("/v1/messaging/participants/")
-            or path.startswith("/v1/messaging/ingress-results/")
-        )
-    ):
-        # Discovery has no send effects. Prepare/accept and result recovery
-        # enforce the native kind's send scope after decoding the typed DTO.
-        return None
-    if path == "/v1/agents" and method in _READ_METHODS:
-        return None
-    if path == "/v1/conversations/unread-counts" and method in _READ_METHODS:
-        return "mail.read"
-    if (
-        path.startswith("/v1/conversations/")
-        and "/" not in path[len("/v1/conversations/") :]
-        and method in _READ_METHODS
-    ):
-        # One conversation by ID: the route requires mail.read or chat.read
-        # by the item's type after its participant check, and answers the
-        # same 404 when either fails.
-        return None
-    if path == "/v1/conversations" and method in _READ_METHODS:
-        # The conversations index can return mail, chat, or both depending on
-        # query parameters. Authenticate the grant here; the route enforces the
-        # type-specific read scopes after it validates the requested type.
-        return None
-    if path == "/v1/messages" or path.startswith("/v1/messages/"):
-        if method in _READ_METHODS:
-            return "mail.read"
-        if method == "POST" and path.endswith("/ack"):
-            # Marking a mail read sends nothing, so a grant that reads mail
-            # may; a grant that sends always could.
-            return _MARK_MAIL_READ_SCOPES
-        return "mail.send"
-    if path == "/v1/chat" or path.startswith("/v1/chat/"):
-        if method in _READ_METHODS:
-            return "chat.read"
-        if method == "POST" and path.endswith("/read"):
-            return "chat.read"
-        return "chat.send"
-    if path == "/v1/contacts" or path.startswith("/v1/contacts/"):
-        if method in _READ_METHODS:
-            return "contacts.read"
-        return "contacts.write"
-    raise HTTPException(status_code=403, detail=_OUT_OF_SCOPE_DETAIL)
-
-
-_USE_PATH_SCOPE = object()
 
 
 async def _proved_grant_row(request: Request, db) -> tuple[Mapping, str, str]:
@@ -238,23 +161,21 @@ async def verify_grant_ending_itself(request: Request, db, *, grant_id: str) -> 
 
 
 async def _verify_identity_grant_row(
-    request: Request, db, *, required_scope=_USE_PATH_SCOPE
+    request: Request, db, *, any_of: Collection[str]
 ) -> tuple[dict, GrantContext]:
+    """The grant behind a request, when it holds one of the scopes ``any_of``.
+
+    The route declares them. GRANT_SCOPE_ANY admits every grant, and a route
+    that declares none refuses them all.
+    """
     row, grant_id, did_key = await _proved_grant_row(request, db)
     issuing_certificate_id = await _require_request_grant_validity(request, row)
 
-    required = (
-        required_grant_scope(request.method, _app_relative_path(request))
-        if required_scope is _USE_PATH_SCOPE
-        else required_scope
-    )
     scopes = tuple(
         str(scope).strip() for scope in (row["scopes"] or []) if str(scope).strip()
     )
-    if required != GRANT_SCOPE_ANY and required is not None:
-        any_of = (required,) if isinstance(required, str) else required
-        if not set(any_of) & set(scopes):
-            raise HTTPException(status_code=403, detail=_OUT_OF_SCOPE_DETAIL)
+    if GRANT_SCOPE_ANY not in any_of and not set(any_of) & set(scopes):
+        raise HTTPException(status_code=403, detail=_OUT_OF_SCOPE_DETAIL)
 
     binding = await verify_identity_binding(
         request,
@@ -316,8 +237,10 @@ async def _require_request_grant_validity(request: Request, row) -> str:
     return str(row.get("issued_by_certificate_id") or "").strip()
 
 
-async def verify_identity_grant_auth(request: Request, db) -> MessagingAuth:
-    row, grant = await _verify_identity_grant_row(request, db)
+async def verify_identity_grant_auth(
+    request: Request, db, *, any_of: Collection[str]
+) -> MessagingAuth:
+    row, grant = await _verify_identity_grant_row(request, db, any_of=any_of)
     return MessagingAuth(
         did_key=row["subject_did_key"],
         did_aw=row.get("did_aw") or None,
@@ -336,9 +259,7 @@ async def verify_identity_grant_auth(request: Request, db) -> MessagingAuth:
 async def verify_identity_grant_team_identity(
     request: Request, db, *, required_scope: str
 ) -> TeamIdentity:
-    row, grant = await _verify_identity_grant_row(
-        request, db, required_scope=required_scope
-    )
+    row, grant = await _verify_identity_grant_row(request, db, any_of=(required_scope,))
     return TeamIdentity(
         team_id=row["team_id"],
         alias=row["alias"],
