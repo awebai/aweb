@@ -557,8 +557,30 @@ keeps the team's list, some minutes after the last use, so revoke them soon.
 
 If the lost writes include a change of a team's key, or a new certificate for a
 member, the registry has the old certificate again and not the new one, and the
-server still refuses the old one. That member cannot connect until the team
-issues them a certificate again.
+server still refuses the old one. That member, and the agents that answer to
+them, are refused until the team issues the member a certificate again and the
+agents connect again.
+
+One step is needed only if a server of yours runs with
+`AWEB_MEMBER_STANDING=true`, as the
+[installation of your own servers](own-servers-install.md) sets it, and that
+server or the registry is older than the release whose notes name registry
+migration 013. Run this in the restored database before you start `awid` on it,
+so that the servers go on reading from it:
+
+```sql
+WITH head AS (
+  UPDATE awid.standing_feed_head SET position = position + 10000
+  RETURNING position
+)
+INSERT INTO awid.standing_feed_entries (position, handle)
+SELECT head.position - 10000 + n, uuid_send(gen_random_uuid())
+FROM head, generate_series(1, 10000) AS n;
+```
+
+Replace `awid` with your `AWID_DB_SCHEMA` if you set one. The number, 10000,
+must be more than the members, identities and certificates whose standing ended
+after the backup. A restart of the aweb servers does not replace this step.
 
 ## Customer server using the public AWID registry
 

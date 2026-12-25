@@ -41,6 +41,7 @@ logger = logging.getLogger(__name__)
 
 STATEMENT_PURPOSE = b"aweb.member-standing/1\n"
 RANGE_PURPOSE = b"aweb.revocation-feed/1\n"
+MARKED_RANGE_PURPOSE = b"aweb.revocation-feed/2\n"
 STATEMENT_LIFETIME = timedelta(minutes=30)
 FRESHNESS = timedelta(seconds=30)
 MAX_POSITION = (1 << 63) - 1
@@ -50,7 +51,9 @@ _STATEMENT_CLAIMS = frozenset(
     {"certificate_sha256", "member_did_key", "issuer", "cut", "handle", "expires_at"}
 )
 _RANGE_CLAIMS = frozenset({"issuer", "after", "cut", "handles", "observed_at"})
+_MARKED_RANGE_CLAIMS = _RANGE_CLAIMS | {"asked", "mark"}
 _POSITION = re.compile(r"0|[1-9][0-9]{0,18}")
+_MARK = re.compile(r"[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}")
 _SHA256_HEX = re.compile(r"[0-9a-f]{64}")
 _UTC_SECOND = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z")
 
@@ -71,6 +74,7 @@ class StandingRefusalReason(enum.Enum):
     CLOCK_UNQUALIFIED = "clock_unqualified"
     BAD_RANGE = "bad_range"
     OTHER_KEY = "other_key"
+    LOST_HISTORY = "lost_history"
 
 
 class StandingRefusal(Exception):
@@ -209,6 +213,9 @@ class FeedView:
         self._lock = threading.Lock()
         self._floor: int | None = None
         self._applied: int | None = None
+        # The mark that the registry gave with the applied position, to know
+        # its feed by; None at position 0 and from a registry without marks.
+        self._mark: str | None = None
         self._complete = False
         # True once a complete head has been applied: the view is no longer
         # cold, though a gap or a key change can make it incomplete or stale.
@@ -248,6 +255,33 @@ class FeedView:
         with self._lock:
             return self._applied
 
+    def place(self) -> tuple[int, str | None] | None:
+        """The applied position and its mark, or None when cold."""
+        with self._lock:
+            return None if self._applied is None else (self._applied, self._mark)
+
+    def _move(self, after: int) -> None:
+        """Take a place that the registry names, for one that it does not know.
+
+        Its feed has another history, or this view has none yet. Every deny
+        stays. An observation said that all ends up to its time are applied,
+        of the other history, so none is kept, and nothing is admitted until a
+        fresh head is applied from here.
+        """
+        if self._applied is not None:
+            logger.warning(
+                "Standing feed %s: the registry does not know position %d, which "
+                "this server had read; it goes on after %d",
+                self.issuer,
+                self._applied,
+                after,
+            )
+        self._floor = self._applied = after
+        self._mark = None
+        self._complete = self._established = False
+        self._overflow_cut = 0
+        self._observations = frozenset()
+
     def begin_at_floor(self, cut: int) -> None:
         """Anchor a cold view at a verified fresh head or unexpired statement."""
         with self._lock:
@@ -266,7 +300,13 @@ class FeedView:
         try:
             with self._lock:
                 registry_key, generation = self.registry_key, self.generation
-            claims = _verify_signed(signed, _RANGE_CLAIMS, RANGE_PURPOSE, registry_key)
+            marked = "asked" in signed
+            claims = _verify_signed(
+                signed,
+                _MARKED_RANGE_CLAIMS if marked else _RANGE_CLAIMS,
+                MARKED_RANGE_PURPOSE if marked else RANGE_PURPOSE,
+                registry_key,
+            )
             after, cut = _position(claims["after"]), _position(claims["cut"])
             handles = claims["handles"]
             if (
@@ -277,6 +317,13 @@ class FeedView:
                 raise ValueError("range does not carry exactly cut - after handles")
             for handle in handles:
                 _canonical_base64url(handle, 16)
+            mark = claims["mark"] if marked else None
+            if marked and (
+                mark is not None
+                if cut == 0
+                else not isinstance(mark, str) or not _MARK.fullmatch(mark)
+            ):
+                raise ValueError("range does not carry the mark of its cut")
             observed_at = (
                 None
                 if claims["observed_at"] is None
@@ -296,6 +343,17 @@ class FeedView:
         with self._lock:
             if generation != self.generation:
                 return
+            if marked:
+                asked = None
+                if self._applied is not None:
+                    asked = {"after": str(self._applied), "mark": self._mark}
+                if claims["asked"] != asked:
+                    raise _refuse(
+                        StandingRefusalReason.BAD_RANGE,
+                        "feed range answers another question",
+                    )
+                if after != self._applied:
+                    self._move(after)
             applied = 0 if self._applied is None else self._applied
             if after > applied:
                 # A gap: keep the prefix and denies, and refuse until replayed.
@@ -342,6 +400,8 @@ class FeedView:
                 self._denies[handle] = until
                 if until is not _RETAIN_WITHOUT_BOUND:
                     heapq.heappush(self._expiry, (until, handle))
+            if marked or cut != applied:
+                self._mark = mark
             self._applied = cut
             if observed_at is not None and cut >= self._overflow_cut:
                 if not self._established:
@@ -436,9 +496,9 @@ class RegistryFeedReader:
     async def read_signing_key(self) -> str:
         return await self._client.registry_signing_key(registry_url=self._issuer)
 
-    async def read_range(self, after: int) -> dict:
+    async def read_range(self, after: int | None, mark: str | None) -> dict:
         return await self._client.revocation_feed_range(
-            registry_url=self._issuer, after=after
+            registry_url=self._issuer, after=after, mark=mark
         )
 
 
@@ -450,9 +510,10 @@ class FeedFollower:
     """Follow one registry's feed in the background for one process.
 
     The registry key comes from a configured pin, or from the issuer's
-    signing-key route; a pin is never replaced. A cold view waits for an
-    anchor (a verified statement's cut) and never pages from position 0 by
-    default. A range that fails its signature re-reads an unpinned key at a
+    signing-key route; a pin is never replaced. A cold view begins with the
+    recent ends that the registry gives it. At a registry without marks it waits
+    for an anchor (a verified statement's cut) and never pages from position 0
+    by default. A range that fails its signature re-reads an unpinned key at a
     bounded rate; a new key starts a cold view, so statements under the old
     key refuse and members fetch new ones.
     """
@@ -544,8 +605,10 @@ class FeedFollower:
         view = self.view
         return self.registry_key is None or view is None or not view.established()
 
-    async def catch_up(self) -> None:
+    async def catch_up(self) -> bool:
         """Complete one sync started after this call; concurrent callers share it.
+
+        True when it applied a complete head.
 
         A sync already running when this is called may have started before the
         caller's anchor, so it is waited out and a new one runs. Cancelling a
@@ -563,15 +626,14 @@ class FeedFollower:
                 task.add_done_callback(
                     lambda done: done.cancelled() or done.exception()
                 )
-                await asyncio.shield(task)
-                return
+                return await asyncio.shield(task)
             if self._syncs_started > started:
-                await asyncio.shield(task)
-                return
+                return await asyncio.shield(task)
             await asyncio.wait({task})
 
-    async def sync_once(self) -> None:
-        """Read and apply ranges from the applied position through the head."""
+    async def sync_once(self) -> bool:
+        """Read and apply ranges from the applied position through the head;
+        True when a complete head was applied."""
         # A requested refresh stays pending through the cooldown until the
         # bounded read actually runs.
         wanted = self._refresh_requests
@@ -579,17 +641,19 @@ class FeedFollower:
             self._refresh_served = max(self._refresh_served, wanted)
         view = self.view
         if view is None:
-            return
-        after = view.resume_after()
+            return False
         for _page in range(self.MAX_PAGES_PER_SYNC):
-            if after is None:
-                return
-            signed = await self._reader.read_range(after)
+            place = view.place()
+            after, mark = (None, None) if place is None else place
+            signed = await self._reader.read_range(after, mark)
+            if after is None and not (isinstance(signed, dict) and "asked" in signed):
+                # A registry without marks: a statement must anchor the view.
+                return False
             try:
                 view.apply(signed, now=self._clock())
             except StandingRefusal as exc:
                 logger.info(
-                    "Standing feed %s: range after %d refused: %s",
+                    "Standing feed %s: range after %s refused: %s",
                     self.issuer,
                     after,
                     exc.detail,
@@ -604,24 +668,23 @@ class FeedFollower:
                         self._refresh_served = max(self._refresh_served, wanted)
                     else:
                         self._refresh_requests += 1
-                    return
+                    return False
                 raise
             observed = (
                 isinstance(signed, dict) and signed.get("observed_at") is not None
             )
             logger.debug(
-                "Standing feed %s: range after %d applied to %s (%s)",
+                "Standing feed %s: range after %s applied to %s (%s)",
                 self.issuer,
                 after,
                 view.resume_after(),
                 "a head" if observed else "more to read",
             )
             if observed:
-                return
-            following = view.resume_after()
-            if following == after:
-                return
-            after = following
+                return True
+            if view.place() == place:
+                return False
+        return False
 
     async def run(
         self,

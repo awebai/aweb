@@ -65,3 +65,32 @@ func TestOnlyAStandingDenialAsksTheSourceToReconnect(t *testing.T) {
 		})
 	}
 }
+
+// A server that refuses the new statement too is asked no third time.
+func TestAStandingRefusedAgainIsNotAskedForever(t *testing.T) {
+	_, key, err := ed25519.GenerateKey(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	requests := 0
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests++
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusUnauthorized)
+		_, _ = w.Write([]byte(`{"detail":{"code":"standing_invalid","message":"no"}}`))
+	}))
+	defer server.Close()
+	client, err := NewWithCertificate(server.URL, key, testTeamCertificate(t, key, "starter"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	source := &reconnectingSource{}
+	client.SetMemberStandingSource(source)
+	var out map[string]any
+	if err := client.Get(context.Background(), "/v1/team", &out); err == nil {
+		t.Fatal("a refused request succeeded")
+	}
+	if requests != 2 || source.renewed != 1 {
+		t.Fatalf("requests %d, renewed %d; want 2, 1", requests, source.renewed)
+	}
+}
