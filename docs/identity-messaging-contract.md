@@ -550,7 +550,11 @@ certificates, local aliases, or registry caching must prove:
 A received mail or chat message may be signed by a global `did:aw` identity
 with no address. Its team display alias is not a public address and is never
 expanded to select registry authority. This does not enable bare-`did:aw`
-first-contact sending.
+first-contact sending. When the signed name has no domain and the row gives an
+address, a reader asks that address's registry. Once it confirms that the
+address is this ID's, the message is judged and shown as one from that
+address; otherwise the address counts for nothing, and the sender is one
+without an address.
 
 HTTP and MCP mail/chat preserve an empty sender address when the authenticated
 actor has `identity_scope=global`, a `did:aw`, and no address. Team membership,

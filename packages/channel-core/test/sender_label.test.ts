@@ -42,7 +42,9 @@ test.each(file.vectors.map((vector) => [vector.name, vector] as const))("%s", as
         ...(permanent ? { did_aw: vector.from_stable_id, identity_scope: "global" } : { identity_scope: "local" }) };
     },
   };
-  const registry = { verifyStableIdentity: registryOf(vector.from_stable_id ? { [vector.from_stable_id]: vector.from_did } : {}) };
+  const registry = { verifyStableIdentity: registryOf(vector.from_stable_id ? { [vector.from_stable_id]: vector.from_did } : {}),
+    // Whose the address is, its domain's registry says.
+    resolveIdentity: async (address: string) => ({ did: "", stableID: vector.from_stable_id, address, controllerDid: "", custody: "self", identityScope: "global" }) };
   const trust = new SenderTrustManager(client as never, registry as never, file.selected_team, "");
   const store = new PinStore();
   if (vector.stored) store.recordConfirmedIdentity(vector.stored.stable_id ?? vector.stored.did_key, vector.stored.address, vector.stored.stable_id ?? undefined, vector.stored.did_key);
