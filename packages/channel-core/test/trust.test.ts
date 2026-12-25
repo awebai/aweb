@@ -1366,7 +1366,7 @@ describe("SenderTrustManager", () => {
       resolveIdentity: async () => ({ did: identity.did, stableID, address, custody: "self", identityScope: "global" }),
       verifyStableIdentity: async (_address: string, _id: string, _did: string, checkpointFor?: (registry: string) => unknown) => {
         checkpointFor?.(registryURL);
-        return { outcome: "OK_VERIFIED", currentDidKey: identity.did, verifiedHead: head, registryURL, newCheckpoint: true };
+        return { outcome: "OK_VERIFIED", currentDidKey: identity.did, verifiedHead: head, registryURL };
       },
     } as never, "backend:acme.com", "");
     const prepare = () => trust.resolveTrustMetadata("verified", address, stableID, undefined, undefined,
@@ -1399,7 +1399,7 @@ describe("SenderTrustManager", () => {
       checkpointFor?: (registry: string) => unknown) => {
       seeds.push(checkpointFor?.(registryURL));
       return { outcome: "OK_VERIFIED", currentDidKey: identity.did, verifiedHead: answers[seeds.length - 1],
-        registryURL, newCheckpoint: false };
+        registryURL };
     });
     const trust = new SenderTrustManager(
       { get: vi.fn() } as never,

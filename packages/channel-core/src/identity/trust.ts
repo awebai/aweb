@@ -142,11 +142,9 @@ interface PreparedStableIdentityCheck {
 interface RegistryEvidence {
   status: VerificationStatus | undefined;
   confirmedCurrentKey: boolean;
-  /**
-   * The answering registry held no checkpoint for this identity while another
-   * does: across the move only the pin's key binding protects.
-   */
-  movedRegistry: boolean;
+  /** The registry's current key, and those learned last elsewhere that contradict it. */
+  currentKey?: string;
+  contradictedKeys: string[];
   verifiedHead?: VerifiedLogHead;
   registryURL?: string;
   carriesPinAnchor: boolean;
@@ -491,12 +489,9 @@ export class SenderTrustManager {
         // Another message of the sender, checked at the same time, may have
         // recorded the very head that this check verified.
         if (!this.sameCheckpoint(checkpoint, received.checkpoint) && !this.sameCheckpoint(checkpoint, received.head)) return { status: "verification_stale", stored: false };
-        // Across a registry move the key verified before decides, as the pin's
-        // does for a sender with an address (docs/trust-model.md): the current
-        // key of a registry with no checkpoint must be that one.
-        const saved = checkpoint ? [] : this.lastKeysElsewhere(store, received.registryURL, received.stableID);
         const current = received.head.currentDidKey;
-        if (saved.some((key) => key !== current && !this.verifyRotationAnnouncement(rotationAnnouncement, current, key))) {
+        if (this.contradictedKeys(store, received.registryURL, received.stableID, current, checkpoint, received.head)
+          .some((key) => !this.verifyRotationAnnouncement(rotationAnnouncement, current, key))) {
           return { status: "identity_mismatch", stored: false };
         }
         return { status: "verified", stored: store.advanceReceivedIdentityCheckpoint(
@@ -539,6 +534,12 @@ export class SenderTrustManager {
       resolved?.stableIdentityCheck,
     );
     status = registryCheck.status;
+    const { currentKey, contradictedKeys } = registryCheck;
+    if (contradictedKeys.some((key) => !this.verifyRotationAnnouncement(rotationAnnouncement, currentKey!, key)
+      && !this.verifyReplacementAnnouncement(trustAddress, replacementAnnouncement, currentKey!, key, meta))) {
+      // Refused, and so not recorded: the next message must find the same.
+      return { status: "identity_mismatch", stored: false };
+    }
     const pinResult = this.checkTOFUPinWithMeta(
       store,
       status,
@@ -555,7 +556,8 @@ export class SenderTrustManager {
     // on the pin-write path to have set stored would be coincidental coupling:
     // a refactor of any return path would silently drop rollback protection.
     // The registry's verified head is recorded whatever the message's own
-    // status: it is what this client has now seen of that registry's log.
+    // status: it is what this client has now seen of that registry's log. Only
+    // an answer that contradicts what was learned elsewhere is not (above).
     const persisted = this.persistIdentityCheckpoint(store, {
       registryURL: registryCheck.registryURL,
       stableID: fromStableID,
@@ -779,7 +781,7 @@ export class SenderTrustManager {
     prepared: PreparedStableIdentityCheck | undefined,
   ): RegistryEvidence {
     const none = (result: VerificationStatus | undefined): RegistryEvidence =>
-      ({ status: result, confirmedCurrentKey: false, movedRegistry: false, carriesPinAnchor: false });
+      ({ status: result, confirmedCurrentKey: false, contradictedKeys: [], carriesPinAnchor: false });
     if (!this.requiresStableIdentityCheck(status, fromDID, fromStableID)) return none(status);
     if (!prepared) return none("verification_stale");
 
@@ -802,28 +804,44 @@ export class SenderTrustManager {
     ) {
       return none("identity_mismatch");
     }
-    const registryURL = registryResult.registryURL;
+    const { registryURL, currentDidKey: currentKey, verifiedHead } = registryResult;
+    let contradictedKeys: string[] = [];
+    if (registryURL && currentKey) {
+      try {
+        contradictedKeys = this.contradictedKeys(store, registryURL, fromStableID!, currentKey,
+          this.heldCheckpoint(store, registryURL, fromStableID!)?.head, verifiedHead);
+      } catch (error) {
+        console.error("aweb: sender checkpoint unavailable:", error);
+        return none("verification_stale");
+      }
+    }
     return {
       status,
       confirmedCurrentKey: registryResult.outcome === "OK_VERIFIED" && registryResult.currentDidKey === fromDID,
-      movedRegistry: !!registryResult.newCheckpoint && !!registryURL
-        && this.checkpointRegistriesElsewhere(store, registryURL, fromStableID!).length > 0,
-      verifiedHead: registryResult.verifiedHead,
+      currentKey,
+      contradictedKeys,
+      verifiedHead,
       registryURL,
       carriesPinAnchor: prepared.seed?.fromPin ?? false,
     };
   }
 
-  private checkpointRegistriesElsewhere(store: PinStore, registryURL: string, stableID: string): string[] {
-    return store.identityCheckpointRegistries(stableID).filter((registry) => registry !== registryURL);
-  }
-
-  /** The key of the longest history verified at another registry; more than one when equally long ones differ. */
-  private lastKeysElsewhere(store: PinStore, registryURL: string, stableID: string): string[] {
-    const heads = this.checkpointRegistriesElsewhere(store, registryURL, stableID)
-      .map((registry) => store.receivedIdentityCheckpoint(registry, stableID)!);
-    const longest = Math.max(...heads.map((head) => head.seq));
-    return heads.filter((head) => head.seq === longest).map((head) => head.currentDidKey);
+  /**
+   * The keys that contradict current, which the registry gives for stableID now:
+   * those of the state learned last at another registry (docs/trust-model.md).
+   * Lengths of histories at two registries say nothing of each other. None when
+   * the answer goes on from the state held for the registry itself.
+   */
+  private contradictedKeys(
+    store: PinStore, registryURL: string, stableID: string, current: string,
+    held: VerifiedLogHead | undefined, head: VerifiedLogHead | undefined,
+  ): string[] {
+    if (held && head && head.seq > held.seq) return [];
+    const later = store.identityCheckpointRegistries(stableID).filter((registry) => registry !== registryURL)
+      .map((registry) => store.receivedIdentityCheckpoint(registry, stableID)!)
+      .filter((state) => !held || state.fetchedAt > held.fetchedAt);
+    const last = Math.max(...later.map((state) => state.fetchedAt));
+    return later.filter((state) => state.fetchedAt === last && state.currentDidKey !== current).map((state) => state.currentDidKey);
   }
 
   private pinCheckpoint(store: PinStore, stableID: string): PinCheckpoint | undefined {
@@ -873,7 +891,7 @@ export class SenderTrustManager {
     rotationAnnouncement: RotationAnnouncement | undefined,
     replacementAnnouncement: ReplacementAnnouncement | undefined,
     meta: AgentMeta,
-    registry: Pick<RegistryEvidence, "confirmedCurrentKey" | "movedRegistry">,
+    registry: Pick<RegistryEvidence, "confirmedCurrentKey">,
   ): TrustResult {
     const registryConfirmedCurrentKey = registry.confirmedCurrentKey;
     if (
@@ -940,10 +958,7 @@ export class SenderTrustManager {
             // which the DID log DOES prove (did:aw -> did:key), so a verified
             // registry chain is sufficient here. It says nothing about address
             // ownership — that is enforced in the mismatch branch below.
-            // Across a registry move the new registry's chain has no checkpoint
-            // behind it: the pin's key binding decides, and a key other than
-            // the pinned one is a mismatch (docs/trust-model.md).
-            if (registryConfirmedCurrentKey && !registry.movedRegistry) {
+            if (registryConfirmedCurrentKey) {
               store.recordVerifiedIdentity(pinKey, trustAddress, fromStableID, fromDID);
               return { status, stored: true };
             }

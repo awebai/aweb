@@ -109,11 +109,6 @@ export interface StableIdentityVerification {
   verifiedHead?: VerifiedLogHead;
   /** The registry that answered; a checkpoint belongs to it. */
   registryURL?: string;
-  /**
-   * The caller held no checkpoint for this identity at that registry: across
-   * it only the pin's key binding protects (docs/trust-model.md).
-   */
-  newCheckpoint?: boolean;
 }
 
 /** The caller's persisted checkpoint for an identity at one registry. */
@@ -290,11 +285,11 @@ export class RegistryResolver {
     }
 
     // The caller's persisted checkpoint for the answering registry seeds the
-    // anchor (seeding only advances); without one, this is a new checkpoint.
+    // anchor (seeding only advances).
     const checkpoint = checkpointFor?.(resolvedAddress.registryURL);
     if (checkpoint) this.seedVerifiedHead(resolvedAddress.registryURL, stableID, checkpoint);
     const result = await this.verifyStableIdentityAtRegistry(resolvedAddress.registryURL, stableID, expectedCurrentDidKey);
-    return { ...result, registryURL: resolvedAddress.registryURL, newCheckpoint: !checkpoint };
+    return { ...result, registryURL: resolvedAddress.registryURL };
   }
 
   /**

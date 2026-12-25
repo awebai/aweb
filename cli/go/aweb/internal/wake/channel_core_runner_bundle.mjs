@@ -8592,7 +8592,7 @@ var RegistryResolver = class _RegistryResolver {
     const checkpoint = checkpointFor?.(resolvedAddress.registryURL);
     if (checkpoint) this.seedVerifiedHead(resolvedAddress.registryURL, stableID, checkpoint);
     const result = await this.verifyStableIdentityAtRegistry(resolvedAddress.registryURL, stableID, expectedCurrentDidKey);
-    return { ...result, registryURL: resolvedAddress.registryURL, newCheckpoint: !checkpoint };
+    return { ...result, registryURL: resolvedAddress.registryURL };
   }
   /**
    * Whether a cached answer that disagrees with a signed message may be read
@@ -9573,12 +9573,13 @@ var PinStore = class _PinStore {
       throw new Error("invalid received identity checkpoint");
     }
     extractPublicKey(head.CurrentDIDKey);
+    const fetchedAt = typeof head.FetchedAt === "string" ? Date.parse(head.FetchedAt) : 0;
     return {
       seq: head.Seq,
       entryHash: head.EntryHash,
       currentDidKey: head.CurrentDIDKey,
       stateHash: "",
-      fetchedAt: 0
+      fetchedAt: fetchedAt || 0
     };
   }
   advanceReceivedIdentityCheckpoint(registryURL, stableID, head) {
@@ -10076,9 +10077,8 @@ var SenderTrustManager = class {
       try {
         const checkpoint = store.receivedIdentityCheckpoint(received.registryURL, received.stableID);
         if (!this.sameCheckpoint(checkpoint, received.checkpoint) && !this.sameCheckpoint(checkpoint, received.head)) return { status: "verification_stale", stored: false };
-        const saved = checkpoint ? [] : this.lastKeysElsewhere(store, received.registryURL, received.stableID);
         const current = received.head.currentDidKey;
-        if (saved.some((key) => key !== current && !this.verifyRotationAnnouncement(rotationAnnouncement, current, key))) {
+        if (this.contradictedKeys(store, received.registryURL, received.stableID, current, checkpoint, received.head).some((key) => !this.verifyRotationAnnouncement(rotationAnnouncement, current, key))) {
           return { status: "identity_mismatch", stored: false };
         }
         return { status: "verified", stored: store.advanceReceivedIdentityCheckpoint(
@@ -10114,6 +10114,10 @@ var SenderTrustManager = class {
       resolved?.stableIdentityCheck
     );
     status2 = registryCheck.status;
+    const { currentKey: currentKey2, contradictedKeys } = registryCheck;
+    if (contradictedKeys.some((key) => !this.verifyRotationAnnouncement(rotationAnnouncement, currentKey2, key) && !this.verifyReplacementAnnouncement(trustAddress, replacementAnnouncement, currentKey2, key, meta))) {
+      return { status: "identity_mismatch", stored: false };
+    }
     const pinResult = this.checkTOFUPinWithMeta(
       store,
       status2,
@@ -10304,7 +10308,7 @@ var SenderTrustManager = class {
     };
   }
   applyPreparedStableIdentityRegistry(store, status2, fromDID, fromStableID, prepared) {
-    const none = (result) => ({ status: result, confirmedCurrentKey: false, movedRegistry: false, carriesPinAnchor: false });
+    const none = (result) => ({ status: result, confirmedCurrentKey: false, contradictedKeys: [], carriesPinAnchor: false });
     if (!this.requiresStableIdentityCheck(status2, fromDID, fromStableID)) return none(status2);
     if (!prepared) return none("verification_stale");
     if (prepared.seed) {
@@ -10317,24 +10321,44 @@ var SenderTrustManager = class {
     if (registryResult.outcome === "OK_VERIFIED" && registryResult.currentDidKey && registryResult.currentDidKey !== fromDID) {
       return none("identity_mismatch");
     }
-    const registryURL = registryResult.registryURL;
+    const { registryURL, currentDidKey: currentKey2, verifiedHead } = registryResult;
+    let contradictedKeys = [];
+    if (registryURL && currentKey2) {
+      try {
+        contradictedKeys = this.contradictedKeys(
+          store,
+          registryURL,
+          fromStableID,
+          currentKey2,
+          this.heldCheckpoint(store, registryURL, fromStableID)?.head,
+          verifiedHead
+        );
+      } catch (error) {
+        console.error("aweb: sender checkpoint unavailable:", error);
+        return none("verification_stale");
+      }
+    }
     return {
       status: status2,
       confirmedCurrentKey: registryResult.outcome === "OK_VERIFIED" && registryResult.currentDidKey === fromDID,
-      movedRegistry: !!registryResult.newCheckpoint && !!registryURL && this.checkpointRegistriesElsewhere(store, registryURL, fromStableID).length > 0,
-      verifiedHead: registryResult.verifiedHead,
+      currentKey: currentKey2,
+      contradictedKeys,
+      verifiedHead,
       registryURL,
       carriesPinAnchor: prepared.seed?.fromPin ?? false
     };
   }
-  checkpointRegistriesElsewhere(store, registryURL, stableID) {
-    return store.identityCheckpointRegistries(stableID).filter((registry) => registry !== registryURL);
-  }
-  /** The key of the longest history verified at another registry; more than one when equally long ones differ. */
-  lastKeysElsewhere(store, registryURL, stableID) {
-    const heads = this.checkpointRegistriesElsewhere(store, registryURL, stableID).map((registry) => store.receivedIdentityCheckpoint(registry, stableID));
-    const longest = Math.max(...heads.map((head) => head.seq));
-    return heads.filter((head) => head.seq === longest).map((head) => head.currentDidKey);
+  /**
+   * The keys that contradict current, which the registry gives for stableID now:
+   * those of the state learned last at another registry (docs/trust-model.md).
+   * Lengths of histories at two registries say nothing of each other. None when
+   * the answer goes on from the state held for the registry itself.
+   */
+  contradictedKeys(store, registryURL, stableID, current, held, head) {
+    if (held && head && head.seq > held.seq) return [];
+    const later = store.identityCheckpointRegistries(stableID).filter((registry) => registry !== registryURL).map((registry) => store.receivedIdentityCheckpoint(registry, stableID)).filter((state) => !held || state.fetchedAt > held.fetchedAt);
+    const last = Math.max(...later.map((state) => state.fetchedAt));
+    return later.filter((state) => state.fetchedAt === last && state.currentDidKey !== current).map((state) => state.currentDidKey);
   }
   pinCheckpoint(store, stableID) {
     const pin = store.pins.get(stableID);
@@ -10397,7 +10421,7 @@ var SenderTrustManager = class {
         if (fromStableID) {
           const pin = store.pins.get(pinKey);
           if (pin?.did_key && pin.did_key !== fromDID) {
-            if (registryConfirmedCurrentKey && !registry.movedRegistry) {
+            if (registryConfirmedCurrentKey) {
               store.recordVerifiedIdentity(pinKey, trustAddress, fromStableID, fromDID);
               return { status: status2, stored: true };
             }

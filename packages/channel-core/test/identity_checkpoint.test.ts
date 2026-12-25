@@ -67,7 +67,7 @@ describe("identity checkpoints", () => {
     const key = await did(71);
     const store = new PinStore();
     const result = await trustWith(
-      { registryURL, newCheckpoint: true, currentDidKey: key, verifiedHead: head(1, "a", key) }, {},
+      { registryURL, currentDidKey: key, verifiedHead: head(1, "a", key) }, {},
     ).normalizeTrust(store, "verified", address, key, stableID, undefined);
 
     expect(result.status).toBe("verified");
@@ -81,7 +81,7 @@ describe("identity checkpoints", () => {
     pinned(store, key, head(2, "b", key));
     const seen: { seed?: unknown } = {};
     const result = await trustWith(
-      { registryURL, newCheckpoint: false, currentDidKey: key, verifiedHead: head(2, "b", key) }, seen,
+      { registryURL, currentDidKey: key, verifiedHead: head(2, "b", key) }, seen,
     ).normalizeTrust(store, "verified", address, key, stableID, undefined);
 
     expect(result.status).toBe("verified");
@@ -98,7 +98,7 @@ describe("identity checkpoints", () => {
     store.advanceReceivedIdentityCheckpoint(oldRegistry, stableID, head(2, "c", key));
     const seen: { seed?: unknown } = {};
     const result = await trustWith(
-      { registryURL, newCheckpoint: true, currentDidKey: key, verifiedHead: head(2, "c", key) }, seen,
+      { registryURL, currentDidKey: key, verifiedHead: head(2, "c", key) }, seen,
     ).normalizeTrust(store, "verified", address, key, stableID, undefined);
 
     expect(result.status).toBe("verified");
@@ -114,7 +114,7 @@ describe("identity checkpoints", () => {
     pinned(store, pinnedKey);
     store.advanceReceivedIdentityCheckpoint(oldRegistry, stableID, head(2, "d", pinnedKey));
     const result = await trustWith(
-      { registryURL, newCheckpoint: true, currentDidKey: olderKey, verifiedHead: head(1, "e", olderKey) }, {},
+      { registryURL, currentDidKey: olderKey, verifiedHead: head(1, "e", olderKey) }, {},
     ).normalizeTrust(store, "verified", address, olderKey, stableID, undefined);
 
     expect(result.status).toBe("identity_mismatch");

@@ -696,14 +696,18 @@ the identity's key binding: its last verified current key. The anti-rollback
 checkpoint (the highest verified DID-log sequence and entry hash) is kept once
 per registry and stable ID, so rollback detection survives process restarts. A
 move to another registry starts a new checkpoint there and leaves the old one
-alone; across the move the pin's key binding is what protects: a registry with
-no checkpoint for a pinned identity, while another registry has one, that
-presents a current key other than the pinned key is an `identity_mismatch`,
-whatever its sequence. For a sender with no address there is no pin, and the
-current key of the longest history verified at another registry takes its place;
-two of one length that end in different keys verify neither. A checkpoint an earlier client kept on the pin is carried
-into the map under the registry where it next verifies, and kept on the pin
-until then; it is never dropped.
+alone. Across registries the key learned last protects, for a sender with an
+address and for one without: when the current key that a registry gives is not
+the key of the checkpoint that this reader learned last at another registry, the
+message is an `identity_mismatch`, and that answer is not recorded. Learned last
+means when the reader first saw that head, not when it looked again. Lengths of
+histories at two registries say nothing of each other; two checkpoints learned at
+one time with different keys verify neither. A registry's answer that goes on
+from the checkpoint held for it is its own, and is not compared. An announcement
+signed by the key learned last, or for an address by its controller, allows the
+change. A checkpoint an earlier client kept on the pin is carried into the map
+under the registry where it next verifies, and kept on the pin until then; it is
+never dropped.
 
 A reader that joins what several of its connections remembered can find two
 different entries of one identity at one sequence, both told by one registry: a

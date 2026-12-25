@@ -3203,7 +3203,7 @@ describe("channel-core dispatchAgentEvent", () => {
         verifyStableIdentity: async () => ({
           outcome: "OK_VERIFIED",
           registryURL: "https://registry.example",
-          newCheckpoint: true,
+         
           currentDidKey: vectors.did,
           verifiedHead: {
             seq: 2,

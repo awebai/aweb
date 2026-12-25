@@ -274,7 +274,7 @@ describe("trust conformance vectors", () => {
           rotationAnnouncement: RotationAnnouncement | undefined,
           replacementAnnouncement: ReplacementAnnouncement | undefined,
           meta: { did?: string; identityScope: "global" | "local"; custody: string; controllerDid?: string; resolved: boolean },
-          registry: { confirmedCurrentKey: boolean; movedRegistry: boolean },
+          registry: { confirmedCurrentKey: boolean },
         ): { status: VerificationStatus | undefined; stored: boolean };
       };
 
@@ -298,7 +298,7 @@ describe("trust conformance vectors", () => {
           resolved: true,
           did: vector.registry_names_key ? vector.from_did : undefined,
         },
-        { confirmedCurrentKey: vector.registry_confirmed_current_key, movedRegistry: false },
+        { confirmedCurrentKey: vector.registry_confirmed_current_key },
       ));
 
       expect(result.status, vector.name).toBe(vector.expected_status);
