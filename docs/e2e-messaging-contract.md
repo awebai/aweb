@@ -518,6 +518,14 @@ Rules:
   remains the source for first contact and same-service alias resolution. The
   learned sender assertion is used only as conversation-local reply continuity
   for a confirmed sender without an address (above).
+- An envelope holds its recipient by ID and key. The server asks it to name the
+  recipient's address only when the address that the message goes to, or that the
+  thread stored for them, is the one the registry gives that ID now. A teammate
+  without a registered address is reached and stored as `<team's domain>/<name>`:
+  that is a label, and an envelope may name it or no address. In a thread whose
+  recipient has changed address since it began, it may name the address that the
+  thread stored, the one registered now, or none. The server refuses any other
+  address: the recipient's client shows it as the "to" of a verified message.
 - `signing_key_id` must match `from.did`.
 - The sender signs the canonical JSON bytes of the full outer envelope with
   `signature` omitted.

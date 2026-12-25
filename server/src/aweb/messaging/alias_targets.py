@@ -11,6 +11,7 @@ from aweb.member_team_key import (
     current_member_projections,
     messaging_identity_projection,
 )
+from aweb.messaging.recipient import Recipient
 
 MAX_ALIAS_PART_LENGTH = 64
 
@@ -125,6 +126,25 @@ def derive_team_address(team_id: str | None, alias: str | None) -> str:
     if not namespace:
         return ""
     return f"{namespace}/{alias}"
+
+
+def nameable_addresses(
+    recipient: Recipient, *, team_id: str | None, stored: str | None = None
+) -> tuple[str, ...]:
+    """The addresses that an envelope may name for a recipient who has none.
+
+    Their client shows what the envelope names as the "to" of the message, so
+    it is their registered address, or what this server calls them: the address
+    or label that the thread keeps (``stored``) and ``<team's domain>/<name>``.
+    """
+    labels = (
+        recipient.address,
+        recipient.registered_address,
+        stored,
+        derive_team_address(team_id, recipient.alias),
+        derive_team_address(recipient.team_id, recipient.alias),
+    )
+    return tuple({label for label in labels if label})
 
 
 async def get_agent_by_namespace_alias(

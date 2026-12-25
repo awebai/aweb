@@ -89,6 +89,7 @@ from aweb.messaging.address_auth import (
     resolved_recipient_delivery_origin,
 )
 from aweb.messaging.alias_targets import (
+    nameable_addresses,
     resolve_alias_target,
     team_exists,
 )
@@ -196,9 +197,9 @@ def _payload_is_encrypted(payload: CreateSessionRequest | SendMessageRequest) ->
 
 
 def _chat_envelope_recipients(
-    rows: Sequence[Mapping[str, Any]],
-) -> list[dict[str, str | None]]:
-    recipients: list[dict[str, str | None]] = []
+    rows: Sequence[Recipient], *, team_id: str | None
+) -> list[dict[str, Any]]:
+    recipients: list[dict[str, Any]] = []
     for row in rows:
         recipient_did = str(
             row.get("did_key") or row.get("current_did_key") or row.get("did") or ""
@@ -206,7 +207,7 @@ def _chat_envelope_recipients(
         if not recipient_did:
             recipient_did = _target_did(row)
         stable_id = str(row.get("did_aw") or "").strip()
-        address = str(row.get("address") or "").strip()
+        address = str(row.bound_address or "").strip()
         if recipient_did.startswith("did:key:") and not stable_id.startswith("did:aw:"):
             # Remote local-only did:key chat participants can have stored
             # address/alias transport hints. Those are routing hints only, not
@@ -219,6 +220,7 @@ def _chat_envelope_recipients(
                 "did": recipient_did,
                 "stable_id": stable_id or None,
                 "address": address or None,
+                "nameable": nameable_addresses(row, team_id=team_id),
             }
         )
     return recipients
@@ -273,7 +275,7 @@ def validate_encrypted_chat_payload(
             conversation_id=session_id,
             sender_did=(auth.did_key or actor_did).strip(),
             sender_stable_id=(auth.did_aw or "").strip() or None,
-            recipients=_chat_envelope_recipients(recipient_rows),
+            recipients=_chat_envelope_recipients(recipient_rows, team_id=auth.team_id),
         )
     except E2EEEnvelopeError as exc:
         raise encrypted_message_refusal(detail=str(exc)) from exc
@@ -1285,6 +1287,11 @@ async def _resolve_session_recipient_rows(
                 "address": (resolved_projection.get("address") or "").strip()
                 or participant_address
                 or _address_from_alias(participant_alias),
+                # A remote participant's address came from their registry.
+                "registered_address": (
+                    resolved.registered_address if resolved else participant_address
+                )
+                or None,
                 "delivery_origin": (participant.get("delivery_origin") or "").strip()
                 or None,
                 "current_did_key": (participant.get("current_did_key") or "").strip()
