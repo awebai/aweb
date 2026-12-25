@@ -54,6 +54,7 @@
 //
 // What it can show early is what Claude's API streams: the text of an answer. The text after a
 // tool call arrives in one piece. (docs/aweb-messaging.md, "The stream form".)
+import { hearing } from "./hearing.mjs";
 import { spawn, spawnSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { closeSync, existsSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, readSync, realpathSync, renameSync, rmdirSync, rmSync, statSync, writeFileSync } from "node:fs";
@@ -1641,6 +1642,8 @@ export function runBridge({ argv, env, cwd, io, spawnChild = spawn, now = Date.n
 
     // ---- the seat's awakenings ----
     let channel = null, channelBackoff = 1000, channelTimer = null;
+    const ears = hearing(env);
+    ears.lost("");
     const startChannel = () => {
       channelTimer = null;
       if (ended) return;
@@ -1655,6 +1658,11 @@ export function runBridge({ argv, env, cwd, io, spawnChild = spawn, now = Date.n
           const mailEvent = readMailEvent(line);
           if (mailEvent) { if (!ended) markReceived(mailEvent); return; }
           let state; try { state = JSON.parse(line); } catch { /* not a line of the wire */ }
+          if (state?.type === "stream_state") {
+            if (state.state === "refused") ears.refused(state.detail || state.cause);
+            else if (state.state === "disconnected") ears.lost(state.detail || state.cause);
+            else ears.heard();
+          }
           if (state?.type === "stream_state") say(`mail stream: ${oneLine(state.state ?? "")}${state.detail ? ` (${oneLine(state.detail)})` : ""}`);
           return;
         }
@@ -1682,6 +1690,7 @@ export function runBridge({ argv, env, cwd, io, spawnChild = spawn, now = Date.n
       child.once("close", (code, signal) => {
         if (channel === child) channel = null;
         if (ended || stopping) return;
+        ears.lost(diagnostic);
         if (now() - started > 60_000) channelBackoff = 1000;
         say(`the mail stream ended (${signal ? `signal ${signal}` : `exit code ${code}`}${diagnostic ? `: ${diagnostic}` : ""}); it starts again in ${Math.round(channelBackoff / 1000)} s`);
         channelTimer = setTimer(startChannel, channelBackoff);

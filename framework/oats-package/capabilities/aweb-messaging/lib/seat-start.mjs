@@ -14,6 +14,7 @@
 // seat by hand-off (coordinator a5ac1c53, f9fc5e44): the start hands the admit effect's input to
 // that key's holder through a private directory and waits within the hook for its guarded
 // admission's answer there. The start never assumes who that holder is.
+import { kernelEnv } from "./hearing.mjs";
 import { createHash, randomUUID } from "node:crypto";
 import { lstatSync, readFileSync, realpathSync, rmSync } from "node:fs";
 import { performance } from "node:perf_hooks";
@@ -566,7 +567,7 @@ export function startSeat({ env, run, publish, now = () => performance.now(), sl
     // Where the launch runs the stream bridge in place of Claude (bin/claude-stream.mjs, as a launch
     // configuration's executable), the bridge holds that stream: Claude gets no channel, so the
     // launcher waits for no development-channel prompt.
-    if (harness === "claude" && isStreamBridge(env.OATS_HARNESS_EXECUTABLE)) return { ok: true, env: { ...agentEnv, AWEB_DELIVERY: "stream" } };
+    if (harness === "claude" && isStreamBridge(env.OATS_HARNESS_EXECUTABLE)) return { ok: true, env: { ...agentEnv, ...kernelEnv(env), AWEB_DELIVERY: "stream" } };
     if (channel) return { ok: true, env: { ...agentEnv, ...channel.env, AWEB_DELIVERY: "channel" }, launch: { [harness]: channel.launch } };
 
     // wake: W names the instance home, the seat as its primary and receiving identity, and the
