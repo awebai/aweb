@@ -315,3 +315,69 @@ func TestTheChannelNamesThePersonOfAnAgentWithOnlyAKey(t *testing.T) {
 		}
 	}
 }
+
+// The wake types the same into a session: two members of one name in two
+// teams, each verified, by name and team and under no address.
+func TestTheWakeShowsASenderAsTheServiceConfirmsThem(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
+	defer cancel()
+	t.Setenv("HOME", canonicalDir(t))
+	w := newTeamWorld(t, ctx)
+	bob, bobKey, _ := registeredMember(t, ctx, w, "bob", "agent")
+	publishAtRegistry(t, ctx, w, bob, bobKey)
+	ops := *w
+	ops.team, ops.teamID, ops.teamKey = "ops", awid.BuildTeamID(w.domain, "ops"), newKey(t)
+	if _, err := standingregistry.CreateTeam(ctx, w.stack.TXTResolver(), w.stack.RegistryURL, w.domain, ops.team, "Ops", didOf(ops.teamKey), w.namespaceKey); err != nil {
+		t.Fatal(err)
+	}
+	want := map[string]string{}
+	for _, world := range []*teamWorld{w, &ops} {
+		yara, _, _ := keyedMember(t, ctx, world, "yara")
+		for _, form := range []string{"mail --plaintext", "mail --e2ee", "chat --plaintext", "chat --e2ee"} {
+			kind, flag, _ := strings.Cut(form, " ")
+			args := map[string][]string{"mail": {"mail", "send", "--to-address", w.domain + "/bob", "--subject", "Hello"}, "chat": {"chat", "send-and-leave", w.domain + "/bob", "--start-conversation"}}[kind]
+			text := "from " + world.team + ", " + form
+			if run := runCommandLine(t, w.stack.TXTResolver(), yara.Root, append(args, flag, "--body-file", bodyFile(t, text))...); run.exit != 0 {
+				t.Fatalf("%s: exit %d; stdout=%s stderr=%s", text, run.exit, run.stdout, run.stderr)
+			}
+			want[text] = world.teamID
+		}
+	}
+
+	userHome, instance := canonicalDir(t), canonicalDir(t)
+	typed := filepath.Join(instance, "typed")
+	bin, framework := releaseLayout(t, ctx, writeTerminalOATS(t, instance, typed))
+	register := runAweb(t, ctx, bin, instance, "http://127.0.0.1:1", []string{"HOME=" + userHome},
+		"wake", "register", "--home", instance, "--identity-home", bob.Root, "--delivery", "session")
+	if register.exit != 0 {
+		t.Fatalf("register: exit %d; stdout=%s stderr=%s", register.exit, register.stdout, register.stderr)
+	}
+	env := append(callerEnvironment(), "HOME="+userHome, "USERPROFILE="+userHome, "XDG_CONFIG_HOME="+userHome, "XDG_STATE_HOME="+userHome)
+	broker := startWakeRun(t, ctx, bin, instance, env, "--framework-node", framework.Node)
+	shown := map[string]string{}
+	for deadline := time.Now().Add(2 * time.Minute); len(shown) < len(want); time.Sleep(200 * time.Millisecond) {
+		data, _ := os.ReadFile(typed)
+		for _, event := range strings.Split(string(data), "\x1e") {
+			for text := range want {
+				if strings.Contains(event, text) {
+					shown[text] = event
+				}
+			}
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("the wake typed %d of %d messages:\n%s\nbroker stderr:\n%s", len(shown), len(want), data, broker.stderr)
+		}
+	}
+	for text, teamID := range want {
+		event := shown[text]
+		for _, line := range []string{"- from: yara\n", "- sender_team_id: " + teamID + "\n", "- trust_status: verified\n"} {
+			if !strings.Contains(event, line) {
+				t.Errorf("%s: the wake typed no %q:\n%s", text, line, event)
+			}
+		}
+		if strings.Contains(event, w.domain+"/yara") {
+			t.Errorf("%s: the wake typed an address of a sender who has none:\n%s", text, event)
+		}
+	}
+	broker.stop(t)
+}
