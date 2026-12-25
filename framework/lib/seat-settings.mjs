@@ -38,7 +38,8 @@ const PERMANENT_BINDING_FIELDS = ["organization", "team_id", "name", "soul", "ow
   "address", "did_aw", "definition_commit", "registry_url", "service_url"];
 
 /** Prepare against the native executable in the verified release layout. A verified
- *  relocated launcher does not identify the executable at its new location. */
+ *  relocated launcher does not identify the executable at its new location. → `{ binding, client }`,
+ *  `{ why }` with the client's refusal, or null. */
 export function preparePermanentAgent(declaration) {
   if (process.env.AWEB_WAKE_FRAMEWORK_BIN) return null;
   const path = nativeClient();
@@ -50,8 +51,9 @@ export function preparePermanentAgent(declaration) {
     soul: declaration.soul,
     owner_did_aw: declaration.owner,
   };
-  const { json } = ask(path, ["id", "permanent-run", "prepare", "--request-json", "-", "--json"],
+  const { json, why } = ask(path, ["id", "permanent-run", "prepare", "--request-json", "-", "--json"],
     JSON.stringify(request) + "\n", permanentForegroundFD());
+  if (why) return { why };
   const binding = json?.binding;
   if (!binding || Object.keys(json).length !== 1 || Object.keys(binding).length !== PERMANENT_BINDING_FIELDS.length ||
       !PERMANENT_BINDING_FIELDS.every((key) => Object.hasOwn(binding, key) && typeof binding[key] === "string" && binding[key] !== "") ||

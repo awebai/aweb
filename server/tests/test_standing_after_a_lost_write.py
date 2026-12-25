@@ -213,6 +213,39 @@ async def test_an_answer_to_another_question_moves_nothing(lost):
 
 
 @pytest.mark.asyncio
+async def test_a_registry_gets_the_marks_and_loses_them_under_a_server(stack):
+    """An update of the registry, and the way back, while the server runs."""
+    registry = stack.routed.by_origin[TEAM_ORIGIN]
+    older = WithoutMarks(registry)
+    stack.routed.by_origin[TEAM_ORIGIN] = older
+    feeds = stack.app.state.standing_feeds = _feeds(stack)
+    case = _Lost(stack, feeds, None, None, None, None)
+    try:
+        members = [await stack.local_member(a) for a in ("cora", "dan", "eve", "fay")]
+        for member in members:
+            connected = await stack.connect(member)
+            assert connected.status_code == 200, connected.text
+        cora, *others = members
+        assert await case.answer(cora) == (200, None)
+        view = feeds.follower(TEAM_ORIGIN).view
+        for release, removed in zip((older, registry, older), others, strict=True):
+            stack.routed.by_origin[TEAM_ORIGIN] = release
+            assert await case.answer(cora) == (200, None)
+            before = await stack.team_statement(removed)
+            assert await case.answer(removed, before) == (200, None)
+            await stack.revoke_team_certificate(removed)
+            assert await case.answer(removed, before) == (403, "standing_denied")
+            assert await case.answer(cora) == (200, None)
+            place = view.place()
+            assert (place[1] is None) == (release is older), place
+        stack.routed.by_origin[TEAM_ORIGIN] = registry
+        assert await case.answer(cora) == (200, None)
+        assert view.place()[0] == 3 and view.place()[1] is not None
+    finally:
+        await case.feeds.aclose()
+
+
+@pytest.mark.asyncio
 async def test_a_restart_helps_only_without_an_old_statement(lost):
     """At a registry without marks, a server that starts takes its place in the
     feed from the first statement that it is shown."""

@@ -3115,6 +3115,7 @@ async function spawnCmd() {
       const declaration = locatePermanentAgent(found.path, selection);
       const prepared = preparePermanentAgent(declaration);
       if (!prepared) bail("E_PERMANENT_AGENT_UNAVAILABLE", "the bound aweb client could not verify this permanent declaration and resident custody");
+      if (prepared.why) bail("E_PERMANENT_AGENT_UNAVAILABLE", prepared.why);
       const { binding, client } = prepared;
       const primary = dirname(canonicalDeploymentPath(join(dirname(found.path), "agents")));
       const recheck = () => {
