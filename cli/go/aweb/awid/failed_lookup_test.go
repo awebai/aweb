@@ -4,24 +4,37 @@ import (
 	"context"
 	"crypto/tls"
 	"encoding/json"
+	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"sync/atomic"
 	"testing"
 )
 
-// While the record of a sender's domain cannot be looked up, the reader's own
-// registry stands in, and that it has no such address is no answer: nobody
-// asked the domain's registry. Once the lookup works, the mail reads right.
-func TestAStandInWithoutTheAddressIsNoAnswer(t *testing.T) {
+// What settles that a sender's address does not exist is the answer of the
+// domain's own registry, or of the one that this client verified the sender at
+// before, with that registry's code. Until then their mail waits. And nothing
+// stands in for a lookup that failed: not to refuse a sender, and not to
+// confirm one that the reader's registry still holds from before.
+func TestOnlyTheSendersOwnRegistrySaysThatTheirAddressIsGone(t *testing.T) {
 	id := newCheckpointIdentity(t)
-	key := seededKey(11)
-	own := identityRegistry(t, id, id.oldDID, id.create)
-	standIn := httptest.NewTLSServer(http.NotFoundHandler())
-	defer standIn.Close()
+	holds := identityRegistry(t, id, id.oldDID, id.create)
+	answers := func(body string) *httptest.Server {
+		server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusNotFound)
+			_, _ = io.WriteString(w, body)
+		}))
+		t.Cleanup(server.Close)
+		return server
+	}
+	gone := answers(`{"detail":{"code":"address_not_found","message":"Address not found"}}`)
+	noAPI := answers(`{"detail":"Not Found"}`)
+
 	env := &MessageEnvelope{Type: "mail", From: "acme.com/alice", FromDID: id.oldDID, FromStableID: id.stableID, To: "reader.example/bob", Body: "text",
 		Timestamp: "2026-12-24T00:00:00Z", MessageID: "22222222-2222-4222-8222-222222222222", ConversationID: "33333333-3333-4333-8333-333333333333"}
-	signature, err := SignMessage(key, env)
+	signature, err := SignMessage(seededKey(11), env)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -31,56 +44,111 @@ func TestAStandInWithoutTheAddressIsNoAnswer(t *testing.T) {
 		_ = json.NewEncoder(w).Encode(InboxResponse{Messages: []InboxMessage{row}})
 	}))
 	defer service.Close()
-	// The two registries by their names, which a record must give.
-	const ownURL, standInURL = "https://registry.acme.com", "https://registry.reader.example"
+
+	// The domain's registry and the reader's, by name, and what answers there.
+	const domains, readers = "https://registry.acme.com", "https://registry.reader.example"
+	var atDomains, atReaders atomic.Pointer[httptest.Server]
 	registries := &http.Client{Transport: &http.Transport{
-		TLSClientConfig: &tls.Config{InsecureSkipVerify: true},
+		DisableKeepAlives: true,
+		TLSClientConfig:   &tls.Config{InsecureSkipVerify: true},
 		DialContext: func(ctx context.Context, network, address string) (net.Conn, error) {
-			to := standIn
+			to := atReaders.Load()
 			if address == "registry.acme.com:443" {
-				to = own
+				to = atDomains.Load()
 			}
 			return (&net.Dialer{}).DialContext(ctx, network, to.Listener.Addr().String())
 		},
 	}}
-	defer registries.CloseIdleConnections()
-	read := func(pins *PinStore, lookup registryTXTLookup) InboxMessage {
-		t.Helper()
+	client := func(pins *PinStore, lookup registryTXTLookup, own string) (*Client, *RegistryResolver) {
 		resolver := NewRegistryResolver(registries, &registryTXTResolver{lookups: map[string]registryTXTLookup{"_awid.acme.com": lookup}})
 		routeUntrustedResolverRegistriesToInjectedClient(resolver)
-		resolver.setRegistryPolicy(standInURL, "reader.example")
-		client, err := New(service.URL)
+		resolver.setRegistryPolicy(readers, own)
+		c, err := New(service.URL)
 		if err != nil {
 			t.Fatal(err)
 		}
-		client.SetPinStore(pins, "")
-		client.SetResolver(resolver)
-		got, err := client.Inbox(context.Background(), InboxParams{})
+		c.SetPinStore(pins, "")
+		c.SetResolver(&ChainResolver{Registry: resolver, Pin: &PinResolver{Store: pins}})
+		return c, resolver
+	}
+	read := func(pins *PinStore, lookup registryTXTLookup, own string) InboxMessage {
+		t.Helper()
+		c, _ := client(pins, lookup, own)
+		got, err := c.Inbox(context.Background(), InboxParams{})
 		if err != nil || len(got.Messages) != 1 {
 			t.Fatal(err)
 		}
 		return got.Messages[0]
 	}
-	works := registryTXTLookup{records: []string{"awid=v1; controller=" + id.newDID + "; registry=" + ownURL + ";"}}
-	for failure, dnsError := range map[string]*net.DNSError{
-		"timeout":  {Err: "i/o timeout", IsTimeout: true},
-		"SERVFAIL": {Err: "server misbehaving", IsTemporary: true},
+	named := registryTXTLookup{records: []string{"awid=v1; controller=" + id.newDID + "; registry=" + domains + ";"}}
+	none := registryTXTLookup{records: []string{"another record"}}
+	failures := map[string]registryTXTLookup{
+		"a timeout": {err: &net.DNSError{Err: "i/o timeout", IsTimeout: true}},
+		"SERVFAIL":  {err: &net.DNSError{Err: "server misbehaving", IsTemporary: true}},
+	}
+	// confirmed is a store that verified the sender under lookup.
+	confirmed := func(lookup registryTXTLookup, own string) *PinStore {
+		t.Helper()
+		atDomains.Store(holds)
+		atReaders.Store(holds)
+		pins := NewPinStore()
+		if m := read(pins, lookup, own); m.VerificationStatus != Verified {
+			t.Fatalf("the sender while they have their address: %s", m.VerificationStatus)
+		}
+		return pins
+	}
+
+	const reader = "reader.example"
+	for name, c := range map[string]struct {
+		before, now registryTXTLookup
+		own         string
+		answer      *httptest.Server
+		awaits      bool
+	}{
+		"the registry that the record names":                                  {named, named, reader, gone, false},
+		"the reader's, where a domain without a record lives":                 {none, none, reader, gone, false},
+		"the reader's fixed one, where the sender was verified":               {none, none, "", gone, false},
+		"the reader's, while the record that names another one is away":       {named, none, reader, gone, true},
+		"the reader's fixed one, for a sender verified at another":            {named, named, "", gone, true},
+		"a 404 without the registry's code, at the one that the record names": {named, named, reader, noAPI, true},
 	} {
-		fails := registryTXTLookup{err: dnsError}
-		first := NewPinStore()
-		if m := read(first, fails); m.VerificationStatus != VerificationStale || !m.AwaitsEvidence() {
-			t.Errorf("%s, first contact: %s, awaits evidence %v; want stale, and read again", failure, m.VerificationStatus, m.AwaitsEvidence())
-		}
-		if m := read(first, works); m.VerificationStatus != Verified {
-			t.Errorf("%s, first contact, then the lookup works: %s", failure, m.VerificationStatus)
-		}
-		// This client has confirmed the sender now: their entry vouches, as
-		// while a registry cannot be reached.
-		if m := read(first, fails); m.VerificationStatus != Verified {
-			t.Errorf("%s, a confirmed sender: %s; want verified", failure, m.VerificationStatus)
+		pins := confirmed(c.before, map[bool]string{true: reader, false: c.own}[c.awaits])
+		atDomains.Store(c.answer)
+		atReaders.Store(c.answer)
+		if m := read(pins, c.now, c.own); m.VerificationStatus != VerificationStale || m.AwaitsEvidence() != c.awaits {
+			t.Errorf("%s: %s, awaits evidence %v; want stale, %v", name, m.VerificationStatus, m.AwaitsEvidence(), c.awaits)
 		}
 	}
-	if m := read(NewPinStore(), registryTXTLookup{records: []string{"awid=v1; controller=" + id.newDID + "; registry=" + standInURL + ";"}}); m.VerificationStatus != IdentityMismatch {
-		t.Errorf("the domain's own registry has no such address: %s, want identity_mismatch", m.VerificationStatus)
+
+	for failure, lookup := range failures {
+		// The reader's registry has no such address: no answer.
+		atDomains.Store(holds)
+		atReaders.Store(gone)
+		first := NewPinStore()
+		if m := read(first, lookup, reader); m.VerificationStatus != VerificationStale || !m.AwaitsEvidence() {
+			t.Errorf("%s, first contact: %s, awaits evidence %v", failure, m.VerificationStatus, m.AwaitsEvidence())
+		}
+		if m := read(first, named, reader); m.VerificationStatus != Verified {
+			t.Errorf("%s, then the lookup works: %s", failure, m.VerificationStatus)
+		}
+		if m := read(first, lookup, reader); m.VerificationStatus != Verified {
+			t.Errorf("%s, a confirmed sender: %s; their entry vouches while nobody can be asked", failure, m.VerificationStatus)
+		}
+		// The reader's registry still holds the address from before, and the
+		// domain's no longer does.
+		atDomains.Store(gone)
+		atReaders.Store(holds)
+		pins := NewPinStore()
+		if m := read(pins, lookup, reader); m.VerificationStatus != VerificationStale || len(pins.Pins) != 0 {
+			t.Errorf("%s, a holder from before: %s, stored %v", failure, m.VerificationStatus, pins.Pins)
+		}
+		if _, resolver := client(NewPinStore(), lookup, reader); resolver != nil {
+			if to, err := resolver.Resolve(context.Background(), env.From); err == nil {
+				t.Errorf("%s: a send goes to %s", failure, to.DID)
+			}
+			if own, err := resolver.discoverAuthority(context.Background(), reader); err != nil || own.RegistryURL != readers {
+				t.Errorf("%s, the reader's own domain: %+v, %v", failure, own, err)
+			}
+		}
 	}
 }

@@ -26,10 +26,11 @@ func TestAMailAwaitsEvidenceOnlyWhenSomethingWasNotRead(t *testing.T) {
 		registry error
 		awaits   bool
 	}{
-		"the registry has no such address":         {id: id, from: address, member: noRow, entry: true, registry: &RegistryError{StatusCode: http.StatusNotFound}},
+		"the registry has no such address":         {id: id, from: address, member: noRow, entry: true, registry: &addressGoneError{error: &RegistryError{StatusCode: http.StatusNotFound}, own: true}},
 		"an ID, and the service holds no row":      {id: id, member: noRow},
 		"a label, and the service holds no row":    {from: address, member: noRow},
 		"an ID, a member of another team":          {id: id, member: elsewhere},
+		"another registry has no such address":     {id: id, from: address, member: noRow, entry: true, registry: &RegistryError{StatusCode: http.StatusNotFound}, awaits: true},
 		"the registry cannot be reached":           {id: id, from: address, member: noRow, registry: errors.New("away"), awaits: true},
 		"an ID, and the standing cannot be read":   {id: id, member: unread, awaits: true},
 		"a label, and the standing cannot be read": {from: address, member: unread, awaits: true},

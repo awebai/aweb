@@ -4,9 +4,7 @@ import (
 	"context"
 	"crypto/ed25519"
 	"encoding/json"
-	"errors"
 	"fmt"
-	"net"
 	"net/http"
 	"strings"
 	"sync"
@@ -282,7 +280,7 @@ func (r *RegistryResolver) resolve(ctx context.Context, identifier string, force
 		if stableID := strings.TrimSpace(member.response.MemberDIDAW); stableID != "" {
 			keyRes, err := r.resolveKeyFresh(ctx, member.authority.RegistryURL, stableID, forceRefresh)
 			if err != nil {
-				return nil, member.authority.answer(err)
+				return nil, err
 			}
 			if strings.TrimSpace(keyRes.DIDAW) != stableID {
 				return nil, fmt.Errorf("RegistryResolver: key did:aw mismatch for %s", identifier)
@@ -298,7 +296,7 @@ func (r *RegistryResolver) resolve(ctx context.Context, identifier string, force
 					return nil, err
 				}
 				if strings.TrimSpace(addr.response.DIDAW) != stableID {
-					return nil, fmt.Errorf("RegistryResolver: team member address did:aw mismatch for %s", identifier)
+					return nil, fmt.Errorf("RegistryResolver: team member %w for %s", errAddressOfAnother, identifier)
 				}
 				deliveryOrigin, err = canonicalDeliveryOrigin(keyRes, addr.response)
 				if err != nil {
@@ -350,7 +348,7 @@ func (r *RegistryResolver) resolve(ctx context.Context, identifier string, force
 	}
 	keyRes, err := r.resolveKeyFresh(ctx, address.authority.RegistryURL, address.response.DIDAW, forceRefresh)
 	if err != nil {
-		return nil, address.authority.answer(err)
+		return nil, err
 	}
 	if strings.TrimSpace(keyRes.DIDAW) != address.response.DIDAW {
 		return nil, fmt.Errorf("RegistryResolver: key did:aw mismatch for %s", identifier)
@@ -684,6 +682,16 @@ func (r *RegistryResolver) resolveAddress(ctx context.Context, domain, name stri
 	return r.resolveAddressFresh(ctx, domain, name, false)
 }
 
+// addressGoneError is a registry's own answer, with its code, that it holds no
+// such address; a 404 without the code is not one. own is DomainAuthority's.
+type addressGoneError struct {
+	error
+	registryURL string
+	own         bool
+}
+
+func (e *addressGoneError) Unwrap() error { return e.error }
+
 func (r *RegistryResolver) resolveAddressFresh(ctx context.Context, domain, name string, forceRefresh bool) (*registryAddressCacheValue, error) {
 	cacheKey := domain + "/" + name
 	if !forceRefresh {
@@ -697,7 +705,10 @@ func (r *RegistryResolver) resolveAddressFresh(ctx context.Context, domain, name
 	}
 	var resp registryAddressResponse
 	if err := r.getAddressJSON(ctx, authority.RegistryURL, domain, name, forceRefresh, &resp); err != nil {
-		return nil, authority.answer(err)
+		if code, ok := HTTPStatusCode(err); ok && code == http.StatusNotFound && RefusalCode(err) == "address_not_found" {
+			return nil, &addressGoneError{error: err, registryURL: authority.RegistryURL, own: authority.own}
+		}
+		return nil, err
 	}
 	value := &registryAddressCacheValue{
 		authority: authority,
@@ -784,7 +795,7 @@ func (r *RegistryResolver) resolveTeamMemberFresh(ctx context.Context, teamID, a
 		headers["Cache-Control"] = "no-cache"
 	}
 	if err := r.getJSONWithHeaders(ctx, authority.RegistryURL, memberPath, headers, &resp); err != nil {
-		return nil, authority.answer(err)
+		return nil, err
 	}
 	value := &registryTeamMemberCacheValue{
 		authority: authority,
@@ -867,16 +878,16 @@ func (r *RegistryResolver) discoverAuthority(ctx context.Context, domain string)
 	domain = canonicalizeDomain(domain)
 	fallback := strings.TrimSpace(r.fallbackRegistryURL)
 	if fallback != "" && (r.identityDomain == "" || domain == r.identityDomain) {
-		return DomainAuthority{RegistryURL: fallback}, nil
+		return DomainAuthority{RegistryURL: fallback, own: r.identityDomain != ""}, nil
 	}
 	if cached, ok := r.loadRegistryCache(domain); ok {
 		return cached, nil
 	}
 	authority, err := DiscoverAuthoritativeRegistry(ctx, r.DNSResolver, domain)
 	if err != nil {
-		if fallback != "" && isDNSFallbackFailure(err) {
-			return DomainAuthority{RegistryURL: fallback, lookupFailure: err}, nil
-		}
+		// Nothing stands in for a lookup that failed: the domain's record may
+		// name another registry than the selected one, which can still hold
+		// addresses from a time when the domain was there.
 		return DomainAuthority{}, err
 	}
 	if strings.TrimSpace(authority.RegistryURL) == "" {
@@ -890,6 +901,8 @@ func (r *RegistryResolver) discoverAuthority(ctx context.Context, domain string)
 		// The frozen registry is refused whoever named it, before it is
 		// cached or requested (aweb-cli.md §3).
 		return DomainAuthority{}, &FrozenRegistryError{Origin: authority.RegistryURL, DNSName: authority.DNSName}
+	} else {
+		authority.own = true
 	}
 	r.storeRegistryCache(domain, authority, registryDiscoveryTTL)
 	return authority, nil
@@ -991,20 +1004,6 @@ func (r *RegistryResolver) loadRegistryCache(domain string) (DomainAuthority, bo
 		return DomainAuthority{}, false
 	}
 	return entry.value, true
-}
-
-func isDNSFallbackFailure(err error) bool {
-	var dnsErr *net.DNSError
-	if !errors.As(err, &dnsErr) {
-		return false
-	}
-	if dnsErr.IsTimeout || dnsErr.IsTemporary {
-		return true
-	}
-	detail := strings.ToLower(strings.TrimSpace(dnsErr.Err))
-	return strings.Contains(detail, "connection refused") ||
-		strings.Contains(detail, "network is unreachable") ||
-		strings.Contains(detail, "no route to host")
 }
 
 func (r *RegistryResolver) storeRegistryCache(domain string, authority DomainAuthority, ttl time.Duration) {

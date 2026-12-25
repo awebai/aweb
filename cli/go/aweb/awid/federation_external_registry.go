@@ -129,15 +129,8 @@ func (r *StrictFederationExternalResolver) fetchEvidenceWithOrigin(ctx context.C
 	}
 	authority := StrictFederationRegistryAuthority{RegistryOrigin: configuredOrigin}
 	if configuredOrigin == "" || domain != ownDomain {
-		boundedDiscovery := ctx
-		stopDiscovery := func() {}
-		if configuredOrigin != "" {
-			// Leave time to read from the configured pin if DNS times out.
-			boundedDiscovery, stopDiscovery = context.WithTimeout(ctx, 2*time.Second)
-		}
-		authority, err = discoverFederationRegistry(boundedDiscovery, txtResolver, domain,
+		authority, err = discoverFederationRegistry(ctx, txtResolver, domain,
 			registeredDomainBoundary(domain), r.OriginContext, configuredOrigin)
-		stopDiscovery()
 		if err != nil {
 			return nil, "", err
 		}

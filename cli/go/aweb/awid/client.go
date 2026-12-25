@@ -308,6 +308,8 @@ type agentMeta struct {
 	// RegistryAddressMissing says the registry answered that the address does
 	// not exist and the identity came from this client's pin.
 	RegistryAddressMissing bool
+	// addressGone is that answer, when it was one (addressGoneError).
+	addressGone *addressGoneError
 	// ResolutionError says why an address was not resolved: "not_found" when
 	// the authority answered that it does not exist, "unavailable" when it
 	// could not be asked now, "no_resolver" when the client has none to ask.
@@ -320,6 +322,10 @@ func (m *agentMeta) names(did, stableID string) bool {
 	return m.Resolved && m.Authoritative && m.DID != "" && m.DID == did &&
 		(stableID == "" || m.StableID == stableID)
 }
+
+// resolutionAnotherID is an agentMeta.ResolutionError: the registry answered
+// that the address is another ID's.
+const resolutionAnotherID = "another_id"
 
 // registrySaysNoSuchAddress reports a definite answer from the registry that
 // the address does not exist: answered from this client's pin after the
@@ -1048,6 +1054,7 @@ func (c *Client) resolveAgentMetaFresh(ctx context.Context, address string, forc
 		}
 	}
 	resolutionError := "no_resolver"
+	var addressGone *addressGoneError
 	if c.resolver != nil {
 		resolve := c.resolver.Resolve
 		if forceRefresh {
@@ -1066,6 +1073,7 @@ func (c *Client) resolveAgentMetaFresh(ctx context.Context, address string, forc
 				Resolved:               true,
 				Authoritative:          identity.ResolvedVia == "registry" || identity.ResolvedVia == "team_roster",
 				RegistryAddressMissing: identity.ResolvedVia == ResolvedViaPinAfterRegistryMiss,
+				addressGone:            identity.addressGone,
 			}
 			if identity.IdentityScope != "" {
 				meta.IdentityScope = NormalizeIdentityScope(identity.IdentityScope)
@@ -1079,6 +1087,9 @@ func (c *Client) resolveAgentMetaFresh(ctx context.Context, address string, forc
 			resolutionError = "unavailable"
 			if code, ok := HTTPStatusCode(err); ok && code == http.StatusNotFound {
 				resolutionError = "not_found"
+				errors.As(err, &addressGone)
+			} else if errors.Is(err, errAddressOfAnother) {
+				resolutionError = resolutionAnotherID
 			}
 		}
 	}
@@ -1088,7 +1099,7 @@ func (c *Client) resolveAgentMetaFresh(ctx context.Context, address string, forc
 		return &agentMeta{}
 	}
 	// Not cached, so a failure is asked again on the next message.
-	return &agentMeta{ResolutionError: resolutionError}
+	return &agentMeta{ResolutionError: resolutionError, addressGone: addressGone}
 }
 
 // NormalizeSenderTrust applies sender-specific trust normalization after
@@ -1154,12 +1165,13 @@ func (c *Client) normalizeSenderTrust(ctx context.Context, status VerificationSt
 
 // rosterSenderStatus is the status of a sender whom the reader's own team
 // roster must hold as a local member. The roster can contradict them: no such
-// member, one with another key or with a permanent ID, or a stable ID that the
+// member, one whose address is another ID's by now, one with another key or with
+// a permanent ID, or a stable ID that the
 // message claims and a local identity does not have. It verifies nobody: it says
 // nothing of the member's certificate, which is the member row's to say.
 func rosterSenderStatus(roster *agentMeta, fromDID, fromStableID string) VerificationStatus {
 	switch {
-	case roster == nil || !roster.Resolved && roster.ResolutionError != "not_found" || roster.Resolved && roster.DID == "":
+	case roster == nil || !roster.Resolved && roster.ResolutionError != "not_found" && roster.ResolutionError != resolutionAnotherID || roster.Resolved && roster.DID == "":
 		return VerificationStale
 	case !roster.Resolved, roster.IdentityScope != IdentityModeLocal,
 		roster.DID != strings.TrimSpace(fromDID), strings.TrimSpace(fromStableID) != "":
@@ -1311,6 +1323,21 @@ type resolvedSenderPinCheck struct {
 	Sender ReceivedSender
 }
 
+// addressIsGone reports whether gone settles that a sender's address does not
+// exist: the domain's own registry said so, or the one that this client
+// verified the sender's ID at before. Of a registry that only stands in for the
+// domain's, it is no answer about the sender.
+func (c *Client) addressIsGone(gone *addressGoneError, stableID string) bool {
+	if gone == nil {
+		return false
+	}
+	if gone.own {
+		return true
+	}
+	verified, err := c.identityCheckpoint(gone.registryURL, stableID)
+	return err == nil && verified != nil
+}
+
 func (c *Client) checkResolvedSenderPin(ctx context.Context, check resolvedSenderPinCheck) VerificationStatus {
 	status := check.Status
 	rawAddress := check.RawAddress
@@ -1352,6 +1379,7 @@ func (c *Client) checkResolvedSenderPin(ctx context.Context, check resolvedSende
 		status = VerifiedCustodial
 	}
 
+	settledGone := c.addressIsGone(meta.addressGone, fromStableID)
 	c.pinStore.mu.Lock()
 	defer c.pinStore.mu.Unlock()
 
@@ -1414,7 +1442,10 @@ func (c *Client) checkResolvedSenderPin(ctx context.Context, check resolvedSende
 		// (docs/trust-model.md; Antares 2e8881d7).
 		if meta.registrySaysNoSuchAddress() {
 			if pin, ok := c.pinStore.Pins[pinKey]; !ok || strings.TrimSpace(pin.DIDKey) == "" || pin.DIDKey == fromDID {
-				return check.Sender.staleForGood()
+				if settledGone {
+					return check.Sender.staleForGood()
+				}
+				return VerificationStale
 			}
 		}
 		if fromStableID != "" {
