@@ -21,7 +21,7 @@ import { PinStore, type PinStoreWriter } from "./identity/pinstore.js";
 import { RegistryResolver, type EarlyReceivedKeyRead, type ResolveTxt } from "./identity/registry.js";
 import { SenderTrustManager, type SenderMembership, type TrustResult } from "./identity/trust.js";
 import { type AuthenticatedEncryptedIdentity, confirms, isEncryptedMessage, messageRowForm, verifyDecryptedMessage, wasOpened } from "./identity/encrypted.js";
-import { isTrustedVerificationStatus, type VerificationStatus } from "./identity/signing.js";
+import { isTrustedVerificationStatus, withholdsMessageContent, type VerificationStatus } from "./identity/signing.js";
 import { EventCursor } from "./event_cursor.js";
 export { isTrustedVerificationStatus } from "./identity/signing.js";
 import {
@@ -1199,7 +1199,7 @@ async function dispatchMailEvent(
     Object.assign(meta, senderMembershipMetadata(msg.sender_membership));
 
     if (aside && !isTrustedVerificationStatus(meta.trust_status as VerificationStatus)) {
-      const refused = meta.trust_status === "failed" || meta.trust_status === "identity_mismatch";
+      const refused = withholdsMessageContent(meta.trust_status);
       await aside.hold({ kind: "mail", conversationID: conversationID || "", messageID: msg.message_id, sender: senders.get(key)!, refused });
       continue;
     }
@@ -1268,7 +1268,7 @@ async function dispatchRoomPostEvent(
   if (!authenticated || idRequestDisposition(responsibility, receivedIdSubject(post), true).ordinary === "refuse") {
     if (options.aside) {
       const { trust_status: status } = messageTrustMetadata({ status: post.verification_status, subject: receivedIdSubject(post), responsibility });
-      return setAside(status === "failed" || status === "identity_mismatch", sender);
+      return setAside(withholdsMessageContent(status), sender);
     }
     throw new Error("room post sender verification failed");
   }
@@ -1378,7 +1378,7 @@ async function dispatchChatEvent(
     Object.assign(meta, senderMembershipMetadata(msg.sender_membership));
 
     if (aside && !isTrustedVerificationStatus(meta.trust_status as VerificationStatus)) {
-      const refused = meta.trust_status === "failed" || meta.trust_status === "identity_mismatch";
+      const refused = withholdsMessageContent(meta.trust_status);
       await aside.hold({ kind: "chat", conversationID: sessionID, messageID: msg.message_id, sender: senders.get(key)!, refused });
       continue;
     }

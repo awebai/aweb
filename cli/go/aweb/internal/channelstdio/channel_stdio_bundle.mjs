@@ -13047,7 +13047,7 @@ async function dispatchMailEvent(options, dispatched, event, log, turn, claimed,
     if (encrypted) Object.assign(meta, { encrypted: "true", decrypted: "true" });
     Object.assign(meta, senderMembershipMetadata(msg.sender_membership));
     if (aside && !isTrustedVerificationStatus(meta.trust_status)) {
-      const refused = meta.trust_status === "failed" || meta.trust_status === "identity_mismatch";
+      const refused = withholdsMessageContent(meta.trust_status);
       await aside.hold({ kind: "mail", conversationID: conversationID || "", messageID: msg.message_id, sender: senders.get(key), refused });
       continue;
     }
@@ -13107,7 +13107,7 @@ async function dispatchRoomPostEvent(options, dispatched, event, turn, claimed) 
   if (!authenticated || idRequestDisposition(responsibility, receivedIdSubject(post), true).ordinary === "refuse") {
     if (options.aside) {
       const { trust_status: status } = messageTrustMetadata({ status: post.verification_status, subject: receivedIdSubject(post), responsibility });
-      return setAside(status === "failed" || status === "identity_mismatch", sender);
+      return setAside(withholdsMessageContent(status), sender);
     }
     throw new Error("room post sender verification failed");
   }
@@ -13213,7 +13213,7 @@ async function dispatchChatEvent(options, dispatched, event, turn, claimed) {
     if (encrypted) Object.assign(meta, { encrypted: "true", decrypted: "true" });
     Object.assign(meta, senderMembershipMetadata(msg.sender_membership));
     if (aside && !isTrustedVerificationStatus(meta.trust_status)) {
-      const refused = meta.trust_status === "failed" || meta.trust_status === "identity_mismatch";
+      const refused = withholdsMessageContent(meta.trust_status);
       await aside.hold({ kind: "chat", conversationID: sessionID, messageID: msg.message_id, sender: senders.get(key), refused });
       continue;
     }
