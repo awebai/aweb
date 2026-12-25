@@ -103,6 +103,8 @@ type senderKeyAnswer struct {
 	// unsettled: status is VerificationStale because of what this reader saved
 	// of the identity before, and not because something could not be read.
 	unsettled bool
+	// proof is the registry that was asked for the key.
+	proof *keyProof
 }
 
 // saves says whether the answer's state is saved for a message that came out as
@@ -115,11 +117,20 @@ func (a senderKeyAnswer) saves(status VerificationStatus) bool {
 // registry that is asked while the identity has no home, and address the sender's,
 // or "". fresh passes the key cache.
 func (c *Client) senderKey(ctx context.Context, registry *RegistryResolver, known knownIdentity, asked, stableID, address, signedBy, receivedAt string, fresh bool) senderKeyAnswer {
-	at, seed, anchored := known.home, known.state, false
-	if at != "" {
+	at := known.home
+	if at == "" {
+		at = asked
+	}
+	answer := c.senderKeyAt(ctx, registry, known, at, stableID, address, signedBy, receivedAt, fresh)
+	answer.proof = &keyProof{registry: registry, url: at, silent: answer.silent}
+	return answer
+}
+
+func (c *Client) senderKeyAt(ctx context.Context, registry *RegistryResolver, known knownIdentity, at, stableID, address, signedBy, receivedAt string, fresh bool) senderKeyAnswer {
+	seed, anchored := known.state, false
+	if known.home != "" {
 		ctx = knownSender(ctx)
 	} else {
-		at = asked
 		seed, anchored = c.pinAnchor(stableID)
 	}
 	if c.pinStore.identityForkedAt(at, stableID) {

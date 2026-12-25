@@ -342,6 +342,9 @@ func resolveMailTarget(f mailSendFlags) (string, string, error) {
 	if count > 1 {
 		return "", "", errors.New("recipient flags are mutually exclusive: use only one of --to, --to-did, or --to-address")
 	}
+	if err := refuseSenderLabel(f.to + f.toAddress); err != nil {
+		return "", "", err
+	}
 	if value := awid.NormalizeHostedHandleAddress(f.to); value != "" {
 		switch {
 		case strings.HasPrefix(value, "did:"):

@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"strings"
-	"time"
 )
 
 // SenderMembership is delivery-server attestation, not a signed-envelope claim.
@@ -84,6 +83,8 @@ type senderMarks struct {
 	// forked: the sender is an IdentityMismatch because their registry told
 	// this reader two histories of them.
 	forked bool
+	// proof is the registry whose answer proved the sender's key, or nil.
+	proof *keyProof
 }
 
 func (s ReceivedSender) mark(set func(*senderMarks)) {
@@ -201,6 +202,7 @@ func (c *Client) normalizeReceivedSender(ctx context.Context, status Verificatio
 		}
 	}
 	answer := c.senderKey(ctx, registry, known, asked, stableID, "", did, sender.ReceivedAt, true)
+	sender.mark(func(m *senderMarks) { m.proof = answer.proof })
 	if answer.silent && membership.MemberDIDKey != "" && membership.MemberDIDKey != did {
 		// The service knows of a change that the home cannot be asked about.
 		answer.status = VerificationStale
@@ -299,55 +301,6 @@ func (s ReceivedSender) staleForGood() VerificationStatus {
 		s.refuseKey()
 	}
 	return VerificationStale
-}
-
-// ReceivedIDTreeEnrollment reuses the selected delivery registry's coherent
-// key snapshot after ordinary sender verification, without inventing an address.
-func (c *Client) ReceivedIDTreeEnrollment(ctx context.Context, stableID, didKey string) IDTreeEnrollmentResult {
-	unknown := IDTreeEnrollmentResult{State: "unknown"}
-	chain, ok := c.resolver.(*ChainResolver)
-	if !ok || chain.Team == nil || chain.DeliveryTeamRegistry == nil {
-		return unknown
-	}
-	registryURL, registry, err := chain.DeliveryTeamRegistry.receivedRegistry(ctx, chain.Team.TeamID)
-	if err != nil {
-		return unknown
-	}
-	key, ok := registry.loadKeyCache(registryURL, stableID)
-	if !ok {
-		return unknown
-	}
-	return key.IDTreeEnrollmentOf(stableID, didKey, registry.now())
-}
-
-// ReceivedAddressIDTreeEnrollment reads enrollment at the addressed sender's
-// registry after ordinary sender verification. The address selects the key
-// registry; only its fresh, subject-bound key response selects an ID domain.
-func (c *Client) ReceivedAddressIDTreeEnrollment(ctx context.Context, address, stableID, didKey string) IDTreeEnrollmentResult {
-	unknown := IDTreeEnrollmentResult{State: "unknown"}
-	chain, ok := c.resolver.(*ChainResolver)
-	if !ok || chain.Registry == nil {
-		return unknown
-	}
-	domain, name, ok := splitRegistryAddress(address)
-	if !ok {
-		return unknown
-	}
-	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
-	defer cancel()
-	registry := chain.Registry
-	resolved, err := registry.resolveAddress(ctx, domain, name)
-	if err != nil || resolved.response.DIDAW != stableID {
-		return unknown
-	}
-	reader := NewAWIDRegistryClient(registry.HTTPClient, registry.DNSResolver)
-	reader.Now = registry.Now
-	reader.Resolver.inheritRegistryPolicy(registry)
-	key, err := reader.ResolveKeyAt(ctx, resolved.authority.RegistryURL, stableID)
-	if err != nil {
-		return unknown
-	}
-	return key.IDTreeEnrollmentOf(stableID, didKey, registry.now())
 }
 
 // teamMemberAlias is the alias a same-team roster reference names.

@@ -1121,10 +1121,33 @@ GET    /v1/namespaces/{domain}/teams/{name}/revocations
        revocations. A revocation is one-way.
        Auth: none for a public team; private-team read authority as above.
              Services cache this.
-       Query params: since (timestamp, optional — for incremental sync)
+       Query params, all optional:
+         limit   rows a page, at most 1000, and 1000 when absent
+         cursor  the next_cursor of the page before
+         after   the position of an earlier answer: only what changed since
+         since   a timestamp; kept for released readers. It can miss a
+                 revocation: revoked_at is when its transaction began, so
+                 one that waited for a lock appears later with an older time
        Response: { "revocations": [{ "certificate_id": "uuid",
-                   "revoked_at": "..." }] }
+                   "revoked_at": "..." }],
+                   "has_more": false, "next_cursor": null,
+                   "position": "...", "after": null }
        This is what services cache to reject removed members.
+       A transaction that changes the list takes its next position, once and
+       under the list's lock, so positions appear in order and none comes
+       late. `position` is where the list stood
+       before the page was read, opaque to the reader; it is null for a list
+       that never had a revocation. A reader keeps the one of its first page,
+       and next time sends it as `after`, with the cursor too on further
+       pages. An answer that goes on from it repeats it in `after`, and the
+       reader adds its rows to what it has. Any other answer has a null or
+       no `after` and is the whole list. Each position has a random mark, and
+       the registry goes on only from a position whose mark it has. So the
+       whole list comes from a registry without positions, from a list that was
+       built anew, for an `after` that cannot be read, and from a registry that
+       lost its newest writes, also when it has since taken the same position
+       for another change. A list keeps the marks of its newest 10,000
+       positions; a reader further behind gets the whole list.
 
 PUT    /v1/namespaces/{domain}/teams/{name}/server
        Publish the team's aweb.team-server/1 record.
@@ -2007,6 +2030,8 @@ full ordered SQL, not a copied `001` snapshot.
 - `team_key_acts`
 - `team_server_records`
 - `teams`
+- `team_revocation_lists`
+- `team_revocation_positions`
 <!-- END SOURCE INVENTORY: awid-tables -->
 
 ---

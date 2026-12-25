@@ -272,6 +272,8 @@ type syncOp struct {
 	// MessageID is the mail's message ID, chosen by the program: a send
 	// given again under it never makes a second mail.
 	MessageID string `json:"message_id"`
+	// TeamID is the team that the program sends in, when it says it.
+	TeamID string `json:"team_id"`
 }
 
 // syncArrival is a mail to read: one that the event stream said waits, one
@@ -288,6 +290,8 @@ type syncArrival struct {
 	leftOut bool
 	// waits is, of a held mail, who it claims to be from and why it waits.
 	waits syncWaitingSender
+	// lookup is the domain whose failed lookup a held mail waits for, or "".
+	lookup string
 }
 
 // syncReader is what the process reads mail with: the person's mail client,
@@ -362,7 +366,10 @@ func syncThreadsOf(list *awid.ConversationsResponse) *syncThreadsPage {
 }
 
 type mailSync struct {
-	person          *personSelection
+	person *personSelection
+	// service, when set, is the mail of a person whose key their service holds:
+	// the service reads, and nothing here sends (runHeld).
+	service         *heldMail
 	team, operation string
 	lines           *eventOutput
 	errOut          io.Writer
@@ -427,8 +434,9 @@ type mailSync struct {
 	saidWaiting map[syncWaitingSender]bool
 	// saidKeyless: stderr has said that the service names no member's key.
 	saidKeyless bool
-	// saidLookups is the failed lookup of each domain that stderr has named.
-	saidLookups map[string]*awid.DomainLookupError
+	// saidLookups has each domain whose failed lookup stderr has named (saysLookup),
+	// and whether it was a record that cannot be used.
+	saidLookups map[string]bool
 	// cursor is the cursor of the last synced line.
 	cursor string
 	// titles are the titles of threads that the client checked, by
@@ -505,6 +513,10 @@ func runMailSync(cmd *cobra.Command, since string) error {
 		return usage("aweb mail sync prints JSON lines for a program: add --json")
 	}
 	keepalive, _ := cmd.Flags().GetBool("keepalive")
+	held, err := heldMailOf(cmd)
+	if err != nil {
+		return err
+	}
 	person, err := actingPerson(cmd)
 	if err != nil {
 		return err
@@ -532,6 +544,10 @@ func runMailSync(cmd *cobra.Command, since string) error {
 	defer transport.CloseIdleConnections()
 	s := newMailSync(ctx, cancel, cmd.OutOrStdout(), transport)
 	s.person, s.seat, s.team, s.operation, s.errOut = person, seat, selectedTeam(cmd), cmd.CommandPath(), cmd.ErrOrStderr()
+	if s.service = held; held != nil {
+		s.team = held.team
+		return s.runHeld(ctx, cmd.InOrStdin(), since, keepalive)
+	}
 	return s.run(ctx, cmd.InOrStdin(), since, keepalive)
 }
 
@@ -1775,6 +1791,7 @@ func (s *mailSync) deliver(mail awid.InboxMessage) bool {
 func (s *mailSync) remember(mail awid.InboxMessage) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	delete(s.saidLookups, s.held[mail.MessageID].lookup) // It answered, so a new failure is news.
 	delete(s.held, mail.MessageID)
 	if _, seen := s.seen[mail.MessageID]; !seen {
 		if len(s.seenOrder) >= mailSyncSeenLimit {
@@ -1784,6 +1801,24 @@ func (s *mailSync) remember(mail awid.InboxMessage) {
 		s.seen[mail.MessageID] = struct{}{}
 		s.seenOrder = append(s.seenOrder, mail.MessageID)
 	}
+}
+
+// saysLookup reports whether stderr is to name failed: a domain is named once,
+// however many lookups of it fail and in whatever words, until a mail that waited
+// for it has its line, or its record is there and cannot be used. The caller
+// holds mu.
+func (s *mailSync) saysLookup(failed *awid.DomainLookupError) bool {
+	if failed == nil {
+		return false
+	}
+	if unusable, said := s.saidLookups[failed.Domain]; said && unusable == failed.Unusable {
+		return false
+	}
+	if s.saidLookups == nil {
+		s.saidLookups = map[string]bool{}
+	}
+	s.saidLookups[failed.Domain] = failed.Unusable
+	return true
 }
 
 // hold keeps a mail whose evidence could not be read for now, for
@@ -1800,26 +1835,24 @@ func (s *mailSync) hold(mail awid.InboxMessage) {
 	_, already := s.held[mail.MessageID]
 	keyless := !s.saidKeyless && senderKeyNotSent(mail)
 	s.saidKeyless = s.saidKeyless || keyless
-	lookup := mail.WaitsFor()
-	if lookup != nil && s.saidLookups[lookup.Domain] != lookup {
-		if s.saidLookups == nil {
-			s.saidLookups = map[string]*awid.DomainLookupError{}
-		}
-		s.saidLookups[lookup.Domain] = lookup
-	} else {
-		lookup = nil
+	// A look at which no lookup failed leaves the domain that the mail waited for:
+	// it stays named until the mail has its line.
+	lookup, waitsFor := mail.WaitsFor(), s.held[mail.MessageID].lookup
+	if lookup != nil {
+		waitsFor = lookup.Domain
 	}
+	saysLookup := s.saysLookup(lookup)
 	full := !already && len(s.held) >= mailSyncSeenLimit
 	if !full {
 		held := s.held[mail.MessageID]
 		s.held[mail.MessageID] = syncArrival{messageID: mail.MessageID, conversationID: mail.ConversationID, createdAt: mail.CreatedAt, tried: held.tried,
-			sender: awid.MailSender(mail), leftOut: mail.LeftOut(), waits: waitingSender(mail)}
+			sender: awid.MailSender(mail), leftOut: mail.LeftOut(), waits: waitingSender(mail), lookup: waitsFor}
 	}
 	s.mu.Unlock()
 	if keyless {
 		fmt.Fprintln(s.errOut, "aweb mail sync: this server does not say whose key signed a mail, so mail of senders with no permanent ID waits; upgrade the server")
 	}
-	if lookup != nil {
+	if saysLookup {
 		fmt.Fprintf(s.errOut, "aweb mail sync: mail of senders at %s waits: %s\n", termtext.Line(lookup.Domain), termtext.Line(lookup.Error()))
 	}
 	if full {
@@ -2110,6 +2143,8 @@ func (s *mailSync) readLine(ctx context.Context, line []byte, sends chan<- syncO
 			bad("a thread's title is fixed: a send with conversation_id has no subject")
 		case op.MessageID != "" && !conversationUUID.MatchString(op.MessageID):
 			bad("a send's message_id is a lowercase UUID, as aweb prints one")
+		case op.TeamID != "" && op.TeamID != s.team:
+			bad("a send's team_id is the team of this process, %s", s.team)
 		default:
 			select {
 			case sends <- op:
@@ -2166,6 +2201,10 @@ func (s *mailSync) send(ctx context.Context, op syncOp) {
 		}
 		s.emit(syncErrorLine{Type: "error", ID: op.ID, Code: code, Reason: syncErrorReason(err), Message: syncErrorText(err)})
 	}
+	if s.service != nil {
+		failed(syncNotSent, errNeedsBrowser)
+		return
+	}
 	if err := ctx.Err(); err != nil {
 		failed(syncNotSent, err)
 		return
@@ -2186,7 +2225,9 @@ func (s *mailSync) send(ctx context.Context, op syncOp) {
 	chooseMessageID(req, op.MessageID)
 	recipient := value
 	if kind == "conversation" {
-		err = continueThread(ctx, m, req.ConversationID)
+		if err = continueThread(ctx, m, req.ConversationID); err == nil && op.TeamID != "" {
+			err = threadInTeam(ctx, m, req.ConversationID, op.TeamID)
+		}
 	} else {
 		if err = startNewThread(req); err == nil {
 			// A stable ID takes the strict path of `mail send --to-did`; the
@@ -2278,8 +2319,32 @@ func syncErrorReason(err error) string {
 		return codeSendNeedsOwnClient
 	case awid.RecipientRegistryUnavailable(err):
 		return awid.ErrorCodeRecipientRegistryUnavailable
+	case errors.Is(err, errNeedsBrowser):
+		return codeNeedsBrowser
+	case errors.Is(err, errThreadInOtherTeam):
+		return codeThreadInOtherTeam
 	}
 	return ""
+}
+
+// codeThreadInOtherTeam is why a send that names its team is not sent into a
+// thread of another one.
+const codeThreadInOtherTeam = "thread_in_other_team"
+
+var errThreadInOtherTeam = refuse(codeThreadInOtherTeam, "this thread is in another of your teams; no mail was sent")
+
+// threadInTeam refuses a mail in team into a thread that the service says is
+// in another team. A thread of no team of the person's, or whose team the
+// service does not say, takes it.
+func threadInTeam(ctx context.Context, m messaging, conversationID, team string) error {
+	thread, err := m.GetConversation(ctx, conversationID, false)
+	if err != nil {
+		return err
+	}
+	if in := thread.TeamID.Named(); in != "" && in != team {
+		return errThreadInOtherTeam
+	}
+	return nil
 }
 
 // continueThread refuses a mail into the existing thread conversationID unless

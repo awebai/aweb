@@ -485,7 +485,7 @@ describe("channel-core dispatchAgentEvent", () => {
     const sessionIDs = Array.from({ length: 5 }, (_, index) => `burst-session-${index + 1}`);
     const envelopes = await Promise.all(sessionIDs.map(async (sessionID, index) => {
       const env: MessageEnvelope = {
-        from: "acme.com/alice",
+        from: "backend:acme.com/alice",
         from_stable_id: "did:aw:alice",
         from_did: vectors.did,
         to: self.alias,
@@ -599,7 +599,7 @@ describe("channel-core dispatchAgentEvent", () => {
     expect(rosterRequests).toHaveBeenCalledTimes(1);
   });
 
-  test("bounds roster reads across the presentations of addressed senders and refreshes reused misses", async () => {
+  test("bounds roster reads across the presentations of senders named by the team and refreshes reused misses", async () => {
     const teamID = "backend:acme.com";
     let now = 0;
     const alice = { alias: "alice", seed: b64ToBytes(vectors.seed), did: vectors.did };
@@ -621,7 +621,7 @@ describe("channel-core dispatchAgentEvent", () => {
     async function batch(prefix: string, senders: (typeof alice)[]) {
       return Promise.all(senders.map(async (sender, index) => {
         const env: MessageEnvelope = {
-          from: `acme.com/${sender.alias}`, from_did: sender.did, from_stable_id: `did:aw:${sender.alias}`, to: self.alias, to_did: self.did,
+          from: `${teamID}/${sender.alias}`, from_did: sender.did, from_stable_id: `did:aw:${sender.alias}`, to: self.alias, to_did: self.did,
           type: "mail", subject: "Roster", body: "A teammate's message",
           timestamp: "2025-01-01T00:00:00Z", message_id: `${prefix}-${index}`,
         };
@@ -1417,7 +1417,7 @@ describe("channel-core dispatchAgentEvent", () => {
     expect(entries[0]).toMatchObject({
       message_id: "mail-unrecorded",
       reason: "verification_error",
-      from: "alice",
+      from: "alice (team not known)",
     });
     expect(Number.isFinite(Date.parse(entries[0].at))).toBe(true);
 
@@ -2869,13 +2869,13 @@ describe("channel-core dispatchAgentEvent", () => {
       deliveryIntent: "wake",
       meta: { type: "chat", from: "acme.com/alice", session_id: "session-1" },
     });
-    expect(chat.endsWith("Use the aw CLI to respond when appropriate.")).toBe(true);
+    expect(chat.endsWith("Answer in this chat, by its session and not by the sender's name: aw chat send --session-id <session_id> --body-file <file>.")).toBe(true);
     // An integration on another CLI names its own.
     expect(formatAwakeningForAgent({ kind: "mail", content: "hello", deliveryIntent: "wake", meta: { type: "mail", message_id: "mail-1" } }, "aweb").endsWith(
       "Answer in the conversation: aweb mail reply <message_id> --body-file <file>. Start a new thread only for a new topic: aweb mail send --to <recipient> --subject <subject> --body-file <file>.",
     )).toBe(true);
     expect(formatAwakeningForAgent({ kind: "chat", content: "hello", deliveryIntent: "wake", meta: { type: "chat", session_id: "s" } }, "aweb").endsWith(
-      "Use the aweb CLI to respond when appropriate.",
+      "Answer in this chat, by its session and not by the sender's name: aweb chat send --session-id <session_id> --body-file <file>.",
     )).toBe(true);
   });
 

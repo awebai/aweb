@@ -5,7 +5,18 @@ import (
 	"time"
 )
 
-func verifyIDChain(bundle map[string]any, subject IDChainSubject, evidence *IDChainEvidence, domain string) (IDChainVerdict, error) {
+// CheckIDAsReceived is CheckIDChain for the sender of a message that the reader's
+// service received at receivedAt, by the ID's current chain at its registry: a
+// chain that a message brought may be an old one. What was received before the ID,
+// a person above it or its namespace's root ended keeps its sender, and the
+// verdict says since when that is over (EndedAt). Both times are the registry's
+// and the service's, never the signer's. The signing key is one that the ID has
+// had; which of them counted then, the sender's home says.
+func CheckIDAsReceived(subject IDChainSubject, evidence *IDChainEvidence, domain string, receivedAt time.Time) IDChainVerdict {
+	return checkedIDChain(nil, subject, evidence, domain, &receivedAt)
+}
+
+func verifyIDChain(bundle map[string]any, subject IDChainSubject, evidence *IDChainEvidence, domain string, receivedAt *time.Time) (IDChainVerdict, error) {
 	plan, err := planIDStatusRequest(bundle, subject, domain)
 	if err != nil {
 		return IDChainVerdict{}, err
@@ -40,7 +51,7 @@ func verifyIDChain(bundle map[string]any, subject IDChainSubject, evidence *IDCh
 		if err != nil {
 			return IDChainVerdict{}, err
 		}
-		if key != subject.DIDKey {
+		if key != subject.DIDKey && (receivedAt == nil || !status.hadKey(subject.ID, subject.DIDKey)) {
 			return IDChainVerdict{}, idCertificateRefusal(IDRefusalSubjectMismatch)
 		}
 	}
@@ -54,14 +65,14 @@ func verifyIDChain(bundle map[string]any, subject IDChainSubject, evidence *IDCh
 	if err != nil {
 		return IDChainVerdict{}, err
 	}
-	evaluator := idChainEvaluation{status: status, domain: plan.domain, byID: byID}
+	evaluator := idChainEvaluation{status: status, domain: plan.domain, byID: byID, receivedAt: receivedAt, endedAt: new(time.Time)}
 	human, err := evaluator.nearestHumanAt(subject.ID, status.now, make(map[string]bool))
 	if err != nil {
 		return IDChainVerdict{}, err
 	}
 	valid := true
 	kind := certificates[len(certificates)-1].Kind()
-	result := IDChainVerdict{Outcome: IDChainOutcomeNoHuman, IdentityValid: &valid, Kind: &kind}
+	result := IDChainVerdict{Outcome: IDChainOutcomeNoHuman, IdentityValid: &valid, Kind: &kind, EndedAt: *evaluator.endedAt}
 	if human != "" {
 		result.Outcome = IDChainOutcomeNearestHuman
 		result.HumanID = &human
@@ -152,6 +163,23 @@ type idChainEvaluation struct {
 	status *idStatusSnapshot
 	domain string
 	byID   map[string]IDCertificateView
+	// receivedAt, when it is set, is when the message was received whose sender is
+	// judged (CheckIDAsReceived), and endedAt takes the first end after it.
+	receivedAt *time.Time
+	endedAt    *time.Time
+}
+
+// endedLater reports whether an end that counts from since came only after the
+// message, and keeps the earliest. What counted when a person above was
+// registered (at, which is then not now) made them valid or not for good.
+func (evaluation idChainEvaluation) endedLater(since, at time.Time) bool {
+	if evaluation.receivedAt == nil || !since.After(*evaluation.receivedAt) || (!at.Equal(evaluation.status.now) && !since.After(at)) {
+		return false
+	}
+	if evaluation.endedAt.IsZero() || since.Before(*evaluation.endedAt) {
+		*evaluation.endedAt = since
+	}
+	return true
 }
 
 // nearestHumanAt follows the historical parent at each registered human's
@@ -219,14 +247,14 @@ func (evaluation idChainEvaluation) certificateAt(id string, at time.Time) (IDCe
 	if err != nil {
 		return IDCertificateView{}, nil, err
 	}
-	if revision.validity.from.Before(evaluation.status.cutoff) {
+	if cutoff := evaluation.status.cutoff; revision.validity.from.Before(cutoff) && !evaluation.endedLater(cutoff, at) {
 		return IDCertificateView{}, nil, idCertificateRefusal(IDRefusalRootReplaced)
 	}
 	row, err := evaluation.status.row(id)
 	if err != nil {
 		return IDCertificateView{}, nil, err
 	}
-	if row.Revocation != nil && !row.Revocation.effectiveAt.After(at) {
+	if row.Revocation != nil && !row.Revocation.effectiveAt.After(at) && !evaluation.endedLater(row.Revocation.effectiveAt, at) {
 		return IDCertificateView{}, nil, idCertificateRefusal(IDRefusalRevoked)
 	}
 	return revision.certificate, revision, nil

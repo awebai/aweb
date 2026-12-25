@@ -517,7 +517,7 @@ func TestAKeyWithoutItsHistoryIsNobodys(t *testing.T) {
 			case strings.Contains(r.URL.Path, "/addresses/"):
 				_ = json.NewEncoder(w).Encode(map[string]any{"address_id": "x", "domain": "acme.com", "name": "alice", "did_aw": id.stableID, "current_did_key": anotherKey, "created_at": "2026-11-01T00:00:00Z"})
 			case strings.HasSuffix(r.URL.Path, "/key"):
-				_ = json.NewEncoder(w).Encode(map[string]any{"did_aw": id.stableID, "current_did_key": anotherKey})
+				_ = json.NewEncoder(w).Encode(map[string]any{"did_aw": id.stableID, "current_did_key": anotherKey, "id_tree": map[string]any{"enrolled": false}})
 			case noLog == http.StatusOK:
 				_ = json.NewEncoder(w).Encode([]any{})
 			default:
@@ -900,7 +900,7 @@ func TestWhoHasNoAddressIsEncryptedToByTheHome(t *testing.T) {
 			http.Error(w, "{}", http.StatusServiceUnavailable)
 			return
 		}
-		_ = json.NewEncoder(w).Encode(map[string]any{"did_aw": id.stableID, "current_did_key": third})
+		_ = json.NewEncoder(w).Encode(map[string]any{"did_aw": id.stableID, "current_did_key": third, "id_tree": map[string]any{"enrolled": false}})
 	}))
 	defer noLog.Close()
 	unknown := httptest.NewTLSServer(http.NotFoundHandler())

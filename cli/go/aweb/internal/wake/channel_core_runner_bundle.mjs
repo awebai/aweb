@@ -3786,12 +3786,25 @@ function decodeRawURLBase64(value) {
 }
 
 // packages/channel-core/src/identity/signing.ts
-var trustedVerificationStatuses = ["verified", "verified_legacy", "verified_custodial"];
+var verificationStatuses = {
+  verified: "trusted",
+  verified_legacy: "trusted",
+  verified_custodial: "trusted",
+  unverified: "shown",
+  verification_stale: "shown",
+  pin_conflict: "shown",
+  failed: "withheld",
+  identity_mismatch: "withheld"
+};
+function isKnownVerificationStatus(status2) {
+  return Object.hasOwn(verificationStatuses, status2);
+}
 function isTrustedVerificationStatus(status2) {
-  return trustedVerificationStatuses.some((trusted) => status2 === trusted);
+  return !!status2 && isKnownVerificationStatus(status2) && verificationStatuses[status2] === "trusted";
 }
 function withholdsMessageContent(status2) {
-  return status2 === "failed" || status2 === "identity_mismatch";
+  if (!status2 || status2 === "unknown") return false;
+  return !isKnownVerificationStatus(status2) || verificationStatuses[status2] === "withheld";
 }
 function canonicalJSON(env) {
   const fields = [
@@ -8592,7 +8605,7 @@ var RegistryReads = class {
   silent = this.kept.map();
   /** By registry and what was asked about: how that question failed. */
   unanswered = this.kept.map(({ error }) => error.message.length);
-  /** The same question to another's registry, asked by several at a time, is asked once. */
+  /** The same question, asked by several at a time, is asked once. */
   open = /* @__PURE__ */ new Map();
   /** registryURL is the home of stableID, whom the reader has accepted. */
   asHome(registryURL, stableID) {
@@ -8607,7 +8620,7 @@ var RegistryReads = class {
    */
   async read(url, headers, understand, alone = false) {
     const ask = () => this.askAt(url, { method: "GET", redirect: "error", headers }, understand, () => false);
-    if (alone || this.own.has(new URL(url).origin)) return ask();
+    if (alone) return ask();
     const key = `${url} ${JSON.stringify(headers)}`;
     let asked = this.open.get(key);
     if (!asked) {
@@ -9143,7 +9156,7 @@ var RegistryResolver = class _RegistryResolver {
     try {
       log = await this.readDidLog(registryURL, stableID);
     } catch (error2) {
-      return { outcome: "OK_DEGRADED", currentDidKey, error: String(error2), countsForNone: error2 instanceof NotAsked };
+      return { outcome: "OK_DEGRADED", currentDidKey, error: String(error2), countsForNone: answered(error2) || error2 instanceof NotAsked };
     }
     const { entries, head, error } = log;
     if (error) {
@@ -10231,8 +10244,9 @@ async function readReceivedIdChain(message, authenticated, status2) {
     return verifyIdChain(null, subject, null);
   }
   let domain;
+  const enrollment = subject.id.startsWith("did:aw:") ? await status2.enrollmentFor?.(subject.id) : void 0;
+  if (chain && enrollment?.state === "enrolled" && enrollment.domain !== chain.certificates[0].certificate.domain) return refused("domain_mismatch");
   if (chain === null) {
-    const enrollment = await status2.enrollmentFor?.(subject.id);
     if (enrollment?.state === "not_enrolled") return { outcome: "unknown", human_id: null, identity_valid: null, kind: null, reason: "unregistered_identity" };
     if (enrollment?.state !== "enrolled" || !enrollment.domain) return verifyIdChain(null, subject, null);
     domain = enrollment.domain;
@@ -10378,7 +10392,7 @@ var SenderTrustManager = class {
     if (context && !context.fromDID && isTrustedVerificationStatus(status2)) {
       return void 0;
     }
-    const rosterAlias = this.teamRosterAliasReference(trimmedAddress);
+    const rosterAlias = this.teamRosterAliasReference(trimmedAddress, !!fromStableID);
     const trustAddress = this.canonicalTrustAddress(trimmedAddress);
     const presentationRoster = rosterAlias !== void 0 && isTrustedVerificationStatus(status2) ? context?.presentationRoster : void 0;
     const withID = !!fromStableID;
@@ -10401,7 +10415,14 @@ var SenderTrustManager = class {
       fromStableID,
       addressUnread
     ) : void 0;
-    const resolved = { trustAddress, meta, stableIdentityCheck };
+    const signedName = context && signsOnlyAName(context.signedName) ? signedLabel(context.signedName) : void 0;
+    let nameStatus, receivedSender;
+    if (signedName && withID) {
+      const { registryURL, claimedAddress } = stableIdentityCheck?.result ?? {};
+      if (!registryURL || claimedAddress) receivedSender = await this.prepareReceivedSender(status2, fromStableID, context);
+      else nameStatus = this.signedNameStatus(signedName, trimmedAddress, fromStableID, context.senderMembership);
+    }
+    const resolved = receivedSender ? { trustAddress, meta: this.unavailableAgentMeta(), receivedSender, withoutAddress: true } : { trustAddress, meta, stableIdentityCheck, nameStatus };
     this.preparedMetadata.add(resolved);
     return resolved;
   }
@@ -10457,7 +10478,11 @@ var SenderTrustManager = class {
       resolved
     ));
     const { registryURL, enrollment } = (resolved?.receivedSender?.answer ?? resolved?.stableIdentityCheck)?.result ?? {};
-    return registryURL && isTrustedVerificationStatus(result.status) ? { ...result, keyFrom: { registryURL, ...enrollment ? { enrollment } : {} } } : result;
+    return {
+      ...result,
+      ...registryURL && isTrustedVerificationStatus(result.status) ? { keyFrom: { registryURL, ...enrollment ? { enrollment } : {} } } : {},
+      ...resolved?.withoutAddress ? { withoutAddress: true } : {}
+    };
   }
   consumeResolvedMetadata(rawAddress, resolvedMetadata) {
     if (!resolvedMetadata || !this.preparedMetadata.delete(resolvedMetadata)) return void 0;
@@ -10520,7 +10545,7 @@ var SenderTrustManager = class {
     if (judged.moved) return { status: judged.status, stored: false, moved: true };
     const holder = store.addresses.get(trustAddress);
     const another = meta.resolved && holder !== void 0 && holder !== fromStableID && holder !== fromDID && !this.verifyReplacementAnnouncement(trustAddress, replacementAnnouncement, fromDID, holder, meta);
-    const verdict = another ? "identity_mismatch" : judged.status === "verification_stale" && meta.resolved && meta.stableID !== fromStableID && !resolved.stableIdentityCheck.result.claimedAddress ? "identity_mismatch" : judged.status;
+    const verdict = another ? "identity_mismatch" : judged.status === "verified" && resolved.nameStatus ? resolved.nameStatus : judged.status === "verification_stale" && meta.resolved && meta.stableID !== fromStableID && !resolved.stableIdentityCheck.result.claimedAddress ? "identity_mismatch" : judged.status;
     const recorded = judged.record && (verdict === "verified" || !judged.makesHome) ? this.recordState(store, fromStableID, judged.record) : false;
     if (verdict !== "verified") return { status: verdict, stored: recorded === true };
     if (recorded === "refused") return { status: "verification_stale", stored: false };
@@ -10581,6 +10606,15 @@ var SenderTrustManager = class {
       return false;
     }
   }
+  /**
+   * Whether a name that the message signs is the sender's, whose address was
+   * confirmed: the name in that address, or theirs as an active member of a team.
+   */
+  signedNameStatus({ did, name }, address, stableID, row) {
+    if (did || !name || name.toLowerCase() === address.slice(address.lastIndexOf("/") + 1).toLowerCase()) return void 0;
+    const alias = row?.state === "active" && row.member_did_aw === stableID ? row.member_alias : void 0;
+    return alias === name ? void 0 : alias ? "identity_mismatch" : "verification_stale";
+  }
   async prepareReceivedSender(status2, stableID, context) {
     const check = { fromDID: context.fromDID || "", stableID, status: status2 || "unverified" };
     if (!isTrustedVerificationStatus(check.status) || !context.fromDID) return check;
@@ -10592,6 +10626,13 @@ var SenderTrustManager = class {
       return check;
     }
     if (!this.teamID || membership.team_id !== this.teamID) return check;
+    if (signsOnlyAName(context.signedName)) {
+      const { did, name } = signedLabel(context.signedName);
+      if (!did && membership.member_alias && membership.member_alias !== name) {
+        check.status = "identity_mismatch";
+        return check;
+      }
+    }
     check.status = "verified";
     check.rowKey = membership.member_did_key || void 0;
     check.answer = await this.askIdentity(context.pinStore, stableID, context.fromDID, (home) => this.registry.verifyReceivedIdentity(this.teamID, stableID, context.fromDID, home, context.senderIdChain, context.earlyKeyRead));
@@ -10939,7 +10980,13 @@ var SenderTrustManager = class {
     const random = Math.max(0, Math.min(0.999999999, this.random()));
     return minimum + Math.floor(random * jitter);
   }
-  teamRosterAliasReference(address) {
+  /**
+   * The member of the reader's team that address names. An address is no
+   * membership: of a sender with a permanent ID, its domain's registry says whose
+   * it is, for the reader's own domain too.
+   */
+  teamRosterAliasReference(address, withID) {
+    if (withID && address.includes("/") && !address.trim().toLowerCase().startsWith(`${this.teamID.toLowerCase()}/`)) return void 0;
     const client = this.client;
     return teamRosterAliasReference(
       address,
@@ -10952,7 +10999,7 @@ var SenderTrustManager = class {
     if (!trimmed) {
       throw new Error("missing address");
     }
-    const localAlias = this.teamRosterAliasReference(trimmed);
+    const localAlias = this.teamRosterAliasReference(trimmed, withID);
     if (localAlias === void 0) {
       if (trimmed.includes("/")) {
         return this.registry.resolveIdentity(trimmed, !withID);
@@ -11081,6 +11128,9 @@ function teamRosterAliasReference(value, teamID, includeProjectedAddress) {
 }
 function claimsNoPermanentID(stableID) {
   return !!stableID && !stableID.startsWith("did:aw:");
+}
+function signsOnlyAName(signedName) {
+  return !!signedName?.trim() && !signedName.includes("/");
 }
 function signedLabel(value) {
   const label = value.trim();
@@ -11395,9 +11445,19 @@ function parseKey(key) {
 import { isIP as isIP2 } from "node:net";
 var aliasPattern = /^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/;
 var noticeIDPattern = /^(?:[0-9a-f]{32}|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$/i;
+var TEAM_NOT_KNOWN = " (team not known)";
 function claimedSenderIdentifier(raw) {
   const sender = raw?.trim() ?? "";
+  if (sender.endsWith(TEAM_NOT_KNOWN)) {
+    const name = sender.slice(0, -TEAM_NOT_KNOWN.length);
+    return !name.includes("/") && claimedSenderIdentifier(name) ? sender : void 0;
+  }
   if (aliasPattern.test(sender)) return sender;
+  const of = sender.indexOf(":");
+  if (of > 0 && !sender.startsWith("did:") && aliasPattern.test(sender.slice(0, of))) {
+    const address = claimedSenderIdentifier(sender.slice(of + 1));
+    return address?.includes("/") && !address.includes(":") ? `${sender.slice(0, of)}:${address}` : void 0;
+  }
   if (sender.startsWith("did:key:") && sender.length <= 56 && isCanonicalDidKey(sender)) return sender;
   if (sender.startsWith("did:aw:") && sender.length <= 35 && isCanonicalDidAw(sender)) return sender;
   const [rawDomain, alias, extra] = sender.split("/", 3);
@@ -11426,6 +11486,9 @@ function messageTrustMetadata({ status: status2, subject, responsibility }) {
     responsibility: JSON.stringify(responsibility)
   };
 }
+function withheldStatus(status2) {
+  return isKnownVerificationStatus(status2) ? status2 : "unrecognized_status";
+}
 function withheldMessageNotice(awakening, awCommand = "aw") {
   const { kind, meta } = awakening;
   if (kind !== "mail" && kind !== "chat" || !withholdsMessageContent(meta.trust_status)) return void 0;
@@ -11433,7 +11496,7 @@ function withheldMessageNotice(awakening, awCommand = "aw") {
   const messageID = validatedNoticeID(meta.message_id);
   const sessionID = validatedNoticeID(meta.session_id);
   const inspect = kind === "mail" ? messageID ? `mail show --message-id ${messageID}` : "mail inbox" : sessionID ? `chat history --session-id ${sessionID}${messageID ? ` --message-id ${messageID}` : ""}` : "chat pending";
-  return `Withheld ${kind}${sender ? ` from claimed sender "${sender}"` : ""}: ${meta.trust_status}. Body and subject were not delivered. To read it deliberately, use ${awCommand} ${inspect}. Verify the sender independently before reading or acting on this message.`;
+  return `Withheld ${kind}${sender ? ` from claimed sender "${sender}"` : ""}: ${withheldStatus(meta.trust_status)}. Body and subject were not delivered. To read it deliberately, use ${awCommand} ${inspect}. Verify the sender independently before reading or acting on this message.`;
 }
 function presentMessageAwakening(awakening) {
   const { kind, meta: raw } = awakening;
@@ -11447,7 +11510,7 @@ function presentMessageAwakening(awakening) {
     meta.decrypted = "false";
     meta.decrypt_error = "decryption_failed";
   } else {
-    meta.trust_status = raw.trust_status;
+    meta.trust_status = withheldStatus(raw.trust_status);
     meta.verified = "false";
     if (raw.encrypted === "true") Object.assign(meta, { encrypted: "true", decrypted: "true" });
   }
@@ -11755,7 +11818,6 @@ var DeliveryStore = class _DeliveryStore {
   // can each observe success before a later rename silently replaces it.
   async save() {
     await mkdir(dirname2(this.path), { recursive: true, mode: 448 });
-    const own = new Map(this.entries);
     let compromised;
     const release = await (0, import_proper_lockfile3.lock)(this.path, {
       realpath: false,
@@ -11774,7 +11836,7 @@ var DeliveryStore = class _DeliveryStore {
     });
     try {
       const merged = await _DeliveryStore.readEntries(this.path);
-      for (const [key, value] of own) {
+      for (const [key, value] of this.entries) {
         const existing = merged.get(key);
         if (existing === void 0 || value > existing) merged.set(key, value);
       }
@@ -12244,7 +12306,7 @@ async function dispatchMailEvent(options, dispatched, event, log, turn, claimed,
       try {
         await options.undeliveredLog?.record({
           messageID: msg.message_id,
-          from: shownSender(msg, msg.from_alias).from,
+          from: shownSender(msg, msg.from_alias, options.teamID).from,
           reason: "verification_error"
         });
       } catch (error) {
@@ -12276,17 +12338,18 @@ async function dispatchMailEvent(options, dispatched, event, log, turn, claimed,
       await deliverAwakening(options, presentMessageAwakening({
         kind: "mail",
         content: "",
-        meta: { ...transport, from: shownSender(msg, msg.from_alias).from, decrypted: "false" },
+        meta: { ...transport, from: shownSender(msg, msg.from_alias, options.teamID).from, decrypted: "false" },
         deliveryIntent: "wake"
       }));
       continue;
     }
     const trust = await check.judge();
     emitTrace(options, "trust_completed", messageEvent, "mail");
+    if (trust.withoutAddress) msg.from_address = void 0;
     msg.verification_status = trust.status;
     const authenticated = isTrustedVerificationStatus(msg.verification_status);
     if (!authenticated) Object.assign(msg, msg.projected_sender);
-    const from = shownSender(msg, msg.from_alias);
+    const from = shownSender(msg, msg.from_alias, options.teamID);
     msg.from_address = from.address;
     const responsibility = typeof options.trust.verifyResponsibility === "function" ? await options.trust.verifyResponsibility(msg, authenticated, trust.keyFrom) : await readReceivedIdChain(msg, authenticated, { evidence: async () => null });
     const meta = {
@@ -12301,7 +12364,7 @@ async function dispatchMailEvent(options, dispatched, event, log, turn, claimed,
     if (encrypted) Object.assign(meta, { encrypted: "true", decrypted: "true" });
     Object.assign(meta, senderMembershipMetadata(msg.sender_membership));
     if (aside && !isTrustedVerificationStatus(meta.trust_status)) {
-      const refused = meta.trust_status === "failed" || meta.trust_status === "identity_mismatch";
+      const refused = withholdsMessageContent(meta.trust_status);
       await aside.hold({ kind: "mail", conversationID: conversationID || "", messageID: msg.message_id, sender: senders.get(key), refused });
       continue;
     }
@@ -12354,13 +12417,14 @@ async function dispatchRoomPostEvent(options, dispatched, event, turn, claimed) 
   if (answer === "refused") return setAside(true, senderKey({ from_address: `room:${roomID}` }));
   const { post, check } = answer, sender = senderKey(post);
   const trust = await check.judge();
+  if (trust.withoutAddress) post.from_address = void 0;
   post.verification_status = trust.status;
   const authenticated = isTrustedVerificationStatus(post.verification_status);
   const responsibility = typeof options.trust.verifyResponsibility === "function" ? await options.trust.verifyResponsibility(post, authenticated, trust.keyFrom) : await readReceivedIdChain(post, authenticated, { evidence: async () => null });
   if (!authenticated || idRequestDisposition(responsibility, receivedIdSubject(post), true).ordinary === "refuse") {
     if (options.aside) {
       const { trust_status: status2 } = messageTrustMetadata({ status: post.verification_status, subject: receivedIdSubject(post), responsibility });
-      return setAside(status2 === "failed" || status2 === "identity_mismatch", sender);
+      return setAside(withholdsMessageContent(status2), sender);
     }
     throw new Error("room post sender verification failed");
   }
@@ -12440,17 +12504,18 @@ async function dispatchChatEvent(options, dispatched, event, turn, claimed) {
       await deliverAwakening(options, presentMessageAwakening({
         kind: "chat",
         content: "",
-        meta: { ...transport, from: shownSender(msg, msg.from_agent).from, decrypted: "false" },
+        meta: { ...transport, from: shownSender(msg, msg.from_agent, options.teamID).from, decrypted: "false" },
         deliveryIntent: event.sender_waiting ? "steer" : "wake"
       }));
       continue;
     }
     const trust = await check.judge();
     emitTrace(options, "trust_completed", messageEvent, lane);
+    if (trust.withoutAddress) msg.from_address = void 0;
     msg.verification_status = trust.status;
     const authenticated = isTrustedVerificationStatus(msg.verification_status);
     if (!authenticated) Object.assign(msg, msg.projected_sender);
-    const from = shownSender(msg, msg.from_agent);
+    const from = shownSender(msg, msg.from_agent, options.teamID);
     msg.from_address = from.address;
     const responsibility = typeof options.trust.verifyResponsibility === "function" ? await options.trust.verifyResponsibility(msg, authenticated, trust.keyFrom) : await readReceivedIdChain(msg, authenticated, { evidence: async () => null });
     const meta = {
@@ -12465,7 +12530,7 @@ async function dispatchChatEvent(options, dispatched, event, turn, claimed) {
     if (encrypted) Object.assign(meta, { encrypted: "true", decrypted: "true" });
     Object.assign(meta, senderMembershipMetadata(msg.sender_membership));
     if (aside && !isTrustedVerificationStatus(meta.trust_status)) {
-      const refused = meta.trust_status === "failed" || meta.trust_status === "identity_mismatch";
+      const refused = withholdsMessageContent(meta.trust_status);
       await aside.hold({ kind: "chat", conversationID: sessionID, messageID: msg.message_id, sender: senders.get(key), refused });
       continue;
     }
@@ -12517,7 +12582,8 @@ async function commitPinStore(options) {
   }
 }
 function checkMessageSender(options, msg, fromAlias, fromAddress, toDID, toStableID, event, lane, presentationRoster, earlyKeyRead) {
-  const senderAddress = fromAddress?.trim() || (msg.signed_from?.includes("/") ? msg.signed_from : "");
+  const signedAddress = msg.signed_from?.includes("/") ? msg.signed_from.trim() : "";
+  const senderAddress = signedAddress || fromAddress?.trim() || "";
   const trustAddress = senderTrustReference(senderAddress, msg.from_stable_id, msg.from_did);
   const resolveTrustMetadata = options.trust.resolveTrustMetadata;
   const ask = async () => typeof resolveTrustMetadata === "function" ? resolveTrustMetadata.call(
@@ -12540,7 +12606,9 @@ function checkMessageSender(options, msg, fromAlias, fromAddress, toDID, toStabl
       senderName: fromAlias,
       pinStore: options.pinStore,
       fromDID: msg.from_did,
-      verificationAddress: msg.signed_from || fromAddress || fromAlias || "",
+      // A message to a name signs a name. The address of the row then says which registry is
+      // asked, and that registry whether the address is this ID's; the home says the key.
+      verificationAddress: senderAddress || fromAlias || "",
       // One check takes it: a second attempt reads again.
       earlyKeyRead
     }
@@ -12580,7 +12648,12 @@ function checkMessageSender(options, msg, fromAlias, fromAddress, toDID, toStabl
           }
           return trust2;
         });
-        if (!trust.moved || attempt >= PIN_STORE_CAS_MAX_ATTEMPTS) return trust;
+        if (!trust.moved || attempt >= PIN_STORE_CAS_MAX_ATTEMPTS) {
+          if (signedAddress && isTrustedVerificationStatus(trust.status) && msg.from_address !== signedAddress) {
+            msg.from_address = signedAddress.includes(":") ? void 0 : signedAddress;
+          }
+          return trust;
+        }
       } catch (error) {
         if (!(error instanceof PinStoreCASConflictError) || attempt >= PIN_STORE_CAS_MAX_ATTEMPTS) {
           throw error;
@@ -12694,7 +12767,7 @@ var MAIL_THREAD_TEACHING = mailThreadTeaching("aw");
 function awakeningClosingLine(kind, cliName) {
   if (kind === "room") return "No reply is expected.";
   if (kind === "mail") return mailThreadTeaching(cliName);
-  return `Use the ${cliName} CLI to respond when appropriate.`;
+  return `Answer in this chat, by its session and not by the sender's name: ${cliName} chat send --session-id <session_id> --body-file <file>.`;
 }
 function formatAwakeningForAgent(awakening, cliName = "aw") {
   if (awakening.kind === "channel") {
@@ -12776,10 +12849,14 @@ function truncateText(value, maxLength) {
   if (maxLength <= 3) return value.slice(0, maxLength);
   return `${value.slice(0, maxLength - 3)}...`;
 }
-function shownSender(msg, name) {
+function shownSender(msg, name, readerTeam) {
   const permanent = [msg.from_stable_id, msg.from_did, msg.sender_membership?.member_did_aw].some((id) => id?.trim().startsWith("did:aw:"));
   const address = permanent ? (msg.from_address || "").trim() : "";
-  return { from: address || (msg.sender_membership?.member_alias || name || "").trim(), address };
+  if (address) return { from: address, address };
+  const { team_id: teamID = "", state, member_alias: alias } = msg.sender_membership ?? {};
+  const shown = (alias || name || "").trim();
+  if (!shown || state === "active" && teamID === readerTeam) return { from: shown, address };
+  return { from: state === "active" && teamID && !permanent ? `${teamID}/${shown}` : `${shown}${TEAM_NOT_KNOWN}`, address };
 }
 function senderTrustReference(address, stableID, did) {
   return stableID ? address || stableID : did || "";

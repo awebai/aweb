@@ -146,12 +146,12 @@ signed handbacks.
 
 ## Invite someone
 
-Bob follows [Install aweb](native-aweb-install.md) to the end of step 3. Then
-he signs in, and sends you the line the second command shows, his ID and the
-domain it is under:
+Bob needs an ID of his own, and signing in does not give him one: it comes
+with his first organization. He follows [Install aweb](native-aweb-install.md)
+to the end of step 4, which makes his own. Then he sends you the line this
+shows, his ID and the domain it is under:
 
 ```sh
-aweb auth login bob@example.com
 aweb who
 ```
 

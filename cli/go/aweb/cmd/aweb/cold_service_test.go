@@ -48,6 +48,23 @@ func coldService(t *testing.T, stack realStack, away, how string) (back func()) 
 	return back
 }
 
+// untilServed waits until the service answers a member again: one that requires
+// member standing does so once it has read the registry's feed anew.
+func untilServed(t *testing.T, ask func() commandRun) {
+	t.Helper()
+	deadline := time.Now().Add(90 * time.Second)
+	for {
+		got := ask()
+		if got.exit == 0 {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("the service answers no member after the outage: exit %d; %s %s", got.exit, got.stdout, got.stderr)
+		}
+		time.Sleep(time.Second)
+	}
+}
+
 // eachOutage runs test with member standing required by the service and not,
 // each with the registry lost in one of the two ways.
 func eachOutage(t *testing.T, test func(t *testing.T, standing, how string)) {
@@ -104,6 +121,10 @@ func TestASendThroughAColdServiceIsNotSentAndGoesLater(t *testing.T) {
 			}
 		}
 		back()
+		untilServed(t, func() commandRun {
+			got, _ := run(local.Root, "mail", "inbox")
+			return got
+		})
 		if got := stackSQL(t, ctx, w.stack, "SELECT (SELECT count(*) FROM aweb.messages) + (SELECT count(*) FROM aweb.chat_messages);"); got != "0" {
 			t.Errorf("%s messages were stored", got)
 		}
@@ -180,6 +201,7 @@ func TestAPersonsSendThroughAColdServiceGoesLater(t *testing.T) {
 			}
 		}
 		back()
+		untilServed(t, func() commandRun { return run(append([]string{"mail", "inbox"}, asFounder...)...) })
 		for what, args := range commands {
 			for range 2 {
 				if got := run(args...); got.exit != 0 {

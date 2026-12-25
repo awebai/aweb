@@ -6,17 +6,12 @@ import (
 	"context"
 	"crypto/ed25519"
 	"encoding/base64"
-	"encoding/json"
+	"errors"
 	"net"
-	"net/http"
-	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
-	"strings"
-	"sync/atomic"
 	"testing"
-	"time"
 
 	"github.com/awebai/aw/aweb/awid"
 )
@@ -30,83 +25,12 @@ func (d dnsRecords) LookupTXT(_ context.Context, name string) ([]string, error) 
 	return nil, &net.DNSError{IsNotFound: true}
 }
 
-func TestRequestlessInvitationRefreshPreservesTheOriginal(t *testing.T) {
-	for _, scenario := range []string{"expired", "live", "requested", "crossed"} {
-		t.Run(scenario, func(t *testing.T) {
-			var origin string
-			posts := 0
-			var invitation Invitation
-			peer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				checkSigned(t, r, origin)
-				posts++
-				if r.Method != "POST" || !strings.HasSuffix(r.URL.Path, "/person/prepare") {
-					t.Errorf("unexpected refresh %s %s", r.Method, r.URL.Path)
-				}
-				fresh := invitation
-				fresh.ExpiresAt = time.Now().Add(time.Hour).UTC().Format(time.RFC3339Nano)
-				if scenario == "crossed" {
-					fresh.ID = "30000000-0000-4000-8000-000000000001"
-				}
-				json.NewEncoder(w).Encode(map[string]any{"invitation": fresh, "registry_origin": "https://registry.example.test"})
-			}))
-			defer peer.Close()
-			origin = peer.URL
-			o := testOptions(t, origin)
-			o.Client, o.Registry, o.Resolver = peer.Client(), "https://registry.example.test", dnsRecords{}
-			p, err := Open(o)
-			if err != nil {
-				t.Fatal(err)
-			}
-			defer p.Close()
-			if err := p.accept(answer(origin)); err != nil {
-				t.Fatal(err)
-			}
-			retainRequest(t, p)
-			original := append([]byte(nil), p.state.Request...)
-			p.state.Invitation.ExpiresAt = time.Now().Add(-time.Hour).UTC().Format(time.RFC3339Nano)
-			if scenario == "live" {
-				p.state.Invitation.ExpiresAt = time.Now().Add(time.Hour).UTC().Format(time.RFC3339Nano)
-			}
-			invitation = *p.state.Invitation
-			if scenario != "requested" {
-				p.state.Request = nil
-			}
-			err = p.prepareRequest(t.Context())
-			if scenario == "requested" {
-				if err != nil || posts != 0 || string(p.state.Request) != string(original) {
-					t.Fatalf("retained request changed: posts=%d err=%v", posts, err)
-				}
-				return
-			}
-			// DNS deliberately has no authority. Refresh itself grants neither
-			// a new CSR nor registration; it precedes that independent check.
-			if err == nil || len(p.state.Request) != 0 {
-				t.Fatal("missing independent authority reached request creation")
-			}
-			wantPosts := 1
-
-			if posts != wantPosts {
-				t.Fatalf("prepare calls %d, want %d", posts, wantPosts)
-			}
-			if p.state.Invitation.ID != invitation.ID {
-				t.Fatal("refresh replaced original invitation")
-			}
-			if scenario == "crossed" {
-				if !isCode(err, "invitation_binding_invalid") || p.state.Invitation.ExpiresAt != invitation.ExpiresAt {
-					t.Fatalf("crossed refresh changed original: %v", err)
-				}
-			} else if scenario == "expired" && p.state.Invitation.ExpiresAt == invitation.ExpiresAt {
-				t.Fatal("same-key deadline was not refreshed")
-			}
-		})
-	}
-}
-func retainRequest(t *testing.T, p *Profile) {
+// retainRequest gives p the request for its own ID that the organisation at
+// domain was sent.
+func retainRequest(t *testing.T, p *Profile, domain string) {
 	t.Helper()
-	p.state.Invitation = &Invitation{ID: "10000000-0000-4000-8000-000000000001", Domain: p.state.IssuerDomain, Kind: "human"}
-	p.state.Invitation.Parent.Kind = "namespace"
-	p.state.Invitation.Parent.ID = p.state.IssuerDomain
-	raw, err := awid.SignIDCertificateRequest(map[string]any{"v": 1, "type": "aweb.id-certificate-request", "request_id": "20000000-0000-4000-8000-000000000001", "operation": "issue", "id": p.state.ID, "domain": p.state.IssuerDomain, "parent": map[string]any{"kind": "namespace", "id": p.state.IssuerDomain}, "kind": "human", "subject_key": p.state.Key, "invitation_id": p.state.Invitation.ID, "old_certificate": nil}, awid.KeySigner(p.key))
+	p.state.Domain = domain
+	raw, err := awid.SignIDCertificateRequest(map[string]any{"v": 1, "type": "aweb.id-certificate-request", "request_id": "20000000-0000-4000-8000-000000000001", "operation": "issue", "id": p.state.ID, "domain": p.state.Domain, "parent": map[string]any{"kind": "namespace", "id": p.state.Domain}, "kind": "human", "subject_key": p.state.Key, "invitation_id": "10000000-0000-4000-8000-000000000001", "old_certificate": nil}, awid.KeySigner(p.key))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -122,7 +46,7 @@ func responseBytes(t *testing.T, p *Profile, requestID string) []byte {
 		t.Fatal(err)
 	}
 	defer clear(key)
-	fields := map[string]any{"v": 1, "type": "aweb.id-certificate", "id": p.state.ID, "domain": p.state.IssuerDomain, "parent": map[string]any{"kind": "namespace", "id": p.state.IssuerDomain}, "kind": "human", "issuer_key": awid.ComputeDIDKey(pub), "issued_at": "2026-01-01T00:00:00Z"}
+	fields := map[string]any{"v": 1, "type": "aweb.id-certificate", "id": p.state.ID, "domain": p.state.Domain, "parent": map[string]any{"kind": "namespace", "id": p.state.Domain}, "kind": "human", "issuer_key": awid.ComputeDIDKey(pub), "issued_at": "2026-01-01T00:00:00Z"}
 	payload, err := awid.IDCertificateSigningBytes(fields)
 	if err != nil {
 		t.Fatal(err)
@@ -135,109 +59,119 @@ func responseBytes(t *testing.T, p *Profile, requestID string) []byte {
 	return raw
 }
 
-// Actual signed byte transport and private journal, with a controlled HTTP
-// peer. This supplies no account/issuer policy or registered-ID E2E evidence.
-func TestPersonOriginalResponseRecoversWithoutResigning(t *testing.T) {
-	var origin string
-	var originalRequest, originalResponse []byte
-	var issued bool
-	posts, gets := 0, 0
-	peer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		raw := checkSigned(t, r, origin)
-		if !strings.HasSuffix(r.URL.Path, "/person/issue") {
-			t.Errorf("unexpected request %s", r.URL)
-			w.WriteHeader(500)
-			return
-		}
-		if r.Method == "GET" {
-			gets++
-			if !issued {
-				w.WriteHeader(404)
-				w.Write([]byte(`{"code":"not_issued"}`))
-				return
-			}
-			json.NewEncoder(w).Encode(map[string]any{"response_b64url": base64.RawURLEncoding.EncodeToString(originalResponse)})
-			return
-		}
-		if r.Method != "POST" {
-			t.Error("unexpected method")
-			w.WriteHeader(500)
-			return
-		}
-		posts++
-		var body struct {
-			Request string `json:"request_b64url"`
-		}
-		json.Unmarshal(raw, &body)
-		decoded, err := base64.RawURLEncoding.Strict().DecodeString(body.Request)
-		if err != nil || string(decoded) != string(originalRequest) {
-			t.Error("transport changed original CSR bytes")
-		}
-		if _, err := awid.DecodeIDCertificateRequest(decoded); err != nil {
-			t.Errorf("actual subject proof: %v", err)
-		}
-		issued = true
-		conn, _, err := w.(http.Hijacker).Hijack()
-		if err != nil {
-			t.Error(err)
-			return
-		}
-		conn.Close()
-	}))
-	defer peer.Close()
-	origin = peer.URL
-	o := testOptions(t, origin)
-	o.Client = peer.Client()
+// The request for a sign-in's own ID is signed once, for the organisation it
+// founds first, and every retry is the same bytes; it is dropped only while
+// no organisation has answered it. The response is bound to that request
+// and, once retained, to its own bytes.
+func TestFounderRequestIsSignedOnceAndItsResponseIsBound(t *testing.T) {
+	o := testOptions(t, "https://cloud.example.test")
 	p, err := Open(o)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := p.accept(answer(origin)); err != nil {
+	defer p.Close()
+	if _, err := p.checkRequest(); err == nil {
+		t.Fatal("a sign-in with no ID has a request for one")
+	}
+	if p.Selection().ID != "" || p.Selection().Domain != "" {
+		t.Fatalf("a sign-in alone names a person: %+v", p.Selection())
+	}
+	if err := p.founderRequest("taken.example.com"); err != nil {
 		t.Fatal(err)
 	}
-	retainRequest(t, p)
-	originalRequest = append([]byte(nil), p.state.Request...)
-	request, _ := p.checkRequest()
-	originalResponse = responseBytes(t, p, request.RequestID())
-	id, key := p.ID(), p.Key()
-	if err := p.collectResponse(t.Context()); err == nil {
-		t.Fatal("lost answer reported received")
+	// The name was taken: the request is forgotten, and the next names
+	// another organisation.
+	if err := p.forgetFounderRequest(); err != nil || p.state.Domain != "" || len(p.state.Request) != 0 {
+		t.Fatalf("the unanswered request was kept: %q, %v", p.state.Domain, err)
 	}
-	p.Close()
-	p, err = Open(o)
+	if err := p.founderRequest("acme.example.com"); err != nil {
+		t.Fatal(err)
+	}
+	original := append([]byte(nil), p.state.Request...)
+	request, err := p.checkRequest()
+	if err != nil || request.ID() != p.ID() || request.SubjectKey() != p.Key() || request.Domain() != "acme.example.com" {
+		t.Fatalf("the request is not for this sign-in's key under the organisation: %v", err)
+	}
+	if err := p.founderRequest("acme.example.com"); err != nil || string(p.state.Request) != string(original) {
+		t.Fatalf("a retry signed another request: %v", err)
+	}
+	var refused *Error
+	if err := p.founderRequest("other.example.com"); !errors.As(err, &refused) || refused.Code != "founding_another_organisation" || string(p.state.Request) != string(original) {
+		t.Fatalf("a second organisation replaced the request: %v", err)
+	}
+
+	response := responseBytes(t, p, request.RequestID())
+	decoded, err := awid.DecodeIDCertificateResponse(response)
 	if err != nil {
 		t.Fatal(err)
-	}
-	defer p.Close()
-	if err := p.collectResponse(t.Context()); err != nil {
-		t.Fatal(err)
-	}
-	if posts != 1 || gets != 2 || p.ID() != id || p.Key() != key || string(p.state.Request) != string(originalRequest) || string(p.state.Response) != string(originalResponse) {
-		t.Fatal("recovery replaced the original or re-issued")
-	}
-	if p.state.Registered || p.state.Person != nil {
-		t.Fatal("receiving bytes claimed current registration/account binding")
 	}
 	// Correlation is locally joined; it is not a signature over the transaction.
-	changed, err := awid.DecodeIDCertificateResponse(originalResponse)
+	crossed, err := awid.EncodeIDCertificateResponse("30000000-0000-4000-8000-000000000001", decoded.Chain().Bundle())
 	if err != nil {
 		t.Fatal(err)
 	}
-	crossed, err := awid.EncodeIDCertificateResponse("30000000-0000-4000-8000-000000000001", changed.Chain().Bundle())
-	if err != nil {
+	if err := p.acceptResponse(crossed); !errors.As(err, &refused) || refused.Code != "response_binding_conflict" || len(p.state.Response) != 0 {
+		t.Fatalf("a response to another request was accepted: %v", err)
+	}
+	if err := p.acceptResponse(response); err != nil {
 		t.Fatal(err)
 	}
-	// Isolate the correlation guard from the independent exact-byte retry guard.
-	p.state.Response = nil
-	if err := p.acceptResponse(crossed); err == nil {
-		t.Fatal("crossed request correlation accepted before an original response")
+	if err := p.acceptResponse(responseBytes(t, p, request.RequestID())); !errors.As(err, &refused) || refused.Code != "response_bytes_conflict" || string(p.state.Response) != string(response) {
+		t.Fatalf("other bytes replaced the retained response: %v", err)
 	}
-	p.state.Response = append([]byte(nil), originalResponse...)
-	if err := p.acceptResponse(crossed); err == nil {
-		t.Fatal("crossed request correlation replaced response")
+	// Receiving the response is neither registration nor a person, and an
+	// answered request is never forgotten.
+	if p.state.Registered || p.state.Person != nil || p.Selection().ID != "" {
+		t.Fatal("receiving the response claimed a registered person")
 	}
-	if string(p.state.Response) != string(originalResponse) {
-		t.Fatal("refusal overwrote original")
+	if err := p.forgetFounderRequest(); err != nil || p.state.Domain != "acme.example.com" || string(p.state.Request) != string(original) {
+		t.Fatalf("an answered request was forgotten: %v", err)
+	}
+}
+
+// An account whose person the service holds has no use for an ID asked for
+// here: a request no organisation answered gives way to that person, as when
+// the instruction never arrived and they made their organisation in the
+// browser. An ID an organisation issued to this sign-in's key does not.
+func TestAnUnansweredFounderRequestGivesWayToTheAccountsPerson(t *testing.T) {
+	held := &Person{ID: "did:aw:held", Key: "did:key:held", Custody: CustodyService, Domain: "browser.example.com"}
+	for name, tc := range map[string]struct{ issued, registered bool }{
+		"unanswered": {}, "issued": {issued: true}, "registered": {issued: true, registered: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			o := testOptions(t, "https://cloud.example.test")
+			p, err := Open(o)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer p.Close()
+			if err := p.founderRequest("acme.example.com"); err != nil {
+				t.Fatal(err)
+			}
+			if tc.issued {
+				request, err := p.checkRequest()
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := p.acceptResponse(responseBytes(t, p, request.RequestID())); err != nil {
+					t.Fatal(err)
+				}
+			}
+			p.state.Registered = tc.registered
+			original := string(p.state.Request)
+			session := answer(o.Origin)
+			session.Person = held
+			err = p.accept(session)
+			if tc.issued {
+				if !isCode(err, "person_binding_conflict") || p.state.Person != nil || p.state.Domain != "acme.example.com" || string(p.state.Request) != original {
+					t.Fatalf("the ID issued here gave way: %v, %+v", err, p.state.Person)
+				}
+				return
+			}
+			if err != nil || len(p.state.Request) != 0 || p.Selection().ID != held.ID || p.Selection().Domain != held.Domain {
+				t.Fatalf("the account's person was refused: %v, %+v", err, p.Selection())
+			}
+		})
 	}
 }
 
@@ -247,7 +181,7 @@ func TestReopenedProfilePreservesTheStrictOriginalChain(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	retainRequest(t, p)
+	retainRequest(t, p, "acme.aweb.ai")
 	request, err := p.checkRequest()
 	if err != nil {
 		t.Fatal(err)
@@ -320,212 +254,5 @@ func TestOpenExistingDoesNotPrepareAnAbsentIdentity(t *testing.T) {
 	}
 	if _, err := os.Stat(o.Home); !os.IsNotExist(err) {
 		t.Fatalf("read operation created custody: %v", err)
-	}
-}
-
-func TestAcceptedIssuancePollsTheSameRequestWithoutResubmission(t *testing.T) {
-	var origin string
-	var original []byte
-	requested, ready := false, false
-	gets, posts := 0, 0
-	peer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		checkSigned(t, r, origin)
-		if r.Method == "POST" {
-			posts++
-			requested = true
-			w.WriteHeader(202)
-			w.Write([]byte(`{"state":"pending"}`))
-			return
-		}
-		gets++
-		if !requested {
-			w.WriteHeader(404)
-			w.Write([]byte(`{"code":"not_issued"}`))
-			return
-		}
-		if !ready {
-			w.WriteHeader(202)
-			w.Write([]byte(`{"state":"pending"}`))
-			return
-		}
-		json.NewEncoder(w).Encode(map[string]any{"response_b64url": base64.RawURLEncoding.EncodeToString(original)})
-	}))
-	defer peer.Close()
-	origin = peer.URL
-	o := testOptions(t, origin)
-	o.Client = peer.Client()
-	p, err := Open(o)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer p.Close()
-	if err := p.accept(answer(origin)); err != nil {
-		t.Fatal(err)
-	}
-	retainRequest(t, p)
-	request, _ := p.checkRequest()
-	original = responseBytes(t, p, request.RequestID())
-	for i := 0; i < 2; i++ {
-		if err := p.collectResponse(t.Context()); !isCode(err, "issuance_pending") {
-			t.Fatalf("accepted request not pending: %v", err)
-		}
-		if len(p.state.Response) != 0 || p.state.Registered {
-			t.Fatal("pending acknowledgment became issuance/registration")
-		}
-	}
-	// A new live family of the same account/key renews authorisation once,
-	// without changing the signed request or treating GET as a write.
-	renewed := answer(origin)
-	renewed.Session.ID = "8c85ec57-f913-4ca4-9ed2-244975fe6ff1"
-	before := string(p.state.Request)
-	if err := p.accept(renewed); err != nil {
-		t.Fatal(err)
-	}
-	if err := p.collectResponse(t.Context()); !isCode(err, "issuance_pending") {
-		t.Fatalf("same-key pending re-authorisation: %v", err)
-	}
-	if string(p.state.Request) != before || p.state.IssueSession != renewed.Session.ID {
-		t.Fatal("re-authorisation changed the original")
-	}
-	ready = true
-	if err := p.collectResponse(t.Context()); err != nil {
-		t.Fatal(err)
-	}
-	if posts != 2 || gets != 4 || string(p.state.Response) != string(original) {
-		t.Fatalf("pending poll replaced the original: posts%d gets%d", posts, gets)
-	}
-}
-
-// A crash may leave a durable local CSR that the issuer has never received.
-// The first-presentation deadline can lapse in that interval. This is a
-// client recovery control against the documented Cloud refusal/refresh seam,
-// not a test of the Cloud storage or signing worker.
-func TestExpiredFirstPresentationResumesTheSameLocalCSR(t *testing.T) {
-	for _, mode := range []string{"expired", "crossed_refresh", "refresh_unavailable", "still_expired", "request_conflict", "transport_failure", "pending_original", "previously_accepted", "wrong_status"} {
-		t.Run(mode, func(t *testing.T) {
-			var origin string
-			var invitation Invitation
-			var original []byte
-			var gets, posts, prepares atomic.Int32
-			peer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				raw := checkSigned(t, r, origin)
-				switch {
-				case r.Method == "GET" && strings.HasSuffix(r.URL.Path, "/person/issue"):
-					gets.Add(1)
-					if mode == "pending_original" {
-						w.WriteHeader(202)
-						w.Write([]byte(`{"state":"pending"}`))
-						return
-					}
-					w.WriteHeader(404)
-					w.Write([]byte(`{"code":"not_issued"}`))
-				case r.Method == "POST" && strings.HasSuffix(r.URL.Path, "/person/prepare"):
-					prepares.Add(1)
-					if string(raw) != "{}" {
-						t.Error("refresh changed the preparation shape")
-					}
-					if mode == "refresh_unavailable" {
-						w.WriteHeader(503)
-						w.Write([]byte(`{"code":"base_unavailable"}`))
-						return
-					}
-					fresh := invitation
-					fresh.ExpiresAt = time.Now().Add(time.Hour).UTC().Format(time.RFC3339Nano)
-					if mode == "crossed_refresh" {
-						fresh.ID = "30000000-0000-4000-8000-000000000001"
-					}
-					json.NewEncoder(w).Encode(map[string]any{"invitation": fresh, "registry_origin": "https://registry.example.test"})
-				case r.Method == "POST" && strings.HasSuffix(r.URL.Path, "/person/issue"):
-					posts.Add(1)
-					var body struct {
-						Request string `json:"request_b64url"`
-					}
-					if err := json.Unmarshal(raw, &body); err != nil {
-						t.Error(err)
-					}
-					request, err := base64.RawURLEncoding.Strict().DecodeString(body.Request)
-					if err != nil || string(request) != string(original) {
-						t.Error("first-presentation recovery replaced the saved CSR")
-					}
-					if mode == "transport_failure" {
-						conn, _, err := w.(http.Hijacker).Hijack()
-						if err != nil {
-							t.Error(err)
-							return
-						}
-						conn.Close()
-						return
-					}
-					if mode == "request_conflict" {
-						w.WriteHeader(409)
-						w.Write([]byte(`{"code":"request_conflict"}`))
-						return
-					}
-					if posts.Load() == 1 || mode == "still_expired" {
-						status := 409
-						if mode == "wrong_status" {
-							status = 400
-						}
-						w.WriteHeader(status)
-						w.Write([]byte(`{"code":"invitation_expired"}`))
-						return
-					}
-					w.WriteHeader(202)
-					w.Write([]byte(`{"state":"pending"}`))
-				default:
-					t.Errorf("unexpected recovery request %s %s", r.Method, r.URL.Path)
-					w.WriteHeader(500)
-				}
-			}))
-			defer peer.Close()
-			origin = peer.URL
-			o := testOptions(t, origin)
-			o.Client = peer.Client()
-			o.Registry = "https://registry.example.test"
-			p, err := Open(o)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if err := p.accept(answer(origin)); err != nil {
-				t.Fatal(err)
-			}
-			retainRequest(t, p)
-			original = append([]byte(nil), p.state.Request...)
-			p.state.Invitation.ExpiresAt = time.Now().Add(-time.Hour).UTC().Format(time.RFC3339Nano)
-			invitation = *p.state.Invitation
-			if mode == "previously_accepted" {
-				p.state.IssueSession = p.SessionID()
-			}
-			if err := p.save(); err != nil {
-				t.Fatal(err)
-			}
-			p.Close()
-			p, err = OpenExisting(o)
-			if err != nil {
-				t.Fatal(err)
-			}
-			defer p.Close()
-			err = p.collectResponse(t.Context())
-			getCount, postCount, prepareCount := int(gets.Load()), int(posts.Load()), int(prepares.Load())
-			if mode == "expired" {
-				if !isCode(err, "issuance_pending") || prepareCount != 1 || postCount != 2 {
-					t.Fatalf("saved-unsent CSR did not recover: prepares=%d posts=%d err=%v", prepareCount, postCount, err)
-				}
-			} else {
-				wantPrepares, wantPosts := 1, 1
-				switch mode {
-				case "request_conflict", "transport_failure", "pending_original", "previously_accepted", "wrong_status":
-					wantPrepares = 0
-				case "still_expired":
-					wantPosts = 2
-				}
-				if err == nil || isCode(err, "issuance_pending") || prepareCount != wantPrepares || postCount != wantPosts {
-					t.Fatalf("%s recovery boundary: prepares%d posts%d err%v", mode, prepareCount, postCount, err)
-				}
-			}
-			if getCount != 1 || string(p.state.Request) != string(original) || p.state.Invitation.ID != invitation.ID || len(p.state.Response) != 0 || p.state.Registered {
-				t.Fatal("recovery replaced an original or claimed issuance/registration")
-			}
-		})
 	}
 }

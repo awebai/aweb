@@ -141,6 +141,9 @@ func newTeamCreateCmd() *cobra.Command {
 // team where no home is selected; nil where a home is or nobody is.
 func signedInCreator(cmd *cobra.Command) (*personlocal.Selection, error) {
 	home, err := resolveHome(cmd)
+	if err == nil && home.Source == standinghome.SourceAgentDirectory {
+		return nil, agentSelectedHere(cmd, home)
+	}
 	if err != nil || !noHome(home) {
 		return nil, err
 	}

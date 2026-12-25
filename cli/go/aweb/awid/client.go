@@ -367,6 +367,8 @@ func (m *agentMeta) namesPin(pinKey string, pin *Pin) bool {
 // - the `aw` CLI
 // - higher-level coordination products built on the same transport
 type Client struct {
+	idStatusMu              sync.Mutex
+	idStatus                *IDStatusClient // Who answers for senders (statusReader).
 	standingSource          MemberStandingSource
 	standingOnConnect       bool
 	idChainHeader           string // optional adjacent public proof, outside signed message formats
@@ -1168,6 +1170,7 @@ func (c *Client) normalizeSenderTrust(ctx context.Context, status VerificationSt
 		isContact = nil
 	}
 	evidence := c.checkStableIdentityRegistry(ctx, status, trustAddress, fromDID, fromStableID, sender.ReceivedAt, meta)
+	sender.mark(func(m *senderMarks) { m.proof = evidence.answer.proof })
 	if evidence.answer.forked {
 		return sender.mismatchByFork(), isContact
 	}

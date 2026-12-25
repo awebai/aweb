@@ -26,11 +26,13 @@ type channelLine struct {
 	Meta    map[string]string `json:"meta"`
 }
 
-// readChannel runs home's channel, with a delivery history of its own, and
+// readChannel runs home's channel, with a delivery history of its own, and a
+// home directory of its own unless one is given, and
 // gives the first awakening of each message until it has want of them or
 // limit has passed.
-func readChannel(t *testing.T, ctx context.Context, stack realStack, home standinghome.Home, want int, limit time.Duration) map[string]channelLine {
+func readChannel(t *testing.T, ctx context.Context, stack realStack, home standinghome.Home, want int, limit time.Duration, userHome ...string) map[string]channelLine {
 	t.Helper()
+	userHome = append(userHome, t.TempDir())
 	ctx, stop := context.WithTimeout(ctx, limit)
 	defer stop()
 	executable, err := os.Executable()
@@ -42,7 +44,7 @@ func readChannel(t *testing.T, ctx context.Context, stack realStack, home standi
 		t.Fatal(err)
 	}
 	cmd := exec.CommandContext(ctx, executable, "--identity-home", home.Root, "channel", "stdio")
-	cmd.Env = append(os.Environ(), "HOME="+t.TempDir(), clientZoneEnv+"="+stack.zoneAddress(),
+	cmd.Env = append(os.Environ(), "HOME="+userHome[0], clientZoneEnv+"="+stack.zoneAddress(),
 		"SSL_CERT_FILE="+stack.RegistryCAFile, "NODE_EXTRA_CA_CERTS="+stack.RegistryCAFile, "NODE_OPTIONS=--require="+preload)
 	cmd.Cancel = func() error { return cmd.Process.Signal(os.Interrupt) }
 	cmd.WaitDelay = 5 * time.Second
@@ -104,14 +106,17 @@ func TestTheChannelShowsASenderAsTheServiceConfirmsThem(t *testing.T) {
 	type sender struct {
 		home         standinghome.Home
 		name, teamID string
+		// shown is the name that the reader's agent is given: that of a teammate
+		// alone, and of a member of another team with that team.
+		shown string
 	}
 	senders := map[string]sender{}
 	for who, in := range map[string]struct {
-		world *teamWorld
-		name  string
-	}{"yara of crew": {w, "yara"}, "yara of ops": {&ops, "yara"}, "ended before": {w, "early"}, "ended after": {w, "late"}} {
+		world       *teamWorld
+		name, shown string
+	}{"yara of crew": {w, "yara", "yara"}, "yara of ops": {&ops, "yara", ops.teamID + "/yara"}, "ended before": {w, "early", "early"}, "ended after": {w, "late", "late"}} {
 		home, _, _ := keyedMember(t, ctx, in.world, in.name)
-		senders[who] = sender{home, in.name, in.world.teamID}
+		senders[who] = sender{home, in.name, in.world.teamID, in.shown}
 	}
 	// Ada is a person's agent with a permanent ID and no address.
 	personHome, personKey, _ := registeredMember(t, ctx, w, "pat", "human")
@@ -122,7 +127,7 @@ func TestTheChannelShowsASenderAsTheServiceConfirmsThem(t *testing.T) {
 	person := idHolder{id: awid.ComputeStableID(personKey.Public().(ed25519.PublicKey)), didKey: didOf(personKey), key: personKey, chain: chain.Bundle}
 	adaHome, adaKey, _ := registeredMemberAt(t, ctx, w, "ada", "agent", &person, "")
 	publishAtRegistry(t, ctx, w, adaHome, adaKey)
-	senders["ada"] = sender{adaHome, "ada", w.teamID}
+	senders["ada"] = sender{adaHome, "ada", w.teamID, "ada"}
 
 	type sent struct{ who, form string }
 	messages := map[string]sent{}
@@ -162,7 +167,8 @@ func TestTheChannelShowsASenderAsTheServiceConfirmsThem(t *testing.T) {
 			send(who)
 		}
 	}
-	for id, line := range readChannel(t, ctx, w.stack, bobHome, len(messages), 2*time.Minute) {
+	first := readChannel(t, ctx, w.stack, bobHome, len(messages), 2*time.Minute)
+	for id, line := range first {
 		m, ours := messages[id]
 		if !ours {
 			t.Errorf("the channel gave a message nobody sent: %+v", line)
@@ -173,8 +179,8 @@ func TestTheChannelShowsASenderAsTheServiceConfirmsThem(t *testing.T) {
 		if line.Meta["trust_status"] != string(awid.Verified) || line.Content != "the text" {
 			t.Errorf("%s: %+v, want verified with its text", what, line)
 		}
-		if line.Meta["from"] != from.name || line.Meta["sender_team_id"] != from.teamID {
-			t.Errorf("%s: shown as %q of %q, want %q of %q", what, line.Meta["from"], line.Meta["sender_team_id"], from.name, from.teamID)
+		if line.Meta["from"] != from.shown || line.Meta["sender_team_id"] != from.teamID {
+			t.Errorf("%s: shown as %q of %q, want %q of %q", what, line.Meta["from"], line.Meta["sender_team_id"], from.shown, from.teamID)
 		}
 		var answers struct {
 			Outcome string  `json:"outcome"`
@@ -237,7 +243,7 @@ func TestTheChannelShowsASenderAsTheServiceConfirmsThem(t *testing.T) {
 			}
 			continue
 		}
-		if !came || line.Meta["trust_status"] != string(awid.IdentityMismatch) || line.Meta["content_withheld"] != "true" || strings.Contains(line.Content, "the text") || line.Meta["from"] != senders[m.who].name {
+		if !came || line.Meta["trust_status"] != string(awid.IdentityMismatch) || line.Meta["content_withheld"] != "true" || strings.Contains(line.Content, "the text") || line.Meta["from"] != senders[m.who].name+" (team not known)" {
 			t.Errorf("%s, %s: came %v, %+v", m.who, m.form, came, line)
 		}
 	}
@@ -256,6 +262,41 @@ func TestTheChannelShowsASenderAsTheServiceConfirmsThem(t *testing.T) {
 		run := runCommandLine(t, w.stack.TXTResolver(), senders[who].home.Root, "mail", "inbox", "--show-all")
 		if run.exit != 0 || strings.Contains(string(run.stdout), "for the yara of ops") != want {
 			t.Errorf("%s has the answer: want %v; exit %d stdout=%s stderr=%s", who, want, run.exit, run.stdout, run.stderr)
+		}
+	}
+	// A chat too, by its session, as the turn says. The name that it shows
+	// reaches nobody, and is refused with the way to answer.
+	chat := map[string]channelLine{}
+	for id, m := range messages {
+		if m.form == "chat plain" {
+			chat[m.who] = first[id]
+		}
+	}
+	outsider := chat["yara of ops"].Meta
+	text := bodyFile(t, "in the chat, for the yara of ops")
+	if run := runCommandLine(t, w.stack.TXTResolver(), bobHome.Root, "chat", "send", "--session-id", outsider["session_id"], "--plaintext", "--body-file", text); run.exit != 0 {
+		t.Fatalf("the answer: exit %d; stdout=%s stderr=%s", run.exit, run.stdout, run.stderr)
+	}
+	byName := bodyFile(t, "to the name")
+	for _, args := range [][]string{
+		{"mail", "send", "--to", outsider["from"], "--subject", "S"},
+		{"mail", "send", "--to-address", outsider["from"], "--subject", "S"},
+		{"mail", "send", "--to", "yara (team not known)", "--subject", "S"},
+		{"chat", "send-and-leave", outsider["from"], "--start-conversation"},
+		{"chat", "send-and-wait", outsider["from"]},
+		{"chat", "extend-wait", outsider["from"]},
+	} {
+		run := runCommandLine(t, w.stack.TXTResolver(), bobHome.Root, append(args, "--plaintext", "--body-file", byName)...)
+		if message, _ := run.refusal(t)["message"].(string); run.exit == 0 || !strings.Contains(message, "aweb mail reply <message-id>") || !strings.Contains(message, "--session-id") {
+			t.Errorf("%v: exit %d; stdout=%s stderr=%s", args, run.exit, run.stdout, run.stderr)
+		}
+	}
+	for who, want := range map[string]bool{"yara of ops": true, "yara of crew": false} {
+		got := string(runCommandLine(t, w.stack.TXTResolver(), senders[who].home.Root, "chat", "pending").stdout) +
+			string(runCommandLine(t, w.stack.TXTResolver(), senders[who].home.Root, "mail", "inbox", "--show-all").stdout) +
+			string(runCommandLine(t, w.stack.TXTResolver(), senders[who].home.Root, "chat", "history", "--session-id", chat[who].Meta["session_id"]).stdout)
+		if strings.Contains(got, "in the chat, for the yara of ops") != want || strings.Contains(got, "to the name") {
+			t.Errorf("%s has the answer: want %v, and nothing by the name; %s", who, want, got)
 		}
 	}
 }
@@ -330,7 +371,7 @@ func TestTheWakeShowsASenderAsTheServiceConfirmsThem(t *testing.T) {
 	if _, err := standingregistry.CreateTeam(ctx, w.stack.TXTResolver(), w.stack.RegistryURL, w.domain, ops.team, "Ops", didOf(ops.teamKey), w.namespaceKey); err != nil {
 		t.Fatal(err)
 	}
-	want := map[string]string{}
+	want, names := map[string]string{}, map[string]string{}
 	for _, world := range []*teamWorld{w, &ops} {
 		yara, _, _ := keyedMember(t, ctx, world, "yara")
 		for _, form := range []string{"mail --plaintext", "mail --e2ee", "chat --plaintext", "chat --e2ee"} {
@@ -341,6 +382,7 @@ func TestTheWakeShowsASenderAsTheServiceConfirmsThem(t *testing.T) {
 				t.Fatalf("%s: exit %d; stdout=%s stderr=%s", text, run.exit, run.stdout, run.stderr)
 			}
 			want[text] = world.teamID
+			names[text] = map[bool]string{true: "yara", false: ops.teamID + "/yara"}[world == w]
 		}
 	}
 
@@ -370,12 +412,12 @@ func TestTheWakeShowsASenderAsTheServiceConfirmsThem(t *testing.T) {
 	}
 	for text, teamID := range want {
 		event := shown[text]
-		for _, line := range []string{"- from: yara\n", "- sender_team_id: " + teamID + "\n", "- trust_status: verified\n"} {
+		for _, line := range []string{"- from: " + names[text] + "\n", "- sender_team_id: " + teamID + "\n", "- trust_status: verified\n"} {
 			if !strings.Contains(event, line) {
 				t.Errorf("%s: the wake typed no %q:\n%s", text, line, event)
 			}
 		}
-		if strings.Contains(event, w.domain+"/yara") {
+		if strings.Contains(strings.ReplaceAll(event, ops.teamID+"/yara", ""), w.domain+"/yara") {
 			t.Errorf("%s: the wake typed an address of a sender who has none:\n%s", text, event)
 		}
 	}

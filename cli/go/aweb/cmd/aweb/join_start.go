@@ -16,6 +16,7 @@ import (
 	"github.com/awebai/aw/aweb/awconfig"
 	"github.com/awebai/aw/aweb/awid"
 	"github.com/awebai/aw/aweb/internal/atomicfile"
+	"github.com/awebai/aw/aweb/internal/foundercli"
 	"github.com/awebai/aw/aweb/internal/orgcreate"
 	"gopkg.in/yaml.v3"
 )
@@ -63,7 +64,7 @@ func startJoined(ctx context.Context, p *personSelection, teamID string, resolve
 	if start != directory {
 		enter = "  cd " + shellQuote(start) + "\n"
 	}
-	fmt.Fprintf(errOut, "To run agents of yours on this computer:\n\n%s  aweb machine add\n  aweb spawn %s\n\n", enter, orgcreate.FirstSoul)
+	fmt.Fprintf(errOut, "To run agents of yours on this computer:\n\n%s  aweb machine add\n%s\n", enter, foundercli.FirstAgent())
 }
 
 // inTeam is whether p has a membership of teamID on this machine.

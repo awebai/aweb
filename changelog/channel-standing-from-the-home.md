@@ -1,1 +1,0 @@
-- The channel, the Pi extension and the wake: whether a sender's ID is enrolled, and so who is asked for its standing, is taken from the registry whose answer proved the sender's key. A teammate without an address who was accepted at another registry than the team's is shown as verified.
