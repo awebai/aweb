@@ -38,6 +38,18 @@ type Status struct {
 	// machine's owner, or why it asks none. Absent until its loop has
 	// started.
 	MachineActs *MachineActsStatus `json:"machine_acts,omitempty"`
+	// AgentStates is each service that is told what this computer's agents
+	// do. Absent until one has been called.
+	AgentStates []AgentStatesStatus `json:"agent_states,omitempty"`
+}
+
+// AgentStatesStatus is one service that this computer tells what its agents
+// do (docs/agent-state.md).
+type AgentStatesStatus struct {
+	Service string `json:"service"`
+	// LastError is why the last call failed; empty when it did not.
+	LastError   string    `json:"last_error,omitempty"`
+	LastErrorAt time.Time `json:"last_error_at,omitzero"`
 }
 
 // MachineActsStatus is the state of the loop that takes the acts of this

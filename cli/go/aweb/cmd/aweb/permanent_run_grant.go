@@ -271,8 +271,11 @@ func permanentRunPending(err error) error {
 	return r
 }
 
+// permanentGrantDir is where, in its agent's home, a permanent run's grant is.
+const permanentGrantDir = ".aweb-permanent-grant"
+
 func (req permanentRunRequest) grantHome() string {
-	return filepath.Join(req.RuntimeHome, ".aweb-permanent-grant")
+	return filepath.Join(req.RuntimeHome, permanentGrantDir)
 }
 
 func (req permanentRunRequest) validate() error {

@@ -173,7 +173,7 @@ presented as shipped.
 - [Machine act](machine-act.md) — experimental contract for the request a
   machine's owner signs so that the machine starts or stops an agent, or says
   what it runs, and for the machine's signed answer.
-- [Agent state](agent-state.md) — built in the service, not yet in the client: how a computer
+- [Agent state](agent-state.md) — built, not yet released: how a computer
   tells the service whether its agents work, are idle, have stopped or need
   somebody, and what a member of their team reads.
 - [Owner-act delivery](owner-act-delivery.md) — specified contract for how a

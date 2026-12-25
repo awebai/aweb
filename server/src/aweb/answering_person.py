@@ -49,13 +49,15 @@ class AnsweringPerson:
 
     ``certificate_id`` is None when the person holds no certificate there.
     ``revoked`` marks a person whose only certificates in the team are revoked.
-    ``machine_id`` is their computer that started the member, if one did.
+    ``machine_id`` is their computer that started the member, if one did, and
+    ``machine_domain`` the domain whose registry holds its ID.
     """
 
     did_aw: str
     certificate_id: str | None = None
     revoked: bool = False
     machine_id: str | None = None
+    machine_domain: str | None = None
 
 
 def person_removed() -> HTTPException:
@@ -96,9 +98,11 @@ def nearest_human(id_chain_result: object, *, member_did_aw: str) -> str | None:
     return human
 
 
-def nearest_machine(id_chain: object, *, did_key: str, human_did_aw: str) -> str | None:
-    """The computer that a member's verified chain names as its parent, when
-    the member is an agent that a computer of theirs started."""
+def nearest_machine(
+    id_chain: object, *, did_key: str, human_did_aw: str
+) -> tuple[str, str] | None:
+    """The computer that a member's verified chain names as its parent, and its
+    domain, when the member is an agent that a computer of theirs started."""
     if not isinstance(id_chain, Mapping):
         return None
     last = id_chain["certificates"][-1]["certificate"]
@@ -109,7 +113,7 @@ def nearest_machine(id_chain: object, *, did_key: str, human_did_aw: str) -> str
         or parent["id"] == human_did_aw
     ):
         return None
-    return parent["id"]
+    return parent["id"], last["domain"]
 
 
 async def resolve_answering_person(
