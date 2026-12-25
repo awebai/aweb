@@ -988,9 +988,9 @@ received it:
 - When the registry answers and who answers for the sender cannot be read, the message
   is `verification_stale`. A registry from before awid-service 0.5.34 never says whether
   an ID is enrolled, so there that is every sender with a permanent ID.
-- When DNS answers that the ID's domain has no `_awid` record, as for a registry that
-  is private, nobody can be asked: the message keeps its status, the reader says so, and
-  an end is not found this way.
+- Where the domain of the ID has no `_awid` record, nobody can state who answers for the
+  sender: the message keeps its status, and an ID that has ended is not found by this
+  check.
 
 The end is the registry's own time, and the receipt the service's; neither is the
 signer's. A time that the service gives in whole seconds counts to the end of its
