@@ -19,7 +19,7 @@ from enum import StrEnum
 from functools import partial
 from json import loads as json_loads
 from types import MappingProxyType
-from typing import Any, Awaitable, Callable, Literal, TypedDict, cast
+from typing import Any, Awaitable, Callable, ClassVar, Literal, TypedDict, cast
 from urllib.parse import quote
 from uuid import UUID, uuid4
 
@@ -90,7 +90,7 @@ from awid.organisation_record import (
 from awid.ratelimit import normalize_service_token
 from awid.registry_auth import (
     RegistryRequestAuth,
-    covering_read_headers,
+    covering_request_headers,
     path_signature_headers,
 )
 from awid.registry_paths import address_segment
@@ -423,6 +423,8 @@ class Address:
     did_aw: str
     current_did_key: str
     created_at: str
+    # Who holds the identity's signing key: "self" or "hosted_custodial".
+    identity_custody: str = "self"
     # Released address inputs remain accepted: callers may construct or
     # read these fields from older AWID services. Current AWID responses omit
     # them and routing must not consult them.
@@ -692,8 +694,12 @@ class RegistryClient:
     _override_http_client: httpx.AsyncClient | None = field(
         init=False, repr=False, compare=False
     )
-    _named_registry_reads: NamedRegistryReads = field(
-        default_factory=NamedRegistryReads, init=False, repr=False, compare=False
+    # The largest answer of a registry that a domain names.
+    named_registry_response_bytes: ClassVar[int] = MAX_NAMED_REGISTRY_RESPONSE_BYTES
+    # The reads at registries that domains name. Clients that live for one page
+    # count theirs with the client that lives as long as the process.
+    named_registry_reads: NamedRegistryReads = field(
+        default_factory=NamedRegistryReads, repr=False, compare=False, kw_only=True
     )
 
     def __post_init__(self, domain_verifier: DomainVerifier | None = None) -> None:
@@ -1032,7 +1038,7 @@ class RegistryClient:
                     with (
                         nullcontext()
                         if home_registry
-                        else self._named_registry_reads.one(origin)
+                        else self.named_registry_reads.one(origin)
                     ):
                         response = await _stream_registry_request(
                             client=http_client,
@@ -1044,7 +1050,7 @@ class RegistryClient:
                             request_kind=request_kind,
                             max_response_bytes=MAX_REGISTRY_RESPONSE_BYTES
                             if home_registry
-                            else MAX_NAMED_REGISTRY_RESPONSE_BYTES,
+                            else self.named_registry_response_bytes,
                         )
                     response_content = response.content
                     if response.status_code != 429 or not read_request:
@@ -1946,11 +1952,17 @@ class RegistryClient:
         did_aw: str,
         controller_signing_key: bytes,
         current_did_key: str | None = None,
+        *,
+        identity_custody: str = "self",
     ) -> Address:
+        """Register ``domain/name`` for ``did_aw``, stating who holds its key."""
         registry_url = canonical_server_origin(self.registry_url)
         if current_did_key is None:
             key_resolution = await self.resolve_key(did_aw)
             current_did_key = key_resolution.current_did_key
+        body = {"name": name, "did_aw": did_aw, "current_did_key": current_did_key}
+        if identity_custody != "self":
+            body["identity_custody"] = identity_custody
         return _address_from_json(
             await self._controller_write(
                 "POST",
@@ -1960,13 +1972,29 @@ class RegistryClient:
                 operation="register_address",
                 signing_key=controller_signing_key,
                 claims={"name": name},
-                body={
-                    "name": name,
-                    "did_aw": did_aw,
-                    "current_did_key": current_did_key,
-                },
+                body=body,
             )
         )
+
+    async def address_holders(
+        self, domain: str, name: str, controller_signing_key: bytes
+    ) -> list[Address]:
+        """Every live address in ``domain`` whose name key is ``name``'s.
+
+        The namespace controller's read: persons are included, which the
+        public list and occupancy leave out. GET
+        /v1/namespaces/{domain}/addresses/{name}/holders.
+        """
+        data = await self._controller_write(
+            "GET",
+            f"/v1/namespaces/{domain}/addresses/{address_segment(name)}/holders",
+            registry_url=canonical_server_origin(self.registry_url),
+            domain=domain,
+            operation="read_addresses",
+            signing_key=controller_signing_key,
+            claims={"name": name},
+        )
+        return [_address_from_json(item) for item in data["addresses"]]
 
     async def resolve_address(
         self,
@@ -2377,12 +2405,15 @@ class RegistryClient:
         # The covering read binds each page's query (aweb-adsc).
         page_headers = (
             (
-                lambda page_path: covering_read_headers(
-                    canonical_server_origin(registry_url),
-                    page_path,
+                lambda page_path: covering_request_headers(
+                    signing_key,
+                    registry_url=registry_url,
+                    method="GET",
+                    path=page_path,
+                    body=b"",
                     domain=domain,
-                    name=name,
-                    signing_key=signing_key,
+                    operation="read_team",
+                    claims={"name": name},
                 )
             )
             if signing_key is not None
@@ -2613,9 +2644,18 @@ class RegistryClient:
         name: str,
         new_did_aw: str,
         controller_signing_key: bytes,
+        *,
+        identity_custody: str = "self",
     ) -> Address:
+        """Move ``domain/name`` to ``new_did_aw``, stating who holds its key."""
         registry_url = canonical_server_origin(self.registry_url)
         key_resolution = await self.resolve_key(new_did_aw)
+        body = {
+            "did_aw": new_did_aw,
+            "current_did_key": key_resolution.current_did_key,
+        }
+        if identity_custody != "self":
+            body["identity_custody"] = identity_custody
         return _address_from_json(
             await self._controller_write(
                 "POST",
@@ -2625,51 +2665,9 @@ class RegistryClient:
                 operation="reassign_address",
                 signing_key=controller_signing_key,
                 claims={"name": name},
-                body={
-                    "did_aw": new_did_aw,
-                    "current_did_key": key_resolution.current_did_key,
-                },
+                body=body,
             )
         )
-
-    def _controller_headers(
-        self,
-        signing_key: bytes,
-        *,
-        registry_url: str,
-        method: str,
-        path: str,
-        body: bytes,
-        domain: str,
-        operation: str,
-        claims: dict[str, Any] | None = None,
-        parent: bool = False,
-    ) -> dict[str, str]:
-        """The covering-v2 signature of one controller write: it covers the
-        destination registry, the method, the path and ``body``, the exact
-        bytes sent. A parent's signature authorizes a child namespace's
-        controller over the same request, in the parent headers."""
-        timestamp = _utc_timestamp()
-        payload = covering_payload(
-            aud=canonical_server_origin(registry_url),
-            method=method,
-            path=path,
-            domain=domain,
-            operation=operation,
-            body=body,
-            timestamp=timestamp,
-            claims=claims,
-        )
-        prefix = "X-AWEB-Parent-" if parent else "X-AWEB-"
-        return {
-            "X-AWEB-Parent-Authorization" if parent else "Authorization": (
-                f"DIDKey {did_key_from_signing_key(signing_key)} {sign_message(signing_key, payload)}"
-            ),
-            f"{prefix}Timestamp": timestamp,
-            f"{prefix}Signed-Payload": base64.urlsafe_b64encode(payload)
-            .rstrip(b"=")
-            .decode(),
-        }
 
     async def _controller_write(
         self,
@@ -2695,13 +2693,13 @@ class RegistryClient:
             "body": content,
             "domain": domain,
         }
-        headers = self._controller_headers(
+        headers = covering_request_headers(
             signing_key, operation=operation, claims=claims, **signed
         )
         if parent is not None:
             parent_key, parent_operation, parent_claims = parent
             headers.update(
-                self._controller_headers(
+                covering_request_headers(
                     parent_key,
                     operation=parent_operation,
                     claims=parent_claims,
@@ -2816,6 +2814,7 @@ class CachedRegistryClient(RegistryClient):
         member_signing_keys: dict[str, bytes] | None = None,
         domain_verifier: DomainVerifier | None = None,
         registry_origin_context: OriginContext | None = None,
+        named_registry_reads: NamedRegistryReads | None = None,
     ) -> None:
         super().__init__(
             registry_url=registry_url,
@@ -2826,6 +2825,7 @@ class CachedRegistryClient(RegistryClient):
             service_token=service_token,
             domain_verifier=domain_verifier,
             registry_origin_context=registry_origin_context,
+            named_registry_reads=named_registry_reads or NamedRegistryReads(),
             member_signing_keys=dict(member_signing_keys or {}),
         )
         object.__setattr__(self, "redis_client", redis_client)
@@ -4435,6 +4435,8 @@ class CachedRegistryClient(RegistryClient):
         did_aw: str,
         controller_signing_key: bytes,
         current_did_key: str | None = None,
+        *,
+        identity_custody: str = "self",
     ) -> Address:
         """Invalidate identity and address evidence around registration, including uncertain failures."""
         await self._invalidate_keys(self._did_key_cache_key(did_aw))
@@ -4447,6 +4449,7 @@ class CachedRegistryClient(RegistryClient):
                 did_aw,
                 controller_signing_key,
                 current_did_key,
+                identity_custody=identity_custody,
             )
         finally:
             await self._invalidate_address_cache(
@@ -4514,6 +4517,8 @@ class CachedRegistryClient(RegistryClient):
         name: str,
         new_did_aw: str,
         controller_signing_key: bytes,
+        *,
+        identity_custody: str = "self",
     ) -> Address:
         """Invalidate both identities' address evidence around reassignment, including uncertain failures."""
         await self._invalidate_keys(self._did_key_cache_key(new_did_aw))
@@ -4528,7 +4533,11 @@ class CachedRegistryClient(RegistryClient):
         await self._invalidate_address_cache(domain=domain, name=name, did_aws=did_aws)
         try:
             return await super().reassign_address(
-                domain, name, new_did_aw, controller_signing_key
+                domain,
+                name,
+                new_did_aw,
+                controller_signing_key,
+                identity_custody=identity_custody,
             )
         finally:
             await self._invalidate_address_cache(
@@ -5218,6 +5227,15 @@ def _address_delivery_from_json(data: dict[str, Any] | None) -> AddressDelivery:
     )
 
 
+def _identity_custody(value: Any) -> str:
+    """A released registry that records no custody omits the field: its
+    addresses were written without a statement and read as self, as this
+    registry reads its own (migration 004). Another value is refused."""
+    if value not in ("self", "hosted_custodial"):
+        raise ValueError("AWID address carries an unknown identity_custody")
+    return value
+
+
 def _address_from_json(data: dict[str, Any]) -> Address:
     return Address(
         address_id=data["address_id"],
@@ -5226,6 +5244,7 @@ def _address_from_json(data: dict[str, Any]) -> Address:
         did_aw=data["did_aw"],
         current_did_key=data["current_did_key"],
         created_at=data["created_at"],
+        identity_custody=_identity_custody(data.get("identity_custody", "self")),
         reachability=data.get("reachability", ""),
         visible_to_team_id=data.get("visible_to_team_id"),
         delivery=_address_delivery_from_json(data.get("delivery")),

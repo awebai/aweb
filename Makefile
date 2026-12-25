@@ -5,7 +5,7 @@ TEST_EGRESS_RUNNER ?= python3 $(abspath scripts/test-egress/native.py) --
 SERVER_TEST_WORKERS ?= $(or $(AWEB_SERVER_TEST_WORKERS),0)
 SERVER_PYTEST_PARALLEL = $(if $(filter-out 0,$(SERVER_TEST_WORKERS)),-n $(SERVER_TEST_WORKERS) --dist loadscope --max-worker-restart=0,)
 
-.PHONY: help clean test test-shipping production-awid-sync test-server test-awid test-awid-pooler test-key-holder test-mailbox-verifier test-hermes-platform test-hermes-platform-standing test-hermes-platform-source test-cli test-cli-auth-v2 test-node-deps test-channel test-channel-standing test-channel-core test-wake-channel-core-bundle test-aweb-channel-stdio-bundle test-aweb-wake-runner-bundle test-channel-core-process-guard test-pi-extension test-pi-standing candidate-gate test-candidate-ledger release-candidate release-publish release test-sot-source-inventories test-vector-provenance test-federation-error-reference regenerate-federation-error-reference test-cli-reference regenerate-cli-reference test-mcp-tools-reference prepare-oats-test-root check-oats-launch-environment-contract check-oats-pi-launch-order test-oats test-oats-proof-helpers test-tmux-guard test-a2a test-e2e test-e2e-controls test-e2e-oss-journey test-federation-harness test-federation-e2e test-federation-authority-e2e test-federation-oss-e2e test-native-federation-e2e test-a2a-gateway-e2e check-a2a-copy-guardrails build \
+.PHONY: help clean test test-shipping production-awid-sync test-server test-awid test-awid-pooler test-key-holder test-mailbox-verifier test-hermes-platform test-hermes-platform-standing test-hermes-platform-source test-cli test-aweb-cli test-cli-auth-v2 test-node-deps test-channel test-channel-standing test-channel-core test-wake-channel-core-bundle test-aweb-channel-stdio-bundle test-aweb-wake-runner-bundle test-channel-core-process-guard test-pi-extension test-pi-standing candidate-gate test-candidate-ledger release-candidate release-publish release test-sot-source-inventories test-vector-provenance test-federation-error-reference regenerate-federation-error-reference test-cli-reference regenerate-cli-reference test-mcp-tools-reference prepare-oats-test-root check-oats-launch-environment-contract check-oats-pi-launch-order test-oats test-oats-proof-helpers test-tmux-guard test-a2a test-e2e test-e2e-controls test-e2e-oss-journey test-federation-harness test-federation-e2e test-federation-authority-e2e test-federation-oss-e2e test-native-federation-e2e test-a2a-gateway-e2e check-a2a-copy-guardrails build \
 	freshness check-go-vulnerability-audit check-node-audit test-go-vulnerability-audit \
 	awid-prod-verify awid-prod-dump awid-prod-restore awid-prod-migrate \
 	check-aw-commit-repo-stamp check-cli-go-tidy check-cli-release-vcs-stamps \
@@ -51,7 +51,8 @@ help:
 	@echo "  test-mailbox-verifier Run the mailbox verifier's tests (a local SMTP server; no database)"
 	@echo "  test-hermes-platform Run the Hermes plugin's tests on Hermes's own locked environment (release precondition)"
 	@echo "  test-hermes-platform-standing Run the standing Hermes plugin's tests on the same environment"
-	@echo "  test-cli     Run CLI tests"
+	@echo "  test-cli     Run the Go tests, all but those of cmd/aweb"
+	@echo "  test-aweb-cli  Run the tests of cmd/aweb, in parts"
 	@echo "  prepare-native-cli-tests  Install the locked native CLI test dependencies"
 	@echo "  test-cli-released-home  Verify the prepared released aw against the current home reader"
 	@echo "  test-channel Run channel tests"
@@ -115,11 +116,43 @@ e2e-folio-wakes-native:
 build: sync-doc-copies
 	cd cli/go && $(MAKE) build
 
+# Every check that needs no database, Redis, container, pinned release toolchain
+# or live advisory feed: the one list. Run `make -k check-static` before landing;
+# .github/workflows/test.yml runs the same target. Add a new such check here.
+# It is not an offline target: a check installs its own locked dependencies (uv,
+# npm, Go modules, uvx), so a clean machine needs the network the first time.
+STATIC_CHECKS := \
+	check-custody-companion check-aw-frozen check-product-table-writes \
+	test-identity-primitives test-sot-source-inventories test-vector-provenance \
+	check-private-boundary check-doc-paths check-doc-links test-changelog-entries \
+	test-commit-hook check-aw-commit-repo-stamp check-cli-go-tidy test-python-locks \
+	check-generated-copies test-generated-copies _candidate-channel-version \
+	test-cli-reference test-mcp-tools-reference test-federation-error-reference \
+	test-federation-harness test-hermes-platform-source check-a2a-copy-guardrails \
+	test-wake-channel-core-bundle test-aweb-channel-stdio-bundle \
+	test-aweb-wake-runner-bundle test-go-vulnerability-audit test-egress-controls \
+	test-tmux-guard test-npm-exact-publish test-pypi-exact-publish \
+	test-oci-exact-publish
+
+.PHONY: check-static list-static-checks check-doc-paths check-doc-links
+check-static: $(STATIC_CHECKS)
+
+list-static-checks:
+	@printf '%s\n' $(STATIC_CHECKS)
+
+check-doc-paths:
+	scripts/check-doc-paths.sh --self-test
+	scripts/check-doc-paths.sh
+
+check-doc-links:
+	python3 scripts/check-doc-links.py --self-test
+	python3 scripts/check-doc-links.py
+
 # ORDER IS LOAD-BEARING FOR THE FIRST FOUR - do not sort this list.
 #
 # These cheap committed-source controls run first on every ordinary test run.
 # The expensive complete release proof is owned by the clean local-Docker gate.
-test: test-egress-controls check-aw-commit-repo-stamp check-cli-go-tidy test-identity-primitives test-scripts test-python-locks test-sot-source-inventories test-vector-provenance test-federation-error-reference test-federation-authority-mutations test-federation-harness test-cli-reference test-mcp-tools-reference test-server test-awid test-key-holder test-mailbox-verifier test-hermes-platform-source test-cli test-channel test-channel-standing test-channel-core test-wake-channel-core-bundle test-aweb-channel-stdio-bundle test-aweb-wake-runner-bundle test-pi-extension test-pi-standing test-oats test-oats-proof-helpers test-tmux-guard test-npm-exact-publish test-pypi-exact-publish test-oci-exact-publish test-go-vulnerability-audit
+test: test-egress-controls check-aw-commit-repo-stamp check-cli-go-tidy test-identity-primitives test-scripts test-python-locks test-sot-source-inventories test-vector-provenance test-federation-error-reference test-federation-authority-mutations test-federation-harness test-cli-reference test-mcp-tools-reference test-server test-awid test-key-holder test-mailbox-verifier test-hermes-platform-source test-cli test-aweb-cli test-channel test-channel-standing test-channel-core test-wake-channel-core-bundle test-aweb-channel-stdio-bundle test-aweb-wake-runner-bundle test-pi-extension test-pi-standing test-oats test-oats-proof-helpers test-tmux-guard test-npm-exact-publish test-pypi-exact-publish test-oci-exact-publish test-go-vulnerability-audit
 
 # Discover the host/script controls together, including generators that import
 # the server's MCP registration. Use the locked server environment rather than
@@ -389,8 +422,8 @@ test-mailbox-verifier:
 # candidate-gate/Dockerfile.hermes pins the same one; move both together.
 HERMES_SOURCE_SHA := 3b421578588243f920886e6fe79a6faa87ea026e
 HERMES_CACHE ?= $(or $(XDG_CACHE_HOME),$(HOME)/.cache)/aweb-oss/hermes-$(HERMES_SOURCE_SHA)
-HERMES_PLATFORM_TESTS := test_adapter test_content_boundary test_hermes_lifecycle test_home_notice test_startup_health test_team_policy test_live_chat test_live_delivery
-HERMES_PLATFORM_STANDING_TESTS := test_stdio_wire test_adapter test_content_boundary test_hermes_lifecycle test_home_notice test_startup_health test_team_policy test_live_chat test_live_delivery
+HERMES_PLATFORM_TESTS := test_adapter test_content_boundary test_hermes_lifecycle test_home_notice test_sender_id test_startup_health test_team_policy test_live_chat test_live_delivery
+HERMES_PLATFORM_STANDING_TESTS := test_stdio_wire test_adapter test_content_boundary test_hermes_lifecycle test_home_notice test_sender_id test_startup_health test_team_policy test_live_chat test_live_delivery
 
 # The Hermes plugin's controls that need no Hermes run in the server's locked
 # environment, in make test and the gate.
@@ -475,8 +508,20 @@ test-cli: production-awid-sync
 	skip="$$(scripts/frozen-aw-skip.sh)" && cd cli/go && \
 		packages="$$(go list ./...)" && \
 		TMPDIR="$$(python3 -c 'import os; print(os.path.realpath("/tmp"))')" \
-		GOCACHE=/tmp/go-build $(TEST_EGRESS_RUNNER) go test $$(printf '%s\n' "$$packages" | grep -vx 'github.com/awebai/aw/cmd/aw') ./cmd/aw \
+		GOCACHE=/tmp/go-build $(TEST_EGRESS_RUNNER) go test $$(printf '%s\n' "$$packages" | grep -vxE 'github.com/awebai/aw/(cmd/aw|aweb/cmd/aweb)') ./cmd/aw \
 		-skip "$$skip" -count=1 -timeout 20m
+
+# cmd/aweb takes about an hour. Each part is a process of its own, with its own
+# test certificate, under the limit of test-cli. A red part does not stop the
+# others.
+AWEB_CLI_PARTS ?= 6
+test-aweb-cli: prepare-native-cli-tests
+	@export TMPDIR="$$(python3 -c 'import os; print(os.path.realpath("/tmp"))')" GOCACHE=/tmp/go-build; \
+		scripts/test-cmd-aweb.sh --check $(AWEB_CLI_PARTS) || exit; \
+		status=0; for part in $$(seq 1 $(AWEB_CLI_PARTS)); do \
+			echo "cmd/aweb, part $$part of $(AWEB_CLI_PARTS)"; \
+			$(TEST_EGRESS_RUNNER) scripts/test-cmd-aweb.sh $$part $(AWEB_CLI_PARTS) -v -timeout 20m || status=1; \
+		done; exit $$status
 
 # The candidate image prepares the locked old writer before the unit stage.
 # A native run can point this target at a separately prepared artifact directory.
@@ -506,9 +551,11 @@ test-cli-released-home:
 		python3 ../../scripts/released_aw_home_result.py "$$output"
 
 # Exercise current SDK/CLI request auth against actual aweb/AWID/PG/Redis.
+# tests first: its conftest is this stack's, and server/ has one of its own; then
+# server/, from which that conftest imports the tests package.
 test-cli-auth-v2:
 	cd server && uv sync --frozen
-	cd server && PYTHONPATH=tests UV_OFFLINE=1 PYTHONPYCACHEPREFIX=/tmp/pycache $(TEST_EGRESS_RUNNER) uv run --offline --no-sync pytest -q ../cli/tests/test_request_auth_v2_stack.py
+	cd server && PYTHONPATH=tests:. UV_OFFLINE=1 PYTHONPYCACHEPREFIX=/tmp/pycache $(TEST_EGRESS_RUNNER) uv run --offline --no-sync pytest -q ../cli/tests/test_request_auth_v2_stack.py
 
 # test-node-deps and prepare-server-node, which test_server_local_node.py runs.
 include $(dir $(lastword $(MAKEFILE_LIST)))mk/node.mk
@@ -539,7 +586,7 @@ test-channel:
 # channel: its own package, plugin ID and MCP server.
 test-channel-standing:
 	cd packages/channel-standing && $(TEST_EGRESS_RUNNER) npm test
-	bash scripts/check-aweb-channel-plugin.sh
+	bash scripts/check-aweb-channel-plugin.sh channel-standing
 
 # packages/channel/package.json excludes test/integration.test.ts from `npm test`, so
 # `make test` never ran the one test that drives Channel against a REAL aweb
@@ -568,6 +615,7 @@ test-pi-extension:
 
 test-pi-standing:
 	cd packages/pi-standing && $(TEST_EGRESS_RUNNER) npm test
+	bash scripts/check-aweb-channel-plugin.sh pi-standing
 
 prepare-oats-test-root:
 	@if [ "$(abspath $(OATS_TEST_ROOT))" = "$(abspath $(OATS_PINNED_ROOT))" ]; then \

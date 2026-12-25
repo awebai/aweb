@@ -9,14 +9,14 @@ from enum import StrEnum
 from uuid import uuid4
 
 import httpx
+from request_signing import team_auth
 import pytest
-from awid.signing import canonical_json_bytes, sign_message
 from test_dashboard_privacy import privacy_app as privacy_app
+from controller_requests import rotate_team_key_at_registry
 from test_messages_http import (
     _encode_certificate,
     _make_certificate,
     _make_keypair,
-    _signed_team_headers,
 )
 from test_same_origin_delivery import (
     foreign_receiver as foreign_receiver,
@@ -39,32 +39,19 @@ async def _supersede_resident_membership(fixture, receiver) -> None:
     # The federation and certificate adapters consult the same fixture DNS
     # authority through their respective public resolver injection points.
     receiver.app.state.awid_txt_resolver = fixture.controller_dns
-    payload = {
-        "operation": "rotate_team_key",
-        "domain": "recipient.test",
-        "name": fixture.target_team_name,
-        "expected_team_did_key": env.team_did,
-        "new_team_did_key": next_did,
-    }
-    timestamp = datetime.now(timezone.utc).isoformat()
     namespace_key = await env.registry.ensure_namespace(domain="recipient.test")
-    namespace = await env.registry.namespace_authority("recipient.test")
-    signature = sign_message(
-        bytes(namespace_key), canonical_json_bytes({**payload, "timestamp": timestamp})
-    )
-    # Preserve the real clock's precision: admission is a first-sight floor,
-    # and the later controller act must actually be newer than that floor.
     async with httpx.AsyncClient(
         transport=httpx.ASGITransport(app=env.registry_app),
         base_url="http://registry.test",
     ) as registry_http:
-        rotated = await registry_http.post(
-            f"/v1/namespaces/recipient.test/teams/{fixture.target_team_name}/rotate",
-            json={"expected_team_did_key": env.team_did, "new_team_did_key": next_did},
-            headers={
-                "Authorization": f"DIDKey {namespace.controller_did} {signature}",
-                "X-AWEB-Timestamp": timestamp,
-            },
+        rotated = await rotate_team_key_at_registry(
+            registry_http,
+            bytes(namespace_key),
+            origin=env.registry_app.state.awid_public_origins[0],
+            domain="recipient.test",
+            name=fixture.target_team_name,
+            expected=env.team_did,
+            new=next_did,
         )
     assert rotated.status_code == 200, rotated.text
     member_sk, _, member_did = _make_keypair()
@@ -84,16 +71,8 @@ async def _supersede_resident_membership(fixture, receiver) -> None:
         connected = await client.post(
             "/v1/connect",
             content=body,
-            headers={
-                **_signed_team_headers(
-                    member_sk,
-                    member_did,
-                    fixture.target_team,
-                    certificate,
-                    body,
-                ),
-                "Content-Type": "application/json",
-            },
+            auth=team_auth(member_sk, member_did, fixture.target_team, certificate),
+            headers={"Content-Type": "application/json"},
         )
     assert connected.status_code == 200, connected.text
     row = await receiver.db.fetch_one(
@@ -181,16 +160,8 @@ async def _publish_resident_encryption_key(fixture, receiver) -> dict:
         published = await client.put(
             "/v1/agents/me/encryption-key",
             content=body,
-            headers={
-                **_signed_team_headers(
-                    target.sk,
-                    target.did,
-                    fixture.target_team,
-                    certificate,
-                    body,
-                ),
-                "Content-Type": "application/json",
-            },
+            auth=team_auth(target.sk, target.did, fixture.target_team, certificate),
+            headers={"Content-Type": "application/json"},
         )
     assert published.status_code == 200, published.text
     return assertion
@@ -267,10 +238,8 @@ async def _send_encrypted_continuation(fixture, *, first, kind, assertion):
     response = await fixture.env.client.post(
         path,
         content=body,
-        headers={
-            **_signed_team_headers(actor.sk, actor.did, TEAM, certificate, body),
-            "Content-Type": "application/json",
-        },
+        auth=team_auth(actor.sk, actor.did, TEAM, certificate),
+        headers={"Content-Type": "application/json"},
     )
     return response, envelope
 

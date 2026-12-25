@@ -14,6 +14,7 @@ import (
 	"github.com/awebai/aw/aweb/awconfig"
 	"github.com/awebai/aw/aweb/awid"
 	"github.com/awebai/aw/aweb/internal/idexchange"
+	"github.com/awebai/aw/aweb/internal/orgcreate"
 	"github.com/awebai/aw/aweb/internal/personlocal"
 	"github.com/awebai/aw/aweb/internal/personmembership"
 	"github.com/awebai/aw/aweb/internal/registrysel"
@@ -56,6 +57,10 @@ type personSelection struct {
 	Confirm  awid.ConfirmPrompt
 	Show     io.Writer
 	retained *personlocal.Selection
+	// endsItself is set by a command that handles the signals that end it: a
+	// mail session of this person then ends no process at a signal
+	// (humanSigningSession.watchSignals), and the command closes it.
+	endsItself bool
 }
 
 // childIssuer is aw's issuer (cmd/aw/id_child.go:155-288) for the three
@@ -114,6 +119,9 @@ func selectRootIssuer(home standinghome.Home, root *rootSelection, resolver awid
 	}
 	key, err := standinghome.LoadControllerKey(home.Root, domain)
 	if errors.Is(err, os.ErrNotExist) {
+		if holder := orgcreate.FoundingHolder(domain); holder != "" {
+			return nil, refuse("namespace_key_at_holder", "the key of %s is kept by its key holder at %s, which issues no agent that answers to nobody; have a person issue it, with `aweb id child invite`", domain, holder)
+		}
 		return nil, refuse("controller_key_missing", "this home holds no controller for %s; run `aweb --identity-home %s id namespace prepare-controller --domain %s` and publish its record first", domain, home.Root, domain)
 	}
 	if err != nil {

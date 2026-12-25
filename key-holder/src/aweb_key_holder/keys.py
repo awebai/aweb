@@ -53,6 +53,21 @@ HOLDER_REFUSAL_MESSAGES = {
         "with --human-approval-config FILE or HUMAN_APPROVAL_CONFIG_FILE. "
         "To turn approval off, explicitly render an empty human_approval section."
     ),
+    "organisation_already_founded": (
+        "This organisation already has its founder, or its record; nothing was changed."
+    ),
+    "not_the_founder": (
+        "This organisation has no record yet, and only the founder its "
+        "operator named may found it."
+    ),
+    "registry_refused": (
+        "The registry refused this act; nothing else was changed. Its "
+        "status and code are in this answer."
+    ),
+    "namespace_under_another_key": (
+        "The registry holds this domain under another key. This holder founds "
+        "only a domain that is not registered yet; nothing was changed."
+    ),
     "human_approval_hardware_grading_required": (
         "The hardware requirement needs --grading hardware and --mds-cache DIR. "
         "Passkey-only grading cannot satisfy it."
@@ -71,6 +86,7 @@ ROUTINE = frozenset(
         "certificate_register",
         "certificate_revoke",
         "address_register",
+        "address_holders_read",
         "address_update",
         "address_delete",
         "address_reassign",
@@ -154,7 +170,7 @@ class KeyStore:
         store = cls(directory)
         with store._connection() as db:
             store._refuse_legacy_configuration(db)
-            if db.execute("PRAGMA user_version").fetchone()[0] != 7:
+            if db.execute("PRAGMA user_version").fetchone()[0] != 10:
                 raise Refused("schema_unavailable")
             if db.execute("SELECT count(*) FROM configuration").fetchone()[0] != 1:
                 raise Refused("storage_unavailable")
@@ -227,7 +243,34 @@ class KeyStore:
                     + "\nCOMMIT;"
                 )
                 version = 7
-            if version != 7:
+            if version == 7:
+                db.executescript(
+                    "BEGIN IMMEDIATE;\n"
+                    + files(__package__)
+                    .joinpath("migrations/008_issuance_names.sql")
+                    .read_text()
+                    + "\nCOMMIT;"
+                )
+                version = 8
+            if version == 8:
+                db.executescript(
+                    "BEGIN IMMEDIATE;\n"
+                    + files(__package__)
+                    .joinpath("migrations/009_founding.sql")
+                    .read_text()
+                    + "\nCOMMIT;"
+                )
+                version = 9
+            if version == 9:
+                db.executescript(
+                    "BEGIN IMMEDIATE;\n"
+                    + files(__package__)
+                    .joinpath("migrations/010_agent_claims.sql")
+                    .read_text()
+                    + "\nCOMMIT;"
+                )
+                version = 10
+            if version != 10:
                 raise Refused("schema_unavailable")
 
     @staticmethod

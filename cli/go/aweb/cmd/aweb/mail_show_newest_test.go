@@ -37,21 +37,35 @@ func TestMailShowNewestReadsTheWholeThreadOnce(t *testing.T) {
 		ids = append(ids, sent.MessageID)
 	}
 
+	// A second, short thread: a window it exactly fills leaves nothing out.
+	var short string
+	for i := 1; i <= 2; i++ {
+		sent, err := bob.SendMessage(ctx, &awid.SendMessageRequest{ConversationID: short, ToAlias: "alice", Subject: "short thread", Body: fmt.Sprintf("short %d", i)})
+		if err != nil {
+			t.Fatalf("send short mail %d: %v", i, err)
+		}
+		short = sent.ConversationID
+	}
+
 	for _, tc := range []struct {
-		flag, count  string
+		name         string
+		args         []string
 		first, last  int
 		more, cursor bool
 		notice       string
 		requests     int
 	}{
-		{"--newest", "3", 498, 501, true, false, "NEWEST 3 of 501 messages", 2},
-		{"--newest", "502", 0, 501, false, false, "", 2},
-		{"--limit", "500", 0, 500, true, true, "OLDEST 500", 3},
+		{"newest 3", []string{"--newest", "3"}, 498, 501, true, false, "NEWEST 3 of 501 messages", 2},
+		{"newest 502", []string{"--newest", "502"}, 0, 501, false, false, "", 2},
+		{"limit 500", []string{"--limit", "500"}, 0, 500, true, true, "OLDEST 500; newer messages exist", 3},
+		// Reading on: the three before the oldest one shown, and then the start.
+		{"before", []string{"--newest", "3", "--before", ids[498]}, 495, 498, true, false, "495 older messages of 501", 2},
+		{"before to the start", []string{"--newest", "5", "--before", ids[2]}, 0, 2, false, false, "", 2},
 	} {
-		t.Run(tc.flag+" "+tc.count, func(t *testing.T) {
+		t.Run(tc.name, func(t *testing.T) {
 			r := runAweb(t, ctx, bin, canonicalDir(t), "http://127.0.0.1:1", []string{"AW_TRACE=1"},
-				"--identity-home", alice.Root, "--team", w.teamID, "mail", "show",
-				"--conversation-id", conversation, tc.flag, tc.count, "--json")
+				append([]string{"--identity-home", alice.Root, "--team", w.teamID, "mail", "show",
+					"--conversation-id", conversation, "--json"}, tc.args...)...)
 			var res awid.InboxResponse
 			if r.exit != 0 || json.Unmarshal(r.stdout, &res) != nil {
 				t.Fatalf("mail show exited %d: %s", r.exit, r.stdout)
@@ -84,6 +98,29 @@ func TestMailShowNewestReadsTheWholeThreadOnce(t *testing.T) {
 				t.Fatalf("notice %q; want %q", notice, tc.notice)
 			}
 		})
+	}
+
+	show := func(args ...string) awebRun {
+		return runAweb(t, ctx, bin, canonicalDir(t), "http://127.0.0.1:1", nil,
+			append([]string{"--identity-home", alice.Root, "--team", w.teamID, "mail", "show", "--json"}, args...)...)
+	}
+	// The service says nothing was left out, so no note claims that there may be more.
+	full := show("--conversation-id", short, "--limit", "2")
+	var res awid.InboxResponse
+	if full.exit != 0 || json.Unmarshal(full.stdout, &res) != nil || len(res.Messages) != 2 || res.HasMore {
+		t.Fatalf("a window the thread exactly fills: exit %d, %s", full.exit, full.stdout)
+	}
+	if strings.Contains(string(full.stderr), "NOTE:") {
+		t.Fatalf("a whole thread was shown with a note: %s", full.stderr)
+	}
+	// A message of another thread, or of none, is no place to read on from.
+	for _, id := range []string{ids[0], "00000000-0000-4000-8000-000000000000"} {
+		if r := show("--conversation-id", short, "--newest", "1", "--before", id); r.exit == 0 || !strings.Contains(string(r.stderr), "is not a message of conversation") {
+			t.Fatalf("--before %s of another thread: exit %d, %s", id, r.exit, r.stderr)
+		}
+	}
+	if r := show("--conversation-id", short, "--before", ids[0]); r.exit == 0 || !strings.Contains(string(r.stderr), "--newest") {
+		t.Fatalf("--before without --newest: exit %d, %s", r.exit, r.stderr)
 	}
 }
 

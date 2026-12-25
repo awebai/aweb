@@ -25,6 +25,11 @@ type pluginRemoveOutput struct {
 	NotApproved     bool   `json:"not_approved,omitempty"`
 	Name            string `json:"name"`
 	Path            string `json:"path"`
+	// An identity install of the app was removed whole
+	// (removeIdentityInstallLocked).
+	IdentityInstallRemoved *identityInstall `json:"identity_install_removed,omitempty"`
+	// A stale identity record beside a team installation was removed.
+	StaleIdentityRecordRemoved bool `json:"stale_identity_record_removed,omitempty"`
 }
 
 func newPluginRemoveCommand() *cobra.Command {
@@ -50,6 +55,15 @@ func runPluginRemove(cmd *cobra.Command, name string) error {
 	}
 	out := pluginRemoveOutput{Name: name, Path: appApprovalsPath(home.Root)}
 	err = withHomeLock(home, func() error {
+		removed, stale, err := removeIdentityInstallLocked(home.Root, name)
+		if err != nil {
+			return err
+		}
+		if removed != nil {
+			out.IdentityInstallRemoved, out.Path = removed, manifestPluginDir(home.Root, name)
+			return nil
+		}
+		out.StaleIdentityRecordRemoved = stale
 		catalog, err := loadAppApprovals(home.Root)
 		if err != nil {
 			return err
@@ -71,9 +85,13 @@ func runPluginRemove(cmd *cobra.Command, name string) error {
 }
 
 // formatPluginRemove is aw's (cli/go/cmd/aw/plugin.go:503-512) for the two
-// outcomes a resident's remove has.
+// outcomes a resident's remove has there, and says first when an identity
+// install was removed whole.
 func formatPluginRemove(v any) string {
 	out := v.(pluginRemoveOutput)
+	if out.IdentityInstallRemoved != nil {
+		return fmt.Sprintf("Removed %s, installed for this identity from %s.\n", out.Name, out.IdentityInstallRemoved.Origin)
+	}
 	if out.NotApproved {
 		return fmt.Sprintf("App %s was not approved for this resident; nothing changed.\n", out.Name)
 	}

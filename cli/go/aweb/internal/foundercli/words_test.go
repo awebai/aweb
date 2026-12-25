@@ -2,8 +2,11 @@ package foundercli
 
 import (
 	"bytes"
+	"context"
 	"errors"
+	"io"
 	"testing"
+	"time"
 
 	"github.com/awebai/aw/aweb/internal/founderauth"
 	"github.com/awebai/aw/aweb/internal/orgcreate"
@@ -68,6 +71,21 @@ func TestPeopleAreToldInWords(t *testing.T) {
 				"  Type:   TXT\n  Name:   _awid.bobco.example\n  Value:  awid=v1; controller=did:key:zC;\n\n" +
 				"Some of them add the domain to the name themselves; leave it off there.\n" +
 				"Once it is there, which can take a while, run:\n\n  aweb org create --root-domain bobco.example bobco\n", false},
+		"a founding whose key a holder keeps": {func(cmd *cobra.Command) error {
+			asked := dns
+			asked.Holder, asked.FounderID, asked.FounderKey = "https://holder.bobco.example", "did:aw:bob", "did:key:zB"
+			return WriteAnswer(cmd, false, asked, nil)
+		},
+			"The key of bobco.example is kept on the server at https://holder.bobco.example. Whoever runs it does two things before you go on.\n\n" +
+				"They add this record to the DNS of bobco.example:\n\n" +
+				"  Type:   TXT\n  Name:   _awid.bobco.example\n  Value:  awid=v1; controller=did:key:zC;\n\n" +
+				"And they name you as its founder, on that server:\n\n  aweb-key-holder found --person did:aw:bob --identity-key did:key:zB\n\n" +
+				"Once both are done, run:\n\n  aweb org create --root-domain bobco.example NAME\n\nNAME is what to call your organisation, in lowercase letters, digits and hyphens.\n", false},
+		"an organisation whose key a holder keeps": {func(cmd *cobra.Command) error {
+			return WriteAnswer(cmd, false, orgcreate.Result{Status: "created", Name: "bobco", Domain: "bobco.example", KeysDirectory: "/home/bob/keys", Holder: "https://holder.bobco.example", Service: "https://dashboard.aweb.ai/api"}, nil)
+		}, "bobco is ready, at bobco.example. Its settings are in aweb-org.yaml, in this directory.\nThe keys of its teams are in /home/bob/keys. Back them up, and keep them private: whoever has them controls its teams.\n" +
+			"Its own key is kept on the server at https://holder.bobco.example. If the key of one of its people is stolen or lost, whoever runs that server ends that ID there, with: aweb-key-holder revoke-person --person ITS-ID\n" +
+			"Its teams are served at https://dashboard.aweb.ai/api.\n\nNext, so your agents can run on this computer:\n\n  aweb machine add\n", false},
 		"a failure after the record is there": {func(cmd *cobra.Command) error {
 			return WriteAnswer(cmd, false, dns, errors.New("the registry can't be reached"))
 		}, "To try again, run:\n\n  aweb org create --root-domain bobco.example NAME\n", true},
@@ -113,5 +131,21 @@ func TestTheCodePromptInWords(t *testing.T) {
 				t.Fatalf("read %q, %v", code, err)
 			}
 		})
+	}
+}
+
+// Input that stays open, such as a terminal the person walked away from,
+// ends with the command's deadline instead of holding the sign-in past it.
+func TestTheCodeReadEndsWithTheDeadline(t *testing.T) {
+	open, writer := io.Pipe()
+	t.Cleanup(func() { writer.Close() })
+	cmd := &cobra.Command{}
+	cmd.SetIn(open)
+	cmd.SetErr(io.Discard)
+	ctx, cancel := context.WithTimeout(t.Context(), 50*time.Millisecond)
+	defer cancel()
+	code, err := codeReader(cmd, "alice@example.com")(ctx)
+	if code != "" || !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("read %q, %v", code, err)
 	}
 }

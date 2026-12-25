@@ -18,6 +18,7 @@ import (
 	"github.com/awebai/aw/aweb/awconfig"
 	"github.com/awebai/aw/aweb/awid"
 	"github.com/awebai/aw/aweb/internal/custodypath"
+	"github.com/awebai/aw/aweb/internal/grantapps"
 	"github.com/awebai/aw/aweb/internal/registrysel"
 	"github.com/awebai/aw/aweb/internal/standinghome"
 	"github.com/awebai/aw/aweb/internal/termtext"
@@ -115,7 +116,7 @@ func newIDGrantCommand() *cobra.Command {
 		},
 	}
 	revoke.Flags().StringVar(&expectSubject, "expect-subject", "", "Refuse before sending unless the selected identity has this alias")
-	grant.AddCommand(newIDGrantMintCommand(), list, show, revoke)
+	grant.AddCommand(newIDGrantMintCommand(), newIDGrantSeatCommand(), list, show, revoke)
 	return grant
 }
 
@@ -529,14 +530,14 @@ func executeGrantMint(ctx context.Context, home standinghome.Home, teamSelector 
 	// The grant's apps: the resident's approvals for this team, read under
 	// the home's lock from the home the signed reading named, then each
 	// checked against the team's current installation with no lock held.
-	var apps map[string]grantAppSnapshot
+	var apps map[string]grantapps.App
 	var skipped []skippedGrantApp
 	if err := withHomeLock(home, func() error {
 		if err := requireSelectedResident(home, signed, "no grant was minted"); err != nil {
 			return err
 		}
 		var err error
-		apps, skipped, err = prepareGrantAppSnapshots(home.Root, signed.Team, grantAppDeniedOrigins(signed.Base, signed.Registry), req.ReservedNames)
+		apps, skipped, err = prepareGrantAppSnapshots(home.Root, signed.Team, grantapps.DeniedOrigins(signed.Base, signed.Registry), req.ReservedNames)
 		return err
 	}); err != nil {
 		return grantMintOutput{}, err
@@ -595,7 +596,7 @@ func executeGrantMint(ctx context.Context, home standinghome.Home, teamSelector 
 		state.TeamDIDKey = teamKey
 	}
 	if len(apps) > 0 {
-		snap := &grantAppToolsSnapshot{Version: grantAppToolsSnapshotVersion, GrantID: state.GrantID, TeamID: teamID, Apps: apps}
+		snap := &grantapps.Snapshot{Version: grantapps.SnapshotVersion, GrantID: state.GrantID, TeamID: teamID, Apps: apps}
 		if err := writeGrantAppSnapshot(home, signed, snap); err != nil {
 			return grantMintOutput{}, revokeUnrecordedGrant(ctx, client, home.Root, state.GrantID, teamID, err)
 		}
@@ -734,7 +735,7 @@ func writeGrantSeat(out string, sessionKey ed25519.PrivateKey, service standingh
 // minted it for, and that the resident still approves each app for the same
 // installation and origin: neither another resident's home nor an approval
 // withdrawn or replaced while the grant was minted gets it.
-func writeGrantAppSnapshot(home standinghome.Home, signed standinghome.SignedService, snap *grantAppToolsSnapshot) error {
+func writeGrantAppSnapshot(home standinghome.Home, signed standinghome.SignedService, snap *grantapps.Snapshot) error {
 	return withHomeLock(home, func() error {
 		if err := requireSelectedResident(home, signed, "no snapshot was written"); err != nil {
 			return err
@@ -749,7 +750,7 @@ func writeGrantAppSnapshot(home standinghome.Home, signed standinghome.SignedSer
 				return refuse("app_installation_changed", "app_installation_changed: the resident's approval of %s changed while the grant was minted", name)
 			}
 		}
-		return saveGrantAppToolsSnapshot(home.Root, snap)
+		return grantapps.Save(home.Root, snap)
 	})
 }
 

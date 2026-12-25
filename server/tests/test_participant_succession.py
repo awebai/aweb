@@ -7,6 +7,7 @@ import json
 from datetime import datetime, timezone
 from uuid import uuid4
 
+from request_signing import team_auth
 import pytest
 from aweb.mcp.server import create_mcp_app
 from aweb.messaging.participant_succession import (
@@ -19,7 +20,6 @@ from chat_pair_support import (
     _actor,
     _effects,
     _encode_certificate,
-    _signed_team_headers,
     _submission,
     route_pair,  # noqa: F401
 )  # noqa: F401
@@ -277,10 +277,10 @@ async def test_retired_human_chat_continuation_has_mail_refusal(
         response = await node.client.post(
             "/succession-mcp/",
             content=raw,
+            auth=team_auth(
+                agent.sk, agent.did, node.team_id, agent.encoded_certificate
+            ),
             headers={
-                **_signed_team_headers(
-                    agent.sk, agent.did, node.team_id, agent.encoded_certificate, raw
-                ),
                 "Content-Type": "application/json",
                 "Accept": "application/json, text/event-stream",
             },
@@ -300,7 +300,7 @@ async def test_retired_human_chat_continuation_has_mail_refusal(
 async def _get(actor, path):
     return await actor.node.client.get(
         path,
-        headers=_signed_team_headers(
+        auth=team_auth(
             actor.sk, actor.did, actor.node.team_id, actor.encoded_certificate
         ),
     )
@@ -370,7 +370,8 @@ async def test_succession_does_not_grant_other_threads_old_signers_or_encrypted_
     assert response.json()["reason"] == "recipient_human_mail_only"
     assert await _state(node) == before
 
-    # Current H custody keeps the ordinary explicit-encryption refusal.
+    # Mail with a person is encrypted whoever holds their key: a wrap to the
+    # successor's hosted key is delivered (e2e-messaging-contract.md).
     assertion = build_encryption_key_assertion(
         signing_key=successor.sk,
         identity_did=successor.did,
@@ -395,9 +396,8 @@ async def test_succession_does_not_grant_other_threads_old_signers_or_encrypted_
     response, _ = await _send(
         agent, successor, "mail", encrypted=True, continuation=str(first.cid)
     )
-    assert response.status_code == 422, response.text
-    assert response.json()["reason"] == "recipient_custodial_no_e2ee"
-    assert await _state(node) == before
+    assert response.status_code == 200, response.text
+    assert await _state(node) != before
 
 
 @pytest.mark.asyncio

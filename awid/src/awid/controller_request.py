@@ -1,4 +1,4 @@
-"""Covering controller HTTP envelopes; legacy acceptance is rollout-only."""
+"""Covering controller HTTP envelopes, the only form a controller request takes."""
 
 from __future__ import annotations
 
@@ -16,7 +16,6 @@ from awid.dns_auth import (
     enforce_timestamp_skew,
     parse_didkey_auth,
     require_timestamp,
-    verify_signed_json_request,
 )
 from awid.id_tree_requests import CONTROLLER_REQUEST_TYPE
 from awid.log import canonical_server_origin
@@ -37,13 +36,11 @@ CONTROLLER_OPERATIONS = frozenset(
         "set_team_visibility",
         "register_certificate",
         "revoke_certificate",
-        "publish_team_custodian",
-        "publish_member_custody",
-        "publish_member_person",
         "register_address",
         "update_address",
         "delete_address",
         "reassign_address",
+        "read_addresses",
         "register_id_certificate",
         "revoke_id_certificate",
         "rotate_namespace_controller",
@@ -52,12 +49,27 @@ CONTROLLER_OPERATIONS = frozenset(
 )
 logger = logging.getLogger(__name__)
 
+# The refusal of a controller request without the covering payload.
+COVERING_REQUEST_REQUIRED = "covering_request_required"
+
+
+def _way_out(operation: str) -> str:
+    """What does ``operation`` in the form the registry takes."""
+    if operation == "rotate_team_key":
+        return (
+            "No aw replaces a team's key on this registry, and aweb has no command "
+            "for it yet."
+        )
+    return (
+        "Run it again with aweb (any version), or with aw 1.36.59 or later, which does "
+        "everything here except create a team or replace a team's key."
+    )
+
+
 # Accepted-authentication metrics, one event per signed-request form.
-LEGACY_CONTROLLER_AUTH_EVENT = "awid_legacy_controller_auth_accepted"
 COVERING_CONTROLLER_AUTH_EVENT = "awid_controller_auth_accepted"
 PATH_SIGNED_READ_EVENT = "awid_path_signed_read_accepted"
 _FORMS = {
-    LEGACY_CONTROLLER_AUTH_EVENT: "legacy",
     COVERING_CONTROLLER_AUTH_EVENT: "covering",
     PATH_SIGNED_READ_EVENT: "path",
 }
@@ -131,7 +143,7 @@ async def verify_controller_json_request(
     timestamp_header: str = "X-AWEB-Timestamp",
     signed_payload_header: str = "X-AWEB-Signed-Payload",
 ) -> str:
-    """Verify exact covering bytes, or the separately measured legacy form.
+    """Verify the exact covering bytes of a controller request.
 
     Route helpers supply the closed operation and its existing contextual
     claims. Only the route's success records usage; proof alone is not authority.
@@ -140,27 +152,21 @@ async def verify_controller_json_request(
     operation = payload_dict["operation"]
     if operation not in CONTROLLER_OPERATIONS:
         raise ValueError("unregistered controller operation")
-    supplied = request.headers.get(signed_payload_header)
-    if supplied is None:
-        did = verify_signed_json_request(
-            request,
-            payload_dict=payload_dict,
-            authorization_header=authorization_header,
-            timestamp_header=timestamp_header,
-        )
-        record_accepted_auth(request, LEGACY_CONTROLLER_AUTH_EVENT, operation)
-        _, signature = parse_didkey_auth(request.headers.get(authorization_header))
-        timestamp = require_timestamp(request, header_name=timestamp_header)
-        request.state.controller_proof = ControllerProof(
-            did,
-            canonical_json_bytes(payload_dict | {"timestamp": timestamp}),
-            signature,
-        )
-        return did
-
     did, signature = parse_didkey_auth(request.headers.get(authorization_header))
     timestamp = require_timestamp(request, header_name=timestamp_header)
     enforce_timestamp_skew(timestamp)
+    supplied = request.headers.get(signed_payload_header)
+    if supplied is None:
+        # A signature that leaves the method, path and body out can be replayed
+        # with other ones.
+        raise HTTPException(
+            status_code=401,
+            detail={
+                "code": COVERING_REQUEST_REQUIRED,
+                "message": "This request is signed in a form that the registry no longer "
+                "accepts. Nothing was changed. " + _way_out(operation),
+            },
+        )
     try:
         if len(supplied) > 16384 or not re.fullmatch(r"[A-Za-z0-9_-]+={0,2}", supplied):
             raise ValueError("invalid encoding")

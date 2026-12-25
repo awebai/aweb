@@ -7,6 +7,7 @@ from enum import StrEnum
 from pathlib import Path
 from uuid import UUID, uuid4
 
+from request_signing import team_auth
 import pytest
 from pydantic import BaseModel
 
@@ -15,7 +16,6 @@ from awid.signing import sign_message
 from aweb.messaging.kinds import MessageKind
 from test_dashboard_privacy import TEAM, privacy_app as privacy_app
 from test_identity_grants import _grant_headers
-from test_messages_http import _signed_team_headers
 
 __all__ = ["privacy_app"]
 
@@ -56,10 +56,8 @@ async def _mint_real_grant(env, *, session_did):
     result = await env.client.post(
         "/v1/identity-grants",
         content=raw,
-        headers={
-            **_signed_team_headers(actor.sk, actor.did, TEAM, actor.certificate, raw),
-            "Content-Type": "application/json",
-        },
+        auth=team_auth(actor.sk, actor.did, TEAM, actor.certificate),
+        headers={"Content-Type": "application/json"},
     )
     assert result.status_code == 200, result.text
     return result.json()["grant_id"]
@@ -112,23 +110,20 @@ async def test_pinned_released_payload_bytes_verify_with_the_transport_subject(
 
     async def post(payload):
         raw = json.dumps(payload).encode()
-        if grant_id is not None:
-            headers = _grant_headers(
-                signing_key=session_key,
-                did_key=session_did,
-                grant_id=grant_id,
-                method="POST",
-                path=path,
-                body=raw,
-                aud=str(env.client.base_url).rstrip("/"),
-            )
-        else:
-            headers = _signed_team_headers(
-                sender.sk, sender.did, TEAM, sender.certificate, raw
-            )
-        return await env.client.post(
-            path, content=raw, headers={**headers, "Content-Type": "application/json"}
+        headers = {"Content-Type": "application/json"}
+        if grant_id is None:
+            auth = team_auth(sender.sk, sender.did, TEAM, sender.certificate)
+            return await env.client.post(path, content=raw, auth=auth, headers=headers)
+        headers |= _grant_headers(
+            signing_key=session_key,
+            did_key=session_did,
+            grant_id=grant_id,
+            method="POST",
+            path=path,
+            body=raw,
+            aud=str(env.client.base_url).rstrip("/"),
         )
+        return await env.client.post(path, content=raw, headers=headers)
 
     # Equivalent parsed JSON is not the original signed byte string. A server
     # that reserializes before verifying would incorrectly accept this change.

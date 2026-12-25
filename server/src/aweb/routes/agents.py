@@ -57,7 +57,11 @@ from aweb.grant_liveness import (
     grant_liveness_expiry,
     workspace_grant_liveness_join_sql,
 )
-from aweb.human_kind import agent_listing_predicate_sql, effective_agent_type
+from aweb.human_kind import (
+    agent_listing_predicate_sql,
+    effective_agent_type,
+    human_predicate_sql,
+)
 from aweb.identity_address import require_address_evidence
 from aweb.inbound_modes import (
     INBOUND_MODES,
@@ -429,8 +433,16 @@ def _identity_global_name_prefix(identity: TeamIdentity) -> str:
 # the two lookups, so one roster entry means the same row in each
 # (aweb-aegq.4.9). ``key_sql`` narrows it with an indexed predicate on the
 # team's live rows: (team_id, alias) or (team_id, did_key), both unique, or
-# did_aw. ``tail`` orders and bounds it.
-def _member_rows_sql(key_sql: str = "", tail: str = "ORDER BY a.alias") -> str:
+# did_aw. ``tail`` orders and bounds it. The roster lists agents only; with
+# ``people`` a keyed lookup also finds a verified human member, so a sender
+# can tell that its recipient is a person. An unverified human label is found
+# by neither.
+def _member_rows_sql(
+    key_sql: str = "", tail: str = "ORDER BY a.alias", *, people: bool = False
+) -> str:
+    listed = agent_listing_predicate_sql("a")
+    if people:
+        listed = f"({listed} OR {human_predicate_sql('a')})"
     return f"""
         SELECT a.agent_id, a.team_id, a.certificate_id, a.alias, a.did_key,
                projected.did_aw, projected.address,
@@ -474,7 +486,7 @@ def _member_rows_sql(key_sql: str = "", tail: str = "ORDER BY a.alias") -> str:
             LIMIT 1
         ) e ON TRUE
         WHERE a.team_id = $1 AND {current_member_sql("a")}
-          AND {agent_listing_predicate_sql("a")}
+          AND {listed}
           {key_sql}
         {tail}
         """
@@ -626,7 +638,9 @@ async def _member_view(
     "No current member" and "a member of another team" are one 404."""
     response.headers["Cache-Control"] = "no-store"
     aweb_db = db.get_manager("aweb")
-    rows = await aweb_db.fetch_all(_member_rows_sql(key_sql, "LIMIT 2"), team_id, key)
+    rows = await aweb_db.fetch_all(
+        _member_rows_sql(key_sql, "LIMIT 2", people=True), team_id, key
+    )
     if len(rows) != 1:
         raise HTTPException(
             status_code=404,

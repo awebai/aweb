@@ -50,6 +50,29 @@ type heldPersonService struct {
 	// fingerprint, when set, is what the service says the key's fingerprint
 	// is, in place of the request's.
 	fingerprint string
+	// organizations is what the service answers the session's read of the
+	// person's organizations, and organizationsDown has it answer 503.
+	organizations     []map[string]any
+	organizationsDown bool
+	// memberships is the person's certificate of each team, by team ID, as
+	// the service answers the session's read of it.
+	memberships map[string]string
+	// rosters is each team's members as the registry lists them to one, by
+	// team ID.
+	rosters map[string][]awid.RegistryCertificate
+	// minted is the team server's answer to the mint the service signs as
+	// the person, less its token, for the body asked; mintToken is the token
+	// the service draws; mintRefusal, when set, is why the mint is refused.
+	// mints are the bodies asked, and mintSettled whether the last one has
+	// been answered.
+	minted      func(asked map[string]any) map[string]any
+	mintToken   string
+	mintRefusal string
+	mints       []map[string]any
+	mintReads   int
+	mintSettled bool
+	// mintStalls has the service never settle the mint it was asked.
+	mintStalls bool
 }
 
 const heldApproveURL = "https://dashboard.example.test/machines/approve/7f3a"
@@ -76,6 +99,43 @@ func (h *heldPersonService) approve(ctx context.Context) ([]byte, error) {
 	// The person's click in the browser is the approval.
 	return awid.ApproveIDChildRequest(h.invitations, h.issuance, h.request, awid.IDHumanApproval{Interactive: true, Confirmed: true},
 		person.chain["certificates"].([]any), evidence, sign, time.Now())
+}
+
+// invite is the service's answer to a prepare for the machine id with key:
+// its one invitation, made at the first prepare, with the person as parent.
+func (h *heldPersonService) invite(id, key string) (map[string]any, bool) {
+	later := time.Now().Add(time.Hour).UTC().Format(time.RFC3339)
+	if h.invitation == "" {
+		invitation, err := awid.GenerateUUID4()
+		if err != nil {
+			h.t.Error(err)
+			return nil, false
+		}
+		if err := h.invitations.PutInvitation(&awid.IDInvitation{InvitationID: invitation, Mode: awid.IDInvitationSelfCustodial, Parent: h.parent(), Domain: h.person.Domain,
+			Kind: "agent", Recipient: id, ExpiresAt: time.Now().Add(time.Hour).UTC().Format("2006-01-02T15:04:05Z"), Subject: &awid.IDInvitationSubject{ID: id, Key: key}}); err != nil {
+			h.t.Errorf("the service invites the machine: %v", err)
+			return nil, false
+		}
+		h.invitation, h.key = invitation, key
+	}
+	return map[string]any{"invitation": map[string]any{
+		"invitation_id": h.invitation, "parent": map[string]any{"kind": "identity", "id": h.person.Person.StableID},
+		"domain": h.person.Domain, "kind": "agent", "recipient": map[string]any{"did_aw": id, "did_key": h.key}, "expires_at": later,
+	}, "registry_origin": h.person.Person.RegistryURL}, true
+}
+
+// receive takes the machine's request against the service's invitation, once.
+func (h *heldPersonService) receive(request []byte) bool {
+	if h.request != "" {
+		return true
+	}
+	received, err := awid.ReceiveIDChildRequest(h.invitations, h.parent(), request)
+	if err != nil {
+		h.t.Errorf("the service receives the machine's request: %v", err)
+		return false
+	}
+	h.request = received.Request.RequestID
+	return true
 }
 
 func (h *heldPersonService) serve(w http.ResponseWriter, r *http.Request) {
@@ -110,31 +170,28 @@ func (h *heldPersonService) serve(w http.ResponseWriter, r *http.Request) {
 		})
 	case "POST " + sessionPath + "/person/prepare":
 		reply(http.StatusConflict, map[string]any{"code": "account_has_id"})
+	case "GET " + sessionPath + "/organizations":
+		if h.organizationsDown {
+			reply(http.StatusServiceUnavailable, map[string]any{"code": "evidence_unavailable"})
+			return
+		}
+		listed := h.organizations
+		if listed == nil {
+			listed = []map[string]any{}
+		}
+		reply(http.StatusOK, map[string]any{"organizations": listed})
 	case "POST " + sessionPath + "/machine/prepare":
 		var body struct {
 			ID  string `json:"subject_did_aw"`
 			Key string `json:"subject_did_key"`
 		}
 		_ = json.Unmarshal(raw, &body)
-		if h.invitation == "" {
-			id, err := awid.GenerateUUID4()
-			if err != nil {
-				h.t.Error(err)
-				reply(http.StatusInternalServerError, nil)
-				return
-			}
-			if err := h.invitations.PutInvitation(&awid.IDInvitation{InvitationID: id, Mode: awid.IDInvitationSelfCustodial, Parent: h.parent(), Domain: h.person.Domain,
-				Kind: "agent", Recipient: body.ID, ExpiresAt: time.Now().Add(time.Hour).UTC().Format("2006-01-02T15:04:05Z"), Subject: &awid.IDInvitationSubject{ID: body.ID, Key: body.Key}}); err != nil {
-				h.t.Errorf("the service invites the machine: %v", err)
-				reply(http.StatusInternalServerError, nil)
-				return
-			}
-			h.invitation, h.key = id, body.Key
+		invitation, ok := h.invite(body.ID, body.Key)
+		if !ok {
+			reply(http.StatusInternalServerError, nil)
+			return
 		}
-		reply(http.StatusOK, map[string]any{"invitation": map[string]any{
-			"invitation_id": h.invitation, "parent": map[string]any{"kind": "identity", "id": h.person.Person.StableID},
-			"domain": h.person.Domain, "kind": "agent", "recipient": map[string]any{"did_aw": body.ID, "did_key": h.key}, "expires_at": later,
-		}, "registry_origin": h.person.Person.RegistryURL})
+		reply(http.StatusOK, invitation)
 	case "POST " + sessionPath + "/machine/issue":
 		var body struct {
 			Request string `json:"request_b64url"`
@@ -145,14 +202,9 @@ func (h *heldPersonService) serve(w http.ResponseWriter, r *http.Request) {
 			reply(http.StatusBadRequest, map[string]any{"code": "malformed"})
 			return
 		}
-		if h.request == "" {
-			received, err := awid.ReceiveIDChildRequest(h.invitations, h.parent(), request)
-			if err != nil {
-				h.t.Errorf("the service receives the machine's request: %v", err)
-				reply(http.StatusConflict, map[string]any{"code": "invitation_subject_mismatch"})
-				return
-			}
-			h.request = received.Request.RequestID
+		if !h.receive(request) {
+			reply(http.StatusConflict, map[string]any{"code": "invitation_subject_mismatch"})
+			return
 		}
 		pending()
 	case "GET " + sessionPath + "/machine/issue":
@@ -172,9 +224,64 @@ func (h *heldPersonService) serve(w http.ResponseWriter, r *http.Request) {
 		h.approvals++
 		reply(http.StatusOK, map[string]any{"state": "issued", "response_b64url": base64.RawURLEncoding.EncodeToString(response)})
 	default:
+		if h.serveTeam(r, raw, sessionPath, reply) {
+			return
+		}
+		if team, found := strings.CutPrefix(r.URL.Path, sessionPath+"/teams/"); found && r.Method == http.MethodGet && strings.HasSuffix(team, "/membership") {
+			certificate, member := h.memberships[strings.TrimSuffix(team, "/membership")]
+			if !member {
+				reply(http.StatusNotFound, map[string]any{"code": "not_a_member"})
+				return
+			}
+			reply(http.StatusOK, map[string]any{"certificate": certificate})
+			return
+		}
 		h.t.Errorf("unexpected request to the service %s %s", r.Method, r.URL.Path)
 		reply(http.StatusInternalServerError, nil)
 	}
+}
+
+// serveTeam answers what the service does as the held person in a team of
+// theirs: its roster, and the invitation of an agent of theirs, asked for
+// and then read until it is made.
+func (h *heldPersonService) serveTeam(r *http.Request, raw []byte, sessionPath string, reply func(int, any)) bool {
+	rest, found := strings.CutPrefix(r.URL.Path, sessionPath+"/teams/")
+	if !found {
+		return false
+	}
+	team, what, _ := strings.Cut(rest, "/")
+	if _, member := h.memberships[team]; !member {
+		reply(http.StatusNotFound, map[string]any{"code": "not_a_member"})
+		return true
+	}
+	switch r.Method + " " + what {
+	case "GET members":
+		reply(http.StatusOK, map[string]any{"members": h.rosters[team]})
+	case "POST agent-invitations":
+		if len(h.mints) > 0 && !h.mintSettled {
+			reply(http.StatusConflict, map[string]any{"code": "already_asking", "id": "asking-1"})
+			return true
+		}
+		var asked map[string]any
+		_ = json.Unmarshal(raw, &asked)
+		h.mints, h.mintReads, h.mintSettled = append(h.mints, asked), 0, false
+		reply(http.StatusAccepted, map[string]any{"state": "pending", "id": "asking-1", "token": h.mintToken})
+	case "GET agent-invitations/asking-1":
+		// The worker signs between the first read and the second.
+		if h.mintReads++; h.mintReads < 2 || h.mintStalls {
+			reply(http.StatusOK, map[string]any{"state": "pending"})
+			return true
+		}
+		h.mintSettled = true
+		if h.mintRefusal != "" {
+			reply(http.StatusOK, map[string]any{"state": "refused", "code": h.mintRefusal})
+			return true
+		}
+		reply(http.StatusOK, map[string]any{"state": "issued", "invitation": h.minted(h.mints[len(h.mints)-1])})
+	default:
+		return false
+	}
+	return true
 }
 
 // signInHeld signs the held person in, as aweb auth login does for an ID

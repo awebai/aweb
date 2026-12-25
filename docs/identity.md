@@ -631,6 +631,10 @@ signing key. Self-custodial clients store it in `.aw/encryption.yaml` and
 `.aw/encryption-keys/`. New self-custodial identity and membership paths create
 the local encryption key automatically, including `aw id create`, `aw init`,
 `aw workspace connect`, `aw id team accept-invite`, and `aw id team fetch-cert`.
+So does a machine's identity: `aweb machine add`, enrolment and
+`aweb id create --no-address` at a registry create the key and publish it at
+that registry, and a machine made before they did is given its key, once, by
+its act loop (`aweb wake run`), which also publishes and renews it.
 Run `aw id encryption-key setup` to repair or publish missing key state, and
 `aw id encryption-key rotate` when rotating encryption material. Back up
 `.aw/encryption-keys/`; losing archived encryption keys makes old encrypted
@@ -960,7 +964,12 @@ Scopes are `mail.read`, `mail.send`, `chat.read`, `chat.send`,
 `events.read`, `coord.read`, `coord.write`, `presence.write`,
 `contacts.read`, and `contacts.write`. The `normal-agent` bundle expands to
 all of those scopes for ordinary worker operation; old grants keep exactly the
-scopes they were minted with. Grant requests outside their scopes, and root or
+scopes they were minted with. Marking a mail read is admitted with `mail.read` or
+`mail.send`, and marking a chat read with `chat.read`; every other write needs the send scope. So `aweb mail inbox`,
+which marks the mail it presents as read (but not on
+[a held person's own computer](mail-and-chat.md#a-held-persons-own-computer)), does so from any seat that reads
+mail; `aweb mail sync` marks nothing by itself, so a seat that only follows a
+person's stream leaves their unread mail unread. Grant requests outside their scopes, and root or
 admin surfaces such as team lifecycle, session leases, reservation revoke, and
 minting further grants, are refused server-side. A
 grant minted with `--ttl never` (the default) does not expire. Explicit finite
@@ -981,6 +990,29 @@ Old custody hosts cannot consume the new expiry value and fail closed; both the
 worker and running custody host must support the new contract. Malformed expiry
 values are not never-expiring grants.
 
+**A grant can end itself.** A revoke of a
+grant, signed with that grant's own session key, is accepted, whatever its
+scopes, and revokes it as its subject's revoke does. It is the one thing a grant
+may do to a grant: naming any other grant, minting and listing stay refused. So
+whoever holds a session key for someone can end it at the server without that
+person. The same revoke again, after a lost answer, is answered as the first
+was. A grant that ended another way, because it expired or its issuer or subject
+is gone, answers with that condition, and the asker takes it as ended.
+The request is `POST /v1/identity-grants/{grant_id}/revoke` in the
+[grant's own envelope](aweb-sot.md), with no body. The asker reads the answer
+so, and deletes the session key only when the grant has ended:
+
+- **Ended:** `200` with `grant_id`, `status` `revoked` and `revoked_at`; or
+  `403` whose `detail` is `grant expired` or
+  `grant subject identity is not active`, or begins with
+  `grant issuing certificate revoked` or
+  `grant issuing certificate not registered`.
+- **Not ended, a fault of the request:** any other `401` or `403`, such as
+  `identity grant rejected` (a wrong key, a wrong origin, a malformed envelope)
+  or `a grant can revoke itself and no other grant`. Keep the key and report
+  it: the grant may still be live, and this key is what can end it.
+- **Not known now:** `503`. Keep the key and repeat.
+
 Owner revocation, an inactive/deleted subject, and issuing-certificate revocation
 still end delegation. Revocation is enforced on the next authenticated request.
 Open never-grant mail/event, status and chat streams recheck within a 30-second
@@ -990,11 +1022,182 @@ finite notification streams keep their current behavior. Custody's authoritative
 status cache remains bounded to 30 seconds. Registry revocation freshness remains
 subject to the registry client's existing cache policy.
 
-A grant stays tied to the certificate that issued it. When another certificate
-becomes current for the same member, the old grant ends even if the member and
+Every grant names the certificate that issued it, and stays tied to it. When
+another certificate becomes current for the same member, the old grant ends even if the member and
 team keys are unchanged. Ask the issuer for a new grant. For an OATS seat, enable
 renewal on launch and restart the seat so it receives a new delegation from the
 resident's current certificate.
+
+### A grant held by a service
+
+A person who holds their own key can let a hosted service read their mail for
+them, so that the dashboard that serves a person whose key the service holds
+shows them their threads too (Juan, 24 December 2026). It is the same grant,
+with the service in the place of the grant home, and one addition the person
+makes at granting: an encryption key shared with the service.
+
+**Granting**
+
+- **The session key is the service's.** For each grant the service generates
+  a fresh session Ed25519 keypair and an X25519 keypair, and keeps the private
+  halves with the keys it holds for others. They are never sent to the person
+  or to a browser.
+- **The person mints.** The signed-in service shows the person a one-time
+  code. The person runs `aweb id grant mint --service-code CODE` as
+  themselves (the person selectors of the client), from a machine where their
+  key is. The client asks the service for what the code binds: the two public
+  keys, the service's origin, the account's sign-in address, the team and the
+  scopes.
+- **What the person is told.** Before anything is signed the client shows the
+  origin and the account, the date the grant ends, and in plain words: "This
+  service can read your mail in this team until you end this." The service's
+  own page says the same sentence before it shows the code. The person
+  confirms.
+- **The code.** Single use, short-lived, and bound to the signed-in session
+  that made it and to the ID the account is linked to. The client refuses a
+  code whose bound ID is not the minting person's own `did:aw`.
+- **What the client then does,** in this order, each signed with the person's
+  key:
+  1. Registers the session key with the team's server as an ordinary mint,
+     with scopes `mail.read`, `events.read` and `contacts.read`, and the
+     service's origin as its label. It always has an expiry, at most the
+     720 hours of any finite grant, and never `never`. The scopes only read:
+     the person changes their contacts, and so who can write to them, from
+     their own client.
+  2. Makes a new encryption key for the person, publishes its assertion with
+     `custody: "hosted_custodial"`, keeps the private half, and gives the
+     service a copy wrapped to the service's X25519 key. The person's earlier
+     key is archived, as in any rotation.
+  3. Revokes any earlier grant it holds for the same service origin and team.
+
+**While the grant stands**
+
+- **Reading.** Senders are unchanged: they encrypt to the person's one current
+  key. The person's own client and the service can both decrypt, and the
+  assertion says so, so every sender sees that this person's mail is readable
+  by a service ([Mail with a person](e2e-messaging-contract.md#mail-with-a-person)).
+  A strict `--e2ee` sender therefore refuses this person while the grant
+  stands. Mail encrypted to an earlier key stays readable only in the person's
+  own client. Beside the routes its scopes already read, a grant with
+  `mail.read` of a verified person is admitted to the passive mail-change
+  watch (`GET /v1/messages/changes`): its hints carry IDs only, and the grant
+  already reads every mail they point at.
+- **No sending.** A grant signs requests, not messages: a mail carries the
+  person's own signature only when their key signs it (above), and the service
+  has no such key for this person. The person sends and acts on threads from
+  their own client. Signing mail under a grant needs a delegation that every
+  reader can check and that the person can end for every reader; it is not
+  part of this contract.
+- **An expiry the person renews.** The service's page shows the date. Only the
+  person's own act, a new mint, goes on past it; the service refuses a grant
+  that has no expiry.
+- **The session key in use.** The service stores the session key encrypted. It
+  gives it to the process that runs the person's client sealed, for one open
+  stream, after it has checked the rule below; that process holds it in memory
+  only while the stream is open, and never on disk, in an argument, in the
+  environment, in a log or in a crash report. The seal protects the key at rest
+  and on the way: in the database, a backup, a queue or a log. It does not
+  protect it from someone who has taken over the service's running web or
+  reading process. They can read the mail of the people whose streams are open,
+  until those grants end. They can also ask custody to open encrypted mail, as
+  the service itself does, for the accounts whose session is live. What custody
+  keeps from them is the shared encryption key, which never leaves it: they
+  cannot take it away, cannot open mail once the take-over is ended, and cannot
+  open mail for an account with no live session. Custody opens each mail as it
+  does for a held person
+  ([trust model](trust-model.md#a-person-whose-key-a-service-holds)).
+- **The service's rule at every use.** The session key and the shared
+  encryption key serve only the account that is currently linked to the
+  grant's identity, within that account's own live session
+  ([trust model](trust-model.md#a-person-whose-key-a-service-holds)). The aweb
+  server cannot check the account; this is the service's rule.
+- **What it never does.** Root and admin surfaces, invitations, issuance,
+  organisation acts, app calls and further grants are refused by the server
+  as for any grant, and a grant is not a live human session where one is
+  required ([human channel binding](human-channel-binding.md)).
+
+**Revoking**
+
+`aweb id grant revoke` from the person's side, or the service discarding the
+grant, ends it. When the service discards one, because the person ends it on
+the service's page, the account is unlinked or closed, or a break-in is
+suspected, it closes the grant's streams and ends the grant at the team's server
+with the grant's own key (above). From that moment it uses the session key to
+sign this revoke and for nothing else. It repeats the revoke until the server
+answers, and then deletes the key, or at the grant's expiry if that comes first.
+Signing out closes the streams of that session and leaves the grant, which
+serves the account's next session. The encryption key is the person's and a grant is one
+team's, so a person in several teams of one service shares one key with it:
+a later grant to the same service gives it the current shared key, and the
+person's client publishes a new encryption key with `custody: "self"`, and
+archives the shared one, only when their last grant to that service ends. Mail already encrypted to the
+shared key was readable by the service while the grant stood, and the service
+is to delete its copy of that key; the person cannot verify the deletion, and
+the client says so when it revokes. `aweb id grant list` shows the grant with
+the service's origin; the service lists the grants it holds for the account.
+
+The server's mint is otherwise unchanged: it already takes the session public
+key from the minting member and applies the same live registry check to any
+member kind.
+
+**For a person whose key the service holds**
+
+The service reads for a held person under the same kind of grant, so a
+dashboard has one way to read for both kinds of person
+([trust model](trust-model.md#a-person-whose-key-a-service-holds)). What
+differs is who mints and what the grant may post.
+
+- **Custody mints, for a live session.** There is no code and no client of the
+  person's. The sign-in to their own account is the person's act. While that
+  session is live, custody signs a mint with the person's key for each team
+  they read, at the session's first read of it. A mint may be for a short time
+  and be renewed, so that its session key is held in memory only. Custody
+  checks that the session is live when it signs, and records each mint and
+  renewal under that session. No job, administrator or other account causes
+  one.
+- **It ends with the session.** The grant has a finite expiry, no later than
+  the session can last, and never `never`. At sign-out the service closes the
+  session's streams and discards the grant as under Revoking, above: the
+  reading ends then, and not when the grant would have run out.
+- **On the person's own computer** (not built, and not yet agreed). A
+  command-line session reads only in the teams that the person allowed it in
+  their browser, and its grant has `mail.read`, `events.read` and
+  `contacts.read`, and nothing else
+  ([what a program there can do](mail-and-chat.md#a-held-persons-own-computer)).
+- **Scopes.** For the person's browser session: those above, `contacts.write`
+  and `mail.send`. The session key uses `mail.send`
+  for one thing: to post a mail that custody built and signed with the
+  person's key for one recorded act. An own-key person's grant has no
+  `mail.send`.
+- **The server's rule for a person's grant.** Under a grant whose subject is a
+  verified person, the server refuses a mail that does not carry a signature
+  under that person's current key, and refuses a draft and every chat send,
+  whatever the grant's scopes: chat is between agents
+  ([mail and chat](mail-and-chat.md#chat-decisions-that-block-someone-now)). So a
+  session key can post only mail that the person's key signed, and can send
+  nothing else in the person's name. The rule covers every person's grant, in either custody. A
+  person with their own key who mints a grant with `mail.send` and sends from
+  the grant home is therefore refused unless their mail is signed through
+  their resident custody (above); without it they send from their own home.
+- **The rule comes first.** A server announces that it enforces the rule in
+  its messaging capabilities. A service mints a held person's grant with
+  `mail.send` only against a server that announces it, and otherwise mints
+  the reading scopes alone and takes no act for that person.
+- **Encryption.** No key is published and none is shared with the session:
+  the person's key already says `custody: "hosted_custodial"`, and it stays
+  in custody. Custody opens each encrypted mail for the person's live session
+  ([trust model](trust-model.md#a-person-whose-key-a-service-holds)). This
+  differs from the grant of a person with their own key, who chose a key to
+  share for the grant and ends the sharing by revoking it.
+  Agreed and not built: custody opens a page's mails in one call and returns
+  message keys wrapped to a key of the grant
+  ([opening for a person whose key a service holds](e2e-messaging-contract.md#opening-for-a-person-whose-key-a-service-holds)).
+- **Membership and senders.** A request under a grant carries no certificate,
+  and the registry knows no grant. So a client that reads under a grant takes
+  two facts from the team's server instead of the registry: that the person
+  is still a member (a grant ends with the certificate that issued it), and
+  whether a sender is a member of the team (the roster and the keyed member
+  lookups answer any grant).
 
 ## User-data signatures
 

@@ -10,14 +10,15 @@ import pytest
 from aweb.messaging.sender_membership import sender_memberships
 from awid.identity_observation import IdentityKind
 from awid.registry import CachedRegistryClient
-from messaging_actor_support import admit_privacy_actor
+from chat_pair_support import route_pair  # noqa: F401
+from messaging_actor_support import admit_privacy_actor, messaging_actor_auth
 from starlette.requests import Request
 from test_cli_never_grants import registry_listener
 from test_current_member_review_regressions import _archive_global_member
 from test_dashboard_privacy import TEAM, TEAM_NAME, _request, _seed_mail, privacy_app  # noqa: F401
-from team_member_http import admit_team_member, headers
+from team_member_http import admit_team_member, member_auth
 
-__all__ = ["privacy_app"]
+__all__ = ["privacy_app", "route_pair"]
 
 
 _STANDING_VECTOR = json.loads(
@@ -40,7 +41,10 @@ async def test_sender_standing_sees_registration_after_a_warm_list(
 
     async def assert_admission(alias, case):
         response = await env.client.post(
-            "/v1/connect", content=b"{}", headers=headers(env.actors[alias], b"{}")
+            "/v1/connect",
+            content=b"{}",
+            auth=member_auth(env.actors[alias]),
+            headers={"Content-Type": "application/json"},
         )
         refusal = case["certificate_refusal"]
         assert response.status_code == (200 if refusal is None else 401), response.text
@@ -55,19 +59,25 @@ async def test_sender_standing_sees_registration_after_a_warm_list(
     for alias in ("alice", "carol"):
         actor = env.actors[alias]
         connected = await env.client.post(
-            "/v1/connect", content=b"{}", headers=headers(actor, b"{}")
+            "/v1/connect",
+            content=b"{}",
+            auth=member_auth(actor),
+            headers={"Content-Type": "application/json"},
         )
         assert connected.status_code == 200, connected.text
         body = json.dumps(
             {"to_did": reader.did, "subject": "standing", "body": "one message"}
         ).encode()
         sent = await env.client.post(
-            "/v1/messages", content=body, headers=headers(actor, body)
+            "/v1/messages",
+            content=body,
+            auth=member_auth(actor),
+            headers={"Content-Type": "application/json"},
         )
         assert sent.status_code == 200, sent.text
         paths[alias] = f"/v1/messages/{sent.json()['message_id']}"
     message_path = paths["alice"]
-    initial = await env.client.get(message_path, headers=headers(reader))
+    initial = await env.client.get(message_path, auth=member_auth(reader))
     assert initial.status_code == 200, initial.text
     assert initial.json()["sender_membership"] == {
         "team_id": TEAM,
@@ -104,7 +114,7 @@ async def test_sender_standing_sees_registration_after_a_warm_list(
             assert still_cached == before
             monkeypatch.setenv("AWEB_REQUIRE_REGISTERED_CERTIFICATES", "true")
             env.app.state.awid_registry_client = cache
-            response = await env.client.get(message_path, headers=headers(reader))
+            response = await env.client.get(message_path, auth=member_auth(reader))
             assert response.status_code == 200, response.text
             registered_state = _REQUIRED_CASES["registered"]["state"]
             assert response.json()["sender_membership"] == {
@@ -115,7 +125,9 @@ async def test_sender_standing_sees_registration_after_a_warm_list(
                 "member_alias": "alice" if registered_state == "active" else None,
             }
             await assert_admission("alice", _REQUIRED_CASES["registered"])
-            unregistered = await env.client.get(paths["carol"], headers=headers(reader))
+            unregistered = await env.client.get(
+                paths["carol"], auth=member_auth(reader)
+            )
             assert unregistered.status_code == 200, unregistered.text
             assert (
                 unregistered.json()["sender_membership"]["state"]
@@ -130,7 +142,7 @@ async def test_sender_standing_sees_registration_after_a_warm_list(
                 certificate_id=certificate_id,
             )
             env.app.state.awid_registry_client = writer
-            revoked = await env.client.get(message_path, headers=headers(reader))
+            revoked = await env.client.get(message_path, auth=member_auth(reader))
             assert revoked.status_code == 200, revoked.text
             assert (
                 revoked.json()["sender_membership"]["state"]
@@ -244,4 +256,39 @@ async def test_missing_sender_certificate_provenance_is_unknown(privacy_app):
         [{"team_id": TEAM, "from_agent_id": sender.id}],
         member_rows=[evidence],
     )
-    assert projected[key].state == "unknown"
+    # The row is held, so its team is known, whatever its standing.
+    assert projected[key].model_dump() == {
+        "team_id": TEAM,
+        "member_did_aw": None,
+        "state": "unknown",
+        "member_did_key": None,
+        "member_alias": None,
+    }
+
+
+@pytest.mark.asyncio
+async def test_a_sender_without_a_row_here_is_given_no_team(route_pair):  # noqa: F811
+    """A mail that another server delivered: this server holds no row for its
+    sender, and says nothing about their team. It does not name the reader's."""
+    from test_federation_recipient_attribution import _mail_to_resident
+    from test_messages_http import _registered_routing_pair
+
+    world = await _registered_routing_pair(route_pair)
+    client = world.target.node.client
+    delivered = await client.post(
+        "/v1/federation/messages", json=_mail_to_resident(world)
+    )
+    assert delivered.status_code == 200, delivered.text
+    inbox = await client.get(
+        "/v1/messages/inbox", auth=messaging_actor_auth(world.target.actor)
+    )
+    assert inbox.status_code == 200, inbox.text
+    [message] = inbox.json()["messages"]
+    assert message["message_id"] == delivered.json()["message_id"]
+    assert message["sender_membership"] == {
+        "team_id": "",
+        "member_did_aw": None,
+        "state": "unknown",
+        "member_did_key": None,
+        "member_alias": None,
+    }

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from aweb.human_kind import is_verified_human
 from aweb.identity_binding import verified_key_sql
 
 import json
@@ -21,7 +22,11 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 
 
-async def _verified_hosted_key(db, *, agent_id, did, stable_id, key_id, invalid_reason):
+async def _verified_key(
+    db, *, agent_id, did, stable_id, key_id, invalid_reason, hosted_only=True
+):
+    """Whether the member's published key ``key_id`` is current and verifies;
+    with ``hosted_only``, whether it is also declared ``hosted_custodial``."""
     if not agent_id:
         return False
     row = await db.get_manager("aweb").fetch_one(
@@ -35,10 +40,9 @@ async def _verified_hosted_key(db, *, agent_id, did, stable_id, key_id, invalid_
         return False
     try:
         assertion = json.loads(row["assertion_canonical"])
-        if (
-            not isinstance(assertion, dict)
-            or assertion.get("custody") != "hosted_custodial"
-        ):
+        if not isinstance(assertion, dict):
+            return False
+        if hosted_only and assertion.get("custody") != "hosted_custodial":
             return False
         assertion["signature"] = row["assertion_signature"]
         validate_encryption_key_assertion(
@@ -63,13 +67,20 @@ async def require_non_custodial_recipients(
     recipients: Sequence[Mapping[str, Any]],
     *,
     sender: MessagingAuth,
+    mail: bool = False,
 ) -> None:
     """Only a verified hosted sender key exempts managed encrypted-v2 sends.
 
+    On mail (``mail=True``) a verified human recipient is not refused: mail
+    with a person is encrypted whoever holds their key. That excuses the
+    recipient's custody only: a sender whose own key is not published here is
+    still refused. Chat keeps the refusal. An unverified human label exempts
+    nothing.
     Missing/null custody remains a client send, never proof of managed custody.
     Remote recipients without an assertion in hand remain the sending client's
     responsibility; federation ingress and MCP managed paths do not call here.
     """
+    sender_key = None
     wraps = envelope.get("key_wraps")
     if isinstance(wraps, list) and wraps:
         keys = [
@@ -87,14 +98,14 @@ async def require_non_custodial_recipients(
             or sender_ref.get("encryption_key_id") != keys[0]
         ):
             raise FederationAuthorityError("federation_envelope_invalid")
-        if await _verified_hosted_key(
-            db,
+        sender_key = dict(
             agent_id=sender.agent_id,
             did=sender.did_key,
             stable_id=(sender.did_aw or "").strip(),
             key_id=keys[0],
             invalid_reason="federation_envelope_invalid",
-        ):
+        )
+        if await _verified_key(db, **sender_key):
             return
 
     references = envelope.get("recipients")
@@ -121,7 +132,8 @@ async def require_non_custodial_recipients(
         # optional actor projection cannot select it or suppress this check.
         stable_id = str(recipient.get("did_aw") or "").strip()
         rows = await db.get_manager("aweb").fetch_all(
-            f"""SELECT agent_id FROM {{{{tables.agents}}}}
+            f"""SELECT agent_id, agent_type, did_key, human_verified_key
+               FROM {{{{tables.agents}}}}
                WHERE deleted_at IS NULL AND did_key=$1
                  AND ($2::text='' OR (did_aw=$2 AND {verified_key_sql()}))
                ORDER BY agent_id""",
@@ -129,7 +141,17 @@ async def require_non_custodial_recipients(
             stable_id,
         )
         for row in rows:
-            if await _verified_hosted_key(
+            # Mail with a person is encrypted in either custody: a wrap to a
+            # held person's key is hosted managed encryption, disclosed by the
+            # sender's client (e2e-messaging-contract.md, "Mail with a person").
+            if (
+                mail
+                and sender_key is not None
+                and is_verified_human(row)
+                and await _verified_key(db, **sender_key, hosted_only=False)
+            ):
+                continue
+            if await _verified_key(
                 db,
                 agent_id=row["agent_id"],
                 did=did,

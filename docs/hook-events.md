@@ -936,7 +936,8 @@ installation and its generation.
   signed by the team's current controller key ([owner act](owner-act.md)). An
   act signed by any other key, an admin's or a rotated-out team key, is refused
   with `owner_required`. The verifier proves the key, not the person holding
-  it; signing only for the organization owner after a fresh step-up is the
+  it; signing only for the organization owner, on that owner's own
+  confirmation of the act ([Who signs](owner-act.md#who-signs)), is the
   signing deployment's obligation. Activation
   compares the act's subject, including the manifest digest the owner's client
   fetched, with the stored pending row. `aw hooks activate` and

@@ -3,9 +3,7 @@ package awid
 import (
 	"bytes"
 	"context"
-	"crypto/ed25519"
 	"crypto/rand"
-	"encoding/json"
 	"io"
 	"net/http"
 	"net/http/cookiejar"
@@ -241,48 +239,6 @@ func TestClientRequestCompressionPreservesSendRetryPolicy(t *testing.T) {
 			}
 			if writes.Load() != want || probes.Load() != 1 {
 				t.Errorf("writes=%d probes=%d", writes.Load(), probes.Load())
-			}
-		})
-	}
-}
-
-func TestOnboardingRequestCompression(t *testing.T) {
-	pub, key, _ := ed25519.GenerateKey(nil)
-	did := ComputeDIDKey(pub)
-	for _, kind := range []string{"claim", "signup"} {
-		t.Run(kind, func(t *testing.T) {
-			var writes atomic.Int32
-			srv := newCompressionTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				if r.URL.Path == "/api/health" {
-					w.Header().Set("Accept-Encoding", "gzip")
-					return
-				}
-				writes.Add(1)
-				if r.Header.Get("Content-Encoding") != "gzip" {
-					t.Error("onboarding write not compressed")
-				}
-				body := gzipTestBody(t, r)
-				var fields map[string]any
-				if json.Unmarshal(body, &fields) != nil || fields["did_key"] != did {
-					t.Error("onboarding bytes changed")
-				}
-				w.Write([]byte(`{}`))
-			}))
-			defer srv.Close()
-			ForgetRequestCompression(srv.URL)
-			c, _ := NewWithIdentity(srv.URL+"/api", key, did)
-			var err error
-			switch kind {
-			case "claim":
-				_, err = c.ClaimHuman(context.Background(), &ClaimHumanRequest{Username: "test", Email: "test@example.test", DIDKey: did})
-			case "signup":
-				err = postJSONWithHeaders(context.Background(), srv.URL+"/api", "/api/v1/onboarding/cli-signup", []byte(`{"did_key":"`+did+`"}`), nil, nil)
-			}
-			if err != nil {
-				t.Fatal(err)
-			}
-			if writes.Load() != 1 {
-				t.Errorf("writes=%d", writes.Load())
 			}
 		})
 	}

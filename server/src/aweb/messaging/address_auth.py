@@ -100,7 +100,7 @@ async def local_recipient_for_address_binding(
     if row is None:
         return None
     recipient = identity_recipient(row, address)
-    return replace(recipient, did_key=current_did_key)
+    return replace(recipient, did_key=current_did_key, registered_address=address)
 
 
 def requires_registry_address_binding(row: Mapping[str, Any] | None) -> bool:
@@ -206,10 +206,15 @@ def verified_signed_payload_json(
     return payload if isinstance(payload, dict) else None
 
 
-async def namespace_uses_home_registry(db, registry_client, domain: str) -> bool:
+async def namespace_uses_home_registry(
+    db, registry_client, domain: str, *, cached: bool = False
+) -> bool:
     # A local team label alone is not authority. Use the configured registry
     # only when it is the selected origin and actually serves this namespace.
-    """Compare fresh canonical namespace authority with this client's registry origin."""
+    """Compare canonical namespace authority with this client's registry origin.
+
+    It is read fresh, or for display alone through the client's bounded cache.
+    """
     if registry_client is None or not await namespace_exists(db, domain):
         return False
     try:
@@ -217,7 +222,12 @@ async def namespace_uses_home_registry(db, registry_client, domain: str) -> bool
             registry_client.registry_url
         ):
             return False
-        namespace = await registry_client.get_namespace_fresh(domain)
+        read = (
+            registry_client.get_namespace
+            if cached
+            else registry_client.get_namespace_fresh
+        )
+        namespace = await read(domain)
     except AWID_DEPENDENCY_ERRORS as exc:
         raise registry_dependency_refusal(
             exc, operation="AWID recipient namespace lookup"

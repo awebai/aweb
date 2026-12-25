@@ -167,7 +167,7 @@ dev = [
 [package.metadata]
 requires-dist = [
     { name = "asyncpg", specifier = ">=0.32.0" },
-    { name = "aweb-naapp", extras = ["egress", "hooks"], specifier = ">=0.7.0" },
+    { name = "aweb-naapp", extras = ["egress", "hooks"], specifier = ">=0.9.0" },
     { name = "awid-service", editable = "../awid" },
     { name = "base58", specifier = ">=2.1.1" },
     { name = "cryptography", specifier = ">=45.0.6" },
@@ -201,11 +201,11 @@ dev = [
 
 [[package]]
 name = "aweb-naapp"
-version = "0.7.0"
+version = "0.9.0"
 source = { registry = "https://pypi.org/simple" }
-sdist = { url = "https://files.pythonhosted.org/packages/2c/1c/6208aea74000b37b42ec3946ac56e4a145270c807e7cca1f5367e14984ef/aweb_naapp-0.7.0.tar.gz", hash = "sha256:ffdf5b21158a6ba42ac876fed0a361962f9c3649617bcc686d6427a86c4fb19b", size = 1455563, upload-time = "2026-12-24T01:43:26.448Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/be/dc/0fefcb1f1b78900de4b75af11b075016739c4fbb9655908354f9932d774a/aweb_naapp-0.9.0.tar.gz", hash = "sha256:810ef8c9bfacc739c42b68de8fc035388f20cb396b0eb079af19774164d27b9f", size = 1491740, upload-time = "2026-12-24T14:01:45.993Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/cc/24/13209d38b5bc9ebe2762c808f9f26f12ddbb0bcca6e97e3ff0ae39a21ab2/aweb_naapp-0.7.0-py3-none-any.whl", hash = "sha256:25733c1b74e51ee714286b22a9293e232e6063dcd131b8207fb54d0fb4f22a89", size = 823937, upload-time = "2026-12-24T01:43:24.744Z" },
+    { url = "https://files.pythonhosted.org/packages/6e/e1/2d95d26661903fc962a3d2dedf2501963187662fe8e9d3de52ca2bacdf0f/aweb_naapp-0.9.0-py3-none-any.whl", hash = "sha256:d2ba66f92001cbfb46435c4c5bc2f65ce5a6b39b4900465459b861e062bad7e6", size = 835204, upload-time = "2026-12-24T14:01:44.699Z" },
 ]
 
 [package.optional-dependencies]
@@ -239,7 +239,7 @@ runtime = [
 
 [[package]]
 name = "aweb-naapp-testing"
-version = "0.7.0"
+version = "0.9.0"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "aiosmtpd" },
@@ -249,14 +249,14 @@ dependencies = [
     { name = "cryptography" },
     { name = "dnspython" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/5f/2d/13138dd1d5a1a2b9d879a1f29848c364932499504ebbf88d96cae506b2a4/aweb_naapp_testing-0.7.0.tar.gz", hash = "sha256:d666718dceab09068d677ebdd7d7fd10b9a17086d249d34f7438dd5693f240b1", size = 63925, upload-time = "2026-12-24T01:44:29.912Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/90/f9/bd2cca3e29d2b2c8259b894a550c65d371ebf9b47692945ce5c598d328a7/aweb_naapp_testing-0.9.0.tar.gz", hash = "sha256:aeaa40d3b43786aecf7e331664e42077e7d9abb103a97eee27fbe11a727f1ec6", size = 66148, upload-time = "2026-12-24T14:02:49.521Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/b6/d3/8696d89da032dea46b2cb6e1a9abd2400eec7e98ad3b30e753307380de11/aweb_naapp_testing-0.7.0-py3-none-any.whl", hash = "sha256:7038edd2ef0990288661691fdfdc9ec1b49fdb0e97e99aaf3ebd2204521295c6", size = 65285, upload-time = "2026-12-24T01:44:28.547Z" },
+    { url = "https://files.pythonhosted.org/packages/ee/ed/78b3b8a357ff317deb72e965cc157fa716708661ea982d14894d71478bed/aweb_naapp_testing-0.9.0-py3-none-any.whl", hash = "sha256:abfebc54a58c7e215776027488063f58807ace68cb8c975097b22dff71ea85c3", size = 68014, upload-time = "2026-12-24T14:02:48.671Z" },
 ]
 
 [[package]]
 name = "awid-service"
-version = "0.5.44"
+version = "0.5.45"
 source = { editable = "../awid" }
 dependencies = [
     { name = "asyncpg" },

@@ -11,6 +11,7 @@ import os
 from types import SimpleNamespace
 
 import dns.asyncresolver
+from request_signing import team_auth
 import pytest
 import pytest_asyncio
 
@@ -20,7 +21,6 @@ from awid.registry import RegistryClient
 from awid.team_certificate import decode_team_certificate
 from messaging_actor_support import privacy_actor, register_messaging_actors
 from test_dashboard_privacy import privacy_stack
-from test_messages_http import _signed_team_headers
 
 
 @pytest_asyncio.fixture
@@ -102,12 +102,12 @@ async def local_mail(local_mail_world, monkeypatch):
             else {"to_addresses": [address], "message": "hello", "leaving": True}
         )
         body = json.dumps(payload).encode()
-        headers = _signed_team_headers(actor.sk, actor.did, team, certificate, body)
-        headers["Content-Type"] = "application/json"
+        auth = team_auth(actor.sk, actor.did, team, certificate)
         return await env.client.post(
             "/v1/messages" if channel == "mail" else "/v1/chat/sessions",
             content=body,
-            headers=headers,
+            auth=auth,
+            headers={"Content-Type": "application/json"},
         )
 
     try:
@@ -232,7 +232,7 @@ async def test_cross_team_local_address_without_route_refuses_definitely(
 async def test_foreign_discovery_failure_remains_retryable(local_mail, channel):
     response = await local_mail.send("alice", "foreign.example/nobody", channel)
     assert response.status_code == 503, response.text
-    assert response.json()["reason"] == "sender_registry_discovery_failed"
+    assert response.json()["reason"] == "recipient_registry_unavailable"
     assert response.json()["retryable"] is True
     assert local_mail.queries == ["_awid.foreign.example"]
 
@@ -245,7 +245,7 @@ async def test_unverified_home_namespace_does_not_supply_authority(local_mail, c
     )
     response = await local_mail.send("alice", "local/bbo", channel)
     assert response.status_code == 503, response.text
-    assert response.json()["reason"] == "sender_registry_discovery_failed"
+    assert response.json()["reason"] == "recipient_registry_unavailable"
     assert local_mail.queries == ["_awid.local"]
 
 

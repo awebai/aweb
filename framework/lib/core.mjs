@@ -2879,6 +2879,7 @@ const TASK_PROMPT = Object.freeze({ claude: "@TASK.md", codex: CODEX_TASK_PROMPT
  *  it, a harness cut off mid-turn would sit idle until someone types. It states only what holds for
  *  every instance a resume brings back. */
 export const RESUME_NOTICE = "OATS resumed this session after it was lost (the host restarted or its terminal server ended). Continue from where you were.";
+const CONTINUE_NOTICE = "OATS continued this session after it ended. Your instructions and skills have been reloaded from disk.";
 
 /** The executable a launch uses: a configuration's declared one (a bare name
  *  on PATH; a path against the deployment directory when relative) or the
@@ -4296,7 +4297,7 @@ function* spawnBody(root, agent, o = {}) {
       // the launch/lineage/events that make it a finished spawn may not have
       // happened (crash in the interval). Say which, never replay a half-spawn.
       if (["blocked", "incomplete"].includes(prior.launchPrompts?.status)) throw retainedPromptError(prior.home, prior.instance, prior.launchPromptTarget ?? prior.tmux, prior.parentLineageCommitted === true, prior.launchPrompts, prior.harness);
-      if (prior.spawnCompleted !== true) throw unconfirmedSpawn(Object.assign(oatsError("E_SPAWN_INCOMPLETE", `${prior.instance} was created for this key but its spawn did not complete (launch or lineage unfinished); inspect it with oats session inspect --home ${prior.home} — do not spawn again`), { instance: prior.instance, home: prior.home, launched: prior.launched === true ? "unknown" : false }));
+      if (prior.spawnCompleted !== true) throw unconfirmedSpawn(Object.assign(oatsError("E_SPAWN_INCOMPLETE", `${prior.instance} was created for this key but its spawn did not complete (launch or lineage unfinished); inspect it with ${clientCommand()} session inspect --home ${prior.home} — do not spawn again`), { instance: prior.instance, home: prior.home, launched: prior.launched === true ? "unknown" : false }));
       // The receipt's warnings that are facts of the composition (a hook event this kernel ignores, from the
       // home's module copies; no work briefing, from its recorded instructions): nothing runs again, and the
       // captured composition is unchanged.
@@ -5390,6 +5391,10 @@ function* spawnBody(root, agent, o = {}) {
   };
   let promptDispatched = false, promptTarget, promptResult, promptStartId;
   let windowMayExist = false;
+  // Whether this spawn sent a launch, to a session provider or to tmux, whatever came of it. A
+  // rollback marker this spawn writes says so, with the spawn's idempotency key: its `spawn`.
+  let launchDispatched = false;
+  const spawnProof = () => ({ idempotencyKey: o.idempotencyKey !== undefined ? String(o.idempotencyKey) : null, launchDispatched });
   let spawnTmux;
   // A session provider's launch was sent: `{ binding, endpoint }`, the endpoint null until it answered.
   let providerSession = null;
@@ -5444,7 +5449,7 @@ function* spawnBody(root, agent, o = {}) {
           if (branch) outstandingGit.add("branch");
         }
         return { unconfirmed: true, note: quarantineInstanceHome({
-          home, instance, agent, soulDir: homeSoulTarget, soulId: preparedSoulId, incomplete, failed, outstandingHooks, outstandingGit,
+          spawn: spawnProof(), home, instance, agent, soulDir: homeSoulTarget, soulId: preparedSoulId, incomplete, failed, outstandingHooks, outstandingGit,
           repoAbs, work, branch, resolvedCfg, hookMeta: hookRes.meta || {}, workspaceRecord,
           launched: false, directoryHome: homeReal,
         }) };
@@ -5473,7 +5478,7 @@ function* spawnBody(root, agent, o = {}) {
           if (branch) outstandingGit.add("branch");
         }
         return { unconfirmed: true, note: quarantineInstanceHome({
-          home, instance, agent, soulDir: homeSoulTarget, soulId: preparedSoulId, incomplete, failed, outstandingHooks, outstandingGit,
+          spawn: spawnProof(), home, instance, agent, soulDir: homeSoulTarget, soulId: preparedSoulId, incomplete, failed, outstandingHooks, outstandingGit,
           repoAbs, work, branch, resolvedCfg, hookMeta: hookRes.meta || {}, workspaceRecord,
           launched: true, tmux: spawnTmux, directoryHome: homeReal, recordRetirementBaseline: true,
         }) };
@@ -5493,7 +5498,7 @@ function* spawnBody(root, agent, o = {}) {
         if (cap.hooks?.retire || (hookRes.order?.includes(cap.id) && hookRes.meta?.[cap.id])) outstandingHooks.add(cap.id);
       }
       const note = quarantineInstanceHome({
-        home, instance, agent, soulDir: homeSoulTarget, soulId: preparedSoulId, incomplete, failed, outstandingHooks, outstandingGit,
+        spawn: spawnProof(), home, instance, agent, soulDir: homeSoulTarget, soulId: preparedSoulId, incomplete, failed, outstandingHooks, outstandingGit,
         repoAbs, work, branch, resolvedCfg, hookMeta: hookRes.meta || {}, compensationMeta, workspaceRecord,
         launched: false, directoryPreservation: true, directoryHome: homeReal,
         // (A provider home stays one in its receipt: its composition is what its cleanup runs by.)
@@ -5574,7 +5579,7 @@ function* spawnBody(root, agent, o = {}) {
       // Preserve credentials and the original hook receipt until cleanup
       // succeeds. The harness is stopped; Git cleanup was independently safe.
       note = quarantineInstanceHome({
-        home, instance, agent, soulDir: homeSoulTarget, soulId: preparedSoulId, incomplete,
+        spawn: spawnProof(), home, instance, agent, soulDir: homeSoulTarget, soulId: preparedSoulId, incomplete,
         failed,
         outstandingHooks, outstandingGit, repoAbs, work, branch, resolvedCfg,
         hookMeta: hookRes.meta || {}, compensationMeta, launched: false, session: plannedSession, workspaceRecord,
@@ -5850,6 +5855,7 @@ ${task.trim() ? `\n## Task\n\n${task.trim()}\n` : "\nNo task was provided at spa
       // the receipt, outside the home: a launch was sent (launchSentOf).
       const orphaned = endProviderCalls(home); // of a home of this name that is gone
       if (orphaned) throw oatsError("E_SESSION_START_FAILED", `${instance} was not launched: ${orphaned}`);
+      launchDispatched = true;
       const launchSent = markLaunchSent(home);
       providerSession = { binding: found.binding, endpoint: null, launchSent };
       const call = markProviderCall(home, "launch");
@@ -5957,7 +5963,7 @@ ${task.trim() ? `\n## Task\n\n${task.trim()}\n` : "\nNo task was provided at spa
       // link. Other launches keep their established post-launch commit/rollback.
       if (engaged) commitParentLineage();
       const controller = engaged ? promptController(home, promptStartId, { harness, channel, command: cmdline }, undefined, createdHomeIdentity) : null;
-      windowMayExist = true;
+      windowMayExist = launchDispatched = true;
       promptDispatched = !!controller;
       let windowId;
 
@@ -6123,7 +6129,7 @@ function assertStillLink(work, instance) {
   if (!st?.isSymbolicLink()) {
     const now = !st ? "an entry that cannot be read" : st.isDirectory() ? "a directory" : st.isFile() ? "a file" : "an entry that is neither a link, a directory nor a file";
     const next = !st ? "The retire reads it again when it is run again"
-      : st.isDirectory() ? `\`oats retire ${instance} --plan\` shows what a retire would do with what is there now, and running the retire again does that`
+      : st.isDirectory() ? `\`${clientCommand()} retire ${instance} --plan\` shows what a retire would do with what is there now, and running the retire again does that`
       : "No retire removes it: move it out of the home or remove it, then run the retire again";
     throw oatsError("E_WORK_INSPECTION_FAILED", `${work} was a link when this retire first read the home, and ${now} is there now. The home is kept and nothing of it was removed. ${next}`);
   }
@@ -6229,13 +6235,16 @@ function deleteBranchAsCreated(run, repoAbs, branch, oid) {
 /** The quarantine marker (`.oats-rollback-incomplete.json`) a rollback that cannot finish leaves:
  *  the cleanup descriptor a retry consumes (usableCleanupDescriptor). One builder for the
  *  rollback below and for a spawn's in-progress marker (#796), which adds `inProgress`. */
-function buildQuarantineMarker({ instance, agent, soulDir, soulId, incomplete, failed, outstandingHooks, outstandingGit, repoAbs, work, branch, resolvedCfg, hookMeta, compensationMeta, launched, tmux, reason, directoryPreservation = false, orphanedWork = false, workspaceRecord = {} }) {
+function buildQuarantineMarker({ instance, agent, spawn, soulDir, soulId, incomplete, failed, outstandingHooks, outstandingGit, repoAbs, work, branch, resolvedCfg, hookMeta, compensationMeta, launched, tmux, reason, directoryPreservation = false, orphanedWork = false, workspaceRecord = {} }) {
   return {
       // `reason` is optional and DEFAULTS to the spawn wording, so every existing
       // caller is byte-identical; only a caller that supplies one differs. The
       // quarantine shape is now reached from two events and a fixed "spawn"
       // string mislabelled the retire one (reviewer nit on 5c8b724).
       instance, agent: agent.name, reason: reason || "spawn rolled back and compensation did not complete",
+      // A spawn's own rollback only: the idempotency key the spawn was given (null without one)
+      // and whether it had sent a launch. A marker without it says neither.
+      ...(spawn ? { spawn } : {}),
       // Capability/hook names and cleanup diagnostics only — never hook output.
       failed, incomplete, retainedFor: "credentials/metadata needed to retry cleanup",
       // What the failed compensation reported, kept OUT of the cleanup
@@ -6277,8 +6286,8 @@ function writeQuarantineMarker(home, marker, extra = {}, mode) {
 function writeQuarantineMarkerAt(path, marker, mode) {
   writeJsonAtomic(path, marker, mode, { durable: bearsSpawnReceipt(marker?.cleanup?.capabilityRuntime) });
 }
-function quarantineInstanceHome({ home, instance, agent, soulDir, soulId, incomplete, failed, outstandingHooks, outstandingGit, repoAbs, work, branch, resolvedCfg, hookMeta, compensationMeta, launched, tmux, session = null, recordRetirementBaseline = false, reason, directoryPreservation = false, orphanedWork = false, workspaceRecord, directoryHome = realPathOrNearest(home) }) {
-  const marker = buildQuarantineMarker({ instance, agent, soulDir, soulId, incomplete, failed, outstandingHooks, outstandingGit, repoAbs, work, branch, resolvedCfg, hookMeta, compensationMeta, launched, tmux, reason, directoryPreservation, orphanedWork, workspaceRecord });
+function quarantineInstanceHome({ home, instance, agent, spawn, soulDir, soulId, incomplete, failed, outstandingHooks, outstandingGit, repoAbs, work, branch, resolvedCfg, hookMeta, compensationMeta, launched, tmux, session = null, recordRetirementBaseline = false, reason, directoryPreservation = false, orphanedWork = false, workspaceRecord, directoryHome = realPathOrNearest(home) }) {
+  const marker = buildQuarantineMarker({ instance, agent, spawn, soulDir, soulId, incomplete, failed, outstandingHooks, outstandingGit, repoAbs, work, branch, resolvedCfg, hookMeta, compensationMeta, launched, tmux, reason, directoryPreservation, orphanedWork, workspaceRecord });
   try {
     if (work === "directory") {
       assertDirectoryHome(home, directoryHome);
@@ -7717,9 +7726,9 @@ export function inputInstanceSession(home, text) {
   const notSent = (why) => oatsError("E_SESSION_INPUT_FAILED", `cannot submit session input: ${why}; nothing was sent`);
   const busy = (why, { found }) => notSent(found === "running"
     ? `another input to ${name} was still being sent after ${INPUT_LOCK_WAIT_MS / 1000} s (${why}, the lock ${lock}); send it again`
-    : `the input lock of ${name}, ${lock}, could not be taken (${why}); ${stuckLockRemedy(lock, found, "oats session input")}`);
+    : `the input lock of ${name}, ${lock}, could not be taken (${why}); ${stuckLockRemedy(lock, found, `${clientCommand()} session input`)}`);
   try {
-    return withDirLock(lock, `oats session input to ${name}`, () => {
+    return withDirLock(lock, `${clientCommand()} session input to ${name}`, () => {
       // (Claims that cannot be read name no permission: a read that throws is one of those.)
       let permission = null;
       try { permission = permissionClaim(s.home); } catch (e) { if (isKernelCode(e?.code) || isDefect(e)) throw e; }
@@ -8317,24 +8326,25 @@ export function isWorkspaceHome(meta) {
 }
 /** The refusal for a captured home: E_UNSUPPORTED_MODE (lead decisions on (e), D1). */
 export function capturedHomeRefusal(home, what) {
-  return Object.assign(oatsError("E_UNSUPPORTED_MODE", `${home} is a captured home (0.24–0.25; the captured/portable path was removed in 0.26): it has no 0.26 runtime — inspect and clean up external state; a captured home without proof that no spawn hook ran needs \`oats retire ${basename(home)} --force\`; then re-spawn from the deployment; ${what}`), { details: { home, captured: true } });
+  return Object.assign(oatsError("E_UNSUPPORTED_MODE", `${home} is a captured home (0.24–0.25; the captured/portable path was removed in 0.26): it has no 0.26 runtime — inspect and clean up external state; a captured home without proof that no spawn hook ran needs \`${clientCommand()} retire ${basename(home)} --force\`; then re-spawn from the deployment; ${what}`), { details: { home, captured: true } });
 }
 /** The refusal for a home an earlier (0.25) kernel spawned: E_UNSUPPORTED_MODE. */
 export function preWorkspaceHome(home, what) {
-  return oatsError("E_UNSUPPORTED_MODE", `${home} is not a workspace-model home (it records no modules): it was spawned by an earlier kernel — re-spawn it from the deployment (\`oats retire\` still works on it); ${what}`);
+  return oatsError("E_UNSUPPORTED_MODE", `${home} is not a workspace-model home (it records no modules): it was spawned by an earlier kernel — re-spawn it from the deployment (\`${clientCommand()} retire\` still works on it); ${what}`);
 }
 /** The conversation a resume of `home` continues (feature session-resume, design §4): the newest
  *  transcript of this incarnation whose cwd is the home, in the locations its native-record receipts
  *  name (packages/record lib/last-conversation.mjs), `since` its recorded `createdAt` (a reused name
- *  reuses the path). → { harness, sessionId } or { harness, reason, warning? }: no conversation (R2)
+ *  reuses the path). → { harness, sessionId } or { harness, reason, unread?, warning? }: no conversation (R2)
  *  is the ordinary fresh start on TASK.md. Codex and agy are never resumed until a signed-in host
- *  proves it end to end (`resume-unproven`). A lookup that fails is a fresh start too, and says why. */
+ *  proves it end to end (`resume-unproven`). A lookup that fails is a fresh start too, and says why;
+ *  `unread` is that failure alone, for a start that opens no fresh conversation (--continue). */
 export function resumeConversation(home, meta) {
   const harness = meta.launch?.harness ?? meta.harness;
   if (harness === "codex" || harness === "antigravity") return { harness, reason: FRESH_REASON.RESUME_UNPROVEN };
   let found;
   try { found = lastConversation(home, { harness, since: meta.createdAt }); }
-  catch (e) { return { harness, reason: FRESH_REASON.NO_CONVERSATION, warning: `the last conversation of ${meta.instance} could not be looked up (${e?.message ?? e}): it starts a fresh conversation on TASK.md` }; }
+  catch (e) { const unread = `the last conversation of ${meta.instance} could not be looked up (${e?.message ?? e})`; return { harness, reason: FRESH_REASON.NO_CONVERSATION, unread, warning: `${unread}: it starts a fresh conversation on TASK.md` }; }
   return found?.sessionId ? { harness, sessionId: found.sessionId } : { harness, reason: found?.none === "no-receipts" ? FRESH_REASON.NO_RECEIPTS : FRESH_REASON.NO_CONVERSATION };
 }
 /** The `resume` object of a `session start --resume` answer (its one producer): what it continued
@@ -8350,12 +8360,14 @@ function resumePaneTarget(target, socket, output) {
 export function startInstanceSession(home, o = {}) {
   assertHostRunAdmission();
   if (typeof home !== "string" || !isAbsolute(home)) throw oatsError("E_BAD_ARGS", "session start needs an absolute instance home");
-  if (o.resume !== true) return startClaimed("start", home, o);
-  // --resume (feature session-resume) runs the recorded launch as it is: a launch choice cannot go with it.
-  if (o.restart) throw oatsError("E_BAD_ARGS", "--resume brings back a session that was lost; it is not a restart: use session start --resume");
+  if (o.resume === true && o.continue === true) throw oatsError("E_BAD_ARGS", "choose --resume or --continue, not both");
+  if (o.resume !== true && o.continue !== true) return startClaimed("start", home, o);
+  const flagName = o.continue === true ? "--continue" : "--resume";
+  // --resume (feature session-resume) and --continue run the recorded launch as it is: a launch choice cannot go with them.
+  if (o.restart) throw oatsError("E_BAD_ARGS", o.continue === true ? "--continue starts a stopped home with its last conversation; it is not a restart: use session start --continue" : "--resume brings back a session that was lost; it is not a restart: use session start --resume");
   const chosen = [[o.launchConfig !== undefined, "--launch-config"], [o.harness !== undefined, "--harness"], [o.model !== undefined && o.model !== null, "--model"], [o.yolo === true, "--yolo"], [o.yolo === false, "--no-yolo"], [o.reselectLaunch === true, "--reselect-launch"], [o.launchChoices !== undefined && o.launchChoices !== null, "--launch-choice"]].filter(([given]) => given).map(([, name]) => name);
-  if (chosen.length) throw oatsError("E_BAD_ARGS", `--resume runs the launch this home recorded; it cannot be combined with ${chosen.join(", ")}; nothing was read or started`);
-  return startClaimed("resume", home, o);
+  if (chosen.length) throw oatsError("E_BAD_ARGS", `${flagName} runs the launch this home recorded; it cannot be combined with ${chosen.join(", ")}; nothing was read or started`);
+  return startClaimed(o.resume === true ? "resume" : "start", home, o);
 }
 /** A start under the home's lifecycle claim, taken for `verb` ("start", or "resume" for --resume)
  *  for the whole start, as a retire, a stop and an upgrade take it (claimHomeFor): none of them runs
@@ -8541,7 +8553,7 @@ function startSession(home, o) {
   // The package modules an upgrade cannot move (gone from the lock): one line naming the respawn.
   const respawn = driftLock === undefined ? null : packageRespawnWarning(readMeta(), { lock: driftLock });
   if (respawn !== null) cleanupWarnings.push(respawn);
-  if (existsSync(join(realHome, ".oats-rollback-incomplete.json"))) throw oatsError("E_INSTANCE_RETIRING", `${realHome} is a quarantined home whose cleanup is incomplete; finish its retirement (oats retire) before starting anything there`);
+  if (existsSync(join(realHome, ".oats-rollback-incomplete.json"))) throw oatsError("E_INSTANCE_RETIRING", `${realHome} is a quarantined home whose cleanup is incomplete; finish its retirement (${clientCommand()} retire) before starting anything there`);
   // A self-retirement leaves this marker while its detached teardown runs:
   // the home is about to disappear, so nothing is relaunched into it.
   // A marker whose completion is gone (the row's `retire` reads `interrupted`) promises a retire
@@ -8549,7 +8561,7 @@ function startSession(home, o) {
   // retire may have half taken down: the refusal names the retire that finishes it.
   if (existsSync(retirePendingMarkerPath(realHome))) {
     throw oatsError("E_INSTANCE_RETIRING", owedRetire(realHome)?.state === "interrupted"
-      ? `${basename(realHome)} is owed a retire (its retire was interrupted): finish it with \`oats retire ${basename(realHome)} --home ${realHome}\`; nothing was started`
+      ? `${basename(realHome)} is owed a retire (its retire was interrupted): finish it with \`${clientCommand()} retire ${basename(realHome)} --home ${realHome}\`; nothing was started`
       : `${basename(realHome)} is being retired (${retirePendingMarkerPath(realHome)} is present); nothing was started`);
   }
   // A start that leaves the server the home recorded says so: one line per move (see the docs'
@@ -8601,7 +8613,7 @@ function startSession(home, o) {
     // The same start on another target is ambiguous while that other target runs; a restart once it
     // no longer runs is the way out (the recorded target is instance.json's, the ordinary path's).
     if (meta.startId === pending.id && !sameTarget && (!o.restart || running)) {
-      throw oatsError("E_SESSION_UNKNOWN", `the start ${pending.id} of ${meta.instance} is recorded on tmux ${rt?.session ?? "?"}:${rt?.window ?? "?"} on ${rt?.socket ?? "?"} (\`oats session inspect --home ${realHome}\` shows it), but its receipt ${pendingPath} names tmux ${pt.session}:${pt.window} on ${pt.socket}; the receipt is kept and nothing was started. If that other target is not this instance's session, stop it (\`tmux -S ${shq(pt.socket)} kill-window -t ${shq(`=${pt.session}:=${pt.window}`)}\`), then run \`oats session restart --home ${realHome}\``);
+      throw oatsError("E_SESSION_UNKNOWN", `the start ${pending.id} of ${meta.instance} is recorded on tmux ${rt?.session ?? "?"}:${rt?.window ?? "?"} on ${rt?.socket ?? "?"} (\`${clientCommand()} session inspect --home ${realHome}\` shows it), but its receipt ${pendingPath} names tmux ${pt.session}:${pt.window} on ${pt.socket}; the receipt is kept and nothing was started. If that other target is not this instance's session, stop it (\`tmux -S ${shq(pt.socket)} kill-window -t ${shq(`=${pt.session}:=${pt.window}`)}\`), then run \`oats session restart --home ${realHome}\``);
     }
     if (meta.startId === pending.id) {
       if (running && !o.restart) {
@@ -8695,8 +8707,9 @@ function startSession(home, o) {
   let launchPlan = null, launchHooksPass = null, handedExecutable, hookMeta, hookDialogClaims, explicitModelFrom = null, warnings = [];
   // --resume: only a home whose session was lost, read here, under the home's claim, before any launch hook
   // runs. Then the conversation it continues, or the reason it starts fresh (resumeConversation).
+  // --continue: any home that does not run, however its session ended, and never a fresh start in its place.
   let resume = null;
-  if (o.resume === true) {
+  if (o.resume === true || o.continue === true) {
     if (!hasRecipe) throw oatsError("E_LAUNCH_LEGACY", `${meta.instance || realHome} records no launch recipe (an earlier kernel spawned it): re-spawn it from the deployment; nothing was changed`);
     const observed = recordedState();
     if (observed.error) { const e = observed.error; throw oatsError("E_SESSION_UNKNOWN", `cannot establish whether ${meta.instance} is running, so nothing was started: ${String(e.stderr ?? e.message ?? "").trim() || e.message}`); }
@@ -8706,8 +8719,9 @@ function startSession(home, o) {
     const owed = owedRetire(realHome);
     if (owed) throw oatsError("E_INSTANCE_RETIRING", `${owedRetireSaid(meta.instance, owed.state)}; nothing was started`);
     const end = meta.launched === true ? sessionEndOf(realHome, meta) : "never-launched";
-    if (end !== SESSION_END.LOST) throw oatsError("E_RESUME_NOT_LOST", `${meta.instance} did not lose its session (${end === "never-launched" ? "it was never launched" : `it ${end}`}); --resume brings back only a lost session; nothing was started (an ordinary session start opens a fresh conversation)`);
+    if (o.resume === true && end !== SESSION_END.LOST) throw oatsError("E_RESUME_NOT_LOST", `${meta.instance} did not lose its session (${end === "never-launched" ? "it was never launched" : `it ${end}`}); --resume brings back only a lost session; nothing was started (an ordinary session start opens a fresh conversation)`);
     resume = resumeConversation(realHome, meta);
+    if (o.continue === true && !resume.sessionId) throw Object.assign(oatsError("E_CONTINUE_UNAVAILABLE", `${meta.instance} cannot continue its last conversation (${resume.reason})${resume.unread ? `: ${resume.unread}` : ""}; nothing was started`), { details: { reason: resume.reason, harness: resume.harness } });
   }
   if (selected || hasRecipe) {
     // Every start of a home with a recipe (ordinary, model-only, or under a
@@ -8916,7 +8930,8 @@ function startSession(home, o) {
   // recipe rendered with the harness's resume selector and the resume notice. Only the window carries
   // it: instance.json, the pending receipt and the recipe keep the ordinary launch, so a later start
   // opens a fresh conversation (and the native-record roots never see a recorded --session).
-  const executedCommand = () => resume?.sessionId ? renderLaunchRecipe(launchPlan.recipe, { home: realHome, instance: meta.instance, trustHome: launchPlan.trustHome, resume: { sessionId: resume.sessionId, prompt: RESUME_NOTICE } }) : command;
+  const resumeNotice = o.continue === true ? CONTINUE_NOTICE : RESUME_NOTICE;
+  const executedCommand = () => resume?.sessionId ? renderLaunchRecipe(launchPlan.recipe, { home: realHome, instance: meta.instance, trustHome: launchPlan.trustHome, resume: { sessionId: resume.sessionId, prompt: resumeNotice } }) : command;
   const windowCommand = (scope) => paneCommand(exitMarked(nativeRecordCommand(executedCommand(), realHome, launchPlan?.harness || harness, { start: nativeStart, scope }), id, exitedPath), removed);
   // Whether the harness runs in a scope of its own (nativeRecordCommand), judged on the pane it
   // will run in for the command it runs; a warning is said, and is an event once the start is recorded.
@@ -9056,7 +9071,7 @@ function startSession(home, o) {
   if (moved) { appendEvent(realHome, { kind: "launch-warning", data: { message: moved } }); movedWarnings.push(moved); }
   // A resume answers what it continued. A resumed Claude session that stops at its resume-cost dialog
   // is a start that succeeded and waits for its human: reported (`waiting`), never answered.
-  const waiting = resumeTarget && watchResumeConfirmation({ transport: launchPromptTransport(o.io), target: resumeTarget, notice: RESUME_NOTICE, ...(o.io?.now ? { now: o.io.now } : {}), ...(o.io?.sleep ? { sleep: o.io.sleep } : {}) }).waiting === RESUME_WAITING.RESUME_CONFIRMATION ? RESUME_WAITING.RESUME_CONFIRMATION : null;
+  const waiting = resumeTarget && watchResumeConfirmation({ transport: launchPromptTransport(o.io), target: resumeTarget, notice: resumeNotice, ...(o.io?.now ? { now: o.io.now } : {}), ...(o.io?.sleep ? { sleep: o.io.sleep } : {}) }).waiting === RESUME_WAITING.RESUME_CONFIRMATION ? RESUME_WAITING.RESUME_CONFIRMATION : null;
   const resumed = resume ? { resume: resumeAnswer(resume, waiting) } : {};
   return { ...done, warnings: [...done.warnings, ...warnings, ...movedWarnings], ...resumed };
 }
@@ -9108,6 +9123,9 @@ function startProviderSession(realHome, o, { receipt, meta, checkRoots, drift, c
   // 0. A provider that speaks another wire than this kernel is never called: refused by name,
   //    before its session is read, resumed, stopped or launched.
   refuseOtherWire(realHome, meta, { backend, provider }, "started", "nothing was stopped or started");
+  if (o.continue === true) {
+    throw Object.assign(oatsError("E_CONTINUE_UNAVAILABLE", `${name} runs on session provider ${backend}, which does not support continuing a stopped conversation; nothing was started`), { details: { reason: "provider-unsupported", backend } });
+  }
   if (o.resume === true) {
     // A launch that was sent and never recorded, on a home launched before or not: unknown, nothing is resumed.
     if (receipt.unsettled) throw oatsError("E_SESSION_UNKNOWN", `${unsettledLaunchSaid(name, backend, receipt.unsettled.launchSent)}; nothing was resumed`);
@@ -11025,7 +11043,7 @@ function scheduleDeferredSelfRetirement(root, found, name, o, session) {
   const env = { ...process.env, OATS_RETIRE_INTENT: JSON.stringify({ ...intent, ...(requestedByStart ? { requestedByStart } : {}) }) };
   for (const k of CORE_LAUNCH_ENV) delete env[k];
   rmSync(resultPath, { force: true });
-  const scheduleFailed = (why) => oatsError("E_SELF_RETIRE_SCHEDULE_FAILED", `could not start the deferred retirement of ${name}: ${why}. Nothing was inspected, run, or removed; the instance is still live and can be retired externally with \`oats retire ${name} --home ${found.home}\``);
+  const scheduleFailed = (why) => oatsError("E_SELF_RETIRE_SCHEDULE_FAILED", `could not start the deferred retirement of ${name}: ${why}. Nothing was inspected, run, or removed; the instance is still live and can be retired externally with \`${clientCommand()} retire ${name} --home ${found.home}\``);
   let fd, child;
   try {
     fd = openSync(logPath, "w");
@@ -11051,7 +11069,7 @@ function scheduleDeferredSelfRetirement(root, found, name, o, session) {
     // debt instead of an uncaught exception behind a success message.
     child.on("error", (e) => {
       try {
-        writeFileSync(resultPath, JSON.stringify({ instance: name, agent: found.agent.name, requestedAt: intent.requestedAt, completedAt: new Date().toISOString(), ok: false, error: { code: kernelCode(e, "E_SELF_RETIRE_SCHEDULE_FAILED"), message: `the deferred retirement could not start: ${e.message}` }, retry: `oats retire ${name} --home ${found.home}` }, null, 2) + "\n");
+        writeFileSync(resultPath, JSON.stringify({ instance: name, agent: found.agent.name, requestedAt: intent.requestedAt, completedAt: new Date().toISOString(), ok: false, error: { code: kernelCode(e, "E_SELF_RETIRE_SCHEDULE_FAILED"), message: `the deferred retirement could not start: ${e.message}` }, retry: `${clientCommand()} retire ${name} --home ${found.home}` }, null, 2) + "\n");
       } catch { /* the marker alone then shows RETIRING; status names its age */ }
     });
     child.unref();
@@ -11220,7 +11238,7 @@ export function completeDeferredRetirement(intentOrMarkerPath, opts = {}) {
     if (!written.ok) console.error(`deferred retirement of ${intent.instance}: its retire-refused event could not be written: ${written.reason ?? (written.results ?? []).map((r) => `${r.path}: ${r.reason}`).join("; ")}`);
     return false;
   };
-  const retry = `oats retire ${intent.instance}${intent.options?.home ? ` --home ${intent.options.home}` : ""}${intent.options?.force ? " --force" : ""}`;
+  const retry = `${clientCommand()} retire ${intent.instance}${intent.options?.home ? ` --home ${intent.options.home}` : ""}${intent.options?.force ? " --force" : ""}`;
   const retireOnce = (underClaim) => retireInstance(intent.root, intent.instance, {
     home: intent.options?.home, keepDir: !!intent.options?.keepDir, force: !!intent.options?.force, tmuxSession: intent.options?.tmuxSession,
     ...(Array.isArray(intent.options?.plannedExtraWorktrees) ? { plannedExtraWorktrees: intent.options.plannedExtraWorktrees } : {}),
@@ -11428,7 +11446,7 @@ const CLAIM_NOTHING = { upgrade: "no modules were upgraded", retire: "nothing wa
 export function lifecycleClaimRefusals(arriving, name, home, lock) {
   const nothing = (ended) => nothingAfter(ended, CLAIM_NOTHING[arriving]);
   const own = { instance: name, home };
-  const holders = "oats retire, oats instance stop, oats instance upgrade, oats session start or oats session restart";
+  const holders = `${clientCommand()} retire, oats instance stop, oats instance upgrade, oats session start or oats session restart`;
   // The holder of `at`, as an answer names it: `shown` for the message, `details` beside it.
   const held = (holder, at) => {
     const shown = shownHolder(holder), action = claimAction(holder);
@@ -11629,7 +11647,7 @@ function refusePendingCompletion(name, home) {
   const details = { instance: name, home, lock: marker, pid, since: pending.requestedAt ?? null, action: "retire" };
   if (live.state === "alive") throw lifecycleBusy("running", `a retire of ${name} is already scheduled (its completion, pid ${pid}, requested at ${pending.requestedAt ?? "?"})${retryingSaid(home, pending)}; nothing was done`, "wait for it to finish", details);
   throw lifecycleBusy("unknown", `whether the completion of the scheduled retire of ${name} that ${marker} names (pid ${pid}, recorded start ${start}) still runs cannot be read (${live.reason}); nothing was done`,
-    `check that pid by hand, and if it is not an oats retire, remove ${marker}, then retry`, { ...details, unknown: live.reason });
+    `check that pid by hand, and if it is not an ${clientCommand()} retire, remove ${marker}, then retry`, { ...details, unknown: live.reason });
 }
 
 /** What a refusal adds while the completion `pending` names waits to retry a cleanup that did not
@@ -11773,7 +11791,7 @@ export function retireFailure(e, at, home) {
     // The net again, where its sentence could not be built: never the refusal's own code past the
     // first effect, nor its words alone, which say that nothing happened.
     const lateRefusal = late && BEFORE_EFFECT_CODES.retire.includes(e?.code);
-    const plain = new Error(`${lateRefusal ? `oats retire answered ${e.code} after its first effect (phase ${at.phase}): ` : ""}${String(e?.message ?? e)}`, { cause: e });
+    const plain = new Error(`${lateRefusal ? `${clientCommand()} retire answered ${e.code} after its first effect (phase ${at.phase}): ` : ""}${String(e?.message ?? e)}`, { cause: e });
     plain.code = lateRefusal ? "E_LIFECYCLE_FAILED" : kernelCode(e, "E_LIFECYCLE_FAILED");
     const cause = isAnswerCode(e?.code) ? undefined : errorCause(e);
     plain.details = { ...(isAnswerCode(e?.code) && isPlainObject(e.details) ? e.details : {}), ...(cause ? { cause } : {}), reached };
@@ -11820,7 +11838,7 @@ function retireSteps(root, name, o, found, at) {
     if (ended === "unverified" && bearsSpawnReceipt(quarantine.cleanup?.capabilityRuntime)) {
       const left = `the spawn hook process group ${p.hookPgid} that an interrupted spawn left still has members though its leader is gone`;
       if (!o.force) throw lifecycleBusy("unknown", `${name}: ${left}: whether it is still that hook's cannot be told, and this home bears a spawn receipt; nothing was retired`,
-        `check process group ${p.hookPgid} by hand: if it is that hook's, end it (kill -KILL -- -${p.hookPgid}) and retire again; if it is not, run \`oats retire ${name} --force\``, { hookPgid: p.hookPgid, hookStart: p.hookStart ?? null, remedy: `oats retire ${name} --force` });
+        `check process group ${p.hookPgid} by hand: if it is that hook's, end it (kill -KILL -- -${p.hookPgid}) and retire again; if it is not, run \`${clientCommand()} retire ${name} --force\``, { hookPgid: p.hookPgid, hookStart: p.hookStart ?? null, remedy: `${clientCommand()} retire ${name} --force` });
       inProgressUnverified = true;
       spawnGroupWarnings.push(`retired with --force although ${left}; it was not signalled, and nothing shows that it stopped`);
     } else if (ended === "unverified") spawnGroupWarnings.push(unverifiedGroupWarning(p.hookPgid));
@@ -11829,8 +11847,8 @@ function retireSteps(root, name, o, found, at) {
     if (ended === "unknown") {
       const note = unknownGroupNote(p);
       if (!o.force) throw lifecycleBusy("unknown", `${name}: the worktree hook ${note}; nothing was retired`,
-        recordedOutOfScope(p) ? outOfScopeGroupRemedy(p.hookPgid, "hook", `run \`oats retire ${name} --force\``)
-          : `check process group ${p.hookPgid} by hand: if it is that hook, end it (kill -TERM -- -${p.hookPgid}) and retire again; if it is not, run \`oats retire ${name} --force\``, { hookPgid: p.hookPgid, hookStart: p.hookStart ?? null, remedy: `oats retire ${name} --force` });
+        recordedOutOfScope(p) ? outOfScopeGroupRemedy(p.hookPgid, "hook", `run \`${clientCommand()} retire ${name} --force\``)
+          : `check process group ${p.hookPgid} by hand: if it is that hook, end it (kill -TERM -- -${p.hookPgid}) and retire again; if it is not, run \`${clientCommand()} retire ${name} --force\``, { hookPgid: p.hookPgid, hookStart: p.hookStart ?? null, remedy: `${clientCommand()} retire ${name} --force` });
       inProgressUnverified = true;
       spawnGroupWarnings.push(`retired with --force although the worktree ${note}; its branch is kept`);
     }
@@ -12060,7 +12078,7 @@ function retireSteps(root, name, o, found, at) {
     try { recordStop(found.home, null); } catch { /* see above */ }
     try { execFileSync("tmux", [...tmux, "kill-window", "-t", `=${runtimeSession}:=${runtimeWindow}`], { stdio: ["ignore", "pipe", "pipe"] }); } catch { /* verify the effect below */ }
     try {
-      const windows = execFileSync("tmux", [...tmux, "list-windows", "-t", runtimeSession, "-F", "#{window_name}"], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).split("\n").filter(Boolean);
+      const windows = execFileSync("tmux", [...tmux, "list-windows", "-t", `=${runtimeSession}`, "-F", "#{window_name}"], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).split("\n").filter(Boolean);
       if (windows.includes(runtimeWindow)) throw new Error(`tmux window ${runtimeSession}:${runtimeWindow} is still running`);
     } catch (e) {
       const detail = String(e.stderr ?? e.message ?? "").trim();
@@ -12393,7 +12411,7 @@ function retireSteps(root, name, o, found, at) {
     const rows = extraWorktreeRows(finalObservation.extraTrees, root);
     if (o.plannedExtraWorktrees && JSON.stringify(rows) !== JSON.stringify(o.plannedExtraWorktrees)) {
       // After the hooks: never E_PLAN_STALE, which says that nothing happened (awebai/oats#895).
-      throw oatsError("E_WORK_PRESERVATION_FAILED", `${name}: the home's extra worktrees changed since the retire plan was shown, so none of them was moved or removed. The retire hooks have run; the home and its work are kept. Review the fresh plan (\`oats retire ${name} --plan\`) and apply it again.`);
+      throw oatsError("E_WORK_PRESERVATION_FAILED", `${name}: the home's extra worktrees changed since the retire plan was shown, so none of them was moved or removed. The retire hooks have run; the home and its work are kept. Review the fresh plan (\`${clientCommand()} retire ${name} --plan\`) and apply it again.`);
     }
     const refused = rows.filter((r) => r.disposition === "refuse");
     if (refused.length) {

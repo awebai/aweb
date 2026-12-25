@@ -281,6 +281,57 @@ func TestMailSendContinuesAnEncryptedConversationWithALocalTeammate(t *testing.T
 	}
 }
 
+// --plaintext into a conversation sends server-readable plaintext to the
+// conversation's member, and says so when the conversation is encrypted. The
+// reading that the notice needs and the send's own read of the conversation
+// are made side by side, and both before the mail is sent: the notice, the
+// recipient and the mail are what they were when one waited for the other.
+func TestMailSendPlaintextIntoAConversationSaysWhenItIsEncrypted(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
+	defer cancel()
+	bin := buildAweb(t, ctx)
+	w := newTeamWorld(t, ctx)
+	alice, _, _ := member(t, ctx, w, "alice")
+	bob, _, _ := member(t, ctx, w, "bob")
+	run := func(home standinghome.Home, args ...string) awebRun {
+		return runAweb(t, ctx, bin, canonicalDir(t), "http://127.0.0.1:1", nil,
+			append([]string{"--identity-home", home.Root, "--team", w.teamID}, args...)...)
+	}
+	if r := run(alice, "id", "encryption-key", "setup", "--json"); r.exit != 0 {
+		t.Fatalf("alice's key setup: exit %d; stdout=%s", r.exit, r.stdout)
+	}
+	for name, start := range map[string][]string{
+		"plaintext": {"--to", "alice", "--subject", "open"},
+		"encrypted": {"--e2ee", "--to", "alice", "--subject", "sealed"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			source := decodeSend(t, run(bob, append(append([]string{"mail", "send"}, start...), "--body-file", bodyFile(t, "start"), "--json")...))
+			r := run(bob, "mail", "send", "--conversation-id", source.ConversationID, "--plaintext", "--body-file", bodyFile(t, "in the clear"), "--json")
+			sent := decodeSend(t, r)
+			if sent.ConversationID != source.ConversationID {
+				t.Fatalf("continued conversation %s, not %s", sent.ConversationID, source.ConversationID)
+			}
+			if said := strings.Contains(string(r.stderr), awid.PlaintextIntoEncryptedNotice); said != (name == "encrypted") {
+				t.Fatalf("notice of plaintext into an encrypted conversation: %v; stderr=%s", said, r.stderr)
+			}
+			shown := run(alice, "mail", "show", "--message-id", sent.MessageID, "--json")
+			var read struct {
+				Messages []struct {
+					Body               string `json:"body"`
+					ContentMode        string `json:"content_mode"`
+					VerificationStatus string `json:"verification_status"`
+				} `json:"messages"`
+			}
+			if shown.exit != 0 || json.Unmarshal(shown.stdout, &read) != nil || len(read.Messages) != 1 {
+				t.Fatalf("alice's read: exit %d; stdout=%s", shown.exit, shown.stdout)
+			}
+			if got := read.Messages[0]; got.Body != "in the clear" || got.ContentMode == awid.ContentModeEncryptedV2 || got.VerificationStatus != "verified" {
+				t.Fatalf("alice read %+v", got)
+			}
+		})
+	}
+}
+
 // A name that is no member of the team is refused with aw's guidance.
 func TestMailSendRefusesAnUnknownAlias(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
@@ -486,6 +537,22 @@ func registeredMember(t *testing.T, ctx context.Context, w *teamWorld, alias, ki
 
 func registeredMemberUnder(t *testing.T, ctx context.Context, w *teamWorld, alias, kind string, owner *idHolder) (standinghome.Home, ed25519.PrivateKey, string) {
 	t.Helper()
+	return registeredMemberAt(t, ctx, w, alias, kind, owner, string(awid.AddressClaimCustodySelf))
+}
+
+// registeredMemberAt is registeredMemberUnder with the custody the member's
+// address is registered with: self, or hosted_custodial for a member whose
+// key a service holds. With none, the member has a registered did:aw and no
+// address at the registry or in their certificate.
+func registeredMemberAt(t *testing.T, ctx context.Context, w *teamWorld, alias, kind string, owner *idHolder, custody string) (standinghome.Home, ed25519.PrivateKey, string) {
+	t.Helper()
+	return registeredMemberNamed(t, ctx, w, alias, alias, kind, owner, custody)
+}
+
+// registeredMemberNamed is registeredMemberAt with an address of another name
+// than the member's in the team.
+func registeredMemberNamed(t *testing.T, ctx context.Context, w *teamWorld, alias, addressName, kind string, owner *idHolder, custody string) (standinghome.Home, ed25519.PrivateKey, string) {
+	t.Helper()
 	key := newKey(t)
 	didKey := didOf(key)
 	didAW := awid.ComputeStableID(key.Public().(ed25519.PublicKey))
@@ -515,9 +582,17 @@ func registeredMemberUnder(t *testing.T, ctx context.Context, w *teamWorld, alia
 	if _, err := w.registry.RegisterIDCertificateAt(ctx, url, bundle, awid.KeySigner(key), nil, nil); err != nil {
 		t.Fatalf("register %s's ID certificate: %v", alias, err)
 	}
-	address := w.domain + "/" + alias
-	if _, err := w.registry.RegisterAddressAt(ctx, url, w.domain, alias, didAW, didKey, w.namespaceKey); err != nil {
-		t.Fatalf("register %s's address: %v", alias, err)
+	address := ""
+	switch awid.AddressClaimCustody(custody) {
+	case "":
+	case awid.AddressClaimCustodySelf:
+		address = w.domain + "/" + addressName
+		if _, err := w.registry.RegisterAddressAt(ctx, url, w.domain, addressName, didAW, didKey, w.namespaceKey); err != nil {
+			t.Fatalf("register %s's address: %v", alias, err)
+		}
+	default:
+		address = w.domain + "/" + addressName
+		registerAddressWithCustody(t, ctx, w, addressName, didAW, didKey, custody)
 	}
 	cert, err := awid.SignTeamCertificate(w.teamKey, awid.TeamCertificateFields{
 		Team: w.teamID, MemberDIDKey: didKey, MemberDIDAW: didAW, MemberAddress: address, Alias: alias, IdentityScope: awid.IdentityModeGlobal,

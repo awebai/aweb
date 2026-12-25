@@ -1,11 +1,14 @@
 package main
 
 import (
+	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/http/httputil"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -113,15 +116,10 @@ func TestMailInboxVerifiesSameTeamSendersFromTheMembershipProjection(t *testing.
 	}
 	newBobKey := newKey(t)
 	newBobCert := w.admit(t, ctx, "bob", newBobKey)
-	if _, err := awid.ReplaceLocalIdentityKey(ctx, awid.LocalIdentityKeyReplacementInput{
-		ServiceURL: w.stack.ServerURL, Alias: "bob", TeamKey: w.teamKey,
-		Request: awid.LocalIdentityKeyReplacementRequest{
-			TeamID: w.teamID, OldDIDKey: didOf(bobKey), NewDIDKey: didOf(newBobKey),
-			OldCertificateID: bobCert.CertificateID, NewCertificateID: newBobCert.CertificateID,
-		},
-	}); err != nil {
-		t.Fatalf("replace bob's key: %v", err)
-	}
+	replaceMemberKey(t, ctx, w, "bob", map[string]string{
+		"team_id": w.teamID, "old_did_key": didOf(bobKey), "new_did_key": didOf(newBobKey),
+		"old_certificate_id": bobCert.CertificateID, "new_certificate_id": newBobCert.CertificateID,
+	})
 	connectMember(t, ctx, w.stack.ServerURL, newBobKey, newBobCert)
 	sendMail(t, ctx, w.stack.ServerURL, newBobKey, newBobCert, 1)
 	statuses = readInbox(51, "after bob's key replacement")
@@ -134,6 +132,45 @@ func TestMailInboxVerifiesSameTeamSendersFromTheMembershipProjection(t *testing.
 	}
 	if counts[awid.IdentityMismatch] != 48 || counts[awid.Verified] != 1 {
 		t.Fatalf("bob's statuses after replace-key: %v; want 48 identity_mismatch (old key) and 1 verified (new key)", counts)
+	}
+}
+
+// replaceMemberKey has the team's controller replace alias's key at the
+// service, as the released aw's `team admin replace-key` does (docs/aweb-sot.md,
+// `POST /v1/agents/{alias}/replace-key`). This client has no command for it.
+func replaceMemberKey(t *testing.T, ctx context.Context, w *teamWorld, alias string, change map[string]string) {
+	t.Helper()
+	body, err := json.Marshal(change)
+	if err != nil {
+		t.Fatal(err)
+	}
+	timestamp := time.Now().UTC().Format(time.RFC3339)
+	signed := map[string]any{"operation": "replace_local_identity_key", "agent_alias": alias, "timestamp": timestamp}
+	for field, value := range change {
+		signed[field] = value
+	}
+	payload, err := awid.CanonicalJSONValue(signed)
+	if err != nil {
+		t.Fatal(err)
+	}
+	controller, signature, err := awid.KeySigner(w.teamKey)([]byte(payload))
+	if err != nil {
+		t.Fatal(err)
+	}
+	request, err := http.NewRequestWithContext(ctx, http.MethodPost, w.stack.ServerURL+"/v1/agents/"+alias+"/replace-key", bytes.NewReader(body))
+	if err != nil {
+		t.Fatal(err)
+	}
+	request.Header.Set("Content-Type", "application/json")
+	request.Header.Set("Authorization", "DIDKey "+controller+" "+base64.RawStdEncoding.EncodeToString(signature))
+	request.Header.Set("X-AWEB-Timestamp", timestamp)
+	response, err := http.DefaultClient.Do(request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer response.Body.Close()
+	if answer, _ := io.ReadAll(response.Body); response.StatusCode != http.StatusOK {
+		t.Fatalf("replace %s's key: HTTP %d: %s", alias, response.StatusCode, answer)
 	}
 }
 
@@ -166,22 +203,16 @@ func rosterReads(t *testing.T, receipts string, before int) int {
 	return hits
 }
 
-// newOlderServerWorld is newTeamWorld behind a proxy that removes
-// sender_membership.member_did_key from every JSON response: a server that
-// predates the field. The proxy is the server's public origin, so signed
-// requests name it as their audience.
-func newOlderServerWorld(t *testing.T, ctx context.Context, env ...string) *teamWorld {
+// newRewrittenWorld is newTeamWorld behind a proxy that gives each JSON
+// response to rewrite, which says whether it changed it. The proxy is the
+// server's public origin, so signed requests name it as their audience.
+func newRewrittenWorld(t *testing.T, ctx context.Context, rewrite func(value any) bool, env ...string) *teamWorld {
 	t.Helper()
 	var backend atomic.Pointer[string]
 	proxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		target := backend.Load()
 		if target == nil {
 			http.Error(w, "the server has not started", http.StatusServiceUnavailable)
-			return
-		}
-		if strings.HasPrefix(r.URL.Path, "/v1/agents/by-") {
-			// Older than the member lookup routes too (aweb-aegq.4.9).
-			http.Error(w, `{"detail":"Not Found"}`, http.StatusNotFound)
 			return
 		}
 		request, err := http.NewRequestWithContext(r.Context(), r.Method, *target+r.URL.RequestURI(), r.Body)
@@ -197,13 +228,18 @@ func newOlderServerWorld(t *testing.T, ctx context.Context, env ...string) *team
 			return
 		}
 		defer response.Body.Close()
+		if strings.HasPrefix(response.Header.Get("Content-Type"), "text/event-stream") {
+			// Events pass as they come, and name messages without their content.
+			(&httputil.ReverseProxy{Rewrite: func(*httputil.ProxyRequest) {}, Transport: answered{response}, FlushInterval: -1}).ServeHTTP(w, r)
+			return
+		}
 		body, err := io.ReadAll(response.Body)
 		if err != nil {
 			http.Error(w, err.Error(), http.StatusBadGateway)
 			return
 		}
 		var value any
-		if json.Unmarshal(body, &value) == nil && stripMemberDIDKey(value) {
+		if json.Unmarshal(body, &value) == nil && rewrite(value) {
 			if body, err = json.Marshal(value); err != nil {
 				http.Error(w, err.Error(), http.StatusBadGateway)
 				return
@@ -225,23 +261,7 @@ func newOlderServerWorld(t *testing.T, ctx context.Context, env ...string) *team
 	return w
 }
 
-func stripMemberDIDKey(value any) bool {
-	stripped := false
-	switch node := value.(type) {
-	case map[string]any:
-		if membership, ok := node["sender_membership"].(map[string]any); ok {
-			if _, present := membership["member_did_key"]; present {
-				delete(membership, "member_did_key")
-				stripped = true
-			}
-		}
-		for _, child := range node {
-			stripped = stripMemberDIDKey(child) || stripped
-		}
-	case []any:
-		for _, child := range node {
-			stripped = stripMemberDIDKey(child) || stripped
-		}
-	}
-	return stripped
-}
+// answered is a transport whose answer has already come.
+type answered struct{ response *http.Response }
+
+func (a answered) RoundTrip(*http.Request) (*http.Response, error) { return a.response, nil }

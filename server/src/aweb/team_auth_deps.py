@@ -37,7 +37,6 @@ from aweb.auth_context import (
     TeamIdentity,
     has_verified_team_certificate,
 )
-from aweb.auth_metrics import count_legacy_request_auth
 from aweb.certificate_auth import certificate_team_scope
 from aweb.certificate_evidence import EvidenceMode
 from aweb.certificate_registration import (
@@ -60,6 +59,7 @@ from aweb.identity_address import AddressResolution, AddressResolutionState
 from aweb.identity_binding import (
     BindingFallback,
     IdentityBinding,
+    lock_identity_rows,
     refresh_projection_binding,
     verify_identity_binding,
 )
@@ -92,14 +92,14 @@ from aweb.standing_admission import (
     standing_unavailable,
 )
 from aweb.team_auth import certificate_refusal, project_verified_team_certificate
-from aweb.team_auth_envelope import team_auth_signature_payload
+from aweb.team_auth_envelope import envelope_refusal, team_auth_signature_payload
 from aweb.team_key_pins import AdmittedTeamKeys
 from aweb.team_registry import (
     fresh_certificate_status,
     native_database_manager as _aweb_db,
 )
 from aweb.team_registry import (
-    request_auth_audiences as _team_auth_allowed_audiences,
+    request_auth_audiences,
 )
 from aweb.team_registry import (
     resolve_team_key as _resolve_team_key,
@@ -605,6 +605,15 @@ async def resolve_team_membership(
     if binding_refusal is None and (binding.fresh_observation or changed):
         overlay_sql = snapshot._overlay_sql if snapshot is not None else None
         async with db.transaction() as tx:
+            if binding.fresh_observation:
+                # The team before its members, as the locked read below does.
+                await tx.fetch_value(
+                    "SELECT 1 FROM {{tables.teams}} WHERE team_id=$1 FOR SHARE",
+                    team_id,
+                )
+                await lock_identity_rows(
+                    tx, team_id=team_id, did_key=did_key, did_aw=binding.did_aw
+                )
             snapshot = await _read_team_member_snapshot(
                 tx,
                 credential,
@@ -787,25 +796,17 @@ async def verify_request_certificate(
     except TeamCertificateError as e:
         raise certificate_refusal(e) from None
 
-    # Verify Ed25519 signature over the team-auth request envelope.
-    # Legacy clients sign compact v1: {team_id, timestamp, body_sha256}.
-    # Current clients sign request-bound v2 in X-AWEB-Signed-Payload.
-    body_sha256 = request_body_sha256(request)
-    allowed_audiences = (
-        _team_auth_allowed_audiences(request)
-        if str(request.headers.get("X-AWEB-Signed-Payload") or "").strip()
-        else []
-    )
+    # Verify the Ed25519 signature over the request-bound envelope.
     try:
         envelope = team_auth_signature_payload(
             request,
             team_id=cert_team_id,
             timestamp=timestamp,
-            body_sha256=body_sha256,
-            allowed_audiences=allowed_audiences,
+            body_sha256=request_body_sha256(request),
+            allowed_audiences=request_auth_audiences(request),
         )
     except ValueError as exc:
-        raise HTTPException(status_code=401, detail=str(exc)) from exc
+        raise envelope_refusal(exc) from exc
     try:
         verify_did_key_signature(
             did_key=did_key,
@@ -906,14 +907,12 @@ async def verify_request_certificate(
             address=binding.address,
             acquired_at=acquired_at,
         )
-    if envelope.version == 1:
-        count_legacy_request_auth(request, "certificate")
     set_verified_audit_actor(
         request,
         AuditActor(
             team_id=cert_info["team_id"],
             principal_type="c",
-            auth_mode="team_auth_v2" if envelope.version == 2 else "team_auth_v1",
+            auth_mode="team_auth_v2",
             did_key=cert_info["did_key"],
             did_aw=binding.did_aw or None,
         ),

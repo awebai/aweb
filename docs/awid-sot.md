@@ -77,6 +77,11 @@ make an envelope nonce-based or replay-proof: an identical request can be
 replayed within the accepted window. Idempotent/conflict behavior at each write
 path determines whether such a retry changes state.
 
+A namespace or team controller's write is decided by the key current when it is
+written: the registry compares the signer with the locked namespace or team row
+in the transaction that writes. A request still in flight when its key is
+rotated out changes nothing.
+
 The signing key is the operation's authority: a parent, namespace, or team
 controller for controller-scoped writes, and the identity's current signing key
 for identity-scoped writes. The request carries:
@@ -114,9 +119,8 @@ revocations require a signed read (below) by the team key or an unrevoked
 member key, or the trusted same-operator service credential described below. The per-certificate
 `/certificates/{certificate_id}/status` read is the narrow anonymous exception,
 including for private teams; it exposes only the four facts documented below.
-The team-server record, the team-key act and the principal-attestation record
-reads (custodians, custody, person) are likewise anonymous, each by exact key
-with one identical 404, as documented below. Identity-private
+The team-server record and the team-key act reads are likewise anonymous,
+each with one identical 404, as documented below. Identity-private
 reads have their separately documented authentication requirements.
 
 ### Signed team reads
@@ -126,13 +130,16 @@ did:key; the route then applies its own rule, the same for both forms: a
 private team's metadata, enumeration, certificate list, member lookup and
 revocations admit the team key or an unrevoked member key; the certificate-blob
 fetch (`GET .../certificates/{certificate_id}`) admits only that certificate's
-member key; the signed-records list admits only the team key.
+member key.
 
 - **Covering read.** The covering-v2 envelope of
   [awid-controller-requests.md](awid-controller-requests.md) with operation
   `read_team` and claims `domain` and, for a route under one team, `name`
   (the team list, `GET /v1/namespaces/{domain}/teams`, carries `domain`
-  only). It binds this registry's origin (`aud`), `GET`, the raw path with its
+  only). The read of a name's holders
+  ([Addresses](#addresses)) uses the same envelope with operation
+  `read_addresses` and claims `domain` and `name`, from the namespace
+  controller only. It binds this registry's origin (`aud`), `GET`, the raw path with its
   query, and the empty body's `body_sha256`, so a captured read cannot be
   replayed at another route, with another query, or at another registry. It is
   sent with `X-AWEB-Signed-Payload`, `X-AWEB-Timestamp` and
@@ -144,9 +151,8 @@ member key; the signed-records list admits only the team key.
   `awid_path_signed_read_accepted`, and removed once measured unused.
 
 A request carrying `X-AWEB-Signed-Payload` is verified only as a covering
-read. A supplied proof that does not verify is refused (401; 404 on the
-signed-records list, whose every refusal is the same 404), never treated as an
-anonymous read.
+read. A supplied proof that does not verify is refused (401), never treated as
+an anonymous read.
 
 An AWID service used by aweb must configure the same high-entropy
 `AWID_SERVICE_TOKEN` as the aweb server (standalone AWID deployments that do not
@@ -157,10 +163,10 @@ uses constant-time comparison. A matching credential is a confidential
 same-operator read capability: it may read and enumerate private-team metadata,
 certificate history, member references, and revocations so the aweb server can
 verify and reconcile memberships without holding every member key. It also
-exempts all 19 registry GET read buckets from public-IP rate limits: DID key,
-addresses, head, full and log; namespace get/list; address get/list; A2A
+exempts all 18 registry GET read buckets from public-IP rate limits: DID key,
+addresses, head, full and log; namespace get/list; address get/list/holders; A2A
 publication get; team get/list and member lookup; certificate list/fetch/status;
-attestation record get and signed-records list; and revocations. The exemption does not change identity-private or certificate-blob
+and revocations. The exemption does not change identity-private or certificate-blob
 authentication. The same credential also exempts exactly six provisioning
 write buckets from public-IP rate limits: `did_register` (POST `/v1/did`),
 `namespace_register` (POST `/v1/namespaces`), `did_encryption_key_publish`
@@ -179,11 +185,7 @@ exempts three controller-signed team writes: `team_update`
 (POST `/v1/namespaces/{domain}/teams/{name}/certificates/revoke`). Visibility
 changes and revocation retain team-controller authorization; deletion retains
 namespace-controller authorization and its refusal while active certificates
-remain. It also exempts the principal-attestation record publishes (PUT
-`/v1/namespaces/{domain}/teams/{name}/custodians/{custodian_id}` and
-`…/certificates/{certificate_id}/custody|person`) from both their buckets, so a
-custodial deployment's backfill is not throttled; the team-controller signature
-is still required. Signed team-server record publication (PUT
+remain. Signed team-server record publication (PUT
 `/v1/namespaces/{domain}/teams/{name}/server`) is also exempt from its
 `team_server_publish` bucket; the current team-key signature remains required.
 The same credential also exempts the IP limit on these operations:
@@ -228,10 +230,9 @@ answered 429, nothing is written, and the refusal counts against the address.
 | Signer | Operations | Per hour |
 | --- | --- | --- |
 | The team | `certificate_register`, `certificate_revoke` | 1000 |
-| | `attestation_record_publish` | 2500 |
 | | `team_update` | 300 |
 | | `team_server_publish` | 30 |
-| The namespace | `address_register`, `address_update`, `address_delete`, `address_reassign`, `address_atomic_claim` | 1000 |
+| The namespace | `address_register`, `address_update`, `address_delete`, `address_reassign`, `address_atomic_claim`, `address_holders` | 1000 |
 | | `team_create`, `team_delete` | 300 |
 | | `team_rotate`, `namespace_update`, `namespace_rotate` | 30 |
 | | `namespace_delete` | 10 |
@@ -239,8 +240,8 @@ answered 429, nothing is written, and the refusal counts against the address.
 | The issuing identity | `id_certificate_register` | 300 |
 | The revoking identity or namespace | `id_certificate_revoke` | 300 |
 
-By address, a verified signer's operations allow 300 an hour, `certificate_revoke`
-1000 and `attestation_record_publish` 3000.
+By address, a verified signer's operations allow 300 an hour and
+`certificate_revoke` 1000.
 
 These always count against the address: DID registration and namespace
 registration (10 an hour each), because anybody can make keys and the registry
@@ -537,8 +538,14 @@ DELETE /v1/namespaces/{domain}/addresses/{name}    Delete (controller auth)
 whose `did_aw` is a registered human ID (`id_identities.kind = 'human'`). A
 person's address is theirs to share: resolving an exact name someone was given
 is sharing and stays public, while enumerating the namespace would publish it.
-An owner's complete listing needs an authorised read, which is not yet part of
-the contract.
+The namespace controller can read who holds a name, persons included:
+`GET /v1/namespaces/{domain}/addresses/{name}/holders`, with a covering-v2
+envelope only (operation `read_addresses`, claims `domain` and `name`), from
+the namespace controller only (401 unsigned, 403 from anyone else). It answers
+`{"addresses": [...]}`: every address that is not deleted whose `name_key`
+equals the name's key. An issuer asks it before proposing a name
+([A person's address at issuance](id-certificates.md#a-persons-address-at-issuance)).
+An owner's complete listing is not part of the contract.
 
 **Address-read absence compatibility.** A missing address answers HTTP 404
 with `{"detail":{"code":"address_not_found","message":"Address not found"}}`.
@@ -572,6 +579,17 @@ match the current key on record. The key is NOT stored on the
 address row — it is resolved at read time via JOIN on
 `did_aw_mappings`, so rotation is a single update without a cascade.
 This is Principle 5 enforced at the write path.
+
+**Custody.** An address records `identity_custody`, `self` or
+`hosted_custodial`: who holds the signing key of the identity it names. The
+controller states it when it creates the address (an optional field of the
+create request, covered by the controller's signature; absent means `self`),
+the atomic claim states it as before, and every address read serves it. A
+reader shows a verified sender whose resolved address says `hosted_custodial`
+as `verified_custodial` ([trust model](trust-model.md#hosted-authority-and-custodial-identity)).
+A key replacement makes a new `did:aw`, and the controller moves the address to
+it with `address_reassign`, which carries the same optional field (absent
+means `self`): that is how the value changes.
 
 **Authorization.** The namespace controller is the sole authority
 for addresses in its namespace. The identity holder's consent to hold
@@ -730,6 +748,11 @@ Rules:
   "to" (`new_did_key`). `register_did` is the case where "from" is
   null; future ops (custody transfer, revoke, reinstate) slot into
   the same shape without adding parsers.
+- The registry stores only entries a log verifier accepts, by the one check
+  both use (`awid.identity_log_verify.verify_log_entry`). `timestamp` is RFC
+  3339 with second precision and `Z` or a numeric offset, the signature is
+  unpadded standard base64, hashes are lowercase hex, and no field carries
+  surrounding whitespace. Anything else is refused with 422 before a write.
 
 ### `register_did`
 
@@ -928,41 +951,26 @@ POST   /v1/namespaces/{domain}/teams/{name}/rotate
        Body: { "expected_team_did_key": "did:key:z6Mk...",
                "new_team_did_key": "did:key:z6Mk...",
                "resigned_records": {                      (optional)
-                 "team_server":     { "record", "signature" },
-                 "team_custodians": [{ "record", "signature" }],
-                 "member_custody":  [{ "record", "signature" }],
-                 "member_person":   [{ "record", "signature" }] },
+                 "team_server": { "record", "signature" } },
                "member_certificates": [{                  (optional)
                  "old_certificate_id": "uuid",
-                 "certificate": "<base64 certificate under the NEW key>",
-                 "custody": { "record", "signature" },   (optional)
-                 "person":  { "record", "signature" } }] } (optional)
+                 "certificate": "<base64 certificate under the NEW key>" }] }
        Note: invalidates ALL existing certificates (they were
        signed by the old key). Members need new certificates.
        member_certificates replaces, in the same transaction, each named
        active certificate: AWID revokes it and registers the given
        certificate, which must be signed by the new key for the same
-       member, alias, did:aw, address and identity scope; custody and
-       person are that member's records for the new certificate, signed by
-       the new key (a custody record's custodian must be registered). An
-       old certificate that is not active: 409
-       member_certificate_not_active; a certificate or record that does
-       not hold: 422; either way nothing changes. A registry that predates
-       the field refuses it with 422. Certificates not named are left as
-       they are.
-       resigned_records carries every team-key-signed record of the team
-       re-signed with the NEW key: unchanged apart from team_did_key and a
-       newer issued_at, exactly one per stored record of each kind, and
-       team_server whenever a server record is stored. AWID swaps the key
-       and replaces the records in one transaction. A record that does not
-       verify: 422. An incomplete, extra or changed set: 409
-       resigned_records_incomplete with { missing, extra, changed } naming
-       the keys per kind (team_server as a boolean, custodian_id,
-       certificate_id), and nothing changes. The body is streamed against
-       AWID_ROTATE_MAX_BODY_BYTES (default 4 MiB, never configurable lower):
-       413 above it. Without resigned_records the rotation still succeeds,
-       and verifiers refuse the old-key records until they are re-published.
-       Contract: [principal-attestation.md](principal-attestation.md) §5.
+       member, alias, did:aw, address and identity scope. An old
+       certificate that is not active: 409 member_certificate_not_active;
+       a certificate that does not hold: 422; either way nothing changes.
+       Certificates not named are left as they are.
+       resigned_records carries the team's stored aweb.team-server/1
+       record re-signed with the NEW key
+       ([Team-key rotation and the team-server record](#team-key-rotation-and-the-team-server-record)).
+       A record that does not verify: 422. A missing, extra or changed
+       record: 409 resigned_records_incomplete, and nothing changes. The
+       body is streamed against AWID_ROTATE_MAX_BODY_BYTES (default 4 MiB,
+       never configurable lower): 413 above it.
        AWID keeps the request's signed bytes, signer and signature as the
        team-key act, in the same transaction, also when the key is
        unchanged (a re-attestation by the current namespace controller).
@@ -979,7 +987,8 @@ GET    /v1/namespaces/{domain}/teams/{name}/key-act
                    "signer_did_key": "did:key:z6Mk...",
                    "signed_payload": "<unpadded base64url of the signed bytes>",
                    "signature": "<base64 Ed25519>" }
-       signed_payload is the original covering-v2 or legacy signed JSON.
+       signed_payload is the original signed JSON: covering-v2, or the older
+       form for an act stored before the registry stopped taking it.
        For creation, `operation` is `create_team` and `team_did_key` names
        the initial key. For rotation, `operation` is `rotate_team_key` and
        `new_team_did_key` names the resulting key. Previously stored rotation
@@ -1165,61 +1174,56 @@ GET    /v1/namespaces/{domain}/teams/{name}/server
        key from the same registry, refuse a key mismatch, cache for at most
        60 seconds and fail closed. Conformance:
        [`vectors/team-server-record-v1.json`](vectors/team-server-record-v1.json).
-
-PUT    /v1/namespaces/{domain}/teams/{name}/custodians/{custodian_id}
-PUT    /v1/namespaces/{domain}/teams/{name}/certificates/{certificate_id}/custody
-PUT    /v1/namespaces/{domain}/teams/{name}/certificates/{certificate_id}/person
-       Publish an aweb.team-custodian/1, aweb.member-custody/1 or
-       aweb.member-person/1 record.
-       Auth: team controller, covering (v2) controller envelope only, with
-       operation publish_team_custodian | publish_member_custody |
-       publish_member_person and the path key as a claim.
-       Body: { "record": {...}, "signature": "<unpadded base64url Ed25519>" }
-       The record must verify under the CURRENT team key, name this team and
-       the path key, and have issued_at at most five minutes ahead (422
-       record_invalid | issued_at_in_future). Each publish holds the team row
-       FOR SHARE and refuses with 409 team_key_changed if a rotation replaced
-       the key, so publishes and rotations serialise. A byte-identical
-       re-publish answers 200. Custodian and person records move forward only
-       (409 record_not_newer). Custody needs an active certificate with that
-       member_did_key and a custodian registered with at least one issuer key
-       (409 custodian_not_registered) and is immutable apart from a re-sign
-       after rotation (409 custody_immutable). Rate limit: 2500/hour per
-       team; the trusted service token is exempt.
-
-GET    /v1/namespaces/{domain}/teams/{name}/custodians/{custodian_id}
-GET    /v1/namespaces/{domain}/teams/{name}/certificates/{certificate_id}/custody
-GET    /v1/namespaces/{domain}/teams/{name}/certificates/{certificate_id}/person
-       Anonymous for public and private teams; own attestation_record_get
-       bucket, 60 reads per 60 seconds, trusted service reads exempt.
-       Response: { "record", "signature" } exactly as stored. Unknown or
-       deleted team, unknown key and absent record: identical 404
-       { "detail": "Record not found" }. The custody and person reads
-       disclose whether a certificate's key is held by a custodian and
-       whether the controller declares its member one person.
-       Contracts: [principal-attestation.md](principal-attestation.md),
-       [member-person.md](member-person.md). Conformance:
-       [`vectors/principal-attestation-v1.json`](vectors/principal-attestation-v1.json).
-
-GET    /v1/namespaces/{domain}/teams/{name}/signed-records?limit=&cursor=
-       Every team-key-signed record the team has stored, for a team-key
-       rotation that must re-sign all of them: the aweb.team-server/1 record
-       and the custodian, member-custody and member-person records, including
-       those of revoked certificates.
-       Auth: whatever the team's visibility, a signed team read by the team
-       key, or the trusted service token. Members are not readers: the list would show
-       them custodian records otherwise readable only by exact key. Anything
-       else, an unknown or deleted team included, is the identical 404
-       { "detail": "Team not found" }.
-       Response: { "items": [{ "kind", "key", "record", "signature" }],
-       "has_more", "next_cursor" }. kind is team_server, team_custodians,
-       member_custody or member_person; key is null for team_server, else the
-       custodian_id or certificate_id. Items are ordered by kind, then key, and
-       pages are keyset cursors over that order (limit default 50, clamped to
-       200; a malformed cursor is 400). Records are exactly as stored.
-       Rate limit: own attestation_record_list bucket, 60 reads per 60
-       seconds; trusted service reads exempt.
 ```
+
+### Team-key rotation and the team-server record
+
+A team-key rotation invalidates the one record the team key signs and AWID
+stores: the team's `aweb.team-server/1` record
+([app-team-server-api.md](design/app-team-server-api.md)).
+
+**Atomic path.** The rotate request
+(`POST /v1/namespaces/{domain}/teams/{name}/rotate`, namespace-controller
+authority) takes an optional `resigned_records` object:
+
+```json
+{
+  "expected_team_did_key": "did:key:z6Mk…",
+  "new_team_did_key": "did:key:z6Mk…",
+  "resigned_records": {
+    "team_server": {"record": {…}, "signature": "…"}
+  }
+}
+```
+
+- The record is signed with the **new** team key, and its `team_did_key` is
+  the new key. It must verify exactly as `PUT .../server` would accept it under
+  the new key (422 otherwise).
+- It carries the same fields as the stored record, apart from `team_did_key`
+  and `issued_at`. `issued_at` is newer than the stored one.
+- **The set is complete.** `team_server` is required whenever the team has a
+  stored server record, and refused when it has none. A missing, extra or
+  changed record refuses the whole request with `409
+  resigned_records_incomplete`, and nothing changes. The `409` body says which,
+  as `{"missing": {"team_server": bool}, "extra": {…}, "changed": {…}}`. The
+  request is already authenticated by the namespace controller, so this
+  exposes nothing new.
+- AWID swaps the team key and replaces the record in one transaction.
+  Verifiers therefore never see the new key next to an old-key record.
+- A team with no stored record may omit `resigned_records`. Sending it anyway,
+  even empty, is safer: a record the controller did not see then refuses the
+  rotation instead of being left on the old key.
+- The controller reads the stored record with `GET .../server` and verifies it
+  against the current key before re-signing it.
+- **Size.** The route's body limit is deploy-configurable
+  (`AWID_ROTATE_MAX_BODY_BYTES`, default 4 MiB, never lower), sized for the
+  member certificates a rotation may replace. A body over it is refused with
+  `413`, which is distinct from `409`.
+
+**Non-atomic path.** A rotation without `resigned_records` still succeeds. The
+controller then re-publishes the record with the new key. In the window
+between, team-server discovery refuses with `team_server_key_mismatch`. That
+fails closed: a stale record during a rotation is never read as forgery.
 
 ---
 
@@ -1963,8 +1967,7 @@ announcements; teams and their certificate records, with canonical
 `identity_scope`; identity-signed **public** encryption key assertions and
 their custody signal (no private encryption keys are stored); digest-bound A2A
 delegation and publication records; the team-key-signed team-server record;
-the team-key-signed team custodian, member custody and member person records,
-deleted with their team or certificate; the identity tree's registered
+the identity tree's registered
 identities with their revocation, every registered ID-certificate revision and
 the namespace controller epochs ([identity certificates](id-certificates.md));
 the namespace controller's `rotate_team_key` acts, kept exactly as signed; and
@@ -1996,14 +1999,11 @@ full ordered SQL, not a copied `001` snapshot.
 - `id_identities`
 - `id_namespace_epochs`
 - `identity_encryption_keys`
-- `member_custody`
-- `member_person`
 - `public_addresses`
 - `replacement_announcements`
 - `standing_feed_entries`
 - `standing_feed_head`
 - `team_certificates`
-- `team_custodians`
 - `team_key_acts`
 - `team_server_records`
 - `teams`
@@ -2107,10 +2107,11 @@ the CLI (BYOD) or the hosted deployment (managed namespaces).
 
 ## Controller HTTP mutation envelopes
 
-Header-authenticated controller mutations accept the additive covering wire in
+Header-authenticated controller mutations are taken only in the covering wire of
 [AWID controller requests](awid-controller-requests.md), with explicit protocol
 type and configured audience, method, external target and exact request-body
-hash. Legacy acceptance remains measured until the operator's separate cutoff.
+hash. A request in the older form, which left those out, is refused with 401
+`covering_request_required`.
 New certificate records require a matching complete team-signed blob;
 historical records remain readable. Identity custody and controller authority
 remain separate, and existing signed body-artifact protocols are unchanged.

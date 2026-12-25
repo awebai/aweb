@@ -1,9 +1,10 @@
 import type { APIClient } from "./client.js";
 import type { MessageEnvelope, VerificationStatus } from "../identity/signing.js";
 import type { ReplacementAnnouncement, RotationAnnouncement, SenderMembership } from "../identity/trust.js";
-import { isEncryptedMessage } from "../identity/encrypted.js";
-import { signedMailDisplayMatches, type ReaderIdentity } from "../identity/signed_display.js";
+import { messageRowForm } from "../identity/encrypted.js";
+import { signsAnotherSenderID, signedMailDisplayMatches, type ReaderIdentity } from "../identity/signed_display.js";
 import {
+  isTrustedVerificationStatus,
   signedPayloadConversationStatus,
   verifyMessage,
   verifySignedPayload,
@@ -38,6 +39,8 @@ export interface InboxMessage {
   signed_from?: string;
   signed_from_team_id?: string;
   projected_from_did?: string;
+  /** What the row gave of its sender, before an envelope's claim took its place. */
+  projected_sender?: { from_stable_id?: string; from_address?: string };
   rotation_announcement?: RotationAnnouncement;
   replacement_announcement?: ReplacementAnnouncement;
   is_contact?: boolean;
@@ -69,7 +72,8 @@ export async function fetchInbox(
   for (const msg of resp.messages) {
     try {
       msg.verification_error = false;
-      if (!displayMatchesSignedClaims(msg, reader)) {
+      const form = messageRowForm(msg);
+      if (form === "refused" || (form === "plaintext" && !displayMatchesSignedClaims(msg, reader))) {
         // The response is left as received: signed metadata is not projected
         // over fields the signature does not cover.
         msg.projected_from_did = msg.from_did;
@@ -78,6 +82,9 @@ export async function fetchInbox(
       }
       hydrateAddressesFromSignedPayload(msg);
       msg.verification_status = await verifyInboxMessage(msg);
+      if (isTrustedVerificationStatus(msg.verification_status) && signsAnotherSenderID(msg.signed_payload, msg.from_stable_id)) {
+        msg.verification_status = "identity_mismatch";
+      }
     } catch {
       msg.verification_status = "failed";
       msg.verification_error = true;
@@ -95,7 +102,7 @@ export async function fetchInbox(
 }
 
 function displayMatchesSignedClaims(msg: InboxMessage, reader: ReaderIdentity): boolean {
-  if (!msg.signed_payload || isEncryptedMessage(msg)) return true;
+  if (!msg.signed_payload) return true;
   return signedMailDisplayMatches(msg.signed_payload, {
     type: "mail",
     body: msg.body,

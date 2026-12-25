@@ -306,7 +306,7 @@ func newTeamJoinCmd() *cobra.Command {
 			input := newHostedJoinInput(cmd.InOrStdin(), cmd.ErrOrStderr())
 			raw, err := input.line("Paste the team invitation you were sent: ")
 			if err != nil {
-				return usage("give the invitation on stdin, one line, as `aweb team invite` printed it")
+				return usage("%s", noInvitation)
 			}
 			if hosted || strings.HasPrefix(raw, hostedInvitationPrefix) {
 				return runHostedJoin(cmd, input, raw, person, address, name, hostedFlags, timeout)
@@ -411,14 +411,17 @@ func inviteToTeam(ctx context.Context, request teamInviteRequest, resolver awid.
 	alias, address := strings.TrimSpace(request.Name), ""
 	switch {
 	case strings.HasPrefix(recipient, "did:aw:"):
-		if alias == "" {
-			return teamInviteOutput{}, usage("--name is required when the person is named by their did:aw")
-		}
 		personDomain := awconfig.NormalizeDomain(request.HumanDomain)
 		if personDomain == "" {
 			return teamInviteOutput{}, usage("--human-domain is required with a did:aw: the domain that issued it")
 		}
-		person, err = resolveInvitedPerson(ctx, resolver, recipient, personDomain)
+		pin := ""
+		if personDomain == domain {
+			pin = controller.pin
+		}
+		if person, err = resolveInvitedPerson(ctx, resolver, recipient, personDomain, pin); err == nil {
+			address, alias, err = organisationAddress(ctx, controller, domain, person, alias)
+		}
 	case strings.Contains(recipient, "/"):
 		if strings.TrimSpace(request.HumanDomain) != "" {
 			return teamInviteOutput{}, usage("--human-domain is for a did:aw; an address names its domain")
@@ -457,6 +460,38 @@ func inviteToTeam(ctx context.Context, request teamInviteRequest, resolver awid.
 	}, nil
 }
 
+// organisationAddress is the address the team's organisation gave person,
+// and their name there: a person has one name in an organisation, their
+// address's, in every one of its teams, and their membership carries the
+// address (docs/id-certificates.md: the order is the ID, its address, then
+// admission with member_address). It is read at the team's registry, among
+// the addresses of the person's ID. A person the organisation issued always
+// has one, registered when their ID was; without it nothing is signed. A
+// person another domain issued is admitted with the ID they have, under the
+// name given.
+func organisationAddress(ctx context.Context, controller teamController, domain string, person invitedPerson, name string) (string, string, error) {
+	listed, err := controller.registry.ListDIDAddressesAt(ctx, controller.pin, person.id)
+	if err != nil {
+		return "", "", fmt.Errorf("read the addresses of %s at %s: %w", person.id, controller.pin, err)
+	}
+	for _, address := range listed {
+		if address.DIDAW != person.id || address.Domain != domain {
+			continue
+		}
+		if name != "" && name != address.Name {
+			return "", "", refuse("member_name_mismatch", "in %s this person is %s, in every team: leave out --name, or give that name. Nothing was signed", domain, address.Name)
+		}
+		return domain + "/" + address.Name, address.Name, nil
+	}
+	if person.domain == domain {
+		return "", "", refuse("person_address_required", "%s has no address in %s yet: their enrolment registers it, and finishes when they run `aweb id enroll` again. Nothing was signed", person.id, domain)
+	}
+	if name == "" {
+		return "", "", usage("--name is required for a person another domain issued: %s gave them no address", domain)
+	}
+	return "", name, nil
+}
+
 // checkInviteRecipient refuses an email address where a home's team key
 // invites: a person is invited by email through their team's service.
 func checkInviteRecipient(recipient string) error {
@@ -474,13 +509,15 @@ type invitedPerson struct {
 }
 
 // resolveInvitedPerson reads id at the registry domain's _awid record names,
-// and verifies its registered chain there as a current human's of domain.
-func resolveInvitedPerson(ctx context.Context, resolver awid.TXTResolver, id, domain string) (invitedPerson, error) {
-	return resolveRegisteredPerson(ctx, resolver, id, domain, false)
+// or at pin where that record names none, and verifies its registered chain
+// there as a current human's of domain. pin is the domain's registry as the
+// asker already knows it, "" for none.
+func resolveInvitedPerson(ctx context.Context, resolver awid.TXTResolver, id, domain, pin string) (invitedPerson, error) {
+	return resolveRegisteredPerson(ctx, resolver, id, domain, pin, false)
 }
 
-func resolveRegisteredPerson(ctx context.Context, resolver awid.TXTResolver, id, domain string, reportOwnerStatus bool) (invitedPerson, error) {
-	registry, err := registrysel.DomainRegistry(ctx, resolver, domain, "")
+func resolveRegisteredPerson(ctx context.Context, resolver awid.TXTResolver, id, domain, pin string, reportOwnerStatus bool) (invitedPerson, error) {
+	registry, err := registrysel.DomainRegistry(ctx, resolver, domain, pin)
 	if err != nil {
 		return invitedPerson{}, fmt.Errorf("the person's issuer %s names no usable registry: %w", domain, err)
 	}
@@ -552,7 +589,7 @@ func resolveInvitedAddress(ctx context.Context, resolver awid.TXTResolver, contr
 	if err != nil {
 		return invitedPerson{}, "", fmt.Errorf("resolve %s: %w", address, err)
 	}
-	person, err := resolveInvitedPerson(ctx, resolver, strings.TrimSpace(read.DIDAW), domain)
+	person, err := resolveInvitedPerson(ctx, resolver, strings.TrimSpace(read.DIDAW), domain, "")
 	if err != nil {
 		return invitedPerson{}, "", err
 	}
@@ -669,43 +706,51 @@ func encodeTeamInvitation(invitation teamInvitation) (string, error) {
 // every field present, a canonical team ID, registry and did:aw.
 func decodeTeamInvitation(encoded string) (teamInvitation, error) {
 	encoded = strings.TrimSpace(encoded)
+	// The first-run analysis, J26: why, in words, and what to do.
 	invalid := func(why string) error {
-		return refuse("invitation_invalid", "this is not a team invitation `aweb team invite` printed: %s", why)
+		return refuse("invitation_invalid", "That is not an aweb invitation: %s. Run the same command again and paste the whole line you were sent; if it was cut, ask the person who invited you to send it again.", why)
 	}
 	if strings.HasPrefix(encoded, "aw_inv_") {
-		return teamInvitation{}, refuse("invitation_unsupported", "this is a hosted invitation; joining a hosted team is not available in this client yet")
+		// Every hosted invitation this aweb reads is joined as one before it
+		// gets here (hostedInvitationPrefix): this one is of a newer kind
+		// (the first-run analysis, J27).
+		return teamInvitation{}, refuse("invitation_unsupported", "This invitation is of a newer kind than this aweb reads. Update aweb, then run the same command again.")
 	}
 	body, ok := strings.CutPrefix(encoded, teamInvitationPrefix)
 	if !ok {
-		return teamInvitation{}, invalid("it does not start with " + teamInvitationPrefix)
+		return teamInvitation{}, invalid("it does not start with " + hostedInvitationPrefix + " or " + teamInvitationPrefix)
 	}
 	raw, err := base64.RawURLEncoding.DecodeString(body)
 	if err != nil {
-		return teamInvitation{}, invalid("its body is not base64url")
+		return teamInvitation{}, invalid("it was cut short or changed")
 	}
 	decoder := json.NewDecoder(strings.NewReader(string(raw)))
 	decoder.DisallowUnknownFields()
 	var invitation teamInvitation
 	if err := decoder.Decode(&invitation); err != nil || decoder.More() {
-		return teamInvitation{}, invalid("its body is not one invitation object")
+		return teamInvitation{}, invalid("it was cut short or changed")
 	}
 	if invitation.V != 1 {
-		return teamInvitation{}, invalid(fmt.Sprintf("version %d", invitation.V))
+		return teamInvitation{}, invalid(fmt.Sprintf("it is of version %d, which this aweb does not read", invitation.V))
 	}
 	domain, team, err := awid.ParseTeamID(invitation.TeamID)
 	if err != nil || awid.BuildTeamID(domain, team) != invitation.TeamID {
-		return teamInvitation{}, invalid("its team ID is not canonical")
+		return teamInvitation{}, invalid("its team is not written as aweb writes it")
 	}
 	registry, err := awid.CanonicalRegistryServerOrigin(invitation.RegistryURL)
 	if err != nil || registry != invitation.RegistryURL {
-		return teamInvitation{}, invalid("its registry is not a canonical origin")
+		return teamInvitation{}, invalid("its registry is not written as aweb writes it")
 	}
 	if !strings.HasPrefix(invitation.MemberDIDAW, "did:aw:") || strings.TrimSpace(invitation.CertificateID) == "" ||
 		awconfig.NormalizeDomain(invitation.MemberDomain) != invitation.MemberDomain || invitation.MemberDomain == "" {
-		return teamInvitation{}, invalid("its member or certificate is missing")
+		return teamInvitation{}, invalid("it names no member or no membership")
 	}
 	return invitation, nil
 }
+
+// noInvitation is what a join says when no invitation was given (the
+// first-run analysis, J25).
+const noInvitation = "No invitation was given. Run the same command again, and paste the invitation you were sent when it asks: the whole line that starts with " + hostedInvitationPrefix + " or " + teamInvitationPrefix + "."
 
 // readTeamInvitation reads one invitation line from in, bounded.
 func readTeamInvitation(in io.Reader) (string, error) {
@@ -717,7 +762,7 @@ func readTeamInvitation(in io.Reader) (string, error) {
 		return "", usage("the invitation on stdin is longer than %d bytes", teamInvitationMaxBytes)
 	}
 	if strings.TrimSpace(line) == "" {
-		return "", usage("give the invitation on stdin, one line, as `aweb team invite` printed it")
+		return "", usage("%s", noInvitation)
 	}
 	return strings.TrimSpace(line), nil
 }

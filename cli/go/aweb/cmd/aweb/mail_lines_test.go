@@ -49,9 +49,9 @@ type helperWorld struct {
 	newSeat func(name string) (seat standinghome.Home, mail func(...string) commandRun)
 }
 
-func newHelperWorld(t *testing.T, ctx context.Context) helperWorld {
+func newHelperWorld(t *testing.T, ctx context.Context, serviceEnv ...string) helperWorld {
 	t.Helper()
-	w := newPersonTeamWorld(t, ctx).connected(t, ctx)
+	w := newPersonTeamWorldWith(t, ctx, false, serviceEnv...).connected(t, ctx)
 	prompts := new(int)
 	w.asPerson(t, prompts)
 	t.Chdir(canonicalDir(t))

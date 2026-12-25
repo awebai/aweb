@@ -142,7 +142,8 @@ func checkNodeLink(pinned, link string, euid uint32) error {
 		if stat.Mode&syscall.S_IFMT != syscall.S_IFDIR {
 			return refuse(StepOwnership, "the controlling directory %s is not a directory", dir)
 		}
-		found.add(dir, stat, nodeDirectoryMode(runtime.GOOS, stat), euid)
+		mode, why := nodeDirectoryMode(runtime.GOOS, stat, euid)
+		found.addWhy(dir, stat, mode, euid, why)
 		return nil
 	})
 	if err != nil {
@@ -175,7 +176,8 @@ func checkNodeOwnership(path string, euid uint32) error {
 		if stat.Mode&syscall.S_IFMT != syscall.S_IFDIR {
 			return refuse(StepOwnership, "the controlling directory %s is not a directory", dir)
 		}
-		found.add(dir, stat, nodeDirectoryMode(runtime.GOOS, stat), euid)
+		mode, why := nodeDirectoryMode(runtime.GOOS, stat, euid)
+		found.addWhy(dir, stat, mode, euid, why)
 		return nil
 	})
 	if err != nil {
@@ -207,6 +209,13 @@ type nodeProblems struct {
 
 // add records what is wrong with path, whose mode is the one the rule reads.
 func (n *nodeProblems) add(path string, stat syscall.Stat_t, mode uint32, euid uint32) {
+	n.addWhy(path, stat, mode, euid, "")
+}
+
+// addWhy is add, with why the directory's group was not accepted as the
+// operator's alone (excuseOwnGroup), said when its group write is all that
+// is wrong with it.
+func (n *nodeProblems) addWhy(path string, stat syscall.Stat_t, mode uint32, euid uint32, why string) {
 	ownedBad := stat.Uid != euid && stat.Uid != 0
 	refused := mode & 0o022
 	switch {
@@ -214,6 +223,8 @@ func (n *nodeProblems) add(path string, stat syscall.Stat_t, mode uint32, euid u
 		n.said = append(n.said, fmt.Sprintf("%s is owned by uid %d and writable by another user (mode %s)", path, stat.Uid, fileMode(stat)))
 	case ownedBad:
 		n.said = append(n.said, fmt.Sprintf("%s is owned by uid %d", path, stat.Uid))
+	case refused == 0o020 && why != "":
+		n.said = append(n.said, fmt.Sprintf("%s is writable by another user (mode %s): %s", path, fileMode(stat), why))
 	case refused != 0:
 		n.said = append(n.said, fmt.Sprintf("%s is writable by another user (mode %s)", path, fileMode(stat)))
 	default:
@@ -299,17 +310,19 @@ func checkNodeDirectory(goos, dir string, stat syscall.Stat_t, euid uint32) erro
 	if goos == "darwin" && stat.Gid == macOSAdminGroup {
 		stat.Mode &^= syscall.S_IWGRP
 	}
-	return checkControllingDirectory(dir, stat, euid)
+	return checkControllingDirectoryOn(goos, dir, stat, euid)
 }
 
 // nodeDirectoryMode is the mode the rule reads for a directory above the
-// interpreter: on macOS without the admin group's write.
-func nodeDirectoryMode(goos string, stat syscall.Stat_t) uint32 {
+// interpreter: on macOS without the admin group's write, on Linux without
+// the write of a group proven to be the operator's alone (excuseOwnGroup),
+// and why a group was not accepted as that.
+func nodeDirectoryMode(goos string, stat syscall.Stat_t, euid uint32) (uint32, string) {
 	mode := uint32(stat.Mode)
 	if goos == "darwin" && stat.Gid == macOSAdminGroup {
 		mode &^= syscall.S_IWGRP
 	}
-	return mode
+	return excuseOwnGroup(goos, stat, euid, mode)
 }
 
 // probeNodeVersion runs path --version with no environment, no input, the

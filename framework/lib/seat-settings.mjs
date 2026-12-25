@@ -72,13 +72,15 @@ export function appliedRecord(dir) {
 }
 
 /** The person's own current certificate in `team`, read at its registry and kept by its bytes: `{ person, kept,
- *  sha256 }`, or `{ why, code }`. */
-function memberIn(team) {
+ *  sha256 }`, or `{ why, code }`. With `ownerAct`, the file of a start a machine's owner asked for with nobody
+ *  signed in (`aweb spawn --owner-act`), the person is that act's owner: the client proves the act and the
+ *  owner's membership itself, and this trusts its answer exactly as it trusts the one about a person signed in. */
+function memberIn(team, ownerAct) {
   const memberships = join(stateDir(), "memberships");
   mkdirSync(memberships, { recursive: true, mode: 0o700 });
   const exported = join(memberships, `${randomUUID()}.part`);
   const [name, namespace] = team.split(":");
-  const { json, why, code } = ask(nativeClient(), ["id", "team", "fetch-cert", "--team", name, "--namespace", namespace, "--export", exported, "--json"]);
+  const { json, why, code } = ask(nativeClient(), ["id", "team", "fetch-cert", "--team", name, "--namespace", namespace, "--export", exported, ...(ownerAct ? ["--owner-act", ownerAct] : []), "--json"]);
   if (why) return { why, code };
   const sha256 = digest(exported), kept = join(memberships, `${sha256}.json`);
   renameSync(exported, kept);
@@ -119,7 +121,7 @@ export function admissionSettings(person, state) {
 
 /** aweb.messaging's settings for a start of `resolution` (lib/instance-resolution.mjs), and the person they are
  *  for, or null when the soul takes no messaging. `member` is the person's membership, when ownTeam has read it. */
-export function seatSettings(resolution, member) {
+export function seatSettings(resolution, member, ownerAct) {
   if (resolution.slots.messaging !== MESSAGING) return null;
   const team = resolution.defaultTeam?.team;
   if (!team) throw fail("E_TEAM_NOT_ELIGIBLE", "no team offers this soul: list it under a team other than admin in aweb-org.yaml");
@@ -127,7 +129,7 @@ export function seatSettings(resolution, member) {
   const client = nativeClient(), state = stateDir();
 
   // Who: the person's own current certificate in the team.
-  member ??= memberIn(team);
+  member ??= memberIn(team, ownerAct);
   if (member.why) throw fail("E_TEAM_MEMBERSHIP", `you cannot start an agent in ${team}: ${member.why}`);
   const { person } = member;
 
@@ -147,6 +149,8 @@ export function seatSettings(resolution, member) {
     client_path: client, client_sha256: digest(client),
     membership_handback: member.kept, membership_handback_sha256: member.sha256,
     ...admissionSettings(person, state),
+    // Nobody is signed in to read the team's server record as a member: the machine reads it.
+    ...(ownerAct ? { team_reader_home: machine, owner_act_file: ownerAct } : {}),
   };
   return { settings, person };
 }

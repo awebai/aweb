@@ -28,6 +28,7 @@ type machineAddOutput struct {
 	ID      string `json:"did_aw"`
 	HumanID string `json:"human_id"`
 
+	machineActServiceOutput
 	WakeService wakeServiceOutput `json:"wake_service"`
 	Tick        machineTickOutput `json:"tick"`
 }
@@ -40,7 +41,8 @@ const machineInvitationExpiry = time.Hour
 // machine adds it (product spec section 10).
 func newMachineCommand() *cobra.Command {
 	machine := &cobra.Command{Use: "machine", Short: "The machine your agents run on"}
-	machine.AddCommand(&cobra.Command{
+	var enrolment bool
+	add := &cobra.Command{
 		Use:   "add",
 		Short: "Add this machine: you sign for it once, and the agents it runs are yours",
 		Args:  cobra.NoArgs,
@@ -48,18 +50,44 @@ func newMachineCommand() *cobra.Command {
 			if flag := cmd.Flag("identity-home"); flag != nil && flag.Changed {
 				return usage("machine add takes no --identity-home: a machine has one identity")
 			}
+			resolver := &awid.NetTXTResolver{}
+			// A machine the service rents to a person is added at its first
+			// boot, with nobody signed in on it (aweb-aein.4).
+			if enrolment {
+				in := cmd.InOrStdin()
+				if readerIsTerminal(in) {
+					return usage("--enrolment-stdin is for a rented machine's first boot: it reads the machine's enrolment from standard input, which is a terminal here. To add a machine of your own, run aweb machine add.")
+				}
+				return runMachineAddWith(cmd, func(ctx context.Context) (machineAddOutput, error) {
+					return executeEnrolledMachineAdd(ctx, in, resolver, heldMachinePoll, machineEnrolmentLife)
+				}, hostWakeService, hostMachineTick)
+			}
 			selection, err := personlocal.Selected()
 			if err != nil {
 				return err
 			}
-			resolver := &awid.NetTXTResolver{}
 			// A person whose key the service holds approves this machine in
 			// the browser, and the service signs (aweb-aeie); one whose key is
 			// here signs for it here.
 			if held, err := founderauth.OpenHeld(selection, resolver); err == nil {
 				held.Close()
 				return runMachineAddWith(cmd, func(ctx context.Context) (machineAddOutput, error) {
-					return executeHeldMachineAdd(ctx, selection, resolver, cmd.ErrOrStderr(), heldMachinePoll)
+					out, err := executeHeldMachineAdd(ctx, selection, resolver, cmd.ErrOrStderr(), heldMachinePoll)
+					if err != nil {
+						return out, err
+					}
+					// The service that signed for the person is the one this
+					// machine takes their requests from (aweb-aein.5).
+					root, err := machineHomePath()
+					if err != nil {
+						return out, err
+					}
+					dir, err := os.Getwd()
+					if err != nil {
+						return out, err
+					}
+					out.machineActServiceOutput = recordSignInActService(root, selection.Origin, dir)
+					return out, nil
 				}, hostWakeService, hostMachineTick)
 			} else if !founderauth.IsNotHeld(err) {
 				return err
@@ -68,7 +96,10 @@ func newMachineCommand() *cobra.Command {
 			personAt(person)
 			return runMachineAdd(cmd, person, selection.Registry, resolver, hostWakeService, hostMachineTick)
 		},
-	})
+	}
+	add.Flags().BoolVar(&enrolment, "enrolment-stdin", false, "At a rented machine's first boot: read its enrolment from standard input, and add it with nobody at its terminal")
+	machine.AddCommand(add)
+	machine.AddCommand(newMachineActServiceCommand())
 	machine.AddCommand(newMachineRemoveCommand())
 	machine.AddCommand(newMachineReparentCommand())
 	return machine
@@ -103,7 +134,7 @@ func runMachineAddWith(cmd *cobra.Command, add func(context.Context) (machineAdd
 	}
 	started, err := startWakeService(cmd.Context(), service)
 	if err != nil {
-		return serviceNotRunning(added, err)
+		return serviceNotRunning(added, out.ID, err)
 	}
 	ticked, err := tick(cmd.Context())
 	if frameworkUnavailable(err) {
@@ -112,7 +143,7 @@ func runMachineAddWith(cmd *cobra.Command, add func(context.Context) (machineAdd
 	if err != nil {
 		// The service runs and the timer is not installed: one refusal
 		// says so, and a rerun installs the timer.
-		return addNotFinished(timerNotInstalled, added, err)
+		return addNotFinished(timerNotInstalled+machineIDDetail(out.ID), added, err)
 	}
 	out.WakeService, out.Tick = started, ticked
 	return printOutput(cmd, out, func(any) string {
@@ -120,7 +151,7 @@ func runMachineAddWith(cmd *cobra.Command, add func(context.Context) (machineAdd
 		for _, warning := range started.Warnings {
 			text += "Warning: " + warning + "\n"
 		}
-		return text + ticked.lines() + "Next, in your organization's directory, start an agent:\n\n  aweb spawn aweb-agent\n"
+		return text + out.machineActServiceOutput.lines() + ticked.lines() + "Next, in your organization's directory, start an agent:\n\n  aweb spawn aweb-agent" + machineIDDetail(out.ID) + "\n"
 	})
 }
 
@@ -176,7 +207,7 @@ func (w wrapped) Unwrap() error { return w.err }
 // does not (aweb-expert-reviewer's return of PR 562, round 3). A cause whose
 // own step is that install gets this one in its place; one that says to run
 // aweb by hand, with no service manager, keeps its step.
-func serviceNotRunning(added string, err error) error {
+func serviceNotRunning(added, id string, err error) error {
 	code, cause := "wake_service_failed", err.Error()
 	var not *refusal
 	if errors.As(err, &not) {
@@ -194,7 +225,14 @@ func serviceNotRunning(added string, err error) error {
 	default:
 		text += cause + "\nWhen that is fixed, " + finishAdd
 	}
-	return &refusal{code: code, message: text, exit: 1}
+	return &refusal{code: code, message: text + machineIDDetail(id), exit: 1}
+}
+
+// machineIDDetail is the last line of every answer of an add that added the
+// machine: aweb id revoke needs the ID when the machine is lost, and nothing
+// shows it from another computer.
+func machineIDDetail(id string) string {
+	return "\n\nDetail: this machine's ID is " + id
 }
 
 // finishAdd is the step that finishes a machine add whose service did not
@@ -379,6 +417,19 @@ func machineIdentity(ctx context.Context, root, registry string, resolver awid.T
 
 // addedMachine is the machine in root when its nearest person is personID.
 func addedMachine(ctx context.Context, root, personID string, resolver awid.TXTResolver) (machineAddOutput, error) {
+	out, err := verifiedMachine(ctx, root, resolver)
+	if err != nil {
+		return machineAddOutput{}, err
+	}
+	if out.HumanID != personID {
+		return machineAddOutput{}, machineNotYours(out.HumanID, personID)
+	}
+	return out, nil
+}
+
+// verifiedMachine is the added machine in root and the person it answers to,
+// read back now: its installed chain verified at its registry.
+func verifiedMachine(ctx context.Context, root string, resolver awid.TXTResolver) (machineAddOutput, error) {
 	home, err := standinghome.Resolve(root, &root)
 	if err != nil {
 		return machineAddOutput{}, err
@@ -389,9 +440,6 @@ func addedMachine(ctx context.Context, root, personID string, resolver awid.TXTR
 	}
 	if who.Outcome != string(awid.IDChainOutcomeNearestHuman) || who.HumanID == nil {
 		return machineAddOutput{}, refuse("machine_unverified", "this machine's id could not be verified now: %s", who.Reason)
-	}
-	if *who.HumanID != personID {
-		return machineAddOutput{}, machineNotYours(*who.HumanID, personID)
 	}
 	return machineAddOutput{Status: "already_added", ID: who.ID, HumanID: *who.HumanID}, nil
 }
@@ -409,7 +457,7 @@ func machineNotYours(adderID, personID string) *refusal {
 		you, asYou = name, "as "+name
 	}
 	if adder, ok := signInFor(adderID); ok {
-		return refuse("machine_not_yours", "This machine was added by %s, not by the sign-in you are using now (%s).\nTo carry on as %s, run:\n\n  %s\n\nTo use it %s instead, remove it first: every agent started on it stops working, %s's included.\n\n  aweb machine remove\n\n%s",
+		return refuse("machine_not_yours", "This machine was added by %s, not by the sign-in you are using now (%s).\nTo carry on as %s, run:\n\n  %s\n\nTo use it %s instead, remove it first: the agents started on it, %s's included, cannot be started again.\n\n  aweb machine remove\n\n%s",
 			adder.Name(), you, adder.Name(), adder.SelectCommand(), asYou, adder.Name(), detail)
 	}
 	return refuse("machine_not_yours", "This machine was added by another person, who is not signed in on this machine, so it cannot be added as %s.\n%s\n%s", you, moveOrRemove, detail)

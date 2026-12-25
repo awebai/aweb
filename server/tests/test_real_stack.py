@@ -13,6 +13,18 @@ TEAM = "ops:stack.example"
 
 
 @pytest.mark.asyncio
+async def test_real_stack_registry_opens_one_small_pool(real_stack):
+    db = real_stack.awid_db
+    stats = await db.get_pool_stats()
+    clients = await db.fetch_value(
+        "SELECT count(*) FROM pg_stat_activity "
+        "WHERE datname = current_database() AND backend_type = 'client backend'"
+    )
+    assert clients == stats["size"]
+    assert (stats["min_size"], stats["max_size"]) == (2, 5)
+
+
+@pytest.mark.asyncio
 async def test_team_fixture_registers_a_live_namespace(real_stack):
     await real_stack.add_team(TEAM)
     name, domain = TEAM.split(":", 1)

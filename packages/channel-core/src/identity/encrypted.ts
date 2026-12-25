@@ -1,11 +1,29 @@
 import { createHash } from "node:crypto";
-import { verifySignedPayload } from "./signing.js";
+import { verifySignedPayload, type VerificationStatus } from "./signing.js";
 import { decodeRawStdBase64 } from "./base64.js";
 import { canonicalJSONValue } from "./canonical.js";
 
-/** Whether a received message carries its content in an encrypted envelope. */
-export function isEncryptedMessage(msg: { content_mode?: string; message_version?: number; encrypted_envelope?: unknown }): boolean {
+export interface MessageRow {
+  content_mode?: string;
+  message_version?: number;
+  encrypted_envelope?: unknown;
+  signed_payload?: string;
+  signature?: string;
+}
+
+/** Whether a received message has any mark of the encrypted form. */
+export function isEncryptedMessage(msg: MessageRow): boolean {
   return msg.content_mode === "encrypted_v2" || msg.message_version === 2 || msg.encrypted_envelope != null;
+}
+
+/**
+ * What a received row is (docs/trust-model.md, "One signed form for each row").
+ * A row that carries both forms is refused: it is not opened, and its signed
+ * payload is not read.
+ */
+export function messageRowForm(msg: MessageRow): "plaintext" | "encrypted" | "refused" {
+  if (!isEncryptedMessage(msg)) return "plaintext";
+  return msg.content_mode === "encrypted_v2" && !msg.signed_payload && !msg.signature ? "encrypted" : "refused";
 }
 
 export interface DecryptedMessageProof {
@@ -17,6 +35,22 @@ export interface DecryptedMessageProof {
   to_did?: string;
   to_stable_id?: string;
   encrypted_envelope?: unknown;
+  /** The client's own status of the row: whether it opened the envelope (wasOpened), and never evidence of a sender. */
+  verification_status?: string;
+}
+
+// Every status that aweb and the released aw give a row whose envelope they
+// opened (awid/signing.go). "failed" is a row they did not open.
+const openedStatuses: readonly (string | undefined)[] = [
+  "verified", "verified_legacy", "verified_custodial", "unverified", "verification_stale", "identity_mismatch",
+] satisfies VerificationStatus[];
+
+/**
+ * Whether the local client opened the row. Beside any other status, or none,
+ * the text is not known to be the envelope's, and is not delivered.
+ */
+export function wasOpened<T extends { body: string; verification_status?: string }>(decrypted: T | null): decrypted is T {
+  return !!decrypted && typeof decrypted.body === "string" && openedStatuses.includes(decrypted.verification_status);
 }
 
 type ObjectValue = Record<string, unknown>;
@@ -79,11 +113,37 @@ export interface AuthenticatedEncryptedIdentity {
   to_stable_id: string;
 }
 
+/** A sender's ID, key and address, each empty when there is none. */
+export interface SenderRef {
+  did: string;
+  stableID: string;
+  address: string;
+}
+
+/**
+ * The sender of a row that an envelope of the signer came in: the key that
+ * signed, and of the stable ID and the address only what the row gives and the
+ * envelope signs alike. Undefined when the row names another sender. The rule
+ * is the Go client's (E2EEIdentityRef.confirms), so both clients agree.
+ */
+export function confirms(signer: SenderRef, row: SenderRef): SenderRef | undefined {
+  const named = row.did ? row.did === signer.did || row.did === signer.stableID : !!row.stableID && row.stableID === signer.stableID;
+  const differs = (given: string, signed: string) => !!given && !!signed && given !== signed;
+  if (!named || differs(row.stableID, signer.stableID) || differs(row.address, signer.address)) return undefined;
+  return {
+    did: signer.did,
+    // A row may give the stable ID in the place of its DID.
+    stableID: signer.stableID === row.stableID || signer.stableID === row.did ? signer.stableID : "",
+    address: signer.address === row.address ? signer.address : "",
+  };
+}
+
 /**
  * The local aw process authenticates plaintext via AEAD and the inner-header
  * mirror. TS independently verifies the exact envelope returned by that process,
  * binds it to the fetched record, then passes only signed identities to its own
- * trust manager. A CLI verification_status is never evidence here.
+ * trust manager. The sender is still a claim, which confirms compares with the
+ * record. A CLI verification_status never upgrades a message here.
  */
 export async function verifyDecryptedMessage(
   fetched: DecryptedMessageProof,
@@ -119,13 +179,11 @@ export async function verifyDecryptedMessage(
     if (!recipient) return;
     const recipientDID = text(recipient.did);
     const recipientStable = text(recipient.stable_id);
-    // aw returns the authenticated sender; chat's released JSON has no inner
-    // recipient projection, so its signed recipient set above is authoritative.
-    if (decrypted.from_did !== did || text(decrypted.from_stable_id) !== stable) return;
-    if (address && decrypted.from_address !== address) return;
+    // The local client names the key that signed; chat's released JSON has no
+    // inner recipient projection, so its signed recipient set above is
+    // authoritative.
+    if (decrypted.from_did !== did) return;
     const didMatches = (observed: string | undefined, key: string, stableID: string) => !observed || observed === key || (!!stableID && observed === stableID);
-    if (!didMatches(fetched.from_did, did, stable) || (fetched.from_stable_id && fetched.from_stable_id !== stable)) return;
-    if (fetched.from_address && address && fetched.from_address !== address) return;
     for (const projection of [fetched, decrypted]) {
       if (!didMatches(projection.to_did, recipientDID, recipientStable)) return;
       if (projection.to_stable_id && projection.to_stable_id !== recipientStable) return;

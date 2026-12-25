@@ -226,7 +226,9 @@ func personMessaging(ctx context.Context, p *personSelection, team, operation st
 	}
 	owned = true
 	session.operation = operation
-	session.watchSignals()
+	if !p.endsItself {
+		session.watchSignals()
+	}
 	sign := personSigner(session, personDomain, selected)
 	m, err := personMailClient(selected, membership, sign)
 	if err != nil {
@@ -270,7 +272,10 @@ func personMailClient(selected *humanParent, membership personMembership, sign a
 	// registry is not the team's, their ID statement second, read through the
 	// same session (docs/team-auth-envelope-v2.md, "Ordinary member standing").
 	identity := newPersonIDStatementSource(signed.Identity, selected.chain, record.DIDKey, sign, membership.identityRegistry, identityPinResolver)
-	standing := &teamStandingSource{signed: signed, sign: sign, identity: identity}
+	standing := &teamStandingSource{signed: signed, sign: sign, identity: identity, cached: membership.standing,
+		keep: func(evidence *awid.CachedMemberStanding) error {
+			return personmembership.KeepStanding(selected.dir, membership.teamID, membership.pin, membership.cert, evidence)
+		}}
 	c.SetMemberStandingSource(standing)
 	return messaging{Client: c, Service: signed.Service, standing: standing, parentStatus: &parentStatus{}}, nil
 }
@@ -343,6 +348,9 @@ type personMembership struct {
 	pin              string
 	identityRegistry string
 	awebURL          string
+	// standing is the registry's statement kept with the membership by an
+	// earlier command, or nil. It is used only while it verifies and lasts.
+	standing *awid.CachedMemberStanding
 }
 
 func (m personMembership) same(other personMembership) bool {
@@ -405,6 +413,7 @@ func readPersonMembership(selected *humanParent, teamID string) (personMembershi
 		teamID: teamID, domain: domain, team: team,
 		certPath: membership.CertPath, certBytes: certBytes, cert: &cert,
 		pin: pin, identityRegistry: identityRegistry, awebURL: strings.TrimSpace(membership.AwebURL),
+		standing: membership.Standing,
 	}, nil
 }
 

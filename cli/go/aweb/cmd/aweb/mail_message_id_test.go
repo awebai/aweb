@@ -79,6 +79,8 @@ type idProxy struct {
 	// refusalStatus (409 when it is 0).
 	refusal       string
 	refusalStatus int
+	// world is the one the proxy stands in (syncBehindIDProxy).
+	world foundedWorld
 	// long answers each read of a conversation as one that holds more mails
 	// than the page has, as the service answers for a thread of more than 500,
 	// from a server that does not say whether the conversation holds an
@@ -86,6 +88,14 @@ type idProxy struct {
 	long bool
 	// sends are the bodies of the sends that reached the proxy.
 	sends [][]byte
+	// hold, when set, is told each send that the service has answered, and
+	// keeps the answer until the function that it gives returns.
+	hold func() (answer func())
+	// before, when set, is called with each request before it is passed on.
+	before func(r *http.Request, path string)
+	// clientEnv is what a client that is a process of its own needs in its
+	// environment to reach the service.
+	clientEnv []string
 }
 
 var idProxyRead = regexp.MustCompile(`^/v1/messages/[0-9a-f-]{36}$`)
@@ -109,6 +119,7 @@ func (p *idProxy) serve(w http.ResponseWriter, r *http.Request) {
 	read := r.Method == http.MethodGet && idProxyRead.MatchString(path)
 	p.mu.Lock()
 	lose, unanswered, failReads, refusal, refusalStatus := false, p.unanswered, p.failReads, p.refusal, p.refusalStatus
+	hold, before := p.hold, p.before
 	long := p.long && r.Method == http.MethodGet && strings.HasPrefix(path, "/v1/messages/conversations/")
 	if send {
 		p.sends = append(p.sends, plainBody(r, body))
@@ -118,6 +129,9 @@ func (p *idProxy) serve(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	p.mu.Unlock()
+	if before != nil {
+		before(r, path)
+	}
 	hangUp := func() {
 		if conn, _, err := w.(http.Hijacker).Hijack(); err == nil {
 			_ = conn.Close()
@@ -155,6 +169,9 @@ func (p *idProxy) serve(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer response.Body.Close()
+	if send && hold != nil {
+		hold()()
+	}
 	if lose {
 		// The service stored the mail; its answer is lost on the way back.
 		_, _ = io.Copy(io.Discard, response.Body)
@@ -785,6 +802,104 @@ func TestParentLineUnderAMessageID(t *testing.T) {
 	}
 }
 
+// syncBehindIDProxy is a founded world whose service is behind an idProxy, and
+// a thread of Bob's with its founder. asBob and asFounder are the flags of
+// their commands, and run runs one.
+func syncBehindIDProxy(t *testing.T, ctx context.Context, env ...string) (proxy *idProxy, thread string, asBob, asFounder []string, run func(args ...string) commandRun) {
+	t.Helper()
+	proxy = &idProxy{mount: "/api"}
+	origin := eventsProxyServing(t, proxy.serve)
+	w := newFoundedWorld(t, ctx, append(env, "AW_COMMAND_SERVER_PUBLIC_ORIGIN="+strings.Replace(origin, "127.0.0.1", "localhost", 1))...)
+	proxy.backend, proxy.world = strings.TrimSuffix(w.stack.ServerListenerURL, "/api"), w
+	proxy.clientEnv = []string{clientZoneEnv + "=" + w.stack.zoneAddress(), "SSL_CERT_FILE=" + w.stack.RegistryCAFile}
+	founder, teamID, run := w.mailing(t, ctx)
+	resolver, base := w.stack.TXTResolver(), w.stack.ServerURL
+	invited, err := inviteToTeam(ctx, teamInviteRequest{
+		Recipient: w.person.Person.StableID, HumanDomain: w.person.Domain, Team: teamID, Name: "bob",
+	}, resolver, founderTeamController(w.home, resolver))
+	if err != nil {
+		t.Fatalf("invite: %v", err)
+	}
+	if _, err := executeTeamJoin(ctx, personTerminal(w.person), invited.Invitation, resolver); err != nil {
+		t.Fatalf("Bob joins: %v", err)
+	}
+	if _, err := executePersonConnect(ctx, personTerminal(w.person), base, teamID, resolver); err != nil {
+		t.Fatalf("Bob connects: %v", err)
+	}
+	asBob = []string{"--team", teamID, "--human", w.person.Person.StableID, "--human-domain", w.person.Domain}
+	asFounder = []string{"--team", teamID, "--human", founder.ID, "--human-domain", founder.Domain}
+	started := idAnswer(t, run(append([]string{"mail", "send", "--to", "founder", "--subject", "Plans", "--body", "From Bob"}, asBob...)...))
+	thread, _ = started["conversation_id"].(string)
+	if thread == "" {
+		t.Fatalf("Bob's thread: %v", started)
+	}
+	return proxy, thread, asBob, asFounder, run
+}
+
+// A send of mail sync with a message_id: its sent line or its error line
+// says the result, beside the op's own id. Sent, then sent before; another
+// body under the same ID is a conflict; a send whose answer is lost is
+// unknown, and again it was sent before; a message_id in another form is a
+// bad line. The thread holds each mail once.
+func TestMailSyncSendUnderAMessageID(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Minute)
+	defer cancel()
+	proxy, thread, asBob, asFounder, run := syncBehindIDProxy(t, ctx)
+
+	sync := startMailSync(t, asFounder...)
+	sync.until("synced line", lineIs("synced"))
+	apart := &secondApart{}
+	send := func(id, body, messageID string) map[string]any {
+		t.Helper()
+		apart.wait()
+		defer apart.done()
+		sync.write(`{"op":"send","id":"` + id + `","conversation_id":"` + thread + `","body":"` + body + `","message_id":"` + messageID + `"}`)
+		lines := sync.until("the line of "+id, func(line map[string]any) bool {
+			return (line["type"] == "sent" || line["type"] == "error") && line["id"] == id
+		})
+		return lines[len(lines)-1]
+	}
+	is := func(line map[string]any, kind, result, messageID string) {
+		t.Helper()
+		if line["type"] != kind || line["result"] != result || line["message_id"] != messageID || line["conversation_id"] != thread {
+			t.Fatalf("the line %v; want a %s line, %s, for %s in %s", line, kind, result, messageID, thread)
+		}
+	}
+
+	m := newMessageID(t)
+	is(send("s-1", "From the founder", m), "sent", resultSent, m)
+	is(send("s-2", "From the founder", m), "sent", resultSentBefore, m)
+	conflict := send("s-3", "Other words", m)
+	is(conflict, "error", resultConflict, m)
+	if conflict["code"] != messageIDConflictCode {
+		t.Fatalf("the conflict's code: %v", conflict)
+	}
+
+	n := newMessageID(t)
+	proxy.set(func(p *idProxy) { p.lose = 100 })
+	lost := send("s-4", "Lost on the way back", n)
+	proxy.set(func(p *idProxy) { p.lose = 0 })
+	is(lost, "error", resultUnknown, n)
+	if lost["code"] != unknownOutcomeCode {
+		t.Fatalf("the unknown's code: %v", lost)
+	}
+	is(send("s-5", "Lost on the way back", n), "sent", resultSentBefore, n)
+
+	bad := send("s-6", "Bad ID", strings.ToUpper(newMessageID(t)))
+	if bad["type"] != "error" || bad["code"] != syncBadLine {
+		t.Fatalf("a message_id in another form: %v", bad)
+	}
+
+	inbox := run(append([]string{"mail", "inbox"}, asBob...)...).inbox(t)
+	seen := map[string]int{}
+	for _, mail := range inbox.Messages {
+		seen[mail.MessageID]++
+	}
+	if seen[m] != 1 || seen[n] != 1 {
+		t.Fatalf("Bob received %s %d times and %s %d times; want each once", m, seen[m], n, seen[n])
+	}
+}
+
 // A federated send under a chosen ID is settled as a local one: the
 // recipient's service refuses another mail under the ID, the sender's service
 // relays that refusal, and the client says conflict, not the bare refusal
@@ -866,4 +981,36 @@ func TestMailSendUnderAMessageIDWhenTheStoredCopyCannotBeOpened(t *testing.T) {
 	}
 	conversation, _ := first["conversation_id"].(string)
 	holdsOnce(t, ctx, bob, conversation, id, 1)
+}
+
+// Sync sends into a thread only when it reads as plaintext. Where its
+// encryption cannot be told, `mail reply` and `mail send --conversation-id`
+// send plaintext with a notice; sync answers not_sent and sends nothing. The
+// service here is one of before the conversation's `encrypted` field, over a
+// thread longer than its page.
+func TestMailSyncSendsNothingWhereReplyWouldSendPlaintextWithANotice(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Minute)
+	defer cancel()
+	proxy, thread, _, asFounder, _ := syncBehindIDProxy(t, ctx)
+	sync := startMailSync(t, asFounder...)
+	sync.until("synced line", lineIs("synced"))
+	send := func(id string) map[string]any {
+		t.Helper()
+		sync.write(`{"op":"send","id":"` + id + `","conversation_id":"` + thread + `","body":"From the founder"}`)
+		lines := sync.until("answer of the send "+id, func(line map[string]any) bool { return line["id"] == id })
+		return lines[len(lines)-1]
+	}
+	if line := send("told"); line["type"] != "sent" {
+		t.Fatalf("a send into a plaintext thread was answered %v", line)
+	}
+	proxy.set(func(p *idProxy) { p.long = true })
+	sends := len(proxy.sent())
+	line := send("untold")
+	proxy.set(func(p *idProxy) { p.long = false })
+	if said, _ := line["message"].(string); line["type"] != "error" || line["code"] != syncNotSent || !strings.Contains(said, "plaintext mode could not be verified") {
+		t.Fatalf("a send into a thread that cannot be told was answered %v", line)
+	}
+	if got := len(proxy.sent()); got != sends {
+		t.Fatalf("%d mails went to the service", got-sends)
+	}
 }

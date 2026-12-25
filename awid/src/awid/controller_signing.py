@@ -37,7 +37,8 @@ from awid.id_tree_requests import (
     rotate_body,
     rotate_claims,
 )
-from awid.log import canonical_server_origin, identity_state_hash, log_entry_payload
+from awid.identity_log_verify import verify_log_entry
+from awid.log import canonical_server_origin
 from awid.organisation_record import (
     organisation_record_signing_bytes,
     validate_organisation_record,
@@ -191,7 +192,7 @@ _REQUESTS = {
     ),
     "namespace_update": (
         "",
-        "default_delivery_origin organisation_record",
+        "default_delivery_origin organisation_record organisation_record_create_only",
         "namespace",
     ),
     "namespace_delete": ("", "reason", "namespace"),
@@ -207,10 +208,19 @@ _REQUESTS = {
     "team_delete": ("name", "", "namespace"),
     "certificate_register": ("name certificate", "", "team"),
     "certificate_revoke": ("name certificate_id", "", "team"),
-    "address_register": ("name did_aw current_did_key", "", "namespace"),
+    "address_register": (
+        "name did_aw current_did_key",
+        "identity_custody",
+        "namespace",
+    ),
+    "address_holders_read": ("name", "", "namespace"),
     "address_update": ("name", "", "namespace"),
     "address_delete": ("name", "", "namespace"),
-    "address_reassign": ("name did_aw current_did_key", "", "namespace"),
+    "address_reassign": (
+        "name did_aw current_did_key",
+        "identity_custody",
+        "namespace",
+    ),
     "id_revoke": ("id expected_head", "effective_from", "namespace"),
     "team_read": ("name", "", "team"),
     "certificate_list": ("name", "active_only cursor limit", "team"),
@@ -283,6 +293,11 @@ def _validate(operation, domain, parameters, definitions):
             _require(type(value) is int and value >= 0)
         elif name == "limit":
             _require(type(value) is int and 1 <= value <= 200)
+        elif name == "identity_custody" and operation in (
+            "address_register",
+            "address_reassign",
+        ):
+            _require(value in ("self", "hosted_custodial"))
         elif name in ("active_only", "dry_run"):
             _require(type(value) is bool)
         elif name == "default_delivery_origin" and value is not None:
@@ -306,6 +321,12 @@ def _validate(operation, domain, parameters, definitions):
             _require(value is None or type(value) is str)
     if operation == "namespace_update":
         _require(bool(parameters))
+        if "organisation_record_create_only" in parameters:
+            # Fresh founding: the registry refuses a record already published.
+            _require(
+                parameters["organisation_record_create_only"] is True
+                and "organisation_record" in parameters
+            )
         if "organisation_record" in parameters:
             validate_signed_organisation_record(
                 parameters["organisation_record"], domain=domain
@@ -383,23 +404,17 @@ def _validate(operation, domain, parameters, definitions):
         )
     if operation == "team_rotate" and parameters.get("resigned_records") is not None:
         records = parameters["resigned_records"]
+        _require(type(records) is dict and records.keys() <= {"team_server"})
+        entry = records.get("team_server")
         _require(
-            type(records) is dict
-            and records.keys()
-            <= {"team_server", "team_custodians", "member_custody", "member_person"}
+            entry is None
+            or (
+                type(entry) is dict
+                and set(entry) == {"record", "signature"}
+                and type(entry["record"]) is dict
+                and type(entry["signature"]) is str
+            )
         )
-        for name, entries in records.items():
-            entries = [entries] if name == "team_server" else entries
-            _require(type(entries) is list)
-            for entry in entries:
-                if entry is None and name == "team_server":
-                    continue
-                _require(
-                    type(entry) is dict
-                    and set(entry) == {"record", "signature"}
-                    and type(entry["record"]) is dict
-                    and type(entry["signature"]) is str
-                )
     if operation == "address_replacement":
         _require(parameters["address"].startswith(domain + "/"), "object_invalid")
 
@@ -635,13 +650,19 @@ def controller_http_plan(request: ControllerRequest) -> ControllerHTTPPlan:
                 "register_address",
                 p,
             )
+        elif op == "address_holders_read":
+            method, path, wire = (
+                "GET",
+                base + f"/addresses/{address_segment(p['name'])}/holders",
+                "read_addresses",
+            )
         elif op == "address_reassign":
             method, path, wire = (
                 "POST",
                 base + f"/addresses/{address_segment(p['name'])}/reassign",
                 "reassign_address",
             )
-            body = {k: p[k] for k in ("did_aw", "current_did_key")}
+            body = {k: v for k, v in p.items() if k != "name"}
         else:
             method = "PUT" if op == "address_update" else "DELETE"
             path, wire = (
@@ -910,40 +931,11 @@ def _claim_fields(request, registry_origin):
             and type(proof["seq"]) is int
             and proof["seq"] >= 1
         )
-        first = proof["seq"] == 1
         _require(
-            proof["operation"] == ("register_did" if first else "rotate_key")
-            and proof["authorized_by"]
-            == (fields.current_did_key if first else proof["previous_did_key"])
+            proof["operation"]
+            == ("register_did" if proof["seq"] == 1 else "rotate_key")
         )
-        if first:
-            from awid.did import stable_id_from_did_key
-
-            _require(
-                proof["previous_did_key"] is None
-                and proof["prev_entry_hash"] is None
-                and stable_id_from_did_key(fields.current_did_key) == fields.did_aw
-            )
-        else:
-            _key(proof["previous_did_key"])
-            _require(
-                type(proof["prev_entry_hash"]) is str
-                and re.fullmatch(r"[0-9a-f]{64}", proof["prev_entry_hash"]) is not None
-            )
-        _require(
-            proof["state_hash"]
-            == identity_state_hash(
-                did_aw=fields.did_aw, current_did_key=fields.current_did_key
-            )
-        )
-        parse_utc_seconds(proof["timestamp"])
-        verify_did_key_signature(
-            did_key=proof["authorized_by"],
-            payload=log_entry_payload(
-                **{k: v for k, v in proof.items() if k != "signature"}
-            ),
-            signature_b64=proof["signature"],
-        )
+        verify_log_entry(did_aw=fields.did_aw, entry=proof)
     return fields
 
 

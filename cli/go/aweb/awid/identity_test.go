@@ -1072,6 +1072,83 @@ func TestRegistryResolverReportsStaleCacheWhenExpectedKeyRefreshFails(t *testing
 	}
 }
 
+// Each read of a verification can fail, and the result carries that failure as
+// an error, so that a caller tells a rate limit from an identity that is not
+// there.
+func TestStableIdentityVerificationCarriesTheReadThatFailed(t *testing.T) {
+	t.Parallel()
+
+	pub, priv, err := ed25519.GenerateKey(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	didKey, stableID := ComputeDIDKey(pub), ComputeStableID(pub)
+	entry := signedDidKeyResolution(t, priv, &DidKeyResolution{
+		DIDAW: stableID, CurrentDIDKey: didKey,
+		LogHead: &DidKeyEvidence{Seq: 1, Operation: "create", NewDIDKey: didKey, AuthorizedBy: didKey, Timestamp: "2026-04-09T00:00:00Z"},
+	}).LogHead
+	const (
+		address = "/v1/namespaces/acme.com/addresses/alice"
+		another = "another than the registry's"
+	)
+	keyPath, logPath := "/v1/did/"+stableID+"/key", "/v1/did/"+stableID+"/log"
+	for name, c := range map[string]struct {
+		fails     string // the path whose read fails
+		read      int32  // from which read on
+		addressed string // the did:aw of the address's first answer
+		expected  string // the did:key that the caller expects
+		status    int
+		outcome   StableIdentityOutcome
+	}{
+		"the address":                  {address, 1, stableID, "", http.StatusNotFound, StableIdentityDegraded},
+		"the address, read again":      {address, 2, another, "", http.StatusTooManyRequests, StableIdentityStaleCache},
+		"the current key":              {keyPath, 1, stableID, "", http.StatusTooManyRequests, StableIdentityDegraded},
+		"the current key, read again":  {keyPath, 2, stableID, another, http.StatusTooManyRequests, StableIdentityStaleCache},
+		"the log":                      {logPath, 1, stableID, "", http.StatusTooManyRequests, StableIdentityDegraded},
+		"no read":                      {"", 1, stableID, "", 0, StableIdentityVerified},
+		"no read, of another identity": {"", 1, another, "", 0, StableIdentityHardError},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			var reads atomic.Int32
+			server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path == c.fails && reads.Add(1) >= c.read {
+					http.Error(w, "refused", c.status)
+					return
+				}
+				switch r.URL.Path {
+				case address:
+					_ = json.NewEncoder(w).Encode(map[string]any{"address_id": "addr-1", "domain": "acme.com", "name": "alice", "did_aw": c.addressed, "current_did_key": didKey, "created_at": "2026-04-04T00:00:00Z"})
+				case keyPath:
+					_ = json.NewEncoder(w).Encode(map[string]any{"did_aw": stableID, "current_did_key": didKey, "log_head": entry})
+				case logPath:
+					_ = json.NewEncoder(w).Encode([]DidKeyEvidence{*entry})
+				default:
+					http.NotFound(w, r)
+				}
+			}))
+			t.Cleanup(server.Close)
+			resolver := NewRegistryResolver(server.Client(), staticTXTResolver{})
+			routeUntrustedResolverRegistriesToInjectedClient(resolver)
+			resolver.registryCache["acme.com"] = cachedValue[DomainAuthority]{value: DomainAuthority{RegistryURL: server.URL}, expiresAt: time.Now().Add(time.Minute)}
+
+			result := resolver.VerifyStableIdentityCurrent(context.Background(), "acme.com/alice", stableID, c.expected)
+			if result.Outcome != c.outcome {
+				t.Fatalf("result=%+v, want %s", result, c.outcome)
+			}
+			if c.fails == "" {
+				if result.ReadError != nil {
+					t.Fatalf("no read failed, and the result carries %v", result.ReadError)
+				}
+				return
+			}
+			if status, _ := HTTPStatusCode(result.ReadError); status != c.status || result.ReadError.Error() != result.Error {
+				t.Fatalf("result=%+v, want the read that failed with %d", result, c.status)
+			}
+		})
+	}
+}
+
 func TestRegistryResolverVerifyStableIdentityWalksFullLogRejectsTailMismatch(t *testing.T) {
 	t.Parallel()
 

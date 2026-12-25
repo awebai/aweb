@@ -124,8 +124,8 @@ checkpoints, rather than evidence those paths have already been implemented.
 Controller HTTP envelopes bind the configured registry audience, protocol type,
 method, external path/query and exact body, retaining the operation discriminator.
 The real AWID route consumes this vector, including wrong-audience and team-auth
-purpose refusals. Legacy forms remain accepted and measured until the operator's
-cutoff; clients emit this shape only after the accepting registry is deployed.
+purpose refusals. It is the only form that the registry takes for a controller
+request; the older ones are refused.
 See [AWID controller requests](../awid-controller-requests.md).
 
 ### `awid-controller-writes-v1.json`
@@ -252,16 +252,6 @@ bytes; `awid/tests/test_registry_team_server.py` also checks the Python record
 builder and signer against the frozen Go bytes and signatures.
 See [the team contract](../awid-sot.md#teams).
 
-### `principal-attestation-v1.json`
-
-Signed bytes and signatures of the team-key-signed `aweb.team-custodian/1`,
-`aweb.member-custody/1` and `aweb.member-person/1` records, record refusals, the
-`aweb.principal-attestation/1` header, and the verification cases of
-[principal attestation](../principal-attestation.md) §4 with their refusal
-codes. Keys are fixed seeds, so every signature can be recomputed. The AWID
-codec, the `aweb_naapp` verifier and aw's Go record codec
-(`attestation_records_test.go`) consume these bytes.
-
 ### `secrets-runner-protocol-v1.json`
 
 The secrets runner protocol of
@@ -377,6 +367,17 @@ response. One case is an Agent Card with its `card_digest`.
 `cli/go/awid/canonical_json_vector_test.go` reproduces every case, and
 `cli/go/internal/a2a/card_test.go` reproduces the card case through `CardDigest`.
 
+### `message-row-form-v1.json`
+
+What a received mail or chat row is: plaintext, encrypted, or refused. A
+message has one form, plaintext (signed over its displayed fields) or encrypted
+(signed by its envelope), so a row with any encrypted marker (the `encrypted_v2` content
+mode, message version 2, or an envelope) is encrypted only when its content
+mode is `encrypted_v2` and it carries no signed payload and no signature of its
+own. Every other row with an encrypted marker is refused: the reader reports it
+failed, opens no envelope, reads no signed payload and shows no content. Each case gives the
+row's markers and the form a reader must read.
+
 ### `message-signing-v1.json`
 
 Canonical UTF-8 message payloads and expected Ed25519 signatures, including
@@ -466,10 +467,16 @@ public registry and explicit `registry=` declarations.
 
 Cross-language canonical bytes, proofs, and digests for atomic address claims.
 
+### `atomic-address-claim-conflict-codes-v2.json`
+
+The complete stable conflict-code vocabulary shared by AWID route tests and the
+Go client mapping. It adds `address_custody_differs` (409): the address is held
+by the same ID and key with another `identity_custody`.
+
 ### `atomic-address-claim-conflict-codes-v1.json`
 
-The complete stable conflict-code vocabulary shared by AWID route tests and Go
-client mapping.
+The vocabulary before `address_custody_differs`, as the frozen aw mirrors it
+(`cli/go/awid/atomic_address_claim_test.go`).
 
 ### `e2ee-v2-cross-language.json`
 
@@ -481,6 +488,16 @@ assert plaintext is absent from the outer envelope. Policy fixtures under
 current/deprecated plaintext flags, and rollout requirements; server tests
 consume all three fixtures. The private material must never be reused outside
 tests.
+
+### `e2ee-key-wrap-reader-v1.json`
+
+Which encrypted mail a reader opens
+([Key-Wrap Binding](../e2e-messaging-contract.md#key-wrap-binding)): the
+recipient after its signing key was replaced, the sender's own copy, another
+identity with the same key, a local identity, and envelopes whose wrap or
+encrypted part names its reader otherwise than the signed recipient list. Every
+envelope is signed and encrypted whole, so a refusal has the one cause the case
+names. The X25519 keys are test keys.
 
 ### `team-auth-envelope-v2.json`
 
@@ -495,6 +512,15 @@ identity, whose `did_aw` is the empty string. The aweb server, Go conformance
 suite, and channel-core request signer consume every case; the public naapp
 verifiers consume the certificate cases. See
 [`team-auth-envelope-v2.md`](../team-auth-envelope-v2.md).
+
+### `app-file-upload-v1.json`
+
+The signed upload verifier cases for [large files in signed app
+requests](../app-file-uploads.md). Each case records ordered HTTP headers, the
+canonical signed payload and the exact, base64-encoded body bytes. The accepted
+case is exactly at the declared tool limit. Refusal cases distinguish checks
+before the first body read from failures during or after streaming.
+Regenerate with `uv run --project awid python docs/vectors/generate_app_file_upload.py`.
 
 ### `federation-origin-ip-v1.json`
 
@@ -873,6 +899,57 @@ starting after the first epoch reported unlinked, a misplaced receipt, an
 event out of position order, a repeated event, altered content, key evidence
 that is not the producer, and a checkpoint by a key not accepted. Malformed
 cases give a bundle the verifier refuses and the number of its first bad line.
+### `machine-act-v1.json`
+
+The `aweb.machine-act/1` act a machine's owner signs, the machine's signed
+answer and its list statement (aweb-aein.5; contract in
+[`machine-act.md`](../machine-act.md)). The file carries the three prefixes
+and the seeds of the keys that made it. Positive cases are an `agent.start`,
+an `agent.stop`, a `machine.describe` and the five harness acts of
+[`machine-act-harness.md`](../machine-act-harness.md) (a
+`harness.login.start` with and without `replace`, a `harness.login.input`, a
+`harness.login.status` of a sign-in and of a harness, a
+`harness.login.cancel` and a `harness.logout`), each with the act, the bytes
+signed, the signature, the owner's key, the verifier's clock and the act's
+digest. Negatives are `act_malformed` for an unknown act, a harness act
+outside the list and each harness act with a field missing, of the wrong
+shape or not its own (a `replace` that is `false`, a typed line in clear, a
+status of both a sign-in and a harness or of neither, a logout that names
+no harness), a wrong version or
+type, each missing field, a field that is not
+the act's, a `machine.describe` with no key, with a team or with a padded
+key, a machine, team, soul, harness, name or `request_id` of the wrong shape,
+a time with a zone, a lifetime over 300 seconds or one that ends before it
+starts, bytes that are not canonical and a wrong prefix; `signature_invalid`
+for another key's signature; and `expired` past the 30-second skew at either
+end. `answer` and `sealed_answer` are signed answers, the
+second with `outcome` `answered` and a `sealed` body of a seal's shape, and
+`list` is a list statement. An answer carries the digest and `request_id` of
+the act it answers: `answer` answers the `agent.start` and `sealed_answer`
+the `machine.describe`. `harness_answers` are signed answers to harness
+acts, each naming in `act` the positive case it answers, with the `fields`
+it holds beside those every answer has: a
+running and an ended sign-in with `state`, `login_id`, `sealed`, `from` and
+`end`, a cancelled one with `signed_in`, and a harness's own state. The Go
+authority in
+`cli/go/aweb/awid/machineact.go` regenerates the vector byte for byte.
+
+### `machine-act-seal-v1.json`
+
+The `aweb.machine-act.seal/1` seal of what a machine and its owner's page
+send each other through a relay that may not read it (aweb-aein.12; contract
+in [`machine-act-harness.md`](../machine-act-harness.md)): HPKE in base mode
+with X25519, HKDF-SHA256 and AES-256-GCM, the construction of mail and chat,
+whose `info` and associated data are both the canonical binding of the
+direction, the machine, the owner, the act, its `request_id` and, where the
+act has them, its `login_id` and `after`. The file carries the recipient keys'
+seeds. Positive cases open to their plaintext: text to the page for a start,
+a status at an offset and a sign-out, an empty text, and a typed line to the
+machine. Negatives are `seal_invalid`, for a status answer opened under another
+`request_id` and for a typed line opened under another `login_id`. Read by
+`cli/go/aweb/awid/machineact_seal_test.go`, which also seals and opens with
+fresh keys.
+
 ### `owner-act-v1.json`
 
 The `aweb.owner-act/1` artifact, signed by a team's current controller key
@@ -894,6 +971,21 @@ respellings of the signature, non-canonical bytes, and binding `scopes` or
 `reads` out of order or repeated. Positives pin the inclusive 60-second lead
 and a binding with more than one scope in order. The Go authority in
 `cli/go/awid/owneract.go` regenerates the vector byte for byte.
+
+### `owner-act-set-v1.json`
+
+The `hook-binding.activate-set` owner act ([`owner-act.md`](../owner-act.md)),
+generated byte for byte by the `aweb` client's
+`cli/go/aweb/awid/owneract_set_test.go`; the released `aw` does not sign it.
+Positive cases give the bindings, the subject `HookBindingSetSubject` builds
+from them, and the signed act, for one installation, two installations and a
+single binding. Negative cases carry the verifier's stored bindings and refuse
+a stored binding changed, added or missing (`subject_mismatch`) and a
+vocabulary without the set act (`act_not_allowed`). Subject refusals are acts a
+signer must not produce (an empty, unordered or repeated `installation_ids`, a
+`binding_count` of 0 or over 256, a digest not in lowercase hex, a missing or
+extra member). Set refusals are binding lists the builder refuses (empty, out
+of order, repeated, or with a binding a `hook-binding.activate` would refuse).
 
 ### `owner-act-delivery-v1.json`
 
@@ -1106,10 +1198,12 @@ reference duplication are mutation-tested failures.
 | `standing-integration-codes-v1.json` | none yet (requirements; its shape test lands with the clean client) |
 | `standing-addressed-create-delta-v1.json` | No direct consumer. Go CLI covers the command cases in `id_create_controller_home_test.go`, `id_create_founder_home_test.go` and `id_namespace_delivery_origin_test.go`. |
 | `standing-wake-delta-v1.json` | none yet (a proposed delta; its fixtures land with the client's wake step 1) |
-| `atomic-address-claim-conflict-codes-v1.json` | Python AWID `test_atomic_claim_route.py`; Go AWID `atomic_address_claim_test.go` |
+| `atomic-address-claim-conflict-codes-v2.json` | Python AWID `test_atomic_claim_route.py`; Go aweb client AWID `atomic_address_claim_test.go` |
+| `atomic-address-claim-conflict-codes-v1.json` | frozen Go AWID `atomic_address_claim_test.go` |
 | `atomic-address-claim-v1.json` | Python AWID `test_atomic_claim.py`; Go AWID `atomic_address_claim_test.go` |
 | `dns-txt-v1.json` | Python AWID `test_conformance_vectors.py`; Python aweb `test_identity_conformance_vectors.py`; TypeScript channel-core `registry.test.ts`; Go aweb client AWID `no_default_registry_test.go` |
 | `e2ee-v2-cross-language.json` | Python aweb `test_e2ee_crypto_helpers.py` and pre-activation federation harness; Go AWID `e2ee_cross_language_test.go`; TypeScript channel-core `encrypted_dispatch.test.ts` |
+| `e2ee-key-wrap-reader-v1.json` | Python aweb `test_e2ee_crypto_helpers.py`; Go new client AWID `e2ee_key_wrap_reader_test.go` |
 | `egress-address-v1.json` | vm-gate `test_merak.py`; awebai/naapp naapp-lib `test_addresses.py` |
 | `egress-url-v2.json` | awebai/naapp naapp-lib `test_url_vectors.py` |
 | `id-certificates-v1.json` | Python AWID `test_id_certificate_vectors.py`, `test_id_chain_vectors.py`, `test_id_key_response_vectors.py`; Go shared `id_certificates_test.go`, `id_chain_test.go`, `id_key_response_test.go`; Python AWID `id_tree_support.py`, read by the registry's operation-case and route tests; Python server `test_id_tree_contact_replacement.py` (contact-trust operation), `test_id_chain_request_auth.py` (enrollment carrier and identity-only requests); TypeScript channel-core `received_sender_registry.test.ts` |
@@ -1117,12 +1211,15 @@ reference duplication are mutation-tested failures.
 | `identity-log-raw-wire-v1.json` | Python AWID `test_identity_log_verify.py` and `test_external_registry.py`; Go shared `identity_log_raw_wire_test.go`; TypeScript channel-core `registry.test.ts` |
 | `identity-log-v1.json` | Python AWID `test_conformance_vectors.py`, `test_did.py`, `test_external_registry.py`, and `test_identity_log_verify.py`; Python aweb `test_identity_conformance_vectors.py` and pre-activation federation harness; Go AWID `registry_register_test.go`, `federation_authority_test.go`, and `federation_external_registry_test.go`; Go shared `conformance_test.go`; TypeScript channel-core `registry.test.ts`, `log_rollback.test.ts`, and `received_sender_trust.test.ts`; Go aweb client AWID `cross_registry_send_test.go` |
 | `message-display-binding-v1.json` | Go AWID `request_envelope_as_message_test.go`; TypeScript channel-core `request_envelope_as_message.test.ts` |
+| `message-row-form-v1.json` | Go new client AWID `received_form_test.go`; TypeScript channel-core `message_row_form.test.ts` |
 | `message-signing-v1.json` | Python AWID and aweb conformance tests, including the pre-activation federation harness; Go shared `conformance_test.go` |
 | `registry-rotation-v1.json` | Go new client AWID `retired_key_test.go` |
 | `pin-store-raw-wire-v1.json` | Go shared `pin_store_raw_wire_test.go`; TypeScript channel-core `pin_store_raw_wire.test.ts` |
 | `points-v1.json` | Go aweb client `mail_points_test.go`; the aweb app's pin tests |
 | `rotation-announcements-v1.json` | Python AWID and aweb conformance tests; Go shared `conformance_test.go` |
 | `stable-id-v1.json` | Python AWID and aweb conformance tests; Go shared `conformance_test.go` |
+| `machine-act-v1.json` | Go AWID in the aweb client, `machineact_test.go` |
+| `machine-act-seal-v1.json` | Go AWID in the aweb client, `machineact_seal_test.go` |
 | `thread-act-v1.json` | Go AWID in the aweb client, `thread_act_test.go`; TypeScript channel-core `thread_act.test.ts` |
 | `thread-act-v2.json` | Go AWID in the aweb client, `thread_act_test.go`; the aweb client's thread state, `mail_question_test.go`; TypeScript channel-core `thread_act.test.ts` |
 | `thread-line-v1.json` | Go AWID in the aweb client, `thread_line_test.go`; Python aweb `test_thread_lines.py` |

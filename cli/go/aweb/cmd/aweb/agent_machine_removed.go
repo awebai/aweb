@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/awebai/aw/aweb/internal/frameworkbundle"
 	"io"
 	"maps"
 	"os"
@@ -206,13 +207,19 @@ func runFrameworkCapture(ctx context.Context, dir string, args ...string) ([]byt
 	if err != nil {
 		return nil, nil, 0, err
 	}
+	return captureFramework(ctx, framework, dir, nil, args...)
+}
+
+// captureFramework is runFrameworkCapture for the framework given, which it
+// proves first, with stdin as the command's input.
+func captureFramework(ctx context.Context, framework frameworkbundle.Framework, dir string, stdin []byte, args ...string) ([]byte, []byte, int, error) {
 	proof, interpreter, err := framework.Prove()
 	if err != nil {
 		return nil, nil, 0, err
 	}
 	var stdout, stderr bytes.Buffer
 	run := exec.CommandContext(ctx, interpreter.Path, append([]string{proof.Launcher}, args...)...)
-	run.Dir, run.Env, run.Stdout, run.Stderr = dir, foregroundExecEnv(), &stdout, &stderr
+	run.Dir, run.Env, run.Stdin, run.Stdout, run.Stderr = dir, foregroundExecEnv(), bytes.NewReader(stdin), &stdout, &stderr
 	err = run.Run()
 	var exited *exec.ExitError
 	if errors.As(err, &exited) {

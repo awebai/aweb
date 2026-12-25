@@ -7,11 +7,11 @@ package main
 // aw's files of the same names, unchanged. What the new client changes is
 // who asks:
 //   - a standing home asks for itself or, when it is an agent certified
-//     directly by a human, for that human (handoff-wire 1a), as in aw; its
-//     own pinned manifest names the app;
+//     directly by a human, for that human (handoff-wire 1a), as in aw;
 //   - a person asks for themself with --human and --human-domain, or as the
-//     one signed in on this machine, naming with --app-home the standing
-//     home that installed the app, as for app credential register.
+//     one signed in on this machine where no home is selected (actingPerson);
+//   - the app is the team's installation, with the manifest it pins
+//     (installedTeamApp).
 
 import (
 	"context"
@@ -28,6 +28,7 @@ import (
 
 	"github.com/awebai/aw/aweb/awid"
 	"github.com/awebai/aw/aweb/internal/appmanifest"
+	"github.com/awebai/aw/aweb/internal/grantapps"
 	"github.com/awebai/aw/aweb/internal/handoff"
 	"github.com/spf13/cobra"
 )
@@ -40,7 +41,7 @@ const appHumanLifetime = 45 * time.Minute
 var terminalAttached = awid.ControllingTerminalAttached
 
 func newAppHumanCmd() *cobra.Command {
-	var appHome, human, humanDomain string
+	var human, humanDomain string
 	cmd := &cobra.Command{
 		Use:   "human <app> [<action>] [--<param> <value>...]",
 		Short: "Run an action an app declares for its role holders, in a passkey session",
@@ -48,8 +49,7 @@ func newAppHumanCmd() *cobra.Command {
 			"in a console session that a browser passkey login opens for your holding of the action's role.\n" +
 			"`aweb app human <app> --help` lists the declared actions. A protected field is typed at the\n" +
 			"terminal with echo off and has no flag; a one-time output is written only to the terminal.\n" +
-			"An agent's home asks for the human who certified it; a person names the home that installed\n" +
-			"the app with --app-home.",
+			"An agent's home asks for the human who certified it; a person asks for themself.",
 		DisableFlagParsing: true,
 	}
 	cmd.RunE = func(cmd *cobra.Command, args []string) error {
@@ -57,9 +57,8 @@ func newAppHumanCmd() *cobra.Command {
 		if err != nil {
 			return err
 		}
-		return runAppHuman(cmd, args, appHome, human, humanDomain)
+		return runAppHuman(cmd, args)
 	}
-	cmd.Flags().StringVar(&appHome, "app-home", "", "As a person: the standing home that installed the app")
 	addPersonFlags(cmd, &human, &humanDomain, "Run")
 	return cmd
 }
@@ -97,27 +96,27 @@ func takeOwnFlags(cmd *cobra.Command, args []string) ([]string, error) {
 	return rest, nil
 }
 
-// sessionHolder is who asks for a session: a person for themself when one
-// is named or --app-home is given, otherwise the selected standing home.
-func sessionHolder(cmd *cobra.Command, appName, appHome, human, humanDomain string) (*holderParty, error) {
-	if personRequested(cmd) || cmd.Flags().Changed("app-home") {
-		p, err := selectedOrNamedPerson(cmd, human, humanDomain)
-		if err != nil {
-			return nil, err
-		}
-		return personHolder(cmd, p, appHome, appName)
-	}
-	home, err := selectedHome(cmd)
+// sessionHolder is who asks for a session: the acting person for themself,
+// otherwise the selected standing home.
+func sessionHolder(cmd *cobra.Command, appName string) (*holderParty, error) {
+	p, err := actingPerson(cmd)
 	if err != nil {
 		return nil, err
 	}
-	app, err := installedHolderApp(home, appName, reservedRootCommandNames(cmd.Root()))
+	if p != nil {
+		return personHolder(cmd, p, appName)
+	}
+	home, err := selectedHome(cmd)
 	if err != nil {
 		return nil, err
 	}
 	ctx, cancel := context.WithTimeout(commandContext(cmd), awid.APITimeout())
 	defer cancel()
 	client, signed, err := signedTeamClient(ctx, home, selectedTeam(cmd), nil)
+	if err != nil {
+		return nil, err
+	}
+	app, err := installedHolderApp(ctx, client, signed.Membership.TeamID, appName, reservedRootCommandNames(cmd.Root()))
 	if err != nil {
 		return nil, err
 	}
@@ -144,12 +143,12 @@ func sessionHolder(cmd *cobra.Command, appName, appHome, human, humanDomain stri
 		if err != nil {
 			return nil, err
 		}
-		if err := signResidentRequestHeaders(headers, method, target, signed, body, time.Now().UTC().Format(time.RFC3339), standing); err != nil {
+		if err := grantapps.SignResidentRequest(headers, method, target, signed, body, time.Now().UTC().Format(time.RFC3339), standing); err != nil {
 			return nil, err
 		}
 		return headers, nil
 	})
-	return &holderParty{app: app, client: client, signed: signed, principal: principal, sign: sign, close: func() {}}, nil
+	return &holderParty{app: app, signed: signed, principal: principal, sign: sign, close: func() {}}, nil
 }
 
 // holderFor is the holder the identity requester starts sessions for
@@ -167,7 +166,7 @@ func holderFor(requester string, chain map[string]any, appName string) (string, 
 	if len(certificates) == 0 || fields(certificates[len(certificates)-1])["kind"] != "agent" {
 		return requester, nil
 	}
-	missing := withErrorCode("requester_missing", fmt.Errorf("this identity is not an agent certified directly by a human, so it cannot start a session for one; run it as the holder yourself: aweb app human %s --app-home <the home that installed the app>, with --human and --human-domain or as the person signed in on this machine", appName))
+	missing := withErrorCode("requester_missing", fmt.Errorf("this identity is not an agent certified directly by a human, so it cannot start a session for one; run it as the holder yourself: aweb app human %s, with --human and --human-domain or as the person signed in on this machine", appName))
 	if len(certificates) < 2 {
 		return "", missing
 	}
@@ -180,11 +179,11 @@ func holderFor(requester string, chain map[string]any, appName string) (string, 
 	return holder, nil
 }
 
-func runAppHuman(cmd *cobra.Command, args []string, appHome, human, humanDomain string) error {
+func runAppHuman(cmd *cobra.Command, args []string) error {
 	if len(args) == 0 || isManifestHelpToken(args[0]) {
 		return cmd.Help()
 	}
-	holder, err := sessionHolder(cmd, args[0], appHome, human, humanDomain)
+	holder, err := sessionHolder(cmd, args[0])
 	if err != nil {
 		return err
 	}
@@ -192,7 +191,7 @@ func runAppHuman(cmd *cobra.Command, args []string, appHome, human, humanDomain 
 	app := holder.app
 	actions := app.Resolved.OwnerActs.SessionActions
 	if len(args) == 1 || isManifestHelpToken(args[1]) {
-		fmt.Fprint(cmd.OutOrStdout(), formatSessionActions(app.Name, actions))
+		fmt.Fprint(cmd.OutOrStdout(), formatSessionActions(app.AppID, actions))
 		return nil
 	}
 	action, err := sessionAction(actions, args[1])

@@ -12,6 +12,7 @@ import json
 import os
 from uuid import UUID
 
+from request_signing import team_auth
 import pytest
 
 from identity_binding_support import register_global_identity
@@ -28,7 +29,6 @@ from test_dashboard_privacy import TEAM, privacy_app  # noqa: F401
 from test_messages_http import (
     _make_certificate,
     _encode_certificate,
-    _signed_team_headers,
 )
 from member_rows import member_name_prefix
 
@@ -149,14 +149,13 @@ async def test_contacts_only_real_delivery(
 
         async def request(actor, team, method, path, payload=None):
             body = json.dumps(payload).encode() if payload is not None else b""
-            headers = _signed_team_headers(
-                actor.sk, actor.did, team, actor.certificate, body
-            )
+            auth = team_auth(actor.sk, actor.did, team, actor.certificate)
             return await env.client.request(
                 method,
                 path,
                 content=body,
-                headers={**headers, "Content-Type": "application/json"},
+                auth=auth,
+                headers={"Content-Type": "application/json"},
             )
 
         async def send_both(expected):
@@ -378,13 +377,12 @@ async def test_unmarked_global_recipient_keeps_strict_policy(privacy_app, raw_di
             ),
         ):
             body = json.dumps(payload).encode()
-            headers = _signed_team_headers(
-                sender.sk, sender.did, TEAM, sender.certificate, body
-            )
+            auth = team_auth(sender.sk, sender.did, TEAM, sender.certificate)
             response = await env.client.post(
                 path,
                 content=body,
-                headers={**headers, "Content-Type": "application/json"},
+                auth=auth,
+                headers={"Content-Type": "application/json"},
             )
             assert response.status_code == expected, response.text
             if expected == 403:
@@ -456,12 +454,13 @@ async def test_unverified_caller_cannot_change_another_identity_policy(privacy_a
 
     async def request(actor, team, certificate, method, path, payload):
         body = json.dumps(payload).encode()
-        headers = _signed_team_headers(actor.sk, actor.did, team, certificate, body)
+        auth = team_auth(actor.sk, actor.did, team, certificate)
         return await env.client.request(
             method,
             path,
             content=body,
-            headers={**headers, "Content-Type": "application/json"},
+            auth=auth,
+            headers={"Content-Type": "application/json"},
         )
 
     refused = await request(attacker, evil_team, forged, "POST", "/v1/connect", {})
@@ -564,13 +563,12 @@ async def test_contact_creation_paths_bind_identity_before_delivery(
 
         async def request(actor, team, path, payload):
             body = json.dumps(payload).encode()
-            headers = _signed_team_headers(
-                actor.sk, actor.did, team, actor.certificate, body
-            )
+            auth = team_auth(actor.sk, actor.did, team, actor.certificate)
             return await env.client.post(
                 path,
                 content=body,
-                headers={**headers, "Content-Type": "application/json"},
+                auth=auth,
+                headers={"Content-Type": "application/json"},
             )
 
         async def send_both(expected):

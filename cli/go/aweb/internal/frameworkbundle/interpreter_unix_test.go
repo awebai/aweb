@@ -330,8 +330,12 @@ func TestCheckNodeRefusesUnsafeOwnershipOrPermissions(t *testing.T) {
 		}
 		chmod(t, dir, 0o775)
 		t.Cleanup(func() { _ = os.Chmod(dir, 0o755) })
+		notPrivate(t, dir)
 		_, err := CheckNode(node)
 		wantRefusal(t, err, StepInterpreter, dir+" is writable by another user")
+		private(t, dir)
+		_, err = CheckNode(node)
+		wantPrivateGroupAnswer(t, err, StepInterpreter, dir)
 	})
 	t.Run("owned by another user", func(t *testing.T) {
 		node := fakeNode(t, canonicalTempDir(t), "v22.13.0")
@@ -389,6 +393,7 @@ func TestCheckNodeRefusesUnsafeOwnershipOrPermissions(t *testing.T) {
 		if runtime.GOOS == "darwin" && os.Getegid() == macOSAdminGroup {
 			t.Skip("the operator's group is the admin group")
 		}
+		notPrivate(t, dir)
 		detail := nodeRefusal(t, checkNodeOwnership(node, uint32(os.Geteuid())))
 		if !strings.Contains(detail, "\n  chmod g-w "+dir+"\n") || strings.Contains(detail, "go-w") || strings.Contains(detail, "sudo") {
 			t.Fatalf("an operator's group-writable directory:\n%s", detail)
@@ -436,10 +441,10 @@ func TestTheNodeFixClearsOnlyTheRefusedBits(t *testing.T) {
 	var found nodeProblems
 	admin := syscall.Stat_t{Uid: operator, Gid: macOSAdminGroup}
 	admin.Mode = typedMode(admin.Mode, syscall.S_IFDIR|0o777)
-	found.add("/opt/homebrew", admin, nodeDirectoryMode("darwin", admin), operator)
+	found.add("/opt/homebrew", admin, darwinMode(admin, operator), operator)
 	plain := syscall.Stat_t{Uid: operator}
 	plain.Mode = typedMode(plain.Mode, syscall.S_IFDIR|0o777)
-	found.add("/opt/other", plain, nodeDirectoryMode("darwin", plain), operator)
+	found.add("/opt/other", plain, darwinMode(plain, operator), operator)
 	if commands := found.commands(); strings.Join(commands, "|") != "chmod o-w /opt/homebrew|chmod go-w /opt/other" {
 		t.Fatalf("commands: %q", commands)
 	}

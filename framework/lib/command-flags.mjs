@@ -1,3 +1,9 @@
+import { clientCommand, isFrameworkPair } from "./framework-pair.mjs";
+/** A usage line as the command that was run takes it: under aweb's launcher without the flags aweb
+ *  refuses before it hands a command over, --server and --run-source (cli/go/aweb/cmd/aweb/spawn.go,
+ *  frameworkReadOnlyRefused; requireOrganisation in bin/oats.mjs). */
+const PAIR_REFUSED_FLAGS = / \[--run-source\]| \[--server <id>\]| \| --server <id>(?=\])/g;
+export const shownUsage = (usage) => (isFrameworkPair() ? usage.replace(PAIR_REFUSED_FLAGS, "") : usage);
 /** lib/command-flags.mjs — the flags each state-changing kernel command defines (oats-project/oats#1791),
  *  and the one check of a command's argv against them, which the CLI's dispatch runs before the command
  *  runs and before a `--server` command is sent to its host: a flag the command does not define, a value
@@ -5,7 +11,7 @@
  *  a mistyped protective flag (`--keep-dirs` for `--keep-dir`) never does the unprotected thing. A command
  *  missing here is not checked. Kernel-private, not exported from `./core`. Dependency-free. */
 
-export const RETIRE_DELETE_BRANCH_REFUSED = "oats retire no longer deletes branches: --delete-branch is not accepted. Retire without it; the branch is left in the repository. Inspect it there and delete it with Git if it is no longer wanted.";
+export const RETIRE_DELETE_BRANCH_REFUSED = `${clientCommand()} retire no longer deletes branches: --delete-branch is not accepted. Retire without it; the branch is left in the repository. Inspect it there and delete it with Git if it is no longer wanted.`;
 /** The spellings the related-work rename (feature instance-related-work) kept as deprecated aliases
  *  (feature instance-same-work, the compatibility layer): `oats spawn … --same-work` is `--related-work`,
  *  and `oats instance same-work` is `oats instance related-work`. Each use prints its line on stderr, once,
@@ -28,8 +34,8 @@ export function sameWorkDeprecation(argv) {
 }
 /** A bare capability setting, `key=value`: one word, never a task. */
 const SETTING_RE = /^[A-Za-z0-9_.-]+=\S*$/;
-export const RETIRE_USAGE = "usage: oats retire <instance> [--plan] [--plan-revision <rev> --idempotency-key <key>] [--home <path>] [--dir <d>] [--server <id>] [--self] [--discard-worktree] [--keep-dir] [--force] [--json]";
-export const SPAWN_USAGE = "usage: oats spawn <agent> [<task>|--task <text>|--task-file <f>] [--team <label>] [--purpose <slug>|--name <slug>|--suggest-name] [--preview] [--base <ref>] [--model <id>|@native-default] [--allow-child-spawns|--no-child-spawns] [--relation child|sibling|parent|unrelated --relative-to <instance> [--relative-root <agents-root>]] [--parent <instance>] [--related-work|--same-work] [--repo <r>] [--work worktree|checkout|attached|workspace|directory] [--work-dir <owner-work>] [--harness pi|claude|codex|antigravity] [--backend tmux|<session provider>] [--launch-choice <name>=<value>]… [--yolo|--no-yolo] [--background|--no-background] [--model <m>] [--branch <b>] [--for-thread <conversation_id> (--thread-title <title> | --doing <what> [--for-task <slug>])] [--no-launch] [--json]";
+export const RETIRE_USAGE = shownUsage(`usage: ${clientCommand()} retire <instance> [--plan] [--plan-revision <rev> --idempotency-key <key>] [--home <path>] [--dir <d>] [--server <id>] [--self] [--discard-worktree] [--keep-dir] [--force] [--json]`);
+export const SPAWN_USAGE = shownUsage(`usage: ${clientCommand()} spawn <agent> [<task>|--task <text>|--task-file <f>] [--team <label>] [--purpose <slug>|--name <slug>|--suggest-name] [--owner-act <abs-file>] [--preview] [--base <ref>] [--model <id>|@native-default] [--allow-child-spawns|--no-child-spawns] [--relation child|sibling|parent|unrelated --relative-to <instance> [--relative-root <agents-root>]] [--parent <instance>] [--related-work|--same-work] [--repo <r>] [--work worktree|checkout|attached|workspace|directory] [--work-dir <owner-work>] [--harness pi|claude|codex|antigravity] [--backend tmux|<session provider>] [--launch-choice <name>=<value>]… [--yolo|--no-yolo] [--background|--no-background] [--model <m>] [--branch <b>] [--for-thread <conversation_id> (--thread-title <title> | --doing <what> [--for-task <slug>])] [--no-launch] [--json]`);
 export const SYNC_USAGE = "usage: oats sync [--dir <deployment>] [--plan] [--json]";
 export const APPROVAL_REMOVED = "package approval was removed; declaring a package in packages: is the trust decision";
 export const TEAMS_USAGE = "usage: oats teams [--json] | oats teams add <label> --team <id> [--description <d>] [--no-default] | oats teams remove <label> | oats teams default <label> [--if-absent | --expect <label>]  [--dir <deployment>] [--json]";
@@ -77,7 +83,7 @@ const SESSION_ADDRESS = Object.freeze(["--home", "--instance", "--server"]);
 export const NATIVE_RECORD_REFUSED = "--native-record outcome inspection is gone (the captured/portable path was removed in 0.26)";
 const NATIVE_RECORD_GONE = Object.freeze({ "--native-record": NATIVE_RECORD_REFUSED });
 /** A resume is this machine's (#1559, D1): a server resumes its own instances. */
-export const RESUME_LOCAL_ONLY = "session resume and session start --resume act on this machine's instances only; a server runs oats session resume itself";
+export const RESUME_LOCAL_ONLY = "session resume, and session start with --resume or --continue, act on this machine's instances only; a server runs oats session resume itself";
 const UPDATE_TAKES_NO_PACKAGE = "oats update takes no package: pin package versions in oats-workspace.yaml (`oats package add <id> <version>`), then `oats sync`; bare `oats update [--check] [--yes]` updates the kernel";
 const SPAWN_REMOVED_SOUL = (flag) => `${flag} created a local soul under local-agents/, which the workspace model removed — author souls/<name>/soul.yaml + AGENTS.md in a member repository, then \`oats sync\``;
 /** `oats teams` and `oats soul launch` answer a flag they do not take with E_USAGE in their own words
@@ -119,19 +125,19 @@ export const COMMAND_FLAGS = Object.freeze([
   // --for-thread, --thread-title, --doing and --for-task tie the agent to a thread (feature thread-tie,
   // lib/thread-tie.mjs).
   { command: "spawn", operands: ["soul", "task"], required: 1,
-    values: ["--agents-root", "--backend", "--base", "--branch", "--dir", "--doing", "--expect-decision", "--for-task", "--for-thread", "--harness", "--herdr-socket", "--idempotency-key", "--instance", "--launch-choice", "--launch-config", "--made-by-automation", "--max-age", "--model", "--name", "--parent", "--permanent", "--provider", "--purpose", "--relation", "--relative-root", "--relative-to", "--repo", "--runtime", "--server", "--task", "--task-file", "--team", "--thread-title", "--trigger-event", "--wake-cron", "--wake-every", "--wake-file", "--wake-json", "--wake-message", "--wake-message-file", "--wake-tz", "--work", "--work-dir"],
+    values: ["--agents-root", "--backend", "--base", "--branch", "--dir", "--doing", "--expect-decision", "--for-task", "--for-thread", "--harness", "--herdr-socket", "--idempotency-key", "--instance", "--launch-choice", "--launch-config", "--made-by-automation", "--max-age", "--model", "--name", "--owner-act", "--parent", "--permanent", "--provider", "--purpose", "--relation", "--relative-root", "--relative-to", "--repo", "--runtime", "--server", "--task", "--task-file", "--team", "--thread-title", "--trigger-event", "--wake-cron", "--wake-every", "--wake-file", "--wake-json", "--wake-message", "--wake-message-file", "--wake-tz", "--work", "--work-dir"],
     arity: { "--provider": 2 },
     switches: ["--allow-child-spawns", "--background", "--json", "--no-background", "--no-child-spawns", "--no-launch", "--no-yolo", "--preview", "--related-work", "--same-work", "--suggest-name", "--yolo"],
     // Local souls (local-agents/) are gone with the workspace model: a soul is a member
     // repository's souls/<name>, so spawn never writes one.
     refused: { "--instructions-file": SPAWN_REMOVED_SOUL("--instructions-file"), "--def-file": SPAWN_REMOVED_SOUL("--def-file"),
       "--ephemeral": "--ephemeral was removed by the runtime-boundary ruling — declare the agent in a capability manifest (agents:) for automatic ephemeral semantics" },
-    unknown: (flag) => ({ code: "E_BAD_ARGS", message: `oats spawn: unknown flag ${flag}` }),
+    unknown: (flag) => ({ code: "E_BAD_ARGS", message: `${clientCommand()} spawn: unknown flag ${flag}` }),
     // A bare key=value after the soul was once read as nothing and the spawn joined nothing: it is a
     // capability setting meant as --provider, never a task.
     operandsProblem: ([soul, task]) => (task !== undefined && SETTING_RE.test(task) ? { code: "E_BAD_ARGS",
-      message: `oats spawn: unexpected argument ${JSON.stringify(task)} after the soul ${JSON.stringify(soul)}: a capability setting is given as --provider <capability> key=value (here: --provider <capability> ${task}), and a task of that one word as --task ${JSON.stringify(task)}` } : undefined),
-    extra: ([, task, a]) => ({ code: "E_BAD_ARGS", message: `oats spawn: unexpected argument ${JSON.stringify(a)} after the task ${JSON.stringify(task)}: spawn takes one soul and one task` }),
+      message: `${clientCommand()} spawn: unexpected argument ${JSON.stringify(task)} after the soul ${JSON.stringify(soul)}: a capability setting is given as --provider <capability> key=value (here: --provider <capability> ${task}), and a task of that one word as --task ${JSON.stringify(task)}` } : undefined),
+    extra: ([, task, a]) => ({ code: "E_BAD_ARGS", message: `${clientCommand()} spawn: unexpected argument ${JSON.stringify(a)} after the task ${JSON.stringify(task)}: spawn takes one soul and one task` }),
     usage: SPAWN_USAGE },
   // An unknown flag or an argument of sync is refused before anything is read or written (#731).
   { command: "sync", operands: [], values: ["--dir"], switches: ["--plan", "--json"], refused: { "--approve": `--approve: ${APPROVAL_REMOVED}` }, usage: SYNC_USAGE },
@@ -163,18 +169,18 @@ export const COMMAND_FLAGS = Object.freeze([
     usage: "usage: oats worktree add --purpose <p> --branch <b> --base <remote-branch> [--repo <member key|clone path>] [--preview] [--json]" },
   { command: "worktree remove", operands: [], values: ["--purpose"], switches: ["--json"], refused: WORKTREE_REFUSED,
     usage: "usage: oats worktree remove --purpose <p> [--json]" },
-  { command: "start", operands: ["instance"], values: ["--home", "--dir", "--launch-config", "--harness", "--model", "--launch-choice"], switches: [...SESSION_SWITCHES, "--resume"],
-    usage: "usage: oats start <instance> [--resume | [--launch-config <name>|none | --reselect-launch] [--harness pi|claude|codex|antigravity] [--model <id>] [--yolo|--no-yolo]] [--home <abs>] [--dir <d>] [--json]" },
+  { command: "start", operands: ["instance"], values: ["--home", "--dir", "--launch-config", "--harness", "--model", "--launch-choice"], switches: [...SESSION_SWITCHES, "--resume", "--continue"],
+    usage: `usage: ${clientCommand()} start <instance> [--resume | --continue | [--launch-config <name>|none | --reselect-launch] [--harness pi|claude|codex|antigravity] [--model <id>] [--yolo|--no-yolo]] [--home <abs>] [--dir <d>] [--json]` },
   { command: "stop", operands: ["instance"], values: ["--home", "--dir"], switches: ["--no-recursive", "--json"],
-    usage: "usage: oats stop <instance> [--no-recursive] [--home <abs>] [--dir <d>] [--json]" },
-  { command: "session start", operands: [], refused: NATIVE_RECORD_GONE, values: [...SESSION_VALUES, "--launch-choice"], switches: [...SESSION_SWITCHES, "--resume"],
-    usage: "usage: oats session start (--home <abs> | --server <id> (--instance <name> | --home <abs>)) [--launch-config <name>|none | --reselect-launch] [--harness pi|claude|codex|antigravity] [--model <id>] [--yolo|--no-yolo] [--launch-choice <name>=<value>]… [--resume] [--json]" },
+    usage: `usage: ${clientCommand()} stop <instance> [--no-recursive] [--home <abs>] [--dir <d>] [--json]` },
+  { command: "session start", operands: [], refused: NATIVE_RECORD_GONE, values: [...SESSION_VALUES, "--launch-choice"], switches: [...SESSION_SWITCHES, "--resume", "--continue"],
+    usage: "usage: oats session start (--home <abs> | --server <id> (--instance <name> | --home <abs>)) [--launch-config <name>|none | --reselect-launch] [--harness pi|claude|codex|antigravity] [--model <id>] [--yolo|--no-yolo] [--launch-choice <name>=<value>]… [--resume | --continue] [--json]" },
   { command: "session restart", operands: [], values: [...SESSION_VALUES, "--launch-choice", "--stop-grace"], switches: SESSION_SWITCHES,
-    refused: { ...NATIVE_RECORD_GONE, "--resume": "--resume exists on session start only: it brings back a session that was lost" },
+    refused: { ...NATIVE_RECORD_GONE, "--resume": "--resume exists on session start only: it brings back a session that was lost", "--continue": "--continue exists on session start only: it continues a stopped home's last conversation" },
     usage: "usage: oats session restart (--home <abs> | --server <id> (--instance <name> | --home <abs>)) [--launch-config <name>|none | --reselect-launch] [--harness pi|claude|codex|antigravity] [--model <id>] [--yolo|--no-yolo] [--launch-choice <name>=<value>]… [--stop-grace <seconds>] [--json]" },
   { command: "session resume", operands: [], values: ["--deployment"],
     refused: { ...NATIVE_RECORD_GONE, "--server": RESUME_LOCAL_ONLY }, switches: ["--plan", "--without-provider-inspect", "--json"], usage: "usage: oats session resume [--deployment <dir>] [--plan [--without-provider-inspect]] [--json]" },
-  { command: "session input", operands: [], refused: NATIVE_RECORD_GONE, values: ["--home", "--text-file"], switches: ["--json"], usage: "usage: oats session input --home <abs> [--text-file <path>] [--json]" },
+  { command: "session input", operands: [], refused: NATIVE_RECORD_GONE, values: ["--home", "--text-file"], switches: ["--json"], usage: `usage: ${clientCommand()} session input --home <abs> [--text-file <path>] [--json]` },
   { command: "session receive", operands: [], refused: NATIVE_RECORD_GONE, values: ["--home", "--name"], switches: ["--json"], usage: "usage: oats session receive --home <abs> --name <file name> [--json]" },
   { command: "session upload", operands: [], refused: NATIVE_RECORD_GONE, values: ["--file", ...SESSION_ADDRESS], switches: ["--json"],
     usage: "usage: oats session upload --file <path> (--home <abs> | --server <id> (--instance <name> | --home <abs>)) [--json]" },
@@ -197,7 +203,7 @@ export const COMMAND_FLAGS = Object.freeze([
   { command: "trigger add", operands: [], values: ["--file", "--from", "--set", "--id", "--description", "--workspace", "--runs-on", "--owner", "--dir"], switches: ["--json"],
     usage: "usage: oats trigger add (--file <trigger.json> | --from <package>:<template> [--set <name>=<value>]… [--id <id>]) [--description=<text>] [--workspace <member> --runs-on <host> --owner <host>/<login>] [--dir <deployment>] [--json]" },
   { command: "trigger poll", operands: ["id"], values: ["--dir", "--max-age"], switches: TRIGGER_RUN_SOURCE, usage: "usage: oats trigger poll <id> --run-source [--max-age <s>] [--dir <deployment>] [--json]" },
-  { command: "trigger test", operands: ["id"], values: ["--dir"], switches: TRIGGER_RUN_SOURCE, usage: "usage: oats trigger test <id> [--run-source] [--dir <deployment>] [--json]" },
+  { command: "trigger test", operands: ["id"], values: ["--dir"], switches: TRIGGER_RUN_SOURCE, usage: `usage: ${clientCommand()} trigger test <id> [--run-source] [--dir <deployment>] [--json]` },
   trigger("remove"),
   trigger("enable"),
   trigger("disable"),
@@ -221,7 +227,7 @@ export const COMMAND_FLAGS = Object.freeze([
     usage: "usage: oats launch-config set <name> --file <json> [--keep-env] [--dir <scope> | --server <id>] [--json]" },
   { command: "launch-config remove", operands: ["name"], values: ["--dir", "--server"], switches: ["--json"], refused: launchConfigWrite("remove"),
     usage: "usage: oats launch-config remove <name> [--dir <scope> | --server <id>] [--json]" },
-  { command: "automations refresh", operands: [], values: ["--dir"], switches: ["--json"], usage: "usage: oats automations refresh [--dir <deployment>] [--json]" },
+  { command: "automations refresh", operands: [], values: ["--dir"], switches: ["--json"], usage: `usage: ${clientCommand()} automations refresh [--dir <deployment>] [--json]` },
   // `oats update <package>` left with the installed tier (packages are pinned in the workspace file:
   // `oats package add`); only the kernel self-update remains, and a package word is answered with that.
   { command: "update", operands: [], values: ["--dir"], switches: ["--check", "--yes", "--json"], refused: { "--to": UPDATE_TAKES_NO_PACKAGE },
@@ -259,7 +265,7 @@ export function commandArgvProblem(argv) {
   if (extra !== null) return c.extra ? c.extra(given) : { code: "E_BAD_ARGS", message: extraArgument(c, extra, given), details: { argument: extra } };
   const operands = c.operandsProblem?.(given);
   if (operands) return operands;
-  if (routed && given.length < c.required) return { code: "E_USAGE", message: c.usage };
+  if (routed && given.length < c.required) return { code: "E_USAGE", message: shownUsage(c.usage) };
   return undefined;
 }
 
@@ -273,7 +279,7 @@ export function spawnTaskAsFlag(argv) {
   const { given, at } = walkArgv(c, argv);
   if (!given || given.length < 2) return { argv };
   const other = argv.find((a) => a === "--task" || a === "--task-file");
-  if (other) return { problem: { code: "E_BAD_ARGS", message: `oats spawn: a positional task and ${other} were both given: give the task one way` } };
+  if (other) return { problem: { code: "E_BAD_ARGS", message: `${clientCommand()} spawn: a positional task and ${other} were both given: give the task one way` } };
   return { argv: [...argv.slice(0, at[1]), "--task", given[1], ...argv.slice(at[1] + 1)] };
 }
 
@@ -296,10 +302,10 @@ function walkArgv(c, argv) {
     if (extra === null) {
       if (c.refused && Object.hasOwn(c.refused, flag)) return { problem: { code: "E_BAD_ARGS", message: c.refused[flag], details: { flag } } };
       if (c.switches.includes(flag)) {
-        if (flag !== a) return { problem: { code: "E_BAD_ARGS", message: `oats ${c.command}: ${flag} takes no value (got ${a})\n${c.usage}`, details: { flag } } };
+        if (flag !== a) return { problem: { code: "E_BAD_ARGS", message: `${clientCommand()} ${c.command}: ${flag} takes no value (got ${a})\n${shownUsage(c.usage)}`, details: { flag } } };
         continue;
       }
-      if (!c.values.includes(flag)) return { problem: c.unknown ? c.unknown(flag) : { code: "E_BAD_ARGS", message: `oats ${c.command}: unknown flag ${flag}\n${c.usage}`, details: { flag } } };
+      if (!c.values.includes(flag)) return { problem: c.unknown ? c.unknown(flag) : { code: "E_BAD_ARGS", message: `${clientCommand()} ${c.command}: unknown flag ${flag}\n${shownUsage(c.usage)}`, details: { flag } } };
       if (flag === "--server") routed = true;
     } else if (!c.values.includes(flag)) continue;
     for (let words = (c.arity[flag] ?? 1) - (flag === a ? 0 : 1); words > 0; words--) {
@@ -315,7 +321,7 @@ function walkArgv(c, argv) {
 }
 
 function extraArgument(c, a, given) {
-  if (!c.operands.length) return `oats ${c.command}: unexpected argument ${JSON.stringify(a)}: ${c.command} takes no argument\n${c.usage}`;
+  if (!c.operands.length) return `${clientCommand()} ${c.command}: unexpected argument ${JSON.stringify(a)}: ${c.command} takes no argument\n${shownUsage(c.usage)}`;
   const last = c.operands.length - 1;
-  return `oats ${c.command}: unexpected argument ${JSON.stringify(a)} after the ${c.operands[last]} ${JSON.stringify(given[last])}: ${c.command} takes ${c.operands.map((n) => `one ${n}`).join(" and ")}\n${c.usage}`;
+  return `${clientCommand()} ${c.command}: unexpected argument ${JSON.stringify(a)} after the ${c.operands[last]} ${JSON.stringify(given[last])}: ${c.command} takes ${c.operands.map((n) => `one ${n}`).join(" and ")}\n${shownUsage(c.usage)}`;
 }

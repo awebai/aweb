@@ -40,15 +40,8 @@ from pgdbm import AsyncDatabaseManager, DatabaseConfig
 from pgdbm.testing import DatabaseTestConfig
 from redis.asyncio import Redis
 
-from awid.attestation_records import (
-    MEMBER_CUSTODY,
-    MEMBER_PERSON,
-    TEAM_CUSTODIAN,
-    sign_record,
-)
 from awid.did import did_key_from_signing_key, generate_keypair
 from awid.external_authority import DNSLookup
-from awid.id_tree_requests import covering_payload
 from awid.dns_verify import DomainAuthority, DnsVerificationError, DomainVerifier
 from awid.contract import normalize_identity_scope
 from awid.ratelimit import NoOpRateLimiter
@@ -263,12 +256,6 @@ class TeamMemberFixture(Protocol):
     def did_key(self) -> str: ...
 
 
-class AttestationOperation(StrEnum):
-    CUSTODIAN = "publish_team_custodian"
-    CUSTODY = "publish_member_custody"
-    PERSON = "publish_member_person"
-
-
 class TeamVisibility(StrEnum):
     PUBLIC = "public"
     PRIVATE = "private"
@@ -457,94 +444,6 @@ class Registry:
             team_controller_signing_key=bytes(authority.signing_key),
             certificate_id=certificate_id,
         )
-
-    async def publish_signed_record(
-        self,
-        *,
-        record: dict[str, Any],
-        signature: str,
-        team_key: SigningKey,
-    ) -> None:
-        """Publish through docs/principal-attestation.md's team-controller boundary."""
-        name, domain = record["team_id"].split(":", 1)
-        prefix = f"/v1/namespaces/{domain}/teams/{name}"
-        if record["type"] == TEAM_CUSTODIAN:
-            operation = AttestationOperation.CUSTODIAN
-            claims = {"team_name": name, "custodian_id": record["custodian_id"]}
-            path = f"{prefix}/custodians/{record['custodian_id']}"
-        elif record["type"] in (MEMBER_CUSTODY, MEMBER_PERSON):
-            operation = (
-                AttestationOperation.CUSTODY
-                if record["type"] == MEMBER_CUSTODY
-                else AttestationOperation.PERSON
-            )
-            claims = {"team_name": name, "certificate_id": record["certificate_id"]}
-            resource = (
-                "custody" if operation is AttestationOperation.CUSTODY else "person"
-            )
-            path = f"{prefix}/certificates/{record['certificate_id']}/{resource}"
-        else:
-            raise ValueError(
-                "Unsupported attestation record type. "
-                "Publish a team custodian, member custody or member person record."
-            )
-        body = canonical_json_bytes({"record": record, "signature": signature})
-        timestamp = datetime.now(UTC).isoformat()
-        payload = covering_payload(
-            aud=self.registry_url,
-            path=path,
-            domain=domain,
-            operation=operation,
-            body=body,
-            timestamp=timestamp,
-            claims=claims,
-            method="PUT",
-        )
-        headers = {
-            "Content-Type": "application/json",
-            "X-AWEB-Timestamp": timestamp,
-            "X-AWEB-Signed-Payload": base64.urlsafe_b64encode(payload)
-            .rstrip(b"=")
-            .decode("ascii"),
-            "Authorization": f"DIDKey {_did_key(team_key)} {sign_message(bytes(team_key), payload)}",
-        }
-        async with httpx.AsyncClient(
-            transport=self.transport, base_url=self.registry_url
-        ) as client:
-            response = await client.put(path, content=body, headers=headers)
-        response.raise_for_status()
-
-    async def add_custody(
-        self,
-        member: TeamMemberFixture,
-        *,
-        custodian_id: str,
-        issuer: SigningKey,
-    ) -> None:
-        """Register the signed custodian and custody through their actual AWID writers."""
-        issued_at = datetime.now(UTC).replace(microsecond=0)
-        common = {
-            "v": 1,
-            "team_id": member.team_id,
-            "team_did_key": member.team_did_key,
-            "custodian_id": custodian_id,
-            "issued_at": issued_at.isoformat().replace("+00:00", "Z"),
-        }
-        records = (
-            {**common, "type": TEAM_CUSTODIAN, "issuer_did_keys": [_did_key(issuer)]},
-            {
-                **common,
-                "type": MEMBER_CUSTODY,
-                "certificate_id": member.certificate_id,
-                "member_did_key": member.did_key,
-            },
-        )
-        for record in records:
-            await self.publish_signed_record(
-                record=record,
-                signature=sign_record(bytes(member.team_key), record),
-                team_key=member.team_key,
-            )
 
     def _client(self) -> RegistryClient:
         if self._registry_client is None:

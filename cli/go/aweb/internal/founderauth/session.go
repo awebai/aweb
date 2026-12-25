@@ -241,7 +241,7 @@ func (e *Error) Error() string {
 		"evidence_unavailable":      "Current registry evidence is unavailable. Retry with the same original state when the registry is available.",
 		"request_unauthenticated":   "The service could not verify this exact signed request. Check the device clock, service origin and original key before retrying.",
 		"malformed":                 "The service refused the request shape. Keep the original state and use a client version paired with this service.",
-		"scope_unknown":             "The service does not support these founder scopes. Check the selected service and client version before retrying.",
+		"scope_unknown":             "This version of aweb and the service do not match. Update aweb and sign in again. If aweb is up to date, the service is older than it.",
 	}
 	if message := advice[e.Code]; message != "" {
 		return message
@@ -728,6 +728,11 @@ func (p *Profile) LoginSession(ctx context.Context, readCode func(context.Contex
 		code, err := readCode(ctx)
 		if errors.Is(err, ErrNoTerminal) {
 			return p.needsATerminal()
+		}
+		if errors.Is(err, context.DeadlineExceeded) {
+			// No code came before the command stopped waiting; the attempt
+			// is kept, so a rerun asks for it again.
+			return refusal("sign_in_out_of_time", "No code was entered before this command stopped waiting. Signing in again asks for the code from the email again while that code is valid, or sends a new one. "+p.rerun("Run", ""))
 		}
 		if err != nil {
 			return err

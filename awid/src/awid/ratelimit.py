@@ -200,6 +200,7 @@ _BUCKET_DEFAULTS: dict[str, tuple[int, int]] = {
     "address_get": (60, 60),
     "address_list": (60, 60),
     "address_occupancy": (60, 60),
+    "address_holders": (60, 60),
     "address_update": (300, 3600),
     "address_delete": (300, 3600),
     "address_reassign": (300, 3600),
@@ -226,9 +227,6 @@ _BUCKET_DEFAULTS: dict[str, tuple[int, int]] = {
     "team_server_get": (120, 60),
     "certificate_revoke": (1000, 3600),
     "revocation_list": (60, 60),
-    "attestation_record_publish": (3000, 3600),
-    "attestation_record_get": (60, 60),
-    "attestation_record_list": (60, 60),
     # Per-signer limits (count_signer). An operation with one counts a write
     # whose signer has proved its authority here, under that signer, and only
     # its other writes in the per-IP bucket above.
@@ -238,6 +236,7 @@ _BUCKET_DEFAULTS: dict[str, tuple[int, int]] = {
     "namespace_update_signer": (30, 3600),
     "namespace_delete_signer": (10, 3600),
     "address_register_signer": (1000, 3600),
+    "address_holders_signer": (1000, 3600),
     "address_update_signer": (1000, 3600),
     "address_delete_signer": (1000, 3600),
     "address_reassign_signer": (1000, 3600),
@@ -251,7 +250,6 @@ _BUCKET_DEFAULTS: dict[str, tuple[int, int]] = {
     "certificate_revoke_signer": (1000, 3600),
     "id_certificate_register_signer": (300, 3600),
     "id_certificate_revoke_signer": (300, 3600),
-    "attestation_record_publish_signer": (2500, 3600),
 }
 
 

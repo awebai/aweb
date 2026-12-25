@@ -77,11 +77,20 @@ func filterVisibleMessages(messages []awid.InboxMessage, isLine func(awid.InboxM
 	return out
 }
 
+// setPersonID seeds the cached person ID when a command already resolved it
+// (for example, mail ask after executeWho).
+func (m messaging) setPersonID(id string) {
+	if m.personCache != nil {
+		m.personCache.done = true
+		m.personCache.id = strings.TrimSpace(id)
+	}
+}
+
 // threadPersonID returns the stable ID (or DID) of the person associated with
 // this messaging client, or "" when none can be established. The result is
 // cached for the lifetime of m so executeWho runs at most once per command.
 func (m messaging) threadPersonID(ctx context.Context) string {
-	if m.person != nil {
+	if m.readsAsPerson() {
 		return m.identity().id()
 	}
 	if m.personCache != nil && m.personCache.done {

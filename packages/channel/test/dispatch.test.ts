@@ -217,10 +217,12 @@ describe("dispatchEvent", () => {
           type: "mail",
           from: "acme.com/alice",
           message_id: "msg-degraded",
+          sent_at: "2025-01-01T00:00:00.000Z",
           subject: "hello",
           responsibility: JSON.stringify({ outcome: "unknown", human_id: null, identity_valid: null, kind: null, reason: "unregistered_identity" }),
           trust_status: "verified",
           verified: "true",
+          sender_id: vectors.stableID,
         },
       },
     });
@@ -270,10 +272,12 @@ describe("dispatchEvent", () => {
           type: "mail",
           from: "acme.com/alice",
           message_id: "msg-local-trust",
+          sent_at: "2025-01-01T00:00:00.000Z",
           subject: "hello",
           responsibility: JSON.stringify({ outcome: "unknown", human_id: null, identity_valid: null, kind: null, reason: "unregistered_identity" }),
           trust_status: "verified",
           verified: "true",
+          sender_id: vectors.stableID,
         },
       },
     });
@@ -335,7 +339,8 @@ describe("dispatchEvent", () => {
       { get: vi.fn() } as never,
       {
         idStatus: { enrollmentFor },
-        verifyStableIdentity: vi.fn(async () => ({ outcome: "OK_DEGRADED" })),
+        verifyStableIdentity: vi.fn(async () => ({ outcome: "OK_VERIFIED", currentDidKey: vectors.did, registryURL: "https://registry.example",
+          verifiedHead: { seq: 1, entryHash: "a".repeat(64), stateHash: "", currentDidKey: vectors.did, fetchedAt: 1 } })),
         resolveIdentity: vi.fn(async () => ({
           did: vectors.did,
           stableID: vectors.stableID,
@@ -369,10 +374,12 @@ describe("dispatchEvent", () => {
           type: "mail",
           from: "acme.com/alice",
           message_id: "msg-stable-recipient",
+          sent_at: "2025-01-01T00:00:00.000Z",
           subject: "stable recipient",
           responsibility: JSON.stringify({ outcome: "unknown", human_id: null, identity_valid: null, kind: null, reason: "unregistered_identity" }),
           trust_status: "verified",
           verified: "true",
+          sender_id: vectors.stableID,
         },
       },
     });

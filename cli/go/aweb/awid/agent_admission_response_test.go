@@ -370,3 +370,64 @@ func TestAgentAdmissionCustodyRefusalIsOnlyAClosedPreSlot409(t *testing.T) {
 		}
 	}
 }
+
+// A machine seat's accept can be refused for its machine's statement, and
+// for its name: code-only, before any slot is taken.
+func TestAgentAdmissionMachineSeatRefusalsAreCodeOnly(t *testing.T) {
+	if r, err := DecodeAgentAdmissionResponse(409, []byte(`{"code":"seat_key_already_a_member"}`)); err != nil || r.Kind() != AgentAdmissionCodeOnly {
+		t.Errorf("409 seat_key_already_a_member: %v", err)
+	}
+	for status, code := range map[int]string{401: "statement_stale", 403: "not_the_bound_machine", 409: "name_taken"} {
+		r, err := DecodeAgentAdmissionResponse(status, []byte(`{"code":"`+code+`"}`))
+		if err != nil || r.Kind() != AgentAdmissionCodeOnly || r.Fields().Code != code || r.Fields().HTTPStatus != status {
+			t.Errorf("%d %s: %v", status, code, err)
+		}
+	}
+	for status, code := range map[int]string{401: "not_the_bound_machine", 403: "statement_stale", 403 + 1000: "name_taken", 410: "name_taken"} {
+		if _, err := DecodeAgentAdmissionResponse(status, []byte(`{"code":"`+code+`"}`)); err == nil {
+			t.Errorf("%d %s: read", status, code)
+		}
+	}
+	if _, err := DecodeAgentAdmissionResponse(403, []byte(`{"code":"refused_by_gate"}`)); err == nil {
+		t.Error("a 403 with another code alone was read")
+	}
+}
+
+// The codes a service gives alone, each with its HTTP status: thirteen
+// refuse the admission, and one, with which the service says it could not
+// decide, does not.
+func TestAgentAdmissionCodeRefuses(t *testing.T) {
+	refuses := map[string]int{
+		"malformed": 400, "possession_unproved": 401, "statement_stale": 401, "not_the_bound_machine": 403, "invitation_unknown": 404,
+		"commitment_mismatch": 409, "invitation_already_accepted": 409, "human_condition_mismatch": 409, "team_not_in_service_custody": 409,
+		"name_taken": 409, "seat_key_already_a_member": 409, "invitation_expired": 410, "invitation_revoked": 410,
+	}
+	if len(refuses) != 13 {
+		t.Fatalf("%d refusals", len(refuses))
+	}
+	reads := func(code string, status int) {
+		t.Helper()
+		if r, err := DecodeAgentAdmissionResponse(status, []byte(`{"code":"`+code+`"}`)); err != nil || r.Kind() != AgentAdmissionCodeOnly || r.Fields().Code != code {
+			t.Errorf("%d %s: %v", status, code, err)
+		}
+	}
+	for code, status := range refuses {
+		reads(code, status)
+		if !AgentAdmissionCodeRefuses(code) {
+			t.Errorf("%s refuses nothing", code)
+		}
+	}
+	reads("evidence_unavailable", 503)
+	for _, code := range []string{"evidence_unavailable", "", "some_new_code", "certificate_revoked"} {
+		if AgentAdmissionCodeRefuses(code) {
+			t.Errorf("%q refuses", code)
+		}
+	}
+	total := 0
+	for _, codes := range agentAdmissionCodes {
+		total += len(codes)
+	}
+	if total != len(refuses)+1 {
+		t.Errorf("the service has %d codes, and this test %d", total, len(refuses)+1)
+	}
+}

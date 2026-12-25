@@ -12,7 +12,9 @@ import asyncio
 import base64
 from datetime import datetime, timedelta, timezone
 import json
+from urllib.parse import urlencode
 
+from request_signing import team_auth
 import pytest
 import pytest_asyncio
 
@@ -26,12 +28,11 @@ from awid.registry import (
     CachedRegistryClient,
     RegistryClient,
 )
-from messaging_actor_support import admit_privacy_actor
+from messaging_actor_support import admit_privacy_actor, set_messaging_inbound_mode
 from test_coordination_state_http import request_as
 from test_dashboard_privacy import TEAM, TEAM_NAME
 from test_events_http import privacy_app
 from test_identity_grants import _grant_headers, _session_keypair
-from test_messages_http import _signed_team_headers
 
 __all__ = ["privacy_app"]
 
@@ -80,10 +81,8 @@ def _changes(env, alias, *, seconds=30, quiet=_LIMIT):
         "GET",
         "/v1/messages/changes",
         params={"deadline": deadline},
-        headers={
-            **_signed_team_headers(actor.sk, actor.did, TEAM, actor.certificate),
-            "Accept": "text/event-stream",
-        },
+        auth=team_auth(actor.sk, actor.did, TEAM, actor.certificate),
+        headers={"Accept": "text/event-stream"},
         timeout=quiet,
     )
 
@@ -147,41 +146,128 @@ async def test_an_agent_is_refused_with_member_standing_off(stream_app):
     )
 
 
-@pytest.mark.asyncio
-async def test_a_persons_grant_is_refused_with_member_standing_off(stream_app):
-    env = stream_app
-    person = await admit_privacy_actor(env, "bob", kind=IdentityKind.HUMAN)
+async def _mint(env, actor, scopes):
     session_key, session_did = _session_keypair()
     body = json.dumps(
-        {"grant_did_key": session_did, "scopes": ["mail.read"], "ttl_seconds": 600}
+        {"grant_did_key": session_did, "scopes": scopes, "ttl_seconds": 600}
     ).encode()
     minted = await env.client.post(
         "/v1/identity-grants",
         content=body,
-        headers={
-            **_signed_team_headers(
-                person.sk, person.did, TEAM, person.certificate, body
-            ),
-            "Content-Type": "application/json",
-        },
+        auth=team_auth(actor.sk, actor.did, TEAM, actor.certificate),
+        headers={"Content-Type": "application/json"},
     )
     assert minted.status_code == 200, minted.text
+    return minted.json()["grant_id"], session_key, session_did
+
+
+def _changes_under_grant(env, grant, *, quiet=_LIMIT):
+    grant_id, session_key, session_did = grant
     deadline = (datetime.now(timezone.utc) + timedelta(seconds=30)).isoformat()
-    refused = await env.client.get(
-        "/v1/messages/changes",
-        params={"deadline": deadline},
-        headers=_grant_headers(
-            signing_key=session_key,
-            did_key=session_did,
-            grant_id=minted.json()["grant_id"],
-            method="GET",
-            path="/v1/messages/changes",
-            aud=env.app.state.public_origin,
-        ),
+    path = "/v1/messages/changes?" + urlencode({"deadline": deadline})
+    return env.client.stream(
+        "GET",
+        path,
+        headers={
+            **_grant_headers(
+                signing_key=session_key,
+                did_key=session_did,
+                grant_id=grant_id,
+                method="GET",
+                path=path,
+                aud=env.app.state.public_origin,
+            ),
+            "Accept": "text/event-stream",
+        },
+        timeout=quiet,
     )
-    # A grant's scope gate refuses the route before its own check of the
-    # credential, which stays behind it.
-    assert refused.status_code == 403, refused.text
+
+
+@pytest.mark.asyncio
+async def test_a_persons_grant_that_reads_mail_gets_the_hints_until_it_is_revoked(
+    stream_app,
+):
+    # docs/identity.md, "A grant held by a service": the hints carry IDs only,
+    # and the grant already reads every mail they point at.
+    env = stream_app
+    person = await admit_privacy_actor(env, "bob", kind=IdentityKind.HUMAN)
+    grant = await _mint(env, person, ["mail.read"])
+    async with _changes_under_grant(env, grant) as response:
+        lines = await _ready(response)
+        sent = await _mail_to(env, person, "Tomorrow?")
+        event, data = await _next_after_cursors(lines)
+        assert event == "mail_change"
+        assert data["message_id"] == sent["message_id"]
+        assert data["conversation_id"] == sent["conversation_id"]
+        revoked = await request_as(
+            env,
+            alias="bob",
+            method="POST",
+            path=f"/v1/identity-grants/{grant[0]}/revoke",
+        )
+        assert revoked.status_code == 200, revoked.text
+        # The stream checks the grant again before it answers the next hint.
+        await _mail_to(env, person, "After the revoke.")
+        event, _ = await _next_after_cursors(lines)
+    assert event == "grant_revoked"
+
+
+@pytest.mark.asyncio
+async def test_a_persons_grant_opens_the_stream_at_the_cutover_too(
+    stream_app, monkeypatch
+):
+    # A grant carries no certificate and no standing statement: its own
+    # validity admits it in either mode.
+    env = stream_app
+    person = await admit_privacy_actor(env, "bob", kind=IdentityKind.HUMAN)
+    grant = await _mint(env, person, ["mail.read"])
+    monkeypatch.setenv("AWEB_MEMBER_STANDING", "true")
+    async with _changes_under_grant(env, grant) as response:
+        await _ready(response)
+
+
+@pytest.mark.asyncio
+async def test_a_cutover_change_does_not_end_a_grants_stream(stream_app, monkeypatch):
+    # The grant's stream has no evidence of either mode. After the switch it
+    # goes on, and it ends with the grant's own word.
+    env = stream_app
+    person = await admit_privacy_actor(env, "bob", kind=IdentityKind.HUMAN)
+    grant = await _mint(env, person, ["mail.read"])
+    async with _changes_under_grant(env, grant, quiet=_HEARTBEAT_LIMIT) as response:
+        lines = await _ready(response)
+        monkeypatch.setenv("AWEB_MEMBER_STANDING", "true")
+        # The person revokes with a request of the mode their fixture signs
+        # for; the stream sees only the mode that is in force at its checks.
+        with monkeypatch.context() as before_cutover:
+            before_cutover.delenv("AWEB_MEMBER_STANDING")
+            revoked = await request_as(
+                env,
+                alias="bob",
+                method="POST",
+                path=f"/v1/identity-grants/{grant[0]}/revoke",
+            )
+        assert revoked.status_code == 200, revoked.text
+        event, _ = await _next_after_cursors(lines, _HEARTBEAT_LIMIT)
+    assert event == "grant_revoked"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "kind,scopes",
+    [
+        # An agent's grant reads its mail, and it is no person.
+        (IdentityKind.AGENT, ["mail.read"]),
+        # A person's grant that does not read mail gets no hint of it.
+        (IdentityKind.HUMAN, ["events.read", "contacts.read"]),
+    ],
+)
+async def test_a_grant_of_an_agent_or_without_mail_read_is_refused(
+    stream_app, kind, scopes
+):
+    env = stream_app
+    actor = await admit_privacy_actor(env, "bob", kind=kind)
+    async with _changes_under_grant(env, await _mint(env, actor, scopes)) as response:
+        assert response.status_code == 403, await response.aread()
 
 
 async def _ready(response):
@@ -252,6 +338,10 @@ async def test_a_removed_person_stops_receiving_once_the_cached_list_is_refreshe
 ):
     env = stream_app
     person = await admit_privacy_actor(env, "bob", kind=IdentityKind.HUMAN)
+    # The person opened their address. With a person's default, a mail from
+    # the team they were removed from is refused by their delivery policy,
+    # and this test is about what the stream then does with a stored mail.
+    await set_messaging_inbound_mode(env, person.registered, "open")
     async with _changes(env, "bob") as response:
         lines = await _ready(response)
         await _revoke_at_the_registry(env, person)

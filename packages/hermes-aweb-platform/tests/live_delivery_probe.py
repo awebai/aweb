@@ -12,6 +12,7 @@ import logging
 import os
 from pathlib import Path
 import signal
+import subprocess
 import sys
 import tempfile
 import time
@@ -35,6 +36,11 @@ ENV = {
     if not k.startswith(("AWEB_", "AWID_", "HERMES_"))
     and not k.endswith(("API_KEY", "TOKEN"))
 }
+SELF = json.loads(
+    subprocess.run(
+        ["aw", "whoami", "--json"], cwd=SENDER, capture_output=True, check=True
+    ).stdout
+)
 os.environ.clear()
 os.environ.update(
     ENV,
@@ -42,7 +48,7 @@ os.environ.update(
     HERMES_SKIP_UPDATE_CHECK="1",
     AWEB_PLATFORM_ENABLED="true",
     AWEB_PLATFORM_WORKDIR=str(RECEIVER),
-    AWEB_ALLOWED_USERS="hermes-acft1.test/alice",
+    AWEB_ALLOWED_USERS=SELF.get("stable_id") or SELF["did"],
     AWEB_ALLOW_ALL_USERS="false",
 )
 from ruamel.yaml import YAML

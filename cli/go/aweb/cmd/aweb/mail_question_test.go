@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/awebai/aw/aweb/awid"
+	"github.com/awebai/aw/aweb/internal/standinghome"
 )
 
 // threadRun is a run's answer that has a thread.
@@ -356,42 +357,44 @@ func TestPersonDropsTheirQuestion(t *testing.T) {
 // actions exercise a conflict between the stored binding and the signed mail.
 func addFixtureThreadParticipant(t *testing.T, ctx context.Context, stack realStack, conversationID, did string) {
 	t.Helper()
+	fixtureSQL(t, ctx, stack, "aweb", `INSERT INTO {{tables.conversation_participants}}
+		(conversation_id, did, alias, transport_hint) VALUES ($1::text::uuid, $2, 'extra participant', 'mail')`, conversationID, did)
+}
+
+// fixtureSQL runs one statement with text arguments on a schema of the stack's
+// own disposable database.
+func fixtureSQL(t *testing.T, ctx context.Context, stack realStack, schema, statement string, args ...string) {
+	t.Helper()
 	if !strings.HasPrefix(stack.Database, "aw_command_") {
 		t.Fatal("expected a disposable stack database")
 	}
 	project := filepath.Join(processDirectory, "../../../../../server")
-	query := `
+	script := `
 import asyncio
 import os
 import sys
-from uuid import UUID
 
 from pgdbm import AsyncDatabaseManager, DatabaseConfig
 
 async def main():
-    database, conversation_id, did = sys.argv[1:]
+    database, schema, statement, *args = sys.argv[1:]
     db = AsyncDatabaseManager(DatabaseConfig(
         host=os.environ["PGHOST"], port=int(os.environ.get("PGPORT", 5432)),
         user=os.environ.get("PGUSER", "postgres"),
         password=os.environ.get("PGPASSWORD", "postgres"),
-        database=database, schema="aweb", min_connections=1, max_connections=1,
+        database=database, schema=schema, min_connections=1, max_connections=1,
     ))
     await db.connect()
     try:
-        await db.execute(
-            """INSERT INTO {{tables.conversation_participants}}
-               (conversation_id, did, alias, transport_hint)
-               VALUES ($1, $2, 'extra participant', 'mail')""",
-            UUID(conversation_id), did,
-        )
+        await db.execute(statement, *args)
     finally:
         await db.disconnect()
 
 asyncio.run(main())
 `
-	cmd := exec.CommandContext(ctx, "uv", "run", "--offline", "--frozen", "--project", project, "python", "-c", query, stack.Database, conversationID, did)
+	cmd := exec.CommandContext(ctx, "uv", append([]string{"run", "--offline", "--frozen", "--project", project, "python", "-c", script, stack.Database, schema, statement}, args...)...)
 	if out, err := cmd.CombinedOutput(); err != nil {
-		t.Fatalf("add participant to disposable database: %v: %s", err, out)
+		t.Fatalf("%s: %v: %s", statement, err, out)
 	}
 }
 
@@ -832,4 +835,19 @@ func said(state threadState) string {
 		parts = append(parts, "unknown")
 	}
 	return strings.Join(parts, " ")
+}
+
+// The person that a command found already (mail ask) is the person of its
+// threads, with no second read of who the agent answers to: this home cannot
+// be read, and with no person set there is none.
+func TestThePersonOfACommandIsReadOnce(t *testing.T) {
+	c := messaging{Home: standinghome.Home{Root: filepath.Join(t.TempDir(), "none")}, personCache: &personIDCache{}}
+	c.setPersonID(" did:aw:person ")
+	if got := c.threadPersonID(t.Context()); got != "did:aw:person" {
+		t.Fatalf("the person %q; want the one that the command found", got)
+	}
+	c.personCache = &personIDCache{}
+	if got := c.threadPersonID(t.Context()); got != "" {
+		t.Fatalf("the person %q of a home that cannot be read; want none", got)
+	}
 }

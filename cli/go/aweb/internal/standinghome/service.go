@@ -115,7 +115,10 @@ func (s SignedService) RecheckCredentials(home Home) error {
 // team connect's selection does, an identity record for another key, and
 // an installed chain the record reader refuses. A certificate issued to
 // another key is refused as a CertificateKeyMismatchError, returned with the
-// complete reading, for aw's continuation by a rotated global identity.
+// complete reading, for aw's continuation by a rotated global identity. A home
+// whose signing key is gone is refused as a SigningKeyGoneError, returned with
+// the reading but for the key, for the retirement of an agent that can no
+// longer sign (workspace delete --retire-member).
 func LoadSignedService(home Home, team string) (SignedService, error) {
 	return readService(home, team, true, false)
 }
@@ -247,11 +250,17 @@ func readServiceLocked(home Home, team string, signed, withoutService bool) (Sig
 	// what was read, once the reading is complete: a continuation by a
 	// rotated global identity uses it (CertificateKeyMismatchError).
 	var mismatch *CertificateKeyMismatchError
+	var gone *SigningKeyGoneError
 	if signed {
-		if read.Certificate, read.SigningKey, err = memberCredentials(home, team, selected); err != nil && !errors.As(err, &mismatch) {
+		if read.Certificate, read.SigningKey, err = memberCredentials(home, team, selected); err != nil && !errors.As(err, &mismatch) && !errors.As(err, &gone) {
 			return SignedService{}, err
 		}
-		if strings.TrimSpace(identity.DID) != awid.ComputeDIDKey(read.SigningKey.Public().(ed25519.PublicKey)) {
+		// With no key to compare, the records must name one member.
+		key := read.Certificate.MemberDIDKey
+		if gone == nil {
+			key = awid.ComputeDIDKey(read.SigningKey.Public().(ed25519.PublicKey))
+		}
+		if strings.TrimSpace(identity.DID) != key {
 			return SignedService{}, fmt.Errorf("the identity recorded in %s is for another key than this home's signing key", filepath.ToSlash(home.Root))
 		}
 		if read.Chain, err = LoadInstalledChain(home.Root); err != nil {
@@ -277,6 +286,9 @@ func readServiceLocked(home Home, team string, signed, withoutService bool) (Sig
 		Alias: strings.TrimSpace(selected.Alias)}
 	if mismatch != nil {
 		return read, mismatch
+	}
+	if gone != nil {
+		return read, gone
 	}
 	return read, nil
 }
@@ -321,9 +333,14 @@ func memberCredentials(home Home, team string, membership *awconfig.TeamMembersh
 	if strings.TrimSpace(cert.Team) != team {
 		return nil, nil, fmt.Errorf("the certificate recorded for team %s is for team %s", team, cert.Team)
 	}
-	signingKey, err := awid.LoadSigningKey(filepath.Join(home.Root, "signing.key"))
+	keyFile := filepath.Join(home.Root, "signing.key")
+	signingKey, err := awid.LoadSigningKey(keyFile)
 	if err != nil {
-		return nil, nil, fmt.Errorf("load signing key: %w", err)
+		err = fmt.Errorf("load signing key: %w", err)
+		if signingKeyGone(keyFile) {
+			return cert, nil, &SigningKeyGoneError{Cause: err}
+		}
+		return nil, nil, err
 	}
 	if didKey := awid.ComputeDIDKey(signingKey.Public().(ed25519.PublicKey)); didKey != cert.MemberDIDKey {
 		return cert, signingKey, &CertificateKeyMismatchError{Team: team, Mismatch: awid.TeamCertificateKeyMismatchError{
@@ -332,6 +349,26 @@ func memberCredentials(home Home, team string, membership *awconfig.TeamMembersh
 	}
 	return cert, signingKey, nil
 }
+
+// signingKeyGone reports whether there is no signing key at path: no file, or
+// one that is read and holds no key. A file that cannot be read says nothing
+// of the key: it may be there.
+func signingKeyGone(path string) bool {
+	data, err := awid.ReadPrivateKeyFile(path)
+	if err != nil {
+		return errors.Is(err, os.ErrNotExist)
+	}
+	_, err = awid.ParseSigningKey(data)
+	return err != nil
+}
+
+// SigningKeyGoneError is a home whose signing key is lost: nothing here can
+// sign as its member any more. LoadSignedService returns it with the reading
+// but for the key.
+type SigningKeyGoneError struct{ Cause error }
+
+func (e *SigningKeyGoneError) Error() string { return e.Cause.Error() }
+func (e *SigningKeyGoneError) Unwrap() error { return e.Cause }
 
 // CertificateKeyMismatchError is a team certificate issued to another key than
 // the home's signing key, as after a global identity's key rotation. It wraps

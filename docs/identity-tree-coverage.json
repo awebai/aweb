@@ -228,9 +228,9 @@
       },
       {
         "file": "cli/go/aweb/awid/keys.go",
-        "symbol": "ParseSigningKey",
+        "symbol": "SigningKeyFromSeed",
         "callee": "crypto/ed25519.NewKeyFromSeed",
-        "reason": "aweb's own copy of cli/go/awid/keys.go: reconstructs the private key after parsing the stored signing seed."
+        "reason": "aweb's one constructor of a private key from a seed: a stored PEM file's, or a grant seat file's."
       },
       {
         "file": "cli/go/cmd/aw/agent_status.go",

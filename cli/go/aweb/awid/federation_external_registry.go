@@ -96,7 +96,8 @@ func (r *StrictFederationExternalResolver) FetchContactEvidence(ctx context.Cont
 
 // FetchContactEvidenceWithOrigin resolves a contact target via strict external
 // federation discovery and returns the authoritative registry origin when
-// discovery succeeds.
+// discovery succeeds. A target with no delivery origin is no error here, as in a
+// send: its evidence has an empty DeliveryOrigin.
 func (r *StrictFederationExternalResolver) FetchContactEvidenceWithOrigin(ctx context.Context, address string, generation int64, checkpoint *StrictFederationCheckpoint) (*StrictFederationExternalEvidence, string, error) {
 	return r.fetchEvidenceWithOrigin(ctx, address, generation, checkpoint, "recipient_identity_not_found", true, nil)
 }
@@ -120,23 +121,14 @@ func (r *StrictFederationExternalResolver) fetchEvidenceWithOrigin(ctx context.C
 	}
 	ctx, cancel := context.WithDeadline(ctx, deadline)
 	defer cancel()
-	configuredOrigin, ownDomain := "", ""
+	authority, configuredOrigin := StrictFederationRegistryAuthority{}, ""
+	own := false
 	if outboundRegistry != nil {
-		outboundRegistry.mu.Lock()
-		configuredOrigin, ownDomain = outboundRegistry.fallbackRegistryURL, outboundRegistry.identityDomain
-		outboundRegistry.mu.Unlock()
+		authority.RegistryOrigin, configuredOrigin, own = outboundRegistry.registryPolicy(domain)
 	}
-	authority := StrictFederationRegistryAuthority{RegistryOrigin: configuredOrigin}
-	if configuredOrigin == "" || domain != ownDomain {
-		boundedDiscovery := ctx
-		stopDiscovery := func() {}
-		if configuredOrigin != "" {
-			// Leave time to read from the configured pin if DNS times out.
-			boundedDiscovery, stopDiscovery = context.WithTimeout(ctx, 2*time.Second)
-		}
-		authority, err = discoverFederationRegistry(boundedDiscovery, txtResolver, domain,
+	if !own {
+		authority, err = discoverFederationRegistry(ctx, txtResolver, domain,
 			registeredDomainBoundary(domain), r.OriginContext, configuredOrigin)
-		stopDiscovery()
 		if err != nil {
 			return nil, "", err
 		}
@@ -149,10 +141,10 @@ func (r *StrictFederationExternalResolver) fetchEvidenceWithOrigin(ctx context.C
 	}
 	var client *http.Client
 	var approved []string
-	if SameRegistryOrigin(configuredOrigin, registryOrigin) {
+	if authority.Selection == "" || SameRegistryOrigin(configuredOrigin, registryOrigin) {
 		// The registry pin's existing transport policy decides whether
 		// this configured origin may use a private or local address.
-		client = outboundRegistry.httpClientFor(configuredOrigin)
+		client = outboundRegistry.httpClientFor(registryOrigin)
 	} else {
 		client, approved, err = r.externalRegistryClient(ctx, registryOrigin, generation)
 		if err != nil {
@@ -212,12 +204,20 @@ func (r *StrictFederationExternalResolver) fetchEvidenceWithOrigin(ctx context.C
 	if domainErr != nil || addressDomain != domain || addressRow.Name != name || addressRow.DIDAW == "" || addressRow.CurrentDIDKey == "" {
 		return nil, registryOrigin, federationReason("sender_address_did_mismatch")
 	}
-	if addressRow.Delivery == nil || strings.TrimSpace(addressRow.Delivery.Origin) == "" {
-		return nil, registryOrigin, federationReason("sender_route_missing")
+	deliveryOrigin := ""
+	if addressRow.Delivery != nil {
+		deliveryOrigin = addressRow.Delivery.Origin
 	}
-	canonicalDelivery, err := canonicalServerOrigin(addressRow.Delivery.Origin)
-	if err != nil || canonicalDelivery != addressRow.Delivery.Origin {
-		return nil, registryOrigin, federationReason("sender_registry_protocol_invalid")
+	// A recipient's missing route is its service's to judge: that service
+	// delivers to a recipient of its own, and refuses the route of another.
+	if deliveryOrigin != "" || !freshRecipient {
+		if strings.TrimSpace(deliveryOrigin) == "" {
+			return nil, registryOrigin, federationReason("sender_route_missing")
+		}
+		canonicalDelivery, err := canonicalServerOrigin(deliveryOrigin)
+		if err != nil || canonicalDelivery != deliveryOrigin {
+			return nil, registryOrigin, federationReason("sender_registry_protocol_invalid")
+		}
 	}
 
 	var keyRow strictKeyResponse
@@ -291,7 +291,7 @@ func (r *StrictFederationExternalResolver) fetchEvidenceWithOrigin(ctx context.C
 		AddressID:                 addressRow.AddressID,
 		DIDAW:                     addressRow.DIDAW,
 		CurrentDIDKey:             addressRow.CurrentDIDKey,
-		DeliveryOrigin:            addressRow.Delivery.Origin,
+		DeliveryOrigin:            deliveryOrigin,
 		AuthorityGeneration:       generation,
 		ApprovedIPs:               approved,
 		VerifiedLog:               verified,

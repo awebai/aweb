@@ -3,6 +3,8 @@ package awid
 import (
 	"bytes"
 	"crypto/ed25519"
+	"crypto/sha256"
+	"encoding/hex"
 	"regexp"
 	"sort"
 	"time"
@@ -24,10 +26,16 @@ const OwnerActClockSkew = 60 * time.Second
 
 const ownerActTimeLayout = "2006-01-02T15:04:05Z"
 
+// OwnerActTime is t as an owner's act, and what answers it, carry a time.
+func OwnerActTime(t time.Time) string { return t.UTC().Format(ownerActTimeLayout) }
+
 // Owner-act vocabularies. A verifier accepts only its own closed list.
 var (
 	// CoreOwnerActs are the acts the coordination server accepts.
 	CoreOwnerActs = []string{"hook-binding.activate", "hook-binding.revoke"}
+	// CoreSetOwnerActs are the coordination server's set acts. A server that
+	// serves hook-binding.activate-set accepts them beside CoreOwnerActs.
+	CoreSetOwnerActs = []string{"hook-binding.activate-set"}
 	// AppOwnerActs are the generic governance acts every naapp accepts.
 	AppOwnerActs = []string{"app-role.designate", "app-role.revoke", "app-credential.recover"}
 	// HumanRoleOwnerActs bind an owner-designated role to a team's human
@@ -66,7 +74,9 @@ type ownerField struct {
 	integer  bool
 	min, max int64
 	list     bool
+	nonEmpty bool
 	enum     []string
+	truth    bool
 }
 
 // ValidOwnerActAudience reports whether origin is in owner-act/1's audience
@@ -75,8 +85,16 @@ func ValidOwnerActAudience(origin string) bool { return ownerOrigin.MatchString(
 
 func ownerString(p *regexp.Regexp) ownerField { return ownerField{pattern: p} }
 func ownerList(p *regexp.Regexp) ownerField   { return ownerField{pattern: p, list: true} }
-func ownerEnum(v ...string) ownerField        { return ownerField{enum: v} }
-func ownerInteger(min, max int64) ownerField  { return ownerField{integer: true, min: min, max: max} }
+
+// ownerNonEmptyList is a list that must hold at least one item.
+func ownerNonEmptyList(p *regexp.Regexp) ownerField {
+	return ownerField{pattern: p, list: true, nonEmpty: true}
+}
+func ownerEnum(v ...string) ownerField       { return ownerField{enum: v} }
+func ownerInteger(min, max int64) ownerField { return ownerField{integer: true, min: min, max: max} }
+
+// ownerTrue is a field that is true or absent.
+func ownerTrue() ownerField { return ownerField{truth: true} }
 
 // ownerSubject is one act's subject: its fields, those it always requires,
 // and those required (and otherwise refused) when another field takes a value.
@@ -108,6 +126,82 @@ func bindingSubject() ownerSubject {
 			{field: "kind", value: "production", require: []string{"reads"}},
 		},
 	}
+}
+
+// MaxOwnerActSetBindings bounds the bindings one hook-binding.activate-set
+// activates.
+const MaxOwnerActSetBindings = 256
+
+// bindingSetSubject commits to a set of hook bindings without carrying them:
+// the installations they belong to, their count, and the SHA-256 of the
+// canonical JSON array of their full hook-binding subjects (HookBindingSetSubject).
+func bindingSetSubject() ownerSubject {
+	return ownerSubject{
+		fields: map[string]ownerField{
+			"installation_ids": ownerNonEmptyList(ownerUUID),
+			"binding_count":    ownerInteger(1, MaxOwnerActSetBindings),
+			"bindings_sha256":  ownerString(ownerSHA256),
+		},
+		required: []string{"installation_ids", "binding_count", "bindings_sha256"},
+	}
+}
+
+// HookBindingSetSubject builds a hook-binding.activate-set subject from the
+// full hook-binding subjects of every binding the set activates, each as a
+// hook-binding.activate would name it. The bindings must be in ascending
+// binding_id order with no repeat; each must be a valid hook-binding subject.
+// A signer and the verifier, which builds it from its own stored rows, get the
+// same subject for the same set, and a different one for any change to it.
+func HookBindingSetSubject(bindings []map[string]any) (map[string]any, error) {
+	if len(bindings) == 0 || len(bindings) > MaxOwnerActSetBindings {
+		return nil, strictjson.Refuse("invalid_value", "a binding set holds 1 to %d bindings", MaxOwnerActSetBindings)
+	}
+	spec := bindingSubject()
+	items := make([]any, 0, len(bindings))
+	installations := map[string]bool{}
+	previous := ""
+	for i, binding := range bindings {
+		canonical, err := strictjson.Canonical(binding)
+		if err != nil {
+			return nil, err
+		}
+		parsed, err := strictjson.ParseCanonicalObject(canonical)
+		if err != nil {
+			return nil, err
+		}
+		if err := checkOwnerSubject(spec, parsed); err != nil {
+			return nil, err
+		}
+		id := parsed["binding_id"].(string)
+		if i > 0 && id <= previous {
+			return nil, strictjson.Refuse("invalid_value", "bindings must be in ascending binding_id order, with no repeat")
+		}
+		previous = id
+		installations[parsed["installation_id"].(string)] = true
+		items = append(items, parsed)
+	}
+	if len(installations) > maxOwnerActItems {
+		return nil, strictjson.Refuse("invalid_value", "a binding set spans at most %d installations", maxOwnerActItems)
+	}
+	encoded, err := strictjson.Canonical(items)
+	if err != nil {
+		return nil, err
+	}
+	digest := sha256.Sum256(encoded)
+	ids := make([]string, 0, len(installations))
+	for id := range installations {
+		ids = append(ids, id)
+	}
+	sort.Strings(ids)
+	listed := make([]any, len(ids))
+	for i, id := range ids {
+		listed[i] = id
+	}
+	return map[string]any{
+		"installation_ids": listed,
+		"binding_count":    int64(len(items)),
+		"bindings_sha256":  hex.EncodeToString(digest[:]),
+	}, nil
 }
 
 // enrolmentSubject names a role holder who does not exist yet: the app mints
@@ -164,14 +258,15 @@ func appFields(extra map[string]ownerField) map[string]ownerField {
 }
 
 var ownerSubjects = map[string]ownerSubject{
-	"hook-binding.activate":    bindingSubject(),
-	"hook-binding.revoke":      bindingSubject(),
-	"app-role.designate":       enrolmentSubject(),
-	"app-role.revoke":          revocationSubject(),
-	"app-credential.recover":   enrolmentSubject(),
-	"human-role.designate":     humanHoldingSubject(),
-	"human-credential.replace": humanHoldingSubject(),
-	"human-role.revoke":        humanRevocationSubject(),
+	"hook-binding.activate":     bindingSubject(),
+	"hook-binding.revoke":       bindingSubject(),
+	"hook-binding.activate-set": bindingSetSubject(),
+	"app-role.designate":        enrolmentSubject(),
+	"app-role.revoke":           revocationSubject(),
+	"app-credential.recover":    enrolmentSubject(),
+	"human-role.designate":      humanHoldingSubject(),
+	"human-credential.replace":  humanHoldingSubject(),
+	"human-role.revoke":         humanRevocationSubject(),
 	"logs.retention.set": {
 		fields: appFields(map[string]ownerField{
 			"event_class": ownerString(ownerEventClass), "retention": ownerEnum("keep", "days"),
@@ -450,12 +545,14 @@ func checkOwnerSubject(spec ownerSubject, subject map[string]any) error {
 
 func (f ownerField) accepts(value any) bool {
 	switch {
+	case f.truth:
+		return value == true
 	case f.integer:
 		n, ok := value.(int64)
 		return ok && n >= f.min && n <= f.max
 	case f.list:
 		items, ok := value.([]any)
-		if !ok || len(items) > maxOwnerActItems {
+		if !ok || len(items) > maxOwnerActItems || (f.nonEmpty && len(items) == 0) {
 			return false
 		}
 		// Strictly ascending by code point, so the list is distinct and

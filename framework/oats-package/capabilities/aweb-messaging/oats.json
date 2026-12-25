@@ -1,7 +1,7 @@
 {
   "capability": "aweb.messaging",
   "version": "0.1.0",
-  "description": "Messaging through aweb's standing client: a seat bound to this deployment's enrolled machine, its person and the exact team, every call through the pinned client. Each effect of a seat's start runs through the native client's guard: the start verifies the binding, creates the seat, has the machine issue and install its certificate, checks it before admission, admits it to the team, installs its team certificate, connects it and, unless Claude's channel delivers its mail, registers it with the standing wake broker.",
+  "description": "Messaging through aweb's standing client: a seat bound to this deployment's enrolled machine, its person and the exact team, every call through the pinned client. Each effect of a seat's start runs through the native client's guard: the start verifies the binding, creates the seat, has the machine issue and install its certificate, checks it before admission, admits it to the team, installs its team certificate, connects it and, unless the harness loads aweb's channel (Claude Code's plugin or pi's extension, both carried here), registers it with the standing wake broker.",
   "layer": "messaging",
   "requires": [],
   "skills": [
@@ -22,7 +22,8 @@
   "environment": [
     "AWEB_DELIVERY",
     "AWEB_STANDING_IDENTITY_HOME",
-    "AWEB_STANDING_CLIENT"
+    "AWEB_STANDING_CLIENT",
+    "AWEB_STANDING_PI_EXTENSION"
   ],
   "hooks": {
     "spawn": {
@@ -77,6 +78,10 @@
     "team_reader_home": {
       "hostOnly": true,
       "description": "Optional. Absolute path of the home authorized to read the team's signed server record; without it, the bound person reads the record as a member of the team, through their selected sign-in."
+    },
+    "owner_act_file": {
+      "hostOnly": true,
+      "description": "Set only by a start a machine runs on its owner's signed act, with nobody signed in (oats spawn --owner-act): the absolute path of the act's file. For a hosted team the start gives it to the client, which proves the act and takes the invitation the service gave with it, in place of an invitation the person mints."
     },
     "team_admission_home": {
       "hostOnly": true,

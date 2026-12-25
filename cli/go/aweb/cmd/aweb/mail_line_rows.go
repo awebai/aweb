@@ -7,19 +7,17 @@ import (
 	"github.com/awebai/aw/aweb/awid"
 )
 
-// Rows that the client reads with no identity check (walkUnreadRows, the
-// newest rows of a thread) can only look like lines: whether a mail counts as
-// one needs its signature (lineCounts). So a count takes a row that looks like
-// a line out only after it read the reader's own copy of that mail, with its
-// identity checked, and that copy counts (Task task-hermione-100). A row whose
-// copy cannot be read is counted: an unchecked row is never taken out.
+// Rows that the client reads with no identity check (walkUnreadRows) can only
+// look like lines: whether a mail counts as one needs its signature
+// (lineCounts). So a count takes a row that looks like a line out only after
+// it read the reader's own copy of that mail, with its identity checked, and
+// that copy counts. A row whose copy cannot be read is counted: an unchecked
+// row is never taken out.
 
 // lineChecksPerThread bounds the rows of one thread that a check reads one by
 // one (Client.Message) when the thread's newest checked page does not hold
 // them: with more, it reads the thread whole, once, in pages of 500
-// (readConversation). The walk of `mail threads` also reads at most this many
-// newest rows that may be lines before a thread's last message
-// (readLastMessageRows); a thread with more is left to its whole read.
+// (readConversation).
 const lineChecksPerThread = 4
 
 // checkedNewestPage is how many of a thread's newest mails one checked read
@@ -41,7 +39,7 @@ const (
 	// undecided: a line whose row names neither the person as sender nor as
 	// recipient. A row's sender is its signed sender (awid's signedMailFields
 	// checks it), and its signed recipient can name the person where the row
-	// does not, never the other way: the walk reads such a thread whole.
+	// does not, never the other way.
 	undecided
 )
 
@@ -98,9 +96,7 @@ var readCheckedConversation = func(ctx context.Context, c messaging, conversatio
 
 // lineChecks reads the reader's checked copies of the mails of one command's
 // threads, one thread at a time. It reads each thread's newest checked page
-// once for the command, when a row of the thread first needs a check: the
-// walk of `mail threads` checks a thread's unread rows and its newest rows
-// with one read.
+// once for the command, when a row of the thread first needs a check.
 type lineChecks struct {
 	c     messaging
 	pages map[string]*checkedPage

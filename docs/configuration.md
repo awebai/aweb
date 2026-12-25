@@ -367,6 +367,9 @@ If the response explicitly advertises `Accept-Encoding: gzip`, `aw` compresses
 write bodies. Signatures still cover the original bytes. Older servers receive
 plain bodies; a failed, redirected or unadvertised health probe also keeps writes
 plain. Discovery has a two-second cap within the caller's API budget.
+`aweb mail send`, `aweb mail reply` and `aweb mail state` ask before the reads that
+they make ahead of the mail, so the mail does not wait one more round trip for the
+answer. The question and its one answer per process are the same.
 
 Support is cached per server base URL for the current process only. A compressed
 write refused with 415 or the decoder's fixed invalid-gzip 400 is returned without

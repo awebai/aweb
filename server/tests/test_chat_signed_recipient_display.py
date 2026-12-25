@@ -12,6 +12,7 @@ from datetime import datetime, timedelta, timezone
 from uuid import UUID, uuid4
 
 import httpx
+from request_signing import team_auth
 import pytest
 
 from aweb.events import chat_session_channel_name
@@ -25,7 +26,6 @@ from awid.signing import (
 from test_addressless_sender_cli import _registry_http
 from test_cli_human_reply import _pem
 from test_dashboard_privacy import TEAM, _request, privacy_app  # noqa: F401
-from test_messages_http import _signed_team_headers
 
 __all__ = ["privacy_app"]
 
@@ -277,9 +277,7 @@ async def test_signed_recipient_display_read_paths(
         token = _auth_context.set(auth)
         try:
             if view.startswith("sse"):
-                headers = _signed_team_headers(
-                    actor.sk, actor.did, TEAM, actor.certificate
-                )
+                signer = team_auth(actor.sk, actor.did, TEAM, actor.certificate)
                 params = {
                     "deadline": (
                         datetime.now(timezone.utc) + timedelta(seconds=10)
@@ -291,7 +289,7 @@ async def test_signed_recipient_display_read_paths(
                     "GET",
                     f"/v1/chat/sessions/{session}/stream",
                     params=params,
-                    headers=headers,
+                    auth=signer,
                 ) as stream:
                     assert stream.status_code == 200
                     # Opening the real stream establishes its live cursor before this send.
@@ -335,7 +333,7 @@ async def test_signed_recipient_display_read_paths(
                 )["messages"][0]
             elif view == "mcp-wait":
                 replies, timed_out = await chat._wait_for_replies(
-                    env.db,
+                    env.infra,
                     env.redis,
                     auth=auth,
                     hosted_decryptor=None,

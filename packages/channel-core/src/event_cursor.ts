@@ -10,6 +10,7 @@ export class EventCursor {
   private current = "";
   private applied = Promise.resolve(true);
   private writing = Promise.resolve();
+  private stream = new AbortController();
 
   constructor(
     private readonly deliveryPath: string,
@@ -17,8 +18,18 @@ export class EventCursor {
     private readonly log: (message: string) => void,
   ) {}
 
+  /**
+   * Aborts when the next connection is about to open. The replay brings back
+   * what this connection's deliveries leave, so none of them waits past this.
+   */
+  get streamEnd(): AbortSignal {
+    return this.stream.signal;
+  }
+
   async resume(signal: AbortSignal): Promise<string> {
     // Finish the previous connection's deliveries before requesting a replay.
+    this.stream.abort();
+    this.stream = new AbortController();
     await this.applied;
     await this.writing;
     signal.throwIfAborted();

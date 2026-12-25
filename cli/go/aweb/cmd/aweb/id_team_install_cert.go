@@ -118,6 +118,7 @@ func newTeamInstallCertCmd() *cobra.Command {
 func newTeamFetchCertCmd() *cobra.Command {
 	var namespace, team, certificateID, registry, human, humanDomain, export, fetchBinding, subjectID string
 	var force, requireSelected bool
+	var ownerAct string
 	cmd := &cobra.Command{
 		Use:   "fetch-cert",
 		Short: "Fetch and install this home's team certificate from its pinned registry",
@@ -127,9 +128,31 @@ func newTeamFetchCertCmd() *cobra.Command {
 			"their record on this machine; no home is selected or written. With --export\n" +
 			"FILE as well, it is written to the new FILE as a membership artifact instead,\n" +
 			"and nothing is installed. An export that names no person reads as the selected\n" +
-			"person, and without --cert-id takes the certificate they hold here for the team." + humanSigningHelp,
+			"person, and without --cert-id takes the certificate they hold here for the team.\n\n" +
+			"With --owner-act FILE and --export, the person is the owner of the act this\n" +
+			"machine handed to the start that runs this command (docs/machine-act.md): the\n" +
+			"act and the owner's membership are proved again, and nobody is asked." + humanSigningHelp,
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
+			if cmd.Flags().Changed("owner-act") {
+				for _, flag := range []string{"human", "human-domain", "cert-id", "registry", "subject-id", "identity-home", "expected-binding-file", "force", "require-selected-person"} {
+					if cmd.Flags().Changed(flag) {
+						return usage("--owner-act does not take --%s: the person is the owner of the act", flag)
+					}
+				}
+				if !cmd.Flags().Changed("export") {
+					return usage("--owner-act needs --export FILE")
+				}
+				acts, err := machineActsOfThisMachine(teamServiceResolver)
+				if err != nil {
+					return err
+				}
+				out, err := acts.exportHandedMembership(cmd.Context(), ownerAct, namespace, team, export)
+				if err != nil {
+					return err
+				}
+				return printOutput(cmd, out, formatTeamExportCert)
+			}
 			if cmd.Flags().Changed("require-selected-person") {
 				for _, flag := range []string{"subject-id", "identity-home", "expected-binding-file", "force"} {
 					if cmd.Flags().Changed(flag) {
@@ -175,7 +198,7 @@ func newTeamFetchCertCmd() *cobra.Command {
 				}
 				var selected *exportedPerson
 				if !cmd.Flags().Changed("human") && !cmd.Flags().Changed("human-domain") {
-					if certificateID, selected, err = selectedExport(person, namespace, team, certificateID); err != nil {
+					if certificateID, selected, err = selectedExport(cmd.Context(), person, namespace, team, certificateID); err != nil {
 						return err
 					}
 				}
@@ -227,6 +250,7 @@ func newTeamFetchCertCmd() *cobra.Command {
 	cmd.Flags().BoolVar(&force, "force", false, "Overwrite an existing local certificate for the team")
 	addPersonFlags(cmd, &human, &humanDomain, "Fetch")
 	cmd.Flags().StringVar(&export, "export", "", "Write the person's membership to this new file instead of installing it")
+	cmd.Flags().StringVar(&ownerAct, "owner-act", "", "With --export: the act this machine handed to a start, whose owner is the person")
 	cmd.Flags().StringVar(&subjectID, "subject-id", "", "With --export and explicit --identity-home, export this exact registered agent's own current membership")
 	cmd.Flags().BoolVar(&requireSelected, "require-selected-person", false, "Require the explicit person export to use the matching retained custody")
 	return cmd

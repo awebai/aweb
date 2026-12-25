@@ -13,7 +13,7 @@ from conftest import (
     controller_keypair,
     send_controller_request,
 )
-from test_attestation_record_routes import BASE, register_certificate
+from test_team_server_rotation import BASE, register_certificate
 from test_namespaces import (
     _register_certificate,
     _register_namespace,
@@ -183,6 +183,7 @@ async def test_a_recreated_team_reports_the_earliest_revocation(
     async with _awid_db_infra(shared_test_pool, run_migrations=True) as infra:
         db = infra.get_manager("aweb")
         app = create_app(db_infra=infra, redis=fake_redis)
+        app.state.awid_public_origins = (CONTROLLER_ORIGIN,)
         ns_key, ns_did = controller_keypair()
         team_key, team_did = controller_keypair()
         cert_id = str(uuid4())

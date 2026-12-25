@@ -2,7 +2,6 @@ package main
 
 import (
 	"bufio"
-	"bytes"
 	"encoding/json"
 	"os"
 	"os/exec"
@@ -102,42 +101,4 @@ func startAWIDFixture(t *testing.T, extraEnv ...string) (string, realAWIDStorage
 		t.Fatalf("real AWID fixture storage: %v", err)
 	}
 	return registryURL, storage
-}
-
-// seedAWIDAttestationRecords stores certificates and signed attestation
-// records in the fixture's database through
-// scripts/test-egress/seed_awid_attestation_records.py. aw cannot publish these
-// records itself (their routes take the covering v2 controller envelope); AWID
-// verifies them on rotation like published ones.
-func seedAWIDAttestationRecords(t *testing.T, storage realAWIDStorage, domain, name string, certificates, records []map[string]any) {
-	t.Helper()
-	script, err := filepath.Abs("../../../../scripts/test-egress/seed_awid_attestation_records.py")
-	if err != nil {
-		t.Fatal(err)
-	}
-	project, err := filepath.Abs("../../../../awid")
-	if err != nil {
-		t.Fatal(err)
-	}
-	input, err := json.Marshal(map[string]any{"domain": domain, "name": name, "certificates": certificates, "records": records})
-	if err != nil {
-		t.Fatal(err)
-	}
-	cache := exec.Command("uv", "cache", "dir")
-	cache.Env = awTestBinary.env
-	cache.Dir = awTestBinary.sourceDir
-	cacheDir, err := cache.Output()
-	if err != nil {
-		t.Fatalf("resolve parent uv cache: %v", err)
-	}
-	cmd := exec.Command("uv", "run", "--offline", "--frozen", "--project", project, "python", script)
-	cmd.Env = append(os.Environ(),
-		"UV_CACHE_DIR="+strings.TrimSpace(string(cacheDir)),
-		"AWID_DATABASE_URL="+storage.DatabaseURL,
-		"AWID_DB_SCHEMA="+storage.Schema,
-	)
-	cmd.Stdin = bytes.NewReader(input)
-	if out, err := cmd.CombinedOutput(); err != nil {
-		t.Fatalf("seed AWID attestation records: %v\n%s", err, out)
-	}
 }

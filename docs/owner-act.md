@@ -39,13 +39,17 @@ by the organization owner:
   [key holder](human-approval-architecture.md), a separate process that signs
   only under its own rules.
 - The signer acts only for the **current authorized organization/team owner**
-  (never an admin or a role label alone). When the key holder holds the key
-  and the rule for an act requires a person, it signs only on an
-  [approval receipt](human-approval-architecture.md): the owner approves exactly
-  this act with their own key, bound to the enforcer's one-time value and
-  deadline, and the receipt is consumed once. Account login, a stored credential, API
-  key, MCP token or ordinary session cannot substitute. This does not alter the
-  owner-act wire or make a verifier prove custody.
+  (never an admin or a role label alone). A custodian of the controller key
+  signs on that owner's own act in a live session, as the criteria below
+  describe. Where the organization's rule for the act requires a person, it
+  also signs only on an [approval receipt](human-approval-architecture.md):
+  the owner approves exactly this act with their own enrolled key, bound to
+  the enforcer's one-time value and deadline, and the receipt is consumed
+  once. Account login, a stored credential, API key, MCP token or ordinary
+  session cannot substitute for a receipt the rule requires. The rule is the
+  organization's own: none by default, or a passkey or hardware key
+  ([Optional, action by action](human-approval-architecture.md#optional-action-by-action)). This does
+  not alter the owner-act wire or make a verifier prove custody.
 
 **Disclosure.** A custodian of the controller key can mint any owner act:
 activate or revoke hook targets, designate itself a reader, set retention or
@@ -60,16 +64,36 @@ never owner authority.
 **What a verifier proves, and what it cannot.** A verifier proves that an act
 was signed by the team's current controller key, for that verifier, within its
 lifetime, naming the expected subject. It cannot tell who held the key.
-Signing only for the organization owner, only after a fresh step-up, and only
-through a narrow signer are obligations of the deployment that signs, not
+Signing only for the organization owner, only on that owner's own act, and
+only through a narrow signer are obligations of the deployment that signs, not
 checks a verifier can make. For a custodial deployment they are acceptance
 criteria of its signing path:
 
-- the owner's step-up is at most five minutes old when the act is signed;
-- the step-up challenge is bound to the act, as the SHA-256 of the owner act's
-  signing bytes, so one gesture signs exactly one act;
-- signing several acts behind one gesture is refused, so no queue of pending
-  items can be signed by a single owner tap.
+- **The owner's live session act.** The custodian signs only an act that the
+  current authorized owner confirmed in their own live session. Before
+  confirming, the owner is shown the act's facts as
+  [owner-act delivery](owner-act-delivery.md#what-the-client-checks-shows-and-signs)
+  has a client show them, and its `aud`.
+- **One confirmation, one act.** The act's signing bytes, its nonce and times
+  included, are fixed when the act is shown, and the confirmation names their
+  SHA-256. The custodian signs exactly those bytes, and only while the subject
+  they name still matches the current state, such as the binding's pending
+  row. Otherwise it refuses and shows the owner a new act. Several acts behind
+  one confirmation are refused, so no queue of pending items can be signed by
+  a single tap. An act whose subject names several items is one act.
+- **Rechecked at signing.** When the key signs, the confirming session is
+  still live and is the owner's, the signer is still the authorized owner,
+  and the act has not expired.
+- **Where the organization's rule requires a person,** an approval receipt
+  as well: its challenge commits to the act's signing bytes, it is at most
+  five minutes old when the act is signed, and it covers exactly one act. The
+  rule is read again at signing, so an act confirmed before the rule changed
+  needs a receipt like any other.
+
+These protect the owner's act against an agent or another app acting through
+the deployment. They do not protect it against the custodian itself, as the
+disclosure above says, nor against someone holding the owner's live session;
+an organization that wants a person's key behind an act configures the rule.
 
 ## The artifact
 
@@ -109,7 +133,7 @@ audience or vocabulary is refused.
 
 | Verifier | Acts |
 | --- | --- |
-| The coordination server | `hook-binding.activate`, `hook-binding.revoke` |
+| The coordination server | `hook-binding.activate`, `hook-binding.revoke`; and `hook-binding.activate-set` once it serves it |
 | Every naapp | `app-role.designate`, `app-role.revoke`, `app-credential.recover` |
 | A naapp that declares human roles ([owner-act delivery](owner-act-delivery.md)), on its delivery route | `human-role.designate`, `human-role.revoke`, `human-credential.replace`, `human-credential.cap-set` |
 | logs, in addition | `logs.retention.set`, `logs.erase`, `logs.legal-hold.set`, `logs.legal-hold.release` |
@@ -117,7 +141,7 @@ audience or vocabulary is refused.
 Subjects are flat objects. A field marked "when" is required in that case and
 refused otherwise.
 
-- **`hook-binding.*`**:
+- **`hook-binding.activate` and `hook-binding.revoke`**:
   - always: `binding_id`, `installation_id`, `generation`, `app_id`, `origin`,
     `digest` (the binding's pinned `sha256:` manifest digest: for activation,
     the one the owner's client fetched and hashed; a revocation names the
@@ -131,6 +155,33 @@ refused otherwise.
     Canonical JSON keeps array order, so this is what makes every signer of
     one binding sign the same bytes. A list out of order or with a repeat is
     refused as `invalid_value`, before the subject is compared.
+- **`hook-binding.activate-set`**: activates a set of pending hook bindings
+  at the coordination server, all or none, under one signature, so the owner
+  approves one act for an installation's bindings rather than one per
+  binding. The subject commits to the set without carrying it:
+  - `installation_ids`: the installations the bindings belong to, distinct
+    UUIDs in ascending order, 1 to 64;
+  - `binding_count`: the number of bindings, 1 to 256;
+  - `bindings_sha256`: the lowercase hex SHA-256 of the canonical JSON array
+    of the bindings' full `hook-binding.*` subjects, each exactly as a
+    `hook-binding.activate` would name it, in ascending `binding_id` order
+    with no repeat.
+
+  The signer builds it from the bindings it shows the owner, and the verifier
+  from its own stored rows, with the same function (Go
+  `HookBindingSetSubject`). Its stored row is every pending binding of the
+  listed installations, each of which must be an installation of the act's
+  team that the verifier holds; any other is refused. Any difference, a
+  binding changed, added or gone, is `subject_mismatch`. A set therefore
+  always covers every pending binding of its installations, never a subset:
+  after an update that adds one hook, the pending set is that one binding. A set out of order, with a repeat, or with a binding a
+  `hook-binding.activate` would refuse is refused before signing. The
+  verifier applies every binding's activation and consumes the nonce in one
+  transaction, and emits each binding's `hook_binding.activated` with the
+  same `owner_act_sha256`. Its vector is `docs/vectors/owner-act-set-v1.json`,
+  regenerated byte for byte by the `aweb` client's
+  `cli/go/aweb/awid/owneract_set_test.go`; the released `aw` does not sign it
+  and `owner-act-v1.json` is unchanged.
 - **`app-role.designate` and `app-credential.recover`**: `app_id`,
   `installation_id`, `role` and `contact_sha256`. They name a role holder who
   does not exist yet, so they carry no `subject_ref`, and one is refused: the

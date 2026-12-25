@@ -29,7 +29,12 @@ from awid.signing import sign_message
 from awid.team_server_record import record_signing_bytes
 from awid_service.db import AwidDatabaseInfra
 from awid_service.main import mount_registry
-from awid_service.testing import Registry, ServiceTransport as ServiceTransport
+from awid_service.testing import (
+    Registry,
+    ServiceTransport as ServiceTransport,
+    TXTAnswers,
+)
+from awid_service.testing_templates import fresh_test_database_pool
 from redis.asyncio import Redis
 from fastapi import FastAPI
 from nacl.signing import SigningKey
@@ -123,6 +128,8 @@ class RealStack:
             ttl_seconds=60,
             service_token=self.service_token,
             transport=self.awid,
+            # The stack's domains are in no DNS. This says so, with no network.
+            txt_resolver=TXTAnswers(),
         )
         options: dict = {} if clock is None else {"clock": clock}
         if ttl_seconds is not None:
@@ -153,14 +160,19 @@ class RealStack:
 
 
 @pytest_asyncio.fixture
+async def real_stack_registry_pool(monkeypatch):
+    async with fresh_test_database_pool("aweb_real_stack_awid") as (config, pool):
+        monkeypatch.setenv("AWID_DATABASE_URL", config.get_dsn())
+        yield pool
+
+
+@pytest_asyncio.fixture
 async def real_stack(
-    aweb_cloud_db, test_db_factory, monkeypatch, tmp_path_factory
+    aweb_cloud_db, real_stack_registry_pool, tmp_path_factory
 ) -> AsyncIterator[RealStack]:
     service_token = os.environ["AWID_SERVICE_TOKEN"]
-    awid_database = await test_db_factory.create_db(suffix="aweb_real_stack_awid")
     infra = AwidDatabaseInfra(schema="awid")
-    monkeypatch.setenv("AWID_DATABASE_URL", awid_database.config.get_dsn())
-    await infra.initialize(run_migrations=True)
+    await infra.initialize(shared_pool=real_stack_registry_pool, run_migrations=True)
     awid_app = FastAPI()
     mount_registry(awid_app)
     registry_redis = Redis.from_url(os.environ["REDIS_URL"], decode_responses=True)

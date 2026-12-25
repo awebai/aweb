@@ -11,16 +11,16 @@ from fastapi.responses import JSONResponse
 from redis.asyncio import Redis
 from redis.asyncio import from_url as async_redis_from_url
 
+from awid.log import canonical_server_origin
 from awid.log_config import configure_logging
 from awid.ratelimit import build_rate_limiter as _shared_build_rate_limiter
 from awid.request_body_limit import RequestBodyLimitMiddleware
-from .attestation_rotation import (
+from .resigned_records import (
     DEFAULT_ROTATE_MAX_BODY_BYTES,
     rotate_max_body_bytes_from_env,
 )
 from .config import get_settings, served_namespaces_from_env
 from .routes.a2a_publications import router as a2a_publications_router
-from .routes.attestation_records import router as attestation_records_router
 from .routes.did import router as did_router
 from .routes.dns_addresses import router as dns_addresses_router
 from .routes.dns_namespaces import router as dns_namespaces_router
@@ -68,6 +68,38 @@ def _public_health_error(
     checks[component] = "error"
 
 
+def _require_origins(public_origins: tuple[str, ...]) -> None:
+    """Refuse an entry of AWID_PUBLIC_ORIGINS that is not an origin."""
+    for position, origin in enumerate(public_origins, start=1):
+        try:
+            canonical_server_origin(origin)
+        except ValueError:
+            # Neither the value nor the parser's words, which can quote it: this
+            # is logged, and whoever mistakes a URL for an origin may have a
+            # password in it.
+            raise RuntimeError(
+                f"Entry {position} of AWID_PUBLIC_ORIGINS is not an origin: write "
+                "each as https://registry.example.com, a scheme and a host with at "
+                "most a port, and no user name, password, path or query."
+            ) from None
+
+
+def _require_public_origins(app: FastAPI) -> None:
+    """Refuse to start a registry that could take no controller request.
+
+    Every controller request names the registry it is for, so one that knows no
+    origin of its own would refuse them all.
+    """
+    if not app.state.awid_public_origins:
+        raise RuntimeError(
+            "AWID_PUBLIC_ORIGINS is not set: set it to the public origin clients "
+            "write to, for example https://registry.example.com. A registry with no "
+            "signing key may list several, separated by commas. Without it this "
+            "registry can take no controller request."
+        )
+    _require_origins(app.state.awid_public_origins)
+
+
 def _make_standalone_lifespan():
     @asynccontextmanager
     async def lifespan(app: FastAPI):
@@ -75,6 +107,7 @@ def _make_standalone_lifespan():
         settings = get_settings()
         configure_logging(log_level=settings.log_level, json_format=json_format)
         logger.info("Starting awid registry service (standalone mode)")
+        _require_public_origins(app)
 
         redis: Redis | None = None
         db_infra = AwidDatabaseInfra(schema=settings.db_schema)
@@ -97,10 +130,12 @@ def _make_standalone_lifespan():
             app.state.db_schema = settings.db_schema
             yield
         finally:
-            if redis is not None:
-                await redis.aclose()
-            await db_infra.close()
-            logger.info("Awid registry service stopped")
+            try:
+                if redis is not None:
+                    await redis.aclose()
+            finally:
+                await db_infra.close()
+                logger.info("Awid registry service stopped")
 
     return lifespan
 
@@ -117,6 +152,7 @@ def _make_library_lifespan(
         settings = get_settings()
         # Only standalone startup owns process-wide logging configuration.
         logger.info("Starting awid registry service (library mode)")
+        _require_public_origins(app)
 
         app.state.redis = redis
         app.state.db = db_infra
@@ -259,6 +295,8 @@ def mount_registry(app: FastAPI) -> None:
         for value in os.getenv("AWID_PUBLIC_ORIGINS", "").split(",")
         if value.strip()
     )
+    # Before the signer reads them: its own parser would quote a bad one.
+    _require_origins(app.state.awid_public_origins)
     app.state.standing_signer = load_standing_signer(
         os.getenv("AWID_STANDING_SIGNING_KEY_FILE"), app.state.awid_public_origins
     )
@@ -268,7 +306,6 @@ def mount_registry(app: FastAPI) -> None:
     app.include_router(dns_addresses_router)
     app.include_router(a2a_publications_router)
     app.include_router(teams_router)
-    app.include_router(attestation_records_router)
     app.include_router(id_certificates_router)
     app.include_router(revocation_feed_router)
 

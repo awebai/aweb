@@ -12,7 +12,7 @@ import (
 
 	aweb "github.com/awebai/aw/aweb"
 	"github.com/awebai/aw/aweb/internal/appmanifest"
-	"github.com/awebai/aw/aweb/internal/registrysel"
+	"github.com/awebai/aw/aweb/internal/grantapps"
 )
 
 // The apps a newly minted grant may call, as aw selects them
@@ -32,7 +32,7 @@ type grantAppInventoryItem struct {
 	Tools          []string `json:"tools"`
 }
 
-func grantAppInventory(apps map[string]grantAppSnapshot) []grantAppInventoryItem {
+func grantAppInventory(apps map[string]grantapps.App) []grantAppInventoryItem {
 	out := make([]grantAppInventoryItem, 0, len(apps))
 	for name, app := range apps {
 		item := grantAppInventoryItem{AppID: name, Origin: app.App.Origin, ManifestSHA256: app.ManifestSHA256, Tools: []string{}}
@@ -55,26 +55,6 @@ type skippedGrantApp struct {
 	RecoveryCommand []string `json:"recovery_command,omitempty"`
 }
 
-// grantAppDeniedOrigins are the origins a grant must never obtain the
-// resident's signatures for: they accept team-auth envelopes as the
-// resident's own requests (aw: grant_app_tools.go:259-264).
-func grantAppDeniedOrigins(awebURL, registryURL string) []string {
-	return []string{awebURL, registryURL, registrysel.FrozenOrigin}
-}
-
-func canonicalOriginSet(origins []string) map[string]bool {
-	out := map[string]bool{}
-	for _, raw := range origins {
-		if strings.TrimSpace(raw) == "" {
-			continue
-		}
-		if origin, err := canonicalAppOrigin(raw); err == nil {
-			out[origin] = true
-		}
-	}
-	return out
-}
-
 type appSnapshotFailure struct {
 	code string
 	err  error
@@ -89,7 +69,7 @@ func snapshotFailure(code string, err error) error { return &appSnapshotFailure{
 // (cli/go/cmd/aw/app_approvals.go:194-265): every signed agent tool of each
 // app this resident approved for the team's installation, and the rest
 // skipped with a reason. A damaged catalog refuses.
-func prepareGrantAppSnapshots(home, teamID string, deniedOrigins []string, reserved map[string]bool) (map[string]grantAppSnapshot, []skippedGrantApp, error) {
+func prepareGrantAppSnapshots(home, teamID string, deniedOrigins []string, reserved map[string]bool) (map[string]grantapps.App, []skippedGrantApp, error) {
 	skipped := []skippedGrantApp{}
 	catalog, err := loadAppApprovals(home)
 	if err != nil {
@@ -105,7 +85,7 @@ func prepareGrantAppSnapshots(home, teamID string, deniedOrigins []string, reser
 		}
 	}
 	sort.Strings(names)
-	apps := map[string]grantAppSnapshot{}
+	apps := map[string]grantapps.App{}
 	for _, name := range names {
 		approval, bound := catalog.Installations[teamID][name]
 		if !bound {
@@ -134,24 +114,24 @@ func prepareGrantAppSnapshots(home, teamID string, deniedOrigins []string, reser
 // duplicate tool, a manifest naming another app, an origin other than the one
 // the resident approved, or a coordination or registry origin. Every signed
 // agent tool is taken.
-func buildGrantAppSnapshot(home, name, approvedOrigin string, deniedOrigins []string, reserved map[string]bool) (grantAppSnapshot, error) {
+func buildGrantAppSnapshot(home, name, approvedOrigin string, deniedOrigins []string, reserved map[string]bool) (grantapps.App, error) {
 	if err := validAppName(name); err != nil {
-		return grantAppSnapshot{}, err
+		return grantapps.App{}, err
 	}
 	data, err := readFileBounded(manifestPluginManifestPath(home, name), maxManifestBytes)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
-			return grantAppSnapshot{}, snapshotFailure("app_missing", usage("app %q is not installed", name))
+			return grantapps.App{}, snapshotFailure("app_missing", usage("app %q is not installed", name))
 		}
-		return grantAppSnapshot{}, err
+		return grantapps.App{}, err
 	}
 	resolved, err := appmanifest.Load(data, reserved)
 	if err != nil {
-		return grantAppSnapshot{}, fmt.Errorf("installed manifest for %s: %w", name, manifestError(err))
+		return grantapps.App{}, fmt.Errorf("installed manifest for %s: %w", name, manifestError(err))
 	}
 	manifest := resolved.Manifest
 	if manifest.App.ID != name {
-		return grantAppSnapshot{}, snapshotFailure("app_manifest_mismatch", refuse("app_manifest_mismatch", "app_manifest_mismatch: installed app id differs from %s", name))
+		return grantapps.App{}, snapshotFailure("app_manifest_mismatch", refuse("app_manifest_mismatch", "app_manifest_mismatch: installed app id differs from %s", name))
 	}
 	counts := map[string]int{}
 	byName := map[string]appmanifest.Tool{}
@@ -159,18 +139,18 @@ func buildGrantAppSnapshot(home, name, approvedOrigin string, deniedOrigins []st
 		counts[strings.TrimSpace(tool.Name)]++
 		byName[strings.TrimSpace(tool.Name)] = tool
 	}
-	origin, err := canonicalAppOrigin(manifest.App.Origin)
+	origin, err := grantapps.CanonicalOrigin(manifest.App.Origin)
 	if err != nil {
-		return grantAppSnapshot{}, fmt.Errorf("app %s origin: %w", name, err)
+		return grantapps.App{}, fmt.Errorf("app %s origin: %w", name, err)
 	}
 	if approvedOrigin != origin {
-		return grantAppSnapshot{}, snapshotFailure("app_origin_mismatch", refuse("app_origin_mismatch", "app_origin_mismatch: %s differs from resident approval; reinstall to approve", name))
+		return grantapps.App{}, snapshotFailure("app_origin_mismatch", refuse("app_origin_mismatch", "app_origin_mismatch: %s differs from resident approval; reinstall to approve", name))
 	}
-	if canonicalOriginSet(deniedOrigins)[origin] {
-		return grantAppSnapshot{}, snapshotFailure("app_origin_denied", refuse("app_origin_denied", "app %s origin %s is a coordination or registry origin; grants cannot sign app requests to it", name, origin))
+	if grantapps.CanonicalOriginSet(deniedOrigins)[origin] {
+		return grantapps.App{}, snapshotFailure("app_origin_denied", refuse("app_origin_denied", "app %s origin %s is a coordination or registry origin; grants cannot sign app requests to it", name, origin))
 	}
 	sum := sha256.Sum256(data)
-	snap := grantAppSnapshot{ManifestVersion: manifest.ManifestVersion, ManifestSHA256: "sha256:" + hex.EncodeToString(sum[:]), App: manifest.App}
+	snap := grantapps.App{ManifestVersion: manifest.ManifestVersion, ManifestSHA256: "sha256:" + hex.EncodeToString(sum[:]), App: manifest.App}
 	for _, verb := range resolved.AgentTools {
 		tool := byName[verb]
 		// A grant carries team authority only: an unsigned tool needs none,
@@ -179,10 +159,10 @@ func buildGrantAppSnapshot(home, name, approvedOrigin string, deniedOrigins []st
 			continue
 		}
 		if counts[verb] > 1 {
-			return grantAppSnapshot{}, usage("app %s tool %s: manifest declares the tool more than once", name, verb)
+			return grantapps.App{}, usage("app %s tool %s: manifest declares the tool more than once", name, verb)
 		}
-		if err := resolved.CheckInvocationContext(verb, nil); err != nil {
-			return grantAppSnapshot{}, usage("app %s tool %s: %v", name, verb, manifestError(err))
+		if err := resolved.CheckAgentTool(verb); err != nil {
+			return grantapps.App{}, usage("app %s tool %s: %v", name, verb, manifestError(err))
 		}
 		snap.Tools = append(snap.Tools, tool)
 	}
@@ -193,9 +173,9 @@ func buildGrantAppSnapshot(home, name, approvedOrigin string, deniedOrigins []st
 // 82-109): each selected app must still be the team's current active
 // installation the resident approved; mint leaves any other app out, with
 // its recovery.
-func bindGrantInstallations(ctx context.Context, client *aweb.Client, teamID, home string, apps map[string]grantAppSnapshot, skipped []skippedGrantApp) ([]skippedGrantApp, error) {
+func bindGrantInstallations(ctx context.Context, client *aweb.Client, teamID, home string, apps map[string]grantapps.App, skipped []skippedGrantApp) ([]skippedGrantApp, error) {
 	for name, app := range apps {
-		current, err := activeInstallation(ctx, client, teamID, name)
+		current, err := grantapps.ActiveInstallation(ctx, client, teamID, name)
 		code := ""
 		if err != nil {
 			code = err.Error()

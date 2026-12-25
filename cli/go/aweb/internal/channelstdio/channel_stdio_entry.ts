@@ -18,6 +18,8 @@ import {
   formatEventStreamState,
   loadPinStore,
   loadSessionPinStore,
+  mailEventLine,
+  nameRequests,
   resolveConfig,
   type SelfIdentity,
   SenderTrustManager,
@@ -40,12 +42,13 @@ interface Init {
   registry: string;
   identity_registry: string;
   team_registry: string;
+  user_agent: string;
 }
 
 function parseInit(raw: string | undefined): Init {
   if (!raw) throw new Error("missing init");
   const init = JSON.parse(raw) as Partial<Init>;
-  for (const key of ["identity_home", "aw_command", "pin_store_path", "delivery_store_path", "undelivered_log_path", "team", "service_base", "registry"] as const) {
+  for (const key of ["identity_home", "aw_command", "pin_store_path", "delivery_store_path", "undelivered_log_path", "team", "service_base", "registry", "user_agent"] as const) {
     if (typeof init[key] !== "string" || !init[key]) throw new Error(`init needs ${key}`);
   }
   for (const key of ["identity_registry", "team_registry"] as const) {
@@ -56,6 +59,7 @@ function parseInit(raw: string | undefined): Init {
 
 async function main(): Promise<void> {
   const init = parseInit(process.argv[2]);
+  nameRequests(init.user_agent);
   const workdir = process.cwd();
   // The configuration channel-core reads, at launch and at every credential
   // reload, is the team aweb verified with exactly the stored values it
@@ -110,6 +114,12 @@ async function main(): Promise<void> {
       process.stdout.write(`${JSON.stringify(streamStateLine(state))}\n`);
       if (state.state !== "connected") console.error(formatEventStreamState(state));
     },
+    // A reader that asked for it is told of a mail's event before the mail
+    // is fetched, so that it can show the sender that the mail arrived
+    // (packages/channel-core/src/stdio_wire.ts). The awakening follows.
+    onMailEvent: process.env.AWEB_CHANNEL_MAIL_EVENTS === "1"
+      ? (event) => { process.stdout.write(`${JSON.stringify(mailEventLine(event))}\n`); }
+      : undefined,
     // Writing the line is the presentation: the reader owns the agent. A
     // command the awakening teaches names this seat's client and home.
     onAwakening: (awakening) => new Promise<void>((resolve, reject) => {

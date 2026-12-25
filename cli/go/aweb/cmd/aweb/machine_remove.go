@@ -40,8 +40,17 @@ type machineRemoveOutput struct {
 func newMachineRemoveCommand() *cobra.Command {
 	return &cobra.Command{
 		Use:   "remove",
-		Short: "Remove this machine, so that it can be added again: the agents started on it stop working",
-		Args:  cobra.NoArgs,
+		Short: "Remove this machine, so that it can be added again: the agents started on it cannot be started again",
+		Long: "Remove this machine, so that it can be added again. Its ID is revoked,\n" +
+			"and the agents started on it cannot be started again. Those running in this\n" +
+			"directory are stopped.\n\n" +
+			"The agents stay members of their teams. Remove each of them as well: run\n" +
+			"`aweb retire NAME` in its organization's directory.\n\n" +
+			"This command runs on the machine itself. When a machine is lost or stolen,\n" +
+			"on your own domain, revoke its ID and remove its agents from their teams\n" +
+			"from the machine you made your organization on: `aweb id revoke --help`\n" +
+			"says how.",
+		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			if flag := cmd.Flag("identity-home"); flag != nil && flag.Changed {
 				return usage("machine remove takes no --identity-home: a machine has one identity")
@@ -70,7 +79,7 @@ func (o machineRemoveOutput) lines() string {
 	for _, failed := range o.NotStopped {
 		text += "Not stopped: " + failed + ".\n"
 	}
-	return text + elsewhereStops + next
+	return text + agentsLeft + next
 }
 
 // executeMachineRemove removes this machine: the machine revokes its own ID
@@ -147,7 +156,7 @@ func executeMachineRemove(ctx context.Context, at machineRemover, resolver awid.
 			owner = name
 		}
 	}
-	question := fmt.Sprintf("Remove this machine, added by %s? Every agent started on it stops working, %s's included: those in this directory now, the others within a minute. [y/N] ", owner, owner)
+	question := fmt.Sprintf("Remove this machine, added by %s? The agents started on it, %s's included, cannot be started again, and those running in this directory are stopped. They stay members of their teams until you remove each of them. [y/N] ", owner, owner)
 	ok, err := at.Confirm(question)
 	if err != nil {
 		return machineRemoveOutput{}, err
@@ -177,11 +186,15 @@ func executeMachineRemove(ctx context.Context, at machineRemover, resolver awid.
 	return out, nil
 }
 
-// clearMachineHome removes the whole machine home: a partial clear would let
-// the next add reuse the old identity (machineIdentity) or its requests.
+// clearMachineHome removes the whole machine home, and what is kept beside
+// it: a partial clear would let the next add reuse the old identity
+// (machineIdentity), its requests or the service it asked.
 func clearMachineHome(root string) error {
 	if root == "" || filepath.Base(root) != "machine" {
 		return fmt.Errorf("refusing to clear %q as the machine's home", root)
+	}
+	if err := standinghome.RemoveBeside(root); err != nil {
+		return err
 	}
 	return os.RemoveAll(root)
 }
@@ -217,7 +230,7 @@ func removeUnfinishedMachine(ctx context.Context, root string, at machineRemover
 	}
 	question := "This machine's add stopped before it finished. Clear it, so that it can be added afresh? [y/N] "
 	if head != "" {
-		question = "This machine's add stopped before it finished, but the machine is registered. Remove it? Any agent started on it stops working. [y/N] "
+		question = "This machine's add stopped before it finished, but the machine is registered. Remove it? An agent started on it cannot be started again. [y/N] "
 	}
 	ok, err := at.Confirm(question)
 	if err != nil {

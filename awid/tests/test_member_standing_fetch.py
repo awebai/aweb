@@ -9,8 +9,8 @@ from datetime import timedelta
 import pytest
 
 from conftest import controller_keypair, send_controller_request
-from rotation_race_harness import _blocked_backend
-from test_attestation_record_routes import BASE, register_certificate
+from rotation_race_harness import blocked_backend
+from test_team_server_rotation import BASE, register_certificate
 from test_controller_request_v2_http import certificate_body
 from test_namespaces import _register_certificate, _revoke_certificate
 from test_standing_feed_migration import leave_pre_feed_certificate_handle_unset
@@ -257,7 +257,7 @@ async def test_precommit_statement_keeps_its_visible_cut(
             )
             pid = await gate.fetch_value("SELECT pg_backend_pid()")
             revoke = tasks.create_task(_revoke(env, cert_id))
-            await _blocked_backend(env.db, blocked_by=pid, request=revoke)
+            await blocked_backend(env.db, blocked_by=pid, request=revoke)
             async with asyncio.timeout(5):
                 before = await _fetch(env, cert, member)
 

@@ -122,7 +122,40 @@ class ExternalAuthorityEvidence:
         }
 
 
+# What is read of an ID's log at another registry, as it comes, and of any answer
+# of one. The channel reads as much of a log (OTHERS_LOG_MAX_BYTES in channel-core's
+# registry_reads.ts): the two move together, or a sender is accepted here whom the
+# reader can never check. The registry's own reading of the logs that it holds has
+# MAX_LOG_ENTRIES (identity_log_verify).
+MAX_ANSWER_BYTES = 128 * 1024
+
 HTTPFactory = Callable[[str, tuple[str, ...], int], RegistryHTTP]
+
+
+def namespace_controlled_by(
+    authority: RegistryAuthority,
+    domain: str,
+    controller_did: str | None,
+    delegation: dict[str, Any] | None,
+) -> bool:
+    """Whether a registry holds ``domain`` under the key that its DNS record names.
+
+    An inherited record also admits a child under its own key, which the parent
+    delegated; one under the parent's key needs no delegation.
+    """
+    if controller_did == authority.controller_did:
+        return True
+    return bool(authority.inherited) and namespace_authority_valid(
+        domain,
+        {
+            "domain": domain,
+            "dns_name": authority.authority_name,
+            "inherited": authority.inherited,
+            "controller_key": authority.controller_did,
+        },
+        controller_did,
+        delegation,
+    )
 
 
 class StrictExternalRegistry:
@@ -153,6 +186,7 @@ class StrictExternalRegistry:
             origin=origin,
             approved_ips=approved_ips,
             authority_generation=generation,
+            max_response_bytes=MAX_ANSWER_BYTES,
             ssl_context=self.ssl_context,
         )
 
@@ -189,8 +223,14 @@ class StrictExternalRegistry:
         bypass_cache: bool = False,
         discovered_authority: RegistryAuthority | None = None,
         not_found_reason: str = "sender_identity_not_found",
+        require_delivery: bool = True,
     ) -> ExternalAuthorityEvidence:
-        """Verify evidence, classifying absent objects for the caller's lookup role."""
+        """Verify evidence, classifying absent objects for the caller's lookup role.
+
+        Without ``require_delivery`` an address with no delivery origin is
+        evidence too, with an empty one; an origin that is there is always
+        checked.
+        """
         try:
             async with asyncio.timeout(self.deadline_seconds):
                 return await self._fetch_evidence(
@@ -200,6 +240,7 @@ class StrictExternalRegistry:
                     bypass_cache=bypass_cache,
                     discovered_authority=discovered_authority,
                     not_found_reason=not_found_reason,
+                    require_delivery=require_delivery,
                 )
         except FederationAuthorityError:
             raise
@@ -371,10 +412,12 @@ class StrictExternalRegistry:
             if isinstance(delivery, dict)
             else address_row.get("delivery_origin")
         )
-        if not isinstance(delivery_origin, str) or not delivery_origin:
+        if delivery_origin is None or delivery_origin == "":
             if require_delivery:
                 raise FederationAuthorityError("sender_route_missing", did_aw=did_aw)
             delivery_origin = ""
+        elif not isinstance(delivery_origin, str):
+            raise FederationAuthorityError("sender_registry_protocol_invalid")
         else:
             try:
                 if canonical_server_origin(delivery_origin) != delivery_origin:
@@ -429,7 +472,8 @@ class StrictExternalRegistry:
                 raise
             if not isinstance(log, list):
                 raise FederationAuthorityError("sender_registry_protocol_invalid")
-            verified = verify_identity_log(
+            verified = await asyncio.to_thread(
+                verify_identity_log,
                 did_aw=did_aw,
                 entries=log,
                 expected_current_did_key=current_did_key,
@@ -485,23 +529,10 @@ class StrictExternalRegistry:
             raise FederationAuthorityError("sender_address_did_mismatch")
         if not validate_did(namespace_controller):
             raise FederationAuthorityError("sender_registry_protocol_invalid")
-        if (
-            authority.selection == "dns"
-            and namespace_controller != authority.controller_did
+        if authority.selection == "dns" and not namespace_controlled_by(
+            authority, domain, namespace_controller, namespace.get("delegation")
         ):
-            # Preserve inherited same-key namespaces without a delegation witness.
-            if not authority.inherited or not namespace_authority_valid(
-                domain,
-                {
-                    "domain": domain,
-                    "dns_name": authority.authority_name,
-                    "inherited": authority.inherited,
-                    "controller_key": authority.controller_did,
-                },
-                namespace_controller,
-                namespace.get("delegation"),
-            ):
-                raise FederationAuthorityError("sender_address_did_mismatch")
+            raise FederationAuthorityError("sender_address_did_mismatch")
         return namespace, namespace_controller
 
     async def _object(

@@ -9,7 +9,6 @@ import (
 
 	"github.com/awebai/aw/aweb/awid"
 	"github.com/awebai/aw/aweb/chat"
-	"github.com/awebai/aw/aweb/internal/identityutil"
 	"github.com/awebai/aw/aweb/internal/termtext"
 )
 
@@ -70,7 +69,7 @@ func formatChatSend(v any) string {
 			if tagEvent == nil {
 				return ""
 			}
-			return tagEvent.FromAgent
+			return firstNonEmpty(tagEvent.SenderName, tagEvent.FromAgent)
 		}(),
 		func() string {
 			if tagEvent == nil {
@@ -163,7 +162,7 @@ func formatChatSend(v any) string {
 			sb.WriteString("\n---\n\n")
 		}
 		tags := formatVerificationTag(event.VerificationStatus) + formatContactTag(event.IsContact)
-		writeChatLine("Chat from", preferredIdentityDisplayLabel(event.FromAgent, event.FromAddress, event.FromStableID, event.FromDID, "")+tags, event.Timestamp)
+		writeChatLine("Chat from", preferredIdentityDisplayLabel(firstNonEmpty(event.SenderName, event.FromAgent), event.FromAddress, event.FromStableID, event.FromDID, "")+tags, event.Timestamp)
 		sb.WriteString(fmt.Sprintf("Body: %s\n", termtext.Block(event.Body)))
 		messageIndex++
 	}
@@ -271,84 +270,10 @@ func formatChatTargetNames(value string) []string {
 	return names
 }
 
-// The pending list is aw's formatChatPending and its sender-label helpers
-// (cli/go/cmd/aw/format.go:590-699 at 5cc818c6db). aw's hint teaches chat
-// open, which aweb does not have; aweb teaches its own read of the session,
-// chat history --session-id, and no command for a row without a usable
-// session id. aw's notifyIdentityMatchesSelf wrapper is called through
-// identityutil directly.
-
-func pendingParticipantLabel(p chat.PendingConversation, idx int) string {
-	rows := pendingIdentityRows(p.Participants, p.ParticipantAddresses, p.ParticipantDIDs)
-	if idx >= 0 && idx < len(rows) {
-		return rows[idx].label()
-	}
-	return ""
-}
-
-func pendingParticipantIdentityAt(p chat.PendingConversation, idx int) (alias, address, did string) {
-	rows := pendingIdentityRows(p.Participants, p.ParticipantAddresses, p.ParticipantDIDs)
-	if idx >= 0 && idx < len(rows) {
-		row := rows[idx]
-		return row.Alias, row.Address, row.DID
-	}
-	return "", "", ""
-}
-
-func pendingParticipantCount(p chat.PendingConversation) int {
-	return len(pendingIdentityRows(p.Participants, p.ParticipantAddresses, p.ParticipantDIDs))
-}
-
-func pendingIdentityStrength(address string, stableID string, did string, alias string) int {
-	return newPendingIdentityRow(alias, address, did).strength()
-}
-
-func pendingParticipantIdentityByLastFrom(p chat.PendingConversation) (label string, strength int) {
-	if row, ok := pendingIdentityByAliasSlices(p.Participants, p.ParticipantAddresses, p.ParticipantDIDs, p.LastFrom); ok {
-		return row.label(), row.strength()
-	}
-	return "", 0
-}
-
-func preferredPendingSenderLabel(p chat.PendingConversation, selfAlias string, selfDIDs ...string) string {
-	lastFrom := preferredIdentityDisplayLabel(
-		strings.TrimSpace(p.LastFrom),
-		strings.TrimSpace(p.LastFromAddress),
-		strings.TrimSpace(p.LastFromStableID),
-		strings.TrimSpace(p.LastFromDID),
-		"",
-	)
-	lastFromStrength := pendingIdentityStrength(
-		p.LastFromAddress,
-		p.LastFromStableID,
-		p.LastFromDID,
-		p.LastFrom,
-	)
-	if mappedLabel, mappedStrength := pendingParticipantIdentityByLastFrom(p); mappedStrength > lastFromStrength {
-		return mappedLabel
-	}
-
-	count := pendingParticipantCount(p)
-
-	candidate := ""
-	candidateStrength := 0
-	for idx := 0; idx < count; idx++ {
-		alias, address, did := pendingParticipantIdentityAt(p, idx)
-		participant := pendingParticipantLabel(p, idx)
-		if participant == "" || identityutil.ValueMatchesSelf(participant, selfAlias, selfDIDs...) {
-			continue
-		}
-		if candidate != "" && !strings.EqualFold(candidate, participant) {
-			return lastFrom
-		}
-		candidate = participant
-		candidateStrength = pendingIdentityStrength(address, "", did, alias)
-	}
-	if candidate != "" && candidateStrength > lastFromStrength {
-		return candidate
-	}
-	return lastFrom
-}
+// The pending list is aw's formatChatPending (cli/go/cmd/aw/format.go:590-699
+// at 5cc818c6db). aw's hint teaches chat open, which aweb does not have; aweb
+// teaches its own read of the session, chat history --session-id, and no
+// command for a row without a usable session id.
 
 func formatChatPending(v any) string {
 	result := v.(*chat.PendingResult)
@@ -365,7 +290,7 @@ func formatChatPending(v any) string {
 			undecryptable = " " + messageText("", code)
 		}
 		openHint := ""
-		displayFrom := preferredPendingSenderLabel(p, "")
+		displayFrom := preferredIdentityDisplayLabel(p.LastFrom, p.LastFromAddress, p.LastFromStableID, p.LastFromDID, "")
 		if sessionID := strings.TrimSpace(p.SessionID); sessionID != "" && termtext.Line(sessionID) == sessionID {
 			openHint = fmt.Sprintf(" — Run \"aweb chat history --session-id %s\"", shellQuoteIfNeeded(sessionID))
 		}

@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import pytest
 
-from conftest import build_signed_headers
+from conftest import controller_auth
 from id_tree_support import DOMAIN, Tree, did_aw, did_key, seed
 
 
@@ -21,9 +21,8 @@ async def _address(tree, name: str, owner: str) -> None:
             "did_aw": did_aw(owner),
             "current_did_key": did_key(owner),
         },
-        headers=build_signed_headers(
+        auth=controller_auth(
             seed("root"),
-            did_key("root"),
             domain=DOMAIN,
             operation="register_address",
             name=name,
