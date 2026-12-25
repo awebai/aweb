@@ -82,6 +82,10 @@ const ErrorCodeRecipientRegistryUnavailable = "recipient_registry_unavailable"
 // recipient before the send. Any other 5xx answer does not say that nothing
 // was sent.
 func RecipientRegistryUnavailable(err error) bool {
+	var unread *MemberUnreadError
+	if errors.As(err, &unread) {
+		return true
+	}
 	var apiErr *APIError
 	if errors.As(err, &apiErr) {
 		return apiErr.StatusCode == http.StatusServiceUnavailable && RefusalCode(err) == ErrorCodeRecipientRegistryUnavailable

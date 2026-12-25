@@ -64,6 +64,16 @@ func (c *Client) teamMember(ctx context.Context, path string, onRoster func(Agen
 	return AgentView{}, false, nil
 }
 
+// MemberUnreadError is a read of a team's member that nobody answered now: the
+// service failed or was not reached, or could not say whether the member is
+// still in the team. It does not say that there is no such member. A send that
+// needed the read was not made, and can be tried again.
+type MemberUnreadError struct{ Err error }
+
+func (e *MemberUnreadError) Error() string { return e.Err.Error() }
+
+func (e *MemberUnreadError) Unwrap() error { return e.Err }
+
 func (c *Client) lookupMember(ctx context.Context, path string) (AgentView, bool, error) {
 	var out memberLookupResponse
 	err := c.DoWithHeaders(ctx, http.MethodGet, path, nil, &out, map[string]string{"Cache-Control": "no-cache"})
@@ -78,6 +88,9 @@ func (c *Client) lookupMember(ctx context.Context, path string) (AgentView, bool
 		}
 	}
 	if err != nil {
+		if RegistryUnavailable(err) {
+			err = &MemberUnreadError{Err: err}
+		}
 		return AgentView{}, false, err
 	}
 	if strings.TrimSpace(out.TeamID) != strings.TrimSpace(c.TeamID()) {
@@ -88,7 +101,7 @@ func (c *Client) lookupMember(ctx context.Context, path string) (AgentView, bool
 	case "inactive":
 		return AgentView{}, false, nil
 	default:
-		return AgentView{}, false, fmt.Errorf("member %s standing is %q: retry", out.Alias, out.Standing)
+		return AgentView{}, false, &MemberUnreadError{Err: fmt.Errorf("whether %s is still a member of the team could not be checked now", out.Alias)}
 	}
 	agent := out.AgentView
 	if agent.EncryptionKey != nil {

@@ -190,13 +190,18 @@ def refuse_first_id_certificate_registration(app: FastAPI) -> None:
         return await call_next(request)
 
 
-def fail_address_reads_while(app: FastAPI, away: Path) -> None:
-    """The registry answers each read of an address with a 503 while the file
-    ``away`` exists."""
+def fail_while(app: FastAPI, away: Path) -> None:
+    """The registry answers 503 while the file ``away`` exists: to each read of
+    an address, or, when the file says ``service``, to the service alone."""
 
     @app.middleware("http")
     async def unavailable(request, call_next):
-        if "/addresses/" in request.url.path and away.exists():
+        try:
+            whom = away.read_text()
+        except FileNotFoundError:
+            return await call_next(request)
+        service = "python" in request.headers.get("user-agent", "").lower()
+        if service if whom == "service" else "/addresses/" in request.url.path:
             return JSONResponse(
                 {"detail": "fixture registry unavailable"}, status_code=503
             )
@@ -604,9 +609,9 @@ async def main(stop: asyncio.Event) -> None:
             )
         if os.environ.get("AW_COMMAND_ID_CERTIFICATE_REFUSAL") == "true":
             refuse_first_id_certificate_registration(registry.app)
-        away = os.environ.get("AW_COMMAND_ADDRESSES_AWAY_FILE")
+        away = os.environ.get("AW_COMMAND_REGISTRY_AWAY_FILE")
         if away:
-            fail_address_reads_while(registry.app, Path(away))
+            fail_while(registry.app, Path(away))
         registry_apps = [registry.app]
         await serve_fixture_app(
             registry.app,
@@ -631,7 +636,7 @@ async def main(stop: asyncio.Event) -> None:
             if recorded:
                 record_requests(team_registry.app, receipts_file, "team_registry")
             if away:
-                fail_address_reads_while(team_registry.app, Path(away))
+                fail_while(team_registry.app, Path(away))
             registry_apps.append(team_registry.app)
             await serve_fixture_app(
                 team_registry.app,

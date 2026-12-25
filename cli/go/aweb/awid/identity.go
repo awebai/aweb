@@ -3,6 +3,7 @@ package awid
 import (
 	"context"
 	"crypto/ed25519"
+	"errors"
 	"fmt"
 	"net/http"
 	"strings"
@@ -351,6 +352,11 @@ func (r *ChainResolver) ResolveRecipient(ctx context.Context, identifier string)
 			member, rosterErr := r.Team.ResolveFresh(ctx, identifier)
 			if rosterErr == nil && member.IdentityScope == IdentityModeLocal && member.StableID == "" {
 				return member, nil
+			}
+			// Nobody has the address only when the team has answered too.
+			var unread *MemberUnreadError
+			if errors.As(rosterErr, &unread) {
+				failure.NotFound, failure.Err = false, rosterErr
 			}
 		}
 	}

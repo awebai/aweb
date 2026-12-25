@@ -275,6 +275,20 @@ async def get_messaging_auth(
     admits every grant. A route that declares none refuses grants. The scopes
     concern grants alone: a certificate or an identity signature has none.
     """
+    if not grant_scopes.scopes or not _SEND_SCOPES.issuperset(grant_scopes.scopes):
+        return await _messaging_auth(request, db, grant_scopes)
+    from aweb.messaging.refusals import before_a_message_is_stored
+
+    with before_a_message_is_stored():
+        return await _messaging_auth(request, db, grant_scopes)
+
+
+_SEND_SCOPES = frozenset(("mail.send", "chat.send"))
+
+
+async def _messaging_auth(
+    request: Request, db, grant_scopes: SecurityScopes
+) -> MessagingAuth:
     if (request.headers.get("Authorization") or "").lstrip().startswith("AWEB-Grant "):
         # Imported lazily: identity_grant_auth imports MessagingAuth from here.
         from aweb.identity_grant_auth import verify_identity_grant_auth
