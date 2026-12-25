@@ -549,7 +549,6 @@ async def test_contact_creation_paths_bind_identity_before_delivery(
         monkeypatch.setenv("APP_ENV", "development")
         monkeypatch.setenv("AWID_ALLOW_INSECURE_DELIVERY_ORIGIN", "1")
         monkeypatch.setenv("AWEB_FEDERATION_TEST", "1")
-        monkeypatch.setenv("AWEB_FEDERATION_TEST_DEFAULT_REGISTRY", "1")
         monkeypatch.setenv("AWID_REGISTRY_URL", registry_origin)
         await namespace_registry.update_namespace_delivery_origin(
             "example.test",

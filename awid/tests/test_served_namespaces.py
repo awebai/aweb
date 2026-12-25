@@ -13,8 +13,8 @@ from redis.asyncio import Redis
 
 from awid.did import did_from_public_key, generate_keypair
 from awid_service.main import create_app
+from awid_service.testing_dns import names
 from conftest import controller_request_headers
-from test_registry_audience_dns import registry_audience_dns  # noqa: F401
 
 _SETTING = "AWID_SERVED_NAMESPACES"
 _SERVED = "awebai.org"
@@ -96,10 +96,10 @@ async def test_scoped_registry_checks_canonical_namespace_before_authority(
     awid_db_infra,
     monkeypatch,
     controller_identity,
-    registry_audience_dns,  # noqa: F811
+    zone,
 ):
-    dns = registry_audience_dns
-    dns.controller_did_key = controller_identity[1]
+    zone.controller_did = controller_identity[1]
+    zone.otherwise = names(None)
 
     async with _registry(awid_db_infra, monkeypatch, _SERVED) as client:
         assert (await client.get("/ready")).status_code == 200
@@ -114,11 +114,11 @@ async def test_scoped_registry_checks_canonical_namespace_before_authority(
         assert (
             signed_outside.json()["detail"] == "Namespace is outside the registry scope"
         )
-        assert dns.queries == []
+        assert zone.asked == []
 
         unsigned_inside = await client.post(_PATH, json={"domain": _SERVED})
         assert unsigned_inside.status_code == 401
-        assert dns.queries == []
+        assert zone.asked == []
         wrong_key, wrong_public = generate_keypair()
         wrong_controller = await _register(
             client, _SERVED, (wrong_key, did_from_public_key(wrong_public))
@@ -137,7 +137,7 @@ async def test_scoped_registry_checks_canonical_namespace_before_authority(
         )
         assert inside.status_code == 200, inside.text
         assert inside.json()["domain"] == _SERVED
-        assert [name for name, _ in dns.queries] == ["_awid.awebai.org."] * 2
+        assert zone.asked == ["awebai.org"] * 2
         assert (await client.get("/ready")).status_code == 200
 
 
@@ -146,10 +146,10 @@ async def test_legacy_out_of_scope_row_refuses_readiness_until_retired(
     awid_db_infra,
     monkeypatch,
     controller_identity,
-    registry_audience_dns,  # noqa: F811
+    zone,
 ):
-    dns = registry_audience_dns
-    dns.controller_did_key = controller_identity[1]
+    zone.controller_did = controller_identity[1]
+    zone.otherwise = names(None)
     async with _registry(awid_db_infra, monkeypatch, None) as client:
         existing = await _register(client, _OTHER, controller_identity)
         assert existing.status_code == 200, existing.text

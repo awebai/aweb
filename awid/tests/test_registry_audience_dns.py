@@ -1,170 +1,155 @@
-"""Public read selection follows actual DNS, unless explicitly selected."""
+"""Which registry a server asks for a domain: the one that the domain's record
+names, else the server's own. The look-ups are real DNS packets.
+
+test-vectors/trust/registry-asked-v1.json holds the rule for every reader. A
+server is a reader without an address or a team of its own: it pins no domain,
+and asks its own registry where a domain names none.
+"""
 
 from __future__ import annotations
 
-import asyncio
-from enum import StrEnum
+import json
+import os
+from contextlib import aclosing
+from pathlib import Path
+from uuid import uuid4
 
-import dns.asyncresolver
-import dns.flags
-import dns.message
-import dns.rcode
-import dns.rdatatype
-import dns.rrset
+import httpx
 import pytest
-import pytest_asyncio
-from awid.did import did_from_public_key, generate_keypair
-from awid.dns_verify import awid_txt_value
-from awid.registry import RegistryClient, RegistryError
+from redis.asyncio import Redis
+
+from awid.registry import (
+    CachedRegistryClient,
+    RegistryClient,
+    RegistryDiscovery,
+    RegistryError,
+)
+from awid_service.testing_dns import FAILS, names
+
+VECTORS = json.loads(
+    (
+        Path(__file__).parents[2] / "test-vectors/trust/registry-asked-v1.json"
+    ).read_text()
+)["vectors"]
 
 
-class AuthorityAnswer(StrEnum):
-    OVERRIDE = "override"
-    PUBLIC_DEFAULT = "public_default"
-    ABSENT = "absent"
-    UNAVAILABLE = "unavailable"
-    MALFORMED = "malformed"
-    AMBIGUOUS = "ambiguous"
+def _asked_of_a_server():
+    """The shared cases of an address whose domain is not the reader's own."""
+    for case in VECTORS:
+        reader, address = case["reader"], case["sender"]["address"]
+        if not address or not reader["registry"] or reader["address"]:
+            continue
+        domain = address.split("/", 1)[0].rstrip(".").lower()
+        if domain != reader["team"].split(":", 1)[1]:
+            yield pytest.param(domain, case, id=case["name"])
 
 
-class RegistryAudienceDNS(asyncio.DatagramProtocol):
-    """Serve owned TXT packets without replacing registry discovery functions."""
-
-    def __init__(self, *, controller_did_key: str):
-        self.controller_did_key = controller_did_key
-        self.answer = AuthorityAnswer.OVERRIDE
-        self.queries: list[tuple[str, int]] = []
-
-    def connection_made(self, transport):
-        self.transport = transport
-
-    def datagram_received(self, wire, peer):
-        query = dns.message.from_wire(wire)
-        question = query.question[0]
-        self.queries.append((question.name.to_text(), question.rdtype))
-        response = dns.message.make_response(query)
-        response.flags |= dns.flags.AA
-        if self.answer == AuthorityAnswer.ABSENT:
-            response.set_rcode(dns.rcode.NXDOMAIN)
-        elif self.answer == AuthorityAnswer.UNAVAILABLE:
-            response.set_rcode(dns.rcode.SERVFAIL)
+@pytest.mark.asyncio
+@pytest.mark.parametrize("domain,case", _asked_of_a_server())
+async def test_the_domains_record_says_which_registry_is_asked(zone, domain, case):
+    zone.domains = case["dns"]
+    async with _client(case["reader"]["registry"]) as client:
+        if case["asked"] is not None:
+            assert await client.registry_audience(domain) == case["asked"]
         else:
-            override = (
-                "https://override.example"
-                if self.answer == AuthorityAnswer.OVERRIDE
-                else None
-            )
-            record = (
-                "awid=v1; controller=not-a-controller;"
-                if self.answer == AuthorityAnswer.MALFORMED
-                else awid_txt_value(self.controller_did_key, override)
-            )
-            response.answer.append(
-                dns.rrset.from_text(question.name, 0, "IN", "TXT", f'"{record}"')
-            )
-        if self.answer == AuthorityAnswer.AMBIGUOUS:
-            response.answer.append(
-                dns.rrset.from_text(
-                    question.name, 0, "IN", "TXT", '"awid=v1; controller=invalid;"'
-                )
-            )
-        self.transport.sendto(response.to_wire(), peer)
-
-
-@pytest_asyncio.fixture
-async def registry_audience_dns(monkeypatch):
-    _, public_key = generate_keypair()
-    authority = RegistryAudienceDNS(controller_did_key=did_from_public_key(public_key))
-    channel, _ = await asyncio.get_running_loop().create_datagram_endpoint(
-        lambda: authority, local_addr=("127.0.0.1", 0)
-    )
-    resolver = dns.asyncresolver.Resolver(configure=False)
-    resolver.nameservers = ["127.0.0.1"]
-    resolver.port = channel.get_extra_info("sockname")[1]
-    resolver.timeout, resolver.lifetime = 0.2, 1
-    monkeypatch.setattr(dns.asyncresolver, "default_resolver", resolver)
-    try:
-        yield authority
-    finally:
-        channel.close()
-
-
-# docs/identity-messaging-contract.md:251-262: read discovery remains domain-selected;
-# administrative writes use their configured pin instead.
-@pytest.mark.asyncio
-@pytest.mark.parametrize(
-    "answer,configured,expected,queries",
-    [
-        (
-            AuthorityAnswer.OVERRIDE,
-            "https://api.awid.ai",
-            "https://override.example",
-            1,
-        ),
-        (
-            AuthorityAnswer.PUBLIC_DEFAULT,
-            "https://api.awid.ai",
-            "https://api.awid.ai",
-            1,
-        ),
-        (AuthorityAnswer.ABSENT, "https://api.awid.ai", "https://api.awid.ai", 1),
-        (
-            AuthorityAnswer.OVERRIDE,
-            "https://registry.example",
-            "https://registry.example",
-            0,
-        ),
-        (AuthorityAnswer.OVERRIDE, "http://localhost:8110", "http://localhost:8110", 0),
-    ],
-)
-async def test_registry_audience_uses_dns_override_only_for_public_default(
-    registry_audience_dns, answer, configured, expected, queries
-):
-    authority = registry_audience_dns
-    authority.answer = answer
-    client = RegistryClient(registry_url=configured)
-    try:
-        assert await client.registry_audience("example.com") == expected
-    finally:
-        await client.aclose()
-    assert authority.queries == [("_awid.example.com.", dns.rdatatype.TXT)] * queries
-
-
-@pytest.mark.asyncio
-async def test_failed_dns_lookup_selects_no_registry(registry_audience_dns):
-    # aweb-adhc: a lookup error is not an answer naming the configured registry.
-    registry_audience_dns.answer = AuthorityAnswer.UNAVAILABLE
-    client = RegistryClient("https://api.awid.ai")
-    try:
-        with pytest.raises(RegistryError) as unavailable:
-            await client.registry_audience("example.com")
-    finally:
-        await client.aclose()
-    assert (unavailable.value.status_code, unavailable.value.code) == (
-        503,
-        "unavailable",
-    )
-    assert registry_audience_dns.queries == [("_awid.example.com.", dns.rdatatype.TXT)]
+            with pytest.raises(RegistryError) as refused:
+                await client.registry_audience(domain)
+            failed = any(said["answer"] == "fails" for said in case["dns"].values())
+            assert refused.value.status_code == (503 if failed else 502)
+    assert zone.asked == list(case["dns"])
 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    "answer", [AuthorityAnswer.MALFORMED, AuthorityAnswer.AMBIGUOUS]
+    "own",
+    ["https://api.awdid.org", "https://registry.example", "http://localhost:8110"],
 )
-async def test_malformed_dns_is_not_a_read_fallback(registry_audience_dns, answer):
-    from awid.dns_verify import DnsVerificationError
+async def test_the_rule_is_the_same_whatever_the_servers_own_registry(zone, own):
+    zone.domains = {
+        "named.example": names("https://other.example"),
+        "ours.example": names("https://api.awdid.org"),
+        "silent.example": names(None),
+    }
+    async with _client(own) as client:
+        for domain, asked in {
+            "named.example": "https://other.example",
+            "ours.example": "https://api.awdid.org",
+            "silent.example": own,
+            "absent.example": own,
+        }.items():
+            assert await client.registry_audience(domain) == asked
 
-    registry_audience_dns.answer = answer
-    client = RegistryClient("https://api.awid.ai")
-    try:
-        with pytest.raises(RegistryError) as refused:
-            await client.registry_audience("example.com")
-        assert refused.value.status_code == 502
-        assert str(refused.value) == (
-            "AWID registry discovery is invalid for example.com. "
-            "Correct the domain's _awid TXT record and retry."
+
+@pytest.mark.asyncio
+async def test_a_closed_world_is_said_and_then_nothing_is_looked_up(zone):
+    zone.domains = {
+        "named.example": names("https://other.example"),
+        "failing.example": FAILS,
+    }
+    async with _client(
+        "https://registry.example", discovery=RegistryDiscovery.OWN
+    ) as client:
+        for domain in zone.domains:
+            assert await client.registry_audience(domain) == "https://registry.example"
+    assert zone.asked == []
+
+
+@pytest.mark.asyncio
+async def test_a_transport_that_is_handed_in_does_not_close_the_world(zone):
+    zone.domains = {"named.example": names("https://other.example")}
+    transport = httpx.MockTransport(lambda _: httpx.Response(500))
+    async with _client("https://registry.example", transport=transport) as client:
+        assert await client.registry_audience("named.example") == (
+            "https://other.example"
         )
-        assert isinstance(refused.value.__cause__, DnsVerificationError)
-    finally:
-        await client.aclose()
-    assert registry_audience_dns.queries == [("_awid.example.com.", dns.rdatatype.TXT)]
+
+
+@pytest.mark.asyncio
+async def test_a_domain_is_looked_up_once_a_minute_for_every_process(zone):
+    zone.domains = {"named.com": names("https://other.example"), "failing.com": FAILS}
+    own = f"https://own-{uuid4().hex}.example"
+    async with Redis.from_url(os.environ["REDIS_URL"], decode_responses=True) as redis:
+        first, second = (CachedRegistryClient(own, redis) for _ in range(2))
+        async with aclosing(first), aclosing(second):
+            for client in (first, second, first):
+                assert await client.registry_audience("Named.com.") == (
+                    "https://other.example"
+                )
+                assert await client.registry_audience("absent.com") == own
+            assert sorted(zone.asked) == ["absent.com", "named.com"]
+            [key] = [k async for k in redis.scan_iter(f"*{own}:named.com")]
+            assert 0 < await redis.ttl(key) <= 60
+            # The minute is over, and the domain has moved.
+            await redis.delete(key)
+            zone.domains["named.com"] = names("https://moved.example")
+            assert await second.registry_audience("named.com") == (
+                "https://moved.example"
+            )
+            # Nothing is kept of a look-up that failed.
+            with pytest.raises(RegistryError):
+                await first.registry_audience("failing.com")
+            zone.domains["failing.com"] = names("https://back.example")
+            assert await first.registry_audience("failing.com") == (
+                "https://back.example"
+            )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("domain", ["...", "", "10.0.0.1", "a b.com"])
+async def test_what_is_no_domain_is_refused_for_good_and_not_looked_up(zone, domain):
+    async with _client("https://own.example") as client:
+        with pytest.raises(RegistryError) as refused:
+            await client.registry_audience(domain)
+    assert refused.value.status_code == 400
+    assert zone.asked == []
+
+
+class _client:
+    def __init__(self, registry_url, **options):
+        self.client = RegistryClient(registry_url=registry_url, **options)
+
+    async def __aenter__(self):
+        return self.client
+
+    async def __aexit__(self, *_):
+        await self.client.aclose()

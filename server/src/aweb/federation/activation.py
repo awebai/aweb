@@ -15,11 +15,14 @@ from awid.external_authority import (
     SystemTXTOutcomeResolver,
     TXTOutcomeResolver,
     canonical_protocol_address,
-    canonical_registry_origin,
     discover_registry_authority,
 )
 from awid.external_registry import ContactDomainEvidence, StrictExternalRegistry
 from awid.federation_errors import FederationAuthorityError
+from awid.log import canonical_server_origin
+from awid.registry import RegistryDiscovery
+
+from aweb.config import get_awid_registry_url, get_registry_discovery
 
 from .authority import AuthorityClaim, FederationAuthorityCore
 from .lookup_policy import (
@@ -67,7 +70,7 @@ class FederationAuthorityActivation:
     work: AuthorityWorkRepository
     resolver: StrictExternalRegistry
     txt_resolver: TXTOutcomeResolver
-    test_default_registry_authority: RegistryAuthority | None = None
+    discovery: RegistryDiscovery = RegistryDiscovery.DNS
     private_delivery_origins: frozenset[str] = frozenset()
 
     @cached_property
@@ -83,8 +86,15 @@ class FederationAuthorityActivation:
         )
 
     async def _discover_registry_authority(self, domain: str) -> RegistryAuthority:
-        if self.test_default_registry_authority is not None:
-            return self.test_default_registry_authority
+        if self.discovery is RegistryDiscovery.OWN:
+            return RegistryAuthority(
+                selection="public_default",
+                authority_name="",
+                controller_did=None,
+                inherited=False,
+                registry_explicit=False,
+                registry_origin=self.resolver.origin_context.own_registry,
+            )
         return await discover_registry_authority(
             domain,
             self.txt_resolver,
@@ -498,6 +508,19 @@ class FederationAuthorityActivation:
         await self.resolver.aclose()
 
 
+def federation_origin_context(public_origin: str) -> OriginContext:
+    """What every reader of a domain's registry in this server goes by."""
+    return OriginContext(
+        app_env=os.getenv("APP_ENV", "production"),
+        federation_test_enabled=os.getenv("AWEB_FEDERATION_TEST", "false")
+        .strip()
+        .lower()
+        in {"1", "true", "yes", "on"},
+        listener_origin=public_origin,
+        own_registry=canonical_server_origin(get_awid_registry_url()),
+    )
+
+
 def build_federation_authority_activation(
     db, *, public_origin: str
 ) -> FederationAuthorityActivation:
@@ -506,45 +529,11 @@ def build_federation_authority_activation(
     repository = AuthorityRepository(manager)
     work = AuthorityWorkRepository(manager)
     txt_resolver = SystemTXTOutcomeResolver()
-    app_env = os.getenv("APP_ENV", "production")
-    test_enabled = os.getenv("AWEB_FEDERATION_TEST", "false").strip().lower() in {
-        "1",
-        "true",
-        "yes",
-        "on",
-    }
-    origin_context = OriginContext(
-        app_env=app_env,
-        federation_test_enabled=test_enabled,
-        listener_origin=public_origin,
-    )
+    origin_context = federation_origin_context(public_origin)
     resolver = StrictExternalRegistry(
         txt_resolver=txt_resolver,
         origin_context=origin_context,
     )
-    test_default_enabled = os.getenv(
-        "AWEB_FEDERATION_TEST_DEFAULT_REGISTRY", "false"
-    ).strip().lower() in {"1", "true", "yes", "on"}
-    test_default_registry_authority = None
-    if test_default_enabled:
-        if app_env.strip().lower() != "development" or not test_enabled:
-            raise ValueError(
-                "test default registry requires APP_ENV=development and "
-                "AWEB_FEDERATION_TEST=1"
-            )
-        registry_origin = (os.getenv("AWID_REGISTRY_URL") or "").strip()
-        if not registry_origin:
-            raise ValueError("test default registry requires AWID_REGISTRY_URL")
-        test_default_registry_authority = RegistryAuthority(
-            selection="public_default",
-            authority_name="",
-            controller_did=None,
-            inherited=False,
-            registry_explicit=False,
-            registry_origin=canonical_registry_origin(
-                registry_origin, context=origin_context
-            ),
-        )
     private_origins = private_delivery_origins(
         os.getenv(PRIVATE_DELIVERY_ORIGINS_SETTING, ""),
         origin_context=origin_context,
@@ -555,6 +544,6 @@ def build_federation_authority_activation(
         work=work,
         resolver=resolver,
         txt_resolver=txt_resolver,
-        test_default_registry_authority=test_default_registry_authority,
+        discovery=get_registry_discovery(),
         private_delivery_origins=private_origins,
     )

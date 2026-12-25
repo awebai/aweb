@@ -18,7 +18,7 @@ from mcp.server.fastmcp import FastMCP
 from mcp.server.transport_security import TransportSecuritySettings
 from redis.asyncio import Redis
 
-from aweb.config import get_awid_registry_url
+from aweb.config import get_awid_registry_url, get_registry_discovery
 from aweb.db import DatabaseInfrastructure
 from aweb.federation.transport import delivery_transport
 from aweb.internal_auth import ProxyVerificationConfig
@@ -232,7 +232,9 @@ def create_mcp_app(
     )
 
     if registry_client is None:
-        registry_client = RegistryClient(registry_url=get_awid_registry_url())
+        registry_client = RegistryClient(
+            registry_url=get_awid_registry_url(), discovery=get_registry_discovery()
+        )
 
     register_tools(
         mcp,

@@ -400,7 +400,12 @@ For `aweb`:
   that holds the URL, so the database password is in no environment
 - `AWEB_REDIS_URL` or `REDIS_URL`, or `AWEB_REDIS_URL_FILE`: a file that
   holds the URL, so a Redis password is in no environment
-- `AWID_REGISTRY_URL`
+- `AWID_REGISTRY_URL`: your registry, by the public URL that domains' `_awid`
+  records name. It also answers for a domain that names no registry
+- `AWEB_REGISTRY_DISCOVERY`: `dns` (the default) asks the registry that a
+  domain's `_awid` record names; `own` asks `AWID_REGISTRY_URL` for every domain
+  and looks nothing up, for a server with no access to public DNS
+  (`docs/aweb-sot.md`, "Which registry answers")
 - `AWEB_PUBLIC_ORIGIN` for federated mail/chat delivery
 - `APP_ENV=development` when using an internal `http://awid:8010` registry
 - `AWEB_APP_INTERNAL_ORIGINS` and `AWEB_APP_INTERNAL_CIDR`, together, when the
@@ -474,12 +479,10 @@ trusted and is plainly private or uses HTTP.
 ### Cross-Registry Authority and Migration
 
 `AWID_REGISTRY_URL` selects this aweb service's home registry. It does not route
-or authorize a global sender whose client-signed address belongs to another
-registry. Cross-registry ingress independently discovers `_awid.<sender-domain>`,
+or authorize a global sender whose address's domain names another registry. Cross-registry ingress independently discovers `_awid.<sender-domain>`,
 uses the DNS-selected HTTPS registry, and verifies the exact namespace
 controller, address, stable DID, current key, identity log, and route origin.
-Do not place a sender-supplied registry URL in a message or configure the home
-client as a fallback for external addresses.
+Do not place a sender-supplied registry URL in a message.
 
 PostgreSQL is required security state for cross-registry checkpoints, complete
 address-authority cohorts, fences, leases, limits, receiver-wide message
@@ -587,7 +590,7 @@ put private keys into the JSON, environment variables or repository. Then run
 aweb with:
 
 ```bash
-export AWID_REGISTRY_URL=https://api.awid.ai
+export AWID_REGISTRY_URL=https://api.awdid.org
 export AWID_MEMBER_KEYS_FILE=/etc/aweb/member-keys.json
 unset AWID_SERVICE_TOKEN
 aweb serve

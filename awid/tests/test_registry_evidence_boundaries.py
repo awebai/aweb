@@ -14,12 +14,17 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from uuid import UUID
 
 import pytest
+from test_registry_client import FakeRedis
 
 from awid.did import did_from_public_key, generate_keypair
 from awid.id_tree_requests import covering_payload
-from awid.registry import CachedRegistryClient, RegistryClient, RegistryError
+from awid.registry import (
+    CachedRegistryClient,
+    RegistryClient,
+    RegistryDiscovery,
+    RegistryError,
+)
 from awid.signing import canonical_json_bytes, sign_message
-from test_registry_client import FakeRedis
 
 DOMAIN, TEAM = "customer.example", "engineering"
 
@@ -123,7 +128,7 @@ async def test_malformed_revocations_never_become_cached_absence(
     redis = FakeRedis() if client_type is CachedRegistryClient else None
     peer.response = wire
     client = (
-        client_type(peer.origin, redis)
+        client_type(peer.origin, redis, discovery=RegistryDiscovery.OWN)
         if redis is not None
         else client_type(peer.origin)
     )
@@ -162,7 +167,7 @@ async def test_explicit_empty_revocations_remain_a_cacheable_complete_answer(
     peer.response = wire
     redis = FakeRedis() if client_type is CachedRegistryClient else None
     client = (
-        client_type(peer.origin, redis)
+        client_type(peer.origin, redis, discovery=RegistryDiscovery.OWN)
         if redis is not None
         else client_type(peer.origin)
     )
@@ -214,7 +219,9 @@ async def test_prepared_revoke_reaches_http_once_despite_redis_invalidation_fail
 ):
     peer.response = b'{"detail":"registry refused"}'
     peer.status = status
-    client = CachedRegistryClient(peer.origin, UnavailableInvalidationRedis())
+    client = CachedRegistryClient(
+        peer.origin, UnavailableInvalidationRedis(), discovery=RegistryDiscovery.OWN
+    )
     selected = prepared_revoke(origin=peer.origin)
     try:
         if status == 200:
@@ -238,7 +245,9 @@ async def test_prepared_revoke_reaches_http_once_despite_redis_invalidation_fail
 
 @pytest.mark.asyncio
 async def test_invalid_prepared_revoke_does_not_send_through_a_redis_outage(peer):
-    client = CachedRegistryClient(peer.origin, UnavailableInvalidationRedis())
+    client = CachedRegistryClient(
+        peer.origin, UnavailableInvalidationRedis(), discovery=RegistryDiscovery.OWN
+    )
     selected = prepared_revoke(origin=peer.origin)
     selected["signature"] = bytes(64)
     try:
@@ -253,7 +262,9 @@ async def test_invalid_prepared_revoke_does_not_send_through_a_redis_outage(peer
 async def test_a_fresh_revocation_read_becomes_the_cached_set(peer):
     path = f"/v1/namespaces/{DOMAIN}/teams/{TEAM}/revocations"
     peer.response = b'{"revocations":[{"certificate_id":"gone"}],"has_more":false}'
-    client = CachedRegistryClient(peer.origin, FakeRedis())
+    client = CachedRegistryClient(
+        peer.origin, FakeRedis(), discovery=RegistryDiscovery.OWN
+    )
     try:
         assert await client.get_team_revocations_fresh(DOMAIN, TEAM) == {"gone"}
         revocation_reads = [r for r in peer.requests if r[1].startswith(path)]
@@ -278,7 +289,7 @@ async def test_malformed_later_revocation_page_cannot_publish_partial_evidence(p
     )
     peer.response = b"{}"
     redis = FakeRedis()
-    client = CachedRegistryClient(peer.origin, redis)
+    client = CachedRegistryClient(peer.origin, redis, discovery=RegistryDiscovery.OWN)
     try:
         with pytest.raises(RegistryError) as refused:
             await client.get_team_revocations(DOMAIN, TEAM)
