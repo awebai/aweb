@@ -36,8 +36,9 @@ v2 purpose, and team-auth refuses the AWID purpose.
 A request without `X-AWEB-Signed-Payload` is refused with 401 and the code
 `covering_request_required`. That is what a client of the older form meets: it
 signed only the operation's claims and the timestamp, so whoever saw a request
-could send it again with another body. Upgrade such a client; nothing is
-accepted in its place.
+could send it again with another body. The first versions that write every
+controller request in this form are aw 1.36.59, aweb 0.1.0 and the Python
+package awid-service 0.5.40; an earlier aw or package has to be updated.
 
 `aud` must be a canonical origin from `AWID_PUBLIC_ORIGINS` (comma-separated), or
 an embedding's explicit `app.state.awid_public_origins`. It is never derived

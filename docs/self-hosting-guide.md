@@ -24,9 +24,10 @@ visibility and key rotation, registering or revoking a certificate, or an
 address write. The registry takes one only in the covering form, which signs the
 registry origin it is sent to, the method, the path and the body. From the same
 release the older form is refused, with 401 and the code
-`covering_request_required`. Upgrade `aw`, and anything that writes to the
-registry through the Python `awid` package (aweb Cloud, your own scripts), before
-the registry; the aweb server itself makes no controller writes. A registry older
+`covering_request_required`. Before the registry, update `aw` to 1.36.59 or
+later, and anything that writes to the registry through the Python `awid` package
+(aweb Cloud, your own scripts) to `awid-service` 0.5.40 or later. Every `aweb`
+writes the covering form, and the aweb server itself makes no controller writes. A registry older
 than `awid-service` 0.5.39 may refuse the covering form.
 
 Clients address a registry by its origin; `aw` also accepts its equivalent `/api`
