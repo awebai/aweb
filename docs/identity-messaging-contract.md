@@ -552,6 +552,9 @@ server derives the stable ID from its certificate-derived member row. `active`
 requires an active, nondeleted member with a certificate that is not revoked
 under the existing revocation check. A revoked or inactive member is
 `inactive`; missing provenance or unavailable revocation authority is `unknown`.
+`team_id` is the member row's team, also when its state is `unknown`. It is empty
+when the server holds no row for the sender, as for the mail of another server's
+member: the server then says nothing about the sender's team.
 When `state` is `active`, `member_did_key` is the member row's current did:key,
 read with the projection from the same row (never from the message); otherwise
 it is null. Readers compare it with the signing key, so mail signed before a
@@ -640,7 +643,8 @@ message signature and recipient binding, no signed stable ID, an active
 `sender_membership` with empty `member_did_aw`, and agreement between the
 server-projected sender DID and the signed `did:key`. Any protected sender
 `team_id` must equal the attested team. A signed legacy namespace/member label
-must name that team's namespace (or its explicit team ID). The label remains a
+must name that team's namespace (or its explicit team ID), and the protected
+team's when the server attests none. The label remains a
 display/routing label: neither client looks up its address or alias or creates a
 global address pin. Same-team locals are verified by the same read-time
 projection when it carries `member_did_key`, which must equal the signed

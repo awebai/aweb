@@ -446,7 +446,7 @@ func submitIssuanceRequest(ctx context.Context, client *http.Client, inv idInvit
 	if client == nil {
 		client = awid.NewNoRedirectClient()
 	}
-	response, err := client.Do(request)
+	response, err := awid.DoNoRedirect(client, request)
 	if err != nil {
 		return holderAnswer{}, err
 	}

@@ -9,6 +9,7 @@ import {
   createLocalAWStandingSource,
   createRegistryResolver,
   createTerminalAwakeningHandler,
+  nameRequests,
   normalizeTerminalReadiness,
   DeliveryStore,
   loadPinStore,
@@ -26,6 +27,7 @@ interface InitLine {
   awCommand?: string;
   paused?: boolean;
   bindings: BindingConfig[];
+  userAgent?: string;
 }
 
 interface BindingConfig {
@@ -158,6 +160,7 @@ async function observeStartupPresence(observer: StartupPresenceObserver): Promis
 }
 
 async function start(init: InitLine): Promise<void> {
+  if (init.userAgent) nameRequests(init.userAgent);
   paused = Boolean(init.paused);
   // The broker proved the launcher and the interpreter before it started this
   // runner, and the runner runs no other.

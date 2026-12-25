@@ -3,7 +3,6 @@ package main
 import (
 	"bytes"
 	"crypto/sha256"
-	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -48,9 +47,6 @@ const (
 type hostedAcceptRecord struct {
 	meta    hostedAcceptMeta
 	private func() hostedAcceptPrivate
-	// unreleased says the record was read in the form of
-	// hostedAcceptUnreleased, which the next write replaces.
-	unreleased bool
 }
 
 type hostedAcceptMeta struct {
@@ -121,17 +117,6 @@ func withoutStatement(stated []byte) ([]byte, error) {
 		delete(members, member)
 	}
 	return json.Marshal(members)
-}
-
-// hostedAcceptUnreleased is the record as builds between 0.1.8 and 0.1.9
-// wrote it, which no released client reads: a refusal's code in it, and a
-// request with its machine's statement. It is read, and rewritten in the
-// record's own form by the next accept or step that checks the seat's
-// admission. This, isHostedAcceptUnreleased, readHostedAcceptUnreleased and
-// settledHostedAcceptRecord go once the seats such a build made are retired.
-type hostedAcceptUnreleased struct {
-	hostedAcceptDisk
-	RefusalCode string `json:"refusal_code"`
 }
 
 func hostedAcceptDigest(raw []byte) string {
@@ -352,24 +337,17 @@ func readHostedAcceptRecordFile(root, bindingID string) (*hostedAcceptRecord, er
 	if err != nil {
 		return nil, seatBindingMismatch("the hosted admission record is malformed; it is kept unchanged")
 	}
-	var r *hostedAcceptRecord
-	if isHostedAcceptUnreleased(object) {
-		if r, err = readHostedAcceptUnreleased(raw, object); err != nil {
-			return nil, seatBindingMismatch("the hosted admission record is malformed; it is kept unchanged")
-		}
-	} else {
-		if err := closedMembers(object, "the hosted admission record", strings.Fields(hostedAcceptRecordMembers)...); err != nil {
-			return nil, seatBindingMismatch("the hosted admission record has noncanonical members; keep its original bytes and check the retained attempt")
-		}
-		var disk hostedAcceptDisk
-		if decodeOne(raw, &disk) != nil {
-			return nil, seatBindingMismatch("the hosted admission record is malformed; it is kept unchanged")
-		}
-		if err := readBesideHostedAccept(root, bindingID, &disk); err != nil {
-			return nil, seatBindingUnavailable("what is kept beside the hosted admission record cannot be read; keep its original attempt")
-		}
-		r = newHostedAcceptRecord(disk.hostedAcceptMeta, disk.hostedAcceptPrivate)
+	if err := closedMembers(object, "the hosted admission record", strings.Fields(hostedAcceptRecordMembers)...); err != nil {
+		return nil, seatBindingMismatch("the hosted admission record has noncanonical members; keep its original bytes and check the retained attempt")
 	}
+	var disk hostedAcceptDisk
+	if decodeOne(raw, &disk) != nil {
+		return nil, seatBindingMismatch("the hosted admission record is malformed; it is kept unchanged")
+	}
+	if err := readBesideHostedAccept(root, bindingID, &disk); err != nil {
+		return nil, seatBindingUnavailable("what is kept beside the hosted admission record cannot be read; keep its original attempt")
+	}
+	r := newHostedAcceptRecord(disk.hostedAcceptMeta, disk.hostedAcceptPrivate)
 	if r.check(bindingID) != nil {
 		return nil, seatBindingMismatch("the hosted admission record does not hold together; it is kept unchanged")
 	}
@@ -427,73 +405,6 @@ func readRefusalCode(path string) (string, error) {
 		return "", errors.New("it does not hold one refusal code")
 	}
 	return code, nil
-}
-
-// isHostedAcceptUnreleased reports whether object, a record, is in the form
-// of hostedAcceptUnreleased.
-func isHostedAcceptUnreleased(object map[string]any) bool {
-	if _, refused := object["refusal_code"]; refused {
-		return true
-	}
-	encoded, _ := object["request"].(string)
-	request, err := base64.StdEncoding.DecodeString(encoded)
-	if err != nil {
-		return false
-	}
-	var members map[string]json.RawMessage
-	_ = json.Unmarshal(request, &members)
-	_, stated := members["machine_statement"]
-	return stated
-}
-
-func readHostedAcceptUnreleased(raw []byte, object map[string]any) (*hostedAcceptRecord, error) {
-	members := strings.Fields(hostedAcceptRecordMembers)
-	if _, refused := object["refusal_code"]; refused {
-		members = append(members, "refusal_code")
-	}
-	if err := closedMembers(object, "the hosted admission record", members...); err != nil {
-		return nil, err
-	}
-	var disk hostedAcceptUnreleased
-	if err := decodeOne(raw, &disk); err != nil {
-		return nil, err
-	}
-	meta, private := disk.hostedAcceptMeta, disk.hostedAcceptPrivate
-	meta.RefusalCode = disk.RefusalCode
-	if hostedAcceptDigest(private.Request) != private.RequestSHA256 {
-		return nil, errors.New("original request")
-	}
-	request, err := withoutStatement(private.Request)
-	if err != nil {
-		return nil, err
-	}
-	if !bytes.Equal(request, private.Request) {
-		private.Stated, private.Request, private.RequestSHA256 = private.Request, request, hostedAcceptDigest(request)
-	}
-	r := newHostedAcceptRecord(meta, private)
-	r.unreleased = true
-	return r, nil
-}
-
-// settledHostedAcceptRecord is readHostedAcceptRecord, once a record in the
-// form of hostedAcceptUnreleased is rewritten in the record's own. While
-// another holds the home's lock the record is only read: the next reads it
-// again.
-func settledHostedAcceptRecord(home standinghome.Home, bindingID string) (*hostedAcceptRecord, error) {
-	r, err := readHostedAcceptRecord(home.Root, bindingID)
-	if err != nil || r == nil || !r.unreleased {
-		return r, err
-	}
-	err = withHomeLock(home, func() error {
-		if r, err = readHostedAcceptRecord(home.Root, bindingID); err != nil || r == nil {
-			return err
-		}
-		return writeHostedAcceptRecord(home.Root, r)
-	})
-	if errors.Is(err, awconfig.ErrLockUnavailable) {
-		return r, nil
-	}
-	return r, err
 }
 
 func writeHostedAcceptRecord(root string, r *hostedAcceptRecord) error {
