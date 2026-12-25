@@ -98,7 +98,7 @@ async def test_raw_key_address_path_keeps_the_exact_name(
 
 
 async def test_ordinary_address_round_trips_through_real_registry(controller_app):
-    name = "Member_One"
+    name = "member_one"
     env = controller_app
     seed, public = generate_keypair()
     sdk = RegistryClient(

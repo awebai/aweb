@@ -10,11 +10,12 @@ from typing import Annotated, Literal
 
 import asyncpg
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import AfterValidator, BaseModel, ConfigDict, Field, field_validator
 from awid.address_names import (
     ADDRESS_NAME_KEY_MAX_CHARS,
     OCCUPANCY_BATCH_LIMIT,
     address_name_key,
+    require_address_name,
 )
 from awid.atomic_claim import (
     CUSTODY_HOSTED,
@@ -251,10 +252,13 @@ def _validate_did_key(v: str) -> str:
     return _validate_dns_did_key(v)
 
 
+AddressName = Annotated[str, AfterValidator(require_address_name)]
+
+
 class AddressRegisterRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    name: str = Field(..., min_length=1, max_length=256)
+    name: AddressName
     did_aw: str = Field(..., min_length=1, max_length=256)
     current_did_key: str = Field(..., min_length=1, max_length=256)
     # Who holds the identity's signing key.
@@ -317,7 +321,7 @@ class AtomicAddressClaimRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     operation: Literal["claim_identity_address"] = ATOMIC_ADDRESS_CLAIM_OPERATION
-    address_name: str = Field(..., min_length=1, max_length=256)
+    address_name: AddressName
     did_aw: str = Field(..., max_length=256)
     current_did_key: str = Field(..., max_length=256)
     registry_url: str = Field(..., max_length=512)

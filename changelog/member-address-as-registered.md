@@ -1,0 +1,1 @@
+- awid: a team certificate's `member_address` is taken only as the address is registered. It used to be folded to lower case, so a certificate could name `acme.com/Bob` for the holder of `acme.com/bob`.

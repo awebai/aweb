@@ -214,12 +214,12 @@ async def _registry_traffic(env, payload):
 
 
 @pytest.mark.asyncio
-async def test_suggest_alias_prefix_global_keeps_normalized_registry_names_held(
+async def test_suggest_alias_prefix_global_keeps_registry_names_held(
     privacy_app,
 ):
     env = privacy_app
     await _global_actor(env, address="example.test/maria")
-    await _publish_names(env, "example.test", ["Maria-Alice", "  maria-bob\t"])
+    await _publish_names(env, "example.test", ["maria-alice", "maria-bob"])
 
     response = await _suggest(env, {"scope": "global", "count": 1})
 
