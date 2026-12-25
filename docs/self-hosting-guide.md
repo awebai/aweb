@@ -1,13 +1,14 @@
 # Self-Hosting Guide
 
-This guide has two paths:
+**To try aweb, you do not need this guide:** [install aweb](native-aweb-install.md)
+and sign in at aweb.ai, or, with a domain and a Linux server of yours, follow
+[Your own domain, on your own servers](own-servers-install.md).
 
-1. Start the OSS stack locally with Docker, to develop on it
-2. Run a real company deployment with a DNS-backed namespace
+This guide is for people who work on the services or set each part up
+themselves:
 
-For your own organization on one Linux server, with TLS and the registry's key
-set up for you, follow [Your own domain, on your own servers](own-servers-install.md)
-instead: it is the shorter way.
+1. Start the services on your own machine with Docker, to develop on them
+2. Run them for a company, on a domain you control
 
 Teams on a registry from `awid-service` 0.5.44 on are created with `aweb`
 ([Install aweb](native-aweb-install.md)). No released `aw` can create one there:
@@ -19,7 +20,6 @@ Source of truth for this guide:
 
 - [`server/docker-compose.yml`](../server/docker-compose.yml)
 - [`server/.env.example`](../server/.env.example)
-- [`scripts/e2e-oss-user-journey.sh`](../scripts/e2e-oss-user-journey.sh)
 
 ## Upgrading a registry for the covering controller signatures
 
@@ -84,8 +84,9 @@ aweb and AWID. Do not commit `server/.env`.
 
 The local stack is for working on the services themselves. `aweb` creates a team
 only in a domain whose DNS names its key, and `aw` cannot create one on this
-registry, so no released client makes a first team here without a domain. To
-use aweb without running a server, follow [Install aweb](native-aweb-install.md).
+registry, so no released client makes a first team here without a domain. Its
+registry has no signing key either, so `aweb mail` does not work with it. The
+two ways that work are at the top of this guide.
 
 ### Reset the Local Stack
 
@@ -112,7 +113,12 @@ This path gives you:
 
 ### Start `awid` and `aweb`
 
-You can start from the compose stack above, or run both services directly.
+Do not use the local stack above: its registry has no signing key and no TLS,
+and every `aweb mail` command needs that key. With Docker, use it together with
+[`server/docker-compose.own.yml`](../server/docker-compose.own.yml), which makes
+the key and gets the certificates;
+[Your own domain, on your own servers](own-servers-install.md) is how. Or run
+both services directly, as here.
 
 For direct `uv` startup, generate the shared secret once and keep it outside
 the repository:
@@ -135,25 +141,24 @@ AWID_TOKEN_FILE="${XDG_CONFIG_HOME:-$HOME/.config}/aweb/awid-service-token"
 export AWID_SERVICE_TOKEN="$(tr -d '\r\n' < "$AWID_TOKEN_FILE")"
 export AWID_DATABASE_URL=postgresql://aweb:password@localhost:5432/aweb
 export AWID_REDIS_URL=redis://localhost:6379/0
-export AWID_PUBLIC_ORIGINS=https://registry.acme.internal,http://localhost:8010
+export AWID_PUBLIC_ORIGINS=https://registry.acme.com
+sh ../server/make-registry-key.sh "$(dirname "$AWID_TOKEN_FILE")"
+export AWID_STANDING_SIGNING_KEY_FILE="$(dirname "$AWID_TOKEN_FILE")/standing.pem"
 uv run awid
 ```
 
-`AWID_PUBLIC_ORIGINS` lists, comma-separated, every origin clients write to
-the registry through: its public URL, and any internal URL a server or
-operator uses. Each controller write (creating a namespace or team,
-registering or revoking a certificate, writing an address) signs the origin
-it is sent to, so a write to an origin not on the list is refused with 401,
-and with the setting missing every such write is refused with 503 naming it.
-In the Compose stack it defaults to `http://localhost:${AWID_PORT},http://awid:8010`;
-set it to the registry's public URL when other machines use it.
+`make-registry-key.sh` makes the registry's signing key once and keeps the one
+that is there. `aweb` needs it: without the key, members can connect, but every
+`aweb mail` command answers `Standing feed unavailable`. Keep a private copy. See
+[the standing feed's settings](../awid/README.md#deploy-the-standing-feed).
 
-**`aweb` needs a registry that serves standing.** Give yours a signing key with
-the [standing feed deployment settings](../awid/README.md#deploy-the-standing-feed),
-which also replace the comma-separated origins above with one HTTPS origin.
-Without the key, members can connect, but every `aweb mail` command answers
-`Standing feed unavailable`. The Compose file above sets no key;
-[`server/docker-compose.own.yml`](../server/docker-compose.own.yml) does.
+`AWID_PUBLIC_ORIGINS` is the registry's public URL, the one that clients write
+to. Each controller write (creating a namespace or team, registering or revoking
+a certificate, writing an address) signs the origin it is sent to, so a write to
+another origin is refused with 401, and with the setting missing every such
+write is refused with 503 naming it. With a signing key it must be exactly one
+HTTPS origin, or the registry does not start. A registry without a key may list
+several, separated by commas; the local Compose stack does.
 
 `AWEB_MEMBER_STANDING=true` in the aweb service makes it admit members by those
 statements, with no registry call for each request. It needs every registry
@@ -173,7 +178,7 @@ export AWEB_REDIS_URL=redis://localhost:6379/0
 export AWID_REGISTRY_URL=http://localhost:8010
 AWID_TOKEN_FILE="${XDG_CONFIG_HOME:-$HOME/.config}/aweb/awid-service-token"
 export AWID_SERVICE_TOKEN="$(tr -d '\r\n' < "$AWID_TOKEN_FILE")"
-export AWEB_PUBLIC_ORIGIN=https://aweb.acme.internal
+export AWEB_PUBLIC_ORIGIN=https://aweb.acme.com
 export APP_ENV=development
 uv run aweb serve
 ```
@@ -493,7 +498,6 @@ bodies, or internal URLs from users.
 ```bash
 curl http://localhost:8000/health
 curl http://localhost:8010/health
-./scripts/e2e-oss-user-journey.sh
 ```
 
 Both services serve the same three unauthenticated probe routes:
@@ -508,10 +512,6 @@ A probe that restarts the container must use `/live`: on `/ready` or `/health`
 it restarts every replica during a Redis or database outage, into the same
 outage. The shipped images' `HEALTHCHECK`s probe `/live`, and the compose
 healthchecks, which only order start-up, probe `/ready`.
-
-The end-to-end script is the strongest local smoke test. It boots the stack,
-creates identities and teams, and exercises the real OSS workflow.
-
 
 ## Customer server using the public AWID registry
 
