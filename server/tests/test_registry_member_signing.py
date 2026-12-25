@@ -19,7 +19,6 @@ from redis.asyncio import Redis
 
 import awid.registry as registry_module
 from awid.did import did_from_public_key, generate_keypair
-from awid import registry as registry_module
 from awid.registry import CachedRegistryClient, RegistryClient, RegistryError
 from awid.signing import verify_did_key_signature
 from aweb.api import _build_awid_registry_client, create_app
@@ -145,7 +144,7 @@ def assert_signed_by(request: httpx.Request, did: str) -> None:
 @pytest.mark.asyncio
 @pytest.mark.parametrize("cached", [False, True])
 async def test_server_without_service_token_signs_all_private_and_fresh_reads(
-    real_stack, private_team, redis, cached
+    real_stack, private_team, redis, cached, monkeypatch
 ):
     team = private_team.team
     # A second revocation page: the client must sign the cursor read as well.
