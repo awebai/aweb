@@ -523,6 +523,13 @@ class Walk:
             input=secrets.token_hex(16))  # fmt: skip
         self.install_aweb(who)
 
+    def stand_in(self, harness, script, who=PERSON):
+        """SCRIPT as HARNESS, where installing one for the whole computer puts
+        it: an agent's session has the PATH of a login, not of a terminal."""
+        run("docker", "exec", "-i", "-u", "root", who, "sh", "-c",
+            f"cat > /usr/local/bin/{harness} && chmod 755 /usr/local/bin/{harness}",
+            input=script, step=f"the stand-in for {harness}")  # fmt: skip
+
     def install_aweb(self, who):
         receipt = json.loads((self.pair / "build-receipt.json").read_text())
         self.person("/pair/aweb-release-pair", "install", f"/pair/{receipt['archive']}", "/home/person/aweb",
@@ -544,6 +551,12 @@ class Walk:
                 if time.monotonic() > deadline:
                     raise SystemExit(f"{url} is not healthy")
                 time.sleep(3)
+
+    def vouches(self):
+        """The guide's step 3, for members: the server trusts its clock, or
+        it refuses their mail (the machine that runs the walk needs time sync)."""
+        said = self.guide("Member standing's clock")
+        assert "clock is trusted" in said, said
 
     def founder(self, command, quiet=None):
         return self.at_terminal(

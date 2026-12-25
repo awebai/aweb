@@ -5,6 +5,7 @@ background, an agent that a mail wakes, and both again after a restart.
     service_computer.py PAIR OUT
 
 PAIR, OUT, what it needs and what differs from a real server are walk.py's.
+PAIR's commit must also be on GitHub: a start fetches the framework from there.
 The person's computer is a container that systemd runs, and the person is
 logged in on it. A restart stops and starts all of it but the kernel.
 
@@ -53,7 +54,7 @@ class ServiceComputer(Walk):
 
     def typed(self, command, step="person: "):
         return self.at_terminal(
-            f"export PATH=$HOME/stand-in:$HOME/aweb:$PATH; {command}",
+            f"export PATH=$HOME/aweb:$PATH; {command}",
             "/home/person/acme", step=step + label(command.split()),
         )  # fmt: skip
 
@@ -93,12 +94,12 @@ class ServiceComputer(Walk):
             "-e", f"XDG_RUNTIME_DIR={RUNTIME}", "-e", f"DBUS_SESSION_BUS_ADDRESS=unix:path={RUNTIME}/bus",
             "-e", "PATH=/home/person/aweb:/usr/local/bin:/usr/bin:/bin", IMAGE,
         )  # fmt: skip
-        run("docker", "exec", PERSON, "/usr/sbin/update-ca-certificates")
         self.log_in()
+        run("docker", "exec", PERSON, "/usr/sbin/update-ca-certificates")
         run("docker", "exec", "-i", *self.AS_PERSON, "-w", "/home/person", PERSON, "sh", "-c",
-            "umask 022 && mkdir acme stand-in && cat > stand-in/codex && chmod 755 stand-in/codex"
-            " && git config --global user.name Walk && git config --global user.email walk@example.com",
-            input=STAND_IN, step="the stand-in for Codex")  # fmt: skip
+            "umask 022 && mkdir acme && git config --global user.name Walk"
+            " && git config --global user.email walk@example.com", step="the person's git")  # fmt: skip
+        self.stand_in("codex", STAND_IN)
         self.install_aweb(PERSON)
 
     def service_pid(self):
@@ -121,7 +122,12 @@ class ServiceComputer(Walk):
         )
         self.until(
             f"the mail {words} in the agent's session",
-            lambda: words in self.person("cat", TYPED, check=False),
+            lambda: (
+                words
+                in self.person(
+                    "cat", TYPED, check=False, quiet="what was typed into it"
+                )
+            ),
         )
 
     def walk(self):
@@ -134,6 +140,7 @@ class ServiceComputer(Walk):
         section("The person's computer, and their organization")
         self.computer()
         self.healthy()
+        self.vouches()
         self.own_organization(self.typed)
 
         section("aweb machine add")
@@ -147,6 +154,14 @@ class ServiceComputer(Walk):
         section("An agent, and a mail to it")
         started = self.typed("aweb spawn aweb-agent --harness codex")
         assert f"{AGENT} is running." in started, started
+        # A server that has just begun to follow its registry says "Retry
+        # shortly" for its first seconds.
+        self.until(
+            "the server answers the agent",
+            lambda: '"messages"' in self.person(
+                "sh", "-c", 'aweb --identity-home "$(find ~/acme -type d -name .aweb-standing-seat)" mail inbox --json',
+                check=False, step="the agent's aweb mail inbox"),
+        )  # fmt: skip
         self.woken_by_a_mail()
 
         section("The computer is restarted, and the person logs in")

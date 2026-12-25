@@ -76,16 +76,15 @@ def lost_agent_answer(stdout):
 class LostComputer(Walk):
     def typed(self, who, command, at="/home/person/acme"):
         return self.at_terminal(
-            f"export PATH=$HOME/stand-in:$HOME/aweb:$PATH; {command}", at, who=who,
+            f"export PATH=$HOME/aweb:$PATH; {command}", at, who=who,
             step=("lost: " if who == PERSON else "new: ") + label(command.split()),
         )  # fmt: skip
 
     def computer(self, who):
         self.start_person(who)
-        run("docker", "exec", "-i", who, "sh", "-c",
-            "mkdir stand-in && cat > stand-in/claude && chmod 755 stand-in/claude"
-            " && git config --global user.name Walk && git config --global user.email walk@example.com",
-            input=STAND_IN, step="the stand-in for Claude Code")  # fmt: skip
+        self.person("sh", "-c", "git config --global user.name Walk && git config --global user.email walk@example.com",
+                    who=who, step="the person's git")  # fmt: skip
+        self.stand_in("claude", STAND_IN, who)
 
     def members(self, team):
         """The guide's list of TEAM's members: name to certificate."""
@@ -121,6 +120,7 @@ class LostComputer(Walk):
         section("The computer that will be lost: steps 1 to 5")
         self.computer(PERSON)
         self.healthy()
+        self.vouches()
         self.own_organization(lambda command: self.typed(PERSON, command))
         add, spawn = (
             block(b, OWN).strip() for b in ("aweb machine add", "aweb spawn aweb-agent")
