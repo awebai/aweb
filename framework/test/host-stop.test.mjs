@@ -23,7 +23,7 @@ import { inspectInstanceSession, listInstances, retirePendingMarkerPath, shq, st
 import { HOST_STOP_REASON, lostReasonOf, sessionEndOf } from "../lib/session-end.mjs";
 import { SESSION_END } from "../lib/session-resume-contract.mjs";
 import { readSeen, resumeEligible, homeKey } from "../lib/session-seen.mjs";
-import { lostLine } from "../lib/status-words.mjs";
+import { wayBackLine } from "../lib/status-words.mjs";
 import { processStartToken } from "../lib/worktree-hooks.mjs";
 import { bootId, noteSweep, readBootNote, RESUME_LIMIT, resumeSessions } from "../lib/session-resume.mjs";
 
@@ -68,11 +68,11 @@ test("where a lost row says how to bring it back, a home stopped with the host s
   const home = scratch(t);
   const row = { instance: "dev-1", home, running: false, sessionEnd: SESSION_END.LOST, startId: "s1", createdAt: "2026-10-01T10:00:00.000Z" };
   const way = `oats session start --resume --home ${home} brings it back; so does the next oats session resume (run when OATS Desktop or oats tui opens) if it can vouch for the loss`;
-  assert.equal(lostLine(row), `lost: ${way}`, "no record: any other loss, as before");
+  assert.equal(wayBackLine(row), `lost: ${way}`, "no record: any other loss, as before");
   write(home, ".oats-stop.json", { instance: "dev-1", at: "2026-10-01T12:00:00.000Z", startId: "s1", resume: true, reason: "host-stop" });
-  assert.equal(lostLine(row), `lost (stopped with the host): ${way}`);
-  assert.equal(lostLine(row, { host: "build-host" }), `lost: on build-host, run oats session start --resume --home ${home} there, or its next oats session resume`, "a host's row: its home is not this machine's to read");
-  assert.equal(lostLine({ ...row, sessionEnd: SESSION_END.STOPPED }), null);
+  assert.equal(wayBackLine(row), `lost (stopped with the host): ${way}`);
+  assert.equal(wayBackLine(row, { host: "build-host" }), `lost: on build-host, run oats session start --resume --home ${home} there, or its next oats session resume`, "a host's row: its home is not this machine's to read");
+  assert.equal(wayBackLine({ ...row, sessionEnd: SESSION_END.STOPPED }), null);
 });
 
 // ------------------------------------------------------------- a real session

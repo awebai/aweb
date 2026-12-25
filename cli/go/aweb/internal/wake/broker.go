@@ -197,6 +197,10 @@ func (b *Broker) Run(ctx context.Context) error {
 	defer reconcile.Stop()
 	status := time.NewTicker(b.cfg.PollInterval)
 	defer status.Stop()
+	var ears *hearing
+	if claims, ok := b.cfg.Session.(waitingClaims); ok {
+		ears = newHearing(claims, b.cfg.Log, time.Now)
+	}
 
 	for {
 		select {
@@ -207,6 +211,9 @@ func (b *Broker) Run(ctx context.Context) error {
 			b.Reconcile()
 		case <-status.C:
 			b.writeStatus()
+			if ears != nil {
+				ears.look(ctx, b.Status().Instances)
+			}
 		}
 	}
 }
