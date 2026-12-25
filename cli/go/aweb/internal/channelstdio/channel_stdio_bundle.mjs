@@ -10636,7 +10636,7 @@ var SenderTrustManager = class {
       }
       try {
         const checkpoint = store.receivedIdentityCheckpoint(received.registryURL, received.stableID);
-        if (!this.sameCheckpoint(checkpoint, received.checkpoint)) return { status: "verification_stale", stored: false };
+        if (!this.sameCheckpoint(checkpoint, received.checkpoint) && !this.sameCheckpoint(checkpoint, received.head)) return { status: "verification_stale", stored: false };
         return { status: "verified", stored: store.advanceReceivedIdentityCheckpoint(
           received.registryURL,
           received.stableID,
@@ -10813,7 +10813,8 @@ var SenderTrustManager = class {
     const pinKey = store.addresses.get(trustAddress);
     if (pinKey === void 0) return false;
     if (!fromStableID) return pinKey === fromDID;
-    return pinKey === fromStableID && store.pins.get(pinKey)?.did_key === fromDID;
+    const pin = store.pins.get(pinKey);
+    return pinKey === fromStableID ? pin?.did_key === fromDID : pinKey === fromDID && pin?.stable_id === fromStableID;
   }
   unresolvedMetadataResult(meta) {
     return {
@@ -10864,7 +10865,7 @@ var SenderTrustManager = class {
     if (!prepared) return none("verification_stale");
     if (prepared.seed) {
       const held = this.heldCheckpoint(store, prepared.seed.registryURL, fromStableID);
-      if (!this.sameCheckpoint(held?.checkpoint, prepared.seed.checkpoint)) return none("verification_stale");
+      if (!this.sameCheckpoint(held?.checkpoint, prepared.seed.checkpoint) && !(held && this.sameCheckpoint(held.checkpoint, prepared.result.verifiedHead))) return none("verification_stale");
     }
     const registryResult = prepared.result;
     if (registryResult.outcome === "STALE_CACHE") return none("verification_stale");
