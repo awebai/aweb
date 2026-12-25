@@ -789,7 +789,7 @@ through one function (`aweb.messaging.sender_reading`):
   once and with answers of at most 64 KB, from a budget that the reader
   has apart from sends: 50, and one more each second. A domain that failed is not
   asked again for 30 seconds: its look-up gave an error of its own, or it was
-  asked for three seconds without an answer. One that the page or a limit of the
+  answered nothing for three seconds. One that the page or a limit of the
   server cut short has not failed. Whoever is not checked for one of
   these reasons is `verification_stale`. So is the sender of a registry whose
   answer cannot be read, and nobody else. A registry that a sender's domain names can see from

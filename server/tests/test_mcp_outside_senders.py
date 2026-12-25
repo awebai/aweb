@@ -597,11 +597,11 @@ async def test_a_large_answer_is_judged_and_not_kept_in_the_cache(pair):
     assert sizes and max(sizes.values()) <= PageRegistry._KEPT_BYTES, sizes
 
 
-@pytest.mark.asyncio
-async def test_a_page_asks_a_registry_no_more_than_it_admits(pair):
-    """Many senders at one registry are all checked: the page takes turns."""
+@contextlib.asynccontextmanager
+async def _registry_that_takes_its_time(pair, domains):
+    """The registry of ``domains``, which has every address the sender signs. Gives
+    how many it is asked at once, and the most there were."""
     sender = pair.source.global_actor
-    domains = [f"many{n}-{uuid4().hex[:8]}.test" for n in range(3)]
     asked = [0, 0]
 
     async def slow(reader, writer):
@@ -628,7 +628,8 @@ async def test_a_page_asks_a_registry_no_more_than_it_admits(pair):
             f"HTTP/1.1 200 OK\r\nContent-Length: {len(body)}\r\nConnection: close\r\n\r\n".encode()
             + body
         )
-        await writer.drain()
+        with contextlib.suppress(OSError):
+            await writer.drain()
         writer.close()
 
     server = await asyncio.start_server(slow, "127.0.0.1", 0)
@@ -636,10 +637,35 @@ async def test_a_page_asks_a_registry_no_more_than_it_admits(pair):
         port = server.sockets[0].getsockname()[1]
         _record(pair, pair.source, domain, registry=f"http://127.0.0.1:{port}")
     try:
+        yield asked
+    finally:
+        server.close()
+
+
+@pytest.mark.asyncio
+async def test_a_page_asks_a_registry_no_more_than_it_admits(pair):
+    """Many senders at one registry are all checked: the page takes turns."""
+    domains = [f"many{n}-{uuid4().hex[:8]}.test" for n in range(3)]
+    async with _registry_that_takes_its_time(pair, domains) as asked:
         strangers, _ = await _page(
             pair, [f"{domain}/s{n}" for domain in domains for n in range(8)]
         )
-    finally:
-        server.close()
     assert [reading.status.value for reading in strangers] == ["verified"] * 24
     assert asked[1] <= MAX_READS_PER_NAMED_REGISTRY
+
+
+@pytest.mark.asyncio
+async def test_a_domain_that_answers_is_not_kept_as_failed_for_its_many_senders(
+    pair, monkeypatch
+):
+    monkeypatch.setattr(sender_reading, "_PAGE_SECONDS", 4.0)
+    monkeypatch.setattr(sender_reading, "_SILENT_SECONDS", 2.0)
+    # Eight domains share the page's turns, so the busy one is asked one by one.
+    busy, *others = [f"busy{n}-{uuid4().hex[:8]}.test" for n in range(8)]
+    async with _registry_that_takes_its_time(pair, [busy, *others]):
+        strangers, _ = await _page(
+            pair, [*(f"{busy}/s{n}" for n in range(150)), *(f"{d}/s" for d in others)]
+        )
+    words = {reading.status.value for reading in strangers[:150]}
+    assert words == {"verified", "verification_stale"}, "the page ended before it did"
+    assert not await _kept_as_failed(pair, busy)
