@@ -70,34 +70,10 @@ func (a AgentView) RequireEncryptionKey(now time.Time) (*EncryptionKeyAssertion,
 }
 
 func (c *Client) e2eeRecipientFromAgent(ctx context.Context, agent AgentView) (E2EERecipientKey, error) {
-	if agent.sameServiceParticipant {
-		assertion, err := agent.RequireEncryptionKey(time.Now().UTC())
-		if err != nil {
-			return E2EERecipientKey{}, err
-		}
-		if stableID := strings.TrimSpace(agent.DIDAW); stableID != "" {
-			chain, ok := c.resolver.(*ChainResolver)
-			if !ok || chain.DeliveryTeamRegistry == nil || chain.Team == nil {
-				return E2EERecipientKey{}, errors.New("recipient current key requires a configured team registry")
-			}
-			registryURL, registry, err := chain.DeliveryTeamRegistry.receivedRegistry(ctx, chain.Team.TeamID)
-			if err != nil {
-				return E2EERecipientKey{}, fmt.Errorf("recipient registry discovery failed: %w", err)
-			}
-			// Registry authority comes from the selected membership, never the participant response.
-			binding, err := registry.resolveKeyFresh(ctx, registryURL, stableID, true)
-			if err != nil {
-				return E2EERecipientKey{}, fmt.Errorf("recipient current key lookup failed: %w", err)
-			}
-			if binding.DIDAW != stableID || binding.CurrentDIDKey != strings.TrimSpace(agent.DIDKey) {
-				return E2EERecipientKey{}, errors.New("recipient current registry key does not match participant")
-			}
-		}
-		return E2EERecipientKey{DID: strings.TrimSpace(agent.DIDKey), StableID: strings.TrimSpace(agent.DIDAW),
-			Address: strings.TrimSpace(agent.Address), EncryptionKey: assertion,
-			InboundMode: strings.TrimSpace(agent.InboundMode)}, nil
-	}
 	if strings.TrimSpace(agent.DIDAW) != "" {
+		if agent.sameServiceParticipant || strings.TrimSpace(agent.Address) == "" {
+			return c.recipientByID(ctx, agent)
+		}
 		return c.e2eeGlobalRecipientFromAgent(ctx, agent)
 	}
 	if assertion, err := agent.RequireEncryptionKey(time.Now().UTC()); err == nil {
@@ -116,9 +92,6 @@ func (c *Client) e2eeRecipientFromAgent(ctx context.Context, agent AgentView) (E
 
 func (c *Client) e2eeGlobalRecipientFromAgent(ctx context.Context, agent AgentView) (E2EERecipientKey, error) {
 	address := strings.TrimSpace(agent.Address)
-	if address == "" {
-		return E2EERecipientKey{}, fmt.Errorf("agent %s is global but has no address for AWID E2E key discovery; send by address or repair the roster entry", agent.Alias)
-	}
 	identity, err := c.resolveSealedRecipient(ctx, "message", address)
 	if err != nil {
 		return E2EERecipientKey{}, fmt.Errorf("agent %s AWID E2E key discovery for %s failed: %w", agent.Alias, address, err)

@@ -1,6 +1,7 @@
 package awid
 
 import (
+	"bytes"
 	"context"
 	"crypto/ed25519"
 	"encoding/base64"
@@ -8,6 +9,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"path/filepath"
 	"sort"
 	"strings"
 	"testing"
@@ -738,6 +740,224 @@ func TestAnAddressLastSaidToBeAnothersDoesNotSilenceTheHome(t *testing.T) {
 		}
 		if saved := checkpointsOf(t, pins)[knownA][id.stableID]; saved.CurrentDIDKey != id.newDID || pins.Pins[id.stableID].DIDKey != id.oldDID {
 			t.Errorf("%s: the state has %s, the entry %s", key, saved.CurrentDIDKey, pins.Pins[id.stableID].DIDKey)
+		}
+	}
+}
+
+// A write that fails puts back everything that it touched: what memory holds is
+// what the file has, and the next save of anything is a store that reads.
+func TestAFailedWriteLeavesTheStoreAsItWas(t *testing.T) {
+	const address = "acme.com/alice"
+	next, controller := seededKey(41), seededKey(42)
+	did, old := ComputeDIDKey(next.Public().(ed25519.PublicKey)), newCheckpointIdentity(t)
+	controllerDID := ComputeDIDKey(controller.Public().(ed25519.PublicKey))
+	registry, stableID := registryWithHistory(t, address, next)
+	cached := registry.registryCache["acme.com"]
+	cached.value.ControllerDID = controllerDID
+	registry.registryCache["acme.com"] = cached
+	now := time.Now().UTC().Format(time.RFC3339)
+	moved := &ReplacementAnnouncement{Address: address, OldDID: old.stableID, NewDID: did, ControllerDID: controllerDID, Timestamp: now,
+		ControllerSignature: base64.RawStdEncoding.EncodeToString(ed25519.Sign(controller, []byte(CanonicalReplacementJSON(address, controllerDID, old.stableID, did, now))))}
+	for name, c := range map[string]struct {
+		before    func(*PinStore)
+		announced *ReplacementAnnouncement
+	}{
+		"an address that goes to another ID": {func(pins *PinStore) {
+			pinFor(pins, old, old.newDID)
+			saveKnown(t, pins, old, knownState{knownA, old.rotate, old.newDID})
+		}, moved},
+		"an entry under the key that becomes the ID's": {func(pins *PinStore) {
+			pins.StorePin(did, address, "", "")
+			pins.Pins[did].DIDKey = did
+		}, nil},
+		"an ID's entry that takes a second address": {func(pins *PinStore) {
+			pins.StorePin(stableID, "acme.com/other", "", "")
+			pins.Pins[stableID].StableID, pins.Pins[stableID].DIDKey = stableID, did
+		}, nil},
+	} {
+		pins := NewPinStore()
+		c.before(pins)
+		client, err := New("http://example")
+		if err != nil {
+			t.Fatal(err)
+		}
+		client.SetPinStore(pins, filepath.Join(t.TempDir(), "known_agents.yaml"))
+		full := true
+		client.SetPinStorePersister(func(string, []byte, []byte) error {
+			if full {
+				return errors.New("no space left on device")
+			}
+			return nil
+		})
+		client.SetResolver(&ChainResolver{Registry: registry})
+		was, err := pins.Encode()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got, _ := client.NormalizeSenderTrust(context.Background(), Verified, address, did, stableID, nil, c.announced, nil); got != VerificationStale {
+			t.Errorf("%s: %s while nothing can be saved", name, got)
+		}
+		now, err := pins.Encode()
+		if err != nil || string(now) != string(was) {
+			t.Errorf("%s: %v; memory holds\n%s\nand the file\n%s", name, err, now, was)
+		}
+		if _, err := ParsePinStore(now); err != nil {
+			t.Errorf("%s: the next save cannot be read: %v", name, err)
+		}
+		full = false
+		if got, _ := client.NormalizeSenderTrust(context.Background(), Verified, address, did, stableID, nil, c.announced, nil); got != Verified || pins.Addresses[address] != stableID {
+			t.Errorf("%s: %s once it can be saved again", name, got)
+		}
+	}
+}
+
+// The mail of a sender without an address stays verified while their home is
+// silent. Nothing is encrypted to the key that it carries until the home answers.
+func TestNoKeyIsTakenFromAMessageWhileTheHomeIsSilent(t *testing.T) {
+	id := newCheckpointIdentity(t)
+	w := newSenderRegistryWorld(t, "")
+	for name, c := range map[string]struct {
+		home    *httptest.Server
+		checked VerificationStatus
+	}{
+		"the home answers": {identityRegistry(t, id, id.oldDID, id.create), Verified},
+		"it is silent":     {nil, VerificationStale},
+	} {
+		pins := NewPinStore()
+		saveKnown(t, pins, id, knownState{knownA, id.create, id.oldDID})
+		routes := map[string]string{}
+		if c.home != nil {
+			routes["a.registry.test"] = c.home.URL
+		}
+		resolver := NewRegistryResolver(registryRoutingHTTPClient(t, routes), staticTXTResolver{})
+		routeUntrustedResolverRegistriesToInjectedClient(resolver)
+		w.client.SetPinStore(pins, "")
+		w.client.SetResolver(&ChainResolver{Team: w.chain.Team, DeliveryTeamRegistry: resolver, Registry: resolver})
+		row := &receivedMessage{fromAlias: "bob", fromDID: id.oldDID, fromStableID: id.stableID,
+			senderMembership: &SenderMembership{TeamID: "crew:team.example", State: "active", MemberDIDAW: id.stableID}}
+		status := w.client.receivedSenderStatus(context.Background(), row, Verified, ReceivedSenderBinding{})
+		if checked := row.checkedAs(status); status != Verified || checked != c.checked {
+			t.Errorf("%s: %s, and for a reply %s; want verified and %s", name, status, checked, c.checked)
+		}
+	}
+	var refused *SenderNotConfirmedError
+	if _, err := senderKey(VerificationStale, &E2EEMessageEnvelope{From: E2EEIdentityRef{DID: id.oldDID, StableID: id.stableID}}, time.Now()); !errors.As(err, &refused) || refused.code() != "sender_check_unavailable" {
+		t.Errorf("a sealed reply then: %v", err)
+	}
+}
+
+// Encryption to a participant with a permanent ID and no address goes by the
+// home as well: what the service's row or the team's registry names is not the
+// key, and another one than the home's stops it.
+func TestWhoHasNoAddressIsEncryptedToByTheHome(t *testing.T) {
+	id := newCheckpointIdentity(t)
+	third := ComputeDIDKey(seededKey(13).Public().(ed25519.PublicKey))
+	encryptionKey := func(seed byte) *EncryptionKeyAssertion {
+		key := seededKey(seed)
+		assertion, err := BuildEncryptionKeyAssertion(key, ComputeDIDKey(key.Public().(ed25519.PublicKey)), id.stableID, bytes.Repeat([]byte{seed}, 32), "", time.Now().Add(-time.Hour))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return assertion
+	}
+	withKey := func(registry *httptest.Server, seed byte) *httptest.Server {
+		server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			recorded := httptest.NewRecorder()
+			registry.Config.Handler.ServeHTTP(recorded, r)
+			body := map[string]any{}
+			if !strings.HasSuffix(r.URL.Path, "/key") || json.Unmarshal(recorded.Body.Bytes(), &body) != nil {
+				w.WriteHeader(recorded.Code)
+				_, _ = w.Write(recorded.Body.Bytes())
+				return
+			}
+			body["encryption_key"] = encryptionKey(seed)
+			_ = json.NewEncoder(w).Encode(body)
+		}))
+		t.Cleanup(server.Close)
+		return server
+	}
+	home := withKey(identityRegistry(t, id, id.newDID, id.create, id.rotate), 12)
+	_, otherLog := knownHistory(t, knownStep{11, "2026-11-01T00:00:00Z"}, knownStep{13, "2026-11-03T00:00:00Z"})
+	other := identityRegistry(t, id, third, otherLog...)
+	noLog := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasSuffix(r.URL.Path, "/log") {
+			http.Error(w, "{}", http.StatusServiceUnavailable)
+			return
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{"did_aw": id.stableID, "current_did_key": third})
+	}))
+	defer noLog.Close()
+	unknown := httptest.NewTLSServer(http.NotFoundHandler())
+	defer unknown.Close()
+	for name, c := range map[string]struct {
+		saved, up bool
+		team      *httptest.Server
+		rowSeed   byte // The key that the service's row names; 0: none.
+		to, code  string
+	}{
+		"the team's registry and the row name another key": {true, true, other, 13, "", ErrorCodeRecipientIdentityMismatch},
+		"the row alone names another key":                  {true, true, unknown, 13, "", ErrorCodeRecipientIdentityMismatch},
+		"the team's registry alone names another key":      {true, true, other, 12, "", ErrorCodeRecipientIdentityMismatch},
+		"another key, and no history":                      {true, true, noLog, 13, "", ErrorCodeRecipientIdentityMismatch},
+		"the home is silent":                               {true, false, other, 12, "", ErrorCodeRecipientRegistryUnavailable},
+		"no home, a key and no history":                    {false, true, noLog, 13, "", ErrorCodeRecipientRegistryUnavailable},
+		"no home, the team's registry has the history":     {false, true, home, 12, id.newDID, ""},
+		"the team's registry does not know the ID":         {true, true, unknown, 12, id.newDID, ""},
+		"nor does the row name a key":                      {true, true, unknown, 0, id.newDID, ""},
+		"all name the home's key":                          {true, true, home, 12, id.newDID, ""},
+	} {
+		for _, participant := range []bool{true, false} {
+			pins, others := NewPinStore(), map[string]*httptest.Server{}
+			if c.up {
+				others[knownA] = home
+			}
+			_, client, _ := knownKeyReader(t, id, c.team, others, true, pins)
+			if c.saved {
+				saveKnown(t, pins, id, knownState{knownA, id.rotate, id.newDID})
+			}
+			agent := AgentView{Alias: "alice", DIDAW: id.stableID, IdentityScope: IdentityModeGlobal, sameServiceParticipant: participant}
+			if c.rowSeed != 0 {
+				agent.DIDKey, agent.EncryptionKey = ComputeDIDKey(seededKey(c.rowSeed).Public().(ed25519.PublicKey)), encryptionKey(c.rowSeed)
+			}
+			to, err := client.e2eeRecipientFromAgent(context.Background(), agent)
+			if to.DID != c.to || (err == nil) != (c.code == "") || err != nil && (DescribeError(err).Code != c.code || !strings.Contains(err.Error(), "Nothing was sent")) {
+				t.Errorf("%s, a participant %v: to %q, %v; want %q, %q", name, participant, to.DID, err, c.to, c.code)
+			}
+			if err == nil && to.EncryptionKey.EncryptionKeyID != encryptionKey(12).EncryptionKeyID {
+				t.Errorf("%s: encrypted to %s", name, to.EncryptionKey.EncryptionKeyID)
+			}
+		}
+	}
+}
+
+// What an entry holds names no key for a message that goes to an address which
+// its registry no longer has: the home says it, and without one nobody does.
+func TestAnEntryDoesNotSayWhomAMessageIsBoundTo(t *testing.T) {
+	id := newCheckpointIdentity(t)
+	gone := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		http.Error(w, `{"detail":{"code":"address_not_found","message":"Address not found"}}`, http.StatusNotFound)
+	}))
+	defer gone.Close()
+	for name, c := range map[string]struct {
+		home bool
+		want string
+	}{"with a home": {true, id.newDID}, "without one": {false, ""}} {
+		pins := NewPinStore()
+		pinFor(pins, id, id.oldDID)
+		others := map[string]*httptest.Server{}
+		if c.home {
+			saveKnown(t, pins, id, knownState{knownA, id.create, id.oldDID})
+			others[knownA] = identityRegistry(t, id, id.newDID, id.create, id.rotate)
+		}
+		_, client, _ := knownKeyReader(t, id, gone, others, true, pins)
+		client.resolver.(*ChainResolver).Pin = &PinResolver{Store: pins} // As the program has it.
+		env := &MessageEnvelope{Type: "mail", To: "acme.com/alice", Body: "hello", AllowStoredRouteGlobalBinding: true}
+		if _, err := client.signEnvelope(context.Background(), env); err != nil || env.ToDID != c.want {
+			t.Errorf("%s, a mail that goes on in its thread: bound to %q, %v; want %q", name, env.ToDID, err, c.want)
+		}
+		env = &MessageEnvelope{Type: "mail", To: "acme.com/alice", Body: "hello", AllowStoredRouteGlobalBinding: true, RequireRecipientBinding: true}
+		if _, err := client.signEnvelope(context.Background(), env); (err == nil) != c.home {
+			t.Errorf("%s, one that must be bound: %v", name, err)
 		}
 	}
 }

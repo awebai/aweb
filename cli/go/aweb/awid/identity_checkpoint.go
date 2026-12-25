@@ -3,6 +3,7 @@ package awid
 import (
 	"encoding/json"
 	"fmt"
+	"maps"
 	"strings"
 )
 
@@ -148,7 +149,7 @@ func (c *Client) saveIdentityCheckpoint(write identityCheckpointWrite) error {
 	}
 	c.pinStore.mu.Lock()
 	defer c.pinStore.mu.Unlock()
-	takeBack := c.pinStore.keepIdentity(write.StableID, "")
+	takeBack := c.pinStore.keep()
 	if err := c.recordIdentityCheckpoint(write); err != nil {
 		return err
 	}
@@ -160,42 +161,22 @@ func (c *Client) saveIdentityCheckpoint(write identityCheckpointWrite) error {
 	return nil
 }
 
-// keepIdentity remembers what the store has of an identity and of an address, and
-// returns what puts it back: a write that is refused leaves nothing in memory
-// that a later one would try again. The caller holds the store's lock.
-func (ps *PinStore) keepIdentity(stableID, address string) func() {
-	heads, hadHeads := ps.unknown[receivedHeadsField]
-	pin, hadPin := ps.Pins[stableID]
-	var pinned Pin
-	if hadPin && pin != nil {
-		pinned = *pin
+// keep remembers what the store has, and returns what puts it back: a write that
+// is refused or fails leaves in memory what the file has. The caller holds the
+// store's lock.
+func (ps *PinStore) keep() func() {
+	pins := make(map[string]*Pin, len(ps.Pins))
+	for key, pin := range ps.Pins {
+		if pin != nil {
+			copied := *pin
+			pin = &copied
+		}
+		pins[key] = pin
 	}
-	at, hadAddress := ps.Addresses[address]
-	old, hadOld := ps.Addresses[pinned.Address]
-	undurable := ps.undurable.Load()
+	addresses, unknown, undurable := maps.Clone(ps.Addresses), maps.Clone(ps.unknown), ps.undurable.Load()
 	return func() {
-		ps.undurable.Store(undurable) // Memory holds again what the file does.
-		if hadHeads {
-			ps.unknown[receivedHeadsField] = heads
-		} else {
-			delete(ps.unknown, receivedHeadsField)
-		}
-		if address != "" {
-			if hadAddress {
-				ps.Addresses[address] = at
-			} else {
-				delete(ps.Addresses, address)
-			}
-		}
-		if !hadPin {
-			delete(ps.Pins, stableID)
-			return
-		}
-		*pin = pinned
-		ps.Pins[stableID] = pin
-		if hadOld {
-			ps.Addresses[pinned.Address] = old
-		}
+		ps.Pins, ps.Addresses, ps.unknown = pins, addresses, unknown
+		ps.undurable.Store(undurable)
 	}
 }
 

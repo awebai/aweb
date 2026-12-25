@@ -64,6 +64,9 @@ type ReceivedSender struct {
 	// message carries, now or later, whatever its status: it is signed by a key
 	// that the owner has since replaced, or this reader cannot confirm it.
 	keyRefused *bool
+	// keyWaits is set when the message is verified by the key saved from the
+	// sender's home, which could not be asked now.
+	keyWaits *bool
 }
 
 func (s ReceivedSender) refuseKey() {
@@ -171,6 +174,9 @@ func (c *Client) normalizeReceivedSender(ctx context.Context, status Verificatio
 		if err := c.saveIdentityCheckpoint(*answer.state); err != nil && answer.status.Trusted() {
 			answer.status = VerificationStale
 		}
+	}
+	if answer.silent && sender.keyWaits != nil {
+		*sender.keyWaits = true
 	}
 	if !answer.status.Trusted() || !answer.present && !answer.silent {
 		// Not the present key, as far as can be told.

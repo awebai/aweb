@@ -38,8 +38,9 @@ func (r *RegistryResolver) scopedReceivedRegistry(registryURL string) *RegistryR
 //     less decides nothing: the caller reports verification_stale, and never
 //     tries the team's registry instead.
 //   - Where nothing selects a registry (no chain, one that names no domain for
-//     this sender, no record, a record that names no registry, or a lookup that
-//     failed), the team's decides, which verifies only an ID it holds.
+//     this sender, no record, or a record that names no registry), the team's
+//     decides, which verifies only an ID it holds. A lookup that failed selects
+//     none, and decides nothing.
 //
 // It is asked only for an ID that has no home yet (senderKey).
 // teamURL and team are the delivery team's registry and its scoped resolver.
@@ -52,7 +53,10 @@ func (c *Client) senderChainRegistry(ctx context.Context, chain *ChainResolver, 
 	parent := chain.DeliveryTeamRegistry
 	authority, err := DiscoverAuthoritativeRegistry(ctx, parent.DNSResolver, domain)
 	parent.noteLookup(canonicalizeDomain(domain), err)
-	if err != nil || strings.TrimSpace(authority.RegistryURL) == "" {
+	if err != nil {
+		return "", nil, false // The first registry becomes the home: a failed lookup chooses none.
+	}
+	if strings.TrimSpace(authority.RegistryURL) == "" {
 		return teamURL, team, true
 	}
 	if FrozenRegistry(authority.RegistryURL) {

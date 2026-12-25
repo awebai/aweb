@@ -210,8 +210,8 @@ const resolvedViaExternalRegistry = "external-registry"
 // key than the registry of its address. Nothing was sent.
 type RecipientKeyUnknownError struct {
 	Domain string
-	// AddressRegistry and Home are the two registries that say different keys.
-	AddressRegistry, Home string
+	// Asked and Home are the two registries that say different keys.
+	Asked, Home string
 }
 
 // ErrorCodeRecipientIdentityMismatch is its code.
@@ -219,68 +219,139 @@ const ErrorCodeRecipientIdentityMismatch = "recipient_identity_mismatch"
 
 func (e *RecipientKeyUnknownError) Error() string {
 	if e.Home != "" {
-		return fmt.Sprintf("%s and %s say different keys for this identity. Its owner has to change the key at the other one too. Nothing was sent.", e.AddressRegistry, e.Home)
+		return fmt.Sprintf("%s and %s say different keys for this identity. Its owner has to change the key at the other one too. Nothing was sent.", e.Asked, e.Home)
 	}
 	return fmt.Sprintf("The registry of %s does not know this identity's present key. Nothing was sent.", e.Domain)
 }
 
-// checkRecipient judges the key that the registry of an address answered for an
-// identity, before a message is encrypted to it or bound to it: the identity's
-// home must say the same key. A message that is not sent can be sent later. It
-// makes no home.
-func (c *Client) checkRecipient(ctx context.Context, target string, identity *ResolvedIdentity) error {
-	stableID, registry := strings.TrimSpace(identity.StableID), c.addressRegistry()
-	if registry == nil || strings.TrimSpace(identity.RegistryURL) == "" || !hasPermanentID(stableID) {
-		return nil // A teammate, whose key the service's member row gives.
-	}
+// recipientKey is the key that a message to an identity is encrypted to or bound
+// to: its home's, or without a home that of asked, by its verified history. named
+// is the key that whoever led there names, the registry of an address, the
+// service's row or both, or "" for none: when it is another one nothing is sent,
+// since a message that is not sent can be sent later. target is the address, or
+// what else the message is sent to. It makes no home. at is the registry whose
+// key it is.
+func (c *Client) recipientKey(ctx context.Context, registry *RegistryResolver, target, asked, stableID, named string) (key, at string, err error) {
 	unknown := &RecipientKeyUnknownError{Domain: target}
 	if domain, _, ok := splitRegistryAddress(target); ok {
 		unknown.Domain = domain
 	}
 	known, err := c.knownIdentity(stableID)
 	if err != nil {
-		return errors.Join(errHomeUnread, err)
+		return "", "", errors.Join(errHomeUnread, err)
 	}
-	current := strings.TrimSpace(identity.DID)
 	at, seed := known.home, known.state
 	if at == "" {
-		if known.confirmed == "" && identity.ResolvedVia == resolvedViaExternalRegistry {
-			return nil // Its history was verified as it was read.
+		if at = asked; at == "" {
+			return "", "", errHomeUnread
 		}
-		at = identity.RegistryURL
 		seed, _ = c.pinAnchor(stableID)
 	}
 	registry.SeedVerifiedHeadAt(at, stableID, seed)
 	result := registry.verifyStableIdentityAtRegistry(ctx, at, stableID, "", false)
 	switch {
 	case result.Outcome == StableIdentityHardError:
-		return unknown
+		return "", "", unknown
 	case result.Outcome != StableIdentityVerified || result.VerifiedHead == nil:
-		return errHomeUnread
-	case strings.TrimSpace(result.CurrentDIDKey) != current && known.home != "":
-		unknown.AddressRegistry, unknown.Home = identity.RegistryURL, known.home
-	case strings.TrimSpace(result.CurrentDIDKey) != current:
-		return errHomeUnread // It says two keys at once.
+		return "", "", errHomeUnread
 	}
+	key = strings.TrimSpace(result.CurrentDIDKey)
 	if known.home != "" {
 		// What the home answers is saved, and nothing else by a send.
 		if err := c.saveIdentityCheckpoint(identityCheckpointWrite{RegistryURL: at, StableID: stableID, Head: result.VerifiedHead}); err != nil {
-			return errors.Join(errHomeUnread, err)
+			return "", "", errors.Join(errHomeUnread, err)
 		}
-		if unknown.Home != "" {
-			return unknown
+		if named != "" && named != key {
+			unknown.Asked, unknown.Home = asked, at
+			return "", "", unknown
 		}
-		return nil
+		return key, at, nil
+	}
+	if named != "" && named != key {
+		return "", "", errHomeUnread // It says two keys at once.
 	}
 	if known.confirmed != "" {
 		if target != known.address {
-			return errHomeUnread
+			return "", "", errHomeUnread
 		}
-		if history, err := registry.keyHistory(ctx, at, stableID, current); err != nil || !slices.Contains(history, known.confirmed) {
-			return errHomeUnread
+		if history, err := registry.keyHistory(ctx, at, stableID, key); err != nil || !slices.Contains(history, known.confirmed) {
+			return "", "", errHomeUnread
 		}
 	}
+	return key, at, nil
+}
+
+// checkRecipient gives an identity that an address was resolved to the key that
+// recipientKey says, or refuses it.
+func (c *Client) checkRecipient(ctx context.Context, target string, identity *ResolvedIdentity) error {
+	stableID, named := strings.TrimSpace(identity.StableID), strings.TrimSpace(identity.DID)
+	asked := strings.TrimSpace(identity.RegistryURL)
+	fromPin := identity.ResolvedVia == "pin" || identity.ResolvedVia == ResolvedViaPinAfterRegistryMiss
+	switch {
+	case !hasPermanentID(stableID), c.addressRegistry() == nil, asked == "" && !fromPin:
+		return nil // A teammate, whose key the service's member row gives.
+	case fromPin:
+		asked, named = "", "" // What a pin holds names no key: the home says it.
+	case identity.ResolvedVia == resolvedViaExternalRegistry:
+		if known, err := c.knownIdentity(stableID); err == nil && known.home == "" && known.confirmed == "" {
+			return nil // Its history was verified as it was read.
+		}
+	}
+	key, _, err := c.recipientKey(ctx, c.addressRegistry(), target, asked, stableID, named)
+	if err != nil {
+		return err
+	}
+	if key != named {
+		public, err := ExtractPublicKey(key)
+		if err != nil {
+			return errHomeUnread
+		}
+		identity.DID, identity.PublicKey, identity.EncryptionKey = key, public, nil
+	}
 	return nil
+}
+
+// recipientByID is the key that a message to a participant with a permanent ID
+// and no address is encrypted to. The service's row and the registry of the team
+// may name a key; their word is not the key (recipientKey).
+func (c *Client) recipientByID(ctx context.Context, agent AgentView) (E2EERecipientKey, error) {
+	stableID, named := strings.TrimSpace(agent.DIDAW), strings.TrimSpace(agent.DIDKey)
+	refuse := func(err error) (E2EERecipientKey, error) {
+		return E2EERecipientKey{}, &RecipientResolutionError{Target: agent.Alias, MessageType: "message", Err: err}
+	}
+	chain, ok := c.resolver.(*ChainResolver)
+	if !ok || chain.DeliveryTeamRegistry == nil || chain.Team == nil {
+		return E2EERecipientKey{}, errors.New("recipient current key requires a configured team registry")
+	}
+	teamURL, registry, err := chain.DeliveryTeamRegistry.receivedRegistry(ctx, chain.Team.TeamID)
+	if err != nil {
+		return refuse(errors.Join(errHomeUnread, err))
+	}
+	key, at, err := c.recipientKey(ctx, registry, agent.Alias, teamURL, stableID, named)
+	if err != nil {
+		return refuse(err)
+	}
+	if !SameRegistryOrigin(at, teamURL) {
+		// Not to know the identity is not to name another key.
+		if other, err := registry.resolveKeyFresh(ctx, teamURL, stableID, true); err == nil && strings.TrimSpace(other.CurrentDIDKey) != key {
+			return refuse(&RecipientKeyUnknownError{Domain: agent.Alias, Asked: teamURL, Home: at})
+		}
+	}
+	assertion := agent.EncryptionKey
+	if assertion == nil || named == "" {
+		published, err := registry.resolveKeyFresh(ctx, at, stableID, true)
+		if err != nil {
+			return refuse(errors.Join(errHomeUnread, err))
+		}
+		if assertion = published.EncryptionKey; assertion == nil {
+			return E2EERecipientKey{}, fmt.Errorf("agent %s has no AWID-published E2E encryption key; ask them to publish one (`aweb id encryption-key setup`, or their own client's equivalent), or explicitly send a server-readable upgrade note with --plaintext", agent.Alias)
+		}
+	}
+	if err := VerifyEncryptionKeyAssertion(assertion, key, stableID, time.Now().UTC()); err != nil {
+		return E2EERecipientKey{}, err
+	}
+	return E2EERecipientKey{DID: key, StableID: stableID, Address: strings.TrimSpace(agent.Address), EncryptionKey: assertion,
+		InboundMode: strings.TrimSpace(agent.InboundMode)}, nil
 }
 
 // askAddress asks the registry of an address's domain which ID the address

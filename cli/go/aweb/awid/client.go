@@ -1155,12 +1155,12 @@ func (c *Client) normalizeSenderTrust(ctx context.Context, status VerificationSt
 	}
 	evidence := c.checkStableIdentityRegistry(ctx, status, trustAddress, fromDID, fromStableID, receivedAt, meta)
 	status = c.checkResolvedSenderPin(ctx, resolvedSenderPinCheck{Status: evidence.status, RawAddress: strings.TrimSpace(rawAddress), TrustAddress: trustAddress, FromDID: fromDID, FromStableID: fromStableID, Rotation: ra, Replacement: repl, Metadata: meta, Registry: evidence})
-	// A state that comes with a pin is saved with it (checkResolvedSenderPin), and
-	// this repeats it; what the home answers is saved whatever became of the mail.
+	// A state that comes with a pin is saved with it (checkResolvedSenderPin); what
+	// the home answers is saved whatever became of the mail.
 	// An advanced anti-rollback checkpoint that is not durable would let the
 	// next process accept a log head we have already moved past (default-aajc.8),
 	// so a failure to commit it must not be reported as verified.
-	if evidence.answer.saves(status) {
+	if evidence.answer.saves(status) && !(evidence.answer.present && status.Trusted() && c.pinStore != nil) {
 		if err := c.saveIdentityCheckpoint(*evidence.answer.state); err != nil && status.Trusted() {
 			status = VerificationStale
 		}
@@ -1405,8 +1405,11 @@ func (c *Client) checkResolvedSenderPin(ctx context.Context, check resolvedSende
 	// The state and the pin are written in one critical section, or neither: it is
 	// judged once more by what is known now, and taken back when the pin refuses.
 	if evidence.answer.present && evidence.answer.state != nil {
-		takeBack := c.pinStore.keepIdentity(fromStableID, trustAddress)
+		takeBack := c.pinStore.keep()
 		defer func() {
+			if decided.Trusted() && c.savePinStore() != nil {
+				decided = VerificationStale
+			}
 			if !decided.Trusted() {
 				takeBack()
 			}

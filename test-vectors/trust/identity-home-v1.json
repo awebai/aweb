@@ -1155,6 +1155,156 @@
    "entry_after": null
   },
   {
+   "name": "the home answers, and nobody can say whose the address is: a replaced key, from the address that the entry holds",
+   "senders": [
+    "known address"
+   ],
+   "saved": {
+    "https://a.registry.test": "K1"
+   },
+   "entry": {
+    "key": "K1",
+    "confirmed": true
+   },
+   "leads_to": "https://t.registry.test",
+   "serves": {
+    "https://a.registry.test": "K1,K2",
+    "https://t.registry.test": null
+   },
+   "mail_key": "K1",
+   "received_at": "2026-11-12T12:00:00Z",
+   "status": "identity_mismatch",
+   "saved_after": {
+    "https://a.registry.test": "K1,K2"
+   },
+   "entry_after": "K1"
+  },
+  {
+   "name": "the home answers, and nobody can say whose the address is: a key that the home does not have, from the address that the entry holds",
+   "senders": [
+    "known address"
+   ],
+   "saved": {
+    "https://a.registry.test": "K1"
+   },
+   "entry": {
+    "key": "K1",
+    "confirmed": true
+   },
+   "leads_to": "https://t.registry.test",
+   "serves": {
+    "https://a.registry.test": "K1,K2",
+    "https://t.registry.test": null
+   },
+   "mail_key": "K3",
+   "received_at": "2026-11-12T12:00:00Z",
+   "status": "identity_mismatch",
+   "saved_after": {
+    "https://a.registry.test": "K1,K2"
+   },
+   "entry_after": "K1"
+  },
+  {
+   "name": "the home answers, and nobody can say whose the address is: the present key, from the address that the entry holds",
+   "senders": [
+    "known address"
+   ],
+   "saved": {
+    "https://a.registry.test": "K1"
+   },
+   "entry": {
+    "key": "K1",
+    "confirmed": true
+   },
+   "leads_to": "https://t.registry.test",
+   "serves": {
+    "https://a.registry.test": "K1,K2",
+    "https://t.registry.test": null
+   },
+   "mail_key": "K2",
+   "received_at": "2026-11-12T12:00:00Z",
+   "status": "verified",
+   "saved_after": {
+    "https://a.registry.test": "K1,K2"
+   },
+   "entry_after": "K2"
+  },
+  {
+   "name": "the home answers, and nobody can say whose the address is: a replaced key, from an address that the entry does not hold",
+   "senders": [
+    "new address"
+   ],
+   "saved": {
+    "https://a.registry.test": "K1"
+   },
+   "entry": {
+    "key": "K1",
+    "confirmed": true
+   },
+   "leads_to": "https://t.registry.test",
+   "serves": {
+    "https://a.registry.test": "K1,K2",
+    "https://t.registry.test": null
+   },
+   "mail_key": "K1",
+   "received_at": "2026-11-12T12:00:00Z",
+   "status": "identity_mismatch",
+   "saved_after": {
+    "https://a.registry.test": "K1,K2"
+   },
+   "entry_after": "K1"
+  },
+  {
+   "name": "the home answers, and nobody can say whose the address is: a key that the home does not have, from an address that the entry does not hold",
+   "senders": [
+    "new address"
+   ],
+   "saved": {
+    "https://a.registry.test": "K1"
+   },
+   "entry": {
+    "key": "K1",
+    "confirmed": true
+   },
+   "leads_to": "https://t.registry.test",
+   "serves": {
+    "https://a.registry.test": "K1,K2",
+    "https://t.registry.test": null
+   },
+   "mail_key": "K3",
+   "received_at": "2026-11-12T12:00:00Z",
+   "status": "identity_mismatch",
+   "saved_after": {
+    "https://a.registry.test": "K1,K2"
+   },
+   "entry_after": "K1"
+  },
+  {
+   "name": "the home answers, and nobody can say whose the address is: the present key, from an address that the entry does not hold",
+   "senders": [
+    "new address"
+   ],
+   "saved": {
+    "https://a.registry.test": "K1"
+   },
+   "entry": {
+    "key": "K1",
+    "confirmed": true
+   },
+   "leads_to": "https://t.registry.test",
+   "serves": {
+    "https://a.registry.test": "K1,K2",
+    "https://t.registry.test": null
+   },
+   "mail_key": "K2",
+   "received_at": "2026-11-12T12:00:00Z",
+   "status": "verification_stale",
+   "saved_after": {
+    "https://a.registry.test": "K1,K2"
+   },
+   "entry_after": "K1"
+  },
+  {
    "name": "the home answers, and nobody says whose the claimed address is",
    "senders": [
     "new address"
