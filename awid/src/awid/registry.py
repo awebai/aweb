@@ -143,6 +143,7 @@ MAX_NAMED_REGISTRY_RESPONSE_BYTES = 2 * 1024 * 1024
 MAX_REGISTRY_PAGES = 500
 # A registry that allows fewer rows a page answers with fewer.
 _REVOCATION_PAGE_ROWS = 1000
+_LOST_REVOCATIONS_NAMED = 20
 
 
 # One original timeout covers network reads and waits. Keep these aliases
@@ -2246,15 +2247,17 @@ class RegistryClient:
         With ``base``, an earlier scan of the same list at the same registry,
         this reads what changed after its position and adds it. A registry
         that knows no positions, or not this one, answers with the whole list
-        instead and does not name ``after``.
+        instead and does not name ``after``. A revocation is one-way, so what
+        ``base`` has stays, also when the registry has lost it.
 
-        The exact released first-page missing-team answer returns an empty
-        set; every other failure propagates, so a caller never observes a
-        partial page-through and can never mistake one for current data.
+        The exact released first-page missing-team answer adds nothing; every
+        other failure propagates, so a caller never observes a partial
+        page-through and can never mistake one for current data.
         """
         registry_url = registry_url or await self._registry_url_for_domain(domain)
         base_path = f"/v1/namespaces/{domain}/teams/{name}/revocations"
         after = None if base is None else base.position
+        known = set() if base is None else base.certificate_ids
         revoked: set[str] = set()
         position: str | None = None
         cursor: str | None = None
@@ -2277,7 +2280,7 @@ class RegistryClient:
                 if page == 0 and is_team_not_found(exc.status_code, exc.body):
                     # Released SDK/Cloud callers interpret this as no team;
                     # their independent key read must still establish authority.
-                    return _RevocationScan(set(), None)
+                    return _RevocationScan(known, None)
                 raise
             entries = _revocation_page_entries(
                 data, team_id=build_team_id(domain, name)
@@ -2286,7 +2289,7 @@ class RegistryClient:
                 given = data.get("position")
                 position = given if isinstance(given, str) and given else None
                 if after is not None and data.get("after") == after:
-                    revoked |= base.certificate_ids
+                    revoked |= known
                 elif after is not None:
                     logger.warning(
                         "AWID answered with the whole revocation list of team "
@@ -2299,7 +2302,7 @@ class RegistryClient:
             revoked |= {r["certificate_id"] for r in entries}
             if "has_more" in data:
                 if not data.get("has_more") or not data.get("next_cursor"):
-                    return _RevocationScan(revoked, position)
+                    break
                 cursor = data["next_cursor"]
                 continue
             # A server without a truncation signal has a 1000-row hard limit
@@ -2312,12 +2315,26 @@ class RegistryClient:
                 if (parsed := _parse_revoked_at(entry.get("revoked_at"))) is not None
             ]
             if len(entries) < 1000 or len(revoked) == before or not times:
-                return _RevocationScan(revoked, position)
+                break
             since = max(times).isoformat()
-        raise RegistryError(
-            f"AWID revocations pagination exceeded {MAX_REGISTRY_PAGES} pages",
-            status_code=502,
-        )
+        else:
+            raise RegistryError(
+                f"AWID revocations pagination exceeded {MAX_REGISTRY_PAGES} pages",
+                status_code=502,
+            )
+        lost = sorted(known - revoked)
+        if lost:
+            logger.warning(
+                "AWID has lost %d revocations of team %s/%s that this server read "
+                "before. It goes on refusing these certificates; revoke them "
+                "again: %s%s",
+                len(lost),
+                domain,
+                name,
+                ", ".join(lost[:_LOST_REVOCATIONS_NAMED]),
+                ", ..." if len(lost) > _LOST_REVOCATIONS_NAMED else "",
+            )
+        return _RevocationScan(revoked | known, position)
 
     async def get_team_certificate_status_fresh(
         self,
@@ -3608,8 +3625,9 @@ class CachedRegistryClient(RegistryClient):
         base = None
         if cached is not None:
             position = cached["payload"].get("position")
-            if isinstance(position, str):
-                base = _RevocationScan(cached["value"], position)
+            base = _RevocationScan(
+                cached["value"], position if isinstance(position, str) else None
+            )
         return await self._scan_team_revocations(
             domain, name, base=base, registry_url=registry_url
         )

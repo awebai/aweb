@@ -46,13 +46,15 @@ func (e *MessageIDConflictError) Error() string {
 	return fmt.Sprintf("message ID %s is taken by another message (another %s); nothing was sent; send this message under a new message ID", e.MessageID, e.Differs)
 }
 
-// SendOutcomeUnknownError is a send under a chosen message ID whose outcome
-// cannot be told: the service did not answer, or it refused the ID as taken
-// and the read that must tell failed or showed nothing that could be
-// checked. The same send under the same ID may be tried again: it never
-// makes a second message.
+// SendOutcomeUnknownError is a send whose outcome cannot be told: the service
+// did not answer, or it refused the ID as taken and the read that must tell
+// failed or showed nothing that could be checked, or it refused a second try
+// after a first one that may be stored. The same mail under the same ID may be
+// tried again: it never makes a second message.
 type SendOutcomeUnknownError struct {
 	MessageID string
+	// Chat: a chat message, which no command sends again under its ID.
+	Chat bool
 	// ConversationID is the conversation the mail continues, when it
 	// continues one; empty for a new thread.
 	ConversationID string
@@ -60,10 +62,28 @@ type SendOutcomeUnknownError struct {
 }
 
 func (e *SendOutcomeUnknownError) Error() string {
-	return fmt.Sprintf("the outcome of message %s cannot be told now: %v; send it again under the same message ID", e.MessageID, e.Err)
+	next := "send it again under the same message ID"
+	if e.Chat {
+		next = "look in the conversation before you send it again"
+	}
+	return fmt.Sprintf("the outcome of message %s cannot be told now: %v; %s", e.MessageID, e.Err, next)
 }
 
 func (e *SendOutcomeUnknownError) Unwrap() error { return e.Err }
+
+// unknownAfterRefusal is a send whose first try may be stored and whose later
+// one was refused. The refusal is about the later one alone, so its words, which
+// may say that nothing was sent, are not repeated.
+func unknownAfterRefusal(messageID, path string, refused *APIError) error {
+	why := fmt.Sprintf("HTTP %d", refused.StatusCode)
+	if code := RefusalCode(refused); code != "" {
+		why = code
+	}
+	return &SendOutcomeUnknownError{
+		MessageID: messageID, Chat: isChatSendPath(path),
+		Err: fmt.Errorf("the first try got no answer, and a later one was refused (%s)", why),
+	}
+}
 
 // chosenMail is what a mail under a chosen ID says, as far as a retry
 // compares it: what this client signed or encrypted, or what the service
@@ -255,7 +275,10 @@ func (c *Client) settleChosenMail(ctx context.Context, ours chosenMail, sendErr 
 	unknown := func(err error) error {
 		return &SendOutcomeUnknownError{MessageID: ours.messageID, ConversationID: known, Err: err}
 	}
-	if !isMessageIDTaken(sendErr) {
+	var refusedLater *SendOutcomeUnknownError
+	if errors.As(sendErr, &refusedLater) {
+		sendErr = refusedLater.Err
+	} else if !isMessageIDTaken(sendErr) {
 		if sendOutcomeUnknown(sendErr) {
 			return nil, unknown(fmt.Errorf("the service did not answer the send: %w", sendErr))
 		}
@@ -275,7 +298,10 @@ func (c *Client) settleChosenMail(ctx context.Context, ours chosenMail, sendErr 
 	// message outside the caller's readable scope too.
 	stored, err := c.readChosenMail(ctx, ours.messageID)
 	if err != nil {
-		return nil, unknown(fmt.Errorf("the service refused the ID as taken, and %w", err))
+		if refusedLater == nil {
+			sendErr = errors.New("the service refused the ID as taken")
+		}
+		return nil, unknown(fmt.Errorf("%w, and %w", sendErr, err))
 	}
 	if what := ours.differs(stored); what != "" {
 		return nil, &MessageIDConflictError{MessageID: ours.messageID, ConversationID: stored.conversationID, Differs: what}

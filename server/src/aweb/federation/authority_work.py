@@ -313,6 +313,24 @@ class AuthorityWorkRepository:
             row["scope_key"], row["fence"], row["status"], evidence, row["expires_at"]
         )
 
+    async def shorten_result(self, scope_key: str, *, ttl_seconds: int) -> None:
+        """End a result in ttl_seconds, if it would not end before."""
+        try:
+            await self.db.execute(
+                """
+                UPDATE {{tables.federation_authority_results}}
+                SET expires_at = clock_timestamp() + $2::integer * INTERVAL '1 second'
+                WHERE scope_key = $1
+                  AND expires_at > clock_timestamp() + $2::integer * INTERVAL '1 second'
+                """,
+                scope_key,
+                ttl_seconds,
+            )
+        except Exception as exc:
+            raise FederationAuthorityError(
+                "federation_authority_coordination_unavailable"
+            ) from exc
+
     async def wait_for_result(
         self,
         scope_key: str,

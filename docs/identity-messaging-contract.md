@@ -273,6 +273,9 @@ ingress uses a separate strict external-address authority path:
    effects are accepted.
 
 A successful cohort may be reused for at most 60 seconds.
+After a send was refused because its recipient has no delivery origin, that answer
+is kept for at most 5 seconds more, as a failure is, so that a send soon finds the
+one that its owner sets.
 `AWEB_FEDERATION_AUTHORITY_REUSE_SECONDS` defaults to 60 and accepts only 1..60.
 Expiry forces a complete DNS/namespace/address/key-or-log/origin read,
 even while general caches remain live. This is a receiver reuse ceiling, not a

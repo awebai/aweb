@@ -100,6 +100,8 @@ type idProxy struct {
 
 var idProxyRead = regexp.MustCompile(`^/v1/messages/[0-9a-f-]{36}$`)
 
+var idProxyChat = regexp.MustCompile(`^/v1/chat/sessions(/[0-9a-f-]{36}/messages)?$`)
+
 func (p *idProxy) set(change func(p *idProxy)) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
@@ -115,7 +117,7 @@ func (p *idProxy) sent() [][]byte {
 func (p *idProxy) serve(w http.ResponseWriter, r *http.Request) {
 	body, _ := io.ReadAll(r.Body)
 	path := strings.TrimPrefix(r.URL.Path, p.mount)
-	send := r.Method == http.MethodPost && path == "/v1/messages"
+	send := r.Method == http.MethodPost && (path == "/v1/messages" || idProxyChat.MatchString(path))
 	read := r.Method == http.MethodGet && idProxyRead.MatchString(path)
 	p.mu.Lock()
 	lose, unanswered, failReads, refusal, refusalStatus := false, p.unanswered, p.failReads, p.refusal, p.refusalStatus
