@@ -444,8 +444,9 @@ test-hermes-platform-source:
 # pinned revision under the user's cache. Hermes supports Python 3.14 only and
 # resolves through its own uv overrides, so it is not a dependency of any aweb
 # project, nor part of make test or the gate image; releasing the plugin
-# requires this target. A build that stopped part-way is refused, never
-# deleted here. The live tests skip unless their environment is set. The
+# requires this target. Each run asks uv whether the environment is whole: a
+# Python that was upgraded away is replaced, and nothing is done otherwise. A
+# first build that stopped part-way is refused, never deleted here. The live tests skip unless their environment is set. The
 # tests run with HERMES_HOME unset and HOME at a new empty directory, which
 # must still be empty afterwards: the suite never acts on a real Hermes home.
 # $(call HERMES_PLATFORM_RUN,<package directory>,<test modules>)
@@ -458,10 +459,10 @@ set -e; dir="$(HERMES_CACHE)"; \
 		git init -q "$$dir"; \
 		git -C "$$dir" fetch -q --depth 1 https://github.com/NousResearch/hermes-agent.git $(HERMES_SOURCE_SHA); \
 		git -C "$$dir" checkout -q --detach FETCH_HEAD; \
-		(cd "$$dir" && uv sync --frozen --python 3.14); \
-		touch "$$dir/.aweb-hermes-ready"; \
 	fi; \
 	test "$$(git -C "$$dir" rev-parse HEAD)" = "$(HERMES_SOURCE_SHA)"; \
+	(cd "$$dir" && uv sync --frozen --python 3.14); \
+	touch "$$dir/.aweb-hermes-ready"; \
 	home="$$(mktemp -d "$${TMPDIR:-/tmp}/aweb-hermes-test-home.XXXXXX")"; \
 	status=0; \
 	cd packages/$(1); \
