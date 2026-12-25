@@ -16,7 +16,7 @@ import asyncpg
 import httpx
 import pytest
 from awid import registry as registry_module
-from awid.pagination import encode_cursor
+from awid.pagination import decode_cursor, encode_cursor
 from awid.registry import CachedRegistryClient, RegistryClient
 from awid_service.testing import REGISTRY_URL, SERVICE_TOKEN, running_registry
 from nacl.signing import SigningKey
@@ -272,7 +272,10 @@ async def test_what_changed_is_paged(test_db_factory):
                     break
                 cursor = {"cursor": answer["next_cursor"]}
             assert read == [["c-1", "c-2"], ["c-3", "c-4"], ["c-5"]]
-            for unknown in ("no position", encode_cursor({"position": 1})):
+            # The registry's own position, as it was before it had a mark.
+            unmarked = decode_cursor(whole["position"])
+            assert unmarked.pop("mark")
+            for unknown in ("no position", encode_cursor(unmarked)):
                 assert (await page(after=unknown))["after"] is None
             bad = await client.get(path, params={"cursor": "no cursor"})
             assert bad.status_code == 400
