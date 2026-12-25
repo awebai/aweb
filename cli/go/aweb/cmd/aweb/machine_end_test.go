@@ -168,12 +168,15 @@ func TestAFounderTakesALostComputersAgentsOutOfEveryTeam(t *testing.T) {
 	}
 	silent := admitted(resolvedHome(t, hidden.Root), "crew", "silent")
 
-	asked := ""
-	out, err := executeMachineEnd(ctx, noKeychain(t, founder.ID, founder.Domain, &bytes.Buffer{}), answering(true, &asked), computerID, resolver)
+	// One more comes in while the question waits for its answer.
+	late := person.seatUnderMachine(t, ctx, computer, computerID)
+	lateCertificate := ""
+	yes := func(string) (bool, error) { lateCertificate = admitted(late, "crew", "late"); return true, nil }
+	out, err := executeMachineEnd(ctx, noKeychain(t, founder.ID, founder.Domain, &bytes.Buffer{}), yes, computerID, resolver)
 	if err != nil || out.Revoked == "" || !out.FounderKeys {
 		t.Fatalf("end the computer: %+v, %v", out, err)
 	}
-	if got := statuses(out.Agents); got != "helper=revoked,builder=revoked" && got != "builder=revoked,helper=revoked" {
+	if got := statuses(out.Agents); got != "helper=revoked,builder=revoked,late=revoked" && got != "builder=revoked,helper=revoked,late=revoked" {
 		t.Fatalf("its agents: %s", got)
 	}
 	// main has no server here, so nobody can say who is in it: it is named.
@@ -184,7 +187,7 @@ func TestAFounderTakesALostComputersAgentsOutOfEveryTeam(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for certificate, want := range map[string]string{inAdmin: "revoked", inCrew: "revoked", silent: "active"} {
+	for certificate, want := range map[string]string{inAdmin: "revoked", inCrew: "revoked", lateCertificate: "revoked", silent: "active"} {
 		team := "crew"
 		if certificate == inAdmin {
 			team = "admin"

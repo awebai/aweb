@@ -300,7 +300,7 @@ func executeMachineEnd(ctx context.Context, person *personSelection, confirm awi
 		out.FounderKeys = true
 	}
 	for _, agent := range read.agents {
-		row := endedAgent{TeamID: agent.TeamID, Name: agent.Alias, CertificateID: agent.CertificateID, Status: agentNotRemoved}
+		row := listedAgent(agent)
 		switch agent.Computer {
 		case id:
 			out.Agents = append(out.Agents, row)
@@ -331,27 +331,71 @@ func executeMachineEnd(ctx context.Context, person *personSelection, confirm awi
 	if !yes {
 		return none, refuse("machine_remove_declined", "Nothing was removed.")
 	}
-	for i := range out.Agents {
-		agent := &out.Agents[i]
+	endAgents(ctx, person, read, out.Agents, resolver)
+	if revokedAt == "" {
+		request, err = openPersonRequest(ctx, person, "end "+id)
+		if err != nil {
+			return out, unfinishedEnd(err)
+		}
+		open = true
+		signer := func(payload []byte) (string, []byte, error) { return request.sign(payload, "end the ID of "+id) }
+		answer, err := registry.RevokeIDCertificateAt(ctx, pin, record.Domain, id, signer, &head, nil)
+		if err != nil {
+			return out, unfinishedEnd(err)
+		}
+		out.Revoked, _ = answer["revoked_at"].(string)
+		release()
+	}
+	// An agent may have come in between the list and the end of the ID, which
+	// lets no more in: look again until there is nobody new.
+	for {
+		late, err := lateAgents(ctx, person, id, out.Agents, resolver)
+		if err != nil {
+			return out, fmt.Errorf("the computer's ID is ended, but whether an agent of it came in meanwhile could not be read; run the same command again: %w", err)
+		}
+		if len(late.agents) == 0 {
+			return out, nil
+		}
+		first := len(out.Agents)
+		for _, agent := range late.agents {
+			out.Agents = append(out.Agents, listedAgent(agent))
+		}
+		endAgents(ctx, person, late, out.Agents[first:], resolver)
+	}
+}
+
+func listedAgent(agent awid.OwnAgent) endedAgent {
+	return endedAgent{TeamID: agent.TeamID, Name: agent.Alias, CertificateID: agent.CertificateID, Status: agentNotRemoved}
+}
+
+// endAgents takes each of agents out of its team, or says on it why not.
+func endAgents(ctx context.Context, person *personSelection, read ownAgentsRead, agents []endedAgent, resolver awid.TXTResolver) {
+	for i := range agents {
+		agent := &agents[i]
 		if err := endAgent(ctx, person, read.service[agent.TeamID], agent, resolver); err != nil {
 			agent.Status, agent.Reason, agent.Remove = agentNotRemoved, err.Error(), removeMemberCommand(*agent)
 		}
 	}
-	if revokedAt != "" {
-		return out, nil
-	}
-	request, err = openPersonRequest(ctx, person, "end "+id)
+}
+
+// lateAgents reads the person's agents again, and keeps those of the computer
+// id that are not among known.
+func lateAgents(ctx context.Context, person *personSelection, id string, known []endedAgent, resolver awid.TXTResolver) (ownAgentsRead, error) {
+	request, err := openPersonRequest(ctx, person, "look for more agents of "+id)
 	if err != nil {
-		return out, unfinishedEnd(err)
+		return ownAgentsRead{}, err
 	}
-	open = true
-	signer := func(payload []byte) (string, []byte, error) { return request.sign(payload, "end the ID of "+id) }
-	answer, err := registry.RevokeIDCertificateAt(ctx, pin, record.Domain, id, signer, &head, nil)
+	defer request.session.close()
+	read, err := readOwnAgents(ctx, request, resolver)
 	if err != nil {
-		return out, unfinishedEnd(err)
+		return read, err
 	}
-	out.Revoked, _ = answer["revoked_at"].(string)
-	return out, nil
+	read.agents = slices.DeleteFunc(read.agents, func(agent awid.OwnAgent) bool {
+		return agent.Computer != id || slices.ContainsFunc(known, func(seen endedAgent) bool {
+			return seen.TeamID == agent.TeamID && seen.CertificateID == agent.CertificateID
+		})
+	})
+	return read, nil
 }
 
 func unfinishedEnd(err error) error {
