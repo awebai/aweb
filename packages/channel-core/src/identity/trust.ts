@@ -687,7 +687,11 @@ export class SenderTrustManager {
     };
   }
 
-  /** Whether the address is pinned to this sender and, for a stable identity, to this key. */
+  /**
+   * Whether the address is pinned to this sender: to the key, for one who claims
+   * no stable identity; else to the claimed identity with this key. An entry of
+   * the key alone says nothing of an identity claimed beside it.
+   */
   private pinnedToKey(
     store: PinStore,
     trustAddress: string,
@@ -696,8 +700,8 @@ export class SenderTrustManager {
   ): boolean {
     const pinKey = store.addresses.get(trustAddress);
     if (pinKey === undefined) return false;
-    if (pinKey === fromDID) return true;
-    return !!fromStableID && pinKey === fromStableID && store.pins.get(pinKey)?.did_key === fromDID;
+    if (!fromStableID) return pinKey === fromDID;
+    return pinKey === fromStableID && store.pins.get(pinKey)?.did_key === fromDID;
   }
 
   private unresolvedMetadataResult(meta: AgentMeta): TrustResult {
@@ -859,11 +863,23 @@ export class SenderTrustManager {
       status = "verified_custodial";
     }
 
+    // The address belongs to this sender when the registry confirmed the
+    // stable identity's current key, or the authority for the address named
+    // the signing key and the stable identity the sender claims.
+    const confirmed = registryConfirmedCurrentKey || (!!meta.did && meta.did === fromDID
+      && (!fromStableID || meta.stableID === fromStableID));
+    // The authority knows the address; with no current key reported for a stable
+    // identity the signing key could not be checked, and otherwise the address
+    // is not this sender's.
+    const unconfirmed: TrustResult = { status: !meta.did && fromStableID ? "verification_stale" : "identity_mismatch", stored: false };
+
     let pinKey = fromDID;
     if (fromStableID) {
       pinKey = fromStableID;
       const existingDID = store.addresses.get(trustAddress);
       if (existingDID === fromDID) {
+        // The entry moves to the claimed identity only once that is confirmed.
+        if (!confirmed) return unconfirmed;
         const rekey = store.bindStableIdentity(fromDID, fromStableID);
         if (rekey.status === "conflict") {
           // A stable id is one key and a pin carries one address, so an
@@ -877,24 +893,11 @@ export class SenderTrustManager {
       }
     }
 
-    // The address belongs to this sender when the registry confirmed the
-    // stable identity's current key, or the authority for the address named
-    // the signing key and the stable identity the sender claims.
-    const namedByAuthority = !!meta.did && meta.did === fromDID
-      && (!fromStableID || meta.stableID === fromStableID);
     const pinResult = store.checkPin(trustAddress, pinKey, meta.identityScope);
     switch (pinResult) {
       case "new":
         // A pin is written only for a sender the registry confirmed.
-        if (!registryConfirmedCurrentKey && !namedByAuthority) {
-          // The authority knows the address; with no current key reported for
-          // a stable identity the signing key could not be checked, and
-          // otherwise the address is not this sender's.
-          return {
-            status: !meta.did && fromStableID ? "verification_stale" : "identity_mismatch",
-            stored: false,
-          };
-        }
+        if (!confirmed) return unconfirmed;
         store.recordConfirmedIdentity(pinKey, trustAddress, fromStableID, fromDID);
         return { status, stored: true };
       case "ok": {

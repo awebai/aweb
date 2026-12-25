@@ -10804,12 +10804,16 @@ var SenderTrustManager = class {
       resolutionError: "unavailable"
     };
   }
-  /** Whether the address is pinned to this sender and, for a stable identity, to this key. */
+  /**
+   * Whether the address is pinned to this sender: to the key, for one who claims
+   * no stable identity; else to the claimed identity with this key. An entry of
+   * the key alone says nothing of an identity claimed beside it.
+   */
   pinnedToKey(store, trustAddress, fromDID, fromStableID) {
     const pinKey = store.addresses.get(trustAddress);
     if (pinKey === void 0) return false;
-    if (pinKey === fromDID) return true;
-    return !!fromStableID && pinKey === fromStableID && store.pins.get(pinKey)?.did_key === fromDID;
+    if (!fromStableID) return pinKey === fromDID;
+    return pinKey === fromStableID && store.pins.get(pinKey)?.did_key === fromDID;
   }
   unresolvedMetadataResult(meta) {
     return {
@@ -10912,27 +10916,24 @@ var SenderTrustManager = class {
     if (meta.custody === "custodial" && status === "verified") {
       status = "verified_custodial";
     }
+    const confirmed = registryConfirmedCurrentKey || !!meta.did && meta.did === fromDID && (!fromStableID || meta.stableID === fromStableID);
+    const unconfirmed = { status: !meta.did && fromStableID ? "verification_stale" : "identity_mismatch", stored: false };
     let pinKey = fromDID;
     if (fromStableID) {
       pinKey = fromStableID;
       const existingDID = store.addresses.get(trustAddress);
       if (existingDID === fromDID) {
+        if (!confirmed) return unconfirmed;
         const rekey = store.bindStableIdentity(fromDID, fromStableID);
         if (rekey.status === "conflict") {
           pinKey = fromDID;
         }
       }
     }
-    const namedByAuthority = !!meta.did && meta.did === fromDID && (!fromStableID || meta.stableID === fromStableID);
     const pinResult = store.checkPin(trustAddress, pinKey, meta.identityScope);
     switch (pinResult) {
       case "new":
-        if (!registryConfirmedCurrentKey && !namedByAuthority) {
-          return {
-            status: !meta.did && fromStableID ? "verification_stale" : "identity_mismatch",
-            stored: false
-          };
-        }
+        if (!confirmed) return unconfirmed;
         store.recordConfirmedIdentity(pinKey, trustAddress, fromStableID, fromDID);
         return { status, stored: true };
       case "ok": {
