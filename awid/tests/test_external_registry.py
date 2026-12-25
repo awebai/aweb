@@ -410,3 +410,14 @@ async def test_namespace_delegation_authority(case, accepted):
             assert evidence.did_aw == vector["mapping"]["did_aw"]
     finally:
         await resolver.aclose()
+
+
+@pytest.mark.asyncio
+async def test_an_answer_of_another_registry_is_read_up_to_its_bound() -> None:
+    """The bound itself is held by test_pinned_transport_bounds_identity_encoded_json."""
+    resolver = StrictExternalRegistry(txt_resolver=DNS(), host_resolver=Hosts())
+    client = resolver.http_factory("https://registry-a.example", ("93.184.216.34",), 1)
+    try:
+        assert client.max_response_bytes == 128 * 1024
+    finally:
+        await client.aclose()
