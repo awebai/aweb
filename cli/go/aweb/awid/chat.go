@@ -997,7 +997,7 @@ func (r *receivedMessage) applyToChat(m *ChatMessage) {
 	m.ToAddress = r.toAddress
 	m.Attachments = r.attachments
 	m.AttachmentsAvailable = r.attachmentsAvailable
-	m.VerificationStatus, m.checked = r.status, r.status
+	m.VerificationStatus, m.checked = r.status, r.checked
 	m.IsContact = r.isContact
 	m.DecryptError = r.decryptError
 	m.Encrypted, m.Signature, m.SignedPayload = r.encrypted, r.signature, r.signedPayload

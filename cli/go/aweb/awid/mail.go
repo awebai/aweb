@@ -678,11 +678,13 @@ func (c *Client) targetForMailConversation(ctx context.Context, conversationID s
 		}
 	}
 	target, err := c.targetInMails(ctx, conversationID, preferAddress, participants)
-	if err != nil {
+	var unconfirmed *SenderNotConfirmedError
+	noKey := errors.As(err, &unconfirmed) && !unconfirmed.Unavailable
+	if err != nil && !(loneID && noKey) {
 		return mailConversationTarget{}, err
 	}
-	if loneID && target.kind != "address" && target.kind != "learned_e2ee" {
-		return mailConversationTarget{}, &SenderNotConfirmedError{reason: "the other participant has no address, and no mail of theirs that aweb has confirmed gives their encryption key; nothing was sent. Ask them for a new message or to use an address, or send server-readable text with --plaintext"}
+	if loneID && (noKey || target.kind != "address" && target.kind != "learned_e2ee") {
+		return mailConversationTarget{}, &SenderNotConfirmedError{reason: "the other participant has no address, and no mail of theirs that aweb has confirmed gives their encryption key; nothing was sent. Ask them for a new message or to use an address, answer in a team that you share with them, or send server-readable text with --plaintext"}
 	}
 	target.participants = participants
 	return target, nil
@@ -1272,7 +1274,7 @@ func (r *receivedMessage) applyToMail(m *InboxMessage) {
 	m.ToAddress = r.toAddress
 	m.Attachments = r.attachments
 	m.AttachmentsAvailable = r.attachmentsAvailable
-	m.VerificationStatus, m.checked = r.status, r.status
+	m.VerificationStatus, m.checked = r.status, r.checked
 	m.IsContact = r.isContact
 	m.DecryptError = r.decryptError
 	m.Encrypted, m.Signature, m.SignedPayload = r.encrypted, r.signature, r.signedPayload

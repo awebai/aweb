@@ -209,4 +209,22 @@ func TestAnEncryptedReplyGoesOnlyToAConfirmedSender(t *testing.T) {
 		}
 	}
 	try("behind fifty of the reader's own", 2, "")
+
+	// Sam has a new key. The old mail is still Sam's, and nothing goes to the
+	// key that signed it.
+	thread := func() string {
+		got := run(bob, "mail", "show", "--conversation-id", fromSam.ConversationID)
+		if got.exit != 0 || !strings.Contains(string(got.stdout), `"verified"`) {
+			t.Fatalf("the thread: exit %d; stdout=%s stderr=%s", got.exit, got.stdout, got.stderr)
+		}
+		return string(got.stdout)
+	}
+	rotateIdentityKey(t, ctx, w, sam, samKey, "sam")
+	before := strings.Count(thread(), answer)
+	for _, way := range []int{0, 3} {
+		got := run(bob, append(ways[way].args, "--e2ee", "--body-file", bodyFile(t, answer))...)
+		if after := strings.Count(thread(), answer); !strings.Contains(string(got.stdout), "sender_not_confirmed") || after != before {
+			t.Errorf("to a replaced key, %s: exit %d, %d answers after %d; stdout=%s stderr=%s", ways[way].name, got.exit, after, before, got.stdout, got.stderr)
+		}
+	}
 }
