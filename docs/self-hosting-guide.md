@@ -554,6 +554,8 @@ certificates are not the ones that they read before, and read them whole again.
 A running server goes on refusing the certificates that it knew to be revoked,
 and its log names the ones to revoke again. It knows them only for as long as it
 keeps the team's list, some minutes after the last use, so revoke them soon.
+With `AWEB_MEMBER_STANDING=true` a server goes on refusing them for about 30
+minutes, and its log does not name them: revoke them again within that time.
 
 If the lost writes include a change of a team's key, or a new certificate for a
 member, the registry has the old certificate again and not the new one, and the
@@ -566,7 +568,7 @@ One step is needed only if a server of yours runs with
 [installation of your own servers](own-servers-install.md) sets it, and that
 server or the registry is older than the release whose notes name registry
 migration 013. Run this in the restored database before you start `awid` on it,
-so that the servers go on reading from it:
+one time only, so that the servers go on reading from it:
 
 ```sql
 WITH head AS (

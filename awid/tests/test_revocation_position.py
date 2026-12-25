@@ -45,7 +45,10 @@ class Counted(httpx.AsyncBaseTransport):
         if request.url.path.endswith("/revocations"):
             await response.aread()
             self.pages.append(
-                [row["certificate_id"] for row in response.json()["revocations"]]
+                [
+                    row["certificate_id"]
+                    for row in response.json().get("revocations", [])
+                ]
             )
         return response
 
@@ -388,3 +391,34 @@ async def test_a_list_keeps_the_marks_of_its_newest_positions(test_db_factory):
                 "SELECT count(*) FROM {{tables.team_revocation_positions}}"
             )
             assert kept == 10_000
+
+
+async def test_every_lost_revocation_is_named(test_db_factory, monkeypatch, caplog):
+    domain = f"many-lost-{uuid4().hex}.example"
+    before = await test_db_factory.create_db(suffix="revocation_position_many")
+    after = await test_db_factory.create_db(suffix="revocation_position_none")
+    ids = [f"lost-{n:02}" for n in range(23)]
+    async with (
+        _redis() as redis,
+        running_registry(before.config.get_dsn(), redis=redis) as old,
+        running_registry(after.config.get_dsn(), redis=redis) as new,
+        _reader(old, redis, monkeypatch, domain) as reader,
+    ):
+        await _team(old, domain, *ids)
+        for certificate_id in ids:
+            await old.revoke(certificate_id)
+        assert (await reader.read())[0] == set(ids)
+
+        # A registry that has lost the team too: known ones stay refused, and
+        # the log says so once.
+        reader.transport.inner = new.transport
+        caplog.set_level(logging.WARNING, logger="awid.registry")
+        for _ in range(2):
+            assert (await reader.read())[0] == set(ids)
+        assert caplog.text.count("no longer knows team") == 1
+
+        await _team(new, domain)
+        for _ in range(2):
+            assert (await reader.read())[0] == set(ids)
+        assert all(caplog.text.count(certificate_id) >= 1 for certificate_id in ids)
+        assert "(21 to 23 of 23)" in caplog.text
