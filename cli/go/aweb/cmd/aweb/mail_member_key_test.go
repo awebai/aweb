@@ -203,29 +203,16 @@ func rosterReads(t *testing.T, receipts string, before int) int {
 	return hits
 }
 
-// newOlderServerWorld is newTeamWorld whose server predates
-// sender_membership.member_did_key and the member lookup routes
-// (aweb-aegq.4.9).
-func newOlderServerWorld(t *testing.T, ctx context.Context, env ...string) *teamWorld {
-	t.Helper()
-	return newRewrittenWorld(t, ctx, "/v1/agents/by-", stripMemberDIDKey, env...)
-}
-
 // newRewrittenWorld is newTeamWorld behind a proxy that gives each JSON
-// response to rewrite, which says whether it changed it, and has no route
-// under missing when that is set. The proxy is the server's public origin, so
-// signed requests name it as their audience.
-func newRewrittenWorld(t *testing.T, ctx context.Context, missing string, rewrite func(value any) bool, env ...string) *teamWorld {
+// response to rewrite, which says whether it changed it. The proxy is the
+// server's public origin, so signed requests name it as their audience.
+func newRewrittenWorld(t *testing.T, ctx context.Context, rewrite func(value any) bool, env ...string) *teamWorld {
 	t.Helper()
 	var backend atomic.Pointer[string]
 	proxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		target := backend.Load()
 		if target == nil {
 			http.Error(w, "the server has not started", http.StatusServiceUnavailable)
-			return
-		}
-		if missing != "" && strings.HasPrefix(r.URL.Path, missing) {
-			http.Error(w, `{"detail":"Not Found"}`, http.StatusNotFound)
 			return
 		}
 		request, err := http.NewRequestWithContext(r.Context(), r.Method, *target+r.URL.RequestURI(), r.Body)
@@ -278,24 +265,3 @@ func newRewrittenWorld(t *testing.T, ctx context.Context, missing string, rewrit
 type answered struct{ response *http.Response }
 
 func (a answered) RoundTrip(*http.Request) (*http.Response, error) { return a.response, nil }
-
-func stripMemberDIDKey(value any) bool {
-	stripped := false
-	switch node := value.(type) {
-	case map[string]any:
-		if membership, ok := node["sender_membership"].(map[string]any); ok {
-			if _, present := membership["member_did_key"]; present {
-				delete(membership, "member_did_key")
-				stripped = true
-			}
-		}
-		for _, child := range node {
-			stripped = stripMemberDIDKey(child) || stripped
-		}
-	case []any:
-		for _, child := range node {
-			stripped = stripMemberDIDKey(child) || stripped
-		}
-	}
-	return stripped
-}
