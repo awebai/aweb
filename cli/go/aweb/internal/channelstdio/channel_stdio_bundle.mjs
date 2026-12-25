@@ -12070,7 +12070,7 @@ async function dispatchMailEvent(options, dispatched, event, log, firstTry) {
       }
       continue;
     }
-    if (isSelfSender(msg.from_alias, msg.from_address, msg.from_stable_id, msg.from_did, options.self)) continue;
+    if (isSelfSender(msg.from_alias, msg.from_address, msg.from_stable_id, msg.from_did, msg.sender_membership, options.self)) continue;
     const conversationID = msg.conversation_id || event.conversation_id;
     const key = dispatchKey("mail", conversationID, msg.message_id);
     if (dispatched.has(key) || options.deliveryStore?.has(key)) {
@@ -12184,7 +12184,7 @@ async function dispatchChatEvent(options, dispatched, event) {
   for (const msg of messages) {
     const conversationID = msg.conversation_id || event.conversation_id || event.session_id;
     const messageEvent = eventForMessage(event, msg.message_id, conversationID);
-    if (isSelfSender(msg.from_agent, msg.from_address, msg.from_stable_id, msg.from_did, options.self)) continue;
+    if (isSelfSender(msg.from_agent, msg.from_address, msg.from_stable_id, msg.from_did, msg.sender_membership, options.self)) continue;
     const key = dispatchKey("chat", conversationID, msg.message_id);
     if (dispatched.has(key) || options.deliveryStore?.has(key)) {
       presentedMessageIds.push(msg.message_id);
@@ -12472,7 +12472,7 @@ function shownSender(msg, name) {
 function senderTrustReference(address, stableID, did) {
   return stableID ? address || stableID : did || "";
 }
-function isSelfSender(alias, address, stableID, did, self) {
+function isSelfSender(alias, address, stableID, did, membership, self) {
   const msgAddress = (address || "").trim();
   const msgStableID = (stableID || "").trim();
   const msgDID = (did || "").trim();
@@ -12480,6 +12480,8 @@ function isSelfSender(alias, address, stableID, did, self) {
   const selfStableID = self.stableID.trim();
   const selfDID = self.did.trim();
   const ids = [msgStableID, msgDID].filter(Boolean);
+  if (selfDID && membership?.member_did_key === selfDID) return true;
+  if (selfStableID && membership?.member_did_aw === selfStableID) return true;
   if (ids.length > 0 && (selfStableID || selfDID)) return ids.some((id) => id === selfStableID || id === selfDID);
   if (selfAddress && msgAddress) return selfAddress === msgAddress;
   if ((selfAddress || selfStableID || selfDID) && (msgAddress || ids.length > 0)) return false;

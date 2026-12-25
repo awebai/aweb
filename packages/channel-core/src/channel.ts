@@ -948,7 +948,7 @@ async function dispatchMailEvent(
       }
       continue;
     }
-    if (isSelfSender(msg.from_alias, msg.from_address, msg.from_stable_id, msg.from_did, options.self)) continue;
+    if (isSelfSender(msg.from_alias, msg.from_address, msg.from_stable_id, msg.from_did, msg.sender_membership, options.self)) continue;
     const conversationID = msg.conversation_id || event.conversation_id;
     const key = dispatchKey("mail", conversationID, msg.message_id);
     if (dispatched.has(key) || options.deliveryStore?.has(key)) {
@@ -1083,7 +1083,7 @@ async function dispatchChatEvent(
   for (const msg of messages) {
     const conversationID = msg.conversation_id || event.conversation_id || event.session_id;
     const messageEvent = eventForMessage(event, msg.message_id, conversationID);
-    if (isSelfSender(msg.from_agent, msg.from_address, msg.from_stable_id, msg.from_did, options.self)) continue;
+    if (isSelfSender(msg.from_agent, msg.from_address, msg.from_stable_id, msg.from_did, msg.sender_membership, options.self)) continue;
     const key = dispatchKey("chat", conversationID, msg.message_id);
     if (dispatched.has(key) || options.deliveryStore?.has(key)) {
       presentedMessageIds.push(msg.message_id);
@@ -1532,6 +1532,7 @@ function isSelfSender(
   address: string | undefined,
   stableID: string | undefined,
   did: string | undefined,
+  membership: SenderMembership | undefined,
   self: SelfIdentity,
 ): boolean {
   const msgAddress = (address || "").trim();
@@ -1544,6 +1545,10 @@ function isSelfSender(
   // The IDs decide whenever the message has one: an address or a name beside
   // another's ID is a label.
   const ids = [msgStableID, msgDID].filter(Boolean);
+  // A message signed with a key I have since replaced: the server's member row
+  // for its sender names the identity as it is now.
+  if (selfDID && membership?.member_did_key === selfDID) return true;
+  if (selfStableID && membership?.member_did_aw === selfStableID) return true;
   if (ids.length > 0 && (selfStableID || selfDID)) return ids.some((id) => id === selfStableID || id === selfDID);
   if (selfAddress && msgAddress) return selfAddress === msgAddress;
   if ((selfAddress || selfStableID || selfDID) && (msgAddress || ids.length > 0)) return false;
