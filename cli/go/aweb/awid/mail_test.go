@@ -132,8 +132,6 @@ func TestMailConversationTargetPrefersAddressForE2EE(t *testing.T) {
 		ParticipantAddresses: []string{"alpha.test.local/alice", "beta.test.local/bob"},
 	}
 
-	item.showAddresses()
-
 	legacy := client.mailConversationItemTarget(item, false)
 	if legacy.kind != "did" || legacy.value != "did:aw:other" {
 		t.Fatalf("legacy target=(%q,%q), want did/did:aw:other", legacy.kind, legacy.value)
@@ -158,7 +156,6 @@ func TestMailConversationTargetUsesLocalDIDForE2EEHistoryLookup(t *testing.T) {
 		Participants:    []string{"alice", "bob"},
 		ParticipantDIDs: []string{"did:aw:self", "did:key:bob"},
 	}
-	item.showAddresses()
 
 	legacy := client.mailConversationItemTarget(item, false)
 	if legacy.kind != "did" || legacy.value != "did:key:bob" {
@@ -168,32 +165,6 @@ func TestMailConversationTargetUsesLocalDIDForE2EEHistoryLookup(t *testing.T) {
 	encrypted := client.mailConversationItemTarget(item, true)
 	if encrypted.kind != "did" || encrypted.value != "did:key:bob" {
 		t.Fatalf("encrypted target=(%q,%q), want did/did:key:bob", encrypted.kind, encrypted.value)
-	}
-}
-
-// A participant without a permanent ID has no address to show, and its label
-// still routes a plain answer: from the conversation and from a row of it.
-func TestAPlainAnswerIsRoutedByALabelThatIsNotShown(t *testing.T) {
-	client := &Client{stableID: "did:aw:self", did: "did:key:self", address: "alpha.test.local/now"}
-	then, label := "alpha.test.local/then", "alpha.test.local/bob"
-	item := ConversationItem{
-		ParticipantDIDs: []string{"did:aw:self", "did:key:bob"}, ParticipantAddresses: []string{then, label},
-		ParticipantDetails: []ConversationParticipant{
-			{ParticipantRef: &ParticipantRef{DID: "did:aw:self"}, Address: &then},
-			{ParticipantRef: &ParticipantRef{DID: "did:key:bob"}, Address: &label},
-		},
-	}
-	item.showAddresses()
-	if len(item.ParticipantAddresses) != 1 || item.ParticipantDetails[1].Address != nil {
-		t.Errorf("shown: %v, %+v", item.ParticipantAddresses, item.ParticipantDetails[1])
-	}
-	dids, addresses := OtherConversationParticipants(item.routeDIDs, item.routeAddresses, client.stableID, client.did, client.address)
-	if len(dids) != 1 || dids[0] != "did:key:bob" || len(addresses) != 1 || addresses[0] != label {
-		t.Errorf("the others: %v at %v, want bob at %s", dids, addresses, label)
-	}
-	row := InboxMessage{routeFromAddress: label, ToDID: "did:key:self", ToStableID: "did:aw:self", ToAddress: then}
-	if target := client.mailInboxTarget([]InboxMessage{row}, false, nil); target.kind != "address" || target.value != label {
-		t.Errorf("by a row: %+v, want %s", target, label)
 	}
 }
 

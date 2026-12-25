@@ -658,7 +658,7 @@ func (c *Client) targetForMailConversation(ctx context.Context, conversationID s
 		return mailConversationTarget{}, err
 	}
 	if err == nil {
-		participants, _ = OtherConversationParticipants(item.routeDIDs, item.routeAddresses, c.stableID, c.did, c.address)
+		participants, _ = OtherConversationParticipants(item.ParticipantDIDs, item.ParticipantAddresses, c.stableID, c.did, c.address)
 		target := c.mailConversationItemTarget(*item, preferAddress)
 		found := target.value != ""
 		if found && preferAddress && target.kind != "address" && len(participants) == 1 {
@@ -691,27 +691,28 @@ func (c *Client) targetForMailConversation(ctx context.Context, conversationID s
 // targetInMails names the recipient of a continuation from the conversation's
 // mails, the newest first. An encrypted one reads on until a mail says a
 // participant's address or gives their key: they may have written only once,
-// long ago.
+// long ago. A mail of theirs that cannot be used is the refusal, unless an
+// older one can.
 func (c *Client) targetInMails(ctx context.Context, conversationID string, preferAddress bool, participants []string) (mailConversationTarget, error) {
 	var first mailConversationTarget
 	params := MailConversationParams{ConversationID: conversationID, Limit: 50, Order: "desc", KeepUndecryptable: true}
 	for {
 		page, err := c.MailConversationWithParams(ctx, params)
 		if httpStatusIs(err, http.StatusNotFound) || httpStatusIs(err, http.StatusForbidden) {
-			return first, nil
+			return first, first.err
 		}
 		if err != nil {
 			return mailConversationTarget{}, err
 		}
 		target := c.mailInboxTarget(page.Messages, preferAddress, participants)
-		if target.err != nil || !preferAddress || target.kind == "address" || target.kind == "learned_e2ee" {
+		if !preferAddress || target.kind == "address" || target.kind == "learned_e2ee" && target.err == nil {
 			return target, target.err
 		}
-		if first.kind == "" {
+		if first.kind == "" || first.err == nil && target.err != nil {
 			first = target
 		}
 		if !page.HasMore || page.NextCursor == "" {
-			return first, nil
+			return first, first.err
 		}
 		params.Cursor = page.NextCursor
 	}
@@ -733,9 +734,26 @@ func (c *Client) isOwnID(ids ...string) bool {
 }
 
 func (c *Client) mailConversationItemTarget(item ConversationItem, preferAddress bool) mailConversationTarget {
+	// The details pair each participant's ID with its address. The lists beside
+	// them leave out empty addresses, and this identity may have joined the
+	// conversation under another address than the one it acts with now.
+	dids, addresses := item.ParticipantDIDs, item.ParticipantAddresses
+	if len(item.ParticipantDetails) > 0 {
+		dids, addresses = nil, nil
+		for _, participant := range item.ParticipantDetails {
+			did, address := "", ""
+			if participant.ParticipantRef != nil {
+				did = participant.ParticipantRef.DID
+			}
+			if participant.Address != nil {
+				address = *participant.Address
+			}
+			dids, addresses = append(dids, did), append(addresses, address)
+		}
+	}
 	otherDIDs, otherAddresses := OtherConversationParticipants(
-		item.routeDIDs,
-		item.routeAddresses,
+		dids,
+		addresses,
 		c.stableID,
 		c.did,
 		c.address,
@@ -782,7 +800,7 @@ func (c *Client) mailConversationAliasTarget(participants []string) string {
 func (c *Client) otherRowAddresses(msg InboxMessage) []string {
 	var addresses []string
 	if !c.isOwnID(msg.FromDID, msg.FromStableID) {
-		addresses = append(addresses, msg.routeFromAddress)
+		addresses = append(addresses, msg.FromAddress)
 	}
 	if !c.isOwnID(msg.ToDID, msg.ToStableID) {
 		addresses = append(addresses, msg.ToAddress)
@@ -910,9 +928,7 @@ type InboxMessage struct {
 	// decrypt_failed.
 	DecryptError            string `json:"decrypt_error,omitempty"`
 	authenticatedSenderRead bool
-	// routeFromAddress is the sender's address or label, to answer by.
-	routeFromAddress string
-	senderName       string
+	senderName              string
 	// checked is the status that this client's check of this read gave.
 	// VerificationStatus shows it, and is also a field of the wire.
 	checked VerificationStatus
@@ -959,9 +975,6 @@ type ConversationItem struct {
 	// holds, checked like StateEvidence (docs/mail-and-chat.md, "Thread
 	// lines"). Nil: read the thread for them.
 	ThreadLines *[]InboxMessage `json:"thread_lines,omitempty"`
-	// routeDIDs and routeAddresses are the participants' IDs and their
-	// addresses and labels, to answer by (showAddresses).
-	routeDIDs, routeAddresses []string
 }
 
 // ConversationParticipant is one participant of a conversation: its identity
@@ -1264,7 +1277,7 @@ func (r *receivedMessage) applyToMail(m *InboxMessage) {
 	m.ToDID = r.toDID
 	m.FromStableID = r.fromStableID
 	m.ToStableID = r.toStableID
-	m.routeFromAddress, m.senderName = r.fromAddress, r.senderName
+	m.senderName = r.senderName
 	m.FromAddress = r.shownAddress
 	m.ToAddress = r.toAddress
 	m.Attachments = r.attachments

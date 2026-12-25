@@ -190,19 +190,20 @@ func TestASenderWithoutAPermanentIDIsShownByNameAndTeam(t *testing.T) {
 		t.Errorf("the event stream names %d senders", named)
 	}
 
-	// Everyone is answered in the thread and in the chat.
+	// Everyone is answered in the thread and in the chat, as they wrote:
+	// server-readable or encrypted.
 	for i := range mails {
-		sender := senders[from[mails[i].MessageID]]
-		var answered, said sent
-		if err := json.Unmarshal(run(reader, "mail", "reply", mails[i].MessageID, "--body-file", bodyFile(t, "answer")).stdout, &answered); err != nil {
-			t.Fatal(err)
+		sender, mode := senders[from[mails[i].MessageID]], []string{"--plaintext", "--e2ee"}[i%2]
+		for _, args := range [][]string{{"mail", "reply", mails[i].MessageID}, {"mail", "send", "--conversation-id", mails[i].ConversationID}} {
+			var answered sent
+			if err := json.Unmarshal(run(reader, append(args, mode, "--body-file", bodyFile(t, "answer"))...).stdout, &answered); err != nil {
+				t.Fatal(err)
+			}
+			if text := runText(sender.home, "mail", "show", "--message-id", answered.MessageID); !strings.Contains(text, "answer") {
+				t.Errorf("%s reads the answer of %v %s as %q", sender.shown, args[:2], mode, text)
+			}
 		}
-		if err := json.Unmarshal(run(reader, "chat", "send", "--session-id", chats[i].SessionID, "--body-file", bodyFile(t, "answer")).stdout, &said); err != nil {
-			t.Fatal(err)
-		}
-		if text := runText(sender.home, "mail", "show", "--message-id", answered.MessageID); !strings.Contains(text, "answer") {
-			t.Errorf("%s reads the mail answer as %q", sender.shown, text)
-		}
+		run(reader, "chat", "send", "--session-id", chats[i].SessionID, mode, "--body-file", bodyFile(t, "answer"))
 		if text := runText(sender.home, "chat", "history", "--session-id", chats[i].SessionID); !strings.Contains(text, "answer") {
 			t.Errorf("%s reads the chat answer as %q", sender.shown, text)
 		}
