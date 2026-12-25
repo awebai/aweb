@@ -20,6 +20,9 @@ type IdentityResult struct {
 	Registry      string                         `json:"registry_origin"`
 	CreationGrade string                         `json:"creation_grade"`
 	Selection     *personlocal.SelectionAdvisory `json:"selection,omitempty"`
+	// Next is the commands that give the person's organisations a directory
+	// on this computer, one a line, after a sign-in that found any without.
+	Next string `json:"next,omitempty"`
 }
 
 func (p *Profile) sessionPath(tail string) (string, error) {

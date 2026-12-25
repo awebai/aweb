@@ -165,6 +165,9 @@ func writeAuth(cmd *cobra.Command, address string, result founderauth.IdentityRe
 		if result.Selection != nil {
 			fmt.Fprintln(cmd.OutOrStdout(), result.Selection.Message)
 		}
+		if result.Next != "" {
+			fmt.Fprintf(cmd.OutOrStdout(), "\n%s:\n\n  %s\n", nextDirectoryStep(result.Next), strings.ReplaceAll(result.Next, "\n", "\n  "))
+		}
 	}
 	return err
 }
@@ -202,6 +205,9 @@ func runEmailLogin(cmd *cobra.Command, address string, resolver awid.TXTResolver
 		return writeAuth(cmd, options.Address, result, err)
 	}
 	result, err = p.Finish(ctx)
+	if err == nil && result.Selection == nil && result.Status != founderauth.StatusAccount {
+		result.Next = nextDirectories(ctx, p)
+	}
 	if err := writeAuth(cmd, options.Address, result, err); err != nil {
 		return err
 	}
@@ -210,6 +216,7 @@ func runEmailLogin(cmd *cobra.Command, address string, resolver awid.TXTResolver
 	}
 	return nil
 }
+
 func runAuthStatus(cmd *cobra.Command, address string, resolver awid.TXTResolver) error {
 	if address == "" {
 		selection, err := personlocal.SignedIn()

@@ -199,6 +199,10 @@ func (p *Profile) ConnectOrganisation(ctx context.Context, o Organisation, direc
 			return result, err
 		}
 	}
+	if err := p.keepDirectory(o.Domain, directory); err != nil {
+		return result, err
+	}
+	result.Directory = directory
 	result.Status, result.Code, result.Message = "created", "organisation_ready", "The organisation and your current membership of its teams are verified at its registry."
 	if main {
 		result.MainTeamID = awid.BuildTeamID(o.Domain, orgcreate.MainTeam)
