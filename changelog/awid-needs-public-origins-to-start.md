@@ -1,1 +1,1 @@
-- awid-service 0.5.45 does not start without `AWID_PUBLIC_ORIGINS`, the comma-separated public origins clients write to, for example `https://registry.example.com`. Set it before you upgrade the registry; the error names it.
+- awid-service 0.5.45 does not start without `AWID_PUBLIC_ORIGINS`, the public origin clients write to, for example `https://registry.example.com`. A registry with a signing key starts with exactly one HTTPS origin; one without may list several, separated by commas. Set it before you upgrade the registry; the error names it.
