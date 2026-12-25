@@ -37,8 +37,8 @@ type hostedInviter struct {
 	// answers are the refusals the ID's route gives first, in order, and
 	// acceptsDown is how many acceptances fail.
 	answers []string
-	// givesNoID is an invitation that the inspection already says gives no ID.
-	givesNoID   bool
+	// inspection is the refusal of an account with no ID at the inspection.
+	inspection  string
 	acceptsDown int
 	// requests are the distinct ID requests received, codes the sign-in codes
 	// entered.
@@ -88,8 +88,8 @@ func (h *hostedInviter) serve(w http.ResponseWriter, r *http.Request) {
 	}
 	switch route {
 	case "inspect":
-		if h.givesNoID && id == "" {
-			refuse(http.StatusConflict, "invitation_gives_no_id")
+		if h.inspection != "" && id == "" {
+			refuse(http.StatusConflict, h.inspection)
 			return
 		}
 		reply(http.StatusOK, map[string]any{"invite_id": hostedInviteID, "team_id": h.teamID, "alias_hint": "bob",
@@ -251,11 +251,11 @@ func TestAnInvitedPersonWithNoIDJoinsWithOneCommand(t *testing.T) {
 	// Or she made it with an aweb that did not tell her that it gives an ID.
 	// The service says so when the invitation is inspected, before any
 	// request, or when the ID is asked for.
-	service.givesNoID = true
+	service.inspection = "invitation_gives_no_id"
 	if exit, _, said := join("bob@example.test", ""); exit != 2 || !strings.Contains(said, "invitation_gives_no_id") || !strings.Contains(said, "Ask them to update aweb and invite you again.") || len(service.requests) != 1 {
 		t.Fatalf("an invitation that gives no ID, inspected: exit %d, %d requests\n%s", exit, len(service.requests), said)
 	}
-	service.givesNoID = false
+	service.inspection = ""
 	service.answers = []string{"invitation_gives_no_id"}
 	if exit, _, said := join("bob@example.test", ""); exit != 2 || !strings.Contains(said, "invitation_gives_no_id") || !strings.Contains(said, "Ask them to update aweb and invite you again.") {
 		t.Fatalf("an invitation that gives no ID: exit %d\n%s", exit, said)
@@ -314,16 +314,25 @@ func TestAnInvitedPersonWithNoIDJoinsWithOneCommand(t *testing.T) {
 	if account.ID != "" {
 		t.Fatalf("Carol's sign-in has an ID: %+v", account)
 	}
-	for _, code := range []string{"founding_another_organisation", "invitation_expired"} {
-		service.answers = []string{code}
-		if exit, _, said := join("carol@example.test", ""); exit != 2 || !strings.Contains(said, code) || service.codes != 1 {
+	for code, words := range map[string]string{
+		"founding_another_organisation": "Your ID is being issued by an organization you began on another machine or in the browser. Finish that one first, then run the same command again.",
+		"request_conflict":              "You are already joining another organization or team, which gives you your ID. Finish that first, then run the same command again.",
+		"invitation_expired":            "This invitation is no longer open.",
+	} {
+		// The service says it at the inspection or when the ID is asked for.
+		service.inspection = code
+		if exit, _, said := join("carol@example.test", ""); exit != 2 || !strings.Contains(said, code) || !strings.Contains(said, words) {
+			t.Fatalf("Carol's join, inspected: exit %d, want %s\n%s", exit, code, said)
+		}
+		service.inspection, service.answers = "", []string{code}
+		if exit, _, said := join("carol@example.test", ""); exit != 2 || !strings.Contains(said, code) || !strings.Contains(said, words) || service.codes != 1 {
 			t.Fatalf("Carol's join: exit %d, %d codes, want %s\n%s", exit, service.codes, code, said)
 		}
 	}
 	// A refused request is not kept: each join made its own, and none is in
 	// the way of an organization she makes herself.
-	if len(service.requests) != 2 {
-		t.Fatalf("%d distinct requests for Carol's ID, want 2", len(service.requests))
+	if len(service.requests) != 3 {
+		t.Fatalf("%d distinct requests for Carol's ID, want 3", len(service.requests))
 	}
 	if now, err := personlocal.SignedIn(); err != nil || now != account {
 		t.Fatalf("after a refused join Carol is signed in as %+v, %v", now, err)
