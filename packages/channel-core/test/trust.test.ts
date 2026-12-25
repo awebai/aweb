@@ -578,6 +578,50 @@ describe("SenderTrustManager", () => {
     else expect(store.toYAML()).toBe(before);
   });
 
+  test("an entry of a key alone is no entry for a claimed ID whose address the registry does not have", async () => {
+    const sender = await didFromSeed(84);
+    const read = async (store: PinStore, claimed: string) => {
+      const before = store.toYAML();
+      const trust = new SenderTrustManager({ get: vi.fn() } as never, {
+        verifyStableIdentity: async () => ({ outcome: "OK_DEGRADED" }),
+        resolveIdentity: async () => { throw Object.assign(new Error("no such address"), { statusCode: 404 }); },
+      } as never, "backend:acme.com", "");
+      const { status } = await trust.normalizeTrust(store, "verified", "acme.com/alice", sender.did, claimed, undefined);
+      expect(store.toYAML()).toBe(before);
+      return status;
+    };
+    const keyAlone = new PinStore(), confirmed = new PinStore();
+    keyAlone.storePin(sender.did, "acme.com/alice", "", "");
+    confirmed.recordConfirmedIdentity("did:aw:alice", "acme.com/alice", "did:aw:alice", sender.did);
+    expect(await read(new PinStore(), "did:aw:alice")).toBe("identity_mismatch");
+    expect(await read(keyAlone, "did:aw:alice")).toBe("identity_mismatch");
+    expect(await read(confirmed, "did:aw:alice")).toBe("verification_stale");
+  });
+
+  test("an ID confirmed at two addresses is vouched for at both while the registry cannot be asked", async () => {
+    const sender = await didFromSeed(85), other = await didFromSeed(86);
+    let away = false;
+    const store = new PinStore();
+    // The entry of the key alone is at the second address: the ID has its own at the first.
+    store.recordConfirmedIdentity("did:aw:alice", "acme.com/alice", "did:aw:alice", sender.did);
+    store.storePin(sender.did, "other.test/alice", "", "");
+    const registry = {
+      verifyStableIdentity: async () => ({ outcome: "OK_DEGRADED" }),
+      resolveIdentity: async (address: string) => {
+        if (away) throw new Error("registry unavailable");
+        return { did: sender.did, stableID: "did:aw:alice", address, custody: "self", identityScope: "global" };
+      },
+    };
+    // A client of its own for each read: none has the registry's answer cached.
+    const read = async (did: string, claimed: string) => (await new SenderTrustManager({ get: vi.fn() } as never, registry as never, "backend:acme.com", "")
+      .normalizeTrust(store, "verified", "other.test/alice", did, claimed, undefined)).status;
+    expect(await read(sender.did, "did:aw:alice")).toBe("verified");
+    away = true;
+    expect(await read(sender.did, "did:aw:alice")).toBe("verified");
+    expect(await read(sender.did, "did:aw:other")).toBe("verification_stale");
+    expect(await read(other.did, "did:aw:alice")).toBe("verification_stale");
+  });
+
   test("an entry under the claimed ID vouches for its key while the registry cannot be asked", async () => {
     const sender = await didFromSeed(82), other = await didFromSeed(83);
     const store = new PinStore();
