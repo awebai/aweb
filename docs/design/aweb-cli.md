@@ -1782,7 +1782,11 @@ lock, opens only the original namespace controller, and checks the
 founding's pin against D's `_awid` record and current registered namespace.
 This invocation requires the existing namespace and refuses a missing or
 different one. The retained attempt binds the explicit F through retry.
-The controller key stays in its original custody. The command takes no
+The controller key stays in its original custody. For an organisation founded
+with `--holder` that is its key holder, which countersigns the claim that the
+new identity's own key signed, for a current member of the admin team
+([the key holder](../human-approval-architecture.md#the-key-holder)). The
+command takes no
 other controller or registry selector, and a selected founder identity
 does not supply namespace authority.
 
