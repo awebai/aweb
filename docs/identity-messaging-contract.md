@@ -740,7 +740,7 @@ through one function (`aweb.messaging.sender_reading`):
   | --- | --- |
   | The reader's own key | `verified` |
   | Not the sender, or not the address, the message was accepted from | `identity_mismatch` |
-  | No permanent ID | As the [same-team table](#received-cross-team-local-senders) for a local sender |
+  | No permanent ID | As the [same-team table](#received-cross-team-local-senders) for a local sender. Without a member row it is `verification_stale`: this reader asks no roster, so it never says that the team has no such member |
   | A permanent ID and no address | `verified` when the membership is active and is this ID's, and the registry gives the ID this key; `verification_stale` when the membership is unknown; otherwise `identity_mismatch` |
   | A permanent ID and an address | `verified` when the registry gives the address to this ID with this key, whatever its membership: an agent keeps its address when it leaves a team |
 
