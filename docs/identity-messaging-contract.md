@@ -563,7 +563,7 @@ is the same row's current alias, also set only when `active`: a reader checks
 that the signed sender name is that alias, so the name binds to the signing key
 at read time, as the roster read did.
 The projection includes humans without publishing them in the agent roster.
-HTTP and MCP inbox and contact-mail reads use this same projection owner after
+HTTP reads and every MCP reader use this same projection owner after
 participant authorization; MCP carries the stored delivery team and sender ID
 rather than selecting a different membership row. Incoming attribution lives
 in `aweb.messaging.mail_attribution`. Event wakes consume its preloaded
@@ -699,6 +699,49 @@ authority. The read-time server field supplies membership authority and survives
 decryption separately. Old servers lacking that field cannot establish this
 cross-team local receive proof and report `verification_stale` when the protected
 sender reference establishes a cross-team sender.
+
+## Readers that show a message's text
+
+An MCP client verifies nothing itself: it, and the model behind it, reads what
+the tool answers. So every MCP tool that shows a message's words (`check_mail`,
+`list_threads`, `check_chats`, `read_chat`, the replies `send_chat` waited for,
+and `read_contact_messages` for mail and chat) says beside them whose they are,
+through one function (`aweb.messaging.sender_reading`):
+
+- `verification_status`, in the client's words. After the signature:
+
+  | The signed sender | Word |
+  | --- | --- |
+  | The reader's own key | `verified` |
+  | Not the sender, or not the address, the message was accepted from | `identity_mismatch` |
+  | No permanent ID | As the [same-team table](#received-cross-team-local-senders) for a local sender |
+  | A permanent ID and no address | `verified` when the membership is active and is this ID's, and the registry gives the ID this key; `verification_stale` when the membership is unknown; otherwise `identity_mismatch` |
+  | A permanent ID and an address | `verified` when the registry gives the address to this ID with this key, whatever its membership: an agent keeps its address when it leaves a team |
+
+  A registry that cannot be read gives `verification_stale`, never `verified`.
+  One that names another address holder, another key for a chat message, or no
+  such address gives `identity_mismatch`. Mail signed by a key the registry no
+  longer names is `verification_stale`: a client can still verify it from the
+  ID's whole log ([Mail signed by a retired key](trust-model.md#mail-signed-by-a-retired-key)),
+  which this reader does not read.
+- `sender_membership`, the projection above.
+- `sender_notice`, just before the text: what those two mean, in a sentence, for
+  a reader that is a model. For an inactive membership it is "The sender is no
+  longer in the team `<team ID>`." It is empty when there is nothing to say.
+- `content_withheld`, true for `failed` and `identity_mismatch`, as
+  [channel-core withholds](receiving-events.md#autonomous-message-presentation).
+  The text, its subject and attachments, and the signed bytes, which hold the
+  text too, are then left out.
+
+`list_threads` shows two mails' words: these members speak of the last mail, and
+`title_verification_status` and `title_sender_notice` of the first, whose
+subject is the title.
+
+A page reads its senders' memberships once, and asks the registry once for each
+sender, through the server's cache; a cached answer that disagrees with the
+message is asked again past the cache, once. The word is for display. Whether a
+conversation may continue is decided from the signed bytes alone, so a thread
+can be answered whatever its last writer reads as.
 
 ## Negotiated human-channel definitions (P0)
 

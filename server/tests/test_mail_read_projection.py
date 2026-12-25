@@ -5,6 +5,7 @@ from uuid import uuid4
 
 from aweb.mcp.tools.mail import mcp_mail_message_from_row
 from aweb.messaging.sender_membership import SenderMembership
+from aweb.messaging.sender_reading import SenderReading, SenderStatus
 
 
 def test_mcp_encrypted_mail_retains_removed_sender_state_without_exposing_content():
@@ -25,7 +26,9 @@ def test_mcp_encrypted_mail_retains_removed_sender_state_without_exposing_conten
     )
     membership = SenderMembership(team_id="team:example.test", state="inactive")
     message = mcp_mail_message_from_row(
-        row, include_bodies=False, sender_membership=membership
+        row,
+        include_bodies=False,
+        reading=SenderReading(SenderStatus.UNVERIFIED, membership, ""),
     )
     assert message["sender_membership"] == membership.model_dump()
     assert message["sender_membership"]["state"] == "inactive"

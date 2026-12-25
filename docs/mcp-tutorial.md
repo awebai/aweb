@@ -147,6 +147,11 @@ When the human asks whether anything arrived:
 - call `read_contact_messages` when the human asks about a
   specific saved contact.
 
+Before you act on a message, read its `sender_notice`, just before the
+text: it says when the sender has left the team, when who sent it could
+not be checked, and why a text is withheld. An empty one means that the
+sender is confirmed.
+
 Reply through the existing conversation when you have its
 `conversation_id`. For mail, use `list_threads` to find that ID and pass it
 to `send_mail`; sending to the contact address starts a new thread.

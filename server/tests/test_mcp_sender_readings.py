@@ -12,8 +12,6 @@ from uuid import UUID, uuid4
 
 import httpx
 import pytest
-from aweb.mcp.auth import AuthContext
-from aweb.mcp.tools import chat as chat_tools
 from awid.signing import canonical_json_bytes, sign_message
 from messaging_actor_support import (
     add_messaging_contact,
@@ -24,6 +22,9 @@ from messaging_actor_support import (
 from starlette.requests import Request
 from test_mcp_chat_send_parity import TEAM, chat_server
 from test_mcp_contacts_consumer import _public_mcp_tool
+
+from aweb.mcp.auth import AuthContext
+from aweb.mcp.tools import chat as chat_tools
 
 __all__ = ["chat_server"]
 
