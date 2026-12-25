@@ -139,38 +139,6 @@ func (c *Client) e2eeGlobalRecipientFromAgent(ctx context.Context, agent AgentVi
 	}, nil
 }
 
-func (c *Client) learnedE2EERecipientFromEnvelope(envelope *E2EEMessageEnvelope) (E2EERecipientKey, bool, error) {
-	if envelope == nil {
-		return E2EERecipientKey{}, false, nil
-	}
-	from := envelope.From
-	if strings.TrimSpace(from.DID) == "" {
-		return E2EERecipientKey{}, false, nil
-	}
-	for _, self := range []string{c.did, c.stableID, c.address} {
-		self = strings.TrimSpace(self)
-		if self == "" {
-			continue
-		}
-		for _, candidate := range []string{from.DID, from.StableID, from.Address} {
-			if strings.EqualFold(strings.TrimSpace(candidate), self) {
-				return E2EERecipientKey{}, false, nil
-			}
-		}
-	}
-	if strings.TrimSpace(from.Address) != "" {
-		return E2EERecipientKey{}, false, nil
-	}
-	if !strings.HasPrefix(strings.TrimSpace(from.DID), "did:key:") {
-		return E2EERecipientKey{}, false, nil
-	}
-	recipient, err := E2EERecipientFromEnvelopeSender(envelope, time.Now().UTC())
-	if err != nil {
-		return E2EERecipientKey{}, true, fmt.Errorf("local-only E2E reply target %s cannot be used: %w", strings.TrimSpace(from.DID), err)
-	}
-	return recipient, true, nil
-}
-
 type ListAgentsResponse struct {
 	TeamID     string      `json:"team_id"`
 	Agents     []AgentView `json:"agents"`

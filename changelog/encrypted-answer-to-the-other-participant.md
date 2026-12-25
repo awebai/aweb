@@ -1,0 +1,1 @@
+- `aweb mail send --conversation-id` finds the other participant by their ID, also when your team names another address for you than the conversation holds.

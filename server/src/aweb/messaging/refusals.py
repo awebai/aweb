@@ -18,6 +18,7 @@ class RecipientIdentityBindingError(IdentityBindingError):
 class DeliveryRefusalCode(StrEnum):
     """Machine-readable reasons supplementing the existing human detail."""
 
+    SENDER_ADDRESS_MISMATCH = "sender_address_mismatch"
     SIGNED_RECIPIENT_MISMATCH = "signed_recipient_mismatch"
     TIMESTAMP_OUTSIDE_SKEW = "message_timestamp_outside_skew"
 

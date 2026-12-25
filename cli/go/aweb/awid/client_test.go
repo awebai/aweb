@@ -1151,13 +1151,13 @@ func TestMailE2EEConversationReplyLearnsLocalOnlySenderKey(t *testing.T) {
 			return
 		}
 		switch r.URL.Path {
-		case "/v1/conversations":
-			_ = json.NewEncoder(w).Encode(ConversationsResponse{Conversations: []ConversationItem{{
+		case "/v1/conversations/22222222-2222-4222-8222-222222222231":
+			_ = json.NewEncoder(w).Encode(ConversationItem{
 				ConversationType: "mail",
 				ConversationID:   "22222222-2222-4222-8222-222222222231",
 				Participants:     []string{"self", "remote"},
 				ParticipantDIDs:  []string{self.did, remote.did},
-			}}})
+			})
 		case "/v1/messages/conversations/22222222-2222-4222-8222-222222222231":
 			_ = json.NewEncoder(w).Encode(InboxResponse{Messages: []InboxMessage{{
 				MessageID:      env.MessageID,

@@ -234,8 +234,23 @@ Signing-key continuity and encryption-key selection are separate checks:
 There is no separate TOFU pin for an X25519 encryption key. Global addressed
 identities publish assertions through AWID. Local/team identities publish them
 through the service-local team roster. Addressless reply continuity may use the
-signed sender assertion embedded in a previously verified envelope, but never
-as bare `did:aw` first-contact authority. A reply binds to the sender of the
+signed sender assertion embedded in an envelope, but never as bare `did:aw`
+first-contact authority, and only for a sender whom the reader has confirmed,
+by the status that its own check gives the message in that same read:
+
+- a sender with a `did:aw`: the message is `verified`. Otherwise nothing is
+  sent, and the refusal is `sender_not_confirmed`, which is final for that
+  message, or `sender_check_unavailable` when the evidence could not be read
+  (`verification_stale`): the same send can succeed later;
+- a sender with a `did:key` alone: that key is the identity, and a reply goes to
+  it, also when nothing could check the sender, as for a local agent of another
+  service. Not when the message is `identity_mismatch` or `failed`
+  (`sender_not_confirmed`);
+- in a conversation, the sender is also the participant that the conversation
+  names by ID. A message from anybody else teaches nothing. Of the participant's
+  own messages the newest valid assertion is used.
+
+A reply binds to the sender of the
 specific verified and decrypted source message. Addressed senders use current
 address resolution, checked against the source stable ID (or signing DID when
 there is no stable ID). Addressless senders use that envelope's assertion only
@@ -497,7 +512,7 @@ Rules:
 - For addressable global senders or recipients, current AWID/service authority
   remains the source for first contact and same-service alias resolution. The
   learned sender assertion is used only as conversation-local reply continuity
-  for no-address local/team-scoped senders.
+  for a confirmed sender without an address (above).
 - `signing_key_id` must match `from.did`.
 - The sender signs the canonical JSON bytes of the full outer envelope with
   `signature` omitted.

@@ -59,20 +59,28 @@ func (c *Client) readerTeam() string {
 }
 
 // showAddresses leaves the addresses of participants without a permanent ID
-// out of the thread, and keeps the service's own list to answer by.
+// out of the thread, and keeps the service's own to answer by. The details pair
+// each participant's ID with its address. The lists beside them leave out empty
+// addresses, and the reader may have joined the conversation under another
+// address than the one it acts with now.
 func (item *ConversationItem) showAddresses() {
-	item.routeAddresses = item.ParticipantAddresses
+	item.routeDIDs, item.routeAddresses = item.ParticipantDIDs, item.ParticipantAddresses
 	if len(item.ParticipantDetails) == 0 {
 		item.ParticipantAddresses = addressesByPosition(item.ParticipantAddresses, item.ParticipantDIDs)
 		return
 	}
-	item.ParticipantAddresses = nil
+	item.ParticipantAddresses, item.routeDIDs, item.routeAddresses = nil, nil, nil
 	for i := range item.ParticipantDetails {
 		participant := &item.ParticipantDetails[i]
-		address := ""
-		if participant.Address != nil && participant.ParticipantRef != nil {
-			address = addressOf(*participant.Address, participant.ParticipantRef.DID)
+		did, label := "", ""
+		if participant.ParticipantRef != nil {
+			did = participant.ParticipantRef.DID
 		}
+		if participant.Address != nil {
+			label = *participant.Address
+		}
+		item.routeDIDs, item.routeAddresses = append(item.routeDIDs, did), append(item.routeAddresses, label)
+		address := addressOf(label, did)
 		if address == "" {
 			participant.Address = nil
 			continue
