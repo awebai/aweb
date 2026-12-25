@@ -656,7 +656,7 @@ another team or do not end with it; one from a person, and one to an agent; and 
 that says it in the body only. Each gives the field a reader reads, whether the body says it, and the
 team that the thread is opened to when both are its members. The `service` cases
 send one of them, or a later mail, with what the service knows of the thread and of
-the two, and give the answer: stored, stored before, or 409 with its reason. The
+the two, and give the answer: stored, stored before, 409 with its reason, or 503. The
 `reads` cases give who reads the opened thread and what their client takes it for. See
 [the thread of an automation's run](../mail-and-chat.md#the-thread-of-an-automations-run).
 
