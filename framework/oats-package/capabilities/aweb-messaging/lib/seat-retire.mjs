@@ -71,6 +71,11 @@ export function retireSeat(env, run = runNative, { now = () => performance.now()
   return NOTHING;
 }
 
+/** The agent is gone from the team. The client says when the agent's own key was lost, so that it
+ *  signed nothing of its end and its person's authority removed it. */
+const retired = (answer) => ({ meta: { retired: true }, ...(answer.json.member_key_gone === true
+  ? { warning: "aweb.messaging: this agent's key was gone, so it was removed from the team with your authority" } : {}) });
+
 function undo(receipt, home, env, run, now, sleep) {
   const { steps, binding } = receipt;
   if ((steps.connect.state !== "unstarted" && steps.admit.state !== "done") ||
@@ -185,9 +190,7 @@ function undo(receipt, home, env, run, now, sleep) {
         release?.effect === "retire_member" && release.outcome === "confirmed" && release.code === "retired_and_revoked" &&
         release.team_id === team.id && release.subject?.did === member.member_did_key &&
         release.target?.workspace_id === workspace && release.target?.certificate_id === certificate) {
-      // The client says when the agent's own key was lost, so that it signed nothing of its end.
-      return { meta: { retired: true }, ...(answer.json.member_key_gone === true
-        ? { warning: "aweb.messaging: this agent's key was gone, so it was removed from the team with your authority" } : {}) };
+      return retired(answer);
     }
     const next = release?.next_step || answer.json?.error?.message || "exact workspace cleanup and revocation were not confirmed";
     return incomplete("seat_workspace_unsettled", `${next}; the home and its retirement evidence are kept`);
@@ -203,7 +206,8 @@ function undo(receipt, home, env, run, now, sleep) {
   let answer = ask();
   // The service's own leave, recorded and not yet completed: the same request is asked again
   // while the wait lasts. Any other answer ends it, as it did.
-  const pending = () => hosted && answer.status === 0 && answer.json?.status === "pending";
+  // An agent whose key is gone is removed by its person, and the client has already waited.
+  const pending = () => hosted && answer.status === 0 && answer.json?.status === "pending" && answer.json.member_key_gone !== true;
   for (const since = now(); pending() && now() - since < LEAVE_WAIT_MS;) {
     sleep(LEAVE_ASK_AGAIN_MS);
     answer = ask();
@@ -211,7 +215,7 @@ function undo(receipt, home, env, run, now, sleep) {
   const result = answer.json;
   const confirmed = leave ? result?.status === "left" : ["revoked", "already_revoked"].includes(result?.status);
   if (answer.status === 0 && confirmed && result.team_id === team.id && result.certificate_id === certificate) {
-    return { meta: { retired: true } };
+    return retired(answer);
   }
   const said = result?.error?.message;
   const why = said || (result?.status === "pending" ? "the team's service has recorded the leave and revocation is pending" : "the exact certificate revocation was not confirmed");

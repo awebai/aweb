@@ -106,18 +106,27 @@ func (r *retirement) releaseRevoked(registry *awid.RegistryClient, base string, 
 }
 
 // teammate is the team client of the person in use here, as a member of
-// team: the live teammate who releases the workspace. It never prompts: the
-// retirement runs where nobody may be at the terminal.
+// team: the live teammate who releases the workspace.
 func (r *retirement) teammate(team string) (messaging, error) {
-	selection, err := personlocal.Selected()
+	person, err := personInUse()
 	if err != nil {
 		return messaging{}, err
 	}
-	person := &personSelection{ID: selection.ID, Domain: selection.Domain, Address: selection.Address, Show: io.Discard, Terminal: func() error {
-		return errors.New("releasing the workspace signs as the person in use here only through custody that needs no terminal")
-	}}
-	personAt(person)
 	return personMessaging(r.ctx, person, team, "release the workspace of an agent that cannot release it itself")
+}
+
+// personInUse is the person in use here, for a step of a retirement that
+// signs as them. Custody that asks for something asks at the terminal, and
+// refuses where nobody is there. What they sign is not shown: a retirement
+// reports what it did.
+func personInUse() (*personSelection, error) {
+	selection, err := personlocal.Selected()
+	if err != nil {
+		return nil, err
+	}
+	person := &personSelection{ID: selection.ID, Domain: selection.Domain, Address: selection.Address, Show: io.Discard}
+	personAt(person)
+	return person, nil
 }
 
 // workspaceNotYetReleasable is what to say when err is the service's refusal

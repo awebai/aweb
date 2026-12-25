@@ -1,8 +1,6 @@
 package founderauth
 
 import (
-	"bytes"
-	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
@@ -16,8 +14,8 @@ import (
 
 // SignIns lists the email sign-ins kept on this computer, each as the
 // selection `aweb auth select` makes of it: one for every profile under
-// the user state's founder-auth directory (ProfileHome) whose own ID is
-// registered. A subject profile (SubjectProfileHome) holds a session for an
+// the user state's founder-auth directory (ProfileHome) whose account was
+// proved: its person, or the account alone while it has no ID yet. A subject profile (SubjectProfileHome) holds a session for an
 // existing person and no key, so it is no sign-in to choose, and is not
 // listed. A profile that cannot be read, or is not protected, is left out:
 // the list names people, it grants nothing.
@@ -54,32 +52,17 @@ func SignIns() ([]personlocal.Selection, error) {
 
 // readSignIn is the registered sign-in kept in home, as SignIns names it.
 func readSignIn(home string) (personlocal.Selection, bool) {
-	file := filepath.Join(home, "login.json")
-	if orgcreate.CheckProtectedPath(home, true) != nil || orgcreate.CheckProtectedPath(file, false) != nil {
+	s, err := readState(home)
+	if err != nil || s.Version != 1 || s.Subject != nil || s.Address == "" {
 		return personlocal.Selection{}, false
 	}
-	store := awconfig.RecoveryFile{Home: awconfig.IdentityHome{Root: home, Source: awconfig.IdentityHomeFlag}, Name: "login.json"}
-	raw, err := store.ReadBounded(131072)
-	if err != nil {
+	// A sign-in whose account was never proved is nobody's yet. One whose
+	// account has no ID is listed as the account alone.
+	selection := s.selection(home)
+	if selection.ID == "" && (s.AccountID == "" || s.Person != nil) {
 		return personlocal.Selection{}, false
 	}
-	var s state
-	decoder := json.NewDecoder(bytes.NewReader(raw))
-	decoder.UseNumber()
-	if decoder.Decode(&s) != nil || s.Version != 1 || s.Subject != nil || s.Address == "" || s.ID == "" || s.IssuerDomain == "" {
-		return personlocal.Selection{}, false
-	}
-	// A person whose key the service holds signs in without registering a
-	// key of this machine: the sign-in names them (aweb-aeie).
-	held := s.Person != nil && s.Person.Custody == CustodyService && s.Person.ID != ""
-	if !s.Registered && !held {
-		return personlocal.Selection{}, false
-	}
-	id := s.ID
-	if held {
-		id = s.Person.ID
-	}
-	return personlocal.Selection{Version: 1, Kind: "hosted", ID: id, Home: home, Domain: s.IssuerDomain, Origin: s.Origin, Address: s.Address, Registry: s.Registry}, true
+	return selection, true
 }
 
 // SessionStateOf says what the sign-in kept in home lets its person do, as
@@ -95,16 +78,7 @@ func readSignIn(home string) (personlocal.Selection, bool) {
 //     LoginSession refuses (an invalid ID, or another account), which only
 //     restoring the original state recovers.
 func SessionStateOf(home string) string {
-	file := filepath.Join(home, "login.json")
-	if orgcreate.CheckProtectedPath(home, true) != nil || orgcreate.CheckProtectedPath(file, false) != nil {
-		return "damaged"
-	}
-	store := awconfig.RecoveryFile{Home: awconfig.IdentityHome{Root: home, Source: awconfig.IdentityHomeFlag}, Name: "login.json"}
-	raw, err := store.ReadBounded(131072)
-	if err != nil {
-		return "damaged"
-	}
-	s, err := decodeState(raw)
+	s, err := readState(home)
 	if err != nil || (s.AccountID != "" && !uuid.MatchString(s.AccountID)) {
 		return "damaged"
 	}
@@ -120,4 +94,20 @@ func SessionStateOf(home string) string {
 		}
 	}
 	return "held"
+}
+
+// readState reads the sign-in kept in home, without its lock or its key.
+func readState(home string) (*state, error) {
+	if err := orgcreate.CheckProtectedPath(home, true); err != nil {
+		return nil, err
+	}
+	if err := orgcreate.CheckProtectedPath(filepath.Join(home, "login.json"), false); err != nil {
+		return nil, err
+	}
+	store := awconfig.RecoveryFile{Home: awconfig.IdentityHome{Root: home, Source: awconfig.IdentityHomeFlag}, Name: "login.json"}
+	raw, err := store.ReadBounded(131072)
+	if err != nil {
+		return nil, err
+	}
+	return decodeState(raw)
 }

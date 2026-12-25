@@ -484,6 +484,31 @@ func TestAHeldPersonStartsAnAgentThroughTheirService(t *testing.T) {
 	if raw, err := os.ReadFile(out); err != nil || strings.TrimSpace(string(raw)) != h.mintToken {
 		t.Fatalf("the invitation file holds another token (%v)", err)
 	}
+
+	// The agent's key is lost: it can sign no leave, and the person's
+	// service takes it out of the team for them, asked in their session.
+	// Asking again tells that it is done.
+	if err := os.Remove(filepath.Join(seat.Root, "signing.key")); err != nil {
+		t.Fatal(err)
+	}
+	h.agents = []string{"agent-certificate"}
+	leave := func(certificate string) (teamRemoveMemberOutput, error) {
+		return executeTeamLeave(ctx, seat, teamLeaveRequest{Team: orgcreate.MainTeam, Namespace: m.domain, CertificateID: certificate, Service: base}, resolver)
+	}
+	wait, poll := ownRemovalWait, ownRemovalPoll
+	t.Cleanup(func() { ownRemovalWait, ownRemovalPoll = wait, poll })
+	ownRemovalWait, ownRemovalPoll = 0, time.Millisecond
+	for _, want := range []string{"pending", "left"} {
+		if left, err := leave("agent-certificate"); err != nil || left.Status != want || !left.MemberKeyGone || left.TeamID != mainID || left.CertificateID != "agent-certificate" {
+			t.Fatalf("the held person's removal of an agent whose key is gone, want %s: %+v, %v", want, left, err)
+		}
+	}
+	if _, err := leave("somebody-elses"); coded(err) != "membership_unknown" || !strings.Contains(err.Error(), "this agent's key is gone, and it was not removed: the team's service knows no agent of yours") {
+		t.Fatalf("the removal of another's agent: %v", err)
+	}
+	if !slices.Equal(h.removals, []string{"agent-certificate"}) {
+		t.Fatalf("the service was asked to end %v", h.removals)
+	}
 }
 
 // A person whose key is on this computer, in an organization they did not
@@ -499,12 +524,12 @@ func TestOrgCreateGivesAPersonWithTheirOwnKeyTheirOrganizationsDirectory(t *test
 	teamServiceResolver = w.stack.TXTResolver()
 	t.Cleanup(func() { teamServiceResolver = previous })
 	issuer, o := newHostedIssuer(t, w)
-	selection := signInAtHostedIssuer(t, ctx, w, o)
+	selection := signInHosted(t, ctx, w, o)
 	record, err := awconfig.LoadHumanRecord(selection.Domain, selection.ID)
 	if err != nil {
 		t.Fatal(err)
 	}
-	m := makeOnSite(t, ctx, w, siteMember{id: selection.ID, key: record.DIDKey, issuer: selection.Domain, pin: w.pin,
+	m := makeOnSite(t, ctx, w, siteMember{id: selection.ID, key: record.DIDKey, issuer: w.person.Domain, pin: w.pin,
 		namespaceKey: w.person.NamespaceKey, resolver: teamServiceResolver}, "acme")
 	main, admin := awid.BuildTeamID(m.domain, orgcreate.MainTeam), awid.BuildTeamID(m.domain, "admin")
 	listed := map[string]any{"domain": m.domain, "registry_origin": w.pin, "person_id": selection.ID,

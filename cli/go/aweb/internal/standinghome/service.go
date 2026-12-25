@@ -337,7 +337,7 @@ func memberCredentials(home Home, team string, membership *awconfig.TeamMembersh
 	signingKey, err := awid.LoadSigningKey(keyFile)
 	if err != nil {
 		err = fmt.Errorf("load signing key: %w", err)
-		if signingKeyGone(keyFile) {
+		if keyGoneAt(keyFile) {
 			return cert, nil, &SigningKeyGoneError{Cause: err}
 		}
 		return nil, nil, err
@@ -350,10 +350,13 @@ func memberCredentials(home Home, team string, membership *awconfig.TeamMembersh
 	return cert, signingKey, nil
 }
 
-// signingKeyGone reports whether there is no signing key at path: no file, or
-// one that is read and holds no key. A file that cannot be read says nothing
-// of the key: it may be there.
-func signingKeyGone(path string) bool {
+// SigningKeyGone reports whether home's signing key is lost (keyGoneAt).
+func SigningKeyGone(home Home) bool { return keyGoneAt(filepath.Join(home.Root, "signing.key")) }
+
+// keyGoneAt reports whether there is no signing key at path: no file, or one
+// that is read and holds no key. A file that cannot be read says nothing of
+// the key: it may be there.
+func keyGoneAt(path string) bool {
 	data, err := awid.ReadPrivateKeyFile(path)
 	if err != nil {
 		return errors.Is(err, os.ErrNotExist)

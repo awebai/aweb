@@ -66,35 +66,18 @@ func newMachineCommand() *cobra.Command {
 			if err != nil {
 				return err
 			}
+			person := &personSelection{ID: selection.ID, Domain: selection.Domain, Address: selection.Address, Confirm: awid.TerminalConfirmPrompt(), Show: cmd.ErrOrStderr()}
+			personAt(person)
 			// A person whose key the service holds approves this machine in
 			// the browser, and the service signs (aweb-aeie); one whose key is
 			// here signs for it here.
-			if held, err := founderauth.OpenHeld(selection, resolver); err == nil {
-				held.Close()
-				return runMachineAddWith(cmd, func(ctx context.Context) (machineAddOutput, error) {
-					out, err := executeHeldMachineAdd(ctx, selection, resolver, cmd.ErrOrStderr(), heldMachinePoll)
-					if err != nil {
-						return out, err
-					}
-					// The service that signed for the person is the one this
-					// machine takes their requests from (aweb-aein.5).
-					root, err := machineHomePath()
-					if err != nil {
-						return out, err
-					}
-					dir, err := os.Getwd()
-					if err != nil {
-						return out, err
-					}
-					out.machineActServiceOutput = recordSignInActService(root, selection.Origin, dir)
-					return out, nil
-				}, hostWakeService, hostMachineTick)
-			} else if !founderauth.IsNotHeld(err) {
-				return err
-			}
-			person := &personSelection{ID: selection.ID, Domain: selection.Domain, Address: selection.Address, Confirm: awid.TerminalConfirmPrompt(), Show: cmd.ErrOrStderr()}
-			personAt(person)
-			return runMachineAdd(cmd, person, selection.Registry, resolver, hostWakeService, hostMachineTick)
+			_, err = byCustody(commandContext(cmd), person, resolver, func(held servedPerson) (struct{}, error) {
+				held.signIn.Close()
+				return struct{}{}, addHeldMachine(cmd, held.selection, resolver)
+			}, func() (struct{}, error) {
+				return struct{}{}, runMachineAdd(cmd, person, selection.Registry, resolver, hostWakeService, hostMachineTick)
+			})
+			return err
 		},
 	}
 	add.Flags().BoolVar(&enrolment, "enrolment-stdin", false, "At a rented machine's first boot: read its enrolment from standard input, and add it with nobody at its terminal")
@@ -103,6 +86,29 @@ func newMachineCommand() *cobra.Command {
 	machine.AddCommand(newMachineRemoveCommand())
 	machine.AddCommand(newMachineReparentCommand())
 	return machine
+}
+
+// addHeldMachine adds this machine for the person of selection, whose key
+// their service holds.
+func addHeldMachine(cmd *cobra.Command, selection personlocal.Selection, resolver awid.TXTResolver) error {
+	return runMachineAddWith(cmd, func(ctx context.Context) (machineAddOutput, error) {
+		out, err := executeHeldMachineAdd(ctx, selection, resolver, cmd.ErrOrStderr(), heldMachinePoll)
+		if err != nil {
+			return out, err
+		}
+		// The service that signed for the person is the one this
+		// machine takes their requests from (aweb-aein.5).
+		root, err := machineHomePath()
+		if err != nil {
+			return out, err
+		}
+		dir, err := os.Getwd()
+		if err != nil {
+			return out, err
+		}
+		out.machineActServiceOutput = recordSignInActService(root, selection.Origin, dir)
+		return out, nil
+	}, hostWakeService, hostMachineTick)
 }
 
 // runMachineAdd adds this machine, then installs and starts the wake service

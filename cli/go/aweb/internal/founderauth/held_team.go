@@ -150,3 +150,25 @@ type agentInvitationAnswer struct {
 	Invitation json.RawMessage `json:"invitation"`
 	Code       string          `json:"code"`
 }
+
+// RemoveAgent asks the service to end the membership certificateID of teamID,
+// that of one of the held person's own agents, without the agent's key. Its
+// answer is the leave's: "left" once the registry shows the certificate
+// revoked, else "pending", and asking again reads it.
+func (p *Profile) RemoveAgent(ctx context.Context, teamID, certificateID string) (string, error) {
+	path, err := p.teamPath(teamID, "/agent-removals")
+	if err != nil {
+		return "", err
+	}
+	var answer struct {
+		State         string `json:"state"`
+		CertificateID string `json:"certificate_id"`
+	}
+	if err := p.do(ctx, http.MethodPost, path, map[string]string{"certificate_id": certificateID}, false, &answer); err != nil {
+		return "", err
+	}
+	if answer.State != "pending" && (answer.State != "left" || answer.CertificateID != certificateID) {
+		return "", refusal("removal_answer_invalid", "The service's answer does not say whether the agent was removed; run the same command again.")
+	}
+	return answer.State, nil
+}

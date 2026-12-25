@@ -109,6 +109,18 @@ type Error struct {
 	Cause         error
 }
 
+// MemberNameInvalid is what an organization create says to a --member-name
+// that ValidMemberName refuses, here and at a hosted service (founderauth).
+const MemberNameInvalid = "--member-name must start with a lowercase letter or a digit, and hold only lowercase letters, digits, underscores and hyphens."
+
+// ValidMemberName reports whether name can be a founder's name as given. A
+// name is lower case as given: the registry refuses another, and the
+// founder's address is this name, never a changed one.
+func ValidMemberName(name string) bool {
+	lower, ok := agentinvitation.GlobalName(name)
+	return ok && lower == name
+}
+
 // DefinitionConflict is what an organization create says in a directory
 // whose aweb-org.yaml is not the one it writes, here and at a hosted service
 // (founderauth): the file is kept (the first-run analysis, J14). The bytes
@@ -208,12 +220,8 @@ func ResolveOptions(o Options) (Options, error) {
 	if err != nil {
 		return o, err
 	}
-	if o.MemberName != "" {
-		name, ok := agentinvitation.GlobalName(o.MemberName)
-		if !ok {
-			return o, refuse("member_name_invalid", "--member-name must start with a letter or digit, and hold only letters, digits, underscores and hyphens.")
-		}
-		o.MemberName = name
+	if o.MemberName != "" && !ValidMemberName(o.MemberName) {
+		return o, refuse("member_name_invalid", MemberNameInvalid)
 	}
 	if o.Registry != "" {
 		o.Registry, err = awid.CanonicalRegistryServerOrigin(o.Registry)

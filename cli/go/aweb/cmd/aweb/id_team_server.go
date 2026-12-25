@@ -596,12 +596,18 @@ func executePersonTeamShowServer(ctx context.Context, p *personSelection, nameFl
 	if id == "" || personDomain == "" {
 		return teamServerOutput{}, usage(personSelectorsRequired)
 	}
-	if held, selection, err := heldSignIn(ctx, id, personDomain, resolver); err != nil {
-		return teamServerOutput{}, err
-	} else if held != nil {
-		held.Close()
-		return heldTeamShowServer(ctx, selection, name, domain, resolver)
-	}
+	return byCustody(ctx, p, resolver, func(held servedPerson) (teamServerOutput, error) {
+		// The record is read with nobody's signature: the sign-in is let go.
+		held.signIn.Close()
+		return heldTeamShowServer(ctx, held.selection, name, domain, resolver)
+	}, func() (teamServerOutput, error) {
+		return ownTeamShowServer(ctx, p, id, personDomain, teamID, resolver)
+	})
+}
+
+// ownTeamShowServer is executePersonTeamShowServer with the key on this
+// computer, as id of personDomain.
+func ownTeamShowServer(ctx context.Context, p *personSelection, id, personDomain, teamID string, resolver awid.TXTResolver) (teamServerOutput, error) {
 	custody, err := openPersonCustody(ctx, p)
 	if err != nil {
 		return teamServerOutput{}, err

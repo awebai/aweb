@@ -111,55 +111,74 @@ func executeAgentInvite(ctx context.Context, p *personSelection, req agentInvite
 		return none, err
 	}
 	defer m.file.discard()
-	if held, selection, err := heldSignIn(ctx, p.ID, p.Domain, resolver); err != nil {
-		return none, err
-	} else if held != nil {
-		defer held.Close()
-		return heldAgentInvite(ctx, held, selection, m, resolver)
-	}
+	return byCustody(ctx, p, resolver, func(held servedPerson) (agentInviteOutput, error) {
+		return heldAgentInvite(ctx, held.signIn, held.selection, m, resolver)
+	}, func() (agentInviteOutput, error) {
+		return ownAgentInvite(ctx, p, m, resolver)
+	})
+}
+
+// personAtTeamService is the client of the person p, with the key on this
+// computer, for one request to the service base of teamID, a team they are a
+// member of: it signs as them, with their certificate and chain, after
+// checking that the team's server record names exactly that service. The
+// person reads operation. done ends their signing session.
+func personAtTeamService(ctx context.Context, p *personSelection, teamID, base, operation string, resolver awid.TXTResolver) (client *awid.Client, done func(), err error) {
 	custody, err := openPersonCustody(ctx, p)
 	if err != nil {
-		return none, err
+		return nil, nil, err
 	}
-	defer custody.close()
+	done = custody.close
+	defer func() {
+		if err != nil {
+			done()
+		}
+	}()
 	personDomain := awconfig.NormalizeDomain(p.Domain)
 	selected, err := loadHumanParent(personDomain, strings.TrimSpace(p.ID))
 	if err != nil {
-		return none, err
+		return nil, nil, err
 	}
-	membership, err := readPersonMembership(selected, m.teamID)
+	membership, err := readPersonMembership(selected, teamID)
 	if err != nil {
-		return none, err
+		return nil, nil, err
 	}
-	if membership.domain != m.domain {
-		return none, usage("--team %s is not a team of %s", m.teamID, m.domain)
-	}
-	if membership.awebURL != "" && membership.awebURL != m.base {
-		return none, fmt.Errorf("human %s's membership of %s records another service; a membership is bound to one service", selected.record.StableID, membership.teamID)
+	if membership.awebURL != "" && membership.awebURL != base {
+		return nil, nil, fmt.Errorf("human %s's membership of %s records another service; a membership is bound to one service", selected.record.StableID, membership.teamID)
 	}
 	if _, err := registrysel.CheckPin(ctx, resolver, membership.domain, membership.pin); err != nil {
-		return none, err
+		return nil, nil, err
 	}
 	session, err := custody.session(p, selected)
 	if err != nil {
-		return none, err
+		return nil, nil, err
 	}
-	subject := m.prepared.Subject()
-	session.operation = "invite agent " + subject.ID + " to " + m.teamID + " at " + m.base + " as " + membership.cert.Alias
+	done = func() { session.close(); custody.close() }
+	session.operation = operation + " at " + base + " as " + membership.cert.Alias
 	session.watchSignals()
-	defer session.close()
 	sign := personSigner(session, personDomain, selected)
-	if _, err := verifyTeamServerRead(ctx, resolver, membership.pin, membership.domain, membership.team, membership.teamID, m.base, personTeamRead(membership, selected.record.DIDKey, sign)); err != nil {
-		return none, err
+	if _, err := verifyTeamServerRead(ctx, resolver, membership.pin, membership.domain, membership.team, membership.teamID, base, personTeamRead(membership, selected.record.DIDKey, sign)); err != nil {
+		return nil, nil, err
 	}
-	client, err := awid.NewWithInteractiveSigner(m.base, selected.record.DIDKey, membership.cert, sign)
+	if client, err = awid.NewWithInteractiveSigner(base, selected.record.DIDKey, membership.cert, sign); err != nil {
+		return nil, nil, err
+	}
+	if err := client.SetIDChain(selected.chain); err != nil {
+		return nil, nil, err
+	}
+	client.SetHTTPClient(&http.Client{Timeout: 30 * time.Second, Transport: awid.NewAPITransport()})
+	return client, done, nil
+}
+
+// ownAgentInvite is executeAgentInvite with the key on this computer.
+func ownAgentInvite(ctx context.Context, p *personSelection, m *agentMint, resolver awid.TXTResolver) (agentInviteOutput, error) {
+	var none agentInviteOutput
+	subject := m.prepared.Subject()
+	client, done, err := personAtTeamService(ctx, p, m.teamID, m.base, "invite agent "+subject.ID+" to "+m.teamID, resolver)
 	if err != nil {
 		return none, err
 	}
-	if err := client.SetIDChain(selected.chain); err != nil {
-		return none, err
-	}
-	client.SetHTTPClient(&http.Client{Timeout: 30 * time.Second, Transport: awid.NewAPITransport()})
+	defer done()
 	answer, err := client.PostAgentInvitation(ctx, awid.AgentInvitationMint, m.request.Body())
 	if err != nil {
 		return none, fmt.Errorf("the agent invitation's mint has no confirmed result, and the service cannot give its token again; have an operator of %s check for an outstanding invitation of %s before minting another: %w", m.base, subject.ID, err)
