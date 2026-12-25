@@ -101,7 +101,14 @@ FEW = 2
 # It names many files as examples of a change, and runs none of them.
 ONLY_LISTS_FILES = "framework/test/continuous-integration.test.mjs"
 
+# Programs with the name of a test file and no unit test in them: `unittest` finds none there, and calls that red.
+NO_UNIT_TESTS = (
+    "scripts/test_federation_authority_mutations.py",
+    "scripts/test_server_local.py",
+)
+
 # The tests that no check of a pull request on GitHub runs, by their files, with the target that does.
+# The first line that fits a path counts.
 NOT_ON_GITHUB = {
     r"key-holder/.*": "make test-key-holder",
     r"mailbox-verifier/.*": "make test-mailbox-verifier",
@@ -112,6 +119,7 @@ NOT_ON_GITHUB = {
     r"packages/pi-standing/.*": "make test-pi-standing",
     r"packages/hermes-aweb-platform/.*": "make test-hermes-platform",
     r"packages/hermes-aweb-platform-standing/.*": "make test-hermes-platform-standing",
+    r"scripts/test_federation_authority_mutations\.py": "make test-federation-authority-mutations",
     r"scripts/.*\.py": "make test-scripts",
 }
 # What a change can break and the fast check does not run.
@@ -261,8 +269,10 @@ def plan_of(changed: list[str], exists, tests_naming) -> Plan:
                 plan.python.setdefault(each, [])
                 if each != RUNS_WITH_NO_SERVICE:
                     plan.left.add(f"the tests of {each}{on_github(each + '/')}")
-        elif re.fullmatch(r"scripts/(\w+\.py|[\w-]+)", path) and exists(
-            test := test_of_a_script(name)
+        elif (
+            re.fullmatch(r"scripts/(\w+\.py|[\w-]+)", path)
+            and exists(test := test_of_a_script(name))
+            and test not in NO_UNIT_TESTS
         ):
             plan.scripts.add(test)
             plan.left.add(f"the other tests of scripts{on_github(path)}")
