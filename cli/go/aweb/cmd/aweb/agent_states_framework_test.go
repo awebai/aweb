@@ -28,16 +28,19 @@ type readState struct {
 // this computer says of it. Each change also writes a file that the computer
 // looks at: a framework that no longer does makes the states a minute late.
 func TestTheTeamSeesWhatAnAgentOnThisComputerDoes(t *testing.T) {
+	hook, err := filepath.Abs("../../../../../framework/oats-package/capabilities/oats-core/bin/claude-turn.mjs")
+	if err != nil {
+		t.Fatal(err)
+	}
 	f := newFrameworkActs(t)
 	ctx, w := f.ctx, f.w
 	home := filepath.Join(w.directory, "agents", "reviewer", "instances", "rev-1")
-	clock := time.Now()
 	var reported []wake.AgentStatesStatus
 	loop := &agentStateLoop{
-		home: machineHomePath, resolver: w.stack.TXTResolver(), now: func() time.Time { return clock }, logf: t.Logf,
+		home: machineHomePath, resolver: w.stack.TXTResolver(), now: time.Now, logf: t.Logf,
 		homes:  func() []string { return []string{home} },
 		report: func(states []wake.AgentStatesStatus) { reported = states },
-		watch:  agentWatch{framework: f.framework, now: func() time.Time { return clock }, logf: t.Logf},
+		watch:  agentWatch{framework: f.framework, now: time.Now, logf: t.Logf},
 	}
 	framework := func(args ...string) {
 		t.Helper()
@@ -61,8 +64,8 @@ func TestTheTeamSeesWhatAnAgentOnThisComputerDoes(t *testing.T) {
 	}
 	reads := func(what, state string, read bool) {
 		t.Helper()
-		// Time that no message waits for: the next look, the next call.
-		clock = clock.Add(agentStatesApart)
+		// The service takes no two reports within 5 seconds, by its own clock.
+		time.Sleep(agentStatesApart)
 		loop.round(ctx)
 		var listed struct {
 			Agents []struct {
@@ -104,10 +107,6 @@ func TestTheTeamSeesWhatAnAgentOnThisComputerDoes(t *testing.T) {
 	reads("started", "unknown", false)
 
 	// A harness that says nothing of itself has its turns recorded by hooks.
-	hook, err := filepath.Abs("../../../../../framework/oats-package/capabilities/oats-core/bin/claude-turn.mjs")
-	if err != nil {
-		t.Fatal(err)
-	}
 	for _, turn := range [][2]string{{"turn-start", "working"}, {"turn-end", "idle"}} {
 		touches("the hook's "+turn[0], func() {
 			run := exec.Command("node", hook, turn[0], home)
