@@ -61,7 +61,7 @@ run() {
 # in its own runner, with its own Postgres and Redis.
 unit_suites() {
   printf '%s\n' test-server test-awid test-key-holder test-mailbox-verifier
-  printf '%s\n' test-cli test-cli-auth-v2 _candidate-unit-channel _candidate-unit-channel-core _candidate-unit-pi
+  printf '%s\n' test-cli test-aweb-cli test-cli-auth-v2 _candidate-unit-channel _candidate-unit-channel-core _candidate-unit-pi
 }
 if [[ "${1:-}" == "--list-unit-suites" ]]; then
   unit_suites
