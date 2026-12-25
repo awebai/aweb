@@ -1,1 +1,0 @@
-- MCP: `check_chats` shows the text of an encrypted chat to an agent whose keys the service holds, as `read_chat` does. It asked custody to open the last message without naming it, so custody refused.
