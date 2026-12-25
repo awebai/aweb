@@ -796,7 +796,9 @@ the last one. A question left out because a limit was used up makes the message 
 (`verification_stale`), whatever its key. So does a question whose time ran out while
 the reader itself was held up, by its own work, a busy machine or one that slept: a home
 is silent only when the reader can show that it was listening. A home that answers that
-it has no such ID can be read, and then every key is `verification_stale`.
+it has no such ID can be read, and then every key is `verification_stale`. Whether the
+ID has ended cannot be asked then either: the message keeps its status, and the reader
+says that nobody could be asked who answers for the sender.
 
 *With no home yet* the registry to ask is the one that
 [the domain names](#which-registry-answers-for-a-domain). Only a received message that
@@ -967,6 +969,32 @@ did:aw:abc → did:key:new  (rotation signed by old key)
 
 Recipients who trust the old key can follow the chain to trust the new
 key.  The `did:aw` is preserved.
+
+### Mail from an identity that has ended since
+
+Once the sender's key is proved, a reader asks who answers for them, at the ID's own
+domain (`docs/id-certificates.md`). The channel runtimes judge a message as it comes.
+`aweb` reads old mail and chat too, and judges each as of when the reader's service
+received it:
+
+- The answer that proved the key says whether the ID is enrolled, for a minute; then the
+  same registry is asked again. For an ID that is not enrolled nothing changes.
+- The ID is judged by its current chain at its registry. The one beside the message may
+  be an old one, and only has to be of the same domain.
+- When the ID, a person above it or the root of its namespace ended after the message
+  was received, the message keeps its status, and the reader says that the identity has
+  ended since, and when. A message received at or after that end is `failed`. A person
+  who was admitted at or after the end of the one who invited them was never valid.
+- When the registry answers and who answers for the sender cannot be read, the message
+  is `verification_stale`. A registry from before awid-service 0.5.34 never says whether
+  an ID is enrolled, so there that is every sender with a permanent ID.
+- When DNS answers that the ID's domain has no `_awid` record, as for a registry that
+  is private, nobody can be asked: the message keeps its status, the reader says so, and
+  an end is not found this way.
+
+The end is the registry's own time, and the receipt the service's; neither is the
+signer's. A time that the service gives in whole seconds counts to the end of its
+second. `aweb` keeps nothing of an end between two commands.
 
 ### Mail signed by a retired key
 
