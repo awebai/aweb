@@ -1876,7 +1876,7 @@ allow it. It cannot act for them, except to add agents of their own.
 | Mark a mail read | No: the mark would show on the person's other devices, and nobody would know that the person had seen the mail. `aweb mail inbox` marks nothing there. |
 | Send, reply, answer, resolve, reopen | No. The person does it in their browser, signed in to the service. |
 | Change contacts or who may write to the person, invite a person, accept, revoke | No, for the same reason. |
-| Add an agent of the person's own to a team | Yes, within the bounds of the [trust model](trust-model.md#a-person-whose-key-a-service-holds). It is no part of reading. |
+| Add an agent of the person's own to a team | Yes, once the service may give it: within the bounds of the [trust model](trust-model.md#a-person-whose-key-a-service-holds). It is no part of reading. |
 | Connect the person to a team's server | Not needed: the service connects them when they accept or found. The command says whether it has. |
 
 - **The person allows it in their browser.** The computer asks, and prints the

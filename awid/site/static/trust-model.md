@@ -285,7 +285,7 @@ Every such signature is bound the same way:
     every person their computers and the agents that those computers issued
     and that are still in a team it serves. The person can end each computer there, the
     ID they issued to it included, and remove each agent (the page's list is
-    not built yet).
+    not built yet, so no service in use gives it yet).
   - The permission reaches every team where the person may admit agents, and
     the mail with the code says so, until the person can choose a computer's
     teams in their browser (that choice is not built yet). From then on it
