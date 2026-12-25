@@ -49,6 +49,16 @@ export interface InboxMessage {
   verification_error?: boolean;
 }
 
+/** A page of the unread mail, newest first, each message checked as fetchInbox does. */
+export async function fetchUnreadPage(
+  client: APIClient, limit: number, cursor: string | undefined, log: (message: string) => void, reader: ReaderIdentity, signal?: AbortSignal,
+): Promise<{ messages: InboxMessage[]; next?: string }> {
+  const params = new URLSearchParams({ unread_only: "true", limit: String(limit) });
+  if (cursor) params.set("cursor", cursor);
+  const page = await readInbox(client, params, log, reader, signal);
+  return { messages: page.messages, next: (page.has_more && page.next_cursor) || undefined };
+}
+
 export async function fetchInbox(
   client: APIClient,
   unreadOnly: boolean = true,
@@ -62,9 +72,14 @@ export async function fetchInbox(
   if (unreadOnly) params.set("unread_only", "true");
   if (limit > 0) params.set("limit", String(limit));
   if ((messageID || "").trim()) params.set("message_id", messageID!.trim());
+  return (await readInbox(client, params, log, reader, signal)).messages;
+}
 
+async function readInbox(
+  client: APIClient, params: URLSearchParams, log: (message: string) => void, reader: ReaderIdentity, signal?: AbortSignal,
+): Promise<{ messages: InboxMessage[]; has_more?: boolean; next_cursor?: string | null }> {
   const path = `/v1/messages/inbox?${params}`;
-  const resp = await client.get<{ messages: InboxMessage[] }>(path, ...(signal ? [signal] : []));
+  const resp = await client.get<{ messages: InboxMessage[]; has_more?: boolean; next_cursor?: string | null }>(path, ...(signal ? [signal] : []));
 
   // Verify signatures on received messages without letting one malformed
   // record prevent the rest of the inbox from being delivered.
@@ -98,7 +113,7 @@ export async function fetchInbox(
     log(`aweb: skipped verification for ${verificationErrors} inbox ${noun}; ${verb} unread`);
   }
 
-  return resp.messages;
+  return resp;
 }
 
 function displayMatchesSignedClaims(msg: InboxMessage, reader: ReaderIdentity): boolean {

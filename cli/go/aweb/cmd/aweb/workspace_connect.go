@@ -74,6 +74,18 @@ func newTeamConnectCmd() *cobra.Command {
 			if cmd.Flags().Changed("expected-binding-file") {
 				return runGuardedConnect(cmd, connectBinding, team, service)
 			}
+			if held, err := heldMailOf(cmd); err != nil {
+				return err
+			} else if held != nil {
+				if err := notForHeld(cmd, "the service connects you itself, and this says whether it has.", "service"); err != nil {
+					return err
+				}
+				out, err := held.connected(commandContext(cmd))
+				if err != nil {
+					return err
+				}
+				return printOutput(cmd, out, formatHeldConnected)
+			}
 			person, err := actingPerson(cmd)
 			if err != nil {
 				return err

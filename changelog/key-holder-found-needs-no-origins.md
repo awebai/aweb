@@ -1,0 +1,1 @@
+- `aweb-key-holder found`, with which the operator names the founder, runs without `--registry-origin` and `--origin`, as `docs/own-servers-install.md` and `aweb org prepare` write it.

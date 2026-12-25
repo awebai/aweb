@@ -111,7 +111,7 @@ async function dispatch(kind: "mail" | "chat", mutation = "valid") {
   const client = { get: vi.fn(async () => ({ messages: [structuredClone(fetched)] })), post: vi.fn(async () => {}) };
   // This encryption/trust fixture predates ID-tree enrollment. State its legacy
   // enrollment explicitly, as the production key route does for these senders.
-  const registry = { idStatus: { enrollmentFor: vi.fn(async () => ({ state: "not_enrolled" })) },
+  const registry = { enrollmentAt: vi.fn(async () => ({ state: "not_enrolled" })),
     resolveIdentity: vi.fn(async () => ({ did: alice.did, stableID: alice.stable_id, address: alice.address, identityScope: "global", custody: "self" })),
     verifyStableIdentity: vi.fn(registryOf({ [alice.stable_id]: alice.did })) };
   if (mutation === "stale") registry.verifyStableIdentity = vi.fn(async () => ({ outcome: "STALE_CACHE" })) as never;
@@ -178,7 +178,7 @@ describe.each(["mail", "chat"] as const)("encrypted %s trust", kind => {
   test("shows a sender whose claimed address nobody confirms by the row's word", async () => {
     const { awakenings } = await dispatch(kind, "row-names-no-address");
     expect(awakenings).toHaveLength(1);
-    expect(awakenings[0].meta).toMatchObject({ trust_status: "verification_stale", from: "alice" });
+    expect(awakenings[0].meta).toMatchObject({ trust_status: "verification_stale", from: "alice (team not known)" });
     expect(JSON.stringify(awakenings[0])).not.toContain(alice.address);
   });
   test("shows a message whose envelope claims the reader's own ID, and does not take it for one of the reader's", async () => {

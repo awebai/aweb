@@ -1,1 +1,0 @@
-- awid: the address of a revoked ID can be deleted by the namespace controller while team certificates still name it. Before, the registry refused with 409 "Address has active certificates", and a controller without the team's key could not give the address to a successor.

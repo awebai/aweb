@@ -786,8 +786,8 @@ describe("SenderTrustManager", () => {
       "",
     );
 
-    expect((await trust.normalizeTrust(store, "verified_legacy", "acme.com/grace", globalIdentity.did, "did:aw:grace", undefined)).status).toBe("verified_legacy");
-    expect((await trust.normalizeTrust(store, "verified", "acme.com/grace", globalIdentity.did, "did:aw:grace", undefined)).status).toBe("verified");
+    expect((await trust.normalizeTrust(store, "verified_legacy", "backend:acme.com/grace", globalIdentity.did, "did:aw:grace", undefined)).status).toBe("verified_legacy");
+    expect((await trust.normalizeTrust(store, "verified", "backend:acme.com/grace", globalIdentity.did, "did:aw:grace", undefined)).status).toBe("verified");
     expect(requests).toHaveLength(1);
     expect(requests[0].authorization).toMatch(/^DIDKey /);
     expect(requests[0].certificate).toBe("certificate-header");
@@ -844,7 +844,7 @@ describe("SenderTrustManager", () => {
       "",
     );
     const stableID = "did:aw:forged";
-    const sender = variant === "verified-legacy-bare-alias" ? "alice" : "acme.com/alice";
+    const sender = variant === "verified-legacy-bare-alias" ? "alice" : "backend:acme.com/alice";
     const status = variant === "verified-legacy-bare-alias" ? "verified_legacy" : "verified";
     expect((await trust.normalizeTrust(store, status, sender, currentIdentity.did, stableID, undefined)).status).toBe(expected);
   });
@@ -1469,7 +1469,7 @@ describe("SenderTrustManager", () => {
       store, "verified", address, identity.did, stableID, undefined, undefined,
       undefined, undefined, address, firstPrepared,
     );
-    expect(first).toEqual({ status: "verified", stored: true });
+    expect(first).toEqual({ status: "verified", stored: true, keyFrom: { registryURL } });
     // The first evidence carries the anchor into the registry's checkpoint.
     expect(store.receivedIdentityCheckpoint(registryURL, stableID)).toMatchObject({ seq: 2, entryHash: "b".repeat(64) });
     expect(store.pins.get(stableID)?.log_seq).toBeUndefined();

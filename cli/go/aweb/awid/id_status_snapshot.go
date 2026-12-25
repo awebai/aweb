@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"slices"
 	"strings"
 	"time"
 )
@@ -421,6 +422,13 @@ func (s *idStatusSnapshot) currentKey(id string) (string, error) {
 	}
 	return r.KeyHistory[len(r.KeyHistory)-1].Entry.NewDIDKey, nil
 }
+
+// hadKey reports whether key is or was id's by its history here.
+func (s *idStatusSnapshot) hadKey(id, key string) bool {
+	row := s.byID[id]
+	return row != nil && slices.ContainsFunc(row.KeyHistory, func(k idStatusKey) bool { return k.Entry.NewDIDKey == key })
+}
+
 func (s *idStatusSnapshot) issuer(certificate IDCertificateView, r *idStatusRevision) (string, error) {
 	parent := certificate.Parent()
 	if parent.Kind() == IDParentKindNamespace {

@@ -211,7 +211,7 @@ def test_effect_in_older_source_less_process_cannot_disable_applied_requirement(
     )
     _, public = generate_keypair()
     key = did_from_public_key(public)
-    name_founder(old, stable_id_from_did_key(key), key)
+    name_founder(old.store, stable_id_from_did_key(key), key)
     before = store.audit()
     with pytest.raises(Refused, match="human_approval_source_required"):
         founder_certificate(old, stable_id_from_did_key(key), key)

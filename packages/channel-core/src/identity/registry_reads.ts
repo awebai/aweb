@@ -57,7 +57,7 @@ export class RegistryReads {
   private readonly silent = this.kept.map<number>();
   /** By registry and what was asked about: how that question failed. */
   private readonly unanswered = this.kept.map<{ at: number; error: Error }>(({ error }) => error.message.length);
-  /** The same question to another's registry, asked by several at a time, is asked once. */
+  /** The same question, asked by several at a time, is asked once. */
   private readonly open = new Map<string, Promise<unknown>>();
 
   constructor(
@@ -81,7 +81,7 @@ export class RegistryReads {
    */
   async read<T>(url: string, headers: Record<string, string>, understand: (answer: Response, signal: AbortSignal) => Promise<T>, alone = false): Promise<T> {
     const ask = () => this.askAt(url, { method: "GET", redirect: "error", headers }, understand, () => false);
-    if (alone || this.own.has(new URL(url).origin)) return ask();
+    if (alone) return ask();
     const key = `${url} ${JSON.stringify(headers)}`;
     let asked = this.open.get(key) as Promise<T> | undefined;
     if (!asked) {

@@ -863,7 +863,9 @@ type ChatHistoryResponse struct {
 }
 
 type ChatMessage struct {
-	IDChain                 ReceivedIDChain          `json:"id_chain,omitempty"`
+	IDChain ReceivedIDChain `json:"id_chain,omitempty"`
+	// Responsibility is as InboxMessage's.
+	Responsibility          *SenderAnswers           `json:"responsibility,omitempty"`
 	Attachments             []AttachmentDescriptor   `json:"attachments,omitempty"`
 	AttachmentsAvailable    bool                     `json:"attachments_available"`
 	SenderMembership        *SenderMembership        `json:"sender_membership,omitempty"`
@@ -1007,7 +1009,7 @@ func (r *receivedMessage) applyToChat(m *ChatMessage) {
 	m.ToAddress = r.toAddress
 	m.Attachments = r.attachments
 	m.AttachmentsAvailable = r.attachmentsAvailable
-	m.VerificationStatus, m.checked = r.status, r.checked
+	m.VerificationStatus, m.checked, m.Responsibility = r.status, r.checked, r.answers
 	m.IsContact = r.isContact
 	m.DecryptError = r.decryptError
 	m.Encrypted, m.Signature, m.SignedPayload = r.encrypted, r.signature, r.signedPayload

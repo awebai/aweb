@@ -63,6 +63,9 @@ func newChatExtendWaitCmd() *cobra.Command {
 			if cmd.Flags().Changed("e2ee") && plaintext {
 				return errors.New("--e2ee and --plaintext are mutually exclusive")
 			}
+			if err := refuseSenderLabel(args[0]); err != nil {
+				return err
+			}
 			message, err := resolvePositionalMessage(cmd, args)
 			if err != nil {
 				return err

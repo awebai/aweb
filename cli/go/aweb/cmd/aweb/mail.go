@@ -82,6 +82,11 @@ func newMailShowCmd() *cobra.Command {
 			if before != "" && !cmd.Flags().Changed("newest") {
 				return errors.New("--before reads on from a message: pass --newest N with it")
 			}
+			if held, err := heldMailOf(cmd); err != nil {
+				return err
+			} else if held != nil {
+				return held.runShow(cmd, conversationID, newest, before)
+			}
 			ctx := commandContext(cmd)
 			c, err := newMessagingClient(ctx, cmd, keysForReading)
 			if err != nil {
@@ -337,6 +342,12 @@ func buildMessagingClient(ctx context.Context, cmd *cobra.Command, use keyUse, b
 		return messaging{}, err
 	}
 	configureE2EEForRead(c, home, keyring, keys)
+	if home.Source == standinghome.SourceAgentDirectory {
+		// Nobody named the agent, and a person may stand here.
+		if _, err := fmt.Fprintf(cmd.ErrOrStderr(), "%s as %s in %s, the agent of this directory.\n", actingVerb(cmd), service.Alias, service.Team); err != nil {
+			return messaging{}, err
+		}
+	}
 	m := messaging{Client: c, Keys: keys, Service: service, Home: home, personCache: &personIDCache{}, parentStatus: &parentStatus{}}
 	m.maybeRenewEncryptionKey(ctx, cmd.ErrOrStderr())
 	return m, nil

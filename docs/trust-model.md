@@ -754,6 +754,13 @@ ever adds a checkpoint, and recording one refuses a second registry. An older st
 or two joined ones, can hold checkpoints of one ID at several registries: its
 messages are `verification_stale` until a person chooses.
 
+The channel runtimes judge a message by the checkpoints and pins that are saved at
+that moment, also by another program of the reader on the same machine. While they
+cannot be read, a message whose signature is right is `verification_stale`. `aweb`
+reads them when a command begins, and `aweb mail sync` at each of its acts. When they
+cannot be read, nothing is judged: the command ends with an error, and a sync that is
+running prints the error and tries again.
+
 **The registry of an address's domain says which ID the address belongs to. The home
 says which key that ID has,** for a sender with a known address, a new one or none,
 with an ID chain or without. Where both are one registry, nothing is asked twice. The
@@ -790,6 +797,9 @@ the last one. A question left out because a limit was used up makes the message 
 the reader itself was held up, by its own work, a busy machine or one that slept: a home
 is silent only when the reader can show that it was listening. A home that answers that
 it has no such ID can be read, and then every key is `verification_stale`.
+While a home is silent, whether the ID has ended cannot be asked either: the message
+keeps its status, and the reader says that nobody could be asked who answers for the
+sender.
 
 *With no home yet* the registry to ask is the one that
 [the domain names](#which-registry-answers-for-a-domain). Only a received message that
@@ -814,10 +824,12 @@ log at a time and the shortest first, in the time of its question. They ask at m
 strangers and 64 accepted senders at once, and who waited longest is next. `aweb` waits
 at most 5 seconds for all strangers' registries together in one reading and in half a
 minute, and asks at most 32 at once. What it asks about a sender that has a home already
-has places of its own and 5 seconds for each question; those that hang take at most 10
-seconds together in half a minute when mail comes one by one, and the time of one when
-it is read together. The time to check a history counts in it. It reads at most 64 KB of
-such an answer as well.
+has places of its own and 5 seconds for each question; those that hang or break off take
+at most 10 seconds together in half a minute when mail comes one by one, and the time of
+one when it is read together. The time to check a history counts in it. It reads at most
+64 KB of such an answer as well. `aweb mail sync` gives outside registries one second of
+its loop in half a minute, whether they answer or not, and asks about the rest beside
+it.
 
 *Whom a client sends to.* The address's registry gives the ID and a current key. With
 a home, the message is made for that key only when it is the home's current one.
@@ -958,6 +970,32 @@ did:aw:abc → did:key:new  (rotation signed by old key)
 
 Recipients who trust the old key can follow the chain to trust the new
 key.  The `did:aw` is preserved.
+
+### Mail from an identity that has ended since
+
+Once the sender's key is proved, a reader asks who answers for them, at the ID's own
+domain (`docs/id-certificates.md`). The channel runtimes judge a message as it comes.
+`aweb` reads old mail and chat too, and judges each as of when the reader's service
+received it:
+
+- The answer that proved the key says whether the ID is enrolled, for a minute; then the
+  same registry is asked again. For an ID that is not enrolled nothing changes.
+- The ID is judged by its current chain at its registry. The one beside the message may
+  be an old one, and only has to be of the same domain.
+- When the ID, a person above it or the root of its namespace ended after the message
+  was received, the message keeps its status, and the reader says that the identity has
+  ended since, and when. A message received at or after that end is `failed`. A person
+  who was admitted at or after the end of the one who invited them was never valid.
+- When the registry answers and who answers for the sender cannot be read, the message
+  is `verification_stale`. A registry from before awid-service 0.5.34 never says whether
+  an ID is enrolled, so there that is every sender with a permanent ID.
+- Where the domain of the ID has no `_awid` record, nobody can state who answers for the
+  sender: the message keeps its status, and an ID that has ended is not found by this
+  check.
+
+The end is the registry's own time, and the receipt the service's; neither is the
+signer's. A time that the service gives in whole seconds counts to the end of its
+second. `aweb` keeps nothing of an end between two commands.
 
 ### Mail signed by a retired key
 

@@ -89,7 +89,7 @@ func newHelperWorld(t *testing.T, ctx context.Context, serviceEnv ...string) hel
 		},
 		newSeat: func(name string) (standinghome.Home, func(...string) commandRun) {
 			t.Helper()
-			other := w.person.seatUnderMachineAt(t, ctx, machine, machineID, filepath.Join(canonicalDir(t), name, agentSeatDir))
+			other := w.person.seatUnderMachineAt(t, ctx, machine, machineID, filepath.Join(canonicalDir(t), name, standinghome.SeatDirName))
 			joined(t, ctx, w.op, other, name)
 			return other, mailOf(other)
 		},

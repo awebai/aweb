@@ -1,7 +1,7 @@
 import * as dns from "node:dns/promises";
 import { readBoundedJSON } from "../api/response.js";
 import { canonicalJSONValue } from "./canonical.js";
-import { isRecord, keyResponseIdTree, type IdChain } from "./id_certificates.js";
+import { isRecord, type IdChain } from "./id_certificates.js";
 import { KeptAnswers } from "./kept_answers.js";
 import { idStatusRequest, type IdStatusEvidence, type IdSubject } from "./id_verification.js";
 import { DEFAULT_AWID_REGISTRY_URL, discoverAuthoritativeRegistry, selectedRegistryAuthority, type DomainAuthority, type ResolveTxt } from "./registry.js";
@@ -17,7 +17,6 @@ export class IdStatusClient {
   private readonly kept = new KeptAnswers();
   private readonly cache = this.kept.map<{ at: number; evidence: IdStatusEvidence }>();
   private inflight = new Map<string, Promise<IdStatusEvidence | null>>();
-  private readonly enrollment = this.kept.map<{ at: number; value: { state: string; domain: string | null } }>();
   /** The status request that each subject's last message needed. */
   private readonly lastRequest = this.kept.map<{ key: string; request: { domain: string } }>();
   constructor(
@@ -31,24 +30,6 @@ export class IdStatusClient {
     const defaultRegistryURL = this.options.defaultRegistryURL === undefined ? DEFAULT_AWID_REGISTRY_URL : this.options.defaultRegistryURL;
     const authority = await discoverAuthoritativeRegistry(domain, this.resolveTxt, defaultRegistryURL);
     return defaultRegistryURL === null ? selectedRegistryAuthority(authority, this.options.fallbackRegistryURL || "") : authority;
-  }
-
-  async enrollmentFor(id: string, address: string): Promise<{ state: string; domain: string | null }> {
-    const domain = address.includes("/") ? address.split("/")[0] : "";
-    if (!domain) return { state: "unknown", domain: null };
-    const key = `${domain}/${id}`;
-    const cached = this.enrollment.get(key);
-    if (cached && this.fresh(cached.at)) return cached.value;
-    try {
-      const value = await this.bounded(async signal => {
-        const authority = await this.authority(domain);
-        const response = await this.fetchImpl(`${authority.registryURL}/v1/did/${encodeURIComponent(id)}/key`, { redirect: "error", signal });
-        if (!response.ok && response.status !== 404) throw Error("identity enrollment unavailable");
-        return keyResponseIdTree(await readBoundedJSON(response));
-      });
-      this.enrollment.set(key, { at: this.now(), value });
-      return value;
-    } catch { return { state: "unknown", domain: null }; }
   }
 
   async evidence(chain: IdChain | null, subject: IdSubject, domain?: string): Promise<IdStatusEvidence | null> {

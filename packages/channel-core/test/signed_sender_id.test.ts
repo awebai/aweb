@@ -55,7 +55,7 @@ test.each([["mail", false], ["mail", true], ["chat", false], ["chat", true]] as 
     const answer = await stored(kind, own, own);
     let away = true, now = 0;
     const registry = {
-      idStatus: { enrollmentFor: async () => ({ state: "not_enrolled", domain: null }) },
+      enrollmentAt: async () => ({ state: "not_enrolled", domain: null }),
       resolveIdentity: async () => {
         if (away) throw new Error("registry unavailable");
         return { did, stableID: own, address: "acme.com/yara", custody: "self", identityScope: "global" };
@@ -93,7 +93,7 @@ test.each(["mail", "chat"] as const)("%s: an address that is signed beside anoth
   await dispatchAgentEvent({ client, trust, pinStore: new PinStore(), self: { alias: "bob", address: "", did: "did:key:bob", stableID: "" },
     onAwakening: (awakening) => { presented.push(awakening); } },
   new Set(), { type: kind === "mail" ? "mail_message" : "chat_message", message_id: answer.messages[0].message_id, session_id: session } as never);
-  expect(presented.map(({ meta }) => [meta.trust_status, meta.from])).toEqual([["identity_mismatch", "yara"]]);
+  expect(presented.map(({ meta }) => [meta.trust_status, meta.from])).toEqual([["identity_mismatch", "yara (team not known)"]]);
   let typed = "";
   // The wake types its notice, and holds the message.
   await expect(createTerminalAwakeningHandler({ home: "/home", session: { inspect: async () => ({ state: "idle", present: true }), input: async (_home, text) => { typed += text; } } })(presented[0])).rejects.toThrow("unverified sender");

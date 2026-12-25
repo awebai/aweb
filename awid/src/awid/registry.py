@@ -141,6 +141,8 @@ MAX_REGISTRY_ERROR_BYTES = 64 * 1024
 # make this process hold.
 MAX_NAMED_REGISTRY_RESPONSE_BYTES = 2 * 1024 * 1024
 MAX_REGISTRY_PAGES = 500
+# A registry that allows fewer rows a page answers with fewer.
+_REVOCATION_PAGE_ROWS = 1000
 
 
 # One original timeout covers network reads and waits. Keep these aliases
@@ -310,12 +312,17 @@ class _RevocationScan:
     """What one page-through of the revocations route actually read."""
 
     certificate_ids: set[str]
-    # Newest revoked_at seen in this scan, or None if the scan read no usable
-    # timestamps. This is the high-water mark's raw material.
-    newest_revoked_at: datetime | None
-    # False if any entry arrived without a parseable revoked_at. Such a scan
-    # cannot produce a trustworthy mark, so it must not be used to advance one.
-    entries_all_timestamped: bool
+    # Where the list stood when the read began, to go on from next time. None
+    # from a registry without positions, and for a list that never had one.
+    position: str | None
+
+
+def _revocation_ids_to_json(scan: _RevocationScan) -> list[str]:
+    return sorted(scan.certificate_ids)
+
+
+def _revocation_position_to_json(scan: _RevocationScan) -> dict[str, Any]:
+    return {} if scan.position is None else {"position": scan.position}
 
 
 def _revocation_page_entries(data: object, *, team_id: str) -> list[dict[str, Any]]:
@@ -2231,29 +2238,35 @@ class RegistryClient:
         domain: str,
         name: str,
         *,
-        since: str | None = None,
+        base: _RevocationScan | None = None,
         registry_url: str | None = None,
     ) -> _RevocationScan:
-        """Page through the revocations route and report what was read.
+        """Page through the revocations route and report the complete set.
 
-        With ``since`` this reads only the tail of the list; without it, the
-        whole list. The exact released first-page missing-team answer returns
-        an empty set; every other failure propagates, so a caller never observes a partial page-through and
-        can never mistake one for current data.
+        With ``base``, an earlier scan of the same list at the same registry,
+        this reads what changed after its position and adds it. A registry
+        that knows no positions, or not this one, answers with the whole list
+        instead and does not name ``after``.
+
+        The exact released first-page missing-team answer returns an empty
+        set; every other failure propagates, so a caller never observes a
+        partial page-through and can never mistake one for current data.
         """
         registry_url = registry_url or await self._registry_url_for_domain(domain)
         base_path = f"/v1/namespaces/{domain}/teams/{name}/revocations"
+        after = None if base is None else base.position
         revoked: set[str] = set()
-        newest: datetime | None = None
-        all_timestamped = True
+        position: str | None = None
         cursor: str | None = None
-        timestamp_cursor: str | None = since
-        for _page in range(MAX_REGISTRY_PAGES):
-            query = "limit=200"
+        since: str | None = None
+        for page in range(MAX_REGISTRY_PAGES):
+            query = f"limit={_REVOCATION_PAGE_ROWS}"
+            if after is not None:
+                query += f"&after={quote(after, safe='')}"
             if cursor is not None:
                 query += f"&cursor={quote(cursor, safe='')}"
-            elif timestamp_cursor is not None:
-                query += f"&since={quote(timestamp_cursor, safe='')}"
+            elif since is not None:
+                query += f"&since={quote(since, safe='')}"
             try:
                 data = await self._request_json(
                     "GET",
@@ -2261,38 +2274,46 @@ class RegistryClient:
                     registry_url=registry_url,
                 )
             except RegistryError as exc:
-                if _page == 0 and is_team_not_found(exc.status_code, exc.body):
+                if page == 0 and is_team_not_found(exc.status_code, exc.body):
                     # Released SDK/Cloud callers interpret this as no team;
                     # their independent key read must still establish authority.
-                    return _RevocationScan(set(), None, True)
+                    return _RevocationScan(set(), None)
                 raise
             entries = _revocation_page_entries(
                 data, team_id=build_team_id(domain, name)
             )
+            if page == 0:
+                given = data.get("position")
+                position = given if isinstance(given, str) and given else None
+                if after is not None and data.get("after") == after:
+                    revoked |= base.certificate_ids
+                elif after is not None:
+                    logger.warning(
+                        "AWID answered with the whole revocation list of team "
+                        "%s/%s: it does not know the position read before",
+                        domain,
+                        name,
+                    )
+                    after = None
             before = len(revoked)
             revoked |= {r["certificate_id"] for r in entries}
-            page_newest: datetime | None = None
-            for entry in entries:
-                parsed = _parse_revoked_at(entry.get("revoked_at"))
-                if parsed is None:
-                    all_timestamped = False
-                elif page_newest is None or parsed > page_newest:
-                    page_newest = parsed
-            if page_newest is not None and (newest is None or page_newest > newest):
-                newest = page_newest
             if "has_more" in data:
                 if not data.get("has_more") or not data.get("next_cursor"):
-                    return _RevocationScan(revoked, newest, all_timestamped)
+                    return _RevocationScan(revoked, position)
                 cursor = data["next_cursor"]
                 continue
             # A server without a truncation signal has a 1000-row hard limit
             # oldest-first rows; a shorter page, or a page that added nothing
             # new, is the end. So is a page whose rows carry no usable
             # revoked_at, because there is then nothing to page forward from.
-            if len(entries) < 1000 or len(revoked) == before or page_newest is None:
-                return _RevocationScan(revoked, newest, all_timestamped)
-            timestamp_cursor = page_newest.isoformat()
-            cursor = None
+            times = [
+                parsed
+                for entry in entries
+                if (parsed := _parse_revoked_at(entry.get("revoked_at"))) is not None
+            ]
+            if len(entries) < 1000 or len(revoked) == before or not times:
+                return _RevocationScan(revoked, position)
+            since = max(times).isoformat()
         raise RegistryError(
             f"AWID revocations pagination exceeded {MAX_REGISTRY_PAGES} pages",
             status_code=502,
@@ -3561,19 +3582,37 @@ class CachedRegistryClient(RegistryClient):
         """
         registry_url = await self._registry_url_for_domain(domain)
         scan_started = _cache_now()
-        revoked = (
-            await self._scan_team_revocations(domain, name, registry_url=registry_url)
-        ).certificate_ids
+        scan = await self._renewed_team_revocations(
+            domain, name, registry_url=registry_url
+        )
         await self._write_cache_entry(
             self._team_revocations_cache_key(domain, name, registry_url=registry_url),
-            value=revoked,
+            value=scan,
             ttl_seconds=_TEAM_REVOCATIONS_CACHE_TTL_SECONDS,
-            encode=sorted,
+            encode=_revocation_ids_to_json,
+            extra_from_value=_revocation_position_to_json,
             retention_seconds=_TEAM_REVOCATIONS_CACHE_TTL_SECONDS
             + _TEAM_REVOCATIONS_OUTAGE_GRACE_SECONDS,
             fetched_at=scan_started,
         )
-        return revoked
+        return scan.certificate_ids
+
+    async def _renewed_team_revocations(
+        self, domain: str, name: str, *, registry_url: str
+    ) -> _RevocationScan:
+        """The live revocation list, read on from the cached one's position."""
+        cached = await self._read_cache_entry(
+            self._team_revocations_cache_key(domain, name, registry_url=registry_url),
+            decode=set,
+        )
+        base = None
+        if cached is not None:
+            position = cached["payload"].get("position")
+            if isinstance(position, str):
+                base = _RevocationScan(cached["value"], position)
+        return await self._scan_team_revocations(
+            domain, name, base=base, registry_url=registry_url
+        )
 
     async def get_team_revocations_for_certificates(
         self,
@@ -3651,19 +3690,14 @@ class CachedRegistryClient(RegistryClient):
                 else value.intersection(certificate_ids)
             )
 
-        # Refresh the complete paginated set. A timestamp-only high-water mark
-        # cannot safely order commits: PostgreSQL NOW() is transaction-start
-        # time, so a revocation that waited on a row lock can commit after our
-        # read with an older timestamp and be missed by an incremental `since`.
-        async def fetch_revocations() -> set[str]:
-            return (
-                await self._scan_team_revocations(
-                    domain, name, registry_url=registry_url
-                )
-            ).certificate_ids
-
-        def encode_revocations(value: set[str]) -> list[str]:
-            return sorted(value)
+        # A timestamp cannot stand in for the position: PostgreSQL NOW() is
+        # transaction-start time, so a revocation that waited on a row lock can
+        # commit after our read with an older timestamp and be missed by an
+        # incremental `since`.
+        async def fetch_revocations() -> _RevocationScan:
+            return await self._renewed_team_revocations(
+                domain, name, registry_url=registry_url
+            )
 
         cached_age: int | None = None
         if cached is not None:
@@ -3691,7 +3725,8 @@ class CachedRegistryClient(RegistryClient):
                     cache_key=cache_key,
                     ttl_seconds=ttl_seconds,
                     fetcher=fetch_revocations,
-                    encode=encode_revocations,
+                    encode=_revocation_ids_to_json,
+                    extra_from_value=_revocation_position_to_json,
                     retention_seconds=retention_seconds,
                     on_failure=_on_refresh_failure,
                 ):
@@ -3738,12 +3773,13 @@ class CachedRegistryClient(RegistryClient):
             cache_key,
             value=fresh_value,
             ttl_seconds=ttl_seconds,
-            encode=encode_revocations,
+            encode=_revocation_ids_to_json,
+            extra_from_value=_revocation_position_to_json,
             retention_seconds=retention_seconds,
             fetched_at=scan_started,
         )
         await self._remember_team_read_origin(domain, name, origin)
-        return project(set(fresh_value))
+        return project(fresh_value.certificate_ids)
 
     async def refresh_team_certificates_after_miss(
         self,

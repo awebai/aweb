@@ -9,11 +9,14 @@ export interface RoomMessage extends Omit<InboxMessage, "from_agent_id" | "prior
   timestamp: string;
 }
 
+/** The post is there, and is not what its sender signed. */
+export class RoomPostRefusedError extends Error {}
+
 /** Exact lookup verifies without consuming the recipient's pending notice. */
 export async function fetchRoomMessage(client: APIClient, team: string, room: string, id: string): Promise<RoomMessage> {
   const message = await client.get<RoomMessage>(`/v1/room/messages/${encodeURIComponent(id)}`);
   const status = await verifySignedPayload(message.signed_payload || "", message.signature || "", message.from_did || "", message.signing_key_id || "");
-  if (status !== "verified") throw new Error("room post signature failed");
+  if (status !== "verified") throw new RoomPostRefusedError("room post signature failed");
   const signed = JSON.parse(message.signed_payload!) as MessageEnvelope;
   const displayed = {
     type: "chat", to: `team-room:${team}`, conversation_id: room, message_id: id,
@@ -25,7 +28,7 @@ export async function fetchRoomMessage(client: APIClient, team: string, room: st
       || (signed.from_stable_id || "") !== (message.from_stable_id || "")
       || (message.from_address && message.from_address !== signed.from)
       || !signedClaimsEqual(message.signed_payload!, displayed)) {
-    throw new Error("room post signed bindings failed");
+    throw new RoomPostRefusedError("room post signed bindings failed");
   }
   message.verification_status = status;
   message.projected_from_did = message.from_did;

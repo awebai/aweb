@@ -144,7 +144,8 @@ from aweb.messaging.recipients import (
 from aweb.messaging.runtime import MessagingRuntime
 from aweb.messaging.delivery_policy import DeliverySender, DeliveryPolicyRefused
 from aweb.messaging.delivery_policy import domain_authority_for_message
-from aweb.messaging.refusals import DeliveryRefusalCode
+from aweb.messaging.refusals import DeliveryRefusalCode, PersonSignatureRequired
+from aweb.person_grant import acts_under_a_persons_grant
 from aweb.messaging.sender_address import sender_address as _sender_address
 from aweb.request_evidence import request_evidence, sealed_commit
 from aweb.messaging.sender_address import sender_signature_address
@@ -1812,6 +1813,14 @@ async def send_mail(
     runtime: MessagingRuntime,
 ) -> SentMail:
     """Store and deliver the signed or encrypted ``payload`` to a resolved target."""
+    # Every route below verifies a signature or an envelope that is there under
+    # the sender's current key, so only a mail with neither is left to refuse.
+    if (
+        acts_under_a_persons_grant(auth)
+        and payload.content_mode != ContentMode.ENCRYPTED
+        and not payload.signature
+    ):
+        raise PersonSignatureRequired()
     observe_message_vocabulary(
         source=MessageInputSource.MAIL_SEND,
         content_mode=payload.content_mode,

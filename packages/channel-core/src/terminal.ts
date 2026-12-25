@@ -149,6 +149,8 @@ function textForTerminalAwakening(awakening: ChannelAwakening, cli: TaughtCLI, r
     const recovery = quotedHome ? messageRecoveryCommand(awakening, `${cli.command} --identity-home ${quotedHome}`, cli.roomRead) : undefined;
     return recovery ? `${richText}\n\nRecovery: ${recovery}` : richText;
   }
+  // The channel's own line: nothing in it comes from a message.
+  if (awakening.kind === "channel") return awakening.content;
   if (receivingIdentityHome !== undefined && quotedHome === undefined) return safeAwakeningNotice(awakening, cli.command);
   const notice = safeAwakeningNotice(awakening, quotedHome ? `${cli.command} --identity-home ${quotedHome}` : cli.command);
   return quotedHome ? `${notice}\n\n${richText}` : richText;
@@ -280,7 +282,7 @@ export function createTerminalAwakeningHandler(options: TerminalAwakeningHandler
     // Reject before input so no delivery mark or ack suppresses an idle re-fetch.
     // Unknown readiness retains its released behavior: some backends never
     // identify an idle prompt, and refusing them would strand existing mail.
-    if (awakening.kind === "mail" && state === "working") {
+    if ((awakening.kind === "mail" || awakening.kind === "channel") && state === "working") {
       throw new Error("terminal mail delivery deferred (state=working)");
     }
     if (options.isPaused?.()) throw new Error("terminal delivery is paused");

@@ -1,1 +1,0 @@
-- aweb: a grant seat whose subject is a person reads a thread's parent as the person does. The agent's parent line was checked as if the reader were the agent, so the thread had no parent.
