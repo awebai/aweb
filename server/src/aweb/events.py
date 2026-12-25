@@ -147,6 +147,14 @@ class TeamAgentOfflineEvent(TeamEvent):
     alias: str = ""
 
 
+@dataclass
+class TeamAgentStatesChangedEvent(TeamEvent):
+    """A computer said something new of the team's agents: whoever shows their
+    states reads them again (docs/agent-state.md). It names no agent."""
+
+    type: str = field(default=TransportEventType.AGENT_STATES_CHANGED.value, init=False)
+
+
 def _channel_name(workspace_id: str) -> str:
     """Generate Redis channel name for a workspace."""
     return f"events:{workspace_id}"
