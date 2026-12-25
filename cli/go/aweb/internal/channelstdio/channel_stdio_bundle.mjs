@@ -9453,7 +9453,7 @@ var RegistryResolver = class _RegistryResolver {
   ownRegistryURL;
   /** The domains whose failed look-up was reported, until one answers. */
   failedDomains;
-  /** By registry and ID: a log that does not verify, which is not checked again at once. */
+  /** By ID and the log itself: one that does not verify, which is not checked again at once. */
   badLogs;
   defaultRegistryURL;
   async verifyStableIdentity(address, stableID, expectedCurrentDidKey = "", home, checkpointFor) {
@@ -9781,18 +9781,20 @@ var RegistryResolver = class _RegistryResolver {
   }
   /** An ID's whole log, read and checked in the time of one question. */
   async readDidLog(registryURL, stableID) {
-    const key = registryKey(registryURL, stableID);
-    const bad = this.badLogs.get(key);
-    if (bad && this.now() - bad.at < BAD_LOG_MS) return { entries: [], error: bad.error };
-    const log = await this.getJSON(
+    return this.getJSON(
       registryURL,
       `/v1/did/${pathSafeSegment(stableID)}/log`,
       true,
       (answer) => Array.isArray(answer) && answer.length > 0 && answer.every((entry) => named(entry, "new_did_key", "entry_hash")),
-      async (entries, signal) => ({ entries, ...await checkDidLogInPieces(stableID, entries, this.now(), signal) })
+      async (entries, signal) => {
+        const key = `${stableID} ${bytesToHex2(sha256(new TextEncoder().encode(JSON.stringify(entries))))}`;
+        const bad = this.badLogs.get(key);
+        if (bad && this.now() - bad.at < BAD_LOG_MS) return { entries, error: bad.error };
+        const check = await checkDidLogInPieces(stableID, entries, this.now(), signal);
+        if (check.error) this.badLogs.set(key, { at: this.now(), error: check.error });
+        return { entries, ...check };
+      }
     );
-    if (log.error) this.badLogs.set(key, { at: this.now(), error: log.error });
-    return log;
   }
   async resolveAddressIdentity(address) {
     const identity = await this.resolveIdentity(address);
@@ -11707,6 +11709,7 @@ function checkedAsVerified(status, check) {
 var import_proper_lockfile3 = __toESM(require_proper_lockfile(), 1);
 import { dirname as dirname3, join as join2 } from "node:path";
 import { homedir } from "node:os";
+import { statSync } from "node:fs";
 import { appendFile, mkdir as mkdir2, open as open2, readFile as readFile5, rename as rename2, rm as rm2 } from "node:fs/promises";
 
 // packages/channel-core/src/message_presentation.ts
@@ -11947,18 +11950,19 @@ var READ_AHEAD_MAX_AGE_MS = 3e4;
 var LANE_RETRY_DELAYS_MS = [100, 250, 500];
 var FETCH_RETRY_DELAYS_MS = [2e3, 5e3, 15e3, 3e4];
 var FETCH_RETRY_AFTER_MAX_MS = 6e4;
-async function loadPinStore(path = DEFAULT_PIN_STORE_PATH) {
-  let content;
+async function readPins(path) {
   try {
-    content = await readFile5(path, "utf-8");
+    return await readFile5(path, "utf-8");
   } catch (error) {
-    if (error?.code === "ENOENT") {
-      return new PinStore();
-    }
+    if (error?.code === "ENOENT") return void 0;
     throw new Error(
-      `cannot read trust pin store at ${path} (${error?.code ?? "read error"}); refusing to start without the trust database`
+      `cannot read trust pin store at ${path} (${error?.code ?? "read error"}); refusing to go on without the trust database`
     );
   }
+}
+async function loadPinStore(path = DEFAULT_PIN_STORE_PATH) {
+  const content = await readPins(path);
+  if (content === void 0) return new PinStore();
   try {
     return PinStore.fromYAML(content);
   } catch (error) {
@@ -12781,6 +12785,20 @@ async function dispatchChatEvent(options, dispatched, event, turn) {
   }
   return applied;
 }
+var savedPins = /* @__PURE__ */ new WeakMap();
+async function takeSavedPins(options) {
+  const { pinStore } = options, path = options.pinStorePath || DEFAULT_PIN_STORE_PATH;
+  if (pinStore.hasUndurableChanges()) return;
+  const file = statSync(path, { bigint: true, throwIfNoEntry: false });
+  if (!file) return;
+  const seen = `${file.ino} ${file.size} ${file.mtimeNs}`;
+  if (seen === savedPins.get(pinStore)) return;
+  const text2 = await readPins(path);
+  if (text2 === void 0) return;
+  if (!text2.trim()) throw new Error(`trust pin store at ${path} is empty`);
+  pinStore.replaceWithDurableState(PinStore.fromYAML(text2));
+  savedPins.set(pinStore, seen);
+}
 async function commitPinStore(options) {
   const writer = options.pinStoreWriter || createLocalAWPinStoreWriter({
     workdir: options.workdir,
@@ -12837,6 +12855,13 @@ function checkMessageSender(options, msg, fromAlias, fromAddress, toDID, toStabl
       try {
         const trust = await options.pinStore.runExclusive(async () => {
           emitTrace(options, "lock_acquired", event, lane);
+          try {
+            await takeSavedPins(options);
+          } catch (error) {
+            console.error("aweb: sender state unavailable:", error);
+            const proved = isTrustedVerificationStatus(msg.verification_status);
+            return { status: proved ? "verification_stale" : msg.verification_status, stored: false };
+          }
           const trust2 = await normalizeMessageTrust(
             options,
             msg,

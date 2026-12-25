@@ -1,8 +1,9 @@
 import * as ed from "@noble/ed25519";
 import { sha256 } from "@noble/hashes/sha2.js";
-import { expect, test } from "vitest";
+import { expect, test, vi } from "vitest";
 import { computeDIDKey, RegistryResolver } from "../src/index.js";
 import { computeStableID } from "../src/identity/did.js";
+import { Pieces } from "../src/identity/listening.js";
 import { KeptAnswers } from "../src/identity/kept_answers.js";
 import { canonicalDidLogPayload } from "../src/identity/registry.js";
 
@@ -64,7 +65,16 @@ test("a long log is checked in pieces, others go on in between, and one that doe
 
   bad = true;
   const again = new RegistryResolver((registry as unknown as { reads: { fetchImpl: typeof fetch } }).reads.fetchImpl, async () => [["awid=v1; controller=did:key:z6MkehRgf7yJbgaGfYsdoAsKdBPE3dj2CYhowQdcjqSJgvVd; registry=https://a.registry.test;"]], undefined, { defaultRegistryURL: null });
+  const outcome = async () => (await again.verifyStableIdentity("a.example/x", id, log.at(-1)!.new_did_key)).outcome;
+  const pieces = vi.spyOn(Pieces.prototype, "turn");
   logs = 0;
-  for (let i = 0; i < 3; i++) expect((await again.verifyStableIdentity("a.example/x", id, log.at(-1)!.new_did_key)).outcome).toBe("HARD_ERROR");
-  expect(logs).toBe(1);
+  expect(await outcome()).toBe("HARD_ERROR");
+  const once = pieces.mock.calls.length;
+  expect(once).toBeGreaterThan(8);
+  for (let i = 0; i < 2; i++) expect(await outcome()).toBe("HARD_ERROR");
+  // Read each time, since the registry may have mended it, and checked once.
+  expect(pieces.mock.calls.length).toBe(once);
+  expect(logs).toBe(3);
+  bad = false;
+  expect(await outcome()).toBe("OK_VERIFIED");
 }, 30_000);
