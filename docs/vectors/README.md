@@ -646,6 +646,17 @@ object). Each gives the line a reader reads, whether the body says it, and
 the key the service records. See
 [thread lines](../mail-and-chat.md#thread-lines).
 
+### `thread-readers-v1.json`
+
+First mails of a thread whose signed payload carries `thread_readers`, each
+signed by its sender's key: alone, beside a question and beside a thread line;
+fields that open nothing (no automation, one field too many, a team ID or a name
+that is not canonical, a value that is no object); bodies that do not say it, say
+another team or do not end with it; one from a person; and one that says it in the
+body only. Each gives the field a reader reads, whether the body says it, and the
+team that the thread is opened to when both are its members. See
+[the thread of an automation's run](../mail-and-chat.md#the-thread-of-an-automations-run).
+
 ### `hosted-mail-fields-v1.json`
 
 Mails that a hosted identity signs, each from the fields of its record: plain
@@ -1232,6 +1243,7 @@ reference duplication are mutation-tested failures.
 | `thread-act-v1.json` | Go AWID in the aweb client, `thread_act_test.go`; TypeScript channel-core `thread_act.test.ts` |
 | `thread-act-v2.json` | Go AWID in the aweb client, `thread_act_test.go`; the aweb client's thread state, `mail_question_test.go`; TypeScript channel-core `thread_act.test.ts` |
 | `thread-line-v1.json` | Go AWID in the aweb client, `thread_line_test.go`; Python aweb `test_thread_lines.py` |
+| `thread-readers-v1.json` | None yet: the clients and the service read it when the thread of an automation's run is built |
 | `hosted-mail-fields-v1.json` | Python aweb `test_hosted_mail_fields.py`, through the hosted signer; Go AWID in the aweb client, `hosted_mail_fields_test.go` |
 | `thread-state-evidence-v1.json` | Python aweb `test_thread_state_evidence.py`, which stores each thread through the real mail storage; the aweb client's summary fold, `mail_state_evidence_test.go` |
 | `trust-web-cases-v1.json` | Python aweb `trust_web_cases.py`, run by `test_trust_web_cases.py` against a real AWID and aweb server |
