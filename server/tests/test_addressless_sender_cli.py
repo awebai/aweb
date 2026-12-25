@@ -22,6 +22,7 @@ from aweb.e2ee_messages import (
     encrypt_e2ee_chat,
     generate_x25519_keypair,
 )
+from prompt_server import PromptServer
 from test_cli_human_reply import _cli, _pem, _reply_context
 from test_messages_http import _make_keypair, _make_certificate, _signed_team_headers
 from test_dashboard_privacy import TEAM, _request, privacy_app  # noqa: F401
@@ -34,7 +35,7 @@ async def _registry_http(app):
     # The protocol by name, as in privacy_stack: no 40 ms wait for each answer.
     sock = socket.socket(proto=socket.IPPROTO_TCP)
     sock.bind(("127.0.0.1", 0))
-    server = uvicorn.Server(uvicorn.Config(app, lifespan="off", log_level="error"))
+    server = PromptServer(uvicorn.Config(app, lifespan="off", log_level="error"))
     task = asyncio.create_task(server.serve(sockets=[sock]))
     try:
         for _ in range(100):
