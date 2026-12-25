@@ -11184,37 +11184,39 @@ var SetAside = class {
   async round() {
     await this.tell();
     const started = this.now(), inTime = () => this.now() - started < ROUND_TIME_MS;
-    const due = [...this.senders].filter(([, sender]) => sender.due <= started).sort(([, a], [, b]) => a.tried - b.tried).slice(0, ROUND_SENDERS);
+    const due = [...this.senders.values()].filter((sender) => sender.due <= started).sort((a, b) => a.tried - b.tried).slice(0, ROUND_SENDERS);
     let changed = false;
     try {
-      for (const [key, sender] of due) {
+      for (const sender of due) {
         if (!inTime()) break;
         sender.tried = this.now();
         while (inTime()) {
-          if (sender.messages.size === 0 && sender.more) await this.refill(key, sender);
+          if (sender.messages.size === 0 && sender.more) await this.refill(sender);
           const [id, message] = sender.messages.entries().next().value ?? [];
           if (!id || !message) break;
           this.trying = { message, heldAgain: false };
           const tried = await this.options.attempt(message);
           const heldAgain = this.trying.heldAgain || !tried;
-          const now = sender.messages.get(id) ?? message;
-          sender.messages.delete(id);
+          const still = sender.messages.get(id);
+          changed = true;
           if (heldAgain) {
-            sender.messages.set(id, now);
-            sender.delay = Math.min(sender.delay * 2, delays(sender)[1]);
+            if (still) {
+              sender.messages.delete(id);
+              sender.messages.set(id, still);
+              sender.delay = Math.min(sender.delay * 2, delays(sender)[1]);
+              this.options.record.hold(recordKey(still));
+            }
             sender.due = this.now() + sender.delay;
-            this.options.record.hold(recordKey(now));
-            changed = true;
             break;
           }
-          this.options.record.release(recordKey(now));
-          changed = true;
+          sender.messages.delete(id);
+          this.options.record.release(recordKey(still ?? message));
           sender.delay = delays(sender)[0];
           sender.due = this.now();
         }
         if (sender.messages.size > 0) continue;
         if (sender.more) sender.tried = 0;
-        else this.senders.delete(key);
+        else this.senders.delete(groupKey(sender));
       }
     } catch (error) {
       this.options.log(`aweb: messages that wait are tried again later: ${error instanceof Error ? error.message : String(error)}`);
@@ -11246,33 +11248,35 @@ var SetAside = class {
   }
   put(message) {
     const id = messageKey(message);
-    let sender = this.senders.get(message.sender);
+    if (this.senders.get(groupKey({ key: message.sender, refused: message.refused }))?.messages.has(id)) return false;
+    const other = this.senders.get(groupKey({ key: message.sender, refused: !message.refused })), before = other?.messages.get(id);
+    if (other && before) {
+      other.messages.delete(id);
+      this.options.record.release(recordKey(before));
+    }
+    const sender = this.group(message);
     if (!sender) {
-      if (this.size >= HELD_MAX && !this.makeRoom()) {
-        this.beyond = true;
-        return false;
-      }
-      const [delay2] = delays(message);
-      sender = { messages: /* @__PURE__ */ new Map(), more: false, refused: message.refused, delay: delay2, due: this.now() + delay2, tried: 0 };
-      this.senders.set(message.sender, sender);
+      this.beyond = true;
+      return !!before;
     }
-    const before = sender.messages.get(id);
-    if (before?.refused === message.refused) return false;
-    if (before) this.options.record.release(recordKey(before));
-    else if (message.kind === "mail" && message.messageID === "") return this.markMore(message.sender, sender);
-    else if (message.messageID !== "" && (sender.messages.size >= HELD_OF_ONE_SENDER_MAX || this.size >= HELD_MAX && !this.makeRoom())) return this.instead(message, sender);
-    if (sender.refused !== message.refused) {
-      sender.refused = message.refused;
-      sender.delay = delays(message)[0];
-      sender.due = this.now() + sender.delay;
-    }
+    if (message.kind === "mail" && message.messageID === "") return this.markMore(sender);
+    if (message.messageID !== "" && (sender.messages.size >= HELD_OF_ONE_SENDER_MAX || this.size >= HELD_MAX && !this.makeRoom())) return this.instead(message, sender) || !!before;
     sender.messages.set(id, message);
     this.options.record.hold(recordKey(message));
     return true;
   }
+  /** Those of the message's sender and kind; undefined when there is no room for more. */
+  group(message) {
+    const key = groupKey({ key: message.sender, refused: message.refused }), there = this.senders.get(key);
+    if (there || this.size >= HELD_MAX && !this.makeRoom()) return there;
+    const [delay2] = delays(message);
+    const sender = { messages: /* @__PURE__ */ new Map(), more: false, key: message.sender, refused: message.refused, delay: delay2, due: this.now() + delay2, tried: 0 };
+    this.senders.set(key, sender);
+    return sender;
+  }
   /** What stands for a message that has no place of its own. False when nothing new does. */
   instead(message, sender) {
-    if (message.kind === "mail") return this.markMore(message.sender, sender);
+    if (message.kind === "mail" && !message.refused) return this.markMore(sender);
     if (message.kind === "chat") {
       const mark = { ...message, messageID: "" };
       if (sender.messages.has(messageKey(mark))) return false;
@@ -11283,11 +11287,11 @@ var SetAside = class {
     this.beyond = true;
     return false;
   }
-  markMore(key, sender) {
+  markMore(sender) {
     sender.cursor = void 0;
     if (sender.more) return false;
     sender.more = true;
-    this.options.record.hold(moreKey(key));
+    this.options.record.hold(moreKey(sender.key));
     return true;
   }
   makeRoom() {
@@ -11303,18 +11307,17 @@ var SetAside = class {
     if (!refused) return false;
     this.beyond = true;
     for (const message of refused[1].messages.values()) this.options.record.release(recordKey(message));
-    if (refused[1].more) this.options.record.release(moreKey(refused[0]));
     return this.senders.delete(refused[0]);
   }
   /**
    * More of a sender who came out, from the unread mail. Others' mail may lie
    * before it, so the next round reads on, and only its end says that there is no more.
    */
-  async refill(key, sender) {
+  async refill(sender) {
     for (let page = 0; page < ROUND_PAGES; page += 1) {
       const { messages, next } = await this.options.unread(sender.cursor);
       for (const message of messages) {
-        if (message.sender !== key) continue;
+        if (message.sender !== sender.key) continue;
         if (sender.messages.size >= HELD_OF_ONE_SENDER_MAX) return this.options.record.save();
         sender.messages.set(messageKey(message), message);
         this.options.record.hold(recordKey(message));
@@ -11322,7 +11325,7 @@ var SetAside = class {
       sender.cursor = next;
       if (next) continue;
       sender.more = false;
-      this.options.record.release(moreKey(key));
+      this.options.record.release(moreKey(sender.key));
       break;
     }
     await this.options.record.save();
@@ -11364,6 +11367,9 @@ var SetAside = class {
 };
 function delays({ refused }) {
   return refused ? REFUSED_DELAYS_MS : WAITING_DELAYS_MS;
+}
+function groupKey({ key, refused }) {
+  return `${key} ${refused}`;
 }
 function messageKey({ kind, conversationID, messageID }) {
   return JSON.stringify([kind, conversationID, messageID]);

@@ -242,3 +242,42 @@ test("newer mail that comes while the rest of a sender's is looked for is found 
   expect(new Set(one.shown.filter((id) => id.startsWith("ann"))).size).toBe(300);
   expect([...one.record].filter((key) => key.includes('"ann"'))).toEqual([]);
 });
+
+/** Until the waiting one comes out: what cannot be opened stays so. */
+async function until(one: ReturnType<typeof mixed>, limit = 24 * 360) {
+  for (let i = 1; i <= limit; i++) { one.later(10_000); await one.aside.round(); if (one.shown.length) return i; }
+  return limit;
+}
+function mixed() {
+  const one = side(), shown: string[] = [];
+  let dns = false;
+  const aside: SetAside = new SetAside({ record: { heldKeys: () => [], hold: () => {}, release: () => {}, save: async () => {} }, command: "aweb", log: () => {}, now: () => clock, tell: async () => {}, unread: async () => ({ messages: [] }),
+    attempt: async (message) => { if (!message.refused && dns) shown.push(message.messageID); else await aside.add(message); return true; } });
+  let clock = 0;
+  return { ...one, aside, shown, later: (ms: number) => { clock += ms; }, back: () => { dns = true; } };
+}
+
+test("one that waits comes out at the first try after its sender can be checked, whatever of theirs cannot be opened", async () => {
+  const one = mixed();
+  for (let n = 0; n < 20; n++) await one.aside.add({ ...held("ann", n, true), messageID: `sealed-${n}` });
+  await one.aside.add(held("ann", 0));
+  one.back();
+  expect(await until(one)).toBe(1);
+  const other = mixed();
+  await other.aside.add(held("ann", 0));
+  await other.aside.add({ ...held("ann", 1, true), messageID: "sealed" });
+  other.back();
+  expect(await until(other)).toBe(1);
+});
+
+test("one that turns out to be refused leaves those that wait, is told as such, and is kept once", async () => {
+  const record = new Set<string>(), lines: string[] = [];
+  let now = 0;
+  const aside: SetAside = new SetAside({ record: { heldKeys: () => [...record], hold: (key) => { record.add(key); }, release: (key) => { record.delete(key); }, save: async () => {} }, command: "aweb", log: () => {}, now: () => now,
+    tell: async (line) => { lines.push(line); }, unread: async () => ({ messages: [] }), attempt: async (message) => { await aside.add({ ...message, refused: true }); return true; } });
+  await aside.add(held("ann", 0));
+  now = 10_000; await aside.round(); await aside.round();
+  expect(lines.at(-1)).toContain(": 1 refused");
+  expect(aside.size).toBe(1);
+  expect([...record]).toEqual([JSON.stringify(["mail", "c", "ann-0", "ann", true])]);
+});

@@ -488,10 +488,12 @@ func TestAHeldMailDoesNotKeepAChatFromTheWake(t *testing.T) {
 			}
 		}
 	}
-	held := func(data string) bool { return strings.Count(data, "[aweb] 1 message held (unverified sender)") >= 3 }
+	held := func(data string) bool {
+		return strings.Contains(data, "[aweb] Messages wait that were not shown: 3 ")
+	}
 	started := time.Now()
 	waitFor("the waiting chat was typed", started, func(data string) bool { return strings.Contains(data, "the waiting chat") })
-	waitFor("all three held lines were typed", started, held)
+	waitFor("the line for all three was typed", started, held)
 	sentAt := time.Now()
 	send(yara, "the chat that came later", "chat", "send-and-leave", address)
 	waitFor("the later chat was typed", sentAt, func(data string) bool { return strings.Contains(data, "the chat that came later") })
