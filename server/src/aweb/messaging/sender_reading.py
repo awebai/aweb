@@ -63,6 +63,8 @@ class SenderReading:
     membership: SenderMembership
     # What to say beside the text, in sentences; empty when there is nothing.
     notice: str
+    # Only an identity with a did:aw has an address to be shown under.
+    has_permanent_id: bool
 
     @property
     def withheld(self) -> bool:
@@ -150,11 +152,12 @@ def _local_status(claim: _Claim, membership: SenderMembership) -> SenderStatus:
     """A sender with no permanent ID is its team's word, and no registry's."""
     if membership.state is SenderMembershipState.UNKNOWN:
         return SenderStatus.VERIFICATION_STALE
-    if (
-        membership.state is SenderMembershipState.INACTIVE
-        or membership.member_did_aw
-        or membership.member_did_key != claim.did_key
-        or not _names_member(claim.name, membership)
+    if membership.state is SenderMembershipState.INACTIVE or membership.member_did_aw:
+        return SenderStatus.IDENTITY_MISMATCH
+    if not membership.member_did_key or not membership.member_alias:
+        return SenderStatus.VERIFICATION_STALE
+    if membership.member_did_key != claim.did_key or not _names_member(
+        claim.name, membership
     ):
         return SenderStatus.IDENTITY_MISMATCH
     return SenderStatus.VERIFIED
@@ -285,10 +288,17 @@ async def sender_readings(
         request, {item for item in decided if isinstance(item, _Question)}, kind
     )
     readings = []
-    for item, status, membership in zip(decided, signed, held, strict=True):
+    for row, item, status, membership in zip(rows, decided, signed, held, strict=True):
         word = answers[item] if isinstance(item, _Question) else item
         if word is SenderStatus.VERIFIED:
             # verified_legacy names the signed form, not a weaker sender.
             word = status
-        readings.append(SenderReading(word, membership, _notice(word, membership)))
+        readings.append(
+            SenderReading(
+                word,
+                membership,
+                _notice(word, membership),
+                has_permanent_id=_text(row.get("from_did")).startswith("did:aw:"),
+            )
+        )
     return readings

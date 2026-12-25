@@ -459,7 +459,9 @@ def test_custody_and_mcp_read_never_expose_partial_descriptors():
     from aweb.messaging.sender_membership import SenderMembership
     from aweb.messaging.sender_reading import SenderReading, SenderStatus
 
-    reading = SenderReading(SenderStatus.VERIFIED, SenderMembership(), "")
+    reading = SenderReading(
+        SenderStatus.VERIFIED, SenderMembership(), "", has_permanent_id=True
+    )
     good = descriptor()
     result = HostedMessageDecryptionResult(
         body="readable text", attachments=[good, {"filename": "../x"}]
@@ -498,7 +500,7 @@ def test_custody_and_mcp_read_never_expose_partial_descriptors():
 
 @pytest.mark.asyncio
 async def test_attachment_grant_is_subject_scoped_and_read_scope_required(privacy_app):
-    from test_dashboard_privacy import TEAM
+    from team_member_http import admit_team_member, mint_grant
     from test_identity_grants import _session_keypair, _grant_headers
 
     env = privacy_app
@@ -508,29 +510,19 @@ async def test_attachment_grant_is_subject_scoped_and_read_scope_required(privac
     url = f"/v1/messages/{sent.json()['message_id']}/attachments/{d['id']}"
     origin = str(env.client.base_url).rstrip("/")
     env.app.state.public_origin = origin
+    for actor in ("bob", "carol"):
+        await admit_team_member(env, alias=actor)
     for actor, scope, expected in [
         ("bob", "mail.read", 200),
         ("carol", "mail.read", 404),
         ("bob", "chat.read", 403),
     ]:
         key, did = _session_keypair()
-        grant = uuid4()
-        now = datetime.now(timezone.utc)
-        await env.db.execute(
-            "INSERT INTO {{tables.identity_session_grants}} "
-            "(grant_id,team_id,subject_agent_id,grant_did_key,scopes,issued_at,expires_at) VALUES ($1,$2,$3,$4,$5,$6,$7)",
-            grant,
-            TEAM,
-            env.actors[actor].id,
-            did,
-            [scope],
-            now,
-            now + timedelta(minutes=10),
-        )
+        grant = await mint_grant(env, alias=actor, grant_did_key=did, scopes=[scope])
         headers = _grant_headers(
             signing_key=key,
             did_key=did,
-            grant_id=str(grant),
+            grant_id=grant,
             method="GET",
             path=url,
             aud=origin,
@@ -548,7 +540,7 @@ async def test_attachment_grant_is_subject_scoped_and_read_scope_required(privac
                 headers=_grant_headers(
                     signing_key=key,
                     did_key=did,
-                    grant_id=str(grant),
+                    grant_id=grant,
                     method="GET",
                     path=url,
                     aud=origin,

@@ -228,6 +228,8 @@ async def resolve(
         raise _refusal(error, "resolve") from error
 
 
+# Either send scope admits a grant to these two; the service that comes behind
+# them must match the scope to the kind of what it prepares or returns.
 @router.post("/prepare")
 async def prepare(
     request: Request,

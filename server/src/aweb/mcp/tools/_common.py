@@ -56,4 +56,6 @@ def told_of_sender(message: dict, reading: SenderReading) -> dict:
             shown.pop(name, None)
         if "attachments_available" in shown:
             shown["attachments_available"] = False
+    if "from_address" in shown and not reading.has_permanent_id:
+        shown["from_address"] = ""
     return {**shown, **reading.fields(), **text}

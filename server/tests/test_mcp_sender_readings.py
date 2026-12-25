@@ -202,6 +202,9 @@ async def test_every_reader_says_whose_the_words_are(chat_server, kind, left_sta
         assert message["sender_notice"] == "", (tool, message)
         assert message["content_withheld"] is False, (tool, message)
         assert message[text].startswith("words in a "), (tool, message)
+        # Only an identity with a permanent ID has an address.
+        if "from_address" in message:
+            assert (message["from_address"] or "") == sender.address, (tool, message)
 
     await _remove(server, sender)
     withheld = left_status == "identity_mismatch"
