@@ -62,8 +62,8 @@ type Options struct {
 	// signing is a command that only signs with the retained sign-in: it
 	// changes nothing retained, so it runs beside others that only sign.
 	signing bool
-	// Show is where a sign-in tells the person the domain their ID is under
-	// and that this computer's name is sent; nil is stderr.
+	// Show is where a sign-in tells the person the domain their ID is under;
+	// nil is stderr.
 	Show io.Writer
 	// Again, set by a command that signs in on its way to something else,
 	// is what the person reruns in place of aweb auth login, which cannot
@@ -691,8 +691,8 @@ func (p *Profile) LoginSession(ctx context.Context, readCode func(context.Contex
 			Digits       int     `json:"code_digits"`
 			IssuerDomain *string `json:"issuer_domain"`
 		}
-		body, err := p.startBody()
-		if err != nil {
+		body := map[string]any{"address": p.state.Address, "scopes": p.state.Scopes}
+		if err := nameComputer(p.options.Show, body); err != nil {
 			return err
 		}
 		if err := p.do(ctx, http.MethodPost, "/api/v1/cli/sign-in/start", body, false, &start); err != nil {

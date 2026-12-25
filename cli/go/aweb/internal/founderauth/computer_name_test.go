@@ -43,7 +43,7 @@ func TestSignInSendsTheComputersNameAndSaysSo(t *testing.T) {
 	if name == "" {
 		t.Fatalf("this computer's host name %q gives no name to test with", host)
 	}
-	line := "This sign-in sends this computer's name, " + name + ", so that you can find the computer by its name in your account if you lose it.\n"
+	line := "Sending this computer's name, " + name + ", so that you can find it by that name in your account if you lose it.\n"
 	const attempt = "AbCdefghijklmnop_QRSTUVWXYZ0123-4"
 	var origin string
 	var shown bytes.Buffer

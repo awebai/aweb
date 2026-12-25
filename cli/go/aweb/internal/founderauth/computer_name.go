@@ -2,6 +2,7 @@ package founderauth
 
 import (
 	"fmt"
+	"io"
 	"os"
 	"strings"
 	"unicode"
@@ -11,9 +12,9 @@ import (
 // maxComputerName is how many characters of the name the service keeps.
 const maxComputerName = 64
 
-// computerName is the name a sign-in tells the service this computer has:
-// one line of at most maxComputerName printable characters made from the
-// host name, or empty when nothing printable is in it.
+// computerName is the name the service is told this computer has: one line of
+// at most maxComputerName printable characters made from the host name, or
+// empty when nothing printable is in it.
 func computerName(host string) string {
 	name := strings.TrimSpace(strings.Map(func(r rune) rune {
 		if r == utf8.RuneError || !unicode.IsPrint(r) {
@@ -28,23 +29,22 @@ func computerName(host string) string {
 	return strings.TrimSpace(name)
 }
 
-// startBody is the request that starts a sign-in. The computer's name goes
-// with it when there is one, and the person is told so before it is sent.
-func (p *Profile) startBody() (map[string]any, error) {
-	body := map[string]any{"address": p.state.Address, "scopes": p.state.Scopes}
-	// A computer whose name cannot be read signs in without one.
+// nameComputer adds this computer's name to body, a request to the service,
+// when it has one, and tells the person so on show (nil is stderr) before the
+// request is sent.
+func nameComputer(show io.Writer, body map[string]any) error {
+	// A computer whose name cannot be read goes without one.
 	host, _ := os.Hostname()
 	name := computerName(host)
 	if name == "" {
-		return body, nil
+		return nil
 	}
-	show := p.options.Show
 	if show == nil {
 		show = os.Stderr
 	}
-	if _, err := fmt.Fprintf(show, "This sign-in sends this computer's name, %s, so that you can find the computer by its name in your account if you lose it.\n", name); err != nil {
-		return nil, err
+	if _, err := fmt.Fprintf(show, "Sending this computer's name, %s, so that you can find it by that name in your account if you lose it.\n", name); err != nil {
+		return err
 	}
 	body["computer_name"] = name
-	return body, nil
+	return nil
 }
