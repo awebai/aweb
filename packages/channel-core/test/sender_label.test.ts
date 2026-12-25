@@ -76,7 +76,9 @@ test.each(file.vectors.map((vector) => [vector.name, vector] as const))("%s", as
   const { status, name, team, from_address } = vector.expected;
   expect(presented).toHaveLength(1);
   expect(presented[0].meta.trust_status).toBe(status);
-  expect(presented[0].meta.from).toBe(from_address ?? name);
+  // A bare name is an active member of the reader's team, and nobody else.
+  const shown = vector.sender_membership.state !== "active" ? `${name} (team not known)` : team === file.selected_team ? name : `${team}/${name}`;
+  expect(presented[0].meta.from).toBe(from_address ?? shown);
   if (status !== "identity_mismatch") expect(presented[0].meta.sender_team_id).toBe(team ?? undefined);
   expect(seen).toEqual([{ status: String(status === "verified"), address: from_address ?? "" }]);
   if (permanent) return;

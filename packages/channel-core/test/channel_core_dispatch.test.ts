@@ -1417,7 +1417,7 @@ describe("channel-core dispatchAgentEvent", () => {
     expect(entries[0]).toMatchObject({
       message_id: "mail-unrecorded",
       reason: "verification_error",
-      from: "alice",
+      from: "alice (team not known)",
     });
     expect(Number.isFinite(Date.parse(entries[0].at))).toBe(true);
 
@@ -2869,13 +2869,13 @@ describe("channel-core dispatchAgentEvent", () => {
       deliveryIntent: "wake",
       meta: { type: "chat", from: "acme.com/alice", session_id: "session-1" },
     });
-    expect(chat.endsWith("Use the aw CLI to respond when appropriate.")).toBe(true);
+    expect(chat.endsWith("Answer in this chat, by its session and not by the sender's name: aw chat send --session-id <session_id> --body-file <file>.")).toBe(true);
     // An integration on another CLI names its own.
     expect(formatAwakeningForAgent({ kind: "mail", content: "hello", deliveryIntent: "wake", meta: { type: "mail", message_id: "mail-1" } }, "aweb").endsWith(
       "Answer in the conversation: aweb mail reply <message_id> --body-file <file>. Start a new thread only for a new topic: aweb mail send --to <recipient> --subject <subject> --body-file <file>.",
     )).toBe(true);
     expect(formatAwakeningForAgent({ kind: "chat", content: "hello", deliveryIntent: "wake", meta: { type: "chat", session_id: "s" } }, "aweb").endsWith(
-      "Use the aweb CLI to respond when appropriate.",
+      "Answer in this chat, by its session and not by the sender's name: aweb chat send --session-id <session_id> --body-file <file>.",
     )).toBe(true);
   });
 
