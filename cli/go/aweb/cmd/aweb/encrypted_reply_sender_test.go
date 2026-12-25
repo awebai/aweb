@@ -61,7 +61,7 @@ func TestAnEncryptedReplyGoesOnlyToAConfirmedSender(t *testing.T) {
 	publishAtRegistry(t, ctx, w, bob, bobKey)
 	sam, samKey, _ := registeredMemberAt(t, ctx, w, "sam", "agent", nil, "")
 	publishAtRegistry(t, ctx, w, sam, samKey)
-	ola, _, _ := keyedMember(t, ctx, &ops, "ola")
+	ola, olaKey, _ := keyedMember(t, ctx, &ops, "ola")
 	nora, noraKey, _ := keyedMember(t, ctx, w, "nora")
 	samID := awid.ComputeStableID(samKey.Public().(ed25519.PublicKey))
 
@@ -138,24 +138,25 @@ func TestAnEncryptedReplyGoesOnlyToAConfirmedSender(t *testing.T) {
 	}
 
 	// The same rows with an envelope that Nora sealed for Bob.
+	bobID := awid.ComputeStableID(bobKey.Public().(ed25519.PublicKey))
 	active, err := standinghome.LoadActiveEncryptionKey(bob.Root)
 	if err != nil {
 		t.Fatal(err)
 	}
-	private, err := standinghome.LoadActiveEncryptionKey(nora.Root)
-	if err != nil {
-		t.Fatal(err)
-	}
-	seal := func(message sent, kind, conversationID, stableID string) {
+	seal := func(message sent, kind, conversationID, stableID string, home standinghome.Home, key ed25519.PrivateKey, to *awid.EncryptionKeyAssertion) {
 		t.Helper()
-		assertion, err := awid.BuildEncryptionKeyAssertion(noraKey, didOf(noraKey), stableID, private.Private.PublicKey().Bytes(), "", time.Now())
+		private, err := standinghome.LoadActiveEncryptionKey(home.Root)
+		if err != nil {
+			t.Fatal(err)
+		}
+		assertion, err := awid.BuildEncryptionKeyAssertion(key, didOf(key), stableID, private.Private.PublicKey().Bytes(), "", time.Now())
 		if err != nil {
 			t.Fatal(err)
 		}
 		envelope, err := awid.EncryptE2EEMessage(awid.E2EEEncryptMessageParams{
 			Kind: kind, MessageID: message.MessageID, ConversationID: conversationID, Subject: "S", Body: "from the sender",
-			Sender:     awid.E2EESenderKey{SigningKey: noraKey, DID: didOf(noraKey), StableID: stableID, EncryptionKey: assertion},
-			Recipients: []awid.E2EERecipientKey{{DID: didOf(bobKey), StableID: awid.ComputeStableID(bobKey.Public().(ed25519.PublicKey)), EncryptionKey: active.Assertion}},
+			Sender:     awid.E2EESenderKey{SigningKey: key, DID: didOf(key), StableID: stableID, EncryptionKey: assertion},
+			Recipients: []awid.E2EERecipientKey{{DID: didOf(bobKey), StableID: bobID, EncryptionKey: to}},
 		})
 		if err != nil {
 			t.Fatal(err)
@@ -164,12 +165,29 @@ func TestAnEncryptedReplyGoesOnlyToAConfirmedSender(t *testing.T) {
 		sealed[message.MessageID] = envelope
 		mu.Unlock()
 	}
-	seal(fromSam, "mail", fromSam.ConversationID, samID)
-	seal(fromOla, "mail", fromOla.ConversationID, "")
-	seal(chatOla, "chat", chatOla.SessionID, "")
+	seal(fromSam, "mail", fromSam.ConversationID, samID, nora, noraKey, active.Assertion)
+	seal(fromOla, "mail", fromOla.ConversationID, "", nora, noraKey, active.Assertion)
+	seal(chatOla, "chat", chatOla.SessionID, "", nora, noraKey, active.Assertion)
 	for way, code := range []string{"sender_not_confirmed", "sender_not_confirmed", noKey, "sender_not_confirmed", noKey} {
 		try("by a stranger's key", way, code)
 	}
+	// Their own messages, sealed to a key of Bob's that his home no longer has:
+	// his to mend, and no word on who sent them.
+	_, lost, err := awid.GenerateX25519Keypair()
+	if err != nil {
+		t.Fatal(err)
+	}
+	lostKey, err := awid.BuildEncryptionKeyAssertion(bobKey, didOf(bobKey), bobID, lost, "", time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	seal(fromSam, "mail", fromSam.ConversationID, samID, sam, samKey, lostKey)
+	seal(fromOla, "mail", fromOla.ConversationID, "", ola, olaKey, lostKey)
+	seal(chatOla, "chat", chatOla.SessionID, "", ola, olaKey, lostKey)
+	for way := range ways {
+		try("that Bob cannot open", way, "encryption_key_missing")
+	}
+
 	mu.Lock()
 	clear(sealed)
 	membershipUnknown = true
