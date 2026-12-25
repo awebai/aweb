@@ -333,7 +333,7 @@ async def test_signed_recipient_display_read_paths(
                 )["messages"][0]
             elif view == "mcp-wait":
                 replies, timed_out = await chat._wait_for_replies(
-                    env.db,
+                    env.infra,
                     env.redis,
                     auth=auth,
                     hosted_decryptor=None,

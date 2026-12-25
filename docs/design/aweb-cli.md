@@ -2154,8 +2154,13 @@ the op's fields. A field that the op does not take refuses it.
   of those it gave before; a value that another connection of the person gave
   stays. The next request gives every value that is kept, as a list, and the
   reader joins them: of two heads of one identity the later, and of two pins the
-  one whose key that head names. Two heads at one sequence that differ are a
-  fork, and the request is refused.
+  one whose key that head names. The order of the values does not matter. Two
+  heads of one identity at one sequence that differ are a fork: the registry gave
+  two different histories for that sender, as a restored backup does too. The
+  reader then trusts neither, nor a later one of that registry: while that
+  registry answers for the sender, their mail is `withheld` with `code`
+  `identity_mismatch` and `reason` `registry_fork`. All other mail reads as
+  before. The next `state` holds the mark, and nothing takes it away.
 - **`connect_url`** is the server's origin to connect to, when it is another than
   that of the seat's `aweb_url`. What is signed, and the `Host` header, stay
   `aweb_url`'s.

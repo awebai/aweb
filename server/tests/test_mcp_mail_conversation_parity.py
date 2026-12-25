@@ -504,6 +504,20 @@ async def test_mcp_lists_threads_from_the_participant_http_index_without_ack(
         [] if plaintext else None
     ]
     assert [item.pop("thread_lines") for item in over_http["conversations"]] == [[]]
+    # The tool also says whose the words it shows are.
+    said = {
+        name: item.pop(name)
+        for name in (
+            "verification_status",
+            "sender_membership",
+            "sender_notice",
+            "content_withheld",
+            "title_verification_status",
+            "title_sender_notice",
+        )
+    }
+    assert said["verification_status"] == "verified", said
+    assert said["title_verification_status"] == "verified", said
     assert listed == over_http
     assert before == await server.db.fetch_all(
         "SELECT message_id,read_at FROM {{tables.messages}} ORDER BY message_id"

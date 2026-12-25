@@ -45,6 +45,8 @@ class ConversationItem(BaseModel):
     subject: str
     title: str = ""
     first_message_id: str | None = None
+    # For the MCP reader, which says whose the shown words are; not on the wire.
+    last_message_id: str | None = Field(default=None, exclude=True)
     last_message_at: str
     last_message_from: str
     last_message_preview: str
@@ -473,6 +475,7 @@ async def _conversation_items(
                 first_message_id=str(row["first_message_id"])
                 if kind != "chat"
                 else None,
+                last_message_id=str(row["message_id"]) if kind != "chat" else None,
                 last_message_at=row["created_at"].isoformat(),
                 last_message_from=_conversation_label(
                     row["from_alias"], row["from_did"]
