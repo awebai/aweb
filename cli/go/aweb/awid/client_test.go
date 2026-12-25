@@ -863,6 +863,9 @@ func TestChatE2EEContinuationUsesLocalDIDForHistoryLookup(t *testing.T) {
 	stableID := ComputeStableID(pub)
 
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if serveUnadvertisedHealth(w, r) {
+			return
+		}
 		if r.URL.Path != "/v1/chat/sessions" {
 			t.Fatalf("unexpected path=%s", r.URL.Path)
 		}

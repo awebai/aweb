@@ -1526,6 +1526,8 @@ def test_route_grant_scope_declarations_are_known_and_reviewable():
         ("GET", "/v1/chat/pending", "chat.read"),
         ("GET", "/v1/chat/sessions", "chat.read"),
         ("GET", "/v1/chat/sessions/{session_id}/messages", "chat.read"),
+        ("GET", "/v1/chat/sessions/{session_id}/participants", "chat.read"),
+        ("GET", "/v1/chat/sessions/{session_id}/participants", "chat.send"),
         ("GET", "/v1/chat/sessions/{session_id}/stream", "chat.read"),
         ("GET", "/v1/contacts", "contacts.read"),
         ("GET", "/v1/contacts/domains", "contacts.read"),
