@@ -132,7 +132,7 @@ STATIC_CHECKS := \
 	test-wake-channel-core-bundle test-aweb-channel-stdio-bundle \
 	test-aweb-wake-runner-bundle test-go-vulnerability-audit test-egress-controls \
 	test-tmux-guard test-npm-exact-publish test-pypi-exact-publish \
-	test-oci-exact-publish
+	test-oci-exact-publish check-framework-static
 
 .PHONY: check-static list-static-checks check-doc-paths check-doc-links
 check-static: $(STATIC_CHECKS)
@@ -152,7 +152,7 @@ check-doc-links:
 #
 # These cheap committed-source controls run first on every ordinary test run.
 # The expensive complete release proof is owned by the clean local-Docker gate.
-test: test-egress-controls check-aw-commit-repo-stamp check-cli-go-tidy test-identity-primitives test-scripts test-python-locks test-sot-source-inventories test-vector-provenance test-federation-error-reference test-federation-authority-mutations test-federation-harness test-cli-reference test-mcp-tools-reference test-server test-awid test-key-holder test-mailbox-verifier test-hermes-platform-source test-cli test-aweb-cli test-channel test-channel-standing test-channel-core test-wake-channel-core-bundle test-aweb-channel-stdio-bundle test-aweb-wake-runner-bundle test-pi-extension test-pi-standing test-oats test-oats-proof-helpers test-tmux-guard test-npm-exact-publish test-pypi-exact-publish test-oci-exact-publish test-go-vulnerability-audit
+test: test-egress-controls check-aw-commit-repo-stamp check-cli-go-tidy test-identity-primitives test-scripts test-python-locks test-sot-source-inventories test-vector-provenance test-federation-error-reference test-federation-authority-mutations test-federation-harness test-cli-reference test-mcp-tools-reference test-server test-awid test-key-holder test-mailbox-verifier test-hermes-platform-source test-cli test-aweb-cli test-framework check-framework test-channel test-channel-standing test-channel-core test-wake-channel-core-bundle test-aweb-channel-stdio-bundle test-aweb-wake-runner-bundle test-pi-extension test-pi-standing test-oats test-oats-proof-helpers test-tmux-guard test-npm-exact-publish test-pypi-exact-publish test-oci-exact-publish test-go-vulnerability-audit
 
 # Discover the host/script controls together, including generators that import
 # the server's MCP registration. Use the locked server environment rather than
@@ -490,6 +490,33 @@ test-awid-pooler:
 	uv sync --frozen; \
 	AWID_TEST_POOLER_URL=postgresql://postgres:postgres@localhost:$${AWID_TEST_POOLER_PORT:-56433}/postgres \
 		PYTHONPYCACHEPREFIX=/tmp/pycache $(TEST_EGRESS_RUNNER) uv run --offline --no-sync pytest -q tests/test_database_session_settings.py
+
+# The framework's own suite and checks, as .github/workflows/framework.yml runs
+# them; that workflow starts only by hand. FRAMEWORK_SHARD=2/4 runs one of four
+# parts of the suite. The quick checks are static (STATIC_CHECKS); the others
+# take minutes.
+.PHONY: prepare-framework test-framework check-framework check-framework-static
+prepare-framework:
+	cd framework && npm ci
+	cd framework/packages/desktop && npm ci
+
+test-framework: prepare-framework
+	cd framework && npm test -- $(if $(FRAMEWORK_SHARD),--test-shard=$(FRAMEWORK_SHARD))
+
+check-framework-static: prepare-framework
+	cd framework && npm run check
+	cd framework && npm run check:pi
+	cd framework && node scripts/check-mirrors.mjs --verify
+	cd framework && npm run validate
+	cd framework && npm run pack:check
+	node scripts/test-framework-bundle.mjs
+
+check-framework: check-framework-static
+	cd framework && npm run smoke:tarball
+	cd framework && npm run test:session
+	cd framework && npm run test:provider-lifecycle
+	node scripts/test-aweb-framework-launcher.mjs
+	node scripts/test-build-aweb-dev-pair.mjs
 
 .PHONY: prepare-native-cli-tests
 prepare-native-cli-tests: production-awid-sync
