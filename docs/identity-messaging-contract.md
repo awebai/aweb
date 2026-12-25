@@ -306,9 +306,10 @@ included. A look-up that fails is the answer: nobody is asked in its place, and
 the log names the domain once. A sender confirmed before then stays confirmed,
 and a first message is `verification_stale`. A look-up that answers, and names
 no registry, selects the identity's registry, or the team's when the identity
-has none. One stand-in stays: when the domain that a sender's ID chain names
-cannot be looked up, the team's registry is asked, unless this reader has
-verified that ID at another registry only. The cases are in
+has none. A sender's ID chain names a registry by the record of its domain.
+Where it names none, or that record cannot be looked up, the team's registry is
+asked; but for an ID that this reader has verified at other registries only,
+nobody is, and the message is `verification_stale`. The cases are in
 `test-vectors/trust/registry-asked-v1.json`.
 
 First contact checks target address, DID, current key, and origin. Of these, the client

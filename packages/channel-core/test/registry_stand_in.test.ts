@@ -85,9 +85,35 @@ test("a failed look-up names the domain once, and again after it had answered", 
   const look = (domain: string) => registry.discoverRegistry(domain).catch(() => {});
   await look("acme.com"); await look("acme.com"); await look("other.example");
   expect(said.mock.calls.map(([line]) => line)).toEqual(["acme.com", "other.example"].map((domain) =>
-    `aweb: the registry of ${domain} could not be looked up, so its senders cannot be checked now: queryTxt ETIMEOUT _awid.${domain}`));
+    `aweb: the registry of "${domain}" could not be looked up, so its senders cannot be checked now: "queryTxt ETIMEOUT _awid.${domain}"`));
   fails = false; await look("acme.com");
   fails = true; now = 24 * 60 * 60 * 1000; await look("acme.com");
   expect(said).toHaveBeenCalledTimes(3);
+  said.mockRestore();
+});
+
+test("what a sender calls its domain cannot write into the log", async () => {
+  const said = vi.spyOn(console, "error").mockImplementation(() => {});
+  const registry = new RegistryResolver(fetch, async (name) => {
+    throw Object.assign(new Error(`queryTxt ESERVFAIL ${name}`), { code: "ESERVFAIL" });
+  });
+  await registry.verifyStableIdentity(`evil.example\u001b[2J\u009b2J\u2028\nforged: line${"x".repeat(5000)}/alice`, senderID, did(sender));
+  expect(said).toHaveBeenCalledTimes(1);
+  const line = String(said.mock.calls[0][0]);
+  expect(line).toMatch(/^aweb: the registry of "evil\.example/);
+  expect(line).not.toMatch(/[\u0000-\u001f\u007f-\u009f\u2028\u2029]/);
+  expect(line.length).toBeLessThan(1000);
+  said.mockRestore();
+});
+
+test("the domains that were named are forgotten at a limit, the oldest first", async () => {
+  const said = vi.spyOn(console, "error").mockImplementation(() => {});
+  const registry = new RegistryResolver(fetch, async () => { throw Object.assign(new Error("queryTxt ETIMEOUT"), { code: "ETIMEOUT" }); });
+  const look = (n: number) => registry.discoverRegistry(`d${n}.example`).catch(() => {});
+  for (let n = 0; n < 257; n++) await look(n);
+  await look(256);
+  expect(said).toHaveBeenCalledTimes(257);
+  await look(0);
+  expect(said).toHaveBeenCalledTimes(258);
   said.mockRestore();
 });

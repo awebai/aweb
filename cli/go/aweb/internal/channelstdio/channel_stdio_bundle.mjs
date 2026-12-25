@@ -9043,6 +9043,7 @@ var DEFAULT_AWID_REGISTRY_URL = "https://api.awid.ai";
 var REGISTRY_DISCOVERY_TTL_MS = 15 * 60 * 1e3;
 var REGISTRY_ADDRESS_TTL_MS = 5 * 60 * 1e3;
 var REGISTRY_KEY_TTL_MS = 15 * 60 * 1e3;
+var FAILED_DOMAINS_MAX = 256;
 var REGISTRY_FORCED_READ_INTERVAL_MS = 30 * 1e3;
 var EARLY_KEY_READ_MAX_AGE_MS = 5 * 1e3;
 var EarlyReceivedKeyRead = class {
@@ -9068,7 +9069,7 @@ var EarlyReceivedKeyRead = class {
     return teamID === this.teamID && stableID === this.stableID && age >= 0 && age <= EARLY_KEY_READ_MAX_AGE_MS ? this.answer : void 0;
   }
 };
-function headCacheKey(registryURL, stableID) {
+function registryKey(registryURL, stableID) {
   return `${registryURL.trim().replace(/\/+$/, "")}|${stableID.trim()}`;
 }
 function pathSafeSegment(value) {
@@ -9128,6 +9129,7 @@ var RegistryResolver = class _RegistryResolver {
   idStatus;
   registryCache = /* @__PURE__ */ new Map();
   addressCache = /* @__PURE__ */ new Map();
+  /** By registry and ID: one registry's answer is not another's. */
   keyCache = /* @__PURE__ */ new Map();
   headCache = /* @__PURE__ */ new Map();
   receivedRegistries = /* @__PURE__ */ new Map();
@@ -9207,7 +9209,7 @@ var RegistryResolver = class _RegistryResolver {
       const teamRegistryURL = await this.teamRegistry(teamID);
       const heldByTeam = checkpointRegistries.includes(teamRegistryURL);
       const registryURL = await this.senderChainRegistry(teamRegistryURL, idChain, stableID, did, checkpointRegistries.length > 0 && !heldByTeam);
-      if (registryURL === null) throw new Error("the registry the sender's ID chain selects does not verify it");
+      if (registryURL === null) throw new Error("no registry is named for the sender's ID, or the one its chain names does not verify it");
       if (registryURL !== teamRegistryURL && heldByTeam) {
         throw new Error("the team's registry already verified this ID; its chain does not move it");
       }
@@ -9257,30 +9259,31 @@ var RegistryResolver = class _RegistryResolver {
    * independently of the team's pin, names the registry, and a registry other
    * than the team's is used only when its status evidence verifies the chain
    * for this sender and key, as the server's selected_id_registry requires.
-   * The team's registry is never asked in place of a selection that fails. It
-   * stands in when the record cannot be looked up, but not for an ID that this
-   * reader has verified at another registry only (verifiedElsewhere). */
+   * The team's registry is never asked in place of a selection that fails. For
+   * an ID that this reader has verified at other registries only
+   * (verifiedElsewhere), it is asked only when the record names it. */
   async senderChainRegistry(teamRegistryURL, idChain, stableID, did, verifiedElsewhere) {
-    if (idChain === void 0 || idChain === null) return teamRegistryURL;
+    const unnamed = verifiedElsewhere ? null : teamRegistryURL;
+    if (idChain === void 0 || idChain === null) return unnamed;
     let chain;
     try {
       const decoded = decodeIdChain(new TextEncoder().encode(canonicalJSONValue(idChain, "invalid chain")));
-      if (!decoded.ok) return teamRegistryURL;
+      if (!decoded.ok) return unnamed;
       chain = decoded.value;
     } catch {
-      return teamRegistryURL;
+      return unnamed;
     }
     const subject = { id: stableID, did_key: did, team_member_did_aw: null, team_member_did_key: null };
     const plan = idStatusRequest(chain, subject);
-    if (plan.lookup !== "status") return teamRegistryURL;
+    if (plan.lookup !== "status") return unnamed;
     const domain = plan.request.domain;
     let authority;
     try {
       authority = await discoverAuthoritativeRegistry(domain, this.resolveTxtImpl, null);
     } catch {
-      return verifiedElsewhere ? null : teamRegistryURL;
+      return unnamed;
     }
-    if (!authority.registryURL) return teamRegistryURL;
+    if (!authority.registryURL) return unnamed;
     if (isFrozenRegistry(authority.registryURL)) return null;
     let selected;
     try {
@@ -9320,7 +9323,7 @@ var RegistryResolver = class _RegistryResolver {
     const unknown = { state: "unknown", domain: null };
     try {
       const registryURL = await this.teamRegistry(teamID);
-      const cached = this.receivedRegistries.get(registryURL)?.keyCache.get(stableID);
+      const cached = this.receivedRegistries.get(registryURL)?.keyCache.get(registryKey(registryURL, stableID));
       if (!cached) return unknown;
       const age = this.now() - (cached.expiresAt - REGISTRY_KEY_TTL_MS);
       if (age < 0 || age > 6e4 || cached.value.did_aw !== stableID || cached.value.current_did_key !== did) return unknown;
@@ -9368,10 +9371,10 @@ var RegistryResolver = class _RegistryResolver {
     if (resolution.did_aw !== stableID) {
       return { outcome: "HARD_ERROR", error: "registry key did:aw mismatch" };
     }
-    const cached = this.headCache.get(headCacheKey(registryURL, stableID));
+    const cached = this.headCache.get(registryKey(registryURL, stableID));
     const verification = verifyDidKeyResolution(resolution, cached, this.now());
     if (verification.outcome === "OK_VERIFIED" && verification.nextHead) {
-      this.headCache.set(headCacheKey(registryURL, stableID), verification.nextHead);
+      this.headCache.set(registryKey(registryURL, stableID), verification.nextHead);
     }
     if (verification.outcome === "OK_DEGRADED" && !verification.error) {
       return this.verifyStableIdentityViaFullLog(
@@ -9398,7 +9401,7 @@ var RegistryResolver = class _RegistryResolver {
   seedVerifiedHead(registryURL, stableID, head) {
     const id = stableID.trim();
     if (!id || !head || !isValidDidLogSequence(head.seq) || !isLowerHex(head.entryHash.trim())) return;
-    const key = headCacheKey(registryURL, id);
+    const key = registryKey(registryURL, id);
     const existing = this.headCache.get(key);
     if (existing && existing.seq >= head.seq) return;
     this.headCache.set(key, head);
@@ -9420,7 +9423,7 @@ var RegistryResolver = class _RegistryResolver {
     if (head.currentDidKey.trim() !== currentDidKey.trim()) {
       return { outcome: "HARD_ERROR", currentDidKey, error: "audit log current did:key mismatch" };
     }
-    const checkpoint = this.headCache.get(headCacheKey(registryURL, stableID));
+    const checkpoint = this.headCache.get(registryKey(registryURL, stableID));
     if (checkpoint) {
       if (head.seq < checkpoint.seq) {
         return { outcome: "HARD_ERROR", currentDidKey, error: "audit log behind verified checkpoint" };
@@ -9433,7 +9436,7 @@ var RegistryResolver = class _RegistryResolver {
         };
       }
     }
-    this.headCache.set(headCacheKey(registryURL, stableID), head);
+    this.headCache.set(registryKey(registryURL, stableID), head);
     return { outcome: "OK_VERIFIED", currentDidKey, verifiedHead: head };
   }
   async fetchDidLog(registryURL, stableID) {
@@ -9463,14 +9466,14 @@ var RegistryResolver = class _RegistryResolver {
     }
     const verification = verifyDidKeyResolution(
       resolution,
-      this.headCache.get(headCacheKey(resolvedAddress.registryURL, resolvedAddress.response.did_aw)),
+      this.headCache.get(registryKey(resolvedAddress.registryURL, resolvedAddress.response.did_aw)),
       this.now()
     );
     if (verification.outcome === "HARD_ERROR") {
       throw new Error(verification.error || "invalid log head");
     }
     if (verification.outcome === "OK_VERIFIED" && verification.nextHead) {
-      this.headCache.set(headCacheKey(resolvedAddress.registryURL, resolvedAddress.response.did_aw), verification.nextHead);
+      this.headCache.set(registryKey(resolvedAddress.registryURL, resolvedAddress.response.did_aw), verification.nextHead);
     }
     return {
       did: resolution.current_did_key,
@@ -9504,8 +9507,9 @@ var RegistryResolver = class _RegistryResolver {
       this.failedDomains.delete(domain);
     } catch (error) {
       if (!this.failedDomains.has(domain)) {
+        if (this.failedDomains.size >= FAILED_DOMAINS_MAX) this.failedDomains.delete(this.failedDomains.values().next().value);
         this.failedDomains.add(domain);
-        console.error(`aweb: the registry of ${domain} could not be looked up, so its senders cannot be checked now: ${error instanceof Error ? error.message : String(error)}`);
+        console.error(`aweb: the registry of ${quoted(domain)} could not be looked up, so its senders cannot be checked now: ${quoted(error instanceof Error ? error.message : String(error))}`);
       }
       throw error;
     }
@@ -9533,19 +9537,19 @@ var RegistryResolver = class _RegistryResolver {
     return value;
   }
   async resolveDidKey(registryURL, stableID, fresh = false, early) {
-    const cached = this.keyCache.get(stableID);
+    const cached = this.keyCache.get(registryKey(registryURL, stableID));
     if (!fresh && cached && this.now() <= cached.expiresAt) {
       return cached.value;
     }
     if (fresh && early) {
       const answer = await early;
       if (answer.registryURL === registryURL) {
-        this.keyCache.set(stableID, { value: answer.response, expiresAt: answer.readAt + REGISTRY_KEY_TTL_MS });
+        this.keyCache.set(registryKey(registryURL, stableID), { value: answer.response, expiresAt: answer.readAt + REGISTRY_KEY_TTL_MS });
         return answer.response;
       }
     }
     const response = await this.readDidKey(registryURL, stableID, fresh);
-    this.keyCache.set(stableID, {
+    this.keyCache.set(registryKey(registryURL, stableID), {
       value: response,
       expiresAt: this.now() + REGISTRY_KEY_TTL_MS
     });
@@ -9826,6 +9830,9 @@ function canonicalDidLogPayload(didAW, head) {
     `"timestamp":"${escapeJSONString(head.timestamp)}"`
   ];
   return `{${fields.join(",")}}`;
+}
+function quoted(text2) {
+  return JSON.stringify(text2.slice(0, 300)).replace(/[\u007f-\u009f\u2028\u2029]/g, (char) => `\\u${char.charCodeAt(0).toString(16).padStart(4, "0")}`);
 }
 function canonicalizeDomain(domain) {
   return domain.trim().toLowerCase().replace(/\.$/, "");
@@ -10653,6 +10660,11 @@ var SenderTrustManager = class {
       try {
         const checkpoint = store.receivedIdentityCheckpoint(received.registryURL, received.stableID);
         if (!this.sameCheckpoint(checkpoint, received.checkpoint) && !this.sameCheckpoint(checkpoint, received.head)) return { status: "verification_stale", stored: false };
+        const saved = checkpoint ? [] : this.lastKeysElsewhere(store, received.registryURL, received.stableID);
+        const current = received.head.currentDidKey;
+        if (saved.some((key) => key !== current && !this.verifyRotationAnnouncement(rotationAnnouncement, current, key))) {
+          return { status: "identity_mismatch", stored: false };
+        }
         return { status: "verified", stored: store.advanceReceivedIdentityCheckpoint(
           received.registryURL,
           received.stableID,
@@ -10893,11 +10905,20 @@ var SenderTrustManager = class {
     return {
       status,
       confirmedCurrentKey: registryResult.outcome === "OK_VERIFIED" && registryResult.currentDidKey === fromDID,
-      movedRegistry: !!registryResult.newCheckpoint && !!registryURL && store.identityCheckpointRegistries(fromStableID).some((registry) => registry !== registryURL),
+      movedRegistry: !!registryResult.newCheckpoint && !!registryURL && this.checkpointRegistriesElsewhere(store, registryURL, fromStableID).length > 0,
       verifiedHead: registryResult.verifiedHead,
       registryURL,
       carriesPinAnchor: prepared.seed?.fromPin ?? false
     };
+  }
+  checkpointRegistriesElsewhere(store, registryURL, stableID) {
+    return store.identityCheckpointRegistries(stableID).filter((registry) => registry !== registryURL);
+  }
+  /** The key of the longest history verified at another registry; more than one when equally long ones differ. */
+  lastKeysElsewhere(store, registryURL, stableID) {
+    const heads = this.checkpointRegistriesElsewhere(store, registryURL, stableID).map((registry) => store.receivedIdentityCheckpoint(registry, stableID));
+    const longest = Math.max(...heads.map((head) => head.seq));
+    return heads.filter((head) => head.seq === longest).map((head) => head.currentDidKey);
   }
   pinCheckpoint(store, stableID) {
     const pin = store.pins.get(stableID);

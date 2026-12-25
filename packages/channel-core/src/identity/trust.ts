@@ -491,6 +491,14 @@ export class SenderTrustManager {
         // Another message of the sender, checked at the same time, may have
         // recorded the very head that this check verified.
         if (!this.sameCheckpoint(checkpoint, received.checkpoint) && !this.sameCheckpoint(checkpoint, received.head)) return { status: "verification_stale", stored: false };
+        // Across a registry move the key verified before decides, as the pin's
+        // does for a sender with an address (docs/trust-model.md): the current
+        // key of a registry with no checkpoint must be that one.
+        const saved = checkpoint ? [] : this.lastKeysElsewhere(store, received.registryURL, received.stableID);
+        const current = received.head.currentDidKey;
+        if (saved.some((key) => key !== current && !this.verifyRotationAnnouncement(rotationAnnouncement, current, key))) {
+          return { status: "identity_mismatch", stored: false };
+        }
         return { status: "verified", stored: store.advanceReceivedIdentityCheckpoint(
           received.registryURL, received.stableID, received.head) };
       } catch (error) {
@@ -799,11 +807,23 @@ export class SenderTrustManager {
       status,
       confirmedCurrentKey: registryResult.outcome === "OK_VERIFIED" && registryResult.currentDidKey === fromDID,
       movedRegistry: !!registryResult.newCheckpoint && !!registryURL
-        && store.identityCheckpointRegistries(fromStableID!).some((registry) => registry !== registryURL),
+        && this.checkpointRegistriesElsewhere(store, registryURL, fromStableID!).length > 0,
       verifiedHead: registryResult.verifiedHead,
       registryURL,
       carriesPinAnchor: prepared.seed?.fromPin ?? false,
     };
+  }
+
+  private checkpointRegistriesElsewhere(store: PinStore, registryURL: string, stableID: string): string[] {
+    return store.identityCheckpointRegistries(stableID).filter((registry) => registry !== registryURL);
+  }
+
+  /** The key of the longest history verified at another registry; more than one when equally long ones differ. */
+  private lastKeysElsewhere(store: PinStore, registryURL: string, stableID: string): string[] {
+    const heads = this.checkpointRegistriesElsewhere(store, registryURL, stableID)
+      .map((registry) => store.receivedIdentityCheckpoint(registry, stableID)!);
+    const longest = Math.max(...heads.map((head) => head.seq));
+    return heads.filter((head) => head.seq === longest).map((head) => head.currentDidKey);
   }
 
   private pinCheckpoint(store: PinStore, stableID: string): PinCheckpoint | undefined {

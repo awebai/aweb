@@ -699,7 +699,9 @@ move to another registry starts a new checkpoint there and leaves the old one
 alone; across the move the pin's key binding is what protects: a registry with
 no checkpoint for a pinned identity, while another registry has one, that
 presents a current key other than the pinned key is an `identity_mismatch`,
-whatever its sequence. A checkpoint an earlier client kept on the pin is carried
+whatever its sequence. For a sender with no address there is no pin, and the
+current key of the longest history verified at another registry takes its place;
+two of one length that end in different keys verify neither. A checkpoint an earlier client kept on the pin is carried
 into the map under the registry where it next verifies, and kept on the pin
 until then; it is never dropped.
 

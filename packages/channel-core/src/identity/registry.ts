@@ -19,6 +19,7 @@ const REGISTRY_ADDRESS_TTL_MS = 5 * 60 * 1000;
 const REGISTRY_KEY_TTL_MS = 15 * 60 * 1000;
 /** One read per sender per interval that a disagreeing cached answer may
  * force (docs/trust-model.md, bounded refetch). */
+const FAILED_DOMAINS_MAX = 256;
 const REGISTRY_FORCED_READ_INTERVAL_MS = 30 * 1000;
 /** How long before its use a key read that began at a mail's event may have
  * begun. An older one is dropped, and the mail's own read runs. */
@@ -119,7 +120,7 @@ export interface StableIdentityVerification {
 export type CheckpointLookup = (registryURL: string) => VerifiedLogHead | undefined;
 
 /** A verified log head is one registry's view of an identity. */
-function headCacheKey(registryURL: string, stableID: string): string {
+function registryKey(registryURL: string, stableID: string): string {
   return `${registryURL.trim().replace(/\/+$/, "")}|${stableID.trim()}`;
 }
 
@@ -206,6 +207,7 @@ export class RegistryResolver {
   readonly idStatus: IdStatusClient;
   private registryCache = new Map<string, CacheEntry<DomainAuthority>>();
   private addressCache = new Map<string, CacheEntry<{ registryURL: string; response: AddressResponse }>>();
+  /** By registry and ID: one registry's answer is not another's. */
   private keyCache = new Map<string, CacheEntry<DidKeyResolution>>();
   private headCache = new Map<string, VerifiedLogHead>();
   private receivedRegistries = new Map<string, RegistryResolver>();
@@ -332,7 +334,7 @@ export class RegistryResolver {
       const teamRegistryURL = await this.teamRegistry(teamID);
       const heldByTeam = checkpointRegistries.includes(teamRegistryURL);
       const registryURL = await this.senderChainRegistry(teamRegistryURL, idChain, stableID, did, checkpointRegistries.length > 0 && !heldByTeam);
-      if (registryURL === null) throw new Error("the registry the sender's ID chain selects does not verify it");
+      if (registryURL === null) throw new Error("no registry is named for the sender's ID, or the one its chain names does not verify it");
       if (registryURL !== teamRegistryURL && heldByTeam) {
         throw new Error("the team's registry already verified this ID; its chain does not move it");
       }
@@ -390,29 +392,30 @@ export class RegistryResolver {
    * independently of the team's pin, names the registry, and a registry other
    * than the team's is used only when its status evidence verifies the chain
    * for this sender and key, as the server's selected_id_registry requires.
-   * The team's registry is never asked in place of a selection that fails. It
-   * stands in when the record cannot be looked up, but not for an ID that this
-   * reader has verified at another registry only (verifiedElsewhere). */
+   * The team's registry is never asked in place of a selection that fails. For
+   * an ID that this reader has verified at other registries only
+   * (verifiedElsewhere), it is asked only when the record names it. */
   private async senderChainRegistry(
     teamRegistryURL: string, idChain: unknown, stableID: string, did: string, verifiedElsewhere: boolean,
   ): Promise<string | null> {
-    if (idChain === undefined || idChain === null) return teamRegistryURL;
+    const unnamed = verifiedElsewhere ? null : teamRegistryURL;
+    if (idChain === undefined || idChain === null) return unnamed;
     let chain: IdChain;
     try {
       const decoded = decodeIdChain(new TextEncoder().encode(canonicalJSONValue(idChain, "invalid chain")));
-      if (!decoded.ok) return teamRegistryURL;
+      if (!decoded.ok) return unnamed;
       chain = decoded.value;
-    } catch { return teamRegistryURL; }
+    } catch { return unnamed; }
     const subject: IdSubject = { id: stableID, did_key: did, team_member_did_aw: null, team_member_did_key: null };
     const plan = idStatusRequest(chain, subject);
-    if (plan.lookup !== "status") return teamRegistryURL;
+    if (plan.lookup !== "status") return unnamed;
     const domain = plan.request.domain;
     let authority: DomainAuthority;
     try {
       authority = await discoverAuthoritativeRegistry(domain, this.resolveTxtImpl, null);
-    } catch { return verifiedElsewhere ? null : teamRegistryURL; }
+    } catch { return unnamed; }
     // No record, or one that names no registry: the chain selects nothing.
-    if (!authority.registryURL) return teamRegistryURL;
+    if (!authority.registryURL) return unnamed;
     if (isFrozenRegistry(authority.registryURL)) return null;
     let selected: string;
     try { selected = canonicalServerOrigin(authority.registryURL); } catch { return null; }
@@ -445,7 +448,7 @@ export class RegistryResolver {
     const unknown: IdTreeEnrollment = { state: "unknown", domain: null };
     try {
       const registryURL = await this.teamRegistry(teamID);
-      const cached = this.receivedRegistries.get(registryURL)?.keyCache.get(stableID);
+      const cached = this.receivedRegistries.get(registryURL)?.keyCache.get(registryKey(registryURL, stableID));
       if (!cached) return unknown;
       const age = this.now() - (cached.expiresAt - REGISTRY_KEY_TTL_MS);
       if (age < 0 || age > 60_000 || cached.value.did_aw !== stableID || cached.value.current_did_key !== did) return unknown;
@@ -496,10 +499,10 @@ export class RegistryResolver {
       return { outcome: "HARD_ERROR", error: "registry key did:aw mismatch" };
     }
 
-    const cached = this.headCache.get(headCacheKey(registryURL, stableID));
+    const cached = this.headCache.get(registryKey(registryURL, stableID));
     const verification = verifyDidKeyResolution(resolution, cached, this.now());
     if (verification.outcome === "OK_VERIFIED" && verification.nextHead) {
-      this.headCache.set(headCacheKey(registryURL, stableID), verification.nextHead);
+      this.headCache.set(registryKey(registryURL, stableID), verification.nextHead);
     }
     // An unanchored seq>1 head (first contact or a seq gap) degrades; recover by
     // anchoring the full log to genesis, matching the Go resolver.
@@ -529,7 +532,7 @@ export class RegistryResolver {
   seedVerifiedHead(registryURL: string, stableID: string, head: VerifiedLogHead): void {
     const id = stableID.trim();
     if (!id || !head || !isValidDidLogSequence(head.seq) || !isLowerHex(head.entryHash.trim())) return;
-    const key = headCacheKey(registryURL, id);
+    const key = registryKey(registryURL, id);
     const existing = this.headCache.get(key);
     if (existing && existing.seq >= head.seq) return;
     this.headCache.set(key, head);
@@ -561,7 +564,7 @@ export class RegistryResolver {
     // it. Otherwise a registry can serve a valid truncated prefix (rollback to a
     // retired key) or a valid fork that never included our entry
     // (default-aajc.8).
-    const checkpoint = this.headCache.get(headCacheKey(registryURL, stableID));
+    const checkpoint = this.headCache.get(registryKey(registryURL, stableID));
     if (checkpoint) {
       if (head.seq < checkpoint.seq) {
         return { outcome: "HARD_ERROR", currentDidKey, error: "audit log behind verified checkpoint" };
@@ -574,7 +577,7 @@ export class RegistryResolver {
         };
       }
     }
-    this.headCache.set(headCacheKey(registryURL, stableID), head);
+    this.headCache.set(registryKey(registryURL, stableID), head);
     return { outcome: "OK_VERIFIED", currentDidKey, verifiedHead: head };
   }
 
@@ -610,14 +613,14 @@ export class RegistryResolver {
     }
     const verification = verifyDidKeyResolution(
       resolution,
-      this.headCache.get(headCacheKey(resolvedAddress.registryURL, resolvedAddress.response.did_aw)),
+      this.headCache.get(registryKey(resolvedAddress.registryURL, resolvedAddress.response.did_aw)),
       this.now(),
     );
     if (verification.outcome === "HARD_ERROR") {
       throw new Error(verification.error || "invalid log head");
     }
     if (verification.outcome === "OK_VERIFIED" && verification.nextHead) {
-      this.headCache.set(headCacheKey(resolvedAddress.registryURL, resolvedAddress.response.did_aw), verification.nextHead);
+      this.headCache.set(registryKey(resolvedAddress.registryURL, resolvedAddress.response.did_aw), verification.nextHead);
     }
     return {
       did: resolution.current_did_key,
@@ -655,8 +658,10 @@ export class RegistryResolver {
       this.failedDomains.delete(domain);
     } catch (error) {
       if (!this.failedDomains.has(domain)) {
+        // The oldest is forgotten, and at worst named once more.
+        if (this.failedDomains.size >= FAILED_DOMAINS_MAX) this.failedDomains.delete(this.failedDomains.values().next().value!);
         this.failedDomains.add(domain);
-        console.error(`aweb: the registry of ${domain} could not be looked up, so its senders cannot be checked now: ${error instanceof Error ? error.message : String(error)}`);
+        console.error(`aweb: the registry of ${quoted(domain)} could not be looked up, so its senders cannot be checked now: ${quoted(error instanceof Error ? error.message : String(error))}`);
       }
       throw error;
     }
@@ -692,7 +697,7 @@ export class RegistryResolver {
   private async resolveDidKey(
     registryURL: string, stableID: string, fresh = false, early?: Promise<EarlyKeyAnswer>,
   ): Promise<DidKeyResolution> {
-    const cached = this.keyCache.get(stableID);
+    const cached = this.keyCache.get(registryKey(registryURL, stableID));
     if (!fresh && cached && this.now() <= cached.expiresAt) {
       return cached.value;
     }
@@ -702,12 +707,12 @@ export class RegistryResolver {
       // the registry gave it, so its age is its true age.
       const answer = await early;
       if (answer.registryURL === registryURL) {
-        this.keyCache.set(stableID, { value: answer.response, expiresAt: answer.readAt + REGISTRY_KEY_TTL_MS });
+        this.keyCache.set(registryKey(registryURL, stableID), { value: answer.response, expiresAt: answer.readAt + REGISTRY_KEY_TTL_MS });
         return answer.response;
       }
     }
     const response = await this.readDidKey(registryURL, stableID, fresh);
-    this.keyCache.set(stableID, {
+    this.keyCache.set(registryKey(registryURL, stableID), {
       value: response,
       expiresAt: this.now() + REGISTRY_KEY_TTL_MS,
     });
@@ -1043,6 +1048,12 @@ export function canonicalDidLogPayload(didAW: string, head: DidKeyEvidence): str
     `"timestamp":"${escapeJSON(head.timestamp)}"`,
   ];
   return `{${fields.join(",")}}`;
+}
+
+/** Text that a sender may have written, for a log: one line, with no control characters, cut to 300. */
+function quoted(text: string): string {
+  return JSON.stringify(text.slice(0, 300))
+    .replace(/[\u007f-\u009f\u2028\u2029]/g, (char) => `\\u${char.charCodeAt(0).toString(16).padStart(4, "0")}`);
 }
 
 function canonicalizeDomain(domain: string): string {
