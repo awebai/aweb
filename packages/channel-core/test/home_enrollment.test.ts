@@ -190,3 +190,11 @@ test("ten messages of a teammate cost one question for the address and one for t
   for (let n = 0; n < 10; n++) ({ asked } = await say());
   expect(asked).toEqual(["other addresses", "other key"]);
 });
+
+// The row is the service's word; what the message signs is the sender's, and is what the registry was asked about.
+test.each(["other.example/ann", `${team}/ann`])("an address of the row is neither shown nor kept beside the one that is signed (%s)", async (signs) => {
+  const memberByAlias = async () => ({ team_id: team, standing: "active", alias: "ann", did_key: ann.did_key, did_aw: ann.did_aw, identity_scope: "global" });
+  const { shown, asked, pinStore } = await receive({ address: "other.example/carol", signs, home: NOT, other: NOT, memberByAlias });
+  expect(shown).toMatchObject({ trust_status: "verified", sender_id: ann.did_aw, from: signs.includes(":") ? "ann" : signs });
+  expect(JSON.stringify([shown, asked, [...pinStore.addresses.keys()]])).not.toContain("carol");
+});

@@ -13237,7 +13237,8 @@ async function commitPinStore(options) {
   }
 }
 function checkMessageSender(options, msg, fromAlias, fromAddress, toDID, toStableID, event, lane, presentationRoster, earlyKeyRead) {
-  const senderAddress = fromAddress?.trim() || (msg.signed_from?.includes("/") ? msg.signed_from : "");
+  const signedAddress = msg.signed_from?.includes("/") ? msg.signed_from.trim() : "";
+  const senderAddress = signedAddress || fromAddress?.trim() || "";
   const trustAddress = senderTrustReference(senderAddress, msg.from_stable_id, msg.from_did);
   const resolveTrustMetadata = options.trust.resolveTrustMetadata;
   const ask = async () => typeof resolveTrustMetadata === "function" ? resolveTrustMetadata.call(
@@ -13262,7 +13263,7 @@ function checkMessageSender(options, msg, fromAlias, fromAddress, toDID, toStabl
       fromDID: msg.from_did,
       // A message to a name signs a name. The address of the row then says which registry is
       // asked, and that registry whether the address is this ID's; the home says the key.
-      verificationAddress: (msg.signed_from?.includes("/") ? msg.signed_from : senderAddress) || fromAlias || "",
+      verificationAddress: senderAddress || fromAlias || "",
       // One check takes it: a second attempt reads again.
       earlyKeyRead
     }
@@ -13302,7 +13303,12 @@ function checkMessageSender(options, msg, fromAlias, fromAddress, toDID, toStabl
           }
           return trust2;
         });
-        if (!trust.moved || attempt >= PIN_STORE_CAS_MAX_ATTEMPTS) return trust;
+        if (!trust.moved || attempt >= PIN_STORE_CAS_MAX_ATTEMPTS) {
+          if (signedAddress && isTrustedVerificationStatus(trust.status) && msg.from_address !== signedAddress) {
+            msg.from_address = signedAddress.includes(":") ? void 0 : signedAddress;
+          }
+          return trust;
+        }
       } catch (error) {
         if (!(error instanceof PinStoreCASConflictError) || attempt >= PIN_STORE_CAS_MAX_ATTEMPTS) {
           throw error;
