@@ -206,6 +206,10 @@ For a send to a global address (`domain/name`):
    only the name receives it when nobody holds the address, from its own team;
    when the registry does not answer, the send is refused with `503` and reason
    `recipient_registry_unavailable`, and nothing is sent.
+   That nobody holds an address is kept for five minutes, so an identity that is
+   given the address in that time may be missed until it ends. A service without
+   DNS or internet cannot ask who holds an address: it refuses a teammate's
+   address, and takes the teammate's bare name.
    Native admission's actor/team authority uses a separate current-membership
    projection for the target identity in the authenticated endpoint team.
 5. Federation delivery uses the resolved delivery origin and the target identity

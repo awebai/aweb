@@ -8,6 +8,7 @@ servers and registries.
 
 from __future__ import annotations
 
+from contextlib import asynccontextmanager
 import json
 from uuid import uuid4
 from types import SimpleNamespace
@@ -16,6 +17,9 @@ from nacl.signing import SigningKey
 import pytest
 
 from aweb.application_state import application_registry_client
+from aweb.internal_auth import build_internal_auth_header_value
+from aweb.mcp.server import create_mcp_app
+from aweb.mcp.signing import HostedMessageSigningResult, canonical_signed_payload
 from awid.signing import canonical_json_bytes, sign_message
 from chat_pair_support import _actor, _connected_team, _effects, _submission, route_pair
 from test_actl_fresh_chat import _post
@@ -54,6 +58,94 @@ async def _another_domain(pair, node):
         domain, node.team_sk, node.origin
     )
     return team
+
+
+@asynccontextmanager
+async def _tools(node, writer, monkeypatch):
+    """The hosted tools of ``node``'s service, called as ``writer``."""
+    secret = "registered-address-first-secret"
+    monkeypatch.setenv("AWEB_TRUST_PROXY_HEADERS", "1")
+    monkeypatch.setenv("AWEB_INTERNAL_AUTH_SECRET", secret)
+    app = node.server.app
+    team_id = writer.node.team_id
+
+    async def signer(**kwargs):
+        signed = canonical_signed_payload(dict(kwargs["payload"]))
+        return HostedMessageSigningResult(
+            from_did=writer.did,
+            signing_key_id=writer.did,
+            signed_payload=signed,
+            signature=sign_message(writer.sk, signed.encode()),
+        )
+
+    resources = app.state.native_resources
+    mcp = create_mcp_app(
+        db_infra=resources.db_infra,
+        redis=resources.redis,
+        registry_client=resources.registry_client,
+        federation_authority=resources.federation_authority,
+        hosted_signer=signer,
+        public_origin=node.origin,
+    )
+    app.mount("/mcp-tools", mcp)
+    await mcp.startup()
+
+    async def call(tool, **arguments):
+        principal, actor = str(uuid4()), str(writer.id)
+        response = await node.client.post(
+            "/mcp-tools/",
+            headers={
+                "Accept": "application/json, text/event-stream",
+                "X-Team-ID": team_id,
+                "X-User-ID": principal,
+                "X-AWEB-Actor-ID": actor,
+                "X-AWEB-Auth": build_internal_auth_header_value(
+                    secret=secret,
+                    team_id=team_id,
+                    principal_type="u",
+                    principal_id=principal,
+                    actor_id=actor,
+                ),
+            },
+            json={
+                "jsonrpc": "2.0",
+                "id": 1,
+                "method": "tools/call",
+                "params": {"name": tool, "arguments": arguments},
+            },
+        )
+        assert response.status_code == 200, response.text
+        return json.loads(response.json()["result"]["content"][0]["text"])
+
+    async def send(kind, address):
+        if kind == "mail":
+            return await call(
+                "send_mail", to=address, subject="Hello", body="Hello", plaintext=True
+            )
+        return await call("send_chat", to=address, message="Hello", plaintext=True)
+
+    try:
+        yield send
+    finally:
+        await mcp.shutdown()
+
+
+async def _served_elsewhere(pair, monkeypatch):
+    """``source``'s domain is served by ``target``; a writer of another domain
+    is served by ``source``, and both servers use the one registry."""
+    here, there = pair.source, pair.target
+    writer = await _actor(
+        await _another_domain(pair, here), "writer", global_identity=True
+    )
+    await here.registry_client.update_namespace_delivery_origin(
+        here.domain, here.team_sk, there.origin
+    )
+    monkeypatch.setattr(
+        there.server.app.state.native_resources,
+        "registry_client",
+        application_registry_client(here.server.app.state),
+    )
+    return writer
 
 
 def _by_name(member):
@@ -109,19 +201,7 @@ async def test_the_registered_identity_receives_it(
     local = await _actor(here, "yara", global_identity=False)
     writer = here.global_actor
     if lives == "elsewhere":
-        # The writer's own domain is served here, and yara's there.
-        writer = await _actor(
-            await _another_domain(route_pair, here), "writer", global_identity=True
-        )
-        await here.registry_client.update_namespace_delivery_origin(
-            here.domain, here.team_sk, there.origin
-        )
-        # Both servers use the one registry that yara's domain is in.
-        monkeypatch.setattr(
-            there.server.app.state.native_resources,
-            "registry_client",
-            application_registry_client(here.server.app.state),
-        )
+        writer = await _served_elsewhere(route_pair, monkeypatch)
     submission = _submission(writer, registered, kind)
     if not names_id:
         submission = _naming_no_id(writer, submission)
@@ -231,3 +311,42 @@ async def test_nothing_is_sent_while_the_registry_is_away(
         away.now = False
         assert (await _post(writer, submission)).status_code == 200
         assert (await _receivers(here, kind, writer)).count(yara.did) == 2
+
+
+@pytest.mark.asyncio
+@KINDS
+async def test_a_tool_reaches_the_registered_identity_elsewhere(
+    route_pair, kind, monkeypatch
+):
+    here, there = route_pair.source, route_pair.target
+    away = await _another_team(here, "away", there)
+    registered = await _actor(away, "yara", global_identity=True)
+    local = await _actor(here, "yara", global_identity=False)
+    writer = await _served_elsewhere(route_pair, monkeypatch)
+    async with _tools(here, writer, monkeypatch) as send:
+        sent = await send(kind, registered.address)
+    assert "error" not in sent, sent
+    assert await _receivers(there, kind, writer) == [registered.stable]
+    assert local.did not in await _receivers(here, kind, writer)
+
+
+@pytest.mark.asyncio
+@KINDS
+async def test_a_tool_sends_nothing_while_the_registry_is_away(
+    route_pair, kind, monkeypatch
+):
+    here = route_pair.source
+    writer = here.global_actor
+    yara = _by_name(await _actor(here, "yara", global_identity=False))
+    zoe = _by_name(await _actor(here, "zoe", global_identity=False))
+    async with _tools(here, writer, monkeypatch) as send:
+        assert "error" not in await send(kind, zoe.address)
+        away = _refuse_reads(here, monkeypatch)
+        before = await _effects(here)
+        refused = await send(kind, yara.address)
+        assert refused["reason"] == "recipient_registry_unavailable", refused
+        assert refused["retryable"] is True
+        assert await _effects(here) == before
+        away.now = False
+        assert "error" not in await send(kind, yara.address)
+    assert (await _receivers(here, kind, writer)).count(yara.did) == 1
