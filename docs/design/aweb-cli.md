@@ -2843,7 +2843,12 @@ followed by `/v1/`.
     signed payload over the exact method, path and body.
   - **Body:** the closed body above.
   - **Answer:** a 200 is `{invite_id, team_id, subject_kind: "person",
-    identity_scope: "global", alias_hint, expires_at, token}`. Any other
+    identity_scope: "global", alias_hint, expires_at, token, issues_ids}`.
+    `issues_ids` is in the answer to the address form alone: true when the
+    request said `issue_id` and the inviter's team holds `people.issue` now,
+    so that a person without an ID gets one when they accept; false otherwise.
+    It is told to the inviter and is no promise: the ID is judged again when
+    it is issued. A service that predates it leaves it out. Any other
     status is a refusal, whose `code` the client reports, for example
     `invitation_already_outstanding`.
   - **Composition:** the client composes the target from a selected base as
