@@ -250,6 +250,9 @@ be checked now, how many are refused, and the command that lists them. Nothing
 in it comes from a message, no name, subject or text. It comes again only when
 messages wait anew after there were none, and at most once an hour.
 
+Setting room posts aside is tested in channel-core only. It has not run with a
+broker and a server that has rooms.
+
 ## Reconnect and crash windows
 
 The native `aweb wake` broker uses [cursor mode](receiving-events.md#raw-event-stream)

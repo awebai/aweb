@@ -11865,6 +11865,7 @@ var SetAside = class {
     return false;
   }
   markMore(key, sender) {
+    sender.cursor = void 0;
     if (sender.more) return false;
     sender.more = true;
     this.options.record.hold(moreKey(key));

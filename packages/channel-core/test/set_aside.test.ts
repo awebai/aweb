@@ -226,3 +226,19 @@ test("chat messages beyond the bound come with the rest of that chat, and no mar
   expect([...shown].sort()).toEqual(messages.map(({ message_id }) => message_id).sort());
   expect(record).not.toContain("held:");
 }, 30_000);
+
+test("newer mail that comes while the rest of a sender's is looked for is found too", async () => {
+  const mails = (sender: string, from: number, n: number) => Array.from({ length: n }, (_, i) => held(sender, from + i));
+  const unread: HeldMessage[] = [], one = side({ unread });
+  const come = async (messages: HeldMessage[]) => { for (const mail of messages) { unread.unshift(mail); await one.aside.add(mail); } };
+  await come(mails("ann", 0, 150)); await come(mails("stranger", 0, 450));
+  one.well.add("ann");
+  one.later(10_000); await one.aside.round(); // A hundred come out, and the search begins behind the stranger's.
+  one.well.delete("ann");
+  await come(mails("ann", 150, 150));
+  one.later(60_000); await one.aside.round();
+  one.well.add("ann");
+  for (let round = 0; round < 60; round++) { one.later(10 * 60_000); await one.aside.round(); }
+  expect(new Set(one.shown.filter((id) => id.startsWith("ann"))).size).toBe(300);
+  expect([...one.record].filter((key) => key.includes('"ann"'))).toEqual([]);
+});

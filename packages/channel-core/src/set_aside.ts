@@ -209,6 +209,7 @@ export class SetAside {
   }
 
   private markMore(key: string, sender: Sender): boolean {
+    sender.cursor = undefined; // What comes now is newer than where the search is.
     if (sender.more) return false;
     sender.more = true;
     this.options.record.hold(moreKey(key));
