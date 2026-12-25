@@ -63,7 +63,11 @@ func formatAnswer(out orgcreate.Result) string {
 		if out.DefinitionMissing {
 			settings = "Its settings have changed since you made it: put your copy of its aweb-org.yaml in this directory."
 		}
-		fmt.Fprintf(&b, "%s is ready, at %s. %s\n", out.Name, out.Domain, settings)
+		ready := "is ready"
+		if out.TakenUp {
+			ready = "is on this computer now"
+		}
+		fmt.Fprintf(&b, "%s %s, at %s. %s\n", out.Name, ready, out.Domain, settings)
 		if out.Selection != nil {
 			fmt.Fprintln(&b, out.Selection.Message)
 		}
@@ -89,7 +93,9 @@ func formatAnswer(out orgcreate.Result) string {
 			return b.String()
 		}
 		b.WriteString("\nNext, so your agents can run on this computer:\n\n  aweb machine add\n")
-		if out.MainTeamID != "" {
+		if out.TakenUp {
+			b.WriteString("\nIf you lost the computer it was on, end that one before you start any agent here: its agents still work, and they still hold their names. The guide for your own domain says how, under \"If you lose this computer\".\n")
+		} else if out.MainTeamID != "" {
 			fmt.Fprintf(&b, "\nThen start your first one:\n\n  aweb spawn %s\n", orgcreate.FirstSoul)
 		}
 	} else if out.Code == "dns_pending" && out.Holder != "" {

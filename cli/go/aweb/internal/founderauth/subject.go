@@ -63,7 +63,7 @@ func OpenSubject(o Options, subject Subject) (*Profile, error) {
 	want := &subjectRef{ID: subject.ID, Key: subject.Key, Domain: subject.Domain}
 	raw, err := p.store.ReadBounded(131072)
 	if errors.Is(err, os.ErrNotExist) {
-		p.state = &state{Version: 1, Origin: o.Origin, Address: o.Address, Key: subject.Key, ID: subject.ID, Scopes: o.Scopes, Registry: o.Registry, IssuerDomain: o.IssuerDomain, Chain: subject.Chain, Subject: want}
+		p.state = &state{Version: 1, Origin: o.Origin, Address: o.Address, Key: subject.Key, ID: subject.ID, Scopes: o.Scopes, Registry: o.Registry, IssuerDomain: o.IssuerDomain, Domain: subject.Domain, Chain: subject.Chain, Subject: want}
 		if err := p.save(); err != nil {
 			return fail(err)
 		}
@@ -98,7 +98,7 @@ func OpenSubject(o Options, subject Subject) (*Profile, error) {
 // hosted custody.
 func (p *Profile) requireOwnedKey() error {
 	if p.key == nil || p.state.Subject != nil {
-		return refusal("subject_profile", "This sign-in belongs to an existing person signing through their own custody; it holds no key to enroll, register or select.")
+		return refusal("subject_profile", "This sign-in belongs to an existing person signing through their own custody; it holds no key to register or select.")
 	}
 	return nil
 }
@@ -108,7 +108,7 @@ func (p *Profile) requireOwnedKey() error {
 // signed, read current at their own issuer.
 func (p *Profile) BindSubject(ctx context.Context) error {
 	if p.state.Subject == nil {
-		return fmt.Errorf("bind an owned-key person through enrollment")
+		return fmt.Errorf("a person who holds their own key is bound when the organization that issues their ID is made")
 	}
 	path, err := p.sessionPath("/person/bind")
 	if err != nil {

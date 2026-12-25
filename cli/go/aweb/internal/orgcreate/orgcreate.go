@@ -87,6 +87,9 @@ type Result struct {
 	// DefinitionMissing is whether the directory has no aweb-org.yaml, and the
 	// organisation has changed since its founding, whose file would undo that.
 	DefinitionMissing bool `json:"definition_missing,omitempty"`
+	// TakenUp is whether the organisation was founded on another computer, and
+	// this one took it up from a copy of its keys.
+	TakenUp bool `json:"taken_up,omitempty"`
 	// KeysDirectory holds an own-domain organisation's keys.
 	KeysDirectory string `json:"keys_directory,omitempty"`
 	// Holder is the key holder that keeps the organisation's namespace key,
@@ -107,6 +110,18 @@ type Result struct {
 type Error struct {
 	Code, Message string
 	Cause         error
+}
+
+// MemberNameInvalid is what an organization create says to a --member-name
+// that ValidMemberName refuses, here and at a hosted service (founderauth).
+const MemberNameInvalid = "--member-name must start with a lowercase letter or a digit, and hold only lowercase letters, digits, underscores and hyphens."
+
+// ValidMemberName reports whether name can be a founder's name as given. A
+// name is lower case as given: the registry refuses another, and the
+// founder's address is this name, never a changed one.
+func ValidMemberName(name string) bool {
+	lower, ok := agentinvitation.GlobalName(name)
+	return ok && lower == name
 }
 
 // DefinitionConflict is what an organization create says in a directory
@@ -147,6 +162,11 @@ type state struct {
 	WritesStarted    bool                  `json:"writes_started"`
 	Completed        bool                  `json:"completed"`
 }
+
+// takenUpFile, in the founder's home, says that the organisation was taken up
+// here from another computer. It is no member of the state, which older
+// clients refuse with a member they do not know.
+const takenUpFile = "taken-up"
 
 type operation struct {
 	options Options
@@ -208,12 +228,8 @@ func ResolveOptions(o Options) (Options, error) {
 	if err != nil {
 		return o, err
 	}
-	if o.MemberName != "" {
-		name, ok := agentinvitation.GlobalName(o.MemberName)
-		if !ok {
-			return o, refuse("member_name_invalid", "--member-name must start with a letter or digit, and hold only letters, digits, underscores and hyphens.")
-		}
-		o.MemberName = name
+	if o.MemberName != "" && !ValidMemberName(o.MemberName) {
+		return o, refuse("member_name_invalid", MemberNameInvalid)
 	}
 	if o.Registry != "" {
 		o.Registry, err = awid.CanonicalRegistryServerOrigin(o.Registry)
@@ -948,11 +964,29 @@ func (op *operation) finish(ctx context.Context, c *awid.RegistryClient, authori
 	case !s.Completed && !bytesEqual(raw, definition):
 		return result, refuse("definition_conflict", "The target definition changed during founding; it was not overwritten.")
 	}
-	s.Completed = true
-	if err := op.save(); err != nil {
+	// A computer that founded the organisation keeps its founder's record.
+	record, err := awconfig.HumanRecordDir(s.Domain, s.FounderID)
+	if err != nil {
 		return result, err
 	}
+	mark := filepath.Join(op.options.Home, takenUpFile)
+	if _, err := os.Stat(record); s.Completed && errors.Is(err, os.ErrNotExist) {
+		if err := atomicfile.WriteExclusive(mark, nil, 0600); err != nil && !errors.Is(err, os.ErrExist) {
+			return result, err
+		}
+	}
+	if _, err := os.Stat(mark); err == nil {
+		result.TakenUp = true
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return result, err
+	}
+	// The record before the completion: a founding that stops between the two
+	// is not taken for another computer's when it is run again.
 	if _, err := personlocal.Publish(s.FounderID, s.Domain, s.FounderDID, s.Registry, awconfig.HumanPathRoot, s.Chain, nil); err != nil {
+		return result, err
+	}
+	s.Completed = true
+	if err := op.save(); err != nil {
 		return result, err
 	}
 	// The first team is the one the founder acts in from now on.

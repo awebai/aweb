@@ -16,6 +16,7 @@ import (
 
 	"github.com/awebai/aw/aweb/awconfig"
 	"github.com/awebai/aw/aweb/awid"
+	"github.com/awebai/aw/aweb/internal/founderauth"
 	"github.com/awebai/aw/aweb/internal/orgcreate"
 	"github.com/awebai/aw/aweb/internal/personlocal"
 	"github.com/awebai/aw/aweb/internal/registrysel"
@@ -79,7 +80,10 @@ func prepareFoundingWorld(t *testing.T, ctx context.Context, founder string, env
 	}
 	domain := freshDomain(t)
 	record := filepath.Join(canonicalDir(t), "awid-record.txt")
-	idDomain, idKey := freshDomain(t), newKey(t)
+	// The person's namespace is under a public suffix, so the registry finds
+	// its _awid record from a namespace one label below it, as it finds a
+	// hosted service's from an organisation made under the service's domain.
+	idDomain, idKey := strings.TrimSuffix(freshDomain(t), ".test")+".example.org", newKey(t)
 	// The server is named by host, as a team's service registration needs,
 	// mounted under /api, and requires member standing on ordinary requests.
 	stack := startRealStack(t, ctx, domain, "", "", append([]string{
@@ -283,7 +287,14 @@ func selectedFounder(t *testing.T, w foundedWorld) (personlocal.Selection, strin
 // team's organisation is one label under the domain it issues IDs under.
 func TestSelectedExportSaysAHostedServicesTeamIsHosted(t *testing.T) {
 	t.Setenv("HOME", canonicalDir(t))
-	selection := personlocal.Selection{Version: 1, Kind: "hosted", ID: "did:aw:example", Home: filepath.Join(t.TempDir(), "original"), Domain: "hosted.example", Registry: "https://registry.example.test", Origin: "https://cloud.example.test", Address: "alice@example.test"}
+	// The service makes organisations under hosted.example; hers is alice's.
+	signIn, err := founderauth.Open(founderauth.Options{Origin: "https://cloud.example.test", Address: "alice@example.test", Registry: "https://registry.example.test", IssuerDomain: "hosted.example"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	selection := signIn.Selection()
+	signIn.Close()
+	selection.ID, selection.Domain = "did:aw:example", "alice.hosted.example"
 	if err := personlocal.Select(selection); err != nil {
 		t.Fatal(err)
 	}
