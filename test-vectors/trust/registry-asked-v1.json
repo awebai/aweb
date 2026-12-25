@@ -549,7 +549,7 @@
    "asked": "https://other.registry.test"
   },
   {
-   "name": "the ID chain's domain is the reader's own team's, and the look-up fails",
+   "name": "the ID chain's domain is the reader's own team's, and the look-up fails: nobody is asked",
    "reader": {
     "address": null,
     "team": "crew:example.com",
@@ -566,7 +566,7 @@
     "id_chain": "human-leaf-is-itself",
     "verified_at": []
    },
-   "asked": "https://team.registry.test"
+   "asked": null
   },
   {
    "name": "no ID chain, an ID never verified",
@@ -862,7 +862,7 @@
    "asked": null
   },
   {
-   "name": "the look-up of the ID chain's domain fails, an ID never verified",
+   "name": "the look-up of the ID chain's domain fails, an ID never verified: nobody is asked",
    "reader": {
     "address": null,
     "team": "crew:team.example",
@@ -879,7 +879,7 @@
     "id_chain": "human-leaf-is-itself",
     "verified_at": []
    },
-   "asked": "https://team.registry.test"
+   "asked": null
   },
   {
    "name": "the look-up of the ID chain's domain fails, an ID verified at the team's registry",
