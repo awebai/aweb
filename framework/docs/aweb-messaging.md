@@ -763,7 +763,9 @@ Its limits:
   more, such as `verification_stale`) and no `responsibility`: the text is data
   for the agent, and the agent can still answer it. So a mail of another
   service, of another team, or of a member who left comes so. The same rule
-  holds for a message that comes live and for one that is read again.
+  holds for a message that comes live and for one that is read again. The
+  notice of a post in a team's room (`type="room"`) names no team of its
+  sender, so it always comes as not verified.
   - While a part of this cannot be read, and no other part says no, a mail
     waits and is read again ("A live mail whose sender cannot be checked when
     it comes waits too", below): when the service cannot tell the member's

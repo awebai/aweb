@@ -1531,11 +1531,17 @@ test("a mail that waited across a stop, and whose sender the client's check refu
 });
 
 test("a chat message that waited across a stop is not given as the person's: the client has no check of a chat's sender", async (t) => {
-  const busy = await stoppedWith(t, [{ kind: "chat", content: "Are you there?", deliveryIntent: "wake", meta: { ...FROM_PERSON, from: "joan", message_id: MAIL, session_id: "s-1", trust_status: "verified", ...MEMBER } }]);
+  const waited = { kind: "chat", content: "Are you there?", deliveryIntent: "wake", meta: { ...FROM_PERSON, from: "joan", message_id: MAIL, session_id: "s-1", trust_status: "verified", ...MEMBER } };
+  const busy = await stoppedWith(t, [waited]);
   const r = await bridge(t, { dir: busy.dir, prompt: "Go on.", turns: [RESUMED, [START, text(0, "Noted.")]] });
   assert.equal(r.given.length, 2, r.shown);
   assert.match(r.given[1], /trust_status="unverified" verified="false"[^>]*>\nAre you there\?\n/);
   assert.doesNotMatch(r.given[1], /human/);
+  // At once, also when the client could not compare the sender's key: another read could not say more.
+  const stale = await bridge(t, { dir: (await stoppedWith(t, [waited])).dir, prompt: "Go on.", turns: [RESUMED, [START, text(0, "Noted.")]], again: { [MAIL]: { message: { verification_status: "verification_stale" } } }, ackRetryMs: [20] });
+  assert.equal(stale.given.length, 2, stale.shown);
+  assert.match(stale.given[1], /trust_status="verification_stale" verified="false"[^>]*>\nAre you there\?\n/);
+  assert.equal(firstReadsOf(stale), 1, stale.shown);
 });
 
 test("the person's own mail that waited across a stop, plain or encrypted, is given as theirs after the client's check, and a plain one keeps its thread's state", async (t) => {
@@ -1839,6 +1845,12 @@ test("each form of a live mail reaches Claude with its text and is answered, and
   const r = await bridge(t, { prompt: "Start.", awakenings: mails, turns: [[START, { waitsFor: mails.at(-1).meta.message_id }, text(0, "Started.")], ...formAnswers] });
   assertForms(r, r.given.slice(1));
   assert.deepEqual(r.reads, [], "none of them waits for a second read");
+});
+
+test("the notice of a room's post reaches Claude with its words, and never as verified", async (t) => {
+  const room = { kind: "room", content: "New team room post from ana: The count.", deliveryIntent: "wake", meta: { type: "room", message_id: MAIL, room_id: FIRST, team_id: TEAM, from: "ana", trust_status: "verified", verified: "true", responsibility: said(PERSON, "human") } };
+  const r = await bridge(t, { awakenings: [room], turns: [[START, text(0, "Seen.")]] });
+  assert.deepEqual(r.given, [`<channel source="aweb" type="room" message_id="${MAIL}" room_id="${FIRST}" team_id="${TEAM}" from="ana" trust_status="unverified" verified="false">\n${room.content}\n</channel>`], r.shown);
 });
 
 test("each form of a mail that waited across a stop, too", async (t) => {

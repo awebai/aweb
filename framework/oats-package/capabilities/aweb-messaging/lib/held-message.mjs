@@ -73,18 +73,12 @@ const UNAVAILABLE = new Set(["stale_issuer_key", "status_expired", "evidence_una
 export const evidenceUnavailable = (reason) => UNAVAILABLE.has(reason);
 const ACCEPTED = new Set(["verified", "legacy_no_chain", "unregistered_identity"]);
 
-/** Whether what proves the sender cannot be read now, which another try can mend: the client could not
- *  compare the sender's key with the registry, or `verify` could not read the evidence of a registered
- *  sender's chain. (For a local agent's mail insideTeam says it, and a chat message has no such check.) */
-export function uncheckedNow(message, verdict) {
-  if (message.verification_status === "verification_stale") return true;
-  return Boolean(verdict) && needsVerdict(message) && verdict.id === senderOf(message) && verdict.id.startsWith("did:aw:") && UNAVAILABLE.has(verdict.responsibility.reason);
-}
-
-/** The same of a live mail, by the channel's own words (messageTrustMetadata): it hands the mail over one
- *  time, whatever its check of the sender said. Also of a mail that the client verified, while it cannot be
- *  told whether it is from inside the team (insideTeam). Not of a chat message: it goes on at once, because the
- *  client has no check that a second read could make, and its sender can be waiting. */
+/** Whether what proves a mail's sender cannot be read now, which another try can mend. `meta` says it, in the
+ *  channel's own words (messageTrustMetadata), for a live mail and for one that was read again
+ *  (awakeningAgain): the client could not compare the sender's key with the registry, or could not read the
+ *  evidence of its ID chain. Also of a mail that the client verified, while it cannot be told whether it is from
+ *  inside the team (insideTeam). Not of a chat message: it goes on at once, because the client has no check
+ *  that a second read could make, and its sender can be waiting. */
 export function uncheckedLive({ kind, meta }, seat) {
   if (kind !== "mail") return false;
   if (meta.verified === "true") return insideTeam({ meta }, seat) === "unread";
@@ -117,11 +111,15 @@ export function insideTeam({ meta }, { team, humanId }) {
   return parts.includes("no") ? "no" : parts.includes("unread") ? "unread" : "yes";
 }
 
+/** The awakenings that a sender wrote. The notice of a room's post names no team of its sender
+ *  (`sender_team_id`), so it never counts as from inside. */
+const SENT = new Set(["mail", "chat", "room"]);
+
 /** The message as its turn gives it. One from inside the team stays as it came. Every other one is not
  *  verified, and says nothing of who answers for its sender; its text stays, as data. */
 export function asCounted(awakening, seat) {
   const { kind, meta: { responsibility, ...meta } } = awakening;
-  if ((kind !== "mail" && kind !== "chat") || insideTeam(awakening, seat) === "yes") return awakening;
+  if (!SENT.has(kind) || insideTeam(awakening, seat) === "yes") return awakening;
   if (meta.verified === "true" || !meta.trust_status || trusted(meta.trust_status)) meta.trust_status = "unverified";
   if (UNAVAILABLE.has(responsibilityOf({ responsibility })?.reason)) meta.responsibility_status = "responsibility_unavailable";
   return { ...awakening, meta: { ...meta, verified: "false" } };

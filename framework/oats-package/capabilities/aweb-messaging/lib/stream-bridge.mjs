@@ -66,7 +66,7 @@ import { tmpdir } from "node:os";
 import { delimiter, isAbsolute, join } from "node:path";
 import { createInterface } from "node:readline";
 import { fileURLToPath } from "node:url";
-import { asCounted, awakeningAgain, evidenceUnavailable, heldMessage, messageAgain, needsVerdict, readAgainArgs, uncheckedLive, uncheckedNow, verdictOf } from "./held-message.mjs";
+import { asCounted, awakeningAgain, evidenceUnavailable, heldMessage, messageAgain, needsVerdict, readAgainArgs, uncheckedLive, verdictOf } from "./held-message.mjs";
 import { HeldLines, RuleNotices, RunnerRecord } from "./notices.mjs";
 
 /** What the head of bin/claude-stream.mjs carries. The seat's start reads it to know that a
@@ -289,7 +289,7 @@ export const ASK_RETRY_MS = [5_000, 15_000, 60_000, 300_000, 900_000];
  *  record stays, and the next start asks again. */
 export const UNSEEN_MAX = 3;
 /** How many times a message that waited across a stop, or a live mail, is read again while what proves
- *  its sender cannot be read now (uncheckedNow, uncheckedLive): about 11 minutes. Then it is given as
+ *  its sender cannot be read now (uncheckedLive): about 11 minutes. Then it is given as
  *  not verified. */
 export const UNCHECKED_MAX = 6;
 /** A message that could not be marked read for this long is not tried again. */
@@ -1454,7 +1454,7 @@ export function runBridge({ argv, env, cwd, io, spawnChild = spawn, now = Date.n
         if (!verdict) return null;
       }
       const again = awakeningAgain(awakening, message, { verdict, client: CLIENT });
-      return { unchecked: uncheckedNow(message, verdict) || uncheckedLive(again, { team, humanId }), awakening: again };
+      return { unchecked: uncheckedLive(again, { team, humanId }), awakening: again };
     };
     const readAgain = async (record, key, attempt = 0) => {
       if (ended || !record.unread) return;

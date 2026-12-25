@@ -5,7 +5,7 @@ import "../scripts/test-file-tmpdir.mjs";
 // (aweb-messaging-stream-bridge.test.mjs), and the stack test with the real one.
 import test from "node:test";
 import assert from "node:assert/strict";
-import { asCounted, awakeningAgain, heldMessage, insideTeam, messageAgain, needsVerdict, readAgainArgs, uncheckedLive, uncheckedNow, verdictOf } from "../oats-package/capabilities/aweb-messaging/lib/held-message.mjs";
+import { asCounted, awakeningAgain, heldMessage, insideTeam, messageAgain, needsVerdict, readAgainArgs, uncheckedLive, verdictOf } from "../oats-package/capabilities/aweb-messaging/lib/held-message.mjs";
 import { fromPerson } from "../oats-package/capabilities/aweb-messaging/lib/stream-bridge.mjs";
 
 const MAIL = "11111111-1111-4111-8111-111111111111", THREAD = "22222222-2222-4222-8222-222222222222";
@@ -83,7 +83,7 @@ test("the text is given only with a status that the bridge knows; any other word
       for (const hidden of ["What is 2", "The count", ...(word.length > 8 ? [word.split("\n")[0]] : [])]) assert.ok(!JSON.stringify(turn).includes(hidden), `${word}: ${JSON.stringify(turn)}`);
     }
     assert.equal(needsVerdict(message({ verification_status: status })), false, String(status));
-    assert.equal(uncheckedNow(message({ verification_status: status }), null), false, `${status}: another try mends nothing`);
+    assert.equal(uncheckedLive(again(message({ verification_status: status })), SEAT), false, `${status}: another try mends nothing`);
   }
   for (const status of ["unverified", "verification_stale", "pin_conflict", "unknown", "", undefined]) {
     const turn = again(message({ verification_status: status }));
@@ -118,19 +118,22 @@ test("a message that waited is the person's only by the answer of the check of i
   assert.deepEqual([said.kind, said.content, said.meta.trust_status, said.meta.verified, isPerson(said)], ["chat", "What is 2 + 2?", "unverified", "false", false]);
 });
 
-test("only a sender whose proof could not be read is one that another try can mend", () => {
-  const agent = message({ from_stable_id: AGENT }), away = { outcome: "unavailable" };
-  const unchecked = (of, chain = null) => uncheckedNow(of, chain);
+test("of the mails that were read again, only one whose sender's proof could not be read is one that another try can mend", () => {
+  const agent = message({ from_stable_id: AGENT }), away = { outcome: "unavailable" }, sender_membership = { team_id: SEAT.team, state: "active" };
+  const unchecked = (of, chain = null, record = held) => uncheckedLive(again({ ...of, sender_membership }, chain, record), SEAT);
   for (const reason of ["stale_issuer_key", "status_expired", "evidence_unavailable"]) {
     for (const from_stable_id of [AGENT, PERSON]) assert.equal(unchecked(message({ from_stable_id }), verdict(from_stable_id, reason, away)), true, reason);
   }
-  for (const of of [agent, message(), message({ from_stable_id: PERSON })]) assert.equal(unchecked({ ...of, verification_status: "verification_stale" }), true);
+  for (const of of [agent, message(), message({ from_stable_id: PERSON })]) {
+    assert.equal(unchecked({ ...of, verification_status: "verification_stale" }), true);
+    assert.equal(unchecked({ ...of, conversation_id: undefined, verification_status: "verification_stale" }, null, chat), false, "a chat message has no check that another try could make");
+  }
+  assert.equal(unchecked(message(), verdict(LOCAL, "evidence_unavailable", away)), true, "a local agent");
   const said = [
-    ["a chat message, which has no such check", message({ from_stable_id: PERSON })],
-    ["a chain that is verified", agent, verdict(AGENT, "verified")],
+    ["a chain that is verified", agent, verdict(AGENT, "verified", { outcome: "nearest_human", human_id: PERSON, identity_valid: true, kind: "agent" })],
+    ["a chain that ends at another person", agent, verdict(AGENT, "verified", { outcome: "nearest_human", human_id: OTHER, identity_valid: true, kind: "agent" })],
     ["a chain that is refused", agent, verdict(AGENT, "certificate_revoked", { identity_valid: false })],
     ["a verdict on another sender", agent, verdict("did:aw:Another", "evidence_unavailable", away)],
-    ["a local agent, for whose mail uncheckedLive says it", message(), verdict(LOCAL, "evidence_unavailable", away)],
     ["a signature that does not verify", message({ verification_status: "failed" })],
     ["another identity than the one known", message({ verification_status: "identity_mismatch" })],
     ["a sender that the client names as not verified", message({ verification_status: "unverified" })],
@@ -178,6 +181,10 @@ test("a message counts as from inside the team only when the service and the che
 
 test("a message that is not from inside the team keeps its text and its IDs, and says that it is not verified", () => {
   const counted = (meta, kind = "mail") => { const of = { kind, content: "What is 2 + 2?", meta: { ...held.meta, subject: "The count", ...TEAMMATE, ...meta } }; return [asCounted(of, SEAT), of]; };
+  // The notice of a room's post: the channel names the room's team, and no team of the sender.
+  const { sender_team_id, sender_membership_state, ...room } = { ...held.meta, ...TEAMMATE, room_id: THREAD, team_id: SEAT.team }, { responsibility: _, ...said } = room;
+  const notice = { kind: "room", content: "New team room post from ana: The count." };
+  assert.deepEqual(asCounted({ ...notice, meta: room }, SEAT), { ...notice, meta: { ...said, trust_status: "unverified", verified: "false" } });
   for (const kind of ["mail", "chat"]) {
     const [inside, came] = counted({}, kind);
     assert.equal(inside, came, `${kind}: as it came`);
@@ -190,6 +197,8 @@ test("a message that is not from inside the team keeps its text and its IDs, and
   assert.deepEqual(words({ trust_status: "verified", verified: "false" }), ["unverified", "false", undefined]);
   // A word that says more than "not verified" stays.
   for (const word of ["failed", "identity_mismatch", "verification_stale"]) assert.deepEqual(words({ trust_status: word, verified: "false" }), [word, "false", undefined]);
-  const pause = { kind: "control", content: "pause", meta: { type: "control" } };
-  assert.equal(asCounted(pause, SEAT), pause, "no message: as it came");
+  for (const kind of ["control", "app", "channel"]) {
+    const event = { kind, content: "pause", meta: { type: kind } };
+    assert.equal(asCounted(event, SEAT), event, `${kind}, which no sender wrote: as it came`);
+  }
 });
