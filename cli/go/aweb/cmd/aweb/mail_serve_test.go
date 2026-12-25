@@ -359,7 +359,7 @@ func TestMailServeOutlivesARenewedGrant(t *testing.T) {
 }
 
 // The registry of one sender tells two connections of a person two histories of
-// that sender (docs/trust-model.md): each keeps the one it heard first. Given
+// that sender (docs/trust-model.md): each keeps the one it heard. Given
 // both states, the reader stops that sender alone, whatever the order, and every
 // later state says so. All other mail reads as before.
 func TestMailServeStopsOnlyTheSenderOfAFork(t *testing.T) {
@@ -429,7 +429,8 @@ func stopsOnlyTheSenderOfAFork(t *testing.T, addressed bool) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	first := mailOf(t, reads(), theirs.MessageID)
+	begun := reads()
+	first := mailOf(t, begun, theirs.MessageID)
 	if from, _ := first["from_address"].(string); from != address {
 		t.Fatalf("pat writes from %q, not %q", from, address)
 	}
@@ -438,15 +439,19 @@ func stopsOnlyTheSenderOfAFork(t *testing.T, addressed bool) {
 		t.Fatal(err)
 	}
 	awaitSecondAfter(t, ctx, received)
+	// Both connections know the sender, by a mail under the current key: one under
+	// an earlier key makes no registry the home of an identity. Then each hears
+	// another history.
+	known := stateOf(begun)
 	var states []any
 	for range 2 {
 		rewindIdentityLog(t, ctx, w.op.stack, id, pat.person.Person.DIDKey)
 		if _, err := registry.RotateDIDKey(ctx, pat.person.Person.RegistryURL, id, key, newKey(t)); err != nil {
 			t.Fatalf("rotate pat's key: %v", err)
 		}
-		lines := reads()
+		lines := reads(known)
 		if mail := mailOf(t, lines, theirs.MessageID); mail["verification_status"] != string(awid.Verified) {
-			t.Fatalf("a first read of the sender: %v", mail)
+			t.Fatalf("a read of the sender after the change: %v", mail)
 		}
 		states = append(states, stateOf(lines))
 	}
