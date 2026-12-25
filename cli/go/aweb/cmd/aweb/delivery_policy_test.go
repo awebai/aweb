@@ -80,7 +80,7 @@ func TestContactsAdmitExactlyTheActiveContactsUnderContactsOnly(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
 	defer cancel()
 	bin := buildAweb(t, ctx)
-	w := newTeamWorld(t, ctx, "AW_COMMAND_SERVER_HOST=localhost", "AWEB_FEDERATION_TEST=1", "AWEB_REGISTRY_DISCOVERY=own", "SSL_CERT_FILE="+filepath.Join(testRegistryTLSDirectory(t), "ca.pem"))
+	w := newTeamWorld(t, ctx, "AW_COMMAND_SERVER_HOST=localhost", "AWEB_FEDERATION_TEST=1", "SSL_CERT_FILE="+filepath.Join(testRegistryTLSDirectory(t), "ca.pem"))
 	pat, _, _ := registeredMember(t, ctx, w, "pat", "agent")
 	rae, _, _ := registeredMember(t, ctx, w, "rae", "agent")
 	registeredMember(t, ctx, w, "sol", "agent")

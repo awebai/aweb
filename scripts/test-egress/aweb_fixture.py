@@ -47,7 +47,6 @@ from awid import registry as awid_registry
 from awid.ratelimit import MemoryFixedWindowRateLimiter, parse_rate_limits
 from awid_service.testing import REGISTRY_URL, SERVICE_TOKEN, running_registry
 from awid.did import did_key_from_signing_key, generate_keypair
-from awid.dns_verify import discover_registry_override
 from awid.member_standing import FeedFollower, RegistryFeedReader
 from awid.standing_clock import ClockEvidence, QualifiedClock
 from awid_service.standing_feed import StandingSigner
@@ -646,7 +645,6 @@ async def main(stop: asyncio.Event) -> None:
             certificates=certificates,
         )
         awid_transport = registry.transport
-        domain_registry = None
         if team_domain:
             team_registry = await resources.enter_async_context(
                 running_registry(
@@ -671,13 +669,6 @@ async def main(stop: asyncio.Event) -> None:
                 certificates=certificates,
             )
 
-            # Production selects each domain's registry from its _awid record
-            # (awid.registry.RegistryClient._registry_url_for_domain), which
-            # an injected transport turns off. The same discovery, against
-            # this zone, selects the second registry for the team domain.
-            async def domain_registry(domain: str) -> str:
-                return await discover_registry_override(domain) or registry_url
-
             awid_transport = OriginTransport(
                 {
                     REGISTRY_URL: registry.transport,
@@ -692,7 +683,6 @@ async def main(stop: asyncio.Event) -> None:
                 dsn,
                 redis,
                 awid_transport=awid_transport,
-                domain_registry_resolver=domain_registry,
                 public_origin=server_origin,
                 max_connections=COMMAND_POOL_MAX_CONNECTIONS,
             )
@@ -709,7 +699,6 @@ async def main(stop: asyncio.Event) -> None:
                     peer_dsn,
                     peer_redis,
                     awid_transport=awid_transport,
-                    domain_registry_resolver=domain_registry,
                     public_origin=peer_origin,
                     max_connections=COMMAND_POOL_MAX_CONNECTIONS,
                 )

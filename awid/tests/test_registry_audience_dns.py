@@ -81,6 +81,18 @@ async def test_the_rule_is_the_same_whatever_the_servers_own_registry(zone, own)
 
 
 @pytest.mark.asyncio
+async def test_a_record_may_name_our_own_registry_in_any_form_we_run_it(zone):
+    own = "http://awid:8010"
+    zone.domains = {"ours.example": names(own + "/"), "no.example": names("http://b:1")}
+    async with _client(own) as client:
+        assert await client.registry_audience("ours.example") == own
+        # Another registry has to be public and https still.
+        with pytest.raises(RegistryError) as refused:
+            await client.registry_audience("no.example")
+    assert refused.value.status_code == 502
+
+
+@pytest.mark.asyncio
 async def test_a_closed_world_is_said_and_then_nothing_is_looked_up(zone):
     zone.domains = {
         "named.example": names("https://other.example"),

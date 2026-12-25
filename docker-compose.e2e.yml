@@ -75,6 +75,8 @@ services:
       APP_ENV: development
       AWEB_LOG_JSON: "false"
       AWID_REGISTRY_URL: http://awid:8010
+      # No zone serves these domains.
+      AWEB_REGISTRY_DISCOVERY: own
       AWID_SERVICE_TOKEN: cli-e2e-service-token-with-at-least-32-bytes
       AWID_PUBLIC_REGISTRY_URL: ${CLI_E2E_AWID_PUBLIC_REGISTRY_URL:-http://127.0.0.1:18010}
     ports:
