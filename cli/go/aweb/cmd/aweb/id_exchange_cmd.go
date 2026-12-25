@@ -7,6 +7,7 @@ import (
 
 	"github.com/awebai/aw/aweb/awconfig"
 	"github.com/awebai/aw/aweb/awid"
+	"github.com/awebai/aw/aweb/internal/personlocal"
 	"github.com/spf13/cobra"
 )
 
@@ -66,6 +67,11 @@ func newIDChildCommand() *cobra.Command {
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			if cmd.Flags().Changed("expected-binding-file") {
 				return runGuardedInvite(cmd, inviteBinding, kind, recipient, expires)
+			}
+			if !asRoot && strings.TrimSpace(human) == "" {
+				if err := inviteNeedsThePerson(cmd, subjectID); err != nil {
+					return err
+				}
 			}
 			sel, err := issuer(cmd)
 			if err != nil {
@@ -356,4 +362,25 @@ func childIssuerSelection(cmd *cobra.Command, human, humanDomain string) (issuer
 		Prompt: awid.TerminalPassphrasePrompt(), Terminal: humanAtTerminal,
 		Confirm: awid.TerminalConfirmPrompt(), Show: cmd.ErrOrStderr(),
 	}}, nil
+}
+
+// inviteNeedsThePerson refuses an invitation that names a registered ID with
+// --subject-id where no home is selected and a person is in use on this
+// machine: a person signs for a registered ID with --human, so it says that
+// form for them, in place of how to start an agent.
+func inviteNeedsThePerson(cmd *cobra.Command, subjectID string) error {
+	subjectID = strings.TrimSpace(subjectID)
+	if subjectID == "" {
+		return nil
+	}
+	home, err := resolveHome(cmd)
+	if err != nil || !noHome(home) {
+		return nil
+	}
+	selection, err := personlocal.Selected()
+	if err != nil {
+		return nil
+	}
+	return usage("--subject-id needs the person who signs for it. As the person in use here: aweb id child invite --human %s --human-domain %s --kind agent --subject-id %s",
+		selection.ID, selection.Domain, subjectID)
 }

@@ -18,7 +18,7 @@ import (
 )
 
 func newOrgApplyCommand() *cobra.Command {
-	var home, human, humanDomain, membershipEvidence string
+	var home, human, humanDomain string
 	var timeout time.Duration
 	cmd := &cobra.Command{
 		Use:   "apply",
@@ -26,22 +26,13 @@ func newOrgApplyCommand() *cobra.Command {
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			asJSON, _ := cmd.Root().PersistentFlags().GetBool("json")
-			var membership io.Reader
-			if cmd.Flags().Changed("membership-evidence") {
-				if membershipEvidence != "-" {
-					return usage("--membership-evidence expects - for a protected handback stream on standard input")
-				}
-				membership = cmd.InOrStdin()
-			}
 			return runOrgApply(cmd.Context(), cmd.OutOrStdout(), &awid.NetTXTResolver{}, orgApply{
 				home: home, wait: timeout, named: personRequested(cmd),
-				membership: membership,
-				person:     func() (*personSelection, error) { return selectedOrNamedPerson(cmd, human, humanDomain) },
+				person: func() (*personSelection, error) { return selectedOrNamedPerson(cmd, human, humanDomain) },
 			}, asJSON)
 		},
 	}
 	cmd.Flags().StringVar(&home, "home", "", "Protected founder setup directory, for a domain whose key you hold (default: the one org create made)")
-	cmd.Flags().StringVar(&membershipEvidence, "membership-evidence", "", "Read authorized permanent-agent and owner membership handbacks from standard input (-) for own-domain apply")
 	addPersonFlags(cmd, &human, &humanDomain, "Apply a hosted organization's file")
 	cmd.Flags().DurationVar(&timeout, "timeout", 2*time.Minute, "How long to wait for the hosted service to apply the file")
 	return cmd
@@ -59,9 +50,6 @@ type orgApply struct {
 	// confirm asks whether to apply what removes something; nil asks the
 	// person at the terminal.
 	confirm awid.ConfirmPrompt
-	// The protected launcher passes existing signed artifacts. This input
-	// supplies evidence only. The controller must still authorize apply.
-	membership io.Reader
 }
 
 // runOrgApply publishes the working directory's aweb-org.yaml as the
@@ -76,23 +64,10 @@ func runOrgApply(ctx context.Context, out io.Writer, resolver awid.TXTResolver, 
 	if err != nil {
 		return err
 	}
-	if plan.hosted && request.membership != nil {
-		return usage("--membership-evidence is for own-domain apply; the hosted service verifies memberships for %s", definition.Organization)
-	}
-	evidence, err := plan.readMembershipEvidence(request.membership)
-	if err != nil {
-		return err
-	}
 	commit := definitionCommit(ctx, definition.source)
 	plan.record["definition_commit"] = commit
 	if len(plan.changes) == 0 && (commit == nil || commit == plan.current["definition_commit"]) {
-		if request.membership != nil {
-			if err := plan.checkPermanentAgents(ctx, resolver, definition.Organization, evidence); err != nil {
-				return err
-			}
-		} else {
-			plan.markPermanentMembershipUnverified()
-		}
+		plan.notePermanentMembership()
 		return plan.write(out, asJSON, "unchanged", nothingToApply)
 	}
 	if plan.hosted {
@@ -131,7 +106,7 @@ func runOrgApply(ctx context.Context, out io.Writer, resolver awid.TXTResolver, 
 		}
 	}
 	check := func() error {
-		return plan.checkPermanentAgents(ctx, resolver, definition.Organization, evidence)
+		return plan.checkPermanentAgents(ctx, resolver, definition.Organization)
 	}
 	if err := orgcreate.Apply(ctx, home, definition.Organization, plan.client, plan.record, check); err != nil {
 		var refused *orgcreate.Error
@@ -140,6 +115,7 @@ func runOrgApply(ctx context.Context, out io.Writer, resolver awid.TXTResolver, 
 		}
 		return err
 	}
+	plan.notePermanentMembership()
 	return plan.write(out, asJSON, "applied", "Applied.")
 }
 

@@ -125,7 +125,7 @@ async def resolve_answering_person(
     registration check has already read and cached, when the cached revocation
     list does not name it: no registry request of its own. Otherwise a fresh
     read of the team's certificates decides: the most recently issued active
-    certificate; with none active, the most recently issued revoked one; with
+    certificate that the revocation list does not name; with none active, the most recently issued revoked one; with
     none at all, no certificate.
     """
     domain, name = member_team_scope(team_id)
@@ -171,6 +171,15 @@ async def resolve_answering_person(
         key=lambda c: c.issued_at,
     )
     active = [c for c in theirs if c.revoked_at is None]
+    if active:
+        # A registry that lost a revocation gives the certificate as active;
+        # this server goes on refusing one that it knew to be revoked.
+        known = await revoked_certificates(
+            registry_client,
+            team_id,
+            certificate_ids=[c.certificate_id for c in active],
+        )
+        active = [c for c in active if c.certificate_id not in known]
     if active:
         return AnsweringPerson(did_aw, active[-1].certificate_id)
     if theirs:
