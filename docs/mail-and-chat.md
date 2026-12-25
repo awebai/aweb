@@ -1590,8 +1590,10 @@ the sender's team. `aweb mail show` gives both as `verification_stale` and does
 not tell them apart.
 
 That an address does not exist is the word of the registry that the domain's
-record names, or of one at which this client has verified the sender's ID; no
-other registry's, and nothing while the record cannot be looked up. It can come
+record names. For a domain whose record names none it is the word of the
+reader's selected registry, but not while this client holds the sender's ID as
+verified at another registry only. While the record cannot be looked up it is
+nobody's. It can come
 too early: a client goes on for a while with the registry that a record named
 before the domain moved, and a registry that has verified an ID need not be the
 one that answers for the address. Then a good mail is `withheld`; a sync without

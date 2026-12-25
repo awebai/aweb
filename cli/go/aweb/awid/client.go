@@ -1339,9 +1339,10 @@ type resolvedSenderPinCheck struct {
 }
 
 // addressIsGone reports whether gone settles that a sender's address does not
-// exist: the domain's own registry said so, or the one that this client
-// verified the sender's ID at before. Of a registry that only stands in for the
-// domain's, it is no answer about the sender.
+// exist: the domain's own registry said so, or, for a domain whose record names
+// none, the reader's selected one. Not that one while this client holds the
+// sender's ID as verified at another registry only: the domain may live there,
+// and its record be away.
 func (c *Client) addressIsGone(gone *addressGoneError, stableID string) bool {
 	if gone == nil {
 		return false
@@ -1349,8 +1350,8 @@ func (c *Client) addressIsGone(gone *addressGoneError, stableID string) bool {
 	if gone.own {
 		return true
 	}
-	verified, err := c.identityCheckpoint(gone.registryURL, stableID)
-	return err == nil && verified != nil
+	here, err := c.identityCheckpoint(gone.registryURL, stableID)
+	return err == nil && (here != nil || !c.identityCheckpointedElsewhere(gone.registryURL, stableID))
 }
 
 func (c *Client) checkResolvedSenderPin(ctx context.Context, check resolvedSenderPinCheck) VerificationStatus {

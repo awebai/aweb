@@ -120,6 +120,20 @@ func TestOnlyTheSendersOwnRegistrySaysThatTheirAddressIsGone(t *testing.T) {
 		}
 	}
 
+	// Never verified at any registry: a first mail, and a sender known only by an
+	// entry from before checkpoints. The domain has no record, and the reader's
+	// registry says that the address is gone.
+	atDomains.Store(gone)
+	atReaders.Store(gone)
+	if m := read(NewPinStore(), none, reader); m.VerificationStatus != IdentityMismatch {
+		t.Errorf("a first mail: %s, want identity_mismatch", m.VerificationStatus)
+	}
+	old := NewPinStore()
+	pinFor(old, id, id.oldDID)
+	if m := read(old, none, reader); m.VerificationStatus != VerificationStale || m.AwaitsEvidence() {
+		t.Errorf("an entry without a checkpoint: %s, awaits evidence %v", m.VerificationStatus, m.AwaitsEvidence())
+	}
+
 	// A sender whom this reader marked for a fork at the domain's registry.
 	marked := func() *PinStore {
 		t.Helper()
