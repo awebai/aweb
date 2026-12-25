@@ -1,7 +1,6 @@
 """A domain's controller, as its nearest ``_awid`` record names it.
 
-Reading a record has the shared cases of docs/vectors/federation-discovery-v1.json
-(test_external_authority.py). These are what verify_domain makes of the answer.
+Reading a record has its shared cases in test_external_authority.py. These are what verify_domain makes of the answer.
 """
 
 from __future__ import annotations

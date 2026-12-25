@@ -14,7 +14,6 @@ import awid.registry
 import pytest
 import pytest_asyncio
 from awid.did import did_key_from_signing_key
-from awid.external_authority import RegistryAuthority
 from awid.registry_transport import (
     MAX_NAMED_REGISTRY_READS,
     MAX_READS_PER_NAMED_REGISTRY,
