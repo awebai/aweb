@@ -72,6 +72,8 @@ type heldPersonService struct {
 	mints       []map[string]any
 	mintReads   int
 	mintSettled bool
+	// mail, when set, serves the session's mail (held_mail_test.go).
+	mail *heldMailDoor
 	// mintStalls has the service never settle the mint it was asked.
 	mintStalls bool
 }
@@ -140,6 +142,9 @@ func (h *heldPersonService) receive(request []byte) bool {
 }
 
 func (h *heldPersonService) serve(w http.ResponseWriter, r *http.Request) {
+	if h.mail != nil && h.mail.serve(w, r) {
+		return
+	}
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	raw, _ := io.ReadAll(r.Body)

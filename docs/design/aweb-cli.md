@@ -1217,6 +1217,34 @@ Hosted sign-in inputs and custody:
   them here is refused (`service_custody`); `aweb machine add` asks the service
   instead (aweb-aeie). The sign-in requests `cli.machine_add` with the other
   scopes.
+- A person whose key the service holds reads their mail here through the
+  service, which runs their client
+  ([a held person's own computer](../mail-and-chat.md#a-held-persons-own-computer)).
+  `aweb mail inbox`, `mail show --conversation-id`, `mail threads`, `mail sync`
+  and `events stream` print what it read, for the person at a terminal and for a
+  program that names them with `--human` and `--human-domain`. The team is
+  `--team`, or the person's one team. Two requests serve them, signed with the
+  session's key and naming no ID, under
+  `/api/v1/cli/sessions/{session_id}/teams/{team_id}/mail`:
+  `GET /api/v1/cli/sessions/{session_id}/teams/{team_id}/mail/stream`,
+  server-sent events, each one line of `mail sync --json`, with
+  `since` a cursor or `recent=0` for no mail before the first `synced` line; and
+  `GET /api/v1/cli/sessions/{session_id}/teams/{team_id}/mail/threads/{conversation_id}`
+  with `newest` (1 to 500) and `before`, the
+  answer of `mail show --json`. A stream that is cut, or gives no line for 75
+  seconds, is opened again from its last `synced` line, and a program sees one
+  sync. An `error` line `session_ended` or `not_a_member` ends the command.
+  - Nothing is marked read, so `mail inbox` shows a mail until the person reads
+    it in their browser. `--show-all`, `--cursor`, `--rows-only`, `--message-id`,
+    `--envelope` and `--limit` of `mail show` are refused: the service answers
+    no such question.
+  - A send, reply, answer, resolve or reopen is refused `service_custody` and
+    names the service's address. In `mail sync` it is an `error` line with
+    `code` `not_sent` and `reason` `needs_browser`.
+  - `aweb team connect` connects nothing: the service does. It says whether it
+    has, or `not_connected_yet`.
+  - A service that has no such route is `service_custody` too. No sign-in asks
+    for the permission yet.
 - The organisations the signed-in person has at the service, made on the site
   or on another computer, are read from the session:
   `GET /api/v1/cli/sessions/{session_id}/organizations` answers
