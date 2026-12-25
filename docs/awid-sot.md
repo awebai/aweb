@@ -1141,9 +1141,13 @@ GET    /v1/namespaces/{domain}/teams/{name}/revocations
        and next time sends it as `after`, with the cursor too on further
        pages. An answer that goes on from it repeats it in `after`, and the
        reader adds its rows to what it has. Any other answer has a null or
-       no `after` and is the whole list: from a registry without positions,
-       from a list that was built anew, and from one restored to an earlier
-       state than the reader knows.
+       no `after` and is the whole list. Each position has a random mark, and
+       the registry goes on only from a position whose mark it has. So the
+       whole list comes from a registry without positions, from a list that was
+       built anew, for an `after` that cannot be read, and from a registry that
+       lost its newest writes, also when it has since taken the same position
+       for another change. A list keeps the marks of its newest 10,000
+       positions; a reader further behind gets the whole list.
 
 PUT    /v1/namespaces/{domain}/teams/{name}/server
        Publish the team's aweb.team-server/1 record.
@@ -2027,6 +2031,7 @@ full ordered SQL, not a copied `001` snapshot.
 - `team_server_records`
 - `teams`
 - `team_revocation_lists`
+- `team_revocation_positions`
 <!-- END SOURCE INVENTORY: awid-tables -->
 
 ---

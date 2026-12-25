@@ -9,12 +9,15 @@ import asyncio
 import logging
 import os
 from contextlib import asynccontextmanager
+from urllib.parse import urlsplit
 from uuid import uuid4
 
+import asyncpg
 import httpx
 import pytest
 from awid import registry as registry_module
-from awid.registry import CachedRegistryClient
+from awid.pagination import encode_cursor
+from awid.registry import CachedRegistryClient, RegistryClient
 from awid_service.testing import REGISTRY_URL, SERVICE_TOKEN, running_registry
 from nacl.signing import SigningKey
 from redis.asyncio import Redis
@@ -101,6 +104,21 @@ async def _team(registry, domain, *certificate_ids):
         await registry.add_certificate(
             _certificate(team_id, key, certificate_id), team_key=key
         )
+    return key
+
+
+async def _revoke(registry, domain, key, certificate_id):
+    """Revoke as the team's key holder does at whichever copy answers."""
+    client = RegistryClient(registry_url=REGISTRY_URL, transport=registry.transport)
+    try:
+        await client.revoke_team_certificate(
+            domain,
+            NAME,
+            team_controller_signing_key=bytes(key),
+            certificate_id=certificate_id,
+        )
+    finally:
+        await client.aclose()
 
 
 @asynccontextmanager
@@ -252,5 +270,116 @@ async def test_what_changed_is_paged(test_db_factory):
                     break
                 cursor = {"cursor": answer["next_cursor"]}
             assert read == [["c-1", "c-2"], ["c-3", "c-4"], ["c-5"]]
-            unknown = await client.get(path, params={"after": "no position"})
-            assert unknown.status_code == 400
+            for unknown in ("no position", encode_cursor({"position": 1})):
+                assert (await page(after=unknown))["after"] is None
+            bad = await client.get(path, params={"cursor": "no cursor"})
+            assert bad.status_code == 400
+
+
+async def _copy(source, suffix, test_db_factory):
+    """A second copy of a registry's database that nothing is connected to, as
+    it stands now: what a restore or a switch to a standby goes on from."""
+    copy = await test_db_factory.create_db(suffix=suffix)
+    target = copy.config.get_dsn()
+    for database in (source, copy):
+        await database.disconnect()
+    name = {
+        dsn: urlsplit(dsn).path.lstrip("/") for dsn in (source.config.get_dsn(), target)
+    }
+    admin = await asyncpg.connect(urlsplit(target)._replace(path="/postgres").geturl())
+    try:
+        await admin.execute(f'DROP DATABASE "{name[target]}" WITH (FORCE)')
+        await admin.execute(
+            f'CREATE DATABASE "{name[target]}"'
+            f' TEMPLATE "{name[source.config.get_dsn()]}"'
+        )
+    finally:
+        await admin.close()
+    return target
+
+
+@pytest.mark.parametrize("again", ["another", "the same"])
+async def test_a_registry_that_lost_its_newest_revocation(
+    test_db_factory, monkeypatch, again
+):
+    """The lost position is taken again, by other revocations than before."""
+    domain = f"lost-{uuid4().hex}.example"
+    database = await test_db_factory.create_db(suffix="revocation_position_lost")
+    dsn = database.config.get_dsn()
+    async with running_registry(dsn) as registry:
+        key = await _team(registry, domain, "first", "lost", "next", "after")
+        await registry.revoke("first")
+    copy = await _copy(database, "revocation_position_copy", test_db_factory)
+    async with (
+        _redis() as redis,
+        running_registry(dsn, redis=redis) as old,
+        running_registry(copy, redis=redis) as new,
+        _reader(old, redis, monkeypatch, domain) as reader,
+    ):
+        await _revoke(old, domain, key, "lost")
+        assert (await reader.read())[0] == {"first", "lost"}
+
+        reader.transport.inner = new.transport
+        taken = "next" if again == "another" else "lost"
+        await _revoke(new, domain, key, taken)
+        revoked, pages = await reader.read()
+        assert taken in revoked
+        assert pages == [["first", taken]], "a repeated position is read whole"
+        await _revoke(new, domain, key, "after")
+        revoked, pages = await reader.read()
+        assert {"first", taken, "after"} <= revoked
+        assert pages == [["after"]], "and the reader goes on from there"
+
+
+async def test_a_registry_behind_its_reader_is_read_whole(test_db_factory, monkeypatch):
+    domain = f"behind-{uuid4().hex}.example"
+    database = await test_db_factory.create_db(suffix="revocation_position_ahead")
+    dsn = database.config.get_dsn()
+    async with running_registry(dsn) as registry:
+        key = await _team(registry, domain, "first", "lost")
+        await registry.revoke("first")
+    copy = await _copy(database, "revocation_position_behind", test_db_factory)
+    async with (
+        _redis() as redis,
+        running_registry(dsn, redis=redis) as old,
+        running_registry(copy, redis=redis) as new,
+        _reader(old, redis, monkeypatch, domain) as reader,
+    ):
+        await _revoke(old, domain, key, "lost")
+        await reader.read()
+        reader.transport.inner = new.transport
+        assert (await reader.read())[1] == [["first"]]
+        assert (await reader.read())[1] == [[]]
+
+
+async def test_a_list_keeps_the_marks_of_its_newest_positions(test_db_factory):
+    domain = "many.example"
+    database = await test_db_factory.create_db(suffix="revocation_position_marks")
+    async with running_registry(database.config.get_dsn()) as registry:
+        await _team(registry, domain, "first")
+        await registry.revoke("first")
+        async with httpx.AsyncClient(
+            transport=registry.transport, base_url=REGISTRY_URL
+        ) as client:
+            path = f"/v1/namespaces/{domain}/teams/{NAME}/revocations"
+
+            async def after(position):
+                answer = await client.get(path, params={"after": position})
+                assert answer.status_code == 200, answer.text
+                return answer.json()
+
+            first = (await after(""))["position"]
+            # Each position as in a transaction of its own.
+            take = """
+                SELECT count(set_config('awid.team_revocation_position', '', true)
+                    || {{tables.take_team_revocation_position}}($1, $2))
+                FROM generate_series(1, $3::int)
+            """
+            await registry.db.fetch_value(take, domain, NAME, 9_999)
+            assert (await after(first))["after"] == first
+            await registry.db.fetch_value(take, domain, NAME, 1)
+            assert (await after(first))["after"] is None
+            kept = await registry.db.fetch_value(
+                "SELECT count(*) FROM {{tables.team_revocation_positions}}"
+            )
+            assert kept == 10_000

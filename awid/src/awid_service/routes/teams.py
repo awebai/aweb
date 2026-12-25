@@ -2053,23 +2053,30 @@ async def list_revocations(
     )
 
     try:
-        decoded_cursor, decoded_after = decode_cursor(cursor), decode_cursor(after)
+        decoded_cursor = decode_cursor(cursor)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
+    try:
+        decoded_after = decode_cursor(after)
+    except ValueError:
+        # Not a position of this list: the answer is the whole list.
+        decoded_after = None
     validated_limit = min(limit or _REVOCATION_PAGE_ROWS, _REVOCATION_PAGE_ROWS)
 
     # The position before the page: whatever commits between the two reads is
     # above it, and is read next time.
     listed = await db.fetch_one(
-        "SELECT list_id, position FROM {{tables.team_revocation_lists}}"
-        " WHERE domain = $1 AND team_name = $2",
+        "SELECT l.list_id, l.position, p.mark FROM {{tables.team_revocation_lists}} l"
+        " JOIN {{tables.team_revocation_positions}} p"
+        " ON p.list_id = l.list_id AND p.position = l.position"
+        " WHERE l.domain = $1 AND l.team_name = $2",
         domain,
         name,
     )
-    from_position = _position_in(listed, decoded_after)
+    from_position = await _position_in(db, listed, decoded_after)
     position = None
     if listed is not None:
-        position = encode_cursor(_list_position(listed, listed["position"]))
+        position = encode_cursor(await _list_position(db, listed, listed["position"]))
 
     # A revocation is one-way: the list covers every team ever created under
     # this domain and name, so deleting a team or its namespace and creating
@@ -2104,7 +2111,7 @@ async def list_revocations(
     # stamps many rows with one revoked_at, so a timestamp-only cursor would
     # drop rows at page boundaries — the exact rows a verifier most needs.
     if decoded_cursor is not None and from_position is not None:
-        last_position = _position_in(listed, decoded_cursor)
+        last_position = await _position_in(db, listed, decoded_cursor)
         last_id = decoded_cursor.get("id")
         if last_position is None or not isinstance(last_id, str):
             raise HTTPException(status_code=400, detail="Invalid cursor")
@@ -2142,7 +2149,7 @@ async def list_revocations(
         last = page_rows[-1]
         if from_position is not None:
             next_cursor = encode_cursor(
-                _list_position(listed, last["revocation_position"])
+                await _list_position(db, listed, last["revocation_position"])
                 | {"id": str(last["id"])}
             )
         else:
@@ -2173,21 +2180,41 @@ async def list_revocations(
 # ---------------------------------------------------------------------------
 
 
-def _list_position(listed, position: int) -> dict[str, Any]:
+async def _position_mark(db, listed, position: int) -> str | None:
+    if position == listed["position"]:
+        return str(listed["mark"])
+    mark = await db.fetch_value(
+        "SELECT mark FROM {{tables.team_revocation_positions}}"
+        " WHERE list_id = $1 AND position = $2",
+        listed["list_id"],
+        position,
+    )
+    return None if mark is None else str(mark)
+
+
+async def _list_position(db, listed, position: int) -> dict[str, Any]:
     """A position in one list; it reaches the reader encoded, and opaque."""
-    return {"list": str(listed["list_id"]), "position": position}
+    return {
+        "list": str(listed["list_id"]),
+        "position": position,
+        "mark": await _position_mark(db, listed, position),
+    }
 
 
-def _position_in(listed, given: dict | None) -> int | None:
+async def _position_in(db, listed, given: dict | None) -> int | None:
     """The position ``given`` names in this list, or None.
 
-    None for a position in another list, or one this list has not reached: the
-    registry was rebuilt or restored, and the reader gets the whole list.
+    None for every position but one that this list took and still has the mark
+    of. A registry that was rebuilt, or that lost its newest writes, may have
+    taken the same number for another change; the reader gets the whole list.
     """
     if listed is None or given is None or given.get("list") != str(listed["list_id"]):
         return None
     position = given.get("position")
     if type(position) is not int or not 0 <= position <= listed["position"]:
+        return None
+    mark = given.get("mark")
+    if mark is None or mark != await _position_mark(db, listed, position):
         return None
     return position
 
