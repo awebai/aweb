@@ -6,7 +6,7 @@ import (
 )
 
 // Who stood for a message when it was received, by the fixtures that the
-// readers of the current state share (docs/vectors/id-certificates-v1.json).
+// readers of the current state share (fixtureEvidence).
 func TestTheSenderOfAReceivedMessageIsJudgedAsOfItsReceipt(t *testing.T) {
 	const (
 		alice = "did:aw:3YDAM5ZLRKg7eHH1Zs6sSMwkga8w"
