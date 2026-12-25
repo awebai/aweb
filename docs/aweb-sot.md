@@ -1711,6 +1711,10 @@ needed for two rare administrative events:
   member with one installed membership can continue an existing mail
   conversation with the current key for the same `did:aw`. Use
   `aw mail reply <message-id> --body-file <file>` without `--team`.
+  For each team the controller removes the member and adds it again, since a
+  name has one active certificate; the member then fetches the new certificate
+  and connects. `aw` opens no mail that was encrypted to the member before the
+  new key; `aweb` finds it by the member's `did:aw`.
   Until it connects with its new certificate (`aw init`), the service holds the
   member under the old key. The connect, under the same verified `did:aw` and
   the same name, is the same member: its row takes the new key and certificate
