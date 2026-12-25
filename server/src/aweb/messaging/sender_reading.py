@@ -58,8 +58,8 @@ _SAID = {
 # Of mail whose signing key the registry no longer names (docs/trust-model.md,
 # "Mail signed by a retired key"). The ID's log can prove it; it is not read here.
 _REPLACED_KEY = (
-    "The sender has replaced the key that signed this message, "
-    "and it is not checked here that the key was theirs when it was sent."
+    "The key that signed this message is not the sender's current key, "
+    "and it is not checked here that it was theirs when the message was sent."
 )
 
 

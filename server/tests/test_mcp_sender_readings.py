@@ -310,7 +310,10 @@ async def test_mail_under_a_replaced_key_is_shown_and_says_so(chat_server):
     )
     [mail] = (await _read(server, "check_mail"))["messages"]
     assert mail["verification_status"] == "verification_stale", mail
-    assert mail["sender_notice"].startswith("The sender has replaced the key"), mail
+    assert mail["sender_notice"] == (
+        "The key that signed this message is not the sender's current key, "
+        "and it is not checked here that it was theirs when the message was sent."
+    )
     assert mail["body"] == "words in a mail"
     # A chat message has no receipt time to prove the key by: the client's word.
     history = (await _read(server, "read_chat", conversation_id=session))["messages"]
