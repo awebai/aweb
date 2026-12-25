@@ -52,6 +52,9 @@ func TestEncryptedMailIsReadAfterTheIdentityKeyRotates(t *testing.T) {
 	}
 	reads("before", received, "to pat")
 	reads("before", sent, "from pat")
+	// The registry's log dates a key change to the second, and mail signed by
+	// a replaced key verifies when it came before the change.
+	time.Sleep(2 * time.Second)
 	// The service keeps the status of pat's ID, read under the first key, for
 	// 60 seconds (TestMailReplyContinuesAfterTheIdentityKeyRotates).
 	key := rotateIdentityKey(t, ctx, w, pat, rotateIdentityKey(t, ctx, w, pat, patKey, "pat"), "pat")

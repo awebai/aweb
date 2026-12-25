@@ -262,8 +262,9 @@ const (
 	// keysForReading opens what the command reads, and lets a continuation
 	// inherit its conversation's encryption.
 	keysForReading
-	// keysForSending is an explicit --e2ee, which sets up a key where there is
-	// none.
+	// keysForSending is an explicit --e2ee: as for reading, except that an
+	// assertion for another identity binding is left for prepareToEncrypt to
+	// re-sign, as aw does.
 	keysForSending
 )
 
@@ -310,10 +311,7 @@ func buildMessagingClient(ctx context.Context, cmd *cobra.Command, use keyUse, b
 	}
 	c, service, err := build(ctx, home, selectedTeam(cmd), func(signingDID, stableID string) error {
 		err := verifyReadKey(cmd, keys, signingDID, stableID)
-		if shouldRefreshEncryptionKeyForIdentityBinding(err) {
-			// Signed by a signing key the identity has since replaced. The
-			// encryption key still opens its mail, and a send signs it again
-			// first (prepareEncryptionKey).
+		if use == keysForSending && shouldRefreshEncryptionKeyForIdentityBinding(err) {
 			return nil
 		}
 		return err
@@ -419,8 +417,10 @@ func loadReadKeys(cmd *cobra.Command, home standinghome.Home, warn bool) (active
 
 // verifyReadKey checks the active key's assertion, its signature and its
 // identity and stable ID, for the identity the team client was checked for,
-// before any network use; a caller excuses one that an earlier signing key of
-// the identity signed. It is checked as of just before its expiry, so an
+// before any network use. A registered identity is its stable ID: an
+// assertion that an earlier signing key of it signed still opens its mail,
+// and a send signs it again first (docs/e2e-messaging-contract.md, "Key Loss
+// And Rotation"). It is checked as of just before its expiry, so an
 // expired key still opens stored mail (docs/e2e-messaging-contract.md:223-230,
 // 256-268).
 func verifyReadKey(cmd *cobra.Command, active *standinghome.EncryptionKey, signingDID, stableID string) error {
@@ -431,6 +431,9 @@ func verifyReadKey(cmd *cobra.Command, active *standinghome.EncryptionKey, signi
 	if expiry, err := time.Parse(time.RFC3339Nano, active.Assertion.ExpiresAt); err == nil && !expiry.After(now) {
 		now = expiry.Add(-time.Nanosecond)
 		fmt.Fprintln(cmd.ErrOrStderr(), "Warning: local E2E encryption-key assertion is expired; existing messages remain decryptable.")
+	}
+	if stableID != "" {
+		signingDID = active.Assertion.IdentityDID
 	}
 	if err := awid.VerifyEncryptionKeyAssertion(active.Assertion, signingDID, stableID, now); err != nil {
 		return fmt.Errorf("the home's active encryption key is not this identity's: %w", err)
