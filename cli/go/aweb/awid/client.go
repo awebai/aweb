@@ -1287,6 +1287,18 @@ func (c *Client) checkStableIdentityRegistry(ctx context.Context, status Verific
 	if result == nil {
 		return evidence
 	}
+	// A fork that this reader learned of (JoinPinStores) counts at the registry
+	// that told it, and only while that one answers for the identity.
+	if c.pinStore.identityForkedAt(result.RegistryURL, fromStableID) {
+		evidence.status = IdentityMismatch
+		return evidence
+	}
+	if result.RegistryURL == "" && c.pinStore.IdentityForked(fromStableID) {
+		// Which registry answers for it is not known now, and its pin cannot
+		// vouch for it.
+		evidence.status = VerificationStale
+		return evidence
+	}
 	switch result.Outcome {
 	case StableIdentityStaleCache:
 		evidence.status = VerificationStale
