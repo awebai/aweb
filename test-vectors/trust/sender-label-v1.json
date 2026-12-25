@@ -723,6 +723,28 @@
       }
     },
     {
+      "name": "a sender whose ID, in the row too, is no permanent ID",
+      "from_did": "did:key:z6MktojHN9D8obak7C9wjpTzCRrdE5zC6cxt5ANUFnQskgbs",
+      "from_stable_id": "123456789",
+      "row_alias": "yara",
+      "row_address": "acme.com/yara",
+      "signed_from": "acme.com/yara",
+      "signed_team": null,
+      "sender_membership": {
+        "team_id": "crew:acme.com",
+        "state": "active",
+        "member_did_aw": "did:aw:2CiZ88hVpMFhHrXFhRrpsxVwYqMg",
+        "member_did_key": "did:key:z6MktojHN9D8obak7C9wjpTzCRrdE5zC6cxt5ANUFnQskgbs",
+        "member_alias": "yara"
+      },
+      "expected": {
+        "status": "identity_mismatch",
+        "name": "yara",
+        "team": "crew:acme.com",
+        "from_address": "acme.com/yara"
+      }
+    },
+    {
       "name": "control: a sender with a permanent ID keeps the address",
       "from_did": "did:key:z6MktojHN9D8obak7C9wjpTzCRrdE5zC6cxt5ANUFnQskgbs",
       "from_stable_id": "did:aw:2CiZ88hVpMFhHrXFhRrpsxVwYqMg",

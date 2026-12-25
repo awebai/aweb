@@ -25,7 +25,8 @@ test("the shared cases are the ones this reader knows", () => {
 
 test.each(file.vectors.map((vector) => [vector.name, vector] as const))("%s", async (_name, vector) => {
   const looked: string[] = [];
-  const roster = vector.from_stable_id
+  const permanent = !!vector.from_stable_id?.startsWith("did:aw:");
+  const roster = permanent
     // The control: the member's own row, which the registry's log confirms.
     ? { answer: "member" as const, did_key: vector.from_did } : vector.roster;
   const client = {
@@ -37,7 +38,7 @@ test.each(file.vectors.map((vector) => [vector.name, vector] as const))("%s", as
       if (roster?.answer === "unsupported") throw new APIError(404, JSON.stringify({ detail: "Not Found" }));
       if (roster?.answer !== "member") throw new APIError(500, "unavailable");
       return { team_id: file.selected_team, standing: "active", alias, did_key: roster.did_key,
-        ...(vector.from_stable_id ? { did_aw: vector.from_stable_id, identity_scope: "global" } : { identity_scope: "local" }) };
+        ...(permanent ? { did_aw: vector.from_stable_id, identity_scope: "global" } : { identity_scope: "local" }) };
     },
   };
   const registry = { verifyStableIdentity: async () => ({ outcome: "OK_VERIFIED", currentDidKey: vector.from_did }) };
@@ -75,7 +76,7 @@ test.each(file.vectors.map((vector) => [vector.name, vector] as const))("%s", as
   expect(presented[0].meta.from).toBe(from_address ?? name);
   if (status !== "identity_mismatch") expect(presented[0].meta.sender_team_id).toBe(team ?? undefined);
   expect(seen).toEqual([{ status: String(status === "verified"), address: from_address ?? "" }]);
-  if (vector.from_stable_id) return;
+  if (permanent) return;
   expect(looked).toEqual(vector.roster ? [vector.row_alias] : []);
   expect(store.toYAML()).toBe(before);
 });
