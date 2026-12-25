@@ -654,7 +654,10 @@ fields that open nothing (no automation, one field too many, a team ID or a name
 that is not canonical, a value that is no object); bodies that do not say it, say
 another team or do not end with it; one from a person, and one to an agent; and one
 that says it in the body only. Each gives the field a reader reads, whether the body says it, and the
-team that the thread is opened to when both are its members. See
+team that the thread is opened to when both are its members. The `service` cases
+send one of them, or a later mail, with what the service knows of the thread and of
+the two, and give the answer: stored, stored before, or 409 with its reason. The
+`reads` cases give who reads the opened thread and what their client takes it for. See
 [the thread of an automation's run](../mail-and-chat.md#the-thread-of-an-automations-run).
 
 ### `hosted-mail-fields-v1.json`
