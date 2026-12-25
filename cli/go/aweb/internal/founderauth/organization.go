@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 
@@ -408,6 +409,10 @@ func (p *Profile) verifyOrganisation(ctx context.Context, coordinates organisati
 	return record, nil
 }
 
+// foundingRefusals are the service's refusals of a creation of which it took
+// nothing.
+var foundingRefusals = []string{"slug_taken", "slug_invalid", "already_creating", "founding_another_organisation", "account_holds_an_id"}
+
 // instruct sends the creation's instruction: the slug, the creator's name in
 // the organisation's teams and, for a creation that issues the creator's ID,
 // their request for it. Every sending has the same body. Before the ID
@@ -533,7 +538,11 @@ func (p *Profile) CreateOrganisation(ctx context.Context, slug, directory, membe
 	pending := &Error{Status: 202, Code: "organisation_pending", Message: beingSetUp(slug)}
 	var coordinates organisationCoordinates
 	err = p.do(ctx, http.MethodGet, path+"/"+domain, nil, p.state.Registered, &coordinates)
-	if isCode(err, "organisation_unknown") && !original.Accepted {
+	// Begun by this account with another key, on a computer that may be lost,
+	// and this sign-in has no ID: it asks with its own, and the service takes
+	// it in the place of an ID that was never registered.
+	elsewhere := err == nil && coordinates.Founder != nil && !original.Accepted && p.state.Person == nil && !p.state.Registered && p.state.Domain != domain
+	if (isCode(err, "organisation_unknown") && !original.Accepted) || elsewhere {
 		if original.MemberName == "" {
 			original.MemberName = memberName
 		}
@@ -547,9 +556,11 @@ func (p *Profile) CreateOrganisation(ctx context.Context, slug, directory, membe
 			return result, err
 		}
 		if err := p.instruct(ctx, path, slug, domain, original); err != nil {
-			if isCode(err, "slug_taken") || isCode(err, "slug_invalid") || isCode(err, "founding_another_organisation") || isCode(err, "account_holds_an_id") {
-				// This organisation will not issue this ID.
-				if e := p.forgetFounderRequest(); e != nil {
+			if slices.ContainsFunc(foundingRefusals, func(code string) bool { return isCode(err, code) }) {
+				// This organisation will not issue this ID, and has taken nothing:
+				// another name, of it or in it, is tried as if for the first time.
+				original.MemberName, original.InstructionStarted = "", false
+				if e := errors.Join(p.forgetFounderRequest(), p.saveOrganisation(original)); e != nil {
 					return result, e
 				}
 			}

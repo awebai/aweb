@@ -993,8 +993,10 @@ seat identity home.
   worker then revokes the certificate, and the same leave asked again
   answers `left`. Retire asks the same leave again every 5 seconds while
   less than 20 seconds have passed since the first `pending` answer, and
-  goes on when it answers `left`. A leave still `pending` after that, or
-  one refused, keeps the home with `seat_member` as before. This holds for
+  goes on when it answers `left`. Each ask is a call with its own limit, so
+  the last can answer after those 20 seconds. When the last ask answers
+  `pending` again, is refused or does not answer, the home is kept with
+  `seat_member` as before. This holds for
   the retire that rolls back a failed start too. A leave through the key's
   holder is not waited for.
 

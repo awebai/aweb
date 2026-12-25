@@ -274,6 +274,10 @@ func rerun(login, again, lead, after string) string {
 	return lead + " this" + after + ":\n\n  " + login
 }
 
+// keptElsewhere is what a person is told whose ID has its key on another
+// computer or in their browser.
+const keptElsewhere = "This email address already has an ID whose key is kept somewhere else: on another machine, or by the sign-in in your browser. Use it there; signing in here cannot make a second ID for the same address, and this cannot be changed from here yet."
+
 // Error says the refusal to a person: what happened and the command to type,
 // never the code, which --json carries (the first-run analysis, rule 7).
 // The service's refusals are grouped by what the person can do (J8, J9,
@@ -283,7 +287,6 @@ func (e *Error) Error() string {
 		return e.Message
 	}
 	ended := "This sign-in has ended. " + rerun(e.Login, e.Again, "Run", " to start a new one")
-	elsewhere := "This email address already has an ID whose key is kept somewhere else: on another machine, or by the sign-in in your browser. Use it there; signing in here cannot make a second ID for the same address, and this cannot be changed from here yet."
 	closed := "This invitation is no longer open. Ask the person who invited you for another."
 	advice := map[string]string{
 		"code_wrong":      "That code was not accepted. A code expires after a few minutes, and a newer email replaces it. " + rerun(e.Login, e.Again, "Run", ", and enter the code from the newest email"),
@@ -300,7 +303,8 @@ func (e *Error) Error() string {
 		"throttled":                     "There have been too many sign-in attempts for this address. " + rerun(e.Login, e.Again, "Wait a minute, then run", ""),
 		"not_a_person":                  "A currently registered human identity is required. Restore current registration before retrying.",
 		"not_registered":                "The original human identity is not registered. Run the aweb org create that issues it again.",
-		"account_holds_an_id":           elsewhere,
+		"account_holds_an_id":           keptElsewhere,
+		"already_creating":              "You are making this organization already, under another name of yours in it, or in your browser. Finish it where you began it, or run the same command with the --member-name you gave first.",
 		"founding_another_organisation": "Your ID is being issued by an organization you began on another machine or in the browser. Finish that one before making another.",
 		"invitation_unknown":            "This invitation was not sent to the email address you signed in with, or there is no such invitation. Join with the address it was sent to, or ask the person who invited you for another.",
 		"invitation_expired":            closed,
@@ -689,7 +693,7 @@ func (p *Profile) accept(answer sessionAnswer) error {
 		case CustodySelf:
 			// The person this sign-in's key became at its first organisation.
 			if person.ID != p.state.ID || person.Key != p.state.Key || person.Domain != p.state.Domain {
-				return refusal("person_binding_conflict", "This session names another identity; email access cannot recover its missing signing key. Restore the original custody.")
+				return refusal("person_binding_conflict", keptElsewhere)
 			}
 		default:
 			return refusal("person_binding_conflict", "The service did not say who holds this person's key; nothing was selected.")

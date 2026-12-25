@@ -55,6 +55,7 @@ func TestServiceRefusalsSayWhatToDo(t *testing.T) {
 		"subject_mismatch":              otherKey,
 		"throttled":                     "There have been too many sign-in attempts for this address. Wait a minute, then run this:\n\n  aweb auth login alice@example.test",
 		"account_holds_an_id":           elsewhere,
+		"already_creating":              "You are making this organization already, under another name of yours in it, or in your browser. Finish it where you began it, or run the same command with the --member-name you gave first.",
 		"founding_another_organisation": "Your ID is being issued by an organization you began on another machine or in the browser. Finish that one before making another.",
 		"id_bound_other":                "This ID belongs to another account. Sign in with that account's email address, in place of EMAIL:\n\n  aweb auth login EMAIL",
 		"something_new":                 "aweb's service refused this request (HTTP 409, something_new). This is not something you caused or can fix here. Run the same command again in a minute; if it is refused again, report that line.",

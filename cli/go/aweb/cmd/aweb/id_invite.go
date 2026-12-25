@@ -445,7 +445,7 @@ func (r *personRequest) signed(ctx context.Context, method string, target *url.U
 	return func() (holderAnswer, error) {
 		again := request.Clone(ctx)
 		again.Body = io.NopCloser(bytes.NewReader(body))
-		response, err := awid.NewNoRedirectClient().Do(again)
+		response, err := awid.DoNoRedirect(awid.NewNoRedirectClient(), again)
 		if err != nil {
 			return holderAnswer{}, err
 		}
