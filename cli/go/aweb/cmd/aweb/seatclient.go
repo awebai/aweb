@@ -83,6 +83,10 @@ func seatClientOf(ctx context.Context, seat standinghome.GrantSeat) (*aweb.Clien
 	}
 	subject := grant.Subject
 	stableID, address := strings.TrimSpace(subject.DIDAW), strings.TrimSpace(subject.Address)
+	if stableID == "" {
+		// Only an identity with a permanent ID has an address (docs/identity.md).
+		address = ""
+	}
 	c.SetGrantSubject(seat.Service.Team, stableID, strings.TrimSpace(subject.DIDKey), address, strings.TrimSpace(subject.Alias))
 	if socket := strings.TrimSpace(grant.Custody.SocketPath); socket != "" {
 		custody := &awid.UnixCustodyClient{SocketPath: socket}

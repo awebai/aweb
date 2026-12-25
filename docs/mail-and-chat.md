@@ -2043,8 +2043,9 @@ reconnect.
 To decide whether a message is from X, a program compares its `from_stable_id`
 with X's permanent ID (`did:aw:…`) when X has one, and otherwise its `from_did`
 with X's `did:key:…`, on a message whose `verification_status` is `verified` or
-`verified_custodial`. A name or an address never decides it, and an answer is
-matched by its `conversation_id`.
+`verified_custodial`. The two say the same of who sent it; `verified_custodial`
+adds that a service holds the sender's key and signed for them. A name or an
+address never decides it, and an answer is matched by its `conversation_id`.
 
 Only an identity with a permanent ID has an address
 ([names and addresses](identity.md#name-and-address-rules)). So a sender without
@@ -2058,14 +2059,26 @@ one has no address in any output, also in mail stored before this rule:
 | `from_alias`, in chat `from_agent` | the name | the name |
 | `sender_membership` | the member row | the member row: `team_id`, and `member_alias` while it is active |
 
-This holds for `aweb mail inbox`, `mail show`, the `mail` line of `mail sync`,
-`chat history`, `chat pending` (`last_from_stable_id`, `last_from_address`,
-`last_from_did`, `last_from`) and `events stream`, its `raw` included, and for the
-`address` of each of a thread's `participant_details`, whose
-`participant_ref.did` is the permanent ID, or the key of a participant without
-one. In text such a sender is `yara`, or `ops~yara` from the team `ops` of the
-same domain. Both the name and the team are the service's, from the member row,
-never what the message signs of itself.
+This holds for `aweb mail inbox`, `mail show`, the `mail` line of `mail sync` and
+`chat history`. `chat pending` has the same fields as `last_from_stable_id`,
+`last_from_address`, `last_from_did` and `last_from`, and `events stream` has them
+too, also in its `raw`; neither has `sender_membership`. The lines `withheld` and
+`thread` of `mail sync` name no sender, and its `actionable_mail` line only
+`from_alias`, as a hint. The `address` of each of a thread's `participant_details`
+follows the rule too; its `participant_ref.did` is the permanent ID, or the key of
+a participant without one. Do not pair `participant_dids` with
+`participant_addresses` by position: the addresses are only of those who have one.
+
+In text such a sender is `yara`, `ops~yara` from the team `ops` of the same
+domain, and `ops:other.org/yara` from a team of another domain. Both the name and
+the team are the service's, from the member row, never what the message signs of
+itself.
+
+An agent that has ended, one without a permanent ID, reads as
+`identity_mismatch` with `sender_membership.state` `inactive`; `from_did` is still
+the key that signed. In `chat pending`, `last_from` beside an encrypted preview of
+theirs is that key, since the session no longer names them. Mail signed with a
+key that a `replace-key` has since replaced is an `identity_mismatch` too.
 
 `from_did` is the key that signed, checked, in a message whose status is
 `verified`, `verified_custodial`, `verified_legacy`, `verification_stale` or

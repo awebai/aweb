@@ -151,3 +151,36 @@ func TestStableIDMigrationReportsWhyItDeclined(t *testing.T) {
 		})
 	}
 }
+
+// An entry of a key alone vouches for no permanent ID: a message that claims
+// one is stale, and the entry stays, until the registry confirms it. The same
+// message then reads verified.
+func TestAKeyOnlyEntryWaitsForTheRegistryToConfirmTheID(t *testing.T) {
+	const address = "acme.com/bob"
+	ctx := context.Background()
+	c, pins := migrationClient(t, "")
+	registry := registryNaming{did: migrationDID, stableID: migrationStableID}
+	away := stubIdentityResolver{resolve: func(context.Context, string) (*ResolvedIdentity, error) { return nil, context.DeadlineExceeded }}
+	read := func(stableID string) VerificationStatus {
+		// The registry's answer is asked again, as by the next command.
+		c.metaCache.Delete(address)
+		status, _ := c.NormalizeReceivedSender(ctx, Verified, ReceivedSender{Address: address, Alias: "bob", DID: migrationDID, StableID: stableID})
+		return status
+	}
+
+	pins.StorePin(migrationDID, address, "", "")
+	c.SetResolver(away)
+	for _, claimed := range []string{migrationStableID, "did:aw:another"} {
+		if got := read(claimed); got != VerificationStale || pins.Addresses[address] != migrationDID || len(pins.Pins) != 1 || pins.Pins[migrationDID].StableID != "" {
+			t.Fatalf("%s with the registry away: %s, entries %+v", claimed, got, pins)
+		}
+	}
+	c.SetResolver(registry)
+	if got := read(migrationStableID); got != Verified || pins.Addresses[address] != migrationStableID || len(pins.Pins) != 1 {
+		t.Fatalf("with the registry's answer: %s, entries %+v", got, pins)
+	}
+	c.SetResolver(away)
+	if got := read(migrationStableID); got != Verified {
+		t.Fatalf("with an entry of the ID and the registry away: %s", got)
+	}
+}

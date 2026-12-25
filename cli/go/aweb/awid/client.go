@@ -1321,10 +1321,10 @@ func (c *Client) checkResolvedSenderPin(ctx context.Context, check resolvedSende
 	// stable identity's current key, or the authority for the address named
 	// the signing key and the stable identity the sender claims.
 	confirmed := registryConfirmedCurrentKey || meta.names(fromDID, fromStableID)
+	if meta.Resolved && meta.IdentityScope == IdentityModeLocal && fromStableID != "" {
+		return rosterSenderStatus(meta, fromDID, fromStableID)
+	}
 	if c.pinStore == nil {
-		if meta.Resolved && meta.IdentityScope == IdentityModeLocal {
-			return status
-		}
 		if !confirmed {
 			return unconfirmedSenderStatus(meta, fromStableID)
 		}
@@ -1351,6 +1351,10 @@ func (c *Client) checkResolvedSenderPin(ctx context.Context, check resolvedSende
 		// and the did:key matches, migrate to stable_id pin before the check.
 		if existingDID, ok := c.pinStore.Addresses[trustAddress]; ok && existingDID == fromDID {
 			if existingPin, hasDIDPin := c.pinStore.Pins[fromDID]; hasDIDPin {
+				// An entry of the key alone says nothing of the ID.
+				if !confirmed {
+					return unconfirmedSenderStatus(meta, fromStableID)
+				}
 				// A stable id is one key and a pin carries one address, so an
 				// identity already pinned at another address cannot also move
 				// onto that key here. Migrating anyway would overwrite the pin
