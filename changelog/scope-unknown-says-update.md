@@ -1,0 +1,1 @@
+- `aweb auth login`: when the service does not know a permission this version of `aweb` asks for, the refusal says that the two versions do not match and to update `aweb`.
