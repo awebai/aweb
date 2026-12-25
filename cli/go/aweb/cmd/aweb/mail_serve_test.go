@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"slices"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -311,6 +312,31 @@ func TestMailServeReadsForTwoPeopleAtOnce(t *testing.T) {
 	status := ask(t, socket, map[string]any{"v": 1, "op": "status"}).answers()
 	if len(status) != 1 || status[0]["type"] != "status" || status[0]["readers"].(float64) < 1 || status[0]["max_readers"] != float64(mailServeMaxReaders) {
 		t.Fatalf("status: %v", status)
+	}
+}
+
+// Many connections at once take exactly the places there are, and one that is
+// refused is never counted, not for a moment either.
+func TestMailServeCountsOnlyThePlacesItGives(t *testing.T) {
+	p := &mailServer{maxReaders: 7}
+	for range 2000 {
+		var taken atomic.Int64
+		var all sync.WaitGroup
+		for range 40 {
+			all.Go(func() {
+				if p.reserve() {
+					taken.Add(1)
+				}
+				if counted := p.readers.Load(); counted > p.maxReaders {
+					t.Errorf("%d places of %d", counted, p.maxReaders)
+				}
+			})
+		}
+		all.Wait()
+		if taken.Load() != p.maxReaders || t.Failed() {
+			t.Fatalf("%d connections took a place of %d", taken.Load(), p.maxReaders)
+		}
+		p.readers.Store(0)
 	}
 }
 
