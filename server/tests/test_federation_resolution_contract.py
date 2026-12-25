@@ -458,7 +458,7 @@ async def test_a_nonresident_with_no_delivery_origin_is_refused_with_its_reason(
     privacy_app, monkeypatch, channel, domain
 ):
     """The refusal names its reason, whether or not this service serves the
-    address's namespace, and nothing is stored."""
+    address's namespace, and nothing is stored, as a message or to be sent."""
     env = privacy_app
     signing_key, _, did_key = _make_keypair()
     away = SimpleNamespace(sk=signing_key, did=did_key)
@@ -472,6 +472,8 @@ async def test_a_nonresident_with_no_delivery_origin_is_refused_with_its_reason(
         False,
     )
     assert await _stored_messages(env) == 0
+    waiting = "SELECT count(*) FROM {{tables.federation_mutation_outbox}}"
+    assert await env.db.fetch_value(waiting) == 0
 
 
 async def _discovery_of_bob_is_kept(env):
