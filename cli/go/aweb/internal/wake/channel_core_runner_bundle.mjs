@@ -10378,7 +10378,7 @@ var SenderTrustManager = class {
     if (context && !context.fromDID && isTrustedVerificationStatus(status2)) {
       return void 0;
     }
-    const rosterAlias = this.teamRosterAliasReference(trimmedAddress);
+    const rosterAlias = this.teamRosterAliasReference(trimmedAddress, !!fromStableID);
     const trustAddress = this.canonicalTrustAddress(trimmedAddress);
     const presentationRoster = rosterAlias !== void 0 && isTrustedVerificationStatus(status2) ? context?.presentationRoster : void 0;
     const withID = !!fromStableID;
@@ -10401,7 +10401,14 @@ var SenderTrustManager = class {
       fromStableID,
       addressUnread
     ) : void 0;
-    const resolved = { trustAddress, meta, stableIdentityCheck };
+    const signedName = context && signsOnlyAName(context.signedName) ? signedLabel(context.signedName) : void 0;
+    let nameStatus, receivedSender;
+    if (signedName && withID) {
+      const { registryURL, claimedAddress } = stableIdentityCheck?.result ?? {};
+      if (!registryURL || claimedAddress) receivedSender = await this.prepareReceivedSender(status2, fromStableID, context);
+      else nameStatus = this.signedNameStatus(signedName, trimmedAddress, fromStableID, context.senderMembership);
+    }
+    const resolved = receivedSender ? { trustAddress, meta: this.unavailableAgentMeta(), receivedSender, withoutAddress: true } : { trustAddress, meta, stableIdentityCheck, nameStatus };
     this.preparedMetadata.add(resolved);
     return resolved;
   }
@@ -10457,7 +10464,11 @@ var SenderTrustManager = class {
       resolved
     ));
     const { registryURL, enrollment } = (resolved?.receivedSender?.answer ?? resolved?.stableIdentityCheck)?.result ?? {};
-    return registryURL && isTrustedVerificationStatus(result.status) ? { ...result, keyFrom: { registryURL, ...enrollment ? { enrollment } : {} } } : result;
+    return {
+      ...result,
+      ...registryURL && isTrustedVerificationStatus(result.status) ? { keyFrom: { registryURL, ...enrollment ? { enrollment } : {} } } : {},
+      ...resolved?.withoutAddress ? { withoutAddress: true } : {}
+    };
   }
   consumeResolvedMetadata(rawAddress, resolvedMetadata) {
     if (!resolvedMetadata || !this.preparedMetadata.delete(resolvedMetadata)) return void 0;
@@ -10520,7 +10531,7 @@ var SenderTrustManager = class {
     if (judged.moved) return { status: judged.status, stored: false, moved: true };
     const holder = store.addresses.get(trustAddress);
     const another = meta.resolved && holder !== void 0 && holder !== fromStableID && holder !== fromDID && !this.verifyReplacementAnnouncement(trustAddress, replacementAnnouncement, fromDID, holder, meta);
-    const verdict = another ? "identity_mismatch" : judged.status === "verification_stale" && meta.resolved && meta.stableID !== fromStableID && !resolved.stableIdentityCheck.result.claimedAddress ? "identity_mismatch" : judged.status;
+    const verdict = another ? "identity_mismatch" : judged.status === "verified" && resolved.nameStatus ? resolved.nameStatus : judged.status === "verification_stale" && meta.resolved && meta.stableID !== fromStableID && !resolved.stableIdentityCheck.result.claimedAddress ? "identity_mismatch" : judged.status;
     const recorded = judged.record && (verdict === "verified" || !judged.makesHome) ? this.recordState(store, fromStableID, judged.record) : false;
     if (verdict !== "verified") return { status: verdict, stored: recorded === true };
     if (recorded === "refused") return { status: "verification_stale", stored: false };
@@ -10581,18 +10592,33 @@ var SenderTrustManager = class {
       return false;
     }
   }
+  /**
+   * Whether a name that the message signs is the sender's, whose address was
+   * confirmed: the name in that address, or theirs as an active member of a team.
+   */
+  signedNameStatus({ did, name }, address, stableID, row) {
+    if (did || !name || name.toLowerCase() === address.slice(address.lastIndexOf("/") + 1).toLowerCase()) return void 0;
+    const alias = row?.state === "active" && row.member_did_aw === stableID ? row.member_alias : void 0;
+    return alias === name ? void 0 : alias ? "identity_mismatch" : "verification_stale";
+  }
   async prepareReceivedSender(status2, stableID, context) {
     const check = { fromDID: context.fromDID || "", stableID, status: status2 || "unverified" };
     if (!isTrustedVerificationStatus(check.status) || !context.fromDID) return check;
     const membership = context.senderMembership;
     check.status = "verification_stale";
     if (!membership || membership.state === "unknown") return check;
-    const { did, name } = signedLabel(context.signedName ?? "");
-    if (membership.state !== "active" || membership.member_did_aw !== stableID || !did && name && membership.member_alias && membership.member_alias !== name) {
+    if (membership.state !== "active" || membership.member_did_aw !== stableID) {
       check.status = "identity_mismatch";
       return check;
     }
     if (!this.teamID || membership.team_id !== this.teamID) return check;
+    if (signsOnlyAName(context.signedName)) {
+      const { did, name } = signedLabel(context.signedName);
+      if (!did && membership.member_alias && membership.member_alias !== name) {
+        check.status = "identity_mismatch";
+        return check;
+      }
+    }
     check.status = "verified";
     check.rowKey = membership.member_did_key || void 0;
     check.answer = await this.askIdentity(context.pinStore, stableID, context.fromDID, (home) => this.registry.verifyReceivedIdentity(this.teamID, stableID, context.fromDID, home, context.senderIdChain, context.earlyKeyRead));
@@ -10940,7 +10966,13 @@ var SenderTrustManager = class {
     const random = Math.max(0, Math.min(0.999999999, this.random()));
     return minimum + Math.floor(random * jitter);
   }
-  teamRosterAliasReference(address) {
+  /**
+   * The member of the reader's team that address names. An address is no
+   * membership: of a sender with a permanent ID, its domain's registry says whose
+   * it is, for the reader's own domain too.
+   */
+  teamRosterAliasReference(address, withID) {
+    if (withID && address.includes("/") && !address.trim().toLowerCase().startsWith(`${this.teamID.toLowerCase()}/`)) return void 0;
     const client = this.client;
     return teamRosterAliasReference(
       address,
@@ -10953,7 +10985,7 @@ var SenderTrustManager = class {
     if (!trimmed) {
       throw new Error("missing address");
     }
-    const localAlias = this.teamRosterAliasReference(trimmed);
+    const localAlias = this.teamRosterAliasReference(trimmed, withID);
     if (localAlias === void 0) {
       if (trimmed.includes("/")) {
         return this.registry.resolveIdentity(trimmed, !withID);
@@ -10966,7 +10998,6 @@ var SenderTrustManager = class {
     }
     const member = await this.lookupMember(localAlias);
     if (member === null) {
-      if (trimmed.includes("/") && !trimmed.toLowerCase().startsWith(qualifiedTeamPrefix)) return this.registry.resolveIdentity(trimmed, !withID);
       throw Object.assign(new Error(`local alias ${localAlias} is not a current member of the authenticated team`), {
         statusCode: 404
       });
@@ -11083,6 +11114,9 @@ function teamRosterAliasReference(value, teamID, includeProjectedAddress) {
 }
 function claimsNoPermanentID(stableID) {
   return !!stableID && !stableID.startsWith("did:aw:");
+}
+function signsOnlyAName(signedName) {
+  return !!signedName?.trim() && !signedName.includes("/");
 }
 function signedLabel(value) {
   const label = value.trim();
@@ -12285,6 +12319,7 @@ async function dispatchMailEvent(options, dispatched, event, log, turn, claimed,
     }
     const trust = await check.judge();
     emitTrace(options, "trust_completed", messageEvent, "mail");
+    if (trust.withoutAddress) msg.from_address = void 0;
     msg.verification_status = trust.status;
     const authenticated = isTrustedVerificationStatus(msg.verification_status);
     if (!authenticated) Object.assign(msg, msg.projected_sender);
@@ -12356,6 +12391,7 @@ async function dispatchRoomPostEvent(options, dispatched, event, turn, claimed) 
   if (answer === "refused") return setAside(true, senderKey({ from_address: `room:${roomID}` }));
   const { post, check } = answer, sender = senderKey(post);
   const trust = await check.judge();
+  if (trust.withoutAddress) post.from_address = void 0;
   post.verification_status = trust.status;
   const authenticated = isTrustedVerificationStatus(post.verification_status);
   const responsibility = typeof options.trust.verifyResponsibility === "function" ? await options.trust.verifyResponsibility(post, authenticated, trust.keyFrom) : await readReceivedIdChain(post, authenticated, { evidence: async () => null });
@@ -12449,6 +12485,7 @@ async function dispatchChatEvent(options, dispatched, event, turn, claimed) {
     }
     const trust = await check.judge();
     emitTrace(options, "trust_completed", messageEvent, lane);
+    if (trust.withoutAddress) msg.from_address = void 0;
     msg.verification_status = trust.status;
     const authenticated = isTrustedVerificationStatus(msg.verification_status);
     if (!authenticated) Object.assign(msg, msg.projected_sender);
@@ -12518,11 +12555,7 @@ async function commitPinStore(options) {
     throw error;
   }
 }
-function claimsNoAddress(msg) {
-  return !!msg.from_stable_id?.startsWith("did:aw:") && !!msg.signed_from && !msg.signed_from.includes("/");
-}
 function checkMessageSender(options, msg, fromAlias, fromAddress, toDID, toStableID, event, lane, presentationRoster, earlyKeyRead) {
-  if (claimsNoAddress(msg)) fromAddress = msg.from_address = void 0;
   const senderAddress = fromAddress?.trim() || (msg.signed_from?.includes("/") ? msg.signed_from : "");
   const trustAddress = senderTrustReference(senderAddress, msg.from_stable_id, msg.from_did);
   const resolveTrustMetadata = options.trust.resolveTrustMetadata;
@@ -12546,7 +12579,9 @@ function checkMessageSender(options, msg, fromAlias, fromAddress, toDID, toStabl
       senderName: fromAlias,
       pinStore: options.pinStore,
       fromDID: msg.from_did,
-      verificationAddress: msg.signed_from || fromAddress || fromAlias || "",
+      // A message to a name signs a name. The address of the row then says which registry is
+      // asked, and that registry whether the address is this ID's; the home says the key.
+      verificationAddress: (msg.signed_from?.includes("/") ? msg.signed_from : senderAddress) || fromAlias || "",
       // One check takes it: a second attempt reads again.
       earlyKeyRead
     }

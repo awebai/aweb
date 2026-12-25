@@ -1172,6 +1172,7 @@ async function dispatchMailEvent(
     }
     const trust = await check.judge();
     emitTrace(options, "trust_completed", messageEvent, "mail");
+    if (trust.withoutAddress) msg.from_address = undefined;
     msg.verification_status = trust.status as InboxMessage["verification_status"];
     const authenticated = isTrustedVerificationStatus(msg.verification_status);
     // What neither the row nor the registry confirmed is not shown.
@@ -1257,6 +1258,7 @@ async function dispatchRoomPostEvent(
   if (answer === "refused") return setAside(true, senderKey({ from_address: `room:${roomID}` }));
   const { post, check } = answer, sender = senderKey(post);
   const trust = await check.judge();
+  if (trust.withoutAddress) post.from_address = undefined;
   post.verification_status = trust.status;
   const authenticated = isTrustedVerificationStatus(post.verification_status);
   const responsibility = typeof options.trust.verifyResponsibility === "function"
@@ -1353,6 +1355,7 @@ async function dispatchChatEvent(
     }
     const trust = await check.judge();
     emitTrace(options, "trust_completed", messageEvent, lane);
+    if (trust.withoutAddress) msg.from_address = undefined;
     msg.verification_status = trust.status as ChatMessage["verification_status"];
     const authenticated = isTrustedVerificationStatus(msg.verification_status);
     if (!authenticated) Object.assign(msg, msg.projected_sender);
@@ -1439,23 +1442,13 @@ async function commitPinStore(
 }
 
 /**
- * A sender with a permanent ID who signs a name and no address, as in every
- * message to a name, claims none. Nobody signed the one of the row, and nobody is
- * asked about it: it chooses no registry, and is neither shown nor pinned
- * (docs/identity-messaging-contract.md, "Received global senders without an address").
- */
-function claimsNoAddress(msg: Pick<InboxMessage | ChatMessage, "from_stable_id" | "signed_from">): boolean {
-  return !!msg.from_stable_id?.startsWith("did:aw:") && !!msg.signed_from && !msg.signed_from.includes("/");
-}
-
-/**
  * The check of a message's sender, in two parts: what its registries say is
  * asked here, beside other messages; judge, in the message's turn, decides on
  * the newest state, and records.
  */
 function checkMessageSender(
   options: Pick<ChannelLoopOptions, "trust" | "pinStore" | "pinStorePath" | "pinStoreWriter" | "workdir" | "awCommand" | "onTrace">,
-  msg: Pick<InboxMessage | ChatMessage, "verification_status" | "from_did" | "from_stable_id" | "rotation_announcement" | "replacement_announcement" | "signed_from" | "signed_from_team_id" | "projected_from_did" | "projected_sender" | "sender_membership" | "id_chain" | "from_address">,
+  msg: Pick<InboxMessage | ChatMessage, "verification_status" | "from_did" | "from_stable_id" | "rotation_announcement" | "replacement_announcement" | "signed_from" | "signed_from_team_id" | "projected_from_did" | "projected_sender" | "sender_membership" | "id_chain">,
   fromAlias: string | undefined,
   fromAddress: string | undefined,
   toDID: string | undefined,
@@ -1465,7 +1458,6 @@ function checkMessageSender(
   presentationRoster?: ReturnType<SenderTrustManager["newPresentationRoster"]>,
   earlyKeyRead?: EarlyReceivedKeyRead,
 ): { asked: Promise<unknown>; judge(): ReturnType<typeof normalizeMessageTrust> } {
-  if (claimsNoAddress(msg)) fromAddress = msg.from_address = undefined;
   // The address of the row, or the one that the message signs: a claim, for the registry.
   const senderAddress = fromAddress?.trim() || (msg.signed_from?.includes("/") ? msg.signed_from : "");
   const trustAddress = senderTrustReference(senderAddress, msg.from_stable_id, msg.from_did);
@@ -1491,7 +1483,9 @@ function checkMessageSender(
         senderName: fromAlias,
         pinStore: options.pinStore,
         fromDID: msg.from_did,
-        verificationAddress: msg.signed_from || fromAddress || fromAlias || "",
+        // A message to a name signs a name. The address of the row then says which registry is
+        // asked, and that registry whether the address is this ID's; the home says the key.
+        verificationAddress: (msg.signed_from?.includes("/") ? msg.signed_from : senderAddress) || fromAlias || "",
         // One check takes it: a second attempt reads again.
         earlyKeyRead,
       },
