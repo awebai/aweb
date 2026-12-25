@@ -3656,8 +3656,8 @@ var APIClient = class {
       "X-AWEB-Signed-Payload": signed["X-AWEB-Signed-Payload"]
     };
   }
-  rootAuthHeaders(method, path, bodyText, claim, value, standing) {
-    const signed = signRequestHeaders({ baseURL: this.baseURL, path, method, bodyText, signingKey: this.auth.signingKey, claim, value, timestamp: canonicalTimestamp(), standing });
+  rootAuthHeaders(method, path, bodyText, claim2, value, standing) {
+    const signed = signRequestHeaders({ baseURL: this.baseURL, path, method, bodyText, signingKey: this.auth.signingKey, claim: claim2, value, timestamp: canonicalTimestamp(), standing });
     return {
       Authorization: signed.Authorization,
       "X-AWEB-Timestamp": signed["X-AWEB-Timestamp"],
@@ -4045,28 +4045,37 @@ function everyClaimMatches(signed, displayed) {
       continue;
     }
     const shown = value ?? "";
-    const claim = signed[name];
-    if (typeof claim !== "string") return false;
-    if (claim === shown) continue;
-    if (stableIdentityStandsFor(signed, name, shown, claim, displayed)) continue;
+    const claim2 = signed[name];
+    if (typeof claim2 !== "string") return false;
+    if (claim2 === shown) continue;
+    if (stableIdentityStandsFor(signed, name, shown, claim2, displayed)) continue;
     return false;
   }
   return true;
 }
-function stableIdentityStandsFor(signed, name, shown, claim, displayed) {
+function stableIdentityStandsFor(signed, name, shown, claim2, displayed) {
   if (name !== "from_did" && name !== "to_did") return false;
   if (!shown.startsWith("did:aw:")) return false;
   const stable = signed[name === "from_did" ? "from_stable_id" : "to_stable_id"];
-  if (claim.startsWith("did:key:")) return stable === shown;
-  return name === "to_did" && claim === "" && stable === shown && typeof signed.conversation_id === "string" && signed.conversation_id !== "" && signed.conversation_id === (displayed.conversation_id ?? "");
+  if (claim2.startsWith("did:key:")) return stable === shown;
+  return name === "to_did" && claim2 === "" && stable === shown && typeof signed.conversation_id === "string" && signed.conversation_id !== "" && signed.conversation_id === (displayed.conversation_id ?? "");
 }
 
 // packages/channel-core/src/api/mail.ts
+async function fetchUnreadPage(client, limit, cursor, log, reader, signal) {
+  const params = new URLSearchParams({ unread_only: "true", limit: String(limit) });
+  if (cursor) params.set("cursor", cursor);
+  const page = await readInbox(client, params, log, reader, signal);
+  return { messages: page.messages, next: page.has_more && page.next_cursor || void 0 };
+}
 async function fetchInbox(client, unreadOnly = true, limit = 50, messageID, log = (message) => console.error(message), reader = { did: "", stableID: "" }, signal) {
   const params = new URLSearchParams();
   if (unreadOnly) params.set("unread_only", "true");
   if (limit > 0) params.set("limit", String(limit));
   if ((messageID || "").trim()) params.set("message_id", messageID.trim());
+  return (await readInbox(client, params, log, reader, signal)).messages;
+}
+async function readInbox(client, params, log, reader, signal) {
   const path = `/v1/messages/inbox?${params}`;
   const resp = await client.get(path, ...signal ? [signal] : []);
   let verificationErrors = 0;
@@ -4096,7 +4105,7 @@ async function fetchInbox(client, unreadOnly = true, limit = 50, messageID, log 
     const verb = verificationErrors === 1 ? "it remains" : "they remain";
     log(`aweb: skipped verification for ${verificationErrors} inbox ${noun}; ${verb} unread`);
   }
-  return resp.messages;
+  return resp;
 }
 function displayMatchesSignedClaims(msg, reader) {
   if (!msg.signed_payload) return true;
@@ -8818,10 +8827,10 @@ var RegistryResolver = class _RegistryResolver {
     }
     if (resolvedAddress.response.did_aw !== stableID) {
       const readKey = `address:${split2.domain}/${split2.name}`;
-      const claim = this.claimForcedRead(readKey);
+      const claim2 = this.claimForcedRead(readKey);
       const notReadAgain = (error) => home ? this.verifyAtHome(stableID, expectedCurrentDidKey, home, "anothers") : { outcome: "STALE_CACHE", error, countsForNone: true, claimedAddress: "anothers" };
-      if (!claim.allowed && claim.lastFailed) return notReadAgain("registry address could not be read again in this interval");
-      if (claim.allowed) {
+      if (!claim2.allowed && claim2.lastFailed) return notReadAgain("registry address could not be read again in this interval");
+      if (claim2.allowed) {
         try {
           resolvedAddress = await this.resolveAddress(split2.domain, split2.name, true);
           this.recordForcedRead(readKey, false);
@@ -9009,15 +9018,15 @@ var RegistryResolver = class _RegistryResolver {
     const expectedKey = expectedCurrentDidKey.trim();
     if (expectedKey && resolution.current_did_key !== expectedKey && !fresh) {
       const readKey = `key:${registryURL}|${stableID}`;
-      const claim = this.claimForcedRead(readKey);
-      if (!claim.allowed && claim.lastFailed) {
+      const claim2 = this.claimForcedRead(readKey);
+      if (!claim2.allowed && claim2.lastFailed) {
         return {
           outcome: "STALE_CACHE",
           currentDidKey: resolution.current_did_key,
           error: "registry key could not be read again in this interval"
         };
       }
-      if (claim.allowed) {
+      if (claim2.allowed) {
         const staleKey = resolution.current_did_key;
         try {
           resolution = await this.resolveDidKey(registryURL, stableID, true);
@@ -11052,6 +11061,217 @@ import { dirname as dirname2, join as join2 } from "node:path";
 import { homedir } from "node:os";
 import { appendFile, mkdir, open, readFile as readFile4, rename, rm } from "node:fs/promises";
 
+// packages/channel-core/src/set_aside.ts
+import { createHash as createHash4 } from "node:crypto";
+var ROUND_MS = 1e4;
+var ROUND_SENDERS = 16;
+var ROUND_TIME_MS = 1e4;
+var ROUND_PAGES = 4;
+var WAITING_DELAYS_MS = [1e4, 10 * 6e4];
+var REFUSED_DELAYS_MS = [30 * 6e4, 6 * 60 * 6e4];
+var TOLD_AGAIN_MS = 60 * 6e4;
+var HELD_MAX = 1e3;
+var HELD_OF_ONE_SENDER_MAX = 100;
+function senderKey(row) {
+  return createHash4("sha256").update(JSON.stringify([row.from_did ?? "", row.from_stable_id ?? "", row.from_address ?? ""])).digest("hex").slice(0, 24);
+}
+var SetAside = class {
+  constructor(options) {
+    this.options = options;
+    this.now = options.now ?? Date.now;
+    for (const key of options.record.heldKeys()) {
+      const message = parseKey(key);
+      if (message) this.put(message);
+      else options.record.release(key);
+    }
+  }
+  options;
+  senders = /* @__PURE__ */ new Map();
+  told = { waiting: { some: false, at: -Infinity }, refused: { some: false, at: -Infinity } };
+  now;
+  trying;
+  /** Whether anything waits. */
+  get size() {
+    return [...this.senders.values()].reduce((sum, { messages, more }) => sum + messages.size + (more ? 1 : 0), 0);
+  }
+  /** Durable when it returns: only then may the event count as applied. */
+  async add(message) {
+    if (this.trying?.id === messageKey(message)) this.trying.heldAgain = true;
+    if (this.put(message)) await this.options.record.save();
+  }
+  /** The agent is told, and some of what waits is tried again. */
+  async round() {
+    await this.tell();
+    const started = this.now(), inTime = () => this.now() - started < ROUND_TIME_MS;
+    const due = [...this.senders].filter(([, sender]) => sender.due <= started).sort(([, a], [, b]) => a.tried - b.tried).slice(0, ROUND_SENDERS);
+    let changed = false;
+    try {
+      for (const [key, sender] of due) {
+        if (!inTime()) break;
+        sender.tried = this.now();
+        while (inTime()) {
+          if (sender.messages.size === 0 && sender.more) await this.refill(key, sender);
+          const [id, message] = sender.messages.entries().next().value ?? [];
+          if (!id || !message) break;
+          this.trying = { id, heldAgain: false };
+          const tried = await this.options.attempt(message);
+          const heldAgain = this.trying.heldAgain || !tried;
+          const now = sender.messages.get(id) ?? message;
+          sender.messages.delete(id);
+          if (heldAgain) {
+            sender.messages.set(id, now);
+            sender.delay = Math.min(sender.delay * 2, delays(sender)[1]);
+            sender.due = this.now() + sender.delay;
+            this.options.record.hold(recordKey(now));
+            changed = true;
+            break;
+          }
+          this.options.record.release(recordKey(now));
+          changed = true;
+          sender.delay = delays(sender)[0];
+          sender.due = this.now();
+        }
+        if (sender.messages.size === 0 && !sender.more) this.senders.delete(key);
+      }
+    } catch (error) {
+      this.options.log(`aweb: messages that wait are tried again later: ${error instanceof Error ? error.message : String(error)}`);
+    } finally {
+      this.trying = void 0;
+      this.count();
+      if (changed) await this.options.record.save();
+    }
+  }
+  /** Rounds, until the signal ends them. */
+  async run(signal, everyMs = ROUND_MS) {
+    while (!signal.aborted) {
+      await new Promise((resolve2) => {
+        const done = () => {
+          clearTimeout(timer);
+          signal.removeEventListener("abort", done);
+          resolve2();
+        };
+        const timer = setTimeout(done, everyMs);
+        signal.addEventListener("abort", done, { once: true });
+      });
+      if (signal.aborted) return;
+      try {
+        await this.round();
+      } catch (error) {
+        this.options.log(`aweb: messages that wait: ${error instanceof Error ? error.message : String(error)}`);
+      }
+    }
+  }
+  put(message) {
+    const id = messageKey(message);
+    let sender = this.senders.get(message.sender);
+    if (!sender) {
+      if (this.size >= HELD_MAX && !this.makeRoom()) return false;
+      const [delay2] = delays(message);
+      sender = { messages: /* @__PURE__ */ new Map(), more: false, refused: message.refused, delay: delay2, due: this.now() + delay2, tried: 0 };
+      this.senders.set(message.sender, sender);
+    }
+    const before = sender.messages.get(id);
+    if (before?.refused === message.refused) return false;
+    if (before) this.options.record.release(recordKey(before));
+    else if (message.messageID === "" || sender.messages.size >= HELD_OF_ONE_SENDER_MAX || this.size >= HELD_MAX && !this.makeRoom()) {
+      if (sender.more) return false;
+      sender.more = true;
+      this.options.record.hold(recordKey({ ...message, messageID: "", conversationID: "" }));
+      return true;
+    }
+    if (sender.refused !== message.refused) {
+      sender.refused = message.refused;
+      sender.delay = delays(message)[0];
+      sender.due = this.now() + sender.delay;
+    }
+    sender.messages.set(id, message);
+    this.options.record.hold(recordKey(message));
+    return true;
+  }
+  makeRoom() {
+    const most = [...this.senders].sort(([, a], [, b]) => b.messages.size - a.messages.size)[0];
+    if (most && most[1].messages.size > 1) {
+      const [key, sender] = most, last = [...sender.messages.values()].at(-1);
+      sender.messages.delete(messageKey(last));
+      this.options.record.release(recordKey(last));
+      if (!sender.more) {
+        sender.more = true;
+        this.options.record.hold(recordKey({ ...last, sender: key, messageID: "", conversationID: "" }));
+      }
+      return true;
+    }
+    const refused = [...this.senders].find(([, sender]) => sender.refused);
+    if (!refused) return false;
+    for (const message of refused[1].messages.values()) this.options.record.release(recordKey(message));
+    return this.senders.delete(refused[0]);
+  }
+  /** More of a sender who came out, from the unread mail. */
+  async refill(key, sender) {
+    let cursor;
+    for (let page = 0; page < ROUND_PAGES; page += 1) {
+      const { messages, next } = await this.options.unread(cursor);
+      for (const message of messages) {
+        if (message.sender === key && sender.messages.size < HELD_OF_ONE_SENDER_MAX) sender.messages.set(messageKey(message), message);
+      }
+      cursor = next;
+      if (!cursor) break;
+    }
+    if (sender.messages.size < HELD_OF_ONE_SENDER_MAX) {
+      sender.more = false;
+      this.options.record.release(recordKey({ kind: "mail", sender: key, refused: sender.refused, messageID: "", conversationID: "" }));
+    }
+    for (const message of sender.messages.values()) this.options.record.hold(recordKey(message));
+    await this.options.record.save();
+  }
+  count() {
+    const count = { waiting: 0, refused: 0 }, kinds = /* @__PURE__ */ new Set();
+    let more = false;
+    for (const sender of this.senders.values()) {
+      more ||= sender.more;
+      for (const { refused, kind } of sender.messages.values()) {
+        count[refused ? "refused" : "waiting"] += 1;
+        kinds.add(kind);
+      }
+    }
+    for (const kind of ["waiting", "refused"]) if (count[kind] === 0) this.told[kind].some = false;
+    return { count, kinds, more };
+  }
+  async tell() {
+    const { count, kinds, more } = this.count();
+    if (!["waiting", "refused"].some((kind) => count[kind] > 0 && !this.told[kind].some && this.now() - this.told[kind].at >= TOLD_AGAIN_MS)) return;
+    const parts = [
+      ...count.waiting ? [`${count.waiting} whose sender cannot be checked now (tried again by itself)`] : [],
+      ...count.refused ? [`${count.refused} refused (the sender is contradicted, or the text cannot be opened)`] : []
+    ];
+    const { command } = this.options;
+    const list = [...kinds.has("mail") ? [`${command} mail inbox`] : [], ...kinds.has("chat") ? [`${command} chat pending`] : []];
+    try {
+      await this.options.tell(`[aweb] Messages wait that were not shown: ${parts.join(", ")}${more ? ", and more" : ""}. To list them: ${list.join(" ; ")}`);
+    } catch {
+      return;
+    }
+    for (const kind of ["waiting", "refused"]) if (count[kind] > 0) this.told[kind] = { some: true, at: this.now() };
+  }
+};
+function delays({ refused }) {
+  return refused ? REFUSED_DELAYS_MS : WAITING_DELAYS_MS;
+}
+function messageKey({ kind, conversationID, messageID }) {
+  return JSON.stringify([kind, conversationID, messageID]);
+}
+function recordKey({ kind, conversationID, messageID, sender, refused }) {
+  return JSON.stringify([kind, conversationID, messageID, sender, refused]);
+}
+function parseKey(key) {
+  try {
+    const [kind, conversationID, messageID, sender, refused] = JSON.parse(key);
+    if (kind !== "mail" && kind !== "chat" || typeof conversationID !== "string" || typeof messageID !== "string" || typeof sender !== "string" || typeof refused !== "boolean") return void 0;
+    return { kind, conversationID, messageID, sender, refused };
+  } catch {
+    return void 0;
+  }
+}
+
 // packages/channel-core/src/message_presentation.ts
 import { isIP as isIP2 } from "node:net";
 var aliasPattern = /^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/;
@@ -11279,8 +11499,11 @@ var DEFAULT_UNDELIVERED_LOG_PATH = join2(homedir(), ".config", "aw", "channel-un
 var MAX_DISPATCHED_IDS = 2e3;
 var MAX_DELIVERED_IDS = 5e3;
 var DELIVERED_IDS_TTL_MS = 24 * 60 * 60 * 1e3;
+var HELD_PREFIX = "held:";
+var HELD_TTL_MS = 30 * DELIVERED_IDS_TTL_MS;
 var MAIL_FETCH_LIMIT = 200;
 var CHAT_FETCH_LIMIT = 2e3;
+var UNREAD_PAGE = 50;
 var PIN_STORE_CAS_MAX_ATTEMPTS = 3;
 var APP_EVENT_SUMMARY_SEPARATOR = " \u2014 ";
 var MAX_APP_EVENT_VALUE_LENGTH = 160;
@@ -11310,6 +11533,9 @@ async function loadPinStore(path = DEFAULT_PIN_STORE_PATH) {
     );
   }
 }
+function isExpired(key, at, now) {
+  return now - at > (key.startsWith(HELD_PREFIX) ? HELD_TTL_MS : DELIVERED_IDS_TTL_MS);
+}
 var DeliveryStore = class _DeliveryStore {
   constructor(path, entries) {
     this.path = path;
@@ -11317,6 +11543,8 @@ var DeliveryStore = class _DeliveryStore {
   }
   path;
   entries;
+  /** What a save must not take over again from the file. */
+  released = /* @__PURE__ */ new Set();
   static async load(path = DEFAULT_DELIVERY_STORE_PATH) {
     return new _DeliveryStore(path, await _DeliveryStore.readEntries(path));
   }
@@ -11351,7 +11579,7 @@ var DeliveryStore = class _DeliveryStore {
       if (!Number.isFinite(timestamp2)) {
         return _DeliveryStore.quarantine(path, `mark ${JSON.stringify(key)} has an invalid timestamp`);
       }
-      if (now - timestamp2 <= DELIVERED_IDS_TTL_MS) entries.set(key, timestamp2);
+      if (!isExpired(key, timestamp2, now)) entries.set(key, timestamp2);
     }
     return entries;
   }
@@ -11387,6 +11615,19 @@ var DeliveryStore = class _DeliveryStore {
   unmark(key) {
     this.entries.delete(key);
   }
+  /** The messages that are set aside, for after a restart. */
+  heldKeys() {
+    this.prune();
+    return [...this.entries.keys()].filter((key) => key.startsWith(HELD_PREFIX)).map((key) => key.slice(HELD_PREFIX.length));
+  }
+  hold(key) {
+    this.released.delete(HELD_PREFIX + key);
+    this.mark(HELD_PREFIX + key);
+  }
+  release(key) {
+    this.unmark(HELD_PREFIX + key);
+    this.released.add(HELD_PREFIX + key);
+  }
   // Persist marks with an atomic, merge-on-save read-modify-write. A plain
   // overwrite would clobber marks another writer added since we loaded — making
   // delivered messages look undelivered and replay on reconnect (default-aajy).
@@ -11417,10 +11658,13 @@ var DeliveryStore = class _DeliveryStore {
         const existing = merged.get(key);
         if (existing === void 0 || value > existing) merged.set(key, value);
       }
+      const released = [...this.released];
+      for (const key of released) merged.delete(key);
       this.entries = merged;
       this.prune();
       await this.writeAtomic();
       if (compromised) throw compromised;
+      for (const key of released) this.released.delete(key);
     } finally {
       if (!compromised) await release();
     }
@@ -11451,7 +11695,7 @@ var DeliveryStore = class _DeliveryStore {
   prune() {
     const now = Date.now();
     for (const [key, value] of this.entries) {
-      if (now - value > DELIVERED_IDS_TTL_MS) this.entries.delete(key);
+      if (isExpired(key, value, now)) this.entries.delete(key);
     }
     if (this.entries.size <= MAX_DELIVERED_IDS) return;
     const sorted = [...this.entries.entries()].sort((a, b) => a[1] - b[1]);
@@ -11523,6 +11767,10 @@ async function consumeAgentEvents(options, dispatched, events, log = () => {
 }, receipts) {
   const lanes = /* @__PURE__ */ new Map();
   const pending = /* @__PURE__ */ new Set();
+  const over = new AbortController();
+  const asideOptions = options.setAside && setMessagesAside(options, dispatched, log);
+  const asideRuns = asideOptions?.aside.run(options.signal ? AbortSignal.any([options.signal, over.signal]) : over.signal, options.setAside?.everyMs ?? ROUND_MS);
+  const laneOptions = asideOptions?.options ?? options;
   for await (const event of events) {
     const lane = eventDispatchLane(event);
     const streamEnd = receipts?.streamEnd;
@@ -11532,7 +11780,7 @@ async function consumeAgentEvents(options, dispatched, events, log = () => {
     const turn = (before.at(-1) ?? Promise.resolve()).then(() => emitTrace(options, "lane_job_started", event, lane));
     const room = before.length < READ_AHEAD_MAX ? Promise.resolve() : before[before.length - READ_AHEAD_MAX];
     const job = room.then(async () => {
-      const applied = await dispatchAgentEventWithRetry(options, dispatched, event, log, turn, streamEnd);
+      const applied = await dispatchAgentEventWithRetry(laneOptions, dispatched, event, log, turn, streamEnd);
       pruneDispatched(dispatched);
       emitTrace(options, "lane_job_completed", event, lane);
       return applied;
@@ -11555,7 +11803,34 @@ async function consumeAgentEvents(options, dispatched, events, log = () => {
     });
   }
   await Promise.all([...pending]);
+  over.abort();
+  await asideRuns;
   await receipts?.flush?.();
+}
+function setMessagesAside(options, dispatched, log) {
+  const { deliveryStore } = options;
+  if (!deliveryStore) throw new Error("messages can only be set aside with a delivery store");
+  const busy = /* @__PURE__ */ new Set();
+  const aside = new SetAside({
+    record: deliveryStore,
+    command: options.setAside.command,
+    now: options.setAside.now,
+    log,
+    async attempt({ kind, conversationID, messageID }) {
+      const key = dispatchKey(kind, conversationID, messageID);
+      if (dispatched.has(key) || deliveryStore.has(key)) return true;
+      const again = { busy: false };
+      const event = kind === "mail" ? { type: "mail_message", message_id: messageID, ...conversationID ? { conversation_id: conversationID } : {} } : { type: "chat_message", message_id: messageID, session_id: conversationID, conversation_id: conversationID };
+      await applyAgentEvent({ ...options, aside: { hold: (message) => aside.add(message), busy, again } }, dispatched, event, log, Promise.resolve(), false);
+      return !again.busy;
+    },
+    async unread(cursor) {
+      const page = await fetchUnreadPage(options.client, UNREAD_PAGE, cursor, log, options.self, options.signal);
+      return { next: page.next, messages: page.messages.filter((msg) => !dispatched.has(dispatchKey("mail", msg.conversation_id, msg.message_id)) && !deliveryStore.has(dispatchKey("mail", msg.conversation_id, msg.message_id))).map((msg) => ({ kind: "mail", conversationID: msg.conversation_id || "", messageID: msg.message_id, sender: senderKey(msg), refused: false })) };
+    },
+    tell: (line) => deliverAwakening(options, { kind: "channel", content: line, meta: { type: "held" }, deliveryIntent: "wake" })
+  });
+  return { aside, options: { ...options, aside: { hold: (message) => aside.add(message), busy } } };
 }
 function announceMailEvent(options, dispatched, event) {
   if (!options.onMailEvent || event.type !== "mail_message") return;
@@ -11727,12 +12002,30 @@ async function openMessages(rows, open2) {
   }));
 }
 async function applyAgentEvent(options, dispatched, event, log, turn, firstTry = true) {
+  const claimed = /* @__PURE__ */ new Set();
+  try {
+    return await applyEvent(options, dispatched, event, log, turn, claimed, firstTry);
+  } finally {
+    for (const key of claimed) options.aside?.busy.delete(key);
+  }
+}
+function claim(aside, claimed, key) {
+  if (!aside || claimed.has(key)) return true;
+  if (aside.busy.has(key)) {
+    if (aside.again) aside.again.busy = true;
+    return false;
+  }
+  aside.busy.add(key);
+  claimed.add(key);
+  return true;
+}
+async function applyEvent(options, dispatched, event, log, turn, claimed, firstTry) {
   if (!["mail_message", "chat_message", "room_post"].includes(event.type)) await itsTurn(options, turn);
   switch (event.type) {
     case "mail_message":
-      return dispatchMailEvent(options, dispatched, event, log, turn, firstTry);
+      return dispatchMailEvent(options, dispatched, event, log, turn, claimed, firstTry);
     case "chat_message":
-      return dispatchChatEvent(options, dispatched, event, turn);
+      return dispatchChatEvent(options, dispatched, event, turn, claimed);
     case "room_post":
       await dispatchRoomPostEvent(options, dispatched, event, turn);
       break;
@@ -11781,11 +12074,12 @@ async function dispatchAppEvent(options, dispatched, event) {
   await persistDeliveryMark(options, dispatched, key, event, eventDispatchLane(event));
   return true;
 }
-async function dispatchMailEvent(options, dispatched, event, log, turn, firstTry) {
+async function dispatchMailEvent(options, dispatched, event, log, turn, claimed, firstTry) {
   if (options.cursorPresentation && !event.message_id?.trim()) return false;
   let applied = true;
   const earlyKeyRead = firstTry ? startEarlySenderReads(options, dispatched, event) : void 0;
   const delivered = (key) => dispatched.has(key) || !!options.deliveryStore?.has(key);
+  const { aside } = options, senders = /* @__PURE__ */ new Map();
   const messages = await readAhead(options, turn, async () => {
     emitTrace(options, "exact_fetch_started", event, "mail");
     const messages2 = await fetchForDelivery(() => fetchInbox(options.client, true, MAIL_FETCH_LIMIT, event.message_id, log, options.self, options.signal));
@@ -11794,6 +12088,7 @@ async function dispatchMailEvent(options, dispatched, event, log, turn, firstTry
     const rows = messages2.map((msg) => {
       const key = dispatchKey("mail", msg.conversation_id || event.conversation_id, msg.message_id);
       const self = isSelfSender(msg.from_alias, msg.from_address, msg.from_stable_id, msg.from_did, msg.sender_membership, options.self);
+      senders.set(key, senderKey(msg));
       return { msg, key, self, skip: !!msg.verification_error || delivered(key) };
     });
     return openMessages(rows, async (msg) => {
@@ -11821,7 +12116,9 @@ async function dispatchMailEvent(options, dispatched, event, log, turn, firstTry
   for (const { msg, key, self, opened } of messages) {
     const messageEvent = eventForMessage(event, msg.message_id, msg.conversation_id);
     if (msg.verification_error) {
-      applied = false;
+      const conversationID2 = msg.conversation_id || event.conversation_id || "";
+      if (aside && !delivered(key)) await aside.hold({ kind: "mail", conversationID: conversationID2, messageID: msg.message_id, sender: senders.get(key), refused: true });
+      else applied = false;
       try {
         await options.undeliveredLog?.record({
           messageID: msg.message_id,
@@ -11846,8 +12143,13 @@ async function dispatchMailEvent(options, dispatched, event, log, turn, firstTry
     }
     const transport = { message_id: msg.message_id };
     if (conversationID) transport.conversation_id = conversationID;
+    if (!claim(aside, claimed, key)) continue;
     const { encrypted, check } = await opened();
     if (!check) {
+      if (aside) {
+        await aside.hold({ kind: "mail", conversationID: conversationID || "", messageID: msg.message_id, sender: senders.get(key), refused: true });
+        continue;
+      }
       applied = false;
       await deliverAwakening(options, presentMessageAwakening({
         kind: "mail",
@@ -11876,6 +12178,11 @@ async function dispatchMailEvent(options, dispatched, event, log, turn, firstTry
     Object.assign(meta, sentAtMetadata(msg.created_at));
     if (encrypted) Object.assign(meta, { encrypted: "true", decrypted: "true" });
     Object.assign(meta, senderMembershipMetadata(msg.sender_membership));
+    if (aside && !isTrustedVerificationStatus(meta.trust_status)) {
+      const refused = meta.trust_status === "failed" || meta.trust_status === "identity_mismatch";
+      await aside.hold({ kind: "mail", conversationID: conversationID || "", messageID: msg.message_id, sender: senders.get(key), refused });
+      continue;
+    }
     emitTrace(options, "notification_started", messageEvent, "mail");
     await deliverAwakening(options, presentMessageAwakening({
       kind: "mail",
@@ -11931,20 +12238,22 @@ async function dispatchRoomPostEvent(options, dispatched, event, turn) {
   await persistDeliveryMark(options, dispatched, key, event, "room");
   await ackRoomNotice(options.client, post.message_id);
 }
-async function dispatchChatEvent(options, dispatched, event, turn) {
+async function dispatchChatEvent(options, dispatched, event, turn, claimed) {
   const sessionID = event.session_id;
   if (!sessionID) return false;
   let applied = true;
   const lane = eventDispatchLane(event);
   const delivered = (key) => dispatched.has(key) || !!options.deliveryStore?.has(key);
+  const { aside } = options, senders = /* @__PURE__ */ new Map();
   const messages = await readAhead(options, turn, async () => {
     emitTrace(options, "exact_fetch_started", event, lane);
-    const messages2 = await fetchForDelivery(() => fetchHistory(options.client, sessionID, true, CHAT_FETCH_LIMIT, event.message_id, options.signal));
+    const messages2 = await fetchForDelivery(async () => aside?.again ? (await fetchHistory(options.client, sessionID, true, CHAT_FETCH_LIMIT, void 0, options.signal)).filter(({ message_id }) => message_id === event.message_id) : fetchHistory(options.client, sessionID, true, CHAT_FETCH_LIMIT, event.message_id, options.signal));
     emitTrace(options, "exact_fetch_completed", event, lane);
     const presentationRoster = options.trust.newPresentationRoster?.();
     const rows = messages2.map((msg) => {
       const key = dispatchKey("chat", msg.conversation_id || event.conversation_id || sessionID, msg.message_id);
       const self = isSelfSender(msg.from_agent, msg.from_address, msg.from_stable_id, msg.from_did, msg.sender_membership, options.self);
+      senders.set(key, senderKey(msg));
       return { msg, key, self, skip: delivered(key) };
     });
     return openMessages(rows, async (msg) => {
@@ -11979,8 +12288,13 @@ async function dispatchChatEvent(options, dispatched, event, turn) {
     }
     const transport = { session_id: sessionID, message_id: msg.message_id };
     if (conversationID) transport.conversation_id = conversationID;
+    if (!claim(aside, claimed, key)) continue;
     const { encrypted, check } = await opened();
     if (!check) {
+      if (aside) {
+        await aside.hold({ kind: "chat", conversationID: sessionID, messageID: msg.message_id, sender: senders.get(key), refused: true });
+        continue;
+      }
       applied = false;
       await deliverAwakening(options, presentMessageAwakening({
         kind: "chat",
@@ -12009,6 +12323,11 @@ async function dispatchChatEvent(options, dispatched, event, turn) {
     Object.assign(meta, sentAtMetadata(msg.timestamp));
     if (encrypted) Object.assign(meta, { encrypted: "true", decrypted: "true" });
     Object.assign(meta, senderMembershipMetadata(msg.sender_membership));
+    if (aside && !isTrustedVerificationStatus(meta.trust_status)) {
+      const refused = meta.trust_status === "failed" || meta.trust_status === "identity_mismatch";
+      await aside.hold({ kind: "chat", conversationID: sessionID, messageID: msg.message_id, sender: senders.get(key), refused });
+      continue;
+    }
     emitTrace(options, "notification_started", messageEvent, lane);
     await deliverAwakening(options, presentMessageAwakening({
       kind: "chat",
@@ -12399,6 +12718,7 @@ function textForTerminalAwakening(awakening, cli, receivingIdentityHome) {
 
 Recovery: ${recovery}` : richText;
   }
+  if (awakening.kind === "channel") return awakening.content;
   if (receivingIdentityHome !== void 0 && quotedHome === void 0) return safeAwakeningNotice(awakening, cli.command);
   const notice = safeAwakeningNotice(awakening, quotedHome ? `${cli.command} --identity-home ${quotedHome}` : cli.command);
   return quotedHome ? `${notice}
@@ -12508,7 +12828,7 @@ function createTerminalAwakeningHandler(options) {
     if (state === "blocked" || state === "shell" || state === "stopped" || state === "not-launched") {
       throw new TerminalInactiveError(state);
     }
-    if (awakening.kind === "mail" && state === "working") {
+    if ((awakening.kind === "mail" || awakening.kind === "channel") && state === "working") {
       throw new Error("terminal mail delivery deferred (state=working)");
     }
     if (options.isPaused?.()) throw new Error("terminal delivery is paused");
@@ -12699,6 +13019,8 @@ async function start(init) {
     const pinStore = await loadPinStore(binding.pin_store_path);
     const trust = new SenderTrustManager(client, createRegistryResolver({ ...config, defaultRegistryURL: null }), config.teamID, config.did, config.stableID);
     const deliveryStore = await DeliveryStore.load(binding.delivery_store_path);
+    const several = init.bindings.length > 1;
+    const command = [quotedAbsolutePath(awCommand), ...several ? ["--identity-home", quotedAbsolutePath(binding.identity_home)] : []].join(" ");
     consumers.push(consumeAgentEvents({
       client,
       pinStore,
@@ -12714,7 +13036,8 @@ async function start(init) {
       workdir: init.home,
       awCommand,
       roomReader: "",
-      onAwakening: (awakening) => onAwakening(awakening, init.bindings.length > 1 ? binding.identity_home : void 0),
+      onAwakening: (awakening) => onAwakening(awakening, several ? binding.identity_home : void 0),
+      setAside: { command },
       mailAcknowledgment: config.authMode === "grant" && !grantScopes.has("mail.send") ? "manual" : "delivery",
       onTrace: (entry) => traceStatus(binding.binding_id, entry),
       // A failed fetch is a failed receipt at once: the broker replays it
