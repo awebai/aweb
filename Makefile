@@ -495,6 +495,9 @@ test-awid-pooler:
 # them; that workflow starts only by hand. FRAMEWORK_SHARD=2/4 runs one of four
 # parts of the suite. The quick checks are static (STATIC_CHECKS); the others
 # take minutes.
+# A few test files need Git 2.45 and skip by name on an older one. A host that
+# sets OATS_TEST_PARTIAL_GIT_REQUIRED=1 makes them fail there instead, so set it
+# only where Git is new enough (framework/test/helpers/partial-git.mjs).
 .PHONY: prepare-framework test-framework check-framework check-framework-static
 prepare-framework:
 	cd framework && npm ci
