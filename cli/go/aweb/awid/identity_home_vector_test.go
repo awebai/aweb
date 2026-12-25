@@ -42,6 +42,7 @@ type homeVectorCase struct {
 	SentTo        *string            `json:"sent_to"`
 	Sent          bool               `json:"sent"`
 	Code          *string            `json:"code"`
+	NoAddress     bool               `json:"no_address"`
 }
 
 type homeVectors struct {
@@ -153,7 +154,7 @@ func (v homeVectors) world(t *testing.T, c homeVectorCase, how string) homeVecto
 			http.Error(w, "{}", http.StatusNotFound)
 		case strings.HasSuffix(r.URL.Path, "/key"):
 			head := last(*name)
-			_ = json.NewEncoder(w).Encode(map[string]any{"did_aw": v.StableID, "current_did_key": head.NewDIDKey, "log_head": head})
+			_ = json.NewEncoder(w).Encode(map[string]any{"did_aw": v.StableID, "current_did_key": head.NewDIDKey, "log_head": head, "encryption_key": v.encryptionKey(t, head.NewDIDKey)})
 		default:
 			_ = json.NewEncoder(w).Encode(v.Logs[*name])
 		}
@@ -280,6 +281,19 @@ func TestIdentityHomeVectorsOfSending(t *testing.T) {
 			}
 		}
 		before := len(checkpointsOf(t, w.pins))
+		if c.NoAddress {
+			// Whom the service names as a participant, by their row.
+			agent := AgentView{Alias: "alice", DIDAW: v.StableID, DIDKey: v.Keys[c.RowKey], IdentityScope: IdentityModeGlobal, sameServiceParticipant: true}
+			if agent.DIDKey != "" {
+				agent.EncryptionKey = v.encryptionKey(t, agent.DIDKey)
+			}
+			to, err := w.client.e2eeRecipientFromAgent(context.Background(), agent)
+			check("sealed", to.DID, err)
+			if len(checkpointsOf(t, w.pins)) != before {
+				t.Errorf("%s: a send made a home", c.Name)
+			}
+			continue
+		}
 		sealed, err := w.client.resolveSealedRecipient(context.Background(), "mail", homeVectorAddress)
 		to := ""
 		if sealed != nil {
@@ -314,4 +328,25 @@ func announcedRotation(t *testing.T, seed []byte, newDID string) *RotationAnnoun
 		t.Fatal(err)
 	}
 	return &RotationAnnouncement{OldDID: old, NewDID: newDID, Timestamp: now, OldKeySignature: signature}
+}
+
+// encryptionKey is one that the key did of the vectors has signed.
+func (v homeVectors) encryptionKey(t *testing.T, did string) *EncryptionKeyAssertion {
+	t.Helper()
+	for name, key := range v.Keys {
+		if key != did {
+			continue
+		}
+		seed, err := hex.DecodeString(v.Seeds[name])
+		if err != nil {
+			t.Fatal(err)
+		}
+		assertion, err := BuildEncryptionKeyAssertion(ed25519.NewKeyFromSeed(seed), did, v.StableID, seed, "", time.Now().Add(-time.Hour))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return assertion
+	}
+	t.Fatalf("no key %s", did)
+	return nil
 }

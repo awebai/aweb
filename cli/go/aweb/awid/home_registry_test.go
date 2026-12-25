@@ -741,6 +741,13 @@ func TestAnAddressLastSaidToBeAnothersDoesNotSilenceTheHome(t *testing.T) {
 		if saved := checkpointsOf(t, pins)[knownA][id.stableID]; saved.CurrentDIDKey != id.newDID || pins.Pins[id.stableID].DIDKey != id.oldDID {
 			t.Errorf("%s: the state has %s, the entry %s", key, saved.CurrentDIDKey, pins.Pins[id.stableID].DIDKey)
 		}
+		// With no home there is nobody to ask, and the mail waits.
+		if err := pins.setRootField(receivedHeadsField, nil, 0); err != nil {
+			t.Fatal(err)
+		}
+		if got := read(true, key, "2026-11-04T00:00:00Z"); got != VerificationStale {
+			t.Errorf("%s, no home: %s", key, got)
+		}
 	}
 }
 
