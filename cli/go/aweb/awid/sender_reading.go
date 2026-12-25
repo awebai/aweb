@@ -101,6 +101,17 @@ type senderFailures struct {
 	failed    map[string]error
 }
 
+// WithSenderFailures shares, among the readings of ctx, which outside registries
+// failed lately and the time that they have taken, and nothing else of what is
+// read: for a reader that runs for long, outside the scope of one command
+// (WithSenderRosterRead has it too).
+func WithSenderFailures(ctx context.Context) context.Context {
+	if ctx.Value(senderFailuresKey{}) != nil {
+		return ctx
+	}
+	return context.WithValue(ctx, senderFailuresKey{}, newSenderFailures())
+}
+
 func newSenderFailures() *senderFailures { return &senderFailures{limit: senderReadingTime} }
 
 // begin gives the time that a reading may take from now, and for known senders.
@@ -434,7 +445,7 @@ type (
 // minute, all together. Whoever does not answer in it was not asked: the mail is
 // marked (InboxMessage.LeftOut), and AskSenders asks with the full time.
 func WithQuickSenders(ctx context.Context) context.Context {
-	return context.WithValue(ctx, quickSendersKey{}, true)
+	return context.WithValue(WithSenderFailures(ctx), quickSendersKey{}, true)
 }
 
 func senderReadingOf(ctx context.Context) *senderReading {

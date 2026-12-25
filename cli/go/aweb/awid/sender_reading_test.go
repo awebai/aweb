@@ -1194,3 +1194,25 @@ func TestLeftOutIsNeverSettledForGood(t *testing.T) {
 		t.Error("left out, and settled for good")
 	}
 }
+
+// `aweb mail serve` runs for weeks and for many people, outside the scope of a
+// command, which keeps what is read of a team. The time that it gives to outside
+// registries is one all the same, for each of its connections.
+func TestAReaderOutsideACommandCountsItsTimeToo(t *testing.T) {
+	w := newReadingWorld(t)
+	connection := WithQuickSenders(t.Context())
+	started := time.Now()
+	for i := range 6 {
+		s := w.sender(fmt.Sprintf("hangs%d", i), "silent")
+		w.know(s)
+		w.messages = nil
+		w.mail(s)
+		w.read(connection)
+	}
+	if took := time.Since(started); took > 2*quickSenderTime {
+		t.Errorf("six mails, one by one: %s", took)
+	}
+	if connection.Value(senderRosterScopeKey{}) != nil {
+		t.Error("it keeps what it reads of a team")
+	}
+}

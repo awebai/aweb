@@ -133,7 +133,7 @@ func WithSenderRosterRead(ctx context.Context) context.Context {
 	if ctx.Value(senderRosterScopeKey{}) != nil {
 		return ctx
 	}
-	ctx = context.WithValue(ctx, senderFailuresKey{}, newSenderFailures())
+	ctx = WithSenderFailures(ctx)
 	return context.WithValue(ctx, senderRosterScopeKey{}, &sync.Map{})
 }
 

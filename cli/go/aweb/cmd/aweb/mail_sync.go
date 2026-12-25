@@ -630,6 +630,7 @@ func (s *mailSync) run(ctx context.Context, in io.Reader, since string, keepaliv
 	s.beginFirstCatchUp(ctx)
 	// The loop asks outside registries for a moment only. Whose does not answer in
 	// it, their mail is held, and asked about beside the loop (askHeld).
+	ctx = awid.WithSenderFailures(ctx) // `aweb mail serve` has no command's scope.
 	quick := awid.WithQuickSenders(ctx)
 	first := s.catchUp(quick, m)
 	m.Close()
