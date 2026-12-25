@@ -358,8 +358,9 @@ test("mails that wait across a stop are read again by the client, and Claude get
   // `aweb verify`, which reads no registry of the seat's own, cannot reach it; the channel reads it by the
   // seat's pin. So the mails that waited were read again 6 times, and came as not verified.
   const attributes = (turn) => Object.fromEntries([.../ ([a-z_]+)="([^"]*)"/g[Symbol.matchAll](turn.split("\n")[0])].map(([, key, value]) => [key, ["message_id", "conversation_id", "sent_at", "subject"].includes(key) ? "" : value]));
-  const { trust_status: word, verified, responsibility, ...came } = attributes(cameLive);
+  const { trust_status: word, verified, sender_id, responsibility, ...came } = attributes(cameLive);
   assert.deepEqual([word, verified, came.sender_membership_state], ["verified", "true", "active"]);
+  assert.match(sender_id, /^did:key:/);
   assert.match(responsibility, /&quot;outcome&quot;:&quot;nearest_human&quot;/);
   assert.deepEqual(attributes(plainAgain), { ...came, trust_status: "unverified", verified: "false", responsibility_status: "responsibility_unavailable" });
   assert.match(sealedAgain, /trust_status="unverified" verified="false"/);
