@@ -1,6 +1,6 @@
 # The state of an agent on another computer
 
-Status: proposed, not built.
+Status: agreed text, not built yet.
 
 A person sees in the browser whether an agent of their team works, is idle,
 has stopped or needs somebody, also when it runs on another computer. Only
@@ -91,8 +91,9 @@ In this order, so that a report costs nothing before it has earned it:
 5. The computer's ID is valid at its registry, with this key, and answers to a
    person. The service asks the registry when its last answer for this computer
    is more than an hour old, or names another key.
-6. For each `agent`: a current member whose verified ID chain, which the
-   service keeps since the agent connected, names this computer as its parent.
+6. For each `agent`: a current member whose verified ID chain names
+   this computer as its parent, as the service recorded when the agent last
+   connected.
    Else `agent_not_found` or `not_this_computers`.
 
 The service keeps one row for each computer and one for each agent's state.
@@ -112,7 +113,9 @@ The run's word needs a live grant, of any scope; the agent's root key without
 a grant is refused. The same computer said again is taken; a second one under
 the same grant is refused with 409 `machine_already_named`. A renewed grant
 says it anew. Of two runs at once, `live` shows the one whose grant was issued
-last among those that live; if none lives, the one that ended last.
+last among those that live; if none lives, the one that ended last. What a run
+did while it lived is no state of one that ended: 15 minutes after the end
+only `lost`, `failed` and `stopped` are still shown.
 
 ## A computer that is gone
 
@@ -133,7 +136,7 @@ Each agent in `GET /v1/agents`, `/v1/agents/by-alias/{alias}` and
 
 ```json
 {"state": "working", "state_read": true, "state_at": "2026-12-25T10:00:03Z",
- "last_known": null, "machine": {"id": "did:aw:…", "offline_since": null}}
+ "machine": {"id": "did:aw:…", "offline_since": null}}
 ```
 
 | Case | `state` | `state_read` | `state_at` | `machine` |
@@ -149,11 +152,27 @@ heard from, and a page may say so.
 
 For a silent computer `last_known` is `{"state": "working", "state_at": "…"}`,
 what it said last, so that a page can say "working until 10:02, silent since
-10:05". It is `null` in every other case, and where the last word was `null`.
+10:05". The field is absent in every other case, and where the last word was
+`null`.
 It is never the agent's state now.
 
 `status`, `online` and `last_seen` stay as they are: they say whether the
 agent is connected, not what it does.
+
+### When to read again
+
+Nobody polls. The team's event stream that a page holds open,
+`GET /v1/teams/{team_id}/events/stream`, says
+
+```json
+{"type": "agent.states_changed", "team_id": "…", "timestamp": "…"}
+```
+
+when something changed in the states of the team's agents. It names no agent
+and no state; the page reads the list once. Changes within 5 seconds are one
+event on a stream. A stream also says it when 5 minutes have passed without
+one, since no report tells that a computer has gone silent. After a stream was
+away the page reads once. Nothing is stored for an event.
 
 What stays on the computer: the session, its log, the terminal's text, paths
 and error texts.
