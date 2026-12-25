@@ -54,10 +54,12 @@ def _unavailable() -> HTTPException:
 
 
 async def removed_name_holder(
-    db, registry_client, *, team_id: str, alias: str, did_key: str
+    db, registry_client, *, team_id: str, alias: str, did_key: str, did_aw: str
 ) -> RemovedNameHolder | None:
     """The other key that holds ``alias`` in the team, when the team has removed it.
 
+    A row of the same verified permanent ID is the connecting member's own,
+    under a key it has replaced, and is no other holder.
     None when nobody else holds the name, and when its holder is not shown
     removed: a key with a certificate that is not revoked, or with none in
     the registry, or whose row records no certificate or one the registry
@@ -68,10 +70,12 @@ async def removed_name_holder(
         """
         SELECT agent_id, did_key, certificate_id FROM {{tables.agents}}
         WHERE team_id = $1 AND alias = $2 AND did_key <> $3 AND deleted_at IS NULL
+          AND NOT ($4 <> '' AND did_aw IS NOT DISTINCT FROM $4)
         """,
         team_id,
         alias,
         did_key,
+        did_aw,
     )
     if row is None:
         return None

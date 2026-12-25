@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"strings"
 	"testing"
 
 	"github.com/awebai/aw/aweb/awid"
@@ -60,6 +61,10 @@ func signedParityRow(t *testing.T, signer parityKey, env *awid.MessageEnvelope, 
 	}
 	if env.ToDID != "" {
 		out["to_did"] = env.ToDID
+	}
+	if _, signsID := out["signed_payload"]; signsID && env.FromStableID == "" {
+		// The service's row for the sender it authenticated, whoever signed.
+		out["sender_membership"] = memberRow("crew:myco", strings.TrimPrefix(env.From, "myco/"), signer.did)
 	}
 	for k, v := range row {
 		out[k] = v
@@ -120,7 +125,7 @@ func parityCases(t *testing.T, reader, bob parityKey) []parityCase {
 		"type": "message", "session_id": paritySessionID, "conversation_id": paritySessionID,
 		"message_id": legacy.MessageID, "from_agent": "bob", "from_address": "myco/bob",
 		"to_address": "myco/alice", "body": legacy.Body, "from_did": bob.did, "to_did": reader.did,
-		"timestamp": legacy.Timestamp, "signature": legacySig, "signing_key_id": bob.did,
+		"timestamp": legacy.Timestamp, "signature": legacySig, "signing_key_id": bob.did, "sender_membership": memberRow("crew:myco", "bob", bob.did),
 	}
 
 	unsigned := map[string]any{
@@ -149,6 +154,7 @@ func parityCases(t *testing.T, reader, bob parityKey) []parityCase {
 	impersonatedUnbound := base("10000000-0000-4000-8000-00000000000b", "i am bob, unbound")
 	impersonatedUnbound.FromDID = impostor.did
 	impersonatedUnbound.ConversationID = ""
+	bobsRow := memberRow("crew:myco", "bob", bob.did)
 
 	return []parityCase{
 		{name: "legacy signed row", row: legacyRow, want: awid.VerifiedLegacy},
@@ -159,8 +165,8 @@ func parityCases(t *testing.T, reader, bob parityKey) []parityCase {
 		{name: "payload without conversation claim", row: signedParityRow(t, bob, noConversation, map[string]any{"from_address": "myco/bob"}), want: awid.VerifiedLegacy},
 		{name: "signed to another recipient", row: signedParityRow(t, bob, otherRecipient, map[string]any{"from_address": "myco/bob"}), want: awid.IdentityMismatch},
 		{name: "own sent message", row: signedParityRow(t, reader, ownSent, map[string]any{"from_agent": "alice", "from_address": "myco/alice", "to_address": "myco/bob"}), want: awid.Verified},
-		{name: "signed in bob's name by another key", row: signedParityRow(t, impostor, impersonated, map[string]any{"from_address": "myco/bob", "to_address": "myco/alice"}), want: awid.IdentityMismatch},
-		{name: "signed in bob's name by another key, no conversation claim", row: signedParityRow(t, impostor, impersonatedUnbound, map[string]any{"from_address": "myco/bob", "to_address": "myco/alice"}), want: awid.IdentityMismatch},
+		{name: "signed in bob's name by another key", row: signedParityRow(t, impostor, impersonated, map[string]any{"sender_membership": bobsRow, "from_address": "myco/bob", "to_address": "myco/alice"}), want: awid.IdentityMismatch},
+		{name: "signed in bob's name by another key, no conversation claim", row: signedParityRow(t, impostor, impersonatedUnbound, map[string]any{"sender_membership": bobsRow, "from_address": "myco/bob", "to_address": "myco/alice"}), want: awid.IdentityMismatch},
 		{name: "replayed from another conversation", row: signedParityRow(t, bob, replayed, map[string]any{"session_id": otherConversation, "conversation_id": otherConversation, "from_address": "myco/bob", "to_address": "myco/alice"}), want: awid.Failed},
 	}
 }

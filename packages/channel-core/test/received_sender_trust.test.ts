@@ -71,6 +71,17 @@ describe("addressless received human identity", () => {
     expect(restored.receivedIdentityCheckpoint("https://other.registry.test", stableID)?.seq).toBe(1);
     expect(restored.receivedIdentityCheckpoint("https://team.registry.test", stableID)?.seq).toBe(2);
   });
+  test("two first messages of a sender that are checked at once are both verified", async () => {
+    const env = setup();
+    const prepare = () => env.trust.resolveTrustMetadata("verified", "human", stableID, initialKey, undefined,
+      { pinStore: env.store, fromDID: initialKey, verificationAddress: "", senderAddress: "", senderMembership: membership });
+    const statuses = [];
+    for (const prepared of await Promise.all([prepare(), prepare()])) {
+      statuses.push((await env.trust.normalizeResolvedTrust(env.store, "verified", "human", initialKey, stableID,
+        initialKey, undefined, undefined, undefined, "", prepared)).status);
+    }
+    expect(statuses).toEqual(["verified", "verified"]);
+  });
   test("checkpoint changed while verification awaited cannot apply old evidence", async () => {
     const env = setup();
     const prepared = await env.trust.resolveTrustMetadata("verified", "human", stableID, initialKey, undefined,
@@ -102,6 +113,7 @@ describe("cross-team received local sender", () => {
     ["wrong-projected-key", "identity_mismatch"], ["missing-projected-key", "verification_stale"],
     ["failed-signature", "failed"], ["wrong-recipient", "identity_mismatch"],
     ["plaintext-label", "verified"], ["qualified-team-label", "verified"],
+    ["no-key-or-name", "verification_stale"], ["another-member", "identity_mismatch"],
     // No row for the sender: the server names no team, and nothing is
     // contradicted but what the mail itself contradicts.
     ["no-row", "verification_stale"], ["no-row-plaintext-label", "verification_stale"],
@@ -120,8 +132,11 @@ describe("cross-team received local sender", () => {
           : variant === "unknown-in-the-readers-team" ? team : "outbound:sender.test",
       state: standing ?? (variant.startsWith("unknown") || variant.startsWith("no-row") ? "unknown" : "active"),
       member_did_aw: variant.endsWith("global-projection") ? stableID : "",
+      // The service sends the member's key and name while the member is active.
+      ...((standing ?? "active") !== "active" || variant.startsWith("unknown") || variant.startsWith("no-row") || variant === "no-key-or-name" ? {}
+        : { member_did_key: initialKey, member_alias: variant === "another-member" ? "bob" : "alice" }),
     };
-    const raw = variant.endsWith("plaintext-label") ? "sender.test/alice"
+    const raw = variant.endsWith("plaintext-label") || ["no-key-or-name", "another-member"].includes(variant) ? "sender.test/alice"
       : variant === "qualified-team-label" ? "outbound:sender.test/alice" : "alice";
     const status = variant === "failed-signature" ? "failed" : "verified";
     const recipient = variant === "wrong-recipient" ? rotatedKey : initialKey;

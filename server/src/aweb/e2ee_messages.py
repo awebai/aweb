@@ -20,6 +20,7 @@ from awid.signing import (
     verify_signature,
 )
 from aweb.messaging.signatures import (
+    names_own_sender,
     MessageSignatureShapeError,
     validate_ed25519_message_signature,
 )
@@ -1004,7 +1005,9 @@ def validate_e2ee_message_envelope(
         raise E2EEEnvelopeError("encrypted envelope sender must be an object")
     if _non_empty(from_ref.get("did")) != sender_did:
         raise E2EEEnvelopeError("encrypted envelope sender did mismatch")
-    if sender_stable_id and _non_empty(from_ref.get("stable_id")) != sender_stable_id:
+    if not names_own_sender(from_ref.get("stable_id"), sender_stable_id) or (
+        sender_stable_id and not _non_empty(from_ref.get("stable_id"))
+    ):
         raise E2EEEnvelopeError("encrypted envelope sender stable id mismatch")
     if _non_empty(envelope.get("signing_key_id")) != sender_did:
         raise E2EEEnvelopeError("encrypted envelope signing key mismatch")

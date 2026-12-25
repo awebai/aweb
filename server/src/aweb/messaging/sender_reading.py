@@ -55,11 +55,11 @@ _SAID = {
     SenderStatus.VERIFICATION_STALE: "Who sent this message could not be checked now.",
     SenderStatus.UNVERIFIED: "This message is not signed: nothing proves who sent it.",
 }
-# Of mail whose signing key the registry no longer names (docs/trust-model.md,
+# Of mail whose signing key is not the one the registry gives (docs/trust-model.md,
 # "Mail signed by a retired key"). The ID's log can prove it; it is not read here.
 _REPLACED_KEY = (
-    "The sender has replaced the key that signed this message, "
-    "and it is not checked here that the key was theirs when it was sent."
+    "The key that signed this message is not the sender's key now, "
+    "and it is not checked here that it was theirs when it was sent."
 )
 
 
@@ -93,6 +93,8 @@ class _Claim:
     did_key: str
     stable_id: str
     name: str
+    # Only an envelope signs its sender's team.
+    team_id: str
     stored_did: str
     stored_address: str
 
@@ -126,6 +128,7 @@ def _claim(row: Mapping[str, Any]) -> _Claim:
     """Of a row whose signature verifies, so its signed bytes parse."""
     stored_did = _text(row.get("from_did"))
     signed = _object(row.get("signed_payload"))
+    team_id = ""
     if signed:
         did_key = _text(signed.get("from_did")) or stored_did
         stable_id = _text(signed.get("from_stable_id"))
@@ -133,10 +136,17 @@ def _claim(row: Mapping[str, Any]) -> _Claim:
     else:
         sender = _object(_object(row.get("encrypted_envelope")).get("from"))
         did_key, stable_id = _text(sender.get("did")), _text(sender.get("stable_id"))
-        name = _text(sender.get("address"))
+        name, team_id = _text(sender.get("address")), _text(sender.get("team_id"))
     if not stable_id and stored_did.startswith("did:aw:"):
         stable_id = stored_did
-    return _Claim(did_key, stable_id, name, stored_did, _text(row.get("from_address")))
+    return _Claim(
+        did_key,
+        stable_id,
+        name,
+        team_id,
+        stored_did,
+        _text(row.get("from_address")),
+    )
 
 
 def _names_member(name: str, membership: SenderMembership) -> bool:
@@ -151,19 +161,22 @@ def _names_member(name: str, membership: SenderMembership) -> bool:
             return False
         if scope not in (domain, membership.team_id):
             return False
-    return alias.rpartition("~")[2] == membership.member_alias
+    return alias == membership.member_alias
 
 
 def _local_status(claim: _Claim, membership: SenderMembership) -> SenderStatus:
     """A sender with no permanent ID is its team's word, and no registry's."""
+    if claim.team_id and membership.team_id not in ("", claim.team_id):
+        return SenderStatus.IDENTITY_MISMATCH
     if membership.state is SenderMembershipState.UNKNOWN:
         return SenderStatus.VERIFICATION_STALE
     if membership.state is SenderMembershipState.INACTIVE or membership.member_did_aw:
         return SenderStatus.IDENTITY_MISMATCH
     if not membership.member_did_key or not membership.member_alias:
         return SenderStatus.VERIFICATION_STALE
-    if membership.member_did_key != claim.did_key or not _names_member(
-        claim.name, membership
+    if membership.member_did_key != claim.did_key or not (
+        # A sender with no address that writes to an ID signs its key as its name.
+        claim.name == claim.did_key or _names_member(claim.name, membership)
     ):
         return SenderStatus.IDENTITY_MISMATCH
     return SenderStatus.VERIFIED
@@ -176,6 +189,37 @@ class _Question:
     address: str
     stable_id: str
     did_key: str
+
+
+def _decide(
+    row: Mapping[str, Any],
+    signed: SenderStatus,
+    membership: SenderMembership,
+    own_did_keys: Collection[str | None],
+) -> SenderStatus | _Question:
+    """The sender's word, or what to ask the registry for it."""
+    if signed not in (SenderStatus.VERIFIED, SenderStatus.VERIFIED_LEGACY):
+        return signed
+    claim = _claim(row)
+    if claim.did_key in own_did_keys:
+        return SenderStatus.VERIFIED
+    if claim.contradicts_its_row:
+        return SenderStatus.IDENTITY_MISMATCH
+    if not claim.stable_id:
+        return _local_status(claim, membership)
+    if not claim.stable_id.startswith("did:aw:"):
+        # An ID that no registry gives, so nothing can confirm it.
+        return SenderStatus.IDENTITY_MISMATCH
+    if claim.address:
+        return _Question(claim.address, claim.stable_id, claim.did_key)
+    if membership.state is SenderMembershipState.UNKNOWN:
+        return SenderStatus.VERIFICATION_STALE
+    if (
+        membership.state is SenderMembershipState.INACTIVE
+        or membership.member_did_aw != claim.stable_id
+    ):
+        return SenderStatus.IDENTITY_MISMATCH
+    return _Question("", claim.stable_id, claim.did_key)
 
 
 async def _registry_word(
@@ -267,29 +311,10 @@ async def sender_readings(
         ]
         for row in rows
     ]
-    decided: list[SenderStatus | _Question] = []
-    for row, status, membership in zip(rows, signed, held, strict=True):
-        if status not in (SenderStatus.VERIFIED, SenderStatus.VERIFIED_LEGACY):
-            decided.append(status)
-            continue
-        claim = _claim(row)
-        if claim.did_key in own_did_keys:
-            decided.append(SenderStatus.VERIFIED)
-        elif claim.contradicts_its_row:
-            decided.append(SenderStatus.IDENTITY_MISMATCH)
-        elif not claim.stable_id:
-            decided.append(_local_status(claim, membership))
-        elif claim.address:
-            decided.append(_Question(claim.address, claim.stable_id, claim.did_key))
-        elif membership.state is SenderMembershipState.UNKNOWN:
-            decided.append(SenderStatus.VERIFICATION_STALE)
-        elif (
-            membership.state is SenderMembershipState.INACTIVE
-            or membership.member_did_aw != claim.stable_id
-        ):
-            decided.append(SenderStatus.IDENTITY_MISMATCH)
-        else:
-            decided.append(_Question("", claim.stable_id, claim.did_key))
+    decided = [
+        _decide(row, status, membership, own_did_keys)
+        for row, status, membership in zip(rows, signed, held, strict=True)
+    ]
     answers = await _registry_words(
         request, {item for item in decided if isinstance(item, _Question)}, kind
     )

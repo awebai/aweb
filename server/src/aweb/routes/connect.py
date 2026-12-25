@@ -24,6 +24,7 @@ from pgdbm import AsyncDatabaseManager, TransactionManager
 from pgdbm.errors import QueryError
 from awid.log import canonical_server_origin
 from awid.registry import RegistryError
+from awid.team_certificate import decode_team_certificate
 from awid.team_ids import parse_team_id
 from pydantic import BaseModel, Field
 
@@ -232,8 +233,9 @@ class AliasConflictError(ValueError):
     """Raised when a connect would give an alias or a did_key two owners.
 
     code is the stable wire code: alias_active when another active agent holds
-    the alias, alias_mismatch when the did_key is already bound to another
-    alias in the team.
+    the alias, alias_mismatch when the did_key or the did:aw is already bound
+    to another alias in the team, member_key_changed when another key took the
+    member's row while the connect was verified.
     """
 
     def __init__(self, message: str, *, code: str) -> None:
@@ -359,6 +361,79 @@ async def _close_unchosen_open_mode(db, did_aw: str) -> str:
     return INBOUND_MODE_TEAM_AND_CONTACTS
 
 
+async def _held_key(request: Request, db) -> str | None:
+    """The key that holds the name of this request's certificate in its team.
+
+    Read before the registry is asked, from a certificate that is not verified
+    yet: it only says which key a later move may replace.
+    """
+    try:
+        claims = decode_team_certificate(
+            request.headers.get("X-AWID-Team-Certificate", "")
+        )
+    except ValueError:
+        return None
+    return await db.fetch_value(
+        "SELECT did_key FROM {{tables.agents}} "
+        "WHERE team_id = $1 AND alias = $2 AND deleted_at IS NULL",
+        str(claims.get("team_id") or ""),
+        str(claims.get("alias") or ""),
+    )
+
+
+async def _member_under_new_key(
+    db, *, team_id: str, alias: str, did_aw: str, held_did_key: str | None
+):
+    """The team's live row of this permanent ID, for a connect under a new key.
+
+    The same permanent ID under a new key is the same member: its row keeps its
+    agent ID and what hangs on it (docs/aweb-sot.md, "Certificate reissuance").
+    ``did_aw`` is the connect's verified ID. The row's own verification mark is
+    not asked, since a connect in another team under the new key clears it.
+
+    The row moves only from ``held_did_key``, the key that was read before the
+    registry was asked: a connect that asked before another key took the row
+    does not take it back.
+    """
+    row = await db.fetch_one(
+        """
+        SELECT agent_id, did_key, alias, human_name, agent_type, human_verified_key
+        FROM {{tables.agents}}
+        WHERE team_id = $1 AND did_aw = $2 AND deleted_at IS NULL
+        ORDER BY alias = $3 DESC, agent_id
+        LIMIT 1 FOR UPDATE
+        """,
+        team_id,
+        did_aw,
+        alias,
+    )
+    if row is None:
+        return None
+    if row["alias"] != alias:
+        raise AliasConflictError(
+            f"{did_aw} is already in team {team_id} as {row['alias']!r}: connect "
+            "with a certificate for that name",
+            code="alias_mismatch",
+        )
+    if held_did_key is None:
+        return None
+    if row["did_key"] != held_did_key:
+        raise AliasConflictError(
+            f"the key of {alias!r} in team {team_id} changed meanwhile: connect again",
+            code="member_key_changed",
+        )
+    # The old key's session lease ends with it. Its session grants end by
+    # themselves, with the certificate that issued them, and its encryption keys
+    # are given out only beside the key that signed them.
+    await db.execute(
+        "DELETE FROM {{tables.session_admission_leases}} "
+        "WHERE team_id = $1 AND principal_agent_id = $2",
+        team_id,
+        row["agent_id"],
+    )
+    return row
+
+
 async def _ensure_agent(
     db: AsyncDatabaseManager | TransactionManager,
     team_id: str,
@@ -377,6 +452,7 @@ async def _ensure_agent(
     identity_kind: IdentityKindObservation | None = None,
     standing_credential: _StandingRow | None = None,
     answers_to: AnsweringPerson | None = None,
+    held_did_key: str | None = None,
 ) -> str:
     """Find or create the agent row. Returns agent_id as string.
 
@@ -438,7 +514,8 @@ async def _ensure_agent(
                 answers_to_certificate_id = CASE
                     WHEN $21::text IS NULL THEN answers_to_certificate_id ELSE $22
                 END,
-                answers_to_did_aw = COALESCE($21, answers_to_did_aw)
+                answers_to_did_aw = COALESCE($21, answers_to_did_aw),
+                did_key = $23
             WHERE agent_id = $6
             """,
             did_aw or None,
@@ -453,6 +530,7 @@ async def _ensure_agent(
             accepted_team_did_key,
             *standing_values,
             *person_values,
+            did_key,
         )
         if first_as_person:
             await _close_unchosen_open_mode(db, did_aw)
@@ -466,6 +544,14 @@ async def _ensure_agent(
         team_id,
         did_key,
     )
+    if existing_agent is None and did_aw:
+        existing_agent = await _member_under_new_key(
+            db,
+            team_id=team_id,
+            alias=alias,
+            did_aw=did_aw,
+            held_did_key=held_did_key,
+        )
     if existing_agent:
         return await _update_existing_agent(existing_agent)
 
@@ -773,6 +859,7 @@ async def connect_agent(
     live_authority: LiveAuthority | None = None,
     answers_to: AnsweringPerson | None = None,
     release_name: Callable[[Any], Awaitable[bool]] | None = None,
+    held_did_key: str | None = None,
 ) -> dict[str, Any]:
     """Auto-provision team + agent + workspace from certificate info.
 
@@ -980,6 +1067,7 @@ async def connect_agent(
             identity_kind=identity_kind,
             standing_credential=standing_credential,
             answers_to=answers_to,
+            held_did_key=held_did_key,
         )
 
         if controller_import is not None:
@@ -1236,6 +1324,7 @@ async def connect_endpoint(
     Uses certificate-only auth (no agent lookup) since the agent may not
     exist yet — this endpoint creates the agent row.
     """
+    held_did_key = await _held_key(request, db.get_manager("aweb"))
     try:
         cert_info = await verify_request_certificate(request, db, live=True)
     except HTTPException as exc:
@@ -1268,6 +1357,7 @@ async def connect_endpoint(
         team_id=cert_info["team_id"],
         alias=cert_info["alias"],
         did_key=cert_info["did_key"],
+        did_aw=binding.did_aw if (binding := cert_info.get("identity_binding")) else "",
     )
     if holder is not None:
 
@@ -1298,6 +1388,7 @@ async def connect_endpoint(
             live_authority=cert_info["live_authority"],
             answers_to=answers_to,
             release_name=release_name,
+            held_did_key=held_did_key,
         )
     except AliasConflictError as exc:
         raise HTTPException(

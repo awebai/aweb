@@ -51,9 +51,6 @@ func TestBundledBusyMailRecoversAtIdle(t *testing.T) {
 			}
 			var acks atomic.Int32
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				if serveBusySender(w, r) {
-					return
-				}
 				switch {
 				case r.Method == http.MethodGet && r.URL.Path == "/v1/messages/inbox":
 					_ = json.NewEncoder(w).Encode(map[string]any{"messages": []map[string]any{signedMessageFrom(t, busySenderKey, "mail", map[string]any{
@@ -136,13 +133,3 @@ func writeLocalWakeIdentity(t *testing.T, root, serverURL string) string {
 }
 
 var busySenderKey = ed25519.NewKeyFromSeed(make([]byte, ed25519.SeedSize))
-
-func serveBusySender(w http.ResponseWriter, r *http.Request) bool {
-	if r.Method != http.MethodGet || r.URL.Path != "/v1/agents" {
-		return false
-	}
-	_ = json.NewEncoder(w).Encode(map[string]any{"team_id": "backend:acme.com", "agents": []map[string]any{{
-		"alias": "bob", "did_key": awid.ComputeDIDKey(busySenderKey.Public().(ed25519.PublicKey)), "identity_scope": "local",
-	}}})
-	return true
-}

@@ -124,8 +124,8 @@ checkpoints, rather than evidence those paths have already been implemented.
 Controller HTTP envelopes bind the configured registry audience, protocol type,
 method, external path/query and exact body, retaining the operation discriminator.
 The real AWID route consumes this vector, including wrong-audience and team-auth
-purpose refusals. Legacy forms remain accepted and measured until the operator's
-cutoff; clients emit this shape only after the accepting registry is deployed.
+purpose refusals. It is the only form that the registry takes for a controller
+request; the older ones are refused.
 See [AWID controller requests](../awid-controller-requests.md).
 
 ### `awid-controller-writes-v1.json`
