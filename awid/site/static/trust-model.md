@@ -754,9 +754,11 @@ ever adds a checkpoint, and recording one refuses a second registry. An older st
 or two joined ones, can hold checkpoints of one ID at several registries: its
 messages are `verification_stale` until a person chooses.
 
-A message is judged by the checkpoints and pins that are saved at that moment, also
-by another program of the reader on the same machine. While they cannot be read, a
-message whose signature is right is `verification_stale`.
+The channel runtimes judge a message by the checkpoints and pins that are saved at
+that moment, also by another program of the reader on the same machine. While they
+cannot be read, a message whose signature is right is `verification_stale`. `aweb`
+reads them when a command begins, and `aweb mail sync` at each of its acts; when they
+cannot be read, the command ends with an error.
 
 **The registry of an address's domain says which ID the address belongs to. The home
 says which key that ID has,** for a sender with a known address, a new one or none,
