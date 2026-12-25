@@ -218,8 +218,8 @@ func (c *Client) normalizeReceivedSender(ctx context.Context, status Verificatio
 	if answer.unsettled {
 		sender.waitsUnsettled()
 	}
-	if !answer.status.Trusted() || !answer.present && !answer.silent {
-		// Not the present key, as far as can be told.
+	if answer.status.Trusted() && !answer.present && !answer.silent {
+		// Theirs, and a key that they have replaced.
 		sender.refuseKey()
 	}
 	return answer.status, nil

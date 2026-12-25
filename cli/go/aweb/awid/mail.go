@@ -491,13 +491,9 @@ func (c *Client) MailReplyRecipient(ctx context.Context, source InboxMessage) (E
 	}
 	from := envelope.From
 	if strings.TrimSpace(from.Address) == "" {
-		recipient, err := senderKey(source.checked, envelope, time.Now())
+		recipient, err := replyKey(source.VerificationStatus, source.checked, envelope)
 		var unconfirmed *SenderNotConfirmedError
 		if errors.As(err, &unconfirmed) {
-			if source.VerificationStatus.Trusted() && !source.checked.Trusted() {
-				// Theirs, and signed by a key they have replaced (keyRefused).
-				unconfirmed.reason = "the sender has a new key since this message; nothing was sent. Ask them for a new message"
-			}
 			return E2EERecipientKey{}, err
 		}
 		if err != nil {

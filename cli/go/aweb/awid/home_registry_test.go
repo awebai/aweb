@@ -820,16 +820,23 @@ func TestAFailedWriteLeavesTheStoreAsItWas(t *testing.T) {
 }
 
 // The mail of a sender without an address stays verified while their home is
-// silent. Nothing is encrypted to the key that it carries until the home answers.
+// silent, and one under a key that this reader does not know waits. Nothing is
+// encrypted to the key that either carries until the home answers: that can be
+// tried again, and nobody is told that the key was replaced. After a change that
+// the home shows, the refusal is final.
 func TestNoKeyIsTakenFromAMessageWhileTheHomeIsSilent(t *testing.T) {
 	id := newCheckpointIdentity(t)
 	w := newSenderRegistryWorld(t, "")
 	for name, c := range map[string]struct {
-		home    *httptest.Server
-		checked VerificationStatus
+		home            *httptest.Server
+		signedBy        string
+		status, checked VerificationStatus
+		code            string
 	}{
-		"the home answers": {identityRegistry(t, id, id.oldDID, id.create), Verified},
-		"it is silent":     {nil, VerificationStale},
+		"the home answers":                       {identityRegistry(t, id, id.oldDID, id.create), id.oldDID, Verified, Verified, "error"},
+		"it is silent":                           {nil, id.oldDID, Verified, VerificationStale, "sender_check_unavailable"},
+		"it is silent, and the key is not known": {nil, id.newDID, VerificationStale, VerificationStale, "sender_check_unavailable"},
+		"the home shows a later key":             {identityRegistry(t, id, id.newDID, id.create, id.rotate), id.oldDID, Verified, Failed, "sender_not_confirmed"},
 	} {
 		pins := NewPinStore()
 		saveKnown(t, pins, id, knownState{knownA, id.create, id.oldDID})
@@ -841,16 +848,17 @@ func TestNoKeyIsTakenFromAMessageWhileTheHomeIsSilent(t *testing.T) {
 		routeUntrustedResolverRegistriesToInjectedClient(resolver)
 		w.client.SetPinStore(pins, "")
 		w.client.SetResolver(&ChainResolver{Team: w.chain.Team, DeliveryTeamRegistry: resolver, Registry: resolver})
-		row := &receivedMessage{fromAlias: "bob", fromDID: id.oldDID, fromStableID: id.stableID,
+		row := &receivedMessage{fromAlias: "bob", fromDID: c.signedBy, fromStableID: id.stableID, receivedAt: id.create.Timestamp,
 			senderMembership: &SenderMembership{TeamID: "crew:team.example", State: "active", MemberDIDAW: id.stableID}}
 		status := w.client.receivedSenderStatus(context.Background(), row, Verified, ReceivedSenderBinding{})
-		if checked := row.checkedAs(status); status != Verified || checked != c.checked {
-			t.Errorf("%s: %s, and for a reply %s; want verified and %s", name, status, checked, c.checked)
+		checked := row.checkedAs(status)
+		_, err := replyKey(status, checked, &E2EEMessageEnvelope{From: E2EEIdentityRef{DID: c.signedBy, StableID: id.stableID}})
+		if code := DescribeError(err).Code; status != c.status || checked != c.checked || code != c.code {
+			t.Errorf("%s: %s, for a reply %s, %s; want %s, %s, %s", name, status, checked, code, c.status, c.checked, c.code)
 		}
-	}
-	var refused *SenderNotConfirmedError
-	if _, err := senderKey(VerificationStale, &E2EEMessageEnvelope{From: E2EEIdentityRef{DID: id.oldDID, StableID: id.stableID}}, time.Now()); !errors.As(err, &refused) || refused.code() != "sender_check_unavailable" {
-		t.Errorf("a sealed reply then: %v", err)
+		if replaced := strings.Contains(err.Error(), "has a new key"); replaced != (c.code == "sender_not_confirmed") {
+			t.Errorf("%s: a reply says %v", name, err)
+		}
 	}
 }
 
