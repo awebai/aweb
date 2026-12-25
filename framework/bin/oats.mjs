@@ -3466,7 +3466,7 @@ async function spawnCmd() {
     try { team = JSON.parse(readFileSync(join(r.home, "instance.json"), "utf8")).defaultTeam?.team; } catch { team = undefined; }
     const to = `${typeof team === "string" && team ? `--team ${/^[A-Za-z0-9._:@-]+$/.test(team) ? team : shellQuote(team)} ` : ""}--to ${shellQuote(r.instance)}`;
     const message = `To message it from here, run:\n\n  aweb mail send ${to} --subject Hello --body "What can you do?"`;
-    if (r.launched) console.log(`${r.instance} is running. To talk to it, run:\n\n  ${r.attach}\n\n(To leave it running, press Ctrl-b, then d.)\n${message}`);
+    if (r.launched) console.log(`${r.instance} is running. To talk to it, run:\n\n  ${r.attach}\n\n(To leave it running, press Ctrl-b, then d.)\n${message}\n\nIf it does not answer, aweb status says why.`);
     else console.log(`${r.instance} is ready but not running. To start it, run:\n\n  aweb start ${r.instance}`);
     return;
   }
