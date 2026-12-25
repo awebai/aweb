@@ -1000,7 +1000,7 @@ test("spawn and status say nothing that means something only to OATS", async (t)
   // inert harness finish before the fixture takes down tmux.
   await waitUntil(() => readStartExited(home) !== null, "the spawned fixture harness to exit");
   assert.deepEqual(readStartExited(home), { startId, status: 0 });
-  assert.equal(said, `helper-2 is running. To talk to it, run:\n\n  tmux -S ${tmux.socket} attach -t ${tmux.session}\n\n(To leave it running, press Ctrl-b, then d.)\nTo message it from here, run:\n\n  aweb mail send --team product:acme.example --to helper-2 --subject Hello --body "What can you do?"\n`);
+  assert.equal(said, `helper-2 is running. To talk to it, run:\n\n  tmux -S ${tmux.socket} attach -t ${tmux.session}\n\n(To leave it running, press Ctrl-b, then d.)\nTo message it from here, run:\n\n  aweb mail send --team product:acme.example --to helper-2 --subject Hello --body "What can you do?"\n\nIf it does not answer, aweb status says why.\n`);
 });
 
 test("a start that loads aweb's channel, as each does, tells its person nothing of it", async (t) => {
