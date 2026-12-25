@@ -129,6 +129,7 @@ class LostComputer(Walk):
         self.wake_running()
         self.spawned(PERSON, spawn)
         assert self.lost_agent() == "accepted", "the agent does not work at all"
+        self.agent_writes("kept-words")
         section("The copy of the keys, and the computer is lost")
         self.computer(BOB)
         run("bash", "-euo", "pipefail", "-c",
@@ -141,6 +142,9 @@ class LostComputer(Walk):
         self.typed(BOB, block("chmod -R go-rwx", OWN).strip(), at="/home/person")
         new = self.machine_add(add, who=BOB)
         assert new != lost, "the new computer has the lost one's ID"
+        # The copy brings the person back too: their mail from before is theirs.
+        mail = self.typed(BOB, f"aweb mail inbox --team main:{DOMAIN} --show-all")
+        assert "kept-words" in mail and "Before the loss" in mail, mail
         self.wake_running(BOB)
         ended = self.typed(
             BOB, block("aweb id revoke", OWN).strip().replace("did:aw:...", lost)
@@ -174,6 +178,15 @@ class LostComputer(Walk):
         self.typed(BOB, f"aweb retire {AGENT}")
         assert "This machine is removed." in self.typed(BOB, "aweb machine remove")
         say("\nWALKED")
+
+    def agent_writes(self, words):
+        """The agent that will be lost writes to its person."""
+        self.person(
+            "bash", "-c",
+            'export PATH=$HOME/aweb:$PATH; aweb --identity-home "$(find ~/acme -type d -name .aweb-standing-seat)"'
+            f" mail send --to person --subject {words} --body 'Before the loss'",
+            step="lost: the agent's aweb mail send",
+        )  # fmt: skip
 
     def spawned(self, who, spawn):
         shown = self.typed(who, spawn)
