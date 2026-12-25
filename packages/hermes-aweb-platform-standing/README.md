@@ -86,7 +86,8 @@ A permanent ID stays when its owner changes keys. A `did:key` does not, so
 replace it in the list then.
 
 Only a message whose sender aweb verified reaches Hermes, whichever access you
-choose. Any other stays unread and the log says why.
+choose. Any other stays unread and the log says why. While aweb's registry cannot
+be reached, a sender may not be verifiable, and their messages wait unread.
 
 **Updating from a version that listed addresses.** Hermes now knows a sender by
 ID, so whatever named one by address or name has to change:

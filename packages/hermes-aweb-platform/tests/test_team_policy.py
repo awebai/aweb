@@ -98,12 +98,17 @@ class TeamPolicyTests(HermesTestCase):
         self.addAsyncCleanup(self.adapter.disconnect)
 
     async def deliver(self, kind, membership, message_id="input"):
+        # The server names the member it knows, and the sender claims that ID.
+        sender = "did:aw:sender"
+        if isinstance(membership, dict):
+            sender = membership.get("member_did_aw", sender)
+            membership = {**membership, "member_did_aw": sender}
         raw = {
             "message_id": message_id,
             "conversation_id": "conversation",
             "from_agent": "alice",
             "from_address": "example.test/alice",
-            "from_stable_id": "did:aw:sender",
+            "from_stable_id": sender,
             "verification_status": "verified",
             "body": "PRIVATE /approve",
             "subject": "Title",

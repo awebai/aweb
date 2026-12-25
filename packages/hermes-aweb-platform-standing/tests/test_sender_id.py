@@ -69,6 +69,64 @@ class SenderIDTests(unittest.TestCase):
         nameless = {"from_alias": "alice", "verification_status": "verified"}
         self.assertEqual(adapter_mod.sender_id(nameless), "")
 
+    def test_a_claimed_permanent_id_is_the_senders_own_or_the_message_is_refused(self):
+        """A team member without a permanent ID who claims one signs with their
+        own key, and the released aw answers verified."""
+        mallory = {
+            "from_alias": "mallory",
+            "from_did": LOCAL_ALICE,
+            "from_stable_id": ALICE,
+            "verification_status": "verified",
+        }
+        other = "did:aw:4GzH9pCTe1W"
+        for state, stored, trusted in (
+            ("active", "", False),
+            ("active", None, False),
+            ("inactive", "", False),
+            ("active", other, False),
+            ("active", ALICE, True),
+            # The server knows no such member: a sender of another team, whose
+            # permanent ID the client has checked at the registry.
+            ("unknown", "", True),
+        ):
+            with self.subTest(state=state, stored=stored):
+                member = {
+                    "team_id": "ops:acme.test",
+                    "state": state,
+                    "member_did_aw": stored,
+                }
+                self.assertEqual(
+                    adapter_mod.sender_id({**mallory, "sender_membership": member}),
+                    ALICE if trusted else "",
+                )
+        # A mail names the sender's row, so the server has looked them up even
+        # when the registry could not be reached; without a team it has not.
+        for team, stored, trusted in (
+            ("ops:acme.test", "", False),
+            ("ops:acme.test", ALICE, True),
+            ("", "", True),
+        ):
+            with self.subTest(team=team, stored=stored):
+                member = {"team_id": team, "state": "unknown", "member_did_aw": stored}
+                self.assertEqual(
+                    adapter_mod.sender_id(
+                        {**mallory, "from_agent_id": "row", "sender_membership": member}
+                    ),
+                    ALICE if trusted else "",
+                )
+        # Not an ID at all, as one that a list shared with Telegram may hold.
+        for claimed in ("123456789", "alice", "acme.test/alice", LOCAL_ALICE):
+            with self.subTest(claimed=claimed):
+                self.assertEqual(
+                    adapter_mod.sender_id({**mallory, "from_stable_id": claimed}), ""
+                )
+        self.assertEqual(
+            adapter_mod.sender_id(
+                {"from_did": "123456789", "verification_status": "verified"}
+            ),
+            "",
+        )
+
     def test_a_sender_is_shown_by_address_or_by_name_with_another_team(self):
         for shown, team, said in (
             ("acme.test/alice", "ops:acme.test", "acme.test/alice"),

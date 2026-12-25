@@ -320,7 +320,11 @@ class ReauthorizationTests(HermesTestCase):
                 "conversation_id": "conv-1",
                 "from_address": "team.example/alice",
                 "from_stable_id": "did:aw:sender",
-                "sender_membership": {"team_id": "team.example", "state": "active"},
+                "sender_membership": {
+                    "team_id": "team.example",
+                    "state": "active",
+                    "member_did_aw": "did:aw:sender",
+                },
             }
             if status is not None:
                 message["verification_status"] = status

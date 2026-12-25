@@ -49,7 +49,10 @@ _home_notice_logged = False
 
 # --- Who sent a message: the same text in both Aweb adapters. They install
 # separately and share no module; tests/test_sender_id.py compares the two.
+# The sender results the aweb clients accept as verified
+# (packages/channel-core/src/identity/signing.ts).
 VERIFIED_STATUSES = frozenset({"verified", "verified_legacy", "verified_custodial"})
+_PERMANENT_ID = re.compile(r"did:aw:[1-9A-HJ-NP-Za-km-z]+")
 _SENDER_ID = re.compile(r"did:(aw|key):[1-9A-HJ-NP-Za-km-z]+")
 _SENDER_ADDRESS = re.compile(r"[\w-]+(\.[\w-]+)+/[^/@\s]+")
 
@@ -57,10 +60,27 @@ _SENDER_ADDRESS = re.compile(r"[\w-]+(\.[\w-]+)+/[^/@\s]+")
 def sender_id(message: dict) -> str:
     """The ID of a message's verified sender, else "": the permanent ID, or the
     did:key of a sender without one. It is Hermes' user_id. A name or an
-    address can pass to somebody else, so neither ever stands for the sender."""
+    address can pass to somebody else, so neither ever stands for the sender.
+
+    A permanent ID is the sender's own claim, and the aw client calls a team
+    member without one verified by their key alone. So where the server has
+    looked the member up, the ID it has for them must be the one claimed; and
+    a claim that fails is refused, never replaced by the key."""
     if message.get("verification_status") not in VERIFIED_STATUSES:
         return ""
-    return str(message.get("from_stable_id") or message.get("from_did") or "")
+    claimed = message.get("from_stable_id")
+    if not claimed:
+        key = str(message.get("from_did") or "")
+        return key if _SENDER_ID.fullmatch(key) else ""
+    member = message.get("sender_membership")
+    member = member if isinstance(member, dict) else {}
+    # "unknown" is also said of a member whose certificate could not be read.
+    looked_up = member.get("state") in ("active", "inactive") or (
+        message.get("from_agent_id") and member.get("team_id")
+    )
+    if looked_up and member.get("member_did_aw") != claimed:
+        return ""
+    return claimed if _PERMANENT_ID.fullmatch(str(claimed)) else ""
 
 
 def sender_name(shown: str, team_id: str, own_team_id: str | None) -> str:
@@ -558,10 +578,13 @@ class AwebAdapter(BasePlatformAdapter):
         stays unread, and is looked at again when Aweb announces it again."""
         sender = sender_id(message)
         if not sender:
+            status = message.get("verification_status")
             logger.warning(
-                "Aweb: message %s not delivered to Hermes: its sender is not verified (%s); it stays unread",
+                "Aweb: message %s not delivered to Hermes: %s; it stays unread",
                 message.get("message_id", ""),
-                message.get("verification_status") or "unknown",
+                "its sender claims an ID that is not proved to be theirs"
+                if status in VERIFIED_STATUSES
+                else f"its sender is not verified ({status or 'unknown'})",
             )
         return sender
 
