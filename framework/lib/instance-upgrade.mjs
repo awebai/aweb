@@ -85,7 +85,7 @@ import { runningClient } from "./seat-settings.mjs";
 import { clientCommand, isFrameworkPair } from "./framework-pair.mjs";
 import { recordRendered, rememberRules, writeNotice } from "./home-notices.mjs";
 import { finishSwap } from "./live-swap.mjs";
-import { recordUpgraded } from "./renewal-record.mjs";
+import { OLD_CLIENT, recordUpgraded } from "./renewal-record.mjs";
 
 const KEY = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/;
 const CAP = /^[a-z0-9][a-z0-9._-]*$/;
@@ -1118,7 +1118,7 @@ export async function prepare(ctx, root, name, opts, { own = false, planOnly = f
       const held = live ? heldByProgram(meta, id, [oldManifest, next.manifest]) : null;
       if (held) {
         const changed = next.digest !== recorded.digest || settings !== undefined;
-        leave(base, oldDir, changed ? { reason: held, needsRestart: true, old: [...(settings ? ["old client"] : []), ...(next.digest !== recorded.digest ? [`old ${id}`] : [])] } : { reason: "current" });
+        leave(base, oldDir, changed ? { reason: held, needsRestart: true, old: [...(settings ? [OLD_CLIENT] : []), ...(next.digest !== recorded.digest ? [`old ${id}`] : [])] } : { reason: "current" });
         continue;
       }
       // An undo back to a copy with no upgrade hook asks the hook of the copy it leaves (a home on a

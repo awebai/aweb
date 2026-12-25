@@ -9,16 +9,20 @@
  *   - or has needed the restart for a day, and is between two turns;
  *   - or was stopped for its restart and does not run: that restart was killed, or its new program died
  *     (hold.json).
+ *  When only its client is old, and for less than 24 hours, an agent whose program started in the last 24 hours
+ *  is not due: each merge of aweb makes a build, each build is another client, and most of them bring a running
+ *  agent nothing. (A plain start brings no newer client, so the age of the need counts too.)
  *  An agent whose conversation cannot be loaded is never due: a restart would begin an empty one. */
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { inspectInstanceSession, listInstances, resumeConversation } from "./core.mjs";
 import { resolveInstance } from "./instance-lifecycle.mjs";
 import { mendSwap, runningHomes } from "./live-renewal.mjs";
-import { held, hold, holdOver, ofProgram, OVERDUE_MS, QUIET_MS, readRenewal, readRunner, release, restartNeeded } from "./renewal-record.mjs";
+import { CLIENT_MS, held, hold, holdOver, ofProgram, OLD_CLIENT, OVERDUE_MS, QUIET_MS, readRenewal, readRunner, release, restartNeeded } from "./renewal-record.mjs";
 import { ACTIVITY, lastTurn } from "./turn-activity.mjs";
 
 const time = (iso) => { const at = Date.parse(iso ?? ""); return Number.isFinite(at) ? at : null; };
+const startOf = (meta) => meta.restarts?.at(-1)?.startedAt ?? meta.createdAt;
 
 /** What the agent does now → `{ turn: true | false | null, since, waits: true | false | null }`: null is
  *  not known. `since`: when its last turn ended, or its program started. */
@@ -29,8 +33,7 @@ function doing(home, meta, now) {
     const waits = background === null || timers === null ? null : background > 0 || timers > 0 || (time(wakeAt) ?? 0) > now;
     return { turn: runner.turn?.running ?? null, since: time(runner.turn?.since), waits };
   }
-  const startedAt = meta.restarts?.at(-1)?.startedAt ?? meta.createdAt;
-  const last = lastTurn(home, { startedAt, harness: meta.harness, now });
+  const last = lastTurn(home, { startedAt: startOf(meta), harness: meta.harness, now });
   return { turn: last === null ? null : last.activity === ACTIVITY.WORKING, since: last?.at ?? null, waits: null };
 }
 
@@ -43,6 +46,8 @@ export function restRow({ name, home }, now = Date.now()) {
   if (!restart) return { agent: name, needs: false, due: false, reason: "needs no restart" };
   const meta = JSON.parse(readFileSync(join(home, "instance.json"), "utf8"));
   const row = { agent: name, needs: true, since: restart.since, reasons: restart.reasons, program: ofProgram(restart.reasons), due: false };
+  const inTheDay = (at, unread) => now - (time(at) ?? unread) < CLIENT_MS;
+  if (restart.reasons.every((reason) => reason === OLD_CLIENT) && inTheDay(startOf(meta), 0) && inTheDay(restart.since, now)) return { ...row, reason: "only its client is old, and it was started in the last 24 hours" };
   const { turn, since, waits } = doing(home, meta, now);
   if (turn === null) return { ...row, reason: "it is not known whether a turn of it runs" };
   if (turn) return { ...row, reason: "a turn of it runs" };
