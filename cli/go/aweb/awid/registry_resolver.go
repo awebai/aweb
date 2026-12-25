@@ -282,7 +282,7 @@ func (r *RegistryResolver) resolve(ctx context.Context, identifier string, force
 		if stableID := strings.TrimSpace(member.response.MemberDIDAW); stableID != "" {
 			keyRes, err := r.resolveKeyFresh(ctx, member.authority.RegistryURL, stableID, forceRefresh)
 			if err != nil {
-				return nil, err
+				return nil, member.authority.answer(err)
 			}
 			if strings.TrimSpace(keyRes.DIDAW) != stableID {
 				return nil, fmt.Errorf("RegistryResolver: key did:aw mismatch for %s", identifier)
@@ -350,7 +350,7 @@ func (r *RegistryResolver) resolve(ctx context.Context, identifier string, force
 	}
 	keyRes, err := r.resolveKeyFresh(ctx, address.authority.RegistryURL, address.response.DIDAW, forceRefresh)
 	if err != nil {
-		return nil, err
+		return nil, address.authority.answer(err)
 	}
 	if strings.TrimSpace(keyRes.DIDAW) != address.response.DIDAW {
 		return nil, fmt.Errorf("RegistryResolver: key did:aw mismatch for %s", identifier)
@@ -697,7 +697,7 @@ func (r *RegistryResolver) resolveAddressFresh(ctx context.Context, domain, name
 	}
 	var resp registryAddressResponse
 	if err := r.getAddressJSON(ctx, authority.RegistryURL, domain, name, forceRefresh, &resp); err != nil {
-		return nil, err
+		return nil, authority.answer(err)
 	}
 	value := &registryAddressCacheValue{
 		authority: authority,
@@ -784,7 +784,7 @@ func (r *RegistryResolver) resolveTeamMemberFresh(ctx context.Context, teamID, a
 		headers["Cache-Control"] = "no-cache"
 	}
 	if err := r.getJSONWithHeaders(ctx, authority.RegistryURL, memberPath, headers, &resp); err != nil {
-		return nil, err
+		return nil, authority.answer(err)
 	}
 	value := &registryTeamMemberCacheValue{
 		authority: authority,
@@ -875,7 +875,7 @@ func (r *RegistryResolver) discoverAuthority(ctx context.Context, domain string)
 	authority, err := DiscoverAuthoritativeRegistry(ctx, r.DNSResolver, domain)
 	if err != nil {
 		if fallback != "" && isDNSFallbackFailure(err) {
-			return DomainAuthority{RegistryURL: fallback}, nil
+			return DomainAuthority{RegistryURL: fallback, lookupFailure: err}, nil
 		}
 		return DomainAuthority{}, err
 	}

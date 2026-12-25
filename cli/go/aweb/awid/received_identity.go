@@ -131,7 +131,7 @@ func (c *Client) normalizeReceivedSender(ctx context.Context, status Verificatio
 		return status, nil
 	}
 	if membership.missing() {
-		return staleWithNothingUnread(sender.nothingUnread), nil
+		return sender.staleForGood(), nil
 	}
 	if membership == nil || membership.State == "unknown" {
 		return VerificationStale, nil
@@ -149,8 +149,7 @@ func (c *Client) normalizeReceivedSender(ctx context.Context, status Verificatio
 	if teamID == "" || membership.TeamID != teamID {
 		// This team confirms no member of another. Reading again does not help:
 		// the sender needs an address, or a membership in this team.
-		sender.refuseKey()
-		return staleWithNothingUnread(sender.nothingUnread), nil
+		return sender.staleForGood(), nil
 	}
 	teamURL, teamRegistry, err := chain.DeliveryTeamRegistry.receivedRegistry(ctx, teamID)
 	if err != nil {
@@ -258,7 +257,7 @@ func (c *Client) memberSenderStatus(ctx context.Context, status VerificationStat
 		return rosterSenderStatus(c.resolveAgentMetaFresh(ctx, team+"/"+strings.TrimSpace(sender.Alias), true), sender.DID, "")
 	}
 	if sender.Membership.missing() {
-		return staleWithNothingUnread(sender.nothingUnread)
+		return sender.staleForGood()
 	}
 	return VerificationStale
 }
@@ -269,11 +268,15 @@ func (m *SenderMembership) missing() bool {
 	return m != nil && m.State == "unknown" && m.TeamID == ""
 }
 
-// staleWithNothingUnread is VerificationStale for a sender of whom every
-// question was answered, and marks it so (ReceivedSender.nothingUnread).
-func staleWithNothingUnread(mark *bool) VerificationStatus {
-	if mark != nil {
-		*mark = true
+// staleForGood is VerificationStale for a sender of whom every question was
+// answered, and marks it so (nothingUnread). The key of one with a permanent ID
+// is refused with it; the key of one without is who they are.
+func (s ReceivedSender) staleForGood() VerificationStatus {
+	if s.nothingUnread != nil {
+		*s.nothingUnread = true
+	}
+	if hasPermanentID(s.StableID) {
+		s.refuseKey()
 	}
 	return VerificationStale
 }

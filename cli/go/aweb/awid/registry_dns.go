@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"net/http"
 	"net/netip"
 	"net/url"
 	"os"
@@ -38,6 +39,19 @@ type DomainAuthority struct {
 	RegistryURL   string
 	DNSName       string
 	Inherited     bool
+	// lookupFailure is why the domain's own registry is not known now, when
+	// RegistryURL is the reader's selected one standing in for it.
+	lookupFailure error
+}
+
+// answer is err, a registry's answer about a name of the domain. That a
+// registry standing in has no such name says nothing of the domain's own: the
+// failed lookup is the answer then.
+func (a DomainAuthority) answer(err error) error {
+	if code, ok := HTTPStatusCode(err); ok && code == http.StatusNotFound && a.lookupFailure != nil {
+		return a.lookupFailure
+	}
+	return err
 }
 
 func AWIDTXTName(domain string) string {

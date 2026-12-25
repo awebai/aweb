@@ -1136,7 +1136,7 @@ func (c *Client) normalizeSenderTrust(ctx context.Context, status VerificationSt
 		isContact = nil
 	}
 	evidence := c.checkStableIdentityRegistry(ctx, status, trustAddress, fromDID, fromStableID, sender.ReceivedAt)
-	status = c.checkResolvedSenderPin(ctx, resolvedSenderPinCheck{Status: evidence.status, RawAddress: strings.TrimSpace(rawAddress), TrustAddress: trustAddress, FromDID: fromDID, FromStableID: fromStableID, Rotation: sender.Rotation, Replacement: sender.Replacement, Metadata: meta, Registry: evidence, NothingUnread: sender.nothingUnread})
+	status = c.checkResolvedSenderPin(ctx, resolvedSenderPinCheck{Status: evidence.status, RawAddress: strings.TrimSpace(rawAddress), TrustAddress: trustAddress, FromDID: fromDID, FromStableID: fromStableID, Rotation: sender.Rotation, Replacement: sender.Replacement, Metadata: meta, Registry: evidence, Sender: sender})
 	// The registry's verified head is recorded whatever the message's own
 	// status: it is what this client has now seen of that registry's log. An
 	// advanced anti-rollback checkpoint that is not durable would let the next
@@ -1307,8 +1307,8 @@ type resolvedSenderPinCheck struct {
 	Metadata     *agentMeta
 	// Registry is what the registry pass established for this message.
 	Registry registryEvidence
-	// NothingUnread is ReceivedSender.nothingUnread.
-	NothingUnread *bool
+	// Sender takes the marks of a status that is settled (staleForGood).
+	Sender ReceivedSender
 }
 
 func (c *Client) checkResolvedSenderPin(ctx context.Context, check resolvedSenderPinCheck) VerificationStatus {
@@ -1414,7 +1414,7 @@ func (c *Client) checkResolvedSenderPin(ctx context.Context, check resolvedSende
 		// (docs/trust-model.md; Antares 2e8881d7).
 		if meta.registrySaysNoSuchAddress() {
 			if pin, ok := c.pinStore.Pins[pinKey]; !ok || strings.TrimSpace(pin.DIDKey) == "" || pin.DIDKey == fromDID {
-				return staleWithNothingUnread(check.NothingUnread)
+				return check.Sender.staleForGood()
 			}
 		}
 		if fromStableID != "" {
