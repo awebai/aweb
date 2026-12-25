@@ -711,7 +711,7 @@ func (c *Client) targetInMails(ctx context.Context, conversationID string, prefe
 		if first.kind == "" || first.err == nil && target.err != nil {
 			first = target
 		}
-		if !page.HasMore || page.NextCursor == "" {
+		if !page.HasMore || page.NextCursor == "" || page.NextCursor == params.Cursor {
 			return first, first.err
 		}
 		params.Cursor = page.NextCursor
