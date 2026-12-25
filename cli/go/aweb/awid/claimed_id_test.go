@@ -30,6 +30,7 @@ func TestASignedSenderFieldIsConfirmedOrNotShown(t *testing.T) {
 			"an ID that the row leaves out":      {own, "", address, address, Verified, own, address},
 			"another ID than the row's":          {"did:aw:another", own, address, address, IdentityMismatch, own, address},
 			"no permanent ID against the row's":  {"123456789", own, address, address, IdentityMismatch, own, address},
+			"another ID, and an address":         {"did:aw:another", own, "victim.com/alice", "", IdentityMismatch, own, ""},
 			"an address that nobody confirms":    {own, own, "victim.com/alice", "", VerificationStale, own, ""},
 			"an ID and address nobody confirms":  {own, "", "victim.com/alice", "", VerificationStale, "", ""},
 			"another member's name, without IDs": {"", "", "acme.com/alice", address, IdentityMismatch, "", ""},
@@ -77,5 +78,29 @@ func TestASignedSenderFieldIsConfirmedOrNotShown(t *testing.T) {
 				t.Errorf("%s, %s: %s from %q at %q; want %s from %q at %q", kind, name, status, id, shown, c.want, c.shownID, c.shownAddress)
 			}
 		}
+	}
+}
+
+// A conversation read by its ID gives no address for a participant without a
+// permanent ID.
+func TestAConversationGivesNoAddressForAMemberWithoutOne(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte(`{"conversation_type":"mail","conversation_id":"c","participants":["sam","yara"],"participant_dids":["did:aw:sam","did:key:yara"],
+			"participant_addresses":["acme.com/sam","acme.com/yara"],"participant_details":[
+			{"participant_ref":{"kind":"native","did":"did:aw:sam"},"alias":"sam","address":"acme.com/sam"},
+			{"participant_ref":{"kind":"native","did":"did:key:yara"},"alias":"yara","address":"acme.com/yara"}]}`))
+	}))
+	defer server.Close()
+	client, err := New(server.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	item, err := client.GetConversation(context.Background(), "c", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(item.ParticipantAddresses) != 1 || item.ParticipantAddresses[0] != "acme.com/sam" ||
+		item.ParticipantDetails[0].Address == nil || item.ParticipantDetails[1].Address != nil {
+		t.Errorf("addresses %v, details %+v", item.ParticipantAddresses, item.ParticipantDetails)
 	}
 }

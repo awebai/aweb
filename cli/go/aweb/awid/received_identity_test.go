@@ -87,7 +87,7 @@ func TestReceivedLocalSenderMatrix(t *testing.T) {
 		{name: "failed-signature", want: Failed}, {name: "wrong-recipient", want: IdentityMismatch},
 		{name: "plaintext-label", want: Verified}, {name: "qualified-team-label", want: Verified},
 		{name: "no-key", want: VerificationStale}, {name: "no-name", want: VerificationStale},
-		{name: "another-member", want: IdentityMismatch},
+		{name: "another-member", want: IdentityMismatch}, {name: "another-key-as-label-and-no-name", want: IdentityMismatch},
 		// No row for the sender: the server names no team, and nothing is
 		// contradicted but what the mail itself contradicts.
 		{name: "no-row", want: VerificationStale}, {name: "no-row-plaintext-label", want: VerificationStale},
@@ -140,6 +140,8 @@ func TestReceivedLocalSenderMatrix(t *testing.T) {
 				binding.TeamID = ""
 			case "no-key":
 				member.MemberDIDKey = ""
+			case "another-key-as-label-and-no-name":
+				address, member.MemberAlias = "did:key:other", ""
 			case "no-name":
 				member.MemberAlias = ""
 			case "another-member":

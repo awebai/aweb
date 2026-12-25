@@ -130,10 +130,10 @@ func (c *Client) verifyReceived(ctx context.Context, r *receivedMessage) error {
 	status := proof.status
 	if !proof.settled {
 		status = c.receivedSenderStatus(ctx, r, status, binding)
-		if !status.Trusted() {
-			// A claim that is not confirmed is not shown: the row's word is.
-			r.fromStableID, r.fromAddress = rowStableID, rowAddress
-		}
+	}
+	if !status.Trusted() {
+		// A claim that is not confirmed is not shown: the row's word is.
+		r.fromStableID, r.fromAddress = rowStableID, rowAddress
 	}
 	r.status = status
 	r.show(c.readerTeam())
