@@ -123,12 +123,15 @@ def _status_body(raw: bytes) -> tuple[str, list[str]]:
 def _list_body(raw: bytes) -> tuple[str, dict]:
     """The domain and the page asked for, as list_ids takes it."""
     body = strict_json_object(raw)
-    if set(body) != _LIST_FIELDS or type(body["v"]) is not int or body["v"] != 1:
+    order = body.get("order")
+    fields = _LIST_FIELDS | {"parent"} if order == "people" else _LIST_FIELDS
+    if set(body) != fields or type(body["v"]) is not int or body["v"] != 1:
         raise IDCertificateError("invalid_shape")
-    order, limit, cursor = body["order"], body["limit"], body["cursor"]
+    limit, cursor, parent = body["limit"], body["cursor"], body.get("parent")
     if (
         type(order) is not str
         or order not in ORDERS
+        or (order == "people" and not _is_stable_id(parent))
         or not (limit is None or (type(limit) is int and 1 <= limit <= MAX_LIMIT))
         or not (cursor is None or type(cursor) is str)
     ):
@@ -142,6 +145,7 @@ def _list_body(raw: bytes) -> tuple[str, dict]:
         "size": size,
         "at": at,
         "key": key,
+        "parent": parent,
     }
 
 

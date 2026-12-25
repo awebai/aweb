@@ -869,8 +869,14 @@ order. `next_cursor` is null on the last page.
   another parent is seen.
 - `order:"revoked"` has one row for each revoked ID, by `revoked_at`, with its
   current certificate.
+- `order:"people"` takes one more key, `parent`, an ID of the domain. It has one
+  row for each human whose current certificate names that ID as parent, by
+  `registered_at`, revoked ones included. Such a human stays valid when the
+  parent is revoked in an ordinary way (section 3), so the root asks before and
+  after it revokes somebody. A person found here can have given an ID to the
+  next one: ask again for each.
 
-Both have the newest first, so a reader stops at the date it cares about. A row
+All have the newest first, so a reader stops at the date it cares about. A row
 is `{certificate_id,id,kind,parent:{kind,id},issuer_key,registered_at,
 superseded_at,revocation}`; `revocation` is null or `{revoked_at,effective_from,
 revoked_by}`, where `revoked_by` is the did:key that signed the revocation. All
