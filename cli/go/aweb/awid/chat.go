@@ -844,7 +844,7 @@ func (item *ChatPendingItem) nameSender(signer E2EEIdentityRef) bool {
 			return true
 		}
 	}
-	item.LastFrom = firstNonEmpty(sender.Address, sender.StableID, sender.DID)
+	item.LastFrom = firstNonEmpty(addressOf(sender.Address, sender.StableID), sender.StableID, sender.DID)
 	return true
 }
 
