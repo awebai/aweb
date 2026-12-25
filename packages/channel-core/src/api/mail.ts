@@ -82,7 +82,6 @@ export async function fetchInbox(
       }
       hydrateAddressesFromSignedPayload(msg);
       msg.verification_status = await verifyInboxMessage(msg);
-      // The row's ID, where it gives one, is what the signed claim is compared with.
       if (isTrustedVerificationStatus(msg.verification_status) && signsAnotherSenderID(msg.signed_payload, msg.from_stable_id)) {
         msg.verification_status = "identity_mismatch";
       }

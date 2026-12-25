@@ -4016,9 +4016,9 @@ function signedClaimsEqual(signedPayload, displayed) {
   if (!signed) return false;
   return Object.entries(displayed).every(([name, shown]) => signed[name] === shown);
 }
-function signsAnotherSenderID(signedPayload, rowStableID) {
+function signsAnotherSenderID(signedPayload, stableID) {
   const signed = signedPayload ? claims(signedPayload)?.from_stable_id : void 0;
-  return !!signed && signed !== rowStableID;
+  return !!signed && signed !== stableID;
 }
 function signedDisplayMatches(signedPayload, displayed) {
   const signed = claims(signedPayload);
