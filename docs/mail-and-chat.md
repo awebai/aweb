@@ -1937,8 +1937,7 @@ allow it. It cannot act for them, except to add agents of their own.
   service knows a computer's agents by the chain that each showed. An agent
   that showed none cannot be traced to the computer, so "ended" never stands
   alone: the page says that it covers the agents known to be the computer's,
-  and names the agents in the person's present teams whose origin the service
-  cannot establish, each with its certificate's ID. When the
+  and that one the service could not trace may still work. When the
   registry does not answer, the service keeps the removals and the revocation
   and asks again, also after a restart, until the registry has recorded them.
 - **One agent alone** can be removed from the same page, in a team whose key
