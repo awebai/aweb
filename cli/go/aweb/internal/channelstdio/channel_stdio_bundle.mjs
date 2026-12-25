@@ -9727,7 +9727,7 @@ var RegistryResolver = class _RegistryResolver {
     try {
       log = await this.readDidLog(registryURL, stableID);
     } catch (error2) {
-      return { outcome: "OK_DEGRADED", currentDidKey, error: String(error2), countsForNone: error2 instanceof NotAsked };
+      return { outcome: "OK_DEGRADED", currentDidKey, error: String(error2), countsForNone: answered(error2) || error2 instanceof NotAsked };
     }
     const { entries, head, error } = log;
     if (error) {
