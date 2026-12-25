@@ -526,6 +526,7 @@ Rules:
   recipient has changed address since it began, it may name the address that the
   thread stored, the one registered now, or none. The server refuses any other
   address: the recipient's client shows it as the "to" of a verified message.
+  A recipient with an address in each of their teams may be named by any of them.
 - `signing_key_id` must match `from.did`.
 - The sender signs the canonical JSON bytes of the full outer envelope with
   `signature` omitted.

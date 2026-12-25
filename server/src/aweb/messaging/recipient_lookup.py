@@ -9,6 +9,7 @@ from aweb.member_team_key import (
     MemberProjection,
     current_member_projections,
     members_in_standing,
+    verified_addresses,
 )
 from aweb.messaging.recipient import Recipient
 from aweb.messaging.refusals import RecipientLeftTeam
@@ -92,4 +93,9 @@ def _recipient_from_rows(rows: list[MemberProjection]) -> Recipient | None:
             "Identity matches several current memberships. Select a team member name or address."
         )
     # Several memberships of one verified identity choose no team or address.
-    return replace(recipient.as_identity(), address=None, alias=recipient.did_aw)
+    return replace(
+        recipient.as_identity(),
+        address=None,
+        known_addresses=verified_addresses(rows),
+        alias=recipient.did_aw,
+    )

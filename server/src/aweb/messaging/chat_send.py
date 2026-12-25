@@ -1292,6 +1292,7 @@ async def _resolve_session_recipient_rows(
                     resolved.registered_address if resolved else participant_address
                 )
                 or None,
+                "known_addresses": resolved.known_addresses if resolved else (),
                 "delivery_origin": (participant.get("delivery_origin") or "").strip()
                 or None,
                 "current_did_key": (participant.get("current_did_key") or "").strip()

@@ -18,6 +18,7 @@ from messaging_actor_support import (
     admit_messaging_actor,
     admit_privacy_actor,
     privacy_actor,
+    register_messaging_team,
 )
 from test_coordination_state_http import request_as
 from test_dashboard_privacy import TEAM, privacy_app  # noqa: F401
@@ -116,9 +117,10 @@ class Thread:
             path = "/v1/messages"
             payload["conversation_id"] = self.id
             if not self.sent:
-                payload["to_address" if "/" in self.select else "to_alias"] = (
-                    self.select
-                )
+                field = "to_address" if "/" in self.select else "to_alias"
+                if self.select.startswith("did:"):
+                    field = "to_did"
+                payload[field] = self.select
         else:
             payload.update(
                 from_did=author.did,
@@ -129,6 +131,8 @@ class Thread:
                 path = "/v1/chat/sessions"
                 payload.update(session_id=self.id, message="")
                 field = "to_addresses" if "/" in self.select else "to_aliases"
+                if self.select.startswith("did:"):
+                    field = "to_dids"
                 payload[field] = [self.select, *self.others]
         response = await request_as(
             self.env, alias=writer, method="POST", path=path, payload=payload
@@ -290,3 +294,31 @@ async def test_the_person_without_an_address_answers_in_the_thread(privacy_app, 
     ):
         response = await thread.write(named, writer)
         assert response.status_code == 200, (number, writer, response.text)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("kind", ["mail", "chat"])
+async def test_each_address_of_one_recipient_is_theirs(privacy_app, kind):
+    """An identity can have an address in each of its teams."""
+    env = privacy_app
+    keys = await _people(env, LABEL)
+    dana, second = env.actors["carol"], "second:second.test"
+    other = "second.test/dana"
+    controller = await env.registry.ensure_namespace(domain="second.test")
+    await application_registry_client(env.app.state).register_address(
+        "second.test", "dana", dana.stable_id, controller, current_did_key=dana.did
+    )
+    await register_messaging_team(env, team_id=second)
+    await admit_messaging_actor(
+        env,
+        alias="dana",
+        team_id=second,
+        existing_identity=replace(dana.registered, address=other),
+    )
+    for first in ("", LABEL, other):
+        thread = Thread(env, keys, kind, dana.did)
+        for named in (first, other, LABEL, ""):
+            response = await thread.write(named)
+            assert response.status_code == 200, (first, named, response.text)
+        response = await thread.write("example.test/bob")
+        assert response.status_code == 422, response.text
