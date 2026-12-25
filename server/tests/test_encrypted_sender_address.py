@@ -33,6 +33,7 @@ from test_actl_fresh_chat import _post
 from test_cli_human_reply import _cli
 from test_mcp_chat_send_parity import chat_server
 from test_mcp_mail_conversation_parity import mail_server
+from test_replacement_announcement import _cli as _cli_apart
 from test_e2ee_local_sender_read_trust import (
     TEAM,
     _request,
@@ -242,6 +243,7 @@ def _encrypted(writer, reader, kind, continuation=None):
     [
         ("local", "same-server"),
         ("global", "same-server"),
+        ("without-an-address", "same-server"),
         # A local identity makes no first contact on another server.
         ("global", "other-server"),
     ],
@@ -252,6 +254,10 @@ async def test_another_address_in_the_envelope_is_refused(
 ):
     pair = route_pair
     writer = pair.source.global_actor if sender == "global" else pair.source.local
+    if sender == "without-an-address":
+        writer = await _actor(
+            pair.source, "unaddressed", global_identity=True, addressed=False
+        )
     if target == "other-server":
         reader = pair.target.global_actor
     else:
@@ -435,11 +441,12 @@ async def test_a_sender_without_an_address_names_none(
 @pytest.mark.usefixtures("source_cli_binary", "source_aweb_binary")
 @pytest.mark.asyncio
 @pytest.mark.parametrize("address", ["", "example.test/bob-two", "example.test/bob"])
-async def test_a_continued_mail_goes_to_the_other_participant(
+async def test_a_continued_mail_is_never_sent_to_its_own_sender(
     privacy_app, tmp_path, address
 ):
     """Carol, who has no address, writes to Bob's; he answers in a team whose
-    certificate names another of his addresses, or none."""
+    certificate names another of his addresses, or none. No reader confirms
+    her key, so the encrypted answer is refused and the plaintext one is hers."""
     env = privacy_app
     async with _local_sender_mail(
         env, tmp_path, True, False, False, standing=True
@@ -465,23 +472,26 @@ async def test_a_continued_mail_goes_to_the_other_participant(
             "example.test/bob",
             conversation_id,
         )
-        sent = await _cli(
+        answer = (
             command_env["AWEB_STANDING_CLIENT"],
             context[3],
             command_env,
             *("--identity-home", home, "mail", "send"),
             *("--conversation-id", conversation_id, "--body", "to carol", "--json"),
         )
+        with pytest.raises(AssertionError, match="has no address"):
+            await _cli_apart(*answer)
+        count = await env.db.fetch_value(
+            "SELECT count(*) FROM {{tables.messages}} WHERE conversation_id = $1",
+            conversation_id,
+        )
+        assert count == 1  # Carol's own
+        sent = await _cli_apart(*answer, "--plaintext")
         row = await env.db.fetch_one(
-            "SELECT to_did, content_mode, encrypted_envelope FROM {{tables.messages}} "
-            "WHERE message_id = $1",
+            "SELECT to_did FROM {{tables.messages}} WHERE message_id = $1",
             sent["message_id"],
         )
     assert row["to_did"] == carol.stable_id
-    assert row["content_mode"] == "encrypted_v2"
-    envelope = json.loads(row["encrypted_envelope"])
-    assert (envelope["from"].get("address") or "") == address
-    assert [r["stable_id"] for r in envelope["recipients"]] == [carol.stable_id]
 
 
 @pytest.mark.asyncio

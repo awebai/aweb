@@ -1,1 +1,1 @@
-- `aweb mail send --conversation-id` and `aweb mail reply` send an encrypted answer to the other participant also when your team names another address for you than the conversation holds, and also when that participant has no address.
+- `aweb mail send --conversation-id` finds the other participant by their ID, also when your team names another address for you than the conversation holds. An encrypted answer to a participant who has an ID and no address is refused, and nothing is sent.

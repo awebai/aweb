@@ -650,10 +650,10 @@ func (c *Client) targetForMailConversation(ctx context.Context, conversationID s
 				// (localTeammateByDIDKey), as the alias send does. Any other
 				// did:key goes on to the conversation's mails: a key learned from
 				// a verified envelope, or an address the registry resolves.
-				// So does a participant with a did:aw and no address: no roster
-				// or registry read names its key.
+				// A participant with a did:aw and no address is refused: no
+				// roster or registry read confirms its key.
 				if preferAddress && target.kind == "did" && strings.HasPrefix(strings.TrimSpace(target.value), "did:aw:") {
-					break
+					return mailConversationTarget{}, errors.New("the other participant has no address, so their encryption key cannot be confirmed; nothing was sent. Ask them to use an address, or send server-readable text with --plaintext")
 				}
 				if preferAddress && target.kind == "did" && strings.HasPrefix(strings.TrimSpace(target.value), "did:key:") {
 					if _, teammate, err := c.localTeammateByDIDKey(ctx, strings.TrimSpace(target.value)); err != nil {
@@ -722,7 +722,7 @@ func (c *Client) mailConversationItemTarget(item ConversationItem, preferAddress
 		c.did,
 		c.address,
 	)
-	if preferAddress && len(otherDIDs) == 1 && (isLocalDIDKey(otherDIDs[0]) || len(otherAddresses) == 0) {
+	if preferAddress && len(otherDIDs) == 1 && isLocalDIDKey(otherDIDs[0]) {
 		return mailConversationTarget{kind: "did", value: otherDIDs[0]}
 	}
 	if preferAddress && len(otherAddresses) == 1 {
