@@ -472,6 +472,50 @@ func TestLoadSignedServiceRefusesAnotherMembersCertificate(t *testing.T) {
 	}
 }
 
+// A home whose signing key is lost, with no file or one that holds no key, is
+// refused as that, with the rest of the reading. A key that cannot be read is
+// not lost, and neither is one the identity record does not name.
+func TestLoadSignedServiceReportsALostKeyWithTheReading(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		lose func(t *testing.T, key string) error
+		gone bool
+	}{
+		{"no file", func(_ *testing.T, key string) error { return os.Remove(key) }, true},
+		{"no key in it", func(_ *testing.T, key string) error { return os.WriteFile(key, []byte("not a key\n"), 0o600) }, true},
+		{"an empty file", func(_ *testing.T, key string) error { return os.WriteFile(key, nil, 0o600) }, true},
+		{"a file that cannot be read", func(t *testing.T, key string) error {
+			if os.Geteuid() == 0 {
+				t.Skip("root reads every file")
+			}
+			return os.Chmod(key, 0)
+		}, false},
+		{"another key", func(t *testing.T, key string) error {
+			_, other, err := awid.GenerateKeypair()
+			if err != nil {
+				t.Fatal(err)
+			}
+			return awid.SaveSigningKey(key, other)
+		}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			home, key := signedHome(t, pilotTeam)
+			if err := tc.lose(t, filepath.Join(home.Root, "signing.key")); err != nil {
+				t.Fatal(err)
+			}
+			read, err := LoadSignedService(home, "")
+			var gone *SigningKeyGoneError
+			if err == nil || errors.As(err, &gone) != tc.gone {
+				t.Fatalf("LoadSignedService: %v; want a lost key %v", err, tc.gone)
+			}
+			if tc.gone && (read.SigningKey != nil || read.Certificate == nil || read.Team != pilotTeam || read.Workspace == nil ||
+				read.Certificate.MemberDIDKey != awid.ComputeDIDKey(key.Public().(ed25519.PublicKey))) {
+				t.Fatalf("the reading beside a lost key: %+v", read)
+			}
+		})
+	}
+}
+
 // After a key rotation, the signing key and identity record name the new key
 // while the certificate still names the old one: the reading refuses it as
 // aw's TeamCertificateKeyMismatchError, with the complete reading, so a
