@@ -837,7 +837,8 @@ through one function (`aweb.messaging.sender_reading`):
   longer in the team `<team ID>`." It is empty when there is nothing to say.
   `check_mail` marks what it lists as read, so beside a mail that it withholds it
   says how to list it again.
-- `content_withheld`, true for `failed` and `identity_mismatch`, as
+- `content_withheld`, true for `failed` and `identity_mismatch`, and for any
+  status that is not one of those shown, as
   [channel-core withholds](receiving-events.md#autonomous-message-presentation).
   The text, its subject and attachments, and the signed bytes, which hold the
   text too, are then left out.
