@@ -57,6 +57,8 @@ async def test_a_log_over_the_limit_is_refused_and_one_at_it_is_read(
     route_pair,  # noqa: F811
     monkeypatch,
 ):
+    # A registry of ours ends a log at 128 key changes, below the limit.
+    monkeypatch.setattr(external_registry, "MAX_ANSWER_BYTES", 4 * 1024)
     pair, checked_in = route_pair, []
 
     def checked(**log):
