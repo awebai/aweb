@@ -859,8 +859,9 @@ Its limits:
   the record names none, a mail of the person or of a registered agent that
   waited always takes these 11 minutes and comes as `unverified`. So does a
   mail of a local agent of the seat's own team. The client has no check of the
-  ID chain for a chat message, so one that waited comes as `unverified`, at
-  once, whoever sent it. Then Claude gets
+  ID chain for a chat message, so one that waited comes as not verified, at
+  once, whoever sent it: as `unverified`, or as `verification_stale` when the
+  client could not compare the sender's key. Then Claude gets
   these messages after the start's own prompt, with any new one, in the order
   they were sent (the person's first). A new message
   waits for these reads for at most 30 s. A read that fails is tried again

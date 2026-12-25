@@ -3062,8 +3062,9 @@ test("a stop in the extra turn keeps the held text always, and what the extra tu
 test("a stop in the extra turn after the agent sent the reply by command, or said that nothing is owed, keeps nothing", async (t) => {
   const silent = [START, ...summary(0, 405), ...command(1, "toolu_a"), START];
   const sent = command(0, "toolu_b", { input: { command: `aweb mail reply ${MAIL} --body-file /tmp/a`, description: "Send the answer" } });
-  // A kill then leaves nothing too: the held reply's record went when the command had its result.
-  const killed = await bridge(t, { awakenings: [mail()], turns: [FABLE_CASE, [START, ...sent, START, text(0, "Sent."), { hold: true }]], killWhen: ({ dir, home }) => has(dir, "claude-turns.jsonl", "reply_short") && existsSync(cutDir({ home })) && !readdirSync(cutDir({ home })).length });
+  // A kill then leaves nothing too: the held reply's record went when the command had its result, and then its
+  // text with the folder. (A kill between the two leaves the text, which no record names: a start removes it later.)
+  const killed = await bridge(t, { awakenings: [mail()], turns: [FABLE_CASE, [START, ...sent, START, text(0, "Sent."), { hold: true }]], killWhen: ({ dir, home }) => has(dir, "claude-turns.jsonl", "reply_short") && existsSync(cutDir({ home })) && !readdirSync(cutDir({ home })).length && !existsSync(unsentDir({ home })) });
   nothingKept(killed);
   await Promise.all([[FABLE_CASE, [START, ...sent, START, { hold: true }]], [FABLE_CASE, [START, ...sent, START, text(0, "Sent."), { hold: true }]], [silent, [START, text(0, "[no reply]"), closes(0), { hold: true }]]].map(async (turns, i) => {
     const r = await bridge(t, { awakenings: [mail()], turns, stopAtRest: true });
