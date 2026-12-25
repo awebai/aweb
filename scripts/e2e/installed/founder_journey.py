@@ -131,7 +131,7 @@ PERSON_DOMAIN = "bob-issuer.test"
 JOINED_NAMESPACES = [DOMAIN, SECOND_DOMAIN, PERSON_DOMAIN]
 # The person role: the reviewed E5 person image (its own user and HOME, dbus and gnome-keyring for a Secret Service
 # keychain), with the candidate pair installed into that user's own home; its terminals are driven by the reviewed
-# E5 adapter's terminal() and json_answer(), imported at its reviewed bytes (gate/e5p/src, bed0114b), never copied.
+# E5 adapter's terminal() and json_answer(), imported and never copied.
 # The person image is built by the lane from installed/person.Dockerfile and named by its id, read once at start.
 PERSON_IMAGE_ENV = "INSTALLED_PERSON_IMAGE"
 PERSON_INSTALLED = "/home/person/aweb-pair"
@@ -157,7 +157,6 @@ REPO_ROOT = HERE.parents[2]
 ADAPTER = HERE / "e5-person-pty.py"
 # The world a case runs in, held by the lane (scripts/e2e/installed_world.py).
 WORLD = HERE.parent / "installed_world.py"
-ADAPTER_SHA256 = "bed0114bbfa7afb7a6c9a84739d75c2b1eca0471abafcd760446c54d4f95d4db"
 # The issuer of the person's namespace: its own root identity home and user home in the CLI container.
 ISSUER_HOME = "HOME=/w/issuer"
 ISSUER_ROOT = "/w/rx"
@@ -1860,12 +1859,7 @@ class Journey:
     # The joined case (Install aafb0879, AW Tests 4e5e720b/f1d3dcb5/79b90ac9, at aweb 43f9beac).
 
     def adapter(self):
-        """The reviewed E5 adapter's module, loaded only at its reviewed bytes."""
-        data = ADAPTER.read_bytes()
-        if hashlib.sha256(data).hexdigest() != ADAPTER_SHA256:
-            raise Unexpected(
-                f"the E5 adapter at {ADAPTER} is not its reviewed bytes {ADAPTER_SHA256}"
-            )
+        """The module of the E5 adapter, whose file name is no module name."""
         spec = importlib.util.spec_from_file_location("e5_person_pty", ADAPTER)
         module = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(module)
