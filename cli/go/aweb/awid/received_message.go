@@ -67,7 +67,11 @@ type receivedMessage struct {
 	attachments          []AttachmentDescriptor
 	attachmentsAvailable bool
 	status               VerificationStatus
-	isContact            *bool
+	// checked is status for whoever takes the sender's key (senderKey), and
+	// Unverified when ReceivedSender.keyRefused.
+	checked    VerificationStatus
+	keyRefused bool
+	isContact  *bool
 	// decryptError is the local DecryptionError code of a kept placeholder.
 	decryptError string
 }
@@ -126,7 +130,10 @@ func (c *Client) verifyReceived(ctx context.Context, r *receivedMessage) error {
 	if !proof.settled {
 		status = c.receivedSenderStatus(ctx, r, status, binding)
 	}
-	r.status = status
+	r.status, r.checked = status, status
+	if r.keyRefused {
+		r.checked = Unverified
+	}
 	return nil
 }
 
@@ -406,7 +413,7 @@ func (c *Client) receivedSenderStatus(ctx context.Context, r *receivedMessage, s
 	}
 	status, r.isContact = c.NormalizeReceivedSender(ctx, status, ReceivedSender{
 		Address: r.fromAddress, Alias: r.trustAlias, DID: r.fromDID, StableID: r.fromStableID,
-		Membership: r.senderMembership, Rotation: r.rotationAnnouncement, Replacement: r.replacementAnnouncement,
+		Membership: r.senderMembership, Rotation: r.rotationAnnouncement, Replacement: r.replacementAnnouncement, keyRefused: &r.keyRefused,
 		IsContact: r.isContact, Binding: &binding, IDChain: r.idChain, ReceivedAt: r.receivedAt,
 	})
 	return status

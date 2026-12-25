@@ -81,7 +81,7 @@ func TestMailReplyRecipientBindsSource(t *testing.T) {
 			if scenario == "forged" {
 				envelope.From.Address = "attacker.example/alice"
 			}
-			source := InboxMessage{VerificationStatus: Verified, MessageID: envelope.MessageID, ConversationID: envelope.ConversationID, Encrypted: envelope,
+			source := InboxMessage{checked: Verified, MessageID: envelope.MessageID, ConversationID: envelope.ConversationID, Encrypted: envelope,
 				// These unsigned display fields must never redirect a reply.
 				FromAddress: "attacker.example/alice", FromDID: "did:key:attacker", FromStableID: "did:aw:attacker"}
 

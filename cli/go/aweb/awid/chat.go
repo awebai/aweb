@@ -484,9 +484,9 @@ func (c *Client) e2eeChatRecipientsForSession(ctx context.Context, sessionID str
 		return c.e2eeChatRecipients(ctx, aliases, dids, addresses)
 	}
 	if len(dids) > 0 {
-		if recipients, ok, err := c.learnedE2EEChatRecipients(ctx, sessionID); err != nil {
+		if recipients, err := c.learnedE2EEChatRecipients(ctx, sessionID, dids); err != nil {
 			return nil, err
-		} else if ok {
+		} else if len(recipients) == len(dids) {
 			return recipients, nil
 		}
 	}
@@ -538,16 +538,14 @@ func (c *Client) addressedSessionParticipant(ctx context.Context, sessionID stri
 			}
 			// A local peer without a current roster publication may supply its
 			// key in a verified envelope from this conversation and exact DID.
-			recipients, _, err := c.learnedE2EEChatRecipients(ctx, sessionID)
+			recipients, err := c.learnedE2EEChatRecipients(ctx, sessionID, otherDIDs)
 			if err != nil {
 				return E2EERecipientKey{}, false, err
 			}
-			for _, recipient := range recipients {
-				if strings.TrimSpace(recipient.DID) == strings.TrimSpace(otherDIDs[0]) {
-					return recipient, true, nil
-				}
+			if len(recipients) == 0 {
+				return E2EERecipientKey{}, false, errNoPublishedEncryptionKey
 			}
-			return E2EERecipientKey{}, false, errNoPublishedEncryptionKey
+			return recipients[0], true, nil
 		}
 		if len(addresses) != 1 {
 			return E2EERecipientKey{}, false, nil
@@ -580,37 +578,23 @@ func isLocalDIDKey(did string) bool {
 	return strings.HasPrefix(strings.TrimSpace(did), "did:key:")
 }
 
-func (c *Client) learnedE2EEChatRecipients(ctx context.Context, sessionID string) ([]E2EERecipientKey, bool, error) {
+// learnedE2EEChatRecipients are the keys that the session's own messages give for
+// its participants dids.
+func (c *Client) learnedE2EEChatRecipients(ctx context.Context, sessionID string, dids []string) ([]E2EERecipientKey, error) {
 	history, err := c.ChatHistory(ctx, ChatHistoryParams{SessionID: sessionID, Limit: 50})
 	if err != nil {
-		return nil, false, err
+		return nil, err
 	}
-	recipients := make([]E2EERecipientKey, 0, 1)
-	seen := map[string]bool{}
+	learned := learnedKeys{participants: dids}
 	for _, msg := range history.Messages {
-		// A valid envelope from another conversation, or a projection that
-		// failed verification, cannot authorize this conversation's reply key.
-		if msg.VerificationStatus != Verified || msg.ConversationID != sessionID || msg.Encrypted == nil || msg.Encrypted.ConversationID != sessionID {
+		// A valid envelope from another conversation cannot authorize this
+		// conversation's reply key.
+		if msg.ConversationID != sessionID || msg.Encrypted == nil || msg.Encrypted.ConversationID != sessionID {
 			continue
 		}
-		recipient, ok, err := c.learnedE2EERecipientFromEnvelope(msg.Encrypted)
-		if err != nil {
-			return nil, true, err
-		}
-		if !ok {
-			continue
-		}
-		key := strings.TrimSpace(recipient.DID)
-		if key == "" || seen[key] {
-			continue
-		}
-		seen[key] = true
-		recipients = append(recipients, recipient)
+		learned.learn(msg.checked, msg.DecryptError, msg.Encrypted)
 	}
-	if len(recipients) == 0 {
-		return nil, false, nil
-	}
-	return recipients, true, nil
+	return learned.result()
 }
 
 func (c *Client) learnedE2EEChatRecipientForDID(ctx context.Context, did string) (E2EERecipientKey, bool, error) {
@@ -626,17 +610,12 @@ func (c *Client) learnedE2EEChatRecipientForDID(ctx context.Context, did string)
 		if !stringSliceContainsFold(session.ParticipantDIDs, did) {
 			continue
 		}
-		recipients, ok, err := c.learnedE2EEChatRecipients(ctx, session.SessionID)
+		recipients, err := c.learnedE2EEChatRecipients(ctx, session.SessionID, []string{did})
 		if err != nil {
 			return E2EERecipientKey{}, true, err
 		}
-		if !ok {
-			continue
-		}
-		for _, recipient := range recipients {
-			if strings.EqualFold(strings.TrimSpace(recipient.DID), did) {
-				return recipient, true, nil
-			}
+		if len(recipients) > 0 {
+			return recipients[0], true, nil
 		}
 	}
 	return E2EERecipientKey{}, false, nil
@@ -912,6 +891,8 @@ type ChatMessage struct {
 	// DecryptError is as for InboxMessage: set locally on a listing row this
 	// identity could not decrypt, never taken from the server.
 	DecryptError string `json:"decrypt_error,omitempty"`
+	// checked is as for InboxMessage.
+	checked VerificationStatus
 }
 
 type ChatHistoryParams struct {
@@ -1016,7 +997,7 @@ func (r *receivedMessage) applyToChat(m *ChatMessage) {
 	m.ToAddress = r.toAddress
 	m.Attachments = r.attachments
 	m.AttachmentsAvailable = r.attachmentsAvailable
-	m.VerificationStatus = r.status
+	m.VerificationStatus, m.checked = r.status, r.checked
 	m.IsContact = r.isContact
 	m.DecryptError = r.decryptError
 	m.Encrypted, m.Signature, m.SignedPayload = r.encrypted, r.signature, r.signedPayload

@@ -186,12 +186,12 @@ func TestMailInboxTargetPrefersAddressForE2EE(t *testing.T) {
 		ToAddress:      "beta.test.local/bob",
 	}}
 
-	legacy := client.mailInboxTarget(messages, false)
+	legacy := client.mailInboxTarget(messages, false, nil)
 	if legacy.kind != "did" || legacy.value != "did:aw:other" {
 		t.Fatalf("legacy target=(%q,%q), want did/did:aw:other", legacy.kind, legacy.value)
 	}
 
-	encrypted := client.mailInboxTarget(messages, true)
+	encrypted := client.mailInboxTarget(messages, true, nil)
 	if encrypted.kind != "address" || encrypted.value != "beta.test.local/bob" {
 		t.Fatalf("encrypted target=(%q,%q), want address/beta.test.local/bob", encrypted.kind, encrypted.value)
 	}
@@ -214,12 +214,12 @@ func TestMailInboxTargetPrefersAliasBeforeDIDForE2EE(t *testing.T) {
 		ToDID:          "did:key:bob",
 	}}
 
-	legacy := client.mailInboxTarget(messages, false)
+	legacy := client.mailInboxTarget(messages, false, nil)
 	if legacy.kind != "did" || legacy.value != "did:key:bob" {
 		t.Fatalf("legacy target=(%q,%q), want did/did:key:bob", legacy.kind, legacy.value)
 	}
 
-	encrypted := client.mailInboxTarget(messages, true)
+	encrypted := client.mailInboxTarget(messages, true, nil)
 	if encrypted.kind != "alias" || encrypted.value != "bob" {
 		t.Fatalf("encrypted target=(%q,%q), want alias/bob", encrypted.kind, encrypted.value)
 	}
@@ -242,14 +242,14 @@ func TestAddressMailConversationIsTheSendsOwnFirstRead(t *testing.T) {
 			return
 		}
 		switch r.URL.Path {
-		case "/v1/conversations":
+		case "/v1/conversations/" + conversationID:
 			lists.Add(1)
-			_ = json.NewEncoder(w).Encode(ConversationsResponse{Conversations: []ConversationItem{{
+			_ = json.NewEncoder(w).Encode(ConversationItem{
 				ConversationType: "mail",
 				ConversationID:   conversationID,
 				Participants:     []string{"self", "remote"},
 				ParticipantDIDs:  []string{self.did, remote.did},
-			}}})
+			})
 		case "/v1/messages":
 			posted = SendMessageRequest{}
 			if err := json.NewDecoder(r.Body).Decode(&posted); err != nil {
@@ -307,9 +307,9 @@ func TestAddressMailConversationWithNoRecipientIsNotAskedAgain(t *testing.T) {
 			return
 		}
 		switch r.URL.Path {
-		case "/v1/conversations":
+		case "/v1/conversations/" + conversationID:
 			reads.Add(1)
-			_ = json.NewEncoder(w).Encode(ConversationsResponse{})
+			http.Error(w, `{"detail":{"code":"conversation_not_found"}}`, http.StatusNotFound)
 		case "/v1/messages/conversations/" + conversationID:
 			reads.Add(1)
 			_ = json.NewEncoder(w).Encode(InboxResponse{})
