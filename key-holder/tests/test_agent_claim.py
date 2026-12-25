@@ -12,6 +12,9 @@ from datetime import UTC, datetime
 
 import httpx
 import pytest
+from approval_service.grading import EnrollmentGrading
+from aweb_key_holder.enrollment import Holder
+from aweb_key_holder.keys import Refused
 from awid.atomic_claim import (
     ATOMIC_ADDRESS_CLAIM_OPERATION,
     AtomicAddressClaimFields,
@@ -189,11 +192,8 @@ async def test_what_an_agents_claim_may_not_be(native_holder):
     # One ID is not an agent's and then a person's, nor the other way round,
     # also before the registry holds it.
     with holder.store._connection() as db, db:
-        with pytest.raises(Exception, match="id_is_an_agents"):
-            holder._issue_person_certificate(
-                db, keeper["identity"], keeper["key"], actor="test"
-            )
-    with holder.store._connection() as db, db:
+        with pytest.raises(Refused, match="id_is_an_agents"):
+            holder._check_enrollment_available(db, keeper["identity"])
         holder._issue_person_certificate(
             db, other["identity"], other["key"], actor="test"
         )
@@ -236,3 +236,34 @@ async def test_a_claim_whose_answer_was_lost_is_made_again(native_holder):
         certificate=certificates["admin"],
     )
     assert given.status_code == 200, given.text
+
+
+@pytest.mark.asyncio
+async def test_an_agents_id_is_no_persons_where_approval_is_required(native_holder):
+    """The other lane that signs a person's ID: an organisation with a human
+    approval configured. A claimed agent is registered and has no ID
+    certificate yet, so only the holder's own record stops it."""
+    holder, alice, certificates = await with_an_admin(native_holder)
+    keeper = someone()
+    given = await act(
+        holder,
+        alice,
+        claim_of(holder, keeper, "keeper"),
+        certificate=certificates["admin"],
+    )
+    assert given.status_code == 200, given.text
+    # The fixture's own holder, whose policy requires an approval.
+    approving = Holder(
+        holder.store,
+        registry=native_holder.registry,
+        origin=holder.origin,
+        human_approval_config=native_holder.holder.human_approval_config,
+        approval_origin="https://approval.example",
+        rp_id="approval.example",
+        grading=EnrollmentGrading("passkey_only", None),
+    )
+    signed = holder.store.audit()
+    with pytest.raises(Refused, match="id_is_an_agents"):
+        await approving.bootstrap(keeper["identity"], keeper["key"])
+    after = [row for row in holder.store.audit() if row not in signed]
+    assert "namespace_id_issue" not in [row["operation"] for row in after]

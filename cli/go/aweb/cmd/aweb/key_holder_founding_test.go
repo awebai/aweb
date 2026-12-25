@@ -262,6 +262,12 @@ func TestAPermanentAgentIsMadeThroughTheHolder(t *testing.T) {
 		t.Fatalf("create the agent: %+v, %v; the registry has %+v", created, err, claimed)
 	}
 
+	// An agent that answers to nobody is not the holder's to issue.
+	root := issuerSelection{Home: resolvedHome(t, destination.Root), Root: &rootSelection{Domain: w.Domain}}
+	if _, err := selectChildIssuer(ctx, root, resolver); refusalCode(err) != "namespace_key_at_holder" || !strings.Contains(err.Error(), "have a person issue it") {
+		t.Fatalf("issuing as the root: %v", err)
+	}
+
 	// A name that a person has is refused, and the home is as it was.
 	taken := freshHome(t)
 	if _, err := executeIDCreate(ctx, taken, idCreateRequest{Name: "alice", Domain: w.Domain, FounderHome: home, Resolver: resolver}); err == nil || !strings.Contains(err.Error(), "already") {

@@ -261,7 +261,7 @@ claimed an agent's address.
 Two acts of a namespace key are not on the list: ending an ID, which the
 holder's operator does on its host, and issuing an agent that answers to the
 organisation and to nobody (`aweb id child --as-root`), which such an
-organisation cannot do. Nothing else in the client signs with the namespace
+organisation cannot do: a person issues it instead. Nothing else in the client signs with the namespace
 key: the ID certificates of a machine and of every agent come from the person
 or the agent they answer to, and a team's certificates from the team's key.
 

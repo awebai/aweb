@@ -243,7 +243,7 @@ async def _address_claim(holder, caller, asker, *, address_name, **claim):
     answers to. An ID that is registered already is refused, unless it holds
     this very address, as after a lost answer; and so is one that this holder
     issued to a person. The claim is kept before it is signed, and a person's
-    ID is not issued for it afterwards (``_issue_person_certificate``).
+    ID is not issued for it afterwards (``_check_enrollment_available``).
     """
     if asker != "member":
         raise Refused("organisation_unpublished")

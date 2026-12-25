@@ -143,11 +143,6 @@ class Holder(IssuanceInvitations):
         )
 
     def _issue_person_certificate(self, db, person, identity_key, *, actor):
-        if db.execute(
-            "SELECT 1 FROM agent_claims WHERE did_aw=?", (person,)
-        ).fetchone():
-            # An agent's: one ID is not an agent's and then a person's.
-            raise Refused("id_is_an_agents")
         root = self.store._descriptor(db)
         certificate = self._certificate(root, person, identity_key, now())
         operation = parse_controller_object(
@@ -257,6 +252,13 @@ class Holder(IssuanceInvitations):
         return encode(signature)
 
     def _check_enrollment_available(self, db, person):
+        """No enrollment stands in the way of ``person``'s ID or enrollment,
+        and the ID is not an agent's. Every person's ID but the founder's,
+        which comes before any agent's, is signed after this, under its lock."""
+        if db.execute(
+            "SELECT 1 FROM agent_claims WHERE did_aw=?", (person,)
+        ).fetchone():
+            raise Refused("id_is_an_agents")
         previous = db.execute(
             "SELECT * FROM enrollments WHERE person=?", (person,)
         ).fetchone()
