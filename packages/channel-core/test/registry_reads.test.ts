@@ -44,6 +44,8 @@ async function deliver(bad: Bad, strangers: Array<{ domain: string }>, last: { s
   answer?: (origin: string, path: string, signal?: AbortSignal | null) => Response | Promise<never> | undefined;
   /** The strangers are accepted, each at a home of their own. */
   accepted?: boolean;
+  /** Each of the strangers has an ID and an address of their own. */
+  apart?: boolean;
   /** The last message comes only when the others were shown. */
   after?: boolean;
   /** The last message comes so many times more. */
@@ -52,7 +54,7 @@ async function deliver(bad: Bad, strangers: Array<{ domain: string }>, last: { s
   written?: unknown[];
 } = {}) {
   vi.spyOn(console, "error").mockImplementation(() => {});
-  const mails = [...strangers.map(({ domain }, i) => mail(i, { seed: seed(90), did: did(seed(90)), id: `did:aw:stranger${given.accepted ? i % 10 : ""}`, address: `${domain}/x${i % 10}` })), mail(99, last), ...Array.from({ length: given.again ?? 0 }, (_, i) => mail(100 + i, last))];
+  const mails = [...strangers.map(({ domain }, i) => mail(i, { seed: seed(90), did: did(seed(90)), id: `did:aw:stranger${given.apart ? i : given.accepted ? i % 10 : ""}`, address: `${domain}/x${given.apart ? i : i % 10}` })), mail(99, last), ...Array.from({ length: given.again ?? 0 }, (_, i) => mail(100 + i, last))];
   const client = new APIClient("https://aweb.example", { did: self.did, stableID: self.stableID, signingKey: seed(81), teamID: team, authMode: "team", teamCertificateHeader: "synthetic" });
   vi.spyOn(client, "get").mockImplementation(async (path: string) => {
     const id = new URL(path, "https://aweb.example").searchParams.get("message_id");
@@ -427,3 +429,16 @@ test("a reader that is held up does not take a replaced key for good, and the cu
   expect(shown.map(({ status }) => status)).toEqual(["verification_stale"]);
   expect((await deliver("takes the connection and never answers", [], owner("K2"), {})).shown[0].status).toBe("verified");
 }, 30_000);
+
+test.each([["breaks off after 0.4 s", 400, false], ["answers well after 0.45 s", 450, true]] as const)("a hundred messages of strangers at a registry that %s hold a teammate's no longer than all the time there is", async (_, ms, well) => {
+  const { mates } = await deliver("takes the connection and never answers", Array.from({ length: 99 }, () => ({ domain: "fast.example" })), mate, {
+    apart: true,
+    answer: (origin, path) => (origin !== "https://fast.registry.test" ? undefined : new Promise((resolve, reject) => setTimeout(() => {
+      if (!well) return reject(new TypeError("terminated"));
+      const n = /(?:\/x|stranger)(\d+)/.exec(path)?.[1];
+      resolve(Response.json(path.includes("/addresses/") ? { did_aw: `did:aw:stranger${n}`, current_did_key: did(seed(90)) } : { did_aw: `did:aw:stranger${n}`, current_did_key: did(seed(90)), log_head: null }));
+    }, ms)) as never),
+  });
+  expect(mates.status).toBe("verified");
+  expect(mates.at).toBeLessThan(13_000);
+}, 40_000);

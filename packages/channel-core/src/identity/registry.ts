@@ -246,7 +246,7 @@ export class RegistryResolver {
   private readonly ownRegistryURL: string;
   /** The domains whose failed look-up was reported, until one answers. */
   private readonly failedDomains: Map<string, true>;
-  /** By registry and ID: a log that does not verify, which is not checked again at once. */
+  /** By ID and the log itself: one that does not verify, which is not checked again at once. */
   private readonly badLogs: Map<string, { at: number; error: string }>;
   private readonly defaultRegistryURL: string | null;
 
@@ -663,18 +663,21 @@ export class RegistryResolver {
 
   /** An ID's whole log, read and checked in the time of one question. */
   private async readDidLog(registryURL: string, stableID: string): Promise<CheckedLog> {
-    const key = registryKey(registryURL, stableID);
-    const bad = this.badLogs.get(key);
-    if (bad && this.now() - bad.at < BAD_LOG_MS) return { entries: [], error: bad.error };
-    const log = await this.getJSON(
+    return this.getJSON(
       registryURL,
       `/v1/did/${pathSafeSegment(stableID)}/log`,
       true,
       (answer): answer is DidKeyEvidence[] => Array.isArray(answer) && answer.length > 0 && answer.every((entry) => named(entry, "new_did_key", "entry_hash")),
-      async (entries, signal) => ({ entries, ...await checkDidLogInPieces(stableID, entries, this.now(), signal) }),
+      async (entries, signal) => {
+        // What was found is kept with exactly what was checked: a log that is mended is another.
+        const key = `${stableID} ${bytesToHex(sha256(new TextEncoder().encode(JSON.stringify(entries))))}`;
+        const bad = this.badLogs.get(key);
+        if (bad && this.now() - bad.at < BAD_LOG_MS) return { entries, error: bad.error };
+        const check = await checkDidLogInPieces(stableID, entries, this.now(), signal);
+        if (check.error) this.badLogs.set(key, { at: this.now(), error: check.error });
+        return { entries, ...check };
+      },
     );
-    if (log.error) this.badLogs.set(key, { at: this.now(), error: log.error });
-    return log;
   }
 
   async resolveAddressIdentity(address: string): Promise<{ did: string; stableID: string }> {
