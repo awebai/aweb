@@ -1889,7 +1889,8 @@ allow it, and cannot act for them.
 - **The service refuses the read mark itself.** The grant's `mail.read` would
   admit one at the server ([scopes](identity.md#session-grants)), so the scope
   does not hold this rule: the service does. It keeps the grant's key, which
-  never reaches the computer, and sends no mark for this session.
+  never reaches the computer, and for a session on the person's own computer
+  it never passes on an `ack`, to `aweb mail serve` or in any other way.
 - **The person can see every computer and end it.** The service shows the
   person each computer that is signed in or that they added, whether or not
   it reads: its name, what it may do and in which teams, when it was signed
