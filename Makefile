@@ -152,7 +152,7 @@ check-doc-links:
 #
 # These cheap committed-source controls run first on every ordinary test run.
 # The expensive complete release proof is owned by the clean local-Docker gate.
-test: test-egress-controls check-aw-commit-repo-stamp check-cli-go-tidy test-identity-primitives test-scripts test-python-locks test-sot-source-inventories test-vector-provenance test-federation-error-reference test-federation-authority-mutations test-federation-harness test-cli-reference test-mcp-tools-reference test-server test-awid test-key-holder test-mailbox-verifier test-hermes-platform-source test-cli test-aweb-cli test-framework check-framework test-channel test-channel-standing test-channel-core test-wake-channel-core-bundle test-aweb-channel-stdio-bundle test-aweb-wake-runner-bundle test-pi-extension test-pi-standing test-oats test-oats-proof-helpers test-tmux-guard test-npm-exact-publish test-pypi-exact-publish test-oci-exact-publish test-go-vulnerability-audit
+test: test-egress-controls check-aw-commit-repo-stamp check-cli-go-tidy test-identity-primitives test-scripts test-python-locks test-sot-source-inventories test-vector-provenance test-federation-error-reference test-federation-authority-mutations test-federation-harness test-cli-reference test-mcp-tools-reference test-server test-awid test-key-holder test-mailbox-verifier test-hermes-platform-source test-cli test-aweb-cli test-framework check-framework test-server-wheel test-channel test-channel-standing test-channel-core test-wake-channel-core-bundle test-aweb-channel-stdio-bundle test-aweb-wake-runner-bundle test-pi-extension test-pi-standing test-oats test-oats-proof-helpers test-tmux-guard test-npm-exact-publish test-pypi-exact-publish test-oci-exact-publish test-go-vulnerability-audit
 
 # Discover the host/script controls together, including generators that import
 # the server's MCP registration. Use the locked server environment rather than
@@ -514,12 +514,34 @@ check-framework-static: prepare-framework
 	cd framework && npm run pack:check
 	node scripts/test-framework-bundle.mjs
 
-check-framework: check-framework-static
+# Which Node.js the framework's start refuses, on both sides of each boundary of
+# engines.node: what a person with an older one meets. npm serves each version.
+.PHONY: check-framework-nodes
+check-framework-nodes:
+	cd framework && npx --yes --package node@20 -- node scripts/check-unsupported-node.mjs refuse
+	cd framework && npx --yes --package node@22.12.0 -- node scripts/check-unsupported-node.mjs refuse
+	cd framework && npx --yes --package node@22.13.0 -- node scripts/check-unsupported-node.mjs accept
+	cd framework && npx --yes --package node@23.3.0 -- node scripts/check-unsupported-node.mjs refuse
+	cd framework && npx --yes --package node@23.4.0 -- node scripts/check-unsupported-node.mjs accept
+
+check-framework: check-framework-static check-framework-nodes
 	cd framework && npm run smoke:tarball
 	cd framework && npm run test:session
 	cd framework && npm run test:provider-lifecycle
 	node scripts/test-aweb-framework-launcher.mjs
 	node scripts/test-build-aweb-dev-pair.mjs
+
+# The server as a self-hoster gets it: its two wheels, installed beside no source
+# with today's releases of what they need, in an environment that uv makes for
+# this run. Its command answers and its service can be imported.
+.PHONY: test-server-wheel
+SERVER_WHEELS := --with $(CURDIR)/awid/dist/awid_service-$(AWID_VERSION)-py3-none-any.whl \
+	--with $(CURDIR)/server/dist/aweb-$(SERVER_VERSION)-py3-none-any.whl
+test-server-wheel:
+	uv build --wheel --project awid --out-dir awid/dist
+	uv build --wheel --project server --out-dir server/dist
+	cd / && uv run --isolated --no-project $(SERVER_WHEELS) -- aweb --help
+	cd / && uv run --isolated --no-project $(SERVER_WHEELS) -- python -c "import aweb.api; print(aweb.__file__)"
 
 .PHONY: prepare-native-cli-tests
 prepare-native-cli-tests: production-awid-sync

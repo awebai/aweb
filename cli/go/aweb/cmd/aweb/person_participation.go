@@ -172,7 +172,7 @@ func personPlaintextOnly() error {
 // actingVerb is what cmd does as the one it says it acts as.
 func actingVerb(cmd *cobra.Command) string {
 	switch cmd.Name() {
-	case "send", "send-and-wait", "send-and-leave", "extend-wait", "reply", "ask", "answer", "withdraw", "resolve", "reopen":
+	case "send", "send-and-wait", "send-and-leave", "extend-wait", "reply", "ask", "answer", "answered", "withdraw", "resolve", "reopen", "state":
 		return "Sending"
 	}
 	return "Reading"
