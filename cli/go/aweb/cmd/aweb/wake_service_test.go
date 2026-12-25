@@ -344,9 +344,13 @@ func TestAddingTheMachineStartsItsWakeService(t *testing.T) {
 		t.Fatalf("a service that did not start installed %d timers", ticks)
 	}
 
-	const added = "This machine is already added: the agents it runs answer to you. aweb runs in the background on it, so mail reaches your agents.\n" +
+	machine, err := executeMachineAdd(ctx, person, selection.Registry, w.stack.TXTResolver())
+	if err != nil || !strings.HasPrefix(machine.ID, "did:aw:") {
+		t.Fatalf("the machine added: %+v, %v", machine, err)
+	}
+	added := "This machine is already added: the agents it runs answer to you. aweb runs in the background on it, so mail reaches your agents.\n" +
 		"Run aweb machine add in your organization's directory to run its automations here.\n" +
-		"Next, in your organization's directory, start an agent:\n\n  aweb spawn aweb-agent\n"
+		"Next, in your organization's directory, start an agent:\n\n  aweb spawn aweb-agent\n\nDetail: this machine's ID is " + machine.ID + "\n"
 	service := take("darwin")
 	selected := func() (wakeservice.Service, error) { return service, nil }
 	out, err = add(selected)
