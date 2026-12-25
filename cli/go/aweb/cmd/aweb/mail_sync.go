@@ -1835,7 +1835,9 @@ func (s *mailSync) hold(mail awid.InboxMessage) {
 	_, already := s.held[mail.MessageID]
 	keyless := !s.saidKeyless && senderKeyNotSent(mail)
 	s.saidKeyless = s.saidKeyless || keyless
-	lookup, waitsFor := mail.WaitsFor(), ""
+	// A look at which no lookup failed leaves the domain that the mail waited for:
+	// it stays named until the mail has its line.
+	lookup, waitsFor := mail.WaitsFor(), s.held[mail.MessageID].lookup
 	if lookup != nil {
 		waitsFor = lookup.Domain
 	}
