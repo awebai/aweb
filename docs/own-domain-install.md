@@ -194,12 +194,15 @@ and its agents, as below: the new agents may need the names that the lost ones
 still hold.
 
 Without a copy, aweb cannot give you the keys back. And the keys on the lost
-computer still work: whoever has it controls your organization.
+computer still work: whoever has it controls your organization. Your own key was
+on it too, so whoever has the computer can also act as you and read your mail.
 
 The lost machine's own ID still works too, and so do its agents. End both from
 the new machine. First the machine's ID, the one `aweb machine add` printed
-there. If you did not keep it, go on with the agents: taking them out of your
-teams is what stops them.
+there. If you did not keep it, the machine's ID stays valid: whoever has the
+computer can start new agents on it, and your new computer lets them into your
+teams. Take its agents out as below. Then look at the lists again now and then,
+and take out every agent you do not know.
 
 ```sh
 aweb id revoke did:aw:... --founder-home ~/.config/aw/founder/acme.com --domain acme.com
@@ -229,8 +232,8 @@ team and its members, and lets this computer list them:
 aweb id team create --name crew
 ```
 
-This ends the lost machine and its agents: within about a minute the teams'
-service refuses them.
+This ends the lost machine's agents, and with its ID the machine: within about
+a minute the teams' service refuses them.
 
 It does not end your organization's keys: if they were on the lost computer,
 whoever has it can still let agents in again. Whoever has them can also replace
