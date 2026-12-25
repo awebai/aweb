@@ -501,7 +501,7 @@ func (c *Client) MailReplyRecipient(ctx context.Context, source InboxMessage) (E
 		}
 		return recipient, nil
 	}
-	identity, err := c.ResolveIdentity(ctx, strings.TrimSpace(from.Address))
+	identity, err := c.resolveSealedRecipient(ctx, "mail", strings.TrimSpace(from.Address))
 	if err != nil {
 		return E2EERecipientKey{}, err
 	}
@@ -566,7 +566,7 @@ func (c *Client) findE2EEMailRecipient(ctx context.Context, payload *SendMessage
 	if target == "" {
 		return E2EERecipientKey{}, errors.New("E2E mail requires an explicit recipient to resolve an encryption key")
 	}
-	identity, err := c.ResolveIdentity(ctx, target)
+	identity, err := c.resolveSealedRecipient(ctx, "mail", target)
 	if err != nil {
 		return E2EERecipientKey{}, err
 	}
@@ -933,8 +933,13 @@ type InboxMessage struct {
 	senderName              string
 	// checked is the status that this client's check of this read gave.
 	// VerificationStatus shows it, and is also a field of the wire.
-	checked VerificationStatus
+	checked  VerificationStatus
+	waitsFor *DomainLookupError
 }
+
+// WaitsFor is the failed lookup of a domain's registry that keeps this mail
+// from being verified now, or nil.
+func (m InboxMessage) WaitsFor() *DomainLookupError { return m.waitsFor }
 
 // SenderName names the sender by their name, and by their team too when it is
 // not the reader's. It is the service's word, not an address.
@@ -1285,6 +1290,7 @@ func (r *receivedMessage) applyToMail(m *InboxMessage) {
 	m.Attachments = r.attachments
 	m.AttachmentsAvailable = r.attachmentsAvailable
 	m.VerificationStatus, m.checked = r.status, r.checked
+	m.waitsFor = r.waitsFor
 	m.IsContact = r.isContact
 	m.DecryptError = r.decryptError
 	m.Encrypted, m.Signature, m.SignedPayload = r.encrypted, r.signature, r.signedPayload

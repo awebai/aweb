@@ -42,12 +42,17 @@ func (r stubIdentityResolver) VerifyStableIdentity(ctx context.Context, address,
 
 func testTeamCertificate(t *testing.T, memberKey ed25519.PrivateKey, alias string) *TeamCertificate {
 	t.Helper()
+	return testTeamCertificateFor(t, memberKey, alias, "backend:acme.com")
+}
+
+func testTeamCertificateFor(t *testing.T, memberKey ed25519.PrivateKey, alias, team string) *TeamCertificate {
+	t.Helper()
 	_, teamKey, err := ed25519.GenerateKey(nil)
 	if err != nil {
 		t.Fatal(err)
 	}
 	cert, err := SignTeamCertificate(teamKey, TeamCertificateFields{
-		Team:          "backend:acme.com",
+		Team:          team,
 		MemberDIDKey:  ComputeDIDKey(memberKey.Public().(ed25519.PublicKey)),
 		Alias:         alias,
 		IdentityScope: IdentityModeLocal,

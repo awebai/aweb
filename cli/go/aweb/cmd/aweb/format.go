@@ -180,6 +180,9 @@ func formatMailInbox(resp *awid.InboxResponse, continuation inboxContinuation) s
 		if msg.ContentMode == awid.ContentModeEncryptedV2 && !msg.AttachmentsAvailable {
 			sb.WriteString("  Attachments unavailable.\n")
 		}
+		if lookup := msg.WaitsFor(); lookup != nil {
+			sb.WriteString("  Its sender cannot be checked now: " + termtext.Line(lookup.Error()) + "\n")
+		}
 		writeMailMessageID(&sb, msg.MessageID)
 	}
 	writeMailReplyHint(&sb, resp.Messages, continuation.mailSelection)
@@ -248,6 +251,9 @@ func formatMailShowResponse(resp *awid.InboxResponse, notice string, selection m
 		}
 		if msg.ContentMode == awid.ContentModeEncryptedV2 && !msg.AttachmentsAvailable {
 			sb.WriteString("  Attachments unavailable.\n")
+		}
+		if lookup := msg.WaitsFor(); lookup != nil {
+			sb.WriteString("  Its sender cannot be checked now: " + termtext.Line(lookup.Error()) + "\n")
 		}
 		writeMailMessageID(&sb, msg.MessageID)
 	}

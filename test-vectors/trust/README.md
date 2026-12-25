@@ -324,6 +324,20 @@ Vector fields:
 - `row`: the same fields as the row gives them.
 - `expected`: the confirmed sender, or `null` when the row names another one.
 
+## `registry-asked-v1.json`
+
+Which registry a reader asks about the sender of a received message, or that
+it asks none. `description` in the file defines every field. Go and
+channel-core answer every case alike.
+
+- `name`: stable test case identifier.
+- `reader`: its `address` (or `null`), `team`, the `registry` its home selects
+  (or `null`), and the `team_registry` its home pins for the team (or `null`).
+- `dns`: for each domain that may be looked up, what the look-up does.
+- `sender`: the `address`, or, for a sender with none, `id_chain` and
+  `verified_at`.
+- `asked`: the one registry that is asked, or `null` for none.
+
 ## `claimed-id-entry-v1.json`
 
 What a stored entry vouches for when a message claims a permanent ID. The
