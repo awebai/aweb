@@ -434,6 +434,10 @@ def _namespace(pair, domain):
     ).encode()
 
 
+async def _kept_as_failed(pair, domain):
+    return await LookupFailures(pair.target.server.app.state.redis).recent(domain)
+
+
 ANSWERS = {
     "an empty object": b"{}",
     "a list": b"[]",
@@ -502,6 +506,8 @@ async def test_an_outside_registry_has_the_limits_of_one(pair, held):
             [reading], below = await _page(pair, [domain])
     expected = "verified" if held == "nothing" else "verification_stale"
     assert reading.status.value == expected, reading
+    # The refusal is this server's, so it is kept against nobody.
+    assert not await _kept_as_failed(pair, domain)
     assert below.status.value == "verified", below
 
 
@@ -519,3 +525,41 @@ async def test_without_the_federation_authority_the_own_registry_says_nothing_of
     assert outside.status.value == "verification_stale", outside
     assert below.status.value == "verified", below
     assert not [c for c in pair.target.registry_calls if pair.source.domain in c[1]]
+
+
+@pytest.mark.asyncio
+async def test_a_domain_that_the_page_cut_short_is_not_kept_as_failed(
+    pair, monkeypatch
+):
+    """What is kept is for every reader, so it must be the domain's own failure."""
+    monkeypatch.setattr(sender_reading, "_PAGE_SECONDS", 4.0)
+    monkeypatch.setattr(sender_reading, "_SILENT_SECONDS", 2.5)
+
+    async def silent(reader, _writer):
+        await reader.read()
+
+    async def slow(reader, writer):
+        await reader.readuntil(b"\r\n\r\n")
+        await asyncio.sleep(2)
+        writer.close()
+
+    hanging, late = [await asyncio.start_server(silent, "127.0.0.1", 0) for _ in "12"]
+    slower = await asyncio.start_server(slow, "127.0.0.1", 0)
+    # Eight are asked at once: one that hangs from the start, and seven that make
+    # way after two seconds for the last.
+    asked = [(hanging, "silent"), *[(slower, f"slow{n}") for n in range(7)]]
+    asked.append((late, "late"))
+    domains = []
+    for server, name in asked:
+        domains.append(f"{name}-{uuid4().hex[:8]}.test")
+        port = server.sockets[0].getsockname()[1]
+        _record(pair, pair.source, domains[-1], registry=f"http://127.0.0.1:{port}")
+    try:
+        strangers, below = await _page(pair, domains)
+    finally:
+        for server in (hanging, late, slower):
+            server.close()
+    assert {reading.status.value for reading in strangers} == {"verification_stale"}
+    assert below.status.value == "verified", below
+    assert await _kept_as_failed(pair, domains[0])
+    assert not await _kept_as_failed(pair, domains[-1])

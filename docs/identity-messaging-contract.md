@@ -786,8 +786,10 @@ through one function (`aweb.messaging.sender_reading`):
   A page waits five
   seconds for the senders at home and then five for those outside. The outside
   domains are asked newest first, eight at once, from a budget that the reader
-  has apart from sends: 50, and one more each second. A domain that could not be
-  asked is not asked again for 30 seconds. Whoever is not checked for one of
+  has apart from sends: 50, and one more each second. A domain that failed is not
+  asked again for 30 seconds: its look-up gave an error of its own, or it was
+  asked for three seconds without an answer. One that the page or a limit of the
+  server cut short has not failed. Whoever is not checked for one of
   these reasons is `verification_stale`. So is the sender of a registry whose
   answer cannot be read, and nobody else. A registry that a sender's domain names can see from
   such a read that their message was listed.

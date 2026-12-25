@@ -17,6 +17,7 @@ from enum import StrEnum
 from functools import partial
 from typing import Any
 
+import httpx
 from awid.federation_errors import FederationAuthorityError
 from fastapi import Request
 
@@ -47,6 +48,9 @@ logger = logging.getLogger(__name__)
 _AT_ONCE = 8
 # How long a page waits for its senders at home, and then for those outside.
 _PAGE_SECONDS = 5.0
+# How long an outside domain is asked before its silence is its own, and not that
+# the page ended.
+_SILENT_SECONDS = 3.0
 
 
 class SenderStatus(StrEnum):
@@ -324,7 +328,9 @@ async def _registry_words(
         by_domain[question.domain].append(question)
     outside: set[str] = set()
     slots = asyncio.Semaphore(_AT_ONCE)
-    unanswered: set[str] = set()
+    loop = asyncio.get_running_loop()
+    asked_since: dict[str, float] = {}
+    failed: set[str] = set()
 
     async def ask(registry, domain: str, **answering) -> None:
         async def one(question: _Question) -> None:
@@ -347,7 +353,7 @@ async def _registry_words(
 
     async def ask_outside(domain: str) -> None:
         async with slots:
-            unanswered.add(domain)
+            asked_since[domain] = loop.time()
             try:
                 async with domain_registry(authority, domain, home) as answering:
                     await ask(
@@ -356,11 +362,13 @@ async def _registry_words(
                         named=answering.named,
                         origin=answering.origin,
                     )
-            except Exception:
+            except Exception as exc:
                 # As for one sender: it is this domain's matter alone.
                 logger.warning("Outside registry not available", exc_info=True)
-            else:
-                unanswered.remove(domain)
+                # A read that this server's own limit refused says nothing of it.
+                if not isinstance(exc.__cause__, httpx.PoolTimeout):
+                    failed.add(domain)
+            del asked_since[domain]
 
     # The reader's own domains do not wait for a stranger's.
     try:
@@ -387,7 +395,11 @@ async def _registry_words(
                 asking.create_task(ask_outside(domain))
     except TimeoutError:
         logger.warning("Outside senders were not all checked in time")
-    for domain in unanswered:
+    ended = loop.time()
+    for domain, since in asked_since.items():
+        if ended - since >= _SILENT_SECONDS:
+            failed.add(domain)
+    for domain in failed:
         await failures.keep(domain)
     return words
 
