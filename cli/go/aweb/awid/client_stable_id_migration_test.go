@@ -3,8 +3,10 @@ package awid
 import (
 	"context"
 	"encoding/json"
+	"net"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -191,6 +193,8 @@ func TestClaimedIDEntryConformanceVectors(t *testing.T) {
 				pins.Pins[e.Under].DIDKey = e.DIDKey
 				if e.StableID != nil {
 					pins.Pins[e.Under].StableID = *e.StableID
+					// It stands beside the state accepted at the ID's home.
+					setCheckpoint(t, pins, "https://home.registry.test", *e.StableID, &DidKeyEvidence{Seq: 1, EntryHash: strings.Repeat("a", 64)}, e.DIDKey)
 				}
 			}
 			switch vector.Registry {
@@ -199,7 +203,9 @@ func TestClaimedIDEntryConformanceVectors(t *testing.T) {
 			case "absent":
 				c.SetResolver(registryByAddress{})
 			case "unavailable":
-				c.SetResolver(stubIdentityResolver{resolve: func(context.Context, string) (*ResolvedIdentity, error) { return nil, context.DeadlineExceeded }})
+				silent := NewRegistryResolver(registryRoutingHTTPClient(t, nil), &registryTXTResolver{lookups: map[string]registryTXTLookup{"_awid.acme.com": {err: &net.DNSError{Err: "i/o timeout", IsTimeout: true}}}})
+				routeUntrustedResolverRegistriesToInjectedClient(silent)
+				c.SetResolver(&ChainResolver{Registry: silent})
 			default:
 				t.Fatalf("registry=%q", vector.Registry)
 			}
@@ -257,7 +263,7 @@ func TestAKeyOnlyEntryWaitsForTheRegistryToConfirmTheID(t *testing.T) {
 		t.Fatalf("with the registry's answer: %s, entries %+v", got, pins)
 	}
 	c.SetResolver(away)
-	if got := read(migrationStableID); got != Verified {
-		t.Fatalf("with an entry of the ID and the registry away: %s", got)
+	if got := read(migrationStableID); got != VerificationStale {
+		t.Fatalf("with an entry of the ID, no saved state and the registry away: %s", got)
 	}
 }

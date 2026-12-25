@@ -34,18 +34,18 @@ func TestAMarkedSenderIsVerifiedOnlyByAnotherRegistrysAnswer(t *testing.T) {
 		marked, unmarked VerificationStatus
 	}{
 		"verified by the registry of the fork":      {&StableIdentityVerification{Outcome: StableIdentityVerified, RegistryURL: forkRegistry, CurrentDIDKey: key, VerifiedHead: verified}, IdentityMismatch, Verified},
-		"the registry of the fork gives no key":     {&StableIdentityVerification{Outcome: StableIdentityDegraded, RegistryURL: forkRegistry}, IdentityMismatch, Verified},
+		"the registry of the fork gives no key":     {&StableIdentityVerification{Outcome: StableIdentityDegraded, RegistryURL: forkRegistry}, IdentityMismatch, VerificationStale},
 		"a stale read of the registry of the fork":  {&StableIdentityVerification{Outcome: StableIdentityStaleCache, RegistryURL: forkRegistry}, IdentityMismatch, VerificationStale},
 		"verified by another registry":              {&StableIdentityVerification{Outcome: StableIdentityVerified, RegistryURL: otherRegistry, CurrentDIDKey: key, VerifiedHead: verified}, Verified, Verified},
-		"another registry gives no key now":         {&StableIdentityVerification{Outcome: StableIdentityDegraded, RegistryURL: otherRegistry}, VerificationStale, Verified},
+		"another registry gives no key now":         {&StableIdentityVerification{Outcome: StableIdentityDegraded, RegistryURL: otherRegistry}, VerificationStale, VerificationStale},
 		"a stale read of another registry":          {&StableIdentityVerification{Outcome: StableIdentityStaleCache, RegistryURL: otherRegistry}, VerificationStale, VerificationStale},
 		"another registry contradicts itself":       {&StableIdentityVerification{Outcome: StableIdentityHardError, RegistryURL: otherRegistry}, IdentityMismatch, IdentityMismatch},
 		"the address belongs to another identity":   {&StableIdentityVerification{Outcome: StableIdentityHardError}, IdentityMismatch, IdentityMismatch},
-		"the address could not be read":             {&StableIdentityVerification{Outcome: StableIdentityDegraded}, VerificationStale, Verified},
+		"the address could not be read":             {&StableIdentityVerification{Outcome: StableIdentityDegraded}, VerificationStale, VerificationStale},
 		"the address could not be read again":       {&StableIdentityVerification{Outcome: StableIdentityStaleCache}, VerificationStale, VerificationStale},
 		"verified by a registry that is not named":  {&StableIdentityVerification{Outcome: StableIdentityVerified, CurrentDIDKey: key, VerifiedHead: verified}, VerificationStale, Verified},
-		"an outcome that this client does not know": {&StableIdentityVerification{Outcome: "OK_SOMEHOW", RegistryURL: otherRegistry}, VerificationStale, Verified},
-		"no answer": {nil, VerificationStale, Verified},
+		"an outcome that this client does not know": {&StableIdentityVerification{Outcome: "OK_SOMEHOW", RegistryURL: otherRegistry}, VerificationStale, VerificationStale},
+		"no answer": {nil, VerificationStale, VerificationStale},
 	} {
 		t.Run(name, func(t *testing.T) {
 			for store, want := range map[*PinStore]VerificationStatus{
@@ -53,7 +53,7 @@ func TestAMarkedSenderIsVerifiedOnlyByAnotherRegistrysAnswer(t *testing.T) {
 				pinned(t, "did:aw:a", "a.test/a", key, "2026-01-01T00:00:00Z"): c.unmarked,
 			} {
 				client := &Client{pinStore: store, resolver: &stubStableIdentityResolver{result: c.result}}
-				if got := client.checkStableIdentityRegistry(context.Background(), Verified, "a.test/a", key, "did:aw:a", "").status; got != want {
+				if got := client.checkStableIdentityRegistry(context.Background(), Verified, "a.test/a", key, "did:aw:a", "", nil).status; got != want {
 					t.Errorf("marked %v: %s, want %s", store.IdentityForked("did:aw:a"), got, want)
 				}
 			}
@@ -94,7 +94,7 @@ func TestMarksThatDoNotReadTrustNobody(t *testing.T) {
 	store.unknown = map[string]any{forkedIdentitiesField: "spoiled"}
 	client := &Client{pinStore: store, resolver: &stubStableIdentityResolver{result: &StableIdentityVerification{
 		Outcome: StableIdentityVerified, RegistryURL: forkRegistry, CurrentDIDKey: key, VerifiedHead: &VerifiedLogHead{Seq: 1, EntryHash: hash("a"), CurrentDIDKey: key}}}}
-	if got := client.checkStableIdentityRegistry(context.Background(), Verified, "a.test/a", key, "did:aw:a", "").status; got != IdentityMismatch {
+	if got := client.checkStableIdentityRegistry(context.Background(), Verified, "a.test/a", key, "did:aw:a", "", nil).status; got != IdentityMismatch {
 		t.Fatalf("%s from a store whose marks do not read", got)
 	}
 	if _, err := JoinPinStores(NewPinStore(), store); err == nil {

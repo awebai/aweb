@@ -25,7 +25,8 @@ type ErrorDetail struct {
 // coded alias_active or HTTP 409 alias_taken), the GrantRefusalCode of a
 // grant that ended, outcome_unknown,
 // encryption_key_missing, decrypt_failed, recipient_custodial_no_e2ee,
-// sender_not_confirmed, sender_check_unavailable, recipient_registry_unavailable
+// sender_not_confirmed, sender_check_unavailable, recipient_identity_mismatch,
+// recipient_registry_unavailable
 // for a recipient that this client could not look up before the send, and error
 // for any other error.
 func DescribeError(err error) ErrorDetail {
@@ -59,6 +60,10 @@ func DescribeError(err error) ErrorDetail {
 	var unconfirmed *SenderNotConfirmedError
 	if errors.As(err, &unconfirmed) {
 		detail.Code = unconfirmed.code()
+	}
+	var unknownKey *RecipientKeyUnknownError
+	if errors.As(err, &unknownKey) {
+		detail.Code = ErrorCodeRecipientIdentityMismatch
 	}
 	var custodial *CustodialRecipientError
 	if errors.As(err, &custodial) {
@@ -95,6 +100,9 @@ func RecipientRegistryUnavailable(err error) bool {
 // about what the registry answered, which the caller refuses. The registry
 // client and its resolver give a status in two types; both count.
 func RegistryUnavailable(err error) bool {
+	if errors.Is(err, errHomeUnread) {
+		return true
+	}
 	if status, ok := HTTPStatusCode(err); ok {
 		return status >= http.StatusInternalServerError || status == http.StatusTooManyRequests
 	}

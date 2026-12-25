@@ -96,11 +96,9 @@ type identityCheckpointWrite struct {
 	// CarriesPinAnchor: the head was verified from the anchor kept on the pin,
 	// which this checkpoint now holds; the pin's copy is cleared.
 	CarriesPinAnchor bool
-	// History is the keys of the registry's whole log, when judgeKnownKeys read
-	// it, and TeamURL the registry of the reader's team, as it was given. The
-	// checkpoint is written only if they still account for every known key.
+	// History is every key of the registry's log, when a pin without a state had
+	// to be accounted for (mayWrite).
 	History []string
-	TeamURL string
 }
 
 // identityCheckpoints decodes the checkpoint map; the caller holds the pin
@@ -124,49 +122,16 @@ func (c *Client) identityCheckpoints() (map[string]map[string]*VerifiedLogHead, 
 	return heads, nil
 }
 
-// identityCheckpoint is the checkpoint held for stableID at registryURL, or
-// nil when there is none.
-func (c *Client) identityCheckpoint(registryURL, stableID string) (*VerifiedLogHead, error) {
-	if c.pinStore == nil {
-		return nil, nil
-	}
-	c.pinStore.mu.Lock()
-	defer c.pinStore.mu.Unlock()
-	if c.pinStore.undurable.Load() {
-		return nil, fmt.Errorf("trust store is not durable")
-	}
-	heads, err := c.identityCheckpoints()
-	if err != nil {
-		return nil, err
-	}
-	head, ok := heads[registryURL][stableID]
-	if !ok {
-		return nil, nil
-	}
-	if head == nil || head.Seq < 1 || len(head.EntryHash) != 64 || !isLowerHex(head.EntryHash) || head.CurrentDIDKey == "" {
-		return nil, fmt.Errorf("invalid identity checkpoint")
-	}
-	if _, err := ExtractPublicKey(head.CurrentDIDKey); err != nil {
-		return nil, err
-	}
-	return head, nil
-}
-
-// identityCheckpointOrPinAnchor is the checkpoint for stableID at
-// registryURL; without one, the anchor an earlier client kept on the pin,
-// offered once as the seed it is carried from (fromPin). An unreadable
-// checkpoint seeds nothing: the verification then runs from the full log.
-func (c *Client) identityCheckpointOrPinAnchor(registryURL, stableID string) (head *VerifiedLogHead, fromPin bool) {
-	if checkpoint, err := c.identityCheckpoint(registryURL, stableID); err != nil || checkpoint != nil {
-		return checkpoint, false
-	}
+// pinAnchor is the anchor that an earlier client kept on the pin of an identity
+// without a state: the seed of its first state, which then carries it.
+func (c *Client) pinAnchor(stableID string) (head *VerifiedLogHead, ok bool) {
 	if c.pinStore == nil {
 		return nil, false
 	}
 	c.pinStore.mu.Lock()
 	defer c.pinStore.mu.Unlock()
-	pin, ok := c.pinStore.Pins[stableID]
-	if !ok || pin == nil || pin.LogSeq < 1 || strings.TrimSpace(pin.LogEntryHash) == "" {
+	pin := c.pinStore.Pins[stableID]
+	if pin == nil || pin.LogSeq < 1 || strings.TrimSpace(pin.LogEntryHash) == "" {
 		return nil, false
 	}
 	return &VerifiedLogHead{Seq: pin.LogSeq, EntryHash: pin.LogEntryHash, CurrentDIDKey: pin.DIDKey}, true
@@ -178,21 +143,75 @@ func (c *Client) identityCheckpointOrPinAnchor(registryURL, stableID string) (he
 // lower sequence is a rollback and an equal sequence with another entry a
 // fork; both are refused. A failed save marks the store not durable.
 func (c *Client) saveIdentityCheckpoint(write identityCheckpointWrite) error {
-	if c.pinStore == nil || write.Head == nil || write.Head.Seq < 1 || strings.TrimSpace(write.Head.EntryHash) == "" {
+	if c.pinStore == nil || !write.hasHead() {
 		return nil
 	}
 	c.pinStore.mu.Lock()
 	defer c.pinStore.mu.Unlock()
+	takeBack := c.pinStore.keepIdentity(write.StableID, "")
+	if err := c.recordIdentityCheckpoint(write); err != nil {
+		return err
+	}
+	if err := c.savePinStore(); err != nil {
+		c.pinStore.undurable.Store(true)
+		takeBack()
+		return err
+	}
+	return nil
+}
+
+// keepIdentity remembers what the store has of an identity and of an address, and
+// returns what puts it back: a write that is refused leaves nothing in memory
+// that a later one would try again. The caller holds the store's lock.
+func (ps *PinStore) keepIdentity(stableID, address string) func() {
+	heads, hadHeads := ps.unknown[receivedHeadsField]
+	pin, hadPin := ps.Pins[stableID]
+	var pinned Pin
+	if hadPin && pin != nil {
+		pinned = *pin
+	}
+	at, hadAddress := ps.Addresses[address]
+	old, hadOld := ps.Addresses[pinned.Address]
+	undurable := ps.undurable.Load()
+	return func() {
+		ps.undurable.Store(undurable) // Memory holds again what the file does.
+		if hadHeads {
+			ps.unknown[receivedHeadsField] = heads
+		} else {
+			delete(ps.unknown, receivedHeadsField)
+		}
+		if address != "" {
+			if hadAddress {
+				ps.Addresses[address] = at
+			} else {
+				delete(ps.Addresses, address)
+			}
+		}
+		if !hadPin {
+			delete(ps.Pins, stableID)
+			return
+		}
+		*pin = pinned
+		ps.Pins[stableID] = pin
+		if hadOld {
+			ps.Addresses[pinned.Address] = old
+		}
+	}
+}
+
+func (w identityCheckpointWrite) hasHead() bool {
+	return w.Head != nil && w.Head.Seq >= 1 && strings.TrimSpace(w.Head.EntryHash) != ""
+}
+
+// recordIdentityCheckpoint is saveIdentityCheckpoint without the write to disk,
+// for a caller that holds the pin store lock and writes a pin with it.
+func (c *Client) recordIdentityCheckpoint(write identityCheckpointWrite) error {
+	if err := c.mayWrite(write); err != nil {
+		return err
+	}
 	heads, err := c.identityCheckpoints()
 	if err != nil {
 		return err
-	}
-	known, err := c.keysKnownElsewhere(write.RegistryURL, write.TeamURL, write.StableID)
-	if err != nil {
-		return err
-	}
-	if _, missing := unaccounted(known, write.Head.CurrentDIDKey, write.History); missing {
-		return errKnownKeysChanged
 	}
 	if heads[write.RegistryURL] == nil {
 		heads[write.RegistryURL] = map[string]*VerifiedLogHead{}
@@ -204,7 +223,9 @@ func (c *Client) saveIdentityCheckpoint(write identityCheckpointWrite) error {
 	if old != nil && old.Seq == write.Head.Seq && old.EntryHash != write.Head.EntryHash {
 		return fmt.Errorf("identity checkpoint fork")
 	}
-	heads[write.RegistryURL][write.StableID] = write.Head
+	if old == nil || old.Seq < write.Head.Seq {
+		heads[write.RegistryURL][write.StableID] = write.Head
+	}
 	if err := c.pinStore.setRootField(receivedHeadsField, heads, len(heads)); err != nil {
 		return err
 	}
@@ -212,10 +233,6 @@ func (c *Client) saveIdentityCheckpoint(write identityCheckpointWrite) error {
 		if pin, ok := c.pinStore.Pins[write.StableID]; ok && pin != nil {
 			pin.LogSeq, pin.LogEntryHash = 0, ""
 		}
-	}
-	if err := c.savePinStore(); err != nil {
-		c.pinStore.undurable.Store(true)
-		return err
 	}
 	return nil
 }

@@ -83,21 +83,29 @@ func (c *Client) addressRegistry() *RegistryResolver {
 	return nil
 }
 
-// retiredKeySenderStatus is the pin decision for mail signed by a key its
-// owner has since rotated. The registry's log proved the key and the registry
-// names the address as this identity's, so a pin for the same identity under
-// its newer key is no mismatch; a pin holding the address for another
-// identity still is. The pin store is only read.
-func (c *Client) retiredKeySenderStatus(status VerificationStatus, trustAddress, fromStableID string, meta *agentMeta) VerificationStatus {
+// unwrittenSenderStatus is the pin decision for mail whose key the identity's
+// home vouches for and that changes nothing: under a key that its owner has since
+// replaced, or while the home cannot be read. The address must be the sender's:
+// by its registry (addressIs), or by the pin, which holds the address for this
+// identity; one that holds it for another is a mismatch. The store is only read.
+func (c *Client) unwrittenSenderStatus(status VerificationStatus, trustAddress, fromStableID string, addressIs bool, meta *agentMeta) VerificationStatus {
+	pinned, held := "", false
 	if c.pinStore != nil {
 		c.pinStore.mu.Lock()
-		pinned, held := c.pinStore.Addresses[trustAddress]
-		c.pinStore.mu.Unlock()
-		if held && pinned != fromStableID {
-			return IdentityMismatch
+		pinned, held = c.pinStore.Addresses[trustAddress]
+		if pin := c.pinStore.Pins[pinned]; pin != nil && pin.StableID == fromStableID {
+			pinned = fromStableID // An entry under the key that names the ID.
 		}
+		c.pinStore.mu.Unlock()
 	}
-	if meta.Custody == CustodyCustodial && status == Verified {
+	switch {
+	case held && pinned != fromStableID:
+		return IdentityMismatch
+	case !addressIs && meta.registrySaysNoSuchAddress():
+		return unconfirmedSenderStatus(meta, fromStableID)
+	case !addressIs && !held:
+		return VerificationStale
+	case meta.Custody == CustodyCustodial && status == Verified:
 		return VerifiedCustodial
 	}
 	return status

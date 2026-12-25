@@ -187,6 +187,13 @@ func mergeIdentityCheckpoints(base, ours, current any, conflicts *[]string) (any
 			if head == nil {
 				continue
 			}
+			if b[registry][stableID] == nil && c[registry][stableID] == nil && hasStateElsewhere(c, registry, stableID) {
+				// Another writer has made another registry the home of the
+				// identity: a second one is never added (homeState).
+				*conflicts = append(*conflicts, receivedHeadsField+" "+registry+" "+stableID)
+				ok = false
+				continue
+			}
 			if merged[registry] == nil {
 				merged[registry] = map[string]*VerifiedLogHead{}
 			}
@@ -211,6 +218,15 @@ func mergeIdentityCheckpoints(base, ours, current any, conflicts *[]string) (any
 		return nil, false, false
 	}
 	return plain, true, true
+}
+
+func hasStateElsewhere(heads map[string]map[string]*VerifiedLogHead, registry, stableID string) bool {
+	for other, ids := range heads {
+		if other != registry && ids[stableID] != nil {
+			return true
+		}
+	}
+	return false
 }
 
 // decodeIdentityHeads reads the checkpoint map of a store's metadata, empty
