@@ -581,7 +581,7 @@ func isLocalDIDKey(did string) bool {
 // learnedE2EEChatRecipients are the keys that the session's own messages give for
 // its participants dids.
 func (c *Client) learnedE2EEChatRecipients(ctx context.Context, sessionID string, dids []string) ([]E2EERecipientKey, error) {
-	history, err := c.ChatHistory(ctx, ChatHistoryParams{SessionID: sessionID, Limit: 50})
+	history, err := c.ChatHistory(ctx, ChatHistoryParams{SessionID: sessionID, Limit: 50, KeepUndecryptable: true})
 	if err != nil {
 		return nil, err
 	}
