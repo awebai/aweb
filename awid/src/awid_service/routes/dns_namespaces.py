@@ -311,6 +311,12 @@ class NamespaceResponse(BaseModel):
         return result
 
 
+class NamespaceReverifyResponse(NamespaceResponse):
+    """``message`` says that nothing was moved, while DNS names another key."""
+
+    message: str | None = Field(default=None, exclude_if=lambda text: text is None)
+
+
 class NamespaceListResponse(BaseModel):
     namespaces: list[NamespaceResponse]
     has_more: bool
@@ -491,7 +497,7 @@ async def register_namespace(
 
 @router.post(
     "/{domain}/reverify",
-    response_model=NamespaceResponse,
+    response_model=NamespaceReverifyResponse,
     dependencies=[
         Depends(rate_limit_dep("namespace_reverify", allow_trusted_service=True))
     ],
@@ -500,8 +506,11 @@ async def reverify_namespace(
     domain: str,
     db_infra=Depends(get_db),
     verify_domain: DomainVerifier = Depends(get_domain_verifier),
-) -> NamespaceResponse:
-    """Record what DNS says now; the controller and its epochs do not change."""
+) -> NamespaceReverifyResponse:
+    """Record what DNS says now. It never changes the controller or an epoch.
+
+    A key that DNS names takes over by signing ``PUT /v1/namespaces/{domain}``.
+    """
     db = db_infra.get_manager("aweb")
     domain = _validate_domain(domain)
     ns_row = await db.fetch_one(
@@ -524,7 +533,15 @@ async def reverify_namespace(
         allow_local_bypass=False,
         dns_failure_status=422,
     )
-    return _namespace_response(row)
+    answer = _namespace_response(row).model_dump()
+    if row["dns_controller_did"] is not None:
+        answer["message"] = (
+            f"The controller of {domain} was not changed. DNS names another key, "
+            f"{row['dns_controller_did']}: it takes over by signing "
+            f"PUT /v1/namespaces/{domain}. Until then the stored controller's "
+            "writes are refused."
+        )
+    return NamespaceReverifyResponse(**answer)
 
 
 @router.get(

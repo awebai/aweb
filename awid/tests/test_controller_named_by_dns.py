@@ -52,12 +52,14 @@ async def test_an_unsigned_reverify_changes_no_controller_and_no_epoch(env):
 
     assert recorded["controller_did"] == env.controller[1]
     assert recorded["dns_controller_did"] == named
+    assert "was not changed" in recorded["message"]
     # Readers, mail to the namespace's addresses among them, go on as before.
     assert recorded["verification_status"] == before["verification_status"]
     assert await _epochs(env) == epochs
 
     agreed = await _name_in_dns(env, env.controller[1])
     assert "dns_controller_did" not in agreed
+    assert "message" not in agreed
     assert await _epochs(env) == epochs
 
 

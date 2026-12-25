@@ -332,14 +332,17 @@ or parent authorization (`replaced`), and the previous key's signed rotation
 (`rotated`), each writing the row and the epoch in one transaction under the
 namespace lock. Reverify is unsigned and writes neither. It records in
 `dns_controller_did` the key that exact DNS names while that is not the stored
-controller, and clears it when they agree; an inherited answer says nothing
+controller, and clears it when they agree; its answer then says that the
+controller was not changed and what the named key has to do; an inherited answer says nothing
 against the stored key.
 
 While DNS names another key, controller authority is unavailable for every write
 a namespace's controller signs: addresses, teams, the namespace itself and the
 authorization of a child, as well as the ID tree. The stored controller is
 refused with 409 `controller_replaced_in_dns`, and the key that DNS names is not
-yet the controller, so it is refused too, until it signs the PUT. If DNS is put
+yet the controller, so it is refused too, until it signs the PUT. A disagreement
+is known once the registry has read DNS for the domain: by reverify, or by an
+address write more than 24 hours after the last reading. If DNS is put
 back, the next such write reads it and is taken. Reads do not change: the
 namespace's addresses still resolve, and existing team certificates still use
 their own team key. ID-tree status and ID-certificate registration require the
