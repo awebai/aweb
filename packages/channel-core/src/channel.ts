@@ -12,7 +12,7 @@ import { streamAgentEvents, formatEventStreamState, localClockTime, type AgentEv
 import { classifyStreamFailure } from "./api/stream_policy.js";
 import { ackMessage, fetchInbox, fetchUnreadPage, type InboxMessage } from "./api/mail.js";
 import { fetchHistory, markRead, type ChatMessage } from "./api/chat.js";
-import { fetchRoomMessage, ackRoomNotice } from "./api/room.js";
+import { fetchRoomMessage, ackRoomNotice, RoomPostRefusedError } from "./api/room.js";
 import { ROUND_MS, SetAside, senderKey, type HeldMessage } from "./set_aside.js";
 import { terminalInputSafeText } from "./terminal.js";
 import { messageTrustMetadata, presentMessageAwakening } from "./message_presentation.js";
@@ -709,15 +709,17 @@ function setMessagesAside(options: Omit<ChannelLoopOptions, "signal" | "log"> & 
   const aside: SetAside = new SetAside({
     record: deliveryStore,
     command: options.setAside!.command,
+    roomCommand: options.roomReader === "" ? undefined : `${options.setAside!.command} room read`,
     now: options.setAside!.now,
     log,
-    async attempt({ kind, conversationID, messageID }) {
-      const key = dispatchKey(kind, conversationID, messageID);
+    async attempt({ kind, conversationID, messageID, sender }) {
+      const key = kind === "room" ? roomKey(options, messageID) : dispatchKey(kind, conversationID, messageID);
       if (dispatched.has(key) || deliveryStore.has(key)) return true; // It came out by an event of its own.
-      const again = { busy: false };
+      const again = { busy: false, sender };
       const event: AgentEvent = kind === "mail"
         ? { type: "mail_message", message_id: messageID, ...(conversationID ? { conversation_id: conversationID } : {}) }
-        : { type: "chat_message", message_id: messageID, session_id: conversationID, conversation_id: conversationID };
+        : kind === "room" ? { type: "room_post", message_id: messageID, room_id: conversationID, team_id: options.teamID }
+        : { type: "chat_message", ...(messageID ? { message_id: messageID } : {}), session_id: conversationID, conversation_id: conversationID };
       await applyAgentEvent({ ...options, aside: { hold: (message) => aside.add(message), busy, again } }, dispatched, event, log, Promise.resolve(), false);
       return !again.busy;
     },
@@ -930,6 +932,10 @@ export async function dispatchAgentEvent(
   await applyAgentEvent(options, dispatched, event, log, Promise.resolve());
 }
 
+function roomKey({ teamID, self }: Pick<ChannelLoopOptions, "teamID" | "self">, messageID: string): string {
+  return `room:${teamID}:${self.stableID || self.did}:${messageID}`;
+}
+
 /** With what this loop keeps of the messages that it sets aside. */
 type DispatchOptions = Omit<ChannelLoopOptions, "signal" | "log"> & {
   signal?: AbortSignal;
@@ -938,7 +944,7 @@ type DispatchOptions = Omit<ChannelLoopOptions, "signal" | "log"> & {
     /** Messages that are being dealt with, by the queue or beside it. */
     busy: Set<string>;
     /** This is a message that was set aside: one that was read meanwhile is done, and one that is busy is not. */
-    again?: { busy: boolean };
+    again?: { busy: boolean; sender: string };
   };
 };
 
@@ -1014,7 +1020,7 @@ async function applyEvent(
     case "chat_message":
       return dispatchChatEvent(options, dispatched, event, turn, claimed);
     case "room_post":
-      await dispatchRoomPostEvent(options, dispatched, event, turn);
+      await dispatchRoomPostEvent(options, dispatched, event, turn, claimed);
       break;
     case "control_pause":
     case "control_resume":
@@ -1211,20 +1217,28 @@ async function dispatchMailEvent(
 }
 
 async function dispatchRoomPostEvent(
-  options: Omit<ChannelLoopOptions, "signal" | "log"> & { signal?: AbortSignal },
+  options: DispatchOptions,
   dispatched: Set<string>,
   event: AgentEvent,
   turn: Promise<unknown>,
+  claimed: Set<string>,
 ): Promise<void> {
   if (!options.teamID || event.team_id !== options.teamID || !event.room_id || !event.message_id) {
     throw new Error("room notice does not match the selected team");
   }
-  const key = `room:${options.teamID}:${options.self.stableID || options.self.did}:${event.message_id}`;
+  const key = roomKey(options, event.message_id);
   const { teamID } = options, { room_id: roomID, message_id: messageID } = event;
   const delivered = () => dispatched.has(key) || !!options.deliveryStore?.has(key);
   const read = async () => {
     if (delivered()) return undefined;
-    const post = await fetchRoomMessage(options.client, teamID, roomID, messageID);
+    let post: Awaited<ReturnType<typeof fetchRoomMessage>>;
+    try {
+      post = await fetchRoomMessage(options.client, teamID, roomID, messageID);
+    } catch (error) {
+      // What it is does not change, or it is gone: it holds nothing behind it.
+      if (options.aside && (error instanceof RoomPostRefusedError || (error instanceof APIError && [403, 404, 410].includes(error.statusCode)))) return "refused" as const;
+      throw error;
+    }
     const check = checkMessageSender(options, post, post.from_alias, post.from_address, undefined, undefined, event, "room");
     await check.asked.catch(() => {});
     return { post, check };
@@ -1234,7 +1248,11 @@ async function dispatchRoomPostEvent(
     await ackRoomNotice(options.client, event.message_id);
     return;
   }
-  const { post, check } = ahead ?? (await read())!;
+  if (!claim(options.aside, claimed, key)) return;
+  const answer = ahead ?? (await read())!;
+  const setAside = (refused: boolean, sender: string) => options.aside!.hold({ kind: "room", conversationID: roomID, messageID, sender, refused });
+  if (answer === "refused") return setAside(true, senderKey({ from_address: `room:${roomID}` }));
+  const { post, check } = answer, sender = senderKey(post);
   const trust = await check.judge();
   post.verification_status = trust.status;
   const authenticated = isTrustedVerificationStatus(post.verification_status);
@@ -1242,6 +1260,10 @@ async function dispatchRoomPostEvent(
     ? await options.trust.verifyResponsibility(post, authenticated)
     : await readReceivedIdChain(post, authenticated, { evidence: async () => null });
   if (!authenticated || idRequestDisposition(responsibility, receivedIdSubject(post), true).ordinary === "refuse") {
+    if (options.aside) {
+      const { trust_status: status } = messageTrustMetadata({ status: post.verification_status, subject: receivedIdSubject(post), responsibility });
+      return setAside(status === "failed" || status === "identity_mismatch", sender);
+    }
     throw new Error("room post sender verification failed");
   }
   const safe = (value: string) => truncateText(sanitizeSummaryComponent(terminalInputSafeText(value)).replace(/[\u2028\u2029]/g, " "), 160);
@@ -1270,9 +1292,9 @@ async function dispatchChatEvent(
   const { aside } = options, senders = new Map<string, string>();
   const messages = await readAhead(options, turn, async () => {
     emitTrace(options, "exact_fetch_started", event, lane);
-    // By its ID a chat message comes also when it was read.
+    // By its ID a chat message comes also when it was read. With one of a sender come the others of theirs.
     const messages = await fetchForDelivery(async () => aside?.again
-      ? (await fetchHistory(options.client, sessionID, true, CHAT_FETCH_LIMIT, undefined, options.signal)).filter(({ message_id }) => message_id === event.message_id)
+      ? (await fetchHistory(options.client, sessionID, true, CHAT_FETCH_LIMIT, undefined, options.signal)).filter((msg) => msg.message_id === event.message_id || senderKey(msg) === aside.again!.sender)
       : fetchHistory(options.client, sessionID, true, CHAT_FETCH_LIMIT, event.message_id, options.signal));
     emitTrace(options, "exact_fetch_completed", event, lane);
     const presentationRoster = options.trust.newPresentationRoster?.();

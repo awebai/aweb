@@ -24,8 +24,9 @@ function side(given: { well?: Set<string>; cost?: number; unread?: HeldMessage[]
     },
     unread: async (cursor) => {
       pages += 1;
-      const from = Number(cursor ?? 0), waiting = (given.unread ?? []).filter(({ messageID }) => !shown.includes(messageID));
-      return { messages: waiting.slice(from, from + 50), next: from + 50 < waiting.length ? String(from + 50) : undefined };
+      // As the service: what comes after a message, whatever was read before it.
+      const all = given.unread ?? [], rest = all.slice(cursor ? all.findIndex(({ messageID }) => messageID === cursor) + 1 : 0).filter(({ messageID }) => !shown.includes(messageID));
+      return { messages: rest.slice(0, 50), next: rest.length > 50 ? rest[49].messageID : undefined };
     },
     tell: async (line) => { given.tell?.(); lines.push(line); },
     command: "aweb", log: () => {}, now: () => now,
@@ -64,6 +65,8 @@ test("many senders share the record: each keeps a place, and the one with the mo
   const one = side();
   for (let s = 0; s < 12; s++) for (let n = 0; n < 100; n++) await one.aside.add(held(`s${s}`, n));
   for (let s = 0; s < 50; s++) await one.aside.add(held(`late${s}`, 0));
+  await one.aside.round();
+  expect(one.lines[0]).toContain(", and more than are counted here.");
   expect(one.aside.size).toBeLessThanOrEqual(HELD_MAX + 12);
   expect([...one.record].filter((key) => key.includes("late"))).toHaveLength(50);
 });
@@ -120,7 +123,7 @@ test("the agent is told once, the two apart, and again only when it starts anew,
 });
 
 /** The loop with a side, at a service that keeps what is unread. */
-async function loop(messages: Array<Record<string, any>>, given: { status: (id: string, tries: number) => string; meanwhile?: (unread: Set<string>) => void; until: (state: { shown: string[]; asked: Map<string, number> }) => boolean; slowSave?: number }) {
+async function loop(messages: Array<Record<string, any>>, given: { status: (id: string, tries: number) => string; meanwhile?: (unread: Set<string>) => void; until: (state: { shown: string[]; asked: Map<string, number>; held: number }) => boolean; slowSave?: number; steps?: number; events?: string[]; lines?: string[] }) {
   const path = join(await mkdtemp(join(tmpdir(), "set-aside-")), "delivered.json"), store = await DeliveryStore.load(path), save = store.save.bind(store);
   let saves = 0;
   store.save = async () => { if (saves++ === 0 && given.slowSave) await new Promise((resolve) => setTimeout(resolve, given.slowSave)); await save(); };
@@ -139,13 +142,13 @@ async function loop(messages: Array<Record<string, any>>, given: { status: (id: 
     normalizeResolvedTrust: async (...args: unknown[]) => { const id = String(args[9]).split("/")[1]; asked.set(id, (asked.get(id) ?? 0) + 1); return { status: given.status(id, asked.get(id)!), stored: false }; },
   };
   async function* events(): AsyncGenerator<AgentEvent> {
-    for (const { message_id, session_id } of messages) yield (session_id ? { type: "chat_message", message_id, session_id } : { type: "mail_message", message_id }) as AgentEvent;
-    for (let i = 0; i < 100; i++) { await new Promise((resolve) => setTimeout(resolve, 5)); if (i === 5) given.meanwhile?.(unread); if (given.until({ shown, asked })) return; }
+    for (const { message_id, session_id } of messages) if (given.events?.includes(message_id) ?? true) yield (session_id ? { type: "chat_message", message_id, session_id } : { type: "mail_message", message_id }) as AgentEvent;
+    for (let i = 0; i < (given.steps ?? 100); i++) { await new Promise((resolve) => setTimeout(resolve, 5)); if (i === 5) given.meanwhile?.(unread); if (given.until({ shown, asked, held: store.heldKeys().length })) return; }
   }
   const applied: boolean[] = [];
   await consumeAgentEvents({ client, trust, pinStore: new PinStore(), pinStoreWriter: { compareAndSet: async () => {} }, deliveryStore: store,
     self: { alias: "bob", address: "home.example/bob", did: "did:key:zBob", stableID: "did:aw:bob" }, setAside: { command: "aweb", everyMs: 5, now: () => Date.now() * 100 }, // Ten seconds in a tenth of one.
-    onAwakening: async ({ kind, meta }: { kind: string; meta: Record<string, string> }) => { if (kind !== "channel") shown.push(meta.message_id); } } as never, new Set(), events(), () => {},
+    onAwakening: async ({ kind, content, meta }: { kind: string; content: string; meta: Record<string, string> }) => { if (kind !== "channel") shown.push(meta.message_id); else given.lines?.push(content); } } as never, new Set(), events(), () => {},
     { track: (delivery: Promise<boolean>) => { void delivery.then((ok) => applied.push(ok)); } });
   return { shown, marked, asked, applied, record: await readFile(path, "utf8").catch(() => "") };
 }
@@ -160,14 +163,14 @@ test.each([["mail", {}], ["chat", { session_id: "s1", conversation_id: "s1" }]] 
 });
 
 test.each([["mail", {}], ["chat", { session_id: "s1", conversation_id: "s1" }]] as const)("a %s comes out once its sender can be checked, once", async (_, more) => {
-  const { shown, marked, record } = await loop([row("m0", more)], { status: (_id, tries) => (tries < 2 ? "verification_stale" : "verified"), until: () => false });
+  const { shown, marked, record } = await loop([row("m0", more)], { status: (_id, tries) => (tries < 2 ? "verification_stale" : "verified"), steps: 3_000, until: ({ shown, held }) => shown.length > 0 && held === 0 });
   expect(shown).toEqual(["m0"]);
   expect(marked).toEqual(["m0"]);
   expect(record).not.toContain("held:");
 });
 
 test.each([["mail", {}], ["chat", { session_id: "s1", conversation_id: "s1" }]] as const)("a %s that the agent reads itself is not shown again, nor kept", async (_, more) => {
-  const { shown, asked, marked, record } = await loop([row("m0", more)], { status: (_id, tries) => (tries < 2 ? "verification_stale" : "verified"), meanwhile: (unread) => unread.clear(), until: () => false });
+  const { shown, asked, marked, record } = await loop([row("m0", more)], { status: (_id, tries) => (tries < 2 ? "verification_stale" : "verified"), meanwhile: (unread) => unread.clear(), steps: 3_000, until: ({ asked, held }) => asked.size > 0 && held === 0 });
   expect(shown).toEqual([]);
   expect(asked.get("m0")).toBe(1);
   expect(marked).toEqual([]);
@@ -175,7 +178,51 @@ test.each([["mail", {}], ["chat", { session_id: "s1", conversation_id: "s1" }]] 
 });
 
 test("one whose turn comes while its event is still at work is not taken for done", async () => {
-  const { shown, record } = await loop([row("m0")], { status: (_id, tries) => (tries < 2 ? "verification_stale" : "verified"), slowSave: 250, until: () => false });
+  const { shown, record } = await loop([row("m0")], { status: (_id, tries) => (tries < 2 ? "verification_stale" : "verified"), slowSave: 250, steps: 3_000, until: ({ shown, held }) => shown.length === 1 && held === 0 });
   expect(shown).toEqual(["m0"]);
   expect(record).not.toContain("held:");
 });
+
+test("more senders than have a place: the line says that there are more", async () => {
+  const one = side();
+  for (let s = 0; s < HELD_MAX + 1; s++) await one.aside.add(held(`s${s}`, 0));
+  expect(one.record.size).toBe(HELD_MAX);
+  await one.aside.round();
+  expect(one.lines).toEqual([`[aweb] Messages wait that were not shown: ${HELD_MAX} whose sender cannot be checked now (tried again by itself), and more than are counted here. To list them: aweb mail inbox`]);
+});
+
+test("unread mail that was never set aside is not shown, asked about or told", async () => {
+  const old = row("old"), lines: string[] = [];
+  const { shown, asked } = await loop([row("m0"), old], { events: ["m0"], lines, status: (id, tries) => (id === "m0" && tries < 2 ? "verification_stale" : "verified"), steps: 3_000, until: ({ shown, held }) => shown.length > 0 && held === 0 });
+  expect(shown).toEqual(["m0"]);
+  expect(asked.has("old")).toBe(false);
+  expect(lines).toHaveLength(1);
+  expect(lines[0]).toContain(" 1 whose sender");
+  const quiet: string[] = [];
+  expect((await loop([old], { events: [], lines: quiet, status: () => "verified", until: () => false })).shown).toEqual([]);
+  expect(quiet).toEqual([]);
+});
+
+test("with one chat message of a sender come the others that wait in that chat, in their order, and none of another's", async () => {
+  const more = { session_id: "s1", conversation_id: "s1", from_address: "other.example/ann" };
+  const { shown } = await loop([row("m0", more), row("m1", more), row("x", { ...more, from_address: "other.example/x" })], { events: ["m0"], status: (_id, tries) => (tries < 2 ? "verification_stale" : "verified"), steps: 3_000, until: ({ shown }) => shown.includes("m1") });
+  expect(shown).toEqual(["m0", "m1"]);
+});
+
+test.each([["two hundred and fifty newer ones of a stranger lie before it", 150, 250, 0], ["a thousand others took its places", 3, 0, 1_200]])("mail beyond the bound is found when %s", async (_, mails, newer, others) => {
+  const ann = Array.from({ length: mails }, (_, n) => held("ann", n)), stranger = Array.from({ length: newer }, (_, n) => held("stranger", n)), many = Array.from({ length: others }, (_, n) => held(`s${n}`, 0));
+  const one = side({ unread: [...many.reverse(), ...stranger, ...[...ann].reverse()] });
+  for (const mail of [...ann, ...stranger, ...many]) await one.aside.add(mail);
+  one.well.add("ann");
+  for (let round = 0; round < 200; round++) { one.later(60_000); await one.aside.round(); }
+  expect(one.shown.filter((id) => id.startsWith("ann")).sort()).toEqual(ann.map(({ messageID }) => messageID).sort());
+  expect([...one.record].filter((key) => key.includes('"ann"'))).toEqual([]);
+});
+
+test("chat messages beyond the bound come with the rest of that chat, and no mark of theirs stays", async () => {
+  const more = { session_id: "s1", conversation_id: "s1", from_address: "other.example/ann", from_did: "did:key:zAnn" };
+  const messages = Array.from({ length: 150 }, (_, n) => row(`m${n}`, more));
+  const { shown, record } = await loop(messages, { status: (_id, tries) => (tries <= 150 ? "verification_stale" : "verified"), steps: 4_000, until: ({ shown, held }) => shown.length === 150 && held === 0 });
+  expect([...shown].sort()).toEqual(messages.map(({ message_id }) => message_id).sort());
+  expect(record).not.toContain("held:");
+}, 30_000);

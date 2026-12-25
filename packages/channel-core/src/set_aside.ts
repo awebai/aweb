@@ -2,9 +2,10 @@ import { createHash } from "node:crypto";
 
 /** A message that was not shown: its sender is not confirmed, or it cannot be opened. */
 export interface HeldMessage {
-  kind: "mail" | "chat";
-  /** Of a chat, its session. */
+  kind: "mail" | "chat" | "room";
+  /** Of a chat, its session; of a post, its room. */
   conversationID: string;
+  /** "" for a chat: more of the sender's waits in it than is kept here. */
   messageID: string;
   /** Whom the row names, for telling one sender's messages from another's. */
   sender: string;
@@ -31,8 +32,10 @@ export interface SetAsideOptions {
   unread(cursor?: string): Promise<{ messages: HeldMessage[]; next?: string }>;
   /** One line for the agent. It throws while the agent cannot be told. */
   tell(line: string): Promise<void>;
-  /** The commands that list what waits. */
+  /** The client that lists what waits. */
   command: string;
+  /** The command that reads the room, where there is one. */
+  roomCommand?: string;
   log(message: string): void;
   now?: () => number;
 }
@@ -50,8 +53,10 @@ export const HELD_OF_ONE_SENDER_MAX = 100;
 
 interface Sender {
   messages: Map<string, HeldMessage>;
-  /** More of theirs waits than is kept here; the unread mail has it. */
+  /** More of their mail waits than is kept here; the unread mail has it. */
   more: boolean;
+  /** Up to where the unread mail was read for it. */
+  cursor?: string;
   refused: boolean;
   delay: number;
   due: number;
@@ -71,7 +76,9 @@ export class SetAside {
   private readonly senders = new Map<string, Sender>();
   private readonly told = { waiting: { some: false, at: -Infinity }, refused: { some: false, at: -Infinity } };
   private readonly now: () => number;
-  private trying: { id: string; heldAgain: boolean } | undefined;
+  /** Some of what waits has no place here; it is only unread at the service. */
+  private beyond = false;
+  private trying: { message: HeldMessage; heldAgain: boolean } | undefined;
 
   constructor(private readonly options: SetAsideOptions) {
     this.now = options.now ?? Date.now;
@@ -89,7 +96,10 @@ export class SetAside {
 
   /** Durable when it returns: only then may the event count as applied. */
   async add(message: HeldMessage): Promise<void> {
-    if (this.trying?.id === messageKey(message)) this.trying.heldAgain = true;
+    // With one of a sender in a chat all of theirs there are tried.
+    const tried = this.trying?.message;
+    if (tried && (messageKey(tried) === messageKey(message)
+      || (tried.messageID === "" && tried.kind === message.kind && tried.conversationID === message.conversationID && tried.sender === message.sender))) this.trying!.heldAgain = true;
     if (this.put(message)) await this.options.record.save();
   }
 
@@ -108,7 +118,7 @@ export class SetAside {
           if (sender.messages.size === 0 && sender.more) await this.refill(key, sender);
           const [id, message] = sender.messages.entries().next().value ?? [];
           if (!id || !message) break;
-          this.trying = { id, heldAgain: false };
+          this.trying = { message, heldAgain: false };
           const tried = await this.options.attempt(message);
           const heldAgain = this.trying.heldAgain || !tried;
           // Held again, it goes behind the others: one that never comes out holds none of them.
@@ -127,7 +137,9 @@ export class SetAside {
           sender.delay = delays(sender)[0];
           sender.due = this.now();
         }
-        if (sender.messages.size === 0 && !sender.more) this.senders.delete(key);
+        if (sender.messages.size > 0) continue;
+        if (sender.more) sender.tried = 0; // They came out: the rest of theirs is looked for first.
+        else this.senders.delete(key);
       }
     } catch (error) {
       // The agent or the service cannot take a message now: the next round goes on here.
@@ -159,7 +171,10 @@ export class SetAside {
     let sender = this.senders.get(message.sender);
     if (!sender) {
       // The senders with the most give room, and then those who were refused.
-      if (this.size >= HELD_MAX && !this.makeRoom()) return false;
+      if (this.size >= HELD_MAX && !this.makeRoom()) {
+        this.beyond = true;
+        return false;
+      }
       const [delay] = delays(message);
       sender = { messages: new Map(), more: false, refused: message.refused, delay, due: this.now() + delay, tried: 0 };
       this.senders.set(message.sender, sender);
@@ -167,12 +182,8 @@ export class SetAside {
     const before = sender.messages.get(id);
     if (before?.refused === message.refused) return false;
     if (before) this.options.record.release(recordKey(before));
-    else if (message.messageID === "" || sender.messages.size >= HELD_OF_ONE_SENDER_MAX || (this.size >= HELD_MAX && !this.makeRoom())) {
-      if (sender.more) return false;
-      sender.more = true;
-      this.options.record.hold(recordKey({ ...message, messageID: "", conversationID: "" }));
-      return true;
-    }
+    else if (message.kind === "mail" && message.messageID === "") return this.markMore(message.sender, sender);
+    else if (message.messageID !== "" && (sender.messages.size >= HELD_OF_ONE_SENDER_MAX || (this.size >= HELD_MAX && !this.makeRoom()))) return this.instead(message, sender);
     if (sender.refused !== message.refused) {
       sender.refused = message.refused;
       sender.delay = delays(message)[0];
@@ -183,51 +194,77 @@ export class SetAside {
     return true;
   }
 
+  /** What stands for a message that has no place of its own. False when nothing new does. */
+  private instead(message: HeldMessage, sender: Sender): boolean {
+    if (message.kind === "mail") return this.markMore(message.sender, sender);
+    if (message.kind === "chat") {
+      const mark = { ...message, messageID: "" };
+      if (sender.messages.has(messageKey(mark))) return false;
+      sender.messages.set(messageKey(mark), mark);
+      this.options.record.hold(recordKey(mark));
+      return true;
+    }
+    this.beyond = true;
+    return false;
+  }
+
+  private markMore(key: string, sender: Sender): boolean {
+    if (sender.more) return false;
+    sender.more = true;
+    this.options.record.hold(moreKey(key));
+    return true;
+  }
+
   private makeRoom(): boolean {
-    const most = [...this.senders].sort(([, a], [, b]) => b.messages.size - a.messages.size)[0];
-    if (most && most[1].messages.size > 1) {
-      const [key, sender] = most, last = [...sender.messages.values()].at(-1)!;
-      sender.messages.delete(messageKey(last));
+    const [most] = [...this.senders.values()].sort((a, b) => b.messages.size - a.messages.size);
+    const last = most && most.messages.size > 1 ? [...most.messages.values()].filter(({ messageID }) => messageID !== "").at(-1) : undefined;
+    if (last) {
+      most.messages.delete(messageKey(last));
       this.options.record.release(recordKey(last));
-      if (!sender.more) {
-        sender.more = true;
-        this.options.record.hold(recordKey({ ...last, sender: key, messageID: "", conversationID: "" }));
-      }
+      this.instead(last, most);
       return true;
     }
     const refused = [...this.senders].find(([, sender]) => sender.refused);
     if (!refused) return false;
+    this.beyond = true;
     for (const message of refused[1].messages.values()) this.options.record.release(recordKey(message));
+    if (refused[1].more) this.options.record.release(moreKey(refused[0]));
     return this.senders.delete(refused[0]);
   }
 
-  /** More of a sender who came out, from the unread mail. */
+  /**
+   * More of a sender who came out, from the unread mail. Others' mail may lie
+   * before it, so the next round reads on, and only its end says that there is no more.
+   */
   private async refill(key: string, sender: Sender): Promise<void> {
-    let cursor: string | undefined;
     for (let page = 0; page < ROUND_PAGES; page += 1) {
-      const { messages, next } = await this.options.unread(cursor);
+      const { messages, next } = await this.options.unread(sender.cursor);
       for (const message of messages) {
-        if (message.sender === key && sender.messages.size < HELD_OF_ONE_SENDER_MAX) sender.messages.set(messageKey(message), message);
+        if (message.sender !== key) continue;
+        // The page is read again for what has no place now.
+        if (sender.messages.size >= HELD_OF_ONE_SENDER_MAX) return this.options.record.save();
+        sender.messages.set(messageKey(message), message);
+        this.options.record.hold(recordKey(message));
       }
-      cursor = next;
-      if (!cursor) break;
-    }
-    if (sender.messages.size < HELD_OF_ONE_SENDER_MAX) {
+      sender.cursor = next;
+      if (next) continue;
       sender.more = false;
-      this.options.record.release(recordKey({ kind: "mail", sender: key, refused: sender.refused, messageID: "", conversationID: "" }));
+      this.options.record.release(moreKey(key));
+      break;
     }
-    for (const message of sender.messages.values()) this.options.record.hold(recordKey(message));
     await this.options.record.save();
   }
 
   private count() {
-    const count = { waiting: 0, refused: 0 }, kinds = new Set<string>();
-    let more = false;
+    const count = { waiting: 0, refused: 0 }, kinds = new Map<string, number>();
+    if (this.senders.size === 0) this.beyond = false;
+    let more = this.beyond;
     for (const sender of this.senders.values()) {
       more ||= sender.more;
-      for (const { refused, kind } of sender.messages.values()) {
+      for (const { refused, kind, messageID } of sender.messages.values()) {
+        if (messageID === "") { more = true; continue; }
         count[refused ? "refused" : "waiting"] += 1;
-        kinds.add(kind);
+        kinds.set(kind, (kinds.get(kind) ?? 0) + 1);
       }
     }
     for (const kind of ["waiting", "refused"] as const) if (count[kind] === 0) this.told[kind].some = false;
@@ -241,10 +278,10 @@ export class SetAside {
       ...(count.waiting ? [`${count.waiting} whose sender cannot be checked now (tried again by itself)`] : []),
       ...(count.refused ? [`${count.refused} refused (the sender is contradicted, or the text cannot be opened)`] : []),
     ];
-    const { command } = this.options;
-    const list = [...(kinds.has("mail") ? [`${command} mail inbox`] : []), ...(kinds.has("chat") ? [`${command} chat pending`] : [])];
+    const { command, roomCommand } = this.options, rooms = kinds.get("room");
+    const list = [...(kinds.has("mail") ? [`${command} mail inbox`] : []), ...(kinds.has("chat") ? [`${command} chat pending`] : []), ...(rooms && roomCommand ? [roomCommand] : [])];
     try {
-      await this.options.tell(`[aweb] Messages wait that were not shown: ${parts.join(", ")}${more ? ", and more" : ""}. To list them: ${list.join(" ; ")}`);
+      await this.options.tell(`[aweb] Messages wait that were not shown: ${parts.join(", ")}${more ? ", and more than are counted here" : ""}${rooms ? `; ${rooms} of them in the team room` : ""}.${list.length ? ` To list them: ${list.join(" ; ")}` : ""}`);
     } catch { return; } // The next round tells it.
     for (const kind of ["waiting", "refused"] as const) if (count[kind] > 0) this.told[kind] = { some: true, at: this.now() };
   }
@@ -262,10 +299,15 @@ function recordKey({ kind, conversationID, messageID, sender, refused }: HeldMes
   return JSON.stringify([kind, conversationID, messageID, sender, refused]);
 }
 
+/** One mark for a sender, whatever else is known of them. */
+function moreKey(sender: string): string {
+  return recordKey({ kind: "mail", conversationID: "", messageID: "", sender, refused: false });
+}
+
 function parseKey(key: string): HeldMessage | undefined {
   try {
     const [kind, conversationID, messageID, sender, refused] = JSON.parse(key) as unknown[];
-    if ((kind !== "mail" && kind !== "chat") || typeof conversationID !== "string" || typeof messageID !== "string" || typeof sender !== "string" || typeof refused !== "boolean") return undefined;
+    if ((kind !== "mail" && kind !== "chat" && kind !== "room") || typeof conversationID !== "string" || typeof messageID !== "string" || typeof sender !== "string" || typeof refused !== "boolean") return undefined;
     return { kind, conversationID, messageID, sender, refused };
   } catch { return undefined; }
 }

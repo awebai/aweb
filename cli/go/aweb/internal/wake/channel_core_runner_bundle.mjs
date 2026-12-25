@@ -4337,10 +4337,12 @@ async function verifyChatMessage(msg) {
 }
 
 // packages/channel-core/src/api/room.ts
+var RoomPostRefusedError = class extends Error {
+};
 async function fetchRoomMessage(client, team, room, id) {
   const message = await client.get(`/v1/room/messages/${encodeURIComponent(id)}`);
   const status2 = await verifySignedPayload(message.signed_payload || "", message.signature || "", message.from_did || "", message.signing_key_id || "");
-  if (status2 !== "verified") throw new Error("room post signature failed");
+  if (status2 !== "verified") throw new RoomPostRefusedError("room post signature failed");
   const signed = JSON.parse(message.signed_payload);
   const displayed = {
     type: "chat",
@@ -4354,7 +4356,7 @@ async function fetchRoomMessage(client, team, room, id) {
     timestamp: message.timestamp
   };
   if (message.team_id !== team || message.room_id !== room || message.conversation_id !== room || message.message_id !== id || signed.to_did || signed.to_stable_id || message.signing_key_id !== message.from_did || (signed.from_stable_id || "") !== (message.from_stable_id || "") || message.from_address && message.from_address !== signed.from || !signedClaimsEqual(message.signed_payload, displayed)) {
-    throw new Error("room post signed bindings failed");
+    throw new RoomPostRefusedError("room post signed bindings failed");
   }
   message.verification_status = status2;
   message.projected_from_did = message.from_did;
@@ -11162,6 +11164,8 @@ var SetAside = class {
   senders = /* @__PURE__ */ new Map();
   told = { waiting: { some: false, at: -Infinity }, refused: { some: false, at: -Infinity } };
   now;
+  /** Some of what waits has no place here; it is only unread at the service. */
+  beyond = false;
   trying;
   /** Whether anything waits. */
   get size() {
@@ -11169,7 +11173,8 @@ var SetAside = class {
   }
   /** Durable when it returns: only then may the event count as applied. */
   async add(message) {
-    if (this.trying?.id === messageKey(message)) this.trying.heldAgain = true;
+    const tried = this.trying?.message;
+    if (tried && (messageKey(tried) === messageKey(message) || tried.messageID === "" && tried.kind === message.kind && tried.conversationID === message.conversationID && tried.sender === message.sender)) this.trying.heldAgain = true;
     if (this.put(message)) await this.options.record.save();
   }
   /** The agent is told, and some of what waits is tried again. */
@@ -11186,7 +11191,7 @@ var SetAside = class {
           if (sender.messages.size === 0 && sender.more) await this.refill(key, sender);
           const [id, message] = sender.messages.entries().next().value ?? [];
           if (!id || !message) break;
-          this.trying = { id, heldAgain: false };
+          this.trying = { message, heldAgain: false };
           const tried = await this.options.attempt(message);
           const heldAgain = this.trying.heldAgain || !tried;
           const now = sender.messages.get(id) ?? message;
@@ -11204,7 +11209,9 @@ var SetAside = class {
           sender.delay = delays(sender)[0];
           sender.due = this.now();
         }
-        if (sender.messages.size === 0 && !sender.more) this.senders.delete(key);
+        if (sender.messages.size > 0) continue;
+        if (sender.more) sender.tried = 0;
+        else this.senders.delete(key);
       }
     } catch (error) {
       this.options.log(`aweb: messages that wait are tried again later: ${error instanceof Error ? error.message : String(error)}`);
@@ -11238,7 +11245,10 @@ var SetAside = class {
     const id = messageKey(message);
     let sender = this.senders.get(message.sender);
     if (!sender) {
-      if (this.size >= HELD_MAX && !this.makeRoom()) return false;
+      if (this.size >= HELD_MAX && !this.makeRoom()) {
+        this.beyond = true;
+        return false;
+      }
       const [delay2] = delays(message);
       sender = { messages: /* @__PURE__ */ new Map(), more: false, refused: message.refused, delay: delay2, due: this.now() + delay2, tried: 0 };
       this.senders.set(message.sender, sender);
@@ -11246,12 +11256,8 @@ var SetAside = class {
     const before = sender.messages.get(id);
     if (before?.refused === message.refused) return false;
     if (before) this.options.record.release(recordKey(before));
-    else if (message.messageID === "" || sender.messages.size >= HELD_OF_ONE_SENDER_MAX || this.size >= HELD_MAX && !this.makeRoom()) {
-      if (sender.more) return false;
-      sender.more = true;
-      this.options.record.hold(recordKey({ ...message, messageID: "", conversationID: "" }));
-      return true;
-    }
+    else if (message.kind === "mail" && message.messageID === "") return this.markMore(message.sender, sender);
+    else if (message.messageID !== "" && (sender.messages.size >= HELD_OF_ONE_SENDER_MAX || this.size >= HELD_MAX && !this.makeRoom())) return this.instead(message, sender);
     if (sender.refused !== message.refused) {
       sender.refused = message.refused;
       sender.delay = delays(message)[0];
@@ -11261,49 +11267,75 @@ var SetAside = class {
     this.options.record.hold(recordKey(message));
     return true;
   }
+  /** What stands for a message that has no place of its own. False when nothing new does. */
+  instead(message, sender) {
+    if (message.kind === "mail") return this.markMore(message.sender, sender);
+    if (message.kind === "chat") {
+      const mark = { ...message, messageID: "" };
+      if (sender.messages.has(messageKey(mark))) return false;
+      sender.messages.set(messageKey(mark), mark);
+      this.options.record.hold(recordKey(mark));
+      return true;
+    }
+    this.beyond = true;
+    return false;
+  }
+  markMore(key, sender) {
+    if (sender.more) return false;
+    sender.more = true;
+    this.options.record.hold(moreKey(key));
+    return true;
+  }
   makeRoom() {
-    const most = [...this.senders].sort(([, a], [, b]) => b.messages.size - a.messages.size)[0];
-    if (most && most[1].messages.size > 1) {
-      const [key, sender] = most, last = [...sender.messages.values()].at(-1);
-      sender.messages.delete(messageKey(last));
+    const [most] = [...this.senders.values()].sort((a, b) => b.messages.size - a.messages.size);
+    const last = most && most.messages.size > 1 ? [...most.messages.values()].filter(({ messageID }) => messageID !== "").at(-1) : void 0;
+    if (last) {
+      most.messages.delete(messageKey(last));
       this.options.record.release(recordKey(last));
-      if (!sender.more) {
-        sender.more = true;
-        this.options.record.hold(recordKey({ ...last, sender: key, messageID: "", conversationID: "" }));
-      }
+      this.instead(last, most);
       return true;
     }
     const refused = [...this.senders].find(([, sender]) => sender.refused);
     if (!refused) return false;
+    this.beyond = true;
     for (const message of refused[1].messages.values()) this.options.record.release(recordKey(message));
+    if (refused[1].more) this.options.record.release(moreKey(refused[0]));
     return this.senders.delete(refused[0]);
   }
-  /** More of a sender who came out, from the unread mail. */
+  /**
+   * More of a sender who came out, from the unread mail. Others' mail may lie
+   * before it, so the next round reads on, and only its end says that there is no more.
+   */
   async refill(key, sender) {
-    let cursor;
     for (let page = 0; page < ROUND_PAGES; page += 1) {
-      const { messages, next } = await this.options.unread(cursor);
+      const { messages, next } = await this.options.unread(sender.cursor);
       for (const message of messages) {
-        if (message.sender === key && sender.messages.size < HELD_OF_ONE_SENDER_MAX) sender.messages.set(messageKey(message), message);
+        if (message.sender !== key) continue;
+        if (sender.messages.size >= HELD_OF_ONE_SENDER_MAX) return this.options.record.save();
+        sender.messages.set(messageKey(message), message);
+        this.options.record.hold(recordKey(message));
       }
-      cursor = next;
-      if (!cursor) break;
-    }
-    if (sender.messages.size < HELD_OF_ONE_SENDER_MAX) {
+      sender.cursor = next;
+      if (next) continue;
       sender.more = false;
-      this.options.record.release(recordKey({ kind: "mail", sender: key, refused: sender.refused, messageID: "", conversationID: "" }));
+      this.options.record.release(moreKey(key));
+      break;
     }
-    for (const message of sender.messages.values()) this.options.record.hold(recordKey(message));
     await this.options.record.save();
   }
   count() {
-    const count = { waiting: 0, refused: 0 }, kinds = /* @__PURE__ */ new Set();
-    let more = false;
+    const count = { waiting: 0, refused: 0 }, kinds = /* @__PURE__ */ new Map();
+    if (this.senders.size === 0) this.beyond = false;
+    let more = this.beyond;
     for (const sender of this.senders.values()) {
       more ||= sender.more;
-      for (const { refused, kind } of sender.messages.values()) {
+      for (const { refused, kind, messageID } of sender.messages.values()) {
+        if (messageID === "") {
+          more = true;
+          continue;
+        }
         count[refused ? "refused" : "waiting"] += 1;
-        kinds.add(kind);
+        kinds.set(kind, (kinds.get(kind) ?? 0) + 1);
       }
     }
     for (const kind of ["waiting", "refused"]) if (count[kind] === 0) this.told[kind].some = false;
@@ -11316,10 +11348,10 @@ var SetAside = class {
       ...count.waiting ? [`${count.waiting} whose sender cannot be checked now (tried again by itself)`] : [],
       ...count.refused ? [`${count.refused} refused (the sender is contradicted, or the text cannot be opened)`] : []
     ];
-    const { command } = this.options;
-    const list = [...kinds.has("mail") ? [`${command} mail inbox`] : [], ...kinds.has("chat") ? [`${command} chat pending`] : []];
+    const { command, roomCommand } = this.options, rooms = kinds.get("room");
+    const list = [...kinds.has("mail") ? [`${command} mail inbox`] : [], ...kinds.has("chat") ? [`${command} chat pending`] : [], ...rooms && roomCommand ? [roomCommand] : []];
     try {
-      await this.options.tell(`[aweb] Messages wait that were not shown: ${parts.join(", ")}${more ? ", and more" : ""}. To list them: ${list.join(" ; ")}`);
+      await this.options.tell(`[aweb] Messages wait that were not shown: ${parts.join(", ")}${more ? ", and more than are counted here" : ""}${rooms ? `; ${rooms} of them in the team room` : ""}.${list.length ? ` To list them: ${list.join(" ; ")}` : ""}`);
     } catch {
       return;
     }
@@ -11335,10 +11367,13 @@ function messageKey({ kind, conversationID, messageID }) {
 function recordKey({ kind, conversationID, messageID, sender, refused }) {
   return JSON.stringify([kind, conversationID, messageID, sender, refused]);
 }
+function moreKey(sender) {
+  return recordKey({ kind: "mail", conversationID: "", messageID: "", sender, refused: false });
+}
 function parseKey(key) {
   try {
     const [kind, conversationID, messageID, sender, refused] = JSON.parse(key);
-    if (kind !== "mail" && kind !== "chat" || typeof conversationID !== "string" || typeof messageID !== "string" || typeof sender !== "string" || typeof refused !== "boolean") return void 0;
+    if (kind !== "mail" && kind !== "chat" && kind !== "room" || typeof conversationID !== "string" || typeof messageID !== "string" || typeof sender !== "string" || typeof refused !== "boolean") return void 0;
     return { kind, conversationID, messageID, sender, refused };
   } catch {
     return void 0;
@@ -11887,13 +11922,14 @@ function setMessagesAside(options, dispatched, log) {
   const aside = new SetAside({
     record: deliveryStore,
     command: options.setAside.command,
+    roomCommand: options.roomReader === "" ? void 0 : `${options.setAside.command} room read`,
     now: options.setAside.now,
     log,
-    async attempt({ kind, conversationID, messageID }) {
-      const key = dispatchKey(kind, conversationID, messageID);
+    async attempt({ kind, conversationID, messageID, sender }) {
+      const key = kind === "room" ? roomKey(options, messageID) : dispatchKey(kind, conversationID, messageID);
       if (dispatched.has(key) || deliveryStore.has(key)) return true;
-      const again = { busy: false };
-      const event = kind === "mail" ? { type: "mail_message", message_id: messageID, ...conversationID ? { conversation_id: conversationID } : {} } : { type: "chat_message", message_id: messageID, session_id: conversationID, conversation_id: conversationID };
+      const again = { busy: false, sender };
+      const event = kind === "mail" ? { type: "mail_message", message_id: messageID, ...conversationID ? { conversation_id: conversationID } : {} } : kind === "room" ? { type: "room_post", message_id: messageID, room_id: conversationID, team_id: options.teamID } : { type: "chat_message", ...messageID ? { message_id: messageID } : {}, session_id: conversationID, conversation_id: conversationID };
       await applyAgentEvent({ ...options, aside: { hold: (message) => aside.add(message), busy, again } }, dispatched, event, log, Promise.resolve(), false);
       return !again.busy;
     },
@@ -12055,6 +12091,9 @@ async function dispatchAgentEventWithRetry(options, dispatched, event, log, turn
     }
   }
 }
+function roomKey({ teamID, self }, messageID) {
+  return `room:${teamID}:${self.stableID || self.did}:${messageID}`;
+}
 async function itsTurn(options, turn) {
   await turn;
   throwIfAborted(options.signal);
@@ -12100,7 +12139,7 @@ async function applyEvent(options, dispatched, event, log, turn, claimed, firstT
     case "chat_message":
       return dispatchChatEvent(options, dispatched, event, turn, claimed);
     case "room_post":
-      await dispatchRoomPostEvent(options, dispatched, event, turn);
+      await dispatchRoomPostEvent(options, dispatched, event, turn, claimed);
       break;
     case "control_pause":
     case "control_resume":
@@ -12273,16 +12312,22 @@ async function dispatchMailEvent(options, dispatched, event, log, turn, claimed,
   }
   return applied;
 }
-async function dispatchRoomPostEvent(options, dispatched, event, turn) {
+async function dispatchRoomPostEvent(options, dispatched, event, turn, claimed) {
   if (!options.teamID || event.team_id !== options.teamID || !event.room_id || !event.message_id) {
     throw new Error("room notice does not match the selected team");
   }
-  const key = `room:${options.teamID}:${options.self.stableID || options.self.did}:${event.message_id}`;
+  const key = roomKey(options, event.message_id);
   const { teamID } = options, { room_id: roomID, message_id: messageID } = event;
   const delivered = () => dispatched.has(key) || !!options.deliveryStore?.has(key);
   const read = async () => {
     if (delivered()) return void 0;
-    const post2 = await fetchRoomMessage(options.client, teamID, roomID, messageID);
+    let post2;
+    try {
+      post2 = await fetchRoomMessage(options.client, teamID, roomID, messageID);
+    } catch (error) {
+      if (options.aside && (error instanceof RoomPostRefusedError || error instanceof APIError && [403, 404, 410].includes(error.statusCode))) return "refused";
+      throw error;
+    }
     const check2 = checkMessageSender(options, post2, post2.from_alias, post2.from_address, void 0, void 0, event, "room");
     await check2.asked.catch(() => {
     });
@@ -12293,12 +12338,20 @@ async function dispatchRoomPostEvent(options, dispatched, event, turn) {
     await ackRoomNotice(options.client, event.message_id);
     return;
   }
-  const { post, check } = ahead ?? await read();
+  if (!claim(options.aside, claimed, key)) return;
+  const answer = ahead ?? await read();
+  const setAside = (refused, sender2) => options.aside.hold({ kind: "room", conversationID: roomID, messageID, sender: sender2, refused });
+  if (answer === "refused") return setAside(true, senderKey({ from_address: `room:${roomID}` }));
+  const { post, check } = answer, sender = senderKey(post);
   const trust = await check.judge();
   post.verification_status = trust.status;
   const authenticated = isTrustedVerificationStatus(post.verification_status);
   const responsibility = typeof options.trust.verifyResponsibility === "function" ? await options.trust.verifyResponsibility(post, authenticated) : await readReceivedIdChain(post, authenticated, { evidence: async () => null });
   if (!authenticated || idRequestDisposition(responsibility, receivedIdSubject(post), true).ordinary === "refuse") {
+    if (options.aside) {
+      const { trust_status: status2 } = messageTrustMetadata({ status: post.verification_status, subject: receivedIdSubject(post), responsibility });
+      return setAside(status2 === "failed" || status2 === "identity_mismatch", sender);
+    }
     throw new Error("room post sender verification failed");
   }
   const safe = (value) => truncateText(sanitizeSummaryComponent(terminalInputSafeText(value)).replace(/[\u2028\u2029]/g, " "), 160);
@@ -12320,7 +12373,7 @@ async function dispatchChatEvent(options, dispatched, event, turn, claimed) {
   const { aside } = options, senders = /* @__PURE__ */ new Map();
   const messages = await readAhead(options, turn, async () => {
     emitTrace(options, "exact_fetch_started", event, lane);
-    const messages2 = await fetchForDelivery(async () => aside?.again ? (await fetchHistory(options.client, sessionID, true, CHAT_FETCH_LIMIT, void 0, options.signal)).filter(({ message_id }) => message_id === event.message_id) : fetchHistory(options.client, sessionID, true, CHAT_FETCH_LIMIT, event.message_id, options.signal));
+    const messages2 = await fetchForDelivery(async () => aside?.again ? (await fetchHistory(options.client, sessionID, true, CHAT_FETCH_LIMIT, void 0, options.signal)).filter((msg) => msg.message_id === event.message_id || senderKey(msg) === aside.again.sender) : fetchHistory(options.client, sessionID, true, CHAT_FETCH_LIMIT, event.message_id, options.signal));
     emitTrace(options, "exact_fetch_completed", event, lane);
     const presentationRoster = options.trust.newPresentationRoster?.();
     const rows = messages2.map((msg) => {
