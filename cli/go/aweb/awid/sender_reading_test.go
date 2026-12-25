@@ -300,23 +300,26 @@ func TestAHomeThatWasNotAskedVouchesForNoKey(t *testing.T) {
 		t.Errorf("mail under the replaced key, behind registries that hang: %s", got["changed"])
 	}
 
-	// Nor when the question itself could not be asked.
+	// Nor when the caller's own time was over before it could be asked, or is
+	// over while it is.
 	known, err := w.client.knownIdentity(changed.stableID)
 	if err != nil || known.home == "" {
 		t.Fatal(known, err)
 	}
-	ctx, cancel := context.WithCancel(shortReading(t.Context()))
-	cancel()
 	signedBy := known.state.CurrentDIDKey
-	reading := w.client.withSenderReading(ctx, false)
-	answer := w.client.senderKey(reading, w.client.addressRegistry(), known, known.home, changed.stableID, "", signedBy, "", true)
-	if answer.status != VerificationStale || answer.silent {
-		t.Errorf("a home that was not asked: %+v", answer)
+	w.answers["changed"] = "silent"
+	for _, left := range []time.Duration{0, readingLimit / 10} {
+		ctx, cancel := context.WithTimeout(shortReading(t.Context()), left)
+		reading := w.client.withSenderReading(ctx, false)
+		answer := w.client.senderKey(reading, w.client.addressRegistry(), known, known.home, changed.stableID, "", signedBy, "", true)
+		cancel()
+		if answer.status != VerificationStale || answer.silent {
+			t.Errorf("a home that was not asked, or not in its own time (%s): %+v", left, answer)
+		}
 	}
 	// And one that was, and is silent, vouches as the rule says.
-	w.answers["changed"] = "silent"
-	reading = w.client.withSenderReading(shortReading(t.Context()), false)
-	answer = w.client.senderKey(reading, w.client.addressRegistry(), known, known.home, changed.stableID, "", signedBy, "", true)
+	reading := w.client.withSenderReading(shortReading(t.Context()), false)
+	answer := w.client.senderKey(reading, w.client.addressRegistry(), known, known.home, changed.stableID, "", signedBy, "", true)
 	if answer.status != Verified || !answer.silent {
 		t.Errorf("a home that is silent: %+v", answer)
 	}
@@ -371,6 +374,10 @@ func TestHeldMailsAreAskedAboutTogether(t *testing.T) {
 	t.Parallel()
 	w := newReadingWorld(t)
 	var senders []ReceivedSender
+	command := shortReading(t.Context())
+	w.mail(w.sender("earlier", "silent"))
+	w.read(command) // The time of the command is used up.
+	w.messages = nil
 	for i := range 10 {
 		w.mail(w.sender(fmt.Sprintf("hangs%d", i), "silent"))
 	}
@@ -378,8 +385,7 @@ func TestHeldMailsAreAskedAboutTogether(t *testing.T) {
 	for _, m := range w.messages {
 		senders = append(senders, MailSender(m))
 	}
-	command := shortReading(t.Context())
-	for range 2 { // The time of a command is used up by the first.
+	for range 2 {
 		started := time.Now()
 		ctx := w.client.AskSenders(command, senders)
 		for _, m := range w.messages {

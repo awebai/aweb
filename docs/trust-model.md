@@ -741,8 +741,9 @@ a `did:key` alone has no home, and nothing here touches them. This is the rule o
 **A key counts only with its history.** A registry's answer proves a key only when
 the ID's log was read and verifies up to that key. An answer for an address proves
 whose the address is, never the key. A registry *cannot be read* when there is no
-connection, a time-out, a server error (5xx) or "too many requests" (429); so is one
-that is asked for a first home and shows a key without its log. A log with an entry
+connection, a time-out, a server error (5xx), "too many requests" (429), an answer
+that is too large or one that names nobody; so is one that is asked for a first home
+and shows a key without its log. A log with an entry
 dated more than five minutes after the reader's clock is not accepted: the message is
 `verification_stale` whatever its key, and nothing is recorded. A log that fails its
 check in any other way is an `identity_mismatch`.
@@ -771,7 +772,11 @@ by the home's times alone, and the channel runtimes, which do not, give
 *With a home that cannot be read* nothing is recorded, and a message is `verified`
 only under the key of the checkpoint, not of the pin: from the address that the pin
 holds, or, for a sender without an address, when the member row is active, names this
-ID and names no other key. Any other message is `verification_stale`. A home that
+ID and names no other key. Any other message is `verification_stale`. A home that was
+not asked is not silent. Only a home that was asked itself, in this reading or in the
+last 30 seconds, and failed by its own doing lets the saved key stand. A question left
+out because a limit was used up makes the message wait (`verification_stale`), whatever
+its key. A home that
 answers that it has no such ID can be read, and then every key is
 `verification_stale`.
 
@@ -783,6 +788,18 @@ read, the message is `verification_stale`. A pin that a registry confirmed and t
 has no checkpoint was never proved by a log: only the registry of the address that it
 holds can become the home, and only when its history contains the pin's key;
 otherwise the message is `verification_stale`.
+
+*One sender's registry does not hold the messages of others.* The channel runtimes
+wait at most 5 seconds for a whole answer of another's registry or of DNS, and 10 for
+the reader's own registry. In half a minute the registries and DNS of strangers have 10
+seconds together. The homes of senders who were accepted before are not in that time:
+each has 10 seconds of its own. So have, together, the questions about who answers for a
+sender, which are asked only of one who came out verified. The channel runtimes read at
+most 2 MB of another's answer, ask at most four strangers at once, and do not ask one
+that failed again for half a minute. `aweb` waits at most 5 seconds for all of them
+together in one reading and in half a minute, and asks at most 32 at once. What it
+asks about a sender that has a home already has places and a time of its own. It reads
+as much of an answer, and does not ask one that failed any sooner.
 
 *Whom a client sends to.* The address's registry gives the ID and a current key. With
 a home, the message is made for that key only when it is the home's current one.

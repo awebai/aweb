@@ -304,6 +304,9 @@ func (s *senderReading) once(ctx context.Context, question, whom string, ask fun
 
 // knownSlot waits for its turn as long as that takes: each before it ends.
 func (s *senderReading) knownSlot(ctx context.Context, whom string) error {
+	if err := ctx.Err(); err != nil {
+		return errors.Join(errNotAsked, err)
+	}
 	select {
 	case s.knownSlots <- struct{}{}:
 	case <-ctx.Done():
