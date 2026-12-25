@@ -215,6 +215,17 @@ aweb id team remove-member --team main --namespace acme.com --cert-id CERT --fou
 
 Do the same for `admin` and for every other team you have, with its name in
 place of `main`. Leave the agents that you have started on the new machine.
+For a team other than `admin` and `main`, such as `crew`, first run the command
+that made it again, with exactly its name. It keeps the team and its members,
+and lets this computer list them:
+
+```sh
+aweb id team create --name crew
+```
+
+This ends the lost machine and its agents. It does not end your organization's
+keys: if they were on the lost computer, whoever has it can still let agents
+in again.
 
 ## Later: a new version
 
