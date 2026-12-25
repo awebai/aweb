@@ -48,7 +48,24 @@ func HeldTeams(chosen string) (teams []HeldTeam, errs error) {
 	return teams, errs
 }
 
-func heldTeams(home string) ([]HeldTeam, error) {
+// FoundingHolder is the key holder that keeps the key of domain, when this
+// person founded it on this computer with one, and "" when they did not or it
+// cannot be read. It takes no founder lock and opens no key.
+func FoundingHolder(domain string) string {
+	home, err := personFounderHome(domain)
+	if err != nil {
+		return ""
+	}
+	founding, err := completedFounding(home)
+	if err != nil || founding == nil || founding.Domain != domain {
+		return ""
+	}
+	return founding.Holder
+}
+
+// completedFounding is the founding that home keeps, nil when it keeps none
+// or one that is not completed.
+func completedFounding(home string) (*state, error) {
 	file := filepath.Join(home, "founder.json")
 	if _, err := os.Lstat(file); errors.Is(err, os.ErrNotExist) {
 		return nil, nil
@@ -63,13 +80,22 @@ func heldTeams(home string) ([]HeldTeam, error) {
 	if err != nil {
 		return nil, err
 	}
-	op := operation{state: &state{}}
-	if err := json.Unmarshal(raw, op.state); err != nil {
+	var founding state
+	if err := json.Unmarshal(raw, &founding); err != nil {
 		return nil, err
 	}
-	if s := op.state; !s.Completed || s.Domain == "" {
+	if !founding.Completed || founding.Domain == "" {
 		return nil, nil
 	}
+	return &founding, nil
+}
+
+func heldTeams(home string) ([]HeldTeam, error) {
+	founding, err := completedFounding(home)
+	if err != nil || founding == nil {
+		return nil, err
+	}
+	op := operation{state: founding}
 	keys, err := os.ReadDir(filepath.Join(home, standinghome.TeamKeysDir, op.state.Domain))
 	if errors.Is(err, os.ErrNotExist) {
 		return nil, nil
