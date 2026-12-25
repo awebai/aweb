@@ -1,0 +1,1 @@
+- `aweb mail sync` and other open event streams go on through an outage of the registry on a service that requires member standing: the stream says `verification_unavailable`, and no longer that the team membership is not current. The self-hosting guide says how long a service goes on without its registry.
