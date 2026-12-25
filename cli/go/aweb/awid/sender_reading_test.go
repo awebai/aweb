@@ -163,6 +163,9 @@ func (w *readingWorld) registry(rw http.ResponseWriter, r *http.Request) {
 	case how == "silent":
 		<-r.Context().Done()
 		return
+	case target == at && body == "silent":
+		<-r.Context().Done()
+		return
 	case target == at && body == "500":
 		http.Error(rw, "{}", http.StatusInternalServerError)
 		return
@@ -508,5 +511,59 @@ func TestHomesThatHangDoNotAddUp(t *testing.T) {
 	}
 	if took := time.Since(started); took > 2*readingLimit {
 		t.Errorf("asked together: %s", took)
+	}
+}
+
+// An accepted sender whose home hangs is asked about once in half a minute, and
+// the key of the saved state stands meanwhile.
+func TestAHomeThatFailedAboutAnIdentityIsNotAskedAgainAtOnce(t *testing.T) {
+	t.Parallel()
+	w := newReadingWorld(t)
+	s := w.sender("hangs", "did:silent")
+	w.know(s)
+	w.mail(s)
+	command := shortReading(t.Context())
+	for page := range 3 {
+		w.mu.Lock()
+		w.asked = map[string]int{}
+		w.mu.Unlock()
+		got, _ := w.read(command)
+		if got["hangs"] != VerifiedLegacy {
+			t.Errorf("page %d: %s", page, got["hangs"])
+		}
+		// The address, which answers, is asked for on each page.
+		w.mu.Lock()
+		if n := w.asked["hangs"]; page > 0 && n > 1 {
+			t.Errorf("page %d: %d questions", page, n)
+		}
+		w.mu.Unlock()
+	}
+}
+
+// The reader's own registry holds others too: what it does not answer about one
+// is not its silence about another, and does not add up without a limit.
+func TestTheOwnRegistryHoldsOthersToo(t *testing.T) {
+	const limit = 400 * time.Millisecond
+	t.Setenv(APITimeoutEnvVar, limit.String())
+	w := newReadingWorld(t)
+	changed := w.sender("changed", "")
+	changed.registry = "own.registry.test"
+	w.know(changed)
+	w.rotate(changed)
+	hangs := func(i int) {
+		other := w.sender(fmt.Sprintf("hangs%d", i), "did:silent")
+		other.registry = changed.registry
+		w.mail(other)
+	}
+	hangs(0)
+	w.mail(changed)
+	if got, _ := w.read(WithSenderRosterRead(t.Context())); got["changed"] != IdentityMismatch {
+		t.Errorf("mail under the replaced key, after one that the own registry does not answer about: %s", got["changed"])
+	}
+	for i := range 11 {
+		hangs(i + 1)
+	}
+	if _, took := w.read(WithSenderRosterRead(t.Context())); took > 6*limit {
+		t.Errorf("twelve that the own registry does not answer about: %s", took)
 	}
 }
