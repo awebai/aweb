@@ -1,5 +1,6 @@
 import { verifyBytes } from "./signature_wire.js";
 import { isTrustedVerificationStatus } from "./signing.js";
+import { KeptAnswers } from "./kept_answers.js";
 import { readReceivedIdChain, type ReceivedIdChain } from "./received_id_chain.js";
 import type { APIClient } from "../api/client.js";
 import type { VerificationStatus } from "./signing.js";
@@ -144,6 +145,7 @@ interface JudgedIdentity {
   record?: IdentityHome;
   /** There was no home, and record makes one: only for a message that comes out verified. */
   makesHome?: boolean;
+  moved?: boolean;
 }
 
 /** How a sender comes: under an address, or by a member row, which may name the member's key. */
@@ -205,6 +207,8 @@ type TeamRosterCacheEntry =
 export interface TrustResult {
   status: VerificationStatus | undefined;
   stored: boolean;
+  /** The reader's state of the sender is not the one that was asked about: ask again. */
+  moved?: boolean;
 }
 
 export function normalizeIdentityScope(
@@ -223,7 +227,7 @@ export function normalizeIdentityScope(
 }
 
 export class SenderTrustManager {
-  private readonly metaCache = new Map<string, AgentMetaCacheEntry>();
+  private readonly metaCache = new KeptAnswers().map<AgentMetaCacheEntry>();
   private readonly preparedMetadata = new WeakSet<ResolvedTrustMetadata>();
   private teamRosterCache: TeamRosterCacheEntry | undefined;
   private teamRosterRequest: Promise<TeamRosterSnapshot> | undefined;
@@ -486,6 +490,7 @@ export class SenderTrustManager {
       }
       if (!received.answer) return { status: received.status, stored: false };
       const judged = this.judgeIdentity(store, received.stableID, fromDID, received.answer, { rowKey: received.rowKey });
+      if (judged.moved) return { status: judged.status, stored: false, moved: true };
       const recorded = judged.record && this.recordState(store, received.stableID, judged.record);
       return { status: recorded === "refused" && judged.status === "verified" ? "verification_stale" : judged.status, stored: recorded === true };
     }
@@ -520,6 +525,7 @@ export class SenderTrustManager {
     }
     if (!resolved?.stableIdentityCheck) return { status: "verification_stale", stored: false };
     const judged = this.judgeIdentity(store, fromStableID!, fromDID, resolved.stableIdentityCheck, { address: trustAddress });
+    if (judged.moved) return { status: judged.status, stored: false, moved: true };
     // An address that is pinned to another identity is not this one's until its
     // namespace says so; while that cannot be asked, the message waits (judgeIdentity).
     const holder = store.addresses.get(trustAddress);
@@ -765,8 +771,8 @@ export class SenderTrustManager {
       if (!registryURL) return result.outcome === "HARD_ERROR" ? mismatch : stale;
       // Another message of the sender, checked at the same time, may have
       // recorded the very head that this check verified.
-      if (home ? home.registryURL !== registryURL || !(this.sameCheckpoint(home.head, answer.home?.head) || this.sameCheckpoint(home.head, head)) : answer.home) return stale;
-      if (!home && !this.sameCheckpoint(this.pinCheckpoint(store, stableID), answer.anchor)) return stale;
+      if (home ? home.registryURL !== registryURL || !(this.sameCheckpoint(home.head, answer.home?.head) || this.sameCheckpoint(home.head, head)) : answer.home) return { ...stale, moved: true };
+      if (!home && !this.sameCheckpoint(this.pinCheckpoint(store, stableID), answer.anchor)) return { ...stale, moved: true };
       if (store.identityForkedAt(registryURL, stableID)) return mismatch;
 
       // A key counts only with a history that verifies, up to that key.

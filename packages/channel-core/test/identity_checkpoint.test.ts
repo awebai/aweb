@@ -118,7 +118,7 @@ describe("identity checkpoints", () => {
       { registryURL, currentDidKey: olderKey, verifiedHead: head(1, "e", olderKey) }, {},
     ).normalizeTrust(store, "verified", address, olderKey, stableID, undefined);
 
-    expect(result).toEqual({ status: "verification_stale", stored: false });
+    expect(result).toEqual({ status: "verification_stale", stored: false, moved: true });
     expect(store.identityCheckpointRegistries(stableID)).toEqual([oldRegistry]);
     expect(store.pins.get(stableID)?.did_key).toBe(pinnedKey);
   });

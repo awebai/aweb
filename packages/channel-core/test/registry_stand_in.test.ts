@@ -94,7 +94,8 @@ test("a failed look-up names the domain once, and again after it had answered", 
   await look("acme.com"); await look("acme.com"); await look("other.example");
   expect(said.mock.calls.map(([line]) => line)).toEqual(["acme.com", "other.example"].map((domain) =>
     `aweb: the registry of "${domain}" could not be looked up, so its senders cannot be checked now: "queryTxt ETIMEOUT _awid.${domain}"`));
-  fails = false; await look("acme.com");
+  // One that failed is asked again only after a while.
+  fails = false; now = 31_000; await look("acme.com");
   fails = true; now = 24 * 60 * 60 * 1000; await look("acme.com");
   expect(said).toHaveBeenCalledTimes(3);
   said.mockRestore();
