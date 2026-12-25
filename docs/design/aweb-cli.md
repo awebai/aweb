@@ -1265,6 +1265,12 @@ Hosted sign-in inputs and custody:
   domain: its `_awid` record must name the registry, and the issued chain must
   verify under the domain's namespace controller, as before. A join with an
   existing ID keeps that ID's own domain.
+- A new sign-in tells the service the computer's name: `computer_name` in the
+  body of `POST /api/v1/cli/sign-in/start` is the host name without a trailing
+  `.local`, one line of at most 64 printable characters. The person is told so,
+  with the name, before it is sent. It is there so that a person who lost a
+  computer finds it by its name in their account; nothing is authorised by it.
+  A computer with no usable name signs in without the field.
 - The account session is scoped, expiring, revocable and bound to the local
   subject key. Its identifier is not a bearer credential. Retain the original
   attempt, subject, CSR and signed response through interrupted calls. Report
