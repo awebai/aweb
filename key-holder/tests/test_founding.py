@@ -69,12 +69,12 @@ async def test_the_named_founder_founds_through_the_holders_acts(native_holder):
     refused = await act(holder, alice, {"operation": "namespace_register"})
     assert refused.status_code == 403 and code(refused) == "not_the_founder"
     with pytest.raises(Refused, match="identity_key_mismatch"):
-        name_founder(holder, alice["identity"], mallory["key"])
-    named = name_founder(holder, alice["identity"], alice["key"])
+        name_founder(holder.store, alice["identity"], mallory["key"])
+    named = name_founder(holder.store, alice["identity"], alice["key"])
     assert named["controller"] == root.did_key and named["founder"] == alice["identity"]
-    assert name_founder(holder, alice["identity"], alice["key"]) == named
+    assert name_founder(holder.store, alice["identity"], alice["key"]) == named
     with pytest.raises(Refused, match="organisation_already_founded"):
-        name_founder(holder, mallory["identity"], mallory["key"])
+        name_founder(holder.store, mallory["identity"], mallory["key"])
     for body in (
         {"operation": "namespace_register"},
         {"operation": "founder_certificate"},
@@ -158,7 +158,7 @@ async def test_after_the_record_an_admin_asks_and_the_founding_is_over(native_ho
     registry = native_holder.registry
     root = holder.store.descriptor()
     alice, mallory = someone(), someone()
-    name_founder(holder, alice["identity"], alice["key"])
+    name_founder(holder.store, alice["identity"], alice["key"])
     assert (
         await act(holder, alice, {"operation": "namespace_register"})
     ).status_code == 200
@@ -272,7 +272,7 @@ async def test_a_domain_registered_under_another_key_is_not_founded(
     theirs = holder_with(native_holder, {}, policy=None)
     theirs.store = KeyStore.create(tmp_path / "stranger", organisation=root.domain)
     alice = someone()
-    name_founder(theirs, alice["identity"], alice["key"])
+    name_founder(theirs.store, alice["identity"], alice["key"])
     refused = await act(theirs, alice, {"operation": "namespace_register"})
     assert refused.status_code == 409 and code(refused) == "namespace_under_another_key"
     assert theirs.store.audit() == []
@@ -331,7 +331,7 @@ async def with_an_id(native_holder):
     holder = holder_with(native_holder, {}, policy=None)
     registry = native_holder.registry
     alice = someone()
-    name_founder(holder, alice["identity"], alice["key"])
+    name_founder(holder.store, alice["identity"], alice["key"])
     assert (
         await act(holder, alice, {"operation": "namespace_register"})
     ).status_code == 200
@@ -352,7 +352,7 @@ async def test_a_registry_that_fails_is_said_as_that(native_holder):
     known to be done, and the asker is told so."""
     holder = holder_with(native_holder, {}, policy=None)
     alice = someone()
-    name_founder(holder, alice["identity"], alice["key"])
+    name_founder(holder.store, alice["identity"], alice["key"])
 
     def unreachable(request):
         raise httpx.ConnectError("down")
