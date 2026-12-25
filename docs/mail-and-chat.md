@@ -1919,9 +1919,9 @@ allow it. It cannot act for them, except to add agents of their own.
   keys, can leave out the chain, and works on as a plain member
   ([request disposition](id-certificates.md#request-disposition-same-on-all-five-lanes)).
 - **Where the service does not hold the team's key** it can remove nobody. The
-  page names each such agent and its team, and says that the agent can go on
-  working there until whoever holds the team's key removes it, with
-  `aweb id team remove-member`. It says too that it cannot list agents in teams
+  page names each such agent, its team and its certificate's ID, and says that
+  the agent can go on working there until whoever holds the team's key removes
+  it, with `aweb id team remove-member`, which takes that ID. It says too that it cannot list agents in teams
   served elsewhere.
 - **The page says so first.** Before the person ends a computer, the page
   names the agents that will be removed, since a computer that is ended need
@@ -1933,7 +1933,12 @@ allow it. It cannot act for them, except to add agents of their own.
   agent that ran there has to be ended on its own.
 - **"Ended" is said only when it is true:** the ID is revoked and every agent
   is out of its team and refused. Until then the page says that the computer
-  is signed out, and names each agent that can still work, and where. When the
+  is signed out, and names each agent that can still work, and where. The
+  service knows a computer's agents by the chain that each showed. An agent
+  that showed none cannot be traced to the computer, so "ended" never stands
+  alone: the page says that it covers the agents known to be the computer's,
+  and names the agents in the person's present teams whose origin the service
+  cannot establish, each with its certificate's ID. When the
   registry does not answer, the service keeps the removals and the revocation
   and asks again, also after a restart, until the registry has recorded them.
 - **One agent alone** can be removed from the same page, in a team whose key

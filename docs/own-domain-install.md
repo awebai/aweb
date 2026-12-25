@@ -190,13 +190,31 @@ put it in this directory. Then do steps 4 and 5.
 Without a copy, aweb cannot give you the keys back. And the keys on the lost
 computer still work: whoever has it controls your organization.
 
-The lost machine's own ID still works too, and so do its agents'. End it
-from the new machine, with the ID `aweb machine add` printed there; its
-agents stop with it:
+The lost machine's own ID still works too, and so do its agents. End both from
+the new machine. First the machine's ID, the one `aweb machine add` printed
+there:
 
 ```sh
 aweb id revoke did:aw:... --founder-home ~/.config/aw/founder/acme.com --domain acme.com
 ```
+
+That alone does not stop its agents: whoever has the computer has their keys
+too, and can go on working in your teams with them. So take each of them out.
+List a team's members:
+
+```sh
+aweb id team members --team-id main:acme.com
+```
+
+For each agent that ran on the lost computer, put what the list shows under
+`CERTIFICATE` in place of `CERT`:
+
+```sh
+aweb id team remove-member --team main --namespace acme.com --cert-id CERT --founder-home ~/.config/aw/founder/acme.com
+```
+
+Do the same for `admin` and for every other team you have, with its name in
+place of `main`. Leave the agents that you have started on the new machine.
 
 ## Later: a new version
 
