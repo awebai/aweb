@@ -20,13 +20,14 @@ Two lists more in the same signed report. Each holds only what changed; with
 {"automations": [
    {"team": "product:example.com", "name": "nightly-knowledge", "commit": "<Git commit>",
     "when": {"kind": "schedule", "cron": "0 6 * * *", "tz": "Europe/Madrid"},
-    "soul": "librarian", "soul_description": "Keeps the knowledge in order.", "owner": "did:aw:…"}],
+    "soul": "librarian", "soul_description": "Keeps the knowledge in order.", "harness": "codex",
+    "owner": "did:aw:…"}],
  "runs": [
    {"id": "<24 hex digits>", "team": "product:example.com", "automation": "nightly-knowledge",
     "agent": "did:key:…", "started_at": "2026-12-26T05:00:02Z",
     "cause": {"kind": "schedule", "at": "2026-12-26T05:00:00Z"}},
    {"id": "<24 hex digits>", "team": "product:example.com", "automation": "review",
-    "agent": null, "started_at": "2026-12-26T09:12:40Z",
+    "agent": null, "failure": "harness_missing", "started_at": "2026-12-26T09:12:40Z",
     "cause": {"kind": "trigger", "event": "opened", "subject": "#12", "url": "https://github.com/…/pull/12"}}]}
 ```
 
@@ -35,12 +36,28 @@ Two lists more in the same signed report. Each holds only what changed; with
   watches several repositories is one.
 - A run with an `agent` is reported once, when the agent is there. How it goes
   on is the agent's own state.
-- **`agent: null` is a start that failed.** It is over when it is reported. Its
-  reason stays on the computer: it can hold paths and more.
+- **`agent: null` is a start that failed,** and only then there is a `failure`,
+  one of the kinds below. It is over when it is reported. The text of the
+  failure stays on the computer: it can hold paths and more.
 - `id` is the computer's and stays the same for the same run. A start that is
   tried again is another run.
 - At most 200 automations and 1,000 runs in a report, within its bound of
   bytes.
+
+### Why a start failed
+
+| `failure` | What a person does |
+|---|---|
+| `harness_missing` | installs the program (`harness`) on that computer |
+| `not_signed_in` | signs in to it there |
+| `repository_unreachable` | looks at that computer's access to the repository |
+| `not_admitted` | the agent may not join the team: its owner or an admin looks |
+| `unconfirmed` | looks on that computer whether the agent started. **The automation starts nothing more until then** |
+| `other` | looks on that computer |
+
+The computer takes the kind from the framework's error code alone, never from
+its text, and says `other` where the code does not tell. A new kind is a change
+of this list: the service refuses a word that it does not know.
 
 ## What the service takes
 
@@ -91,10 +108,16 @@ ended has `result: "running"` with `machine.offline_since`: nobody knows more.
 
 ```json
 {"automations": [{"team": "product:example.com", "name": "nightly-knowledge", "on": true,
-   "when": {…}, "soul": "librarian", "soul_description": "…", "owner": "did:aw:…", "commit": "…",
+   "when": {…}, "soul": "librarian", "soul_description": "…", "harness": "codex", "owner": "did:aw:…", "commit": "…",
    "machine": {"id": "did:aw:…", "offline_since": null},
    "run_count": 12, "last_run": {…}}]}
 ```
+
+**A time that was missed.** A computer that was off or asleep at the time does
+not start the automation later, and reports nothing of it: there was no run. So
+a page can see it, and says it: by `when`, the last time that is past is later
+than `last_run.cause.at`. `machine.offline_since` may say why. A run that is
+still going also keeps the next from starting.
 
 `run_count` is `null` when there were more than the 50 that are kept.
 
@@ -102,7 +125,8 @@ ended has `result: "running"` with `machine.offline_since`: nobody knows more.
 
 ```json
 {"runs": [{"id": "…", "result": "failed", "cause": {…},
-   "started_at": "…", "ended_at": "…", "agent": null, "agent_retired": false}]}
+   "failure": "harness_missing", "started_at": "…", "ended_at": "…",
+   "agent": null, "agent_retired": false}]}
 ```
 
 `agent` is the agent's `agent_id`, `did_key` and alias; `agent_retired` says
