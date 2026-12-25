@@ -164,7 +164,7 @@ same-operator read capability: it may read and enumerate private-team metadata,
 certificate history, member references, and revocations so the aweb server can
 verify and reconcile memberships without holding every member key. It also
 exempts all 18 registry GET read buckets from public-IP rate limits: DID key,
-addresses, head, full and log; namespace get/list; address get/list/holders; A2A
+addresses, head, full and log; ID certificate list; namespace get/list; address get/list/holders; A2A
 publication get; team get/list and member lookup; certificate list/fetch/status;
 and revocations. The exemption does not change identity-private or certificate-blob
 authentication. The same credential also exempts exactly six provisioning
@@ -232,7 +232,7 @@ answered 429, nothing is written, and the refusal counts against the address.
 | The team | `certificate_register`, `certificate_revoke` | 1000 |
 | | `team_update` | 300 |
 | | `team_server_publish` | 30 |
-| The namespace | `address_register`, `address_update`, `address_delete`, `address_reassign`, `address_atomic_claim`, `address_holders` | 1000 |
+| The namespace | `address_register`, `address_update`, `address_delete`, `address_reassign`, `address_atomic_claim`, `address_holders`, `address_list`, `team_list` and `id_certificate_list` as the current root | 1000 |
 | | `team_create`, `team_delete` | 300 |
 | | `team_rotate`, `namespace_update`, `namespace_rotate` | 30 |
 | | `namespace_delete` | 10 |
@@ -337,6 +337,15 @@ PUT recovery requires proof of the new controller key plus DNS evidence for
 that key or valid parent-controller authorization. `AWID_SKIP_DNS_VERIFY=1`
 can bootstrap a first namespace registration; it never substitutes for either
 recovery proof when replacing an existing controller.
+
+**Deleting takes the DNS record too.** `DELETE /v1/namespaces/{domain}` is
+signed by the controller, and is refused while a team has an active
+certificate. It is also refused while the domain has an `_awid` record of its
+own, whatever key the record names: 409 `dns_record_present`. The owner first
+removes the record and then deletes. Whoever stole the key cannot remove it. A
+lookup that fails is 503 `dns_unavailable` and deletes nothing. A domain under
+an ancestor's record, the reserved `local`, and every domain of a registry with
+`AWID_SKIP_DNS_VERIFY=1` have no record of their own to remove.
 
 AWID keeps each domain's root-key history in `id_namespace_epochs`. Every
 epoch was proven by exact `_awid.<domain>` DNS or verified parent authorization
@@ -545,7 +554,16 @@ the namespace controller only (401 unsigned, 403 from anyone else). It answers
 `{"addresses": [...]}`: every address that is not deleted whose `name_key`
 equals the name's key. An issuer asks it before proposing a name
 ([A person's address at issuance](id-certificates.md#a-persons-address-at-issuance)).
-An owner's complete listing is not part of the contract.
+
+The domain's current root lists every address, persons included:
+`GET /v1/namespaces/{domain}/addresses?complete=true`, with a covering-v2
+envelope only (operation `read_addresses`, claim `domain`), under the rule of
+[Listing a domain's IDs](id-certificates.md#listing-a-domains-ids). After a
+theft the owner finds there an address that was given to an ID they do not
+know. The pages are those of the public list, and each carries
+`"complete": true`. A registry that does not know the parameter answers the
+public list without that field, so a client that asked for the complete one
+refuses an answer without it.
 
 **Address-read absence compatibility.** A missing address answers HTTP 404
 with `{"detail":{"code":"address_not_found","message":"Address not found"}}`.
@@ -913,6 +931,12 @@ GET    /v1/namespaces/{domain}/teams
        Auth: none returns public teams only. A signed team read by a team
              key or unrevoked member key, or the trusted same-operator service
              credential, also returns private teams visible to that authority.
+       With `complete=true` the domain's current root lists every team,
+       private ones included: a covering-v2 envelope only (operation
+       `read_team`, claim `domain`), under the rule of "Listing a domain's
+       IDs" (id-certificates.md). The answer carries `"complete": true`; one
+       without it comes from a registry that does not know the parameter.
+       Members are not shown: they need the team's key.
        Cursor values are validated before SQL: created_at is a timezone-aware
        timestamp and team_uuid is a UUID. Invalid decoded values return 422
        with instructions to restart without a cursor. Malformed cursor

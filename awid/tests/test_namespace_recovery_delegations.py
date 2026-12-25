@@ -444,7 +444,9 @@ async def test_delete_and_same_key_reregistration_do_not_restore_child_grants(
     case, delegation_world
 ):
     world = delegation_world
+    del world.dns.records[PARENT]
     ok(await world.tree.delete_namespace("depth1", domain=PARENT))
+    world.dns.records[PARENT] = "depth1"
     ok(await world.tree.register_namespace("depth1", domain=PARENT))
     assert "delegation" not in await namespace(world)
     unavailable(await status(world))

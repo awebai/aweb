@@ -17,7 +17,7 @@ from awid.dns_verify import DnsVerificationError, DomainAuthority
 from awid.registry import AddressAlreadyBoundError, RegistryClient
 from awid.signing import canonical_json_bytes, sign_message
 
-from conftest import build_signed_headers as _sign
+from conftest import build_signed_headers as _sign, dns_record_removed
 from identity_support import register_identity as _register_identity
 from identity_support import rotate_identity as _rotate_identity
 from awid_service.deps import get_domain_verifier
@@ -1361,12 +1361,13 @@ async def test_delete_namespace_happy_path_cascades(
     await _revoke_certificate(client, team_key, team_did, domain, "ops", cert_id)
 
     headers = _sign(ns_key, ns_did, domain=domain, operation="delete_namespace")
-    resp = await client.request(
-        "DELETE",
-        f"/v1/namespaces/{domain}",
-        headers=headers,
-        json={"reason": "rollback after downstream failure"},
-    )
+    with dns_record_removed(client):
+        resp = await client.request(
+            "DELETE",
+            f"/v1/namespaces/{domain}",
+            headers=headers,
+            json={"reason": "rollback after downstream failure"},
+        )
     assert resp.status_code == 200, resp.text
     body = resp.json()
     assert body["deleted"] is True
@@ -1424,7 +1425,8 @@ async def test_delete_namespace_with_active_certificates_returns_409(
     )
 
     headers = _sign(ns_key, ns_did, domain=domain, operation="delete_namespace")
-    resp = await client.delete(f"/v1/namespaces/{domain}", headers=headers)
+    with dns_record_removed(client):
+        resp = await client.delete(f"/v1/namespaces/{domain}", headers=headers)
     assert resp.status_code == 409
     assert "active certificates" in resp.text
 
@@ -1438,11 +1440,13 @@ async def test_delete_namespace_already_deleted_returns_404(
     await _register_namespace(client, ns_key, ns_did, domain)
 
     headers = _sign(ns_key, ns_did, domain=domain, operation="delete_namespace")
-    resp = await client.delete(f"/v1/namespaces/{domain}", headers=headers)
+    with dns_record_removed(client):
+        resp = await client.delete(f"/v1/namespaces/{domain}", headers=headers)
     assert resp.status_code == 200
 
     headers = _sign(ns_key, ns_did, domain=domain, operation="delete_namespace")
-    resp = await client.delete(f"/v1/namespaces/{domain}", headers=headers)
+    with dns_record_removed(client):
+        resp = await client.delete(f"/v1/namespaces/{domain}", headers=headers)
     assert resp.status_code == 404
 
 

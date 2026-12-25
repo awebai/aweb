@@ -2,56 +2,48 @@
 
 from __future__ import annotations
 
-import os
-import logging
 import re
 import uuid
 from datetime import datetime, timezone
 from typing import Any
 
-from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi import APIRouter, Depends, Request
 
-from awid.controller_request import verify_controller_json_request
-from awid.dns_verify import (
-    DnsLookupError,
-    DnsVerificationError,
-    DomainVerifier,
-    DomainAuthority,
-)
+from awid.dns_verify import DomainVerifier
 from awid.id_certificates import (
     IDCertificateError,
     decode_id_chain_header,
     verify_id_certificate,
 )
 from awid.did import validate_stable_id
+from awid.pagination import MAX_LIMIT
 from awid.ratelimit import SignerCharge, rate_limit_dep, write_with_signer_charge
 from awid_service.deps import get_db, get_domain_verifier
+from awid_service.domain_root import (
+    coded as _refusal,
+    covering_signer,
+    dns_authority,
+    require_root_reader,
+)
 from awid_service.id_chains import check_chain_structure
+from awid_service.id_listing import ORDERS, list_ids, read_cursor
 from awid_service.id_registration import register_certificate
 from awid_service.id_revocation import revoke_identity
 from awid_service.id_status import status_snapshot
 from awid_service.id_tree_gate import IdentityTreeRefusal, strict_json_object
 from awid_service.id_tree_clock import app_clock
 
-logger = logging.getLogger(__name__)
-
 router = APIRouter(prefix="/v1/id-certificates", tags=["id-certificates"])
 
 ID_CHAIN_HEADER = "X-AWID-ID-Chain"
-SIGNED_PAYLOAD_HEADER = "X-AWEB-Signed-Payload"
 _REGISTER_FIELDS = frozenset({"certificate", "expected_head", "invitation_id"})
 _REVOKE_FIELDS = frozenset({"domain", "id", "expected_head", "effective_from"})
 _STATUS_FIELDS = frozenset({"v", "domain", "ids"})
+_LIST_FIELDS = frozenset({"v", "domain", "order", "limit", "cursor"})
 _DOMAIN_LABEL = re.compile(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?")
 _MAX_STATUS_IDS = 8
 _CERTIFICATE_ID = re.compile(r"sha256:[0-9a-f]{64}")
 _WIRE_TIME = re.compile(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{6}Z")
-
-
-def _refusal(code: str, status: int) -> HTTPException:
-    return HTTPException(
-        status_code=status, detail={"code": code, "message": code.replace("_", " ")}
-    )
 
 
 def _expected_head(value: Any) -> str | None:
@@ -128,6 +120,31 @@ def _status_body(raw: bytes) -> tuple[str, list[str]]:
     return domain, ids
 
 
+def _list_body(raw: bytes) -> tuple[str, dict]:
+    """The domain and the page asked for, as list_ids takes it."""
+    body = strict_json_object(raw)
+    if set(body) != _LIST_FIELDS or type(body["v"]) is not int or body["v"] != 1:
+        raise IDCertificateError("invalid_shape")
+    order, limit, cursor = body["order"], body["limit"], body["cursor"]
+    if (
+        type(order) is not str
+        or order not in ORDERS
+        or not (limit is None or (type(limit) is int and 1 <= limit <= MAX_LIMIT))
+        or not (cursor is None or type(cursor) is str)
+    ):
+        raise IDCertificateError("invalid_shape")
+    try:
+        size, at, key = read_cursor(order, limit, cursor)
+    except ValueError as exc:
+        raise IDCertificateError("invalid_shape") from exc
+    return _canonical_domain(body["domain"]), {
+        "order": order,
+        "size": size,
+        "at": at,
+        "key": key,
+    }
+
+
 def _canonical_domain(value) -> str:
     """The lowercase name without a trailing dot, as the namespace routes store it."""
     if type(value) is not str:
@@ -147,47 +164,6 @@ def _is_stable_id(value) -> bool:
         return validate_stable_id(value) == value
     except ValueError:
         return False
-
-
-async def _dns_authority(
-    verify_domain: DomainVerifier, domain: str
-) -> DomainAuthority | None:
-    """The existing exact-first ancestor discovery result, or no DNS anchor.
-
-    Looked up before the transaction so no network call happens under its
-    locks. The skip-DNS bypass proves nothing.
-    """
-    if os.environ.get("AWID_SKIP_DNS_VERIFY", "").strip() == "1":
-        return None
-    try:
-        authority = await verify_domain(domain)
-    except DnsLookupError as exc:
-        logger.warning(
-            "ID-tree DNS authority lookup unavailable for %s: %s",
-            domain,
-            type(exc).__name__,
-        )
-        raise HTTPException(
-            status_code=503,
-            detail={
-                "code": "dns_unavailable",
-                "message": "DNS lookup unavailable; retry later",
-            },
-            headers={"Retry-After": "1"},
-        ) from exc
-    except DnsVerificationError:
-        return None
-    return authority
-
-
-async def _covering_signer(request: Request, *, domain: str, operation: str) -> str:
-    if request.headers.get(SIGNED_PAYLOAD_HEADER) is None:
-        raise HTTPException(
-            status_code=401, detail="Covering AWID request envelope required"
-        )
-    return await verify_controller_json_request(
-        request, payload_dict={"domain": domain, "operation": operation}
-    )
 
 
 @router.post(
@@ -213,7 +189,7 @@ async def register_id_certificate(
         raise _refusal(exc.code, 400) from exc
     cert = signed["certificate"]
 
-    signer = await _covering_signer(
+    signer = await covering_signer(
         request, domain=cert["domain"], operation="register_id_certificate"
     )
 
@@ -230,7 +206,7 @@ async def register_id_certificate(
     db = db_infra.get_manager("aweb")
     try:
         check_chain_structure(chain)
-        dns_authority = await _dns_authority(verify_domain, cert["domain"])
+        authority = await dns_authority(verify_domain, cert["domain"])
 
         async def write(charge: SignerCharge) -> dict:
             return await register_certificate(
@@ -239,7 +215,7 @@ async def register_id_certificate(
                 expected_head=expected_head,
                 invitation_id=invitation_id,
                 signer=signer,
-                dns_authority=dns_authority,
+                dns_authority=authority,
                 clock=app_clock(request.app),
                 count_issuer=charge,
             )
@@ -265,12 +241,12 @@ async def revoke_id_certificate(
         domain, id_, expected_head, effective_from = _revoke_body(await request.body())
     except IDCertificateError as exc:
         raise _refusal(exc.code, 400) from exc
-    signer = await _covering_signer(
+    signer = await covering_signer(
         request, domain=domain, operation="revoke_id_certificate"
     )
 
     db = db_infra.get_manager("aweb")
-    dns_authority = await _dns_authority(verify_domain, domain)
+    authority = await dns_authority(verify_domain, domain)
 
     async def write(charge: SignerCharge) -> dict:
         return await revoke_identity(
@@ -280,7 +256,7 @@ async def revoke_id_certificate(
             expected_head=expected_head,
             effective_from=effective_from,
             signer=signer,
-            dns_authority=dns_authority,
+            dns_authority=authority,
             clock=app_clock(request.app),
             count_revoker=charge,
         )
@@ -311,15 +287,42 @@ async def id_certificate_status(
         domain, ids = _status_body(await request.body())
     except IDCertificateError as exc:
         raise _refusal(exc.code, 400) from exc
-    dns_authority = await _dns_authority(verify_domain, domain)
+    authority = await dns_authority(verify_domain, domain)
     db = db_infra.get_manager("aweb")
     try:
         return await status_snapshot(
             db,
             domain=domain,
             ids=ids,
-            dns_authority=dns_authority,
+            dns_authority=authority,
             clock=app_clock(request.app),
         )
     except IdentityTreeRefusal as refused:
         raise _refusal(refused.code, refused.status) from refused
+
+
+@router.post(
+    "/list",
+    dependencies=[
+        Depends(rate_limit_dep("id_certificate_list", allow_trusted_service=True))
+    ],
+)
+async def list_id_certificates(
+    request: Request,
+    db_infra=Depends(get_db),
+    verify_domain: DomainVerifier = Depends(get_domain_verifier),
+) -> dict:
+    """The registered IDs of a domain, for its current root only."""
+    try:
+        domain, page = _list_body(await request.body())
+    except IDCertificateError as exc:
+        raise _refusal(exc.code, 400) from exc
+    db = db_infra.get_manager("aweb")
+    await require_root_reader(
+        request,
+        db,
+        domain=domain,
+        operation="list_id_certificates",
+        verify_domain=verify_domain,
+    )
+    return await list_ids(db, domain=domain, **page)

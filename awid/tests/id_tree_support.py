@@ -27,7 +27,7 @@ from nacl.signing import SigningKey
 
 from awid import dns_auth
 from awid.did import did_from_public_key
-from awid.dns_verify import DnsVerificationError, DomainAuthority
+from awid.dns_verify import DnsRecordAbsentError, DnsVerificationError, DomainAuthority
 from awid.id_certificates import encode_id_chain_header, id_certificate_signing_bytes
 from awid.signing import canonical_json_bytes, sign_message
 from awid_service.deps import get_domain_verifier
@@ -324,6 +324,18 @@ class Tree:
             )
 
         self.client.app.dependency_overrides[get_domain_verifier] = lambda: _verify
+
+    def dns_fails(self, error: Exception) -> None:
+        """Answer every DNS question with ``error``."""
+
+        async def _verify(queried: str) -> DomainAuthority:
+            raise error
+
+        self.client.app.dependency_overrides[get_domain_verifier] = lambda: _verify
+
+    def no_dns_record(self) -> None:
+        """Neither the domain nor an ancestor has an _awid record."""
+        self.dns_fails(DnsRecordAbsentError("No TXT records found"))
 
     def exact_dns(self, controller: str, domain: str = DOMAIN) -> None:
         self.dns(controller, domain=domain)

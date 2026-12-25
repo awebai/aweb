@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import json
 import logging
-import os
 import uuid
 from datetime import datetime, timezone
 from typing import Any, Optional
@@ -12,9 +11,15 @@ from typing import Any, Optional
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_serializer
 
-from awid.dns_verify import DomainVerifier
+from awid.dns_verify import (
+    DnsLookupError,
+    DnsRecordAbsentError,
+    DnsVerificationError,
+    DomainVerifier,
+    awid_txt_name,
+)
 from awid_service.deps import get_db, get_domain_verifier
-from awid.dns_verify import DnsVerificationError
+from awid_service.domain_root import coded, dns_checks_skipped, dns_unavailable
 from awid.pagination import encode_cursor, validate_pagination_params
 from awid_service.delivery_origin import validate_delivery_origin
 from awid.ratelimit import SignerCharge, rate_limit_dep, write_with_signer_charge
@@ -185,17 +190,11 @@ async def _open_first_epoch_for_existing_namespace(
     )
 
 
-def _coded(code: str, status: int) -> HTTPException:
-    return HTTPException(
-        status_code=status, detail={"code": code, "message": code.replace("_", " ")}
-    )
-
-
 def _rotation_body(raw: bytes, domain: str) -> dict:
     try:
         body = strict_json_object(raw)
     except IDCertificateError as exc:
-        raise _coded("invalid_shape", 400) from exc
+        raise coded("invalid_shape", 400) from exc
     if (
         set(body) != _ROTATION_FIELDS
         or body["domain"] != domain
@@ -206,14 +205,14 @@ def _rotation_body(raw: bytes, domain: str) -> dict:
         or not strict_did_key(body["new_did_key"])
         or body["previous_did_key"] == body["new_did_key"]
     ):
-        raise _coded("invalid_shape", 400)
+        raise coded("invalid_shape", 400)
     return body
 
 
 async def _verify_rotation_proofs(request: Request, body: dict) -> None:
     """Both keys sign the same covering-v2 request; there is no legacy form."""
     if request.headers.get("X-AWEB-Signed-Payload") is None:
-        raise _coded("invalid_signature", 401)
+        raise coded("invalid_signature", 401)
     try:
         previous = await verify_controller_json_request(request, payload_dict=body)
         new = await verify_controller_json_request(
@@ -224,9 +223,9 @@ async def _verify_rotation_proofs(request: Request, body: dict) -> None:
     except HTTPException as exc:
         if exc.status_code != 401:
             raise
-        raise _coded("invalid_signature", 401) from exc
+        raise coded("invalid_signature", 401) from exc
     if previous != body["previous_did_key"] or new != body["new_did_key"]:
-        raise _coded("invalid_signature", 401)
+        raise coded("invalid_signature", 401)
 
 
 # ---------------------------------------------------------------------------
@@ -379,7 +378,7 @@ async def register_namespace(
             detail="controller_did must match the signing key",
         )
 
-    skip_dns = os.environ.get("AWID_SKIP_DNS_VERIFY", "").strip() == "1"
+    skip_dns = dns_checks_skipped()
     parent_auth_present = request.headers.get(_PARENT_AUTH_HEADER) is not None
     domain_is_local = is_reserved_local_domain(domain)
     dns_authority = None
@@ -632,7 +631,7 @@ async def update_namespace(
                     body.organisation_record_create_only
                     and existing["organisation_record"] is not None
                 ):
-                    raise _coded("organisation_already_founded", 409)
+                    raise coded("organisation_already_founded", 409)
 
             row = await tx.fetch_one(
                 """
@@ -836,7 +835,7 @@ async def rotate_namespace_with_previous_key(
     if authority is None or (
         is_exact(authority) and authority.controller_did != body["new_did_key"]
     ):
-        raise _coded("evidence_unavailable", 503)
+        raise coded("evidence_unavailable", 503)
 
     async def write(charge: SignerCharge) -> NamespaceResponse:
         async with db.transaction() as tx:
@@ -854,17 +853,17 @@ async def rotate_namespace_with_previous_key(
             if authority.inherited and not proves_root(
                 authority, body["previous_did_key"], domain=domain, namespace=existing
             ):
-                raise _coded("evidence_unavailable", 503)
+                raise coded("evidence_unavailable", 503)
             try:
                 enforce_timestamp_skew(require_timestamp(request))
             except HTTPException as exc:
-                raise _coded("invalid_signature", 401) from exc
+                raise coded("invalid_signature", 401) from exc
             epoch = await open_epoch_of(tx, domain, for_update=True)
             if epoch is None or (epoch["seq"], epoch["did_key"]) != (
                 body["from_seq"],
                 body["previous_did_key"],
             ):
-                raise _coded("head_conflict", 409)
+                raise coded("head_conflict", 409)
             await charge(f"namespace:{domain}")
             row = await tx.fetch_one(
                 """
@@ -993,8 +992,9 @@ async def delete_namespace(
     domain: str,
     body: NamespaceDeleteRequest | None = None,
     db_infra=Depends(get_db),
+    verify_domain: DomainVerifier = Depends(get_domain_verifier),
 ) -> dict:
-    """Delete a namespace after verifying it has no active certificates."""
+    """Delete a namespace that has no active certificates and no DNS record of its own."""
     db = db_infra.get_manager("aweb")
     domain = _validate_domain(domain)
 
@@ -1002,6 +1002,17 @@ async def delete_namespace(
     caller_did = await _verify_controller_signature(
         request, domain=domain, operation="delete_namespace"
     )
+    current = await db.fetch_one(
+        """
+        SELECT controller_did FROM {{tables.dns_namespaces}}
+        WHERE domain = $1 AND deleted_at IS NULL
+        """,
+        domain,
+    )
+    # DNS is read before the write takes its locks, and for the controller
+    # only; the write refuses everybody else.
+    if current is not None and current["controller_did"] == caller_did:
+        await _refuse_while_dns_names_the_domain(domain, verify_domain)
 
     async def write(charge: SignerCharge) -> dict:
         async with db.transaction() as tx:
@@ -1094,6 +1105,35 @@ async def delete_namespace(
 # ---------------------------------------------------------------------------
 
 
+async def _refuse_while_dns_names_the_domain(
+    domain: str, verify_domain: DomainVerifier
+) -> None:
+    """Refuse a deletion while the domain has an _awid record of its own.
+
+    The controller key alone does not end a domain: whoever stole it cannot
+    take the record away. A record that names another key refuses too, since
+    its owner may be replacing the stolen one, and so does a broken record. A
+    domain under an ancestor's record has none of its own.
+    """
+    if dns_checks_skipped() or is_reserved_local_domain(domain):
+        return
+    try:
+        if (await verify_domain(domain)).inherited:
+            return
+    except DnsRecordAbsentError:
+        return
+    except DnsLookupError as exc:
+        raise dns_unavailable(domain, exc) from exc
+    except DnsVerificationError:
+        pass
+    raise coded(
+        "dns_record_present",
+        409,
+        f"{domain} still has its DNS record {awid_txt_name(domain)}. "
+        "To delete the domain here, first remove that record, then delete it again.",
+    )
+
+
 async def _require_strict_record_body(
     request: Request, domain: str, signed_record: dict[str, Any] | None
 ) -> None:
@@ -1104,7 +1144,7 @@ async def _require_strict_record_body(
         )
         validate_signed_organisation_record(signed_record, domain=domain)
     except (IDCertificateError, ValueError) as exc:
-        raise _coded("organisation_record_invalid", 422) from exc
+        raise coded("organisation_record_invalid", 422) from exc
 
 
 def _verify_record_for_update(
@@ -1121,7 +1161,7 @@ def _verify_record_for_update(
             controller_did_key=controller,
         )
     except ValueError as exc:
-        raise _coded("organisation_record_invalid", 422) from exc
+        raise coded("organisation_record_invalid", 422) from exc
 
 
 def _stored_record(value) -> dict[str, Any] | None:

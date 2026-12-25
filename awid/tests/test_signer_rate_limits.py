@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import os
+from contextlib import nullcontext
 from datetime import datetime, timedelta, timezone
 from uuid import uuid4
 
@@ -29,7 +30,7 @@ from pgdbm import AsyncDatabaseManager
 from redis.asyncio import Redis
 
 from conftest import _OwnCounters, _awid_db_infra
-from conftest import build_signed_headers as _sign
+from conftest import build_signed_headers as _sign, dns_record_removed
 from id_tree_support import at, certificate, certificate_id, did_aw
 from test_certificate_lifecycle import _register_cert, _setup_team
 from test_id_certificate_registration import _enroll_normal_tree, tree  # noqa: F401
@@ -245,7 +246,9 @@ async def test_the_namespace_controllers_writes_spend_the_namespaces_budget(
         ),
     ]
     for bucket, method, path, content, signed in writes:
-        response = await client.request(method, path, json=content, headers=signed)
+        without_record = bucket == "namespace_delete"
+        with dns_record_removed(client) if without_record else nullcontext():
+            response = await client.request(method, path, json=content, headers=signed)
         assert response.status_code == 200, (bucket, response.text)
         assert _spent(limiter)[f"{bucket}_signer:namespace:{DOMAIN}"] == 1
         assert _address_spent(limiter) == [], bucket

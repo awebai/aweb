@@ -53,6 +53,7 @@ from awid_service.controller_authority import (
 )
 from awid_service.deps import get_db, get_domain_verifier
 from awid_service.did_log import append_entry
+from awid_service.domain_root import require_root_reader
 from awid_service.routes.dns_namespace_reverify import reverify_namespace_row
 
 _ADDRESS_ALREADY_BOUND_DETAIL = "address already bound to a different did_aw"
@@ -363,6 +364,11 @@ class AddressListResponse(BaseModel):
     addresses: list[AddressResponse]
     has_more: bool = False
     next_cursor: str | None = None
+
+
+class CompleteAddressListResponse(AddressListResponse):
+    # A registry without the root's list answers the public one and no such field.
+    complete: Literal[True] = True
 
 
 class AddressHoldersResponse(BaseModel):
@@ -1027,7 +1033,7 @@ async def get_address(
 
 @router.get(
     "",
-    response_model=AddressListResponse,
+    response_model=CompleteAddressListResponse | AddressListResponse,
     dependencies=[Depends(rate_limit_dep("address_list", allow_trusted_service=True))],
 )
 async def list_addresses(
@@ -1035,11 +1041,24 @@ async def list_addresses(
     domain: str,
     limit: int | None = Query(default=None, ge=1),
     cursor: str | None = Query(default=None),
+    complete: bool = Query(default=False),
     db_infra=Depends(get_db),
+    verify_domain: DomainVerifier = Depends(get_domain_verifier),
 ) -> AddressListResponse:
-    """List active addresses under a namespace with cursor pagination."""
+    """List active addresses under a namespace with cursor pagination.
+
+    ``complete`` is the domain's current root's list, persons included.
+    """
     db = db_infra.get_manager("aweb")
     domain = _validate_domain(domain)
+    if complete:
+        await require_root_reader(
+            request,
+            db,
+            domain=domain,
+            operation="read_addresses",
+            verify_domain=verify_domain,
+        )
     ns_row = await _require_namespace(db, domain)
 
     try:
@@ -1052,8 +1071,9 @@ async def list_addresses(
         "pa.namespace_id = $1",
         "pa.deleted_at IS NULL",
         "ns.deleted_at IS NULL",
-        _NOT_A_PERSON,
     ]
+    if not complete:
+        where_clauses.append(_NOT_A_PERSON)
     if decoded_cursor is not None:
         cursor_name = decoded_cursor.get("name")
         if not isinstance(cursor_name, str):
@@ -1077,7 +1097,8 @@ async def list_addresses(
     next_cursor = None
     if has_more and page_rows:
         next_cursor = encode_cursor({"name": page_rows[-1]["name"]})
-    return AddressListResponse(
+    answer = CompleteAddressListResponse if complete else AddressListResponse
+    return answer(
         addresses=[_address_response(r, domain) for r in page_rows],
         has_more=has_more,
         next_cursor=next_cursor,
@@ -1086,7 +1107,7 @@ async def list_addresses(
 
 # A person's address is theirs to share: exact-name resolution is sharing, an
 # anonymous enumeration or occupancy probe would publish it (aweb-adbs). Only
-# the namespace controller's holders read sees persons.
+# the namespace controller's reads (holders, the complete list) see persons.
 _NOT_A_PERSON = (
     "NOT EXISTS (SELECT 1 FROM {{tables.id_identities}} person"
     " WHERE person.id = pa.did_aw AND person.kind = 'human')"

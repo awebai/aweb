@@ -852,6 +852,43 @@ or establish a fresh registered HUMAN verdict. A caller requiring that verdict
 still acquires the exact current registered key and positive HUMAN evidence,
 and checks its elapsed age and unchanged context after the last wait.
 
+### Listing a domain's IDs
+
+The status read answers for IDs that the caller names. After a theft of a
+domain's key its owner does not know which IDs the thief issued, so the
+domain's current root, and nobody else, lists them:
+
+`POST /v1/id-certificates/list` takes exactly `{v:1,domain,order,limit,cursor}`
+in a covering-v2 envelope (operation `list_id_certificates`, claim `domain`).
+It answers `{certificates:[...],next_cursor}`. `limit` is 1 to 200, and 50 when
+null; `cursor` is null or the `next_cursor` of the page before, in the same
+order. `next_cursor` is null on the last page.
+
+- `order:"registered"` has one row for each registered certificate, by
+  `registered_at`. Superseded ones are included, so an ID that was moved to
+  another parent is seen.
+- `order:"revoked"` has one row for each revoked ID, by `revoked_at`, with its
+  current certificate.
+
+Both have the newest first, so a reader stops at the date it cares about. A row
+is `{certificate_id,id,kind,parent:{kind,id},issuer_key,registered_at,
+superseded_at,revocation}`; `revocation` is null or `{revoked_at,effective_from,
+revoked_by}`, where `revoked_by` is the did:key that signed the revocation. All
+times are the registry's own. `issued_at` is not in the row: it is the signer's
+claim, which the holder of a stolen key can backdate.
+
+**The current root** is the signer that a root revocation needs (section 3):
+the open epoch, the stored controller and DNS or the verified parent record
+agree on its key. A signer that is not the stored controller gets 403
+`controller_required`. While the three disagree, or DNS cannot be read, the
+stored controller gets 503 `evidence_unavailable` or `dns_unavailable`: neither
+a thief whose key DNS no longer names nor an owner who has not finished the
+replacement reads the lists. The same rule holds for the complete lists of
+[addresses](awid-sot.md#addresses) and [teams](awid-sot.md#teams).
+
+The list shows registered IDs. A local agent has no registered ID and is found
+in its team's member list.
+
 ### Python SDK certificate signing
 
 `awid.id_certificates.sign_id_certificate(certificate, *, signer)` is async.

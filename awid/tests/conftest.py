@@ -4,7 +4,7 @@ import os
 import base64
 import hashlib
 import json
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, contextmanager
 from types import SimpleNamespace
 
 import anyio.lowlevel
@@ -18,7 +18,7 @@ from httpx import ASGITransport, AsyncClient
 
 from awid.did import did_from_public_key, generate_keypair
 from awid.signing import canonical_json_bytes, sign_message
-from awid.dns_verify import DomainAuthority
+from awid.dns_verify import DnsRecordAbsentError, DomainAuthority
 from awid.ratelimit import RedisFixedWindowRateLimiter
 
 from awid_service.db import AwidDatabaseInfra
@@ -137,6 +137,22 @@ async def client(awid_db_infra, fake_redis, fake_domain_verifier):
             transport=transport, base_url="http://testserver"
         ) as test_client:
             yield test_client
+
+
+@contextmanager
+def dns_record_removed(client):
+    """Neither the domain nor an ancestor has an _awid record, as a deletion requires."""
+
+    async def _no_record(domain: str) -> DomainAuthority:
+        raise DnsRecordAbsentError(f"No TXT records found for _awid.{domain}")
+
+    overrides = client._transport.app.dependency_overrides
+    before = overrides[get_domain_verifier]
+    overrides[get_domain_verifier] = lambda: _no_record
+    try:
+        yield
+    finally:
+        overrides[get_domain_verifier] = before
 
 
 def build_signed_headers(signing_key, did_key, *, domain, operation, **extra):

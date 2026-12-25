@@ -46,6 +46,10 @@ class DnsLookupError(DnsVerificationError):
     """The resolver could not answer; this is not absent or invalid DNS proof."""
 
 
+class DnsRecordAbsentError(DnsVerificationError):
+    """Neither the domain nor an ancestor has an awid record."""
+
+
 _AWID_PREFIX = "awid="
 
 
@@ -54,7 +58,7 @@ async def verify_domain(domain: str) -> DomainAuthority:
     authority = await _lookup_domain_authority(domain)
     if authority is None:
         qname = awid_txt_name(domain)
-        raise DnsVerificationError(f"No TXT records found for {qname}")
+        raise DnsRecordAbsentError(f"No TXT records found for {qname}")
     return authority
 
 

@@ -26,6 +26,7 @@ from awid.dns_auth import (
     require_timestamp,
 )
 from awid.dns_auth import validate_did_key as _validate_did_key
+from awid.dns_verify import DomainVerifier
 from awid.pagination import encode_cursor, validate_pagination_params
 from awid.ratelimit import (
     SignerCharge,
@@ -58,7 +59,8 @@ from pydantic import (
 from awid_service.resigned_records import ResignedRecords, apply_resigned_records
 from awid_service.delivery_origin import validate_delivery_origin
 from awid_service.controller_authority import authorize_namespace_write
-from awid_service.deps import get_db
+from awid_service.deps import get_db, get_domain_verifier
+from awid_service.domain_root import require_root_reader
 from awid_service.id_tree_clock import Clock, app_clock
 from awid_service.standing_feed import (
     MemberStandingStatement,
@@ -533,6 +535,11 @@ class TeamListResponse(BaseModel):
     next_cursor: str | None = None
 
 
+class CompleteTeamListResponse(TeamListResponse):
+    # A registry without the root's list answers the reader's one and no such field.
+    complete: Literal[True] = True
+
+
 class TeamDeleteRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -802,8 +809,8 @@ def _team_list_parameters(
 ) -> list[object]:
     """Bind the visibility and keyset page from docs/awid-sot.md:670-677.
 
-    The route verifies the reader before binding its DID; only a verified
-    trusted-service credential selects ALL_TEAMS. Request values never form SQL.
+    The route verifies the reader before binding its DID; only the domain's
+    current root or a verified trusted-service credential selects ALL_TEAMS. Request values never form SQL.
     """
     cursor_ts: datetime | None = None
     cursor_team_uuid: UUID | None = None
@@ -839,7 +846,7 @@ def _team_list_parameters(
 
 @router.get(
     "",
-    response_model=TeamListResponse,
+    response_model=CompleteTeamListResponse | TeamListResponse,
     dependencies=[Depends(rate_limit_dep("team_list", allow_trusted_service=True))],
 )
 async def list_teams(
@@ -847,8 +854,14 @@ async def list_teams(
     domain: str,
     limit: int | None = Query(default=None, ge=1),
     cursor: str | None = Query(default=None),
+    complete: bool = Query(default=False),
     db_infra=Depends(get_db),
+    verify_domain: DomainVerifier = Depends(get_domain_verifier),
 ) -> TeamListResponse:
+    """The domain's teams that the reader may see.
+
+    ``complete`` is the domain's current root's list, private teams included.
+    """
     db = db_infra.get_manager("aweb")
     try:
         validated_limit, decoded_cursor = validate_pagination_params(limit, cursor)
@@ -857,7 +870,16 @@ async def list_teams(
 
     access = _TeamListingAccess.VISIBLE_TO_READER
     viewer_did = None
-    if _presents_trusted_service_token(request):
+    if complete:
+        await require_root_reader(
+            request,
+            db,
+            domain=domain,
+            operation=READ_TEAM_OPERATION,
+            verify_domain=verify_domain,
+        )
+        access = _TeamListingAccess.ALL_TEAMS
+    elif _presents_trusted_service_token(request):
         access = _TeamListingAccess.ALL_TEAMS
     else:
         viewer_did = await _signed_reader(request, domain=domain, name=None)
@@ -881,7 +903,8 @@ async def list_teams(
             }
         )
 
-    return TeamListResponse(
+    answer = CompleteTeamListResponse if complete else TeamListResponse
+    return answer(
         teams=[_team_response(r) for r in page_rows],
         has_more=has_more,
         next_cursor=next_cursor,

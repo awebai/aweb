@@ -14,7 +14,10 @@ from redis.asyncio import Redis
 from awid.did import did_from_public_key, generate_keypair
 from awid_service.main import create_app
 from conftest import controller_request_headers
-from test_registry_audience_dns import registry_audience_dns  # noqa: F401
+from test_registry_audience_dns import (  # noqa: F401
+    AuthorityAnswer,
+    registry_audience_dns,
+)
 
 _SETTING = "AWID_SERVED_NAMESPACES"
 _SERVED = "awebai.org"
@@ -160,6 +163,7 @@ async def test_legacy_out_of_scope_row_refuses_readiness_until_retired(
         readiness = await client.get("/ready")
         assert readiness.status_code == 503
         assert readiness.json()["checks"]["namespace_scope"] == "error"
+        dns.answer = AuthorityAnswer.ABSENT
         retired = await _write(
             client,
             "DELETE",
