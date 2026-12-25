@@ -449,7 +449,8 @@ class StrictExternalRegistry:
                 raise FederationAuthorityError(
                     "sender_identity_evidence_too_large", did_aw=did_aw
                 )
-            verified = verify_identity_log(
+            verified = await asyncio.to_thread(
+                verify_identity_log,
                 did_aw=did_aw,
                 entries=log,
                 expected_current_did_key=current_did_key,

@@ -2,6 +2,8 @@
 accepts a message (docs/identity-messaging-contract.md, "Strict Cross-Registry
 Sender Authority"): on two servers, each on a registry of its own."""
 
+import threading
+
 import pytest
 from awid import external_registry
 from awid.did import did_from_public_key, generate_keypair, stable_id_from_did_key
@@ -35,20 +37,31 @@ async def _identity(node, name, entries):
 @pytest.mark.asyncio
 async def test_a_log_over_the_limit_is_refused_and_one_at_it_is_read(
     route_pair,  # noqa: F811
+    monkeypatch,
 ):
     pair, limit = route_pair, external_registry.MAX_READ_LOG_ENTRIES
+    checked_in = []
+
+    def checked(**log):
+        checked_in.append(threading.current_thread())
+        return verify_identity_log(**log)
+
+    monkeypatch.setattr(external_registry, "verify_identity_log", checked)
     authority = pair.target.server.app.state.federation_authority
     longest = await _identity(pair.source, "longest", limit)
     longer = await _identity(pair.source, "longer", limit + 1)
 
     authorized = await authority.authorize(longest, source_ip="192.0.2.1")
     assert authorized.canonical_address == longest.canonical_address
+    assert len(checked_in) == 1
+    assert checked_in[0] is not threading.current_thread(), "others are served"
 
     with pytest.raises(FederationAuthorityError) as refused:
         await authority.authorize(longer, source_ip="192.0.2.1")
     assert refused.value.reason == "sender_identity_evidence_too_large"
     assert refused.value.did_aw == longer.did_aw
     assert not refused.value.retryable
+    assert len(checked_in) == 1
     kept = await pair.target.server.db.get_manager("aweb").fetch_all(
         "SELECT did_aw FROM {{tables.federation_did_checkpoints}}"
     )
