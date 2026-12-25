@@ -310,7 +310,7 @@ func (e *Error) Error() string {
 		"evidence_unavailable":          "Current registry evidence is unavailable. Retry with the same original state when the registry is available.",
 		"request_unauthenticated":       "The service could not verify this exact signed request. Check the device clock, service origin and original key before retrying.",
 		"malformed":                     "The service refused the request shape. Keep the original state and use a client version paired with this service.",
-		"scope_unknown":                 "The service does not support these founder scopes. Check the selected service and client version before retrying.",
+		"scope_unknown":                 "This version of aweb and the service do not match. Update aweb and sign in again. If aweb is up to date, the service is older than it.",
 	}
 	if message := advice[e.Code]; message != "" {
 		return message
