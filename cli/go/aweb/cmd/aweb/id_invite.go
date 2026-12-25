@@ -479,6 +479,7 @@ var holderSays = map[string]string{
 	"request_binding_mismatch":      "the request is not for this invitation's domain and parent",
 	"policy_requires_comparison":    "this invitation requires the inviter to compare fingerprints; mailbox evidence cannot replace that",
 	"policy_not_comparison":         "this invitation completes by verified email; there is nothing to approve",
+	"id_is_an_agents":               "this key has claimed the address of an agent, so no person's ID is issued for it: enrol with another key",
 	"mailbox_verification_required": "this invitation requires mailbox verification through the issuer's verifier",
 }
 

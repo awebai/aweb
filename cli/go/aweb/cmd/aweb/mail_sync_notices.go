@@ -188,6 +188,18 @@ func (s *mailSync) followNotices(ctx context.Context, src syncNoticeSource) {
 			}
 			continue
 		}
+		if s.seat != nil && grantEndOf(err).reason != "" {
+			if s.endForGrant(err) {
+				return
+			}
+			// Of a grant that was replaced: the stream opens again under the
+			// one that the reader has now.
+			s.dueLines()
+			if !noticeWait(ctx, mailSyncRetryInitial) {
+				return
+			}
+			continue
+		}
 		if syncNoticesRefused(err) {
 			s.mu.Lock()
 			s.linesAlways = true
@@ -346,7 +358,7 @@ func (s *mailSync) noticeStream(ctx context.Context, src syncNoticeSource, f *no
 		return false, false, err
 	}
 	if awid.IsAuthorityTerminalEvent(first.Event) {
-		return false, false, &awid.AgentEventStreamClosedError{Event: first.Event, Detail: first.Event}
+		return false, false, &awid.AgentEventStreamClosedError{Event: first.Event, Detail: first.Event, GrantID: changes.GrantID}
 	}
 	if first.Event != "ready" || strings.TrimSpace(first.Data) != "{}" {
 		return false, false, errors.New("the participant stream opened without its ready frame")
@@ -363,7 +375,7 @@ func (s *mailSync) noticeStream(ctx context.Context, src syncNoticeSource, f *no
 		}
 		frame := next.event
 		if awid.IsAuthorityTerminalEvent(frame.Event) {
-			return opened, moved, &awid.AgentEventStreamClosedError{Event: frame.Event, Detail: frame.Event}
+			return opened, moved, &awid.AgentEventStreamClosedError{Event: frame.Event, Detail: frame.Event, GrantID: changes.GrantID}
 		}
 		var cursor string
 		switch frame.Event {
