@@ -2,6 +2,7 @@ package awid
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -1012,6 +1013,34 @@ type ConversationItem struct {
 	// holds, checked like StateEvidence (docs/mail-and-chat.md, "Thread
 	// lines"). Nil: read the thread for them.
 	ThreadLines *[]InboxMessage `json:"thread_lines,omitempty"`
+	// TeamID is the team that a mail thread was started in, as the service
+	// says it (docs/mail-and-chat.md, "A thread's team"): JSON null when the
+	// reader is no current member of it, and empty when the service does not
+	// say.
+	TeamID ThreadTeam `json:"team_id,omitempty"`
+}
+
+// ThreadTeam is a team ID or null, in JSON, or empty for a team not said.
+type ThreadTeam string
+
+// UnmarshalJSON takes a team ID or null, and nothing else.
+func (t *ThreadTeam) UnmarshalJSON(raw []byte) error {
+	var team *string
+	if err := json.Unmarshal(raw, &team); err != nil {
+		return err
+	}
+	*t = ThreadTeam(raw)
+	return nil
+}
+
+// MarshalJSON gives the value as the service gave it.
+func (t ThreadTeam) MarshalJSON() ([]byte, error) { return []byte(t), nil }
+
+// Named is the team ID, and empty for null and for a team not said.
+func (t ThreadTeam) Named() string {
+	var team string
+	_ = json.Unmarshal([]byte(t), &team)
+	return team
 }
 
 // ConversationParticipant is one participant of a conversation: its identity
