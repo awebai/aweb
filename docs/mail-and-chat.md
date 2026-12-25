@@ -1859,36 +1859,92 @@ the service's own; the JSON of each line is this contract.
 
 #### A held person's own computer
 
-Not built, and not yet agreed: until both, every command below is refused
-`service_custody`.
+Reading there is not built, and not yet agreed: until both, every command that
+reads there is refused `service_custody`. The pages in the browser that this
+section names, where a person allows, sees, ends and removes, are not built
+either.
 
 A person whose key a service holds may also sign in on the command line of
 their own computer. Agents run there too, and a request from that session
 shows only that some program on the computer sent it. So a program there, such
 as an app that shows the person their threads, can read for them once they
-allow it, and cannot act for them.
+allow it. It cannot act for them, except to add agents of their own.
 
 | | On that computer, through `aweb` |
 | --- | --- |
 | Read the inbox, a mail, a thread and the thread list; follow `aweb mail sync` and the events stream | Yes, in the teams that the person allowed. The lines are the same as above. |
-| Mark a mail read | No: the mark would show on the person's other devices, and nobody would know that the person had seen the mail. |
+| Mark a mail read | No: the mark would show on the person's other devices, and nobody would know that the person had seen the mail. `aweb mail inbox` marks nothing there. |
 | Send, reply, answer, resolve, reopen | No. The person does it in their browser, signed in to the service. |
 | Change contacts or who may write to the person, invite a person, accept, revoke | No, for the same reason. |
-| Add an agent of the person's own to a team | Only as the [trust model](trust-model.md#a-person-whose-key-a-service-holds) says. It is no part of reading. |
+| Add an agent of the person's own to a team | Yes, once the service may give it: within the bounds of the [trust model](trust-model.md#a-person-whose-key-a-service-holds). It is no part of reading. |
 | Connect the person to a team's server | Not needed: the service connects them when they accept or found. The command says whether it has. |
 
 - **The person allows it in their browser.** The computer asks, and prints the
-  way to the page. The page names the computer and lists the person's teams,
-  and the person ticks each team that the computer may read. It says that the
-  agents on that computer can then read that mail too, encrypted mail
-  included. No team is ticked beforehand, unless the computer asked for exactly
-  one. A team they join later is not among them until they tick it. The
-  sign-in on the computer does not give this by itself.
-- **The person can see it and end it.** The service shows the person each
-  computer that reads for them, with its name, its teams, when it was signed
-  in and when it last read, and ends any of them from the browser. That is the
-  way out for a lost computer.
-- **When it ends,** there or by signing out on the computer, the next read is
+  way to the page. The page names the computer, by the name recorded when it
+  was signed in and never by one that the request gives, and lists the
+  person's teams. Each team has two ticks: that the computer may read the
+  person's mail there, and that it may add their agents there. Neither brings
+  the other. The page says that the agents on that computer can read the mail
+  that it may read, encrypted mail included. Nothing is ticked beforehand: a team
+  that the computer asked for is shown as asked for, and the tick is the
+  person's. A team they join later is not among them until they tick it. The
+  sign-in on the computer does not give the reading by itself.
+- **The service refuses the read mark itself.** The grant's `mail.read` would
+  admit one at the server ([scopes](identity.md#session-grants)), so the scope
+  does not hold this rule: the service does. It keeps the grant's key, which
+  never reaches the computer, and for a session on the person's own computer
+  it never passes on an `ack`, to `aweb mail serve` or in any other way.
+- **The person can see every computer and end it.** The service shows the
+  person each computer that is signed in or that they added, whether or not
+  it reads: its name, what it may do and in which teams, when it was signed
+  in and when it was last used. The person can take back the reading alone, or
+  the adding of agents alone, for one team or for all: the computer's agents
+  then work on.
+- **Ending a computer** is one act of the person there. That is the way out
+  for a lost computer, where nobody can run `aweb machine remove`. The service
+  1. ends its sign-in, and with it its reading and its right to add agents, at
+     once;
+  2. takes back every open invitation for an agent under the computer's ID,
+     issued by it or by another agent under it, and removes every such agent
+     from every team whose key the service holds, however it was added. The
+     agents are the person's own, so this needs no right to remove others, nor
+     that the person is still in the team;
+  3. revokes the ID that the person issued to the computer, as its issuer,
+     with the person's key
+     ([revocation authority](id-certificates.md#revocation-authority-and-cascade)).
+     Nothing can then act in the person's name through that computer, and the
+     registered IDs under it are refused within about a minute.
+- **The removal is what stops an agent.** Most agents have no registered ID,
+  and for these the revocation is advisory: whoever has the computer has their
+  keys, can leave out the chain, and works on as a plain member
+  ([request disposition](id-certificates.md#request-disposition-same-on-all-five-lanes)).
+- **Where the service does not hold the team's key** it can remove nobody. The
+  page names each such agent, its team and its certificate's ID, and says that
+  the agent can go on working there until whoever holds the team's key removes
+  it, with `aweb id team remove-member`, which takes that ID. It says too that it cannot list agents in teams
+  served elsewhere.
+- **The page says so first.** Before the person ends a computer, the page
+  names the agents that will be removed, since a computer that is ended need
+  not be lost. To use it again, the person adds it again, with a new ID, and
+  its agents to their teams.
+- **An agent that the person issued themselves,** such as a permanent agent,
+  is not under the computer's ID, and the service cannot know where it ran.
+  Ending the computer does not remove it. The page says so, and that such an
+  agent that ran there has to be ended on its own.
+- **"Ended" is said only when it is true:** the ID is revoked and every agent
+  is out of its team and refused. Until then the page says that the computer
+  is signed out, and names each agent that can still work, and where. The
+  service knows a computer's agents by the chain that each showed. An agent
+  that showed none cannot be traced to the computer, so "ended" never stands
+  alone: the page says that it covers the agents known to be the computer's,
+  and that one the service could not trace may still work. When the
+  registry does not answer, the service keeps the removals and the revocation
+  and asks again, also after a restart, until the registry has recorded them.
+- **One agent alone** can be removed from the same page, in a team whose key
+  the service holds. The page shows every agent issued by one of the person's
+  computers that is still in a team that this service serves, with its team
+  and the computer.
+- **When the sign-in ends,** there or by signing out on the computer, the next read is
   refused, and an open stream gives its `session_ended` line and closes within
   seconds. What was read before stays on the computer. The person's session
   in their browser is another one: neither ends the other.

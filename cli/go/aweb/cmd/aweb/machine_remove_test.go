@@ -68,8 +68,8 @@ func TestAMachineAnotherSignInAddedIsRemovedAndAddedAfresh(t *testing.T) {
 	if _, err := os.Lstat(filepath.Join(root, standinghome.InstalledChainFile)); err != nil {
 		t.Fatalf("a no changed the machine: %v", err)
 	}
-	if len(asked) != 1 || !strings.Contains(asked[0], "alice@example.test") || !strings.Contains(asked[0], "stop") || strings.Contains(asked[0], "did:") {
-		t.Fatalf("the question does not say whose agents stop: %q", asked)
+	if len(asked) != 1 || !strings.Contains(asked[0], "alice@example.test") || !strings.Contains(asked[0], "stay members of their teams") || strings.Contains(asked[0], "did:") {
+		t.Fatalf("the question does not say whose agents it is about and what is left to do: %q", asked)
 	}
 
 	removed, err := executeMachineRemove(ctx, remover(nil, true), resolver)
@@ -165,8 +165,8 @@ func TestARemoveRevokesAMachineWhoseAddStoppedOnceRegistered(t *testing.T) {
 	if err != nil || out.Status != "removed" || out.ID != identity.StableID {
 		t.Fatalf("remove the stopped machine: %+v, %v", out, err)
 	}
-	if len(asked) != 1 || !strings.Contains(asked[0], "registered") || !strings.Contains(asked[0], "stops") {
-		t.Fatalf("the question does not say the machine is registered and what stops: %q", asked)
+	if len(asked) != 1 || !strings.Contains(asked[0], "registered") || !strings.Contains(asked[0], "cannot be started again") {
+		t.Fatalf("the question does not say the machine is registered and what it ends: %q", asked)
 	}
 	if revocation() == nil {
 		t.Fatal("the stopped machine's certificate is still live after the remove")
