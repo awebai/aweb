@@ -443,7 +443,9 @@ export function streamErrorCause(err: unknown): string {
   if (code === "ENOTFOUND" || code === "EAI_AGAIN" || detail.includes("getaddrinfo")) return "DNS lookup failed";
   if (code === "ECONNREFUSED" || detail.includes("connection refused")) return "connection refused";
   if (code === "ETIMEDOUT" || detail.includes("timed out") || detail.includes("timeout")) return "connection timed out";
-  if (code.startsWith("CERT_") || detail.includes("certificate") || detail.includes("tls")) return "TLS connection failed";
+  if (code === "CERT_HAS_EXPIRED") return "the service's certificate has expired";
+  if (code.startsWith("CERT_") || detail.includes("certificate")) return "the service's certificate is not trusted";
+  if (detail.includes("tls")) return "TLS connection failed";
   if (detail.includes("network") || detail.includes("fetch failed")) return "network unavailable";
   if (detail.includes("terminated") || detail.includes("closed")) return "connection closed";
   return "connection failed";

@@ -14,7 +14,6 @@
 // seat by hand-off (coordinator a5ac1c53, f9fc5e44): the start hands the admit effect's input to
 // that key's holder through a private directory and waits within the hook for its guarded
 // admission's answer there. The start never assumes who that holder is.
-import { kernelEnv } from "./hearing.mjs";
 import { createHash, randomUUID } from "node:crypto";
 import { lstatSync, readFileSync, realpathSync, rmSync } from "node:fs";
 import { performance } from "node:perf_hooks";
@@ -562,13 +561,16 @@ export function startSeat({ env, run, publish, now = () => performance.now(), sl
     if (!connected.ok) return connected;
 
     const agentEnv = { AWEB_STANDING_CLIENT: s.client_path, AWEB_STANDING_IDENTITY_HOME: seatHome };
+    // With these `aweb channel stdio` says in the agent's home that it cannot hear its mail
+    // (packages/channel-core hearing.ts); a kernel older than the variables gives none.
+    const kernelEnv = env.OATS_CLI_BIN && env.OATS_NODE_BIN ? { AWEB_STANDING_KERNEL: env.OATS_CLI_BIN, AWEB_STANDING_NODE: env.OATS_NODE_BIN } : {};
     // aweb's channel in the harness holds the seat's own stream, so the broker has nothing to
     // register: two would deliver each message twice. (AWEB_DELIVERY: never another program's session setting.)
     // Where the launch runs the stream bridge in place of Claude (bin/claude-stream.mjs, as a launch
     // configuration's executable), the bridge holds that stream: Claude gets no channel, so the
     // launcher waits for no development-channel prompt.
-    if (harness === "claude" && isStreamBridge(env.OATS_HARNESS_EXECUTABLE)) return { ok: true, env: { ...agentEnv, ...kernelEnv(env), AWEB_DELIVERY: "stream" } };
-    if (channel) return { ok: true, env: { ...agentEnv, ...channel.env, AWEB_DELIVERY: "channel" }, launch: { [harness]: channel.launch } };
+    if (harness === "claude" && isStreamBridge(env.OATS_HARNESS_EXECUTABLE)) return { ok: true, env: { ...agentEnv, ...kernelEnv, AWEB_DELIVERY: "stream" } };
+    if (channel) return { ok: true, env: { ...agentEnv, ...kernelEnv, ...channel.env, AWEB_DELIVERY: "channel" }, launch: { [harness]: channel.launch } };
 
     // wake: W names the instance home, the seat as its primary and receiving identity, and the
     // bound delivery; the guarded register registers it with the standing wake broker
