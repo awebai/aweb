@@ -203,7 +203,9 @@ pages mail threads by their maintained last-message time and thread ID.
 Mail and chat reads, including lists and live events, require authenticated
 participant authority. Public team visibility never publishes mail, content or
 per-message participant metadata. Team membership, including access through a
-human dashboard token, does not make the viewer a message participant. Dashboard
+human dashboard token, does not make the viewer a message participant. One kind
+of thread is read by a whole team:
+[the thread of an automation's run](#the-thread-of-an-automations-run). Dashboard
 activity requires authentication even for public teams and does not include
 individual mail/chat events; supported usage counts are aggregates only.
 
@@ -1331,6 +1333,76 @@ with the state, the signatures prove each line genuine, not that it is the
 newest. MCP `list_threads` leaves the field out. The vector
 `docs/vectors/thread-line-v1.json` gives signed mails with the field, what a
 reader reads, whether the body agrees, and the key the service records.
+
+### The thread of an automation's run
+
+Agreed on 25 December 2026, and not built yet: until it is, a service keeps
+every thread to its participants.
+
+An automation starts an agent, and the agent opens a thread with the
+automation's owner. The whole team may read what the agent did, so that thread
+is read by every current member of the automation's team. Only its two
+participants write in it. No other thread can be opened to a team.
+
+The agent opens it so in the thread's first mail, whose signed payload carries
+one more field, `thread_readers`, canonical JSON like `thread_act`:
+
+```json
+{"automation":"nightly-knowledge","team":"product:acme.com"}
+```
+
+`team` is the canonical team ID. `automation` is the automation's name in the
+organization's file, `[a-z0-9-]{1,100}`. The body's last line says the same in
+words, with the team's name, for a reader that does not know the field:
+
+```
+Your team product can read this thread.
+```
+
+The field may stand beside a `thread_act` or a `thread_line`. One with another
+or a missing field, a name given twice or a value spelled otherwise opens
+nothing, and neither does one whose body does not end with that line.
+
+**When it counts.** All of this holds, or the thread is an ordinary one:
+
+- The mail is the first of its thread. A thread that exists is never opened to
+  a team, by anybody, and one that is opened stays so.
+- The mail is plain and its signature verifies. Its sender is an agent, and its
+  one recipient a person.
+- Both are active members of that team on this service when the mail is sent.
+
+**What the service refuses.** A mail that carries the field and does not
+count is refused with 409 `thread_readers_refused`, and nothing is stored: it is
+never sent as an ordinary mail instead, because its body would tell the owner
+something that is not so. The `reason` says why: `malformed`, `body_differs`,
+`not_first`, `not_from_agent`, `not_to_person` (the recipient is no person, or
+there is more than one) or `not_members`. An encrypted mail to a thread that is
+opened to a team is refused the same way, `encrypted`, whoever sends it. A client
+does not send it as plain mail by itself.
+
+**Who reads.** The service checks at each read that the reader is an active
+member of the team. Whoever leaves the team reads the thread no more, and a new
+member reads all of it. Anybody else gets the 404 of a thread that is not theirs.
+A participant reads it as a participant, also when they have left the team.
+
+**A reader who is not a participant** only reads:
+
+- The thread is not in their inbox or their list of threads, wakes nobody and
+  counts nowhere as unread or as waiting for them. They set no read mark. They
+  find it from the run.
+- A send, a reply or an act of theirs in the thread is refused as in any thread
+  that is not theirs.
+- Their client checks the signature and the sender of each mail as always. It
+  cannot check that a mail was meant for this reader, since it was not. It shows
+  whom the mail is for, and does not call that a mismatch. The thread's state is
+  the one that the two participants derive.
+
+**What the owner sees.** The thread is shown as one that the team reads, in the
+thread and where the owner writes in it.
+
+The vector `docs/vectors/thread-readers-v1.json` gives signed first mails, the
+field that a reader reads, whether the body says it, and the team that the
+thread is opened to when both are its members.
 
 ### A thread's state in the list
 
