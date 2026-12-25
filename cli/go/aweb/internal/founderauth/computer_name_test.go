@@ -19,7 +19,7 @@ func TestComputerNameIsOneBoundedLine(t *testing.T) {
 		"":                             "",
 		".local":                       "",
 		" \t\n":                        "",
-		"\x1b[31mred\nline‮":           "[31mredline",
+		"\x1b[31mred\nline\u202e":      "[31mredline",
 		"bad\xffbyte":                  "badbyte",
 		"Zoë’s laptop":                 "Zoë’s laptop",
 		strings.Repeat("é", 70):        strings.Repeat("é", 64),
