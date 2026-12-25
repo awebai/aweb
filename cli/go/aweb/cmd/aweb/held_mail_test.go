@@ -4,35 +4,32 @@ import (
 	"bufio"
 	"bytes"
 	"context"
-	"crypto/ed25519"
-	"crypto/rand"
-	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
-	"os"
-	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
-	"github.com/awebai/aw/aweb"
 	"github.com/awebai/aw/aweb/awid"
 )
 
 // heldMailDoor is the hosted service's mail for its signed-in person, as this
-// client meets it: the session's routes, over a real reader. The service reads
-// as the person from a grant seat (docs/identity.md, "A grant held by a
-// service"), and so does this: each line and answer is what `aweb mail` gives
-// from such a seat, at a real server and registry.
+// client meets it: the session's routes, over the reader that the service runs,
+// `aweb mail serve`, which reads as the person from their grant seat at a real
+// server and registry.
 type heldMailDoor struct {
 	t *testing.T
-	// seat is the grant seat that reads as the person in team.
-	seat, team string
-	mu         sync.Mutex
+	// socket is the reader's, and seat the seat that reads as the person in
+	// team.
+	socket, team string
+	seat         map[string]any
+	mu           sync.Mutex
 	// noScope: the sign-in was not given the scope to read.
 	noScope bool
 	ended   bool
@@ -93,21 +90,30 @@ func (d *heldMailDoor) serve(w http.ResponseWriter, r *http.Request) bool {
 		d.refuse(w, http.StatusNotFound, "not_a_member")
 		return true
 	}
-	seat := []string{"--json", "--identity-home", d.seat}
-	answer := func(args ...string) {
-		var stdout, stderr bytes.Buffer
-		if exit := runCLI(append(args, seat...), &stdout, &stderr); exit != 0 {
-			d.refuse(w, http.StatusNotFound, "not_found")
-			return
-		}
-		_, _ = w.Write(stdout.Bytes())
-	}
 	if thread, found := strings.CutPrefix(what, "threads/"); found && r.Method == http.MethodGet {
-		args := []string{"mail", "show", "--conversation-id", thread, "--newest", r.URL.Query().Get("newest")}
-		if before := r.URL.Query().Get("before"); before != "" {
-			args = append(args, "--before", before)
+		newest, err := strconv.Atoi(r.URL.Query().Get("newest"))
+		if err != nil {
+			d.refuse(w, http.StatusUnprocessableEntity, "bad_request")
+			return true
 		}
-		answer(args...)
+		request := map[string]any{"op": "show", "conversation_id": thread, "newest": newest}
+		if before := r.URL.Query().Get("before"); before != "" {
+			request["before"] = before
+		}
+		conn, lines := d.read(request)
+		defer conn.Close()
+		for line := range lines {
+			switch kindOf(line) {
+			case "state":
+			case "error":
+				d.refuse(w, http.StatusNotFound, "not_found")
+				return true
+			default:
+				_, _ = io.WriteString(w, line)
+				return true
+			}
+		}
+		d.refuse(w, http.StatusServiceUnavailable, "mail_unavailable")
 		return true
 	}
 	if what == "stream" && r.Method == http.MethodGet {
@@ -117,6 +123,38 @@ func (d *heldMailDoor) serve(w http.ResponseWriter, r *http.Request) bool {
 	return false
 }
 
+// read gives the reader one request, and the lines that it answers.
+func (d *heldMailDoor) read(request map[string]any) (net.Conn, <-chan string) {
+	conn, err := net.Dial("unix", d.socket)
+	if err != nil {
+		d.t.Errorf("the reader: %v", err)
+		none := make(chan string)
+		close(none)
+		return &net.TCPConn{}, none
+	}
+	request["v"], request["seat"] = 1, d.seat
+	line, _ := json.Marshal(request)
+	_, _ = conn.Write(append(line, '\n'))
+	lines := make(chan string, 4096)
+	go func() {
+		defer close(lines)
+		scanner := bufio.NewScanner(conn)
+		scanner.Buffer(make([]byte, 0, 1<<20), 16<<20)
+		for scanner.Scan() {
+			lines <- scanner.Text()
+		}
+	}()
+	return conn, lines
+}
+
+func kindOf(line string) string {
+	var kind struct {
+		Type string `json:"type"`
+	}
+	_ = json.Unmarshal([]byte(line), &kind)
+	return kind.Type
+}
+
 func (d *heldMailDoor) stream(w http.ResponseWriter, r *http.Request) {
 	query := r.URL.Query()
 	stop := make(chan bool, 1)
@@ -124,48 +162,28 @@ func (d *heldMailDoor) stream(w http.ResponseWriter, r *http.Request) {
 	d.streams = append(d.streams, query.Encode())
 	d.open[stop] = true
 	d.mu.Unlock()
-	inR, inW := io.Pipe()
-	outR, outW := io.Pipe()
-	root := newRootCommand(outW, io.Discard)
-	root.SetIn(inR)
-	args := []string{"mail", "sync", "--json", "--keepalive", "--identity-home", d.seat}
-	if since := query.Get("since"); since != "" {
-		args = append(args, "--since", since)
-	}
-	root.SetArgs(args)
-	done := make(chan struct{})
-	go func() {
-		defer close(done)
-		_ = root.Execute()
-		_ = outW.Close()
-	}()
-	lines := make(chan string)
-	go func() {
-		defer close(lines)
-		scanner := bufio.NewScanner(outR)
-		scanner.Buffer(make([]byte, 0, 1<<20), 1<<20)
-		for scanner.Scan() {
-			lines <- scanner.Text()
-		}
-	}()
 	defer func() {
-		_ = inW.Close()
-		for range lines {
-		}
-		<-done
+		d.mu.Lock()
+		defer d.mu.Unlock()
+		delete(d.open, stop)
 	}()
+	request := map[string]any{"op": "sync", "keepalive": true}
+	if since := query.Get("since"); since != "" {
+		request["since"] = since
+	}
+	if query.Has("recent") {
+		request["recent"], _ = strconv.Atoi(query.Get("recent"))
+	}
+	conn, lines := d.read(request)
+	defer conn.Close()
 	w.Header().Set("Content-Type", "text/event-stream")
 	give := func(line string) {
 		_, _ = fmt.Fprintf(w, "data: %s\n\n", line)
 		w.(http.Flusher).Flush()
 	}
-	first := query.Get("recent") == "0"
 	for {
 		select {
 		case <-r.Context().Done():
-			d.mu.Lock()
-			delete(d.open, stop)
-			d.mu.Unlock()
 			return
 		case over := <-stop:
 			if over {
@@ -176,18 +194,9 @@ func (d *heldMailDoor) stream(w http.ResponseWriter, r *http.Request) {
 			if !more {
 				return
 			}
-			var kind struct {
-				Type string `json:"type"`
+			if kindOf(line) != "state" {
+				give(line)
 			}
-			_ = json.Unmarshal([]byte(line), &kind)
-			if kind.Type == "synced" {
-				first = false
-			}
-			// recent=0: no mail before the first synced line.
-			if first && (kind.Type == "mail" || kind.Type == "withheld") {
-				continue
-			}
-			give(line)
 		}
 	}
 }
@@ -217,7 +226,8 @@ func TestAPersonWhoseKeyTheServiceHoldsReadsTheirMailAndSendsNone(t *testing.T) 
 	if _, err := executePersonConnect(ctx, personTerminal(w.person), base, teamID, resolver); err != nil {
 		t.Fatalf("Bob connects: %v", err)
 	}
-	door := &heldMailDoor{t: t, team: teamID, seat: mintReadingSeat(t, ctx, run, personTerminal(w.person), teamID, "bob"), open: map[chan bool]bool{}}
+	seat, _ := mintReadingSeat(t, ctx, bob.StableID, w.person.Domain, "bob", teamID)
+	door := &heldMailDoor{t: t, team: teamID, seat: seat, socket: startMailServe(t), open: map[chan bool]bool{}}
 
 	// The founder keeps her own client, on another computer as it were.
 	hers := &personSelection{ID: founder.ID, Domain: founder.Domain, Show: &bytes.Buffer{}}
@@ -413,39 +423,4 @@ func TestAHeldPersonsSignInWithoutTheScopeReadsNoMail(t *testing.T) {
 	if streams := door.opened(); len(streams) != 0 {
 		t.Fatalf("the service read: %v", streams)
 	}
-}
-
-// mintReadingSeat has the person mint a reading grant for a key that is not
-// theirs, and writes the grant seat of its holder.
-func mintReadingSeat(t *testing.T, ctx context.Context, run func(args ...string) commandRun, person *personSelection, teamID, alias string) string {
-	t.Helper()
-	own, err := personMessaging(ctx, person, teamID, "mint a reading grant")
-	if err != nil {
-		t.Fatalf("the person's client: %v", err)
-	}
-	defer own.Close()
-	public, session, err := ed25519.GenerateKey(rand.Reader)
-	if err != nil {
-		t.Fatal(err)
-	}
-	scopes := []string{"mail.read", "events.read", "contacts.read", "contacts.write"}
-	grant, err := own.Client.MintIdentityGrant(ctx, &aweb.IdentityGrantMintRequest{GrantDIDKey: awid.ComputeDIDKey(public), Scopes: scopes, TTLSeconds: 900, Label: "https://service.test"})
-	if err != nil {
-		t.Fatalf("mint the reading grant: %v", err)
-	}
-	raw, _ := json.Marshal(map[string]any{
-		"v": 1, "grant_id": grant.GrantID, "team_id": teamID, "aweb_url": own.Service.Base,
-		"registry_url": own.Service.Registry, "identity_registry_url": own.Service.IdentityRegistry,
-		"expires_at": grant.ExpiresAt, "scopes": scopes,
-		"subject":     map[string]any{"did_aw": person.ID, "did_key": own.DID(), "alias": alias, "kind": "human"},
-		"session_key": base64.RawStdEncoding.EncodeToString(session.Seed()),
-	})
-	file, seat := filepath.Join(t.TempDir(), "seat.json"), filepath.Join(t.TempDir(), "seat")
-	if err := os.WriteFile(file, raw, 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if written := run("id", "grant", "seat", "--from", file, "--out", seat); written.exit != 0 {
-		t.Fatalf("write the seat: exit %d, %s %s", written.exit, written.stdout, written.stderr)
-	}
-	return seat
 }
