@@ -1,7 +1,7 @@
 # Tool image for the complete local candidate suite.
 FROM python:3.12-bookworm
 
-ARG GO_VERSION=1.26.11
+ARG GO_VERSION=1.26.12
 ARG DOCKER_COMPOSE_VERSION=5.7.1-1~debian.12~bookworm
 COPY candidate-gate/check-compose-version.sh /opt/candidate/check-compose-version.sh
 
@@ -32,7 +32,7 @@ COPY --from=ghcr.io/astral-sh/uv:0.11.32 /uv /uvx /opt/uv/
 
 RUN python3 --version \
     && node --version | grep '^v22\.' \
-    && test "$(go env GOVERSION)" = "go1.26.11" \
+    && test "$(go env GOVERSION)" = "go1.26.12" \
     && docker --version \
     && uv --version \
     && tmux -V

@@ -1,6 +1,6 @@
 # The native aweb client of the federation probe, built from this exact
 # checkout as the candidate gate builds it: its version names the source.
-FROM golang:1.26.11-alpine AS cli
+FROM golang:1.26.12-alpine AS cli
 WORKDIR /src
 COPY cli/go/go.mod cli/go/go.sum ./
 RUN go mod download
