@@ -1580,7 +1580,7 @@ export function testSchedule(ws, qid, io, { now = new Date(), ctx = null } = {})
   const row = describe(ws, qid, io, { now, ctx });
   const { scope, name } = splitId(qid);
   const entry = scope === "local" ? null : (ctx?.schedules || []).find((x) => x.id === `${scope}/${name}`);
-  const def = entry ? { ...entry.definition, workspace: { qid: entry.id, origin: entry.origin } } : readDefinitions(ws).jobs[name];
+  const def = entry ? { ...entry.definition, workspace: { qid: entry.id, origin: entry.origin, owner: entry.owner } } : readDefinitions(ws).jobs[name];
   const problems = [];
   if (row.invalid) problems.push(`${row.qualifiedId} is invalid: ${row.invalid.message}`);
   if (!row.runsHere) problems.push(`${row.qualifiedId} does not run on this host (${row.reason ?? "disabled here"}${row.reasonDetail ? `: ${row.reasonDetail}` : ""})`);
