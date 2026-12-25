@@ -1,7 +1,7 @@
 Image: `secrets.image`, built from [`naapp/secrets/Dockerfile`](https://github.com/awebai/naapp/blob/main/naapp/secrets/Dockerfile) at one SOURCE_COMMIT, user `10001:10001`; same artifact and settings on both platforms.
 Port: `8770` HTTP at `secrets:8770`; external API and console HTTPS Hosts both route here; no serving TLS key in this container.
 Health endpoint: API Host `GET /live` for liveness; `GET /ready` for readiness (database, custody canary, outbox); `/health` adds build/check detail. Readiness is not owner/hook-activation acceptance.
-Depends on: provision mounted files and dedicated PostgreSQL database/role first; DNS/customer registry/team-server and SMTP reachable; startup applies package migrations/stores before serving. Internal-hook DNS/TLS preflight runs before stores. Install manifests and activate hook bindings through supported owner APIs after both services are ready; start the journey after that.
+Depends on: provision mounted files, the dedicated PostgreSQL database/role and the custody restore ledger's own database/role first; DNS/customer registry/team-server and SMTP reachable; startup applies package migrations/stores before serving. Internal-hook DNS/TLS preflight runs before stores. Install manifests and activate hook bindings through supported owner APIs after both services are ready; start the journey after that.
 
 | Schema key | Existing env name or mount | Type/constraint | Default | Purpose |
 | --- | --- | --- | --- | --- |
@@ -9,6 +9,8 @@ Depends on: provision mounted files and dedicated PostgreSQL database/role first
 | secrets.secrets | /run/secrets/secrets/ | Existing Kubernetes Secret reference or Compose directory reference; read-only | required | Reference only; never credential values in deployment.yaml/env/argv |
 | secrets.databaseUrlFile | SECRETS_DATABASE_URL_FILE | Path to whole UTF-8 DSN, including role password; <=1 KiB, one optional LF | /run/secrets/secrets/database-url | Secret file; dedicated secrets database and role; replaces env-valued DATABASE_URL |
 | secrets.dbSchema | SECRETS_DB_SCHEMA | PostgreSQL schema identifier | public | Plain config; startup migrations use this schema |
+| fixed | SECRETS_CUSTODY_LEDGER_DATABASE_URL_FILE | The file `custody-ledger-database-url` under `secrets.secrets`: whole UTF-8 DSN, including role password; <=1 KiB, one optional LF | /run/secrets/secrets/custody-ledger-database-url | No schema input: the path is fixed; the custody restore ledger's own database and role (`secretsledger` in the bundled PostgreSQL), never the content database or a schema of it and never restored from a content backup; Secrets refuses to start without it, when it reaches the content database, or when the ledger is older than the content database |
+| secrets.maxBackupAgeSeconds | SECRETS_MAX_BACKUP_AGE_SECONDS | Positive integer seconds | required | Plain config; the operator's backup policy: the longest a content backup is kept. A ledger entry is pruned that long after it is made, and Secrets refuses to start on a content database older than the pruning |
 | secrets.appId | SECRETS_APP_ID | Stable installed app ID | required | Plain config; choose before installing served manifest |
 | secrets.publicOrigin | SECRETS_PUBLIC_ORIGIN | Plain HTTPS API origin | required | Plain config; proxy/Ingress preserves external Host; DNS/TLS must match |
 | secrets.consoleOrigin | SECRETS_CONSOLE_ORIGIN | Distinct plain HTTPS console origin | required | Plain config; passkeys bind this host; proxy routes to same service port |
@@ -43,6 +45,7 @@ Depends on: provision mounted files and dedicated PostgreSQL database/role first
 | File name under `/run/secrets/secrets/` | Owner/mode | Who provisions it |
 | --- | --- | --- |
 | `database-url` | `10001:10001` mode `0400`, or `0:10001` mode `0440`; read-only | Operator/approved provisioner; whole DSN for dedicated role; never chart values/env/argv |
+| `custody-ledger-database-url` | `10001:10001` mode `0400`, or `0:10001` mode `0440`; read-only | Operator/approved provisioner; whole DSN for the custody restore ledger's own role and database; never chart values/env/argv |
 | `smtp-username` | `10001:10001` mode `0400`, or `0:10001` mode `0440`; read-only | Operator/approved provisioner; credential payload; never chart values/env/argv |
 | `smtp-password` | `10001:10001` mode `0400`, or `0:10001` mode `0440`; read-only | Operator/approved provisioner; credential payload; never chart values/env/argv |
 | `awid-member-key` | `10001:10001` mode `0400`, or `0:10001` mode `0440`; read-only | Operator/approved provisioner; independent K0 key material (64 lowercase hex), except AWID member key uses aw-compatible PEM; never chart values/env/argv |

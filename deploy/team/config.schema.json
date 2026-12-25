@@ -516,7 +516,8 @@
         "consoleOrigin",
         "emailSmtpHost",
         "emailFrom",
-        "egressDeniedNetworks"
+        "egressDeniedNetworks",
+        "maxBackupAgeSeconds"
       ],
       "properties": {
         "image": {
@@ -548,6 +549,12 @@
           "pattern": "^[a-z][a-z0-9_]{0,62}$",
           "default": "public",
           "x-env": "SECRETS_DB_SCHEMA"
+        },
+        "maxBackupAgeSeconds": {
+          "description": "The longest this deployment keeps a Secrets content backup, in seconds: the operator's backup policy, with no default. Secrets prunes a custody ledger entry that long after it is made and refuses to start on a content database older than the pruning.",
+          "type": "integer",
+          "minimum": 1,
+          "x-env": "SECRETS_MAX_BACKUP_AGE_SECONDS"
         },
         "emailSmtpHost": {
           "type": "string",

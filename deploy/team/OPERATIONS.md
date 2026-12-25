@@ -99,6 +99,7 @@ project, the test world's included, and the deployment's data with them.
 | aweb's database | `postgres_data` volume, database `aweb` | Teams' messages, chats, tasks, workspaces, app installations | Yes, `pg_dump` |
 | Secrets' database | `postgres_data`, database `secrets` | Every retained secret value, sealed under the custody key (references for values kept in 1Password); grants, receipts | Yes |
 | Logs' database | `postgres_data`, database `logs` | Every retained event's content and its chain | Yes |
+| Secrets' custody restore ledger | `postgres_data`, database `secretsledger` | The record of every destroyed secret version, which Secrets reapplies before it serves a restored content database | Yes, for the loss of the ledger itself only: never restore it with Secrets' content, or to any earlier state |
 | Logs' purge ledger | `postgres_data`, database `logsledger` | The tombstone of every purged event, which Logs reapplies to its content at each start | Yes, for the loss of the ledger itself only: never restore it with Logs' content, or to any earlier state |
 | Redis | `redis_data` volume | Rebuildable runtime state: presence and its indexes, active chat waits, wake counters and pub/sub, registry-read caches, short-lived rate and cooldown state | **No.** Start with a fresh Redis and its restored credentials: clients reconnect and heartbeat, caches refill, and the previous transient hints and current rate and cooldown windows are lost. No durable aweb record needs this volume (federation state, work, leases and the lifecycle outbox are in PostgreSQL), and a cold registry cache reads fresh evidence upstream. aweb needs Redis reachable to start. This does not qualify the unsupported team restore. |
 | The secrets directory | `compose.secretsDir` | Each component's credentials: database URLs, aweb's Redis URL, member keys, Secrets' **custody key** and service keys, Logs' app keys, SMTP passwords, Redis's ACL, the agents' harness login | Yes, as an archive with numeric owners and modes, **without** the agents' harness login (`agents/`), which is minted again rather than restored |
@@ -153,7 +154,7 @@ each component can restore without bringing back what was destroyed:
 
 | Component | What a restore needs | Owner and task | State |
 | --- | --- | --- | --- |
-| Secrets | Reapply the externally retained destroyed-version tombstones before serving; never resurrect a destroyed value. Custody-key rotation. | aweb-expert-secrets-root, `aweb-acyp` (after `aweb-acwd.24`) | OPEN |
+| Secrets | Restore `secrets` alone and keep the live `secretsledger`: Secrets reapplies the ledger's destroyed versions before serving, and refuses a content database older than the ledger's pruning (`secrets.maxBackupAgeSeconds`). Destroys made before the ledger's release are covered only by backup expiry. Still needed: a restore path that never rolls the ledger back, a rehearsal of it, and custody-key rotation. | aweb-expert-secrets-root, `aweb-acyp`; the bundle's ledger lands with the pin move, `aweb-aejp` | OPEN |
 | Logs | Restore `logs` alone and keep the live `logsledger`: Logs reapplies the ledger's tombstones before serving. A restore path that never rolls the ledger back. | aweb-expert-logs, `aweb-acgh.16.23` (L5) | OPEN |
 
 Logs' purge ledger is a database of its own, `logsledger`, with its own role
@@ -175,6 +176,19 @@ backup rolls it back to that backup: the events purged after it come back with
 the content restored beside it. A ledger that must outlive the host needs its
 own server, with its own durability.
 
+Secrets' custody restore ledger is the same kind of database: its own,
+`secretsledger`, with its own role and its whole DSN in
+`secrets/custody-ledger-database-url`. Secrets refuses to start without it,
+when it reaches the content database, or when the ledger is older than the
+content database it guards. `secrets.maxBackupAgeSeconds` is the longest a
+Secrets content backup is kept: Secrets prunes a ledger entry that long after
+it is made and refuses to start on a content database older than the pruning,
+so a backup older than that cannot be served. What is said above of Logs'
+ledger holds for it: it is never rolled back, and in the bundled PostgreSQL it
+protects a restore of the content, not the loss of the host
+([`naapp/secrets/deploy/OPERATIONS.md`](https://github.com/awebai/naapp/blob/main/naapp/secrets/deploy/OPERATIONS.md),
+"Upgrading to the release with the custody restore ledger").
+
 `teamctl restore --lab-rehearsal <deployment.yaml> <backup>` restores a backup
 of **disposable lab data** to rehearse the mechanics, never a team's. It checks
 every part against the manifest's digests and takes every target path from the
@@ -185,8 +199,10 @@ bundle's containers or volumes exists. It restores the files and archives,
 starts PostgreSQL alone (whose first start creates the roles and databases from
 the restored secrets) and restores each dump, then leaves the bundle stopped.
 Restored files keep their modes and belong to the operator. It restores
-`logsledger` with the rest, which rolls Logs' ledger back: acceptable only for
-disposable lab data.
+`logsledger` and `secretsledger` with the rest, which rolls both ledgers back:
+acceptable only for disposable lab data. Secrets refuses to start on a ledger
+older than its content database; here both come from the same backup, and no
+rehearsal has yet shown whether Secrets starts on that pair.
 
 ## Upgrade
 
@@ -241,6 +257,39 @@ configuration-revision migration can commit before the one that refuses.
 After a refusal, read the migration ledger to see what was applied, and choose
 the image from that, with the Secrets owner. Restore is not supported for a
 team's deployment (above).
+
+### Before upgrading Secrets to the custody restore ledger
+
+That Secrets release does not start without its ledger database and
+`secrets.maxBackupAgeSeconds`. Before changing `secrets.image`, with every
+writer stopped and after `backup`:
+
+1. Choose the maximum backup age, your backup policy in seconds, and set
+   `secrets.maxBackupAgeSeconds` in `deployment.yaml`.
+2. Write the ledger role's password to `postgres/roles/secretsledger` and the
+   whole DSN, `postgresql://secretsledger:<password>@postgres:5432/secretsledger`,
+   to `secrets/custody-ledger-database-url`, in `compose.secretsDir`, with the
+   owners and modes of the files beside them (`descriptors/secrets.md`).
+3. The bundled PostgreSQL creates a role and a database only at its first
+   start, so create this one on a running deployment yourself, with
+   PostgreSQL started alone. The password goes from the file to the server
+   inside psql, as at first start:
+
+   ```sh
+   <the deployment's docker compose command> exec -T postgres \
+     psql -v ON_ERROR_STOP=1 -U postgres -X \
+       -v role=secretsledger -v file=/run/secrets/postgres/roles/secretsledger <<'SQL'
+   SET log_min_error_statement = panic;
+   \set password `cat :'file'`
+   CREATE ROLE :"role" LOGIN PASSWORD :'password';
+   CREATE DATABASE :"role" OWNER :"role";
+   REVOKE ALL ON DATABASE :"role" FROM PUBLIC;
+   SQL
+   ```
+
+   With your own server, create the role and database there.
+4. Change `secrets.image` and start. The first start migrates the empty
+   ledger on the live `secrets` database, not a restored one.
 
 ## Rotating a credential
 
