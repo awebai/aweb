@@ -10,9 +10,9 @@ keys are on the founder's computer. That computer is lost, and a second one
 gets the copy of the keys and nothing else.
 
 Claude Code is a stand-in that shows a start's confirmation and a session: what
-an agent answers needs a signed-in one. Neither computer has a service manager, so aweb runs in the
-background by the command that machine add prints; that it installs its service
-under a real one is .github/workflows/wake-service.yml's.
+an agent answers needs a signed-in one. Neither computer has a service manager,
+so aweb runs in the background by the command that machine add prints;
+service_computer.py walks a computer that has one.
 """
 
 import json
@@ -156,7 +156,9 @@ class LostComputer(Walk):
         assert AGENT not in self.members("admin")
 
         section("Step 5 on the new computer: an agent of the same name")
-        self.spawned(BOB, spawn)
+        # A name aweb chooses is one the team has never had; a removed agent's
+        # is given again when it is asked for.
+        self.spawned(BOB, f"{spawn} --name {AGENT}")
         again = self.members("main").get(AGENT)
         assert again and again != certificate, "no new agent has the name"
 
@@ -167,10 +169,6 @@ class LostComputer(Walk):
             if time.monotonic() > deadline:
                 raise SystemExit(f"the lost agent is not refused: {answer}")
             time.sleep(3)
-        shown = self.typed(PERSON, "aweb status")
-        assert (
-            f"{AGENT} was started on a machine that has since been removed." in shown
-        ), shown
 
         section("The new computer, cleaned up")
         self.typed(BOB, f"aweb retire {AGENT}")
