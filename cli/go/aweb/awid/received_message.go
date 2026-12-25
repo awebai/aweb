@@ -145,11 +145,22 @@ func (c *Client) verifyReceived(ctx context.Context, r *receivedMessage) error {
 	if !r.marks.nothingUnread {
 		r.waitsFor = c.waitsForLookup(r)
 	}
-	if r.marks.keyRefused {
-		r.checked = Failed
-	}
+	r.checked = r.checkedAs(status)
 	r.show(c.readerTeam())
 	return nil
+}
+
+// checkedAs is status for whoever would encrypt to the key that the message
+// carries: nothing is when it was refused, and nothing yet when the sender's home
+// could not be asked for it.
+func (r *receivedMessage) checkedAs(status VerificationStatus) VerificationStatus {
+	switch {
+	case r.marks.keyRefused:
+		return Failed
+	case r.marks.keyWaits && status.Trusted():
+		return VerificationStale
+	}
+	return status
 }
 
 // show sets the name and the address that a reader of readerTeam is shown for

@@ -258,28 +258,24 @@ func TestAnAddresslessSenderWithNoSelectionIsCheckedAtTheTeamsRegistry(t *testin
 	}
 }
 
-// An ID the delivery team's registry already verified keeps its continuity
-// there: a presented chain that selects another registry does not move it,
-// and no key is read. Without a selection, the team's registry decides as
-// before.
-func TestAChainDoesNotMoveAnIDTheTeamsRegistryVerified(t *testing.T) {
-	record := "awid=v1; controller=CONTROLLER; registry=" + senderSelectedURL + ";"
-	w := newSenderRegistryWorld(t, record)
+// An ID that has a home is asked about there: a chain that selects another
+// registry does not move it, and changes nothing of what is asked.
+func TestAChainDoesNotMoveAnIDThatHasAHome(t *testing.T) {
+	w := newSenderRegistryWorld(t, "awid=v1; controller=CONTROLLER; registry="+senderSelectedURL+";")
 	w.selected.status = w.status
 	head := &VerifiedLogHead{Seq: 1, EntryHash: strings.Repeat("a", 64), CurrentDIDKey: w.sender.DID}
 	if err := w.client.saveIdentityCheckpoint(identityCheckpointWrite{RegistryURL: senderTeamURL, StableID: w.sender.StableID, Head: head}); err != nil {
 		t.Fatal(err)
 	}
-	if got := w.normalize(t); got != VerificationStale {
-		t.Fatalf("status %s, want %s", got, VerificationStale)
-	}
-	if asked := strings.Join(append(w.team.requests(), w.selected.requests()...), ","); strings.Contains(asked, "/key") {
-		t.Fatalf("a key was read: %s", asked)
-	}
-	w.sender.IDChain = nil
-	w.normalize(t)
-	if asked := strings.Join(w.team.requests(), ","); !strings.Contains(asked, "/key") {
-		t.Fatalf("without a chain the team's registry was asked %q, want its key read", asked)
+	for _, chain := range []map[string]any{w.sender.IDChain, nil} {
+		w.sender.IDChain = chain
+		before := len(w.team.requests())
+		if got := w.normalize(t); got != VerificationStale { // It has no such ID.
+			t.Fatalf("status %s, want %s", got, VerificationStale)
+		}
+		if asked := strings.Join(w.team.requests()[before:], ","); !strings.Contains(asked, "/key") || len(w.selected.requests()) != 0 {
+			t.Fatalf("the home was asked %q, another registry %v", asked, w.selected.requests())
+		}
 	}
 }
 
@@ -452,10 +448,7 @@ func TestTheRegistryAskedAboutASenderAndForASend(t *testing.T) {
 					member.MemberDIDAW, member.MemberDIDKey, member.MemberAlias = "", sender.DID, sender.Alias
 				}
 				for _, at := range c.Sender.VerifiedAt {
-					head := &VerifiedLogHead{Seq: 1, EntryHash: strings.Repeat("a", 64), CurrentDIDKey: sender.DID}
-					if err := w.client.saveIdentityCheckpoint(identityCheckpointWrite{RegistryURL: at, StableID: sender.StableID, Head: head}); err != nil {
-						t.Fatal(err)
-					}
+					setCheckpoint(t, w.client.pinStore, at, sender.StableID, &DidKeyEvidence{Seq: 1, EntryHash: strings.Repeat("a", 64)}, sender.DID)
 				}
 				status, _ := w.client.NormalizeReceivedSender(context.Background(), Verified, sender)
 				if !asked.only(c.Asked) || len(dns.unlisted) != 0 {
@@ -489,7 +482,7 @@ func TestTheRegistryAskedAboutASenderAndForASend(t *testing.T) {
 	}
 }
 
-// vectorChain is the ID chain of a case of docs/vectors/id-certificates-v1.json.
+// vectorChain is the ID chain of a case of the ID certificate vectors.
 func vectorChain(t *testing.T, name string) map[string]any {
 	t.Helper()
 	v := loadStatusVectors(t)

@@ -71,6 +71,9 @@ type senderMarks struct {
 	// now or later, whatever the status. It is signed by a key that the owner
 	// has since replaced, or this reader cannot confirm it.
 	keyRefused bool
+	// keyWaits: the message is verified by the key saved from the sender's home,
+	// which could not be asked now, and nothing is encrypted to that key yet.
+	keyWaits bool
 	// nothingUnread: the sender is VerificationStale though nothing failed to
 	// be read. The status stays until something about the sender changes.
 	nothingUnread bool
@@ -170,64 +173,44 @@ func (c *Client) normalizeReceivedSender(ctx context.Context, status Verificatio
 		// the sender needs an address, or a membership in this team.
 		return sender.staleForGood(), nil
 	}
-	teamURL, teamRegistry, err := chain.DeliveryTeamRegistry.receivedRegistry(ctx, teamID)
+	known, err := c.knownIdentity(stableID)
 	if err != nil {
 		return VerificationStale, nil
 	}
-	// The registry the sender's presented ID chain selects, when it verifies
-	// there; otherwise the delivery team's (aweb-adyx.43.2).
-	registryURL, registry, decided := c.senderChainRegistry(ctx, chain, teamURL, teamRegistry, sender)
-	if !decided {
-		return VerificationStale, nil
-	}
-	if c.pinStore.identityForkedAt(registryURL, stableID) {
-		return sender.mismatchByFork(), nil
-	}
-	// Continuity: an ID this team's registry already verified keeps its
-	// continuity there; a presented chain does not move it to another.
-	if registryURL != teamURL {
-		if held, err := c.identityCheckpoint(teamURL, stableID); err != nil || held != nil {
+	asked, registry := known.home, chain.DeliveryTeamRegistry.scopedReceivedRegistry(known.home)
+	if known.home == "" {
+		teamURL, teamRegistry, err := chain.DeliveryTeamRegistry.receivedRegistry(ctx, teamID)
+		if err != nil {
+			return VerificationStale, nil
+		}
+		// The registry that the sender's presented ID chain selects, when it
+		// verifies there; otherwise the delivery team's (aweb-adyx.43.2).
+		decided := false
+		if asked, registry, decided = c.senderChainRegistry(ctx, chain, teamURL, teamRegistry, sender); !decided {
 			return VerificationStale, nil
 		}
 	}
-	checkpoint, err := c.identityCheckpoint(registryURL, stableID)
-	if err != nil {
-		return VerificationStale, nil
+	answer := c.senderKey(ctx, registry, known, asked, stableID, "", did, sender.ReceivedAt, true)
+	if answer.silent && membership.MemberDIDKey != "" && membership.MemberDIDKey != did {
+		// The service knows of a change that the home cannot be asked about.
+		answer.status = VerificationStale
 	}
-	registry.SeedVerifiedHeadAt(registryURL, stableID, checkpoint)
-	result := registry.verifyStableIdentityAtRegistry(ctx, registryURL, stableID, did, true)
-	if result == nil {
-		return VerificationStale, nil
+	if answer.saves(answer.status) {
+		if err := c.saveIdentityCheckpoint(*answer.state); err != nil && answer.status.Trusted() {
+			answer.status = VerificationStale
+		}
 	}
-	switch result.Outcome {
-	case StableIdentityHardError:
-		return IdentityMismatch, nil
-	case StableIdentityVerified:
-		if result.CurrentDIDKey != did {
-			sender.refuseKey()
-		}
-		answer := c.judgeKnownKeys(ctx, registry, registryURL, teamURL, stableID, result.CurrentDIDKey, did, sender.ReceivedAt)
-		if answer.refused {
-			sender.refuseKey()
-			return answer.status, nil
-		}
-		// A key the owner has rotated away keeps the mail the service
-		// received while it was theirs (aweb-aeif).
-		if result.CurrentDIDKey != did {
-			if kept := registry.retiredKeyStatus(ctx, registryURL, stableID, result.CurrentDIDKey, did, sender.ReceivedAt); kept != Verified {
-				return kept, nil
-			}
-		}
-		if result.VerifiedHead == nil {
-			return VerificationStale, nil
-		}
-		if err := c.saveIdentityCheckpoint(identityCheckpointWrite{RegistryURL: registryURL, StableID: stableID, Head: result.VerifiedHead, History: answer.history, TeamURL: teamURL}); err != nil {
-			return VerificationStale, nil
-		}
-		return Verified, nil
-	default:
-		return VerificationStale, nil
+	if answer.silent {
+		sender.mark(func(m *senderMarks) { m.keyWaits = true })
 	}
+	if answer.forked {
+		sender.mismatchByFork()
+	}
+	if !answer.status.Trusted() || !answer.present && !answer.silent {
+		// Not the present key, as far as can be told.
+		sender.refuseKey()
+	}
+	return answer.status, nil
 }
 
 // ReceivedSenderBinding keeps the participant-authorized projection separate

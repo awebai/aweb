@@ -455,47 +455,10 @@ func (r *RegistryResolver) VerifyStableIdentity(ctx context.Context, address, st
 }
 
 func (r *RegistryResolver) VerifyStableIdentityCurrent(ctx context.Context, address, stableID, expectedCurrentDIDKey string) *StableIdentityVerification {
-	return r.VerifyStableIdentityCheckpointed(ctx, address, stableID, expectedCurrentDIDKey, nil)
-}
-
-// VerifyStableIdentityCheckpointed is VerifyStableIdentityCurrent against the
-// caller's anti-rollback checkpoint for the registry that answers: checkpoint
-// is asked for that registry before verifying. The result names the registry.
-func (r *RegistryResolver) VerifyStableIdentityCheckpointed(ctx context.Context, address, stableID, expectedCurrentDIDKey string, checkpoint func(registryURL string) *VerifiedLogHead) *StableIdentityVerification {
-	domain, name, ok := splitRegistryAddress(address)
-	if !ok || strings.TrimSpace(stableID) == "" {
-		return &StableIdentityVerification{Outcome: StableIdentityDegraded}
+	registryURL, refused := r.askAddress(ctx, address, stableID)
+	if refused != nil {
+		return refused
 	}
-	addr, err := r.resolveAddress(ctx, domain, name)
-	if err != nil {
-		return &StableIdentityVerification{
-			Outcome:   StableIdentityDegraded,
-			Error:     err.Error(),
-			ReadError: err,
-		}
-	}
-	if addr.response.DIDAW != stableID {
-		readKey := "address:" + domain + "/" + name
-		allowed, lastFailed := r.claimForcedRead(readKey)
-		if !allowed && lastFailed {
-			return &StableIdentityVerification{Outcome: StableIdentityStaleCache, Error: "registry address could not be read again in this interval"}
-		}
-		if allowed {
-			addr, err = r.resolveAddressFresh(ctx, domain, name, true)
-			r.recordForcedRead(readKey, err != nil)
-			if err != nil {
-				return &StableIdentityVerification{Outcome: StableIdentityStaleCache, Error: err.Error(), ReadError: err}
-			}
-		}
-		if addr.response.DIDAW != stableID {
-			return &StableIdentityVerification{
-				Outcome: StableIdentityHardError,
-				Error:   "registry address did:aw mismatch",
-			}
-		}
-	}
-	registryURL := addr.authority.RegistryURL
-	r.seedCheckpoint(registryURL, stableID, checkpoint)
 	result := r.verifyStableIdentityAtRegistry(ctx, registryURL, stableID, expectedCurrentDIDKey, false)
 	result.RegistryURL = registryURL
 	return result
@@ -509,6 +472,9 @@ func (r *RegistryResolver) verifyStableIdentityAtRegistry(ctx context.Context, r
 			Error:     err.Error(),
 			ReadError: err,
 		}
+	}
+	if keyRes.LogHead != nil && datedAhead(keyRes.LogHead.Timestamp, r.now()) {
+		return &StableIdentityVerification{Outcome: StableIdentityDegraded, CurrentDIDKey: keyRes.CurrentDIDKey, Error: errDatedAhead.Error()}
 	}
 	expectedCurrentDIDKey = strings.TrimSpace(expectedCurrentDIDKey)
 	if expectedCurrentDIDKey != "" && strings.TrimSpace(keyRes.CurrentDIDKey) != expectedCurrentDIDKey && !fresh {
@@ -630,17 +596,6 @@ func (r *RegistryResolver) seedAnchor(key, stableID string, head *VerifiedLogHea
 	r.headCache[key] = head
 }
 
-// seedCheckpoint installs the caller's persisted checkpoint for registryURL
-// (seeding only ever advances the in-memory anchor).
-func (r *RegistryResolver) seedCheckpoint(registryURL, stableID string, checkpoint func(registryURL string) *VerifiedLogHead) {
-	if checkpoint == nil {
-		return
-	}
-	if head := checkpoint(registryURL); head != nil {
-		r.SeedVerifiedHeadAt(registryURL, stableID, head)
-	}
-}
-
 func (r *RegistryResolver) verifyStableIdentityViaFullLog(ctx context.Context, registryURL, stableID, currentDIDKey string) *StableIdentityVerification {
 	_, result := r.verifiedDIDLog(ctx, registryURL, stableID, currentDIDKey)
 	return result
@@ -657,6 +612,11 @@ func (r *RegistryResolver) verifiedDIDLog(ctx context.Context, registryURL, stab
 			CurrentDIDKey: currentDIDKey,
 			Error:         err.Error(),
 			ReadError:     err,
+		}
+	}
+	for _, entry := range entries {
+		if datedAhead(entry.Timestamp, r.now()) {
+			return nil, &StableIdentityVerification{Outcome: StableIdentityDegraded, CurrentDIDKey: currentDIDKey, Error: errDatedAhead.Error()}
 		}
 	}
 	head, err := VerifyDidLogEntries(stableID, entries, r.now())

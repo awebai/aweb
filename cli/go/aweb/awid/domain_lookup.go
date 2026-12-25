@@ -105,5 +105,11 @@ func (c *Client) resolveSealedRecipient(ctx context.Context, messageType, target
 	if errors.As(err, &lookup) {
 		return nil, &RecipientResolutionError{Target: target, MessageType: messageType, Err: err}
 	}
-	return identity, err
+	if err != nil {
+		return nil, err
+	}
+	if err := c.checkRecipient(ctx, target, identity); err != nil {
+		return nil, &RecipientResolutionError{Target: target, MessageType: messageType, Err: err}
+	}
+	return identity, nil
 }

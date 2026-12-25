@@ -8,6 +8,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync/atomic"
 	"testing"
 )
@@ -20,8 +21,13 @@ import (
 func TestOnlyTheSendersOwnRegistrySaysThatTheirAddressIsGone(t *testing.T) {
 	id := newCheckpointIdentity(t)
 	holds := identityRegistry(t, id, id.oldDID, id.create)
+	// A registry that gives body, a 404, for an address, and still has the ID.
 	answers := func(body string) *httptest.Server {
-		server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if !strings.Contains(r.URL.Path, "/addresses/") {
+				holds.Config.Handler.ServeHTTP(w, r)
+				return
+			}
 			w.Header().Set("Content-Type", "application/json")
 			w.WriteHeader(http.StatusNotFound)
 			_, _ = io.WriteString(w, body)
@@ -150,7 +156,8 @@ func TestOnlyTheSendersOwnRegistrySaysThatTheirAddressIsGone(t *testing.T) {
 		t.Errorf("an entry without a checkpoint: %s, awaits evidence %v", m.VerificationStatus, m.AwaitsEvidence())
 	}
 
-	// A sender whom this reader marked for a fork at the domain's registry.
+	// A sender whom this reader marked for a fork at their home, the domain's
+	// registry: that counts whatever is said of the address.
 	marked := func() *PinStore {
 		t.Helper()
 		joined, err := JoinPinStores(confirmed(named, reader), withCheckpoint(t, NewPinStore(), domains, id.stableID, head(1, "b", id.oldDID)))
@@ -170,9 +177,9 @@ func TestOnlyTheSendersOwnRegistrySaysThatTheirAddressIsGone(t *testing.T) {
 		forked bool
 	}{
 		"the registry of the fork answers":        {named, holds, IdentityMismatch, false, true},
-		"their address is gone":                   {named, gone, VerificationStale, false, false},
+		"their address is gone":                   {named, gone, IdentityMismatch, false, true},
 		"their address is somebody else's":        {named, taken, IdentityMismatch, false, false},
-		"the domain's record cannot be looked up": {failures["a timeout"], gone, VerificationStale, true, false},
+		"the domain's record cannot be looked up": {failures["a timeout"], gone, IdentityMismatch, false, true},
 	} {
 		pins := marked()
 		atDomains.Store(c.answer)
