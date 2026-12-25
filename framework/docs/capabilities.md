@@ -740,11 +740,15 @@ Hooks receive:
   [Teams in the provider environment](#teams-in-the-provider-environment),
   plus `OATS_WORKSPACE_NAME`, `OATS_WORKSPACE_KEY` and `OATS_TEAM_SCOPE`
   (the deployment directory). `OATS_TEAM_NAME` is always empty;
-- `OATS_SOUL_REPOSITORY`: in an organization's directory, the address of the
-  repository in which a capability keeps this soul's files: the soul's own,
-  or for a soul from a package the first that `aweb-org.yaml` lists. Empty
-  everywhere else, and when there is none. An instance keeps the one it was
-  spawned with.
+- `OATS_SOUL_REPOSITORY`: in an organization's directory, the repository in
+  which a capability keeps this soul's files: the soul's own, or for a soul
+  from a package the first that `aweb-org.yaml` lists under `repositories:`.
+  It is an address that `git clone` takes, in the transport that the file
+  writes: `https://github.com/acme/souls.git` for `github.com/acme/souls`,
+  an `ssh` address as it stands, an absolute path for a local repository.
+  It never holds a user's password, a branch or a folder. It is the empty
+  string everywhere else, and when there is no repository. An instance keeps
+  the one it was spawned with.
 
 A spawn hook also gets `OATS_TASK`, `OATS_REPO`, `OATS_BRANCH`, `OATS_WORK`,
 `OATS_HARNESS`, `OATS_KIND` and, for a spawn a trigger started,
