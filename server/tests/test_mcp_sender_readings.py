@@ -27,6 +27,8 @@ from test_mcp_contacts_consumer import _public_mcp_tool
 
 from aweb.mcp.auth import AuthContext
 from aweb.mcp.tools import chat as chat_tools
+from aweb.messaging.kinds import MessageKind
+from aweb.messaging.sender_reading import SenderStatus, sender_readings
 
 __all__ = ["chat_server"]
 
@@ -343,12 +345,18 @@ async def test_a_name_its_row_does_not_bear_is_not_the_senders(chat_server):
     reader = server.actors["pilot"]
     sender = await _sender(server, "address")
     await _mail(server, sender, "worker", reader, body="words in a mail", subject="s")
-    await server.db.execute(
-        "UPDATE {{tables.messages}} SET from_address = 'acme.com/another'"
+    [stored] = await server.db.fetch_all("SELECT * FROM {{tables.messages}}")
+    rows = [dict(stored), dict(stored, from_address="acme.com/another")]
+    own, another = await sender_readings(
+        Request({"type": "http", "app": server.fixture.app}),
+        server.fixture.infra,
+        rows,
+        kind=MessageKind.MAIL,
+        own_did_keys=[reader.did_key],
     )
-    [message] = (await _read(server, "check_mail"))["messages"]
-    assert message["verification_status"] == "identity_mismatch", message
-    assert message["body"] == ""
+    assert own.status is SenderStatus.VERIFIED, own
+    assert another.status is SenderStatus.IDENTITY_MISMATCH, another
+    assert another.withheld
 
 
 @pytest.mark.asyncio
