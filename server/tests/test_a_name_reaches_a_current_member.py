@@ -4,12 +4,16 @@ by chat, with the real server, registry and PostgreSQL."""
 
 import base64
 import json
+from contextlib import contextmanager
 from types import SimpleNamespace
 
 import pytest
 import pytest_asyncio
+from fastapi import HTTPException
+from fastapi.responses import JSONResponse
 from nacl.signing import SigningKey
 
+from aweb.messaging.participants import messaging_participants_by_aliases
 from awid.did import did_key_from_signing_key
 from messaging_actor_support import (
     admit_messaging_actor,
@@ -46,6 +50,34 @@ async def _remove(team, member):
         name,
         team_controller_signing_key=team.env.team_sk,
         certificate_id=certificate["certificate_id"],
+    )
+
+
+@contextmanager
+def _registry_cannot_say(team):
+    """The registry answers 503 for every team's revocations."""
+    app = team.env.registry_app
+    original = app.middleware_stack or app.build_middleware_stack()
+
+    async def refuse(scope, receive, send):
+        if scope.get("type") == "http" and scope["path"].endswith("/revocations"):
+            return await JSONResponse({"detail": "away"}, 503)(scope, receive, send)
+        await original(scope, receive, send)
+
+    app.middleware_stack = refuse
+    try:
+        yield
+    finally:
+        app.middleware_stack = original
+
+
+async def _find(team, names):
+    return await messaging_participants_by_aliases(
+        team.env.infra,
+        team_id=TEAM,
+        aliases=names,
+        selected_team_id=TEAM,
+        registry_client=team.env.app.state.awid_registry_client,
     )
 
 
@@ -163,22 +195,22 @@ async def test_a_member_left_out_by_a_change_of_the_teams_key_is_not_reached(
 
 @pytest.mark.asyncio
 async def test_several_names_cost_one_read_of_the_team(team):
-    """A chat to several names asks the registry what a chat to one asks. One
-    that has left refuses the whole send, by name."""
+    """One read of the team's list for one name or for three. A name that has
+    left refuses the whole send, and is named."""
     members = {
         name: await admit_messaging_actor(
             team.env, alias=name, team_id=TEAM, address=f"acme.com/{name}"
         )
         for name in ("dev-1", "dev-2", "dev-3")
     }
-    with record_registry_requests(team.env) as one:
-        assert (await _write(team, "chat", to_aliases=["dev-1"])).status_code == 200
-    with record_registry_requests(team.env) as several:
-        sent = await _write(team, "chat", to_aliases=["dev-1", "dev-2", "dev-3"])
-        assert sent.status_code == 200, sent.text
-    lists = [path for _, path in several if path.endswith(("/revocations",))]
-    assert len(lists) == len([p for _, p in one if p.endswith("/revocations")])
-    assert len(several) == len(one)
+    reads = []
+    for names in (["dev-1"], ["dev-1", "dev-2", "dev-3"]):
+        # This fixture's client keeps no cache, so each question is a request.
+        with record_registry_requests(team.env) as requests:
+            found = await _find(team, names)
+        assert [row["alias"] for row in found] and len(found) == len(names)
+        reads.append([path for _, path in requests])
+    assert reads[0] == reads[1] and len(reads[0]) == 1, reads
 
     stored = await _stored(team)
     await _remove(team, members["dev-2"])
@@ -198,3 +230,23 @@ async def test_a_name_that_nobody_held_is_not_said_to_have_left(team, channel):
     response = await _write(team, channel, **_by_name(channel, "nobody"))
     assert response.status_code == 404, response.text
     assert "no longer in" not in response.text
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("channel", ["mail", "chat"])
+async def test_a_standing_that_cannot_be_read_is_a_retry_not_a_delivery(team, channel):
+    """Asked of the name itself too, since the sender's own request needs the
+    same list and is refused first."""
+    await admit_messaging_actor(
+        team.env, alias="dev-1", team_id=TEAM, address="acme.com/dev-1"
+    )
+    stored = await _stored(team)
+    with _registry_cannot_say(team):
+        with pytest.raises(HTTPException) as refused:
+            await _find(team, ["dev-1"])
+        assert refused.value.status_code == 503
+        response = await _write(team, channel, **_by_name(channel, "dev-1"))
+        assert response.status_code == 503, response.text
+    assert await _stored(team) == stored
+    again = await _write(team, channel, **_by_name(channel, "dev-1"))
+    assert again.status_code == 200, again.text

@@ -604,7 +604,7 @@ async def test_resolve_agent_helpers(aweb_cloud_db):
     )
 
     by_id = await get_agent_by_id(
-        db_shim, team_id="backend:acme.com", agent_id=alice_id
+        db_shim, team_id="backend:acme.com", agent_id=alice_id, registry_client=None
     )
     assert by_id is not None
     assert by_id["alias"] == "alice"

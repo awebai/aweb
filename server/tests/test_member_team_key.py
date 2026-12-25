@@ -20,6 +20,7 @@ from aweb.application_state import application_registry_client
 from aweb.member_team_key import current_membership
 from aweb.messaging.delivery_policy import has_current_shared_team
 from aweb.messaging.participants import messaging_participants_by_aliases
+from aweb.messaging.refusals import RecipientLeftTeam
 from aweb.messaging.sender_membership import sender_memberships
 from test_dashboard_privacy import TEAM
 from test_dashboard_privacy import privacy_app as privacy_app
@@ -365,7 +366,8 @@ async def test_participants_resolve_only_members_under_the_current_key(pinning):
 
     assert await resolved() == ["participant"]
     await _change_key(env)
-    assert await resolved() == []
+    with pytest.raises(RecipientLeftTeam, match="participant is no longer in"):
+        await resolved()
 
 
 @pytest.mark.asyncio
