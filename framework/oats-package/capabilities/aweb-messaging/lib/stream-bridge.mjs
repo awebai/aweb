@@ -66,7 +66,7 @@ import { tmpdir } from "node:os";
 import { delimiter, isAbsolute, join } from "node:path";
 import { createInterface } from "node:readline";
 import { fileURLToPath } from "node:url";
-import { awakeningAgain, heldMessage, messageAgain, needsVerdict, readAgainArgs, uncheckedLive, uncheckedNow, verdictOf } from "./held-message.mjs";
+import { asCounted, awakeningAgain, evidenceUnavailable, heldMessage, messageAgain, needsVerdict, readAgainArgs, uncheckedLive, uncheckedNow, verdictOf } from "./held-message.mjs";
 import { HeldLines, RuleNotices, RunnerRecord } from "./notices.mjs";
 
 /** What the head of bin/claude-stream.mjs carries. The seat's start reads it to know that a
@@ -658,11 +658,11 @@ const oneLine = (text, max = 300) => { const line = String(text).replace(/\s+/g,
 export const heldKey = (awakening) => (markReadArgs(awakening) ? `${awakening.kind}:${awakening.meta.message_id}` : null);
 
 /**
- * Whether an awakening is a message of the seat's own person: a mail or a chat message that the
- * channel verified, whose ID chain ends in a person's certificate (`kind: "human"`: the sender
- * is the person, not an agent that the person answers for), and that person is the seat's own
- * (`humanId`, from `aweb who --json`). A message that only says so in its text or its `from` is
- * not.
+ * Whether an awakening, as its turn has it (asCounted), is a message of the seat's own person: a mail
+ * or a chat message from inside the seat's team, whose ID chain ends in a person's certificate
+ * (`kind: "human"`: the sender is the person, not an agent that the person answers for), and that
+ * person is the seat's own (`humanId`, from `aweb who --json`). A message that only says so in its
+ * text or its `from` is not.
  */
 export function fromPerson(awakening, humanId) {
   if (!humanId || (awakening.kind !== "mail" && awakening.kind !== "chat") || awakening.meta.verified !== "true") return false;
@@ -835,9 +835,9 @@ export class WaitingStore {
     return records;
   }
 
-  /** A new `waiting` record of a message, at `at` (ms). `unread`: the client reads it again first (reads). */
-  add(awakening, at, unread = 0) {
-    const record = { unread, file: join(this.#dir, `${String(at).padStart(16, "0")}-${String(++this.#seq).padStart(6, "0")}.json`), state: "waiting", since: at, awakening: heldMessage(awakening) };
+  /** A new `waiting` record of a message, at `at` (ms). */
+  add(awakening, at) {
+    const record = { unread: 0, file: join(this.#dir, `${String(at).padStart(16, "0")}-${String(++this.#seq).padStart(6, "0")}.json`), state: "waiting", since: at, awakening: heldMessage(awakening) };
     this.#write(record);
     return record;
   }
@@ -970,11 +970,12 @@ export function runBridge({ argv, env, cwd, io, spawnChild = spawn, now = Date.n
     let ended = false, stopping = false;
     const turns = [];
     // `claudeTurn`: a turn of Claude's runs, the bridge's or Claude's own (from `init` to `result`).
-    // `humanId`: the seat's person, once `aweb who` said it; `asked`: its first answer came, or
-    // the start stopped waiting for it (learnPerson).
+    // `humanId`: the seat's person, once `aweb who` said it, and "" when it said that there is none;
+    // `team`: the seat's own team; `asked`: the first answers came, or the start stopped waiting for
+    // them (learnSeat).
     // `given`: what the bridge gave Claude, and Claude did not say yet that it took, from uuid to turn
     // (`passed`: a turn of Claude's ran since).
-    let current = null, messages = 0, claudeTurn = false, humanId = "", asked = false, echoTimer = null;
+    let current = null, messages = 0, claudeTurn = false, humanId, team, asked = false, echoTimer = null;
     const given = new Map();
 
     // ---- Claude, warm ----
@@ -1410,8 +1411,10 @@ export function runBridge({ argv, env, cwd, io, spawnChild = spawn, now = Date.n
     const replyHolds = new Map();
     const replyHeld = (key, own = null) => { const hold = replyHolds.get(key); return hold && hold !== own ? hold.settled : null; };
     const conversationOf = (turn) => turn.awakening?.meta?.conversation_id || turn.target.messageId;
-    /** The turn of an awakening of the seat's channel, or of a record that waited across a stop. */
-    const turnOf = (awakening, mark, record, why = "") => {
+    /** The turn of an awakening of the seat's channel, or of a record that waited across a stop. Every
+     *  message's turn is made here, so the bridge and Claude have each message as asCounted says. */
+    const turnOf = (message, mark, record, why = "") => {
+      const awakening = asCounted(message, { team, humanId });
       const target = replyTarget(awakening);
       const from = awakening.meta.from ? ` from ${oneLine(awakening.meta.from, 80)}` : "";
       return { label: `${why}${awakening.kind}${from}${awakening.meta.message_id ? ` (${awakening.meta.message_id})` : ""}${target ? "" : ": its text reaches nobody"}`,
@@ -1423,9 +1426,9 @@ export function runBridge({ argv, env, cwd, io, spawnChild = spawn, now = Date.n
     // tried again as the read mark is, and the message waits. While it does, the channel can hand the
     // message over again: then that is the read. `record.unread` is when this start began to try, and
     // 0 once the message was read.
-    // A live mail whose sender could not be checked when it came waits in the same way. `record.live` is
-    // that mail as it came, not verified: the agent gets it so when the client could not read it in the
-    // whole wait. It is only in memory.
+    // A live mail whose sender could not be checked when it came waits in the same way, and so does one that
+    // cannot be told to be from inside the team or not (insideTeam). `record.live` is that mail as it came:
+    // the agent gets it, not verified, when the client could not read it in the whole wait. It is only in memory.
     // The reads go beside the client's other runs, so that a registry that is slow holds no reply back:
     // one at a time for each sender, so that no sender holds the mails of another back. ----
     const readLanes = new Map();
@@ -1450,7 +1453,8 @@ export function runBridge({ argv, env, cwd, io, spawnChild = spawn, now = Date.n
         verdict = verdictOf((await ask(["verify", BODY, "--json"], `checking the sender of mail ${id}`, envelope.stdout)).stdout);
         if (!verdict) return null;
       }
-      return { unchecked: uncheckedNow(message, verdict), awakening: awakeningAgain(awakening, message, { verdict, client: CLIENT }) };
+      const again = awakeningAgain(awakening, message, { verdict, client: CLIENT });
+      return { unchecked: uncheckedNow(message, verdict) || uncheckedLive(again, { team, humanId }), awakening: again };
     };
     const readAgain = async (record, key, attempt = 0) => {
       if (ended || !record.unread) return;
@@ -1499,8 +1503,11 @@ export function runBridge({ argv, env, cwd, io, spawnChild = spawn, now = Date.n
       delete record.live;
       enqueue(turnOf(awakening, markOf(awakening), record, why));
     };
-    // The start's answer on who the person is came, or the start stopped waiting for it: who a mail is
-    // from is told against it, so the messages of before the stop are read now.
+    // The start's answers on the seat's person and team came, or the start stopped waiting for them: who a
+    // mail is from is told against them. So the messages of before the stop are read now, and what the channel
+    // handed over since the start (`early`) gets its turn.
+    const early = [];
+    const whenAsked = (act) => { if (asked) act(); else early.push(act); };
     const begin = () => {
       if (asked) return;
       asked = true;
@@ -1510,6 +1517,7 @@ export function runBridge({ argv, env, cwd, io, spawnChild = spawn, now = Date.n
         .then(() => { firstReads.delete(record); startNext(); }), Promise.resolve());
       const open = setTimer(() => { retryTimers.delete(open); firstReads.clear(); startNext(); }, readAgainWaitMs);
       retryTimers.add(open);
+      for (const act of early.splice(0)) act();
       startNext();
     };
 
@@ -1530,30 +1538,29 @@ export function runBridge({ argv, env, cwd, io, spawnChild = spawn, now = Date.n
       child.once("close", done);
     };
 
-    // ---- who the seat's person is: their messages go first. Until it is known, messages wait in
-    // the order they were sent. ----
-    const learnPerson = (attempt = 0) => {
-      const child = spawnChild(seat.client, clientArgs(["who", "--json"]), { cwd, env, stdio: ["ignore", "pipe", "pipe"] });
-      let answer = "", diagnostic = "", settled = false;
-      child.stdout.on("data", (chunk) => { answer = (answer + chunk).slice(-65_536); });
-      child.stderr.on("data", (chunk) => { diagnostic = (diagnostic + chunk).slice(-2000); });
-      const timer = setTimer(() => child.kill("SIGKILL"), clientTimeoutMs);
-      const done = (ok) => {
-        if (settled) return;
-        settled = true;
-        clearTimer(timer);
-        let who = null;
-        if (ok) try { who = JSON.parse(answer); } catch { /* not an answer */ }
-        if (who?.outcome === "nearest_human" && who.identity_valid === true && typeof who.human_id === "string" && who.human_id) humanId = who.human_id;
-        begin();
-        if (humanId || ended) return;
-        const wait = ackRetryMs[Math.min(attempt, ackRetryMs.length - 1)];
-        say(`the seat's person is not known (${oneLine(diagnostic) || "the answer names no person"}): messages wait in the order they were sent; asked again in ${Math.max(1, Math.round(wait / 1000))} s`);
-        const retry = setTimer(() => { retryTimers.delete(retry); if (!ended) learnPerson(attempt + 1); }, wait);
-        retryTimers.add(retry);
-      };
-      child.once("error", (error) => { diagnostic = error.message; done(false); });
-      child.once("close", (code) => done(code === 0));
+    // ---- who the seat's person is, and which team is the seat's own: what a message counts as is told
+    // against them (insideTeam), and the person's messages go first. While one of them is not known, no
+    // message counts as from inside the team, and a mail for which that decides waits (uncheckedLive). ----
+    const askSeat = async (args, what) => {
+      const { ok, stdout } = await runClient(args, what, { capture: true, beside: true });
+      try { return ok ? JSON.parse(stdout) : null; } catch { return null; }
+    };
+    const learnSeat = async (attempt = 0) => {
+      const [who, teams] = await Promise.all([askSeat(["who", "--json"], "asking who the seat's person is"),
+        team || askSeat(["id", "team", "list", "--json"], "asking which team is the seat's own")]);
+      if (ended) return;
+      if (typeof teams?.active_team === "string" && teams.active_team) team = teams.active_team;
+      if (who?.outcome === "nearest_human" && who.identity_valid === true && typeof who.human_id === "string" && who.human_id) humanId = who.human_id;
+      // The client read the seat's own chain, and it names no person.
+      else if (who && !evidenceUnavailable(who.reason)) humanId ??= "";
+      begin();
+      // What waits for one of the two is read again now.
+      if (humanId !== undefined && team) for (const record of held.values()) record.again?.();
+      if (humanId && team) return;
+      const wait = ackRetryMs[Math.min(attempt, ackRetryMs.length - 1)];
+      say(`the seat's ${[...(humanId ? [] : ["person"]), ...(team ? [] : ["team"])].join(" and its ")} is not known: no message counts as from inside the team; asked again in ${Math.max(1, Math.round(wait / 1000))} s`);
+      const retry = setTimer(() => { retryTimers.delete(retry); learnSeat(attempt + 1); }, wait);
+      retryTimers.add(retry);
     };
 
     // A thinking line is a mail only in a turn on a mail of the seat's own person, the turn that
@@ -1976,6 +1983,23 @@ export function runBridge({ argv, env, cwd, io, spawnChild = spawn, now = Date.n
     const markOf = (awakening) => (awakening.kind === "mail" && awakening.meta.message_id ? takeMark(awakening.meta.message_id, replyTarget(awakening)) : null);
 
     // ---- the seat's awakenings ----
+    const came = (awakening, key, record) => {
+      if (!record || !uncheckedLive(awakening, { team, humanId })) return enqueue(turnOf(awakening, markOf(awakening), record));
+      say(`the sender of ${awakening.kind} ${awakening.meta.message_id} cannot be checked now: the client reads it again before Claude gets it`);
+      store.reads(record, now());
+      record.live = awakening;
+      readAgain(record, key);
+    };
+    // The channel handed it over again (its store lost it, or its mark expired while the message was not
+    // marked read): the bridge has it already.
+    const cameAgain = (awakening, key) => {
+      const waiting = held.get(key), id = awakening.meta.message_id;
+      // It waits to be read again, and the client did not do it yet: here it is.
+      if (waiting?.unread && !uncheckedLive(awakening, { team, humanId })) return giveRead(waiting, awakening);
+      if (waiting?.unread) waiting.live = awakening;
+      else { const mark = markOf(awakening); if (mark) endMark(id, mark); }
+      say(`${awakening.kind} ${id} came again: the bridge has it already`);
+    };
     let channel = null, channelBackoff = 1000, channelTimer = null;
     const startChannel = () => {
       channelTimer = null;
@@ -1994,24 +2018,11 @@ export function runBridge({ argv, env, cwd, io, spawnChild = spawn, now = Date.n
           if (state?.type === "stream_state") say(`mail stream: ${oneLine(state.state ?? "")}${state.detail ? ` (${oneLine(state.detail)})` : ""}`);
           return;
         }
-        const key = heldKey(awakening), id = awakening.meta.message_id;
-        const waiting = key ? held.get(key) : null, unchecked = Boolean(key) && uncheckedLive(awakening);
-        // It waits to be read again, and the client did not do it yet: here it is.
-        if (waiting?.unread && !unchecked) return giveRead(waiting, awakening);
-        if (key && held.has(key)) {
-          // The channel handed it over again (its store lost it, or its mark expired while the
-          // message was not marked read): the bridge has it already.
-          if (waiting?.unread) waiting.live = awakening;
-          else { const mark = markOf(awakening); if (mark) endMark(id, mark); }
-          say(`${awakening.kind} ${id} came again: the bridge has it already`);
-          return;
-        }
-        const record = key ? store.add(awakening, now(), unchecked ? now() : 0) : null;
-        if (key) held.set(key, record);
-        if (!unchecked) return enqueue(turnOf(awakening, markOf(awakening), record));
-        say(`the sender of ${awakening.kind} ${id} cannot be checked now: the client reads it again before Claude gets it`);
-        record.live = awakening;
-        readAgain(record, key);
+        const key = heldKey(awakening), again = Boolean(key) && held.has(key);
+        // From now on the message is in the home, also while the start waits for the seat's person and team.
+        const record = key && !again ? store.add(awakening, now()) : null;
+        if (record) held.set(key, record);
+        whenAsked(() => { if (!ended) (again ? cameAgain : came)(awakening, key, record); });
       });
       child.once("error", (error) => { diagnostic = error.message; });
       child.once("close", (code, signal) => {
@@ -2218,7 +2229,7 @@ export function runBridge({ argv, env, cwd, io, spawnChild = spawn, now = Date.n
 
     say(`aweb stream bridge: Claude is ${claudePath}; mail to this agent is answered here, and each answer is shown to its reader while it is written`);
     if (launch.dropped.length) say(`not passed to Claude (the bridge is the channel): ${launch.dropped.join(", ")}`);
-    learnPerson();
+    learnSeat();
     checkEcho();
     const askWait = setTimer(() => { retryTimers.delete(askWait); begin(); }, PERSON_WAIT_MS);
     retryTimers.add(askWait);

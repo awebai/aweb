@@ -60,7 +60,8 @@ test("a message that waits is told one time, with its sender, its ID and its sen
 
 test("a message that the client reads again first is not told until it was read", (t) => {
   const h = home(t);
-  const held = h.records.add(mail(id(1)), Date.parse(SENT), Date.parse(SENT));
+  const held = h.records.add(mail(id(1)), Date.parse(SENT));
+  h.records.reads(held, Date.parse(SENT));
   h.records.add(mail(id(2)), Date.parse(SENT) + 1);
   assert.equal(run(h.store).context, `Mail waits behind this turn: from acme.com/reviewer, message ${id(2)}, sent ${SENT}.\nIt comes when this turn ends. End the turn when you wait for it.`);
   h.records.reads(held, 0);

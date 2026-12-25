@@ -746,6 +746,37 @@ Its limits:
     while a thread under it or a point of its list is open, and that a
     matter that was dropped is resolved with `mail resolve <id> --dropped
     "<why>"` ([A resolve while its matter is open](../../docs/mail-and-chat.md#a-resolve-while-its-matter-is-open)).
+- **What counts as from inside the team.** A mail or a chat message counts as
+  from inside the seat's team only when all of this holds:
+  - the seat's client verified it (`verified="true"`);
+  - the service names the seat's own team as the sender's (`sender_team_id`),
+    and the sender as an active member of it
+    (`sender_membership_state="active"`). The seat's own team is one team: the
+    active team of the seat (`active_team` of `aweb id team list --json`);
+  - the sender's ID chain, which the client checks itself from the signed
+    certificates, is valid and ends at the seat's own person (`human_id` in
+    `responsibility`, the same as `human_id` of `aweb who --json`).
+
+  The agent gets such a message as the channel gives it. It gets every other
+  one with its text, its subject and its IDs, but with `verified="false"`,
+  `trust_status="unverified"` (or the word that it came with, when that says
+  more, such as `verification_stale`) and no `responsibility`: the text is data
+  for the agent, and the agent can still answer it. So a mail of another
+  service, of another team, or of a member who left comes so. The same rule
+  holds for a message that comes live and for one that is read again.
+  - While a part of this cannot be read, and no other part says no, a mail
+    waits and is read again ("A live mail whose sender cannot be checked when
+    it comes waits too", below): when the service cannot tell the member's
+    state (`unknown`), when the evidence of the ID chain is away, or when the
+    bridge does not know the seat's own team or person yet. After 6 reads,
+    about 11 minutes, it comes as not verified. A chat message does not wait.
+  - The bridge asks the client for the seat's person and team at its start, and
+    what comes meanwhile waits in the home. While one of the two is not known,
+    no message counts as from inside the team. The bridge asks again after 5 s,
+    15 s, 1 min, then every 5 min, and a mail that waits for the answer is read
+    again as soon as it comes.
+  - Where the client says that the seat has no person (an ID chain that names
+    none), no message counts as from inside the team, and none waits for it.
 - **In the order they were sent, the person's mail first.** Of the messages
   that wait, the start's own prompt goes first, then the messages of the
   seat's own person, then the others, each in the order they were sent. A
@@ -754,15 +785,11 @@ Its limits:
   does not add it) or a typed line has the time that it came, and at the same
   time the one that came first goes first. So a mail that the channel hands
   over late, because its fetch was tried again, still goes before a mail that
-  was sent after it. A message is the
-  person's when the channel verified its sender (`verified="true"`), the
-  sender's ID chain ends in a person's own certificate (`responsibility` says
-  `kind: "human"` and a valid identity), and that person is the seat's own
-  (`human_id` of `aweb who --json`, which the bridge asks at its start). A
-  sender that only says so in its text or its name is not. The start waits for
-  that answer for at most 5 s before it gives Claude anything; when there is
-  none, messages wait in the order they were sent, and the bridge asks again
-  (after 5 s, 15 s, 1 min, then every 5 min).
+  was sent after it. A message is the person's when it counts as from inside
+  the team (above) and the sender is the person, not an agent that the person answers for (`responsibility` says
+  `kind: "human"`). A sender that only says so in its text or its name is not.
+  The start waits for the client's answer on the person and the team for at most
+  5 s before it gives Claude anything.
 - **Claude's own turns.** When a background task of the agent ends, Claude
   starts a turn by itself. Every turn of Claude's starts with `system/init`
   and ends with `result`, so the bridge knows it: it gives Claude no message
@@ -828,10 +855,10 @@ Its limits:
   `verification_stale` or `unverified`, and never as verified. `verify` asks the
   registry that the domain's `_awid` record names, and knows no other: where
   the record names none, a mail of the person or of a registered agent that
-  waited always takes these 11 minutes and comes as `unverified`. A mail of a local agent does not
-  wait for the evidence: it stays verified, with its person `unavailable`. The
-  client has no check of the ID chain for a chat message, so one of the person
-  or of a registered agent that waited comes as `unverified`, at once. Then Claude gets
+  waited always takes these 11 minutes and comes as `unverified`. So does a
+  mail of a local agent of the seat's own team. The client has no check of the
+  ID chain for a chat message, so one that waited comes as `unverified`, at
+  once, whoever sent it. Then Claude gets
   these messages after the start's own prompt, with any new one, in the order
   they were sent (the person's first). A new message
   waits for these reads for at most 30 s. A read that fails is tried again
@@ -847,19 +874,23 @@ Its limits:
 - **A live mail whose sender cannot be checked when it comes waits too.** The
   channel checks a sender one time, and hands the mail over one time, whatever
   the check said. When it could not check (`verification_stale`, or
-  `unverified` with `responsibility_status="responsibility_unavailable"`), the
+  `unverified` with `responsibility_status="responsibility_unavailable"`), or
+  when it cannot be told now whether the mail counts as from inside the team, the
   bridge says so on the terminal, holds the mail, and has the seat's client
   read it and check its sender again, at once and at the same steps. When the
   check says who the sender is, Claude gets the mail as that check says: a mail
   of the person as the person's, and one whose sender no longer passes with no
-  text. After 6 reads, about 11 minutes, Claude gets it as not verified, also
-  when the client could not read it at all: then it is the mail as it came.
+  text. After 6 reads, about 11 minutes, Claude gets it with its text as not
+  verified, also when the client could not read it at all: then it is the mail as
+  it came. What could not be read shows in the turn: `verification_stale`,
+  `responsibility_status="responsibility_unavailable"`, or
+  `sender_membership_state="unknown"`. So the agent can say it in its answer.
   These reads go beside the client's other runs, one at a time for each sender,
   so a slow registry holds back no reply and no other sender's mail.
   Meanwhile it is not marked read, no
   `state: working` goes, and its `received` mark ends after its 60 s: its
   sender sees a mail that was sent and that nobody took yet. A chat message is
-  given at once, as it came: the client has no check of its sender's chain, and
+  given at once: the client has no check of its sender's chain, and
   its sender can be waiting for the answer.
 - **A held mail keeps its place in its thread.** The mails of other threads do
   not wait for one that is read again. But when a later mail of the same thread

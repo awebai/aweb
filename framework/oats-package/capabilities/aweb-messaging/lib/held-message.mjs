@@ -9,7 +9,8 @@
 //
 // What a turn says of its sender follows the seat's channel (packages/channel-core
 // message_presentation.ts, messageTrustMetadata and withheldMessageNotice, and
-// identity/id_verification.ts, idRequestDisposition): a change of the rule there is a change here.
+// identity/id_verification.ts, idRequestDisposition): a change of the rule there is a change here. After it
+// comes the bridge's own rule: what counts as from inside the seat's team (insideTeam, asCounted).
 
 import { senderAddress } from "./mail-waits.mjs";
 
@@ -69,21 +70,61 @@ export function verdictOf(answer) {
 
 /** The ID evidence could not be read now, which says nothing against the sender. */
 const UNAVAILABLE = new Set(["stale_issuer_key", "status_expired", "evidence_unavailable"]);
+export const evidenceUnavailable = (reason) => UNAVAILABLE.has(reason);
 const ACCEPTED = new Set(["verified", "legacy_no_chain", "unregistered_identity"]);
 
 /** Whether what proves the sender cannot be read now, which another try can mend: the client could not
  *  compare the sender's key with the registry, or `verify` could not read the evidence of a registered
- *  sender's chain. (A local agent's key goes on without it, and a chat message has no such check.) */
+ *  sender's chain. (For a local agent's mail insideTeam says it, and a chat message has no such check.) */
 export function uncheckedNow(message, verdict) {
   if (message.verification_status === "verification_stale") return true;
   return Boolean(verdict) && needsVerdict(message) && verdict.id === senderOf(message) && verdict.id.startsWith("did:aw:") && UNAVAILABLE.has(verdict.responsibility.reason);
 }
 
 /** The same of a live mail, by the channel's own words (messageTrustMetadata): it hands the mail over one
- *  time, whatever its check of the sender said. Not of a chat message: it goes on as it came, because the
+ *  time, whatever its check of the sender said. Also of a mail that the client verified, while it cannot be
+ *  told whether it is from inside the team (insideTeam). Not of a chat message: it goes on at once, because the
  *  client has no check that a second read could make, and its sender can be waiting. */
-export function uncheckedLive({ kind, meta }) {
-  return kind === "mail" && meta.verified !== "true" && (meta.trust_status === "verification_stale" || meta.responsibility_status === "responsibility_unavailable");
+export function uncheckedLive({ kind, meta }, seat) {
+  if (kind !== "mail") return false;
+  if (meta.verified === "true") return insideTeam({ meta }, seat) === "unread";
+  return meta.trust_status === "verification_stale" || meta.responsibility_status === "responsibility_unavailable";
+}
+
+/** Who answers for the sender, as the client's check of the ID chain said it, or null. */
+function responsibilityOf(meta) {
+  try { return JSON.parse(meta.responsibility ?? "") ?? null; } catch { return null; }
+}
+
+/** Whether a message counts as from inside the seat's team: "yes", "no", or "unread" when nothing says no and
+ *  a part of it cannot be read now. It counts so only when all of this holds:
+ *  - the client verified the message;
+ *  - the service names the seat's own team as the sender's (`sender_team_id`), and the sender as `active` in it;
+ *  - the sender's ID chain, which the client itself checked from the signed certificates, is valid and ends at
+ *    the seat's own person.
+ *  `seat`: `{ team, humanId }`, the seat's own team and person: undefined while it is not known, and "" where the
+ *  client says that there is none. */
+export function insideTeam({ meta }, { team, humanId }) {
+  const chain = responsibilityOf(meta), state = meta.sender_membership_state;
+  if (meta.verified !== "true" || !chain) return "no";
+  const isOwn = (value, own) => (own === undefined ? "unread" : own && value === own ? "yes" : "no");
+  const proved = chain.outcome === "nearest_human" && chain.identity_valid === true && chain.reason === "verified";
+  const parts = [
+    isOwn(meta.sender_team_id, team),
+    state === "active" ? "yes" : state === "unknown" ? "unread" : "no",
+    proved ? isOwn(chain.human_id, humanId) : UNAVAILABLE.has(chain.reason) ? "unread" : "no",
+  ];
+  return parts.includes("no") ? "no" : parts.includes("unread") ? "unread" : "yes";
+}
+
+/** The message as its turn gives it. One from inside the team stays as it came. Every other one is not
+ *  verified, and says nothing of who answers for its sender; its text stays, as data. */
+export function asCounted(awakening, seat) {
+  const { kind, meta: { responsibility, ...meta } } = awakening;
+  if ((kind !== "mail" && kind !== "chat") || insideTeam(awakening, seat) === "yes") return awakening;
+  if (meta.verified === "true" || !meta.trust_status || trusted(meta.trust_status)) meta.trust_status = "unverified";
+  if (UNAVAILABLE.has(responsibilityOf({ responsibility })?.reason)) meta.responsibility_status = "responsibility_unavailable";
+  return { ...awakening, meta: { ...meta, verified: "false" } };
 }
 
 function trustOf(message, verdict) {

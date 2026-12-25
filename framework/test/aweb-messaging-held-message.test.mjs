@@ -5,7 +5,7 @@ import "../scripts/test-file-tmpdir.mjs";
 // (aweb-messaging-stream-bridge.test.mjs), and the stack test with the real one.
 import test from "node:test";
 import assert from "node:assert/strict";
-import { awakeningAgain, heldMessage, messageAgain, needsVerdict, readAgainArgs, uncheckedLive, uncheckedNow, verdictOf } from "../oats-package/capabilities/aweb-messaging/lib/held-message.mjs";
+import { asCounted, awakeningAgain, heldMessage, insideTeam, messageAgain, needsVerdict, readAgainArgs, uncheckedLive, uncheckedNow, verdictOf } from "../oats-package/capabilities/aweb-messaging/lib/held-message.mjs";
 import { fromPerson } from "../oats-package/capabilities/aweb-messaging/lib/stream-bridge.mjs";
 
 const MAIL = "11111111-1111-4111-8111-111111111111", THREAD = "22222222-2222-4222-8222-222222222222";
@@ -16,6 +16,12 @@ const verdict = (id, reason, more = {}) => ({ id, responsibility: { outcome: "un
 const again = (of, chain = null, record = held) => awakeningAgain(record, of, { verdict: chain, client: "aweb" });
 const chat = { kind: "chat", meta: { from: "ana", message_id: MAIL, session_id: "s-1" } };
 const isPerson = (turn) => fromPerson(turn, PERSON);
+
+// The seat's own team and person, and a message of a teammate, as the channel gives it.
+const SEAT = { team: "crew:acme.com", humanId: PERSON }, OTHER = "did:aw:SomebodyElse";
+const EVIDENCE_AWAY = { outcome: "unavailable", human_id: null, identity_valid: null, kind: null, reason: "evidence_unavailable" };
+const says = (chain = {}) => JSON.stringify({ outcome: "nearest_human", human_id: PERSON, identity_valid: true, kind: "agent", reason: "verified", ...chain });
+const TEAMMATE = { trust_status: "verified", verified: "true", responsibility: says(), sender_team_id: SEAT.team, sender_membership_state: "active" };
 
 test("a record says which message waits, and nothing of what it says or of who was verified", () => {
   const meta = { ...held.meta, type: "mail", subject: "The count", trust_status: "verified", verified: "true", responsibility: "{}" };
@@ -124,7 +130,7 @@ test("only a sender whose proof could not be read is one that another try can me
     ["a chain that is verified", agent, verdict(AGENT, "verified")],
     ["a chain that is refused", agent, verdict(AGENT, "certificate_revoked", { identity_valid: false })],
     ["a verdict on another sender", agent, verdict("did:aw:Another", "evidence_unavailable", away)],
-    ["a local agent: its key goes on without the evidence", message(), verdict(LOCAL, "evidence_unavailable", away)],
+    ["a local agent, for whose mail uncheckedLive says it", message(), verdict(LOCAL, "evidence_unavailable", away)],
     ["a signature that does not verify", message({ verification_status: "failed" })],
     ["another identity than the one known", message({ verification_status: "identity_mismatch" })],
     ["a sender that the client names as not verified", message({ verification_status: "unverified" })],
@@ -133,13 +139,13 @@ test("only a sender whose proof could not be read is one that another try can me
 });
 
 test("a live mail is one that another try can mend when the channel could not check its sender, and a chat message never is", () => {
-  const live = (meta, kind = "mail") => uncheckedLive({ kind, meta: { ...held.meta, verified: "false", ...meta } });
-  const away = [{ trust_status: "verification_stale" }, { trust_status: "unverified", responsibility_status: "responsibility_unavailable" }];
+  const live = (meta, kind = "mail") => uncheckedLive({ kind, meta: { ...held.meta, verified: "false", ...meta } }, SEAT);
+  const away = [{ trust_status: "verification_stale" }, { trust_status: "unverified", responsibility_status: "responsibility_unavailable" },
+    // One that the client verified, while it cannot be told whether it is from inside the team.
+    { ...TEAMMATE, sender_membership_state: "unknown" }, { ...TEAMMATE, responsibility: says(EVIDENCE_AWAY) }];
   for (const meta of away) assert.deepEqual([live(meta), live(meta, "chat")], [true, false], JSON.stringify(meta));
   const said = [
-    { trust_status: "verified", verified: "true" },
-    // A local agent: its key goes on without the evidence.
-    { trust_status: "verified", verified: "true", responsibility_status: "responsibility_unavailable" },
+    TEAMMATE, { trust_status: "verified", verified: "true" }, { ...TEAMMATE, sender_team_id: "other:acme.com" }, { ...TEAMMATE, sender_membership_state: "inactive" },
     { trust_status: "unverified" }, { trust_status: "failed" }, { trust_status: "identity_mismatch" }, { trust_status: "unknown" },
   ];
   for (const meta of said) assert.equal(live(meta), false, JSON.stringify(meta));
@@ -149,4 +155,41 @@ test("a verdict is read only from an answer of `verify`", () => {
   const { id, responsibility } = verdict(AGENT, "verified");
   assert.deepEqual(verdictOf(JSON.stringify({ id, domain: "acme.com", ...responsibility })), { id, responsibility });
   for (const other of ["", "null", "{}", JSON.stringify({ id, outcome: "unknown" })]) assert.equal(verdictOf(other), null, other);
+});
+
+test("a message counts as from inside the team only when the service and the checked ID chain both say so", () => {
+  const inside = (meta, seat = SEAT) => insideTeam({ meta: { ...held.meta, ...TEAMMATE, ...meta } }, seat);
+  for (const kind of ["agent", "human"]) assert.equal(inside({ responsibility: says({ kind }) }), "yes", kind);
+  // Each part alone says no.
+  const chains = [{ outcome: "unknown" }, { identity_valid: null }, { identity_valid: "true" }, { reason: "unregistered_identity" }, { human_id: null }, { human_id: "" }, { human_id: OTHER }, { human_id: OTHER, kind: "human" }];
+  for (const meta of [{ verified: "false" }, { verified: undefined }, { sender_team_id: undefined }, { sender_team_id: "" }, { sender_team_id: "other:acme.com" },
+    { sender_membership_state: undefined }, { sender_membership_state: "inactive" }, { sender_membership_state: "constructor" },
+    { responsibility: undefined }, { responsibility: "null" }, { responsibility: "yes" }, { responsibility: "{" }, ...chains.map((chain) => ({ responsibility: says(chain) }))]) assert.equal(inside(meta), "no", JSON.stringify(meta));
+  // What cannot be read now, while nothing else says no.
+  const unknown = { sender_membership_state: "unknown" }, away = { responsibility: says(EVIDENCE_AWAY) };
+  for (const meta of [unknown, { ...away, ...unknown }, ...["stale_issuer_key", "status_expired", "evidence_unavailable"].map((reason) => ({ responsibility: says({ ...EVIDENCE_AWAY, reason }) }))]) assert.equal(inside(meta), "unread", JSON.stringify(meta));
+  for (const meta of [{ ...away, sender_team_id: "other:acme.com" }, { ...away, sender_membership_state: "inactive" }, { ...unknown, responsibility: says({ human_id: OTHER }) }]) assert.equal(inside(meta), "no", JSON.stringify(meta));
+  // The seat's own team or person is not known (undefined), or there is none ("").
+  for (const seat of [{ humanId: PERSON }, { team: SEAT.team }, {}]) assert.equal(inside({}, seat), "unread");
+  for (const seat of [{ team: SEAT.team, humanId: "" }, { team: "", humanId: PERSON }]) assert.equal(inside({}, seat), "no");
+  assert.equal(inside({ responsibility: says({ human_id: "" }) }, { ...SEAT, humanId: "" }), "no");
+  assert.equal(inside({ sender_team_id: "" }, { ...SEAT, team: "" }), "no");
+});
+
+test("a message that is not from inside the team keeps its text and its IDs, and says that it is not verified", () => {
+  const counted = (meta, kind = "mail") => { const of = { kind, content: "What is 2 + 2?", meta: { ...held.meta, subject: "The count", ...TEAMMATE, ...meta } }; return [asCounted(of, SEAT), of]; };
+  for (const kind of ["mail", "chat"]) {
+    const [inside, came] = counted({}, kind);
+    assert.equal(inside, came, `${kind}: as it came`);
+    const [outside, of] = counted({ sender_membership_state: "unknown" }, kind), { responsibility, ...rest } = of.meta;
+    assert.deepEqual(outside, { ...of, meta: { ...rest, trust_status: "unverified", verified: "false" } }, kind);
+  }
+  const words = (meta) => { const [{ meta: { trust_status, verified, responsibility_status } }] = counted(meta); return [trust_status, verified, responsibility_status]; };
+  assert.deepEqual(words({ responsibility: says(EVIDENCE_AWAY) }), ["unverified", "false", "responsibility_unavailable"], "why it could not be checked");
+  assert.deepEqual(words({ trust_status: "verified_legacy", responsibility: undefined }), ["unverified", "false", undefined]);
+  assert.deepEqual(words({ trust_status: "verified", verified: "false" }), ["unverified", "false", undefined]);
+  // A word that says more than "not verified" stays.
+  for (const word of ["failed", "identity_mismatch", "verification_stale"]) assert.deepEqual(words({ trust_status: word, verified: "false" }), [word, "false", undefined]);
+  const pause = { kind: "control", content: "pause", meta: { type: "control" } };
+  assert.equal(asCounted(pause, SEAT), pause, "no message: as it came");
 });
