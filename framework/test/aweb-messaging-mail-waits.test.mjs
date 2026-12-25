@@ -58,6 +58,16 @@ test("a message that waits is told one time, with its sender, its ID and its sen
   assert.equal(run(h.store).context, `A chat message waits behind this turn: from acme.com/reviewer, message ${id(2)}, sent ${SENT}.\nIt comes when this turn ends. End the turn when you wait for it.`);
 });
 
+test("a message that the client reads again first is not told until it was read", (t) => {
+  const h = home(t);
+  const held = h.records.add(mail(id(1)), Date.parse(SENT), Date.parse(SENT));
+  h.records.add(mail(id(2)), Date.parse(SENT) + 1);
+  assert.equal(run(h.store).context, `Mail waits behind this turn: from acme.com/reviewer, message ${id(2)}, sent ${SENT}.\nIt comes when this turn ends. End the turn when you wait for it.`);
+  h.records.reads(held, 0);
+  assert.equal(run(h.store).context, `Mail waits behind this turn: from acme.com/reviewer, message ${id(1)}, sent ${SENT}.\nIt comes when this turn ends. End the turn when you wait for it.`);
+  assert.equal(run(h.store).out, "");
+});
+
 test("a record that is given is not told, and a record that left the store leaves the told list", (t) => {
   const h = home(t);
   const given = h.records.add(mail(id(1)), Date.parse(SENT));
