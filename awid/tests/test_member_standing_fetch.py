@@ -126,7 +126,13 @@ async def test_only_exact_holder_acquires_statement(
         assert (await _fetch(env, cert, other_signer)).status_code == 403
     status = await env.client.get(f"{path}/status")
     assert status.status_code == 200, status.text
-    assert set(status.json()) == {"team_id", "team_did_key", "status", "revoked_at"}
+    assert set(status.json()) == {
+        "team_id",
+        "team_did_key",
+        "status",
+        "revoked_at",
+        "replaced_by",
+    }
 
     handle = await _standing_handle(env.db, cert["certificate_id"])
     readings = iter([_OBSERVATION, _OBSERVATION + timedelta(seconds=5)])

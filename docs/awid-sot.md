@@ -1040,6 +1040,21 @@ POST   /v1/namespaces/{domain}/teams/{name}/certificates
        member. If member_address is present, awid validates that it
        resolves to member_did_aw before recording the certificate.
        Response: { "registered": true, "certificate_id": "uuid" }
+       One standing certificate for each member. A member is one permanent ID
+       or, without one, one key. A certificate stands when it is not revoked,
+       is signed by the team's present key, and its ID has not ended. For a
+       member who has one, the request is refused:
+       409 member_has_certificate, with its alias and certificate_id.
+       To issue again (another name, address or key), the request names that
+       certificate: "replaces": "uuid". AWID revokes it and registers the new
+       one in one transaction. It must be this member's own standing
+       certificate: of the same permanent ID; or, where it has no permanent
+       ID, of the same key, or of the key that the new certificate, also
+       without a permanent ID, takes the place of. Any other is refused with
+       409 replaces_another_member, also one that is revoked already.
+       A refusal changes nothing. A certificate_id that is registered already
+       stays 409 certificate_already_registered, so a request sent again
+       after a lost answer hears that it was done.
        Registration locks the observed live namespace before the exact team
        row and holds both through insertion. Namespace retirement takes its
        conflicting lock before checking for active certificates. These write
@@ -1070,9 +1085,11 @@ GET    /v1/namespaces/{domain}/teams/{name}/certificates
 GET    /v1/namespaces/{domain}/teams/{name}/certificates/{certificate_id}/status
        Anonymous for public and private teams. Own certificate_status public-IP
        bucket: 60 reads per 60 seconds; trusted service reads are exempt.
-       Response (exactly four fields):
+       Response (exactly five fields):
          { "team_id": "backend:acme.com", "team_did_key": "did:key:z6Mk...",
-           "status": "active" | "revoked", "revoked_at": null | "RFC3339" }
+           "status": "active" | "revoked", "revoked_at": null | "RFC3339",
+           "replaced_by": null | "uuid" }
+       replaced_by is as in the revocations list, below.
        Unknown/deleted team, unknown certificate, or certificate belonging to
        another team: identical 404 { "detail": "Certificate not found" }.
        No member identity, alias, addresses, enumeration, or history.
@@ -1129,7 +1146,7 @@ GET    /v1/namespaces/{domain}/teams/{name}/revocations
                  revocation: revoked_at is when its transaction began, so
                  one that waited for a lock appears later with an older time
        Response: { "revocations": [{ "certificate_id": "uuid",
-                   "revoked_at": "..." }],
+                   "revoked_at": "...", "replaced_by": null }],
                    "has_more": false, "next_cursor": null,
                    "position": "...", "after": null }
        This is what services cache to reject removed members.
@@ -1148,6 +1165,14 @@ GET    /v1/namespaces/{domain}/teams/{name}/revocations
        lost its newest writes, also when it has since taken the same position
        for another change. A list keeps the marks of its newest 10,000
        positions; a reader further behind gets the whole list.
+       `replaced_by` is the member's next certificate under this team name, or
+       null: the next one issued to the same permanent ID, or to the same key
+       without one; else the one whose registration named this one in
+       `replaces`. It lets nobody in: a revoked certificate is refused as
+       before, and the one that it names may be revoked too. AWID works it out
+       when it is read, so certificates from before it have it. A member's new
+       certificate gives their last revoked one a new position, so a reader
+       that has read past it hears of the change.
        A reader keeps every revocation that it has read, also when a whole
        list no longer has it: a revocation is one-way. The aweb server keeps
        them for as long as it keeps the team's list, and logs the ones that the
@@ -1487,7 +1512,7 @@ signed object above when the registry can attest the exact current
 credential. Omit it when the credential is ineligible or issuance is
 unavailable. The existing certificate fields and fetch refusals still
 apply. A response carrying `standing` uses `Cache-Control: no-store`.
-The anonymous certificate status response keeps its four fields.
+The anonymous certificate status response has no standing statement.
 
 The member uses its selected registry and verifies the statement's binding
 to its certificate and key. Without a usable statement it has no ordinary
