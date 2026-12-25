@@ -49,13 +49,15 @@ class AnsweringPerson:
 
     ``certificate_id`` is None when the person holds no certificate there.
     ``revoked`` marks a person whose only certificates in the team are revoked.
-    ``machine_id`` is their computer that started the member, if one did.
+    ``machine_id`` is their computer that started the member, if one did, and
+    ``machine_domain`` the domain whose registry holds its ID.
     """
 
     did_aw: str
     certificate_id: str | None = None
     revoked: bool = False
     machine_id: str | None = None
+    machine_domain: str | None = None
 
 
 def person_removed() -> HTTPException:
@@ -96,9 +98,11 @@ def nearest_human(id_chain_result: object, *, member_did_aw: str) -> str | None:
     return human
 
 
-def nearest_machine(id_chain: object, *, did_key: str, human_did_aw: str) -> str | None:
-    """The computer that a member's verified chain names as its parent, when
-    the member is an agent that a computer of theirs started."""
+def nearest_machine(
+    id_chain: object, *, did_key: str, human_did_aw: str
+) -> tuple[str, str] | None:
+    """The computer that a member's verified chain names as its parent, and its
+    domain, when the member is an agent that a computer of theirs started."""
     if not isinstance(id_chain, Mapping):
         return None
     last = id_chain["certificates"][-1]["certificate"]
@@ -109,7 +113,7 @@ def nearest_machine(id_chain: object, *, did_key: str, human_did_aw: str) -> str
         or parent["id"] == human_did_aw
     ):
         return None
-    return parent["id"]
+    return parent["id"], last["domain"]
 
 
 async def resolve_answering_person(
@@ -121,7 +125,7 @@ async def resolve_answering_person(
     registration check has already read and cached, when the cached revocation
     list does not name it: no registry request of its own. Otherwise a fresh
     read of the team's certificates decides: the most recently issued active
-    certificate; with none active, the most recently issued revoked one; with
+    certificate that the revocation list does not name; with none active, the most recently issued revoked one; with
     none at all, no certificate.
     """
     domain, name = member_team_scope(team_id)
@@ -167,6 +171,15 @@ async def resolve_answering_person(
         key=lambda c: c.issued_at,
     )
     active = [c for c in theirs if c.revoked_at is None]
+    if active:
+        # A registry that lost a revocation gives the certificate as active;
+        # this server goes on refusing one that it knew to be revoked.
+        known = await revoked_certificates(
+            registry_client,
+            team_id,
+            certificate_ids=[c.certificate_id for c in active],
+        )
+        active = [c for c in active if c.certificate_id not in known]
     if active:
         return AnsweringPerson(did_aw, active[-1].certificate_id)
     if theirs:

@@ -742,9 +742,9 @@ async def main(stop: asyncio.Event) -> None:
                 clock=clock,
                 pinned_key=verify_key,
             )
-            # A verified complete head can initialize a cold floor. Read it
-            # from the real registry before publishing fixture readiness.
-            follower.view.apply(await reader.read_range(0), now=clock())
+            # Read the feed's head from the real registry before publishing
+            # fixture readiness.
+            await follower.sync_once()
             feeds.add(follower)
             feed_tasks = [asyncio.create_task(follower.run(poll_interval=1.0))]
             if peer is not None:
@@ -759,7 +759,7 @@ async def main(stop: asyncio.Event) -> None:
                     clock=clock,
                     pinned_key=verify_key,
                 )
-                peer_follower.view.apply(await peer_reader.read_range(0), now=clock())
+                await peer_follower.sync_once()
                 peer_feeds.add(peer_follower)
                 feed_tasks.append(
                     asyncio.create_task(peer_follower.run(poll_interval=1.0))
@@ -780,7 +780,7 @@ async def main(stop: asyncio.Event) -> None:
                     clock=clock,
                     pinned_key=team_verify_key,
                 )
-                team_follower.view.apply(await team_reader.read_range(0), now=clock())
+                await team_follower.sync_once()
                 feeds.add(team_follower)
                 feed_tasks.append(
                     asyncio.create_task(team_follower.run(poll_interval=1.0))

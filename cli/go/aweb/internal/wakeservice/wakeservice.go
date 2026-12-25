@@ -95,6 +95,9 @@ type Daemon struct {
 	// MachineActs is which service the broker asks for the acts of this
 	// machine's owner, or why it asks none.
 	MachineActs *wake.MachineActsStatus `json:"machine_acts,omitempty"`
+	// AgentStates is each service that the broker tells what this computer's
+	// agents do.
+	AgentStates []wake.AgentStatesStatus `json:"agent_states,omitempty"`
 }
 
 // Service is the wake service of one user of this machine. Program, Version

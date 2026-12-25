@@ -150,6 +150,23 @@ func newWakeRunCommand(stateDir *string, stateDirFlag func(*cobra.Command), noAr
 				loop.run(ctx)
 			}()
 			defer func() { <-acted }()
+			// And it tells each team's service what this machine's agents do.
+			told := make(chan struct{})
+			go func() {
+				defer close(told)
+				states := &agentStateLoop{
+					home: machineStatementHome, resolver: teamServiceResolver, now: time.Now, logf: logf, report: broker.SetAgentStates,
+					homes: func() (homes []string) {
+						for _, instance := range broker.Status().Instances {
+							homes = append(homes, instance.Home)
+						}
+						return homes
+					},
+					watch: agentWatch{framework: framework, now: time.Now, logf: logf},
+				}
+				states.run(ctx)
+			}()
+			defer func() { <-told }()
 			runErr := make(chan error, 1)
 			go func() { runErr <- broker.Run(ctx) }()
 			select {

@@ -6,6 +6,7 @@ import httpx
 from request_signing import team_auth
 import pytest
 
+from aweb.answering_person import AnsweringPerson, resolve_answering_person
 from awid import registry as registry_module
 from awid.ratelimit import MemoryFixedWindowRateLimiter
 from awid.registry import CachedRegistryClient, RegistryClient, RegistryError
@@ -13,6 +14,7 @@ from awid.team_certificate import decode_team_certificate
 from awid_service.db import AwidDatabaseInfra
 from awid_service.main import create_app as create_registry_app
 from test_dashboard_privacy import TEAM, TEAM_NAME, registered_privacy_app  # noqa: F401
+from test_messages_http import _encode_certificate, _make_certificate, _make_keypair
 
 __all__ = ["registered_privacy_app"]
 
@@ -195,6 +197,16 @@ async def _copy_registry(pool, source, target):
             await conn.execute(copy)  # nonliteral-call: each table of the copy
 
 
+class _Switched(httpx.AsyncBaseTransport):
+    """One registry address, answered by whichever database is in use."""
+
+    def __init__(self, app):
+        self.app = app
+
+    async def handle_async_request(self, request):
+        return await httpx.ASGITransport(app=self.app).handle_async_request(request)
+
+
 @pytest.mark.asyncio
 async def test_a_member_removed_after_the_registry_lost_a_write_is_refused(
     registered_privacy_app, shared_test_pool, monkeypatch
@@ -211,16 +223,8 @@ async def test_a_member_removed_after_the_registry_lost_a_write_is_refused(
     )
     copy.state.awid_public_origins = ("http://registry.test",)
 
-    class Switched(httpx.AsyncBaseTransport):
-        """One registry address, answered by whichever database is in use."""
-
-        app = env.registry_app
-
-        async def handle_async_request(self, request):
-            return await httpx.ASGITransport(app=self.app).handle_async_request(request)
-
     original = env.app.state.awid_registry_client
-    transport = Switched()
+    transport = _Switched(env.registry_app)
     cached = CachedRegistryClient(
         "http://registry.test",
         env.redis,
@@ -271,3 +275,90 @@ async def test_a_member_removed_after_the_registry_lost_a_write_is_refused(
         finally:
             env.app.state.awid_registry_client = original
             await cached.aclose()
+
+
+@pytest.mark.asyncio
+async def test_a_person_known_as_removed_admits_no_agent_after_a_lost_write(
+    registered_privacy_app, shared_test_pool, monkeypatch
+):  # noqa: F811
+    """What a connect asks of the person that an agent answers to, when the
+    registry has lost their removal and gives their certificate as active."""
+    env = registered_privacy_app
+    clock = [1_000_000]
+    monkeypatch.setattr(registry_module, "_cache_now", lambda: clock[0])
+    copy_db = AwidDatabaseInfra(schema="privacy_registry_copy")
+    await copy_db.initialize(shared_pool=shared_test_pool, run_migrations=True)
+    copy = create_registry_app(
+        db_infra=copy_db, redis=env.redis, rate_limiter=MemoryFixedWindowRateLimiter()
+    )
+    copy.state.awid_public_origins = ("http://registry.test",)
+    transport = _Switched(env.registry_app)
+    token = env.app.state.awid_registry_client.service_token
+    cached = CachedRegistryClient(
+        "http://registry.test", env.redis, transport=transport, service_token=token
+    )
+    controller = RegistryClient(
+        registry_url="http://registry.test", transport=transport, service_token=token
+    )
+    person_key, _, person_did = _make_keypair()
+    person = (await controller.register_did(person_did, person_key)).did_aw
+
+    async def admit(certificate_id, alias):
+        certificate = _make_certificate(
+            env.team_sk,
+            env.team_did,
+            person_did,
+            team_id=TEAM,
+            alias=alias,
+            identity_scope="global",
+            member_did_aw=person,
+            certificate_id=certificate_id,
+        )
+        await controller.register_team_certificate(
+            "example.test",
+            TEAM_NAME,
+            team_controller_signing_key=env.team_sk,
+            certificate_id=certificate_id,
+            member_did_key=person_did,
+            member_did_aw=person,
+            member_address=None,
+            alias=alias,
+            identity_scope="global",
+            certificate=_encode_certificate(certificate),
+        )
+
+    async def answering():
+        clock[0] += 200
+        return await resolve_answering_person(cached, team_id=TEAM, did_aw=person)
+
+    async with copy.router.lifespan_context(copy):
+        try:
+            await cached.invalidate_team_certificate_cache("example.test", TEAM_NAME)
+            await admit("person-first", "person")
+            assert await answering() == AnsweringPerson(person, "person-first")
+            await _copy_registry(
+                shared_test_pool, "privacy_registry", "privacy_registry_copy"
+            )
+            await controller.revoke_team_certificate(
+                "example.test",
+                TEAM_NAME,
+                team_controller_signing_key=env.team_sk,
+                certificate_id="person-first",
+            )
+            removed = AnsweringPerson(person, "person-first", revoked=True)
+            assert await answering() == removed
+
+            transport.app = copy
+            assert await answering() == removed
+            # The team removes them again at the registry, and admits them anew.
+            await controller.revoke_team_certificate(
+                "example.test",
+                TEAM_NAME,
+                team_controller_signing_key=env.team_sk,
+                certificate_id="person-first",
+            )
+            await admit("person-second", "person")
+            assert await answering() == AnsweringPerson(person, "person-second")
+        finally:
+            await cached.aclose()
+            await controller.aclose()
