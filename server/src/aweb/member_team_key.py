@@ -916,26 +916,25 @@ def grant_issuer_current(row) -> bool:
     certificate: the subject is a member under the current key and that
     member's certificate is the one the grant was issued from. A credential
     issued from a superseded certificate does not return: reaccepting the
-    member does not renew an earlier delegation (Session grants, docs/identity.md:807-811).
+    member does not renew an earlier delegation (docs/identity.md, "Session grants").
     """
     if not member_key_current(row):
         return False
-    issuer = str(row.get("issued_by_certificate_id") or "").strip()
     current = str(row.get("certificate_id") or "").strip()
-    return not issuer or issuer == current
+    return row["issued_by_certificate_id"] == current
 
 
 def grant_issuer_current_sql(*, agent: str, grant: str) -> str:
     """The SQL form of grant_issuer_current for joined presence readers.
 
-    Session grants (docs/identity.md:807-811) retains exact issuing-certificate equality after
-    reacceptance. Legacy issuer-ID-less grants keep their existing lifetime.
-    Both aliases are source-code identifiers, never request values.
+    A reaccepted member does not renew an earlier delegation (docs/identity.md,
+    "Session grants"). Both aliases are source-code identifiers, never request values.
     """
     for alias in (agent, grant):
         if not re.fullmatch(r"[A-Za-z_][A-Za-z_0-9]*", alias):
             raise ValueError("Invalid grant eligibility SQL alias")
     current_key = member_key_current_sql(agent)
-    issuer = f"NULLIF(BTRIM({grant}.issued_by_certificate_id), '')"
-    current = f"NULLIF(BTRIM({agent}.certificate_id), '')"
-    return f"({current_key} AND ({issuer} IS NULL OR {issuer}={current}))"
+    return (
+        f"({current_key} AND "
+        f"{grant}.issued_by_certificate_id=BTRIM({agent}.certificate_id))"
+    )

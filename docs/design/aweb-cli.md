@@ -2689,7 +2689,7 @@ machine, as in `team join` below. They sign with their membership of M (T's orga
 default): its certificate and their chain, in the existing member request
 authentication, in the member-invitation mint below with the closed body
 `{team: T's bare name, address (trimmed and lowercased), alias_hint?,
-replace?}`. S, the service, is the one M's team server record
+replace?, issue_id?}`. S, the service, is the one M's team server record
 names, and nothing is sent until that record verifies. A given `--service`
 must be S, or the origin whose `/api` mount S is. The answer must be a person's global invitation to T
 whose `aw_inv_v1_` token names S. Answer: `{status: "invited", invite_id,
@@ -2706,6 +2706,29 @@ also carries the service's sentence (`message`) and the page to act on
 (`page`), such as `needs_business` on Free's fourth person (HTTP 402), the
 client prints the sentence as written, and the page after it unless the
 sentence holds it (aweb-aehl).
+
+<a id="inviting-an-address-that-may-get-an-id"></a>
+**When the invited person has no ID.** `"issue_id": true` in that body says
+that the inviter was told, before they confirmed, that T's organisation gives
+the person an ID when they accept, if they have none. T's organisation is the
+domain of T, which is the domain of M; no other organisation issues on this
+invitation.
+- **Who writes it.** Only a client that showed the inviter that sentence, with
+  the organisation's name, before it signed. Where custody signs for a held
+  person, the sentence stood on the form that they confirmed.
+- **Its form.** It is `true` or absent; any other value makes the request
+  malformed. Only the address form takes it: an invitation that names a person
+  by their ID needs none. A request with `replace` says it anew; nothing is
+  taken from the invitation that it replaces.
+- **What it does not do.** It gives no authority: the inviter must hold
+  `people.issue` when the ID is issued. It asks for nothing when the person has
+  an ID already.
+- **Without it** the invitation admits only a person who has an ID. One who has
+  none is refused before anything is written (409 `invitation_gives_no_id`),
+  and is told to ask for a new invitation.
+
+The rule for the issuer is in
+[ID certificates](../id-certificates.md#a-persons-address-at-issuance).
 
 An own-domain founding's admin team is invited into from its founder home:
 `aweb team invite <did:aw> --human-domain D --name A --team admin:<domain>
