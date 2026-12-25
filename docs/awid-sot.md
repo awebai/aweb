@@ -1558,11 +1558,14 @@ range. Caches and relays preserve the observation time.
 For new ordinary effects, the qualified current time must be at or after the
 observation and before both the statement's expiry and the observation plus
 30 seconds. An unprovable time,
-unapplied or stale observation, or unresolved gap refuses. The aweb server's
-qualified current time is the Linux kernel's clock, read with `adjtimex(2)`,
-within the kernel's own bound on its error. It is unprovable while the kernel
-says that the clock is not synchronised, inside a leap second, where that
-bound is over 1.25 seconds, and on any other system. Fetching or
+unapplied or stale observation, or unresolved gap refuses. A verifier's
+qualified current time, whether the verifier is the aweb server or an app
+that admits members by standing, is the Linux kernel's clock, read with
+`adjtimex(2)`, within the kernel's own bound on its error. It is unprovable
+while the kernel says that the clock is not synchronised, inside a leap
+second, where that bound is over 1.25 seconds, and on any other system.
+`awid.standing_clock` provides it (`kernel_clock_evidence` with
+`KERNEL_CLOCK_CEILING`), and a verifier with no such evidence refuses. Fetching or
 following the feed happens outside ordinary request verification. Already
 admitted work may finish. The same feed response establishes idle freshness
 and carries invalidations. Recovery and positive local rows use authoritative

@@ -1,0 +1,1 @@
+- docs/awid-sot.md: the qualified current time for member standing is stated for any verifier, the aweb server or an app that admits members by standing: the Linux kernel's clock through `awid.standing_clock`. A verifier with no such evidence refuses. Contract text only; no behaviour changes.
