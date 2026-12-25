@@ -964,9 +964,9 @@ console.log(JSON.stringify({ meta: { retired: existsSync(${JSON.stringify(settle
 test("a lost agent's way back is aweb's", async () => {
   const r = spawnSync(process.execPath, ["--input-type=module", "-e", `
     import { enterFrameworkPair } from ${JSON.stringify(new URL("../lib/framework-pair.mjs", import.meta.url).href)};
-    import { lostLine } from ${JSON.stringify(new URL("../lib/status-words.mjs", import.meta.url).href)};
+    import { wayBackLine } from ${JSON.stringify(new URL("../lib/status-words.mjs", import.meta.url).href)};
     enterFrameworkPair();
-    console.log(lostLine({ instance: "helper-1", home: "/nowhere", running: false, sessionEnd: "lost" }));`], { encoding: "utf8" });
+    console.log(wayBackLine({ instance: "helper-1", home: "/nowhere", running: false, sessionEnd: "lost" }));`], { encoding: "utf8" });
   assert.equal(r.stdout, "lost: `aweb start helper-1 --resume` brings it back\n", r.stderr);
 });
 

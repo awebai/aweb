@@ -1,0 +1,1 @@
+- **`aweb status` says when an agent's program has ended.** Such an agent read `idle`, like one that was stopped, while nobody answered what was sent to it. It now reads `ENDED`, with the command that starts it again.
