@@ -74,7 +74,7 @@ async function reader(given: Given) {
       ...(address && !given.signs ? {} : { sender_membership: { team_id: team, state: "active", member_did_aw: ann.did_aw, member_did_key: ann.did_key, member_alias: "ann", ...given.row } }) }] } as never);
     vi.spyOn(client, "post").mockResolvedValue({} as never);
     async function* events(): AsyncGenerator<AgentEvent> { yield { type: "mail_message", message_id } as AgentEvent; }
-    await consumeAgentEvents({ client, self, pinStore, pinStoreWriter: { compareAndSet: async () => {} }, trust,
+    await consumeAgentEvents({ client, self, teamID: team, pinStore, pinStoreWriter: { compareAndSet: async () => {} }, trust,
       ...(given.aside ? { setAside: { command: "aweb" }, deliveryStore: await DeliveryStore.load(join(await mkdtemp(join(tmpdir(), "home-enrollment-")), "delivered.json")) } : {}),
       onAwakening: ({ kind, meta }: ChannelAwakening) => { if (kind === "mail") shown.push(meta); } } as never, new Set(), events());
     return { shown: shown[0], asked, pinStore };

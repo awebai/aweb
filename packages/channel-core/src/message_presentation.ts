@@ -7,9 +7,21 @@ import type { ChannelAwakening } from "./channel.js";
 const aliasPattern = /^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/;
 const noticeIDPattern = /^(?:[0-9a-f]{32}|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$/i;
 
+/** What follows the name of a sender whom nothing shows to be of a team. */
+export const TEAM_NOT_KNOWN = " (team not known)";
+
 function claimedSenderIdentifier(raw: string | undefined): string | undefined {
   const sender = raw?.trim() ?? "";
+  if (sender.endsWith(TEAM_NOT_KNOWN)) {
+    const name = sender.slice(0, -TEAM_NOT_KNOWN.length);
+    return !name.includes("/") && claimedSenderIdentifier(name) ? sender : undefined;
+  }
   if (aliasPattern.test(sender)) return sender;
+  const of = sender.indexOf(":");
+  if (of > 0 && !sender.startsWith("did:") && aliasPattern.test(sender.slice(0, of))) {
+    const address = claimedSenderIdentifier(sender.slice(of + 1));
+    return address?.includes("/") && !address.includes(":") ? `${sender.slice(0, of)}:${address}` : undefined;
+  }
   // Bound the base58 input before calling the existing identifier codecs.
   if (sender.startsWith("did:key:") && sender.length <= 56 && isCanonicalDidKey(sender)) return sender;
   if (sender.startsWith("did:aw:") && sender.length <= 35 && isCanonicalDidAw(sender)) return sender;
