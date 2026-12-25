@@ -9,12 +9,13 @@ The organization is made as docs/own-servers-install.md's step 4 says, so its
 keys are on the founder's computer. That computer is lost, and a second one
 gets the copy of the keys and nothing else.
 
-Claude Code is a stand-in that only stays running: what an agent answers needs
-a signed-in one. Neither computer has a service manager, so aweb runs in the
+Claude Code is a stand-in that shows a start's confirmation and a session: what
+an agent answers needs a signed-in one. Neither computer has a service manager, so aweb runs in the
 background by the command that machine add prints; that it installs its service
 under a real one is .github/workflows/wake-service.yml's.
 """
 
+import json
 import re
 import time
 
@@ -23,6 +24,7 @@ from walk import (
     DOMAIN,
     NAME,
     PERSON,
+    ROOT,
     SUBNET,
     Walk,
     block,
@@ -35,10 +37,40 @@ from walk import (
 
 OWN, SERVERS = "own-domain-install.md", "own-servers-install.md"
 AGENT = "aweb-agent-1"
-STAND_IN = """#!/bin/sh
-case "$1" in --version) echo "2.1.300 (Claude Code)"; exit 0;; esac
-exec sleep infinity
-"""
+# The stand-in the Go tests start in a real tmux: it shows the confirmation
+# that the framework waits for at a start, and after its Enter a session.
+STAND_IN = (
+    "#!/usr/bin/env node\n"
+    + (ROOT / "cli/go/aweb/cmd/aweb/testdata/stand-in-claude.js").read_text()
+)
+# What the registry answers a removed member that asks for a new standing
+# statement, as the client says it (cli/go/aweb/cmd/aweb/member_standing.go).
+# It has no reason of its own there, so the whole message is matched.
+NO_STATEMENT = (
+    "member standing: fetch exact member statement: registry http 409:"
+    " Certificate has been revoked"
+)
+
+
+def lost_agent_answer(stdout):
+    """What `aweb mail inbox --json; echo "exit $?"` printed: "accepted",
+    "refused" when its one error says that the agent's certificate is revoked,
+    or any other answer, as "failed: ..."."""
+    body, _, exit_code = stdout.rstrip().rpartition("\nexit ")
+    try:
+        answer = json.loads(body)
+    except ValueError:
+        return f"failed: {stdout}"
+    if exit_code == "0" and isinstance(answer.get("messages"), list):
+        return "accepted"
+    error = answer.get("error") or {}
+    status = error.get("http_status")
+    if exit_code != "0" and (
+        (status, error.get("reason")) == (401, "certificate_revoked")
+        or (status, error.get("message")) == (409, NO_STATEMENT)
+    ):
+        return "refused"
+    return f"failed: {stdout}"
 
 
 class LostComputer(Walk):
@@ -67,18 +99,16 @@ class LostComputer(Walk):
         assert len(found) == len(dict(found)), f"a name is there twice: {found}"
         return dict(found)
 
-    def lost_agent(self, wanted):
-        """The lost agent, asking the team's service with its own key: whether
-        the service answers it, or refuses it for a WANTED reason."""
-        answer = self.person(
-            "bash", "-c",
-            'export PATH=$HOME/aweb:$PATH; home=$(find ~/acme -type d -name .aweb-standing-seat) && '
-            'aweb --identity-home "$home" mail inbox --json; echo "exit $?"',
-            check=False,
+    def lost_agent(self):
+        """The lost agent, asking the team's service with its own key."""
+        return lost_agent_answer(
+            self.person(
+                "bash", "-c",
+                'export PATH=$HOME/aweb:$PATH; home=$(find ~/acme -type d -name .aweb-standing-seat) && '
+                'aweb --identity-home "$home" mail inbox --json 2>/dev/null; echo "exit $?"',
+                check=False, step="lost: the agent's aweb mail inbox",
+            )
         )  # fmt: skip
-        if answer.rstrip().endswith("exit 0"):
-            return "accepted"
-        return "refused" if re.search(wanted, answer) else f"failed: {answer}"
 
     def walk(self):
         self.certificates()
@@ -108,7 +138,7 @@ class LostComputer(Walk):
         lost = self.machine_add(add)
         self.wake_running()
         self.spawned(PERSON, spawn)
-        assert self.lost_agent("x") == "accepted", "the agent does not work at all"
+        assert self.lost_agent() == "accepted", "the agent does not work at all"
         section("The copy of the keys, and the computer is lost")
         self.computer(BOB)
         run("bash", "-euo", "pipefail", "-c",
@@ -143,9 +173,7 @@ class LostComputer(Walk):
         section("The lost computer's agent is out")
         run("docker", "unpause", PERSON)
         deadline = time.monotonic() + 130
-        while (
-            answer := self.lost_agent("certificate_revoked|standing_denied|has been revoked")
-        ) != "refused":  # fmt: skip
+        while (answer := self.lost_agent()) != "refused":
             if time.monotonic() > deadline:
                 raise SystemExit(f"the lost agent is not refused: {answer}")
             time.sleep(3)
