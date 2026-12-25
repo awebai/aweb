@@ -64,6 +64,9 @@ type ReceivedSender struct {
 	// message carries, now or later, whatever its status: it is signed by a key
 	// that the owner has since replaced, or this reader cannot confirm it.
 	keyRefused *bool
+	// nothingUnread is set when the sender is VerificationStale though nothing
+	// failed to be read: the status stays until the sender changes.
+	nothingUnread *bool
 }
 
 func (s ReceivedSender) refuseKey() {
@@ -141,8 +144,12 @@ func (c *Client) normalizeReceivedSender(ctx context.Context, status Verificatio
 		return IdentityMismatch, nil
 	}
 	if teamID == "" || membership.TeamID != teamID {
-		// No later read as this team confirms a member of another.
+		// This team confirms no member of another. Reading again does not help:
+		// the sender needs an address, or a membership in this team.
 		sender.refuseKey()
+		if sender.nothingUnread != nil {
+			*sender.nothingUnread = true
+		}
 		return VerificationStale, nil
 	}
 	teamURL, teamRegistry, err := chain.DeliveryTeamRegistry.receivedRegistry(ctx, teamID)

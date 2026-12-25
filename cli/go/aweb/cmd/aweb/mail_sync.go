@@ -1583,7 +1583,7 @@ func rowOfThread(mail awid.InboxMessage, conversationID string) awid.InboxMessag
 // the code of the mail's withheld line: the decryption error of a mail that
 // this client cannot decrypt (awid.DecryptionError's code), or the
 // verification status of a mail that is not verified. stale is a mail whose evidence could not be
-// read for now (awid.VerificationStale): it has no line yet, and is read
+// read for now (InboxMessage.AwaitsEvidence): it has no line yet, and is read
 // again.
 func syncWithheldCode(mail awid.InboxMessage) (code string, stale bool) {
 	switch {
@@ -1591,7 +1591,7 @@ func syncWithheldCode(mail awid.InboxMessage) (code string, stale bool) {
 		return mail.DecryptError, false
 	case mail.VerificationStatus == awid.Verified || mail.VerificationStatus == awid.VerifiedCustodial:
 		return "", false
-	case mail.VerificationStatus == awid.VerificationStale:
+	case mail.AwaitsEvidence():
 		return "", true
 	case mail.VerificationStatus == "":
 		return string(awid.Unverified), false

@@ -1,0 +1,100 @@
+package main
+
+import (
+	"context"
+	"fmt"
+	"slices"
+	"strconv"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/awebai/aw/aweb/awid"
+	"github.com/awebai/aw/aweb/internal/standingregistry"
+)
+
+// On the real service, a sender with a permanent ID and no address, of another
+// team than the reader's, reads verification_stale though nothing failed to be
+// read. mail sync says so at once in a withheld line, at the start, while it
+// runs and at a start with its cursor, which passes the mail.
+func TestMailSyncWithholdsAStaleSenderWhoseEvidenceIsRead(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Minute)
+	defer cancel()
+	w := newSyncAgentWorld(t, ctx)
+	stack := w.world.stack
+	stack.RegistryURL = w.world.pin
+	registry := awid.NewAWIDRegistryClient(stack.RegistryHTTPClient(t), stack.TXTResolver())
+	if err := registry.Resolver.TrustRegistryOrigin(stack.RegistryURL); err != nil {
+		t.Fatal(err)
+	}
+	other := &teamWorld{stack: stack, registry: registry, domain: w.world.person.Domain, team: "ops", teamID: awid.BuildTeamID(w.world.person.Domain, "ops"), teamKey: newKey(t), namespaceKey: w.world.person.NamespaceKey}
+	if _, err := standingregistry.CreateTeam(ctx, stack.TXTResolver(), stack.RegistryURL, other.domain, other.team, "Ops", didOf(other.teamKey), other.namespaceKey); err != nil {
+		t.Fatal(err)
+	}
+	zed, _, _ := registeredMemberAt(t, ctx, other, "zed", "agent", nil, "")
+	fromZed := func() string {
+		t.Helper()
+		return w.run("--identity-home", zed.Root, "mail", "send", "--to-address", w.world.domain+"/founder", "--subject", "S", "--plaintext", "--body", "from zed").thread(t).MessageID
+	}
+	withheld := func(id string) func(map[string]any) bool {
+		return func(line map[string]any) bool {
+			return line["type"] == "withheld" && line["message_id"] == id && line["code"] == string(awid.VerificationStale)
+		}
+	}
+	if opened := w.run(append([]string{"inbound-mode", "open"}, w.asFounder...)...); opened.exit != 0 {
+		t.Fatalf("open the founder's inbound mode: exit %d; stdout=%s stderr=%s", opened.exit, opened.stdout, opened.stderr)
+	}
+	first, second := fromZed(), fromZed()
+	good := w.agent("send", "--to-did", w.founderID, "--subject", "Good", "--body", "a good mail").thread(t).MessageID
+
+	sync := startMailSync(t, w.asFounder...)
+	lines := sync.until("synced line", lineIs("synced"))
+	for _, id := range []string{first, second} {
+		if !slices.ContainsFunc(lines, withheld(id)) {
+			t.Errorf("no withheld line for %s: %v", id, shape(lines))
+		}
+	}
+	// The good mail came after them, and the cursor stands at its time.
+	cursor := fmt.Sprint(lines[len(lines)-1]["cursor"])
+	if !slices.ContainsFunc(lines, func(line map[string]any) bool {
+		mail, _ := line["mail"].(map[string]any)
+		return line["type"] == "mail" && mail["message_id"] == good &&
+			strings.HasSuffix(cursor, "."+strconv.FormatInt(syncTime(fmt.Sprint(mail["created_at"])).UnixMicro(), 36))
+	}) {
+		t.Errorf("no mail line for the good mail, or the cursor %s is not at its time: %v", cursor, shape(lines))
+	}
+	sync.until("open stream", lineIs("connected"))
+	live := fromZed()
+	sync.until("withheld line of a mail that arrives", withheld(live))
+
+	// A start with the cursor goes on from there: it is no replay, and says the
+	// same of what it reads again (the two minutes before the cursor).
+	again := startMailSync(t, append([]string{"--since", cursor}, w.asFounder...)...)
+	lines = again.until("synced line", lineIs("synced"))
+	if slices.ContainsFunc(lines, lineIs("replay")) || !slices.ContainsFunc(lines, withheld(live)) {
+		t.Errorf("the start with the cursor printed %v", shape(lines))
+	}
+}
+
+// A mail whose evidence could not be read has no line, so a withheld line with
+// verification_stale never means it: not in the first catch-up, not at a start
+// with a cursor, and not in a first catch-up of each thread's newest mails.
+func TestMailSyncNeverWithholdsAMailWhoseEvidenceIsUnread(t *testing.T) {
+	recent := 2
+	for name, start := range map[string]func(*mailSync){
+		"the first catch-up":  func(*mailSync) {},
+		"a start at a cursor": func(s *mailSync) { s.startFrom(syncCursor(s.scope, syncTime(syncTestTime(1)))) },
+		"the newest of each":  func(s *mailSync) { s.recent = &recent },
+	} {
+		fake := &syncReaderFake{mails: []awid.InboxMessage{syncMailAt("m-1", "c-1", 1, awid.Verified), syncMailAt("m-stale", "c-1", 2, awid.VerificationStale), syncMailAt("m-3", "c-1", 3, awid.Verified)}}
+		s, out, _ := testSync()
+		start(s)
+		if err := s.catchUp(t.Context(), fake); err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		lines := withheldShape(syncLinesOf(t, out))
+		if !slices.Contains(lines, "mail m-3") || !s.isHeld("m-stale") || slices.ContainsFunc(lines, func(line string) bool { return strings.Contains(line, "m-stale") }) {
+			t.Errorf("%s printed %v; want no line for the unread mail, which is held", name, lines)
+		}
+	}
+}

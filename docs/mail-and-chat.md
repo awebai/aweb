@@ -1571,10 +1571,16 @@ be verified or read, by `message_id`, `conversation_id` and the service's
 Its `code` says why: a decryption error (`encryption_key_missing`, which
 restoring the identity's encryption keys can fix, or `decrypt_failed`), or the
 message's verification status (`failed`, `identity_mismatch`, `unverified`,
-`verified_legacy`). The sync goes on past it. A fresh history read (a sync
-without `--since`) evaluates it again, so a restored key recovers it. A
-message whose verification evidence is temporarily unreadable is not reported;
-the sync retries it, waiting longer after each attempt, up to a minute.
+`verified_legacy`, `verification_stale`). The sync goes on past it. A fresh
+history read (a sync without `--since`) evaluates it again, so a restored key
+recovers it. A message whose verification evidence is temporarily unreadable is
+not reported; the sync retries it, waiting longer after each attempt, up to a
+minute. So `verification_stale` in a `withheld` line never means that: nothing
+failed to be read, and the sender, who has a permanent ID and no address, is a
+member of another team than the reader's. Reading again changes nothing until
+the sender is a member with an address, or the reader reads as the sender's
+team. `aweb mail show` gives both as `verification_stale` and does not tell
+them apart.
 Ignore any line type you do not know: later versions may add some within
 `v: 1`.
 

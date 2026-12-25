@@ -494,6 +494,10 @@ func (c *Client) MailReplyRecipient(ctx context.Context, source InboxMessage) (E
 		recipient, err := senderKey(source.checked, envelope, time.Now())
 		var unconfirmed *SenderNotConfirmedError
 		if errors.As(err, &unconfirmed) {
+			if source.VerificationStatus.Trusted() && !source.checked.Trusted() {
+				// Theirs, and signed by a key they have replaced (keyRefused).
+				unconfirmed.reason = "the sender has a new key since this message; nothing was sent. Ask them for a new message"
+			}
 			return E2EERecipientKey{}, err
 		}
 		if err != nil {
@@ -934,6 +938,16 @@ type InboxMessage struct {
 	// checked is the status that this client's check of this read gave.
 	// VerificationStatus shows it, and is also a field of the wire.
 	checked VerificationStatus
+	// nothingUnread is ReceivedSender.nothingUnread, of this read.
+	nothingUnread bool
+}
+
+// AwaitsEvidence reports whether reading the message again can settle who sent
+// it: evidence for the sender could not be read. A VerificationStale of which
+// this is false stays as long as the sender is who they are now, a member of
+// another team without an address.
+func (m InboxMessage) AwaitsEvidence() bool {
+	return m.VerificationStatus == VerificationStale && !m.nothingUnread
 }
 
 // SenderName names the sender by their name, and by their team too when it is
@@ -1284,7 +1298,7 @@ func (r *receivedMessage) applyToMail(m *InboxMessage) {
 	m.ToAddress = r.toAddress
 	m.Attachments = r.attachments
 	m.AttachmentsAvailable = r.attachmentsAvailable
-	m.VerificationStatus, m.checked = r.status, r.checked
+	m.VerificationStatus, m.checked, m.nothingUnread = r.status, r.checked, r.nothingUnread
 	m.IsContact = r.isContact
 	m.DecryptError = r.decryptError
 	m.Encrypted, m.Signature, m.SignedPayload = r.encrypted, r.signature, r.signedPayload
