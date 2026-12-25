@@ -3,8 +3,9 @@ import { afterEach, expect, test, vi } from "vitest";
 import { APIClient, computeDIDKey, PinStore, SenderTrustManager } from "../src/index.js";
 import { verifySignedPayload } from "../src/identity/signing.js";
 
-// A sender the projection does not settle is read as one member by key on a
-// server with the lookup routes, never through the roster (aweb-aegq.4.9).
+// A sender with no permanent ID and no member row, under a name of the reader's
+// own team, is read as one member by that name, never through the roster. The
+// answer can contradict them and never verify them.
 
 afterEach(() => vi.unstubAllGlobals());
 const team = "backend:acme.com";
@@ -12,7 +13,7 @@ const seed = (n: number) => new Uint8Array(32).fill(n);
 const did = (key: Uint8Array) => computeDIDKey(ed.getPublicKey(key));
 
 test.each([
-  ["active", "verified"],
+  ["active", "verification_stale"],
   ["other-key", "identity_mismatch"],
   ["member-not-found", "identity_mismatch"],
   ["inactive", "identity_mismatch"],
@@ -46,7 +47,7 @@ test.each([
   }));
   const registry = { resolveIdentity: vi.fn(async () => { throw new Error("no registry fallback"); }) };
   const trust = new SenderTrustManager(client, registry as never, team, did(receiver));
-  const result = await trust.normalizeTrust(new PinStore(), verified, `${team}/alice`, did(sender), undefined, did(receiver));
+  const result = await trust.normalizeTrust(new PinStore(), verified, "alice", did(sender), undefined, did(receiver));
   expect(result.status).toBe(expected);
   expect(paths).toEqual(["/v1/agents/by-alias/alice"]);
   expect(registry.resolveIdentity).not.toHaveBeenCalled();

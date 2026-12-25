@@ -710,15 +710,17 @@ sender's address does not exist, for a message signed by the pinned key, is
 `verification_stale`: not a forgery, and not current verification either. It is
 the same for a message arriving now and for one read again later; the registry
 gives one answer for an address that was retired and one that never existed, so
-no history cut is drawn.
+no history cut is drawn. A pin of a key alone, from before stable IDs, stands for
+that key and says nothing of a stable ID that a message claims beside it: such a
+sender is treated as one who is not pinned, `verification_stale` while the
+registry cannot be reached and `identity_mismatch` when it has no such address,
+until the registry confirms the ID.
 
-The delivering server can never delete a pin or its anti-rollback anchor. When
-the team roster or the read's membership projection gives a team-scoped member
-name to a local identity, the name's
-previous holder's pin moves to a retired key (`retired:<name>@<time>`) that no
-lookup reaches, keeping its record and anchor, and the name is free for the
-holder the roster names. A pin at a real `domain/name` address is never touched
-on the word of the roster or a membership attestation. A registered identity
+The delivering server can never delete a pin or its anti-rollback anchor. A local
+identity is its key, so nothing is pinned for one: its mail reads, writes and
+frees no pin, whatever name it has now or had before. A pin at a team-scoped
+member name, from an earlier client, stays in the file and no lookup reaches it.
+A registered identity
 that is not, or no longer, on the reader's team is verified against the
 registry and its pin: the roster's silence says nothing about it, and leaving a
 team is not a sign of forgery.

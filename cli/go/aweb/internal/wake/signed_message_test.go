@@ -19,23 +19,6 @@ import (
 
 var wakeSenderKey = ed25519.NewKeyFromSeed(make([]byte, ed25519.SeedSize))
 
-func serveWakeSender(w http.ResponseWriter, r *http.Request) bool {
-	// These fakes are servers older than the member lookup routes
-	// (aweb-aegq.4.9): they answer them with a bare 404, so the bundled
-	// channel-core reads the roster below, as it does against such a server.
-	if r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/v1/agents/by-") {
-		http.NotFound(w, r)
-		return true
-	}
-	if r.Method != http.MethodGet || r.URL.Path != "/v1/agents" {
-		return false
-	}
-	_ = json.NewEncoder(w).Encode(map[string]any{"team_id": "backend:acme.com", "agents": []map[string]any{{
-		"alias": "bob", "did_key": awid.ComputeDIDKey(wakeSenderKey.Public().(ed25519.PublicKey)), "identity_scope": "local",
-	}}})
-	return true
-}
-
 // signedWakeMessage signs the message as mail or chat from the wake sender.
 func signedWakeMessage(t *testing.T, kind string, message map[string]any) map[string]any {
 	t.Helper()
@@ -61,6 +44,10 @@ func signedMessageFrom(t *testing.T, key ed25519.PrivateKey, kind string, messag
 		t.Fatal(err)
 	}
 	message["from_did"] = payload["from_did"]
+	// The service's member row for the sender, as it comes with every message.
+	message["sender_membership"] = map[string]any{
+		"team_id": "backend:acme.com", "state": "active", "member_did_aw": nil, "member_did_key": payload["from_did"], "member_alias": "bob",
+	}
 	message["signature"] = base64.RawStdEncoding.EncodeToString(ed25519.Sign(key, []byte(canonical)))
 	message["signed_payload"] = canonical
 	return message
@@ -79,9 +66,6 @@ func TestBundledHoldsInvalidSenderUntilVerified(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if agent := r.Header.Get("User-Agent"); agent != "aweb-wake/9.9.9 (test/arch)" {
 			t.Errorf("the worker's %s %s was sent as %q", r.Method, r.URL.Path, agent)
-		}
-		if serveWakeSender(w, r) {
-			return
 		}
 		if r.Method == http.MethodPost {
 			acks.Add(1)

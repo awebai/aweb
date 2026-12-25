@@ -701,10 +701,12 @@ is settled by the projection with no roster read (aweb-aegq.3.1):
 | Projection missing | The authenticated live roster can only contradict: no such member, or one with another key, is `identity_mismatch`; the same key is `verification_stale` |
 | Failed signature or recipient mismatch | Preserve failure; never promote |
 
-The local-sender pin rule is unchanged, with the projection as its evidence: the
-previous holder of a team-scoped name keeps its pin under a retired key, and a
-real domain/name address is never touched
-([`local-sender-v2`](../test-vectors/trust/local-sender-v2.json)).
+A sender with no signed stable ID is their key, so nothing is pinned for them:
+another key is another sender, and the member row, read with every message, names
+the member's current key. Their mail reads, writes and frees no trust entry, also
+not one kept under the same name for the identity that holds the name now. Go and
+channel-core answer the same shared cases
+([`sender-label-v1`](../test-vectors/trust/sender-label-v1.json)).
 
 The encrypted sender's `from.team_id` is protected envelope data, not membership
 authority. The read-time server field supplies membership authority and survives

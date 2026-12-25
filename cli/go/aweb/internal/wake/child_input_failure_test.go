@@ -25,9 +25,6 @@ func TestBundledSubmittedFalseUsesBoundedRetryWithoutAcknowledgment(t *testing.T
 	}
 	var acks atomic.Int32
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if serveWakeSender(w, r) {
-			return
-		}
 		if r.Method == http.MethodPost {
 			acks.Add(1)
 			json.NewEncoder(w).Encode(map[string]any{"ok": true})
