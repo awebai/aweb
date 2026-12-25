@@ -1,0 +1,1 @@
+- When it accepts a message from another service, the server reads at most 256 entries of the sender's ID log, and at most 256 KB of any answer of their registry. More is refused as `sender_identity_evidence_too_large`.
