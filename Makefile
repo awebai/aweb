@@ -520,7 +520,7 @@ test-aweb-cli: prepare-native-cli-tests
 		scripts/test-cmd-aweb.sh --check $(AWEB_CLI_PARTS) || exit; \
 		status=0; for part in $$(seq 1 $(AWEB_CLI_PARTS)); do \
 			echo "cmd/aweb, part $$part of $(AWEB_CLI_PARTS)"; \
-			$(TEST_EGRESS_RUNNER) scripts/test-cmd-aweb.sh $$part $(AWEB_CLI_PARTS) -timeout 20m || status=1; \
+			$(TEST_EGRESS_RUNNER) scripts/test-cmd-aweb.sh $$part $(AWEB_CLI_PARTS) -v -timeout 20m || status=1; \
 		done; exit $$status
 
 # The candidate image prepares the locked old writer before the unit stage.
