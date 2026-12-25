@@ -33,6 +33,7 @@ from aweb.messaging.refusals import (
     SignedRecipientMismatch,
     recipient_selector_mismatch,
     MailConversationExists,
+    RecipientNotCurrentMember,
     SelfSendRefused,
 )
 from http import HTTPStatus
@@ -76,7 +77,6 @@ from aweb.event_types import MutationEventType
 from aweb.message_events import MailSentContext
 from aweb.identity_auth_deps import MessagingAuth, auth_dids, participant_dids
 from aweb.identity_binding import observe_current_identity_binding
-from aweb.member_team_key import recipient_not_found
 from aweb.team_auth_deps import recheck_request_standing
 from aweb.messaging.address_auth import (
     identity_recipient,
@@ -1797,7 +1797,7 @@ def _mail_target_refusal(refusal: MailTargetRefusal) -> Exception:
     if refusal.code is MailTargetRefusalCode.BARE_DID_FIRST_CONTACT:
         return _bare_did_first_contact_unsupported()
     if refusal.code is MailTargetRefusalCode.RECIPIENT_NOT_FOUND:
-        return recipient_not_found()
+        return RecipientNotCurrentMember()
     assert refusal.supplied is not None and refusal.resolved is not None
     return recipient_selector_mismatch(
         supplied=refusal.supplied, resolved=refusal.resolved

@@ -22,6 +22,7 @@ from aweb.messaging.refusals import (
     MailConversationExists,
     RecipientAddressNotFound,
     RecipientLeftTeam,
+    RecipientNotCurrentMember,
     RecipientRegistryUnavailable,
     SelfSendRefused,
 )
@@ -120,7 +121,7 @@ def send_refusal(
         return json.dumps(
             {"error": exc.detail, "reason": exc.code.value, "retryable": True}
         )
-    if isinstance(exc, (RecipientLeftTeam, SelfSendRefused)):
+    if isinstance(exc, (RecipientLeftTeam, RecipientNotCurrentMember, SelfSendRefused)):
         return json.dumps({"error": exc.detail, "reason": exc.code.value})
     if isinstance(exc, MailConversationExists):
         return json.dumps({"error": exc.recovery_action, "reason": exc.code.value})

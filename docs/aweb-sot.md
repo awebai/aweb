@@ -1245,7 +1245,7 @@ member the team has removed is refused with 404, `reason`
 Nothing was sent.",
 and one name of several refuses the whole send. A name that no current member
 holds, as when its agent has yet to reconnect after the team changed its key,
-is refused with 404 and asks for that. When the lists cannot be read
+is refused with 404 and the same `reason`, and asks for that. When the lists cannot be read
 the send is refused with 503 and can be tried again. An address reaches its
 identity, in the team or not.
 

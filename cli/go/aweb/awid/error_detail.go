@@ -46,6 +46,10 @@ func DescribeError(err error) ErrorDetail {
 	if !refused && RecipientRegistryUnavailable(err) {
 		detail.Code = ErrorCodeRecipientRegistryUnavailable
 	}
+	var absent *CrossRegistryNotFoundError
+	if errors.As(err, &absent) && absent.NotFound {
+		detail.Reason = ErrorCodeRecipientIdentityNotFound
+	}
 	if RecipientRegistryUnavailable(err) {
 		detail.Reason = ErrorCodeRecipientRegistryUnavailable
 	}
@@ -75,6 +79,11 @@ func DescribeError(err error) ErrorDetail {
 	}
 	return detail
 }
+
+// ErrorCodeRecipientIdentityNotFound is the reason of a send to a name that no
+// current member of the team has, as the service says it, or to an address that
+// nobody holds. Nothing was sent.
+const ErrorCodeRecipientIdentityNotFound = "recipient_identity_not_found"
 
 // ErrorCodeRecipientRegistryUnavailable is the reason of a send that failed
 // because the registry that says who holds the recipient's address did not

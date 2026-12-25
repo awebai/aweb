@@ -601,6 +601,10 @@ func networkError(err error, target string) error {
 		switch httpErrorReason(err) {
 		case "recipient_identity_not_found":
 			if detail := awid.DescribeError(err).Detail; detail != "" && detail != "recipient_identity_not_found" {
+				// The sentence about a name in the team does not say which name.
+				if !strings.Contains(target, "/") && !strings.Contains(detail, target) {
+					detail = fmt.Sprintf("agent not found: %s. %s", target, detail)
+				}
 				return &plainRefusal{text: termtext.Line(detail), err: err}
 			}
 			return fmt.Errorf("%s is not a member of your team or a registered address. Check the name with `aweb workspace status`.", target)

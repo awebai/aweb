@@ -1,0 +1,1 @@
+- A mail or a chat message to a name that no current member of the team has is refused with the `reason` `recipient_identity_not_found`, also after the agent retired, and so is one to an address that nobody holds. `aweb mail sync` hands on the reason that the service gives, in its `error` line.

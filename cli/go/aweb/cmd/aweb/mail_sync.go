@@ -2276,10 +2276,8 @@ func syncErrorReason(err error) string {
 		return otherPersonCode
 	case errors.Is(err, errReadingSeat):
 		return codeSendNeedsOwnClient
-	case awid.RecipientRegistryUnavailable(err):
-		return awid.ErrorCodeRecipientRegistryUnavailable
 	}
-	return ""
+	return awid.DescribeError(err).Reason
 }
 
 // continueThread refuses a mail into the existing thread conversationID unless
