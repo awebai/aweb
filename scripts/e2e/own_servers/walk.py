@@ -346,6 +346,10 @@ def block(containing, guide="own-servers-install.md"):
 
 
 class Walk:
+    # What docker exec needs to run as the person, when their computer's own
+    # user is another.
+    AS_PERSON = ()
+
     def __init__(self, pair, out):
         self.pair, self.out = pair, out
         self.server = ROOT / "server"
@@ -433,7 +437,9 @@ class Walk:
             )
 
     def person(self, *argv, at="/home/person", check=True, who=PERSON, **kw):
-        return run("docker", "exec", "-w", at, who, *argv, check=check, **kw)
+        return run(
+            "docker", "exec", *self.AS_PERSON, "-w", at, who, *argv, check=check, **kw
+        )
 
     def at_terminal(self, command, at, who=PERSON, rules=(), quiet=None, step=None):
         """COMMAND at a real terminal; its output. With QUIET, a label, only
@@ -461,7 +467,18 @@ class Walk:
 
     def _terminal(self, command, at, who, rules):
         return terminal(
-            ["docker", "exec", "-it", "-w", at, who, "bash", "-lc", command],
+            [
+                "docker",
+                "exec",
+                "-it",
+                *self.AS_PERSON,
+                "-w",
+                at,
+                who,
+                "bash",
+                "-lc",
+                command,
+            ],
             [
                 *rules,
                 Rule(
@@ -504,6 +521,9 @@ class Walk:
         )
         run("docker", "exec", "-i", who, "gnome-keyring-daemon", "--unlock", "--components=secrets",
             input=secrets.token_hex(16))  # fmt: skip
+        self.install_aweb(who)
+
+    def install_aweb(self, who):
         receipt = json.loads((self.pair / "build-receipt.json").read_text())
         self.person("/pair/aweb-release-pair", "install", f"/pair/{receipt['archive']}", "/home/person/aweb",
                     receipt["framework"]["bundle_sha256"], who=who)  # fmt: skip
@@ -529,6 +549,20 @@ class Walk:
         return self.at_terminal(
             f"export PATH=$HOME/aweb:$PATH; {command}", "/home/person/acme", quiet=quiet,
             step="founder: " + label(command.split()),
+        )  # fmt: skip
+
+    def own_organization(self, typed):
+        """The own-servers guide's step 4, "Make your organization", by the
+        person's own commands, which TYPED runs at their terminal."""
+        guide = "own-servers-install.md"
+        prepared = typed(
+            block(f"aweb org prepare {DOMAIN} --registry https://registry.{DOMAIN}", guide).strip()
+        )  # fmt: skip
+        value = re.search(r"awid=v1;[^\n\"]*", prepared)
+        assert value, prepared
+        self.names(f"--txt-record=_awid.{DOMAIN},{value[0].strip()}")
+        typed(
+            block(f"aweb org create --root-domain {DOMAIN} acme --service https://aweb.{DOMAIN}", guide).strip()
         )  # fmt: skip
 
     def machine_add(self, command, who=PERSON):

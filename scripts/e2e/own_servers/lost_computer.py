@@ -35,7 +35,7 @@ from walk import (
     section,
 )
 
-OWN, SERVERS = "own-domain-install.md", "own-servers-install.md"
+OWN = "own-domain-install.md"
 AGENT = "aweb-agent-1"
 # The stand-in the Go tests start in a real tmux: it shows the confirmation
 # that the framework waits for at a start, and after its Enter a session.
@@ -121,17 +121,7 @@ class LostComputer(Walk):
         section("The computer that will be lost: steps 1 to 5")
         self.computer(PERSON)
         self.healthy()
-        prepared = self.typed(
-            PERSON,
-            block(f"aweb org prepare {DOMAIN} --registry https://registry.{DOMAIN}", SERVERS).strip(),
-        )  # fmt: skip
-        value = re.search(r"awid=v1;[^\n\"]*", prepared)
-        assert value, prepared
-        self.names(f"--txt-record=_awid.{DOMAIN},{value[0].strip()}")
-        self.typed(
-            PERSON,
-            block(f"aweb org create --root-domain {DOMAIN} acme --service https://aweb.{DOMAIN}", SERVERS).strip(),
-        )  # fmt: skip
+        self.own_organization(lambda command: self.typed(PERSON, command))
         add, spawn = (
             block(b, OWN).strip() for b in ("aweb machine add", "aweb spawn aweb-agent")
         )
