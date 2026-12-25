@@ -355,26 +355,33 @@ type crossIssuerMember struct {
 // and admits a new registered member to it as alias.
 func (w *crossIssuerWorld) admitToTeam(t *testing.T, ctx context.Context, alias string) crossIssuerMember {
 	t.Helper()
-	teams := w.registryClient(t, w.teamRegistry)
 	teamKey := newKey(t)
 	if _, err := standingregistry.CreateTeam(ctx, w.stack.TXTResolver(), w.teamRegistry, w.teamDomain, "crew", "Crew", didOf(teamKey), w.teamNamespaceKey); err != nil {
 		t.Fatalf("create the team: %v", err)
 	}
 	key := newKey(t)
 	identity, chain := w.registeredMember(t, ctx, key)
+	return w.admit(t, ctx, alias, crossIssuerMember{key: key, identity: identity, chain: chain, teamKey: teamKey})
+}
+
+// admit gives member, whose identity is registered, its certificate as alias of
+// the team that member.teamKey signs for.
+func (w *crossIssuerWorld) admit(t *testing.T, ctx context.Context, alias string, member crossIssuerMember) crossIssuerMember {
+	t.Helper()
 	// The team registry accepts a member address only from its own address
 	// table, so the certificate names the member's did:aw and no address.
-	cert, err := awid.SignTeamCertificate(teamKey, awid.TeamCertificateFields{
-		Team: awid.BuildTeamID(w.teamDomain, "crew"), MemberDIDKey: identity.DID, MemberDIDAW: identity.StableID,
+	cert, err := awid.SignTeamCertificate(member.teamKey, awid.TeamCertificateFields{
+		Team: awid.BuildTeamID(w.teamDomain, "crew"), MemberDIDKey: member.identity.DID, MemberDIDAW: member.identity.StableID,
 		Alias: alias, IdentityScope: awid.IdentityModeGlobal,
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := teams.RegisterCertificate(ctx, w.teamRegistry, w.teamDomain, "crew", cert, teamKey); err != nil {
+	if err := w.registryClient(t, w.teamRegistry).RegisterCertificate(ctx, w.teamRegistry, w.teamDomain, "crew", cert, member.teamKey); err != nil {
 		t.Fatalf("register %s's certificate: %v", alias, err)
 	}
-	return crossIssuerMember{key: key, identity: identity, chain: chain, cert: cert, teamKey: teamKey}
+	member.cert = cert
+	return member
 }
 
 // ordinaryClient is the aweb team client's request path, its source composed
