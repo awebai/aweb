@@ -1909,6 +1909,11 @@ allow it. It cannot act for them, except to add agents of their own.
 - **The page says so first.** Before the person ends a computer, the page
   names the agents on it that will stop, since a computer that is ended need
   not be lost. To use it again, the person adds it again, with a new ID.
+- **When the registry does not answer.** The sign-in, the reading and the
+  adding of agents end at once all the same. The service goes on asking for
+  the revocation until the registry has recorded it. Until then the page says
+  that the computer's agents may still be running, and never that the computer
+  is ended.
 - **What stays is shown beside it.** Those agents stop, and still stay on the
   lists of their teams until they are removed
   ([revocation and loss](design/oats-machine-identity.md#5-revocation-loss-and-offboarding)).
