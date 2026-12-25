@@ -359,6 +359,46 @@ async def _close_unchosen_open_mode(db, did_aw: str) -> str:
     return INBOUND_MODE_TEAM_AND_CONTACTS
 
 
+async def _member_under_new_key(
+    db, *, team_id: str, alias: str, did_aw: str, did_key: str
+):
+    """The team's row of this permanent ID, moved to the key that connects.
+
+    The same permanent ID under a new key is the same member: its row keeps
+    its agent ID and what hangs on it (docs/aweb-sot.md, "Certificate
+    reissuance"). ``did_aw`` is the connect's verified ID. The row's own
+    verification mark is not asked, since a connect in another team under the
+    new key has cleared it. The session grants that the old key issued end;
+    its encryption keys are given out only beside the key that signed them.
+    """
+    row = await db.fetch_one(
+        """
+        SELECT agent_id, alias, human_name, agent_type, human_verified_key
+        FROM {{tables.agents}}
+        WHERE team_id = $1 AND did_aw = $2 AND deleted_at IS NULL
+        ORDER BY alias = $3 DESC, agent_id
+        LIMIT 1 FOR UPDATE
+        """,
+        team_id,
+        did_aw,
+        alias,
+    )
+    if row is None or row["alias"] != alias:
+        # Another name of this ID is refused by the caller, as for one key.
+        return row
+    await db.execute(
+        "UPDATE {{tables.agents}} SET did_key = $2 WHERE agent_id = $1",
+        row["agent_id"],
+        did_key,
+    )
+    await db.execute(
+        "UPDATE {{tables.identity_session_grants}} SET revoked_at = NOW() "
+        "WHERE subject_agent_id = $1 AND revoked_at IS NULL",
+        row["agent_id"],
+    )
+    return row
+
+
 async def _ensure_agent(
     db: AsyncDatabaseManager | TransactionManager,
     team_id: str,
@@ -466,6 +506,10 @@ async def _ensure_agent(
         team_id,
         did_key,
     )
+    if existing_agent is None and did_aw:
+        existing_agent = await _member_under_new_key(
+            db, team_id=team_id, alias=alias, did_aw=did_aw, did_key=did_key
+        )
     if existing_agent:
         return await _update_existing_agent(existing_agent)
 
@@ -1268,6 +1312,7 @@ async def connect_endpoint(
         team_id=cert_info["team_id"],
         alias=cert_info["alias"],
         did_key=cert_info["did_key"],
+        did_aw=binding.did_aw if (binding := cert_info.get("identity_binding")) else "",
     )
     if holder is not None:
 
