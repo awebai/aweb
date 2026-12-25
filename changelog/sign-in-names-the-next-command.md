@@ -1,1 +1,0 @@
-- `aweb auth login` ends with the command that sets up your organization on this computer, for each one you made in your browser or elsewhere, and `aweb status` says the same step before `aweb machine add`. `aweb org create NAME` for an organization you have already says where it is now (`acme.aweb.ai is in ~/acme.`) and no longer reads as if it made another.

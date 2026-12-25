@@ -119,16 +119,21 @@ async def _machine_person(machine: _Machine, registry) -> str:
     return person
 
 
-async def _whose(aweb, report: _Report) -> tuple[dict[str, str], dict[str, str]]:
+async def _whose(
+    aweb, report: _Report
+) -> tuple[dict[str, str], dict[str, str], set[str]]:
     """For each subject of the report that is this computer's the person it was
-    found to answer to, or for a grant its team; and why the others are not."""
+    found to answer to, or for a grant its team; why the others are not; and
+    the domains that the chains of its agents name for it."""
     machine = report.machine.id
     named = {entry.subject for entry in report.agents}
     own: dict[str, str] = {}
     known: set[str] = set()
+    domains: set[str] = set()
     for row in await aweb.fetch_all(
         """
-        SELECT did_key, answers_to_did_aw, answers_to_machine_id
+        SELECT did_key, answers_to_did_aw, answers_to_machine_id,
+               answers_to_machine_domain
         FROM {{tables.agents}} WHERE did_key = ANY($1::text[]) AND deleted_at IS NULL
         """,
         [entry.agent for entry in report.agents if entry.agent],
@@ -136,6 +141,7 @@ async def _whose(aweb, report: _Report) -> tuple[dict[str, str], dict[str, str]]
         known.add(row["did_key"])
         if row["answers_to_machine_id"] == machine:
             own[row["did_key"]] = row["answers_to_did_aw"]
+            domains.add(row["answers_to_machine_domain"])
     for row in await aweb.fetch_all(
         """
         SELECT grant_id::text AS grant_id, team_id, machine_id
@@ -149,10 +155,11 @@ async def _whose(aweb, report: _Report) -> tuple[dict[str, str], dict[str, str]]
         known.add(row["grant_id"])
         if row["machine_id"] == machine:
             own[row["grant_id"]] = row["team_id"]
-    return own, {
+    not_own = {
         subject: "not_this_computers" if subject in known else "agent_not_found"
         for subject in named - own.keys()
     }
+    return own, not_own, domains
 
 
 async def _tell_teams(aweb, redis, subjects: list[str]) -> None:
@@ -257,11 +264,21 @@ async def report_states(
             )
         if now - kept["heard_at"] < REPORTS_APART:
             raise _too_soon()
-    own, not_own = await _whose(aweb, report) if report.agents else ({}, {})
+    own, not_own, domains = (
+        await _whose(aweb, report) if report.agents else ({}, {}, set())
+    )
     if kept is None and not own:
         # No registry is asked, and nothing kept, for a stranger's word.
         raise refuse(
             404, "machine_unknown", "No agent of this computer is known here yet."
+        )
+    if kept is not None:
+        domains.add(kept["domain"])
+    if domains and machine.domain not in domains:
+        # Only a registry that this service has reason to ask is asked. A run
+        # that named its computer gives no domain; its grant's ID is the reason.
+        raise refuse(
+            403, "machine_invalid", "The computer's ID is known here in another domain."
         )
     registry = application_registry_client(request.app.state)
     if (
@@ -292,12 +309,14 @@ async def report_states(
         first = await tx.fetch_one(
             """
             INSERT INTO {{tables.machines}} AS m
-                (machine_id, did_key, person_id, checked_at, made_at, heard_at, next_within)
-            VALUES ($1, $2, $3, $4, $5, $6, $7)
+                (machine_id, did_key, person_id, checked_at, made_at, heard_at, next_within,
+                 domain)
+            VALUES ($1, $2, $3, $4, $5, $6, $7, $9)
             ON CONFLICT (machine_id) DO UPDATE
             SET did_key = EXCLUDED.did_key, person_id = EXCLUDED.person_id,
                 checked_at = EXCLUDED.checked_at, made_at = EXCLUDED.made_at,
-                heard_at = EXCLUDED.heard_at, next_within = EXCLUDED.next_within
+                heard_at = EXCLUDED.heard_at, next_within = EXCLUDED.next_within,
+                domain = EXCLUDED.domain
             WHERE m.made_at < EXCLUDED.made_at AND m.heard_at <= $8
             RETURNING machine_id
             """,
@@ -309,6 +328,7 @@ async def report_states(
             now,
             NEXT_WITHIN,
             now - REPORTS_APART,
+            machine.domain,
         )
         if first is None:
             # Another report of this computer came in between.

@@ -1,7 +1,7 @@
 # The state of an agent on another computer
 
-Status: the service takes reports and gives them to the team; no released client
-sends them yet.
+Status: built in the service and in the computer's background service; not yet
+released.
 
 A person sees in the browser whether an agent of their team works, is idle,
 has stopped or needs somebody, also when it runs on another computer. Only
@@ -71,6 +71,18 @@ The first that applies:
 
 `null` is said, and never replaced by `idle`.
 
+## Where the computer reads them
+
+The framework says what each agent does. Asking it starts a program that looks
+at every agent, so the background service (`aweb wake service`) looks every 2
+seconds whether a file has changed that changes with a state, and asks only
+then: at most once in 5 seconds, and once a minute anyway, for a session that
+died and left no file. No message waits for this.
+
+It reports the agents of the organization's directory that the computer runs
+its owner's acts in, and of every other one where it wakes an agent. When the
+framework cannot be asked for 2 minutes, the states are reported as `null`.
+
 ## What the service takes
 
 In this order, so that a report costs nothing before it has earned it:
@@ -79,8 +91,8 @@ In this order, so that a report costs nothing before it has earned it:
    `machine.did_key`, and `service_url` is the service's own. Nothing is read
    or asked before that.
 2. `made_at` is within 30 seconds of the service's time; else 422
-   `clock_wrong` with `service_time`, and `aweb status` on that computer says
-   that its clock is wrong. It is later than that of the last report taken from
+   `clock_wrong` with `service_time`, and `aweb wake service status` on that
+   computer says that its clock is wrong. It is later than that of the last report taken from
    this computer, else 409 `report_not_newer`: no report counts twice, and no
    older one after a newer.
 3. At least 5 seconds have passed since the last report taken from this
@@ -89,8 +101,10 @@ In this order, so that a report costs nothing before it has earned it:
    of the report is this computer's, by 6. Else 404 `machine_unknown`; no
    registry is asked and nothing is kept. A computer whose agents have not
    connected yet sends again.
-5. The computer's ID is valid at its registry, with this key, and answers to a
-   person. The service asks the registry when its last answer for this computer
+5. The domain is the one that this service knows for the computer, from its
+   agents' chains or its last report; else 403 `machine_invalid`, and no
+   registry is asked. The computer's ID is valid at its registry, with this
+   key, and answers to a person. The service asks the registry when its last answer for this computer
    is more than an hour old, or names another key.
 6. For each `agent`: a current member whose verified ID chain names
    this computer as its parent, as the service recorded when the agent last
