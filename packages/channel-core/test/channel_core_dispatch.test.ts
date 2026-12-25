@@ -485,7 +485,7 @@ describe("channel-core dispatchAgentEvent", () => {
     const sessionIDs = Array.from({ length: 5 }, (_, index) => `burst-session-${index + 1}`);
     const envelopes = await Promise.all(sessionIDs.map(async (sessionID, index) => {
       const env: MessageEnvelope = {
-        from: "acme.com/alice",
+        from: "backend:acme.com/alice",
         from_stable_id: "did:aw:alice",
         from_did: vectors.did,
         to: self.alias,
@@ -599,7 +599,7 @@ describe("channel-core dispatchAgentEvent", () => {
     expect(rosterRequests).toHaveBeenCalledTimes(1);
   });
 
-  test("bounds roster reads across the presentations of addressed senders and refreshes reused misses", async () => {
+  test("bounds roster reads across the presentations of senders named by the team and refreshes reused misses", async () => {
     const teamID = "backend:acme.com";
     let now = 0;
     const alice = { alias: "alice", seed: b64ToBytes(vectors.seed), did: vectors.did };
@@ -621,7 +621,7 @@ describe("channel-core dispatchAgentEvent", () => {
     async function batch(prefix: string, senders: (typeof alice)[]) {
       return Promise.all(senders.map(async (sender, index) => {
         const env: MessageEnvelope = {
-          from: `acme.com/${sender.alias}`, from_did: sender.did, from_stable_id: `did:aw:${sender.alias}`, to: self.alias, to_did: self.did,
+          from: `${teamID}/${sender.alias}`, from_did: sender.did, from_stable_id: `did:aw:${sender.alias}`, to: self.alias, to_did: self.did,
           type: "mail", subject: "Roster", body: "A teammate's message",
           timestamp: "2025-01-01T00:00:00Z", message_id: `${prefix}-${index}`,
         };
