@@ -550,7 +550,7 @@ func (c *Client) addressedSessionParticipant(ctx context.Context, sessionID stri
 		if len(addresses) != 1 {
 			return E2EERecipientKey{}, false, nil
 		}
-		identity, err := c.ResolveIdentity(ctx, otherAddresses[0])
+		identity, err := c.resolveSealedRecipient(ctx, "chat", otherAddresses[0])
 		if err != nil || identity == nil || identity.EncryptionKey == nil || strings.TrimSpace(identity.DID) != strings.TrimSpace(otherDIDs[0]) {
 			return E2EERecipientKey{}, false, nil
 		}
@@ -667,7 +667,7 @@ func (c *Client) e2eeChatRecipients(ctx context.Context, aliases []string, dids 
 		recipients = append(recipients, recipient)
 	}
 	for _, target := range addresses {
-		identity, err := c.ResolveIdentity(ctx, target)
+		identity, err := c.resolveSealedRecipient(ctx, "chat", target)
 		if err != nil {
 			return nil, err
 		}
@@ -683,7 +683,7 @@ func (c *Client) e2eeChatRecipients(ctx context.Context, aliases []string, dids 
 		})
 	}
 	for _, target := range dids {
-		identity, err := c.ResolveIdentity(ctx, target)
+		identity, err := c.resolveSealedRecipient(ctx, "chat", target)
 		if err != nil {
 			return nil, err
 		}

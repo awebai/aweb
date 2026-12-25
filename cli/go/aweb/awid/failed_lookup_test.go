@@ -62,7 +62,15 @@ func TestOnlyTheSendersOwnRegistrySaysThatTheirAddressIsGone(t *testing.T) {
 	client := func(pins *PinStore, lookup registryTXTLookup, own string) (*Client, *RegistryResolver) {
 		resolver := NewRegistryResolver(registries, &registryTXTResolver{lookups: map[string]registryTXTLookup{"_awid.acme.com": lookup}})
 		routeUntrustedResolverRegistriesToInjectedClient(resolver)
-		resolver.setRegistryPolicy(readers, own)
+		var err error
+		if own == "" {
+			err = resolver.SetAddresslessReaderRegistryURL(readers, readers, "team.example")
+		} else {
+			err = resolver.SetIdentityRegistryURL(readers, own)
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
 		c, err := New(service.URL)
 		if err != nil {
 			t.Fatal(err)
@@ -107,12 +115,12 @@ func TestOnlyTheSendersOwnRegistrySaysThatTheirAddressIsGone(t *testing.T) {
 	}{
 		"the registry that the record names":                                  {named, named, reader, gone, false},
 		"the reader's, where a domain without a record lives":                 {none, none, reader, gone, false},
-		"the reader's fixed one, where the sender was verified":               {none, none, "", gone, false},
+		"a reader with no address, and a domain without a record":             {none, none, "", gone, false},
 		"the reader's, while the record that names another one is away":       {named, none, reader, gone, true},
-		"the reader's fixed one, for a sender verified at another":            {named, named, "", gone, true},
+		"a reader with no address, the record that names another one away":    {named, none, "", gone, true},
 		"a 404 without the registry's code, at the one that the record names": {named, named, reader, noAPI, true},
 	} {
-		pins := confirmed(c.before, map[bool]string{true: reader, false: c.own}[c.awaits])
+		pins := confirmed(c.before, c.own)
 		atDomains.Store(c.answer)
 		atReaders.Store(c.answer)
 		if m := read(pins, c.now, c.own); m.VerificationStatus != VerificationStale || m.AwaitsEvidence() != c.awaits {

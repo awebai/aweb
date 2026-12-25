@@ -240,14 +240,14 @@ func discoverFederationRegistry(ctx context.Context, resolver FederationTXTOutco
 		name := "_awid." + candidate
 		lookup, err := resolver.LookupFederationTXT(ctx, name)
 		if err != nil {
-			return StrictFederationRegistryAuthority{}, federationReason("sender_registry_discovery_failed")
+			return StrictFederationRegistryAuthority{}, federationLookupFailed(canonicalDomain, err.Error())
 		}
 		switch lookup.Outcome {
 		case "nxdomain", "nodata", "no_awid_record":
 			continue
 		case "record":
 		default:
-			return StrictFederationRegistryAuthority{}, federationReason("sender_registry_discovery_failed")
+			return StrictFederationRegistryAuthority{}, federationLookupFailed(canonicalDomain, lookup.Outcome)
 		}
 		records := make([]string, 0, len(lookup.Records))
 		for _, record := range lookup.Records {
@@ -280,6 +280,10 @@ func discoverFederationRegistry(ctx context.Context, resolver FederationTXTOutco
 		return StrictFederationRegistryAuthority{RegistryOrigin: fallback}, nil
 	}
 	return StrictFederationRegistryAuthority{}, federationReason("sender_registry_discovery_failed")
+}
+
+func federationLookupFailed(domain, failure string) error {
+	return &DomainLookupError{Domain: domain, Failure: failure, Err: federationReason("sender_registry_discovery_failed")}
 }
 
 func parseStrictFederationTXT(record string, originContext FederationOriginContext, configuredOrigin string) (string, string, bool, error) {

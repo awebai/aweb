@@ -119,7 +119,7 @@ func (c *Client) e2eeGlobalRecipientFromAgent(ctx context.Context, agent AgentVi
 	if address == "" {
 		return E2EERecipientKey{}, fmt.Errorf("agent %s is global but has no address for AWID E2E key discovery; send by address or repair the roster entry", agent.Alias)
 	}
-	identity, err := c.ResolveIdentity(ctx, address)
+	identity, err := c.resolveSealedRecipient(ctx, "message", address)
 	if err != nil {
 		return E2EERecipientKey{}, fmt.Errorf("agent %s AWID E2E key discovery for %s failed: %w", agent.Alias, address, err)
 	}

@@ -4,8 +4,12 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
+	"net"
 	"net/http"
+	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -276,5 +280,191 @@ func TestAChainDoesNotMoveAnIDTheTeamsRegistryVerified(t *testing.T) {
 	w.normalize(t)
 	if asked := strings.Join(w.team.requests(), ","); !strings.Contains(asked, "/key") {
 		t.Fatalf("without a chain the team's registry was asked %q, want its key read", asked)
+	}
+}
+
+// scriptedDNS answers as a case of the shared table says, and holds the names
+// that nobody may look up.
+type scriptedDNS struct {
+	answers map[string]struct {
+		Answer   string  `json:"answer"`
+		Registry *string `json:"registry"`
+	}
+	failure    error
+	controller string
+	unlisted   []string
+}
+
+func (d *scriptedDNS) LookupTXT(_ context.Context, name string) ([]string, error) {
+	answer, ok := d.answers[strings.TrimPrefix(name, "_awid.")]
+	switch {
+	case !ok:
+		d.unlisted = append(d.unlisted, name)
+		return nil, errors.New("not to be looked up")
+	case answer.Answer == "none":
+		return nil, &net.DNSError{Err: "no such host", Name: name, IsNotFound: true}
+	case answer.Answer == "fails":
+		return nil, d.failure
+	}
+	record := "awid=v1; controller=" + d.controller + ";"
+	if answer.Registry != nil {
+		record += " registry=" + *answer.Registry + ";"
+	}
+	return []string{record}, nil
+}
+
+// asRecipientDNS is the same DNS in the form that a send asks.
+type asRecipientDNS struct{ *scriptedDNS }
+
+func (d asRecipientDNS) LookupFederationTXT(ctx context.Context, name string) (FederationTXTLookup, error) {
+	records, err := d.LookupTXT(ctx, name)
+	switch {
+	case err == nil:
+		return FederationTXTLookup{Outcome: "record", Records: records}, nil
+	case isTXTNotFound(err):
+		return FederationTXTLookup{Outcome: "nxdomain"}, nil
+	}
+	return FederationTXTLookup{}, err
+}
+
+// hostsAsked is every registry that was asked, each answering 404.
+type hostsAsked struct {
+	mu    sync.Mutex
+	hosts map[string]bool
+}
+
+func (h *hostsAsked) RoundTrip(req *http.Request) (*http.Response, error) {
+	h.mu.Lock()
+	h.hosts[req.URL.Scheme+"://"+req.URL.Host] = true
+	h.mu.Unlock()
+	return &http.Response{StatusCode: 404, Header: http.Header{"Content-Type": {"application/json"}}, Body: io.NopCloser(strings.NewReader(`{"detail":"not found"}`)), Request: req}, nil
+}
+
+func (h *hostsAsked) only(want *string) bool {
+	return want == nil && len(h.hosts) == 0 || want != nil && len(h.hosts) == 1 && h.hosts[*want]
+}
+
+// Which registry this client asks, by the table it shares with channel-core
+// (test-vectors/trust/registry-asked-v1.json). A mail or chat to a sender's
+// address asks the same registry, and where nobody is asked, nothing is sent
+// and the refusal names the domain and what DNS said.
+func TestTheRegistryAskedAboutASenderAndForASend(t *testing.T) {
+	raw, err := os.ReadFile("../../../../test-vectors/trust/registry-asked-v1.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var table struct {
+		Vectors []struct {
+			Name   string `json:"name"`
+			Reader struct {
+				Address, Registry *string
+				Team              string
+				TeamRegistry      *string `json:"team_registry"`
+			} `json:"reader"`
+			DNS    json.RawMessage `json:"dns"`
+			Sender struct {
+				Address    *string  `json:"address"`
+				IDChain    bool     `json:"id_chain"`
+				VerifiedAt []string `json:"verified_at"`
+			} `json:"sender"`
+			Asked *string `json:"asked"`
+		} `json:"vectors"`
+	}
+	if err := json.Unmarshal(raw, &table); err != nil || len(table.Vectors) < 23 {
+		t.Fatalf("%d cases: %v", len(table.Vectors), err)
+	}
+	value := func(s *string) string {
+		if s == nil {
+			return ""
+		}
+		return *s
+	}
+	failures := map[string]error{
+		"a timeout":            &net.DNSError{Err: "i/o timeout", IsTimeout: true},
+		"SERVFAIL":             &net.DNSError{Err: "server misbehaving", IsTemporary: true},
+		"a refused connection": &net.DNSError{Err: "read udp: connection refused"},
+	}
+	for _, c := range table.Vectors {
+		for said, failure := range failures {
+			t.Run(c.Name+"/"+said, func(t *testing.T) {
+				dns := &scriptedDNS{failure: failure}
+				if err := json.Unmarshal(c.DNS, &dns.answers); err != nil {
+					t.Fatal(err)
+				}
+				w := newSenderRegistryWorld(t, "")
+				dns.controller = openEpochKey(w.status)
+				asked := &hostsAsked{hosts: map[string]bool{}}
+				registries := &http.Client{Transport: asked}
+				reader, team := NewRegistryResolver(registries, dns), NewRegistryResolver(registries, dns)
+				reader.pinnedHTTPClient, team.pinnedHTTPClient = registries, registries
+				domain, _, err := ParseTeamID(c.Reader.Team)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if own, _, ok := splitRegistryAddress(value(c.Reader.Address)); ok {
+					err = reader.SetIdentityRegistryURL(value(c.Reader.Registry), own)
+				} else {
+					err = reader.SetAddresslessReaderRegistryURL(value(c.Reader.Registry), value(c.Reader.TeamRegistry), domain)
+				}
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := team.SetFallbackRegistryURL(value(c.Reader.TeamRegistry)); err != nil {
+					t.Fatal(err)
+				}
+				// The roster has a teammate with that address, whom this client
+				// asks it about first.
+				roster := httptest.NewServer(http.HandlerFunc(func(answer http.ResponseWriter, req *http.Request) {
+					if req.URL.Path != "/v1/agents" {
+						http.NotFound(answer, req) // An older service: its list is read.
+						return
+					}
+					_ = json.NewEncoder(answer).Encode(ListAgentsResponse{TeamID: c.Reader.Team, Agents: []AgentView{
+						{Alias: "carol", DIDKey: w.sender.DID, DIDAW: w.sender.StableID, Address: value(c.Sender.Address), IdentityScope: IdentityModeGlobal}}})
+				}))
+				defer roster.Close()
+				member, err := NewWithCertificate(roster.URL, seededKey(11), testTeamCertificateFor(t, seededKey(11), "bob", c.Reader.Team))
+				if err != nil {
+					t.Fatal(err)
+				}
+				w.client.SetResolver(&ChainResolver{Team: &TeamRosterResolver{Client: member, TeamID: c.Reader.Team}, DeliveryTeamRegistry: team, Registry: reader,
+					External: &StrictFederationExternalResolver{TXTResolver: asRecipientDNS{dns}, HostResolver: &strictTestHosts{},
+						HTTPFactory: func(string, []string, int64) (*http.Client, error) { return registries, nil }}})
+				sender := w.sender
+				sender.Address = value(c.Sender.Address)
+				if !c.Sender.IDChain {
+					sender.IDChain = nil
+				}
+				for _, at := range c.Sender.VerifiedAt {
+					head := &VerifiedLogHead{Seq: 1, EntryHash: strings.Repeat("a", 64), CurrentDIDKey: sender.DID}
+					if err := w.client.saveIdentityCheckpoint(identityCheckpointWrite{RegistryURL: at, StableID: sender.StableID, Head: head}); err != nil {
+						t.Fatal(err)
+					}
+				}
+				status, _ := w.client.NormalizeReceivedSender(context.Background(), Verified, sender)
+				if !asked.only(c.Asked) || len(dns.unlisted) != 0 {
+					t.Errorf("a sender: asked %v, looked up %v; want only %q", asked.hosts, dns.unlisted, value(c.Asked))
+				}
+				if c.Asked == nil && status != VerificationStale {
+					t.Errorf("nobody was asked: %s", status)
+				}
+				if sender.Address == "" {
+					return
+				}
+				asked.hosts = map[string]bool{}
+				_, err = w.client.resolver.(*ChainResolver).ResolveRecipient(context.Background(), sender.Address)
+				if !asked.only(c.Asked) || len(dns.unlisted) != 0 || err == nil {
+					t.Errorf("a send: asked %v, looked up %v, %v; want only %q", asked.hosts, dns.unlisted, err, value(c.Asked))
+				}
+				if c.Asked == nil {
+					refused := (&RecipientResolutionError{Target: sender.Address, MessageType: "mail", Err: err}).Error()
+					for _, word := range []string{"the registry of " + strings.Split(sender.Address, "/")[0] + " could not be looked up in DNS (", failure.(*net.DNSError).Err, "Nothing was sent; send it again when DNS answers"} {
+						if !strings.Contains(refused, word) {
+							t.Errorf("a send says %q, without %q", refused, word)
+						}
+					}
+				}
+			})
+		}
 	}
 }

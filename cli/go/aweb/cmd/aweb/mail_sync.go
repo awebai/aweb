@@ -389,6 +389,8 @@ type mailSync struct {
 	unheldAt time.Time
 	// saidKeyless: stderr has said that the service names no member's key.
 	saidKeyless bool
+	// saidLookups is the failed lookup of each domain that stderr has named.
+	saidLookups map[string]*awid.DomainLookupError
 	// cursor is the cursor of the last synced line.
 	cursor string
 	// titles are the titles of threads that the client checked, by
@@ -1667,6 +1669,15 @@ func (s *mailSync) hold(mail awid.InboxMessage) {
 	_, already := s.held[mail.MessageID]
 	keyless := !s.saidKeyless && senderKeyNotSent(mail)
 	s.saidKeyless = s.saidKeyless || keyless
+	lookup := mail.WaitsFor()
+	if lookup != nil && s.saidLookups[lookup.Domain] != lookup {
+		if s.saidLookups == nil {
+			s.saidLookups = map[string]*awid.DomainLookupError{}
+		}
+		s.saidLookups[lookup.Domain] = lookup
+	} else {
+		lookup = nil
+	}
 	full := !already && len(s.held) >= mailSyncSeenLimit
 	if !already && !full {
 		s.held[mail.MessageID] = syncArrival{messageID: mail.MessageID, conversationID: mail.ConversationID, createdAt: mail.CreatedAt}
@@ -1674,6 +1685,9 @@ func (s *mailSync) hold(mail awid.InboxMessage) {
 	s.mu.Unlock()
 	if keyless {
 		fmt.Fprintln(s.errOut, "aweb mail sync: this server does not say whose key signed a mail, so mail of senders with no permanent ID waits; upgrade the server")
+	}
+	if lookup != nil {
+		fmt.Fprintf(s.errOut, "aweb mail sync: mail of senders at %s waits: %v\n", lookup.Domain, lookup)
 	}
 	if full {
 		s.mu.Lock()

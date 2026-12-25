@@ -73,8 +73,10 @@ type receivedMessage struct {
 	status                   VerificationStatus
 	// checked is status for whoever takes the sender's key (senderKey), and
 	// Failed when marks.keyRefused.
-	checked   VerificationStatus
-	marks     senderMarks
+	checked VerificationStatus
+	marks   senderMarks
+	// waitsFor is the failed lookup that the message waits for, or nil.
+	waitsFor  *DomainLookupError
 	isContact *bool
 	// decryptError is the local DecryptionError code of a kept placeholder.
 	decryptError string
@@ -140,6 +142,9 @@ func (c *Client) verifyReceived(ctx context.Context, r *receivedMessage) error {
 		r.fromStableID, r.fromAddress = rowStableID, rowAddress
 	}
 	r.status, r.checked = status, status
+	if !r.marks.nothingUnread {
+		r.waitsFor = c.waitsForLookup(r)
+	}
 	if r.marks.keyRefused {
 		r.checked = Failed
 	}

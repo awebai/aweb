@@ -113,14 +113,18 @@ type RegistryResolver struct {
 	Now                 func() time.Time
 	fallbackRegistryURL string
 	identityDomain      string
-	mu                  sync.Mutex
-	registryCache       map[string]cachedValue[DomainAuthority]
-	addressCache        map[string]cachedValue[*registryAddressCacheValue]
-	memberCache         map[string]cachedValue[*registryTeamMemberCacheValue]
-	keyCache            map[string]cachedValue[*DidKeyResolution]
-	headCache           map[string]*VerifiedLogHead
-	receivedRegistries  map[string]*RegistryResolver
-	forcedReads         map[string]forcedRegistryRead
+	// ownRegistryURL is the registry of identityDomain: fallbackRegistryURL,
+	// or for a reader with no address the team's.
+	ownRegistryURL     string
+	failedLookups      map[string]*DomainLookupError
+	mu                 sync.Mutex
+	registryCache      map[string]cachedValue[DomainAuthority]
+	addressCache       map[string]cachedValue[*registryAddressCacheValue]
+	memberCache        map[string]cachedValue[*registryTeamMemberCacheValue]
+	keyCache           map[string]cachedValue[*DidKeyResolution]
+	headCache          map[string]*VerifiedLogHead
+	receivedRegistries map[string]*RegistryResolver
+	forcedReads        map[string]forcedRegistryRead
 }
 
 // forcedRegistryRead is the last read a disagreeing cached answer forced for
@@ -207,14 +211,54 @@ func (r *RegistryResolver) SetIdentityRegistryURL(raw, ownDomain string) error {
 	return nil
 }
 
+// SetAddresslessReaderRegistryURL is SetIdentityRegistryURL for a reader that
+// has no address: its team's domain is its own, pinned to the team's registry.
+// identityRegistry, or without one the team's, stands in for a domain that has
+// no record (docs/trust-model.md, "Which registry answers for a domain").
+func (r *RegistryResolver) SetAddresslessReaderRegistryURL(identityRegistry, teamRegistry, teamDomain string) error {
+	standIn := identityRegistry
+	if strings.TrimSpace(standIn) == "" {
+		standIn = teamRegistry
+	}
+	if err := r.SetIdentityRegistryURL(standIn, teamDomain); err != nil {
+		return err
+	}
+	own, err := canonicalFallbackRegistryURL(teamRegistry)
+	if err != nil {
+		return err
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if own != "" {
+		r.ownRegistryURL = own
+	}
+	return nil
+}
+
+// registryPolicy is the registry that a read of domain asks with no lookup, or
+// "", the one that stands in for a domain with no record, and whether domain is
+// the reader's own.
+func (r *RegistryResolver) registryPolicy(domain string) (pinned, standIn string, own bool) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	switch {
+	case r.identityDomain == "":
+		pinned = r.fallbackRegistryURL
+	case domain == r.identityDomain:
+		pinned, own = r.ownRegistryURL, true
+	}
+	return pinned, r.fallbackRegistryURL, own
+}
+
 func (r *RegistryResolver) setRegistryPolicy(fallbackRegistryURL, identityDomain string) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if r.fallbackRegistryURL == fallbackRegistryURL && r.identityDomain == identityDomain {
+	if r.fallbackRegistryURL == fallbackRegistryURL && r.identityDomain == identityDomain && r.ownRegistryURL == fallbackRegistryURL {
 		return
 	}
 	r.fallbackRegistryURL = fallbackRegistryURL
 	r.identityDomain = identityDomain
+	r.ownRegistryURL = fallbackRegistryURL
 	clear(r.registryCache)
 	clear(r.addressCache)
 	clear(r.memberCache)
@@ -876,19 +920,19 @@ func (r *RegistryResolver) DiscoverRegistry(ctx context.Context, domain string) 
 
 func (r *RegistryResolver) discoverAuthority(ctx context.Context, domain string) (DomainAuthority, error) {
 	domain = canonicalizeDomain(domain)
-	fallback := strings.TrimSpace(r.fallbackRegistryURL)
-	if fallback != "" && (r.identityDomain == "" || domain == r.identityDomain) {
-		return DomainAuthority{RegistryURL: fallback, own: r.identityDomain != ""}, nil
+	pinned, fallback, own := r.registryPolicy(domain)
+	if pinned != "" {
+		return DomainAuthority{RegistryURL: pinned, own: own}, nil
 	}
 	if cached, ok := r.loadRegistryCache(domain); ok {
 		return cached, nil
 	}
 	authority, err := DiscoverAuthoritativeRegistry(ctx, r.DNSResolver, domain)
-	if err != nil {
+	if failed := r.noteLookup(domain, err); failed != nil {
 		// Nothing stands in for a lookup that failed: the domain's record may
 		// name another registry than the selected one, which can still hold
 		// addresses from a time when the domain was there.
-		return DomainAuthority{}, err
+		return DomainAuthority{}, failed
 	}
 	if strings.TrimSpace(authority.RegistryURL) == "" {
 		// No record, or a record that names no registry: only a registry

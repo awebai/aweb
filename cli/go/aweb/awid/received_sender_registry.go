@@ -47,19 +47,23 @@ func (c *Client) senderChainRegistry(ctx context.Context, chain *ChainResolver, 
 		return teamURL, team, true
 	}
 	subject := IDChainSubject{ID: strings.TrimSpace(sender.StableID), DIDKey: strings.TrimSpace(sender.DID)}
-	plan, err := IDStatusRequest(sender.IDChain, subject, "")
-	if err != nil || plan == nil {
+	domain := chainDomain(sender.IDChain, subject)
+	if domain == "" {
 		// A chain that cannot name a domain for this sender proves nothing
 		// and selects nothing: the team's registry decides, as without one.
 		return teamURL, team, true
 	}
-	domain, _ := plan["domain"].(string)
-	if domain == "" {
-		return teamURL, team, true
-	}
 	parent := chain.DeliveryTeamRegistry
 	authority, err := DiscoverAuthoritativeRegistry(ctx, parent.DNSResolver, domain)
+	parent.noteLookup(canonicalizeDomain(domain), err)
 	if err != nil || strings.TrimSpace(authority.RegistryURL) == "" {
+		if err != nil && c.identityCheckpointedElsewhere(teamURL, subject.ID) {
+			if held, heldErr := c.identityCheckpoint(teamURL, subject.ID); heldErr != nil || held == nil {
+				// This reader verified the ID at another registry only: the
+				// team's does not stand in for a lookup that failed.
+				return "", nil, false
+			}
+		}
 		// No record, a record that names no registry, or DNS that cannot be
 		// read: the chain selects nothing, and the registry the team's
 		// membership selected decides, as without a chain. That registry

@@ -80,7 +80,12 @@ func (e *RecipientResolutionError) Error() string {
 		if crossErr.NotFound {
 			return NoOneHasAddressText(crossErr)
 		}
-		return fmt.Sprintf("resolve recipient %q for signed %s: %s. Nothing was sent", e.Target, msgType, crossErr.Error())
+		again := ""
+		var lookup *DomainLookupError
+		if errors.As(e.Err, &lookup) {
+			again = "; send it again when DNS answers"
+		}
+		return fmt.Sprintf("resolve recipient %q for signed %s: %s. Nothing was sent%s", e.Target, msgType, crossErr.Error(), again)
 	}
 	if code, ok := HTTPStatusCode(e.Err); ok && code == http.StatusNotFound && isRoutableAddressTarget(e.Target) {
 		return fmt.Sprintf("resolve recipient %q for signed %s: %s (%v)", e.Target, msgType, UnreachableAddressText(e.Target), e.Err)
