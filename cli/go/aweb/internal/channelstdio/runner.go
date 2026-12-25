@@ -71,7 +71,7 @@ func Run(ctx context.Context, init Init, stdin io.Reader, stdout, stderr io.Writ
 	}
 	cmd := exec.CommandContext(ctx, node, bundle, string(data))
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = stdin, stdout, stderr
-	cmd.Env = childenv.WithoutFrozenSelectors(os.Environ())
+	cmd.Env = childenv.ForNode(os.Environ())
 	// When the channel is stopped, node gets an interrupt and a moment to
 	// close its stream before it is killed.
 	cmd.Cancel = func() error { return cmd.Process.Signal(os.Interrupt) }
