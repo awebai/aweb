@@ -1721,6 +1721,9 @@ null. The command uses the target's current head for `expected_head`, including
 on repeats, and preserves §3's idempotence and root-only earlier-cutoff rules.
 A human signature retains the existing keychain and terminal-passphrase rules.
 This revokes ID-tree authority, not team membership, addresses or DID key history.
+A revoked ID's team certificates stay until their team revokes them, but they no
+longer hold its address: the namespace controller may delete it, and give it to a
+successor, without the team's key.
 
 Adoption is explicit and prospective. Retain existing global ID, key, address,
 mailbox and ordinary member certificates when their bindings do not change.
