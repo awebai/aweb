@@ -310,7 +310,9 @@ async def test_mail_under_a_replaced_key_is_shown_and_says_so(chat_server):
     )
     [mail] = (await _read(server, "check_mail"))["messages"]
     assert mail["verification_status"] == "verification_stale", mail
-    assert mail["sender_notice"].startswith("The sender has replaced the key"), mail
+    assert mail["sender_notice"].startswith(
+        "The key that signed this message is not the sender's key now"
+    ), mail
     assert mail["body"] == "words in a mail"
     # A chat message has no receipt time to prove the key by: the client's word.
     history = (await _read(server, "read_chat", conversation_id=session))["messages"]
@@ -392,3 +394,20 @@ async def test_a_sender_may_sign_its_own_key_as_its_name(chat_server):
         assert message["verification_status"] == "verified", (tool, message)
         assert message["content_withheld"] is False, (tool, message)
         assert message[text], (tool, message)
+
+
+@pytest.mark.asyncio
+async def test_a_withheld_mail_says_how_to_list_it_again(chat_server):
+    """check_mail marks what it lists as read, so the notice is said once."""
+    server = chat_server
+    reader = server.actors["pilot"]
+    sender = await _sender(server, "local")
+    await _mail(server, sender, "worker", reader, body="words", subject="s")
+    await _remove(server, sender)
+    [first] = (await _read(server, "check_mail"))["messages"]
+    again = "To list it again, call check_mail with unread_only=false."
+    assert first["sender_notice"] == f"{LEFT} {MISMATCH} {again}"
+    assert (await _read(server, "check_mail"))["messages"] == []
+    [listed] = (await _read(server, "check_mail", unread_only=False))["messages"]
+    assert listed["message_id"] == first["message_id"]
+    assert listed["sender_notice"] == f"{LEFT} {MISMATCH}"
