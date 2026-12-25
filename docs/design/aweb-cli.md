@@ -2693,7 +2693,7 @@ replace?, issue_id?}`. S, the service, is the one M's team server record
 names, and nothing is sent until that record verifies. A given `--service`
 must be S, or the origin whose `/api` mount S is. The answer must be a person's global invitation to T
 whose `aw_inv_v1_` token names S. Answer: `{status: "invited", invite_id,
-team_id, address, alias_hint?, expires_at, invitation}`; the invitation is
+team_id, address, alias_hint?, expires_at, invitation, issues_ids?}`; the invitation is
 given to the person privately, who accepts it with `aweb team join`.
 The service keeps only the token's digest and does not mint a second
 invitation for an outstanding one (`invitation_already_outstanding`). On that
@@ -2729,6 +2729,15 @@ invitation.
 
 The rule for the issuer is in
 [ID certificates](../id-certificates.md#a-persons-address-at-issuance).
+
+`aweb team invite` always sends `issue_id: true`. Before anything is signed it
+prints on stderr, also with `--json`: "If they have no ID yet, <the
+organisation's domain> gives them one when they accept." Running the command is
+the agreement: there is no second question. The code that writes the member
+takes what only printing that sentence gives (`agentinvitation.TellIDIssue`). A
+service up to the release of 0.1.10 refuses the member as `malformed`: the
+client answers `service_older_than_client`, says that no invitation was made and
+where to invite in the browser, and never sends the request without it.
 
 An own-domain founding's admin team is invited into from its founder home:
 `aweb team invite <did:aw> --human-domain D --name A --team admin:<domain>
@@ -2915,7 +2924,10 @@ followed by `/v1/`.
     signed payload over the exact method, path and body.
   - **Body:** the closed body above.
   - **Answer:** a 200 is `{invite_id, team_id, subject_kind: "person",
-    identity_scope: "global", alias_hint, expires_at, token}`. Any other
+    identity_scope: "global", alias_hint, expires_at, token, issues_ids?}`.
+    With `issues_ids: false`, the inviter may admit people and not give out
+    IDs, and the client tells them that it is for somebody who has one. Any
+    other
     status is a refusal, whose `code` the client reports, for example
     `invitation_already_outstanding`.
   - **Composition:** the client composes the target from a selected base as
@@ -2949,14 +2961,20 @@ followed by `/v1/`.
   - **Refusals:** after one that means this invitation will not issue the ID
     (`invitation_unknown`, `invitation_revoked`, `invitation_expired`,
     `invitation_already_accepted`, `issuing_team_required`,
-    `request_binding_mismatch`, `request_conflict`, `account_holds_an_id`,
+    `invitation_gives_no_id`, `request_binding_mismatch`, `request_conflict`, `account_holds_an_id`,
     `founding_another_organisation`) the client drops its request, so another
     organisation can issue the ID.
   - The ID gives no membership and no address: the acceptance does both.
 - **Accept.** `POST /api/v1/cli/sessions/{session_id}/team-invitations/accept`
   at S's origin, in the same session (`AcceptTeamInvitation`).
   - **Body:** the closed acceptance `{token, subject_id, subject_did_key,
-    subject_id_chain, identity_scope: "global", name}`.
+    subject_id_chain, identity_scope: "global", name}`. `name` is the
+    person's `--name`, or the one this join began with, the invitation's
+    `alias_hint`, or the part of their address before the @, in that order.
+    One another member has is 409 `name_taken`, and the same invitation takes
+    another. A service up to the release of 0.1.10 refuses a name other than
+    `alias_hint`, 409 `commitment_mismatch`. After either the client forgets
+    the acceptance it recorded, so that the next join can send another name.
   - **Answer:** `{status: "unsettled" | "admitted", invite_id, admission_id,
     certificate_id, team_id, server_url, subject_id, subject_did_key,
     identity_scope, name, team_cert, certificate_status,
