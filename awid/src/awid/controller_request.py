@@ -52,6 +52,20 @@ logger = logging.getLogger(__name__)
 # The refusal of a controller request without the covering payload.
 COVERING_REQUEST_REQUIRED = "covering_request_required"
 
+
+def _way_out(operation: str) -> str:
+    """What does ``operation`` in the form the registry takes."""
+    if operation == "rotate_team_key":
+        return (
+            "No aw replaces a team's key on this registry, and aweb has no command "
+            "for it yet."
+        )
+    return (
+        "Run it again with aweb (any version), or with aw 1.36.59 or later, which does "
+        "everything here except create a team or replace a team's key."
+    )
+
+
 # Accepted-authentication metrics, one event per signed-request form.
 COVERING_CONTROLLER_AUTH_EVENT = "awid_controller_auth_accepted"
 PATH_SIGNED_READ_EVENT = "awid_path_signed_read_accepted"
@@ -150,9 +164,7 @@ async def verify_controller_json_request(
             detail={
                 "code": COVERING_REQUEST_REQUIRED,
                 "message": "This request is signed in a form that the registry no longer "
-                "accepts. Nothing was changed. Run it again with aweb (any version), or "
-                "with aw 1.36.59 or later, which does everything here except create a team "
-                "or replace a team's key.",
+                "accepts. Nothing was changed. " + _way_out(operation),
             },
         )
     try:
