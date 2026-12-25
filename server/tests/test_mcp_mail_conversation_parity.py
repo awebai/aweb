@@ -1160,6 +1160,7 @@ def test_an_envelope_for_a_key_this_server_does_not_record_is_refused_as_a_chang
     from aweb.identity_auth_deps import MessagingAuth
     from aweb.mcp.tools.refusals import send_refusal
     from aweb.messaging.mail_send import _validate_encrypted_payload
+    from aweb.messaging.recipient import Recipient
     from aweb.messaging.refusals import DeliveryRefusal
     from aweb.routes.messages import SendMessageRequest
 
@@ -1191,11 +1192,13 @@ def test_an_envelope_for_a_key_this_server_does_not_record_is_refused_as_a_chang
                 did_key=pilot_did, did_aw="did:aw:pilot", address="acme.com/pilot"
             ),
             sender_did="did:aw:pilot",
-            recipient={
-                "did_key": recorded_did,
-                "did_aw": "did:aw:bob",
-                "address": "acme.com/bob",
-            },
+            recipient=Recipient.from_local_projection(
+                {
+                    "did_key": recorded_did,
+                    "did_aw": "did:aw:bob",
+                    "address": "acme.com/bob",
+                }
+            ),
             recipient_did="did:aw:bob",
         )
 

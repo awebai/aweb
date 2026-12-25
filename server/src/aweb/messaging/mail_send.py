@@ -388,16 +388,6 @@ def _validate_signed_mail_payload(
     )
 
 
-def _recipient_envelope_address(
-    recipient: Mapping[str, Any] | None, payload: SendMessageRequest
-) -> str | None:
-    address = str((recipient or {}).get("address") or "").strip()
-    if address:
-        return address
-    requested_address = str(payload.to_address or "").strip()
-    return requested_address or None
-
-
 def _require_remote_mail_signature(payload: SendMessageRequest) -> None:
     if not payload.signature or not payload.signed_payload:
         raise DeliveryRefusal(
@@ -421,7 +411,7 @@ def _validate_encrypted_payload(
     *,
     auth: MessagingAuth,
     sender_did: str,
-    recipient: Mapping[str, Any] | None,
+    recipient: Recipient | None,
     recipient_did: str,
 ) -> dict | None:
     if payload.content_mode != ContentMode.ENCRYPTED:
@@ -435,7 +425,7 @@ def _validate_encrypted_payload(
         (recipient or {}).get("did_key") or recipient_did
     ).strip()
     recipient_stable_id = str((recipient or {}).get("did_aw") or "").strip()
-    recipient_address = _recipient_envelope_address(recipient, payload)
+    recipient_address = recipient.bound_address if recipient else None
     if expected_recipient_did.startswith(
         "did:key:"
     ) and not recipient_stable_id.startswith("did:aw:"):

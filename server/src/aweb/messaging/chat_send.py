@@ -196,7 +196,7 @@ def _payload_is_encrypted(payload: CreateSessionRequest | SendMessageRequest) ->
 
 
 def _chat_envelope_recipients(
-    rows: Sequence[Mapping[str, Any]],
+    rows: Sequence[Recipient],
 ) -> list[dict[str, str | None]]:
     recipients: list[dict[str, str | None]] = []
     for row in rows:
@@ -206,7 +206,7 @@ def _chat_envelope_recipients(
         if not recipient_did:
             recipient_did = _target_did(row)
         stable_id = str(row.get("did_aw") or "").strip()
-        address = str(row.get("address") or "").strip()
+        address = str(row.bound_address or "").strip()
         if recipient_did.startswith("did:key:") and not stable_id.startswith("did:aw:"):
             # Remote local-only did:key chat participants can have stored
             # address/alias transport hints. Those are routing hints only, not
@@ -1285,6 +1285,11 @@ async def _resolve_session_recipient_rows(
                 "address": (resolved_projection.get("address") or "").strip()
                 or participant_address
                 or _address_from_alias(participant_alias),
+                # A remote participant's address came from their registry.
+                "registered_address": (
+                    resolved.registered_address if resolved else participant_address
+                )
+                or None,
                 "delivery_origin": (participant.get("delivery_origin") or "").strip()
                 or None,
                 "current_did_key": (participant.get("current_did_key") or "").strip()

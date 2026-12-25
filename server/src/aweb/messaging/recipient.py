@@ -35,6 +35,9 @@ class Recipient(Mapping[str, Any]):
     team_id: str | None = None
     alias: str | None = None
     address: str | None = None
+    # The identity's own address, which the registry gives it. ``address`` may
+    # be a label, <team's domain>/<name>, that a thread stored or a sender wrote.
+    registered_address: str | None = None
     did_aw: str | None = None
     did_key: str | None = None
     identity_scope: str | None = None
@@ -107,6 +110,7 @@ class Recipient(Mapping[str, Any]):
         }
         values = {name: row[name] for name in names if name in row}
         values.setdefault("policy_did_aw", row.get("did_aw"))
+        values.setdefault("registered_address", row.get("address"))
         policies = tuple(
             item if isinstance(item, cls) else cls.from_local_projection(item)
             for item in row.get("_policy_recipients") or ()
@@ -131,6 +135,16 @@ class Recipient(Mapping[str, Any]):
             alias=address.split("/", 1)[-1] if address else self.did_aw or self.did_key,
         )
 
+    @property
+    def bound_address(self) -> str | None:
+        """The address that an encrypted envelope must name for this recipient.
+
+        An envelope holds its recipient by ID and key. Their address is asked
+        for only when it is the one the registry gives that ID now, never a
+        label that a thread stored or a sender wrote.
+        """
+        return self.address if self.address == self.registered_address else None
+
     def with_local_identity(self, resident: Recipient) -> Recipient:
         """Use validated residence while retaining the stored participant route."""
         return replace(
@@ -140,6 +154,7 @@ class Recipient(Mapping[str, Any]):
             team_id=resident.team_id,
             alias=resident.alias,
             address=resident.address,
+            registered_address=resident.registered_address,
             did_aw=resident.did_aw,
             did_key=resident.did_key,
             identity_scope=resident.identity_scope,
