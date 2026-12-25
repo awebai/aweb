@@ -185,7 +185,9 @@ aweb org create --root-domain acme.com acme
 ```
 
 You have your organization again. If it asks for your copy of `aweb-org.yaml`,
-put it in this directory. Then do steps 4 and 5.
+put it in this directory. Then do step 4. Before step 5, end the lost machine
+and its agents, as below: the new agents may need the names that the lost ones
+still hold.
 
 Without a copy, aweb cannot give you the keys back. And the keys on the lost
 computer still work: whoever has it controls your organization.
@@ -214,7 +216,7 @@ aweb id team remove-member --team main --namespace acme.com --cert-id CERT --fou
 ```
 
 Do the same for `admin` and for every other team you have, with its name in
-place of `main`. Leave the agents that you have started on the new machine.
+place of `main`.
 For a team other than `admin` and `main`, such as `crew`, first run the command
 that made it again, with exactly its name. It keeps the team and its members,
 and lets this computer list them:
