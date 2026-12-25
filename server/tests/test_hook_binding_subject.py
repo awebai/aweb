@@ -134,6 +134,32 @@ async def test_activation_is_refused_once_the_origin_serves_other_bytes(env, ori
     assert refused.value.status_code == 409
 
 
+async def test_a_newer_manifest_version_beside_the_installed_one_changes_nothing(
+    env, origin
+):
+    registration, _ = await _installed(env, origin)
+    status, catalog, headers = origin.routes[manifest_fixture.CATALOG]
+    catalog = json.loads(catalog)
+    newer = json.dumps({"manifest_version": 3, "app": {"id": "fixture"}}).encode()
+    catalog["variants"].append(
+        {
+            "manifest_version": 3,
+            "url": "/newer.json",
+            "digest": manifest_fixture.digest(newer),
+        }
+    )
+    origin.routes[manifest_fixture.CATALOG] = (
+        status,
+        json.dumps(catalog).encode(),
+        headers,
+    )
+    origin.routes["/newer.json"] = (200, newer, [])
+
+    subject = await _subject_of(env, origin, registration, ACTIVATE)
+
+    assert subject == binding_subject(registration)
+
+
 async def test_activation_is_refused_when_the_binding_differs_from_the_manifest(
     env, origin
 ):
@@ -152,10 +178,10 @@ async def test_activation_is_refused_when_the_binding_differs_from_the_manifest(
 
     for binding in differing:
         with pytest.raises(BindingSubjectRefused) as refused:
-            await _require_declared(binding, origin.fetcher)
+            await _require_declared(binding, origin.fetcher, manifest_version=2)
         assert refused.value.code == "binding_manifest_mismatch"
     for binding in (registration, production):
-        await _require_declared(binding, origin.fetcher)
+        await _require_declared(binding, origin.fetcher, manifest_version=2)
 
 
 async def test_revocation_names_the_stored_binding_without_the_origin(env, origin):

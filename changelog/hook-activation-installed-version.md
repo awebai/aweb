@@ -1,0 +1,1 @@
+- aweb: `aweb hooks activate` works for an app that also offers a newer manifest version than the one the team installed. It refused the binding before.
