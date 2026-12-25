@@ -13,6 +13,17 @@ def member_auth(actor):
     return team_auth(actor.sk, actor.did, TEAM, actor.certificate)
 
 
+async def mint_grant(env, *, alias, grant_did_key, scopes):
+    """The admitted member mints a session grant through the route."""
+    minted = await env.client.post(
+        "/v1/identity-grants",
+        json={"grant_did_key": grant_did_key, "scopes": scopes},
+        auth=member_auth(env.actors[alias]),
+    )
+    assert minted.status_code == 200, minted.text
+    return minted.json()["grant_id"]
+
+
 async def admit_team_member(env, *, alias):
     """Register the actual issuer and let native connect record its accepted certificate."""
     actor = env.actors[alias]
