@@ -4,8 +4,10 @@ by chat, with the real server, registry and PostgreSQL."""
 
 import base64
 import json
+from datetime import datetime, timezone
 from contextlib import contextmanager
 from types import SimpleNamespace
+from uuid import uuid4
 
 import pytest
 import pytest_asyncio
@@ -15,6 +17,7 @@ from nacl.signing import SigningKey
 
 from aweb.messaging.participants import messaging_participants_by_aliases
 from awid.did import did_key_from_signing_key
+from awid.signing import canonical_json_bytes, sign_message
 from messaging_actor_support import (
     admit_messaging_actor,
     messaging_actor_auth,
@@ -42,9 +45,9 @@ async def team(shared_test_pool, monkeypatch):
         yield SimpleNamespace(env=env, alice=alice)
 
 
-async def _remove(team, member):
+async def _remove(team, member, *, team_id=TEAM):
     """What `aweb id team remove-member` does, and nothing else."""
-    name, domain = TEAM.split(":", 1)
+    name, domain = team_id.split(":", 1)
     certificate = json.loads(base64.b64decode(member.certificate))
     await team.env.app.state.awid_registry_client.revoke_team_certificate(
         domain,
@@ -82,7 +85,7 @@ async def _find(team, names):
     )
 
 
-async def _write(team, channel, **to):
+async def _write(team, channel, *, writer=None, **to):
     body = (
         {"message": "hello", **to}
         if channel == "chat"
@@ -91,8 +94,38 @@ async def _write(team, channel, **to):
     return await team.env.client.post(
         "/v1/chat/sessions" if channel == "chat" else "/v1/messages",
         content=json.dumps(body).encode(),
-        auth=messaging_actor_auth(team.alice),
+        auth=messaging_actor_auth(writer or team.alice),
         headers={"Content-Type": "application/json"},
+    )
+
+
+async def _write_signed(team, **to):
+    """A mail whose signed bytes name the recipient, as the client's do."""
+    signed = canonical_json_bytes(
+        {
+            "type": "mail",
+            "from": team.alice.address,
+            "from_did": team.alice.did_key,
+            "from_stable_id": team.alice.stable_id,
+            "to": to["to_address"],
+            "to_stable_id": to["to_stable_id"],
+            "subject": "s",
+            "body": "hello",
+            "priority": "normal",
+            "message_id": str(uuid4()),
+            "timestamp": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+        }
+    )
+    claims = json.loads(signed)
+    return await _write(
+        team,
+        "mail",
+        **to,
+        from_did=team.alice.did_key,
+        message_id=claims["message_id"],
+        timestamp=claims["timestamp"],
+        signed_payload=signed.decode(),
+        signature=sign_message(team.alice.signing_key, signed),
     )
 
 
@@ -321,3 +354,76 @@ async def test_a_standing_that_cannot_be_read_is_a_retry_not_a_delivery(team, ch
     assert await _stored(team) == stored
     again = await _write(team, channel, **_by_name(channel, "dev-1"))
     assert again.status_code == 200, again.text
+
+
+@pytest.mark.asyncio
+async def test_an_identity_in_two_teams_is_reached_while_it_is_in_one(team):
+    """dev-1 of two teams of the domain is one identity, with no address of its
+    own. It is reached by the domain and its name while one of them has it."""
+    other = "other:acme.com"
+    await register_messaging_team(team.env, team_id=other)
+    first = await admit_messaging_actor(team.env, alias="dev-1", team_id=TEAM)
+    second = await admit_messaging_actor(
+        team.env, alias="dev-1", team_id=other, existing_identity=first
+    )
+    assert first.stable_id == second.stable_id
+    to = {"to_address": "acme.com/dev-1"}
+    stable = {**to, "to_stable_id": first.stable_id}
+
+    for removed in (None, first):
+        if removed is not None:
+            await _remove(team, removed)
+        sent = await _write_signed(team, **stable)
+        assert sent.status_code == 200, sent.text
+
+    stored = await _stored(team)
+    await _remove(team, second, team_id=other)
+    _left(await _write_signed(team, **stable), "dev-1")
+    _left(await _write(team, "mail", **to), "dev-1")
+    assert await _stored(team) == stored
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("channel", ["mail", "chat"])
+async def test_another_team_is_not_told_who_was_removed(team, channel):
+    """To a caller of another team of the domain, a name that this team removed
+    is one that nobody ever held."""
+    other = "other:acme.com"
+    await register_messaging_team(team.env, team_id=other)
+    olga = await admit_messaging_actor(
+        team.env, alias="olga", team_id=other, address="acme.com/olga"
+    )
+    dev = await admit_messaging_actor(team.env, alias="dev-1", team_id=TEAM, local=True)
+    await _remove(team, dev)
+    stored = await _stored(team)
+    for to in (
+        lambda name: _by_name(channel, f"crew~{name}"),
+        lambda name: _by_address(channel, f"acme.com/{name}"),
+    ):
+        removed = await _write(team, channel, writer=olga, **to("dev-1"))
+        never = await _write(team, channel, writer=olga, **to("dev-9"))
+        assert removed.status_code == never.status_code == 404, removed.text
+        assert _anonymous(removed) == _anonymous(never)
+    # Its own team is.
+    _left(await _write(team, channel, **_by_name(channel, "dev-1")), "dev-1")
+    assert await _stored(team) == stored
+
+
+@pytest.mark.asyncio
+async def test_an_outsider_cannot_tell_removed_from_never_there(team):
+    dev = await admit_messaging_actor(team.env, alias="dev-1", team_id=TEAM)
+    here = await _write_from_no_team(team, to_address="acme.com/dev-1")
+    await _remove(team, dev)
+    removed = await _write_from_no_team(team, to_address="acme.com/dev-1")
+    never = await _write_from_no_team(team, to_address="acme.com/dev-9")
+    assert here.status_code == removed.status_code == never.status_code == 404
+    assert _anonymous(here) == _anonymous(removed) == _anonymous(never)
+
+
+def _anonymous(response):
+    """The answer without the name it was asked for and its own request's ID."""
+    body = response.json()
+    body.pop("correlation_id", None)
+    return json.loads(
+        json.dumps(body).replace("dev-1", "NAME").replace("dev-9", "NAME")
+    )

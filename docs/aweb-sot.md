@@ -1246,8 +1246,16 @@ Nothing was sent.",
 and one name of several refuses the whole send. A name that no current member
 holds, as when its agent has yet to reconnect after the team changed its key,
 is refused with 404 and asks for that. When the lists cannot be read
-the send is refused with 503 and can be tried again. An address reaches its
-identity, in the team or not.
+the send is refused with 503 and can be tried again.
+
+Who a team has removed is told to that team only. For a caller of another team,
+or of none, such a name is answered as one that nobody ever held.
+
+An address (`to_address`) and a DID (`to_did`, `to_stable_id`) reach their
+identity, in the team or not. A teammate's `<domain>/<name>` that nobody holds
+as an address is not one: it means the team's member of that name, and reaches
+only a current member. An identity that has the name in several teams of the
+domain is reached while one of them has it.
 
 **Mutation event attribution:** aweb mutation contexts backfill and
 carry the authenticated caller's canonical `did:aw`

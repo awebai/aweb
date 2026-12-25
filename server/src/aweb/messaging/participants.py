@@ -12,7 +12,7 @@ from aweb.member_team_key import (
     members_in_standing,
     messaging_identity_projection,
 )
-from aweb.messaging.refusals import RecipientLeftTeam
+from aweb.messaging.refusals import refuse_removed_members
 
 
 async def messaging_participants_by_aliases(
@@ -25,9 +25,10 @@ async def messaging_participants_by_aliases(
 ) -> list[dict]:
     """The current members that hold these names in the team.
 
-    A name whose member the team has removed is refused (RecipientLeftTeam).
-    One that no current member holds is left out: its last holder may still be
-    in the team, and only have to reconnect. The members' standing is one read
+    A name whose member the team has removed is refused (RecipientLeftTeam),
+    when the caller's selected team is this one. One that no current member
+    holds is left out: its last holder may still be in the team, and only have
+    to reconnect. The members' standing is one read
     of the team's cached lists, for any number of names, and a list that
     cannot be read is a 503, never a delivery.
     """
@@ -46,8 +47,10 @@ async def messaging_participants_by_aliases(
     current = await members_in_standing(registry_client, team_id, rows)
     if len(current) < len(rows):
         removed = {row["alias"] for row in rows} - {row["alias"] for row in current}
-        raise RecipientLeftTeam(
-            names=[alias for alias in aliases if alias in removed], team_id=team_id
+        refuse_removed_members(
+            names=[alias for alias in aliases if alias in removed],
+            team_id=team_id,
+            caller_team_id=selected_team_id,
         )
     return [dict(row) for row in current]
 

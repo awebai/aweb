@@ -9,8 +9,8 @@ from aweb.application_state import RegistryClientUnavailable
 from aweb.messaging.refusals import (
     DeliveryRefusal,
     RecipientAddressNotFound,
-    RecipientLeftTeam,
     RecipientRegistryUnavailable,
+    refuse_removed_members,
     registry_dependency_refusal,
 )
 from http import HTTPStatus
@@ -35,8 +35,9 @@ from aweb.messaging.address_auth import (
 )
 from aweb.messaging.alias_targets import (
     AmbiguousLocalAddressError,
-    get_agent_by_namespace_alias,
+    members_by_namespace_alias,
     namespace_exists,
+    one_identity,
 )
 from aweb.messaging.kinds import MessageKind
 from aweb.messaging.recipient import Recipient
@@ -52,24 +53,47 @@ async def _resident_at_address(db, *, domain: str, name: str) -> Mapping | None:
     A member found only by its team's domain and its name is a candidate, no
     more: the registry says first who holds the address.
     """
+    address = f"{domain}/{name}"
+    rows = await members_by_namespace_alias(db, namespace=domain, alias=name)
+    if not any(
+        str(row.get("address") or "").strip().lower() == address.lower() for row in rows
+    ):
+        return None
     try:
-        local = await get_agent_by_namespace_alias(db, namespace=domain, alias=name)
+        local = one_identity(rows, address=address)
     except AmbiguousLocalAddressError:
         return None
-    if local is None or not str(local.get("did_aw") or "").strip():
-        return None
-    named = str(local.get("address") or "").strip().lower()
-    return local if named == f"{domain}/{name}".lower() else None
+    return local if local and str(local.get("did_aw") or "").strip() else None
 
 
-async def _local_recipient_at_address(db, *, domain: str, name: str) -> Mapping | None:
+async def _member_named(
+    db, auth, registry, *, domain: str, name: str
+) -> tuple[Mapping | None, bool]:
+    """The current member of the domain's teams that this name means, and whether
+    the caller is of a team that has it.
+
+    Each row stands or falls in its own team, before the rows of one identity
+    are joined: it is reached while one of the teams still has it.
+    """
+    address = f"{domain}/{name}"
+    current: list[Mapping] = []
+    rows = await members_by_namespace_alias(db, namespace=domain, alias=name)
+    for team_id in sorted({str(row["team_id"]) for row in rows}):
+        in_team = [row for row in rows if row["team_id"] == team_id]
+        current += await members_in_standing(registry, team_id, in_team)
+    if rows and not current:
+        if any(local_recipient_visible_to_auth(row, auth) for row in rows):
+            refuse_removed_members(
+                names=[name], team_id=auth.team_id, caller_team_id=auth.team_id
+            )
     try:
-        return await get_agent_by_namespace_alias(db, namespace=domain, alias=name)
+        local = one_identity(current, address=address)
     except AmbiguousLocalAddressError as exc:
         raise DeliveryRefusal(
             status_code=HTTPStatus.CONFLICT,
             detail=f"{exc}. Use a team-qualified alias or ask the recipient to check their address.",
         ) from exc
+    return local, any(local_recipient_visible_to_auth(row, auth) for row in current)
 
 
 def _signature_binds_recipient_address(
@@ -228,30 +252,24 @@ async def _resolve_address_identity(
     # A local projection supplies residence, not visibility or membership.
     # The caller still applies delivery policy and signed-recipient binding;
     # an absent registry grants no new key.
-    local = await _local_recipient_at_address(db, domain=domain, name=name)
-    if local is None:
-        if await namespace_exists(db, domain):
-            raise LocalRecipientNotFoundError(address=address)
-        if registry is None:
-            raise RegistryClientUnavailable()
-        raise RecipientAddressNotFound(address=address)
-    if (
+    # Somebody outside is told the same of a name that a team removed, of a
+    # member they cannot see, and of one that nobody ever held.
+    local, visible = await _member_named(db, auth, registry, domain=domain, name=name)
+    if local is None or (
         registry is not None
         and requires_registry_address_binding(local)
         and not (
-            local_recipient_visible_to_auth(local, auth)
+            visible
             or _signature_binds_recipient_address(
                 signed, address=address, recipient=local, kind=kind
             )
         )
     ):
+        if await namespace_exists(db, domain):
+            raise LocalRecipientNotFoundError(address=address)
+        if registry is None:
+            raise RegistryClientUnavailable()
         raise RecipientAddressNotFound(address=address)
-    team_id = str(local.get("team_id") or "").strip()
-    if not await members_in_standing(registry, team_id, [local]):
-        # Who the team has removed is said to its own members only.
-        if not local_recipient_visible_to_auth(local, auth):
-            raise RecipientAddressNotFound(address=address)
-        raise RecipientLeftTeam(names=[name], team_id=team_id)
     recipient = identity_recipient(local, address)
     if not (recipient.get("did_aw") or recipient.get("did_key")):
         raise DeliveryRefusal(
