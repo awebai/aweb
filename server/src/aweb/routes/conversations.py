@@ -13,10 +13,11 @@ from datetime import datetime, timezone
 from typing import Any
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, HTTPException, Query, Request
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, Security
 from pydantic import BaseModel, Field
 
 from awid.pagination import decode_cursor, encode_cursor
+from aweb.auth_context import GRANT_SCOPE_ANY
 from aweb.identity_auth_deps import participant_dids
 from aweb.deps import get_db
 from aweb.identity_auth_deps import MessagingAuth, get_messaging_auth
@@ -193,7 +194,7 @@ async def unread_counts(
     participant_did: list[str] = Query(..., min_length=1, max_length=100),
     conversation_type: str = Query("mail"),
     db=Depends(get_db),
-    auth: MessagingAuth = Depends(get_messaging_auth),
+    auth: MessagingAuth = Security(get_messaging_auth, scopes=["mail.read"]),
 ) -> UnreadCountsResponse:
     if conversation_type != "mail":
         raise HTTPException(422, "conversation_type must be mail")
@@ -245,7 +246,7 @@ async def list_conversations(
     participant_did: str | None = Query(None),
     participant_address: str | None = Query(None),
     db=Depends(get_db),
-    auth: MessagingAuth = Depends(get_messaging_auth),
+    auth: MessagingAuth = Security(get_messaging_auth, scopes=[GRANT_SCOPE_ANY]),
 ) -> ConversationsResponse:
     return await list_conversations_for_auth(
         db,
@@ -332,7 +333,7 @@ async def get_conversation(
     conversation_id: str,
     request: Request,
     db=Depends(get_db),
-    auth: MessagingAuth = Depends(get_messaging_auth),
+    auth: MessagingAuth = Security(get_messaging_auth, scopes=[GRANT_SCOPE_ANY]),
 ) -> ConversationItem:
     return await get_conversation_for_auth(
         db, auth, conversation_id, request=request, state_evidence=True

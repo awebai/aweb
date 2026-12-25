@@ -1203,7 +1203,7 @@ func (c *Client) openStream(ctx context.Context, path string) (*http.Response, e
 		}
 		body := ReadErrorExcerpt(resp.Body)
 		_ = resp.Body.Close()
-		return nil, newAPIError(resp, body)
+		return nil, c.refusal(resp, body)
 	}
 }
 

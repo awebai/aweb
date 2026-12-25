@@ -3639,6 +3639,16 @@ function retryAfterSeconds(header) {
   return header !== null && /^\d+$/.test(header.trim()) ? Number(header.trim()) : void 0;
 }
 
+// packages/channel-core/src/api/user_agent.ts
+function nameRequests(userAgent) {
+  const send = globalThis.fetch;
+  globalThis.fetch = (input, init) => {
+    const headers = new Headers(init?.headers ?? (input instanceof Request ? input.headers : void 0));
+    headers.set("User-Agent", userAgent);
+    return send(input, { ...init, headers });
+  };
+}
+
 // packages/channel-core/src/presence.ts
 var PRESENCE_HEARTBEAT_INTERVAL_MS = 5 * 60 * 1e3;
 function startPresenceHeartbeat(client, signal, log = () => {
@@ -12513,7 +12523,7 @@ function stdioAwakening(awakening, seat) {
 function parseInit(raw) {
   if (!raw) throw new Error("missing init");
   const init = JSON.parse(raw);
-  for (const key of ["identity_home", "aw_command", "pin_store_path", "delivery_store_path", "undelivered_log_path", "team", "service_base", "registry"]) {
+  for (const key of ["identity_home", "aw_command", "pin_store_path", "delivery_store_path", "undelivered_log_path", "team", "service_base", "registry", "user_agent"]) {
     if (typeof init[key] !== "string" || !init[key]) throw new Error(`init needs ${key}`);
   }
   for (const key of ["identity_registry", "team_registry"]) {
@@ -12523,6 +12533,7 @@ function parseInit(raw) {
 }
 async function main() {
   const init = parseInit(process.argv[2]);
+  nameRequests(init.user_agent);
   const workdir = process.cwd();
   const load2 = async () => {
     const loaded = await resolveConfig(workdir, { identityHome: init.identity_home, teamID: init.team });
