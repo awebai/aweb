@@ -456,7 +456,12 @@ def test_custody_and_mcp_read_never_expose_partial_descriptors():
     from datetime import datetime, timezone
     from aweb.mcp.signing import HostedMessageDecryptionResult
     from aweb.mcp.tools.mail import mcp_mail_message_from_row
+    from aweb.messaging.sender_membership import SenderMembership
+    from aweb.messaging.sender_reading import SenderReading, SenderStatus
 
+    reading = SenderReading(
+        SenderStatus.VERIFIED, SenderMembership(), "", has_permanent_id=True
+    )
     good = descriptor()
     result = HostedMessageDecryptionResult(
         body="readable text", attachments=[good, {"filename": "../x"}]
@@ -482,11 +487,12 @@ def test_custody_and_mcp_read_never_expose_partial_descriptors():
         content_mode="encrypted_v2",
         message_version=2,
     )
-    projected = mcp_mail_message_from_row(row, hosted_plaintext=result)
+    projected = mcp_mail_message_from_row(row, reading=reading, hosted_plaintext=result)
     assert projected["body"] == "readable text"
     assert projected["attachments"] == [] and not projected["attachments_available"]
     valid = mcp_mail_message_from_row(
         row,
+        reading=reading,
         hosted_plaintext=HostedMessageDecryptionResult(body="text", attachments=[good]),
     )
     assert valid["attachments"] == [good] and valid["attachments_available"]
