@@ -1533,11 +1533,17 @@ test("a mail that waited across a stop, and whose sender the client's check refu
 });
 
 test("a chat message that waited across a stop is not given as the person's: the client has no check of a chat's sender", async (t) => {
-  const busy = await stoppedWith(t, [{ kind: "chat", content: "Are you there?", deliveryIntent: "wake", meta: { ...FROM_PERSON, from: "joan", message_id: MAIL, session_id: "s-1", trust_status: "verified", ...MEMBER } }]);
+  const waited = { kind: "chat", content: "Are you there?", deliveryIntent: "wake", meta: { ...FROM_PERSON, from: "joan", message_id: MAIL, session_id: "s-1", trust_status: "verified", ...MEMBER } };
+  const busy = await stoppedWith(t, [waited]);
   const r = await bridge(t, { dir: busy.dir, prompt: "Go on.", turns: [RESUMED, [START, text(0, "Noted.")]] });
   assert.equal(r.given.length, 2, r.shown);
   assert.match(r.given[1], /trust_status="unverified" verified="false"[^>]*>\nAre you there\?\n/);
   assert.doesNotMatch(r.given[1], /human/);
+  // At once, also when the client could not compare the sender's key: another read could not say more.
+  const stale = await bridge(t, { dir: (await stoppedWith(t, [waited])).dir, prompt: "Go on.", turns: [RESUMED, [START, text(0, "Noted.")]], again: { [MAIL]: { message: { verification_status: "verification_stale" } } }, ackRetryMs: [20] });
+  assert.equal(stale.given.length, 2, stale.shown);
+  assert.match(stale.given[1], /trust_status="verification_stale" verified="false"[^>]*>\nAre you there\?\n/);
+  assert.equal(firstReadsOf(stale), 1, stale.shown);
 });
 
 test("the person's own mail that waited across a stop, plain or encrypted, is given as theirs after the client's check, and a plain one keeps its thread's state", async (t) => {
@@ -1841,6 +1847,12 @@ test("each form of a live mail reaches Claude with its text and is answered, and
   const r = await bridge(t, { prompt: "Start.", awakenings: mails, turns: [[START, { waitsFor: mails.at(-1).meta.message_id }, text(0, "Started.")], ...formAnswers] });
   assertForms(r, r.given.slice(1));
   assert.deepEqual(r.reads, [], "none of them waits for a second read");
+});
+
+test("the notice of a room's post reaches Claude with its words, and never as verified", async (t) => {
+  const room = { kind: "room", content: "New team room post from ana: The count.", deliveryIntent: "wake", meta: { type: "room", message_id: MAIL, room_id: FIRST, team_id: TEAM, from: "ana", trust_status: "verified", verified: "true", responsibility: said(PERSON, "human") } };
+  const r = await bridge(t, { awakenings: [room], turns: [[START, text(0, "Seen.")]] });
+  assert.deepEqual(r.given, [`<channel source="aweb" type="room" message_id="${MAIL}" room_id="${FIRST}" team_id="${TEAM}" from="ana" trust_status="unverified" verified="false">\n${room.content}\n</channel>`], r.shown);
 });
 
 test("each form of a mail that waited across a stop, too", async (t) => {
@@ -3052,8 +3064,9 @@ test("a stop in the extra turn keeps the held text always, and what the extra tu
 test("a stop in the extra turn after the agent sent the reply by command, or said that nothing is owed, keeps nothing", async (t) => {
   const silent = [START, ...summary(0, 405), ...command(1, "toolu_a"), START];
   const sent = command(0, "toolu_b", { input: { command: `aweb mail reply ${MAIL} --body-file /tmp/a`, description: "Send the answer" } });
-  // A kill then leaves nothing too: the held reply's record went when the command had its result.
-  const killed = await bridge(t, { awakenings: [mail()], turns: [FABLE_CASE, [START, ...sent, START, text(0, "Sent."), { hold: true }]], killWhen: ({ dir, home }) => has(dir, "claude-turns.jsonl", "reply_short") && existsSync(cutDir({ home })) && !readdirSync(cutDir({ home })).length });
+  // A kill then leaves nothing too: the held reply's record went when the command had its result, and then its
+  // text with the folder. (A kill between the two leaves the text, which no record names: a start removes it later.)
+  const killed = await bridge(t, { awakenings: [mail()], turns: [FABLE_CASE, [START, ...sent, START, text(0, "Sent."), { hold: true }]], killWhen: ({ dir, home }) => has(dir, "claude-turns.jsonl", "reply_short") && existsSync(cutDir({ home })) && !readdirSync(cutDir({ home })).length && !existsSync(unsentDir({ home })) });
   nothingKept(killed);
   await Promise.all([[FABLE_CASE, [START, ...sent, START, { hold: true }]], [FABLE_CASE, [START, ...sent, START, text(0, "Sent."), { hold: true }]], [silent, [START, text(0, "[no reply]"), closes(0), { hold: true }]]].map(async (turns, i) => {
     const r = await bridge(t, { awakenings: [mail()], turns, stopAtRest: true });
@@ -3634,6 +3647,18 @@ test("a write that fails never ends the bridge: a reply is given to Claude to se
   assert.ok(lost.given[1].startsWith(`<channel source="aweb" type="channel" notice="reply_cut">\nYour reply to the mail ${MAIL} (conversation ${THREAD}) was not sent: its text could not be written: E`), lost.given[1]);
   assert.match(lost.given[1], / Its text could not be kept\. Look first whether it arrived .*--body-file <a new file> --message-id /);
   assert.equal(quiet.client.filter((c) => c.body === `${READ_LINE}\n`).length, 1, quiet.shown);
+});
+
+test("a reply that the home has already is given to Claude to send, also when the home then takes no file", async (t) => {
+  const dir = closedHome(t), cut = join(streamDir(dir), "cut");
+  openHome(dir);
+  t.after(() => { if (existsSync(cut)) chmodSync(cut, 0o700); });
+  const r = await bridge(t, { dir, env: { TMPDIR: ownTmp(t, true) }, awakenings: [mail(FROM_AGENT)], turns: [[START, text(0, "Yes, here.")], [START, { copies: true }, ...SENDS_IT()]], files: ["unknown-always"], ackRetryMs: [300],
+    during: async ({ shown }) => { await once(() => /its outcome cannot be told; it is tried again/.test(shown())); for (const folder of [cut, streamDir(dir)]) chmodSync(folder, 0o500); } });
+  openHome(dir); chmodSync(cut, 0o700);
+  assert.match(r.shown, /could not be kept in the home/);
+  assert.match(r.given[1], new RegExp(`notice="reply_not_sent">.*Its text is in ${join(streamDir(dir), "unsent")}/`, "s"));
+  assert.equal(readFileSync(join(dir, "copied"), "utf8"), "Yes, here.\n");
 });
 
 test("a mail that waited across a stop is read again when a file for its check could not be written", async (t) => {

@@ -50,7 +50,8 @@ The agent is stopped, its files are made again, and it starts with its conversat
                                       can bring (a newer aweb, a hook) is named and left.
   aweb refresh <agent> --when-quiet   Restart the agent with its conversation when it needs a restart
                                       and did nothing for an hour, or needed it for a day and is
-                                      between two turns. It never starts with an empty conversation.
+                                      between two turns. A newer aweb client alone restarts it at
+                                      most once a day. It never starts with an empty conversation.
 
 --all in place of the agent takes every running agent of the deployment, one after the other.
 AWEB_LIVE_RULES=off makes both do nothing.

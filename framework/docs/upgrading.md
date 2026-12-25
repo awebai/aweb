@@ -378,6 +378,14 @@ that need a restart, one after the other, each when it is due:
   command of its own, which a restart would end;
 - or it has needed the restart for 24 hours, and is between two turns.
 
+When `old client` is its only reason, an agent is due only 24 hours after its last
+start, or after 24 hours of that need: a plain start brings no newer client. So
+builds alone restart it at most once in 24 hours. Each merge of aweb makes a build,
+and each build is another client, because its bytes hold the commit; most of them
+bring a running agent nothing. A client that cannot wait comes with `aweb refresh
+<agent>`. With any other reason, such as `old aweb.messaging`, which comes only from
+a change of that module's content, the agent is due as above.
+
 The program that runs the agent says what it waits for (`.oats/live/runner.json`,
 which the stream bridge writes). For one that says nothing, nobody knows it: that
 agent does not count as quiet, and only the 24 hours make it due.

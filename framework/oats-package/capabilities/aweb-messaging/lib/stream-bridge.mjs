@@ -66,7 +66,7 @@ import { tmpdir } from "node:os";
 import { delimiter, isAbsolute, join } from "node:path";
 import { createInterface } from "node:readline";
 import { fileURLToPath } from "node:url";
-import { asCounted, awakeningAgain, evidenceUnavailable, heldMessage, messageAgain, needsVerdict, readAgainArgs, uncheckedLive, uncheckedNow, verdictOf } from "./held-message.mjs";
+import { asCounted, awakeningAgain, evidenceUnavailable, heldMessage, messageAgain, needsVerdict, readAgainArgs, uncheckedLive, verdictOf } from "./held-message.mjs";
 import { HeldLines, RuleNotices, RunnerRecord } from "./notices.mjs";
 
 /** What the head of bin/claude-stream.mjs carries. The seat's start reads it to know that a
@@ -289,7 +289,7 @@ export const ASK_RETRY_MS = [5_000, 15_000, 60_000, 300_000, 900_000];
  *  record stays, and the next start asks again. */
 export const UNSEEN_MAX = 3;
 /** How many times a message that waited across a stop, or a live mail, is read again while what proves
- *  its sender cannot be read now (uncheckedNow, uncheckedLive): about 11 minutes. Then it is given as
+ *  its sender cannot be read now (uncheckedLive): about 11 minutes. Then it is given as
  *  not verified. */
 export const UNCHECKED_MAX = 6;
 /** A message that could not be marked read for this long is not tried again. */
@@ -1454,7 +1454,7 @@ export function runBridge({ argv, env, cwd, io, spawnChild = spawn, now = Date.n
         if (!verdict) return null;
       }
       const again = awakeningAgain(awakening, message, { verdict, client: CLIENT });
-      return { unchecked: uncheckedNow(message, verdict) || uncheckedLive(again, { team, humanId }), awakening: again };
+      return { unchecked: uncheckedLive(again, { team, humanId }), awakening: again };
     };
     const readAgain = async (record, key, attempt = 0) => {
       if (ended || !record.unread) return;
@@ -1786,13 +1786,15 @@ export function runBridge({ argv, env, cwd, io, spawnChild = spawn, now = Date.n
       // on the notice ends the matter (finishNotice), so a stop before then leaves it for the next start.
       // `again`: the message ID that the agent sends it under, or "" where the seat cannot choose one.
       const kept = (diagnostic, again, taken = "") => {
-        const mail = turn.target.messageId, stays = owe(turn, { why: "unsent", text: answer, id: again });
+        const mail = turn.target.messageId;
+        owe(turn, { why: "unsent", text: answer, id: again });
         const { record = "" } = turn.owed ?? {};
-        let keep = stays ? turn.owed.file : "";
-        if (ended) return stays && say(`the reply to ${mail} is kept in ${keep}: the next start tells Claude to send it (mail reply ${mail} --body-file ${keep}${again ? ` --message-id ${again}` : ""})`);
+        // The turn's end wrote the reply in the home (owe): it is there, also when the home takes no file now.
+        let keep = turn.owed?.text === answer ? turn.owed.file : "";
+        if (ended) return keep && say(`the reply to ${mail} is kept in ${keep}: the next start tells Claude to send it (mail reply ${mail} --body-file ${keep}${again ? ` --message-id ${again}` : ""})`);
         // Where the turn's record takes no file, the text stays with the bridge's texts for the client until
         // the bridge ends; where these take none either, Claude answers the mail anew.
-        if (!stays) try { keep = texts.write(body); } catch { /* the notice says that it could not be kept */ }
+        if (!keep) try { keep = texts.write(body); } catch { /* the notice says that it could not be kept */ }
         enqueue(noticeOf({ record, mail, conversation: conversationId(turn), messageId: again, file: keep, why: "unsent", problem: diagnostic || "the aweb client failed", taken }));
       };
       // The drafts' ID goes only where the mail is a plain one; an encrypted conversation has no
