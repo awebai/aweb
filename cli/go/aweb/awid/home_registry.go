@@ -159,9 +159,8 @@ func (c *Client) senderKey(ctx context.Context, registry *RegistryResolver, know
 }
 
 // datedAhead says whether a log entry is dated later than the registry's accepted
-// skew after now. An honest registry takes no such entry, and a history with one
-// could keep a replaced key as held for as long as it likes. Such a history is
-// not accepted, and says nothing: this reader's own clock may be behind.
+// skew after now, which no registry takes. Such a history is not accepted, and
+// says nothing: this reader's own clock may be behind.
 func datedAhead(timestamp string, now time.Time) bool {
 	at, err := time.Parse(time.RFC3339, strings.TrimSpace(timestamp))
 	return err == nil && at.After(now.Add(didLogTimestampSkew))

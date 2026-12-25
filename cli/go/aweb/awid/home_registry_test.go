@@ -114,9 +114,9 @@ func knownHistory(t *testing.T, steps ...knownStep) (string, []*DidKeyEvidence) 
 	return did(steps[len(steps)-1].seed), log
 }
 
-// K1 (seed 11) is stolen, K2 (12) is the owner's next key, K3 and K4 (13, 14) are
-// the thief's, K5 (15) the owner's after K2. The owner replaced K1 on the 2nd; a
-// time in the thief's history is the thief's word.
+// K1 (seed 11) is the first key and K2 (12) the next one, from the 2nd on; K5
+// (15) comes after K2. K3 and K4 (13, 14) are in another registry's history
+// alone, with that registry's times.
 func TestOnlyTheHomeOfAnIDSaysWhichKeyItHas(t *testing.T) {
 	id := newCheckpointIdentity(t)
 	k := func(seed byte) string { return ComputeDIDKey(seededKey(seed).Public().(ed25519.PublicKey)) }
@@ -503,27 +503,25 @@ func TestOneRegistryIsAskedNothingTwice(t *testing.T) {
 	}
 }
 
-// A key counts only with a history that is read and verifies. A stranger's
-// registry can say that an address of theirs is the owner's ID and that its key
-// is theirs; it cannot show the owner's history with that key.
+// A key counts only with a history that is read and verifies.
 func TestAKeyWithoutItsHistoryIsNobodys(t *testing.T) {
 	id := newCheckpointIdentity(t)
-	stranger := ComputeDIDKey(seededKey(31).Public().(ed25519.PublicKey))
+	anotherKey := ComputeDIDKey(seededKey(31).Public().(ed25519.PublicKey))
 	for _, noLog := range []int{http.StatusServiceUnavailable, http.StatusNotFound, http.StatusOK} {
-		theirs := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		another := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			w.Header().Set("Content-Type", "application/json")
 			switch {
 			case strings.Contains(r.URL.Path, "/addresses/"):
-				_ = json.NewEncoder(w).Encode(map[string]any{"address_id": "x", "domain": "acme.com", "name": "alice", "did_aw": id.stableID, "current_did_key": stranger, "created_at": "2026-11-01T00:00:00Z"})
+				_ = json.NewEncoder(w).Encode(map[string]any{"address_id": "x", "domain": "acme.com", "name": "alice", "did_aw": id.stableID, "current_did_key": anotherKey, "created_at": "2026-11-01T00:00:00Z"})
 			case strings.HasSuffix(r.URL.Path, "/key"):
-				_ = json.NewEncoder(w).Encode(map[string]any{"did_aw": id.stableID, "current_did_key": stranger})
+				_ = json.NewEncoder(w).Encode(map[string]any{"did_aw": id.stableID, "current_did_key": anotherKey})
 			case noLog == http.StatusOK:
 				_ = json.NewEncoder(w).Encode([]any{})
 			default:
 				http.Error(w, "{}", noLog)
 			}
 		}))
-		defer theirs.Close()
+		defer another.Close()
 		for reader, prepare := range map[string]func(*PinStore){
 			"a reader with nothing": func(*PinStore) {},
 			"a reader who knows the owner": func(pins *PinStore) {
@@ -539,14 +537,14 @@ func TestAKeyWithoutItsHistoryIsNobodys(t *testing.T) {
 				if homeReadable {
 					others[knownA] = identityRegistry(t, id, id.newDID, id.create, id.rotate)
 				}
-				_, _, read := knownKeyReader(t, id, theirs, others, true, pins)
+				_, _, read := knownKeyReader(t, id, another, others, true, pins)
 				keep := func() string {
 					return mustJSON(t, checkpointsOf(t, pins)) + mustJSON(t, pins.Addresses) + pinKeys(pins)
 				}
 				was := keep()
 				for range 2 {
 					for _, addressed := range []bool{true, false} {
-						if got := read(addressed, stranger, ""); got.Trusted() {
+						if got := read(addressed, anotherKey, ""); got.Trusted() {
 							t.Errorf("no history (%d), %s, the home readable %v, with an address %v: %s", noLog, reader, homeReadable, addressed, got)
 						}
 					}
@@ -628,7 +626,7 @@ func TestAnOutageGoesByWhatTheHomeSaidLast(t *testing.T) {
 // silence of one never answers for the other.
 func TestAnAddressThatCannotBeReadDoesNotSilenceTheHome(t *testing.T) {
 	id := newCheckpointIdentity(t)
-	stranger := ComputeDIDKey(seededKey(13).Public().(ed25519.PublicKey))
+	anotherKey := ComputeDIDKey(seededKey(13).Public().(ed25519.PublicKey))
 	silent := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { http.Error(w, "{}", http.StatusServiceUnavailable) }))
 	defer silent.Close()
 	home := map[string]*httptest.Server{knownA: identityRegistry(t, id, id.newDID, id.create, id.rotate)}
@@ -637,8 +635,8 @@ func TestAnAddressThatCannotBeReadDoesNotSilenceTheHome(t *testing.T) {
 		key  string
 		want VerificationStatus
 	}{
-		{true, id.oldDID, IdentityMismatch}, {true, stranger, IdentityMismatch}, {true, id.newDID, Verified},
-		{false, id.oldDID, IdentityMismatch}, {false, stranger, IdentityMismatch}, {false, id.newDID, VerificationStale},
+		{true, id.oldDID, IdentityMismatch}, {true, anotherKey, IdentityMismatch}, {true, id.newDID, Verified},
+		{false, id.oldDID, IdentityMismatch}, {false, anotherKey, IdentityMismatch}, {false, id.newDID, VerificationStale},
 	} {
 		pins := NewPinStore()
 		pinFor(pins, id, id.oldDID)

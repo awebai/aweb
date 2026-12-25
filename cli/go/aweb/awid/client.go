@@ -1368,7 +1368,7 @@ func (c *Client) checkResolvedSenderPin(ctx context.Context, check resolvedSende
 	}
 	if evidence.judged && (!evidence.answer.present || !evidence.addressIs) {
 		// The key is the sender's. The address must be too, before anything is
-		// written: a known sender may claim one whose registry says nothing.
+		// written.
 		status := c.unwrittenSenderStatus(status, trustAddress, fromStableID, evidence.addressIs, meta)
 		if !evidence.answer.present || !status.Trusted() {
 			return status
