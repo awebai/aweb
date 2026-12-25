@@ -1357,14 +1357,12 @@ type resolvedSenderPinCheck struct {
 // sender's ID as verified at another registry only: the domain may live there,
 // and its record be away.
 func (c *Client) addressIsGone(ctx context.Context, gone *addressGoneError, stableID string) bool {
-	if gone == nil || !gone.stillAnswers(ctx) {
+	if gone == nil {
 		return false
 	}
-	if gone.authority.own {
-		return true
-	}
-	if c.pinStore == nil {
-		return true
+	answers, own := gone.stillAnswers(ctx)
+	if !answers || own || c.pinStore == nil {
+		return answers
 	}
 	c.pinStore.mu.Lock()
 	defer c.pinStore.mu.Unlock()

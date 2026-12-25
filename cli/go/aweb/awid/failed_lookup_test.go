@@ -233,15 +233,22 @@ func TestTheRecordIsLookedUpAgainBeforeAnAddressIsGone(t *testing.T) {
 	for name, c := range map[string]struct {
 		record      registryTXTLookup
 		known       bool // this client has confirmed the sender before
+		elsewhere   bool // at another registry only
 		first, then VerificationStatus
 	}{
-		"the record is the same":                     {names(before), false, IdentityMismatch, IdentityMismatch},
-		"the domain moved":                           {names(now), false, VerificationStale, Verified},
-		"the record cannot be found":                 {registryTXTLookup{err: &net.DNSError{Err: "i/o timeout", IsTimeout: true}}, false, VerificationStale, VerificationStale},
-		"a confirmed sender, the record is the same": {names(before), true, VerificationStale, VerificationStale},
-		"a confirmed sender whose domain moved":      {names(now), true, VerificationStale, Verified},
+		"the record is the same":                                  {names(before), false, false, IdentityMismatch, IdentityMismatch},
+		"the domain moved":                                        {names(now), false, false, VerificationStale, Verified},
+		"the record cannot be found":                              {registryTXTLookup{err: &net.DNSError{Err: "i/o timeout", IsTimeout: true}}, false, false, VerificationStale, VerificationStale},
+		"a confirmed sender, the record is the same":              {names(before), true, false, VerificationStale, VerificationStale},
+		"the record named the reader's own registry, and is away": {registryTXTLookup{records: []string{"another record"}}, true, true, VerificationStale, VerificationStale},
+		"a confirmed sender whose domain moved":                   {names(now), true, false, VerificationStale, Verified},
 	} {
-		dns := &registryTXTResolver{lookups: map[string]registryTXTLookup{"_awid.acme.com": names(before)}}
+		const readers = "https://registry.reader.example"
+		remembered := names(before)
+		if c.elsewhere {
+			remembered = names(readers)
+		}
+		dns := &registryTXTResolver{lookups: map[string]registryTXTLookup{"_awid.acme.com": remembered}}
 		resolver := NewRegistryResolver(&http.Client{Transport: &http.Transport{
 			TLSClientConfig: &tls.Config{InsecureSkipVerify: true},
 			DialContext: func(ctx context.Context, network, address string) (net.Conn, error) {
@@ -253,13 +260,21 @@ func TestTheRecordIsLookedUpAgainBeforeAnAddressIsGone(t *testing.T) {
 			},
 		}}, dns)
 		routeUntrustedResolverRegistriesToInjectedClient(resolver)
-		resolver.setRegistryPolicy("https://registry.reader.example", "reader.example")
+		resolver.setRegistryPolicy(readers, "reader.example")
 		if _, err := resolver.discoverAuthority(context.Background(), "acme.com"); err != nil {
 			t.Fatal(err)
 		}
 		dns.mu.Lock()
 		dns.lookups["_awid.acme.com"] = c.record
 		dns.mu.Unlock()
+		if gone := resolverAnswer(t, resolver); c.elsewhere {
+			// The last word is not said while the domain may live elsewhere.
+			client := &Client{pinStore: NewPinStore(), resolver: resolver}
+			saveKnown(t, client.pinStore, id, knownState{now, id.create, id.oldDID})
+			if client.addressIsGone(context.Background(), gone, id.stableID) {
+				t.Errorf("%s: the address is gone for good", name)
+			}
+		}
 		client, err := New("http://example")
 		if err != nil {
 			t.Fatal(err)
@@ -267,6 +282,9 @@ func TestTheRecordIsLookedUpAgainBeforeAnAddressIsGone(t *testing.T) {
 		pins := NewPinStore()
 		if c.known {
 			pinFor(pins, id, id.oldDID)
+		}
+		if c.elsewhere {
+			saveKnown(t, pins, id, knownState{now, id.create, id.oldDID})
 		}
 		client.SetPinStore(pins, "")
 		client.SetResolver(&ChainResolver{Registry: resolver, Pin: &PinResolver{Store: pins}})
@@ -283,4 +301,10 @@ func TestTheRecordIsLookedUpAgainBeforeAnAddressIsGone(t *testing.T) {
 			t.Errorf("%s: %d lookups for a hundred mails, want the first and one more", name, calls)
 		}
 	}
+}
+
+func resolverAnswer(t *testing.T, resolver *RegistryResolver) *addressGoneError {
+	t.Helper()
+	return &addressGoneError{error: &RegistryError{StatusCode: http.StatusNotFound}, domain: "acme.com", resolver: resolver,
+		authority: DomainAuthority{RegistryURL: "https://registry.reader.example", own: true}}
 }

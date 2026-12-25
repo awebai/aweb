@@ -4,5 +4,3 @@
   row, or a member of another team with a permanent ID and no address. Its
   cursor passes the mail. A mail whose evidence could not be read is still held
   and read again.
-- An encrypted reply to a message signed by a key that its sender has replaced
-  says so.

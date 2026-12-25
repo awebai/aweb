@@ -1604,7 +1604,7 @@ has verified nowhere is `withheld`. A sync without `--since` reads it again.
 A mail also waits, with no line and with the `synced` cursor before it, when no
 registry may be asked about its sender: this client has verified the sender's ID
 only at another registry than the team's, and nothing that the mail brings names
-that one.
+a registry. It waits until a DNS record names one for its sender.
 
 Ignore any line type you do not know: later versions may add some within
 `v: 1`.

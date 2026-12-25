@@ -752,18 +752,19 @@ func (r *RegistryResolver) addressMissing(err error, domain string, authority Do
 }
 
 // stillAnswers reports whether the registry that gave this answer is the one
-// that the domain's record names now, or that stands in for it. What the client
+// that the domain's record names now, or that stands in for it, and which of the
+// two (DomainAuthority.own). What the client
 // remembers of the record may be old, so it is looked up again: once in
 // registryForcedReadInterval for a domain, however many ask.
-func (e *addressGoneError) stillAnswers(ctx context.Context) bool {
+func (e *addressGoneError) stillAnswers(ctx context.Context) (answers, own bool) {
 	r := e.resolver
-	if pinned, _, _ := r.registryPolicy(e.domain); pinned != "" {
-		return pinned == e.authority.RegistryURL
+	if pinned, _, own := r.registryPolicy(e.domain); pinned != "" {
+		return pinned == e.authority.RegistryURL, own
 	}
 	key := "record:" + e.domain
 	allowed, lastFailed := r.claimForcedRead(key)
 	if !allowed && lastFailed {
-		return false
+		return false, false
 	}
 	if allowed {
 		r.mu.Lock()
@@ -774,7 +775,7 @@ func (e *addressGoneError) stillAnswers(ctx context.Context) bool {
 	if allowed {
 		r.recordForcedRead(key, err != nil)
 	}
-	return err == nil && now.RegistryURL == e.authority.RegistryURL
+	return err == nil && now.RegistryURL == e.authority.RegistryURL, now.own
 }
 
 func (r *RegistryResolver) resolveAddressFresh(ctx context.Context, domain, name string, forceRefresh bool) (*registryAddressCacheValue, error) {
