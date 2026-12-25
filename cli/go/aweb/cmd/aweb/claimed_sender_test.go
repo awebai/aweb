@@ -100,7 +100,7 @@ func TestAMessageIsVerifiedOnlyWithEverySenderFieldItClaims(t *testing.T) {
 	senders, claims := map[string]claimant{}, map[string]*claim{}
 	mails, chats, sessions := map[string]string{}, map[string]string{}, map[string]string{}
 	var bob awid.E2EERecipientKey
-	w := newRewrittenWorld(t, ctx, "", func(answer any) bool {
+	w := newRewrittenWorld(t, ctx, func(answer any) bool {
 		mu.Lock()
 		defer mu.Unlock()
 		return reseal(t, answer, func(id string) (claimant, *claim) {

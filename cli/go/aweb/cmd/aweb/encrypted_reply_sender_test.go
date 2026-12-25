@@ -44,7 +44,7 @@ func TestAnEncryptedReplyGoesOnlyToAConfirmedSender(t *testing.T) {
 		}
 		return changed
 	}
-	w := newRewrittenWorld(t, ctx, "", func(answer any) bool {
+	w := newRewrittenWorld(t, ctx, func(answer any) bool {
 		mu.Lock()
 		defer mu.Unlock()
 		return rewrite(answer)
