@@ -1580,7 +1580,7 @@ gave them one.
 An answer to a request with `mark` has two fields more, and is signed over
 `aweb.revocation-feed/2`. `mark` is the one of its `cut`, or null at position 0.
 `asked` is the place that the request named, `{"after": "100", "mark": "…"}`
-with null for an empty mark, or null when it named none. A server takes only an
+with null for an empty mark, or null when it named none. In this form a server takes only an
 answer to its own question, and moves its place when `after` is not the one that
 it asked for. A request without `mark` gets the form without these fields, and
 `after` beyond the head is refused with 422. A registry of a release before the
