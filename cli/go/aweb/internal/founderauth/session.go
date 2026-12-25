@@ -25,6 +25,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/awebai/aw/aweb/awconfig"
 	"github.com/awebai/aw/aweb/awid"
@@ -47,7 +49,12 @@ func init() {
 // retiredScope let a sign-in issue an ID, which only an organisation does now.
 const retiredScope = "cli.person_issue"
 
-const DefaultScope = "cli.machine_add cli.org_create cli.person_bind cli.team_accept"
+const DefaultScope = "cli.agent_invite cli.machine_add cli.org_create cli.person_bind cli.team_accept cli.team_read"
+
+// toldScopes are the scopes a person reads about before they type the code:
+// a sign-in that asks for one is refused when the service says nothing of
+// what it allows.
+var toldScopes = []string{"cli.agent_invite", "cli.team_accept", "cli.team_read"}
 
 var uuid = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`)
 
@@ -501,7 +508,7 @@ func Open(o Options) (*Profile, error) {
 // a person whose key the service holds add a machine (aweb-aeie).
 func checkScopes(scopes []string) error {
 	sort.Strings(scopes)
-	allowed := map[string]bool{"cli.machine_add": true, "cli.org_create": true, "cli.person_bind": true, "cli.team_accept": true, retiredScope: true}
+	allowed := map[string]bool{"cli.agent_invite": true, "cli.machine_add": true, "cli.org_create": true, "cli.person_bind": true, "cli.team_accept": true, "cli.team_read": true, retiredScope: true}
 	for i, scope := range scopes {
 		if !allowed[scope] || (i > 0 && scope == scopes[i-1]) {
 			return fmt.Errorf("unsupported or repeated hosted CLI scope %q", scope)
@@ -745,6 +752,9 @@ func (p *Profile) LoginSession(ctx context.Context, readCode func(context.Contex
 		}
 	}
 	resumed := false
+	// permissions is what the service says this sign-in allows, for the
+	// person to read before they type the code.
+	var permissions *[]string
 	if p.state.AttemptID != "" {
 		if !sessionToken.MatchString(p.state.AttemptID) {
 			return fmt.Errorf("retained sign-in attempt ID is invalid")
@@ -754,6 +764,8 @@ func (p *Profile) LoginSession(ctx context.Context, readCode func(context.Contex
 			ExpiresAt string  `json:"expires_at"`
 			Session   Session `json:"session"`
 			Person    *Person `json:"person"`
+			// Permissions is the start's, while the attempt is pending.
+			Permissions *[]string `json:"permissions"`
 		}
 		err := p.do(ctx, http.MethodGet, "/api/v1/cli/sign-in/attempts/"+p.state.AttemptID, nil, false, &answer)
 		if err == nil {
@@ -761,7 +773,7 @@ func (p *Profile) LoginSession(ctx context.Context, readCode func(context.Contex
 			case "completed":
 				return p.accept(sessionAnswer{answer.Session, answer.Person})
 			case "pending":
-				resumed = true
+				resumed, permissions = true, answer.Permissions
 			default:
 				return fmt.Errorf("unrecognised retained sign-in status")
 			}
@@ -784,6 +796,9 @@ func (p *Profile) LoginSession(ctx context.Context, readCode func(context.Contex
 			ExpiresAt    string  `json:"expires_at"`
 			Digits       int     `json:"code_digits"`
 			IssuerDomain *string `json:"issuer_domain"`
+			// Permissions says, one string for each, what the asked scopes
+			// allow that the person should read.
+			Permissions *[]string `json:"permissions"`
 		}
 		if err := p.do(ctx, http.MethodPost, "/api/v1/cli/sign-in/start", map[string]any{"address": p.state.Address, "scopes": p.state.Scopes}, false, &start); err != nil {
 			return err
@@ -797,19 +812,21 @@ func (p *Profile) LoginSession(ctx context.Context, readCode func(context.Contex
 				return err
 			}
 		}
+		permissions = start.Permissions
 		p.state.AttemptID = start.ID
 		p.state.AttemptExpires = start.ExpiresAt
 		if err := p.save(); err != nil {
 			return err
 		}
 	}
+	if err := p.checkPermissions(permissions); err != nil {
+		return err
+	}
 	if readCode == nil {
 		return p.needsATerminal()
 	}
-	if p.state.Subject == nil {
-		if err := p.showIssuerDomain(); err != nil {
-			return err
-		}
+	if err := p.showSignIn(permissions); err != nil {
+		return err
 	}
 	if resumed {
 		// No new email is sent for a pending attempt: the person is asked
@@ -870,14 +887,48 @@ func (p *Profile) learnIssuerDomain(named *string) error {
 	return nil
 }
 
-// showIssuerDomain shows the person the domain their organizations are made
-// under, before the code is asked for.
-func (p *Profile) showIssuerDomain() error {
+// maxPermission is the longest line of what a sign-in allows, in characters.
+const maxPermission = 200
+
+// checkPermissions checks what the service says this sign-in allows, before
+// the person is asked for the code. The words are the service's, the same as
+// in its email, and this client has none of its own: a line that is not
+// plain text of one line is refused, and so is a sign-in that asks for one of
+// toldScopes when the service says nothing, since the person would allow it
+// unread.
+func (p *Profile) checkPermissions(permissions *[]string) error {
+	if permissions == nil || len(*permissions) == 0 {
+		if slices.ContainsFunc(p.state.Scopes, func(scope string) bool { return slices.Contains(toldScopes, scope) }) {
+			return refusal("permissions_unsaid", "The service did not say what this sign-in allows, so the code was not asked for and you are not signed in.")
+		}
+		return nil
+	}
+	for _, line := range *permissions {
+		if strings.TrimSpace(line) == "" || !utf8.ValidString(line) || utf8.RuneCountInString(line) > maxPermission || strings.ContainsFunc(line, func(r rune) bool { return !unicode.IsPrint(r) }) {
+			return refusal("permissions_invalid", "What the service says this sign-in allows cannot be shown, so the code was not asked for and you are not signed in.")
+		}
+	}
+	return nil
+}
+
+// showSignIn shows the person, before the code is asked for, the domain
+// their organizations are made under, for a sign-in that may make one, and
+// what the service says the sign-in allows.
+func (p *Profile) showSignIn(permissions *[]string) error {
 	show := p.options.Show
 	if show == nil {
 		show = os.Stderr
 	}
-	_, err := fmt.Fprintf(show, "Signing in at %s: organizations you make there are under %s.\n", p.state.Origin, p.state.IssuerDomain)
+	text := ""
+	if p.state.Subject == nil {
+		text = fmt.Sprintf("Signing in at %s: organizations you make there are under %s.\n", p.state.Origin, p.state.IssuerDomain)
+	}
+	if permissions != nil {
+		for _, line := range *permissions {
+			text += line + "\n"
+		}
+	}
+	_, err := io.WriteString(show, text)
 	return err
 }
 
