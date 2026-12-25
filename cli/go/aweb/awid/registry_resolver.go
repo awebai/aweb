@@ -838,7 +838,7 @@ func (r *RegistryResolver) resolveTeamMemberFresh(ctx context.Context, teamID, a
 
 func (r *RegistryResolver) resolveKeyFresh(ctx context.Context, registryURL, didAW string, forceRefresh bool) (*DidKeyResolution, error) {
 	if !forceRefresh {
-		if cached, ok := r.loadKeyCache(didAW); ok {
+		if cached, ok := r.loadKeyCache(registryURL, didAW); ok {
 			return cached, nil
 		}
 	}
@@ -878,7 +878,7 @@ func (r *RegistryResolver) resolveKeyFresh(ctx context.Context, registryURL, did
 			return nil, fmt.Errorf("RegistryResolver: invalid encryption key assertion for %s: %w", didAW, err)
 		}
 	}
-	r.storeKeyCache(didAW, res, registryKeyTTL)
+	r.storeKeyCache(registryURL, didAW, res, registryKeyTTL)
 	return res, nil
 }
 
@@ -1075,21 +1075,24 @@ func (r *RegistryResolver) storeMemberCache(key string, value *registryTeamMembe
 	r.memberCache[key] = cachedValue[*registryTeamMemberCacheValue]{value: value, expiresAt: r.now().Add(ttl)}
 }
 
-func (r *RegistryResolver) loadKeyCache(didAW string) (*DidKeyResolution, bool) {
+// The key cache is by registry and ID: one registry's answer is never given for
+// another's.
+func (r *RegistryResolver) loadKeyCache(registryURL, didAW string) (*DidKeyResolution, bool) {
+	key := headCacheKey(registryURL, didAW)
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	entry, ok := r.keyCache[didAW]
+	entry, ok := r.keyCache[key]
 	if !ok || r.now().After(entry.expiresAt) {
-		delete(r.keyCache, didAW)
+		delete(r.keyCache, key)
 		return nil, false
 	}
 	return entry.value, true
 }
 
-func (r *RegistryResolver) storeKeyCache(didAW string, value *DidKeyResolution, ttl time.Duration) {
+func (r *RegistryResolver) storeKeyCache(registryURL, didAW string, value *DidKeyResolution, ttl time.Duration) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	r.keyCache[didAW] = cachedValue[*DidKeyResolution]{value: value, expiresAt: r.now().Add(ttl)}
+	r.keyCache[headCacheKey(registryURL, didAW)] = cachedValue[*DidKeyResolution]{value: value, expiresAt: r.now().Add(ttl)}
 }
 
 // didLogContainsEntry reports whether the served log carries the exact entry we

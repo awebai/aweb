@@ -3,6 +3,7 @@ package awid
 import (
 	"encoding/json"
 	"fmt"
+	"reflect"
 	"strings"
 )
 
@@ -96,6 +97,9 @@ type identityCheckpointWrite struct {
 	// CarriesPinAnchor: the head was verified from the anchor kept on the pin,
 	// which this checkpoint now holds; the pin's copy is cleared.
 	CarriesPinAnchor bool
+	// Elsewhere, when set, are the checkpoints at other registries that this one
+	// was decided by. It is not written when they have changed since.
+	Elsewhere map[string]VerifiedLogHead
 }
 
 // identityCheckpoints decodes the checkpoint map; the caller holds the pin
@@ -170,21 +174,56 @@ func (c *Client) identityCheckpointOrPinAnchor(registryURL, stableID string) (he
 // identityCheckpointedElsewhere reports a checkpoint for stableID at a
 // registry other than registryURL: the identity has moved registries.
 func (c *Client) identityCheckpointedElsewhere(registryURL, stableID string) bool {
+	elsewhere, _ := c.identityCheckpointsElsewhere(registryURL, stableID)
+	return len(elsewhere) > 0
+}
+
+// identityCheckpointsElsewhere are the checkpoints for stableID at every
+// registry other than registryURL, by registry.
+func (c *Client) identityCheckpointsElsewhere(registryURL, stableID string) (map[string]VerifiedLogHead, error) {
 	if c.pinStore == nil {
-		return false
+		return nil, nil
 	}
 	c.pinStore.mu.Lock()
 	defer c.pinStore.mu.Unlock()
+	return c.checkpointsElsewhereLocked(registryURL, stableID)
+}
+
+func (c *Client) checkpointsElsewhereLocked(registryURL, stableID string) (map[string]VerifiedLogHead, error) {
 	heads, err := c.identityCheckpoints()
 	if err != nil {
-		return false
+		return nil, err
 	}
+	elsewhere := map[string]VerifiedLogHead{}
 	for registry, identities := range heads {
-		if registry != registryURL && identities[stableID] != nil {
-			return true
+		head, ok := identities[stableID]
+		if !ok || registry == registryURL {
+			continue
+		}
+		if head == nil || head.Seq < 1 || head.CurrentDIDKey == "" {
+			return nil, fmt.Errorf("invalid identity checkpoint")
+		}
+		elsewhere[registry] = *head
+	}
+	return elsewhere, nil
+}
+
+// keyMovedWithIdentity says whether an identity that a registry verifies for
+// the first time, with key as its current one, keeps there the key that this
+// reader knows from other registries, or one that the known key announced. The
+// new registry may hold only the start of its log, where a replaced key is
+// still the current one.
+func (c *Client) keyMovedWithIdentity(elsewhere map[string]VerifiedLogHead, key string, announced *RotationAnnouncement) bool {
+	longest := 0
+	for _, head := range elsewhere {
+		longest = max(longest, head.Seq)
+	}
+	for _, head := range elsewhere {
+		if head.Seq == longest && head.CurrentDIDKey != key && (announced == nil || !c.verifyRotationAnnouncement(announced, key, head.CurrentDIDKey)) {
+			return false
 		}
 	}
-	return false
+	return true
 }
 
 // saveIdentityCheckpoint advances the checkpoint for (registry, stable ID) to
@@ -201,6 +240,11 @@ func (c *Client) saveIdentityCheckpoint(write identityCheckpointWrite) error {
 	heads, err := c.identityCheckpoints()
 	if err != nil {
 		return err
+	}
+	if write.Elsewhere != nil {
+		if now, err := c.checkpointsElsewhereLocked(write.RegistryURL, write.StableID); err != nil || !reflect.DeepEqual(now, write.Elsewhere) {
+			return fmt.Errorf("identity checkpoints at other registries changed")
+		}
 	}
 	if heads[write.RegistryURL] == nil {
 		heads[write.RegistryURL] = map[string]*VerifiedLogHead{}

@@ -257,11 +257,11 @@ func discoverFederationRegistry(ctx context.Context, resolver FederationTXTOutco
 			}
 		}
 		if len(records) != 1 {
-			return StrictFederationRegistryAuthority{}, federationReason("sender_registry_discovery_failed")
+			return StrictFederationRegistryAuthority{}, federationRecordUnusable(canonicalDomain, federationReason("sender_registry_discovery_failed"))
 		}
 		controller, registry, explicit, err := parseStrictFederationTXT(records[0], originContext, fallback)
 		if err != nil {
-			return StrictFederationRegistryAuthority{}, err
+			return StrictFederationRegistryAuthority{}, federationRecordUnusable(canonicalDomain, err)
 		}
 		return StrictFederationRegistryAuthority{
 			Selection:        "dns",
@@ -284,6 +284,10 @@ func discoverFederationRegistry(ctx context.Context, resolver FederationTXTOutco
 
 func federationLookupFailed(domain, failure string) error {
 	return &DomainLookupError{Domain: domain, Failure: failure, Err: federationReason("sender_registry_discovery_failed")}
+}
+
+func federationRecordUnusable(domain string, reason error) error {
+	return &DomainLookupError{Domain: domain, Unusable: true, Failure: "it is malformed, or there are several", Err: reason}
 }
 
 func parseStrictFederationTXT(record string, originContext FederationOriginContext, configuredOrigin string) (string, string, bool, error) {

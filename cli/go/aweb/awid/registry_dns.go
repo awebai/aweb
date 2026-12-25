@@ -73,11 +73,11 @@ func DiscoverAuthoritativeRegistry(ctx context.Context, resolver TXTResolver, do
 			continue
 		}
 		if len(awidRecords) > 1 {
-			return DomainAuthority{}, fmt.Errorf("multiple awid TXT records found at %s", qname)
+			return DomainAuthority{}, unusableRecordError{fmt.Errorf("multiple awid TXT records found at %s", qname)}
 		}
 		authority, err := ParseAWIDTXTRecord(awidRecords[0], qname)
 		if err != nil {
-			return DomainAuthority{}, err
+			return DomainAuthority{}, unusableRecordError{err}
 		}
 		if candidate != canonical {
 			authority.Inherited = true

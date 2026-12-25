@@ -83,7 +83,7 @@ func (e *RecipientResolutionError) Error() string {
 		again := ""
 		var lookup *DomainLookupError
 		if errors.As(e.Err, &lookup) {
-			again = "; send it again when DNS answers"
+			again = "; send it again later"
 		}
 		return fmt.Sprintf("resolve recipient %q for signed %s: %s. Nothing was sent%s", e.Target, msgType, crossErr.Error(), again)
 	}

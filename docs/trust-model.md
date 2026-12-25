@@ -253,9 +253,13 @@ they check who sent a message and when they look up whom one is sent to.
   who was confirmed before stays confirmed.
 - **A sender with no address** is read at the registry that the reader's home
   pins for the team. An ID chain on the message may select another registry, by
-  its domain's record. When that look-up fails the team's registry is asked,
-  since it confirms only an ID that it holds, unless this reader has verified
-  that ID at another registry and not there.
+  its domain's record. When nothing selects one (no chain, a chain that names no
+  domain, no record, a record that names no registry, or a look-up that fails),
+  the team's registry is asked, since it confirms only an ID that it holds.
+- **An ID that this reader has verified only at other registries** is asked at the
+  team's only when the record of the chain's domain names it. Otherwise nobody
+  is asked and the message waits: the team's registry may hold an old copy of
+  the ID's key history, in which a replaced key reads as the present one.
 
 The cases are in `test-vectors/trust/registry-asked-v1.json`, and both clients
 run them.

@@ -1,6 +1,6 @@
 {
  "schema": "aweb.trust.registry-asked.v1",
- "description": "Which registry a reader asks about the sender of a received message whose signature verified, or null when it asks none; the message then could not be checked now (verification_stale), unless an address was confirmed for this sender before. reader.registry is the registry the reader's home selects for its identity (null: none), reader.team_registry the one it pins for its team (null: none stored). dns gives what the _awid look-up of a domain does: 'record' (registry null: the record names none), 'none' (it answers that there is no record) or 'fails' (a timeout, SERVFAIL, a refused connection). A domain that is not in dns must not be looked up. The record's controller is not the one that the asked registry holds for a child domain; an address look-up does not refuse for that. sender.address is the sender's address, or null for a member of the reader's team with a permanent ID and no address. id_chain true: the message carries the chain of docs/vectors/id-certificates-v1.json, case human-leaf-is-itself, whose domain is example.com. verified_at lists the registries where this reader has verified the ID before. No registry is asked in place of the one in 'asked'.",
+ "description": "Which registry a reader asks about the sender of a received message whose signature verified, or null when it asks none; the message then could not be checked now (verification_stale), unless an address was confirmed for this sender before. reader.registry is the registry the reader's home selects for its identity (null: none), reader.team_registry the one it pins for its team (null: none stored). dns gives what the _awid look-up of a domain does: 'record' (registry null: the record names none), 'none' (it answers that there is no record), 'fails' (a timeout, SERVFAIL, a refused connection) or 'unusable' (it gives the TXT records in 'records', which select no registry). A domain that is not in dns must not be looked up. The record's controller is not the one that the asked registry holds for a child domain; an address look-up does not refuse for that. sender.address is the sender's address, or null for a member of the reader's team with a permanent ID and no address. id_chain true: the message carries the chain of docs/vectors/id-certificates-v1.json, case human-leaf-is-itself, whose domain is example.com; with chain_names_domain false, a chain with no certificate, which names none. verified_at lists the registries where this reader has verified the ID before. sender.permanent_id false: the sender has only a did:key, and the service's member row names it. status, where a case has it, is what the reader reports though nobody was asked. A client that sends to sender.address asks the same registry, and where that is null nothing is sent. No registry is asked in place of the one in 'asked'.",
  "vectors": [
   {
    "name": "a reader with an address: the sender's domain names another registry",
@@ -346,7 +346,568 @@
    "asked": null
   },
   {
-   "name": "the look-up for an ID chain fails: the team's registry stands in",
+   "name": "a sender with no address and no permanent ID: nobody is asked, and the service's member row verifies them",
+   "reader": {
+    "address": null,
+    "team": "crew:team.example",
+    "registry": "https://home.registry.test",
+    "team_registry": "https://team.registry.test"
+   },
+   "dns": {},
+   "sender": {
+    "address": null,
+    "permanent_id": false
+   },
+   "asked": null,
+   "status": "verified"
+  },
+  {
+   "name": "the ID chain's domain is the domain of the reader's own team, and its look-up fails: the team's registry is asked",
+   "reader": {
+    "address": null,
+    "team": "crew:example.com",
+    "registry": "https://home.registry.test",
+    "team_registry": "https://team.registry.test"
+   },
+   "dns": {
+    "example.com": {
+     "answer": "fails"
+    }
+   },
+   "sender": {
+    "address": null,
+    "id_chain": true,
+    "verified_at": []
+   },
+   "asked": "https://team.registry.test"
+  },
+  {
+   "name": "the ID chain's domain names another registry: that one is asked, never the team's",
+   "reader": {
+    "address": null,
+    "team": "crew:team.example",
+    "registry": "https://home.registry.test",
+    "team_registry": "https://team.registry.test"
+   },
+   "dns": {
+    "example.com": {
+     "answer": "record",
+     "registry": "https://other.registry.test"
+    }
+   },
+   "sender": {
+    "address": null,
+    "id_chain": true,
+    "verified_at": []
+   },
+   "asked": "https://other.registry.test"
+  },
+  {
+   "name": "the ID chain's domain names the team's registry",
+   "reader": {
+    "address": null,
+    "team": "crew:team.example",
+    "registry": "https://home.registry.test",
+    "team_registry": "https://team.registry.test"
+   },
+   "dns": {
+    "example.com": {
+     "answer": "record",
+     "registry": "https://team.registry.test"
+    }
+   },
+   "sender": {
+    "address": null,
+    "id_chain": true,
+    "verified_at": []
+   },
+   "asked": "https://team.registry.test"
+  },
+  {
+   "name": "a child of the domain of the reader's address, with no record of its own: its parent is looked up, not pinned",
+   "reader": {
+    "address": "home.example/bob",
+    "team": "crew:team.example",
+    "registry": "https://home.registry.test",
+    "team_registry": "https://team.registry.test"
+   },
+   "dns": {
+    "pay.home.example": {
+     "answer": "none"
+    },
+    "home.example": {
+     "answer": "record",
+     "registry": "https://other.registry.test"
+    }
+   },
+   "sender": {
+    "address": "pay.home.example/alice"
+   },
+   "asked": "https://other.registry.test"
+  },
+  {
+   "name": "a child of the team's domain, for a reader with no address: its parent is looked up, not pinned",
+   "reader": {
+    "address": null,
+    "team": "crew:team.example",
+    "registry": "https://home.registry.test",
+    "team_registry": "https://team.registry.test"
+   },
+   "dns": {
+    "pay.team.example": {
+     "answer": "none"
+    },
+    "team.example": {
+     "answer": "record",
+     "registry": "https://other.registry.test"
+    }
+   },
+   "sender": {
+    "address": "pay.team.example/alice"
+   },
+   "asked": "https://other.registry.test"
+  },
+  {
+   "name": "the domain of the reader's own address in capitals and with a final dot",
+   "reader": {
+    "address": "home.example/bob",
+    "team": "crew:team.example",
+    "registry": "https://home.registry.test",
+    "team_registry": "https://team.registry.test"
+   },
+   "dns": {},
+   "sender": {
+    "address": "HOME.Example./carol"
+   },
+   "asked": "https://home.registry.test"
+  },
+  {
+   "name": "a home with no registry at all: a domain that names one is asked there",
+   "reader": {
+    "address": null,
+    "team": "crew:team.example",
+    "registry": null,
+    "team_registry": null
+   },
+   "dns": {
+    "acme.com": {
+     "answer": "record",
+     "registry": "https://other.registry.test"
+    }
+   },
+   "sender": {
+    "address": "acme.com/alice"
+   },
+   "asked": "https://other.registry.test"
+  },
+  {
+   "name": "a home with no registry at all, and a domain with no record: nobody is asked",
+   "reader": {
+    "address": null,
+    "team": "crew:team.example",
+    "registry": null,
+    "team_registry": null
+   },
+   "dns": {
+    "acme.com": {
+     "answer": "none"
+    }
+   },
+   "sender": {
+    "address": "acme.com/alice"
+   },
+   "asked": null
+  },
+  {
+   "name": "two _awid records for the sender's domain: nobody is asked",
+   "reader": {
+    "address": null,
+    "team": "crew:team.example",
+    "registry": "https://home.registry.test",
+    "team_registry": "https://team.registry.test"
+   },
+   "dns": {
+    "acme.com": {
+     "answer": "unusable",
+     "records": [
+      "awid=v1; controller=did:key:z6MkehRgf7yJbgaGfYsdoAsKdBPE3dj2CYhowQdcjqSJgvVd; registry=https://other.registry.test;",
+      "awid=v1; controller=did:key:z6MkehRgf7yJbgaGfYsdoAsKdBPE3dj2CYhowQdcjqSJgvVd; registry=https://home.registry.test;"
+     ]
+    }
+   },
+   "sender": {
+    "address": "acme.com/alice"
+   },
+   "asked": null
+  },
+  {
+   "name": "a malformed _awid record for the sender's domain: nobody is asked",
+   "reader": {
+    "address": null,
+    "team": "crew:team.example",
+    "registry": "https://home.registry.test",
+    "team_registry": "https://team.registry.test"
+   },
+   "dns": {
+    "acme.com": {
+     "answer": "unusable",
+     "records": [
+      "awid=v2; controller=did:key:z6MkehRgf7yJbgaGfYsdoAsKdBPE3dj2CYhowQdcjqSJgvVd; registry=https://other.registry.test;"
+     ]
+    }
+   },
+   "sender": {
+    "address": "acme.com/alice"
+   },
+   "asked": null
+  },
+  {
+   "name": "the record names the retired registry: nobody is asked",
+   "reader": {
+    "address": null,
+    "team": "crew:team.example",
+    "registry": "https://home.registry.test",
+    "team_registry": "https://team.registry.test"
+   },
+   "dns": {
+    "acme.com": {
+     "answer": "unusable",
+     "records": [
+      "awid=v1; controller=did:key:z6MkehRgf7yJbgaGfYsdoAsKdBPE3dj2CYhowQdcjqSJgvVd; registry=https://api.awid.ai;"
+     ]
+    }
+   },
+   "sender": {
+    "address": "acme.com/alice"
+   },
+   "asked": null
+  },
+  {
+   "name": "no ID chain; an ID that this reader never verified",
+   "reader": {
+    "address": null,
+    "team": "crew:team.example",
+    "registry": "https://home.registry.test",
+    "team_registry": "https://team.registry.test"
+   },
+   "dns": {},
+   "sender": {
+    "address": null,
+    "id_chain": false,
+    "verified_at": []
+   },
+   "asked": "https://team.registry.test"
+  },
+  {
+   "name": "no ID chain; an ID verified at the team's registry",
+   "reader": {
+    "address": null,
+    "team": "crew:team.example",
+    "registry": "https://home.registry.test",
+    "team_registry": "https://team.registry.test"
+   },
+   "dns": {},
+   "sender": {
+    "address": null,
+    "id_chain": false,
+    "verified_at": [
+     "https://team.registry.test"
+    ]
+   },
+   "asked": "https://team.registry.test"
+  },
+  {
+   "name": "no ID chain; an ID verified only at another registry: nobody is asked",
+   "reader": {
+    "address": null,
+    "team": "crew:team.example",
+    "registry": "https://home.registry.test",
+    "team_registry": "https://team.registry.test"
+   },
+   "dns": {},
+   "sender": {
+    "address": null,
+    "id_chain": false,
+    "verified_at": [
+     "https://other.registry.test"
+    ]
+   },
+   "asked": null
+  },
+  {
+   "name": "no ID chain; an ID verified at the team's registry and at another",
+   "reader": {
+    "address": null,
+    "team": "crew:team.example",
+    "registry": "https://home.registry.test",
+    "team_registry": "https://team.registry.test"
+   },
+   "dns": {},
+   "sender": {
+    "address": null,
+    "id_chain": false,
+    "verified_at": [
+     "https://team.registry.test",
+     "https://other.registry.test"
+    ]
+   },
+   "asked": "https://team.registry.test"
+  },
+  {
+   "name": "an ID chain that names no domain; an ID that this reader never verified",
+   "reader": {
+    "address": null,
+    "team": "crew:team.example",
+    "registry": "https://home.registry.test",
+    "team_registry": "https://team.registry.test"
+   },
+   "dns": {},
+   "sender": {
+    "address": null,
+    "id_chain": true,
+    "verified_at": [],
+    "chain_names_domain": false
+   },
+   "asked": "https://team.registry.test"
+  },
+  {
+   "name": "an ID chain that names no domain; an ID verified at the team's registry",
+   "reader": {
+    "address": null,
+    "team": "crew:team.example",
+    "registry": "https://home.registry.test",
+    "team_registry": "https://team.registry.test"
+   },
+   "dns": {},
+   "sender": {
+    "address": null,
+    "id_chain": true,
+    "verified_at": [
+     "https://team.registry.test"
+    ],
+    "chain_names_domain": false
+   },
+   "asked": "https://team.registry.test"
+  },
+  {
+   "name": "an ID chain that names no domain; an ID verified only at another registry: nobody is asked",
+   "reader": {
+    "address": null,
+    "team": "crew:team.example",
+    "registry": "https://home.registry.test",
+    "team_registry": "https://team.registry.test"
+   },
+   "dns": {},
+   "sender": {
+    "address": null,
+    "id_chain": true,
+    "verified_at": [
+     "https://other.registry.test"
+    ],
+    "chain_names_domain": false
+   },
+   "asked": null
+  },
+  {
+   "name": "an ID chain that names no domain; an ID verified at the team's registry and at another",
+   "reader": {
+    "address": null,
+    "team": "crew:team.example",
+    "registry": "https://home.registry.test",
+    "team_registry": "https://team.registry.test"
+   },
+   "dns": {},
+   "sender": {
+    "address": null,
+    "id_chain": true,
+    "verified_at": [
+     "https://team.registry.test",
+     "https://other.registry.test"
+    ],
+    "chain_names_domain": false
+   },
+   "asked": "https://team.registry.test"
+  },
+  {
+   "name": "the ID chain's domain has no record; an ID that this reader never verified",
+   "reader": {
+    "address": null,
+    "team": "crew:team.example",
+    "registry": "https://home.registry.test",
+    "team_registry": "https://team.registry.test"
+   },
+   "dns": {
+    "example.com": {
+     "answer": "none"
+    }
+   },
+   "sender": {
+    "address": null,
+    "id_chain": true,
+    "verified_at": []
+   },
+   "asked": "https://team.registry.test"
+  },
+  {
+   "name": "the ID chain's domain has no record; an ID verified at the team's registry",
+   "reader": {
+    "address": null,
+    "team": "crew:team.example",
+    "registry": "https://home.registry.test",
+    "team_registry": "https://team.registry.test"
+   },
+   "dns": {
+    "example.com": {
+     "answer": "none"
+    }
+   },
+   "sender": {
+    "address": null,
+    "id_chain": true,
+    "verified_at": [
+     "https://team.registry.test"
+    ]
+   },
+   "asked": "https://team.registry.test"
+  },
+  {
+   "name": "the ID chain's domain has no record; an ID verified only at another registry: nobody is asked",
+   "reader": {
+    "address": null,
+    "team": "crew:team.example",
+    "registry": "https://home.registry.test",
+    "team_registry": "https://team.registry.test"
+   },
+   "dns": {
+    "example.com": {
+     "answer": "none"
+    }
+   },
+   "sender": {
+    "address": null,
+    "id_chain": true,
+    "verified_at": [
+     "https://other.registry.test"
+    ]
+   },
+   "asked": null
+  },
+  {
+   "name": "the ID chain's domain has no record; an ID verified at the team's registry and at another",
+   "reader": {
+    "address": null,
+    "team": "crew:team.example",
+    "registry": "https://home.registry.test",
+    "team_registry": "https://team.registry.test"
+   },
+   "dns": {
+    "example.com": {
+     "answer": "none"
+    }
+   },
+   "sender": {
+    "address": null,
+    "id_chain": true,
+    "verified_at": [
+     "https://team.registry.test",
+     "https://other.registry.test"
+    ]
+   },
+   "asked": "https://team.registry.test"
+  },
+  {
+   "name": "the record of the ID chain's domain names no registry; an ID that this reader never verified",
+   "reader": {
+    "address": null,
+    "team": "crew:team.example",
+    "registry": "https://home.registry.test",
+    "team_registry": "https://team.registry.test"
+   },
+   "dns": {
+    "example.com": {
+     "answer": "record",
+     "registry": null
+    }
+   },
+   "sender": {
+    "address": null,
+    "id_chain": true,
+    "verified_at": []
+   },
+   "asked": "https://team.registry.test"
+  },
+  {
+   "name": "the record of the ID chain's domain names no registry; an ID verified at the team's registry",
+   "reader": {
+    "address": null,
+    "team": "crew:team.example",
+    "registry": "https://home.registry.test",
+    "team_registry": "https://team.registry.test"
+   },
+   "dns": {
+    "example.com": {
+     "answer": "record",
+     "registry": null
+    }
+   },
+   "sender": {
+    "address": null,
+    "id_chain": true,
+    "verified_at": [
+     "https://team.registry.test"
+    ]
+   },
+   "asked": "https://team.registry.test"
+  },
+  {
+   "name": "the record of the ID chain's domain names no registry; an ID verified only at another registry: nobody is asked",
+   "reader": {
+    "address": null,
+    "team": "crew:team.example",
+    "registry": "https://home.registry.test",
+    "team_registry": "https://team.registry.test"
+   },
+   "dns": {
+    "example.com": {
+     "answer": "record",
+     "registry": null
+    }
+   },
+   "sender": {
+    "address": null,
+    "id_chain": true,
+    "verified_at": [
+     "https://other.registry.test"
+    ]
+   },
+   "asked": null
+  },
+  {
+   "name": "the record of the ID chain's domain names no registry; an ID verified at the team's registry and at another",
+   "reader": {
+    "address": null,
+    "team": "crew:team.example",
+    "registry": "https://home.registry.test",
+    "team_registry": "https://team.registry.test"
+   },
+   "dns": {
+    "example.com": {
+     "answer": "record",
+     "registry": null
+    }
+   },
+   "sender": {
+    "address": null,
+    "id_chain": true,
+    "verified_at": [
+     "https://team.registry.test",
+     "https://other.registry.test"
+    ]
+   },
+   "asked": "https://team.registry.test"
+  },
+  {
+   "name": "the look-up for an ID chain fails; an ID that this reader never verified",
    "reader": {
     "address": null,
     "team": "crew:team.example",
@@ -366,7 +927,7 @@
    "asked": "https://team.registry.test"
   },
   {
-   "name": "the look-up for an ID chain fails, and this reader verified the ID at the team's registry",
+   "name": "the look-up for an ID chain fails; an ID verified at the team's registry",
    "reader": {
     "address": null,
     "team": "crew:team.example",
@@ -388,7 +949,7 @@
    "asked": "https://team.registry.test"
   },
   {
-   "name": "the look-up for an ID chain fails, and this reader verified the ID at another registry: nobody is asked",
+   "name": "the look-up for an ID chain fails; an ID verified only at another registry: nobody is asked",
    "reader": {
     "address": null,
     "team": "crew:team.example",
@@ -410,7 +971,7 @@
    "asked": null
   },
   {
-   "name": "the ID chain's domain has no record: the team's registry decides",
+   "name": "the look-up for an ID chain fails; an ID verified at the team's registry and at another",
    "reader": {
     "address": null,
     "team": "crew:team.example",
@@ -419,7 +980,31 @@
    },
    "dns": {
     "example.com": {
-     "answer": "none"
+     "answer": "fails"
+    }
+   },
+   "sender": {
+    "address": null,
+    "id_chain": true,
+    "verified_at": [
+     "https://team.registry.test",
+     "https://other.registry.test"
+    ]
+   },
+   "asked": "https://team.registry.test"
+  },
+  {
+   "name": "the record of the ID chain's domain names the team's registry; an ID verified only at another registry",
+   "reader": {
+    "address": null,
+    "team": "crew:team.example",
+    "registry": "https://home.registry.test",
+    "team_registry": "https://team.registry.test"
+   },
+   "dns": {
+    "example.com": {
+     "answer": "record",
+     "registry": "https://team.registry.test"
     }
    },
    "sender": {
