@@ -87,6 +87,9 @@ type Result struct {
 	// DefinitionMissing is whether the directory has no aweb-org.yaml, and the
 	// organisation has changed since its founding, whose file would undo that.
 	DefinitionMissing bool `json:"definition_missing,omitempty"`
+	// TakenUp is whether the organisation was founded on another computer, and
+	// this one took it up from a copy of its keys.
+	TakenUp bool `json:"taken_up,omitempty"`
 	// KeysDirectory holds an own-domain organisation's keys.
 	KeysDirectory string `json:"keys_directory,omitempty"`
 	// Holder is the key holder that keeps the organisation's namespace key,
@@ -158,6 +161,7 @@ type state struct {
 	Organisation     map[string]any        `json:"organisation"`
 	WritesStarted    bool                  `json:"writes_started"`
 	Completed        bool                  `json:"completed"`
+	TakenUp          bool                  `json:"taken_up,omitempty"`
 }
 
 type operation struct {
@@ -956,6 +960,15 @@ func (op *operation) finish(ctx context.Context, c *awid.RegistryClient, authori
 	case !s.Completed && !bytesEqual(raw, definition):
 		return result, refuse("definition_conflict", "The target definition changed during founding; it was not overwritten.")
 	}
+	// A computer that founded the organisation keeps its founder's record.
+	record, err := awconfig.HumanRecordDir(s.Domain, s.FounderID)
+	if err != nil {
+		return result, err
+	}
+	if _, err := os.Stat(record); s.Completed && errors.Is(err, os.ErrNotExist) {
+		s.TakenUp = true
+	}
+	result.TakenUp = s.TakenUp
 	s.Completed = true
 	if err := op.save(); err != nil {
 		return result, err

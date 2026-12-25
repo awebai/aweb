@@ -50,6 +50,10 @@ func TestPeopleAreToldInWords(t *testing.T) {
 		"an organisation that changed": {func(cmd *cobra.Command) error {
 			return WriteAnswer(cmd, false, orgcreate.Result{Status: "created", Name: "bobco", Domain: "bobco.example", DefinitionMissing: true}, nil)
 		}, "bobco is ready, at bobco.example. Its settings have changed since you made it: put your copy of its aweb-org.yaml in this directory.\n\nNext, so your agents can run on this computer:\n\n  aweb machine add\n", false},
+		"an organisation from another computer": {func(cmd *cobra.Command) error {
+			return WriteAnswer(cmd, false, orgcreate.Result{Status: "created", Name: "bobco", Domain: "bobco.example", MainTeamID: "main:bobco.example", TakenUp: true, DefinitionMissing: true}, nil)
+		}, "bobco is on this computer now, at bobco.example. Its settings have changed since you made it: put your copy of its aweb-org.yaml in this directory.\n\nNext, so your agents can run on this computer:\n\n  aweb machine add\n" +
+			"\nIf you lost the computer it was on, then end that one and its agents, before you start any here. The guide for your own domain says how, under \"If you lose this computer\".\n", false},
 		"an organisation nothing serves": {func(cmd *cobra.Command) error {
 			return WriteAnswer(cmd, false, orgcreate.Result{Status: "created", Name: "bobco", Domain: "bobco.example", KeysDirectory: "/home/bob/keys", FinishCommand: "aweb org create --root-domain bobco.example bobco"}, nil)
 		}, "bobco is ready, at bobco.example. Its settings are in aweb-org.yaml, in this directory.\nIts keys are in /home/bob/keys. Back them up, and keep them private: whoever has them controls it.\nIf the key of one of its people or agents is stolen or lost, end that ID: run aweb id revoke ITS-ID --domain bobco.example, with that directory as --founder-home.\n\nNothing serves its teams yet, so no agent can start in them. To have a server of yours do it, run this with its address:\n\n  aweb org create --root-domain bobco.example bobco --service https://YOUR-SERVER\n", false},

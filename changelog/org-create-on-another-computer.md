@@ -1,0 +1,1 @@
+- **`aweb org create` on another computer no longer says to start your first agent.** Taking up an organization from the copy of its keys ended with "Then start your first one", although its agents may still run on the other computer and hold their names. It now says that the organization is on this computer, and, if you lost the other one, to end it and its agents first.

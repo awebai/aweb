@@ -245,6 +245,10 @@ func TestAChangedOrganisationIsTakenUpFromABackup(t *testing.T) {
 		t.Fatalf("apply: %q, %v", out, err)
 	}
 	applied := o.published(t)
+	// On the computer that founded it, the same command takes nothing up.
+	if out, err := orgcreate.Create(t.Context(), orgcreate.Options{Domain: o.domain, Name: "acme", Home: o.home, Directory: o.directory, Resolver: o.stack.TXTResolver(), Client: o.client(t)}); err != nil || out.TakenUp {
+		t.Fatalf("run again where it was founded: %+v, %v", out, err)
+	}
 
 	t.Setenv("HOME", canonicalDir(t))
 	home := filepath.Join(canonicalDir(t), o.domain)
@@ -274,14 +278,14 @@ func TestAChangedOrganisationIsTakenUpFromABackup(t *testing.T) {
 		return out
 	}
 	empty := canonicalDir(t)
-	if out := create(empty); !out.DefinitionMissing {
-		t.Fatalf("did not say that the file is missing: %+v", out)
+	if out := create(empty); !out.DefinitionMissing || !out.TakenUp {
+		t.Fatalf("did not say that the file is missing, or that the organisation is from another computer: %+v", out)
 	}
 	if _, err := os.Stat(filepath.Join(empty, "aweb-org.yaml")); !os.IsNotExist(err) {
 		t.Fatalf("wrote a file that undoes the changes: %v", err)
 	}
-	if out := create(o.directory); out.DefinitionMissing {
-		t.Fatalf("missed the file that is there: %+v", out)
+	if out := create(o.directory); out.DefinitionMissing || !out.TakenUp {
+		t.Fatalf("missed the file that is there, or forgot the other computer: %+v", out)
 	}
 	if now := o.published(t); !reflect.DeepEqual(now, applied) {
 		t.Fatalf("the organisation changed: %v", now)
