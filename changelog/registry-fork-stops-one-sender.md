@@ -1,0 +1,1 @@
+- aweb: `aweb mail serve` stops one sender, and not the reader, when the states that it is given hold two different registry histories of that sender: their mail is `withheld` with `reason` `registry_fork`, and all other mail reads as before (`docs/trust-model.md`).
