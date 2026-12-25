@@ -28,7 +28,8 @@ async def get_agent_by_id(
     db, *, agent_id: str, team_id: str | None = None, registry_client
 ) -> Recipient | None:
     """Select an exact current member, using the shared member rule. One whose
-    certificate has ended is refused, as by its name (participants.py).
+    certificate has ended is refused, as by its name (participants.py); a
+    caller outside the team is not told that it was in it.
 
     This roster selector is distinct from an independently admitted identity's
     residence or existing participation. Those reads do not require membership.
@@ -40,6 +41,8 @@ async def get_agent_by_id(
         return None
     team = str(rows[0]["team_id"])
     if not await members_in_standing(registry_client, team, rows):
+        if team_id is None:
+            return None
         raise RecipientLeftTeam(names=[str(rows[0]["alias"])], team_id=team)
     return Recipient.from_member_projection(rows[0])
 

@@ -21,6 +21,7 @@ from messaging_actor_support import (
     record_registry_requests,
     register_messaging_team,
 )
+from request_signing import identity_auth
 from test_dashboard_privacy import privacy_stack
 
 TEAM = "crew:acme.com"
@@ -95,6 +96,21 @@ async def _write(team, channel, **to):
     )
 
 
+async def _write_from_no_team(team, **to):
+    """A mail from a registered identity that is in no team."""
+    key = SigningKey.generate()
+    did_key = did_key_from_signing_key(bytes(key))
+    registered = await team.env.app.state.awid_registry_client.register_did(
+        did_key, bytes(key)
+    )
+    return await team.env.client.post(
+        "/v1/messages",
+        content=json.dumps({"subject": "s", "body": "hello", **to}).encode(),
+        auth=identity_auth(bytes(key), did_key, registered.did_aw),
+        headers={"Content-Type": "application/json"},
+    )
+
+
 def _by_name(channel, *names):
     return {"to_aliases": list(names)} if channel == "chat" else {"to_alias": names[0]}
 
@@ -134,6 +150,9 @@ async def test_a_removed_member_is_not_reached_by_name(team, kind, channel):
     _left(await _write(team, channel, **_by_name(channel, "dev-1")), "dev-1")
     if channel == "mail":
         _left(await _write(team, "mail", to_agent_id=dev.agent_id), "dev-1")
+        outside = await _write_from_no_team(team, to_agent_id=dev.agent_id)
+        assert outside.status_code == 404, outside.text
+        assert "dev-1" not in outside.text and TEAM not in outside.text
     # The lookup that a client makes before it encrypts says the same.
     lookup = await team.env.client.get(
         "/v1/messaging/participants/dev-1", auth=messaging_actor_auth(team.alice)
