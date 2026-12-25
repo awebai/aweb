@@ -1578,8 +1578,8 @@ message's verification status (`failed`, `identity_mismatch`, `unverified`,
 `registry_fork` is a sender of whom the registry gave two different histories,
 which only `aweb mail serve` tells. The sync goes on past it. A fresh history
 read (a sync without `--since`) evaluates it again, so a restored key recovers
-it. A message whose verification evidence is temporarily unreadable is not
-reported; the sync retries it, waiting longer after each attempt, up to a
+it. A message whose verification evidence is temporarily unreadable has no line of
+its own, and a `waiting` line says that it is there; the sync retries it, waiting longer after each attempt, up to a
 minute. So `verification_stale` in a `withheld` line never means that: every
 question about the sender was answered, and nothing confirms them. Either the
 address of a sender whom this client has confirmed before does not exist, or the
@@ -1606,6 +1606,21 @@ can still be verified later though nothing failed to be read: this client holds
 states of the sender's ID at more than one registry, or it knows the ID by an
 address alone, with no state, and the mail does not come from that address or the
 registry's history lacks the key that it knows.
+
+A mail that waits keeps no other mail back: the mails after it come out, in this
+run and in the next. A `waiting` line says that it is there, before the `synced`
+line, and later when a sender waits whom it has not named; stderr says the same:
+
+```json
+{"type":"waiting","count":2,"senders":[{"claimed_from":"acme.com/una","reason":"saved_key_unsettled"}]}
+```
+
+`count` is of all the mails that wait, and `senders` names at most 20.
+`claimed_from` is what the mail says of its sender, which nothing has confirmed.
+The `reason` is `evidence_unread` when something could not be read, which is tried
+again, or `saved_key_unsettled` for the two cases above, which last until a mail
+that verifies, or a person, settles them. `aweb mail inbox` and `aweb mail show`
+have such a mail, as `verification_stale`.
 
 Ignore any line type you do not know: later versions may add some within
 `v: 1`.
@@ -1801,7 +1816,7 @@ signed-in browser or app, so one reader works whether the program runs
 `aweb mail sync` on the person's machine or asks a service.
 
 - **The lines are the same.** Every line and field above, with format version
-  `v: 1`: `ready`, `mail`, `withheld`, `thread`, `synced`, `replay`,
+  `v: 1`: `ready`, `mail`, `withheld`, `waiting`, `thread`, `synced`, `replay`,
   `keepalive`, `sent` and `error`, and the `send` and `sync` operations. A
   reader must not need to know which side produced a line.
 - **Three ways the service may act**

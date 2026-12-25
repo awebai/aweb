@@ -2,7 +2,10 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
+	"os"
+	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
@@ -120,5 +123,148 @@ func TestMailSyncNeverWithholdsAMailWhoseEvidenceIsUnread(t *testing.T) {
 		if !slices.Contains(lines, "mail m-3") || !s.isHeld("m-stale") || slices.ContainsFunc(lines, func(line string) bool { return strings.Contains(line, "m-stale") }) {
 			t.Errorf("%s printed %v; want no line for the unread mail, which is held", name, lines)
 		}
+	}
+}
+
+// On the real service: a sender whom this client knows by a saved key that no
+// history has proved, and whose registry does not have that key. Their mail has
+// no line of its own, a waiting line says that it is there, and it keeps no
+// other mail back: not in this run, not one that arrives, and not at a start
+// with the cursor, which stands before it.
+func TestAMailThatWaitsIsSaidAndKeepsNoOtherBack(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Minute)
+	defer cancel()
+	w := newSyncAgentWorld(t, ctx)
+	stack := w.world.stack
+	stack.RegistryURL = w.world.pin
+	registry := awid.NewAWIDRegistryClient(stack.RegistryHTTPClient(t), stack.TXTResolver())
+	if err := registry.Resolver.TrustRegistryOrigin(stack.RegistryURL); err != nil {
+		t.Fatal(err)
+	}
+	other := &teamWorld{stack: stack, registry: registry, domain: w.world.person.Domain, team: "ops", teamID: awid.BuildTeamID(w.world.person.Domain, "ops"), teamKey: newKey(t), namespaceKey: w.world.person.NamespaceKey}
+	if _, err := standingregistry.CreateTeam(ctx, stack.TXTResolver(), stack.RegistryURL, other.domain, other.team, "Ops", didOf(other.teamKey), other.namespaceKey); err != nil {
+		t.Fatal(err)
+	}
+	if opened := w.run(append([]string{"inbound-mode", "open"}, w.asFounder...)...); opened.exit != 0 {
+		t.Fatalf("open the founder's inbound mode: exit %d; stderr=%s", opened.exit, opened.stderr)
+	}
+	una, _, _ := registeredMember(t, ctx, other, "una", "agent")
+	send := func() string {
+		t.Helper()
+		return w.run("--identity-home", una.Root, "mail", "send", "--to-address", w.world.domain+"/founder", "--subject", "S", "--plaintext", "--body", "from una").thread(t).MessageID
+	}
+	show := func(id string) string {
+		t.Helper()
+		return string(w.run(append([]string{"mail", "show", "--message-id", id}, w.asFounder...)...).stdout)
+	}
+	known := send()
+	if got := show(known); !strings.Contains(got, `"verified"`) {
+		t.Fatalf("Una's mail at first contact: %s", got)
+	}
+	// The founder's store as an earlier client left it: her entry, with a key
+	// that her registry never had, and no state.
+	address, changed := other.domain+"/una", 0
+	if err := filepath.WalkDir(os.Getenv("HOME"), func(path string, entry os.DirEntry, err error) error {
+		if err != nil || entry.Name() != "known_agents.yaml" {
+			return err
+		}
+		pins, err := awid.LoadPinStore(path)
+		if err != nil || pins.Addresses[address] == "" {
+			return err
+		}
+		before, after := pins.Pins[pins.Addresses[address]].DIDKey, didOf(newKey(t))
+		whole, err := os.ReadFile(path)
+		if err != nil {
+			return err
+		}
+		text, _, _ := strings.Cut(strings.ReplaceAll(string(whole), before, after), "received_identity_heads:")
+		changed++
+		return os.WriteFile(path, []byte(text), 0o600)
+	}); err != nil || changed != 1 {
+		t.Fatalf("changed %d stores: %v", changed, err)
+	}
+
+	held := send()
+	good := w.agent("send", "--to-did", w.founderID, "--subject", "Good", "--body", "a good mail").thread(t).MessageID
+	mailOf := func(id string) func(map[string]any) bool {
+		return func(line map[string]any) bool {
+			mail, _ := line["mail"].(map[string]any)
+			return line["type"] == "mail" && mail["message_id"] == id
+		}
+	}
+	waiting := func(line map[string]any) bool {
+		senders, _ := json.Marshal(line["senders"])
+		return line["type"] == "waiting" && string(senders) == `[{"claimed_from":"`+address+`","reason":"saved_key_unsettled"}]`
+	}
+	check := func(run string, lines []map[string]any, mails ...string) {
+		t.Helper()
+		for _, id := range mails {
+			if !slices.ContainsFunc(lines, mailOf(id)) {
+				t.Errorf("%s: no mail line for %s: %v", run, id, shape(lines))
+			}
+		}
+		if at := slices.IndexFunc(lines, waiting); at < 0 {
+			t.Errorf("%s: no waiting line: %v", run, shape(lines))
+		}
+		for _, line := range lines {
+			if text, _ := json.Marshal(line); line["type"] != "thread" && strings.Contains(string(text), held) {
+				t.Errorf("%s: a line of the mail that waits: %s", run, text)
+			}
+		}
+	}
+	sync := startMailSync(t, w.asFounder...)
+	lines := sync.until("synced line", lineIs("synced"))
+	check("the first run", lines, good)
+	cursor := fmt.Sprint(lines[len(lines)-1]["cursor"])
+	sync.until("open stream", lineIs("connected"))
+	live := w.agent("send", "--to-did", w.founderID, "--subject", "Later", "--body", "a later mail").thread(t).MessageID
+	sync.until("a mail that arrives behind it", mailOf(live))
+
+	again := startMailSync(t, append([]string{"--since", cursor}, w.asFounder...)...)
+	check("a start with the cursor", again.until("synced line", lineIs("synced")), good, live)
+}
+
+// A waiting line comes once for a sender, and not again while the same wait.
+func TestAWaitingLineNamesASenderOnce(t *testing.T) {
+	stale := func(id, from string) awid.InboxMessage {
+		mail := syncMailAt(id, "c-1", 2, awid.VerificationStale)
+		mail.FromAddress = from
+		return mail
+	}
+	s, out, errOut := testSync()
+	said := func() []string {
+		t.Helper()
+		var lines []string
+		for _, line := range syncLinesOf(t, out) {
+			if line["type"] == "waiting" {
+				text, _ := json.Marshal(line)
+				lines = append(lines, string(text))
+			}
+		}
+		return lines
+	}
+	const ann, bob = `{"claimed_from":"a.example/ann","reason":"evidence_unread"}`, `{"claimed_from":"b.example/bob\u001b[2J","reason":"evidence_unread"}`
+	for _, step := range []struct {
+		held awid.InboxMessage
+		line string
+	}{
+		{stale("m-1", "a.example/ann"), `{"count":1,"senders":[` + ann + `],"type":"waiting"}`},
+		{stale("m-2", "a.example/ann"), ""},
+		{stale("m-3", "b.example/bob\x1b[2J"), `{"count":3,"senders":[` + ann + `,` + bob + `],"type":"waiting"}`},
+	} {
+		s.hold(step.held)
+		if !s.sayWaiting() || !s.sayWaiting() {
+			t.Fatal("the output ended")
+		}
+		var want []string
+		if step.line != "" {
+			want = []string{step.line}
+		}
+		if got := said(); !slices.Equal(got, want) {
+			t.Fatalf("after %s: %v, want %v", step.held.MessageID, got, want)
+		}
+	}
+	if text := fmt.Sprint(errOut); strings.Contains(text, "\x1b") || strings.Count(text, "claim to be from") != 2 {
+		t.Errorf("stderr: %q", text)
 	}
 }

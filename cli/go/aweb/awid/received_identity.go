@@ -2,6 +2,7 @@ package awid
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 	"time"
@@ -77,6 +78,9 @@ type senderMarks struct {
 	// nothingUnread: the sender is VerificationStale though nothing failed to
 	// be read. The status stays until something about the sender changes.
 	nothingUnread bool
+	// unsettled: the sender is VerificationStale because of what this reader
+	// saved of them before. Reading again does not settle it by itself.
+	unsettled bool
 	// forked: the sender is an IdentityMismatch because their registry told
 	// this reader two histories of them.
 	forked bool
@@ -87,6 +91,8 @@ func (s ReceivedSender) mark(set func(*senderMarks)) {
 		set(s.marks)
 	}
 }
+
+func (s ReceivedSender) waitsUnsettled() { s.mark(func(m *senderMarks) { m.unsettled = true }) }
 
 func (s ReceivedSender) refuseKey() { s.mark(func(m *senderMarks) { m.keyRefused = true }) }
 
@@ -175,6 +181,9 @@ func (c *Client) normalizeReceivedSender(ctx context.Context, status Verificatio
 	}
 	known, err := c.knownIdentity(stableID)
 	if err != nil {
+		if errors.Is(err, errSeveralHomes) {
+			sender.waitsUnsettled()
+		}
 		return VerificationStale, nil
 	}
 	asked, registry := known.home, chain.DeliveryTeamRegistry.scopedReceivedRegistry(known.home)
@@ -205,6 +214,9 @@ func (c *Client) normalizeReceivedSender(ctx context.Context, status Verificatio
 	}
 	if answer.forked {
 		sender.mismatchByFork()
+	}
+	if answer.unsettled {
+		sender.waitsUnsettled()
 	}
 	if !answer.status.Trusted() || !answer.present && !answer.silent {
 		// Not the present key, as far as can be told.

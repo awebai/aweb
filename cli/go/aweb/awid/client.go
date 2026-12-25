@@ -1171,6 +1171,9 @@ func (c *Client) normalizeSenderTrust(ctx context.Context, status VerificationSt
 	if evidence.answer.forked {
 		return sender.mismatchByFork(), isContact
 	}
+	if evidence.answer.unsettled {
+		sender.waitsUnsettled()
+	}
 	status = c.checkResolvedSenderPin(ctx, resolvedSenderPinCheck{Status: evidence.status, RawAddress: strings.TrimSpace(rawAddress), TrustAddress: trustAddress, FromDID: fromDID, FromStableID: fromStableID, Rotation: sender.Rotation, Replacement: sender.Replacement, Metadata: meta, Registry: evidence, Sender: sender})
 	// A state that comes with a pin is saved with it (checkResolvedSenderPin); what
 	// the home answers is saved whatever became of the mail.
@@ -1261,7 +1264,7 @@ func (c *Client) checkStableIdentityRegistry(ctx context.Context, status Verific
 	// Which key that ID has is the word of its home.
 	known, err := c.knownIdentity(fromStableID)
 	if err != nil {
-		evidence.status = VerificationStale
+		evidence.status, evidence.answer.unsettled = VerificationStale, errors.Is(err, errSeveralHomes)
 		return evidence
 	}
 	if known.home == "" && asked == "" {

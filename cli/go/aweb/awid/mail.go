@@ -951,6 +951,11 @@ func (m InboxMessage) AwaitsEvidence() bool {
 	return m.VerificationStatus == VerificationStale && !m.marks.nothingUnread
 }
 
+// SenderUnsettled reports, of a message that AwaitsEvidence, that everything
+// could be read: it waits because of what this client saved of the sender's ID
+// before, states at more than one registry or a key that no history has proved.
+func (m InboxMessage) SenderUnsettled() bool { return m.AwaitsEvidence() && m.marks.unsettled }
+
 // RegistryForked reports whether the message is an IdentityMismatch because the
 // sender's registry told this reader two histories of them.
 func (m InboxMessage) RegistryForked() bool {
