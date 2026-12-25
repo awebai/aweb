@@ -2,6 +2,7 @@ import { readReceivedIdChain, receivedIdSubject } from "./identity/received_id_c
 import { idRequestDisposition } from "./identity/id_verification.js";
 import { dirname, join } from "node:path";
 import { homedir } from "node:os";
+import { statSync } from "node:fs";
 import { appendFile, mkdir, open, readFile, rename, rm } from "node:fs/promises";
 import { lock } from "proper-lockfile";
 
@@ -18,7 +19,7 @@ import { terminalInputSafeText } from "./terminal.js";
 import { messageTrustMetadata, presentMessageAwakening } from "./message_presentation.js";
 import { PinStore, type PinStoreWriter } from "./identity/pinstore.js";
 import { RegistryResolver, type EarlyReceivedKeyRead, type ResolveTxt } from "./identity/registry.js";
-import { SenderTrustManager, type SenderMembership } from "./identity/trust.js";
+import { SenderTrustManager, type SenderMembership, type TrustResult } from "./identity/trust.js";
 import { type AuthenticatedEncryptedIdentity, confirms, isEncryptedMessage, messageRowForm, verifyDecryptedMessage, wasOpened } from "./identity/encrypted.js";
 import { isTrustedVerificationStatus, type VerificationStatus } from "./identity/signing.js";
 import { EventCursor } from "./event_cursor.js";
@@ -166,21 +167,24 @@ export interface ChannelLoopOptions {
   onTrace?: (entry: ChannelTraceEntry) => void;
 }
 
-export async function loadPinStore(path: string = DEFAULT_PIN_STORE_PATH): Promise<PinStore> {
-  let content: string;
+/** The text of the store, or undefined when there is none yet. */
+async function readPins(path: string): Promise<string | undefined> {
   try {
-    content = await readFile(path, "utf-8");
+    return await readFile(path, "utf-8");
   } catch (error) {
     // Only a genuinely absent file is a fresh first-run empty store. Any other
     // read failure (permissions, I/O) must fail closed so corruption is never
     // silently converted into unannounced first contact.
-    if ((error as NodeJS.ErrnoException)?.code === "ENOENT") {
-      return new PinStore();
-    }
+    if ((error as NodeJS.ErrnoException)?.code === "ENOENT") return undefined;
     throw new Error(
-      `cannot read trust pin store at ${path} (${(error as NodeJS.ErrnoException)?.code ?? "read error"}); refusing to start without the trust database`,
+      `cannot read trust pin store at ${path} (${(error as NodeJS.ErrnoException)?.code ?? "read error"}); refusing to go on without the trust database`,
     );
   }
+}
+
+export async function loadPinStore(path: string = DEFAULT_PIN_STORE_PATH): Promise<PinStore> {
+  const content = await readPins(path);
+  if (content === undefined) return new PinStore();
   try {
     return PinStore.fromYAML(content);
   } catch (error) {
@@ -1390,6 +1394,29 @@ async function dispatchChatEvent(
   return applied;
 }
 
+/** By store, which file it was last given: its time, size and inode. */
+const savedPins = new WeakMap<PinStore, string>();
+
+/**
+ * What is saved now, also by another process, is what a message is judged by.
+ * What this one has not saved yet meets it when it is written. A file that is
+ * there and cannot be read throws: it is no empty store.
+ */
+async function takeSavedPins(options: Pick<ChannelLoopOptions, "pinStore" | "pinStorePath">): Promise<void> {
+  const { pinStore } = options, path = options.pinStorePath || DEFAULT_PIN_STORE_PATH;
+  if (pinStore.hasUndurableChanges()) return;
+  // At each message, so without a turn of the loop; the content only when it is another file.
+  const file = statSync(path, { bigint: true, throwIfNoEntry: false });
+  if (!file) return;
+  const seen = `${file.ino} ${file.size} ${file.mtimeNs}`;
+  if (seen === savedPins.get(pinStore)) return;
+  const text = await readPins(path);
+  if (text === undefined) return;
+  if (!text.trim()) throw new Error(`trust pin store at ${path} is empty`);
+  pinStore.replaceWithDurableState(PinStore.fromYAML(text));
+  savedPins.set(pinStore, seen);
+}
+
 async function commitPinStore(
   options: Pick<ChannelLoopOptions, "pinStore" | "pinStorePath" | "pinStoreWriter" | "workdir" | "awCommand">,
 ): Promise<void> {
@@ -1468,6 +1495,14 @@ function checkMessageSender(
       try {
         const trust = await options.pinStore.runExclusive(async () => {
           emitTrace(options, "lock_acquired", event, lane);
+          try {
+            await takeSavedPins(options);
+          } catch (error) {
+            // Nobody can be judged now: whom the signature proves waits.
+            console.error("aweb: sender state unavailable:", error);
+            const proved = isTrustedVerificationStatus(msg.verification_status);
+            return { status: proved ? "verification_stale" : msg.verification_status, stored: false } satisfies TrustResult;
+          }
           const trust = await normalizeMessageTrust(
             options,
             msg,
