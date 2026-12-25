@@ -964,6 +964,7 @@ func (c *Client) GetConversation(ctx context.Context, id string, stateEvidence b
 	if err := c.Get(ctx, "/v1/conversations/"+urlPathEscape(strings.TrimSpace(id)), &out); err != nil {
 		return nil, err
 	}
+	out.showAddresses()
 	if err := c.checkConversationEvidence(ctx, &out, stateEvidence); err != nil {
 		return nil, err
 	}

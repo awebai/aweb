@@ -64,6 +64,8 @@ type receivedMessage struct {
 	// signedFrom is the name or address that the message signs for its
 	// sender, empty when it signs none.
 	signedFrom string
+	// claimsAnotherID: the message signs another stable ID than its row gives.
+	claimsAnotherID bool
 	// senderName and shownAddress are the sender as this reader is shown them.
 	senderName, shownAddress string
 	attachments              []AttachmentDescriptor
@@ -128,7 +130,7 @@ func (c *Client) verifyReceived(ctx context.Context, r *receivedMessage) error {
 	status := proof.status
 	if !proof.settled {
 		status = c.receivedSenderStatus(ctx, r, status, binding)
-		if r.form() == receivedEncrypted && !status.Trusted() {
+		if !status.Trusted() {
 			// A claim that is not confirmed is not shown: the row's word is.
 			r.fromStableID, r.fromAddress = rowStableID, rowAddress
 		}
@@ -220,7 +222,11 @@ func (c *Client) receivedProof(ctx context.Context, r *receivedMessage) (receive
 		return receivedRefused, nil
 	}
 	r.applySignedMetadata()
-	return receivedProof{status: r.signatureStatus()}, nil
+	status := r.signatureStatus()
+	if status.Trusted() && r.claimsAnotherID {
+		return receivedProof{status: IdentityMismatch, settled: true}, nil
+	}
+	return receivedProof{status: status}, nil
 }
 
 var errMixedRow = errors.New("the message carries both an encrypted and a plaintext form, so it is refused")
@@ -359,9 +365,11 @@ func (r *receivedMessage) applySignedMetadata() {
 	if meta.ToDID != "" {
 		r.toDID = meta.ToDID
 	}
+	// The row has no stable ID for a key that its owner has rotated away.
 	if r.fromStableID == "" {
 		r.fromStableID = meta.FromStableID
 	}
+	r.claimsAnotherID = meta.FromStableID != "" && meta.FromStableID != r.fromStableID
 	if r.toStableID == "" {
 		r.toStableID = meta.ToStableID
 	}
@@ -374,9 +382,6 @@ func (r *receivedMessage) applySignedMetadata() {
 	}
 	if r.toAddress == "" && meta.To != "" {
 		r.toAddress = meta.To
-	}
-	if stableAlias {
-		r.fromStableID = meta.FromStableID
 	}
 }
 

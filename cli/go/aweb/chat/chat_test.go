@@ -3864,6 +3864,7 @@ func TestSendUsesSignedPayloadStableIDForSSEIdentityMismatch(t *testing.T) {
 				"from_address":    "myteam/architect",
 				"body":            "hi back!",
 				"from_did":        senderDID,
+				"from_stable_id":  stableID,
 				"signature":       replySig,
 				"signing_key_id":  senderDID,
 				"signed_payload":  replySignedPayload,

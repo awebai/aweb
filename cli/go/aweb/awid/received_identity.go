@@ -99,17 +99,20 @@ func checkedAsVerified(status VerificationStatus, check func(VerificationStatus)
 }
 
 func (c *Client) normalizeReceivedSender(ctx context.Context, status VerificationStatus, sender ReceivedSender) (VerificationStatus, *bool) {
-	address, alias, did, stableID := sender.Address, sender.Alias, sender.DID, sender.StableID
+	address, did, stableID := sender.Address, sender.DID, sender.StableID
 	membership := sender.Membership
 	if strings.TrimSpace(stableID) == "" {
 		return c.memberSenderStatus(ctx, status, sender), nil
 	}
-	if strings.TrimSpace(address) != "" || !strings.HasPrefix(strings.TrimSpace(stableID), "did:aw:") {
-		reference := address
-		if reference == "" {
-			reference = alias
+	if !hasPermanentID(stableID) {
+		if status.Trusted() {
+			// It claims an ID that no registry can confirm.
+			status = IdentityMismatch
 		}
-		return c.normalizeSenderTrust(ctx, status, reference, did, stableID, sender.ReceivedAt, sender.Rotation, sender.Replacement, sender.IsContact)
+		return status, nil
+	}
+	if strings.TrimSpace(address) != "" {
+		return c.normalizeSenderTrust(ctx, status, address, did, stableID, sender.ReceivedAt, sender.Rotation, sender.Replacement, sender.IsContact)
 	}
 	if !status.Trusted() {
 		return status, nil
@@ -215,7 +218,8 @@ func (c *Client) memberSenderStatus(ctx context.Context, status VerificationStat
 	case member.MemberDIDAW != "", member.State == "inactive",
 		binding.ProjectedDID != "" && binding.ProjectedDID != sender.DID,
 		member.MemberDIDKey != "" && member.MemberDIDKey != sender.DID,
-		member.MemberAlias != "" && name != "" && !strings.HasPrefix(name, "did:") && member.MemberAlias != name,
+		strings.HasPrefix(name, "did:") && name != sender.DID,
+		member.MemberAlias != "" && name != "" && name != sender.DID && member.MemberAlias != name,
 		member.TeamID != "" && !labels(member.TeamID),
 		binding.TeamID != "" && !labels(binding.TeamID),
 		binding.TeamID != "" && member.TeamID != "" && binding.TeamID != member.TeamID:

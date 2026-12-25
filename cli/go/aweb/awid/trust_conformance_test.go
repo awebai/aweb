@@ -312,7 +312,12 @@ func TestSenderLabelConformanceVectors(t *testing.T) {
 			SignedFrom       text              `json:"signed_from"`
 			SignedTeam       text              `json:"signed_team"`
 			SenderMembership *SenderMembership `json:"sender_membership"`
-			Roster           *struct {
+			Stored           *struct {
+				Address  string `json:"address"`
+				StableID text   `json:"stable_id"`
+				DIDKey   string `json:"did_key"`
+			} `json:"stored"`
+			Roster *struct {
 				Answer string `json:"answer"`
 				DIDKey string `json:"did_key"`
 			} `json:"roster"`
@@ -337,7 +342,7 @@ func TestSenderLabelConformanceVectors(t *testing.T) {
 		return *v
 	}
 	for _, vector := range file.Vectors {
-		if value(vector.FromStableID) != "" {
+		if hasPermanentID(value(vector.FromStableID)) {
 			// The control's status is the registry's to give, not this rule's.
 			continue
 		}
@@ -374,9 +379,17 @@ func TestSenderLabelConformanceVectors(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			client.SetPinStore(NewPinStore(), "")
+			store, before := NewPinStore(), NewPinStore()
+			if stored := vector.Stored; stored != nil {
+				for _, pins := range []*PinStore{store, before} {
+					key := firstNonEmpty(value(stored.StableID), stored.DIDKey)
+					pins.StorePin(key, stored.Address, "", "")
+					*pins.Pins[key] = Pin{Address: stored.Address, StableID: value(stored.StableID), DIDKey: stored.DIDKey, FirstSeen: "2026-01-01T00:00:00Z", LastSeen: "2026-01-01T00:00:00Z"}
+				}
+			}
+			client.SetPinStore(store, "")
 			client.SetResolver(&ChainResolver{Team: &TeamRosterResolver{Client: client, TeamID: file.SelectedTeam}})
-			row := receivedMessage{kind: receivedMail, fromAlias: vector.RowAlias, fromDID: vector.FromDID, fromAddress: value(vector.RowAddress),
+			row := receivedMessage{kind: receivedMail, fromStableID: value(vector.FromStableID), fromAlias: vector.RowAlias, fromDID: vector.FromDID, fromAddress: value(vector.RowAddress),
 				signedFrom: value(vector.SignedFrom), senderMembership: vector.SenderMembership}
 			status := client.receivedSenderStatus(context.Background(), &row, Verified, ReceivedSenderBinding{ProjectedDID: vector.FromDID, TeamID: value(vector.SignedTeam)})
 			row.show(client.readerTeam())
@@ -388,8 +401,8 @@ func TestSenderLabelConformanceVectors(t *testing.T) {
 			if status != vector.Expected.Status || row.senderName != name || row.shownAddress != value(vector.Expected.FromAddress) {
 				t.Errorf("%s, %q, address %q; want %+v", status, row.senderName, row.shownAddress, vector.Expected)
 			}
-			if vector.Roster == nil && reads != 0 || len(client.pinStore.Pins)+len(client.pinStore.Addresses) != 0 {
-				t.Errorf("%d roster reads, pins %+v", reads, client.pinStore)
+			if vector.Roster == nil && reads != 0 || !reflect.DeepEqual(store.Pins, before.Pins) || !reflect.DeepEqual(store.Addresses, before.Addresses) {
+				t.Errorf("%d roster reads, stored entries %+v", reads, store)
 			}
 		})
 	}
