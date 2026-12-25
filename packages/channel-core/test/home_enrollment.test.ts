@@ -29,7 +29,7 @@ const self = { alias: "bob", address: "own.example/bob", did: computeDIDKey(ed.g
 
 const NOT = { enrolled: false }, ENROLLED = { enrolled: true, domain: normal.domain }, NOTHING = undefined;
 
-interface Given { address: string; saved?: string; home?: unknown; homeDown?: boolean; other?: unknown; revoked?: boolean; aside?: boolean;
+interface Given { address: string; saved?: string; home?: unknown; homeDown?: boolean; other?: unknown; revoked?: boolean; aside?: boolean; chain?: boolean;
   /** What the message signs of its sender, where that is not their address, and what the member row says. */
   signs?: string; row?: Record<string, unknown>;
   /** The home names this key. */
@@ -70,6 +70,7 @@ async function reader(given: Given) {
     const message_id = `22222222-2222-4222-8222-${String(++n).padStart(12, "0")}`, conversation_id = "33333333-3333-4333-8333-333333333333", timestamp = "2026-12-24T00:00:00Z";
     const signed_payload = canonicalJSON({ body: "text", conversation_id, from: given.signs ?? (address || "ann"), from_did: ann.did_key, from_stable_id: ann.did_aw, message_id, subject: "s", timestamp, to: self.address, to_did: self.did, to_stable_id: self.stableID, type: "mail" });
     vi.spyOn(client, "get").mockResolvedValue({ messages: [{ message_id, conversation_id, from_agent_id: "a", from_alias: "ann", from_address: address, from_did: ann.did_key, from_stable_id: ann.did_aw, to_did: self.did, to_stable_id: self.stableID,
+      ...(given.chain ? { id_chain: { v: 1, type: "aweb.id-chain", certificates: vectors.verification_cases.find(({ name }: { name: string }) => name === "registered-agent").chain.map((name: string) => vectors.certificates[name].signed) } } : {}),
       to_address: self.address, subject: "s", body: "text", priority: "normal", created_at: timestamp, signing_key_id: ann.did_key, signed_payload, signature: b64(ed.sign(Buffer.from(signed_payload), annSeed)),
       ...(address && !given.signs ? {} : { sender_membership: { team_id: team, state: "active", member_did_aw: ann.did_aw, member_did_key: ann.did_key, member_alias: "ann", ...given.row } }) }] } as never);
     vi.spyOn(client, "post").mockResolvedValue({} as never);
@@ -197,4 +198,18 @@ test.each(["other.example/ann", `${team}/ann`])("an address of the row is neithe
   const { shown, asked, pinStore } = await receive({ address: "other.example/carol", signs, home: NOT, other: NOT, memberByAlias });
   expect(shown).toMatchObject({ trust_status: "verified", sender_id: ann.did_aw, from: signs.includes(":") ? "ann" : signs });
   expect(JSON.stringify([shown, asked, [...pinStore.addresses.keys()]])).not.toContain("carol");
+});
+
+// The message brings a chain of the domain whose registry holds the ID in good standing.
+describe.each([["other.example/ann", undefined], ["", undefined], ["other.example/ann", "ann"]])("a chain from %j, signed as %j, is taken only when it is of the domain in which the home has the ID", (address, signs) => {
+  test.each([
+    ["the same domain", ENROLLED, "verified"],
+    ["another domain", { enrolled: true, domain: "elsewhere.example" }, "failed"],
+    ["not enrolled", NOT, "verified"],
+    ["nothing of it", NOTHING, "verified"],
+  ] as const)("the home says: %s", async (_, says, status) => {
+    const { shown } = await receive({ address, signs, home: says, other: NOT, chain: true });
+    expect(shown.trust_status).toBe(status);
+    expect(shown.sender_id).toBe(status === "verified" ? ann.did_aw : undefined);
+  });
 });

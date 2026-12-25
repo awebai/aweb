@@ -442,3 +442,12 @@ test.each([["breaks off after 0.4 s", 400, false], ["answers well after 0.45 s",
   expect(mates.status).toBe("verified");
   expect(mates.at).toBeLessThan(13_000);
 }, 40_000);
+
+test.each([403, 404])("a home that gives the key and refuses its log (%i) has answered: the replaced key does not stand", async (status) => {
+  const last = home.logs["K1,K2,K5"].at(-1);
+  const { shown } = await deliver("takes the connection and never answers", [], owner("K1"), {
+    answer: (origin, path) => (origin !== GOOD || path.includes("/addresses/") ? undefined : path.endsWith("/log") ? new Response("{}", { status })
+      : Response.json({ did_aw: mate.id, current_did_key: home.keys.K5, log_head: last, id_tree: { enrolled: false } })),
+  });
+  expect(shown.map((message) => message.status)).toEqual(["verification_stale"]);
+});
