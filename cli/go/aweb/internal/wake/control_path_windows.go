@@ -7,7 +7,8 @@ import (
 	"os"
 )
 
-func prepareControlSocket(path string) error {
+// PrepareSocket is not supported on Windows.
+func PrepareSocket(path string) error {
 	return checkControlSocket(path)
 }
 

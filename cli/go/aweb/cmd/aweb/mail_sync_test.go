@@ -3,6 +3,7 @@ package main
 import (
 	"bufio"
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/ed25519"
 	"encoding/base64"
@@ -195,11 +196,13 @@ func (b *syncBuffer) String() string {
 // syncRun is one `aweb mail sync` in this process, with a program's two ends.
 type syncRun struct {
 	t      *testing.T
-	in     *io.PipeWriter
+	in     io.WriteCloser
 	lines  chan map[string]any
 	stderr *syncBuffer
 	exit   chan error
 	all    []string
+	// limit is how long until waits, 45 s when it is not set.
+	limit time.Duration
 }
 
 func startMailSync(t *testing.T, args ...string) *syncRun {
@@ -244,7 +247,8 @@ func startMailSync(t *testing.T, args ...string) *syncRun {
 func (r *syncRun) until(what string, is func(map[string]any) bool) []map[string]any {
 	r.t.Helper()
 	var read []map[string]any
-	timeout := time.After(45 * time.Second)
+	limit := cmp.Or(r.limit, 45*time.Second)
+	timeout := time.After(limit)
 	for {
 		select {
 		case line, open := <-r.lines:
@@ -258,7 +262,7 @@ func (r *syncRun) until(what string, is func(map[string]any) bool) []map[string]
 				return read
 			}
 		case <-timeout:
-			r.t.Fatalf("no %s in 45 s; the lines:\n%s\n%s", what, strings.Join(r.all, "\n"), r.stderr.String())
+			r.t.Fatalf("no %s in %s; the lines:\n%s\n%s", what, limit, strings.Join(r.all, "\n"), r.stderr.String())
 		}
 	}
 }

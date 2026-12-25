@@ -40,7 +40,11 @@ from aweb.controller_import import VerifiedControllerImportMember
 from aweb.coordination.workspace_registry import ensure_repo
 from aweb.deps import get_db, get_redis
 from aweb.human_kind import IdentityKindObservation, human_predicate_sql
-from aweb.identity_binding import IdentityBinding, refresh_projection_binding
+from aweb.identity_binding import (
+    IdentityBinding,
+    lock_identity_rows,
+    refresh_projection_binding,
+)
 from aweb.live_authority import LiveAuthority
 from aweb.removed_member_name import removed_name_holder, retire_removed_name_holder
 from aweb.identity_scope import normalize_identity_scope
@@ -944,6 +948,9 @@ async def connect_agent(
                 raise ConnectIdentityRefusal(reason)
 
         await _lock_reconnecting_workspace(tx, team_id=team_id, alias=alias)
+        await lock_identity_rows(
+            tx, team_id=team_id, did_key=did_key, did_aw=did_aw, every_live_row=True
+        )
         if controller_import is not None:
             controller_import.require_freshness()
         if release_name is not None:
