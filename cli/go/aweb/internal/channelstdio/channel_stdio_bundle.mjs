@@ -1657,7 +1657,7 @@ var require_cjs = __commonJS({
     }
     function extractHostname(url, urlIsValidHostname) {
       let start = 0;
-      let end = url.length;
+      let end2 = url.length;
       let hasUpper = false;
       if (!urlIsValidHostname) {
         if (url.startsWith("data:")) {
@@ -1666,8 +1666,8 @@ var require_cjs = __commonJS({
         while (start < url.length && url.charCodeAt(start) <= 32) {
           start += 1;
         }
-        while (end > start + 1 && url.charCodeAt(end - 1) <= 32) {
-          end -= 1;
+        while (end2 > start + 1 && url.charCodeAt(end2 - 1) <= 32) {
+          end2 -= 1;
         }
         if (url.charCodeAt(start) === 47 && url.charCodeAt(start + 1) === 47) {
           start += 2;
@@ -1705,12 +1705,12 @@ var require_cjs = __commonJS({
         let indexOfIdentifier = -1;
         let indexOfClosingBracket = -1;
         let indexOfPort = -1;
-        for (let i = start; i < end; i += 1) {
+        for (let i = start; i < end2; i += 1) {
           const code = url.charCodeAt(i);
           if (code === 35 || // '#'
           code === 47 || // '/'
           code === 63) {
-            end = i;
+            end2 = i;
             break;
           } else if (code === 64) {
             indexOfIdentifier = i;
@@ -1722,7 +1722,7 @@ var require_cjs = __commonJS({
             hasUpper = true;
           }
         }
-        if (indexOfIdentifier !== -1 && indexOfIdentifier > start && indexOfIdentifier < end) {
+        if (indexOfIdentifier !== -1 && indexOfIdentifier > start && indexOfIdentifier < end2) {
           start = indexOfIdentifier + 1;
         }
         if (url.charCodeAt(start) === 91) {
@@ -1730,14 +1730,14 @@ var require_cjs = __commonJS({
             return url.slice(start + 1, indexOfClosingBracket).toLowerCase();
           }
           return null;
-        } else if (indexOfPort !== -1 && indexOfPort > start && indexOfPort < end) {
-          end = indexOfPort;
+        } else if (indexOfPort !== -1 && indexOfPort > start && indexOfPort < end2) {
+          end2 = indexOfPort;
         }
       }
-      while (end > start + 1 && url.charCodeAt(end - 1) === 46) {
-        end -= 1;
+      while (end2 > start + 1 && url.charCodeAt(end2 - 1) === 46) {
+        end2 -= 1;
       }
-      const hostname = start !== 0 || end !== url.length ? url.slice(start, end) : url;
+      const hostname = start !== 0 || end2 !== url.length ? url.slice(start, end2) : url;
       if (hasUpper) {
         return hostname.toLowerCase();
       }
@@ -1766,15 +1766,15 @@ var require_cjs = __commonJS({
         return false;
       }
       let start = hostname.startsWith("[") ? 1 : 0;
-      let end = hostname.length;
-      if (hostname[end - 1] === "]") {
-        end -= 1;
+      let end2 = hostname.length;
+      if (hostname[end2 - 1] === "]") {
+        end2 -= 1;
       }
-      if (end - start > 39) {
+      if (end2 - start > 39) {
         return false;
       }
       let hasColon = false;
-      for (; start < end; start += 1) {
+      for (; start < end2; start += 1) {
         const code = hostname.charCodeAt(start);
         if (code === 58) {
           hasColon = true;
@@ -4095,31 +4095,31 @@ async function* streamAgentEvents(client, signal, onState = () => {
       });
     }
     if (signal.aborted) return;
-    let end;
-    if (deadlineReached) end = connection.reachedPlannedClose();
-    else end = connection.ended(failed ? failure : void 0);
-    if (end.kind === "planned_close") continue;
-    if (end.kind === "refused") {
-      if (end.enteredRefused) {
+    let end2;
+    if (deadlineReached) end2 = connection.reachedPlannedClose();
+    else end2 = connection.ended(failed ? failure : void 0);
+    if (end2.kind === "planned_close") continue;
+    if (end2.kind === "refused") {
+      if (end2.enteredRefused) {
         onState({
           state: "refused",
-          cause: end.cause,
-          retryInMs: end.waitMs,
-          nextAttemptAt: end.nextAttemptAt,
-          ...end.error instanceof EventStreamClosedError ? { detail: end.error.detail } : {},
-          ...end.startedRefusalEpisode ? { startsEpisode: true } : {}
+          cause: end2.cause,
+          retryInMs: end2.waitMs,
+          nextAttemptAt: end2.nextAttemptAt,
+          ...end2.error instanceof EventStreamClosedError ? { detail: end2.error.detail } : {},
+          ...end2.startedRefusalEpisode ? { startsEpisode: true } : {}
         });
       }
     } else if (!disconnected) {
       disconnected = true;
       onState({
         state: "disconnected",
-        cause: failed ? streamErrorCause(end.error) : "connection closed",
-        retryInMs: end.waitMs,
-        nextAttemptAt: end.nextAttemptAt
+        cause: failed ? streamErrorCause(end2.error) : "connection closed",
+        retryInMs: end2.waitMs,
+        nextAttemptAt: end2.nextAttemptAt
       });
     }
-    await sleep(end.waitMs, signal);
+    await sleep(end2.waitMs, signal);
   }
 }
 function untilAborted(work, signal) {
@@ -4318,7 +4318,9 @@ function streamErrorCause(err2) {
   if (code === "ENOTFOUND" || code === "EAI_AGAIN" || detail.includes("getaddrinfo")) return "DNS lookup failed";
   if (code === "ECONNREFUSED" || detail.includes("connection refused")) return "connection refused";
   if (code === "ETIMEDOUT" || detail.includes("timed out") || detail.includes("timeout")) return "connection timed out";
-  if (code.startsWith("CERT_") || detail.includes("certificate") || detail.includes("tls")) return "TLS connection failed";
+  if (code === "CERT_HAS_EXPIRED") return "the service's certificate has expired";
+  if (code.startsWith("CERT_") || detail.includes("certificate")) return "the service's certificate is not trusted";
+  if (detail.includes("tls")) return "TLS connection failed";
   if (detail.includes("network") || detail.includes("fetch failed")) return "network unavailable";
   if (detail.includes("terminated") || detail.includes("closed")) return "connection closed";
   return "connection failed";
@@ -6219,9 +6221,9 @@ function requireLoader() {
       state.tagMap[handle] = prefix;
     }
   };
-  function captureSegment(state, start, end, checkJson) {
-    if (start < end) {
-      const _result = state.input.slice(start, end);
+  function captureSegment(state, start, end2, checkJson) {
+    if (start < end2) {
+      const _result = state.input.slice(start, end2);
       if (checkJson) {
         for (let _position = 0, _length = _result.length; _position < _length; _position += 1) {
           const _character = _result.charCodeAt(_position);
@@ -7653,16 +7655,16 @@ function requireDumper() {
     const breakRe = / [^ ]/g;
     let match;
     let start = 0;
-    let end;
+    let end2;
     let curr = 0;
     let next = 0;
     let result = "";
     while (match = breakRe.exec(line)) {
       next = match.index;
       if (next - start > width) {
-        end = curr > start ? curr : next;
-        result += "\n" + line.slice(start, end);
-        start = end + 1;
+        end2 = curr > start ? curr : next;
+        result += "\n" + line.slice(start, end2);
+        start = end2 + 1;
       }
       curr = next;
     }
@@ -9176,7 +9178,7 @@ var RegistryReads = class {
   silent = this.kept.map();
   /** By registry and what was asked about: how that question failed. */
   unanswered = this.kept.map(({ error }) => error.message.length);
-  /** The same question to another's registry, asked by several at a time, is asked once. */
+  /** The same question, asked by several at a time, is asked once. */
   open = /* @__PURE__ */ new Map();
   /** registryURL is the home of stableID, whom the reader has accepted. */
   asHome(registryURL, stableID) {
@@ -9191,7 +9193,7 @@ var RegistryReads = class {
    */
   async read(url, headers, understand, alone = false) {
     const ask = () => this.askAt(url, { method: "GET", redirect: "error", headers }, understand, () => false);
-    if (alone || this.own.has(new URL(url).origin)) return ask();
+    if (alone) return ask();
     const key = `${url} ${JSON.stringify(headers)}`;
     let asked = this.open.get(key);
     if (!asked) {
@@ -12016,9 +12018,19 @@ function parseKey(key) {
 import { isIP as isIP2 } from "node:net";
 var aliasPattern = /^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/;
 var noticeIDPattern = /^(?:[0-9a-f]{32}|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$/i;
+var TEAM_NOT_KNOWN = " (team not known)";
 function claimedSenderIdentifier(raw) {
   const sender = raw?.trim() ?? "";
+  if (sender.endsWith(TEAM_NOT_KNOWN)) {
+    const name = sender.slice(0, -TEAM_NOT_KNOWN.length);
+    return !name.includes("/") && claimedSenderIdentifier(name) ? sender : void 0;
+  }
   if (aliasPattern.test(sender)) return sender;
+  const of = sender.indexOf(":");
+  if (of > 0 && !sender.startsWith("did:") && aliasPattern.test(sender.slice(0, of))) {
+    const address = claimedSenderIdentifier(sender.slice(of + 1));
+    return address?.includes("/") && !address.includes(":") ? `${sender.slice(0, of)}:${address}` : void 0;
+  }
   if (sender.startsWith("did:key:") && sender.length <= 56 && isCanonicalDidKey(sender)) return sender;
   if (sender.startsWith("did:aw:") && sender.length <= 35 && isCanonicalDidAw(sender)) return sender;
   const [rawDomain, alias, extra] = sender.split("/", 3);
@@ -12961,7 +12973,7 @@ async function dispatchMailEvent(options, dispatched, event, log, turn, claimed,
       try {
         await options.undeliveredLog?.record({
           messageID: msg.message_id,
-          from: shownSender(msg, msg.from_alias).from,
+          from: shownSender(msg, msg.from_alias, options.teamID).from,
           reason: "verification_error"
         });
       } catch (error) {
@@ -12993,7 +13005,7 @@ async function dispatchMailEvent(options, dispatched, event, log, turn, claimed,
       await deliverAwakening(options, presentMessageAwakening({
         kind: "mail",
         content: "",
-        meta: { ...transport, from: shownSender(msg, msg.from_alias).from, decrypted: "false" },
+        meta: { ...transport, from: shownSender(msg, msg.from_alias, options.teamID).from, decrypted: "false" },
         deliveryIntent: "wake"
       }));
       continue;
@@ -13004,7 +13016,7 @@ async function dispatchMailEvent(options, dispatched, event, log, turn, claimed,
     msg.verification_status = trust.status;
     const authenticated = isTrustedVerificationStatus(msg.verification_status);
     if (!authenticated) Object.assign(msg, msg.projected_sender);
-    const from = shownSender(msg, msg.from_alias);
+    const from = shownSender(msg, msg.from_alias, options.teamID);
     msg.from_address = from.address;
     const responsibility = typeof options.trust.verifyResponsibility === "function" ? await options.trust.verifyResponsibility(msg, authenticated, trust.keyFrom) : await readReceivedIdChain(msg, authenticated, { evidence: async () => null });
     const meta = {
@@ -13159,7 +13171,7 @@ async function dispatchChatEvent(options, dispatched, event, turn, claimed) {
       await deliverAwakening(options, presentMessageAwakening({
         kind: "chat",
         content: "",
-        meta: { ...transport, from: shownSender(msg, msg.from_agent).from, decrypted: "false" },
+        meta: { ...transport, from: shownSender(msg, msg.from_agent, options.teamID).from, decrypted: "false" },
         deliveryIntent: event.sender_waiting ? "steer" : "wake"
       }));
       continue;
@@ -13170,7 +13182,7 @@ async function dispatchChatEvent(options, dispatched, event, turn, claimed) {
     msg.verification_status = trust.status;
     const authenticated = isTrustedVerificationStatus(msg.verification_status);
     if (!authenticated) Object.assign(msg, msg.projected_sender);
-    const from = shownSender(msg, msg.from_agent);
+    const from = shownSender(msg, msg.from_agent, options.teamID);
     msg.from_address = from.address;
     const responsibility = typeof options.trust.verifyResponsibility === "function" ? await options.trust.verifyResponsibility(msg, authenticated, trust.keyFrom) : await readReceivedIdChain(msg, authenticated, { evidence: async () => null });
     const meta = {
@@ -13455,10 +13467,14 @@ function truncateText(value, maxLength) {
   if (maxLength <= 3) return value.slice(0, maxLength);
   return `${value.slice(0, maxLength - 3)}...`;
 }
-function shownSender(msg, name) {
+function shownSender(msg, name, readerTeam) {
   const permanent = [msg.from_stable_id, msg.from_did, msg.sender_membership?.member_did_aw].some((id) => id?.trim().startsWith("did:aw:"));
   const address = permanent ? (msg.from_address || "").trim() : "";
-  return { from: address || (msg.sender_membership?.member_alias || name || "").trim(), address };
+  if (address) return { from: address, address };
+  const { team_id: teamID = "", state, member_alias: alias } = msg.sender_membership ?? {};
+  const shown = (alias || name || "").trim();
+  if (!shown || state === "active" && teamID === readerTeam) return { from: shown, address };
+  return { from: state === "active" && teamID && !permanent ? `${teamID}/${shown}` : `${shown}${TEAM_NOT_KNOWN}`, address };
 }
 function senderTrustReference(address, stableID, did) {
   return stableID ? address || stableID : did || "";
@@ -13488,6 +13504,96 @@ function terminalInputSafeText(text2) {
 function quotedAbsolutePath(path) {
   if (!path.startsWith("/") || /[\x00-\x1F\x7F-\u009F\u2028\u2029]/.test(path)) return void 0;
   return "'" + path.replace(/'/g, "'\\''") + "'";
+}
+
+// packages/channel-core/src/hearing.ts
+import { spawn as spawn2 } from "node:child_process";
+import { isAbsolute as isAbsolute2 } from "node:path";
+var PRODUCER = "aweb.messaging";
+var DEAF_AFTER_MS = 2e4;
+var MESSAGE_MAX = 200;
+var CALL_MS = 1e4;
+var RETRY_MS = 6e4;
+function deafMessage(reason) {
+  const said = reason.replace(/[\p{C}\p{Zl}\p{Zp}\s]+/gu, " ").trim();
+  const message = [...`It cannot hear its mail: ${said || "its connection to the service is not open"}`];
+  return message.length > MESSAGE_MAX ? `${message.slice(0, MESSAGE_MAX - 1).join("")}\u2026` : message.join("");
+}
+function hearing(env, { run = callKernel, afterMs = DEAF_AFTER_MS } = {}) {
+  const [kernel, node, home] = [env.AWEB_STANDING_KERNEL ?? "", env.AWEB_STANDING_NODE ?? "", env.OATS_INSTANCE_HOME ?? ""];
+  const able = [kernel, node, home].every((path) => isAbsolute2(path));
+  let timer, retry, stopped = false, reason = "";
+  let wanted, held, settling;
+  const settle = async () => {
+    while (wanted !== held) {
+      const next = wanted;
+      const args = next ? ["set", "--reason", "attention", `--message=${next}`] : ["clear"];
+      if (!await run(node, [kernel, "instance", "waiting", ...args, "--producer", PRODUCER, "--home", home, "--json"])) {
+        held = void 0;
+        if (wanted !== next) continue;
+        if (!stopped) retry = setTimeout(() => {
+          void want(wanted ?? null);
+        }, RETRY_MS).unref();
+        return;
+      }
+      held = next;
+    }
+  };
+  const want = (message) => {
+    wanted = message;
+    clearTimeout(retry);
+    if (!able) return Promise.resolve();
+    settling ??= settle().finally(() => {
+      settling = void 0;
+    });
+    return settling;
+  };
+  const soon = () => {
+    clearTimeout(timer);
+    timer = void 0;
+  };
+  const away = (why) => {
+    reason = why || reason;
+    if (wanted) {
+      void want(deafMessage(reason));
+      return;
+    }
+    timer ??= setTimeout(() => {
+      timer = void 0;
+      void want(deafMessage(reason));
+    }, afterMs);
+    timer.unref();
+  };
+  away(void 0);
+  return {
+    state({ state, cause, detail }) {
+      if (state === "disconnected") away(detail || cause);
+      else if (state === "refused") {
+        soon();
+        void want(deafMessage(detail || cause || ""));
+      } else {
+        soon();
+        reason = "";
+        void want(null);
+      }
+    },
+    ended(why) {
+      soon();
+      return want(deafMessage(why));
+    },
+    stop() {
+      stopped = true;
+      soon();
+      clearTimeout(retry);
+    }
+  };
+}
+function callKernel(node, args) {
+  return new Promise((done) => {
+    const child = spawn2(node, args, { stdio: "ignore", timeout: CALL_MS });
+    child.once("error", () => done(false));
+    child.once("close", (code) => done(code === 0));
+  });
 }
 
 // packages/channel-core/src/stdio_wire.ts
@@ -13524,6 +13630,7 @@ function parseInit(raw) {
   }
   return init;
 }
+var ears = hearing(process.env);
 async function main() {
   const init = parseInit(process.argv[2]);
   nameRequests(init.user_agent);
@@ -13542,10 +13649,10 @@ async function main() {
   process.once("SIGTERM", () => abort.abort());
   process.stdin.once("end", () => abort.abort());
   process.stdin.resume();
+  abort.signal.addEventListener("abort", () => ears.stop(), { once: true });
   startPresenceHeartbeat(client, abort.signal, console.error);
   const pinStore = await loadSessionPinStore((message) => {
-    console.error(`[aweb-channel] fatal: trust pin store unreadable or corrupt: ${message}`);
-    process.exit(1);
+    void end(`trust pin store unreadable or corrupt: ${message}`);
   }, () => loadPinStore(init.pin_store_path));
   if (!pinStore) return;
   const trust = new SenderTrustManager(client, createRegistryResolver({ ...config, defaultRegistryURL: null }), config.teamID, config.did, config.stableID);
@@ -13563,6 +13670,7 @@ async function main() {
     // an awakening: the refusal that starts an episode is presented on its
     // own, as the channel loop's awakening. stderr keeps the text.
     onStreamState: (state) => {
+      ears.state(state);
       process.stdout.write(`${JSON.stringify(streamStateLine(state))}
 `);
       if (state.state !== "connected") console.error(formatEventStreamState(state));
@@ -13600,10 +13708,12 @@ async function main() {
     log: (message) => console.error(message)
   });
 }
-main().catch((error) => {
-  console.error(`[aweb-channel] fatal: ${error instanceof Error ? error.message : String(error)}`);
+async function end(reason) {
+  console.error(`[aweb-channel] fatal: ${reason}`);
+  await ears.ended(reason);
   process.exit(1);
-});
+}
+main().catch((error) => end(error instanceof Error ? error.message : String(error)));
 /*! Bundled license information:
 
 @noble/ed25519/index.js:

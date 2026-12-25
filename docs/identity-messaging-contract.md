@@ -740,7 +740,13 @@ channel-core:
 1. A sender without a `did:aw` is shown by member name and team. For a verified
    sender both are the member row's: `member_alias` and `team_id` of
    `sender_membership`. When the row names no alias, the name is the one the
-   server gives.
+   server gives. In the one field that names the sender to an agent (`from`), a
+   name alone is an active member of the reader's own team. A member of another
+   team is `team:domain/name` there. Anybody else without a confirmed address,
+   also with a `did:aw`, is the name with the words "(team not known)". Those two
+   are labels and no addresses: `mail send` and `chat` refuse them and name the
+   way to answer, the message or the chat's session, which the agent is told with
+   each message.
 2. This holds in every output: text, JSON, the channel's and the wake's lines,
    and the sender that an agent is given. There is no address field for the
    sender, not only no printed one.

@@ -16,7 +16,7 @@ import { fetchHistory, markRead, type ChatMessage } from "./api/chat.js";
 import { fetchRoomMessage, ackRoomNotice, RoomPostRefusedError } from "./api/room.js";
 import { ROUND_MS, SetAside, senderKey, type HeldMessage } from "./set_aside.js";
 import { terminalInputSafeText } from "./terminal.js";
-import { messageTrustMetadata, presentMessageAwakening } from "./message_presentation.js";
+import { TEAM_NOT_KNOWN, messageTrustMetadata, presentMessageAwakening } from "./message_presentation.js";
 import { PinStore, type PinStoreWriter } from "./identity/pinstore.js";
 import { RegistryResolver, type EarlyReceivedKeyRead, type ResolveTxt } from "./identity/registry.js";
 import { SenderTrustManager, type SenderMembership, type TrustResult } from "./identity/trust.js";
@@ -1133,7 +1133,7 @@ async function dispatchMailEvent(
       try {
         await options.undeliveredLog?.record({
           messageID: msg.message_id,
-          from: shownSender(msg, msg.from_alias).from,
+          from: shownSender(msg, msg.from_alias, options.teamID).from,
           reason: "verification_error",
         });
       } catch (error) {
@@ -1166,7 +1166,7 @@ async function dispatchMailEvent(
       await deliverAwakening(options, presentMessageAwakening({
         kind: "mail",
         content: "",
-        meta: { ...transport, from: shownSender(msg, msg.from_alias).from, decrypted: "false" },
+        meta: { ...transport, from: shownSender(msg, msg.from_alias, options.teamID).from, decrypted: "false" },
         deliveryIntent: "wake",
       }));
       continue;
@@ -1178,7 +1178,7 @@ async function dispatchMailEvent(
     const authenticated = isTrustedVerificationStatus(msg.verification_status);
     // What neither the row nor the registry confirmed is not shown.
     if (!authenticated) Object.assign(msg, msg.projected_sender);
-    const from = shownSender(msg, msg.from_alias);
+    const from = shownSender(msg, msg.from_alias, options.teamID);
     msg.from_address = from.address;
     const responsibility = typeof options.trust.verifyResponsibility === "function"
       ? await options.trust.verifyResponsibility(msg, authenticated, trust.keyFrom)
@@ -1349,7 +1349,7 @@ async function dispatchChatEvent(
       await deliverAwakening(options, presentMessageAwakening({
         kind: "chat",
         content: "",
-        meta: { ...transport, from: shownSender(msg, msg.from_agent).from, decrypted: "false" },
+        meta: { ...transport, from: shownSender(msg, msg.from_agent, options.teamID).from, decrypted: "false" },
         deliveryIntent: event.sender_waiting ? "steer" : "wake",
       }));
       continue;
@@ -1360,7 +1360,7 @@ async function dispatchChatEvent(
     msg.verification_status = trust.status as ChatMessage["verification_status"];
     const authenticated = isTrustedVerificationStatus(msg.verification_status);
     if (!authenticated) Object.assign(msg, msg.projected_sender);
-    const from = shownSender(msg, msg.from_agent);
+    const from = shownSender(msg, msg.from_agent, options.teamID);
     msg.from_address = from.address;
     const responsibility = typeof options.trust.verifyResponsibility === "function"
       ? await options.trust.verifyResponsibility(msg, authenticated, trust.keyFrom)
@@ -1702,7 +1702,7 @@ export const MAIL_THREAD_TEACHING = mailThreadTeaching("aw");
 function awakeningClosingLine(kind: ChannelAwakening["kind"], cliName: string): string {
   if (kind === "room") return "No reply is expected.";
   if (kind === "mail") return mailThreadTeaching(cliName);
-  return `Use the ${cliName} CLI to respond when appropriate.`;
+  return `Answer in this chat, by its session and not by the sender's name: ${cliName} chat send --session-id <session_id> --body-file <file>.`;
 }
 
 export function formatAwakeningForAgent(awakening: ChannelAwakening, cliName = "aw"): string {
@@ -1803,17 +1803,25 @@ function truncateText(value: string, maxLength: number): string {
 /**
  * Who an agent is told a message is from. Only an identity with a permanent ID
  * has an address (docs/identity.md, "Name and address rules"): any other sender
- * is shown by the name of the server's member row, else by the row's own name,
- * and an address that the message or its row gives is a label, not shown.
+ * is shown by name, and an address that the message or its row gives is a label,
+ * not shown. A name alone is an active member of the reader's own team, for a
+ * reader and for `chat` and `mail`, so nobody else is given one: a member of
+ * another team is team:domain/name, and of anybody else the team is not known.
+ * Both are labels that no send takes: an answer goes by the message or the session.
  */
 function shownSender(
   msg: Pick<InboxMessage | ChatMessage, "from_did" | "from_stable_id" | "from_address" | "sender_membership">,
   name: string | undefined,
+  readerTeam: string | undefined,
 ): { from: string; address: string } {
   const permanent = [msg.from_stable_id, msg.from_did, msg.sender_membership?.member_did_aw]
     .some((id) => id?.trim().startsWith("did:aw:"));
   const address = permanent ? (msg.from_address || "").trim() : "";
-  return { from: address || (msg.sender_membership?.member_alias || name || "").trim(), address };
+  if (address) return { from: address, address };
+  const { team_id: teamID = "", state, member_alias: alias } = msg.sender_membership ?? {};
+  const shown = (alias || name || "").trim();
+  if (!shown || (state === "active" && teamID === readerTeam)) return { from: shown, address };
+  return { from: state === "active" && teamID && !permanent ? `${teamID}/${shown}` : `${shown}${TEAM_NOT_KNOWN}`, address };
 }
 
 /**

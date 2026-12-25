@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/awebai/aw/aweb/internal/frameworkbundle"
+	"github.com/awebai/aw/aweb/internal/standinghome"
 )
 
 // On the real service: a lead whose soul says topLevel false cannot open a
@@ -32,7 +33,7 @@ func TestThreadTieOnTheService(t *testing.T) {
 	record := leadRecord()
 	record["instance"] = "lead"
 	writeAgentRecord(t, seat.Root, record)
-	if filepath.Base(seat.Root) != agentSeatDir {
+	if filepath.Base(seat.Root) != standinghome.SeatDirName {
 		t.Fatalf("the seat %s is no agent's seat", seat.Root)
 	}
 

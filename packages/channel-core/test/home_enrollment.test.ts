@@ -75,7 +75,7 @@ async function reader(given: Given) {
       ...(address && !given.signs ? {} : { sender_membership: { team_id: team, state: "active", member_did_aw: ann.did_aw, member_did_key: ann.did_key, member_alias: "ann", ...given.row } }) }] } as never);
     vi.spyOn(client, "post").mockResolvedValue({} as never);
     async function* events(): AsyncGenerator<AgentEvent> { yield { type: "mail_message", message_id } as AgentEvent; }
-    await consumeAgentEvents({ client, self, pinStore, pinStoreWriter: { compareAndSet: async () => {} }, trust,
+    await consumeAgentEvents({ client, self, teamID: team, pinStore, pinStoreWriter: { compareAndSet: async () => {} }, trust,
       ...(given.aside ? { setAside: { command: "aweb" }, deliveryStore: await DeliveryStore.load(join(await mkdtemp(join(tmpdir(), "home-enrollment-")), "delivered.json")) } : {}),
       onAwakening: ({ kind, meta }: ChannelAwakening) => { if (kind === "mail") shown.push(meta); } } as never, new Set(), events());
     return { shown: shown[0], asked, pinStore };
@@ -212,4 +212,16 @@ describe.each([["other.example/ann", undefined], ["", undefined], ["other.exampl
     expect(shown.trust_status).toBe(status);
     expect(shown.sender_id).toBe(status === "verified" ? ann.did_aw : undefined);
   });
+});
+
+test("messages that wait together share one question, to the reader's own registry too", async () => {
+  vi.spyOn(console, "error").mockImplementation(() => {});
+  const OWN = "https://own.registry.test", asked: string[] = [];
+  const registry = new RegistryResolver((async (input: RequestInfo | URL) => {
+    asked.push(new URL(String(input)).pathname);
+    await new Promise((resolve) => setTimeout(resolve, 5));
+    return Response.json({ did_aw: ann.did_aw, current_did_key: ann.did_key, log_head: head, id_tree: NOT });
+  }) as typeof fetch, async () => [], undefined, { identityAddress: self.address, defaultRegistryURL: null, fallbackRegistryURL: OWN });
+  await Promise.all(Array.from({ length: 16 }, () => registry.resolveDidKey(OWN, ann.did_aw)));
+  expect(asked).toHaveLength(1);
 });

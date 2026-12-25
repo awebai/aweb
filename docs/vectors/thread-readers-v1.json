@@ -1,5 +1,5 @@
 {
-  "description": "First mails of a thread whose signed payload carries thread_readers. readers is the field that a reader reads (null: none); agrees_with_body says whether the body's last line says the same; opens_to is the team that the thread is opened to when the sender and the recipient are its active members (null: the thread stays with its participants). service: send names a message (encrypted: any encrypted mail); agent_member and person_member are their membership in product:acme.com. reads: what the service answers a reader of the thread that the first message opened, and what a client takes the thread for when it is given its mails all the same (null: it is given none). See docs/mail-and-chat.md, \"The thread of an automation's run\".",
+  "description": "First mails of a thread whose signed payload carries thread_readers. readers is the field that a reader reads (null: none); agrees_with_body says whether the body's last line says the same; opens_to is the team that the thread is opened to when the sender and the recipient are its active members (null: the thread stays with its participants). service: send names a message (encrypted: any encrypted mail; a later mail: any plain one in the opened thread); answer unavailable is a 503; agent_member and person_member are their membership in product:acme.com. reads: whether the service gives a reader the thread that the first message opened (null: 503), and what a client takes the thread for when it is given its mails all the same (null: it is given none). See docs/mail-and-chat.md, \"The thread of an automation's run\".",
   "agent": {
     "seed_hex": "0707070707070707070707070707070707070707070707070707070707070707",
     "did": "did:key:z6MkvDqGT54cXesYGvABpF1UapVNwjCqRcafi4Px6Thv5T3Z",
@@ -291,14 +291,14 @@
       "reason": "not_members"
     },
     {
-      "name": "a membership that is not known",
+      "name": "a membership that cannot be read now",
       "send": "a run's first mail",
       "thread_exists": false,
       "stored_before": false,
       "agent_member": "active",
       "person_member": "unknown",
-      "answer": "refused",
-      "reason": "not_members"
+      "answer": "unavailable",
+      "reason": null
     },
     {
       "name": "one field too many",
@@ -339,6 +339,16 @@
       "person_member": "active",
       "answer": "refused",
       "reason": "not_to_person"
+    },
+    {
+      "name": "a later mail to an owner who has left the team",
+      "send": "a later mail",
+      "thread_exists": true,
+      "stored_before": false,
+      "agent_member": "active",
+      "person_member": "inactive",
+      "answer": "refused",
+      "reason": "not_members"
     },
     {
       "name": "an encrypted answer of the owner",
@@ -389,14 +399,69 @@
       "reads": false
     },
     {
-      "name": "a membership that is not known",
+      "name": "a membership that cannot be read now",
       "reader": "member",
       "member_of_product": "unknown",
       "first_mail": "a run's first mail",
       "first_mail_verified": true,
       "teams_of_reader": [],
       "client_shows": null,
-      "reads": false
+      "reads": null
+    },
+    {
+      "name": "a member, when read_by says team and the verified first mail has no field",
+      "reader": "member",
+      "member_of_product": "active",
+      "first_mail": "a body that says it, and no field",
+      "first_mail_verified": true,
+      "teams_of_reader": [
+        "product:acme.com"
+      ],
+      "read_by": {
+        "kind": "team",
+        "team_id": "product:acme.com",
+        "automation": "nightly-knowledge"
+      },
+      "client_shows": "mismatch",
+      "reads": true
+    },
+    {
+      "name": "a member, a mail that signs no conversation_id",
+      "reader": "member",
+      "member_of_product": "active",
+      "first_mail": "a run's first mail",
+      "first_mail_verified": true,
+      "teams_of_reader": [
+        "product:acme.com"
+      ],
+      "mail_signs_thread": false,
+      "client_shows": "mismatch",
+      "reads": true
+    },
+    {
+      "name": "a member, after the run and its agent have ended",
+      "reader": "member",
+      "member_of_product": "active",
+      "first_mail": "a run's first mail",
+      "first_mail_verified": true,
+      "teams_of_reader": [
+        "product:acme.com"
+      ],
+      "agent_member": "ended_after_the_mail",
+      "client_shows": "run_thread",
+      "reads": true
+    },
+    {
+      "name": "the owner, when the first mail cannot be read and read_by is absent",
+      "reader": "participant",
+      "member_of_product": "active",
+      "first_mail": null,
+      "first_mail_verified": false,
+      "teams_of_reader": [
+        "product:acme.com"
+      ],
+      "client_shows": "not_known",
+      "reads": true
     },
     {
       "name": "the owner",

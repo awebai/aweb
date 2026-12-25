@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/awebai/aw/aweb/awid"
+	"github.com/awebai/aw/aweb/internal/standinghome"
 	"github.com/awebai/aw/aweb/internal/termtext"
 	"github.com/spf13/cobra"
 )
@@ -878,6 +879,9 @@ func newMailAnswerCmd() *cobra.Command {
 				return err
 			}
 			if !question.person.is(c.identity()) {
+				if c.Home.Source == standinghome.SourceAgentDirectory {
+					return agentSelectedHere(cmd, c.Home)
+				}
 				return refuse("not_asked", "this question is to %s", question.person.stableID)
 			}
 			choice, err := strconv.Atoi(args[1])

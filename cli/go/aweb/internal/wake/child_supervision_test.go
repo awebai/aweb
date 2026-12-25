@@ -121,7 +121,7 @@ func TestBundledStopFinishesAcceptedInputAndDeliveryMark(t *testing.T) {
 	store, _ := NewStore(filepath.Join(root, "state"))
 	inputPath := filepath.Join(root, "input")
 	oats := filepath.Join(root, "oats")
-	script := "#!/bin/sh\nif [ \"$1 $2\" = \"session inspect\" ]; then printf '{\"ok\":true,\"result\":{\"present\":true,\"state\":\"idle\"}}\\n'; exit 0; fi\ncat > " + shellQuoteForTest(inputPath) + "\n/bin/sleep 0.2\nprintf '{\"ok\":true,\"result\":{\"submitted\":true}}\\n'\n"
+	script := "#!/bin/sh\n" + answersAttention + "if [ \"$1 $2\" = \"session inspect\" ]; then printf '{\"ok\":true,\"result\":{\"present\":true,\"state\":\"idle\"}}\\n'; exit 0; fi\ncat > " + shellQuoteForTest(inputPath) + "\n/bin/sleep 0.2\nprintf '{\"ok\":true,\"result\":{\"submitted\":true}}\\n'\n"
 	if err := os.WriteFile(oats, []byte(script), 0700); err != nil {
 		t.Fatal(err)
 	}

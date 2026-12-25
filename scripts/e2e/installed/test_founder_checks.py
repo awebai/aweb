@@ -152,6 +152,22 @@ class Answer(unittest.TestCase):
                     fj.check_answer(answer, exit_code, expect, REGISTRY)
 
 
+class Adapter(unittest.TestCase):
+    def test_a_journey_loads_the_adapter_and_reads_a_terminal(self):
+        journey = fj.Journey.__new__(fj.Journey)
+        journey.e5 = journey.adapter()
+        self.assertEqual(
+            journey.terminal_answer(
+                "o3-join",
+                {
+                    "exit": 0,
+                    "stdout": 'Signing as did:aw:B\r\n{"status":"joined"}\r\nTo go on:\r\n',
+                },
+            ),
+            {"status": "joined"},
+        )
+
+
 class Originals(unittest.TestCase):
     def test_a_completion_keeps_every_original(self):
         fj.check_originals(PREPARED, CREATED, fj.ORIGINAL)

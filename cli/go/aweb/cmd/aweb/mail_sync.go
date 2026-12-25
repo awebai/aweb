@@ -290,6 +290,8 @@ type syncArrival struct {
 	leftOut bool
 	// waits is, of a held mail, who it claims to be from and why it waits.
 	waits syncWaitingSender
+	// lookup is the domain whose failed lookup a held mail waits for, or "".
+	lookup string
 }
 
 // syncReader is what the process reads mail with: the person's mail client,
@@ -432,8 +434,9 @@ type mailSync struct {
 	saidWaiting map[syncWaitingSender]bool
 	// saidKeyless: stderr has said that the service names no member's key.
 	saidKeyless bool
-	// saidLookups is the failed lookup of each domain that stderr has named.
-	saidLookups map[string]*awid.DomainLookupError
+	// saidLookups has each domain whose failed lookup stderr has named (saysLookup),
+	// and whether it was a record that cannot be used.
+	saidLookups map[string]bool
 	// cursor is the cursor of the last synced line.
 	cursor string
 	// titles are the titles of threads that the client checked, by
@@ -1788,6 +1791,7 @@ func (s *mailSync) deliver(mail awid.InboxMessage) bool {
 func (s *mailSync) remember(mail awid.InboxMessage) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	delete(s.saidLookups, s.held[mail.MessageID].lookup) // It answered, so a new failure is news.
 	delete(s.held, mail.MessageID)
 	if _, seen := s.seen[mail.MessageID]; !seen {
 		if len(s.seenOrder) >= mailSyncSeenLimit {
@@ -1797,6 +1801,24 @@ func (s *mailSync) remember(mail awid.InboxMessage) {
 		s.seen[mail.MessageID] = struct{}{}
 		s.seenOrder = append(s.seenOrder, mail.MessageID)
 	}
+}
+
+// saysLookup reports whether stderr is to name failed: a domain is named once,
+// however many lookups of it fail and in whatever words, until a mail that waited
+// for it has its line, or its record is there and cannot be used. The caller
+// holds mu.
+func (s *mailSync) saysLookup(failed *awid.DomainLookupError) bool {
+	if failed == nil {
+		return false
+	}
+	if unusable, said := s.saidLookups[failed.Domain]; said && unusable == failed.Unusable {
+		return false
+	}
+	if s.saidLookups == nil {
+		s.saidLookups = map[string]bool{}
+	}
+	s.saidLookups[failed.Domain] = failed.Unusable
+	return true
 }
 
 // hold keeps a mail whose evidence could not be read for now, for
@@ -1813,26 +1835,22 @@ func (s *mailSync) hold(mail awid.InboxMessage) {
 	_, already := s.held[mail.MessageID]
 	keyless := !s.saidKeyless && senderKeyNotSent(mail)
 	s.saidKeyless = s.saidKeyless || keyless
-	lookup := mail.WaitsFor()
-	if lookup != nil && s.saidLookups[lookup.Domain] != lookup {
-		if s.saidLookups == nil {
-			s.saidLookups = map[string]*awid.DomainLookupError{}
-		}
-		s.saidLookups[lookup.Domain] = lookup
-	} else {
-		lookup = nil
+	lookup, waitsFor := mail.WaitsFor(), ""
+	if lookup != nil {
+		waitsFor = lookup.Domain
 	}
+	saysLookup := s.saysLookup(lookup)
 	full := !already && len(s.held) >= mailSyncSeenLimit
 	if !full {
 		held := s.held[mail.MessageID]
 		s.held[mail.MessageID] = syncArrival{messageID: mail.MessageID, conversationID: mail.ConversationID, createdAt: mail.CreatedAt, tried: held.tried,
-			sender: awid.MailSender(mail), leftOut: mail.LeftOut(), waits: waitingSender(mail)}
+			sender: awid.MailSender(mail), leftOut: mail.LeftOut(), waits: waitingSender(mail), lookup: waitsFor}
 	}
 	s.mu.Unlock()
 	if keyless {
 		fmt.Fprintln(s.errOut, "aweb mail sync: this server does not say whose key signed a mail, so mail of senders with no permanent ID waits; upgrade the server")
 	}
-	if lookup != nil {
+	if saysLookup {
 		fmt.Fprintf(s.errOut, "aweb mail sync: mail of senders at %s waits: %s\n", termtext.Line(lookup.Domain), termtext.Line(lookup.Error()))
 	}
 	if full {

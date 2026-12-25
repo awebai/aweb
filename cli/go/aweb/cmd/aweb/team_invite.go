@@ -212,6 +212,9 @@ func foundedHere(domain string) bool {
 // invites. The founder must be at the terminal.
 func founderInvites(cmd *cobra.Command, request *teamInviteRequest) (string, error) {
 	home, err := resolveHome(cmd)
+	if err == nil && home.Source == standinghome.SourceAgentDirectory {
+		return "", agentSelectedHere(cmd, home)
+	}
 	if err != nil || !noHome(home) {
 		return "", err
 	}

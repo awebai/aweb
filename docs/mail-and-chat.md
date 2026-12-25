@@ -1399,8 +1399,9 @@ client refuses it before it sends, and says why: "Your team reads this thread, a
 cannot carry files yet."
 
 **Who reads.** At each read the service checks that the reader, a person or an
-agent, is an active member of the team. A membership that is not known to be
-active does not read. A removal holds as it does for every other act of a member
+agent, is an active member of the team. When it cannot know that now, it answers
+503, to be tried again, and never the 404 of somebody who may not read; it answers
+a run's first mail the same way, with nothing stored. A removal holds as it does for every other act of a member
 ([a removed person's agents](aweb-sot.md#a-removed-persons-agents)): at the next read within 60 seconds, 120 at worst, and
 an open stream ends by its limit. A new member reads all of it.
 
@@ -1409,16 +1410,29 @@ reads the thread no more, also not their own old runs. What somebody read or kep
 before that stays with them. Anybody who may not read gets the 404 of a thread that
 is not theirs.
 
-The team is the one that is registered when the thread is opened. When it is
-deleted, nobody reads the thread by it, and a team that is made anew under the same
-name does not read it.
+Whoever may not read does not write in it either, with the same 404. The thread
+leaves the inbox, the list and the unread count of an owner who has left the team,
+and the agent's next mail to them is refused with 409 `thread_readers_refused`,
+`not_members`, so that the agent knows.
+
+**A run's agent is usually retired when the run ends,** and its thread is read all
+the same. A mail that it sent before its membership ended keeps the status that it
+had then, by the service's receipt time and the time of the end; one that came
+after it does not count. This holds for the first mail too, so an old run stays a
+run's thread. The rule for mail from before a member's end is built first, and
+these threads after it.
+
+The team is the one that is registered when the thread is opened: the service
+keeps the time at which the registry says that it was made. When it is deleted,
+nobody reads the thread by it, and a team that is made anew under the same name,
+with another time, does not read it. A new key of the team changes nothing.
 
 **A reader who is not a participant** only reads:
 
 - The thread is not in their inbox or their list of threads, and is in no live
   draft or live event of theirs. It wakes nobody and counts nowhere as unread or
   as waiting for them. They set no read mark. They find it by `thread_id` in the
-  run's record.
+  record of the run, which comes with the report of runs and is not built yet.
 - A send, a reply or an act of theirs in the thread is refused as in any thread
   that is not theirs.
 
@@ -1428,12 +1442,14 @@ thread is the signed field:
 - A member's client treats a thread as a run's thread only when it has itself
   verified the thread's first mail with this field, and the field names a team of
   the reader. It then checks the signature and the sender of each mail as always,
-  and shows whom the mail is for. Otherwise a mail for somebody else stays a
-  mismatch.
+  and that the mail signs this thread's `conversation_id`: one that signs none or
+  another is no part of it. It shows whom the mail is for. Otherwise a mail for
+  somebody else stays a mismatch.
 - The owner's client shows that the team reads the thread when the verified first
   mail or `read_by` says so: in the thread, and where the owner writes, before
   they write. A client that has only the newest mails reads the first one for it,
-  as it does for the title.
+  as it does for the title. When it cannot read it and `read_by` is absent, it says
+  that it does not know who reads the thread.
 
 The thread's state is the one that the two participants derive.
 
