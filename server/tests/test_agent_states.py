@@ -167,12 +167,12 @@ async def test_a_silent_computers_agents_are_not_known_until_it_speaks(
     world,  # noqa: F811
     monkeypatch,
 ):
-    monkeypatch.setattr(agent_states, "NEXT_WITHIN", 1)
+    monkeypatch.setattr(agent_states, "NEXT_WITHIN", 3)
     agent = await _connect(world)
     await _report(world, _said(agent, "working"))
     before = await agent.live()
     assert before["state"] == "working"
-    await asyncio.sleep(2.1)
+    await asyncio.sleep(6.1)
 
     live = await agent.live()
     assert live.pop("machine")["offline_since"] is not None
@@ -318,16 +318,8 @@ async def test_the_same_state_again_writes_nothing_for_the_agent(world):  # noqa
     assert await world.env.db.fetch_value(read) == before
 
 
-@pytest.mark.asyncio
-async def test_a_permanent_agents_run_and_its_computer_have_to_agree(
-    world,  # noqa: F811
-    monkeypatch,
-):
-    env = world.env
-    reader = await _connect(world)
-    subject = Agent(
-        world, world.person_key, world.person.team_certificate, world.person.chain
-    )
+async def _run(world, subject):  # noqa: F811
+    """A run of the permanent agent subject, under a grant of its own."""
     signing_key, did_key = _session_keypair()
     minted = await subject.request(
         "POST",
@@ -335,7 +327,19 @@ async def test_a_permanent_agents_run_and_its_computer_have_to_agree(
         json.dumps({"grant_did_key": did_key, "scopes": ["mail.read"]}).encode(),
     )
     assert minted.status_code == 200, minted.text
-    run = _Grant(env, minted.json()["grant_id"], signing_key, did_key)
+    return _Grant(world.env, minted.json()["grant_id"], signing_key, did_key)
+
+
+@pytest.mark.asyncio
+async def test_a_permanent_agents_run_and_its_computer_have_to_agree(
+    world,  # noqa: F811
+    monkeypatch,
+):
+    reader = await _connect(world)
+    subject = Agent(
+        world, world.person_key, world.person.team_certificate, world.person.chain
+    )
+    run = await _run(world, subject)
     entry = {"grant": run.grant_id, "state": "working"}
 
     async def name(machine):
@@ -380,6 +384,19 @@ async def test_a_permanent_agents_run_and_its_computer_have_to_agree(
     ended_for_long(True)
     assert await state() == "lost"
 
+    # A newer run counts, also before it has said anything and after it ended
+    # with no word: not what the one before it said.
+    newer = await _run(world, subject)
+    named = await newer.request(
+        "PUT", "/v1/agents/me/machine", {"machine": world.machine_id}
+    )
+    assert named.status_code == 200, named.text
+    assert await state() == "unknown"
+    await _report(world, {"grant": newer.grant_id, "state": "working"})
+    assert await state() == "working"
+    await subject.request("POST", f"/v1/identity-grants/{newer.grant_id}/revoke")
+    assert await state() == "unknown"
+
 
 @pytest.mark.asyncio
 async def test_a_computer_silent_for_a_month_is_forgotten(world, monkeypatch):  # noqa: F811
@@ -403,7 +420,7 @@ async def test_a_computer_silent_for_a_month_is_forgotten(world, monkeypatch):  
 async def test_an_open_page_is_told_that_states_changed(world, monkeypatch):  # noqa: F811
     env = world.env
     agents = [await _connect(world) for _ in range(3)]
-    monkeypatch.setattr(dashboard, "STATES_GATHERED_SECONDS", 2.0)
+    monkeypatch.setattr(dashboard, "STATES_GATHERED_SECONDS", 4.0)
     monkeypatch.setattr(dashboard, "DASHBOARD_PUBSUB_POLL_SECONDS", 0.05)
     headers = {"X-Dashboard-Token": _make_jwt([TEAM])}
     path = f"/v1/teams/{TEAM}/events/stream"
@@ -411,7 +428,7 @@ async def test_an_open_page_is_told_that_states_changed(world, monkeypatch):  # 
 
     async def told(lines):
         """What the stream says until the barrier, sent after the gathering."""
-        await asyncio.sleep(2.5)
+        await asyncio.sleep(4.5)
         await env.redis.publish(team_events_channel_name(TEAM), json.dumps(barrier))
         events = []
         while (event := await _next_event(lines)) != barrier:
@@ -446,7 +463,7 @@ async def test_an_open_page_is_told_that_states_changed(world, monkeypatch):  # 
         assert await told(lines) == [changed]
 
     # No report tells of a silent computer, so a stream says it unasked.
-    monkeypatch.setattr(dashboard, "STATES_READ_AGAIN_SECONDS", (2.0, 2.4))
+    monkeypatch.setattr(dashboard, "STATES_READ_AGAIN_SECONDS", (4.0, 4.4))
     async with env.client.stream("GET", path, headers=headers) as stream:
         lines = stream.aiter_lines()
         for opening in ("connected", "snapshot"):
