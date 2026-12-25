@@ -64,12 +64,50 @@ func TestJoinKeepsThePinOfTheLatestHead(t *testing.T) {
 	}
 }
 
-// Two histories of one identity at one sequence are a fork: neither is taken.
-func TestJoinRefusesAFork(t *testing.T) {
-	a := withCheckpoint(t, NewPinStore(), joinRegistry, "did:aw:a", head(2, "a", "did:key:zA"))
+// Two histories of one identity at one sequence are a fork: the identity is
+// marked at that registry, once, whatever the order and however often its
+// stores are joined, and a later entry does not take the mark away. Everything
+// else that the stores learned is there.
+func TestJoinMarksAFork(t *testing.T) {
+	a := withCheckpoint(t, pinned(t, "did:aw:b", "b.test/b", "did:key:zB", "2026-01-02T00:00:00Z"), joinRegistry, "did:aw:a", head(2, "a", "did:key:zA"))
 	b := withCheckpoint(t, NewPinStore(), joinRegistry, "did:aw:a", head(2, "b", "did:key:zB"))
-	if _, err := JoinPinStores(a, b); err == nil {
-		t.Fatal("a fork was joined")
+	longer := withCheckpoint(t, NewPinStore(), joinRegistry, "did:aw:a", head(3, "c", "did:key:zC"))
+	join := func(stores ...*PinStore) *PinStore {
+		t.Helper()
+		joined, err := JoinPinStores(stores...)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return joined
+	}
+	want := join(a, b, longer)
+	if !want.identityForkedAt(joinRegistry, "did:aw:a") || want.identityForkedAt("https://other", "did:aw:a") || want.IdentityForked("did:aw:b") || want.Pins["did:aw:b"] == nil {
+		t.Fatalf("joined %+v", want.unknown)
+	}
+	if keys, err := currentHeadKeys(want.unknown[receivedHeadsField]); err != nil || keys["did:aw:a"] != "did:key:zC" {
+		t.Fatalf("heads %v: %v", keys, err)
+	}
+	for _, stores := range [][]*PinStore{
+		{a, longer, b}, {b, a, longer}, {b, longer, a}, {longer, a, b}, {longer, b, a}, {a, b, longer, a, b},
+		{join(a, b), longer}, {longer, join(b, a)}, {want, a}, {b, want}, {want, want}, {want},
+	} {
+		if got := join(stores...); !got.SemanticallyEqual(want) {
+			t.Fatalf("joined %+v, want %+v", got.unknown, want.unknown)
+		}
+	}
+	if marks := want.forkedIdentities(); len(marks) != 1 || len(marks[joinRegistry]) != 1 {
+		t.Fatalf("marks %v", marks)
+	}
+}
+
+// A history that is only longer than another is no fork.
+func TestJoinDoesNotMarkALongerHistory(t *testing.T) {
+	joined, err := JoinPinStores(
+		withCheckpoint(t, NewPinStore(), joinRegistry, "did:aw:a", head(2, "a", "did:key:zA")),
+		withCheckpoint(t, NewPinStore(), joinRegistry, "did:aw:a", head(3, "b", "did:key:zB")),
+		withCheckpoint(t, NewPinStore(), "https://other", "did:aw:a", head(2, "c", "did:key:zC")))
+	if err != nil || joined.IdentityForked("did:aw:a") {
+		t.Fatalf("joined %+v: %v", joined, err)
 	}
 }
 
