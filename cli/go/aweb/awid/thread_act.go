@@ -2,6 +2,7 @@ package awid
 
 import (
 	"encoding/json"
+	"errors"
 	"slices"
 	"sort"
 	"strings"
@@ -13,7 +14,8 @@ import (
 
 // What a thread act does. An agent asks its person a question and may
 // withdraw it; the person answers it; the agent may say that the person's
-// words answered it; either marks the thread resolved, or reopens it.
+// words answered it; either marks the thread resolved, or reopens it. An
+// update is an agent's news that answers nothing: ordinary mail that says so.
 const (
 	ThreadAsk        = "ask"
 	ThreadAnswer     = "answer"
@@ -21,6 +23,7 @@ const (
 	ThreadWithdraw   = "withdraw"
 	ThreadResolve    = "resolve"
 	ThreadReopen     = "reopen"
+	ThreadUpdate     = "update"
 )
 
 // ThreadAskV2 is the version of a question that the person's words never
@@ -28,9 +31,20 @@ const (
 // version is of v1.
 const ThreadAskV2 = 2
 
+// ThreadAskV3 is the version of an ask of several questions, which one answer
+// answers whole. It closes as a question of ThreadAskV2 does. An ask of one
+// question is never of it, so that each ask has one form.
+const ThreadAskV3 = 3
+
+// The limits of an ask and of its answer, for the sender and for each reader:
+// an act beyond one of them is no act (fields).
 const (
-	maxThreadChoices     = 5
-	maxThreadChoiceRunes = 200
+	maxThreadChoices       = 5
+	maxThreadChoiceRunes   = 200
+	minThreadQuestions     = 2
+	maxThreadQuestions     = 5
+	maxThreadQuestionRunes = 500
+	maxThreadWordsRunes    = 4000
 )
 
 // ThreadAct is what a mail does in its thread beyond its text: the signed
@@ -52,6 +66,40 @@ type ThreadAct struct {
 	// By is the message of the person's words that an answered_by act says
 	// answered the question.
 	By string
+	// Questions are those of an ask of ThreadAskV3, which has no Choices.
+	Questions []ThreadQuestion
+	// Answers are the answers to such an ask, one for each of its questions,
+	// in their order. They take the place of Choice and Text.
+	Answers []ThreadQuestionAnswer
+}
+
+// ThreadQuestion is one question of an ask of several.
+type ThreadQuestion struct {
+	Text    string   `json:"text"`
+	Choices []string `json:"choices"`
+}
+
+// ThreadQuestionAnswer is the answer to one question of several: the number of
+// a choice with that choice's own words, or, with no number, the person's.
+type ThreadQuestionAnswer struct {
+	Choice int    `json:"choice,omitempty"`
+	Text   string `json:"text"`
+}
+
+// Valid reports whether the question is one an ask can have.
+func (q ThreadQuestion) Valid() bool {
+	return onePrintedLine(q.Text, maxThreadQuestionRunes) && threadChoices(q.Choices)
+}
+
+// Valid reports whether the answer is one an act can carry. Whether its number
+// and its words are a choice of the question is the reader's to check.
+func (a ThreadQuestionAnswer) Valid() bool {
+	if a.Choice != 0 {
+		return a.Choice >= 1 && a.Choice <= maxThreadChoices && threadChoice(a.Text)
+	}
+	return a.Text != "" && a.Text == strings.TrimSpace(a.Text) && utf8.ValidString(a.Text) &&
+		utf8.RuneCountInString(a.Text) <= maxThreadWordsRunes &&
+		!strings.ContainsFunc(a.Text, func(r rune) bool { return unicode.IsControl(r) && r != '\n' && r != '\t' })
 }
 
 // fields is the act's signed object, and whether it is one.
@@ -61,10 +109,8 @@ func (a ThreadAct) fields() (map[string]any, bool) {
 	}
 	switch a.Act {
 	case ThreadAsk:
-		for i, choice := range a.Choices {
-			if !threadChoice(choice) || slices.Contains(a.Choices[:i], choice) {
-				return nil, false
-			}
+		if a.V == ThreadAskV3 {
+			return a.severalQuestions()
 		}
 		fields := map[string]any{"act": a.Act, "choices": a.Choices}
 		switch a.V {
@@ -74,18 +120,48 @@ func (a ThreadAct) fields() (map[string]any, bool) {
 		default:
 			return nil, false
 		}
-		return fields, len(a.Choices) >= 1 && len(a.Choices) <= maxThreadChoices
+		return fields, threadChoices(a.Choices) && len(a.Questions) == 0
 	case ThreadAnswer:
+		if len(a.Answers) != 0 {
+			return a.severalAnswers()
+		}
 		return map[string]any{"act": a.Act, "question": a.Question, "choice": a.Choice, "text": a.Text},
 			a.Question != "" && a.Choice >= 1 && a.Choice <= maxThreadChoices && threadChoice(a.Text)
 	case ThreadAnsweredBy:
 		return map[string]any{"act": a.Act, "question": a.Question, "by": a.By}, a.Question != "" && a.By != ""
 	case ThreadWithdraw:
 		return map[string]any{"act": a.Act, "question": a.Question}, a.Question != ""
-	case ThreadResolve, ThreadReopen:
+	case ThreadResolve, ThreadReopen, ThreadUpdate:
 		return map[string]any{"act": a.Act}, true
 	}
 	return nil, false
+}
+
+func (a ThreadAct) severalQuestions() (map[string]any, bool) {
+	questions := make([]map[string]any, len(a.Questions))
+	for i, question := range a.Questions {
+		if !question.Valid() {
+			return nil, false
+		}
+		questions[i] = map[string]any{"choices": question.Choices, "text": question.Text}
+	}
+	return map[string]any{"act": a.Act, "questions": questions, "v": a.V},
+		len(questions) >= minThreadQuestions && len(questions) <= maxThreadQuestions && len(a.Choices) == 0
+}
+
+func (a ThreadAct) severalAnswers() (map[string]any, bool) {
+	answers := make([]map[string]any, len(a.Answers))
+	for i, answer := range a.Answers {
+		if !answer.Valid() {
+			return nil, false
+		}
+		answers[i] = map[string]any{"text": answer.Text}
+		if answer.Choice != 0 {
+			answers[i]["choice"] = answer.Choice
+		}
+	}
+	return map[string]any{"act": a.Act, "answers": answers, "question": a.Question},
+		len(answers) >= minThreadQuestions && len(answers) <= maxThreadQuestions && a.Question != "" && a.Choice == 0 && a.Text == ""
 }
 
 // Valid reports whether the act is one a mail can carry.
@@ -94,9 +170,33 @@ func (a ThreadAct) Valid() bool {
 	return ok
 }
 
-// threadChoice reports whether text is one line of plain text.
-func threadChoice(text string) bool {
-	return text != "" && text == strings.TrimSpace(text) && utf8.ValidString(text) && utf8.RuneCountInString(text) <= maxThreadChoiceRunes &&
+// MarshalJSON writes the act as its signed field writes it (canonical JSON of
+// fields), so a program that reads it reads what a sender signs. A value that
+// is not an act is an error: there is no other form of an act.
+func (a ThreadAct) MarshalJSON() ([]byte, error) {
+	fields, ok := a.fields()
+	if !ok {
+		return nil, errors.New("awid: not a thread act")
+	}
+	return []byte(canonicaljson.Object(fields)), nil
+}
+
+// threadChoices reports whether choices are those of one question.
+func threadChoices(choices []string) bool {
+	for i, choice := range choices {
+		if !threadChoice(choice) || slices.Contains(choices[:i], choice) {
+			return false
+		}
+	}
+	return len(choices) >= 1 && len(choices) <= maxThreadChoices
+}
+
+func threadChoice(text string) bool { return onePrintedLine(text, maxThreadChoiceRunes) }
+
+// onePrintedLine reports whether text is one line of plain text of one to max
+// code points.
+func onePrintedLine(text string, max int) bool {
+	return text != "" && text == strings.TrimSpace(text) && utf8.ValidString(text) && utf8.RuneCountInString(text) <= max &&
 		!strings.ContainsFunc(text, func(r rune) bool { return !unicode.IsPrint(r) })
 }
 

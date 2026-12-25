@@ -768,7 +768,17 @@ func TestThreadStateV2(t *testing.T) {
 // TestThreadActV2Derivation reads each thread of the shared vectors as both
 // participants do: each mail with the status its reader's checks gave it.
 func TestThreadActV2Derivation(t *testing.T) {
-	raw, err := os.ReadFile("../../../../../docs/vectors/thread-act-v2.json")
+	checkActThreads(t, "../../../../../docs/vectors/thread-act-v2.json")
+}
+
+// The same for an ask of several questions.
+func TestThreadActV3Derivation(t *testing.T) {
+	checkActThreads(t, "../../../../../docs/vectors/thread-act-v3.json")
+}
+
+func checkActThreads(t *testing.T, file string) {
+	t.Helper()
+	raw, err := os.ReadFile(file)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -800,6 +810,8 @@ func TestThreadActV2Derivation(t *testing.T) {
 				Choice        *int    `json:"choice"`
 				ClosedBy      *string `json:"closed_by"`
 				AnsweredByAct *string `json:"answered_by_act"`
+				// Answers are those to each of several questions.
+				Answers []awid.ThreadQuestionAnswer `json:"answers"`
 			} `json:"questions"`
 			Resolved   bool    `json:"resolved"`
 			ResolvedBy *string `json:"resolved_by"`
@@ -852,6 +864,15 @@ func TestThreadActV2Derivation(t *testing.T) {
 			if q.MessageID != want.MessageID || q.V != want.V || q.State != want.State || q.Choice != choice ||
 				q.ClosedBy != text(want.ClosedBy) || q.AnsweredByAct != text(want.AnsweredByAct) {
 				t.Errorf("%s: question %+v; want %+v", thread.Name, q, want)
+			}
+			var answers []awid.ThreadQuestionAnswer
+			for _, part := range q.Parts {
+				if part.Answer != nil {
+					answers = append(answers, *part.Answer)
+				}
+			}
+			if !reflect.DeepEqual(answers, want.Answers) || (len(q.Parts) > 0) != (want.V == awid.ThreadAskV3) {
+				t.Errorf("%s: the answers %+v; want %+v", thread.Name, answers, want.Answers)
 			}
 		}
 	}

@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"reflect"
+	"strings"
 	"testing"
 )
 
@@ -73,7 +74,8 @@ type threadActV2Party struct {
 }
 
 // threadActV2Vectors are mails of an agent and its person (and one to another
-// identity), with the acts of a v2 question and mails whose field is no act.
+// identity), with the acts of a question of version 2, or of 3, and mails whose
+// field is no act.
 type threadActV2Vectors struct {
 	Agent, Person, Other threadActV2Party
 	Messages             []struct {
@@ -89,7 +91,29 @@ type threadActV2Vectors struct {
 }
 
 func TestThreadActV2Vectors(t *testing.T) {
-	raw, err := os.ReadFile("../../../../docs/vectors/thread-act-v2.json")
+	read := checkActVectors(t, "../../../../docs/vectors/thread-act-v2.json")
+	if read["ask v2"] == 0 || read["ask v0"] == 0 || read[ThreadAnsweredBy+" v0"] == 0 {
+		t.Fatalf("acts read %v; want a v2 question, a v1 question and answered_by", read)
+	}
+}
+
+// An ask of several questions, its one answer, and an update: each at its
+// limits, and each form beyond them as no act.
+func TestThreadActV3Vectors(t *testing.T) {
+	if raw, err := json.Marshal(ThreadAct{Act: ThreadAnswer, Question: "q"}); err == nil {
+		t.Errorf("an answer of nothing is written as %s", raw)
+	}
+	read := checkActVectors(t, "../../../../docs/vectors/thread-act-v3.json")
+	if read["ask v3"] != 2 || read["answer v0"] < 8 || read[ThreadUpdate+" v0"] != 1 {
+		t.Fatalf("acts read %v; want asks of several questions, answers to them and an update", read)
+	}
+}
+
+// checkActVectors checks each mail of file, and counts the acts by their name
+// and version.
+func checkActVectors(t *testing.T, file string) map[string]int {
+	t.Helper()
+	raw, err := os.ReadFile(file)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -119,6 +143,10 @@ func TestThreadActV2Vectors(t *testing.T) {
 			continue
 		}
 		read[fmt.Sprintf("%s v%d", got.Act, got.V)]++
+		// A program reads the act as it was signed.
+		if raw, err := json.Marshal(got.ThreadAct); err != nil || !strings.Contains(v.SignedPayload, `"thread_act":`+string(raw)) {
+			t.Errorf("%s: written as %s, %v", v.Name, raw, err)
+		}
 		var env MessageEnvelope
 		if err := json.Unmarshal([]byte(v.SignedPayload), &env); err != nil {
 			t.Fatal(err)
@@ -128,7 +156,5 @@ func TestThreadActV2Vectors(t *testing.T) {
 			t.Errorf("%s: signs %s, want %s", v.Name, payload, v.SignedPayload)
 		}
 	}
-	if read["ask v2"] == 0 || read["ask v0"] == 0 || read[ThreadAnsweredBy+" v0"] == 0 {
-		t.Fatalf("acts read %v; want a v2 question, a v1 question and answered_by", read)
-	}
+	return read
 }

@@ -30,7 +30,7 @@ func threadStateFromSummary(item *awid.ConversationItem, self string) (state thr
 	for _, mail := range evidence {
 		switch {
 		case holds[mail.MessageID]:
-		case witness && mail.ThreadAct() == nil:
+		case witness && stateActOf(mail) == nil:
 			witness = false
 		default:
 			return threadState{}, false

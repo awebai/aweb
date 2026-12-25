@@ -1,0 +1,1 @@
+- `aweb mail ask` refuses a question whose text starts as a line of the thread (`line_by_hand`): the person would have seen no message.

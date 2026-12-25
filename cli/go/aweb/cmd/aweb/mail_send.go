@@ -183,11 +183,17 @@ func newMailSendCmd() *cobra.Command {
 			encrypt, inherited := choice == awid.E2EERequired, false
 			switch targetKind {
 			case "conversation":
+				if err := checkVerbLineIn(ctx, c, text, into); err != nil {
+					return err
+				}
 				if encrypt, inherited, err = continueMailConversation(ctx, cmd, c, req, choice); err != nil {
 					return err
 				}
 			default:
 				if targetKind, targetValue, err = nameMailRecipient(ctx, c, req, targetKind, targetValue, !encrypt, byStableTeamID); err != nil {
+					return err
+				}
+				if err := checkVerbLine(ctx, c, text, into, func() (bool, error) { return newThreadIsWithPerson(ctx, c, req) }); err != nil {
 					return err
 				}
 				// A new thread with the person has its parent from its

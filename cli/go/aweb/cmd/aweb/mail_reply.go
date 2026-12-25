@@ -110,6 +110,9 @@ func newMailReplyCmd() *cobra.Command {
 			if err := checkMailStateLine(ctx, c, text, conversationID); err != nil {
 				return err
 			}
+			if err := checkVerbLineIn(ctx, c, text, conversationID); err != nil {
+				return err
+			}
 			req := &awid.SendMessageRequest{
 				ConversationID: conversationID,
 				Subject:        replySubject("", source.Subject),

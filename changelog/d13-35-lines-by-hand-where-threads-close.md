@@ -1,0 +1,1 @@
+- Where threads close by themselves (`threads-close-by-themselves`), a `title: ` or a `points: ` line that an agent writes to its person by hand is refused (`title_line_by_hand`, `points_line_by_hand`) and the message names the verb, and a question, a plan or news in a thread whose matter moved is refused with the thread that it moved to (`thread_moved`).

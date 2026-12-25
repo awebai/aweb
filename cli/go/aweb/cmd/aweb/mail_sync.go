@@ -116,7 +116,8 @@ func newMailSyncCmd() *cobra.Command {
 			"conversation_id, created_at and a code, and nothing of its content. A thread\n" +
 			"line has no preview, sender or subject, and a title only when the client\n" +
 			"checked it; an actionable_mail line has no subject, sender address or DID. A\n" +
-			"mail line has thread_line beside mail when the mail signed a thread line. A\n" +
+			"mail line has thread_line beside mail when the mail signed a thread line, and\n" +
+			"thread_act when it signed an act. A\n" +
 			"resolve or reopen of a thread, which no event says, prints its mail line and\n" +
 			"then the thread's line with the thread's state (thread), from the person's\n" +
 			"passive mail changes. A quiet line of a thread (an agent's state, points or\n" +
@@ -166,6 +167,8 @@ type (
 		// Whether a line counts is the program's to check, as for a line of
 		// a body: its sender.
 		ThreadLine **awid.ThreadLine `json:"thread_line,omitempty"`
+		// ThreadAct is what the mail does in its thread (checkedAct).
+		ThreadAct *awid.ThreadAct `json:"thread_act,omitempty"`
 	}
 	// syncWithheldLine stands in the place of the mail line of a mail that
 	// cannot be verified or read: nothing of its content, its subject or its
@@ -1415,7 +1418,7 @@ func (s *mailSync) deliver(mail awid.InboxMessage) bool {
 	if code != "" {
 		return s.emit(syncWithheldLine{Type: "withheld", MessageID: mail.MessageID, ConversationID: mail.ConversationID, CreatedAt: mail.CreatedAt, Code: code})
 	}
-	line := syncMailLine{Type: "mail"}
+	line := syncMailLine{Type: "mail", ThreadAct: checkedAct(mail)}
 	switch signed, source := typedThreadLine(mail); source {
 	case lineTyped:
 		line.ThreadLine = new(&signed.ThreadLine)

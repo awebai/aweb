@@ -119,7 +119,7 @@ elif [[ -n $DIR || -n $SOUL || -n $LAUNCH_CONFIG ]]; then
   refuse "--dir, --soul and --launch-config are for --with-lifecycle"
 fi
 if [[ -n $ONLY ]]; then
-  [[ $ONLY =~ ^([1-9]|1[0-2]|14)$ ]] || refuse "--only takes a scenario number, 1 to 12 or 14"
+  [[ $ONLY =~ ^([1-9]|1[0-2]|14|15)$ ]] || refuse "--only takes a scenario number, 1 to 12, 14 or 15"
   if ((ONLY >= 11 && ONLY <= 12 && !LIFECYCLE)); then refuse "scenarios 11 and 12 run only with --with-lifecycle"; fi
 fi
 command -v python3 >/dev/null || refuse "python3 is needed to read the client's JSON"
@@ -1415,6 +1415,44 @@ scenario_14() {
   covered "where threads close by themselves, the stream bridge gives the thread's card with a mail of the person, and one line when the thread closes" "cli/go/aweb/cmd/aweb/stream_bridge_closing_test.go, TestStreamBridgeWhereThreadsCloseOnTheRealStack"
 }
 
+# --- 15. The verbs of a thread with the person ------------------------------------------------------
+
+# Each verb writes only to the person that A answers to. Between A and B each
+# is refused before anything is sent, and that is what runs here.
+scenario_15() {
+  begin 15 "The verbs of a thread with the person send nothing between two agents"
+  local c n0 verb
+  open_thread "$B_NAME" "scratch $RUN 15 verbs" "$(body "15, a thread for the verbs")"
+  c=$CONV
+  ran "open the thread" "$c"
+  is_uuid "$c" || return
+  if ((!CAN_ASK)); then
+    show_json A "$c"
+    n0=$(q msgcount "$SHOW")
+    for verb in ask update points plan title; do
+      case $verb in
+        ask) as_a thread ask --conversation-id "$c" --question "Go?" --choice "Yes" --question "When?" --choice "Now" --json ;;
+        update) as_a thread update --conversation-id "$c" --body "$(body "15, news")" --json ;;
+        points) as_a thread update --conversation-id "$c" --point "One" --done "Two" --json ;;
+        plan) as_a thread plan --conversation-id "$c" --body "$(body "15, a plan")" --json ;;
+        title) as_a thread title --conversation-id "$c" --title "scratch $RUN 15 new title" --json ;;
+      esac
+      refused "$verb in a thread that is not with A's person" "$c"
+      ok "the refusal of $verb is not_your_person" "$(grep -qF not_your_person <<<"$OUT $ERR" && echo 1 || echo 0)" "the client: $(words)" "$c"
+    done
+    show_json A "$c"
+    eq "the refused verbs sent nothing" "$n0" "$(q msgcount "$SHOW")" "$c"
+  fi
+  as_a thread ask --question "Go?" --choice "Yes" --json
+  refused "a question in no thread"
+  ok "the refusal names aweb thread open" "$(grep -qF 'aweb thread open' <<<"$OUT $ERR" && echo 1 || echo 0)" "the client: $(words)"
+  as_a thread open --title "scratch $RUN 15 no place" --body "$(body "15, never sent")" --json
+  refused "a new thread that names no parent and no Task"
+  covered "a thread opens in its place with several questions, one answer closes them all, and each wrong use is refused" "cli/go/aweb/cmd/aweb/thread_verbs_test.go, TestThreadOpenAndAskOnTheService"
+  covered "news ends no message of the person; the points, the plan, the sign-off and the title of a thread" "cli/go/aweb/cmd/aweb/thread_verbs_test.go, TestThreadUpdatePlanAndTitleOnTheService"
+  covered "where threads close by themselves, a title and a points line by hand are refused, and a verb in an archived or a moved thread" "cli/go/aweb/cmd/aweb/thread_verbs_test.go, TestThreadVerbsWhereThreadsCloseOnTheService"
+}
+
 # --- The run ---------------------------------------------------------------------------------------
 
 if want 1; then scenario_1; fi
@@ -1429,6 +1467,7 @@ if want 9; then scenario_9; fi
 if want 10; then scenario_10; fi
 if want 13; then scenario_13; fi
 if want 14; then scenario_14; fi
+if want 15; then scenario_15; fi
 if ((LIFECYCLE)); then
   if want 11; then scenario_11; fi
   if want 12; then scenario_12; fi

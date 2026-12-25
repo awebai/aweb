@@ -203,6 +203,8 @@ func TestPersonSide(t *testing.T) {
 		"the agent closes its question":                                 {rows: []awid.InboxMessage{answers("m2", "state: working"), act("m3", agent, person, awid.ThreadAnsweredBy)}, now: at.Add(time.Hour), want: personSide{message: "m0"}},
 		"the agent takes its question back":                             {rows: []awid.InboxMessage{act("m3", agent, person, awid.ThreadWithdraw)}, want: personSide{message: "m0"}},
 		"the agent reopens the thread":                                  {rows: []awid.InboxMessage{act("m3", agent, person, awid.ThreadReopen)}, want: personSide{message: "m0"}},
+		"news of the agent":                                             {rows: []awid.InboxMessage{act("m3", agent, person, awid.ThreadUpdate)}, want: personSide{message: "m0"}},
+		"news after its answer":                                         {rows: []awid.InboxMessage{answers("m2", "Done."), act("m3", agent, person, awid.ThreadUpdate)}},
 		"such an act, and then the answer":                              {rows: []awid.InboxMessage{act("m3", agent, person, awid.ThreadAnsweredBy), answers("m4", "Started.")}},
 		"such an act after the turn":                                    {rows: []awid.InboxMessage{answers("m2", "Done."), act("m3", agent, person, awid.ThreadWithdraw)}},
 		"a person's own word in brackets":                               {rows: []awid.InboxMessage{answers("m2", "Done."), says("m3", "[bug] The list is empty")}, want: personSide{message: "m3"}},

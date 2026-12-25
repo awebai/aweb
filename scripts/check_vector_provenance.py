@@ -357,12 +357,15 @@ ROOT_CONSUMERS = {
         '"../../../../docs/vectors/machine-act-seal-v1.json"',
     ),
     PurePosixPath("cli/go/aweb/awid/thread_act_test.go"): _consumer(
-        ("thread-act-v1.json", "thread-act-v2.json"),
+        ("thread-act-v1.json", "thread-act-v2.json", "thread-act-v3.json"),
         '"../../../../docs/vectors/thread-act-v1.json"',
         '"../../../../docs/vectors/thread-act-v2.json"',
+        '"../../../../docs/vectors/thread-act-v3.json"',
     ),
     PurePosixPath("cli/go/aweb/cmd/aweb/mail_question_test.go"): _consumer(
-        "thread-act-v2.json", '"../../../../../docs/vectors/thread-act-v2.json"'
+        ("thread-act-v2.json", "thread-act-v3.json"),
+        '"../../../../../docs/vectors/thread-act-v2.json"',
+        '"../../../../../docs/vectors/thread-act-v3.json"',
     ),
     PurePosixPath("cli/go/aweb/awid/thread_line_test.go"): _consumer(
         "thread-line-v1.json", '"../../../../docs/vectors/thread-line-v1.json"'
@@ -770,9 +773,10 @@ ROOT_CONSUMERS = {
         'new URL("../../../docs/vectors/message-row-form-v1.json", import.meta.url)',
     ),
     PurePosixPath("packages/channel-core/test/thread_act.test.ts"): _consumer(
-        ("thread-act-v1.json", "thread-act-v2.json"),
+        ("thread-act-v1.json", "thread-act-v2.json", "thread-act-v3.json"),
         'new URL("../../../docs/vectors/thread-act-v1.json", import.meta.url)',
         'new URL("../../../docs/vectors/thread-act-v2.json", import.meta.url)',
+        'new URL("../../../docs/vectors/thread-act-v3.json", import.meta.url)',
     ),
     PurePosixPath(
         "packages/channel-core/test/id_certificates_codec.test.ts"

@@ -99,7 +99,7 @@ func newMailShowCmd() *cobra.Command {
 					}
 					return json.NewEncoder(cmd.OutOrStdout()).Encode(export)
 				}
-				return printOutput(cmd, resp, func(v any) string { return formatMailShowResponse(v.(*awid.InboxResponse), "", mailSelectionOf(cmd)) })
+				return printOutput(cmd, shownMailsOf(resp), func(any) string { return formatMailShowResponse(resp, "", mailSelectionOf(cmd)) })
 			}
 			resp, state, notice, err := showConversation(ctx, c, conversationID, limit, newest, before)
 			if err != nil {
@@ -120,7 +120,7 @@ func newMailShowCmd() *cobra.Command {
 			// A mail is left out of the text only when it counts as a line of
 			// this thread (lineCounts); --json keeps every mail.
 			isLine := threadLines(personID, state.partyPair(), c.identity())
-			return printOutput(cmd, mailThreadAnswer{resp, state}, func(any) string {
+			return printOutput(cmd, mailThreadAnswer{shownMailsOf(resp), state}, func(any) string {
 				visible := *resp
 				visible.Messages = filterVisibleMessages(resp.Messages, isLine)
 				return formatMailShowResponse(&visible, notice, mailSelectionOf(cmd)) + formatThreadState(state)

@@ -173,10 +173,10 @@ func personSideOf(conversationID string, rows []awid.InboxMessage, person string
 }
 
 // endsNoTurn reports whether an agent does act while its turn on a message goes
-// on: it closes its question by the person's words, takes a question back, or
-// reopens the thread, and then works on.
+// on: it closes its question by the person's words, takes a question back,
+// reopens the thread, or gives news that answers nothing, and then works on.
 func endsNoTurn(act string) bool {
-	return act == awid.ThreadAnsweredBy || act == awid.ThreadWithdraw || act == awid.ThreadReopen
+	return act == awid.ThreadAnsweredBy || act == awid.ThreadWithdraw || act == awid.ThreadReopen || act == awid.ThreadUpdate
 }
 
 // firstLine is the first line of body, after the white space at its start.

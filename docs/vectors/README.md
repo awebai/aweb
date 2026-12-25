@@ -622,6 +622,21 @@ question, after a withdraw, a second time, or when `by` names an act; and a
 `by` that cannot be checked stops the derivation. See
 [questions in a thread](../mail-and-chat.md#questions-in-a-thread), "Words and a question".
 
+### `thread-act-v3.json`
+
+An ask of several questions, its answers and the act `update`, in the form of
+`thread-act-v2.json`: the signed mails, among them an ask and an answer at each
+limit and one past each (one question, six, a question of no choice, of six, of
+two lines or of 501 characters, a choice of 201, `choices` beside `questions`,
+another `v`; one answer, six, a choice 0 or 6, empty words, words of 4001
+characters, with white space around them or with a control character, an unknown
+field), which are no act; and threads of those mails. Each question of a thread
+has `answers`, one for each part, or null: an answer counts only when it has one
+entry for each question and each choice is that question's, by its number and
+its words; an answer in the v2 form does not close a v3 ask, nor the reverse;
+`update` changes nothing. See
+[questions in a thread](../mail-and-chat.md#questions-in-a-thread), "Several questions in one mail".
+
 ### `thread-line-v1.json`
 
 Plain mails between an agent and its person whose signed payload carries a

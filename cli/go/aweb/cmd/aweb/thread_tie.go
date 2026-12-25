@@ -274,7 +274,7 @@ func newThreadIsWithPerson(ctx context.Context, c messaging, req *awid.SendMessa
 		return false, err
 	}
 	key := func() (string, error) {
-		key, err := personKey(ctx, c, person)
+		key, err := personKey(ctx, c, person, "the mail")
 		var r *refusal
 		if errors.As(err, &r) && r.code == "person_not_in_team" {
 			return "", nil

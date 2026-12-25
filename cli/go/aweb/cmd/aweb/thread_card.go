@@ -96,10 +96,13 @@ type cardMessage struct {
 	MessageID string `json:"message_id"`
 }
 
+// cardQuestion is the thread's open question. Of an ask of several, Parts has
+// each with its choices, Choices is empty and Text says them all.
 type cardQuestion struct {
-	MessageID string   `json:"message_id"`
-	Text      *string  `json:"text"`
-	Choices   []string `json:"choices"`
+	MessageID string               `json:"message_id"`
+	Text      *string              `json:"text"`
+	Choices   []string             `json:"choices"`
+	Parts     []threadQuestionPart `json:"parts,omitempty"`
 }
 
 // cardAgent is an agent that was started for the thread. State and Runs are
@@ -316,7 +319,7 @@ func cardOf(ctx context.Context, c messaging, conversationID string, rows []awid
 		card.ParentConversationID = &state.ParentConversationID
 	}
 	if open := state.open(); open != nil {
-		card.Question = &cardQuestion{MessageID: open.MessageID, Text: open.Text, Choices: open.Choices}
+		card.Question = &cardQuestion{MessageID: open.MessageID, Text: open.Text, Choices: open.Choices, Parts: open.Parts}
 	}
 	if root.message != "" {
 		card.Message = &cardMessage{MessageID: root.message}
