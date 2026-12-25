@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -966,5 +967,70 @@ func TestAnEntryDoesNotSayWhomAMessageIsBoundTo(t *testing.T) {
 		if _, err := client.signEnvelope(context.Background(), env); (err == nil) != c.home {
 			t.Errorf("%s, one that must be bound: %v", name, err)
 		}
+	}
+}
+
+// A client that runs on reads a mail, and then the owner changes the key at the
+// one registry there is. What the client kept is its own old answer: it asks
+// once more, and never calls it two registries that differ.
+func TestAChangedKeyIsReadAgainForASend(t *testing.T) {
+	id := newCheckpointIdentity(t)
+	encryptionKey := func(seed byte) *EncryptionKeyAssertion {
+		assertion, err := BuildEncryptionKeyAssertion(seededKey(seed), ComputeDIDKey(seededKey(seed).Public().(ed25519.PublicKey)), id.stableID, bytes.Repeat([]byte{seed}, 32), "", time.Now().Add(-time.Hour))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return assertion
+	}
+	seedOf := map[string]byte{id.oldDID: 11, id.newDID: 12}
+	before, after := identityRegistry(t, id, id.oldDID, id.create), identityRegistry(t, id, id.newDID, id.create, id.rotate)
+	for name, c := range map[string]struct {
+		addressed, changed bool
+		named, to          string // The key that the row, or the address's registry, names; whom it goes to.
+		asked              int32
+	}{
+		"no address, the key changed":                    {false, true, id.newDID, id.newDID, 1},
+		"no address, the key changed, the row is behind": {false, true, id.oldDID, "", 1},
+		"no address, nothing changed":                    {false, false, id.oldDID, id.oldDID, 1},
+		"by address, the key changed":                    {true, true, id.newDID, id.newDID, 1},
+		"by address, nothing changed":                    {true, false, id.oldDID, id.oldDID, 0},
+	} {
+		var changed atomic.Bool
+		var asked atomic.Int32
+		only := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if strings.HasSuffix(r.URL.Path, "/key") {
+				asked.Add(1)
+			}
+			if changed.Load() {
+				after.Config.Handler.ServeHTTP(w, r)
+				return
+			}
+			before.Config.Handler.ServeHTTP(w, r)
+		}))
+		url, client, read := knownKeyReader(t, id, only, nil, true, NewPinStore())
+		if got := read(c.addressed, id.oldDID, "2026-11-01T00:00:00Z"); got != Verified {
+			t.Fatalf("%s: the mail before: %s", name, got)
+		}
+		changed.Store(c.changed)
+		asked.Store(0)
+		to, err := "", error(nil)
+		if c.addressed {
+			who := &ResolvedIdentity{DID: c.named, StableID: id.stableID, RegistryURL: url, ResolvedVia: resolvedViaExternalRegistry}
+			if err = client.checkRecipient(context.Background(), "acme.com/alice", who); err == nil {
+				to = who.DID
+			}
+		} else {
+			var sealed E2EERecipientKey
+			sealed, err = client.e2eeRecipientFromAgent(context.Background(), AgentView{Alias: "alice", DIDAW: id.stableID, DIDKey: c.named,
+				EncryptionKey: encryptionKey(seedOf[c.named]), IdentityScope: IdentityModeGlobal, sameServiceParticipant: true})
+			to = sealed.DID
+		}
+		if to != c.to || (err == nil) != (c.to != "") || err != nil && DescribeError(err).Code != ErrorCodeRecipientRegistryUnavailable {
+			t.Errorf("%s: to %q, %v; want %q", name, to, err, c.to)
+		}
+		if asked.Load() != c.asked {
+			t.Errorf("%s: the key was asked for %d times, want %d", name, asked.Load(), c.asked)
+		}
+		only.Close()
 	}
 }
