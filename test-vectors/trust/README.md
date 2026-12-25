@@ -338,6 +338,19 @@ channel-core answer every case alike.
   `verified_at`, or `permanent_id: false`.
 - `asked`: the one registry that is asked, or `null` for none.
 
+## `known-keys-v1.json`
+
+What a reader makes of a registry's answer about a permanent ID when it knows a
+key of that ID from elsewhere (docs/trust-model.md, "Keys known from another
+registry"). `description` in the file defines every field.
+
+- `stable_id`, `keys` and `logs`: one ID, its keys by name, and the signed logs
+  that registries serve for it.
+- `senders`: the cases for a message received. Go and channel-core answer them
+  alike.
+- `old_mail` and `sends`: the cases of a client that judges mail signed under an
+  earlier key, and of one that sends.
+
 ## `claimed-id-entry-v1.json`
 
 What a stored entry vouches for when a message claims a permanent ID. The

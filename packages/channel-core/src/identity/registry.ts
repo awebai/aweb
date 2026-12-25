@@ -576,6 +576,45 @@ export class RegistryResolver {
     return { outcome: "OK_VERIFIED", currentDidKey, verifiedHead: head };
   }
 
+  /**
+   * Every key that stableID has had by registryURL's own log, which must end in
+   * current and hold the head that was verified. "invalid" is a log that does
+   * not verify; undefined one that could not be read, or that moved on meanwhile.
+   */
+  async historyKeys(registryURL: string, stableID: string, current: string, verified?: VerifiedLogHead): Promise<string[] | "invalid" | undefined> {
+    let entries: DidKeyEvidence[];
+    try {
+      entries = await this.fetchDidLog(registryURL, stableID);
+      if (!Array.isArray(entries)) return undefined;
+    } catch {
+      return undefined;
+    }
+    const { head, error } = verifyDidLogEntries(stableID, entries, this.now());
+    if (error || !head) return "invalid";
+    if (head.currentDidKey !== current || (verified && !didLogContainsEntry(entries, verified.seq, verified.entryHash))) return undefined;
+    return entries.map((entry) => entry.new_did_key);
+  }
+
+  /**
+   * The key that registryURL shows for stableID now, by the usual cache, when
+   * its answer verifies and goes on from the state accepted there; else undefined.
+   */
+  async shownKey(registryURL: string, stableID: string, accepted: VerifiedLogHead): Promise<string | undefined> {
+    this.seedVerifiedHead(registryURL, stableID, accepted);
+    const shown = await this.verifyStableIdentityAtRegistry(registryURL, stableID, "");
+    return shown.outcome === "OK_VERIFIED" ? shown.currentDidKey : undefined;
+  }
+
+  /** Whether registryURL is the registry of teamID; undefined when that cannot be told now. */
+  async isTeamRegistry(teamID: string, registryURL: string): Promise<boolean | undefined> {
+    if (!teamID) return false;
+    try {
+      return (await this.teamRegistry(teamID)) === registryURL.replace(/\/+$/, "");
+    } catch {
+      return undefined;
+    }
+  }
+
   private async fetchDidLog(registryURL: string, stableID: string): Promise<DidKeyEvidence[]> {
     return this.getJSON<DidKeyEvidence[]>(
       registryURL,

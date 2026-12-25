@@ -1,0 +1,846 @@
+{
+ "schema": "aweb.trust.known-keys.v1",
+ "description": "What a reader makes of a registry's answer about a permanent ID when it knows a key of that ID from elsewhere (docs/trust-model.md, 'Keys known from another registry'). The history that the asked registry gives must contain every such key, and the key that every other registry with a saved state shows now; else the answer is refused and nothing of it is saved. The signature of every message is verified already. keys and logs belong to one ID, stable_id; a log is what the registry serves at /v1/did/{id}/log, and its last entry is the answer at /key. Where a log is null, the registry answers /key as the log K1,K2 would and cannot serve the log. senders, for each way that a sender is addressed ('known address': the reader has an entry for this ID at that address; 'new address': not at that address; 'none'): saved gives, by registry, the current key of the state that the reader has accepted there; its log is the one that ends in that key, K1,K3 for K3. shown_elsewhere gives the log that such a registry serves now, where it is not that one, or null when it cannot be read. entry is the reader's entry for the ID, and whether a registry confirmed it; null where the row says nothing of it, and a sender with a known address then has a confirmed entry with the key of the state saved first. saved_after is the key of the state at the asked registry after the message, or null for none, and entry_after the entry's key where the row names one. The same message a second and a third time gives the same status. old_mail, for a client that judges mail signed before a key was replaced: received_at is when the service received it. sends, for a client that sends to the ID: sent_to is the key that the message is made for, or null when nothing is sent, with the code.",
+ "stable_id": "did:aw:2CiZ88hVF4JuQim8nnSuyeiV2HF2",
+ "keys": {
+  "K1": "did:key:z6MkehRgf7yJbgaGfYsdoAsKdBPE3dj2CYhowQdcjqSJgvVd",
+  "K2": "did:key:z6Mkgxj2R3HLtQRpPnvfvpuKEceSqf3tZHBjdmZ3fFz3JHGG",
+  "K3": "did:key:z6MkjTspob4uaHBBd25zbkmHkRmuMPP4hww7deDccWqLaboK",
+  "K9": "did:key:z6MkgDcFrLvz1KfvVEmGAuzF7HtkLz6VeLnWbFagi4qnpjsv"
+ },
+ "logs": {
+  "K1": [
+   {
+    "seq": 1,
+    "operation": "register_did",
+    "previous_did_key": null,
+    "new_did_key": "did:key:z6MkehRgf7yJbgaGfYsdoAsKdBPE3dj2CYhowQdcjqSJgvVd",
+    "prev_entry_hash": null,
+    "state_hash": "a2454771bd0be7cc02175b27a8ae74ebbd9defe13864f9e0c82a90b74c1778ac",
+    "authorized_by": "did:key:z6MkehRgf7yJbgaGfYsdoAsKdBPE3dj2CYhowQdcjqSJgvVd",
+    "timestamp": "2026-11-01T12:00:00Z",
+    "entry_hash": "0251c938be3a35cd81fc10351f01f4c3ae387afdf33bc24c3c77d91ba1b01e2d",
+    "signature": "qHmiWEazm9cHwtU/eXBgai2n2SQWhY59PWpDw8xmwR/pPDSh42JsSitj2M37T12sFROczbP6WrdaAPnK0dFoCQ"
+   }
+  ],
+  "K1,K2": [
+   {
+    "seq": 1,
+    "operation": "register_did",
+    "previous_did_key": null,
+    "new_did_key": "did:key:z6MkehRgf7yJbgaGfYsdoAsKdBPE3dj2CYhowQdcjqSJgvVd",
+    "prev_entry_hash": null,
+    "state_hash": "a2454771bd0be7cc02175b27a8ae74ebbd9defe13864f9e0c82a90b74c1778ac",
+    "authorized_by": "did:key:z6MkehRgf7yJbgaGfYsdoAsKdBPE3dj2CYhowQdcjqSJgvVd",
+    "timestamp": "2026-11-01T12:00:00Z",
+    "entry_hash": "0251c938be3a35cd81fc10351f01f4c3ae387afdf33bc24c3c77d91ba1b01e2d",
+    "signature": "qHmiWEazm9cHwtU/eXBgai2n2SQWhY59PWpDw8xmwR/pPDSh42JsSitj2M37T12sFROczbP6WrdaAPnK0dFoCQ"
+   },
+   {
+    "seq": 2,
+    "operation": "rotate_key",
+    "previous_did_key": "did:key:z6MkehRgf7yJbgaGfYsdoAsKdBPE3dj2CYhowQdcjqSJgvVd",
+    "new_did_key": "did:key:z6Mkgxj2R3HLtQRpPnvfvpuKEceSqf3tZHBjdmZ3fFz3JHGG",
+    "prev_entry_hash": "0251c938be3a35cd81fc10351f01f4c3ae387afdf33bc24c3c77d91ba1b01e2d",
+    "state_hash": "f757dacbf0e5c5a90f1f555067aad6d7bf9760c2daefcffd90452bf28c289f8b",
+    "authorized_by": "did:key:z6MkehRgf7yJbgaGfYsdoAsKdBPE3dj2CYhowQdcjqSJgvVd",
+    "timestamp": "2026-11-10T12:00:00Z",
+    "entry_hash": "d2d78dc8c29406999569f62b2dafb7a9f8625e4eecf247bf9753e94999602d1d",
+    "signature": "eePOIVuL+jbqnRUFbd8gPpxR6Bk15Uoiiywu8vxoraVG9cfRaFXa6zbUfz/iDuk/Cdymq8hdLnNG16yoAmDSBg"
+   }
+  ],
+  "K1,K3": [
+   {
+    "seq": 1,
+    "operation": "register_did",
+    "previous_did_key": null,
+    "new_did_key": "did:key:z6MkehRgf7yJbgaGfYsdoAsKdBPE3dj2CYhowQdcjqSJgvVd",
+    "prev_entry_hash": null,
+    "state_hash": "a2454771bd0be7cc02175b27a8ae74ebbd9defe13864f9e0c82a90b74c1778ac",
+    "authorized_by": "did:key:z6MkehRgf7yJbgaGfYsdoAsKdBPE3dj2CYhowQdcjqSJgvVd",
+    "timestamp": "2026-11-01T12:00:00Z",
+    "entry_hash": "0251c938be3a35cd81fc10351f01f4c3ae387afdf33bc24c3c77d91ba1b01e2d",
+    "signature": "qHmiWEazm9cHwtU/eXBgai2n2SQWhY59PWpDw8xmwR/pPDSh42JsSitj2M37T12sFROczbP6WrdaAPnK0dFoCQ"
+   },
+   {
+    "seq": 2,
+    "operation": "rotate_key",
+    "previous_did_key": "did:key:z6MkehRgf7yJbgaGfYsdoAsKdBPE3dj2CYhowQdcjqSJgvVd",
+    "new_did_key": "did:key:z6MkjTspob4uaHBBd25zbkmHkRmuMPP4hww7deDccWqLaboK",
+    "prev_entry_hash": "0251c938be3a35cd81fc10351f01f4c3ae387afdf33bc24c3c77d91ba1b01e2d",
+    "state_hash": "2029cb71a534a3342ff2f5ae35a6509d4054b09bf952babd54cd78cc74529418",
+    "authorized_by": "did:key:z6MkehRgf7yJbgaGfYsdoAsKdBPE3dj2CYhowQdcjqSJgvVd",
+    "timestamp": "2026-11-12T12:00:00Z",
+    "entry_hash": "59244f53bcd7dd69ce6a2f9129520b321d729f9fd13d47997b5878639c77685b",
+    "signature": "RdnrPWoGs+vku0yVrZZtasRCHmHFJaiUQWsIq+z8s7RJiB7o1RwUUZ6CPDmg6F7zNI/7jqeqkYJhpuqZD5sHCg"
+   }
+  ],
+  "K1,K2,K3": [
+   {
+    "seq": 1,
+    "operation": "register_did",
+    "previous_did_key": null,
+    "new_did_key": "did:key:z6MkehRgf7yJbgaGfYsdoAsKdBPE3dj2CYhowQdcjqSJgvVd",
+    "prev_entry_hash": null,
+    "state_hash": "a2454771bd0be7cc02175b27a8ae74ebbd9defe13864f9e0c82a90b74c1778ac",
+    "authorized_by": "did:key:z6MkehRgf7yJbgaGfYsdoAsKdBPE3dj2CYhowQdcjqSJgvVd",
+    "timestamp": "2026-11-01T12:00:00Z",
+    "entry_hash": "0251c938be3a35cd81fc10351f01f4c3ae387afdf33bc24c3c77d91ba1b01e2d",
+    "signature": "qHmiWEazm9cHwtU/eXBgai2n2SQWhY59PWpDw8xmwR/pPDSh42JsSitj2M37T12sFROczbP6WrdaAPnK0dFoCQ"
+   },
+   {
+    "seq": 2,
+    "operation": "rotate_key",
+    "previous_did_key": "did:key:z6MkehRgf7yJbgaGfYsdoAsKdBPE3dj2CYhowQdcjqSJgvVd",
+    "new_did_key": "did:key:z6Mkgxj2R3HLtQRpPnvfvpuKEceSqf3tZHBjdmZ3fFz3JHGG",
+    "prev_entry_hash": "0251c938be3a35cd81fc10351f01f4c3ae387afdf33bc24c3c77d91ba1b01e2d",
+    "state_hash": "f757dacbf0e5c5a90f1f555067aad6d7bf9760c2daefcffd90452bf28c289f8b",
+    "authorized_by": "did:key:z6MkehRgf7yJbgaGfYsdoAsKdBPE3dj2CYhowQdcjqSJgvVd",
+    "timestamp": "2026-11-10T12:00:00Z",
+    "entry_hash": "d2d78dc8c29406999569f62b2dafb7a9f8625e4eecf247bf9753e94999602d1d",
+    "signature": "eePOIVuL+jbqnRUFbd8gPpxR6Bk15Uoiiywu8vxoraVG9cfRaFXa6zbUfz/iDuk/Cdymq8hdLnNG16yoAmDSBg"
+   },
+   {
+    "seq": 3,
+    "operation": "rotate_key",
+    "previous_did_key": "did:key:z6Mkgxj2R3HLtQRpPnvfvpuKEceSqf3tZHBjdmZ3fFz3JHGG",
+    "new_did_key": "did:key:z6MkjTspob4uaHBBd25zbkmHkRmuMPP4hww7deDccWqLaboK",
+    "prev_entry_hash": "d2d78dc8c29406999569f62b2dafb7a9f8625e4eecf247bf9753e94999602d1d",
+    "state_hash": "2029cb71a534a3342ff2f5ae35a6509d4054b09bf952babd54cd78cc74529418",
+    "authorized_by": "did:key:z6Mkgxj2R3HLtQRpPnvfvpuKEceSqf3tZHBjdmZ3fFz3JHGG",
+    "timestamp": "2026-11-20T12:00:00Z",
+    "entry_hash": "98c14bab4b36fbbda481879afdc7733cf525f1aa9e21271e94ee786000845377",
+    "signature": "FOL7CLMx5i9n/ZSrn6+dq6C8zTUCbjlAvHueYmZzblhIJSYkiYJp4k+ezSzBsDw2gCd7Zp9zqNlUmHjEbEbrBw"
+   }
+  ],
+  "K1,K2, told later": [
+   {
+    "seq": 1,
+    "operation": "register_did",
+    "previous_did_key": null,
+    "new_did_key": "did:key:z6MkehRgf7yJbgaGfYsdoAsKdBPE3dj2CYhowQdcjqSJgvVd",
+    "prev_entry_hash": null,
+    "state_hash": "a2454771bd0be7cc02175b27a8ae74ebbd9defe13864f9e0c82a90b74c1778ac",
+    "authorized_by": "did:key:z6MkehRgf7yJbgaGfYsdoAsKdBPE3dj2CYhowQdcjqSJgvVd",
+    "timestamp": "2026-11-01T12:00:00Z",
+    "entry_hash": "0251c938be3a35cd81fc10351f01f4c3ae387afdf33bc24c3c77d91ba1b01e2d",
+    "signature": "qHmiWEazm9cHwtU/eXBgai2n2SQWhY59PWpDw8xmwR/pPDSh42JsSitj2M37T12sFROczbP6WrdaAPnK0dFoCQ"
+   },
+   {
+    "seq": 2,
+    "operation": "rotate_key",
+    "previous_did_key": "did:key:z6MkehRgf7yJbgaGfYsdoAsKdBPE3dj2CYhowQdcjqSJgvVd",
+    "new_did_key": "did:key:z6Mkgxj2R3HLtQRpPnvfvpuKEceSqf3tZHBjdmZ3fFz3JHGG",
+    "prev_entry_hash": "0251c938be3a35cd81fc10351f01f4c3ae387afdf33bc24c3c77d91ba1b01e2d",
+    "state_hash": "f757dacbf0e5c5a90f1f555067aad6d7bf9760c2daefcffd90452bf28c289f8b",
+    "authorized_by": "did:key:z6MkehRgf7yJbgaGfYsdoAsKdBPE3dj2CYhowQdcjqSJgvVd",
+    "timestamp": "2026-11-25T12:00:00Z",
+    "entry_hash": "71116ab1b834ac4dbb947b38bfc3eae83bf0c419d0b6c0db0e61774b6cbad893",
+    "signature": "vNrybID0+kfHPP6k5WPZeK4P5ofQwHX0hTwsyqLQ1UALdBcdqGlGNOvTbf0xET2ca/ixu+wphmnB5D0zztwfCA"
+   }
+  ],
+  "K1,K2, begun later": [
+   {
+    "seq": 1,
+    "operation": "register_did",
+    "previous_did_key": null,
+    "new_did_key": "did:key:z6MkehRgf7yJbgaGfYsdoAsKdBPE3dj2CYhowQdcjqSJgvVd",
+    "prev_entry_hash": null,
+    "state_hash": "a2454771bd0be7cc02175b27a8ae74ebbd9defe13864f9e0c82a90b74c1778ac",
+    "authorized_by": "did:key:z6MkehRgf7yJbgaGfYsdoAsKdBPE3dj2CYhowQdcjqSJgvVd",
+    "timestamp": "2026-11-15T12:00:00Z",
+    "entry_hash": "855208627661a92dd26f65d9d0d72216886fb337a6b243f6dccd5bae2b5d0254",
+    "signature": "rTbHl+6/4OmPGIevbZCAsdT1mnCYElr5SqY42iS8HjlHD4ecb29VY/WVhLq3gymSv4jFD1wiG8UKW3Ysc5ttAQ"
+   },
+   {
+    "seq": 2,
+    "operation": "rotate_key",
+    "previous_did_key": "did:key:z6MkehRgf7yJbgaGfYsdoAsKdBPE3dj2CYhowQdcjqSJgvVd",
+    "new_did_key": "did:key:z6Mkgxj2R3HLtQRpPnvfvpuKEceSqf3tZHBjdmZ3fFz3JHGG",
+    "prev_entry_hash": "855208627661a92dd26f65d9d0d72216886fb337a6b243f6dccd5bae2b5d0254",
+    "state_hash": "f757dacbf0e5c5a90f1f555067aad6d7bf9760c2daefcffd90452bf28c289f8b",
+    "authorized_by": "did:key:z6MkehRgf7yJbgaGfYsdoAsKdBPE3dj2CYhowQdcjqSJgvVd",
+    "timestamp": "2026-11-16T12:00:00Z",
+    "entry_hash": "0b05a9cc15b4448a3b3f029931cc8f4c6dfa43d6486ad9a3ad7f2d6bcbc46d23",
+    "signature": "59uKrfdClsNymbUz9VvuwxcG1A4WloNjN1qzR82i0yuW5LZYtX/XdTun5+X6E/cpTy/hZ1VPZJQCMv61HtPQCQ"
+   }
+  ]
+ },
+ "senders": [
+  {
+   "name": "an ID never verified",
+   "senders": [
+    "new address",
+    "none"
+   ],
+   "team_registry": "https://team.registry.test",
+   "saved": {},
+   "entry": null,
+   "asked": "https://b.registry.test",
+   "log": "K1",
+   "mail_key": "K1",
+   "status": "verified",
+   "saved_after": "K1",
+   "entry_after": null,
+   "shown_elsewhere": {}
+  },
+  {
+   "name": "the same key at another registry",
+   "senders": [
+    "known address",
+    "new address",
+    "none"
+   ],
+   "team_registry": "https://team.registry.test",
+   "saved": {
+    "https://a.registry.test": "K1"
+   },
+   "entry": null,
+   "asked": "https://b.registry.test",
+   "log": "K1",
+   "mail_key": "K1",
+   "status": "verified",
+   "saved_after": "K1",
+   "entry_after": null,
+   "shown_elsewhere": {}
+  },
+  {
+   "name": "the owner moved and took a new key there",
+   "senders": [
+    "known address",
+    "new address",
+    "none"
+   ],
+   "team_registry": "https://team.registry.test",
+   "saved": {
+    "https://a.registry.test": "K1"
+   },
+   "entry": null,
+   "asked": "https://b.registry.test",
+   "log": "K1,K2",
+   "mail_key": "K2",
+   "status": "verified",
+   "saved_after": "K2",
+   "entry_after": null,
+   "shown_elsewhere": {}
+  },
+  {
+   "name": "a registry that knows only the replaced key",
+   "senders": [
+    "known address",
+    "new address",
+    "none"
+   ],
+   "team_registry": "https://team.registry.test",
+   "saved": {
+    "https://a.registry.test": "K2"
+   },
+   "entry": null,
+   "asked": "https://b.registry.test",
+   "log": "K1",
+   "mail_key": "K1",
+   "status": "identity_mismatch",
+   "saved_after": null,
+   "entry_after": null,
+   "shown_elsewhere": {}
+  },
+  {
+   "name": "another key that follows the replaced one",
+   "senders": [
+    "known address",
+    "new address",
+    "none"
+   ],
+   "team_registry": "https://team.registry.test",
+   "saved": {
+    "https://a.registry.test": "K2"
+   },
+   "entry": null,
+   "asked": "https://t.registry.test",
+   "log": "K1,K3",
+   "mail_key": "K3",
+   "status": "identity_mismatch",
+   "saved_after": null,
+   "entry_after": null,
+   "shown_elsewhere": {}
+  },
+  {
+   "name": "a registry with a state of its own that knows only the replaced key",
+   "senders": [
+    "known address",
+    "new address",
+    "none"
+   ],
+   "team_registry": "https://team.registry.test",
+   "saved": {
+    "https://a.registry.test": "K2",
+    "https://b.registry.test": "K1"
+   },
+   "entry": null,
+   "asked": "https://b.registry.test",
+   "log": "K1",
+   "mail_key": "K1",
+   "status": "identity_mismatch",
+   "saved_after": "K1",
+   "entry_after": null,
+   "shown_elsewhere": {}
+  },
+  {
+   "name": "a registry whose log goes on from its state, with another key",
+   "senders": [
+    "known address",
+    "new address",
+    "none"
+   ],
+   "team_registry": "https://team.registry.test",
+   "saved": {
+    "https://a.registry.test": "K2",
+    "https://b.registry.test": "K1"
+   },
+   "entry": null,
+   "asked": "https://b.registry.test",
+   "log": "K1,K3",
+   "mail_key": "K3",
+   "status": "identity_mismatch",
+   "saved_after": "K1",
+   "entry_after": null,
+   "shown_elsewhere": {}
+  },
+  {
+   "name": "the registry that has the later key, with the earlier one saved elsewhere",
+   "senders": [
+    "known address",
+    "new address",
+    "none"
+   ],
+   "team_registry": "https://team.registry.test",
+   "saved": {
+    "https://a.registry.test": "K2",
+    "https://b.registry.test": "K1"
+   },
+   "entry": null,
+   "asked": "https://a.registry.test",
+   "log": "K1,K2",
+   "mail_key": "K2",
+   "status": "verified",
+   "saved_after": "K2",
+   "entry_after": null,
+   "shown_elsewhere": {}
+  },
+  {
+   "name": "two other registries, and a log that contains both keys",
+   "senders": [
+    "known address",
+    "new address",
+    "none"
+   ],
+   "team_registry": "https://team.registry.test",
+   "saved": {
+    "https://a.registry.test": "K2",
+    "https://c.registry.test": "K1"
+   },
+   "entry": null,
+   "asked": "https://b.registry.test",
+   "log": "K1,K2",
+   "mail_key": "K2",
+   "status": "verified",
+   "saved_after": "K2",
+   "entry_after": null,
+   "shown_elsewhere": {}
+  },
+  {
+   "name": "two other registries that end in different keys: no log contains both",
+   "senders": [
+    "known address",
+    "new address",
+    "none"
+   ],
+   "team_registry": "https://team.registry.test",
+   "saved": {
+    "https://a.registry.test": "K2",
+    "https://t.registry.test": "K3"
+   },
+   "entry": null,
+   "asked": "https://b.registry.test",
+   "log": "K1,K2",
+   "mail_key": "K2",
+   "status": "identity_mismatch",
+   "saved_after": null,
+   "entry_after": null,
+   "shown_elsewhere": {}
+  },
+  {
+   "name": "another key was accepted before the owner's: the owner is refused",
+   "senders": [
+    "known address",
+    "new address",
+    "none"
+   ],
+   "team_registry": "https://team.registry.test",
+   "saved": {
+    "https://t.registry.test": "K3"
+   },
+   "entry": null,
+   "asked": "https://a.registry.test",
+   "log": "K1,K2",
+   "mail_key": "K2",
+   "status": "identity_mismatch",
+   "saved_after": null,
+   "entry_after": null,
+   "shown_elsewhere": {}
+  },
+  {
+   "name": "the team's registry decides alone once it has a state",
+   "senders": [
+    "known address",
+    "new address",
+    "none"
+   ],
+   "team_registry": "https://team.registry.test",
+   "saved": {
+    "https://team.registry.test": "K1",
+    "https://t.registry.test": "K3"
+   },
+   "entry": null,
+   "asked": "https://team.registry.test",
+   "log": "K1,K2",
+   "mail_key": "K2",
+   "status": "verified",
+   "saved_after": "K2",
+   "entry_after": null,
+   "shown_elsewhere": {}
+  },
+  {
+   "name": "the team's registry without a state does not",
+   "senders": [
+    "known address",
+    "new address",
+    "none"
+   ],
+   "team_registry": "https://team.registry.test",
+   "saved": {
+    "https://t.registry.test": "K3"
+   },
+   "entry": null,
+   "asked": "https://team.registry.test",
+   "log": "K1,K2",
+   "mail_key": "K2",
+   "status": "identity_mismatch",
+   "saved_after": null,
+   "entry_after": null,
+   "shown_elsewhere": {}
+  },
+  {
+   "name": "a log that has to be read and cannot be",
+   "senders": [
+    "known address",
+    "new address",
+    "none"
+   ],
+   "team_registry": "https://team.registry.test",
+   "saved": {
+    "https://a.registry.test": "K1"
+   },
+   "entry": null,
+   "asked": "https://b.registry.test",
+   "log": null,
+   "mail_key": "K2",
+   "status": "verification_stale",
+   "saved_after": null,
+   "entry_after": null,
+   "shown_elsewhere": {}
+  },
+  {
+   "name": "another registry shows now that the key was replaced, and the asked one gives another key",
+   "senders": [
+    "known address",
+    "new address",
+    "none"
+   ],
+   "team_registry": "https://team.registry.test",
+   "saved": {
+    "https://a.registry.test": "K1"
+   },
+   "entry": null,
+   "shown_elsewhere": {
+    "https://a.registry.test": "K1,K2"
+   },
+   "asked": "https://t.registry.test",
+   "log": "K1,K3",
+   "mail_key": "K3",
+   "status": "identity_mismatch",
+   "saved_after": null,
+   "entry_after": null
+  },
+  {
+   "name": "another registry shows now that the key was replaced, and the asked one gives the replaced key",
+   "senders": [
+    "known address",
+    "new address",
+    "none"
+   ],
+   "team_registry": "https://team.registry.test",
+   "saved": {
+    "https://a.registry.test": "K1"
+   },
+   "entry": null,
+   "shown_elsewhere": {
+    "https://a.registry.test": "K1,K2"
+   },
+   "asked": "https://t.registry.test",
+   "log": "K1",
+   "mail_key": "K1",
+   "status": "identity_mismatch",
+   "saved_after": null,
+   "entry_after": null
+  },
+  {
+   "name": "the owner's present key at the registry where the earlier one was accepted",
+   "senders": [
+    "known address",
+    "new address",
+    "none"
+   ],
+   "team_registry": "https://team.registry.test",
+   "saved": {
+    "https://a.registry.test": "K1"
+   },
+   "entry": null,
+   "shown_elsewhere": {},
+   "asked": "https://a.registry.test",
+   "log": "K1,K2",
+   "mail_key": "K2",
+   "status": "verified",
+   "saved_after": "K2",
+   "entry_after": null
+  },
+  {
+   "name": "the owner's present key at a new registry, while the other shows it too",
+   "senders": [
+    "known address",
+    "new address",
+    "none"
+   ],
+   "team_registry": "https://team.registry.test",
+   "saved": {
+    "https://a.registry.test": "K1"
+   },
+   "entry": null,
+   "shown_elsewhere": {
+    "https://a.registry.test": "K1,K2"
+   },
+   "asked": "https://b.registry.test",
+   "log": "K1,K2",
+   "mail_key": "K2",
+   "status": "verified",
+   "saved_after": "K2",
+   "entry_after": null
+  },
+  {
+   "name": "another registry cannot be read, and the key accepted there is the current one",
+   "senders": [
+    "known address",
+    "new address",
+    "none"
+   ],
+   "team_registry": "https://team.registry.test",
+   "saved": {
+    "https://a.registry.test": "K1"
+   },
+   "entry": null,
+   "shown_elsewhere": {
+    "https://a.registry.test": null
+   },
+   "asked": "https://b.registry.test",
+   "log": "K1",
+   "mail_key": "K1",
+   "status": "verified",
+   "saved_after": "K1",
+   "entry_after": null
+  },
+  {
+   "name": "another registry cannot be read, and the key accepted there is an earlier one",
+   "senders": [
+    "known address",
+    "new address",
+    "none"
+   ],
+   "team_registry": "https://team.registry.test",
+   "saved": {
+    "https://a.registry.test": "K1"
+   },
+   "entry": null,
+   "shown_elsewhere": {
+    "https://a.registry.test": null
+   },
+   "asked": "https://b.registry.test",
+   "log": "K1,K3",
+   "mail_key": "K3",
+   "status": "verification_stale",
+   "saved_after": null,
+   "entry_after": null
+  },
+  {
+   "name": "another registry cannot be read, and the log lacks the key accepted there",
+   "senders": [
+    "known address",
+    "new address",
+    "none"
+   ],
+   "team_registry": "https://team.registry.test",
+   "saved": {
+    "https://a.registry.test": "K2"
+   },
+   "entry": null,
+   "shown_elsewhere": {
+    "https://a.registry.test": null
+   },
+   "asked": "https://b.registry.test",
+   "log": "K1",
+   "mail_key": "K1",
+   "status": "identity_mismatch",
+   "saved_after": null,
+   "entry_after": null
+  },
+  {
+   "name": "two registries show different keys now: the one accepted later is refused",
+   "senders": [
+    "known address",
+    "new address",
+    "none"
+   ],
+   "team_registry": "https://team.registry.test",
+   "saved": {
+    "https://a.registry.test": "K1",
+    "https://t.registry.test": "K3"
+   },
+   "entry": null,
+   "shown_elsewhere": {
+    "https://a.registry.test": "K1,K2"
+   },
+   "asked": "https://t.registry.test",
+   "log": "K1,K3",
+   "mail_key": "K3",
+   "status": "identity_mismatch",
+   "saved_after": "K3",
+   "entry_after": null
+  },
+  {
+   "name": "two registries show different keys now: the owner's is refused too",
+   "senders": [
+    "known address",
+    "new address",
+    "none"
+   ],
+   "team_registry": "https://team.registry.test",
+   "saved": {
+    "https://a.registry.test": "K1",
+    "https://t.registry.test": "K3"
+   },
+   "entry": null,
+   "shown_elsewhere": {},
+   "asked": "https://a.registry.test",
+   "log": "K1,K2",
+   "mail_key": "K2",
+   "status": "identity_mismatch",
+   "saved_after": "K1",
+   "entry_after": null
+  },
+  {
+   "name": "a confirmed entry and no state anywhere: its key counts",
+   "senders": [
+    "known address",
+    "new address",
+    "none"
+   ],
+   "team_registry": "https://team.registry.test",
+   "saved": {},
+   "entry": {
+    "key": "K2",
+    "confirmed": true
+   },
+   "asked": "https://b.registry.test",
+   "log": "K1",
+   "mail_key": "K1",
+   "status": "identity_mismatch",
+   "saved_after": null,
+   "entry_after": "K2",
+   "shown_elsewhere": {}
+  },
+  {
+   "name": "a confirmed entry and no state anywhere: a log that contains its key",
+   "senders": [
+    "known address"
+   ],
+   "team_registry": "https://team.registry.test",
+   "saved": {},
+   "entry": {
+    "key": "K2",
+    "confirmed": true
+   },
+   "asked": "https://b.registry.test",
+   "log": "K1,K2,K3",
+   "mail_key": "K3",
+   "status": "verified",
+   "saved_after": "K3",
+   "entry_after": "K3",
+   "shown_elsewhere": {}
+  },
+  {
+   "name": "an entry that no registry confirmed is not compared",
+   "senders": [
+    "known address"
+   ],
+   "team_registry": "https://team.registry.test",
+   "saved": {},
+   "entry": {
+    "key": "K9",
+    "confirmed": false
+   },
+   "asked": "https://a.registry.test",
+   "log": "K1,K2",
+   "mail_key": "K2",
+   "status": "verified",
+   "saved_after": "K2",
+   "entry_after": "K2",
+   "shown_elsewhere": {}
+  }
+ ],
+ "old_mail": [
+  {
+   "name": "received before the change",
+   "saved": {
+    "https://a.registry.test": "K2"
+   },
+   "asked": "https://a.registry.test",
+   "logs": {
+    "https://a.registry.test": "K1,K2"
+   },
+   "mail_key": "K1",
+   "received_at": "2026-11-05T12:00:00Z",
+   "status": "verified"
+  },
+  {
+   "name": "received after the change",
+   "saved": {
+    "https://a.registry.test": "K2"
+   },
+   "asked": "https://a.registry.test",
+   "logs": {
+    "https://a.registry.test": "K1,K2"
+   },
+   "mail_key": "K1",
+   "received_at": "2026-11-12T12:00:00Z",
+   "status": "identity_mismatch"
+  },
+  {
+   "name": "a registry that tells the change later is not believed alone",
+   "saved": {
+    "https://a.registry.test": "K2"
+   },
+   "asked": "https://t.registry.test",
+   "logs": {
+    "https://t.registry.test": "K1,K2, told later",
+    "https://a.registry.test": "K1,K2"
+   },
+   "mail_key": "K1",
+   "received_at": "2026-11-12T12:00:00Z",
+   "status": "identity_mismatch"
+  },
+  {
+   "name": "a registry that knows only the replaced key, received before the change",
+   "saved": {
+    "https://a.registry.test": "K2"
+   },
+   "asked": "https://b.registry.test",
+   "logs": {
+    "https://b.registry.test": "K1",
+    "https://a.registry.test": "K1,K2"
+   },
+   "mail_key": "K1",
+   "received_at": "2026-11-05T12:00:00Z",
+   "status": "verified"
+  },
+  {
+   "name": "two saved states, one of which tells the change later",
+   "saved": {
+    "https://a.registry.test": "K2",
+    "https://t.registry.test": "K3"
+   },
+   "asked": "https://b.registry.test",
+   "logs": {
+    "https://b.registry.test": "K1",
+    "https://a.registry.test": "K1,K2",
+    "https://t.registry.test": "K1,K3"
+   },
+   "mail_key": "K1",
+   "received_at": "2026-11-11T12:00:00Z",
+   "status": "identity_mismatch"
+  },
+  {
+   "name": "the asked registry came later than the mail",
+   "saved": {
+    "https://a.registry.test": "K2"
+   },
+   "asked": "https://b.registry.test",
+   "logs": {
+    "https://b.registry.test": "K1,K2, begun later",
+    "https://a.registry.test": "K1,K2"
+   },
+   "mail_key": "K1",
+   "received_at": "2026-11-05T12:00:00Z",
+   "status": "verified"
+  },
+  {
+   "name": "the registry that has the change cannot be read",
+   "saved": {
+    "https://a.registry.test": "K2"
+   },
+   "asked": "https://b.registry.test",
+   "logs": {
+    "https://b.registry.test": "K1",
+    "https://a.registry.test": null
+   },
+   "mail_key": "K1",
+   "received_at": "2026-11-05T12:00:00Z",
+   "status": "verification_stale"
+  }
+ ],
+ "sends": [
+  {
+   "name": "a registry that knows only the replaced key: nothing is sent",
+   "saved": {
+    "https://a.registry.test": "K2"
+   },
+   "asked": "https://b.registry.test",
+   "log": "K1",
+   "sent_to": null,
+   "code": "recipient_identity_mismatch",
+   "shown_elsewhere": {}
+  },
+  {
+   "name": "the recipient moved and took a new key there",
+   "saved": {
+    "https://a.registry.test": "K1"
+   },
+   "asked": "https://b.registry.test",
+   "log": "K1,K2",
+   "sent_to": "K2",
+   "code": null,
+   "shown_elsewhere": {}
+  },
+  {
+   "name": "another registry shows now that the key was replaced: nothing is sent",
+   "saved": {
+    "https://a.registry.test": "K1"
+   },
+   "shown_elsewhere": {
+    "https://a.registry.test": "K1,K2"
+   },
+   "asked": "https://t.registry.test",
+   "log": "K1",
+   "sent_to": null,
+   "code": "recipient_identity_mismatch"
+  }
+ ]
+}

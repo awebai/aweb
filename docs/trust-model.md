@@ -232,6 +232,38 @@ the credential. Keep this token between the services, never in client config.
 See [the AWID contract](https://github.com/awebai/aweb/blob/main/docs/awid-sot.md)
 for the read buckets and authentication boundaries.
 
+## Which registry answers for a domain
+
+This is the client's rule: for `aweb`, the channel runtimes and the wake, when
+they check who sent a message and when they look up whom one is sent to.
+
+- **A domain's own `_awid` record says which registry answers for it.** A domain
+  with no record of its own takes the nearest parent's. The parent's record
+  names the parent's controller, which need not be the child's; that is no
+  reason to refuse.
+- **The reader's own domain is not looked up.** It is the domain of the reader's
+  address, at the registry of its identity. For a reader with no address it is
+  the domain of its team, at the registry that its home pins for the team.
+- **Where there is no record, or it names no registry,** the registry of the
+  reader's identity answers, or its team's when the identity has none. This is
+  how a closed installation with no records works.
+- **A look-up that fails is the answer.** After a timeout, a server failure or a
+  refused connection no registry is asked in the domain's place: the record may
+  name another one. What waits for it says the domain and the failure. A sender
+  who was confirmed before stays confirmed.
+- **A sender with no address** is read at the registry that the reader's home
+  pins for the team. An ID chain on the message may select another registry, by
+  its domain's record. When nothing selects one (no chain, a chain that names no
+  domain, no record, a record that names no registry, or a look-up that fails),
+  the team's registry is asked, since it confirms only an ID that it holds.
+- **An ID that this reader has verified only at other registries** is asked at the
+  team's only when the record of the chain's domain names it. Otherwise nobody
+  is asked and the message waits: the team's registry may hold an old copy of
+  the ID's key history, in which a replaced key reads as the present one.
+
+The cases are in `test-vectors/trust/registry-asked-v1.json`, and both clients
+run them.
+
 ## Key Storage Summary
 
 ### Self-controlled (BYOT / CLI)
@@ -696,18 +728,56 @@ the identity's key binding: its last verified current key. The anti-rollback
 checkpoint (the highest verified DID-log sequence and entry hash) is kept once
 per registry and stable ID, so rollback detection survives process restarts. A
 move to another registry starts a new checkpoint there and leaves the old one
-alone. Across registries the key learned last protects, for a sender with an
-address and for one without: when the current key that a registry gives is not
-the key of the checkpoint that this reader learned last at another registry, the
-message is an `identity_mismatch`, and that answer is not recorded. Learned last
-means when the reader first saw that head, not when it looked again. Lengths of
-histories at two registries say nothing of each other; two checkpoints learned at
-one time with different keys verify neither. A registry's answer that goes on
-from the checkpoint held for it is its own, and is not compared. An announcement
-signed by the key learned last, or for an address by its controller, allows the
-change. A checkpoint an earlier client kept on the pin is carried into the map
+alone. Between registries the [known keys](#keys-known-from-another-registry)
+protect. A checkpoint an earlier client kept on the pin is carried into the map
 under the registry where it next verifies, and kept on the pin until then; it is
 never dropped.
+
+### Keys known from another registry
+
+Each registry answers for an ID with a key history of its own, which may be only
+the start of the owner's: a key that the owner has replaced elsewhere is still
+the current one there. So before a registry's answer about an ID is used, for a
+sender with a known address, a new one or none, **the history that it gives must
+contain every key that this reader knows of the ID**, as the current key or an
+earlier one: the key of each checkpoint accepted at another registry, and the
+pin's key if a registry confirmed it. It must contain, too, the key that each
+other registry with a checkpoint shows now. If one is missing, the message is an
+`identity_mismatch`, and nothing of the answer is recorded, no checkpoint and no
+pin. Neither a time nor a length decides, and an announcement of a new key in the
+message does not count here.
+
+- The registry of the reader's own team decides alone once it has a checkpoint.
+- The whole history is read only when such a key is not the current one there.
+  Another registry is asked, through the usual cache, only when it has a
+  checkpoint; if it cannot be read, the answer stands when the key accepted there
+  is the current one, and is `verification_stale` when it is an earlier one.
+- A checkpoint or a history that cannot be read, or a key that came in while the
+  message was checked, gives `verification_stale`.
+- Checkpoint and pin are recorded together or not at all.
+
+*Mail signed under an earlier key.* A client that judges whether that key was the
+sender's when the mail was received asks every registry that knows of the change,
+not only the one that answers now: one that says the key had ended by then makes
+it an `identity_mismatch`; one that cannot be read, `verification_stale`; else
+one that says it was still the sender's, `verified`. The channel runtimes have no
+rule for such mail, and it is an `identity_mismatch` there.
+
+*Whom a client sends to.* The same rule judges the registry's answer about a
+recipient, before a message is encrypted to its key or bound to it. When it
+refuses, nothing is sent (`recipient_identity_mismatch`).
+
+What this costs:
+
+- Somebody else's key that a reader accepted before the owner replaced theirs
+  locks the owner out for this reader, unless the team's registry has a
+  checkpoint: no signature tells which of two histories is the owner's, and both
+  are refused. No command removes a checkpoint yet.
+- An owner who leaves the team's registry changes the key there as well: its copy
+  goes on deciding for the readers of that team.
+- An owner with several registries who leaves a key out at one is refused there.
+
+The cases are in `test-vectors/trust/known-keys-v1.json`.
 
 A reader that joins what several of its connections remembered can find two
 different entries of one identity at one sequence, both told by one registry: a

@@ -136,15 +136,31 @@ interface CheckpointSeed {
 interface PreparedStableIdentityCheck {
   seed: CheckpointSeed | undefined;
   result: StableIdentityVerification;
+  known?: KnownKeysRead;
+}
+
+/** What is known of an ID elsewhere: states by registry, and all keys. */
+interface KnownElsewhere {
+  states: Map<string, VerifiedLogHead>;
+  keys: string[];
+}
+
+/** What was read, before the trust critical section, of the keys known elsewhere. */
+interface KnownKeysRead {
+  /** The keys known when the history was read. */
+  keys: string[];
+  /** The key that each other registry with a state shows now; none for one that cannot be read. */
+  shown: Map<string, string>;
+  /** Whether the registry is the reader's team's; undefined when that could not be told. */
+  ofTeam: boolean | undefined;
+  /** Every key in the registry's own history; absent when it was not needed. */
+  history?: string[] | "invalid" | "unread";
 }
 
 /** What the registry pass established for one message. */
 interface RegistryEvidence {
   status: VerificationStatus | undefined;
   confirmedCurrentKey: boolean;
-  /** The registry's current key, and those learned last elsewhere that contradict it. */
-  currentKey?: string;
-  contradictedKeys: string[];
   verifiedHead?: VerifiedLogHead;
   registryURL?: string;
   carriesPinAnchor: boolean;
@@ -166,6 +182,7 @@ interface ReceivedSenderCheck {
   registryURL?: string;
   checkpoint?: PinCheckpoint;
   head?: VerifiedLogHead;
+  known?: KnownKeysRead;
 }
 
 interface ResolvedTrustMetadata {
@@ -490,10 +507,8 @@ export class SenderTrustManager {
         // recorded the very head that this check verified.
         if (!this.sameCheckpoint(checkpoint, received.checkpoint) && !this.sameCheckpoint(checkpoint, received.head)) return { status: "verification_stale", stored: false };
         const current = received.head.currentDidKey;
-        if (this.contradictedKeys(store, received.registryURL, received.stableID, current, checkpoint, received.head)
-          .some((key) => !this.verifyRotationAnnouncement(rotationAnnouncement, current, key))) {
-          return { status: "identity_mismatch", stored: false };
-        }
+        const judged = this.judgeKnownKeys(store, received.registryURL, received.stableID, current, received.known);
+        if (judged !== "verified") return { status: judged, stored: false };
         return { status: "verified", stored: store.advanceReceivedIdentityCheckpoint(
           received.registryURL, received.stableID, received.head) };
       } catch (error) {
@@ -534,11 +549,23 @@ export class SenderTrustManager {
       resolved?.stableIdentityCheck,
     );
     status = registryCheck.status;
-    const { currentKey, contradictedKeys } = registryCheck;
-    if (contradictedKeys.some((key) => !this.verifyRotationAnnouncement(rotationAnnouncement, currentKey!, key)
-      && !this.verifyReplacementAnnouncement(trustAddress, replacementAnnouncement, currentKey!, key, meta))) {
-      // Refused, and so not recorded: the next message must find the same.
-      return { status: "identity_mismatch", stored: false };
+    // Advancing the checkpoint is itself a reason to persist the store. Relying
+    // on the pin-write path to have set stored would be coincidental coupling:
+    // a refactor of any return path would silently drop rollback protection.
+    // The registry's verified head is recorded whatever the message's own
+    // status: it is what this client has now seen of that registry's log. Only
+    // an answer that the known keys refuse is not (judgeKnownKeys).
+    // It comes before the pin: where it cannot be recorded, nothing is written.
+    const checkpointAdvanced = this.persistIdentityCheckpoint(store, {
+      registryURL: registryCheck.registryURL,
+      stableID: fromStableID,
+      head: registryCheck.verifiedHead,
+      carriesPinAnchor: registryCheck.carriesPinAnchor,
+    });
+    if (checkpointAdvanced === "refused") {
+      const pinned = store.addresses.get(trustAddress);
+      const another = pinned !== undefined && pinned !== fromStableID && pinned !== fromDID;
+      return { status: another ? "identity_mismatch" : "verification_stale", stored: false };
     }
     const pinResult = this.checkTOFUPinWithMeta(
       store,
@@ -552,23 +579,6 @@ export class SenderTrustManager {
       meta,
       registryCheck,
     );
-    // Advancing the checkpoint is itself a reason to persist the store. Relying
-    // on the pin-write path to have set stored would be coincidental coupling:
-    // a refactor of any return path would silently drop rollback protection.
-    // The registry's verified head is recorded whatever the message's own
-    // status: it is what this client has now seen of that registry's log. Only
-    // an answer that contradicts what was learned elsewhere is not (above).
-    const persisted = this.persistIdentityCheckpoint(store, {
-      registryURL: registryCheck.registryURL,
-      stableID: fromStableID,
-      head: registryCheck.verifiedHead,
-      carriesPinAnchor: registryCheck.carriesPinAnchor,
-    });
-    if (persisted === "refused") {
-      const verified = pinResult.status === "verified" || pinResult.status === "verified_custodial";
-      return { status: verified ? "verification_stale" : pinResult.status, stored: pinResult.stored };
-    }
-    const checkpointAdvanced = persisted;
     return checkpointAdvanced ? { ...pinResult, stored: true } : pinResult;
   }
 
@@ -647,6 +657,7 @@ export class SenderTrustManager {
       check.status = "verified";
       check.registryURL = verified.registryURL;
       check.head = verified.result.verifiedHead;
+      check.known = await this.readKnownKeys(context.pinStore, check.registryURL, stableID, context.fromDID, check.head);
     }
     return check;
   }
@@ -746,7 +757,10 @@ export class SenderTrustManager {
       seed = { registryURL, checkpoint: held?.checkpoint, fromPin: held?.fromPin ?? false };
       return held?.head;
     });
-    return { seed, result };
+    const { registryURL, currentDidKey: current } = result;
+    const known = registryURL && current
+      ? await this.readKnownKeys(store, registryURL, fromStableID!, current, result.verifiedHead) : undefined;
+    return { seed, result, known };
   }
 
   /**
@@ -781,7 +795,7 @@ export class SenderTrustManager {
     prepared: PreparedStableIdentityCheck | undefined,
   ): RegistryEvidence {
     const none = (result: VerificationStatus | undefined): RegistryEvidence =>
-      ({ status: result, confirmedCurrentKey: false, contradictedKeys: [], carriesPinAnchor: false });
+      ({ status: result, confirmedCurrentKey: false, carriesPinAnchor: false });
     if (!this.requiresStableIdentityCheck(status, fromDID, fromStableID)) return none(status);
     if (!prepared) return none("verification_stale");
 
@@ -805,21 +819,13 @@ export class SenderTrustManager {
       return none("identity_mismatch");
     }
     const { registryURL, currentDidKey: currentKey, verifiedHead } = registryResult;
-    let contradictedKeys: string[] = [];
     if (registryURL && currentKey) {
-      try {
-        contradictedKeys = this.contradictedKeys(store, registryURL, fromStableID!, currentKey,
-          this.heldCheckpoint(store, registryURL, fromStableID!)?.head, verifiedHead);
-      } catch (error) {
-        console.error("aweb: sender checkpoint unavailable:", error);
-        return none("verification_stale");
-      }
+      const judged = this.judgeKnownKeys(store, registryURL, fromStableID!, currentKey, prepared.known);
+      if (judged !== "verified") return none(judged);
     }
     return {
       status,
       confirmedCurrentKey: registryResult.outcome === "OK_VERIFIED" && registryResult.currentDidKey === fromDID,
-      currentKey,
-      contradictedKeys,
       verifiedHead,
       registryURL,
       carriesPinAnchor: prepared.seed?.fromPin ?? false,
@@ -827,21 +833,76 @@ export class SenderTrustManager {
   }
 
   /**
-   * The keys that contradict current, which the registry gives for stableID now:
-   * those of the state learned last at another registry (docs/trust-model.md).
-   * Lengths of histories at two registries say nothing of each other. None when
-   * the answer goes on from the state held for the registry itself.
+   * What is known of stableID elsewhere than at registryURL: the state accepted
+   * at each other registry, and the entry's key when a registry confirmed it. A
+   * state that cannot be read throws.
    */
-  private contradictedKeys(
-    store: PinStore, registryURL: string, stableID: string, current: string,
-    held: VerifiedLogHead | undefined, head: VerifiedLogHead | undefined,
-  ): string[] {
-    if (held && head && head.seq > held.seq) return [];
-    const later = store.identityCheckpointRegistries(stableID).filter((registry) => registry !== registryURL)
-      .map((registry) => store.receivedIdentityCheckpoint(registry, stableID)!)
-      .filter((state) => !held || state.fetchedAt > held.fetchedAt);
-    const last = Math.max(...later.map((state) => state.fetchedAt));
-    return later.filter((state) => state.fetchedAt === last && state.currentDidKey !== current).map((state) => state.currentDidKey);
+  private knownElsewhere(store: PinStore, registryURL: string, stableID: string): KnownElsewhere {
+    const states = new Map(store.identityCheckpointRegistries(stableID).filter((registry) => registry !== registryURL)
+      .map((registry) => [registry, store.receivedIdentityCheckpoint(registry, stableID)!]));
+    const keys = [...states.values()].map((state) => state.currentDidKey);
+    const pin = store.pins.get(stableID);
+    if (pin?.did_key && (pin.confirmed_by === "registry" || pin.log_seq)) keys.push(pin.did_key);
+    return { states, keys };
+  }
+
+  /**
+   * What judgeKnownKeys needs from the network: what each other registry with a
+   * state shows now, and the whole history when a key to find in it is not the
+   * current one. For an ID that no other registry has a state of, and whose
+   * known key is current, nothing is asked.
+   */
+  private async readKnownKeys(
+    store: PinStore, registryURL: string, stableID: string, current: string, head: VerifiedLogHead | undefined,
+  ): Promise<KnownKeysRead | undefined> {
+    let known: KnownElsewhere;
+    try { known = this.knownElsewhere(store, registryURL, stableID); } catch { return undefined; }
+    const { keys, states } = known;
+    if (states.size === 0 && keys.every((key) => key === current)) return undefined;
+    const read: KnownKeysRead = { keys, shown: new Map(), ofTeam: await this.registry.isTeamRegistry(this.teamID, registryURL) };
+    if (read.ofTeam && store.identityCheckpointRegistries(stableID).includes(registryURL)) return read;
+    const readHistory = async () => { read.history ??= await this.registry.historyKeys(registryURL, stableID, current, head) ?? "unread"; };
+    if (keys.some((key) => key !== current)) await readHistory();
+    // A known key that the history lacks decides, whatever another registry shows.
+    if (Array.isArray(read.history) && keys.some((key) => !read.history!.includes(key))) return read;
+    await Promise.all([...states].map(async ([registry, state]) => {
+      const shown = await this.registry.shownKey(registry, stableID, state);
+      if (shown) read.shown.set(registry, shown);
+    }));
+    if ([...read.shown.values()].some((key) => key !== current)) await readHistory();
+    return read;
+  }
+
+  /**
+   * Whether the history that a registry gives of an ID contains every key known
+   * of it elsewhere, and every key that another registry with a state shows now
+   * (docs/trust-model.md): "verified", or how its answer is refused, and then
+   * nothing of it is recorded. The registry of the reader's team decides alone
+   * once it has a state. For the trust critical section, on the newest states.
+   */
+  private judgeKnownKeys(
+    store: PinStore, registryURL: string, stableID: string, current: string, read: KnownKeysRead | undefined,
+  ): "verified" | "identity_mismatch" | "verification_stale" {
+    try {
+      const { states, keys } = this.knownElsewhere(store, registryURL, stableID);
+      const unsure = !!store.receivedIdentityCheckpoint(registryURL, stableID) && read?.ofTeam === undefined;
+      if (read?.ofTeam && store.receivedIdentityCheckpoint(registryURL, stableID)) return "verified";
+      const contains = (key: string) => key === current || (Array.isArray(read?.history) ? read.history.includes(key) : undefined);
+      if (keys.every((key) => key === current) && states.size === 0) return "verified";
+      if (read?.history === "invalid") return unsure ? "verification_stale" : "identity_mismatch";
+      const shown = [...read?.shown.values() ?? []];
+      // A key that came in after the history was read is not held against it.
+      if (keys.some((key) => contains(key) === false && read!.keys.includes(key)) || shown.some((key) => contains(key) === false)) {
+        return unsure ? "verification_stale" : "identity_mismatch";
+      }
+      const settled = keys.every(contains) && shown.every(contains)
+        // Another registry that cannot be read leaves the answer standing only on the very key accepted there.
+        && [...states].every(([registry, state]) => read?.shown.has(registry) || state.currentDidKey === current);
+      return settled ? "verified" : "verification_stale";
+    } catch (error) {
+      console.error("aweb: sender checkpoint unavailable:", error);
+      return "verification_stale";
+    }
   }
 
   private pinCheckpoint(store: PinStore, stableID: string): PinCheckpoint | undefined {

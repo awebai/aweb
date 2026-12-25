@@ -25,7 +25,6 @@ function head(seq: number, hashChar: string, currentDidKey: string) {
 
 interface Answer {
   registryURL: string;
-  newCheckpoint: boolean;
   currentDidKey: string;
   verifiedHead: ReturnType<typeof head>;
 }
@@ -42,8 +41,11 @@ function trustWith(answer: Answer, seen: { seed?: unknown }) {
         checkpointFor?: (registry: string) => unknown) => {
         seen.seed = checkpointFor?.(answer.registryURL);
         return { outcome: "OK_VERIFIED", currentDidKey: answer.currentDidKey, verifiedHead: answer.verifiedHead,
-          registryURL: answer.registryURL, newCheckpoint: answer.newCheckpoint };
+          registryURL: answer.registryURL };
       }),
+      isTeamRegistry: vi.fn(async () => false),
+      historyKeys: vi.fn(async () => [answer.currentDidKey]),
+      shownKey: vi.fn(async () => answer.currentDidKey),
     } as never,
     "backend:acme.com",
     "",

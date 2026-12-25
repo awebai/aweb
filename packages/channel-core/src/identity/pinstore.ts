@@ -332,10 +332,8 @@ export class PinStore {
       throw new Error("invalid received identity checkpoint");
     }
     extractPublicKey(head.CurrentDIDKey);
-    // When this reader first saw the head; advance keeps it for the same one.
-    const fetchedAt = typeof head.FetchedAt === "string" ? Date.parse(head.FetchedAt) : 0;
     return { seq: head.Seq as number, entryHash: head.EntryHash,
-      currentDidKey: head.CurrentDIDKey, stateHash: "", fetchedAt: fetchedAt || 0 };
+      currentDidKey: head.CurrentDIDKey, stateHash: "", fetchedAt: 0 };
   }
 
   advanceReceivedIdentityCheckpoint(registryURL: string, stableID: string, head: VerifiedLogHead): boolean {
