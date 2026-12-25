@@ -360,6 +360,12 @@ func TestMailServeOutlivesARenewedGrant(t *testing.T) {
 // both states, the reader stops that sender alone, whatever the order, and every
 // later state says so. All other mail reads as before.
 func TestMailServeStopsOnlyTheSenderOfAFork(t *testing.T) {
+	// Their registry is found by their address, or by the team's.
+	t.Run("a sender with an address", func(t *testing.T) { stopsOnlyTheSenderOfAFork(t, true) })
+	t.Run("a sender without one", func(t *testing.T) { stopsOnlyTheSenderOfAFork(t, false) })
+}
+
+func stopsOnlyTheSenderOfAFork(t *testing.T, addressed bool) {
 	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Minute)
 	defer cancel()
 	w, agent, _, _ := personAndHelper(t, ctx)
@@ -368,8 +374,20 @@ func TestMailServeStopsOnlyTheSenderOfAFork(t *testing.T) {
 	teamServiceResolver = resolver
 	t.Cleanup(func() { teamServiceResolver = previous })
 	pat := personTeamWorld{op: w.op, person: registeredPerson(t, ctx, w.op.stack, w.op.stack.RegistryURL, w.op.domain, w.op.controller)}
+	id := pat.person.Person.StableID
+	registry, err := registrysel.Client(resolver, pat.person.Person.RegistryURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	address := ""
+	if addressed {
+		address = pat.person.Person.Domain + "/pat"
+		if _, err := registry.RegisterAddressAt(ctx, pat.person.Person.RegistryURL, pat.person.Person.Domain, "pat", id, pat.person.Person.DIDKey, pat.person.NamespaceKey); err != nil {
+			t.Fatal(err)
+		}
+	}
 	added, err := executeTeamAddMember(ctx, resolvedHome(t, w.op.home), teamAddMemberRequest{
-		Team: "crew", Namespace: w.op.domain, DID: pat.person.Person.DIDKey, DIDAW: pat.person.Person.StableID, Name: "pat", Global: true, Registry: w.op.pin(t),
+		Team: "crew", Namespace: w.op.domain, DID: pat.person.Person.DIDKey, DIDAW: id, Address: address, Name: "pat", Global: true, Registry: w.op.pin(t),
 	}, resolver)
 	if err != nil {
 		t.Fatalf("add pat to the team: %v", err)
@@ -400,11 +418,6 @@ func TestMailServeStopsOnlyTheSenderOfAFork(t *testing.T) {
 		return lines[at]["state"]
 	}
 
-	id := pat.person.Person.StableID
-	registry, err := registrysel.Client(resolver, pat.person.Person.RegistryURL)
-	if err != nil {
-		t.Fatal(err)
-	}
 	blob, err := pat.person.Keychain.LoadHumanKey(id)
 	if err != nil {
 		t.Fatal(err)
@@ -413,7 +426,11 @@ func TestMailServeStopsOnlyTheSenderOfAFork(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	received, err := time.Parse(time.RFC3339Nano, mailOf(t, reads(), theirs.MessageID)["created_at"].(string))
+	first := mailOf(t, reads(), theirs.MessageID)
+	if from, _ := first["from_address"].(string); from != address {
+		t.Fatalf("pat writes from %q, not %q", from, address)
+	}
+	received, err := time.Parse(time.RFC3339Nano, first["created_at"].(string))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -448,12 +465,18 @@ func TestMailServeStopsOnlyTheSenderOfAFork(t *testing.T) {
 	stopped("the joined state alone", reads(joined))
 	stopped("the joined state beside one that knows of no fork", reads(states[0], joined))
 
-	// Marked at another registry than the one that answers for pat, and with a
-	// history that this one tells, pat is not stopped: a registry can only stop
-	// the identities that it answers for.
-	elsewhere := maps.Clone(states[1].(map[string]any))
-	elsewhere["pins"] = elsewhere["pins"].(string) + "forked_identities:\n  https://registry.elsewhere.test:\n    " + id + ": 2\n"
-	if mail := mailOf(t, reads(elsewhere), theirs.MessageID); mail["verification_status"] != string(awid.Verified) {
+	// The mark decides, and not which of the two histories the joined state kept:
+	// with the one that the registry tells now, and with the other.
+	marked := func(state any, registryURL string) map[string]any {
+		out := maps.Clone(state.(map[string]any))
+		out["pins"] = out["pins"].(string) + "forked_identities:\n  " + registryURL + ":\n    " + id + ": 2\n"
+		return out
+	}
+	stopped("the history told now, marked", reads(marked(states[1], pat.person.Person.RegistryURL)))
+	stopped("the other history, marked", reads(marked(states[0], pat.person.Person.RegistryURL)))
+	// Marked at another registry than the one that answers for pat, pat is not
+	// stopped: a registry can only stop the identities that it answers for.
+	if mail := mailOf(t, reads(marked(states[1], "https://registry.elsewhere.test")), theirs.MessageID); mail["verification_status"] != string(awid.Verified) {
 		t.Fatalf("a mark at a registry that does not answer for the sender: %v", mail)
 	}
 

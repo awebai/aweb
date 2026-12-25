@@ -31,7 +31,9 @@ func (ps *PinStore) IdentityForked(stableID string) bool {
 
 // identityForkedAt is IdentityForked for the registry at registryURL. Neither
 // history is trusted, nor a longer one that this registry tells later: what
-// the identity signed is not verified while this registry answers for it.
+// the identity signed is not verified while this registry answers for it. Each
+// check of a sender against a registry asks it, for a sender with an address
+// (checkStableIdentityRegistry) and for one without (normalizeReceivedSender).
 func (ps *PinStore) identityForkedAt(registryURL, stableID string) bool {
 	_, forked := ps.forkedIdentities()[registryURL][strings.TrimSpace(stableID)]
 	return forked
