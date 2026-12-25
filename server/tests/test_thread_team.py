@@ -2,9 +2,11 @@
 
 import httpx
 import pytest
+from aweb.messaging.conversations import create_conversation
 from aweb.messaging.thread_team import current_teams
 from starlette.requests import Request
 from test_dashboard_privacy import TEAM, _request, registered_privacy_app  # noqa: F401
+from test_messages_http import _insert_agent, _make_keypair
 from test_request_auth_v2_http import v2_headers
 from test_standing_gate_http import _revoke_current_certificate, _standing_setup
 
@@ -19,13 +21,13 @@ def _status_unavailable(request, _response):
     return None
 
 
-async def _thread(env, sender, reader):
+async def _thread(env, sender, reader, **into):
     sent = await _request(
         env,
         sender,
         "POST",
         "/v1/messages",
-        {"to_did": env.actors[reader].did, "subject": "S", "body": "B"},
+        {"to_did": env.actors[reader].did, "subject": "S", "body": "B", **into},
     )
     assert sent.status_code == 200, sent.text
     return sent.json()["conversation_id"]
@@ -43,11 +45,18 @@ async def test_a_row_names_its_team_or_null(registered_privacy_app):
     thread = await _thread(env, "alice", "bob")
     assert (await _row(env, "bob", thread))["team_id"] == TEAM
 
-    # unreachable-state: a thread stored without the team it was started in.
-    await env.db.execute(
-        "UPDATE {{tables.conversations}} SET team_id = NULL WHERE conversation_id = $1::uuid",
-        thread,
+    # One that was started in no team.
+    alice, bob = env.actors["alice"], env.actors["bob"]
+    of_none = await create_conversation(
+        env.infra,
+        conversation_type="mail",
+        created_by_did=alice.did,
+        initiator={"did": alice.did, "agent_id": str(alice.id), "alias": "alice"},
+        recipients=[{"did": bob.did, "agent_id": str(bob.id), "alias": "bob"}],
+        team_id=None,
     )
+    thread = str(of_none["conversation_id"])
+    await _thread(env, "alice", "bob", conversation_id=thread)
     row = await _row(env, "bob", thread)
     assert "team_id" in row and row["team_id"] is None
 
@@ -57,7 +66,7 @@ async def test_only_a_current_member_is_in_a_team(registered_privacy_app, monkey
     env = registered_privacy_app
     monkeypatch.setenv("AWEB_MEMBER_STANDING", "true")
     request = Request({"type": "http", "app": env.app})
-    carol, bob = env.actors["carol"].did, env.actors["bob"].did
+    carol = env.actors["carol"].did
 
     async def teams(did, *asked):
         return await current_teams(request, env.infra, did, asked)
@@ -67,9 +76,13 @@ async def test_only_a_current_member_is_in_a_team(registered_privacy_app, monkey
     assert await teams(carol, TEAM, OTHER) == {TEAM: True, OTHER: False}
     # Somebody's row that only claims this ID makes nobody a member.
     claimed = "did:aw:claimed"
-    # unreachable-state: a row whose claimed ID nobody verified.
-    await env.db.execute(
-        "UPDATE {{tables.agents}} SET did_aw = $1 WHERE did_key = $2", claimed, bob
+    await _insert_agent(
+        env.infra,
+        team_id=TEAM,
+        alias="claims",
+        did_key=_make_keypair()[2],
+        did_aw=claimed,
+        address=None,
     )
     assert await teams(claimed, TEAM) == {TEAM: False}
 
