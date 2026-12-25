@@ -67,6 +67,46 @@ async def _publish_encryption_key(env, actor):
     await application_registry_client(env.app.state).publish_encryption_key(
         actor.stable_id, assertion
     )
+    return assertion
+
+
+async def _send_encrypted_mail(env, name, own_key, bobs_key, address, cid=None):
+    """An encrypted mail from ``name``, who has no address, to one of Bob's."""
+    sender, bob = env.actors[name], env.actors["bob"]
+    message_id, conversation_id = str(uuid4()), cid or str(uuid4())
+    envelope = encrypt_e2ee_mail(
+        sender=dict(
+            did=sender.did,
+            stable_id=sender.stable_id,
+            team_id=TEAM,
+            signing_key=sender.sk,
+            encryption_key=own_key,
+        ),
+        recipients=[
+            dict(
+                address=address,
+                did=bob.did,
+                stable_id=bob.stable_id,
+                encryption_key=bobs_key,
+            )
+        ],
+        subject="To an address",
+        body=f"to {address}",
+        message_id=message_id,
+        conversation_id=conversation_id,
+        created_at=datetime.now(timezone.utc).replace(microsecond=0),
+    )
+    body = dict(
+        to_did=bob.did,
+        message_id=message_id,
+        conversation_id=conversation_id,
+        content_mode="encrypted_v2",
+        message_version=2,
+        encrypted_envelope=envelope,
+    )
+    sent = await _request(env, name, "POST", "/v1/messages", body)
+    assert sent.status_code == 200, sent.text
+    return message_id
 
 
 async def _join_second_team(env, home, address, *, named_in_identity):
@@ -172,19 +212,17 @@ async def test_clients_send_with_their_own_address(
                 await send
             return
         await send
-        table = "messages" if kind == "mail" else "chat_messages"
+        table = f"{{{{tables.{'messages' if kind == 'mail' else 'chat_messages'}}}}}"
         row = await env.db.fetch_one(
-            "SELECT content_mode, encrypted_envelope FROM {{tables."
-            + table
-            + "}} WHERE from_did = ANY($1::text[])",
+            f"SELECT content_mode, encrypted_envelope FROM {table} "
+            "WHERE from_did = ANY($1::text[])",
             [env.actors["bob"].did, env.actors["bob"].stable_id],
         )
     assert (row["content_mode"] == "encrypted_v2") is encrypted
     if encrypted:
         names = json.loads(row["encrypted_envelope"])["from"].get("address") or ""
         own = {"address": "example.test/bob", "second-address": "example.test/bob-two"}
-        # A grant names no address in an envelope.
-        assert names == ("" if grant else own.get(sender, ""))
+        assert names == own.get(sender, "")
 
 
 def _encrypted(writer, reader, kind, continuation=None):
@@ -224,9 +262,10 @@ async def test_another_address_in_the_envelope_is_refused(
         first, thread = await _post(writer, opening), opening[2]
         assert first.status_code == 200, first.text
         cid = str(thread.cid)
+    colleague = await _actor(pair.source, "colleague", global_identity=True)
     before = await _effects(pair.source), await _effects(pair.target)
     own = writer.address
-    writer.address = f"{pair.source.domain}/{uuid4().hex[:8]}"
+    writer.address = colleague.address
     try:
         submission = _encrypted(writer, reader, kind, cid)
     finally:
@@ -277,8 +316,11 @@ def _encrypted_under(writer, reader, kind, stable_id, continuation=None):
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("continuation", [False, True], ids=["new", "continued"])
+@pytest.mark.parametrize("address", ["no-address", "the-colleagues-address"])
 @pytest.mark.parametrize("kind", ["mail", "chat"])
-async def test_a_sender_without_an_id_names_none(route_pair, kind, continuation):
+async def test_a_sender_without_an_id_names_none(
+    route_pair, kind, address, continuation
+):
     node = route_pair.source
     writer, reader = node.local, node.global_actor
     cid = None
@@ -287,9 +329,14 @@ async def test_a_sender_without_an_id_names_none(route_pair, kind, continuation)
         first = await _post(writer, opening)
         assert first.status_code == 200, first.text
         cid = str(opening[2].cid)
+    colleague = await _actor(node, "colleague", global_identity=True)
     before = await _effects(node)
-    other = route_pair.target.global_actor.stable
-    submission = _encrypted_under(writer, reader, kind, other, cid)
+    if address == "the-colleagues-address":
+        writer.address = colleague.address
+    try:
+        submission = _encrypted_under(writer, reader, kind, colleague.stable, cid)
+    finally:
+        writer.address = ""
     response = await _post(writer, submission)
     assert response.status_code == 422, response.text
     assert "sender stable id mismatch" in response.text
@@ -325,54 +372,24 @@ async def test_one_home_opens_mail_to_each_of_its_addresses(privacy_app, tmp_pat
         )
         command_env = standing_pi_env(command_env, tmp_path / "standing-seat")
         home = command_env["AWEB_STANDING_IDENTITY_HOME"]
-        alice, bob = env.actors["alice"], env.actors["bob"]
+        alice = env.actors["alice"]
         keyring = json.loads((Path(home) / "encryption.yaml").read_text())
         key = Path(home) / keyring["keys"][0]["assertion_path"]
         for address in ("example.test/bob", "example.test/bob-two"):
-            message_id, conversation_id = str(uuid4()), str(uuid4())
-            envelope = encrypt_e2ee_mail(
-                sender=dict(
-                    did=alice.did,
-                    team_id=TEAM,
-                    signing_key=alice.sk,
-                    encryption_key=build_encryption_key_assertion(
-                        signing_key=alice.sk,
-                        identity_did=alice.did,
-                        identity_stable_id=None,
-                        encryption_public_key=generate_x25519_keypair()[1],
-                        custody="self",
-                        now=datetime.now(timezone.utc).replace(microsecond=0),
-                    ),
-                ),
-                recipients=[
-                    dict(
-                        address=address,
-                        did=bob.did,
-                        stable_id=bob.stable_id,
-                        encryption_key=json.loads(key.read_text()),
-                    )
-                ],
-                subject="To an address",
-                body=f"to {address}",
-                message_id=message_id,
-                conversation_id=conversation_id,
-                created_at=datetime.now(timezone.utc).replace(microsecond=0),
-            )
-            sent = await _request(
+            message_id = await _send_encrypted_mail(
                 env,
                 "alice",
-                "POST",
-                "/v1/messages",
-                dict(
-                    to_did=bob.did,
-                    message_id=message_id,
-                    conversation_id=conversation_id,
-                    content_mode="encrypted_v2",
-                    message_version=2,
-                    encrypted_envelope=envelope,
+                build_encryption_key_assertion(
+                    signing_key=alice.sk,
+                    identity_did=alice.did,
+                    identity_stable_id=None,
+                    encryption_public_key=generate_x25519_keypair()[1],
+                    custody="self",
+                    now=datetime.now(timezone.utc).replace(microsecond=0),
                 ),
+                json.loads(key.read_text()),
+                address,
             )
-            assert sent.status_code == 200, sent.text
             shown = await _cli(
                 command_env["AWEB_STANDING_CLIENT"],
                 context[3],
@@ -411,5 +428,71 @@ async def test_a_sender_without_an_address_names_none(
         cid = str(submission[2].cid)
         submission = _encrypted(writer, node.global_actor, kind, cid)
     assert not submission[1]["encrypted_envelope"]["from"].get("address")
+    response = await _post(writer, submission)
+    assert response.status_code == 200, response.text
+
+
+@pytest.mark.usefixtures("source_cli_binary", "source_aweb_binary")
+@pytest.mark.asyncio
+@pytest.mark.parametrize("address", ["", "example.test/bob-two", "example.test/bob"])
+async def test_a_continued_mail_goes_to_the_other_participant(
+    privacy_app, tmp_path, address
+):
+    """Carol, who has no address, writes to Bob's; he answers in a team whose
+    certificate names another of his addresses, or none."""
+    env = privacy_app
+    async with _local_sender_mail(
+        env, tmp_path, True, False, False, standing=True
+    ) as context:
+        carol = await admit_privacy_actor(
+            env, "carol", member_alias="carol-reader", address="", new_identity=True
+        )
+        own_key = await _publish_encryption_key(env, carol)
+        if address != "example.test/bob":
+            await _join_second_team(
+                env, tmp_path / ".aw", address, named_in_identity="example.test/bob"
+            )
+        command_env = standing_pi_env(context[4], tmp_path / "standing-seat")
+        home = command_env["AWEB_STANDING_IDENTITY_HOME"]
+        keyring = json.loads((Path(home) / "encryption.yaml").read_text())
+        key = Path(home) / keyring["keys"][0]["assertion_path"]
+        conversation_id = str(uuid4())
+        await _send_encrypted_mail(
+            env,
+            "carol",
+            own_key,
+            json.loads(key.read_text()),
+            "example.test/bob",
+            conversation_id,
+        )
+        sent = await _cli(
+            command_env["AWEB_STANDING_CLIENT"],
+            context[3],
+            command_env,
+            *("--identity-home", home, "mail", "send"),
+            *("--conversation-id", conversation_id, "--body", "to carol", "--json"),
+        )
+        row = await env.db.fetch_one(
+            "SELECT to_did, content_mode, encrypted_envelope FROM {{tables.messages}} "
+            "WHERE message_id = $1",
+            sent["message_id"],
+        )
+    assert row["to_did"] == carol.stable_id
+    assert row["content_mode"] == "encrypted_v2"
+    envelope = json.loads(row["encrypted_envelope"])
+    assert (envelope["from"].get("address") or "") == address
+    assert [r["stable_id"] for r in envelope["recipients"]] == [carol.stable_id]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("kind", ["mail", "chat"])
+async def test_a_local_member_with_an_id_names_it(route_pair, kind):
+    node = route_pair.source
+    writer = await _actor(
+        node, "registered", global_identity=True, addressed=False, scope="local"
+    )
+    submission = _encrypted(writer, node.global_actor, kind)
+    named = submission[1]["encrypted_envelope"]["from"]
+    assert named["stable_id"] == writer.stable
     response = await _post(writer, submission)
     assert response.status_code == 200, response.text

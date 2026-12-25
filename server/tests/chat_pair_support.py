@@ -192,9 +192,10 @@ async def route_pair(test_db_factory, monkeypatch):
         yield SimpleNamespace(source=nodes[0], target=nodes[1], dns=dns_server)
 
 
-async def _actor(node, alias, *, global_identity, addressed=True):
+async def _actor(node, alias, *, global_identity, addressed=True, scope=""):
     sk, _, did = _make_keypair()
     stable, address = "", ""
+    scope = scope or ("global" if global_identity else "local")
     if global_identity:
         mapping = await node.registry_client.register_did(did, sk)
         stable = mapping.did_aw
@@ -219,7 +220,7 @@ async def _actor(node, alias, *, global_identity, addressed=True):
         did,
         stable,
         address,
-        "global" if stable else "local",
+        scope,
         member_name_prefix(alias),
     )
     await node.db.execute(
@@ -238,7 +239,7 @@ async def _actor(node, alias, *, global_identity, addressed=True):
         alias=alias,
         member_did_aw=stable,
         member_address=address,
-        identity_scope="global" if stable else "local",
+        identity_scope=scope,
         certificate_id=str(uuid4()),
     )
     if not global_identity:
