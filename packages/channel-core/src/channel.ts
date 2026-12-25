@@ -1439,13 +1439,23 @@ async function commitPinStore(
 }
 
 /**
+ * A sender with a permanent ID who signs a name and no address, as in every
+ * message to a name, claims none. Nobody signed the one of the row, and nobody is
+ * asked about it: it chooses no registry, and is neither shown nor pinned
+ * (docs/identity-messaging-contract.md, "Received global senders without an address").
+ */
+function claimsNoAddress(msg: Pick<InboxMessage | ChatMessage, "from_stable_id" | "signed_from">): boolean {
+  return !!msg.from_stable_id?.startsWith("did:aw:") && !!msg.signed_from && !msg.signed_from.includes("/");
+}
+
+/**
  * The check of a message's sender, in two parts: what its registries say is
  * asked here, beside other messages; judge, in the message's turn, decides on
  * the newest state, and records.
  */
 function checkMessageSender(
   options: Pick<ChannelLoopOptions, "trust" | "pinStore" | "pinStorePath" | "pinStoreWriter" | "workdir" | "awCommand" | "onTrace">,
-  msg: Pick<InboxMessage | ChatMessage, "verification_status" | "from_did" | "from_stable_id" | "rotation_announcement" | "replacement_announcement" | "signed_from" | "signed_from_team_id" | "projected_from_did" | "projected_sender" | "sender_membership" | "id_chain">,
+  msg: Pick<InboxMessage | ChatMessage, "verification_status" | "from_did" | "from_stable_id" | "rotation_announcement" | "replacement_announcement" | "signed_from" | "signed_from_team_id" | "projected_from_did" | "projected_sender" | "sender_membership" | "id_chain" | "from_address">,
   fromAlias: string | undefined,
   fromAddress: string | undefined,
   toDID: string | undefined,
@@ -1455,6 +1465,7 @@ function checkMessageSender(
   presentationRoster?: ReturnType<SenderTrustManager["newPresentationRoster"]>,
   earlyKeyRead?: EarlyReceivedKeyRead,
 ): { asked: Promise<unknown>; judge(): ReturnType<typeof normalizeMessageTrust> } {
+  if (claimsNoAddress(msg)) fromAddress = msg.from_address = undefined;
   // The address of the row, or the one that the message signs: a claim, for the registry.
   const senderAddress = fromAddress?.trim() || (msg.signed_from?.includes("/") ? msg.signed_from : "");
   const trustAddress = senderTrustReference(senderAddress, msg.from_stable_id, msg.from_did);

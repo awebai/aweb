@@ -613,7 +613,9 @@ export class SenderTrustManager {
     const membership = context.senderMembership;
     check.status = "verification_stale";
     if (!membership || membership.state === "unknown") return check;
-    if (membership.state !== "active" || membership.member_did_aw !== stableID) {
+    // The name that the message signs is the member's, where it signs one.
+    const { did, name } = signedLabel(context.signedName ?? "");
+    if (membership.state !== "active" || membership.member_did_aw !== stableID || (!did && name && membership.member_alias && membership.member_alias !== name)) {
       check.status = "identity_mismatch";
       return check;
     }
@@ -1152,6 +1154,8 @@ export class SenderTrustManager {
     // routes is read through the roster, as before.
     const member = await this.lookupMember(localAlias);
     if (member === null) {
+      // Not of this team; an address of its domain may be another team's member's.
+      if (trimmed.includes("/") && !trimmed.toLowerCase().startsWith(qualifiedTeamPrefix)) return this.registry.resolveIdentity(trimmed, !withID);
       throw Object.assign(new Error(`local alias ${localAlias} is not a current member of the authenticated team`), {
         statusCode: 404,
       });
