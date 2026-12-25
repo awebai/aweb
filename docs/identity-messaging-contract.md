@@ -284,19 +284,17 @@ valid evidence for a concurrent correct claim.
 
 Same-registry outbound resolution first checks locally visible recipients before
 registry resolution and keeps the signed address/DID/key/origin contract. A
-client identity's configured registry is an explicit pin for its own address
-domain. For a foreign first-contact address, the CLI and channel runtimes use
-that domain's valid `_awid` record (including bounded parent inheritance) when
-present; absence of a record, a DNS timeout, a temporary server failure, an
-unreachable resolver, or connection-refused transport falls back to the
-configured identity registry so private/offline deployments retain their
-operator-selected path. Refused or malformed DNS responses and malformed or
-ambiguous AWID records remain errors. This fallback
-is outbound address resolution policy only: explicit registry pins on
-namespace/team/address
-administrative operations always win and never consult DNS, while strict
-inbound federation authority retains its no-fallback rules above. First
-contact checks target address, DID, current key, and origin. Of these, the client
+client asks the registry that the rule in [trust-model.md](trust-model.md#which-registry-answers-for-a-domain)
+gives, for a message that it reads and for one that it sends: `aweb`, the
+channel runtimes and the wake alike. A look-up that fails is the answer, so a
+send is refused before anything leaves, with the domain and what DNS said, and
+may be sent again; a first message is `verification_stale`, and a sender
+confirmed before then stays confirmed. A registry that somebody names for an
+administrative operation on a namespace, team or address always wins and never
+consults DNS. Strict inbound federation authority retains its no-fallback rules
+above.
+
+First contact checks target address, DID, current key, and origin. Of these, the client
 leaves only an absent recipient origin to its service. Stored continuation
 requires exact active conversation/session participants and target current-key
 compatibility. Local `did:key` continuation remains separate: it requires that

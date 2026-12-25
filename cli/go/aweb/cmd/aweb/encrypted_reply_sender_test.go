@@ -225,10 +225,11 @@ func TestAnEncryptedReplyGoesOnlyToAConfirmedSender(t *testing.T) {
 		return string(got.stdout)
 	}
 	rotateIdentityKey(t, ctx, w, sam, samKey, "sam")
+	says := map[int]string{0: "the sender has a new key since this message", 3: "Ask them for a new message"}
 	before := strings.Count(thread(), answer)
 	for _, way := range []int{0, 3} {
 		got := run(bob, append(ways[way].args, "--e2ee", "--body-file", bodyFile(t, answer))...)
-		if after := strings.Count(thread(), answer); !strings.Contains(string(got.stdout), "sender_not_confirmed") || after != before {
+		if after := strings.Count(thread(), answer); !strings.Contains(string(got.stdout), "sender_not_confirmed") || !strings.Contains(string(got.stdout), says[way]) || after != before {
 			t.Errorf("to a replaced key, %s: exit %d, %d answers after %d; stdout=%s stderr=%s", ways[way].name, got.exit, after, before, got.stdout, got.stderr)
 		}
 	}

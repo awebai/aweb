@@ -81,6 +81,7 @@ func TestForgedRotationDoesNotReplaceTOFUPin(t *testing.T) {
 	t.Cleanup(server.Close)
 
 	resolver := NewRegistryResolver(server.Client(), staticTXTResolver{})
+	routeUntrustedResolverRegistriesToInjectedClient(resolver)
 	resolver.registryCache["acme.com"] = cachedValue[DomainAuthority]{
 		value:     DomainAuthority{RegistryURL: server.URL},
 		expiresAt: time.Now().Add(time.Minute),

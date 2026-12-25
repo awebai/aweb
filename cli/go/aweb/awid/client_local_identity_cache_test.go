@@ -25,6 +25,10 @@ func (r *localFreshResolver) Resolve(context.Context, string) (*ResolvedIdentity
 	return r.cached, nil
 }
 
+func (r *localFreshResolver) VerifyStableIdentity(ctx context.Context, address, stableID string) *StableIdentityVerification {
+	return historyOf(r.Resolve(ctx, address))(stableID)
+}
+
 func (r *localFreshResolver) ResolveFresh(context.Context, string) (*ResolvedIdentity, error) {
 	r.freshes++
 	if r.freshErr != nil {
@@ -76,6 +80,7 @@ func TestNormalizeSenderTrustUsesAuthenticatedNoCacheTeamRosterRefresh(t *testin
 	}
 	currentDID := ComputeDIDKey(ed25519.NewKeyFromSeed(currentSeed).Public().(ed25519.PublicKey))
 	globalDID := ComputeDIDKey(ed25519.NewKeyFromSeed(globalSeed).Public().(ed25519.PublicKey))
+	globalID := ComputeStableID(ed25519.NewKeyFromSeed(globalSeed).Public().(ed25519.PublicKey))
 	requests := 0
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if olderServerWithoutMemberLookup(w, r) {
@@ -98,7 +103,7 @@ func TestNormalizeSenderTrustUsesAuthenticatedNoCacheTeamRosterRefresh(t *testin
 			TeamID: "backend:acme.com",
 			Agents: []AgentView{
 				{Alias: "alice", DIDKey: currentDID, IdentityScope: IdentityModeLocal},
-				{Alias: "grace", DIDKey: globalDID, DIDAW: "did:aw:grace", IdentityScope: IdentityModeGlobal},
+				{Alias: "grace", DIDKey: globalDID, DIDAW: globalID, IdentityScope: IdentityModeGlobal},
 			},
 		})
 	}))
@@ -111,7 +116,8 @@ func TestNormalizeSenderTrustUsesAuthenticatedNoCacheTeamRosterRefresh(t *testin
 	client.SetAddress("backend:acme.com/bob")
 	store := NewPinStore()
 	client.SetPinStore(store, "")
-	client.SetResolver(&ChainResolver{Team: &TeamRosterResolver{Client: client, TeamID: "backend:acme.com"}})
+	registry, _ := registryWithHistory(t, "acme.com/grace", ed25519.NewKeyFromSeed(globalSeed))
+	client.SetResolver(&ChainResolver{Registry: registry, Team: &TeamRosterResolver{Client: client, TeamID: "backend:acme.com"}})
 
 	if got, _ := client.NormalizeSenderTrust(context.Background(), Failed, "alice", currentDID, "", nil, nil, nil); got != Failed || requests != 0 {
 		t.Fatalf("signature-failed status=%q requests=%d, want failed/0", got, requests)
@@ -125,9 +131,20 @@ func TestNormalizeSenderTrustUsesAuthenticatedNoCacheTeamRosterRefresh(t *testin
 	if got, _ := client.NormalizeSenderTrust(context.Background(), VerifiedLegacy, "alice", currentDID, "", nil, nil, nil); got != VerificationStale {
 		t.Fatalf("legacy local status=%q, want %q", got, VerificationStale)
 	}
-	if got, _ := client.NormalizeSenderTrust(context.Background(), Verified, "acme.com/grace", globalDID, "did:aw:grace", nil, nil, nil); got != Verified {
+	if got, _ := client.NormalizeSenderTrust(context.Background(), Verified, "acme.com/grace", globalDID, globalID, nil, nil, nil); got != Verified {
 		t.Fatalf("same-namespace global status=%q, want %q", got, Verified)
 	}
+	// A teammate shown by team and name: the row says whose the name is, and the
+	// registry of the team's domain, by the history, whose the key is.
+	other := NewPinStore()
+	client.SetPinStore(other, "")
+	if got, _ := client.NormalizeSenderTrust(context.Background(), Verified, "backend:acme.com/grace", globalDID, globalID, nil, nil, nil); got != Verified || other.Addresses["backend:acme.com/grace"] != globalID {
+		t.Fatalf("by team and name: %q, entries %v", got, other.Addresses)
+	}
+	if got, _ := client.NormalizeSenderTrust(context.Background(), Verified, "backend:acme.com/alice", globalDID, globalID, nil, nil, nil); got.Trusted() {
+		t.Fatalf("another member's name: %q", got)
+	}
+	requests -= 2
 	if requests != 3 || len(store.Pins) != 1 {
 		t.Fatalf("global result requests=%d pins=%d, want 3/1", requests, len(store.Pins))
 	}

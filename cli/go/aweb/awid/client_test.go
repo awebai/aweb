@@ -33,21 +33,44 @@ func (r stubIdentityResolver) Resolve(ctx context.Context, identifier string) (*
 	return r.resolve(ctx, identifier)
 }
 
+// VerifyStableIdentity is that of a registry whose history of the identity
+// verifies up to the key that resolve gives, unless the test has its own.
 func (r stubIdentityResolver) VerifyStableIdentity(ctx context.Context, address, stableID string) *StableIdentityVerification {
-	if r.verify == nil {
-		return nil
+	if r.verify != nil {
+		return r.verify(ctx, address, stableID)
 	}
-	return r.verify(ctx, address, stableID)
+	return historyOf(r.Resolve(ctx, address))(stableID)
+}
+
+// historyOf is the answer of a registry that has the history of the identity it
+// resolves an address to, up to its key.
+func historyOf(identity *ResolvedIdentity, err error) func(stableID string) *StableIdentityVerification {
+	return func(stableID string) *StableIdentityVerification {
+		switch {
+		case err != nil:
+			return &StableIdentityVerification{Outcome: StableIdentityDegraded, ReadError: err}
+		case identity.StableID != "" && identity.StableID != stableID:
+			return &StableIdentityVerification{Outcome: StableIdentityHardError}
+		case identity.DID == "":
+			return nil
+		}
+		return &StableIdentityVerification{Outcome: StableIdentityVerified, CurrentDIDKey: identity.DID}
+	}
 }
 
 func testTeamCertificate(t *testing.T, memberKey ed25519.PrivateKey, alias string) *TeamCertificate {
+	t.Helper()
+	return testTeamCertificateFor(t, memberKey, alias, "backend:acme.com")
+}
+
+func testTeamCertificateFor(t *testing.T, memberKey ed25519.PrivateKey, alias, team string) *TeamCertificate {
 	t.Helper()
 	_, teamKey, err := ed25519.GenerateKey(nil)
 	if err != nil {
 		t.Fatal(err)
 	}
 	cert, err := SignTeamCertificate(teamKey, TeamCertificateFields{
-		Team:          "backend:acme.com",
+		Team:          team,
 		MemberDIDKey:  ComputeDIDKey(memberKey.Public().(ed25519.PublicKey)),
 		Alias:         alias,
 		IdentityScope: IdentityModeLocal,
@@ -896,7 +919,8 @@ func TestGrantEncryptedReadsUseCustodyMetadataAndGrantRosterContinuity(t *testin
 	}
 	client.SetGrantSubject(teamID, resident.stableID, resident.did, resident.address, "resident")
 	client.SetPlainMessageSigner(&fakeE2EECustody{})
-	client.SetResolver(&ChainResolver{Team: &TeamRosterResolver{Client: client, TeamID: teamID}})
+	registry, _ := registryWithHistory(t, sender.address, sender.priv)
+	client.SetResolver(&ChainResolver{Registry: registry, Team: &TeamRosterResolver{Client: client, TeamID: teamID}})
 
 	mail, err := client.Inbox(context.Background(), InboxParams{MessageID: mailEnvelope.MessageID})
 	if err != nil {

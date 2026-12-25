@@ -92,9 +92,19 @@ func TestALaterInboxReadOfACommandAsksWhoHoldsTheKeyAgain(t *testing.T) {
 	readerKey, reader := newKey()
 	senderKey, sender := newKey()
 	senderID := ComputeStableID(senderKey.Public().(ed25519.PublicKey))
+	genesis := signedDidKeyResolution(t, senderKey, &DidKeyResolution{DIDAW: senderID, CurrentDIDKey: sender,
+		LogHead: &DidKeyEvidence{Seq: 1, Operation: "create", NewDIDKey: sender, AuthorizedBy: sender, Timestamp: "2026-11-01T00:00:00Z"}}).LogHead
 	custody, asked := AddressClaimCustodySelf, 0
 	registry := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path != "/v1/namespaces/acme.com/addresses/alice" {
+		switch r.URL.Path {
+		case "/v1/did/" + senderID + "/key":
+			_ = json.NewEncoder(w).Encode(map[string]any{"did_aw": senderID, "current_did_key": sender, "log_head": genesis})
+			return
+		case "/v1/did/" + senderID + "/log":
+			_ = json.NewEncoder(w).Encode([]DidKeyEvidence{*genesis})
+			return
+		case "/v1/namespaces/acme.com/addresses/alice":
+		default:
 			http.NotFound(w, r)
 			return
 		}

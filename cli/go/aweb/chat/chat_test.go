@@ -278,7 +278,12 @@ func registryNamingSender(address, did string) stubIdentityResolver {
 
 func (r stubIdentityResolver) VerifyStableIdentity(ctx context.Context, address, stableID string) *awid.StableIdentityVerification {
 	if r.verify == nil {
-		return nil
+		// A registry whose history of the identity verifies up to its key.
+		identity, err := r.Resolve(ctx, address)
+		if err != nil || identity.StableID != stableID {
+			return nil
+		}
+		return &awid.StableIdentityVerification{Outcome: awid.StableIdentityVerified, CurrentDIDKey: identity.DID}
 	}
 	return r.verify(ctx, address, stableID)
 }

@@ -72,10 +72,12 @@ type receivedMessage struct {
 	attachmentsAvailable     bool
 	status                   VerificationStatus
 	// checked is status for whoever takes the sender's key (senderKey), and
-	// Unverified when ReceivedSender.keyRefused.
-	checked    VerificationStatus
-	keyRefused bool
-	isContact  *bool
+	// Failed when marks.keyRefused.
+	checked VerificationStatus
+	marks   senderMarks
+	// waitsFor is the failed lookup that the message waits for, or nil.
+	waitsFor  *DomainLookupError
+	isContact *bool
 	// decryptError is the local DecryptionError code of a kept placeholder.
 	decryptError string
 }
@@ -140,11 +142,25 @@ func (c *Client) verifyReceived(ctx context.Context, r *receivedMessage) error {
 		r.fromStableID, r.fromAddress = rowStableID, rowAddress
 	}
 	r.status, r.checked = status, status
-	if r.keyRefused {
-		r.checked = Unverified
+	if !r.marks.nothingUnread {
+		r.waitsFor = c.waitsForLookup(r)
 	}
+	r.checked = r.checkedAs(status)
 	r.show(c.readerTeam())
 	return nil
+}
+
+// checkedAs is status for whoever would encrypt to the key that the message
+// carries: nothing is when it was refused, and nothing yet when the sender's home
+// could not be asked for it.
+func (r *receivedMessage) checkedAs(status VerificationStatus) VerificationStatus {
+	switch {
+	case r.marks.keyRefused:
+		return Failed
+	case r.marks.keyWaits && status.Trusted():
+		return VerificationStale
+	}
+	return status
 }
 
 // show sets the name and the address that a reader of readerTeam is shown for
@@ -469,7 +485,7 @@ func (c *Client) receivedSenderStatus(ctx context.Context, r *receivedMessage, s
 	}
 	status, r.isContact = c.NormalizeReceivedSender(ctx, status, ReceivedSender{
 		Address: address, Alias: r.fromAlias, DID: r.fromDID, StableID: r.fromStableID,
-		Membership: r.senderMembership, Rotation: r.rotationAnnouncement, Replacement: r.replacementAnnouncement, keyRefused: &r.keyRefused,
+		Membership: r.senderMembership, Rotation: r.rotationAnnouncement, Replacement: r.replacementAnnouncement, marks: &r.marks,
 		IsContact: r.isContact, Binding: &binding, IDChain: r.idChain, ReceivedAt: r.receivedAt,
 	})
 	return status
