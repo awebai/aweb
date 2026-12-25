@@ -34,8 +34,8 @@ func TestAnEncryptedThreadWithATeammateWithoutAnAddressGoesOn(t *testing.T) {
 		name, first, second string
 		encryptedFrom       int
 	}{
-		// aweb starts no encrypted thread to a teammate without an address, so
-		// these two start in plain text, and the answer encrypts them.
+		// These two start in plain text, and the answer encrypts them. One that
+		// starts encrypted: TestAThreadStartsEncryptedToATeammateWithoutAnAddress.
 		{"a person writes to an agent without an address", "pia", "abe", 2},
 		{"an agent writes to a person without an address", "ada", "paul", 2},
 		{"a person without an address writes first", "paul", "ada", 1},
