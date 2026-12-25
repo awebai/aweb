@@ -86,6 +86,9 @@ async def test_warm_roster_uses_three_statements_and_one_pool_checkout(
         return await acquire(pool)
 
     monkeypatch.setattr(connection_scope, "_acquire_from", observed_acquire)
+    # The checkouts are counted here, not the idle time: on a busy machine more
+    # than its 10 ms pass between two statements, and the connection goes back.
+    monkeypatch.setattr(connection_scope, "IDLE_PARK_SECONDS", 60)
     agents = await roster(env)
     assert any(agent["alias"] == "alice" for agent in agents)
     print(f"ROSTER_COST statements={len(statements)} checkouts={len(checkouts)}")

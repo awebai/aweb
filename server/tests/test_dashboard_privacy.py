@@ -39,6 +39,7 @@ from awid_service.main import create_app as create_registry_app
 from awid_service.testing import Registry, ServiceTransport
 from dashboard_test_support import _JWT_SECRET, _make_jwt
 from messaging_actor_support import privacy_actor, register_messaging_actors
+from prompt_server import PromptServer
 from test_messages_http import (
     _encode_certificate,
     _make_certificate,
@@ -249,7 +250,7 @@ async def privacy_stack(
                 if certificates
                 else {}
             )
-            server = uvicorn.Server(
+            server = PromptServer(
                 uvicorn.Config(
                     app, lifespan="off", log_level="error", ws="none", **server_tls
                 )

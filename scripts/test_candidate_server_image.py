@@ -360,7 +360,9 @@ else:raise SystemExit('unexpected docker call '+repr(a))
                     "vm_gate.supervisor",
                     "run",
                     str(control),
-                    "5",
+                    # The grace: enough for the real cleanup on a busy machine,
+                    # which takes seconds there. It must not end in this test.
+                    "30",
                     "bash",
                     str(ROOT / "scripts/candidate-docker-gate.sh"),
                     "--export-server-image",
@@ -391,7 +393,7 @@ else:raise SystemExit('unexpected docker call '+repr(a))
                         ready.exists(), "export did not reach its held build"
                     )
                     process.send_signal(stop_signal)
-                    stdout, stderr = process.communicate(timeout=12)
+                    stdout, stderr = process.communicate(timeout=45)
                 finally:
                     if process.poll() is None:
                         if ready.exists():

@@ -67,7 +67,8 @@ async def registry_origin(env, tmp_path, monkeypatch, secured):
             filter(None, [os.environ.get("GODEBUG"), "x509sslcertoverrideplatform=1"])
         ),
     )
-    sock = socket.socket()
+    # The protocol by name, as in privacy_stack: no 40 ms wait for each answer.
+    sock = socket.socket(proto=socket.IPPROTO_TCP)
     sock.bind(("127.0.0.1", 0))
     origin = f"https://127.0.0.1:{sock.getsockname()[1]}"
     server = uvicorn.Server(

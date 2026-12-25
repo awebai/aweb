@@ -38,6 +38,7 @@ from test_messages_http import (
     _insert_agent_encryption_assertion,
 )
 from member_rows import member_name_prefix
+from prompt_server import PromptServer
 
 
 def _socket():
@@ -53,7 +54,7 @@ def _origin(sock):
 
 @asynccontextmanager
 async def _listener(app, sock):
-    server = uvicorn.Server(
+    server = PromptServer(
         uvicorn.Config(app, lifespan="off", log_level="error", ws="none")
     )
     serving = asyncio.create_task(server.serve(sockets=[sock]))

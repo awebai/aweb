@@ -31,6 +31,7 @@ from aweb.routes import chat as chat_routes, events
 from awid.did import did_from_public_key
 from awid.registry import RegistryClient
 from awid.signing import canonical_json_bytes, sign_message
+from prompt_server import PromptServer
 from test_cli_human_reply import _pem
 from test_dashboard_privacy import TEAM, _request, privacy_app  # noqa: F401
 from test_messages_http import _make_certificate, _make_keypair
@@ -50,7 +51,7 @@ async def registry_listener(env, *, listener_socket: socket.socket | None = None
     )
     if listener_socket is None:
         sock.bind(("127.0.0.1", 0))
-    server = uvicorn.Server(
+    server = PromptServer(
         uvicorn.Config(env.registry_app, lifespan="off", log_level="error", ws="none")
     )
     serving = asyncio.create_task(server.serve(sockets=[sock]))
