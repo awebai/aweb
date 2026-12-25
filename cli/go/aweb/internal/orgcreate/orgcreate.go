@@ -161,8 +161,12 @@ type state struct {
 	Organisation     map[string]any        `json:"organisation"`
 	WritesStarted    bool                  `json:"writes_started"`
 	Completed        bool                  `json:"completed"`
-	TakenUp          bool                  `json:"taken_up,omitempty"`
 }
+
+// takenUpFile, in the founder's home, says that the organisation was taken up
+// here from another computer. It is no member of the state, which older
+// clients refuse with a member they do not know.
+const takenUpFile = "taken-up"
 
 type operation struct {
 	options Options
@@ -965,10 +969,17 @@ func (op *operation) finish(ctx context.Context, c *awid.RegistryClient, authori
 	if err != nil {
 		return result, err
 	}
+	mark := filepath.Join(op.options.Home, takenUpFile)
 	if _, err := os.Stat(record); s.Completed && errors.Is(err, os.ErrNotExist) {
-		s.TakenUp = true
+		if err := atomicfile.WriteExclusive(mark, nil, 0600); err != nil && !errors.Is(err, os.ErrExist) {
+			return result, err
+		}
 	}
-	result.TakenUp = s.TakenUp
+	if _, err := os.Stat(mark); err == nil {
+		result.TakenUp = true
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return result, err
+	}
 	s.Completed = true
 	if err := op.save(); err != nil {
 		return result, err
