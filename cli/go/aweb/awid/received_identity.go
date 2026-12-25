@@ -203,10 +203,17 @@ func (c *Client) normalizeReceivedSender(ctx context.Context, status Verificatio
 	case StableIdentityHardError:
 		return IdentityMismatch, nil
 	case StableIdentityVerified:
+		if result.CurrentDIDKey != did {
+			sender.refuseKey()
+		}
+		answer := c.judgeKnownKeys(ctx, registry, registryURL, teamURL, stableID, result.CurrentDIDKey, did, sender.ReceivedAt)
+		if answer.refused {
+			sender.refuseKey()
+			return answer.status, nil
+		}
 		// A key the owner has rotated away keeps the mail the service
 		// received while it was theirs (aweb-aeif).
 		if result.CurrentDIDKey != did {
-			sender.refuseKey()
 			if kept := registry.retiredKeyStatus(ctx, registryURL, stableID, result.CurrentDIDKey, did, sender.ReceivedAt); kept != Verified {
 				return kept, nil
 			}
@@ -214,7 +221,7 @@ func (c *Client) normalizeReceivedSender(ctx context.Context, status Verificatio
 		if result.VerifiedHead == nil {
 			return VerificationStale, nil
 		}
-		if err := c.saveIdentityCheckpoint(identityCheckpointWrite{RegistryURL: registryURL, StableID: stableID, Head: result.VerifiedHead}); err != nil {
+		if err := c.saveIdentityCheckpoint(identityCheckpointWrite{RegistryURL: registryURL, StableID: stableID, Head: result.VerifiedHead, History: answer.history, TeamURL: teamURL}); err != nil {
 			return VerificationStale, nil
 		}
 		return Verified, nil
@@ -306,11 +313,11 @@ func (c *Client) ReceivedIDTreeEnrollment(ctx context.Context, stableID, didKey 
 	if !ok || chain.Team == nil || chain.DeliveryTeamRegistry == nil {
 		return unknown
 	}
-	_, registry, err := chain.DeliveryTeamRegistry.receivedRegistry(ctx, chain.Team.TeamID)
+	registryURL, registry, err := chain.DeliveryTeamRegistry.receivedRegistry(ctx, chain.Team.TeamID)
 	if err != nil {
 		return unknown
 	}
-	key, ok := registry.loadKeyCache(stableID)
+	key, ok := registry.loadKeyCache(registryURL, stableID)
 	if !ok {
 		return unknown
 	}

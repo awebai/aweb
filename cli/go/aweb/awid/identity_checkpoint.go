@@ -96,6 +96,11 @@ type identityCheckpointWrite struct {
 	// CarriesPinAnchor: the head was verified from the anchor kept on the pin,
 	// which this checkpoint now holds; the pin's copy is cleared.
 	CarriesPinAnchor bool
+	// History is the keys of the registry's whole log, when judgeKnownKeys read
+	// it, and TeamURL the registry of the reader's team, as it was given. The
+	// checkpoint is written only if they still account for every known key.
+	History []string
+	TeamURL string
 }
 
 // identityCheckpoints decodes the checkpoint map; the caller holds the pin
@@ -167,26 +172,6 @@ func (c *Client) identityCheckpointOrPinAnchor(registryURL, stableID string) (he
 	return &VerifiedLogHead{Seq: pin.LogSeq, EntryHash: pin.LogEntryHash, CurrentDIDKey: pin.DIDKey}, true
 }
 
-// identityCheckpointedElsewhere reports a checkpoint for stableID at a
-// registry other than registryURL: the identity has moved registries.
-func (c *Client) identityCheckpointedElsewhere(registryURL, stableID string) bool {
-	if c.pinStore == nil {
-		return false
-	}
-	c.pinStore.mu.Lock()
-	defer c.pinStore.mu.Unlock()
-	heads, err := c.identityCheckpoints()
-	if err != nil {
-		return false
-	}
-	for registry, identities := range heads {
-		if registry != registryURL && identities[stableID] != nil {
-			return true
-		}
-	}
-	return false
-}
-
 // saveIdentityCheckpoint advances the checkpoint for (registry, stable ID) to
 // a verified head. Reading, comparing and saving are one critical section, so
 // two verifications cannot both pass the comparison and write out of order. A
@@ -201,6 +186,13 @@ func (c *Client) saveIdentityCheckpoint(write identityCheckpointWrite) error {
 	heads, err := c.identityCheckpoints()
 	if err != nil {
 		return err
+	}
+	known, err := c.keysKnownElsewhere(write.RegistryURL, write.TeamURL, write.StableID)
+	if err != nil {
+		return err
+	}
+	if _, missing := unaccounted(known, write.Head.CurrentDIDKey, write.History); missing {
+		return errKnownKeysChanged
 	}
 	if heads[write.RegistryURL] == nil {
 		heads[write.RegistryURL] = map[string]*VerifiedLogHead{}

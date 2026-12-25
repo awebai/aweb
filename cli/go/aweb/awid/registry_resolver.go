@@ -460,8 +460,7 @@ func (r *RegistryResolver) VerifyStableIdentityCurrent(ctx context.Context, addr
 
 // VerifyStableIdentityCheckpointed is VerifyStableIdentityCurrent against the
 // caller's anti-rollback checkpoint for the registry that answers: checkpoint
-// is asked for that registry before verifying. The result names the registry,
-// and whether it had no checkpoint for this identity (NewCheckpoint).
+// is asked for that registry before verifying. The result names the registry.
 func (r *RegistryResolver) VerifyStableIdentityCheckpointed(ctx context.Context, address, stableID, expectedCurrentDIDKey string, checkpoint func(registryURL string) *VerifiedLogHead) *StableIdentityVerification {
 	domain, name, ok := splitRegistryAddress(address)
 	if !ok || strings.TrimSpace(stableID) == "" {
@@ -496,10 +495,9 @@ func (r *RegistryResolver) VerifyStableIdentityCheckpointed(ctx context.Context,
 		}
 	}
 	registryURL := addr.authority.RegistryURL
-	newCheckpoint := r.seedCheckpoint(registryURL, stableID, checkpoint)
+	r.seedCheckpoint(registryURL, stableID, checkpoint)
 	result := r.verifyStableIdentityAtRegistry(ctx, registryURL, stableID, expectedCurrentDIDKey, false)
 	result.RegistryURL = registryURL
-	result.NewCheckpoint = newCheckpoint
 	return result
 }
 
@@ -633,20 +631,14 @@ func (r *RegistryResolver) seedAnchor(key, stableID string, head *VerifiedLogHea
 }
 
 // seedCheckpoint installs the caller's persisted checkpoint for registryURL
-// (seeding only ever advances the in-memory anchor). It reports whether the
-// caller holds no checkpoint for this identity at that registry: a new
-// checkpoint. A head this resolver cached while resolving the same message is
-// not a checkpoint.
-func (r *RegistryResolver) seedCheckpoint(registryURL, stableID string, checkpoint func(registryURL string) *VerifiedLogHead) bool {
+// (seeding only ever advances the in-memory anchor).
+func (r *RegistryResolver) seedCheckpoint(registryURL, stableID string, checkpoint func(registryURL string) *VerifiedLogHead) {
 	if checkpoint == nil {
-		return true
+		return
 	}
-	head := checkpoint(registryURL)
-	if head == nil {
-		return true
+	if head := checkpoint(registryURL); head != nil {
+		r.SeedVerifiedHeadAt(registryURL, stableID, head)
 	}
-	r.SeedVerifiedHeadAt(registryURL, stableID, head)
-	return false
 }
 
 func (r *RegistryResolver) verifyStableIdentityViaFullLog(ctx context.Context, registryURL, stableID, currentDIDKey string) *StableIdentityVerification {
@@ -897,7 +889,7 @@ func (r *RegistryResolver) resolveTeamMemberFresh(ctx context.Context, teamID, a
 
 func (r *RegistryResolver) resolveKeyFresh(ctx context.Context, registryURL, didAW string, forceRefresh bool) (*DidKeyResolution, error) {
 	if !forceRefresh {
-		if cached, ok := r.loadKeyCache(didAW); ok {
+		if cached, ok := r.loadKeyCache(registryURL, didAW); ok {
 			return cached, nil
 		}
 	}
@@ -937,7 +929,7 @@ func (r *RegistryResolver) resolveKeyFresh(ctx context.Context, registryURL, did
 			return nil, fmt.Errorf("RegistryResolver: invalid encryption key assertion for %s: %w", didAW, err)
 		}
 	}
-	r.storeKeyCache(didAW, res, registryKeyTTL)
+	r.storeKeyCache(registryURL, didAW, res, registryKeyTTL)
 	return res, nil
 }
 
@@ -1136,21 +1128,24 @@ func (r *RegistryResolver) storeMemberCache(key string, value *registryTeamMembe
 	r.memberCache[key] = cachedValue[*registryTeamMemberCacheValue]{value: value, expiresAt: r.now().Add(ttl)}
 }
 
-func (r *RegistryResolver) loadKeyCache(didAW string) (*DidKeyResolution, bool) {
+// The key cache is by registry and ID: one registry's answer is never given for
+// another's.
+func (r *RegistryResolver) loadKeyCache(registryURL, didAW string) (*DidKeyResolution, bool) {
+	key := headCacheKey(registryURL, didAW)
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	entry, ok := r.keyCache[didAW]
+	entry, ok := r.keyCache[key]
 	if !ok || r.now().After(entry.expiresAt) {
-		delete(r.keyCache, didAW)
+		delete(r.keyCache, key)
 		return nil, false
 	}
 	return entry.value, true
 }
 
-func (r *RegistryResolver) storeKeyCache(didAW string, value *DidKeyResolution, ttl time.Duration) {
+func (r *RegistryResolver) storeKeyCache(registryURL, didAW string, value *DidKeyResolution, ttl time.Duration) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	r.keyCache[didAW] = cachedValue[*DidKeyResolution]{value: value, expiresAt: r.now().Add(ttl)}
+	r.keyCache[headCacheKey(registryURL, didAW)] = cachedValue[*DidKeyResolution]{value: value, expiresAt: r.now().Add(ttl)}
 }
 
 // didLogContainsEntry reports whether the served log carries the exact entry we

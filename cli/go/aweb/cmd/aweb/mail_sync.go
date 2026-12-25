@@ -28,6 +28,7 @@ import (
 	"github.com/awebai/aw/aweb/internal/founderauth"
 	"github.com/awebai/aw/aweb/internal/personlocal"
 	"github.com/awebai/aw/aweb/internal/standinghome"
+	"github.com/awebai/aw/aweb/internal/termtext"
 	"github.com/spf13/cobra"
 )
 
@@ -1687,7 +1688,7 @@ func (s *mailSync) hold(mail awid.InboxMessage) {
 		fmt.Fprintln(s.errOut, "aweb mail sync: this server does not say whose key signed a mail, so mail of senders with no permanent ID waits; upgrade the server")
 	}
 	if lookup != nil {
-		fmt.Fprintf(s.errOut, "aweb mail sync: mail of senders at %s waits: %v\n", lookup.Domain, lookup)
+		fmt.Fprintf(s.errOut, "aweb mail sync: mail of senders at %s waits: %s\n", termtext.Line(lookup.Domain), termtext.Line(lookup.Error()))
 	}
 	if full {
 		s.mu.Lock()

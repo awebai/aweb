@@ -83,7 +83,7 @@ func (e *RecipientResolutionError) Error() string {
 		again := ""
 		var lookup *DomainLookupError
 		if errors.As(e.Err, &lookup) {
-			again = "; send it again when DNS answers"
+			again = "; send it again later"
 		}
 		return fmt.Sprintf("resolve recipient %q for signed %s: %s. Nothing was sent%s", e.Target, msgType, crossErr.Error(), again)
 	}
@@ -1169,7 +1169,7 @@ func (c *Client) normalizeSenderTrust(ctx context.Context, status VerificationSt
 	// process accept a log head we have already moved past (default-aajc.8),
 	// so a failure to commit it must not be reported as verified.
 	if evidence.head != nil && evidence.registryURL != "" {
-		if err := c.saveIdentityCheckpoint(identityCheckpointWrite{RegistryURL: evidence.registryURL, StableID: fromStableID, Head: evidence.head, CarriesPinAnchor: evidence.pinAnchorSeed}); err != nil {
+		if err := c.saveIdentityCheckpoint(identityCheckpointWrite{RegistryURL: evidence.registryURL, StableID: fromStableID, Head: evidence.head, CarriesPinAnchor: evidence.pinAnchorSeed, History: evidence.history, TeamURL: evidence.teamURL}); err != nil {
 			if status == Verified || status == VerifiedCustodial {
 				status = VerificationStale
 			}
@@ -1210,13 +1210,12 @@ type registryEvidence struct {
 	// retiredKey: the signing key is not the current one, and the registry's
 	// log shows it was the identity's when the service received the mail.
 	// Such a message never creates, moves or refreshes a pin.
-	retiredKey bool
-	// movedRegistry: the answering registry had no checkpoint for this
-	// identity while another registry has one. Across a move only the pin's
-	// key binding protects, so the pin does not follow a key change.
-	movedRegistry bool
-	head          *VerifiedLogHead
-	registryURL   string
+	retiredKey  bool
+	head        *VerifiedLogHead
+	registryURL string
+	// history and teamURL are identityCheckpointWrite's.
+	history []string
+	teamURL string
 	// pinAnchorSeed: the verification was seeded from the pin's legacy
 	// anchor, which the new checkpoint then carries.
 	pinAnchorSeed bool
@@ -1278,6 +1277,13 @@ func (c *Client) checkStableIdentityRegistry(ctx context.Context, status Verific
 		evidence.status = VerificationStale
 	case StableIdentityVerified:
 		currentDIDKey := strings.TrimSpace(result.CurrentDIDKey)
+		evidence.teamURL = c.readerTeamRegistry(ctx)
+		answer := c.judgeKnownKeys(ctx, c.addressRegistry(), result.RegistryURL, evidence.teamURL, fromStableID, currentDIDKey, fromDID, receivedAt)
+		if answer.refused {
+			evidence.status, evidence.retiredKey = answer.status, true
+			return evidence
+		}
+		evidence.history = answer.history
 		if currentDIDKey != "" && currentDIDKey != fromDID {
 			// A key the owner has rotated away keeps the mail the service
 			// received while it was theirs (aweb-aeif).
@@ -1297,7 +1303,6 @@ func (c *Client) checkStableIdentityRegistry(ctx context.Context, status Verific
 		evidence.currentKeyConfirmed = currentDIDKey == fromDID
 		evidence.head = result.VerifiedHead
 		evidence.registryURL = result.RegistryURL
-		evidence.movedRegistry = result.NewCheckpoint && c.identityCheckpointedElsewhere(result.RegistryURL, fromStableID)
 	case StableIdentityHardError:
 		evidence.status = IdentityMismatch
 	}
@@ -1489,10 +1494,8 @@ func (c *Client) checkResolvedSenderPin(ctx context.Context, check resolvedSende
 				// which the DID log DOES prove (did:aw -> did:key), so a verified
 				// registry chain is sufficient here. It says nothing about address
 				// ownership — that is enforced in the mismatch branch below.
-				// Across a registry move the new registry's chain has no
-				// checkpoint behind it: the pin's key binding decides, and a key
-				// other than the pinned one is a mismatch (docs/trust-model.md).
-				if registryConfirmedCurrentKey && !evidence.movedRegistry {
+				// Across a registry move judgeKnownKeys has judged the chain.
+				if registryConfirmedCurrentKey {
 					c.pinStore.StorePin(pinKey, trustAddress, "", "")
 					c.pinStore.Pins[pinKey].StableID = fromStableID
 					c.pinStore.Pins[pinKey].DIDKey = fromDID

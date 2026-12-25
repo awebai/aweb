@@ -305,10 +305,15 @@ func (d *scriptedDNS) LookupTXT(_ context.Context, name string) ([]string, error
 		return nil, &net.DNSError{Err: "no such host", Name: name, IsNotFound: true}
 	case answer.Answer == "fails":
 		return nil, d.failure
+	case answer.Answer == "malformed":
+		return []string{"awid=v2; controller=" + d.controller + ";"}, nil
 	}
 	record := "awid=v1; controller=" + d.controller + ";"
 	if answer.Registry != nil {
 		record += " registry=" + *answer.Registry + ";"
+	}
+	if answer.Answer == "two-records" {
+		return []string{record, record}, nil
 	}
 	return []string{record}, nil
 }
@@ -363,14 +368,15 @@ func TestTheRegistryAskedAboutASenderAndForASend(t *testing.T) {
 			} `json:"reader"`
 			DNS    json.RawMessage `json:"dns"`
 			Sender struct {
-				Address    *string  `json:"address"`
-				IDChain    bool     `json:"id_chain"`
-				VerifiedAt []string `json:"verified_at"`
+				Address     *string  `json:"address"`
+				IDChain     *string  `json:"id_chain"`
+				PermanentID *bool    `json:"permanent_id"`
+				VerifiedAt  []string `json:"verified_at"`
 			} `json:"sender"`
 			Asked *string `json:"asked"`
 		} `json:"vectors"`
 	}
-	if err := json.Unmarshal(raw, &table); err != nil || len(table.Vectors) < 23 {
+	if err := json.Unmarshal(raw, &table); err != nil || len(table.Vectors) < 51 {
 		t.Fatalf("%d cases: %v", len(table.Vectors), err)
 	}
 	value := func(s *string) string {
@@ -423,17 +429,27 @@ func TestTheRegistryAskedAboutASenderAndForASend(t *testing.T) {
 						{Alias: "carol", DIDKey: w.sender.DID, DIDAW: w.sender.StableID, Address: value(c.Sender.Address), IdentityScope: IdentityModeGlobal}}})
 				}))
 				defer roster.Close()
-				member, err := NewWithCertificate(roster.URL, seededKey(11), testTeamCertificateFor(t, seededKey(11), "bob", c.Reader.Team))
+				rosterClient, err := NewWithCertificate(roster.URL, seededKey(11), testTeamCertificateFor(t, seededKey(11), "bob", c.Reader.Team))
 				if err != nil {
 					t.Fatal(err)
 				}
-				w.client.SetResolver(&ChainResolver{Team: &TeamRosterResolver{Client: member, TeamID: c.Reader.Team}, DeliveryTeamRegistry: team, Registry: reader,
+				w.client.SetResolver(&ChainResolver{Team: &TeamRosterResolver{Client: rosterClient, TeamID: c.Reader.Team}, DeliveryTeamRegistry: team, Registry: reader,
 					External: &StrictFederationExternalResolver{TXTResolver: asRecipientDNS{dns}, HostResolver: &strictTestHosts{},
 						HTTPFactory: func(string, []string, int64) (*http.Client, error) { return registries, nil }}})
 				sender := w.sender
 				sender.Address = value(c.Sender.Address)
-				if !c.Sender.IDChain {
+				switch value(c.Sender.IDChain) {
+				case "":
 					sender.IDChain = nil
+				case "human-leaf-is-itself":
+				default:
+					sender.IDChain = vectorChain(t, value(c.Sender.IDChain))
+				}
+				member := *sender.Membership
+				member.TeamID, sender.Membership = c.Reader.Team, &member
+				if c.Sender.PermanentID != nil && !*c.Sender.PermanentID {
+					sender.StableID = ""
+					member.MemberDIDAW, member.MemberDIDKey, member.MemberAlias = "", sender.DID, sender.Alias
 				}
 				for _, at := range c.Sender.VerifiedAt {
 					head := &VerifiedLogHead{Seq: 1, EntryHash: strings.Repeat("a", 64), CurrentDIDKey: sender.DID}
@@ -445,8 +461,12 @@ func TestTheRegistryAskedAboutASenderAndForASend(t *testing.T) {
 				if !asked.only(c.Asked) || len(dns.unlisted) != 0 {
 					t.Errorf("a sender: asked %v, looked up %v; want only %q", asked.hosts, dns.unlisted, value(c.Asked))
 				}
-				if c.Asked == nil && status != VerificationStale {
-					t.Errorf("nobody was asked: %s", status)
+				want := VerificationStale
+				if c.Sender.PermanentID != nil && !*c.Sender.PermanentID {
+					want = Verified // By the service's member row.
+				}
+				if c.Asked == nil && status != want {
+					t.Errorf("nobody was asked: %s; want %s", status, want)
 				}
 				if sender.Address == "" {
 					return
@@ -456,9 +476,9 @@ func TestTheRegistryAskedAboutASenderAndForASend(t *testing.T) {
 				if !asked.only(c.Asked) || len(dns.unlisted) != 0 || err == nil {
 					t.Errorf("a send: asked %v, looked up %v, %v; want only %q", asked.hosts, dns.unlisted, err, value(c.Asked))
 				}
-				if c.Asked == nil {
+				if strings.Contains(string(c.DNS), `"fails"`) && c.Asked == nil {
 					refused := (&RecipientResolutionError{Target: sender.Address, MessageType: "mail", Err: err}).Error()
-					for _, word := range []string{"the registry of " + strings.Split(sender.Address, "/")[0] + " could not be looked up in DNS (", failure.(*net.DNSError).Err, "Nothing was sent; send it again when DNS answers"} {
+					for _, word := range []string{"the registry of " + strings.Split(sender.Address, "/")[0] + " could not be looked up in DNS (", failure.(*net.DNSError).Err, "Nothing was sent; send it again later"} {
 						if !strings.Contains(refused, word) {
 							t.Errorf("a send says %q, without %q", refused, word)
 						}
@@ -467,4 +487,22 @@ func TestTheRegistryAskedAboutASenderAndForASend(t *testing.T) {
 			})
 		}
 	}
+}
+
+// vectorChain is the ID chain of a case of docs/vectors/id-certificates-v1.json.
+func vectorChain(t *testing.T, name string) map[string]any {
+	t.Helper()
+	v := loadStatusVectors(t)
+	for _, test := range v.Cases {
+		if test.Name != name {
+			continue
+		}
+		certificates := make([]any, 0, len(test.Chain))
+		for _, name := range test.Chain {
+			certificates = append(certificates, v.Certificates[name].Signed)
+		}
+		return map[string]any{"v": 1, "type": "aweb.id-chain", "certificates": certificates}
+	}
+	t.Fatalf("the vectors have no case %q", name)
+	return nil
 }
