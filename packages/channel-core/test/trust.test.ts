@@ -13,6 +13,7 @@ import {
   type RotationAnnouncement,
 } from "../src/index.js";
 import { olderServerWithoutMemberLookup } from "./support/older_server.js";
+import { answeringRegistry, registryOf, silentHome } from "./support/registry_answer.js";
 
 // Delegate to the real verifier while observing whether malformed input reaches it.
 const verifyCalls = vi.hoisted(() => vi.fn());
@@ -85,7 +86,7 @@ describe("SenderTrustManager", () => {
     const trust = new SenderTrustManager(
       { get: vi.fn() } as never,
       {
-        verifyStableIdentity: async () => ({ outcome: "OK_DEGRADED" }),
+        verifyStableIdentity: registryOf({ "did:aw:custodial": did }),
         resolveIdentity: async () => ({
           did,
           stableID: "did:aw:custodial",
@@ -112,7 +113,7 @@ describe("SenderTrustManager", () => {
     const trust = new SenderTrustManager(
       { get: vi.fn() } as never,
       {
-        verifyStableIdentity: async () => ({ outcome: "OK_DEGRADED" }),
+        verifyStableIdentity: registryOf({ "did:aw:custodial": did }),
         resolveIdentity: async () => ({
           did,
           stableID: "did:aw:custodial",
@@ -190,7 +191,7 @@ describe("SenderTrustManager", () => {
             "grace",
           ),
         }),
-        { verifyStableIdentity: async () => ({ outcome: "OK_DEGRADED" }) } as never,
+        { verifyStableIdentity: registryOf({ "did:aw:grace": owner.did }) } as never,
         "backend:acme.com",
         "",
       );
@@ -213,7 +214,7 @@ describe("SenderTrustManager", () => {
           "grace",
         ),
       }),
-      { verifyStableIdentity: async () => ({ outcome: "OK_DEGRADED" }) } as never,
+      { verifyStableIdentity: registryOf({ "did:aw:grace": globalIdentity.did }) } as never,
       "backend:acme.com",
       "",
     );
@@ -237,7 +238,7 @@ describe("SenderTrustManager", () => {
     const get = vi.fn(() => rosterPending);
     const trust = new SenderTrustManager(
       authenticatedTeamClient({ get }),
-      { verifyStableIdentity: async () => ({ outcome: "OK_DEGRADED" }) } as never,
+      { verifyStableIdentity: registryOf({ "did:aw:alice": alice.did, "did:aw:bob": bob.did }) } as never,
       "backend:acme.com",
       "",
     );
@@ -452,7 +453,7 @@ describe("SenderTrustManager", () => {
     }));
     const trust = new SenderTrustManager(
       authenticatedTeamClient({ get }),
-      { verifyStableIdentity: async () => ({ outcome: "OK_DEGRADED" }) } as never,
+      { verifyStableIdentity: registryOf({ "did:aw:alice": rosterIdentity.did }) } as never,
       "backend:acme.com",
       "",
     );
@@ -504,7 +505,7 @@ describe("SenderTrustManager", () => {
       });
     const trust = new SenderTrustManager(
       authenticatedTeamClient({ get }),
-      { verifyStableIdentity: async () => ({ outcome: "OK_DEGRADED" }) } as never,
+      { verifyStableIdentity: registryOf({ "did:aw:alice": currentAlice.did, "did:aw:bob": bob.did }) } as never,
       "backend:acme.com",
       "",
       "",
@@ -566,7 +567,7 @@ describe("SenderTrustManager", () => {
     store.storePin(sender.did, address, "", "");
     const before = store.toYAML();
     const trust = new SenderTrustManager({ get: vi.fn() } as never, {
-      verifyStableIdentity: async () => ({ outcome: "OK_DEGRADED" }),
+      verifyStableIdentity: registryOf({ "did:aw:alice": sender.did }),
       resolveIdentity: async () => {
         if (!registered) throw new Error("registry unavailable");
         return { did: sender.did, stableID: registered, address, custody: "self", identityScope: "global" };
@@ -605,8 +606,11 @@ describe("SenderTrustManager", () => {
     // The entry of the key alone is at the second address: the ID has its own at the first.
     store.recordConfirmedIdentity("did:aw:alice", "acme.com/alice", "did:aw:alice", sender.did);
     store.storePin(sender.did, "other.test/alice", "", "");
+    store.advanceReceivedIdentityCheckpoint(answeringRegistry, "did:aw:alice", { seq: 1, entryHash: "a".repeat(64), currentDidKey: sender.did, stateHash: "", fetchedAt: 1 });
     const registry = {
-      verifyStableIdentity: async () => ({ outcome: "OK_DEGRADED" }),
+      verifyStableIdentity: async (address: string, id: string, did: string) =>
+        away ? { outcome: "OK_DEGRADED" as const } : registryOf({ "did:aw:alice": sender.did })(address, id, did),
+      verifyAtHome: silentHome,
       resolveIdentity: async (address: string) => {
         if (away) throw new Error("registry unavailable");
         return { did: sender.did, stableID: "did:aw:alice", address, custody: "self", identityScope: "global" };
@@ -626,8 +630,10 @@ describe("SenderTrustManager", () => {
     const sender = await didFromSeed(82), other = await didFromSeed(83);
     const store = new PinStore();
     store.recordConfirmedIdentity("did:aw:alice", "acme.com/alice", "did:aw:alice", sender.did);
+    store.advanceReceivedIdentityCheckpoint(answeringRegistry, "did:aw:alice", { seq: 1, entryHash: "a".repeat(64), currentDidKey: sender.did, stateHash: "", fetchedAt: 1 });
     const trust = new SenderTrustManager({ get: vi.fn() } as never, {
       verifyStableIdentity: async () => ({ outcome: "OK_DEGRADED" }),
+      verifyAtHome: silentHome,
       resolveIdentity: async () => { throw new Error("registry unavailable"); },
     } as never, "backend:acme.com", "");
     const read = async (did: string, stableID: string) => (await trust.normalizeTrust(store, "verified", "acme.com/alice", did, stableID, undefined)).status;
@@ -775,7 +781,7 @@ describe("SenderTrustManager", () => {
     const store = new PinStore();
     const trust = new SenderTrustManager(
       client,
-      { verifyStableIdentity: async () => ({ outcome: "OK_DEGRADED" }) } as never,
+      { verifyStableIdentity: registryOf({ "did:aw:grace": globalIdentity.did }) } as never,
       "backend:acme.com",
       "",
     );
@@ -885,7 +891,7 @@ describe("SenderTrustManager", () => {
     expect(verifyCalls).not.toHaveBeenCalled();
   });
 
-  test("accepts valid rotation announcements", async () => {
+  test("a rotation announcement moves no entry for a sender with a permanent ID", async () => {
     const oldIdentity = await didFromSeed(4);
     const newIdentity = await didFromSeed(5);
     const timestamp = new Date().toISOString().replace(/\.\d{3}Z$/, "Z");
@@ -905,7 +911,7 @@ describe("SenderTrustManager", () => {
     const trust = new SenderTrustManager(
       {} as never,
       {
-        verifyStableIdentity: async () => ({ outcome: "OK_DEGRADED" }),
+        verifyStableIdentity: registryOf({ "did:aw:test": newIdentity.did }),
         resolveIdentity: async () => ({
           did: newIdentity.did,
           stableID: "did:aw:test",
@@ -928,8 +934,8 @@ describe("SenderTrustManager", () => {
       undefined,
       announcement,
     );
-    expect(result.status).toBe("verified");
-    expect(store.addresses.get("acme.com/alice")).toBe("did:aw:test");
+    expect(result.status).toBe("identity_mismatch");
+    expect(store.addresses.get("acme.com/alice")).toBe(oldIdentity.did);
   });
 
   test("accepts valid replacement announcements for public addresses", async () => {
@@ -957,7 +963,7 @@ describe("SenderTrustManager", () => {
     const trust = new SenderTrustManager(
       { get: async () => ({}) } as never,
       {
-        verifyStableIdentity: async () => ({ outcome: "OK_DEGRADED" }),
+        verifyStableIdentity: registryOf({ "did:aw:test": newIdentity.did }),
         resolveIdentity: async () => ({
           did: newIdentity.did,
           stableID: "did:aw:test",
@@ -984,6 +990,30 @@ describe("SenderTrustManager", () => {
     );
     expect(result.status).toBe("verified");
     expect(store.addresses.get("acme.com/alice")).toBe("did:aw:test");
+  });
+
+  test("an address that its domain gives to another ID moves with the controller's announcement, and that ID has a home of its own", async () => {
+    const first = await didFromSeed(61), second = await didFromSeed(62), controller = await didFromSeed(63);
+    const address = "acme.com/alice", ID1 = "did:aw:first", ID2 = "did:aw:second", home1 = "https://first.example";
+    const timestamp = new Date().toISOString().replace(/\.\d{3}Z$/, "Z");
+    const announce = async (old: string): Promise<ReplacementAnnouncement> => ({
+      address, old_did: old, new_did: second.did, controller_did: controller.did, timestamp,
+      controller_signature: b64(await ed.signAsync(new TextEncoder().encode(canonicalReplacementJSON(address, controller.did, old, second.did, timestamp)), controller.seed)),
+    });
+    // A real announcement names the ID that is replaced, and never its key.
+    for (const [announcement, status, holder] of [[await announce(ID1), "verified", ID2], [await announce(first.did), "identity_mismatch", ID1], [undefined, "identity_mismatch", ID1]] as const) {
+      const store = new PinStore();
+      store.recordConfirmedIdentity(ID1, address, ID1, first.did);
+      store.advanceReceivedIdentityCheckpoint(home1, ID1, { seq: 1, entryHash: "c".repeat(64), currentDidKey: first.did, stateHash: "", fetchedAt: 1 });
+      const trust = new SenderTrustManager({ get: vi.fn() } as never, {
+        verifyStableIdentity: registryOf({ [ID2]: second.did }),
+        resolveIdentity: async () => ({ did: "", stableID: ID2, address, controllerDid: controller.did, custody: "self", identityScope: "global" }),
+      } as never, "backend:acme.com", "");
+      expect((await trust.normalizeTrust(store, "verified", address, second.did, ID2, undefined, undefined, undefined, announcement)).status).toBe(status);
+      expect(store.addresses.get(address)).toBe(holder);
+      expect(store.identityCheckpointRegistries(ID1)).toEqual([home1]);
+      expect(store.identityCheckpointRegistries(ID2)).toEqual(status === "verified" ? [answeringRegistry] : []);
+    }
   });
 
   test("authorized replacement cleanup cannot resurrect removed unknown pin fields", async () => {
@@ -1020,7 +1050,7 @@ describe("SenderTrustManager", () => {
     const trust = new SenderTrustManager(
       { get: async () => ({}) } as never,
       {
-        verifyStableIdentity: async () => ({ outcome: "OK_DEGRADED" }),
+        verifyStableIdentity: registryOf({ "did:aw:newAlice": newIdentity.did }),
         resolveIdentity: async () => ({
           did: newIdentity.did,
           stableID: "did:aw:newAlice",
@@ -1059,7 +1089,7 @@ describe("SenderTrustManager", () => {
     expect(emitted.pins[oldIdentity.did].future_anti_rollback_anchor).toBeUndefined();
   });
 
-  test("pins the local namespace address when registry verification degrades for a public address", async () => {
+  test("pins the local namespace address when the registry verifies the public address", async () => {
     const { did } = await didFromSeed(9);
     const stableID = "did:aw:test";
     const store = new PinStore();
@@ -1079,7 +1109,7 @@ describe("SenderTrustManager", () => {
       verifyStableIdentity: vi.fn(async (address: string, stable: string) => {
         expect(address).toBe("acme.com/alice");
         expect(stable).toBe(stableID);
-        return { outcome: "OK_DEGRADED" };
+        return registryOf({ [stableID]: did })(address, stable, did);
       }),
     };
     const trust = new SenderTrustManager(client as never, registry as never, "backend:acme.com", "");
@@ -1138,7 +1168,7 @@ describe("SenderTrustManager", () => {
           custody: "self",
           identityScope: "global",
         }),
-        verifyStableIdentity: async () => ({ outcome: "OK_DEGRADED" }),
+        verifyStableIdentity: registryOf({ [stableID]: identity.did }),
       } as never,
       "backend:acme.com",
       "",
@@ -1193,7 +1223,7 @@ describe("SenderTrustManager", () => {
           custody: "self",
           identityScope: "global",
         }),
-        verifyStableIdentity: async () => ({ outcome: "OK_DEGRADED" }),
+        verifyStableIdentity: registryOf({ [stableID]: identity.did }),
       } as never,
       "backend:acme.com",
       "",
@@ -1230,7 +1260,7 @@ describe("SenderTrustManager", () => {
     const trust = new SenderTrustManager(
       { get: vi.fn() } as never,
       {
-        verifyStableIdentity: async () => ({ outcome: "OK_VERIFIED", currentDidKey: newIdentity.did }),
+        verifyStableIdentity: registryOf({ [stableID]: newIdentity.did }),
         resolveIdentity: async () => ({
           did: newIdentity.did,
           stableID,
@@ -1269,7 +1299,7 @@ describe("SenderTrustManager", () => {
     const trust = new SenderTrustManager(
       { get: vi.fn() } as never,
       {
-        verifyStableIdentity: async () => ({ outcome: "OK_VERIFIED", currentDidKey: newIdentity.did }),
+        verifyStableIdentity: registryOf({ [newStableID]: newIdentity.did }),
         resolveIdentity: async () => ({
           did: newIdentity.did,
           stableID: newStableID,
@@ -1333,25 +1363,18 @@ describe("SenderTrustManager", () => {
       {} as never,
       "backend:acme.com",
       "",
-    ) as SenderTrustManager & {
-      persistIdentityCheckpoint(
-        target: PinStore,
-        write: {
-          registryURL?: string;
-          stableID?: string;
-          head?: { seq: number; entryHash: string; stateHash: string; currentDidKey: string; fetchedAt: number };
-          carriesPinAnchor: boolean;
-        },
-      ): boolean | "refused";
+    ) as unknown as {
+      recordState(target: PinStore, stableID: string, state: {
+        registryURL: string;
+        head: { seq: number; entryHash: string; stateHash: string; currentDidKey: string; fetchedAt: number };
+      }): boolean | "refused";
     };
 
     for (const seq of [1.5, Number.NaN, Number.POSITIVE_INFINITY, Number.MAX_SAFE_INTEGER + 1]) {
-      expect(trust.persistIdentityCheckpoint(store, {
+      expect(trust.recordState(store, stableID, {
         registryURL: "https://registry.example",
-        stableID,
         head: { seq, entryHash: "a".repeat(64), stateHash: "b".repeat(64), currentDidKey: "did:key:zcheckpoint", fetchedAt: 0 },
-        carriesPinAnchor: false,
-      })).toBe(false);
+      })).toBe("refused");
     }
 
     expect(store.identityCheckpointRegistries(stableID)).toEqual([]);
@@ -1364,9 +1387,8 @@ describe("SenderTrustManager", () => {
     const store = new PinStore();
     const trust = new SenderTrustManager({ get: vi.fn() } as never, {
       resolveIdentity: async () => ({ did: identity.did, stableID, address, custody: "self", identityScope: "global" }),
-      verifyStableIdentity: async (_address: string, _id: string, _did: string, checkpointFor?: (registry: string) => unknown) => {
-        checkpointFor?.(registryURL);
-        return { outcome: "OK_VERIFIED", currentDidKey: identity.did, verifiedHead: head, registryURL, newCheckpoint: true };
+      verifyStableIdentity: async (_address: string, _id: string, _did: string) => {
+        return { outcome: "OK_VERIFIED", currentDidKey: identity.did, verifiedHead: head, registryURL };
       },
     } as never, "backend:acme.com", "");
     const prepare = () => trust.resolveTrustMetadata("verified", address, stableID, undefined, undefined,
@@ -1396,10 +1418,10 @@ describe("SenderTrustManager", () => {
     ];
     const seeds: unknown[] = [];
     const verifyStableIdentity = vi.fn(async (_address: string, _stableID: string, _did: string,
-      checkpointFor?: (registry: string) => unknown) => {
+      _home: unknown, checkpointFor?: (registry: string) => unknown) => {
       seeds.push(checkpointFor?.(registryURL));
       return { outcome: "OK_VERIFIED", currentDidKey: identity.did, verifiedHead: answers[seeds.length - 1],
-        registryURL, newCheckpoint: false };
+        registryURL };
     });
     const trust = new SenderTrustManager(
       { get: vi.fn() } as never,

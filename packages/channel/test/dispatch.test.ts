@@ -339,7 +339,8 @@ describe("dispatchEvent", () => {
       { get: vi.fn() } as never,
       {
         idStatus: { enrollmentFor },
-        verifyStableIdentity: vi.fn(async () => ({ outcome: "OK_DEGRADED" })),
+        verifyStableIdentity: vi.fn(async () => ({ outcome: "OK_VERIFIED", currentDidKey: vectors.did, registryURL: "https://registry.example",
+          verifiedHead: { seq: 1, entryHash: "a".repeat(64), stateHash: "", currentDidKey: vectors.did, fetchedAt: 1 } })),
         resolveIdentity: vi.fn(async () => ({
           did: vectors.did,
           stableID: vectors.stableID,

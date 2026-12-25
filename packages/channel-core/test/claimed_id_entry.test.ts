@@ -2,6 +2,7 @@ import { readFileSync } from "node:fs";
 import { expect, test } from "vitest";
 import { PinStore } from "../src/identity/pinstore.js";
 import { SenderTrustManager } from "../src/identity/trust.js";
+import { answeringRegistry, registryOf, silentHome } from "./support/registry_answer.js";
 
 // What a stored entry at the signed address vouches for when a message claims a
 // permanent ID: one file of cases for Go and channel-core.
@@ -15,8 +16,13 @@ test.each(file.vectors.map((vector) => [vector.name, vector] as const))("%s", as
   expect(file.schema).toBe("aweb.trust.claimed-id-entry.v1");
   const store = new PinStore();
   if (vector.entry) store.recordVerifiedIdentity(vector.entry.under, file.address, vector.entry.stable_id ?? undefined, vector.entry.did_key);
+  // An entry that names an ID stands beside the state accepted at the ID's home.
+  if (vector.entry?.stable_id) {
+    store.advanceReceivedIdentityCheckpoint(answeringRegistry, vector.entry.stable_id, { seq: 1, entryHash: "a".repeat(64), currentDidKey: vector.entry.did_key, stateHash: "", fetchedAt: 1 });
+  }
   const registry = {
-    verifyStableIdentity: async () => vector.registry === "confirms" ? { outcome: "OK_VERIFIED", currentDidKey: file.from_did } : { outcome: "OK_DEGRADED" },
+    verifyStableIdentity: registryOf(vector.registry === "confirms" ? { [vector.claimed_id]: file.from_did } : {}),
+    verifyAtHome: silentHome,
     resolveIdentity: async () => {
       if (vector.registry === "absent") throw Object.assign(new Error("no such address"), { statusCode: 404 });
       if (vector.registry === "unavailable") throw new Error("registry unavailable");

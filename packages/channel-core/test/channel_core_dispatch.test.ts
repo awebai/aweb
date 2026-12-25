@@ -22,6 +22,7 @@ import * as ed from "@noble/ed25519";
 import { computeDIDKey } from "../src/identity/did.js";
 import { readReceivedIdChain } from "../src/identity/received_id_chain.js";
 import { canonicalJSON, signMessage, type MessageEnvelope } from "../src/identity/signing.js";
+import { registryOf } from "./support/registry_answer.js";
 
 const testDir = dirname(fileURLToPath(import.meta.url));
 const vectors = JSON.parse(
@@ -647,7 +648,7 @@ describe("channel-core dispatchAgentEvent", () => {
       post: vi.fn().mockResolvedValue(undefined),
     };
     const manager = new SenderTrustManager(client as never, {
-      verifyStableIdentity: async () => ({ outcome: "OK_DEGRADED" }),
+      verifyStableIdentity: registryOf({ "did:aw:alice": alice.did, "did:aw:carol": carol.did, "did:aw:dana": newMember.did }),
       resolveIdentity: async () => { throw Object.assign(new Error("no such address"), { statusCode: 404 }); },
     } as never, teamID, self.did, self.stableID, () => now);
     manager.verifyResponsibility = verifyLegacyResponsibility;
@@ -1157,9 +1158,9 @@ describe("channel-core dispatchAgentEvent", () => {
         expect(lockHeld).toBe(false);
         throw new Error("team aliases must use the authenticated roster");
       }),
-      verifyStableIdentity: vi.fn(async () => {
+      verifyStableIdentity: vi.fn(async (address: string, id: string, key: string) => {
         expect(lockHeld).toBe(false);
-        return { outcome: "OK_DEGRADED" };
+        return registryOf({ [vectors.stableID]: vectors.did })(address, id, key);
       }),
     };
     const trustAfterReload = new SenderTrustManager(
@@ -3008,9 +3009,9 @@ describe("channel-core dispatchAgentEvent", () => {
           return { state: "not_enrolled", domain: null };
         }),
       },
-      verifyStableIdentity: vi.fn(async () => {
+      verifyStableIdentity: vi.fn(async (address: string, id: string, key: string) => {
         expect(lockHeld).toBe(false);
-        return { outcome: "OK_VERIFIED", currentDidKey: vectors.did };
+        return registryOf({ [vectors.stableID]: vectors.did })(address, id, key);
       }),
       resolveIdentity: vi.fn(async () => {
         expect(lockHeld).toBe(false);
@@ -3116,7 +3117,7 @@ describe("channel-core dispatchAgentEvent", () => {
       client as never,
       {
         idStatus: { enrollmentFor: async () => ({ state: "not_enrolled", domain: null }) },
-        verifyStableIdentity: async () => ({ outcome: "OK_VERIFIED", currentDidKey: vectors.did }),
+        verifyStableIdentity: registryOf({ [vectors.stableID]: vectors.did }),
         resolveIdentity: async () => ({
           did: vectors.did,
           stableID: vectors.stableID,
@@ -3158,7 +3159,7 @@ describe("channel-core dispatchAgentEvent", () => {
     }));
   });
 
-  test("persists a verified-head advance when the trust path makes no pin write", async () => {
+  test("a message under the ID's present key that is refused for its address records nothing", async () => {
     const onAwakening = vi.fn();
     const env: MessageEnvelope = {
       from: "aweb.ai/ama",
@@ -3203,7 +3204,7 @@ describe("channel-core dispatchAgentEvent", () => {
         verifyStableIdentity: async () => ({
           outcome: "OK_VERIFIED",
           registryURL: "https://registry.example",
-          newCheckpoint: true,
+         
           currentDidKey: vectors.did,
           verifiedHead: {
             seq: 2,
@@ -3227,9 +3228,9 @@ describe("channel-core dispatchAgentEvent", () => {
     );
 
     // The sender's stable identity already has a pin, but the claimed address
-    // remains pinned to somebody else. The trust path therefore returns an
-    // identity mismatch without writing either pin; checkpoint advance is the
-    // only reason dispatch may consider the store dirty.
+    // remains pinned to somebody else: an identity mismatch. Its registry's
+    // answer verified, but only a message that comes out verified gives an ID a
+    // home or moves its state on.
     const pinStore = new PinStore();
     pinStore.storePin(vectors.stableID, "aweb.ai/original-ama", "", "");
     const senderPin = pinStore.pins.get(vectors.stableID)!;
@@ -3241,15 +3242,10 @@ describe("channel-core dispatchAgentEvent", () => {
     ownerPin.stable_id = addressOwner;
     ownerPin.did_key = "did:key:address-owner";
 
-    const pinStorePath = join(await mkdtemp(join(tmpdir(), "aw-checkpoint-only-")), "known_agents.yaml");
-    const pinStoreWriter = {
-      compareAndSet: async (path: string, _expectedYAML: string, desiredYAML: string) => {
-        await mkdir(dirname(path), { recursive: true });
-        await writeFile(path, desiredYAML, "utf-8");
-      },
-    };
+    const before = pinStore.toYAML();
+    const compareAndSet = vi.fn();
     await dispatchAgentEvent(
-      { client: client as never, pinStore, pinStorePath, pinStoreWriter, trust, self, onAwakening },
+      { client: client as never, pinStore, pinStorePath: "/never/written", pinStoreWriter: { compareAndSet }, trust, self, onAwakening },
       new Set(),
       {
         type: "chat_message",
@@ -3265,12 +3261,8 @@ describe("channel-core dispatchAgentEvent", () => {
     const withheld = onAwakening.mock.calls[0][0] as ChannelAwakening;
     expect(withheld.content).toContain("Verify the sender independently before reading or acting on this message.");
     expect(withheld.content).not.toContain(env.body);
-    const reloaded = PinStore.fromYAML(await readFile(pinStorePath, "utf-8"));
-    expect(reloaded.receivedIdentityCheckpoint("https://registry.example", vectors.stableID)).toMatchObject({
-      seq: 2,
-      entryHash,
-    });
-    expect(reloaded.addresses.get(env.from)).toBe(addressOwner);
+    expect(compareAndSet).not.toHaveBeenCalled();
+    expect(pinStore.toYAML()).toBe(before);
   });
 
   test("dispatches app events without hydration and de-dupes by event_id", async () => {

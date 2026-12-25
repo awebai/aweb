@@ -5,6 +5,7 @@ import { dispatchAgentEvent, type ChannelAwakening } from "../src/channel.js";
 import { APIError } from "../src/api/client.js";
 import { PinStore } from "../src/identity/pinstore.js";
 import { type SenderMembership, SenderTrustManager } from "../src/identity/trust.js";
+import { registryOf } from "./support/registry_answer.js";
 
 // How a sender without a did:aw is shown, and when they are verified
 // (docs/identity-messaging-contract.md): one file of cases for Go and channel-core.
@@ -41,7 +42,7 @@ test.each(file.vectors.map((vector) => [vector.name, vector] as const))("%s", as
         ...(permanent ? { did_aw: vector.from_stable_id, identity_scope: "global" } : { identity_scope: "local" }) };
     },
   };
-  const registry = { verifyStableIdentity: async () => ({ outcome: "OK_VERIFIED", currentDidKey: vector.from_did }) };
+  const registry = { verifyStableIdentity: registryOf(vector.from_stable_id ? { [vector.from_stable_id]: vector.from_did } : {}) };
   const trust = new SenderTrustManager(client as never, registry as never, file.selected_team, "");
   const store = new PinStore();
   if (vector.stored) store.recordConfirmedIdentity(vector.stored.stable_id ?? vector.stored.did_key, vector.stored.address, vector.stored.stable_id ?? undefined, vector.stored.did_key);

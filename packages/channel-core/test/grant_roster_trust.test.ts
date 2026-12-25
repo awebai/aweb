@@ -4,6 +4,7 @@ import { afterEach, describe, expect, test, vi } from "vitest";
 import { APIClient, computeDIDKey, PinStore, SenderTrustManager } from "../src/index.js";
 import { verifySignedPayload } from "../src/identity/signing.js";
 import { olderServerWithoutMemberLookup } from "./support/older_server.js";
+import { registryOf } from "./support/registry_answer.js";
 
 afterEach(() => vi.unstubAllGlobals());
 const team = "backend:acme.com";
@@ -58,7 +59,7 @@ describe.each(["grant", "team"] as const)("%s receiver authoritative roster", mo
         agents: variant === "absent" ? [] : [{ alias: "alice", did_key: did(variant === "mismatch" ? seed(94) : sender), did_aw: "did:aw:alice", identity_scope: "global" }],
       }), { status: 200 });
     }));
-    const registry = { verifyStableIdentity: async () => ({ outcome: "OK_DEGRADED" }), resolveIdentity: vi.fn(async () => { throw new Error("no registry fallback"); }) };
+    const registry = { verifyStableIdentity: registryOf({ "did:aw:alice": did(variant === "mismatch" ? seed(94) : sender) }), resolveIdentity: vi.fn(async () => { throw new Error("no registry fallback"); }) };
     const trust = new SenderTrustManager(client, registry as never, team, did(receiver));
     const result = await trust.normalizeTrust(new PinStore(), verified, variant === "domain-address" ? "acme.com/alice" : `${team}/alice`, did(sender), variant === "forged-message" ? undefined : "did:aw:alice", did(receiver));
     expect(result.status).toBe(expected);

@@ -400,6 +400,9 @@ export function resolveRegistryFallbackURL(identityRegistryURL: string = ""): st
 export interface RegistryIdentityConfig {
   registryURL: string;
   address: string;
+  teamID?: string;
+  /** The registry_url the home stores for the selected team. */
+  teamRegistryURL?: string;
   /** RegistryResolver's defaultRegistryURL: null for the clean client. */
   defaultRegistryURL?: string | null;
 }
@@ -411,6 +414,8 @@ export function createRegistryResolver(
   return new RegistryResolver(fetch, resolveTxt, undefined, {
     fallbackRegistryURL: resolveRegistryFallbackURL(config.registryURL),
     identityAddress: config.address,
+    teamID: config.teamID,
+    teamRegistryURL: resolveRegistryFallbackURL(config.teamRegistryURL),
     defaultRegistryURL: config.defaultRegistryURL,
   });
 }
