@@ -12015,9 +12015,19 @@ function parseKey(key) {
 import { isIP as isIP2 } from "node:net";
 var aliasPattern = /^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/;
 var noticeIDPattern = /^(?:[0-9a-f]{32}|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$/i;
+var TEAM_NOT_KNOWN = " (team not known)";
 function claimedSenderIdentifier(raw) {
   const sender = raw?.trim() ?? "";
+  if (sender.endsWith(TEAM_NOT_KNOWN)) {
+    const name = sender.slice(0, -TEAM_NOT_KNOWN.length);
+    return !name.includes("/") && claimedSenderIdentifier(name) ? sender : void 0;
+  }
   if (aliasPattern.test(sender)) return sender;
+  const of = sender.indexOf(":");
+  if (of > 0 && !sender.startsWith("did:") && aliasPattern.test(sender.slice(0, of))) {
+    const address = claimedSenderIdentifier(sender.slice(of + 1));
+    return address?.includes("/") && !address.includes(":") ? `${sender.slice(0, of)}:${address}` : void 0;
+  }
   if (sender.startsWith("did:key:") && sender.length <= 56 && isCanonicalDidKey(sender)) return sender;
   if (sender.startsWith("did:aw:") && sender.length <= 35 && isCanonicalDidAw(sender)) return sender;
   const [rawDomain, alias, extra] = sender.split("/", 3);
@@ -12961,7 +12971,7 @@ async function dispatchMailEvent(options, dispatched, event, log, turn, claimed,
       try {
         await options.undeliveredLog?.record({
           messageID: msg.message_id,
-          from: shownSender(msg, msg.from_alias).from,
+          from: shownSender(msg, msg.from_alias, options.teamID).from,
           reason: "verification_error"
         });
       } catch (error) {
@@ -12993,7 +13003,7 @@ async function dispatchMailEvent(options, dispatched, event, log, turn, claimed,
       await deliverAwakening(options, presentMessageAwakening({
         kind: "mail",
         content: "",
-        meta: { ...transport, from: shownSender(msg, msg.from_alias).from, decrypted: "false" },
+        meta: { ...transport, from: shownSender(msg, msg.from_alias, options.teamID).from, decrypted: "false" },
         deliveryIntent: "wake"
       }));
       continue;
@@ -13004,7 +13014,7 @@ async function dispatchMailEvent(options, dispatched, event, log, turn, claimed,
     msg.verification_status = trust.status;
     const authenticated = isTrustedVerificationStatus(msg.verification_status);
     if (!authenticated) Object.assign(msg, msg.projected_sender);
-    const from = shownSender(msg, msg.from_alias);
+    const from = shownSender(msg, msg.from_alias, options.teamID);
     msg.from_address = from.address;
     const responsibility = typeof options.trust.verifyResponsibility === "function" ? await options.trust.verifyResponsibility(msg, authenticated, trust.keyFrom) : await readReceivedIdChain(msg, authenticated, { evidence: async () => null });
     const meta = {
@@ -13159,7 +13169,7 @@ async function dispatchChatEvent(options, dispatched, event, turn, claimed) {
       await deliverAwakening(options, presentMessageAwakening({
         kind: "chat",
         content: "",
-        meta: { ...transport, from: shownSender(msg, msg.from_agent).from, decrypted: "false" },
+        meta: { ...transport, from: shownSender(msg, msg.from_agent, options.teamID).from, decrypted: "false" },
         deliveryIntent: event.sender_waiting ? "steer" : "wake"
       }));
       continue;
@@ -13170,7 +13180,7 @@ async function dispatchChatEvent(options, dispatched, event, turn, claimed) {
     msg.verification_status = trust.status;
     const authenticated = isTrustedVerificationStatus(msg.verification_status);
     if (!authenticated) Object.assign(msg, msg.projected_sender);
-    const from = shownSender(msg, msg.from_agent);
+    const from = shownSender(msg, msg.from_agent, options.teamID);
     msg.from_address = from.address;
     const responsibility = typeof options.trust.verifyResponsibility === "function" ? await options.trust.verifyResponsibility(msg, authenticated, trust.keyFrom) : await readReceivedIdChain(msg, authenticated, { evidence: async () => null });
     const meta = {
@@ -13449,10 +13459,14 @@ function truncateText(value, maxLength) {
   if (maxLength <= 3) return value.slice(0, maxLength);
   return `${value.slice(0, maxLength - 3)}...`;
 }
-function shownSender(msg, name) {
+function shownSender(msg, name, readerTeam) {
   const permanent = [msg.from_stable_id, msg.from_did, msg.sender_membership?.member_did_aw].some((id) => id?.trim().startsWith("did:aw:"));
   const address = permanent ? (msg.from_address || "").trim() : "";
-  return { from: address || (msg.sender_membership?.member_alias || name || "").trim(), address };
+  if (address) return { from: address, address };
+  const { team_id: teamID = "", state, member_alias: alias } = msg.sender_membership ?? {};
+  const shown = (alias || name || "").trim();
+  if (!shown || state === "active" && teamID === readerTeam) return { from: shown, address };
+  return { from: state === "active" && teamID && !permanent ? `${teamID}/${shown}` : `${shown}${TEAM_NOT_KNOWN}`, address };
 }
 function senderTrustReference(address, stableID, did) {
   return stableID ? address || stableID : did || "";

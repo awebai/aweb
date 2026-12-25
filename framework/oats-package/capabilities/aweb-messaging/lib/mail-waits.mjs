@@ -71,17 +71,25 @@ const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 const TIME = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,9})?Z$/;
 // A sender in aweb's address form, as aweb's channel itself shows a sender that it cannot verify
 // (packages/channel-core message_presentation.ts, claimedSenderIdentifier): an alias,
-// `<domain>/<alias>` (`acme.com/reviewer`), or a did:aw or did:key. Never spaces or
+// `<domain>/<alias>` (`acme.com/reviewer`), a member of another team
+// (`ops:other.org/yara`), or a did:aw or did:key. Never spaces or
 // other words of the sender; an alias can still be words with dashes, as in the channel's own tag.
 const ALIAS = /^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/;
 const DOMAIN = /^(?=.{1,253}$)[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+$/;
 const DID = /^(?:did:aw:[1-9A-HJ-NP-Za-km-z]{1,28}|did:key:z[1-9A-HJ-NP-Za-km-z]{1,47})$/;
 
+export const TEAM_NOT_KNOWN = " (team not known)";
+
 /** The sender as the line shows it, or null when `from` is not in aweb's address form. */
 export function senderAddress(from) {
   if (typeof from !== "string") return null;
-  if (ALIAS.test(from) || DID.test(from)) return from;
-  const [domain, alias, extra] = from.split("/");
+  // As channel-core shows a sender with no address: of another team, or of none that is known.
+  const name = from.endsWith(TEAM_NOT_KNOWN) ? from.slice(0, -TEAM_NOT_KNOWN.length) : from;
+  if (ALIAS.test(name) || DID.test(name)) return from;
+  if (name !== from) return null;
+  const team = /^([^:/]+):(?=[^:]+$)/.exec(from);
+  if (team && !ALIAS.test(team[1])) return null;
+  const [domain, alias, extra] = from.slice(team ? team[0].length : 0).split("/");
   return extra === undefined && alias !== undefined && ALIAS.test(alias) && DOMAIN.test(domain) && !isIP(domain) ? from : null;
 }
 const KINDS = { mail: "Mail", chat: "A chat message" };

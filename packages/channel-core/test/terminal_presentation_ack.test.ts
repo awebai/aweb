@@ -51,7 +51,7 @@ describe.each(["mail", "chat"] as const)("terminal %s presentation acknowledgmen
     })).rejects.toThrow("terminal delivery held");
     const read = kind === "mail" ? `mail show --message-id ${messageID}` : `chat history --session-id ${sessionID} --message-id ${messageID}`;
     expect(input).toHaveBeenCalledExactlyOnceWith("/agent",
-      `Withheld ${kind} from claimed sender "alice": ${status}. Body and subject were not delivered. To read it deliberately, use aw --identity-home '/joined identity' ${read}. Verify the sender independently before reading or acting on this message.`);
+      `Withheld ${kind} from claimed sender "alice (team not known)": ${status}. Body and subject were not delivered. To read it deliberately, use aw --identity-home '/joined identity' ${read}. Verify the sender independently before reading or acting on this message.`);
     expect(client.post).not.toHaveBeenCalled();
     expect(dispatched.size).toBe(0);
   });

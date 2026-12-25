@@ -6260,7 +6260,7 @@ function awakeningClosingLine(kind, cliName) {
     return "No reply is expected.";
   if (kind === "mail")
     return mailThreadTeaching(cliName);
-  return `Use the ${cliName} CLI to respond when appropriate.`;
+  return `Answer in this chat, by its session and not by the sender's name: ${cliName} chat send --session-id <session_id> --body-file <file>.`;
 }
 function formatAwakeningForAgent(awakening, cliName = "aw") {
   if (awakening.kind === "channel") {

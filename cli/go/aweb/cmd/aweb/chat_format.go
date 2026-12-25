@@ -292,7 +292,10 @@ func formatChatPending(v any) string {
 		openHint := ""
 		displayFrom := preferredIdentityDisplayLabel(p.LastFrom, p.LastFromAddress, p.LastFromStableID, p.LastFromDID, "")
 		if sessionID := strings.TrimSpace(p.SessionID); sessionID != "" && termtext.Line(sessionID) == sessionID {
-			openHint = fmt.Sprintf(" — Run \"aweb chat history --session-id %s\"", shellQuoteIfNeeded(sessionID))
+			// The service names no team here, so the name may be an outsider's: an
+			// answer goes by the session.
+			session := shellQuoteIfNeeded(sessionID)
+			openHint = fmt.Sprintf(" — Run \"aweb chat history --session-id %s\"; answer with \"aweb chat send --session-id %s\"", session, session)
 		}
 
 		if p.SenderWaiting {
