@@ -1148,12 +1148,10 @@ describe("channel-core dispatchAgentEvent", () => {
       post: vi.fn().mockResolvedValue(undefined),
     };
     const registry = {
-      idStatus: {
-        enrollmentFor: vi.fn(async () => {
-          expect(lockHeld).toBe(false);
-          return { state: "not_enrolled", domain: null };
-        }),
-      },
+      enrollmentAt: vi.fn(async () => {
+        expect(lockHeld).toBe(false);
+        return { state: "not_enrolled", domain: null };
+      }),
       resolveIdentity: vi.fn(async () => {
         expect(lockHeld).toBe(false);
         throw new Error("team aliases must use the authenticated roster");
@@ -3003,12 +3001,10 @@ describe("channel-core dispatchAgentEvent", () => {
     };
     let lockHeld = false;
     const registry = {
-      idStatus: {
-        enrollmentFor: vi.fn(async () => {
-          expect(lockHeld).toBe(false);
-          return { state: "not_enrolled", domain: null };
-        }),
-      },
+      enrollmentAt: vi.fn(async () => {
+        expect(lockHeld).toBe(false);
+        return { state: "not_enrolled", domain: null };
+      }),
       verifyStableIdentity: vi.fn(async (address: string, id: string, key: string) => {
         expect(lockHeld).toBe(false);
         return registryOf({ [vectors.stableID]: vectors.did })(address, id, key);
@@ -3116,7 +3112,7 @@ describe("channel-core dispatchAgentEvent", () => {
     const trust = new SenderTrustManager(
       client as never,
       {
-        idStatus: { enrollmentFor: async () => ({ state: "not_enrolled", domain: null }) },
+        enrollmentAt: async () => ({ state: "not_enrolled", domain: null }),
         verifyStableIdentity: registryOf({ [vectors.stableID]: vectors.did }),
         resolveIdentity: async () => ({
           did: vectors.did,

@@ -1,0 +1,1 @@
+- The wake: a message whose sender cannot be confirmed, or that cannot be opened, no longer holds the messages behind it. It stays unread and is tried again by itself, also after a restart. The terminal gets one line that says how many such messages wait and how to list them, in place of a notice for each.

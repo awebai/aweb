@@ -393,9 +393,8 @@ func TestBundledEncryptedSecondaryRootUsesBindingIdentityForDecrypt(t *testing.T
 	defer child.Stop()
 	waitForStatus(t, child, func(st ChannelCoreStatus) bool { return st.Running && st.LastError == "" })
 	child.Offer(reg.ReceiveBindings()[0], awid.AgentEvent{Type: awid.AgentEventActionableMail, MessageID: "mail-enc", ConversationID: "conv-1"})
-	waitForStatus(t, child, func(st ChannelCoreStatus) bool {
-		return st.TraceStage == "lane_job_failed" && strings.Contains(st.LastError, "could not decrypt")
-	})
+	waitForStatus(t, child, func(st ChannelCoreStatus) bool { return st.TraceStage == "lane_job_completed" })
+	waitForFileContainsWithin(t, inputPath, "1 refused (the sender is contradicted, or the text cannot be opened)", 20*time.Second)
 	assertFileNotContains(t, inputPath, "decrypted: false")
 	canonicalSecondary, _ := filepath.EvalSymlinks(secondary)
 	waitForFileContains(t, awLog, "--identity-home "+canonicalSecondary)
@@ -606,7 +605,12 @@ func waitForStatus(t *testing.T, child *ChannelCoreChild, cond func(ChannelCoreS
 
 func waitForFileContains(t *testing.T, path, needle string) {
 	t.Helper()
-	deadline := time.Now().Add(5 * time.Second)
+	waitForFileContainsWithin(t, path, needle, 5*time.Second)
+}
+
+func waitForFileContainsWithin(t *testing.T, path, needle string, limit time.Duration) {
+	t.Helper()
+	deadline := time.Now().Add(limit)
 	var data []byte
 	for time.Now().Before(deadline) {
 		data, _ = os.ReadFile(path)
