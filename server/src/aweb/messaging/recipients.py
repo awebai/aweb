@@ -203,6 +203,8 @@ async def _resolve_address_identity(
         if recipient is None:
             origin = resolved_recipient_delivery_origin(resolution)
             if not origin:
+                if authority is not None:
+                    await authority.forget_missing_route(address)
                 raise FederationAuthorityError(
                     RECIPIENT_ROUTE_MISSING.reason, did_aw=resolution.did_aw
                 )

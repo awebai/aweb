@@ -7,7 +7,6 @@ import os
 import logging
 from dataclasses import dataclass
 from functools import cached_property
-from typing import Any
 from uuid import uuid4
 
 from awid.external_authority import (
@@ -45,12 +44,6 @@ from .transport import (
 logger = logging.getLogger(__name__)
 
 FAILURE_SECONDS = 5
-
-
-def _evidence_seconds(evidence: dict[str, Any]) -> int:
-    """How long what was read of an address is shared. That it has no delivery
-    origin is kept as a failure is: who then sets one can soon be written to."""
-    return 60 if evidence.get("delivery_origin") else FAILURE_SECONDS
 
 
 @dataclass(frozen=True)
@@ -321,10 +314,20 @@ class FederationAuthorityActivation:
         """Resolve an address that needs a route: one with none is refused."""
         resolved = await self.resolve_recipient(address, source_ip=source_ip)
         if not resolved.delivery_origin:
+            await self.forget_missing_route(address)
             raise FederationAuthorityError(
                 RECIPIENT_ROUTE_MISSING.reason, did_aw=resolved.did_aw
             )
         return resolved
+
+    async def forget_missing_route(self, address: str) -> None:
+        """Keep the answer that refused a recipient for its missing route no longer
+        than a failure: who then sets one can soon be written to. A resident needs
+        no route, and its answer is kept whole."""
+        await self.work.shorten_result(
+            "discovery:" + canonical_protocol_address(address),
+            ttl_seconds=FAILURE_SECONDS,
+        )
 
     async def resolve_recipient(
         self, address: str, *, source_ip: str
@@ -406,14 +409,14 @@ class FederationAuthorityActivation:
                 resolved = await self._contact_from_result(
                     canonical, result, lookup=lookup
                 )
-                if result is None or resolved is None:
+                if resolved is None:
                     raise FederationAuthorityError(lookup.busy.reason)
                 # The lookups that wait for this discovery wait for the same.
                 await self.work.publish_result(
                     discovery,
                     status=AuthorityResultState.VERIFIED,
                     evidence=result.evidence,
-                    ttl_seconds=_evidence_seconds(result.evidence),
+                    ttl_seconds=60,
                 )
                 result_published = True
                 return resolved
@@ -442,13 +445,13 @@ class FederationAuthorityActivation:
                 evidence_lease,
                 status=AuthorityResultState.VERIFIED,
                 evidence=published_evidence,
-                ttl_seconds=_evidence_seconds(published_evidence),
+                ttl_seconds=60,
             )
             await self.work.publish_result(
                 discovery,
                 status=AuthorityResultState.VERIFIED,
                 evidence=published_evidence,
-                ttl_seconds=_evidence_seconds(published_evidence),
+                ttl_seconds=60,
             )
             result_published = True
             resolved = await self._contact_from_result(
