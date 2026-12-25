@@ -2,11 +2,12 @@ import * as ed from "@noble/ed25519";
 import { expect, test, vi } from "vitest";
 import { fetchHistory } from "../src/api/chat.js";
 import { fetchInbox } from "../src/api/mail.js";
-import { dispatchAgentEvent, type ChannelAwakening } from "../src/channel.js";
+import { dispatchAgentEvent, formatAwakeningForAgent, type ChannelAwakening } from "../src/channel.js";
 import { computeDIDKey } from "../src/identity/did.js";
 import { PinStore } from "../src/identity/pinstore.js";
 import { canonicalJSON, signMessage, type MessageEnvelope } from "../src/identity/signing.js";
 import { SenderTrustManager } from "../src/identity/trust.js";
+import { createTerminalAwakeningHandler } from "../src/terminal.js";
 
 // Every sender field that a message claims is confirmed, or the message is not
 // verified: in plain text the permanent ID that the signature covers is compared
@@ -17,15 +18,15 @@ const own = "did:aw:2CiZ88hVpMFhHrXFhRrpsxVwYqMg";
 const session = "33333333-3333-4333-8333-333333333333";
 
 /** The service's answer that holds one message, signed with the claimed ID beside the row's. */
-async function stored(kind: "mail" | "chat", signed: string | undefined, row: string | undefined) {
+async function stored(kind: "mail" | "chat", signed: string | undefined, row: string | undefined, from = "acme.com/yara", rowAddress: string | undefined = from) {
   const envelope: MessageEnvelope = {
-    type: kind, from: "acme.com/yara", from_did: did, to: "acme.com/bob", to_did: "", subject: kind === "mail" ? "s" : "", body: "text",
+    type: kind, from, from_did: did, to: "acme.com/bob", to_did: "", subject: kind === "mail" ? "s" : "", body: "text",
     timestamp: "2026-12-24T00:00:00Z", message_id: "22222222-2222-4222-8222-222222222222", conversation_id: session,
     ...(signed ? { from_stable_id: signed } : {}),
   };
   const fields = {
     message_id: envelope.message_id, conversation_id: session, subject: envelope.subject, body: envelope.body, from_did: did, from_stable_id: row,
-    from_address: envelope.from, signed_payload: canonicalJSON(envelope), signature: await signMessage(key, envelope), signing_key_id: did,
+    from_address: rowAddress, signed_payload: canonicalJSON(envelope), signature: await signMessage(key, envelope), signing_key_id: did,
   };
   return { messages: [kind === "mail" ? { ...fields, from_alias: "yara", created_at: envelope.timestamp } : { ...fields, from_agent: "yara", timestamp: envelope.timestamp }] };
 }
@@ -77,3 +78,27 @@ test.each([["mail", false], ["mail", true], ["chat", false], ["chat", true]] as 
     expect(await read()).toEqual(["verified"]);
     expect(pinStore.addresses.get("acme.com/yara")).toBe(own);
   });
+
+test.each(["mail", "chat"] as const)("%s: an address that is signed beside another's ID, and that the row does not give, is shown nowhere", async (kind) => {
+  const answer = await stored(kind, "did:aw:another", own, "victim.com/alice", "");
+  const client = { get: async () => answer, post: async () => ({}) } as never;
+  const presented: ChannelAwakening[] = [];
+  const asked: string[] = [];
+  const trust = new SenderTrustManager(client, {} as never, "ops:other.test", "");
+  trust.verifyResponsibility = async (message) => {
+    asked.push(JSON.stringify([message.from_address, message.from_stable_id]));
+    return { outcome: "unknown", human_id: null, identity_valid: null, kind: null, reason: "legacy_no_chain" };
+  };
+  await dispatchAgentEvent({ client, trust, pinStore: new PinStore(), self: { alias: "bob", address: "", did: "did:key:bob", stableID: "" },
+    onAwakening: (awakening) => { presented.push(awakening); } },
+  new Set(), { type: kind === "mail" ? "mail_message" : "chat_message", message_id: answer.messages[0].message_id, session_id: session } as never);
+  expect(presented.map(({ meta }) => [meta.trust_status, meta.from])).toEqual([["identity_mismatch", "yara"]]);
+  let typed = "";
+  // The wake types its notice, and holds the message.
+  await expect(createTerminalAwakeningHandler({ home: "/home", session: { inspect: async () => ({ state: "idle", present: true }), input: async (_home, text) => { typed += text; } } })(presented[0])).rejects.toThrow("unverified sender");
+  expect(typed).toContain("yara");
+  for (const shown of [JSON.stringify(presented), formatAwakeningForAgent(presented[0]), typed, ...asked]) {
+    expect(shown).not.toContain("victim.com");
+    expect(shown).not.toContain("did:aw:another");
+  }
+});

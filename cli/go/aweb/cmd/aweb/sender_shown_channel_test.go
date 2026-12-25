@@ -381,3 +381,54 @@ func TestTheWakeShowsASenderAsTheServiceConfirmsThem(t *testing.T) {
 	}
 	broker.stop(t)
 }
+
+// An agent with no address that writes to an ID signs its own key in the place
+// of a name. That says nothing false of it: the mail is verified, by name and
+// team, in the channel and in mail show.
+func TestAMailWhoseLabelIsTheSendersOwnKeyIsVerified(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Minute)
+	defer cancel()
+	w := newPersonTeamWorld(t, ctx).connected(t, ctx)
+	machine, machineID, _ := w.person.machineUnderPerson(t, ctx)
+	seats := map[string]standinghome.Home{}
+	for _, name := range []string{"helper", "bob"} {
+		seats[name] = w.person.seatUnderMachine(t, ctx, machine, machineID)
+		joined(t, ctx, w.op, seats[name], name)
+	}
+	helper, bob := didKeyOfHome(t, seats["helper"]), didKeyOfHome(t, seats["bob"])
+	run := runCommandLine(t, w.op.stack.TXTResolver(), seats["helper"].Root, "mail", "send", "--to-did", bob, "--subject", "Hello", "--plaintext", "--body-file", bodyFile(t, "the text"))
+	var sent struct {
+		MessageID string `json:"message_id"`
+	}
+	if err := json.Unmarshal(run.stdout, &sent); err != nil || run.exit != 0 || sent.MessageID == "" {
+		t.Fatalf("send: %v: exit %d; stdout=%s stderr=%s", err, run.exit, run.stdout, run.stderr)
+	}
+
+	line := readChannel(t, ctx, w.op.stack, seats["bob"], 1, 60*time.Second)[sent.MessageID]
+	if line.Meta["trust_status"] != string(awid.Verified) || line.Content != "the text" || line.Meta["from"] != "helper" || line.Meta["sender_team_id"] != w.op.teamID {
+		t.Errorf("the channel: %+v, want it verified, from helper of %s", line, w.op.teamID)
+	}
+
+	run = runCommandLine(t, w.op.stack.TXTResolver(), seats["bob"].Root, "mail", "show", "--message-id", sent.MessageID)
+	var shown struct {
+		Messages []struct {
+			Body               string                  `json:"body"`
+			FromAlias          string                  `json:"from_alias"`
+			SignedPayload      string                  `json:"signed_payload"`
+			VerificationStatus awid.VerificationStatus `json:"verification_status"`
+		} `json:"messages"`
+	}
+	if err := json.Unmarshal(run.stdout, &shown); err != nil || run.exit != 0 || len(shown.Messages) != 1 {
+		t.Fatalf("mail show: %v: exit %d; stdout=%s stderr=%s", err, run.exit, run.stdout, run.stderr)
+	}
+	message := shown.Messages[0]
+	if message.VerificationStatus != awid.Verified || message.Body != "the text" || message.FromAlias != "helper" {
+		t.Errorf("mail show: %+v, want it verified, from helper", message)
+	}
+	var signed struct {
+		From string `json:"from"`
+	}
+	if err := json.Unmarshal([]byte(message.SignedPayload), &signed); err != nil || signed.From != helper {
+		t.Fatalf("the mail signs the label %q (%v), want the sender's own key %s: this test is then of another case", signed.From, err, helper)
+	}
+}
