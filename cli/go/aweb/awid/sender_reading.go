@@ -2,10 +2,12 @@ package awid
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/url"
 	"strings"
@@ -46,23 +48,25 @@ func (e *earlierFailure) Unwrap() error { return e.err }
 
 // senderFailures is what a command remembers from one reading to the next.
 type senderFailures struct {
-	limit  time.Duration
-	mu     sync.Mutex
-	since  time.Time
-	left   time.Duration
-	failed map[string]error
+	limit time.Duration
+	mu    sync.Mutex
+	since time.Time
+	left  time.Duration
+	// knownLeft is what is left for the known senders' registries, together.
+	knownLeft time.Duration
+	failed    map[string]error
 }
 
 func newSenderFailures() *senderFailures { return &senderFailures{limit: senderReadingTime} }
 
-// begin gives the time that a reading may take from now.
-func (f *senderFailures) begin(now time.Time) time.Duration {
+// begin gives the time that a reading may take from now, and for known senders.
+func (f *senderFailures) begin(now time.Time) (left, known time.Duration) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if f.failed == nil || now.Sub(f.since) > senderFailureTime {
-		f.since, f.left, f.failed = now, f.limit, map[string]error{}
+		f.since, f.left, f.knownLeft, f.failed = now, f.limit, 2*f.limit, map[string]error{}
 	}
-	return f.left
+	return f.left, f.knownLeft
 }
 
 func (f *senderFailures) of(whom string) error {
@@ -71,14 +75,15 @@ func (f *senderFailures) of(whom string) error {
 	return f.failed[whom]
 }
 
-// add remembers that whom failed, when the reading that asked had left to go.
-func (f *senderFailures) add(whom string, err error, left time.Duration) {
+// add remembers that whom failed, when the reading that asked had left to go, and
+// known for known senders.
+func (f *senderFailures) add(whom string, err error, left, known time.Duration) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if f.failed[whom] == nil {
 		f.failed[whom] = err
 	}
-	f.left = min(f.left, max(left, 0))
+	f.left, f.knownLeft = min(f.left, max(left, 0)), min(f.knownLeft, max(known, 0))
 }
 
 type senderReading struct {
@@ -86,11 +91,14 @@ type senderReading struct {
 	own      func(origin string) bool
 	// No question is begun after last, so that each has at least half the time.
 	last, ends time.Time
+	// knownEnds is when no more is asked about known senders.
+	knownEnds  time.Time
 	slots      chan struct{}
 	knownSlots chan struct{}
 	mu         sync.Mutex
 	answers    map[string]*senderAnswer
 	ownFailed  map[string]error
+	ownUsed    time.Duration // What failures of the own ones took.
 }
 
 // senderAnswer is what one question was answered, for whoever asks it again.
@@ -122,12 +130,12 @@ func (c *Client) withSenderReading(ctx context.Context, whole bool) context.Cont
 		failures = newSenderFailures()
 	}
 	now := time.Now()
-	limit := failures.begin(now)
+	limit, known := failures.begin(now)
 	if whole {
-		limit = failures.limit
+		limit, known = failures.limit, 2*failures.limit
 	}
 	return context.WithValue(ctx, senderReadingKey{}, &senderReading{
-		failures: failures, own: c.ownOrigin, last: now.Add(limit / 2), ends: now.Add(limit),
+		failures: failures, own: c.ownOrigin, last: now.Add(limit / 2), ends: now.Add(limit), knownEnds: now.Add(known),
 		slots: make(chan struct{}, senderReadingAsks), knownSlots: make(chan struct{}, senderReadingAsks), answers: map[string]*senderAnswer{}, ownFailed: map[string]error{},
 	})
 }
@@ -187,19 +195,7 @@ func (c *Client) knownSenderContext(ctx context.Context, stableID, address strin
 func (s *senderReading) ask(req *http.Request, send func(*http.Request) (*http.Response, error)) (*http.Response, error) {
 	origin := registryOriginKey(req.URL.Scheme + "://" + req.URL.Host)
 	if s.own(origin) {
-		s.mu.Lock()
-		failed := s.ownFailed[origin]
-		s.mu.Unlock()
-		if failed != nil {
-			return nil, &earlierFailure{failed}
-		}
-		resp, err := send(req)
-		if err != nil && req.Context().Err() == nil {
-			s.mu.Lock()
-			s.ownFailed[origin] = err
-			s.mu.Unlock()
-		}
-		return resp, err
+		return s.askOwn(req, origin, send)
 	}
 	question := req.Method + " " + req.URL.String()
 	if req.Body != nil {
@@ -229,9 +225,6 @@ func (s *senderReading) ask(req *http.Request, send func(*http.Request) (*http.R
 			}
 			return err
 		}
-		if resp.StatusCode == http.StatusTooManyRequests || resp.StatusCode >= http.StatusInternalServerError {
-			s.fail(ctx, origin, fmt.Errorf("%s answered %d", origin, resp.StatusCode))
-		}
 		return nil
 	})
 	if answer.err != nil {
@@ -243,14 +236,64 @@ func (s *senderReading) ask(req *http.Request, send func(*http.Request) (*http.R
 	}, nil
 }
 
-// fail remembers that whom failed. What a known sender's registry did not answer
-// in its own time is remembered apart, and takes nothing of the others'.
-func (s *senderReading) fail(ctx context.Context, whom string, err error) {
-	if ctx.Value(knownSenderKey{}) != nil {
-		s.failures.add(knownFailure+whom, err, s.failures.limit)
-		return
+// askOwn asks the reader's own service or registry, which may hold others too. It
+// has the time that it ever had, once or twice in the reading when it fails.
+func (s *senderReading) askOwn(req *http.Request, origin string, send func(*http.Request) (*http.Response, error)) (*http.Response, error) {
+	subject := subjectOf(req.URL.String())
+	s.mu.Lock()
+	failed, used := cmp.Or(s.ownFailed[origin], s.ownFailed[subject]), s.ownUsed
+	s.mu.Unlock()
+	switch {
+	case failed != nil:
+		return nil, &earlierFailure{failed}
+	case used >= 2*APITimeout():
+		return nil, errNotAsked
 	}
-	s.failures.add(whom, err, time.Until(s.ends))
+	started := time.Now()
+	resp, err := send(req)
+	if err != nil && req.Context().Err() == nil {
+		if unconnected(err) {
+			subject = origin
+		}
+		s.mu.Lock()
+		s.ownFailed[subject] = err
+		s.ownUsed += time.Since(started)
+		s.mu.Unlock()
+	}
+	return resp, err
+}
+
+// subjectOf is what a failure of question stands for beside its registry: the
+// identity that was asked about, or else the question alone.
+func subjectOf(question string) string {
+	before, after, ok := strings.Cut(question, "/v1/did/")
+	if !ok {
+		return question
+	}
+	stableID, _, _ := strings.Cut(after, "/")
+	return before + "/v1/did/" + stableID
+}
+
+// unconnected says whether no connection could be made at all: the one failure
+// that is the registry's own, whoever was asked about.
+func unconnected(err error) bool {
+	var dial *net.OpError
+	return errors.As(err, &dial) && dial.Op == "dial" || errors.As(err, new(*net.DNSError))
+}
+
+// fail remembers that whom did not answer a question. About known senders it is
+// remembered apart, takes nothing of the others' time, and stands for the one
+// identity: what fails on another's history does not make a home silent
+// (docs/trust-model.md).
+func (s *senderReading) fail(ctx context.Context, question, whom string, err error) {
+	switch {
+	case ctx.Value(knownSenderKey{}) == nil:
+		s.failures.add(whom, err, time.Until(s.ends), 2*s.failures.limit)
+	case unconnected(err):
+		s.failures.add(knownFailure+whom, err, s.failures.limit, time.Until(s.knownEnds))
+	default:
+		s.failures.add(subjectOf(question), err, s.failures.limit, time.Until(s.knownEnds))
+	}
 }
 
 const knownFailure = "known "
@@ -280,7 +323,7 @@ func (s *senderReading) once(ctx context.Context, question, whom string, ask fun
 	slots, ends := s.slots, s.ends
 	if known {
 		slots = s.knownSlots
-		answer.err = s.knownSlot(ctx, whom)
+		answer.err = s.knownSlot(ctx, question, whom)
 		ends = time.Now().Add(s.failures.limit)
 	} else {
 		answer.err = s.slot(ctx, whom)
@@ -297,13 +340,13 @@ func (s *senderReading) once(ctx context.Context, question, whom string, ask fun
 	case ctx.Err() != nil:
 		answer.err = errors.Join(errNotAsked, answer.err) // The caller's end, not whom's.
 	default:
-		s.fail(ctx, whom, answer.err)
+		s.fail(ctx, question, whom, answer.err)
 	}
 	return answer
 }
 
-// knownSlot waits for its turn as long as that takes: each before it ends.
-func (s *senderReading) knownSlot(ctx context.Context, whom string) error {
+// knownSlot waits for its turn: each before it ends within its own time.
+func (s *senderReading) knownSlot(ctx context.Context, question, whom string) error {
 	if err := ctx.Err(); err != nil {
 		return errors.Join(errNotAsked, err)
 	}
@@ -312,11 +355,20 @@ func (s *senderReading) knownSlot(ctx context.Context, whom string) error {
 	case <-ctx.Done():
 		return errors.Join(errNotAsked, ctx.Err())
 	}
-	if failed := s.failures.of(knownFailure + whom); failed != nil {
-		<-s.knownSlots
-		return &earlierFailure{failed}
+	failed := s.failures.of(knownFailure + whom)
+	if failed == nil {
+		failed = s.failures.of(subjectOf(question))
 	}
-	return nil
+	switch {
+	case failed != nil:
+		failed = &earlierFailure{failed}
+	case time.Until(s.knownEnds) < s.failures.limit/2:
+		failed = errNotAsked
+	default:
+		return nil
+	}
+	<-s.knownSlots
+	return failed
 }
 
 // slot waits for its turn to ask whom, and refuses what need not or can no

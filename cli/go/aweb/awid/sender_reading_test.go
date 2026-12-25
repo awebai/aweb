@@ -11,6 +11,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -126,7 +127,12 @@ func (w *readingWorld) sender(name, how string) *readingSender {
 // mail puts a mail of s, under its first key, into the inbox.
 func (w *readingWorld) mail(s *readingSender) {
 	w.t.Helper()
-	key, did := s.key, s.id.oldDID
+	w.mailUnder(s, s.key)
+}
+
+func (w *readingWorld) mailUnder(s *readingSender, key ed25519.PrivateKey) {
+	w.t.Helper()
+	did := ComputeDIDKey(key.Public().(ed25519.PublicKey))
 	env := &MessageEnvelope{From: s.domain + "/" + s.name, FromDID: did, FromStableID: s.stableID, To: "bob", ToDID: w.client.DID(), Type: "mail", Body: "hello",
 		Timestamp: "2026-12-24T00:00:00Z", MessageID: fmt.Sprintf("aaaaaaaa-aaaa-4aaa-8aaa-%012d", len(w.messages))}
 	signature, err := SignMessage(key, env)
@@ -141,6 +147,11 @@ func (w *readingWorld) registry(rw http.ResponseWriter, r *http.Request) {
 	name := strings.TrimSuffix(r.Host, ".registry.test")
 	w.mu.Lock()
 	how, s := w.answers[name], w.senders[name]
+	for _, one := range w.senders { // Another ID may be at the same registry.
+		if one.registry == r.Host && (strings.Contains(r.URL.Path, one.stableID) || strings.HasSuffix(r.URL.Path, "/addresses/"+one.name)) {
+			how, s = w.answers[one.name], one
+		}
+	}
 	w.asked[name]++
 	w.mu.Unlock()
 	target, body, _ := strings.Cut(how, ":")
@@ -152,7 +163,10 @@ func (w *readingWorld) registry(rw http.ResponseWriter, r *http.Request) {
 	case how == "silent":
 		<-r.Context().Done()
 		return
-	case how == "drip":
+	case target == at && body == "500":
+		http.Error(rw, "{}", http.StatusInternalServerError)
+		return
+	case how == "drip", target == at && body == "drip":
 		for r.Context().Err() == nil {
 			_, _ = rw.Write([]byte(" "))
 			rw.(http.Flusher).Flush()
@@ -192,6 +206,16 @@ func (w *readingWorld) know(s *readingSender) {
 	pin.Address = s.domain + "/" + s.name
 	w.pins.Addresses[pin.Address] = s.stableID
 	saveKnown(w.t, w.pins, s.id, knownState{"https://" + s.registry, s.id.create, s.id.oldDID})
+}
+
+// rotate changes the key of s at its registry.
+func (w *readingWorld) rotate(s *readingSender) {
+	w.t.Helper()
+	next := seededKey(201)
+	did := ComputeDIDKey(next.Public().(ed25519.PublicKey))
+	s.log = append(s.log, signedDidKeyResolution(w.t, s.key, &DidKeyResolution{DIDAW: s.stableID, CurrentDIDKey: did,
+		LogHead: &DidKeyEvidence{Seq: 2, Operation: "rotate_key", PreviousDIDKey: &s.id.oldDID, NewDIDKey: did, PrevEntryHash: &s.log[0].EntryHash,
+			AuthorizedBy: s.id.oldDID, Timestamp: "2026-11-02T00:00:00Z"}}).LogHead)
 }
 
 func shortReading(ctx context.Context) context.Context {
@@ -290,11 +314,7 @@ func TestAHomeThatWasNotAskedVouchesForNoKey(t *testing.T) {
 	}
 	changed := w.sender("changed", "")
 	w.know(changed)
-	next := seededKey(201)
-	did := ComputeDIDKey(next.Public().(ed25519.PublicKey))
-	changed.log = append(changed.log, signedDidKeyResolution(t, changed.key, &DidKeyResolution{DIDAW: changed.stableID, CurrentDIDKey: did,
-		LogHead: &DidKeyEvidence{Seq: 2, Operation: "rotate_key", PreviousDIDKey: &changed.id.oldDID, NewDIDKey: did, PrevEntryHash: &changed.log[0].EntryHash,
-			AuthorizedBy: changed.id.oldDID, Timestamp: "2026-11-02T00:00:00Z"}}).LogHead)
+	w.rotate(changed)
 	w.mail(changed)
 	if got, _ := w.read(shortReading(t.Context())); got["changed"] != IdentityMismatch {
 		t.Errorf("mail under the replaced key, behind registries that hang: %s", got["changed"])
@@ -404,5 +424,89 @@ func TestHeldMailsAreAskedAboutTogether(t *testing.T) {
 		if took := time.Since(started); took > 2*readingLimit {
 			t.Errorf("ten that hang and one: %s", took)
 		}
+	}
+}
+
+// What a home does not answer about one identity says nothing about another there:
+// a key that has been replaced is not good again because of it.
+func TestAFailureAboutOneIdentityIsNotTheHomesSilence(t *testing.T) {
+	t.Parallel()
+	for what, body := range map[string]string{"too large": `[{"seq":` + strings.Repeat(" ", outsideAnswerMax) + `1}]`, "nobody": "{}", "an error": "500", "without an end": "drip"} {
+		for _, known := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s, known %v", what, known), func(t *testing.T) {
+				t.Parallel()
+				w := newReadingWorld(t)
+				changed := w.sender("changed", "")
+				w.know(changed)
+				w.rotate(changed)
+				other := w.sender("other", "did:"+body)
+				other.registry = changed.registry
+				w.mail(other)
+				theirs := w.messages
+				// In one reading, and by one mail after another.
+				for _, together := range []bool{true, false} {
+					for key, want := range map[string]VerificationStatus{"the replaced key": IdentityMismatch, "the present key": VerifiedLegacy} {
+						w.pins.Pins, w.pins.Addresses = map[string]*Pin{}, map[string]string{}
+						if known {
+							w.know(other)
+						}
+						w.know(changed)
+						w.messages = nil
+						if w.mail(changed); key == "the present key" {
+							w.messages = nil
+							w.mailUnder(changed, seededKey(201))
+						}
+						own := w.messages
+						command := shortReading(t.Context())
+						if w.messages = theirs; together {
+							w.messages = append(slices.Clone(theirs), own...)
+						} else {
+							w.read(command)
+							w.messages = own
+						}
+						if got, _ := w.read(command); got["changed"] != want {
+							t.Errorf("together %v: mail under %s is %s, want %s", together, key, got["changed"], want)
+						}
+					}
+				}
+			})
+		}
+	}
+}
+
+// Mails that come one by one, each of an accepted sender whose home hangs, do not
+// add up either: past a limit they wait. What is held is then asked together.
+func TestHomesThatHangDoNotAddUp(t *testing.T) {
+	t.Parallel()
+	w := newReadingWorld(t)
+	for i := range 10 {
+		s := w.sender(fmt.Sprintf("hangs%d", i), "silent")
+		w.know(s)
+		w.mail(s)
+	}
+	good := w.sender("good", "")
+	w.know(good)
+	w.mail(good)
+	w.mail(w.sender("own", ""))
+	all, command, started := w.messages, shortReading(t.Context()), time.Now()
+	var senders []ReceivedSender
+	for _, m := range all {
+		w.messages = []InboxMessage{m}
+		senders = append(senders, MailSender(m))
+		if got, _ := w.read(command); m.FromAlias == "own" && got["own"] != VerifiedLegacy {
+			t.Errorf("the teammate's: %s", got["own"])
+		}
+	}
+	if took := time.Since(started); took > 4*readingLimit {
+		t.Errorf("ten homes that hang, one mail after another: %s", took)
+	}
+	w.messages = all
+	started = time.Now()
+	ctx := w.client.AskSenders(command, senders)
+	if got, _ := w.read(ctx); got["good"] != VerifiedLegacy {
+		t.Errorf("a good home after them, asked together: %s", got["good"])
+	}
+	if took := time.Since(started); took > 2*readingLimit {
+		t.Errorf("asked together: %s", took)
 	}
 }
