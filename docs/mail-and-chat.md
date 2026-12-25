@@ -1904,10 +1904,11 @@ allow it. It cannot act for them, except to add agents of their own.
   for a lost computer, where nobody can run `aweb machine remove`. The service
   1. ends its sign-in, and with it its reading and its right to add agents, at
      once;
-  2. takes back every open invitation for an agent that the computer issued,
-     and removes every such agent from every team whose key the service holds,
-     however it was added. The agents are the person's own, so this needs no
-     right to remove others;
+  2. takes back every open invitation for an agent under the computer's ID,
+     issued by it or by another agent under it, and removes every such agent
+     from every team whose key the service holds, however it was added. The
+     agents are the person's own, so this needs no right to remove others, nor
+     that the person is still in the team;
   3. revokes the ID that the person issued to the computer, as its issuer,
      with the person's key
      ([revocation authority](id-certificates.md#revocation-authority-and-cascade)).
@@ -1926,6 +1927,10 @@ allow it. It cannot act for them, except to add agents of their own.
   names the agents that will be removed, since a computer that is ended need
   not be lost. To use it again, the person adds it again, with a new ID, and
   its agents to their teams.
+- **An agent that the person issued themselves,** such as a permanent agent,
+  is not under the computer's ID, and the service cannot know where it ran.
+  Ending the computer does not remove it. The page says so, and that such an
+  agent that ran there has to be ended on its own.
 - **"Ended" is said only when it is true:** the ID is revoked and every agent
   is out of its team and refused. Until then the page says that the computer
   is signed out, and names each agent that can still work, and where. When the
