@@ -9,10 +9,12 @@ import { afterAll } from "vitest";
 // directory's path. So every test file starts with an empty home and no aw; a
 // test that needs one sets its own.
 delete process.env.AWEB_IDENTITY_HOME;
-// A test that starts go keeps the caches there are, and fills none in its home.
+// A test that starts go keeps the caches there are, and fills none in its home;
+// one that starts docker finds its plugins.
 process.env.GOPATH ||= join(homedir(), "go");
 process.env.GOCACHE ||= process.platform === "darwin" ? join(homedir(), "Library", "Caches", "go-build")
   : join(process.env.XDG_CACHE_HOME || join(homedir(), ".cache"), "go-build");
+process.env.DOCKER_CONFIG ||= join(homedir(), ".docker");
 const home = mkdtempSync(join(tmpdir(), "channel-core-test-home-"));
 process.env.HOME = process.env.USERPROFILE = home;
 delete process.env.XDG_CONFIG_HOME;
