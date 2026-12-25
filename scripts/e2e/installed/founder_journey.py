@@ -54,6 +54,7 @@ import shlex
 import subprocess
 import sys
 import time
+from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -81,6 +82,7 @@ COLLEAGUE_START = f"{COLLEAGUE_HOME}/awebai"
 # Case o: the founder's wake service, its output kept beside the case, and how long its key holder has to say
 # what it holds.
 FOUNDER_WAKE_LOG = "/w/founder-wake.log"
+FOUNDER_WAKE_PID = "/w/founder-wake.pid"
 KEY_HOLDER_WAIT = 60
 # Case o: how much of the founder's wake service's log is kept as evidence, screened.
 WAKE_LOG_LINES = 40
@@ -96,6 +98,10 @@ TEAM_INVALIDATED = "team statement: credential standing was invalidated"
 # FeedFollower), tried every REMOVAL_EVERY seconds.
 REMOVAL_WAIT = 60
 REMOVAL_EVERY = 3
+# How long a service that has just begun to follow its registry may say that it cannot check a member yet, and
+# how often the same command is given again until then.
+STANDING_WAIT = 30
+STANDING_EVERY = 3
 # A long run of token characters, which a kept log line never shows.
 SECRET_LIKE = re.compile(r"[A-Za-z0-9_+/=-]{32,}")
 # The fields a founding original keeps from its preparation to every completion of it.
@@ -472,6 +478,22 @@ def check_synced(
             f"the sync exited {exit_code} with the lines {kinds} and {mail}; expected ready for {team}, "
             f"{message_id} from {sender} verified, then synced"
         )
+
+
+def standing_not_read_yet(stdout: str, exit_code: int) -> bool:
+    """Whether a send says that nothing was sent, since the service cannot check the member now: 503 with the
+    reason recipient_registry_unavailable. No other refusal is given a second try."""
+    try:
+        answer = json.loads(stdout)
+    except ValueError:
+        return False
+    error = answer.get("error") if isinstance(answer, dict) else None
+    return (
+        exit_code != 0
+        and isinstance(error, dict)
+        and error.get("http_status") == 503
+        and error.get("reason") == "recipient_registry_unavailable"
+    )
 
 
 def check_refused_send(stdout: str, exit_code: int, stderr: str) -> str:
@@ -2884,6 +2906,9 @@ class Journey:
             machine,
         )
 
+    # The world's own server, for the cases beside this file.
+    service = SERVICE
+
     def founded_and_joined(self) -> dict:
         """D1 founded, as w1 founds it, with no founder-read, and J1: its founder joined; the create's answer."""
         prepared = self.prepare("main")
@@ -3013,8 +3038,12 @@ class Journey:
         # S2: she adds this computer, signing with no unlock. Her HOME here is not the account's own, so aweb adds
         # it without its background service, and says so (aweb wake_service.go codeWakeServiceHome).
         self.add_own_machine(founder, unmanaged="wake_service_home")
-        # S3: her first agent starts as org create says, and is a member of main that answers to her.
-        one = self.start_agent("s3", first, here, "claude")
+        # S3: her first agent starts as org create says, and is a member of main that answers to her. Main's key
+        # holder, in her wake service, lets it in, so that runs while an agent starts, under an account that has
+        # this HOME; no broker runs beside the readings after it.
+        self.founder_account()
+        with self.founder_wake("s3"):
+            one = self.start_agent("s3", first, here, "claude")
         self.roster(first, agents=[one])
         homes = here / f"agents/{FIRST_SOUL}/instances"
         home = f"/w/cwd/agents/{FIRST_SOUL}/instances/{one['alias']}"
@@ -3034,7 +3063,8 @@ class Journey:
         path = here / "aweb-org.yaml"
         path.write_text(offered_by_crew_too(path.read_text(encoding="utf-8")))
         self.spawn_refused("s4-spawn-stranger", "E_TEAM_MEMBERSHIP", home="/w/stranger")
-        two = self.start_agent("s4", first, here, "codex")
+        with self.founder_wake("s4"):
+            two = self.start_agent("s4", first, here, "codex")
         self.roster(first, agents=[one, two])
         # On any other program, its home is registered for wakes.
         home = f"/w/cwd/agents/{FIRST_SOUL}/instances/{two['alias']}"
@@ -3060,7 +3090,8 @@ class Journey:
         # Whoever creates a team is in it.
         self.spawn_refused("s4-spawn-either", "E_BAD_ARGS")
         # S5: in another organisation's main team, which she joins, the start asks its founder's key holder: none
-        # answers here, and nothing of the agent is left.
+        # answers here. The request has no final answer, so the home is kept (docs/machine-act.md, "What a failed
+        # start left").
         second = self.prepare(
             "second-org", name="s5-prepare", domain=SECOND_DOMAIN, cwd="/w/cwd-second"
         )
@@ -3077,7 +3108,10 @@ class Journey:
         check_retained_other(created, first)
         self.join_second(first)
         self.spawn_refused(
-            "s5-spawn-second", "E_REQUIRED_HOOK_FAILED", cwd="cwd-second"
+            "s5-spawn-second",
+            "E_REQUIRED_HOOK_FAILED",
+            cwd="cwd-second",
+            kept="seat_admission_unsettled",
         )
 
     def wake_status(self, name: str, home: str) -> dict:
@@ -3196,13 +3230,21 @@ class Journey:
         home: str = "/w/user",
         cwd: str = "cwd",
         team: str | None = None,
+        kept: str | None = None,
     ) -> None:
-        """A start refused with CODE, leaving no new home under CWD's agents/."""
+        """A start refused with CODE, leaving no new home under CWD's agents/, or the one that it says it KEPT, and
+        why."""
         before = self.agent_homes(self.fs / cwd)
         result = self.spawn(name, home, cwd, team)
         check_spawn_refused(result.stdout, result.returncode, result.stderr, code)
         after = self.agent_homes(self.fs / cwd)
-        if after != before:
+        new = [each for each in after if each not in before]
+        if (
+            kept is None
+            and after != before
+            or kept
+            and (len(new) != 1 or kept not in result.stdout)
+        ):
             raise Unexpected(f"the refused start left the agent homes {after}")
 
     def add_own_machine(
@@ -3467,7 +3509,7 @@ class Journey:
         bob_row = main_person_row(first, certificate, bob, bob_key, SECOND_DOMAIN)
         self.roster(first, agents=[bob_row])
         # O4: mail both ways between the colleague and the founder.
-        sent = self.native_raw(
+        sent = self.first_send(
             "o4-bob-send",
             [
                 *(CLI, "mail", "send", "--human", bob, "--human-domain", SECOND_DOMAIN),
@@ -3790,6 +3832,26 @@ class Journey:
         )
         check_revoked(removed, status, certificate_id, f"main:{DOMAIN}")
 
+    def first_send(self, name: str, argv: list[str], env, cwd: str):
+        """The first mail to a service that has just begun to follow its registry: given again while the answer is
+        standing_not_read_yet, within STANDING_WAIT, each try its own numbered call. The last result; how many
+        tries it took is kept beside the calls."""
+        end = time.monotonic() + STANDING_WAIT
+        tries = 1
+        result = self.native_raw(name, argv, env=env, cwd=cwd)
+        while (
+            standing_not_read_yet(result.stdout, result.returncode)
+            and time.monotonic() + STANDING_EVERY < end
+        ):
+            time.sleep(STANDING_EVERY)
+            tries += 1
+            result = self.native_raw(f"{name}-{tries}", argv, env=env, cwd=cwd)
+        self.step += 1
+        (self.calls / f"{self.step:02d}-{name}-tries.json").write_text(
+            json.dumps({"tries": tries}) + "\n", encoding="utf-8"
+        )
+        return result
+
     def refused_send(self, name: str, argv: list[str], env, cwd: str) -> None:
         """ARGV, a mail send to the founder, refused within REMOVAL_WAIT: tried every REMOVAL_EVERY seconds, each try
         its own numbered call given only the time left."""
@@ -3816,16 +3878,36 @@ class Journey:
             time.sleep(max(0.0, min(REMOVAL_EVERY, end - time.monotonic())))
         raise Unexpected(f"{name}: not refused within {REMOVAL_WAIT}s: {last}")
 
-    def start_founder_wake(self) -> None:
+    @contextmanager
+    def founder_wake(self, step: str):
+        """The founder's wake service, running for the length of the block."""
+        self.start_founder_wake(f"{step}-founder-wake", DEFAULT_ORIGIN)
+        yield
+        stopped = self.call(
+            f"{step}-founder-wake-stop",
+            [
+                *("docker", "exec", self.cli, "sh", "-c"),
+                f'pid=$(cat {FOUNDER_WAKE_PID}); kill "$pid"; i=0; while kill -0 "$pid" 2>/dev/null; do '
+                '[ "$i" -lt 30 ] || exit 1; i=$((i + 1)); sleep 1; done',
+            ],
+        )
+        if stopped.returncode:
+            raise Unexpected(
+                f"the founder's wake service did not end: {stopped.stderr.strip()}"
+            )
+
+    def start_founder_wake(
+        self, name: str = "o5-founder-wake", registry: str = SELF_HOSTED_ORIGIN
+    ) -> None:
         """The founder's wake service, supervised as aweb says to where no service manager runs (team_key_holder.go
         startKeyHolder): `aweb wake run --framework-node NODE` in her HOME, over the store her founding made, its
         output at FOUNDER_WAKE_LOG. Then, in one bounded call, its status once its key holder holds main's key, or
         the last status when KEY_HOLDER_WAIT passes; the log's screened tail is kept as a call either way."""
         started = self.call(
-            "o5-founder-wake",
+            name,
             [
                 *("docker", "exec", "-d", "-w", "/w/cwd", self.cli, "sh", "-c"),
-                f'exec {CLI} wake run --framework-node "$(command -v node)" > {FOUNDER_WAKE_LOG} 2>&1',
+                f'echo $$ > {FOUNDER_WAKE_PID}; exec {CLI} wake run --framework-node "$(command -v node)" > {FOUNDER_WAKE_LOG} 2>&1',
             ],
         )
         if started.returncode:
@@ -3875,7 +3957,7 @@ class Journey:
             screened(logged), encoding="utf-8"
         )
         try:
-            check_key_holder(fields, f"main:{DOMAIN}", SELF_HOSTED_ORIGIN)
+            check_key_holder(fields, f"main:{DOMAIN}", registry)
         except Unexpected as failed:
             raise Unexpected(
                 f"{failed}; the wake service said: {screened(logged, 8)!r}"

@@ -168,6 +168,58 @@ class Adapter(unittest.TestCase):
         )
 
 
+class FirstSend(unittest.TestCase):
+    LATER = {
+        "error": {
+            "code": "http_error",
+            "http_status": 503,
+            "reason": "recipient_registry_unavailable",
+        }
+    }
+
+    def send(self, *answers):
+        journey = fj.Journey.__new__(fj.Journey)
+        journey.calls, journey.step = Path(tempfile.mkdtemp()), 0
+        names, clock = [], [0.0]
+
+        def native_raw(name, argv, env=(), cwd=""):
+            names.append(name)
+            answer = answers[min(len(names), len(answers)) - 1]
+            return subprocess.CompletedProcess(
+                [], 1 if "error" in answer else 0, json.dumps(answer), ""
+            )
+
+        journey.native_raw = native_raw
+        with (
+            mock.patch.object(fj.time, "monotonic", lambda: clock[0]),
+            mock.patch.object(
+                fj.time, "sleep", lambda s: clock.__setitem__(0, clock[0] + s)
+            ),
+        ):
+            result = journey.first_send("o4", ["aweb"], (), "/w/bob")
+        (kept,) = journey.calls.iterdir()
+        return names, json.loads(kept.read_text())["tries"], json.loads(result.stdout)
+
+    def test_only_a_service_that_cannot_check_yet_is_asked_again(self):
+        self.assertEqual(
+            self.send(self.LATER, self.LATER, {"status": "sent"}),
+            (["o4", "o4-2", "o4-3"], 3, {"status": "sent"}),
+        )
+        for change in (
+            {"http_status": 500},
+            {"http_status": 404},
+            {"reason": "recipient_identity_not_found"},
+        ):
+            refused = {"error": {**self.LATER["error"], **change}}
+            with self.subTest(change=change):
+                self.assertEqual(self.send(refused), (["o4"], 1, refused))
+
+    def test_it_is_asked_within_a_bound(self):
+        names, tries, answer = self.send(self.LATER)
+        self.assertEqual(answer, self.LATER)
+        self.assertEqual(tries, fj.STANDING_WAIT // fj.STANDING_EVERY)
+
+
 class Originals(unittest.TestCase):
     def test_a_completion_keeps_every_original(self):
         fj.check_originals(PREPARED, CREATED, fj.ORIGINAL)

@@ -744,7 +744,10 @@ class Case:
         founded = self.at_terminal(
             "alice-create",
             home,
-            [*there, "org", "create", "--root-domain", D, ORGANISATION, "--json"],
+            [
+                *(*there, "org", "create", "--root-domain", D, ORGANISATION),
+                *("--service", self.j.service, "--json"),
+            ],
             [],
         )
         check_founded(
