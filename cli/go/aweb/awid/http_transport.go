@@ -84,6 +84,13 @@ func DoNoRedirectWithTimeout(client *http.Client, req *http.Request, timeout tim
 }
 
 func doNoRedirect(client *http.Client, req *http.Request, defaultTimeout time.Duration) (*http.Response, error) {
+	if reading := senderReadingOf(req.Context()); reading != nil {
+		return reading.ask(req, func(req *http.Request) (*http.Response, error) { return sendNoRedirect(client, req, defaultTimeout) })
+	}
+	return sendNoRedirect(client, req, defaultTimeout)
+}
+
+func sendNoRedirect(client *http.Client, req *http.Request, defaultTimeout time.Duration) (*http.Response, error) {
 	if client == nil {
 		client = http.DefaultClient
 	}

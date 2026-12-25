@@ -1,19 +1,26 @@
 package main
 
 import (
+	"context"
 	"crypto/ed25519"
 	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
 
+	"github.com/awebai/aw/aweb/awid"
 	"github.com/awebai/aw/aweb/internal/orgcreate"
 	"github.com/awebai/aw/aweb/internal/standinghome"
 )
 
 type idCreateAuthority struct {
-	key     ed25519.PrivateKey
-	pin     string
+	// did is the namespace's controller, and key its key, nil when a key
+	// holder keeps it.
+	did string
+	key ed25519.PrivateKey
+	pin string
+	// claim registers an identity and its address under the namespace.
+	claim   func(ctx context.Context, registry *awid.RegistryClient, params awid.AtomicAddressClaimParams) error
 	recheck func(*idCreatePlan) error
 	close   func()
 }
@@ -48,7 +55,7 @@ func selectIDCreateAuthority(home standinghome.Home, domain string, req *idCreat
 		clear(key)
 		return idCreateAuthority{}, err
 	}
-	return idCreateAuthority{key: key, pin: pin, close: func() { clear(key) },
+	return idCreateAuthority{did: didOfKey(key), key: key, pin: pin, claim: claimUnder(key, pin), close: func() { clear(key) },
 		recheck: func(plan *idCreatePlan) error { return plan.recheckController(controller.Root) }}, nil
 }
 
@@ -63,12 +70,31 @@ func openFounderIDCreateAuthority(home standinghome.Home, domain string, req idC
 	if err != nil {
 		return idCreateAuthority{}, err
 	}
-	if opened.Holder != nil {
-		opened.Close()
-		return idCreateAuthority{}, refuse("namespace_key_at_holder", "the key of %s is kept by its key holder, which does not claim an address for a permanent agent; nothing was signed", domain)
+	claim := claimUnder(opened.Key, opened.Registry)
+	if holder := opened.Holder; holder != nil {
+		claim = func(ctx context.Context, registry *awid.RegistryClient, params awid.AtomicAddressClaimParams) error {
+			signed, err := registry.SignIdentityAddressClaimAt(ctx, opened.Registry, params)
+			if err != nil {
+				return err
+			}
+			return holder.ClaimAddress(ctx, signed)
+		}
 	}
-	return idCreateAuthority{key: opened.Key, pin: opened.Registry, close: opened.Close,
+	return idCreateAuthority{did: opened.DID, key: opened.Key, pin: opened.Registry, claim: claim, close: opened.Close,
 		recheck: func(*idCreatePlan) error { return opened.Recheck() }}, nil
+}
+
+// claimUnder claims with the namespace's key at hand.
+func claimUnder(key ed25519.PrivateKey, pin string) func(context.Context, *awid.RegistryClient, awid.AtomicAddressClaimParams) error {
+	return func(ctx context.Context, registry *awid.RegistryClient, params awid.AtomicAddressClaimParams) error {
+		params.NamespaceControllerSigningKey = key
+		_, err := registry.ClaimIdentityAddressAt(ctx, pin, params)
+		return err
+	}
+}
+
+func didOfKey(key ed25519.PrivateKey) string {
+	return awid.ComputeDIDKey(key.Public().(ed25519.PublicKey))
 }
 
 func openFounderNamespaceSelection(home, domain string) (orgcreate.FounderNamespaceAuthority, error) {

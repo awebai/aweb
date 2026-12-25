@@ -5,6 +5,7 @@ import (
 	"crypto/ed25519"
 	"errors"
 	"fmt"
+	"net/http"
 	"net/url"
 	"os"
 	"strings"
@@ -69,34 +70,10 @@ func (a AgentView) RequireEncryptionKey(now time.Time) (*EncryptionKeyAssertion,
 }
 
 func (c *Client) e2eeRecipientFromAgent(ctx context.Context, agent AgentView) (E2EERecipientKey, error) {
-	if agent.sameServiceParticipant {
-		assertion, err := agent.RequireEncryptionKey(time.Now().UTC())
-		if err != nil {
-			return E2EERecipientKey{}, err
-		}
-		if stableID := strings.TrimSpace(agent.DIDAW); stableID != "" {
-			chain, ok := c.resolver.(*ChainResolver)
-			if !ok || chain.DeliveryTeamRegistry == nil || chain.Team == nil {
-				return E2EERecipientKey{}, errors.New("recipient current key requires a configured team registry")
-			}
-			registryURL, registry, err := chain.DeliveryTeamRegistry.receivedRegistry(ctx, chain.Team.TeamID)
-			if err != nil {
-				return E2EERecipientKey{}, fmt.Errorf("recipient registry discovery failed: %w", err)
-			}
-			// Registry authority comes from the selected membership, never the participant response.
-			binding, err := registry.resolveKeyFresh(ctx, registryURL, stableID, true)
-			if err != nil {
-				return E2EERecipientKey{}, fmt.Errorf("recipient current key lookup failed: %w", err)
-			}
-			if binding.DIDAW != stableID || binding.CurrentDIDKey != strings.TrimSpace(agent.DIDKey) {
-				return E2EERecipientKey{}, errors.New("recipient current registry key does not match participant")
-			}
-		}
-		return E2EERecipientKey{DID: strings.TrimSpace(agent.DIDKey), StableID: strings.TrimSpace(agent.DIDAW),
-			Address: strings.TrimSpace(agent.Address), EncryptionKey: assertion,
-			InboundMode: strings.TrimSpace(agent.InboundMode)}, nil
-	}
 	if strings.TrimSpace(agent.DIDAW) != "" {
+		if agent.sameServiceParticipant || strings.TrimSpace(agent.Address) == "" {
+			return c.recipientByID(ctx, agent)
+		}
 		return c.e2eeGlobalRecipientFromAgent(ctx, agent)
 	}
 	if assertion, err := agent.RequireEncryptionKey(time.Now().UTC()); err == nil {
@@ -115,10 +92,7 @@ func (c *Client) e2eeRecipientFromAgent(ctx context.Context, agent AgentView) (E
 
 func (c *Client) e2eeGlobalRecipientFromAgent(ctx context.Context, agent AgentView) (E2EERecipientKey, error) {
 	address := strings.TrimSpace(agent.Address)
-	if address == "" {
-		return E2EERecipientKey{}, fmt.Errorf("agent %s is global but has no address for AWID E2E key discovery; send by address or repair the roster entry", agent.Alias)
-	}
-	identity, err := c.ResolveIdentity(ctx, address)
+	identity, err := c.resolveSealedRecipient(ctx, "message", address)
 	if err != nil {
 		return E2EERecipientKey{}, fmt.Errorf("agent %s AWID E2E key discovery for %s failed: %w", agent.Alias, address, err)
 	}
@@ -138,38 +112,6 @@ func (c *Client) e2eeGlobalRecipientFromAgent(ctx context.Context, agent AgentVi
 	}, nil
 }
 
-func (c *Client) learnedE2EERecipientFromEnvelope(envelope *E2EEMessageEnvelope) (E2EERecipientKey, bool, error) {
-	if envelope == nil {
-		return E2EERecipientKey{}, false, nil
-	}
-	from := envelope.From
-	if strings.TrimSpace(from.DID) == "" {
-		return E2EERecipientKey{}, false, nil
-	}
-	for _, self := range []string{c.did, c.stableID, c.address} {
-		self = strings.TrimSpace(self)
-		if self == "" {
-			continue
-		}
-		for _, candidate := range []string{from.DID, from.StableID, from.Address} {
-			if strings.EqualFold(strings.TrimSpace(candidate), self) {
-				return E2EERecipientKey{}, false, nil
-			}
-		}
-	}
-	if strings.TrimSpace(from.Address) != "" {
-		return E2EERecipientKey{}, false, nil
-	}
-	if !strings.HasPrefix(strings.TrimSpace(from.DID), "did:key:") {
-		return E2EERecipientKey{}, false, nil
-	}
-	recipient, err := E2EERecipientFromEnvelopeSender(envelope, time.Now().UTC())
-	if err != nil {
-		return E2EERecipientKey{}, true, fmt.Errorf("local-only E2E reply target %s cannot be used: %w", strings.TrimSpace(from.DID), err)
-	}
-	return recipient, true, nil
-}
-
 type ListAgentsResponse struct {
 	TeamID     string      `json:"team_id"`
 	Agents     []AgentView `json:"agents"`
@@ -178,15 +120,20 @@ type ListAgentsResponse struct {
 	NextCursor string      `json:"next_cursor,omitempty"`
 }
 
-type senderRosterScopeKey struct{}
+type (
+	senderRosterScopeKey struct{}
+	senderFailuresKey    struct{}
+)
 
 // WithSenderRosterRead shares one authenticated roster snapshot across a
-// received-message read, including any pages the command reads. Callers start
+// received-message read, including any pages the command reads, and which outside
+// registries failed in it (senderFailures). Callers start
 // a new scope for each command; a direct SDK read creates one for its rows.
 func WithSenderRosterRead(ctx context.Context) context.Context {
 	if ctx.Value(senderRosterScopeKey{}) != nil {
 		return ctx
 	}
+	ctx = WithSenderFailures(ctx)
 	return context.WithValue(ctx, senderRosterScopeKey{}, &sync.Map{})
 }
 
@@ -424,6 +371,10 @@ func (r *TeamRosterResolver) fetchRoster(ctx context.Context, teamID string, for
 		headers = map[string]string{"Cache-Control": "no-cache"}
 	}
 	if err := r.Client.DoWithHeaders(ctx, "GET", "/v1/agents", nil, &out, headers); err != nil {
+		if httpStatusIs(err, http.StatusNotFound) {
+			// The service has no roster to read: that says nothing of a member.
+			return teamRosterSnapshot{}, fmt.Errorf("TeamRosterResolver: the service has no team roster: %v", err)
+		}
 		return teamRosterSnapshot{}, err
 	}
 	if strings.TrimSpace(out.TeamID) != teamID {

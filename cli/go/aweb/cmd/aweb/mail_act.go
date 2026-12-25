@@ -24,6 +24,8 @@ type shownMails struct {
 	Messages   []shownMail `json:"messages"`
 	HasMore    bool        `json:"has_more"`
 	NextCursor string      `json:"next_cursor,omitempty"`
+	// read is the same window as the client read it, for the text.
+	read *awid.InboxResponse
 }
 
 type shownMail struct {
@@ -32,7 +34,7 @@ type shownMail struct {
 }
 
 func shownMailsOf(resp *awid.InboxResponse) shownMails {
-	shown := shownMails{HasMore: resp.HasMore, NextCursor: resp.NextCursor}
+	shown := shownMails{HasMore: resp.HasMore, NextCursor: resp.NextCursor, read: resp}
 	if resp.Messages != nil {
 		shown.Messages = make([]shownMail, len(resp.Messages))
 	}

@@ -710,14 +710,15 @@ Its limits:
     comes when this turn ends. End the turn when you wait for it.` At most 5
     lines, and then `And N more.` A message that the client still has to read
     again (below) is not told before it was read: it can come later.
-  - The line holds only the sender's address, the message ID and the send
+  - The line holds only the sender's label, the message ID and the send
     time, from the record's metadata. Never the subject and never the text:
     both are the sender's words, and a hook's context reads to Claude as an
-    instruction. The sender is shown only in aweb's address form, as the
-    channel shows a sender that it cannot verify: an alias, `<domain>/<alias>`,
-    a `did:aw` or a `did:key`; any other is "a sender whose name cannot be
-    shown". An ID that is not a UUID is left out. The message itself comes as
-    its turn, with its trust data.
+    instruction. The label is the one that the channel gave ("The label names
+    the sender's team", below). It is shown only in the forms of aweb's
+    channel: an alias, `<domain>/<alias>`, `<team>:<domain>/<alias>`, a
+    `did:aw` or a `did:key`, or a name with `(team not known)`; any other is "a
+    sender whose name cannot be shown". An ID that is not a UUID is left out.
+    The message itself comes as its turn, with its trust data.
   - Each record is told one time: the hook keeps the names that it handled in
     `.aweb-stream/told` (0600), and one run at a time holds
     `.aweb-stream/told.lock`; a lock older than 5 s was left by a run that
@@ -766,6 +767,18 @@ Its limits:
   holds for a message that comes live and for one that is read again. The
   notice of a post in a team's room (`type="room"`) names no team of its
   sender, so it always comes as not verified.
+  - **The label names the sender's team.** `from` in the turn, the terminal's
+    line and the hook's line have the one label that aweb's channel gives. A
+    sender with a permanent ID and an address is that address
+    (`other.example/yara`). Else a sender that the service shows as an active
+    member of the seat's own team is the name alone: `yara`. An active member
+    of another team is `ops:other.example/yara`. Any other one is
+    `yara (team not known)`. A message that the client reads again gets the
+    same label (`shownSender`, `lib/held-message.mjs`). The notice of a room's
+    post names its sender by the name alone.
+  - The agent answers a chat by that label. A name alone is a teammate:
+    `chat send-and-wait <from>`. For every other sender it answers the
+    session: `chat send --session-id <session_id>`.
   - While a part of this cannot be read, and no other part says no, a mail
     waits and is read again ("A live mail whose sender cannot be checked when
     it comes waits too", below): when the service cannot tell the member's

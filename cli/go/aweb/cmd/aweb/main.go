@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"runtime"
 	"strconv"
 	"strings"
 	"time"
@@ -46,6 +47,7 @@ func main() {
 }
 
 func run() int {
+	awid.SetDefaultUserAgent(userAgent("aweb"))
 	if len(os.Args) == 2 && os.Args[1] == foregroundOwnerChild {
 		if err := nativeForegroundOwner(os.Stdin); err != nil {
 			return 1
@@ -223,14 +225,24 @@ func reportCommandError(root *cobra.Command, stdout *trackedWriter, err error, j
 	return 2
 }
 
+func displayVersion() string {
+	if version == "" {
+		return "dev"
+	}
+	return version
+}
+
+// userAgent is what this process's requests are sent as, so that a service
+// can tell which versions are in use: name is "aweb", or what a process that
+// goes on running is called by, "aweb-wake" or "aweb-channel".
+func userAgent(name string) string {
+	return fmt.Sprintf("%s/%s (%s/%s)", name, displayVersion(), runtime.GOOS, runtime.GOARCH)
+}
+
 // The human-readable report names the repository where a build's commit resolves.
 func versionReport() string {
 	var report strings.Builder
-	displayVersion := version
-	if displayVersion == "" {
-		displayVersion = "dev"
-	}
-	fmt.Fprintf(&report, "aweb %s\n", displayVersion)
+	fmt.Fprintf(&report, "aweb %s\n", displayVersion())
 	if commit != "" {
 		fmt.Fprintf(&report, "  commit: %s", commit)
 		if commitRepo != "" {

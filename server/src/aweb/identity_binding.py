@@ -416,6 +416,36 @@ async def observe_identity_binding(
         ) from exc
 
 
+async def lock_identity_rows(
+    tx, *, team_id: str, did_key: str, did_aw: str, every_live_row: bool = False
+) -> None:
+    """Lock a member's row together with its identity's others, in agent_id order.
+
+    An inbound-mode change and every send lock an identity's rows in that
+    order. A transaction that locks its own row first and the others later
+    takes them in reverse when its own ID is the greater, and one of the two
+    is aborted as a deadlock. So call this before locking the member's row.
+
+    The others are the rows that hold a verification by an earlier key, which
+    refresh_projection_binding clears; with every_live_row, all live ones.
+    """
+    if not did_aw:
+        return
+    await tx.fetch_all(
+        """
+        SELECT agent_id FROM {{tables.agents}}
+        WHERE (did_aw=$1 AND did_key<>$2 AND did_aw_verified_key IS NOT NULL)
+           OR (did_aw=$1 AND deleted_at IS NULL AND $4::boolean)
+           OR (team_id=$3 AND did_key=$2 AND deleted_at IS NULL)
+        ORDER BY agent_id FOR UPDATE
+        """,
+        did_aw,
+        did_key,
+        team_id,
+        every_live_row,
+    )
+
+
 async def refresh_projection_binding(
     db, *, agent_id, did_key: str, binding: IdentityBinding
 ):
@@ -424,6 +454,21 @@ async def refresh_projection_binding(
         return None
     async with db.transaction() as tx:
         if binding.did_aw:
+            # The rows written below, in the order every other writer takes.
+            await tx.fetch_all(
+                """
+                SELECT agent_id FROM {{tables.agents}}
+                WHERE (did_aw=$1 AND did_key<>$2 AND did_aw_verified_key IS NOT NULL)
+                   OR (agent_id=$3::uuid AND did_key=$2 AND deleted_at IS NULL
+                       AND (did_aw IS DISTINCT FROM $1 OR address IS DISTINCT FROM $4
+                            OR did_aw_verified_key IS DISTINCT FROM $2))
+                ORDER BY agent_id FOR UPDATE
+                """,
+                binding.did_aw,
+                did_key,
+                agent_id,
+                binding.address or None,
+            )
             await tx.execute(
                 """
                 UPDATE {{tables.agents}} SET did_aw_verified_key=NULL

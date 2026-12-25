@@ -7,7 +7,7 @@ Rate limits are off unless AWID_FIXTURE_RATE_LIMITS=production, which runs the
 production bucket values on the in-memory limiter, private to this fixture.
 The limiter clock stays in one window for the life of that fixture.
 AWID_PUBLIC_ORIGINS is the fixture's own loopback origin, unless
-AWID_FIXTURE_PUBLIC_ORIGINS=none leaves it unset or names other origins.
+AWID_FIXTURE_PUBLIC_ORIGINS names others or, as "none", drops it once started.
 
 With AWID_FIXTURE_RELEASE=production it serves the AWID release production runs,
 as published (pinned in production-awid/), instead of this repository's AWID;
@@ -22,6 +22,7 @@ import json
 import os
 from pathlib import Path
 import socket
+import contextlib
 import subprocess
 import tempfile
 import sys
@@ -64,6 +65,19 @@ def fixture_app():
             )
 
         app.dependency_overrides[get_domain_verifier] = lambda: verify_domain
+
+    if os.environ.get("AWID_FIXTURE_PUBLIC_ORIGINS") == "none":
+        # The service does not start without an origin; an embedding that gives
+        # none answers controller requests with 503. Stand in for that one.
+        lifespan = app.router.lifespan_context
+
+        @contextlib.asynccontextmanager
+        async def without_origins(started):
+            async with lifespan(started):
+                started.state.awid_public_origins = ()
+                yield
+
+        app.router.lifespan_context = without_origins
     return app
 
 
@@ -135,14 +149,15 @@ def main():
             env.pop("AWID_RATE_LIMIT_DISABLED")
             env["AWID_RATE_LIMIT_BACKEND"] = "memory"
         # The origin it serves on, which covering controller signatures name,
-        # as any deployed registry has; a test of the missing setting opts out,
+        # as any deployed registry has; fixture_app drops it for "none",
         # and a test that fronts the fixture with its own server names that
         # server's origin.
         public_origins = os.environ.get("AWID_FIXTURE_PUBLIC_ORIGINS", "")
-        if public_origins == "none":
-            env.pop("AWID_PUBLIC_ORIGINS", None)
-        else:
-            env["AWID_PUBLIC_ORIGINS"] = public_origins or f"http://127.0.0.1:{port}"
+        env["AWID_PUBLIC_ORIGINS"] = (
+            f"http://127.0.0.1:{port}"
+            if public_origins in ("", "none")
+            else public_origins
+        )
         if os.environ.get("AWID_FIXTURE_RELEASE") == "production":
             if env.get("AWID_FIXTURE_DNS_DOMAIN"):
                 raise RuntimeError("the production AWID fixture has no DNS dependency")

@@ -252,6 +252,10 @@ func TestTheWakeServiceRefuses(t *testing.T) {
 	}
 }
 
+// saysMachineID is the last line of each answer of an add that added the
+// machine: its ID, which ends the machine when it is lost.
+var saysMachineID = regexp.MustCompile(`\n\nDetail: this machine's ID is did:aw:[1-9A-HJ-NP-Za-km-z]+$`)
+
 // Adding the machine starts its wake service, and says the machine is added
 // only then, with what to type next; adding it again starts nothing and says
 // the same. A service that cannot run or start leaves the machine added, and
@@ -283,8 +287,8 @@ func TestAddingTheMachineStartsItsWakeService(t *testing.T) {
 	notDone := func(t *testing.T, err error, code, want string) {
 		t.Helper()
 		var not *refusal
-		if !errors.As(err, &not) || not.exit != 1 || not.code != code || not.message != want {
-			t.Fatalf("said %v, want exit 1, %s:\n%s", err, code, want)
+		if !errors.As(err, &not) || not.exit != 1 || not.code != code || !saysMachineID.MatchString(not.message) || saysMachineID.ReplaceAllString(not.message, "") != want {
+			t.Fatalf("said %v, want exit 1, %s, the machine's ID last:\n%s", err, code, want)
 		}
 		keepsTheStandard(t, not.message)
 	}
@@ -327,7 +331,7 @@ func TestAddingTheMachineStartsItsWakeService(t *testing.T) {
 	}
 	var not *refusal
 	if _, err := add(hostWakeService); !errors.As(err, &not) || not.exit != 1 || not.code != codeWakeServiceHome ||
-		!strings.HasPrefix(not.message, "This machine is already added, but aweb could not set up its background service on it") || !strings.HasSuffix(not.message, "\n  aweb machine add") {
+		!strings.HasPrefix(not.message, "This machine is already added, but aweb could not set up its background service on it") || !strings.HasSuffix(saysMachineID.ReplaceAllString(not.message, ""), "\n  aweb machine add") {
 		t.Fatalf("under another HOME: %v", err)
 	}
 
@@ -345,9 +349,13 @@ func TestAddingTheMachineStartsItsWakeService(t *testing.T) {
 		t.Fatalf("a service that did not start installed %d timers", ticks)
 	}
 
-	const added = "This machine is already added: the agents it runs answer to you. aweb runs in the background on it, so mail reaches your agents.\n" +
+	machine, err := executeMachineAdd(ctx, person, selection.Registry, w.stack.TXTResolver())
+	if err != nil || !strings.HasPrefix(machine.ID, "did:aw:") {
+		t.Fatalf("the machine added: %+v, %v", machine, err)
+	}
+	added := "This machine is already added: the agents it runs answer to you. aweb runs in the background on it, so mail reaches your agents.\n" +
 		"Run aweb machine add in your organization's directory to run its automations here.\n" +
-		"Next, in your organization's directory, start an agent:\n\n  aweb spawn aweb-agent\n"
+		"Next, in your organization's directory, start an agent:\n\n  aweb spawn aweb-agent\n\nDetail: this machine's ID is " + machine.ID + "\n"
 	service := take("darwin")
 	selected := func() (wakeservice.Service, error) { return service, nil }
 	out, err = add(selected)
@@ -383,7 +391,7 @@ func TestAddingTheMachineStartsItsWakeService(t *testing.T) {
 	out, err = add(selected)
 	var refused *refusal
 	if !errors.As(err, &refused) || refused.code != "machine_tick" || refused.exit != 1 || out != "" ||
-		refused.message != "This machine is already added and aweb runs in the background on it, but the timer that runs the organization's automations was not installed: launchctl bootstrap failed. Once that is fixed, run aweb machine add again to install it." {
+		refused.message != "This machine is already added and aweb runs in the background on it, but the timer that runs the organization's automations was not installed: launchctl bootstrap failed. Once that is fixed, run aweb machine add again to install it.\n\nDetail: this machine's ID is "+machine.ID {
 		t.Fatalf("a timer that cannot be installed: %q, %v", out, err)
 	}
 }

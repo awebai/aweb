@@ -51,7 +51,7 @@ func TestCheckTOFUPinStablePinDegradedRejectsChangedDIDKey(t *testing.T) {
 	ps.Pins[stableID].DIDKey = didPinned
 
 	status := c.CheckTOFUPin(context.Background(), Verified, addr, didNew, stableID, nil, nil)
-	if status != IdentityMismatch {
-		t.Fatalf("status=%q, want %q", status, IdentityMismatch)
+	if status != VerificationStale {
+		t.Fatalf("status=%q, want %q: nobody could be asked about the other key", status, VerificationStale)
 	}
 }

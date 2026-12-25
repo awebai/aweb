@@ -161,13 +161,7 @@ async def route_pair(test_db_factory, monkeypatch):
                 )
             )
             manager = server.db.get_manager("aweb")
-            await manager.execute(
-                "INSERT INTO {{tables.teams}} (team_id, namespace, team_name, team_did_key) "
-                "VALUES ($1,$2,'members',$3)",
-                team_id,
-                domain,
-                team_did,
-            )
+            await _connected_team(manager, team_id, team_did)
             server_calls = _observe(server.app)
             await stack.enter_async_context(_listener(server.app, server_sock))
             client = await stack.enter_async_context(
@@ -194,12 +188,27 @@ async def route_pair(test_db_factory, monkeypatch):
         yield SimpleNamespace(source=nodes[0], target=nodes[1], dns=dns_server)
 
 
-async def _actor(node, alias, *, global_identity):
+async def _connected_team(manager, team_id, team_did):
+    name, domain = team_id.split(":")
+    await manager.execute(
+        "INSERT INTO {{tables.teams}} (team_id, namespace, team_name, team_did_key) "
+        "VALUES ($1,$2,$3,$4)",
+        team_id,
+        domain,
+        name,
+        team_did,
+    )
+
+
+async def _actor(node, alias, *, global_identity, addressed=True, scope=""):
     sk, _, did = _make_keypair()
     stable, address = "", ""
+    scope = scope or ("global" if global_identity else "local")
     if global_identity:
         mapping = await node.registry_client.register_did(did, sk)
-        stable, address = mapping.did_aw, f"{node.domain}/{alias}"
+        stable = mapping.did_aw
+    if global_identity and addressed:
+        address = f"{node.domain}/{alias}"
         await node.registry.db.execute(
             "INSERT INTO {{tables.public_addresses}} (namespace_id, name, name_key, did_aw) "
             "SELECT namespace_id,$2,$3,$4 FROM {{tables.dns_namespaces}} WHERE domain=$1",
@@ -219,7 +228,7 @@ async def _actor(node, alias, *, global_identity):
         did,
         stable,
         address,
-        "global" if stable else "local",
+        scope,
         member_name_prefix(alias),
     )
     await node.db.execute(
@@ -238,7 +247,7 @@ async def _actor(node, alias, *, global_identity):
         alias=alias,
         member_did_aw=stable,
         member_address=address,
-        identity_scope="global" if stable else "local",
+        identity_scope=scope,
         certificate_id=str(uuid4()),
     )
     if not global_identity:
@@ -252,7 +261,7 @@ async def _actor(node, alias, *, global_identity):
     encoded = _encode_certificate(certificate)
     await node.registry_client.register_team_certificate(
         node.domain,
-        "members",
+        node.team_id.split(":")[0],
         team_controller_signing_key=node.team_sk,
         certificate_id=certificate["certificate_id"],
         member_did_key=did,

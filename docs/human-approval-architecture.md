@@ -236,7 +236,8 @@ A retry of the same founding reconciles the same keys and state.
 
 After the founding the holder performs a closed list of namespace acts on a
 signed request: a changed organisation record, the registration of a new team
-under the key its creator made, and the domain's delivery origin. The asker
+under the key its creator made, a permanent agent's address, claimed with the
+agent's own signature, and the domain's delivery origin. The asker
 is a current identity of the organisation that presents its current
 certificate of the admin team, read at the registry as an invitation's
 inviter is; for a new team, of the team the record gives `teams.create`, when
@@ -249,13 +250,20 @@ holder never rotates, resets or deletes the namespace on a request, issues no
 person outside the founding and an invitation, performs no act on a person's
 address or ID beyond their issuance, and acts only in its own namespace.
 
-Two acts of a namespace key are not on the list, and the client refuses each
-with the way it is done instead: ending an ID, which the holder's operator
-does on its host, and creating a permanent agent, whose ID and address the
-namespace key signs, which such an organisation cannot do yet. Nothing else
-in the client signs with the namespace key: the ID certificates of a machine
-and of the agents it runs come from the person they answer to, and a team's
-certificates from the team's key.
+A permanent agent gets its ID and address in one act. The asker presents its
+current certificate of the admin team, the agent's own key signs the claim, and
+the holder countersigns it; the registry takes both or neither. The holder
+issues the agent no ID certificate: that comes from the person it answers to,
+as for any agent. It refuses a claim for an ID that is registered already,
+unless it is this claim again, and it issues no person's ID for a key that has
+claimed an agent's address.
+
+Two acts of a namespace key are not on the list: ending an ID, which the
+holder's operator does on its host, and issuing an agent that answers to the
+organisation and to nobody (`aweb id child --as-root`), which such an
+organisation cannot do: a person issues it instead. Nothing else in the client signs with the namespace
+key: the ID certificates of a machine and of every agent come from the person
+or the agent they answer to, and a team's certificates from the team's key.
 
 A person the holder issues on an invitation has an ID and an address at once
 and no team membership: issuance ends before any admission is signed

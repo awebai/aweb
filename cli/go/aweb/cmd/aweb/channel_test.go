@@ -167,15 +167,19 @@ func TestChannelStdioRequestsCarryTheirMemberStanding(t *testing.T) {
 			t.Fatalf("%s carried standing %v, not the home's %v", paths[i], carried, kept)
 		}
 	}
+	bound.wantSentAs(t, userAgent("aweb-channel"))
 }
 
 // recordingService records the paths of the requests it is sent, the team
-// each signed request's certificate names, and the standing it carries.
+// each signed request's certificate names, the standing it carries, and what
+// it was sent as (User-Agent).
 type recordingService struct {
 	URL   string
 	mu    sync.Mutex
 	paths []string
 	teams []string
+	// agents are the requests' User-Agents.
+	agents []string
 	// payloads are the requests' signed payloads.
 	payloads []map[string]any
 }
@@ -205,6 +209,7 @@ func newRecordingService(t *testing.T) *recordingService {
 		service.payloads = append(service.payloads, payload)
 		service.paths = append(service.paths, r.URL.Path)
 		service.teams = append(service.teams, team)
+		service.agents = append(service.agents, r.Header.Get("User-Agent"))
 		service.mu.Unlock()
 		rw.WriteHeader(http.StatusServiceUnavailable)
 	})}
@@ -229,6 +234,21 @@ func (s *recordingService) sent(path string) int {
 		}
 	}
 	return count
+}
+
+// wantSentAs fails unless the service was sent requests, all of them as want.
+func (s *recordingService) wantSentAs(t *testing.T, want string) {
+	t.Helper()
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if len(s.agents) == 0 {
+		t.Fatal("the service was sent no request")
+	}
+	for i, agent := range s.agents {
+		if agent != want {
+			t.Errorf("%s was sent as %q, want %q", s.paths[i], agent, want)
+		}
+	}
 }
 
 func (s *recordingService) signedAs() []string {

@@ -160,7 +160,7 @@ test("a mail is answered by the turn's text: drafts while it is written, the thi
   assert.equal(r.given.length, 1, r.shown);
   assert.match(r.given[0], mailTurn(sent, "What is 2 + 2?"));
   // A teammate: from inside the team, by the service's word and by the ID chain that ends at the seat's person.
-  assert.match(r.given[0], /trust_status="verified" verified="true" responsibility="[^"]*nearest_human[^"]*&quot;kind&quot;:&quot;agent&quot;/);
+  assert.match(r.given[0], /trust_status="verified" verified="true" sender_id="did:[^"]+" responsibility="[^"]*nearest_human[^"]*&quot;kind&quot;:&quot;agent&quot;/);
 
   // The drafts that reach the reader: one mail's, in order of seq and under one ID, the `received`
   // mark's too when it comes. The first that says something is the thinking line, the last the whole answer and the only final one.
@@ -225,7 +225,7 @@ test("a mail of the person that the turn answers with nothing gets one read rece
   assert.equal(r.status, 0, r.shown);
   assert.equal(r.given.length, 1, r.shown);
   assert.match(r.given[0], mailTurn({ message_id, conversation_id }, "Thanks. Go on."));
-  assert.match(r.given[0], /trust_status="verified" verified="true" responsibility="[^"]*nearest_human[^"]*&quot;kind&quot;:&quot;human&quot;/);
+  assert.match(r.given[0], /trust_status="verified" verified="true" sender_id="did:aw:[^"]+" responsibility="[^"]*nearest_human[^"]*&quot;kind&quot;:&quot;human&quot;/);
   const { messages, thread: after } = thread();
   const receipts = messages.filter((m) => m.body.startsWith("state: read"));
   assert.deepEqual(receipts.map((m) => [m.body, JSON.parse(m.signed_payload).thread_line]), [["state: read", { key: "state", value: "read", answers: message_id }]], r.shown);
@@ -358,8 +358,9 @@ test("mails that wait across a stop are read again by the client, and Claude get
   // `aweb verify`, which reads no registry of the seat's own, cannot reach it; the channel reads it by the
   // seat's pin. So the mails that waited were read again 6 times, and came as not verified.
   const attributes = (turn) => Object.fromEntries([.../ ([a-z_]+)="([^"]*)"/g[Symbol.matchAll](turn.split("\n")[0])].map(([, key, value]) => [key, ["message_id", "conversation_id", "sent_at", "subject"].includes(key) ? "" : value]));
-  const { trust_status: word, verified, responsibility, ...came } = attributes(cameLive);
+  const { trust_status: word, verified, sender_id, responsibility, ...came } = attributes(cameLive);
   assert.deepEqual([word, verified, came.sender_membership_state], ["verified", "true", "active"]);
+  assert.match(sender_id, /^did:key:/);
   assert.match(responsibility, /&quot;outcome&quot;:&quot;nearest_human&quot;/);
   assert.deepEqual(attributes(plainAgain), { ...came, trust_status: "unverified", verified: "false", responsibility_status: "responsibility_unavailable" });
   assert.match(sealedAgain, /trust_status="unverified" verified="false"/);

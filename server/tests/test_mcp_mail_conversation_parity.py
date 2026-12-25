@@ -2,6 +2,7 @@
 
 from team_facts_fixtures import LegacyTeamFacts
 
+import base64
 import json
 from datetime import datetime, timezone
 from types import SimpleNamespace
@@ -112,7 +113,9 @@ async def mail_server(shared_test_pool, monkeypatch):
             human_actor.did_key,
             human_actor.agent_id,
         )
-        custody = SimpleNamespace(payloads=[], wrong_conversation=False)
+        custody = SimpleNamespace(
+            payloads=[], wrong_conversation=False, sender_address="acme.com/pilot"
+        )
 
         async def signer(**kwargs):
             payload = dict(kwargs["payload"])
@@ -136,7 +139,7 @@ async def mail_server(shared_test_pool, monkeypatch):
                 sender_stable_id=pilot_actor.stable_id,
                 recipient_did=recipient["did_key"],
                 recipient_stable_id=recipient["did_aw"],
-                sender_address=payload["from"],
+                sender_address=custody.sender_address,
                 recipient_address=recipient.get("address") or "",
                 message_id=payload["message_id"],
                 conversation_id=payload["conversation_id"],
@@ -504,6 +507,20 @@ async def test_mcp_lists_threads_from_the_participant_http_index_without_ack(
         [] if plaintext else None
     ]
     assert [item.pop("thread_lines") for item in over_http["conversations"]] == [[]]
+    # The tool also says whose the words it shows are.
+    said = {
+        name: item.pop(name)
+        for name in (
+            "verification_status",
+            "sender_membership",
+            "sender_notice",
+            "content_withheld",
+            "title_verification_status",
+            "title_sender_notice",
+        )
+    }
+    assert said["verification_status"] == "verified", said
+    assert said["title_verification_status"] == "verified", said
     assert listed == over_http
     assert before == await server.db.fetch_all(
         "SELECT message_id,read_at FROM {{tables.messages}} ORDER BY message_id"
@@ -723,6 +740,37 @@ async def test_mcp_encrypted_mail_to_a_hosted_recipient_needs_the_senders_hosted
             "reason": "recipient_custodial_no_e2ee",
         }
         assert await _mail_state(server) == (0, 0)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("tool", ["send_mail", "send_chat"])
+async def test_mcp_does_not_reach_a_removed_member_by_name(mail_server, tool):
+    from messaging_actor_support import admit_messaging_actor
+
+    server = mail_server
+    dev = await admit_messaging_actor(
+        server.fixture, alias="dev-1", team_id="ops:acme.com"
+    )
+    certificate = json.loads(base64.b64decode(dev.certificate))
+    await server.registry.revoke_team_certificate(
+        "acme.com",
+        "ops",
+        team_controller_signing_key=server.fixture.team_sk,
+        certificate_id=certificate["certificate_id"],
+    )
+    before = await _mail_state(server)
+    refused = (
+        await server.mcp_mail(to="dev-1", plaintext=True)
+        if tool == "send_mail"
+        else await server.mcp_call(
+            "send_chat", to="dev-1", message="hello", plaintext=True
+        )
+    )
+    assert refused == {
+        "error": "dev-1 is not a current member of ops:acme.com. Nothing was sent.",
+        "reason": "recipient_identity_not_found",
+    }
+    assert await _mail_state(server) == before
 
 
 @pytest.mark.asyncio
@@ -1112,6 +1160,7 @@ def test_an_envelope_for_a_key_this_server_does_not_record_is_refused_as_a_chang
     from aweb.identity_auth_deps import MessagingAuth
     from aweb.mcp.tools.refusals import send_refusal
     from aweb.messaging.mail_send import _validate_encrypted_payload
+    from aweb.messaging.recipient import Recipient
     from aweb.messaging.refusals import DeliveryRefusal
     from aweb.routes.messages import SendMessageRequest
 
@@ -1143,11 +1192,13 @@ def test_an_envelope_for_a_key_this_server_does_not_record_is_refused_as_a_chang
                 did_key=pilot_did, did_aw="did:aw:pilot", address="acme.com/pilot"
             ),
             sender_did="did:aw:pilot",
-            recipient={
-                "did_key": recorded_did,
-                "did_aw": "did:aw:bob",
-                "address": "acme.com/bob",
-            },
+            recipient=Recipient.from_local_projection(
+                {
+                    "did_key": recorded_did,
+                    "did_aw": "did:aw:bob",
+                    "address": "acme.com/bob",
+                }
+            ),
             recipient_did="did:aw:bob",
         )
 

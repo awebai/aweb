@@ -19,6 +19,11 @@ commit.
 Manifest-backed tags must equal the version in their package manifest. CLI,
 `aweb` and A2A gateway versions are explicit in their tags.
 
+Do not push a final `server-v`, `awid-service-v` or `awid-v` tag from
+`one-organisation`. The released older server installs from those channels, and a
+new final version would become its default. Take the new server and registry from
+their commit.
+
 The naapp applications and their packages (`aweb-naapp`, the Secrets and Logs
 images, the Secrets runner) release from `github.com/awebai/naapp`, not from
 this repository: the release tools refuse their tags before any gate runs.
@@ -137,8 +142,9 @@ after fetching the annotated tag object from the gate host.
 
 The command requires a clean commit on `origin/main`. It runs the explicit
 product-test list in `scripts/candidate-suite.sh`—all unit, integration,
-packaging, image, audit, and E2E journeys—in isolated local Docker. There is no
-artifact scoping. The Docker entry point locks the source tree before allocating
+packaging, image, audit, and E2E journeys—in isolated local Docker. It does not
+run the tests of `cli/go/aweb/cmd/aweb`; run `make test-aweb-cli` for those. There
+is no artifact scoping. The Docker entry point locks the source tree before allocating
 resources and records stage verdicts (checks, user-paths, unit, artifacts,
 integration) and their `stage/target` results in one host ledger,
 `~/.cache/aweb-oss/candidate-gate-ledger.tsv`. The run's `summary.tsv` has both

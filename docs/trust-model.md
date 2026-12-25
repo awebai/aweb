@@ -232,6 +232,38 @@ the credential. Keep this token between the services, never in client config.
 See [the AWID contract](https://github.com/awebai/aweb/blob/main/docs/awid-sot.md)
 for the read buckets and authentication boundaries.
 
+## Which registry answers for a domain
+
+This is the client's rule: for `aweb`, the channel runtimes and the wake, when
+they check who sent a message and when they look up whom one is sent to.
+
+- **A domain's own `_awid` record says which registry answers for it.** A domain
+  with no record of its own takes the nearest parent's. The parent's record
+  names the parent's controller, which need not be the child's; that is no
+  reason to refuse.
+- **The reader's own domain is not looked up.** It is the domain of the reader's
+  address, at the registry of its identity. For a reader with no address it is
+  the domain of its team, at the registry that its home pins for the team.
+- **Where there is no record, or it names no registry,** the registry of the
+  reader's identity answers, or its team's when the identity has none. This is
+  how a closed installation with no records works.
+- **A look-up that fails is the answer.** After a timeout, a server failure or a
+  refused connection no registry is asked in the domain's place: the record may
+  name another one. What waits for it says the domain and the failure. A sender
+  who was confirmed before stays confirmed.
+- **A sender with no address** is read at the registry that the reader's home
+  pins for the team. An ID chain on the message may select another registry, by
+  its domain's record. When nothing selects one (no chain, a chain that names no
+  domain, no record, or a record that names no registry), the team's registry is
+  asked, since it confirms only an ID that it holds. When the domain of the chain
+  cannot be looked up, nobody is asked and the message waits: the first registry
+  that is taken becomes the ID's home, and a failed look-up does not choose it.
+- **An ID that this reader has accepted before** is asked at its
+  [home](#one-id-one-home-registry), whatever a chain or a domain names.
+
+The cases are in `test-vectors/trust/registry-asked-v1.json`, and both clients
+run them.
+
 ## Key Storage Summary
 
 ### Self-controlled (BYOT / CLI)
@@ -261,7 +293,7 @@ A person whose signing key a service holds takes part as any other person
 the person whatever the person's own client does: connect them to a team's
 server, send and read their mail and act on their threads, accept and issue
 invitations, create a team, apply the organisation's definition, add and
-re-parent their machines and agents, call installed apps, keep their contacts
+re-parent their machines and agents, revoke the IDs that the person issued, call installed apps, keep their contacts
 and inbound mode, revoke their own ID, and ask for a key replacement. Chat has
 no person form in any custody.
 
@@ -270,9 +302,31 @@ Every such signature is bound the same way:
 - **The person's own act.** It follows one act by that person in a live
   signed-in session of their own account. Reads are served only within that
   session and stop when it ends. No other account, administrator, support tool
-  or job can cause a signature or a read.
+  or job can cause a signature or a read. The act is made in the person's
+  browser: a command-line session is a key that every program on that
+  computer can use, so a request it signs does not show that the person
+  acted. A computer may ask, as one that is to be added does; the person
+  answers in their browser, and custody signs on that answer
+  ([what a program there can do](https://github.com/awebai/aweb/blob/main/docs/mail-and-chat.md#a-held-persons-own-computer)).
+  One act needs no answer in the browser, when the person's sign-in on that
+  computer told them so before they entered the code: inviting an agent of
+  their own, issued by a computer they added, into a team where they may admit
+  agents. It admits nobody else's agent and says nothing to others in the
+  person's name. Two rules bound it:
+  - A service gives a sign-in this permission only once its home page shows
+    every person their computers and the agents that those computers issued
+    and that are still in a team it serves. The person can end each computer there,
+    its agents and the ID they issued to it included, and remove each agent
+    where the service holds the team's key (the page's list is
+    not built yet, so no service in use gives it yet).
+  - The permission reaches every team where the person may admit agents, and
+    the mail with the code says so, until the person can choose a computer's
+    teams in their browser (that choice is not built yet). From then on it
+    reaches only the teams they ticked for it. A computer that signed in before adds
+    nothing more until the person has ticked teams for it.
 - **One act per confirmation.** One confirmation authorises one act; a set act
-  counts as one.
+  counts as one. The exception is the one above: one sign-in lets that computer
+  add any number of the person's own agents, until the person ends it.
 - **Custody builds the payload.** The service signs only payloads it builds
   from the recorded act, naming that person as the signer. It never signs
   bytes, digests or payloads a caller supplies. A mail is no exception:
@@ -297,8 +351,8 @@ mail itself. The client holds no key of the person. It keeps the person's
 record, key pins and registry checkpoints in a home the service keeps for
 that person.
 
-- **Reading runs under a grant.** When the person signs in, custody mints one
-  session grant for them in each team they read
+- **Reading runs under a grant.** For the person's live session, custody mints
+  a session grant for them in each team they read
   ([a grant held by a service](https://github.com/awebai/aweb/blob/main/docs/identity.md#a-grant-held-by-a-service)).
   The sign-in is the act and the mint is its signature. Every read, the
   stream and the mail watch are then requests signed with the grant's session
@@ -671,32 +725,167 @@ built with no registry to ask reports `unverified`: nothing was checked, and a
 retry would not help. A pin written this way records `confirmed_by: registry`;
 pins written before this rule carry no such field. A stable-identity pin keeps
 the identity's key binding: its last verified current key. The anti-rollback
-checkpoint (the highest verified DID-log sequence and entry hash) is kept once
-per registry and stable ID, so rollback detection survives process restarts. A
-move to another registry starts a new checkpoint there and leaves the old one
-alone; across the move the pin's key binding is what protects: a registry with
-no checkpoint for a pinned identity, while another registry has one, that
-presents a current key other than the pinned key is an `identity_mismatch`,
-whatever its sequence. A checkpoint an earlier client kept on the pin is carried
-into the map under the registry where it next verifies, and kept on the pin
-until then; it is never dropped.
+checkpoint (the highest verified DID-log sequence and entry hash) is kept per
+stable ID at one registry, the ID's [home](#one-id-one-home-registry), so rollback
+detection survives process restarts. A checkpoint an earlier client kept on the pin is carried into the map
+under the home where it next verifies, and kept on the pin until then; it is
+never dropped.
 
-A sender already pinned stays verified by its pin while the registry cannot be
-reached. A later registry answer that names another key for a pinned address is
-an `identity_mismatch`, and the pin is kept. A registry answer that a pinned
+### One ID, one home registry
+
+A reader takes the key of a permanent ID from one registry only, the ID's **home**
+for this reader. No other registry's word about that key is weighed. A sender with
+a `did:key` alone has no home, and nothing here touches them. This is the rule of
+`aweb`, the channel runtimes and the wake.
+
+**A key counts only with its history.** A registry's answer proves a key only when
+the ID's log was read and verifies up to that key. An answer for an address proves
+whose the address is, never the key. A registry *cannot be read* when there is no
+connection, a time-out, a server error (5xx), "too many requests" (429), an answer
+that is too large or one that names nobody; so is one that is asked for a first home
+and shows a key without its log. A log with an entry
+dated more than five minutes after the reader's clock is not accepted: the message is
+`verification_stale` whatever its key, and nothing is recorded. A log that fails its
+check in any other way is an `identity_mismatch`.
+
+**The home** is the registry of the one checkpoint that the reader has for the ID.
+There is no exception for the registry of the reader's own team. No other registry
+ever adds a checkpoint, and recording one refuses a second registry. An older store,
+or two joined ones, can hold checkpoints of one ID at several registries: its
+messages are `verification_stale` until a person chooses.
+
+The channel runtimes judge a message by the checkpoints and pins that are saved at
+that moment, also by another program of the reader on the same machine. While they
+cannot be read, a message whose signature is right is `verification_stale`. `aweb`
+reads them when a command begins, and `aweb mail sync` at each of its acts. When they
+cannot be read, nothing is judged: the command ends with an error, and a sync that is
+running prints the error and tries again.
+
+**The registry of an address's domain says which ID the address belongs to. The home
+says which key that ID has,** for a sender with a known address, a new one or none,
+with an ID chain or without. Where both are one registry, nothing is asked twice. The
+silence of one never answers for the other: while the address's registry cannot be
+read, the home is asked all the same. Its present key then makes a message `verified`
+only from the address that the pin holds; from any other, nobody has said that the
+address is this ID's, and the message is `verification_stale`.
+
+*With a home that answers.* Its answer goes on from the checkpoint, or it is refused.
+One that goes on is recorded, whatever becomes of the message; the pin changes only
+with a message that is `verified`. A message under the home's current key is
+`verified`; under an earlier key of its history, a client that judges such mail goes
+by the home's times alone, and the channel runtimes, which do not, give
+`identity_mismatch`; under any other key, `identity_mismatch`.
+
+*With a home that cannot be read* nothing is recorded, and a message is `verified` only
+under the key of the checkpoint, not of the pin: from the address that the pin holds,
+or, for a sender without an address, when the member row is active, names this ID and
+names no other key. Any other message is `verification_stale`. A home that was not asked
+is not silent. A home is silent for a sender only when it was asked about that sender's
+own ID, in this reading or in the last 30 seconds, and the question failed (no answer in
+its time, a server error, "too many requests", an answer that is broken or names
+nobody), or when no connection to it could be made. What fails on another ID at the same
+registry, its log too large, slow or broken, says nothing of this one: the question is
+asked all the same. A log that is longer than the reader's limit, or that takes longer
+to check than the reader gives it, is not a silent home either: the registry answered,
+and the reader did not read to the end. The message waits (`verification_stale`),
+whatever its key, also from a sender who is known, and nothing is recorded. The channel
+runtimes read at most 128 KB of an ID's log, about 200 changes of its key, and `aweb` at
+most 2 MB. A sender whose log is longer than that is not verified by a reader who has to
+read the whole of it: at a first message, or when the key changed more than once since
+the last one. A question left out because a limit was used up makes the message wait
+(`verification_stale`), whatever its key. So does a question whose time ran out while
+the reader itself was held up, by its own work, a busy machine or one that slept: a home
+is silent only when the reader can show that it was listening. A home that answers that
+it has no such ID can be read, and then every key is `verification_stale`.
+
+*With no home yet* the registry to ask is the one that
+[the domain names](#which-registry-answers-for-a-domain). Only a received message that
+itself comes out `verified`, under that registry's current key, makes it the home;
+checkpoint and pin are recorded together or not at all. While the history cannot be
+read, the message is `verification_stale`. A pin that a registry confirmed and that
+has no checkpoint was never proved by a log: only the registry of the address that it
+holds can become the home, and only when its history contains the pin's key;
+otherwise the message is `verification_stale`.
+
+*One sender's registry does not hold the messages of others.* The channel runtimes read
+up to 16 messages of a mailbox or chat side by side, and present them in their order.
+They wait at most 5 seconds for a whole answer of another's registry or of DNS, and 10
+for the reader's own registry. In half a minute the registries and DNS of strangers have
+10 seconds together, and a stranger's registry that took all its time and gave nothing
+is not asked again. What is asked about a sender who was accepted before, at their home,
+is not in that time: it has 10 seconds of its own for each such sender. The questions
+about who answers for a sender have 10 seconds together, apart from these; they are
+asked only of one who came out verified. Of another's answer about an address, a key or
+a status the channel runtimes read at most 64 KB; an ID's log is checked in pieces, one
+log at a time and the shortest first, in the time of its question. They ask at most four
+strangers and 64 accepted senders at once, and who waited longest is next. `aweb` waits
+at most 5 seconds for all strangers' registries together in one reading and in half a
+minute, and asks at most 32 at once. What it asks about a sender that has a home already
+has places of its own and 5 seconds for each question; those that hang or break off take
+at most 10 seconds together in half a minute when mail comes one by one, and the time of
+one when it is read together. The time to check a history counts in it. It reads at most
+64 KB of such an answer as well. `aweb mail sync` gives outside registries one second of
+its loop in half a minute, whether they answer or not, and asks about the rest beside
+it.
+
+*Whom a client sends to.* The address's registry gives the ID and a current key. With
+a home, the message is made for that key only when it is the home's current one.
+Otherwise nothing is sent (`recipient_identity_mismatch`), and the error names both
+registries: the owner has to change the key at the other one too. When the home cannot
+be read, nothing that needs a key is sent; a plain reply that needs none goes as
+before. Without a home, the asked registry's key counts with its history. A send makes
+no home.
+
+An announcement of a new key in a message changes neither the pin nor the checkpoint
+of a sender with a permanent ID. An address that its domain gives to another ID, with
+the controller's replacement announcement, is not touched by this: the other ID has a
+home of its own.
+
+What this costs:
+
+- Whoever is accepted first at a registry is that ID for this reader. No signature
+  tells which of two histories is the owner's.
+- Whoever moves to another registry changes the key at the old one too: readers who
+  know them go on asking there, and send them nothing while the two show different
+  keys.
+- While a home cannot be read, a key that was replaced since counts until it can. A
+  home that is gone for good, or that changes its host name, leaves only the key of the
+  checkpoint; no command chooses a new home yet. An operator does not change that name.
+- The first home of a sender without an address can be chosen by the service, by a
+  proxy that sees the request in the clear, or by whoever runs the registry of the
+  reader's team: the ID chain is not signed with the message. With an address it can be
+  chosen only by whoever controls the address's domain or the reader's DNS.
+- The hosted tools keep no store and have no home, so they can show `verified` where a
+  client shows a mismatch.
+
+The cases are in `test-vectors/trust/identity-home-v1.json`.
+
+A reader that joins what several of its connections remembered can find two
+different entries of one identity at one sequence, both told by one registry: a
+fork. It marks that identity at that registry, and trusts neither history, nor a
+longer one told there later: what the identity signed is an `identity_mismatch`
+while that registry is its home. No other identity is affected, and a mark at a
+registry that is not the home says nothing; a history that is only longer than
+another is no fork. The mark stays in every later join.
+
+While a registry cannot be read, a sender who was accepted before stays verified
+as [above](#one-id-one-home-registry). A later answer that names another key for a
+pinned address is an `identity_mismatch`, and the pin is kept. A registry answer that a pinned
 sender's address does not exist, for a message signed by the pinned key, is
 `verification_stale`: not a forgery, and not current verification either. It is
 the same for a message arriving now and for one read again later; the registry
 gives one answer for an address that was retired and one that never existed, so
-no history cut is drawn.
+no history cut is drawn. A pin of a key alone, from before stable IDs, stands for
+that key and says nothing of a stable ID that a message claims beside it: such a
+sender is treated as one who is not pinned, `verification_stale` while the
+registry cannot be reached and `identity_mismatch` when it has no such address,
+until the registry confirms the ID.
 
-The delivering server can never delete a pin or its anti-rollback anchor. When
-the team roster or the read's membership projection gives a team-scoped member
-name to a local identity, the name's
-previous holder's pin moves to a retired key (`retired:<name>@<time>`) that no
-lookup reaches, keeping its record and anchor, and the name is free for the
-holder the roster names. A pin at a real `domain/name` address is never touched
-on the word of the roster or a membership attestation. A registered identity
+The delivering server can never delete a pin or its anti-rollback anchor. A local
+identity is its key, so nothing is pinned for one: its mail reads, writes and
+frees no pin, whatever name it has now or had before. A pin at a team-scoped
+member name, from an earlier client, stays in the file and no lookup reaches it.
+A registered identity
 that is not, or no longer, on the reader's team is verified against the
 registry and its pin: the roster's silence says nothing about it, and leaving a
 team is not a sign of forgery.
@@ -715,23 +904,31 @@ interval. Go and TypeScript clients both pass
 
 For a sender shown only by a display alias, with no address, `verified` means
 the message was signed by the key shown; there is no identity claim behind the
-alias, so this rule has nothing to confirm. A local team sender is checked
-against the delivery server's read-time membership projection for its team (its
-current key and certificate standing), or against the reader's own team roster
-when the server does not provide it.
+alias, so this rule has nothing to confirm. A sender without a permanent ID is
+verified only by the delivery server's read-time member row for its team: an
+active one that names the key that signed and the member's name. The reader's
+own team roster can contradict such a sender and verifies none.
 
 The cases are shared by both clients in
 [`test-vectors/trust/first-contact-v1.json`](https://github.com/awebai/aweb/blob/main/test-vectors/trust/first-contact-v1.json).
 
-Local single-team identities skip persistent global TOFU pinning. Their current
-key is refreshed against the read's membership projection or, without it, the
-live team roster; a changed key that cannot be
-reconciled is not silently accepted.
+Every sender field that a message claims, its stable ID, its address and its
+name, is confirmed by the service's row or, for a registered sender, by the
+registry; with one that is not, the message is not `verified`. An encrypted
+message whose row names another sender than its envelope signs is an
+`identity_mismatch`. A field that the row leaves out stays a claim for the
+registry to confirm: a row has no stable ID for a key that its owner has since
+rotated away. A claim that is not confirmed is not shown. Go and channel-core
+pass `test-vectors/trust/row-sender-v1.json` and
+`test-vectors/trust/sender-label-v1.json`.
+
+Local single-team identities are not pinned. Their key is the one in the read's
+member row; a changed key that the row does not name is not silently accepted.
 
 A command reads the live roster once for all the messages it verifies. A
 long-running read, such as `aweb mail sync`, keeps that read for its whole
 life, so a sender that the kept roster lacks gets one more read, and the read
-decides: a sender it lists is checked as usual, a sender it still lacks is
+decides: a sender it lists is not contradicted, a sender it still lacks is
 `identity_mismatch`, and a failed read leaves that sender
 `verification_stale`. Each sender gets at most one such read in a command;
 its answer, the failure included, stands for the rest of the command.
@@ -778,7 +975,7 @@ The new Go client keeps the status of a mail row whose signing key is no
 longer the identity's current key when, and only when, all of this holds
 (vectors: `docs/vectors/registry-rotation-v1.json`):
 
-- the identity's full log, read from the same registry, verifies from its
+- the identity's full log, read from its home, verifies from its
   first entry to the current key and contains the reader's checkpoint. A log
   that fails is an `identity_mismatch`; a log that cannot be read leaves the
   row `verification_stale`, never verified;
@@ -926,8 +1123,7 @@ and the address only where the row gives them and the envelope signs the same
 ones: an envelope confirms what the row says of its sender, and supplies nothing
 that the row leaves out. An envelope signs no alias, so `last_from` is the alias
 that the session's own list of participants gives this sender, or else the
-sender's address or ID as shown. That list,
-and an address it gives a signer who signs none, are the service's word. Any
+sender's address or ID as shown. That list is the service's word. Any
 other encrypted preview, one with no envelope included, is empty with
 `last_decrypt_error: "decrypt_failed"`. A stored row that carries both forms
 settles no send: its outcome stays unknown.

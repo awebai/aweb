@@ -1,1 +1,0 @@
-- The aweb server reads `AWEB_DATABASE_MIN_CONNECTIONS` and `AWEB_DATABASE_MAX_CONNECTIONS` to size its database pool, as awid-service does with its own pair. Unset, the pool keeps its defaults (10 and 20).

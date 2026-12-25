@@ -15,6 +15,7 @@ import {
   type RotationAnnouncement,
   type SenderMembership,
 } from "../src/identity/trust.js";
+import { confirms } from "../src/identity/encrypted.js";
 import { verifySignedPayload, type VerificationStatus } from "../src/identity/signing.js";
 
 ed.etc.sha512Sync = (...m) => sha512(ed.etc.concatBytes(...m));
@@ -151,42 +152,6 @@ function loadRegistryVectors(): RegistryVectorFile {
   ) as RegistryVectorFile;
 }
 
-interface LocalSenderVector {
-  name: string;
-  raw_address: string;
-  trust_address: string;
-  from_did: string;
-  roster_did: string;
-  pin_store_before: PinStoreVector;
-  expected_status: VerificationStatus;
-  expected_pin_store_after: PinStoreVector | null;
-}
-
-function loadLocalSenderVectors(): { schema: string; vectors: LocalSenderVector[] } {
-  return JSON.parse(
-    readFileSync(join(testDir, "..", "..", "..", "test-vectors", "trust", "local-sender-v1.json"), "utf-8"),
-  ) as { schema: string; vectors: LocalSenderVector[] };
-}
-
-interface LocalSenderV2Vector {
-  name: string;
-  raw_address: string;
-  trust_address: string;
-  from_did: string;
-  selected_team: string;
-  sender_membership: SenderMembership;
-  pin_store_before: PinStoreVector;
-  expected_status?: VerificationStatus;
-  expected_path?: "roster" | "global" | "cross_team";
-  expected_pin_store_after?: PinStoreVector | null;
-}
-
-function loadLocalSenderV2Vectors(): { schema: string; vectors: LocalSenderV2Vector[] } {
-  return JSON.parse(
-    readFileSync(join(testDir, "..", "..", "..", "test-vectors", "trust", "local-sender-v2.json"), "utf-8"),
-  ) as { schema: string; vectors: LocalSenderV2Vector[] };
-}
-
 function loadTOFUVectors(): TOFUVectorFile {
   return JSON.parse(
     readFileSync(join(testDir, "..", "..", "..", "test-vectors", "trust", "tofu-v2.json"), "utf-8"),
@@ -210,166 +175,58 @@ describe("trust conformance vectors", () => {
     }
   });
 
+  // Both files are also the frozen aw's. The cases that the rule of one home
+  // registry replaces are named once, for Go and channel-core.
+  const replaced = (file: string) => new Map((JSON.parse(readFileSync(
+    join(testDir, "..", "..", "..", "test-vectors", "trust", "identity-home-v1.json"), "utf-8")) as { replaces: Array<{ file: string; name: string; status: string }> })
+    .replaces.filter((row) => row.file === file).map(({ name, status }) => [name, status]));
   test("sender registry checks match the shared contract", async () => {
     const vectorFile = loadRegistryVectors();
     expect(vectorFile.schema).toBe("aweb.trust.registry.v1");
+    const exceptions = replaced("registry-v1.json");
+    expect(vectorFile.vectors.filter(({ name }) => exceptions.has(name))).toHaveLength(exceptions.size);
 
     for (const vector of vectorFile.vectors) {
+      const address = vector.trust_address;
       const trust = new SenderTrustManager(
         { get: async () => ({}) } as never,
         {
+          resolveIdentity: async () => ({ did: "", stableID: vector.from_stable_id, address, custody: "self", identityScope: "global" }),
           verifyStableIdentity: async (_address: string, stableID: string) => {
-            const entry = vector.registry_state[stableID];
-            if (!entry) return { outcome: "HARD_ERROR" };
-            switch (entry.outcome) {
-              case "verified":
-                return { outcome: "OK_VERIFIED", currentDidKey: entry.current_did_key };
-              case "hard_error":
-                return { outcome: "HARD_ERROR" };
-              case "ok_degraded":
-                return { outcome: "OK_DEGRADED" };
-            }
+            const entry = vector.registry_state[stableID], registryURL = "https://registry.example";
+            if (!entry || entry.outcome === "hard_error") return { outcome: "HARD_ERROR", registryURL };
+            if (entry.outcome === "ok_degraded" || !entry.current_did_key) return { outcome: "OK_DEGRADED", registryURL };
+            const currentDidKey = entry.current_did_key;
+            return { outcome: "OK_VERIFIED", currentDidKey, registryURL, verifiedHead: { seq: 1, entryHash: "a".repeat(64), stateHash: "", currentDidKey, fetchedAt: 1 } };
           },
         } as never,
         "",
         "",
-      ) as SenderTrustManager & {
-        // Access the split private methods directly for isolated Pass C testing;
-        // production prepares registry evidence outside the pin lock and applies it inside.
-        prepareStableIdentityRegistry(
-          store: PinStore,
-          status: VerificationStatus | undefined,
-          trustAddress: string,
-          fromDID: string | undefined,
-          fromStableID: string | undefined,
-        ): Promise<unknown>;
-        applyPreparedStableIdentityRegistry(
-          store: PinStore,
-          status: VerificationStatus | undefined,
-          fromDID: string | undefined,
-          fromStableID: string | undefined,
-          prepared: unknown,
-        ): { status: VerificationStatus | undefined; confirmedCurrentKey: boolean };
+      ) as unknown as {
+        requiresStableIdentityCheck(status: VerificationStatus | undefined, fromDID: string, fromStableID: string): boolean;
+        normalizeTrust: SenderTrustManager["normalizeTrust"];
       };
-
       const store = new PinStore();
-      const prepared = await trust.prepareStableIdentityRegistry(
-        store,
-        vector.initial_status,
-        vector.trust_address,
-        vector.from_did,
-        vector.from_stable_id,
-      );
-      const result = trust.applyPreparedStableIdentityRegistry(
-        store,
-        vector.initial_status,
-        vector.from_did,
-        vector.from_stable_id,
-        prepared,
-      );
-
-      expect(result.status, vector.name).toBe(vector.expected_status);
-      expect(result.confirmedCurrentKey, vector.name).toBe(vector.expected_confirmed_current_key);
+      if (!trust.requiresStableIdentityCheck(vector.initial_status, vector.from_did, vector.from_stable_id)) {
+        expect([vector.initial_status, false], vector.name).toEqual([vector.expected_status, vector.expected_confirmed_current_key]);
+        continue;
+      }
+      const result = await trust.normalizeTrust(store, vector.initial_status, address, vector.from_did, vector.from_stable_id, undefined, undefined);
+      expect(result.status, vector.name).toBe(exceptions.get(vector.name) ?? vector.expected_status);
+      expect(store.identityCheckpointRegistries(vector.from_stable_id).length > 0, vector.name).toBe(vector.expected_confirmed_current_key);
     }
   });
 
-  test("a roster-named local sender matches the shared contract", () => {
-    const vectorFile = loadLocalSenderVectors();
-    expect(vectorFile.schema).toBe("aweb.trust.local-sender.v1");
-
-    for (const vector of vectorFile.vectors) {
-      const store = pinStoreFromVector(vector.pin_store_before);
-      const trust = new SenderTrustManager(
-        { get: async () => ({}) } as never,
-        { verifyStableIdentity: async () => ({ outcome: "OK_DEGRADED" }) } as never,
-        "",
-        "",
-      ) as SenderTrustManager & {
-        // Access the private local-sender step directly, as the Go harness does.
-        verifyResolvedLocalSender(
-          store: PinStore,
-          rawAddress: string,
-          trustAddress: string,
-          fromDID: string,
-          fresh: { did?: string; identityScope: "global" | "local"; custody: string; resolved: boolean },
-          acceptedStatus: VerificationStatus,
-        ): { status: VerificationStatus | undefined; stored: boolean };
-      };
-      const result = trust.verifyResolvedLocalSender(
-        store,
-        vector.raw_address,
-        vector.trust_address,
-        vector.from_did,
-        { did: vector.roster_did || undefined, identityScope: "local", custody: "self", resolved: true },
-        "verified",
-      );
-      expect(result.status, vector.name).toBe(vector.expected_status);
-      assertPinStoreMatchesVector(
-        store,
-        vector.expected_pin_store_after ?? vector.pin_store_before,
-        vector.pin_store_before,
-        vector.name,
-      );
-    }
-  });
-
-  test("a same-team local sender settled by its membership projection matches the shared contract", async () => {
-    const vectorFile = loadLocalSenderV2Vectors();
-    expect(vectorFile.schema).toBe("aweb.trust.local-sender.v2");
-
-    for (const vector of vectorFile.vectors) {
-      const store = pinStoreFromVector(vector.pin_store_before);
-      const trust = new SenderTrustManager(
-        { get: async () => { throw new Error(`${vector.name}: no roster read`); }, hasTeamCertificateAuth: () => true } as never,
-        { verifyStableIdentity: async () => ({ outcome: "OK_DEGRADED" }) } as never,
-        vector.selected_team,
-        "",
-      ) as SenderTrustManager & {
-        // The private steps, as the Go harness reaches them.
-        canonicalTrustAddress(address: string): string;
-        prepareReceivedLocalSender(status: VerificationStatus, context: object): unknown;
-        prepareProjectedSameTeamSender(status: VerificationStatus, rawAddress: string, context: object): unknown;
-        normalizeTrustDecision(
-          store: PinStore, status: VerificationStatus, rawAddress: string, fromDID: string,
-          fromStableID: undefined, toDID: undefined, toStableID: undefined,
-          rotation: undefined, replacement: undefined, resolved: unknown,
-        ): { status: VerificationStatus | undefined; stored: boolean };
-      };
-      expect(trust.canonicalTrustAddress(vector.raw_address), vector.name).toBe(vector.trust_address);
-      const context = {
-        pinStore: store, fromDID: vector.from_did, verificationAddress: vector.raw_address,
-        senderMembership: vector.sender_membership, projectedSenderDID: vector.from_did,
-      };
-      const crossTeam = trust.prepareReceivedLocalSender("verified", context);
-      const projected = trust.prepareProjectedSameTeamSender("verified", vector.raw_address, context);
-      if (vector.expected_path === "cross_team") {
-        expect(crossTeam, vector.name).toBeTruthy();
-        expect(projected, vector.name).toBeUndefined();
-        if (vector.expected_status) {
-          expect((crossTeam as { status: VerificationStatus }).status, vector.name).toBe(vector.expected_status);
-        }
-        continue;
-      }
-      expect(crossTeam, vector.name).toBeUndefined();
-      if (vector.expected_path) {
-        expect(projected, vector.name).toBeUndefined();
-        assertPinStoreMatchesVector(store, vector.pin_store_before, vector.pin_store_before, vector.name);
-        continue;
-      }
-      const resolved = await trust.resolveTrustMetadata(
-        "verified", vector.raw_address, undefined, undefined, undefined, context as never);
-      expect(resolved, vector.name).toBeTruthy();
-      const result = trust.normalizeTrustDecision(
-        store, "verified", vector.raw_address, vector.from_did,
-        undefined, undefined, undefined, undefined, undefined, resolved,
-      );
-      expect(result.status, vector.name).toBe(vector.expected_status);
-      assertPinStoreMatchesVector(
-        store,
-        vector.expected_pin_store_after ?? vector.pin_store_before,
-        vector.pin_store_before,
-        vector.name,
-      );
+  test("a row confirms the sender of its envelope as the shared contract says", () => {
+    type Ref = { did: string; stable_id: string; address: string };
+    const file = JSON.parse(readFileSync(join(testDir, "..", "..", "..", "test-vectors", "trust", "row-sender-v1.json"), "utf-8")) as {
+      schema: string; vectors: Array<{ name: string; signer: Ref; row: Ref; expected: Ref | null }>;
+    };
+    expect(file.schema).toBe("aweb.trust.row-sender.v1");
+    expect(file.vectors.length).toBeGreaterThan(0);
+    const ref = ({ did, stable_id, address }: Ref) => ({ did, stableID: stable_id, address });
+    for (const vector of file.vectors) {
+      expect(confirms(ref(vector.signer), ref(vector.row)), vector.name).toEqual(vector.expected ? ref(vector.expected) : undefined);
     }
   });
 
@@ -396,7 +253,7 @@ describe("trust conformance vectors", () => {
           rotationAnnouncement: RotationAnnouncement | undefined,
           replacementAnnouncement: ReplacementAnnouncement | undefined,
           meta: { did?: string; identityScope: "global" | "local"; custody: string; controllerDid?: string; resolved: boolean },
-          registry: { confirmedCurrentKey: boolean; movedRegistry: boolean },
+          registry: { confirmedCurrentKey: boolean },
         ): { status: VerificationStatus | undefined; stored: boolean };
       };
 
@@ -420,9 +277,15 @@ describe("trust conformance vectors", () => {
           resolved: true,
           did: vector.registry_names_key ? vector.from_did : undefined,
         },
-        { confirmedCurrentKey: vector.registry_confirmed_current_key, movedRegistry: false },
+        { confirmedCurrentKey: vector.registry_confirmed_current_key },
       ));
 
+      const exception = replaced("tofu-v2.json").get(vector.name);
+      if (exception) {
+        expect(result, vector.name).toEqual({ status: exception, stored: false });
+        expect(store.pins.get(vector.from_stable_id)?.did_key).toBe(vector.pin_store_before!.pins[vector.from_stable_id].did_key);
+        continue;
+      }
       expect(result.status, vector.name).toBe(vector.expected_status);
       assertPinStoreMatchesVector(
         store,

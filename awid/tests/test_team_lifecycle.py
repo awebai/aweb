@@ -15,7 +15,7 @@ from awid.did import did_from_public_key, generate_keypair, stable_id_from_did_k
 from awid.log import identity_state_hash, log_entry_payload
 from awid.signing import sign_message
 
-from conftest import build_signed_headers as _sign
+from conftest import controller_auth
 from test_certificates import _signed_certificate_blob
 
 
@@ -65,8 +65,8 @@ async def _register_member_address(
     client, ns_key, ns_did, domain, name, member_key, member_did_key
 ):
     did_aw = await _register_identity(client, member_key, member_did_key)
-    headers = _sign(
-        ns_key, ns_did, domain=domain, operation="register_address", name=name
+    auth = controller_auth(
+        ns_key, domain=domain, operation="register_address", name=name
     )
     resp = await client.post(
         f"/v1/namespaces/{domain}/addresses",
@@ -76,7 +76,7 @@ async def _register_member_address(
             "current_did_key": member_did_key,
             "reachability": "public",
         },
-        headers=headers,
+        auth=auth,
     )
     assert resp.status_code == 200, resp.text
     return did_aw
@@ -90,8 +90,8 @@ async def test_full_team_lifecycle(client, controller_identity):
     # ---------------------------------------------------------------
     # 1. Create namespace
     # ---------------------------------------------------------------
-    headers = _sign(ns_key, ns_did, domain=domain, operation="register")
-    resp = await client.post("/v1/namespaces", json={"domain": domain}, headers=headers)
+    auth = controller_auth(ns_key, domain=domain, operation="register")
+    resp = await client.post("/v1/namespaces", json={"domain": domain}, auth=auth)
     assert resp.status_code == 200, resp.text
 
     # ---------------------------------------------------------------
@@ -100,9 +100,8 @@ async def test_full_team_lifecycle(client, controller_identity):
     team_key, team_pub = generate_keypair()
     team_did = did_from_public_key(team_pub)
 
-    headers = _sign(
+    auth = controller_auth(
         ns_key,
-        ns_did,
         domain=domain,
         operation="create_team",
         team_did_key=team_did,
@@ -118,7 +117,7 @@ async def test_full_team_lifecycle(client, controller_identity):
             "team_did_key": team_did,
             "visibility": "public",
         },
-        headers=headers,
+        auth=auth,
     )
     assert resp.status_code == 200, resp.text
     team = resp.json()
@@ -141,9 +140,8 @@ async def test_full_team_lifecycle(client, controller_identity):
     )
     alice_cert_id = str(uuid4())
 
-    headers = _sign(
+    auth = controller_auth(
         team_key,
-        team_did,
         domain=domain,
         operation="register_certificate",
         team_name="platform",
@@ -169,7 +167,7 @@ async def test_full_team_lifecycle(client, controller_identity):
                 alias="alice",
             ),
         },
-        headers=headers,
+        auth=auth,
     )
     assert resp.status_code == 200, resp.text
 
@@ -177,9 +175,8 @@ async def test_full_team_lifecycle(client, controller_identity):
     bob_did_key = did_from_public_key(bob_pub)
     bob_cert_id = str(uuid4())
 
-    headers = _sign(
+    auth = controller_auth(
         team_key,
-        team_did,
         domain=domain,
         operation="register_certificate",
         team_name="platform",
@@ -202,7 +199,7 @@ async def test_full_team_lifecycle(client, controller_identity):
                 lifetime="local",
             ),
         },
-        headers=headers,
+        auth=auth,
     )
     assert resp.status_code == 200, resp.text
 
@@ -239,9 +236,8 @@ async def test_full_team_lifecycle(client, controller_identity):
     # ---------------------------------------------------------------
     # 5. Revoke bob's certificate
     # ---------------------------------------------------------------
-    headers = _sign(
+    auth = controller_auth(
         team_key,
-        team_did,
         domain=domain,
         operation="revoke_certificate",
         team_name="platform",
@@ -250,7 +246,7 @@ async def test_full_team_lifecycle(client, controller_identity):
     resp = await client.post(
         f"/v1/namespaces/{domain}/teams/platform/certificates/revoke",
         json={"certificate_id": bob_cert_id},
-        headers=headers,
+        auth=auth,
     )
     assert resp.status_code == 200
     assert resp.json()["revoked"] is True
@@ -309,9 +305,8 @@ async def test_full_team_lifecycle(client, controller_identity):
     new_team_key, new_team_pub = generate_keypair()
     new_team_did = did_from_public_key(new_team_pub)
 
-    headers = _sign(
+    auth = controller_auth(
         ns_key,
-        ns_did,
         domain=domain,
         operation="rotate_team_key",
         name="platform",
@@ -321,7 +316,7 @@ async def test_full_team_lifecycle(client, controller_identity):
     resp = await client.post(
         f"/v1/namespaces/{domain}/teams/platform/rotate",
         json={"expected_team_did_key": team_did, "new_team_did_key": new_team_did},
-        headers=headers,
+        auth=auth,
     )
     assert resp.status_code == 200
     rotate_body = resp.json()
@@ -344,9 +339,8 @@ async def test_full_team_lifecycle(client, controller_identity):
     # ---------------------------------------------------------------
     # 11. Revoke the remaining active certificate, then delete team
     # ---------------------------------------------------------------
-    headers = _sign(
+    auth = controller_auth(
         new_team_key,
-        new_team_did,
         domain=domain,
         operation="revoke_certificate",
         team_name="platform",
@@ -355,16 +349,14 @@ async def test_full_team_lifecycle(client, controller_identity):
     resp = await client.post(
         f"/v1/namespaces/{domain}/teams/platform/certificates/revoke",
         json={"certificate_id": alice_cert_id},
-        headers=headers,
+        auth=auth,
     )
     assert resp.status_code == 200
 
-    headers = _sign(
-        ns_key, ns_did, domain=domain, operation="delete_team", team_name="platform"
+    auth = controller_auth(
+        ns_key, domain=domain, operation="delete_team", team_name="platform"
     )
-    resp = await client.delete(
-        f"/v1/namespaces/{domain}/teams/platform", headers=headers
-    )
+    resp = await client.delete(f"/v1/namespaces/{domain}/teams/platform", auth=auth)
     assert resp.status_code == 200
 
     # Team is gone

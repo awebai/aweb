@@ -2,6 +2,7 @@ import { readReceivedIdChain, receivedIdSubject } from "./identity/received_id_c
 import { idRequestDisposition } from "./identity/id_verification.js";
 import { dirname, join } from "node:path";
 import { homedir } from "node:os";
+import { statSync } from "node:fs";
 import { appendFile, mkdir, open, readFile, rename, rm } from "node:fs/promises";
 import { lock } from "proper-lockfile";
 
@@ -10,15 +11,16 @@ import type { AgentConfig } from "./config.js";
 import type { ReceiveStreamReceipt } from "./receive.js";
 import { streamAgentEvents, formatEventStreamState, localClockTime, type AgentEvent, type EventStreamOptions, type EventStreamState, type EventStreamObserver } from "./api/events.js";
 import { classifyStreamFailure } from "./api/stream_policy.js";
-import { ackMessage, fetchInbox, type InboxMessage } from "./api/mail.js";
+import { ackMessage, fetchInbox, fetchUnreadPage, type InboxMessage } from "./api/mail.js";
 import { fetchHistory, markRead, type ChatMessage } from "./api/chat.js";
-import { fetchRoomMessage, ackRoomNotice } from "./api/room.js";
+import { fetchRoomMessage, ackRoomNotice, RoomPostRefusedError } from "./api/room.js";
+import { ROUND_MS, SetAside, senderKey, type HeldMessage } from "./set_aside.js";
 import { terminalInputSafeText } from "./terminal.js";
-import { messageTrustMetadata, presentMessageAwakening } from "./message_presentation.js";
+import { TEAM_NOT_KNOWN, messageTrustMetadata, presentMessageAwakening } from "./message_presentation.js";
 import { PinStore, type PinStoreWriter } from "./identity/pinstore.js";
 import { RegistryResolver, type EarlyReceivedKeyRead, type ResolveTxt } from "./identity/registry.js";
-import { SenderTrustManager, type SenderMembership } from "./identity/trust.js";
-import { isEncryptedMessage, messageRowForm, verifyDecryptedMessage, wasOpened } from "./identity/encrypted.js";
+import { SenderTrustManager, type SenderMembership, type TrustResult } from "./identity/trust.js";
+import { type AuthenticatedEncryptedIdentity, confirms, isEncryptedMessage, messageRowForm, verifyDecryptedMessage, wasOpened } from "./identity/encrypted.js";
 import { isTrustedVerificationStatus, type VerificationStatus } from "./identity/signing.js";
 import { EventCursor } from "./event_cursor.js";
 export { isTrustedVerificationStatus } from "./identity/signing.js";
@@ -35,12 +37,19 @@ const DEFAULT_UNDELIVERED_LOG_PATH = join(homedir(), ".config", "aw", "channel-u
 const MAX_DISPATCHED_IDS = 2000;
 const MAX_DELIVERED_IDS = 5000;
 const DELIVERED_IDS_TTL_MS = 24 * 60 * 60 * 1000;
+/** A mark of this kind is no delivery: the message was set aside (set_aside.ts). */
+const HELD_PREFIX = "held:";
+const HELD_TTL_MS = 30 * DELIVERED_IDS_TTL_MS;
 const MAIL_FETCH_LIMIT = 200;
 const CHAT_FETCH_LIMIT = 2000;
+const UNREAD_PAGE = 50;
 const PIN_STORE_CAS_MAX_ATTEMPTS = 3;
 const APP_EVENT_SUMMARY_SEPARATOR = " — ";
 const MAX_APP_EVENT_VALUE_LENGTH = 160;
 const MAX_APP_EVENT_PAYLOAD_LENGTH = 500;
+/** So many messages of one lane are read before their turn. */
+const READ_AHEAD_MAX = 16;
+const READ_AHEAD_MAX_AGE_MS = 30_000;
 const LANE_RETRY_DELAYS_MS = [100, 250, 500];
 // A message's fetch that fails for a reason that may pass (classifyStreamFailure's transient) is
 // tried again in its lane after these waits; after the last, the message waits for the stream's
@@ -89,6 +98,13 @@ export interface MailEventNotice {
 }
 
 export interface ChannelLoopOptions {
+  /**
+   * Set a message aside that is not to be shown, instead of giving it to
+   * onAwakening: it holds no other, stays unread and is tried again. command is
+   * the client that the agent lists it with. For a receiver that shows nothing
+   * of such a message, as the wake.
+   */
+  setAside?: { command: string; everyMs?: number; now?: () => number };
   client: APIClient;
   pinStore: PinStore;
   pinStorePath?: string;
@@ -151,21 +167,24 @@ export interface ChannelLoopOptions {
   onTrace?: (entry: ChannelTraceEntry) => void;
 }
 
-export async function loadPinStore(path: string = DEFAULT_PIN_STORE_PATH): Promise<PinStore> {
-  let content: string;
+/** The text of the store, or undefined when there is none yet. */
+async function readPins(path: string): Promise<string | undefined> {
   try {
-    content = await readFile(path, "utf-8");
+    return await readFile(path, "utf-8");
   } catch (error) {
     // Only a genuinely absent file is a fresh first-run empty store. Any other
     // read failure (permissions, I/O) must fail closed so corruption is never
     // silently converted into unannounced first contact.
-    if ((error as NodeJS.ErrnoException)?.code === "ENOENT") {
-      return new PinStore();
-    }
+    if ((error as NodeJS.ErrnoException)?.code === "ENOENT") return undefined;
     throw new Error(
-      `cannot read trust pin store at ${path} (${(error as NodeJS.ErrnoException)?.code ?? "read error"}); refusing to start without the trust database`,
+      `cannot read trust pin store at ${path} (${(error as NodeJS.ErrnoException)?.code ?? "read error"}); refusing to go on without the trust database`,
     );
   }
+}
+
+export async function loadPinStore(path: string = DEFAULT_PIN_STORE_PATH): Promise<PinStore> {
+  const content = await readPins(path);
+  if (content === undefined) return new PinStore();
   try {
     return PinStore.fromYAML(content);
   } catch (error) {
@@ -193,7 +212,14 @@ export async function loadSessionPinStore(
   }
 }
 
+function isExpired(key: string, at: number, now: number): boolean {
+  return now - at > (key.startsWith(HELD_PREFIX) ? HELD_TTL_MS : DELIVERED_IDS_TTL_MS);
+}
+
 export class DeliveryStore {
+  /** What a save must not take over again from the file. */
+  private readonly released = new Set<string>();
+
   private constructor(
     private readonly path: string,
     private entries: Map<string, number>,
@@ -236,7 +262,7 @@ export class DeliveryStore {
       if (!Number.isFinite(timestamp)) {
         return DeliveryStore.quarantine(path, `mark ${JSON.stringify(key)} has an invalid timestamp`);
       }
-      if (now - timestamp <= DELIVERED_IDS_TTL_MS) entries.set(key, timestamp);
+      if (!isExpired(key, timestamp, now)) entries.set(key, timestamp);
     }
     return entries;
   }
@@ -277,6 +303,22 @@ export class DeliveryStore {
     this.entries.delete(key);
   }
 
+  /** The messages that are set aside, for after a restart. */
+  heldKeys(): string[] {
+    this.prune();
+    return [...this.entries.keys()].filter((key) => key.startsWith(HELD_PREFIX)).map((key) => key.slice(HELD_PREFIX.length));
+  }
+
+  hold(key: string): void {
+    this.released.delete(HELD_PREFIX + key);
+    this.mark(HELD_PREFIX + key);
+  }
+
+  release(key: string): void {
+    this.unmark(HELD_PREFIX + key);
+    this.released.add(HELD_PREFIX + key);
+  }
+
   // Persist marks with an atomic, merge-on-save read-modify-write. A plain
   // overwrite would clobber marks another writer added since we loaded — making
   // delivered messages look undelivered and replay on reconnect (default-aajy).
@@ -311,10 +353,13 @@ export class DeliveryStore {
         const existing = merged.get(key);
         if (existing === undefined || value > existing) merged.set(key, value);
       }
+      const released = [...this.released];
+      for (const key of released) merged.delete(key);
       this.entries = merged;
       this.prune();
       await this.writeAtomic();
       if (compromised) throw compromised;
+      for (const key of released) this.released.delete(key);
     } finally {
       if (!compromised) await release();
     }
@@ -347,11 +392,12 @@ export class DeliveryStore {
   private prune(): void {
     const now = Date.now();
     for (const [key, value] of this.entries) {
-      if (now - value > DELIVERED_IDS_TTL_MS) this.entries.delete(key);
+      if (isExpired(key, value, now)) this.entries.delete(key);
     }
-    if (this.entries.size <= MAX_DELIVERED_IDS) return;
-    const sorted = [...this.entries.entries()].sort((a, b) => a[1] - b[1]);
-    for (const [key] of sorted.slice(0, this.entries.size - MAX_DELIVERED_IDS)) {
+    // What is held has its own bound (set_aside.ts), and no delivery pushes it out.
+    const delivered = [...this.entries].filter(([key]) => !key.startsWith(HELD_PREFIX));
+    if (delivered.length <= MAX_DELIVERED_IDS) return;
+    for (const [key] of delivered.sort((a, b) => a[1] - b[1]).slice(0, delivered.length - MAX_DELIVERED_IDS)) {
       this.entries.delete(key);
     }
   }
@@ -400,6 +446,9 @@ export function resolveRegistryFallbackURL(identityRegistryURL: string = ""): st
 export interface RegistryIdentityConfig {
   registryURL: string;
   address: string;
+  teamID?: string;
+  /** The registry_url the home stores for the selected team. */
+  teamRegistryURL?: string;
   /** RegistryResolver's defaultRegistryURL: null for the clean client. */
   defaultRegistryURL?: string | null;
 }
@@ -411,6 +460,8 @@ export function createRegistryResolver(
   return new RegistryResolver(fetch, resolveTxt, undefined, {
     fallbackRegistryURL: resolveRegistryFallbackURL(config.registryURL),
     identityAddress: config.address,
+    teamID: config.teamID,
+    teamRegistryURL: resolveRegistryFallbackURL(config.teamRegistryURL),
     defaultRegistryURL: config.defaultRegistryURL,
   });
 }
@@ -607,24 +658,32 @@ export async function consumeAgentEvents(
     readonly streamEnd?: AbortSignal;
   },
 ): Promise<void> {
-  const lanes = new Map<string, Promise<boolean>>();
+  const lanes = new Map<string, Array<Promise<boolean>>>();
   const pending = new Set<Promise<boolean>>();
+  const over = new AbortController();
+  const asideOptions = options.setAside && setMessagesAside(options, dispatched, log);
+  const asideRuns = asideOptions?.aside.run(options.signal ? AbortSignal.any([options.signal, over.signal]) : over.signal, options.setAside?.everyMs ?? ROUND_MS);
+  const laneOptions: DispatchOptions = asideOptions?.options ?? options;
 
   for await (const event of events) {
     const lane = eventDispatchLane(event);
     const streamEnd = receipts?.streamEnd;
     emitTrace(options, "event_enqueued", event, lane);
     announceMailEvent(options, dispatched, event);
-    const previous = lane ? lanes.get(lane) : undefined;
-    const job = (previous || Promise.resolve())
+    // Messages of a lane are read side by side, so that a sender whose registry
+    // does not answer holds nobody else's, and take effect one after another.
+    const before = lane ? lanes.get(lane) ?? [] : [];
+    const turn = (before.at(-1) ?? Promise.resolve()).then(() => emitTrace(options, "lane_job_started", event, lane));
+    const room = before.length < READ_AHEAD_MAX ? Promise.resolve() : before[before.length - READ_AHEAD_MAX];
+    const job = room
       .then(async () => {
-        emitTrace(options, "lane_job_started", event, lane);
-        const applied = await dispatchAgentEventWithRetry(options, dispatched, event, log, streamEnd);
+        const applied = await dispatchAgentEventWithRetry(laneOptions, dispatched, event, log, turn, streamEnd);
         pruneDispatched(dispatched);
         emitTrace(options, "lane_job_completed", event, lane);
         return applied;
       })
-      .catch((error) => {
+      .catch(async (error) => {
+        await turn;
         emitTrace(options, "lane_job_failed", event, lane);
         if (error instanceof RetryableAwakeningError && (event.type === "mail_message" || event.type === "chat_message" || event.type === "room_post") && !options.signal?.aborted) {
           emitTrace(options, "delivery_retry_exhausted", event, lane);
@@ -635,15 +694,47 @@ export async function consumeAgentEvents(
       });
     receipts?.track(job, event);
     pending.add(job);
-    if (lane) lanes.set(lane, job);
+    if (lane) lanes.set(lane, [...before, job].slice(-READ_AHEAD_MAX));
     void job.finally(() => {
       pending.delete(job);
-      if (lane && lanes.get(lane) === job) lanes.delete(lane);
+      if (lane && lanes.get(lane)?.at(-1) === job) lanes.delete(lane);
     });
   }
 
   await Promise.all([...pending]);
+  over.abort();
+  await asideRuns;
   await receipts?.flush?.();
+}
+
+function setMessagesAside(options: Omit<ChannelLoopOptions, "signal" | "log"> & { signal?: AbortSignal }, dispatched: Set<string>, log: (message: string) => void) {
+  const { deliveryStore } = options;
+  if (!deliveryStore) throw new Error("messages can only be set aside with a delivery store");
+  const busy = new Set<string>();
+  const aside: SetAside = new SetAside({
+    record: deliveryStore,
+    command: options.setAside!.command,
+    roomCommand: options.roomReader === "" ? undefined : `${options.setAside!.command} room read`,
+    now: options.setAside!.now,
+    log,
+    async attempt({ kind, conversationID, messageID, sender }) {
+      const again = { busy: false, sender };
+      const event: AgentEvent = kind === "mail"
+        ? { type: "mail_message", message_id: messageID, ...(conversationID ? { conversation_id: conversationID } : {}) }
+        : kind === "room" ? { type: "room_post", message_id: messageID, room_id: conversationID, team_id: options.teamID }
+        : { type: "chat_message", ...(messageID ? { message_id: messageID } : {}), session_id: conversationID, conversation_id: conversationID };
+      await applyAgentEvent({ ...options, aside: { hold: (message) => aside.add(message), busy, again } }, dispatched, event, log, Promise.resolve(), false);
+      return !again.busy;
+    },
+    async unread(cursor) {
+      const page = await fetchUnreadPage(options.client, UNREAD_PAGE, cursor, log, options.self, options.signal);
+      return { next: page.next, messages: page.messages
+        .filter((msg) => !dispatched.has(dispatchKey("mail", msg.conversation_id, msg.message_id)) && !deliveryStore.has(dispatchKey("mail", msg.conversation_id, msg.message_id)))
+        .map((msg) => ({ kind: "mail", conversationID: msg.conversation_id || "", messageID: msg.message_id, sender: senderKey(msg), refused: false })) };
+    },
+    tell: (line) => deliverAwakening(options, { kind: "channel", content: line, meta: { type: "held" }, deliveryIntent: "wake" }),
+  });
+  return { aside, options: { ...options, aside: { hold: (message: HeldMessage) => aside.add(message), busy } } };
 }
 
 // The mail's event is told before its lane runs, so a mail that waits behind
@@ -798,10 +889,11 @@ async function deliverAwakening(
 }
 
 async function dispatchAgentEventWithRetry(
-  options: Omit<ChannelLoopOptions, "signal" | "log"> & { signal?: AbortSignal },
+  options: DispatchOptions,
   dispatched: Set<string>,
   event: AgentEvent,
   log: (message: string) => void,
+  turn: Promise<unknown>,
   streamEnd?: AbortSignal,
 ): Promise<boolean> {
   let attempt = 0;
@@ -809,7 +901,7 @@ async function dispatchAgentEventWithRetry(
   while (true) {
     throwIfAborted(options.signal);
     try {
-      return await applyAgentEvent(options, dispatched, event, log, attempt + fetchAttempt === 0);
+      return await applyAgentEvent(options, dispatched, event, log, turn, attempt + fetchAttempt === 0);
     } catch (error) {
       throwIfAborted(options.signal);
       const wait = error instanceof FetchFailedError && options.fetchRetry !== false && !streamEnd?.aborted && shouldRetryEvent(event) ? fetchRetryWait(error, fetchAttempt) : undefined;
@@ -840,23 +932,98 @@ export async function dispatchAgentEvent(
   event: AgentEvent,
   log: (message: string) => void = (message) => console.error(message),
 ): Promise<void> {
-  await applyAgentEvent(options, dispatched, event, log);
+  await applyAgentEvent(options, dispatched, event, log, Promise.resolve());
+}
+
+function roomKey({ teamID, self }: Pick<ChannelLoopOptions, "teamID" | "self">, messageID: string): string {
+  return `room:${teamID}:${self.stableID || self.did}:${messageID}`;
+}
+
+/** With what this loop keeps of the messages that it sets aside. */
+type DispatchOptions = Omit<ChannelLoopOptions, "signal" | "log"> & {
+  signal?: AbortSignal;
+  aside?: {
+    hold(message: HeldMessage): Promise<void>;
+    /** Messages that are being dealt with, by the queue or beside it. */
+    busy: Set<string>;
+    /** This is a message that was set aside: one that was read meanwhile is done, and one that is busy, or was not found, is not. */
+    again?: { busy: boolean; sender: string };
+  };
+};
+
+/** From here on an event takes effect: the ones before it in its lane are done. */
+async function itsTurn(options: { signal?: AbortSignal }, turn: Promise<unknown>): Promise<void> {
+  await turn;
+  throwIfAborted(options.signal);
+}
+
+/** What read gives, in the event's turn. What was read long before the turn came is read again. */
+async function readAhead<T>(options: { signal?: AbortSignal }, turn: Promise<unknown>, read: () => Promise<T>): Promise<T> {
+  const ahead = await read();
+  const readAt = Date.now();
+  await itsTurn(options, turn);
+  return Date.now() - readAt > READ_AHEAD_MAX_AGE_MS ? read() : ahead;
+}
+
+/** A fetched message. Its key, and whether it is the reader's own, go by the row: opening it puts in the sender that it claims. */
+interface Fetched<M, O> { msg: M; key: string; self: boolean; opened(): Promise<O> }
+
+/** The messages, each opened and its sender asked about, side by side, but for those that need neither. */
+async function openMessages<M, O extends { check?: { asked: Promise<unknown> } }>(rows: Array<{ msg: M; key: string; self: boolean; skip: boolean }>, open: (msg: M) => Promise<O>): Promise<Array<Fetched<M, O>>> {
+  return Promise.all(rows.map(async ({ msg, key, self, skip }) => {
+    if (self || skip) return { msg, key, self, opened: () => open(msg) };
+    const opening = open(msg);
+    // A failure is that message's own, when its turn comes.
+    await opening.then(({ check }) => check?.asked).catch(() => {});
+    return { msg, key, self, opened: () => opening };
+  }));
 }
 
 async function applyAgentEvent(
-  options: Omit<ChannelLoopOptions, "signal" | "log"> & { signal?: AbortSignal },
+  options: DispatchOptions,
   dispatched: Set<string>,
   event: AgentEvent,
   log: (message: string) => void,
+  turn: Promise<unknown>,
   firstTry = true,
 ): Promise<boolean> {
+  const claimed = new Set<string>();
+  try {
+    return await applyEvent(options, dispatched, event, log, turn, claimed, firstTry);
+  } finally {
+    for (const key of claimed) options.aside?.busy.delete(key);
+  }
+}
+
+/** Whether this event deals with the message, and no other does at the time. */
+function claim(aside: DispatchOptions["aside"], claimed: Set<string>, key: string): boolean {
+  if (!aside || claimed.has(key)) return true;
+  if (aside.busy.has(key)) {
+    if (aside.again) aside.again.busy = true;
+    return false;
+  }
+  aside.busy.add(key);
+  claimed.add(key);
+  return true;
+}
+
+async function applyEvent(
+  options: DispatchOptions,
+  dispatched: Set<string>,
+  event: AgentEvent,
+  log: (message: string) => void,
+  turn: Promise<unknown>,
+  claimed: Set<string>,
+  firstTry: boolean,
+): Promise<boolean> {
+  if (!["mail_message", "chat_message", "room_post"].includes(event.type)) await itsTurn(options, turn);
   switch (event.type) {
     case "mail_message":
-      return dispatchMailEvent(options, dispatched, event, log, firstTry);
+      return dispatchMailEvent(options, dispatched, event, log, turn, claimed, firstTry);
     case "chat_message":
-      return dispatchChatEvent(options, dispatched, event);
+      return dispatchChatEvent(options, dispatched, event, turn, claimed);
     case "room_post":
-      await dispatchRoomPostEvent(options, dispatched, event);
+      await dispatchRoomPostEvent(options, dispatched, event, turn, claimed);
       break;
     case "control_pause":
     case "control_resume":
@@ -910,10 +1077,12 @@ async function dispatchAppEvent(
 }
 
 async function dispatchMailEvent(
-  options: Omit<ChannelLoopOptions, "signal" | "log"> & { signal?: AbortSignal },
+  options: DispatchOptions,
   dispatched: Set<string>,
   event: AgentEvent,
   log: (message: string) => void,
+  turn: Promise<unknown>,
+  claimed: Set<string>,
   firstTry: boolean,
 ): Promise<boolean> {
   if (options.cursorPresentation && !event.message_id?.trim()) return false;
@@ -921,14 +1090,38 @@ async function dispatchMailEvent(
   // The registry reads of this mail's sender begin here, beside the inbox read. A later try
   // begins none, so a service that fails does not cost the registry a read for each try.
   const earlyKeyRead = firstTry ? startEarlySenderReads(options, dispatched, event) : undefined;
-  emitTrace(options, "exact_fetch_started", event, "mail");
-  const messages = await fetchForDelivery(() => fetchInbox(options.client, true, MAIL_FETCH_LIMIT, event.message_id, log, options.self, options.signal));
-  emitTrace(options, "exact_fetch_completed", event, "mail");
-  const presentationRoster = options.trust.newPresentationRoster?.();
-  for (const msg of messages) {
+  const delivered = (key: string) => dispatched.has(key) || !!options.deliveryStore?.has(key);
+  const { aside } = options, senders = new Map<string, string>();
+  const messages = await readAhead(options, turn, async () => {
+    emitTrace(options, "exact_fetch_started", event, "mail");
+    const messages = await fetchForDelivery(() => fetchInbox(options.client, true, MAIL_FETCH_LIMIT, event.message_id, log, options.self, options.signal));
+    emitTrace(options, "exact_fetch_completed", event, "mail");
+    const presentationRoster = options.trust.newPresentationRoster?.();
+    const rows = messages.map((msg) => {
+      const key = dispatchKey("mail", msg.conversation_id || event.conversation_id, msg.message_id);
+      const self = isSelfSender(msg.from_alias, msg.from_address, msg.from_stable_id, msg.from_did, msg.sender_membership, options.self);
+      senders.set(key, senderKey(msg));
+      return { msg, key, self, skip: !!msg.verification_error || delivered(key) };
+    });
+    return openMessages(rows, async (msg) => {
+      const messageEvent = eventForMessage(event, msg.message_id, msg.conversation_id);
+      // Whether the mail came end-to-end encrypted, read before decryption replaces its body.
+      const encrypted = isEncryptedMessage(msg);
+      emitTrace(options, "decrypt_started", messageEvent, "mail");
+      const decrypt = await resolveMailForDelivery(options, msg);
+      emitTrace(options, "decrypt_completed", messageEvent, "mail");
+      if (!decrypt) return { encrypted };
+      emitTrace(options, "trust_started", messageEvent, "mail");
+      return { encrypted, check: checkMessageSender(options, msg, msg.from_alias, msg.from_address, msg.to_did, msg.to_stable_id,
+        messageEvent, "mail", presentationRoster, msg.message_id === event.message_id ? earlyKeyRead : undefined) };
+    });
+  });
+  for (const { msg, key, self, opened } of messages) {
     const messageEvent = eventForMessage(event, msg.message_id, msg.conversation_id);
     if (msg.verification_error) {
-      applied = false;
+      const conversationID = msg.conversation_id || event.conversation_id || "";
+      if (aside && !delivered(key)) await aside.hold({ kind: "mail", conversationID, messageID: msg.message_id, sender: senders.get(key)!, refused: true });
+      else applied = false;
       // An audit write must never fail the delivery it observes. This message is
       // deliberately left unread and unacked, so it returns in every unread-only
       // fetch; letting a write failure escape would abort the rest of the batch
@@ -939,7 +1132,7 @@ async function dispatchMailEvent(
       try {
         await options.undeliveredLog?.record({
           messageID: msg.message_id,
-          from: senderDisplayAddress(msg.from_alias, msg.from_address),
+          from: shownSender(msg, msg.from_alias, options.teamID).from,
           reason: "verification_error",
         });
       } catch (error) {
@@ -948,10 +1141,9 @@ async function dispatchMailEvent(
       }
       continue;
     }
-    if (isSelfSender(msg.from_alias, msg.from_address, msg.from_stable_id, msg.from_did, options.self)) continue;
+    if (self) continue;
     const conversationID = msg.conversation_id || event.conversation_id;
-    const key = dispatchKey("mail", conversationID, msg.message_id);
-    if (dispatched.has(key) || options.deliveryStore?.has(key)) {
+    if (delivered(key)) {
       if (options.mailAcknowledgment !== "manual" && !msg.read_at) {
         emitTrace(options, "ack_started", messageEvent, "mail");
         await ackMessage(options.client, msg.message_id);
@@ -962,44 +1154,37 @@ async function dispatchMailEvent(
 
     const transport: Record<string, string> = { message_id: msg.message_id };
     if (conversationID) transport.conversation_id = conversationID;
-    // Whether the mail came end-to-end encrypted, read before decryption replaces its body.
-    const encrypted = isEncryptedMessage(msg);
-    emitTrace(options, "decrypt_started", messageEvent, "mail");
-    const decrypt = await resolveMailForDelivery(options, msg);
-    emitTrace(options, "decrypt_completed", messageEvent, "mail");
-    if (!decrypt) {
+    if (!claim(aside, claimed, key)) continue;
+    const { encrypted, check } = await opened();
+    if (!check) {
+      if (aside) {
+        await aside.hold({ kind: "mail", conversationID: conversationID || "", messageID: msg.message_id, sender: senders.get(key)!, refused: true });
+        continue;
+      }
       applied = false;
       await deliverAwakening(options, presentMessageAwakening({
         kind: "mail",
         content: "",
-        meta: { ...transport, from: senderDisplayAddress(msg.from_alias, msg.from_address), decrypted: "false" },
+        meta: { ...transport, from: shownSender(msg, msg.from_alias, options.teamID).from, decrypted: "false" },
         deliveryIntent: "wake",
       }));
       continue;
     }
-    const from = senderDisplayAddress(msg.from_alias, msg.from_address);
-    emitTrace(options, "trust_started", messageEvent, "mail");
-    const trust = await normalizeAndPersistMessageTrust(
-      options,
-      msg,
-      msg.from_alias,
-      msg.from_address,
-      msg.to_did,
-      msg.to_stable_id,
-      messageEvent,
-      "mail",
-      presentationRoster,
-      msg.message_id === event.message_id ? earlyKeyRead : undefined,
-    );
+    const trust = await check.judge();
     emitTrace(options, "trust_completed", messageEvent, "mail");
+    if (trust.withoutAddress) msg.from_address = undefined;
     msg.verification_status = trust.status as InboxMessage["verification_status"];
     const authenticated = isTrustedVerificationStatus(msg.verification_status);
+    // What neither the row nor the registry confirmed is not shown.
+    if (!authenticated) Object.assign(msg, msg.projected_sender);
+    const from = shownSender(msg, msg.from_alias, options.teamID);
+    msg.from_address = from.address;
     const responsibility = typeof options.trust.verifyResponsibility === "function"
-      ? await options.trust.verifyResponsibility(msg, authenticated)
+      ? await options.trust.verifyResponsibility(msg, authenticated, trust.keyFrom)
       : await readReceivedIdChain(msg, authenticated, { evidence: async () => null });
     const meta: Record<string, string> = {
       type: "mail",
-      from,
+      from: from.from,
       ...transport,
       ...messageTrustMetadata({ status: msg.verification_status, subject: receivedIdSubject(msg), responsibility }),
     };
@@ -1012,6 +1197,11 @@ async function dispatchMailEvent(
     if (encrypted) Object.assign(meta, { encrypted: "true", decrypted: "true" });
     Object.assign(meta, senderMembershipMetadata(msg.sender_membership));
 
+    if (aside && !isTrustedVerificationStatus(meta.trust_status as VerificationStatus)) {
+      const refused = meta.trust_status === "failed" || meta.trust_status === "identity_mismatch";
+      await aside.hold({ kind: "mail", conversationID: conversationID || "", messageID: msg.message_id, sender: senders.get(key)!, refused });
+      continue;
+    }
     emitTrace(options, "notification_started", messageEvent, "mail");
     await deliverAwakening(options, presentMessageAwakening({
       kind: "mail",
@@ -1031,26 +1221,54 @@ async function dispatchMailEvent(
 }
 
 async function dispatchRoomPostEvent(
-  options: Omit<ChannelLoopOptions, "signal" | "log"> & { signal?: AbortSignal },
+  options: DispatchOptions,
   dispatched: Set<string>,
   event: AgentEvent,
+  turn: Promise<unknown>,
+  claimed: Set<string>,
 ): Promise<void> {
   if (!options.teamID || event.team_id !== options.teamID || !event.room_id || !event.message_id) {
     throw new Error("room notice does not match the selected team");
   }
-  const key = `room:${options.teamID}:${options.self.stableID || options.self.did}:${event.message_id}`;
-  if (dispatched.has(key) || options.deliveryStore?.has(key)) {
+  const key = roomKey(options, event.message_id);
+  const { teamID } = options, { room_id: roomID, message_id: messageID } = event;
+  const delivered = () => dispatched.has(key) || !!options.deliveryStore?.has(key);
+  const read = async () => {
+    if (delivered()) return undefined;
+    let post: Awaited<ReturnType<typeof fetchRoomMessage>>;
+    try {
+      post = await fetchRoomMessage(options.client, teamID, roomID, messageID);
+    } catch (error) {
+      // What it is does not change, or it is gone: it holds nothing behind it.
+      if (options.aside && (error instanceof RoomPostRefusedError || (error instanceof APIError && [403, 404, 410].includes(error.statusCode)))) return "refused" as const;
+      throw error;
+    }
+    const check = checkMessageSender(options, post, post.from_alias, post.from_address, undefined, undefined, event, "room");
+    await check.asked.catch(() => {});
+    return { post, check };
+  };
+  const ahead = await readAhead(options, turn, read);
+  if (delivered()) {
     await ackRoomNotice(options.client, event.message_id);
     return;
   }
-  const post = await fetchRoomMessage(options.client, options.teamID, event.room_id, event.message_id);
-  const trust = await normalizeAndPersistMessageTrust(options, post, post.from_alias, post.from_address, undefined, undefined, event, "room");
+  if (!claim(options.aside, claimed, key)) return;
+  const answer = ahead ?? (await read())!;
+  const setAside = (refused: boolean, sender: string) => options.aside!.hold({ kind: "room", conversationID: roomID, messageID, sender, refused });
+  if (answer === "refused") return setAside(true, senderKey({ from_address: `room:${roomID}` }));
+  const { post, check } = answer, sender = senderKey(post);
+  const trust = await check.judge();
+  if (trust.withoutAddress) post.from_address = undefined;
   post.verification_status = trust.status;
   const authenticated = isTrustedVerificationStatus(post.verification_status);
   const responsibility = typeof options.trust.verifyResponsibility === "function"
-    ? await options.trust.verifyResponsibility(post, authenticated)
+    ? await options.trust.verifyResponsibility(post, authenticated, trust.keyFrom)
     : await readReceivedIdChain(post, authenticated, { evidence: async () => null });
   if (!authenticated || idRequestDisposition(responsibility, receivedIdSubject(post), true).ordinary === "refuse") {
+    if (options.aside) {
+      const { trust_status: status } = messageTrustMetadata({ status: post.verification_status, subject: receivedIdSubject(post), responsibility });
+      return setAside(status === "failed" || status === "identity_mismatch", sender);
+    }
     throw new Error("room post sender verification failed");
   }
   const safe = (value: string) => truncateText(sanitizeSummaryComponent(terminalInputSafeText(value)).replace(/[\u2028\u2029]/g, " "), 160);
@@ -1065,66 +1283,90 @@ async function dispatchRoomPostEvent(
 }
 
 async function dispatchChatEvent(
-  options: Omit<ChannelLoopOptions, "signal" | "log"> & { signal?: AbortSignal },
+  options: DispatchOptions,
   dispatched: Set<string>,
   event: AgentEvent,
+  turn: Promise<unknown>,
+  claimed: Set<string>,
 ): Promise<boolean> {
-  if (!event.session_id) return false;
+  const sessionID = event.session_id;
+  if (!sessionID) return false;
   let applied = true;
   const lane = eventDispatchLane(event);
-  emitTrace(options, "exact_fetch_started", event, lane);
-  const messages = await fetchForDelivery(() => fetchHistory(options.client, event.session_id!, true, CHAT_FETCH_LIMIT, event.message_id, options.signal));
-  emitTrace(options, "exact_fetch_completed", event, lane);
-  const presentationRoster = options.trust.newPresentationRoster?.();
+  const delivered = (key: string) => dispatched.has(key) || !!options.deliveryStore?.has(key);
+  const { aside } = options, senders = new Map<string, string>();
+  const messages = await readAhead(options, turn, async () => {
+    emitTrace(options, "exact_fetch_started", event, lane);
+    // By its ID a chat message comes also when it was read. With one of a sender come the others of theirs.
+    const messages = await fetchForDelivery(async () => {
+      if (!aside?.again) return fetchHistory(options.client, sessionID, true, CHAT_FETCH_LIMIT, event.message_id, options.signal);
+      const { again } = aside, unread = await fetchHistory(options.client, sessionID, true, CHAT_FETCH_LIMIT, undefined, options.signal);
+      // Behind a full page there may be more: one that is not in it need not have been read.
+      if (unread.length >= CHAT_FETCH_LIMIT && !unread.some((msg) => msg.message_id === event.message_id)) again.busy = true;
+      return unread.filter((msg) => msg.message_id === event.message_id || senderKey(msg) === again.sender);
+    });
+    emitTrace(options, "exact_fetch_completed", event, lane);
+    const presentationRoster = options.trust.newPresentationRoster?.();
+    const rows = messages.map((msg) => {
+      const key = dispatchKey("chat", msg.conversation_id || event.conversation_id || sessionID, msg.message_id);
+      const self = isSelfSender(msg.from_agent, msg.from_address, msg.from_stable_id, msg.from_did, msg.sender_membership, options.self);
+      senders.set(key, senderKey(msg));
+      return { msg, key, self, skip: delivered(key) };
+    });
+    return openMessages(rows, async (msg) => {
+      const messageEvent = eventForMessage(event, msg.message_id, msg.conversation_id || event.conversation_id || sessionID);
+      const encrypted = isEncryptedMessage(msg);
+      emitTrace(options, "decrypt_started", messageEvent, lane);
+      const decrypt = await resolveChatForDelivery(options, sessionID, msg);
+      emitTrace(options, "decrypt_completed", messageEvent, lane);
+      if (!decrypt) return { encrypted };
+      emitTrace(options, "trust_started", messageEvent, lane);
+      return { encrypted, check: checkMessageSender(options, msg, msg.from_agent, msg.from_address, msg.to_did, msg.to_stable_id,
+        messageEvent, lane, presentationRoster) };
+    });
+  });
   const presentedMessageIds: string[] = [];
-  for (const msg of messages) {
-    const conversationID = msg.conversation_id || event.conversation_id || event.session_id;
+  for (const { msg, key, self, opened } of messages) {
+    const conversationID = msg.conversation_id || event.conversation_id || sessionID;
     const messageEvent = eventForMessage(event, msg.message_id, conversationID);
-    if (isSelfSender(msg.from_agent, msg.from_address, msg.from_stable_id, msg.from_did, options.self)) continue;
-    const key = dispatchKey("chat", conversationID, msg.message_id);
-    if (dispatched.has(key) || options.deliveryStore?.has(key)) {
+    if (self) continue;
+    if (delivered(key)) {
       presentedMessageIds.push(msg.message_id);
       continue;
     }
 
-    const transport: Record<string, string> = { session_id: event.session_id, message_id: msg.message_id };
+    const transport: Record<string, string> = { session_id: sessionID, message_id: msg.message_id };
     if (conversationID) transport.conversation_id = conversationID;
-    const encrypted = isEncryptedMessage(msg);
-    emitTrace(options, "decrypt_started", messageEvent, lane);
-    const decrypt = await resolveChatForDelivery(options, event.session_id, msg);
-    emitTrace(options, "decrypt_completed", messageEvent, lane);
-    if (!decrypt) {
+    if (!claim(aside, claimed, key)) continue;
+    const { encrypted, check } = await opened();
+    if (!check) {
+      if (aside) {
+        await aside.hold({ kind: "chat", conversationID: sessionID, messageID: msg.message_id, sender: senders.get(key)!, refused: true });
+        continue;
+      }
       applied = false;
       await deliverAwakening(options, presentMessageAwakening({
         kind: "chat",
         content: "",
-        meta: { ...transport, from: senderDisplayAddress(msg.from_agent, msg.from_address), decrypted: "false" },
+        meta: { ...transport, from: shownSender(msg, msg.from_agent, options.teamID).from, decrypted: "false" },
         deliveryIntent: event.sender_waiting ? "steer" : "wake",
       }));
       continue;
     }
-    const from = senderDisplayAddress(msg.from_agent, msg.from_address);
-    emitTrace(options, "trust_started", messageEvent, lane);
-    const trust = await normalizeAndPersistMessageTrust(
-      options,
-      msg,
-      msg.from_agent,
-      msg.from_address,
-      msg.to_did,
-      msg.to_stable_id,
-      messageEvent,
-      lane,
-      presentationRoster,
-    );
+    const trust = await check.judge();
     emitTrace(options, "trust_completed", messageEvent, lane);
+    if (trust.withoutAddress) msg.from_address = undefined;
     msg.verification_status = trust.status as ChatMessage["verification_status"];
     const authenticated = isTrustedVerificationStatus(msg.verification_status);
+    if (!authenticated) Object.assign(msg, msg.projected_sender);
+    const from = shownSender(msg, msg.from_agent, options.teamID);
+    msg.from_address = from.address;
     const responsibility = typeof options.trust.verifyResponsibility === "function"
-      ? await options.trust.verifyResponsibility(msg, authenticated)
+      ? await options.trust.verifyResponsibility(msg, authenticated, trust.keyFrom)
       : await readReceivedIdChain(msg, authenticated, { evidence: async () => null });
     const meta: Record<string, string> = {
       type: "chat",
-      from,
+      from: from.from,
       ...transport,
       ...messageTrustMetadata({ status: msg.verification_status, subject: receivedIdSubject(msg), responsibility }),
     };
@@ -1134,6 +1376,11 @@ async function dispatchChatEvent(
     if (encrypted) Object.assign(meta, { encrypted: "true", decrypted: "true" });
     Object.assign(meta, senderMembershipMetadata(msg.sender_membership));
 
+    if (aside && !isTrustedVerificationStatus(meta.trust_status as VerificationStatus)) {
+      const refused = meta.trust_status === "failed" || meta.trust_status === "identity_mismatch";
+      await aside.hold({ kind: "chat", conversationID: sessionID, messageID: msg.message_id, sender: senders.get(key)!, refused });
+      continue;
+    }
     emitTrace(options, "notification_started", messageEvent, lane);
     await deliverAwakening(options, presentMessageAwakening({
       kind: "chat",
@@ -1147,10 +1394,33 @@ async function dispatchChatEvent(
   }
   if (options.chatAcknowledgment !== "manual" && presentedMessageIds.length > 0) {
     emitTrace(options, "ack_started", event, lane);
-    await markRead(options.client, event.session_id, presentedMessageIds);
+    await markRead(options.client, sessionID, presentedMessageIds);
     emitTrace(options, "ack_completed", event, lane);
   }
   return applied;
+}
+
+/** By store, which file it was last given: its time, size and inode. */
+const savedPins = new WeakMap<PinStore, string>();
+
+/**
+ * What is saved now, also by another process, is what a message is judged by.
+ * What this one has not saved yet meets it when it is written. A file that is
+ * there and cannot be read throws: it is no empty store.
+ */
+async function takeSavedPins(options: Pick<ChannelLoopOptions, "pinStore" | "pinStorePath">): Promise<void> {
+  const { pinStore } = options, path = options.pinStorePath || DEFAULT_PIN_STORE_PATH;
+  if (pinStore.hasUndurableChanges()) return;
+  // At each message, so without a turn of the loop; the content only when it is another file.
+  const file = statSync(path, { bigint: true, throwIfNoEntry: false });
+  if (!file) return;
+  const seen = `${file.ino} ${file.size} ${file.mtimeNs}`;
+  if (seen === savedPins.get(pinStore)) return;
+  const text = await readPins(path);
+  if (text === undefined) return;
+  if (!text.trim()) throw new Error(`trust pin store at ${path} is empty`);
+  pinStore.replaceWithDurableState(PinStore.fromYAML(text));
+  savedPins.set(pinStore, seen);
 }
 
 async function commitPinStore(
@@ -1171,9 +1441,14 @@ async function commitPinStore(
   }
 }
 
-async function normalizeAndPersistMessageTrust(
+/**
+ * The check of a message's sender, in two parts: what its registries say is
+ * asked here, beside other messages; judge, in the message's turn, decides on
+ * the newest state, and records.
+ */
+function checkMessageSender(
   options: Pick<ChannelLoopOptions, "trust" | "pinStore" | "pinStorePath" | "pinStoreWriter" | "workdir" | "awCommand" | "onTrace">,
-  msg: Pick<InboxMessage | ChatMessage, "verification_status" | "from_did" | "from_stable_id" | "rotation_announcement" | "replacement_announcement" | "signed_from" | "signed_from_team_id" | "projected_from_did" | "sender_membership" | "id_chain">,
+  msg: Pick<InboxMessage | ChatMessage, "verification_status" | "from_did" | "from_stable_id" | "rotation_announcement" | "replacement_announcement" | "signed_from" | "signed_from_team_id" | "projected_from_did" | "projected_sender" | "sender_membership" | "id_chain">,
   fromAlias: string | undefined,
   fromAddress: string | undefined,
   toDID: string | undefined,
@@ -1182,62 +1457,85 @@ async function normalizeAndPersistMessageTrust(
   lane: string,
   presentationRoster?: ReturnType<SenderTrustManager["newPresentationRoster"]>,
   earlyKeyRead?: EarlyReceivedKeyRead,
-) {
-  const trustAddress = senderTrustAddress(fromAlias, fromAddress);
+): { asked: Promise<unknown>; judge(): ReturnType<typeof normalizeMessageTrust> } {
+  // The address of the row, or the one that the message signs: a claim, for the registry.
+  const senderAddress = fromAddress?.trim() || (msg.signed_from?.includes("/") ? msg.signed_from : "");
+  const trustAddress = senderTrustReference(senderAddress, msg.from_stable_id, msg.from_did);
   const resolveTrustMetadata = options.trust.resolveTrustMetadata;
-  let attempt = 0;
-  while (true) {
-    attempt += 1;
-    const resolvedMetadata = typeof resolveTrustMetadata === "function"
-      ? await resolveTrustMetadata.call(
-        options.trust,
-        msg.verification_status,
-        trustAddress,
-        msg.from_stable_id,
-        toDID,
-        toStableID,
-        {
-          // Read-time attestation stays on the HTTP record; local decrypt and
-          // signed-envelope normalization cannot supply membership authority.
-          senderAddress: fromAddress?.trim() || (msg.signed_from?.includes("/") ? msg.signed_from : ""),
-          senderMembership: msg.sender_membership,
-          senderIdChain: msg.id_chain,
-          presentationRoster,
-          senderTeamID: msg.signed_from_team_id,
-          projectedSenderDID: msg.projected_from_did,
-          pinStore: options.pinStore,
-          fromDID: msg.from_did,
-          verificationAddress: msg.signed_from || fromAddress || fromAlias || "",
-          // One check takes it: a second attempt reads again.
-          earlyKeyRead,
-        },
-      )
-      : undefined;
-    try {
-      return await options.pinStore.runExclusive(async () => {
-        emitTrace(options, "lock_acquired", event, lane);
-        const trust = await normalizeMessageTrust(
-          options,
-          msg,
-          trustAddress,
-          msg.signed_from || fromAddress || fromAlias || "",
-          toDID,
-          toStableID,
-          resolvedMetadata,
-        );
-        if (trust.stored || options.pinStore.hasUndurableChanges()) {
-          emitTrace(options, "pin_commit_started", event, lane);
-          await commitPinStore(options);
-          emitTrace(options, "pin_commit_completed", event, lane);
+  const ask = async () => typeof resolveTrustMetadata === "function"
+    ? resolveTrustMetadata.call(
+      options.trust,
+      msg.verification_status,
+      trustAddress,
+      msg.from_stable_id,
+      toDID,
+      toStableID,
+      {
+        // Read-time attestation stays on the HTTP record; local decrypt and
+        // signed-envelope normalization cannot supply membership authority.
+        senderAddress,
+        senderMembership: msg.sender_membership,
+        senderIdChain: msg.id_chain,
+        presentationRoster,
+        senderTeamID: msg.signed_from_team_id,
+        projectedSenderDID: msg.projected_from_did,
+        signedName: msg.signed_from,
+        senderName: fromAlias,
+        pinStore: options.pinStore,
+        fromDID: msg.from_did,
+        // A message to a name signs a name. The address of the row then says which registry is
+        // asked, and that registry whether the address is this ID's; the home says the key.
+        verificationAddress: (msg.signed_from?.includes("/") ? msg.signed_from : senderAddress) || fromAlias || "",
+        // One check takes it: a second attempt reads again.
+        earlyKeyRead,
+      },
+    )
+    : undefined;
+  let asked: ReturnType<typeof ask> | undefined = ask();
+  // Its failure is the judge's, in the message's turn.
+  asked.catch(() => {});
+  const judge = async () => {
+    let attempt = 0;
+    while (true) {
+      attempt += 1;
+      const resolvedMetadata = await (asked ?? ask());
+      asked = undefined;
+      try {
+        const trust = await options.pinStore.runExclusive(async () => {
+          emitTrace(options, "lock_acquired", event, lane);
+          try {
+            await takeSavedPins(options);
+          } catch (error) {
+            // Nobody can be judged now: whom the signature proves waits.
+            console.error("aweb: sender state unavailable:", error);
+            const proved = isTrustedVerificationStatus(msg.verification_status);
+            return { status: proved ? "verification_stale" : msg.verification_status, stored: false } satisfies TrustResult;
+          }
+          const trust = await normalizeMessageTrust(
+            options,
+            msg,
+            trustAddress,
+            msg.signed_from || fromAddress || fromAlias || "",
+            toDID,
+            toStableID,
+            resolvedMetadata,
+          );
+          if (trust.stored || options.pinStore.hasUndurableChanges()) {
+            emitTrace(options, "pin_commit_started", event, lane);
+            await commitPinStore(options);
+            emitTrace(options, "pin_commit_completed", event, lane);
+          }
+          return trust;
+        });
+        if (!trust.moved || attempt >= PIN_STORE_CAS_MAX_ATTEMPTS) return trust;
+      } catch (error) {
+        if (!(error instanceof PinStoreCASConflictError) || attempt >= PIN_STORE_CAS_MAX_ATTEMPTS) {
+          throw error;
         }
-        return trust;
-      });
-    } catch (error) {
-      if (!(error instanceof PinStoreCASConflictError) || attempt >= PIN_STORE_CAS_MAX_ATTEMPTS) {
-        throw error;
       }
     }
-  }
+  };
+  return { asked, judge };
 }
 
 async function persistDeliveryMark(
@@ -1265,7 +1563,7 @@ async function persistDeliveryMark(
 
 async function normalizeMessageTrust(
   options: Pick<ChannelLoopOptions, "trust" | "pinStore">,
-  msg: Pick<InboxMessage | ChatMessage, "verification_status" | "from_did" | "from_stable_id" | "rotation_announcement" | "replacement_announcement" | "signed_from" | "signed_from_team_id" | "projected_from_did" | "sender_membership" | "id_chain">,
+  msg: Pick<InboxMessage | ChatMessage, "verification_status" | "from_did" | "from_stable_id" | "rotation_announcement" | "replacement_announcement" | "signed_from" | "signed_from_team_id" | "projected_from_did" | "projected_sender" | "sender_membership" | "id_chain">,
   trustAddress: string,
   verificationAddress: string,
   toDID: string | undefined,
@@ -1287,6 +1585,27 @@ async function normalizeMessageTrust(
   return options.trust.normalizeResolvedTrust(...args, resolvedMetadata);
 }
 
+/**
+ * Gives an opened message the sender that its envelope claims, for the
+ * sender's checks. A row that names another sender keeps its own.
+ */
+function claimSender(msg: InboxMessage | ChatMessage, signed: AuthenticatedEncryptedIdentity | undefined): void {
+  msg.verification_status = "unverified";
+  if (!signed) return;
+  // A member name in the place of the address gives none.
+  const address = msg.from_address?.includes("/") ? msg.from_address : "";
+  const signer = { did: signed.from_did, stableID: signed.from_stable_id, address: signed.signed_from };
+  if (!confirms(signer, { did: msg.from_did || "", stableID: msg.from_stable_id || "", address })) {
+    msg.verification_status = "identity_mismatch";
+    return;
+  }
+  msg.verification_status = "verified";
+  msg.projected_from_did ??= msg.from_did;
+  msg.projected_sender = { from_stable_id: msg.from_stable_id, from_address: msg.from_address };
+  Object.assign(msg, signed);
+  if (signed.signed_from) msg.from_address = signed.signed_from;
+}
+
 async function resolveMailForDelivery(
   options: Pick<ChannelLoopOptions, "localDecrypt" | "self">,
   msg: InboxMessage,
@@ -1298,12 +1617,7 @@ async function resolveMailForDelivery(
     const decrypted = await options.localDecrypt.mailMessage(msg.message_id);
     if (!wasOpened(decrypted)) return false;
     const authenticated = await verifyDecryptedMessage(msg, decrypted, "mail", msg.conversation_id, options.self);
-    msg.verification_status = authenticated ? "verified" : "unverified";
-    if (authenticated) {
-      msg.projected_from_did ??= msg.from_did;
-      Object.assign(msg, authenticated);
-      if (authenticated.signed_from) msg.from_address = authenticated.signed_from;
-    }
+    claimSender(msg, authenticated);
     msg.subject = decrypted.subject;
     msg.body = decrypted.body;
     return true;
@@ -1326,12 +1640,7 @@ async function resolveChatForDelivery(
     const decrypted = await options.localDecrypt.chatMessage(sessionID, msg.message_id);
     if (!wasOpened(decrypted)) return false;
     const authenticated = await verifyDecryptedMessage(msg, decrypted, "chat", sessionID, options.self);
-    msg.verification_status = authenticated ? "verified" : "unverified";
-    if (authenticated) {
-      msg.projected_from_did ??= msg.from_did;
-      Object.assign(msg, authenticated);
-      if (authenticated.signed_from) msg.from_address = authenticated.signed_from;
-    }
+    claimSender(msg, authenticated);
     msg.body = decrypted.body;
     return true;
   } catch {
@@ -1362,9 +1671,9 @@ function sentAtMetadata(stamp: string | undefined): Record<string, string> {
 // senderMembershipMetadata passes on the sender's membership as the server
 // reported it on the message (the same facts the trust check reads), so an
 // integration that admits only its own team's active members can apply its
-// rule. Absent when the server sent none.
+// rule. Absent when the server sent none, or holds no member for the sender.
 function senderMembershipMetadata(membership: SenderMembership | undefined): Record<string, string> {
-  if (!membership || typeof membership.team_id !== "string" || typeof membership.state !== "string") return {};
+  if (!membership || typeof membership.team_id !== "string" || !membership.team_id || typeof membership.state !== "string") return {};
   return { sender_team_id: membership.team_id, sender_membership_state: membership.state };
 }
 
@@ -1384,7 +1693,7 @@ export const MAIL_THREAD_TEACHING = mailThreadTeaching("aw");
 function awakeningClosingLine(kind: ChannelAwakening["kind"], cliName: string): string {
   if (kind === "room") return "No reply is expected.";
   if (kind === "mail") return mailThreadTeaching(cliName);
-  return `Use the ${cliName} CLI to respond when appropriate.`;
+  return `Answer in this chat, by its session and not by the sender's name: ${cliName} chat send --session-id <session_id> --body-file <file>.`;
 }
 
 export function formatAwakeningForAgent(awakening: ChannelAwakening, cliName = "aw"): string {
@@ -1482,21 +1791,37 @@ function truncateText(value: string, maxLength: number): string {
   return `${value.slice(0, maxLength - 3)}...`;
 }
 
-function senderDisplayAddress(alias: string | undefined, address: string | undefined): string {
-  const qualified = (address || "").trim();
-  if (qualified) return qualified;
-  return (alias || "").trim();
+/**
+ * Who an agent is told a message is from. Only an identity with a permanent ID
+ * has an address (docs/identity.md, "Name and address rules"): any other sender
+ * is shown by name, and an address that the message or its row gives is a label,
+ * not shown. A name alone is an active member of the reader's own team, for a
+ * reader and for `chat` and `mail`, so nobody else is given one: a member of
+ * another team is team:domain/name, and of anybody else the team is not known.
+ * Both are labels that no send takes: an answer goes by the message or the session.
+ */
+function shownSender(
+  msg: Pick<InboxMessage | ChatMessage, "from_did" | "from_stable_id" | "from_address" | "sender_membership">,
+  name: string | undefined,
+  readerTeam: string | undefined,
+): { from: string; address: string } {
+  const permanent = [msg.from_stable_id, msg.from_did, msg.sender_membership?.member_did_aw]
+    .some((id) => id?.trim().startsWith("did:aw:"));
+  const address = permanent ? (msg.from_address || "").trim() : "";
+  if (address) return { from: address, address };
+  const { team_id: teamID = "", state, member_alias: alias } = msg.sender_membership ?? {};
+  const shown = (alias || name || "").trim();
+  if (!shown || (state === "active" && teamID === readerTeam)) return { from: shown, address };
+  return { from: state === "active" && teamID && !permanent ? `${teamID}/${shown}` : `${shown}${TEAM_NOT_KNOWN}`, address };
 }
 
-function senderTrustAddress(alias: string | undefined, address: string | undefined): string {
-  const qualified = (address || "").trim();
-  const localAlias = (alias || "").trim();
-  // Local self-custodial identities may expose only did:key as from_address.
-  // Resolve their team roster metadata by alias; did:key is the message's
-  // signing-key source, not a registry-address lookup key.
-  if (qualified.startsWith("did:key:") && localAlias) return localAlias;
-  if (qualified) return qualified;
-  return localAlias;
+/**
+ * What a sender's trust entry goes by: their address, which only a sender with a
+ * permanent ID has, else that ID, else the key that signed. Never a name: two
+ * senders of one name are two senders.
+ */
+function senderTrustReference(address: string, stableID: string | undefined, did: string | undefined): string {
+  return stableID ? address || stableID : did || "";
 }
 
 function isSelfSender(
@@ -1504,6 +1829,7 @@ function isSelfSender(
   address: string | undefined,
   stableID: string | undefined,
   did: string | undefined,
+  membership: SenderMembership | undefined,
   self: SelfIdentity,
 ): boolean {
   const msgAddress = (address || "").trim();
@@ -1513,13 +1839,16 @@ function isSelfSender(
   const selfStableID = self.stableID.trim();
   const selfDID = self.did.trim();
 
-  if (selfAddress && msgAddress && selfAddress === msgAddress) return true;
-  if (selfStableID && (msgStableID === selfStableID || msgDID === selfStableID)) return true;
-  if (selfDID && (msgStableID === selfDID || msgDID === selfDID)) return true;
-
-  if ((selfAddress || selfStableID || selfDID) && (msgAddress || msgStableID || msgDID)) {
-    return false;
-  }
+  // The IDs decide whenever the message has one: an address or a name beside
+  // another's ID is a label.
+  const ids = [msgStableID, msgDID].filter(Boolean);
+  // A message signed with a key I have since replaced: the server's member row
+  // for its sender names the identity as it is now.
+  if (selfDID && membership?.member_did_key === selfDID) return true;
+  if (selfStableID && membership?.member_did_aw === selfStableID) return true;
+  if (ids.length > 0 && (selfStableID || selfDID)) return ids.some((id) => id === selfStableID || id === selfDID);
+  if (selfAddress && msgAddress) return selfAddress === msgAddress;
+  if ((selfAddress || selfStableID || selfDID) && (msgAddress || ids.length > 0)) return false;
 
   const selfAlias = self.alias.trim();
   if (!selfAlias) return false;

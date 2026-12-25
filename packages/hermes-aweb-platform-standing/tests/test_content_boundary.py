@@ -108,6 +108,7 @@ class ContentBoundaryTests(HermesTestCase):
             "conversation_id": "conversation",
             "from": "team.example/alice",
             "trust_status": "verified",
+            "sender_id": "did:aw:sender",
             "verified": "true",
         }
         if kind == "chat":

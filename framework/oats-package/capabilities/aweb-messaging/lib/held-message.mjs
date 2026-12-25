@@ -12,10 +12,10 @@
 // identity/id_verification.ts, idRequestDisposition): a change of the rule there is a change here. After it
 // comes the bridge's own rule: what counts as from inside the seat's team (insideTeam, asCounted).
 
-import { senderAddress } from "./mail-waits.mjs";
+import { TEAM_NOT_KNOWN, senderAddress } from "./mail-waits.mjs";
 
 /** What a record keeps of a message's metadata: which message it is, and what the hook tells of one
- *  that waits (lib/mail-waits.mjs). `from` is the address that the message claims. */
+ *  that waits (lib/mail-waits.mjs). `from` is the sender as the channel shows it. */
 const HELD_META = ["from", "message_id", "conversation_id", "session_id", "sent_at", "sender_waiting"];
 
 /** A mail or a chat message as its record holds it: no text, no subject and no verdict. */
@@ -116,9 +116,9 @@ export function insideTeam({ meta }, { team, humanId }) {
 const SENT = new Set(["mail", "chat", "room"]);
 
 /** The message as its turn gives it. One from inside the team stays as it came. Every other one is not
- *  verified, and says nothing of who answers for its sender; its text stays, as data. */
+ *  verified, and says neither the sender's checked ID nor who answers for the sender; its text stays, as data. */
 export function asCounted(awakening, seat) {
-  const { kind, meta: { responsibility, ...meta } } = awakening;
+  const { kind, meta: { responsibility, sender_id, ...meta } } = awakening;
   if (!SENT.has(kind) || insideTeam(awakening, seat) === "yes") return awakening;
   if (meta.verified === "true" || !meta.trust_status || trusted(meta.trust_status)) meta.trust_status = "unverified";
   if (UNAVAILABLE.has(responsibilityOf({ responsibility })?.reason)) meta.responsibility_status = "responsibility_unavailable";
@@ -129,7 +129,7 @@ function trustOf(message, verdict) {
   const status = message.verification_status || "unknown";
   // A word that the bridge does not know is not repeated: it could be any text.
   if (!trusted(status)) return { trust_status: STATUSES.has(status) ? status : "unrecognized_status", verified: "false" };
-  const proved = (responsibility) => ({ trust_status: status, verified: "true", responsibility: JSON.stringify(responsibility) });
+  const proved = (responsibility) => ({ trust_status: status, verified: "true", sender_id: senderOf(message), responsibility: JSON.stringify(responsibility) });
   // The client has no such check for a chat message, so one that waited is never given as the person's.
   const { id, responsibility } = verdict ?? { id: senderOf(message), responsibility: { outcome: "unavailable", human_id: null, identity_valid: null, kind: null, reason: "evidence_unavailable" } };
   if (id === senderOf(message)) {
@@ -140,13 +140,25 @@ function trustOf(message, verdict) {
   return { trust_status: "failed", verified: "false" };
 }
 
+/** Who the turn says the message is from, as the seat's channel does (packages/channel-core channel.ts,
+ *  shownSender): the address, which only a sender with a permanent ID has; a name alone only for an
+ *  active member of the seat's own team, `team`; else team:domain/name, or that the team is not known. */
+export function shownSender(message, team) {
+  const { team_id = "", state, member_alias, member_did_aw } = message.sender_membership ?? {};
+  const permanent = [message.from_stable_id, message.from_did, member_did_aw].some((id) => typeof id === "string" && id.startsWith("did:aw:"));
+  const address = permanent ? (message.from_address ?? "").trim() : "";
+  const name = (member_alias || message.from_alias || message.from_agent || "").trim();
+  if (address || !name || (state === "active" && team && team_id === team)) return address || name;
+  return state === "active" && team_id && !permanent ? `${team_id}/${name}` : `${name}${TEAM_NOT_KNOWN}`;
+}
+
 /** The awakening of a held message from what the client says of it now (messageAgain), with the verdict
  *  on its sender's ID chain (verdictOf) where needsVerdict asks for it. A message whose sender fails
  *  the check, or whose status the bridge does not know, comes with neither its text nor its subject,
- *  as from the channel. `client` is how a command names the seat's client. */
-export function awakeningAgain(held, message, { verdict = null, client }) {
+ *  as from the channel. `client` is how a command names the seat's client, and `team` the seat's own team. */
+export function awakeningAgain(held, message, { verdict = null, client, team = "" }) {
   const { kind, meta: { message_id, conversation_id, session_id, sender_waiting } } = held;
-  const from = (message.from_address || message.from_alias || message.from_agent || "").trim();
+  const from = shownSender(message, team);
   const encrypted = message.encrypted_envelope || message.content_mode === "encrypted_v2" ? { encrypted: "true", decrypted: "true" } : {};
   const ids = { ...(session_id ? { session_id } : {}), message_id, ...(conversation_id ? { conversation_id } : {}) };
   const trust = trustOf(message, verdict);

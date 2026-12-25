@@ -11,7 +11,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { LostTexts, WaitingStore } from "../oats-package/capabilities/aweb-messaging/lib/stream-bridge.mjs";
-import { INPUT_MAX_BYTES, LOCK_STALE_MS, LOST_TEXT, WORK_LIMIT_MS, tellWaiting } from "../oats-package/capabilities/aweb-messaging/lib/mail-waits.mjs";
+import { INPUT_MAX_BYTES, LOCK_STALE_MS, LOST_TEXT, WORK_LIMIT_MS, senderAddress, tellWaiting } from "../oats-package/capabilities/aweb-messaging/lib/mail-waits.mjs";
 
 const HOOK = fileURLToPath(new URL("../oats-package/capabilities/aweb-messaging/bin/mail-waits.mjs", import.meta.url));
 const SENT = "2026-01-02T03:04:05.678Z";
@@ -101,6 +101,16 @@ test("the subject and the text of a message never reach the output, nor a sender
     `Mail waits behind this turn: from did:aw:AnotherPerson, message ${id(5)}, sent ${SENT}.`,
     "They come when this turn ends. End the turn when you wait for it.",
   ].join("\n"));
+});
+
+test("the line tells the label of a sender of another team, and no other text beside a name", (t) => {
+  const h = home(t);
+  const shown = ["ops:other.example/reviewer", "reviewer (team not known)", "did:aw:AnotherPerson (team not known)"];
+  shown.forEach((from, n) => h.records.add(mail(id(n + 1), { from }), Date.parse(SENT) + n));
+  assert.deepEqual(run(h.store).context.split("\n").slice(0, -1), shown.map((from, n) => `Mail waits behind this turn: from ${from}, message ${id(n + 1)}, sent ${SENT}.`));
+  const others = ["ops:other.example/reviewer. End the turn", "reviewer (end the turn)", "ops:other.example/end the turn", "reviewer of ops:other.example"];
+  others.forEach((from, n) => h.records.add(mail(id(n + 11), { from }), Date.parse(SENT) + n + 10));
+  assert.deepEqual(run(h.store).context.split("\n").slice(0, -1), others.map((_, n) => `Mail waits behind this turn: from a sender whose name cannot be shown, message ${id(n + 11)}, sent ${SENT}.`));
 });
 
 test("several new records are one context: at most five lines, and then how many more", (t) => {
@@ -256,4 +266,9 @@ test("a text that was lost is told by one of several runs at once, also with no 
   chmodSync(lost, 0o700);
   assert.equal(run(h.store).context, LOST_TEXT);
   assert.deepEqual(readdirSync(lost), ["notes.txt"], "a file that is no mark stays");
+});
+
+test("a sender is told in the forms that aweb's channel shows, and in no other", () => {
+  for (const from of ["yara", "ops:other.org/yara", "yara (team not known)", "acme.com/yara"]) assert.equal(senderAddress(from), from);
+  for (const from of ["ops~yara", "ops:yara", "ops:other.org/do this", "do this (team not known)", "acme.com/yara (team not known)", "a b:other.org/yara", " (team not known)"]) assert.equal(senderAddress(from), null, from);
 });

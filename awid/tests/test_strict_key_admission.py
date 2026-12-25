@@ -14,13 +14,14 @@ from dataclasses import dataclass
 from enum import Enum, auto
 from uuid import uuid4
 
+import json
 import httpx
 import pytest
 from awid.did import did_from_public_key, generate_keypair, stable_id_from_public_key
 from awid.dns_verify import DomainAuthority
 from awid.log import identity_state_hash, log_entry_payload
 from awid_service.deps import get_domain_verifier
-from conftest import build_signed_headers
+from conftest import controller_auth
 from id_tree_support import (
     ORIGIN,
     MixedOrderController,
@@ -28,7 +29,6 @@ from id_tree_support import (
     ed25519_vector_key,
 )
 from id_tree_support import did_key as vector_did_key
-from id_tree_support import seed as vector_seed
 from identity_support import register_identity, request_rotation
 from test_certificates import _setup_team, _signed_certificate_blob
 
@@ -201,28 +201,20 @@ async def test_a_did_cannot_rotate_to_a_degenerate_key(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize(
-    "envelope",
-    [NamespaceProof.CONTEXT_FIELDS, NamespaceProof.REQUEST_COVERING],
-    ids=["legacy", "covering"],
-)
 async def test_a_mixed_order_controller_cannot_register_a_namespace(
-    clocked_client, awid_db_infra, envelope
+    clocked_client, awid_db_infra
 ):
     controller = MixedOrderController()
     _dns_answers(clocked_client, controller.did_key)
     clocked_client.app.state.awid_public_origins = (ORIGIN,)
     body = b'{"domain":"' + DOMAIN.encode() + b'"}'
-    if envelope is NamespaceProof.CONTEXT_FIELDS:
-        headers = controller.signed_headers(domain=DOMAIN, operation="register")
-    else:
-        headers = controller.covering_headers(
-            method="POST",
-            path="/v1/namespaces",
-            body=body,
-            domain=DOMAIN,
-            operation="register",
-        )
+    headers = controller.covering_headers(
+        method="POST",
+        path="/v1/namespaces",
+        body=body,
+        domain=DOMAIN,
+        operation="register",
+    )
 
     db = awid_db_infra.get_manager("aweb")
     before = await _namespace_admission_state(db, domain=DOMAIN)
@@ -242,19 +234,14 @@ async def test_a_mixed_order_controller_cannot_register_a_namespace(
 
     honest_did = vector_did_key("root")
     _dns_answers(clocked_client, honest_did)
-    if envelope is NamespaceProof.CONTEXT_FIELDS:
-        valid_headers = build_signed_headers(
-            vector_seed("root"), honest_did, domain=DOMAIN, operation="register"
-        )
-    else:
-        valid_headers = covering_headers(
-            "root",
-            method="POST",
-            path="/v1/namespaces",
-            body=body,
-            domain=DOMAIN,
-            operation="register",
-        )
+    valid_headers = covering_headers(
+        "root",
+        method="POST",
+        path="/v1/namespaces",
+        body=body,
+        domain=DOMAIN,
+        operation="register",
+    )
     retried = await clocked_client.post(
         "/v1/namespaces",
         content=body,
@@ -276,9 +263,7 @@ async def test_a_namespace_cannot_move_to_a_mixed_order_controller(
     resp = await clocked_client.post(
         "/v1/namespaces",
         json={"domain": DOMAIN},
-        headers=build_signed_headers(
-            signing_key, did_key, domain=DOMAIN, operation="register"
-        ),
+        auth=controller_auth(signing_key, domain=DOMAIN, operation="register"),
     )
     assert resp.status_code == 200, resp.text
     db = awid_db_infra.get_manager("aweb")
@@ -287,10 +272,14 @@ async def test_a_namespace_cannot_move_to_a_mixed_order_controller(
     controller = MixedOrderController()
     _dns_answers(clocked_client, controller.did_key)
 
+    body = json.dumps({"new_controller_did": controller.did_key}).encode()
     resp = await clocked_client.put(
         f"/v1/namespaces/{DOMAIN}",
-        json={"new_controller_did": controller.did_key},
-        headers=controller.signed_headers(
+        content=body,
+        headers=controller.covering_headers(
+            method="PUT",
+            path=f"/v1/namespaces/{DOMAIN}",
+            body=body,
             domain=DOMAIN,
             operation="rotate_controller",
             new_controller_did=controller.did_key,
@@ -313,9 +302,8 @@ async def test_a_namespace_cannot_move_to_a_mixed_order_controller(
     recovered = await clocked_client.put(
         f"/v1/namespaces/{DOMAIN}",
         json={"new_controller_did": next_did},
-        headers=build_signed_headers(
+        auth=controller_auth(
             next_key,
-            next_did,
             domain=DOMAIN,
             operation="rotate_controller",
             new_controller_did=next_did,
@@ -336,9 +324,7 @@ async def test_a_team_cannot_be_created_with_a_degenerate_key(
     resp = await client.post(
         "/v1/namespaces",
         json={"domain": "team.example"},
-        headers=build_signed_headers(
-            ns_key, ns_did, domain="team.example", operation="register"
-        ),
+        auth=controller_auth(ns_key, domain="team.example", operation="register"),
     )
     assert resp.status_code == 200, resp.text
 
@@ -351,9 +337,8 @@ async def test_a_team_cannot_be_created_with_a_degenerate_key(
             "team_did_key": bad_key,
             "visibility": "public",
         },
-        headers=build_signed_headers(
+        auth=controller_auth(
             ns_key,
-            ns_did,
             domain="team.example",
             operation="create_team",
             team_did_key=bad_key,
@@ -372,9 +357,8 @@ async def test_a_team_cannot_be_created_with_a_degenerate_key(
     created = await client.post(
         "/v1/namespaces/team.example/teams",
         json={"name": "backend", "team_did_key": team_did, "visibility": "public"},
-        headers=build_signed_headers(
+        auth=controller_auth(
             ns_key,
-            ns_did,
             domain="team.example",
             operation="create_team",
             team_did_key=team_did,
@@ -416,9 +400,8 @@ async def test_a_member_certificate_cannot_carry_a_degenerate_key(
             "alias": "mallory",
             "identity_scope": "ephemeral",
         },
-        headers=build_signed_headers(
+        auth=controller_auth(
             team_key,
-            team_did,
             domain="member.example",
             operation="register_certificate",
             team_name="backend",
@@ -454,9 +437,8 @@ async def test_a_member_certificate_cannot_carry_a_degenerate_key(
             "alias": "mallory",
             "identity_scope": "ephemeral",
         },
-        headers=build_signed_headers(
+        auth=controller_auth(
             team_key,
-            team_did,
             domain="member.example",
             operation="register_certificate",
             team_name="backend",

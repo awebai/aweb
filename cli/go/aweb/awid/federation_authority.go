@@ -175,7 +175,7 @@ func (r *NetFederationTXTResolver) LookupFederationTXT(ctx context.Context, name
 				return FederationTXTLookup{Outcome: "timeout"}, nil
 			}
 		}
-		if isDNSFallbackFailure(err) {
+		if isDNSServerFailure(err) {
 			return FederationTXTLookup{Outcome: "servfail"}, nil
 		}
 		return FederationTXTLookup{}, err
@@ -186,6 +186,20 @@ func (r *NetFederationTXTResolver) LookupFederationTXT(ctx context.Context, name
 		}
 	}
 	return FederationTXTLookup{Outcome: "no_awid_record", Records: records}, nil
+}
+
+func isDNSServerFailure(err error) bool {
+	var dnsErr *net.DNSError
+	if !errors.As(err, &dnsErr) {
+		return false
+	}
+	if dnsErr.IsTimeout || dnsErr.IsTemporary {
+		return true
+	}
+	detail := strings.ToLower(strings.TrimSpace(dnsErr.Err))
+	return strings.Contains(detail, "connection refused") ||
+		strings.Contains(detail, "network is unreachable") ||
+		strings.Contains(detail, "no route to host")
 }
 
 type StrictFederationRegistryAuthority struct {
@@ -201,7 +215,9 @@ func DiscoverStrictFederationRegistry(ctx context.Context, resolver FederationTX
 	return discoverFederationRegistry(ctx, resolver, senderDomain, registeredDomain, originContext, "")
 }
 
-// fallback is only supplied for outbound recipients. Inbound keeps the
+// fallback is only supplied for outbound recipients, and stands in for a domain
+// with no record or whose record names no registry. A lookup that failed is a
+// refusal: the record may name another registry. Inbound keeps the
 // public default and its existing fail-closed discovery policy.
 func discoverFederationRegistry(ctx context.Context, resolver FederationTXTOutcomeResolver, senderDomain, registeredDomain string, originContext FederationOriginContext, fallback string) (StrictFederationRegistryAuthority, error) {
 	canonicalAddress, err := CanonicalFederationAddress(senderDomain + "/_")
@@ -224,22 +240,14 @@ func discoverFederationRegistry(ctx context.Context, resolver FederationTXTOutco
 		name := "_awid." + candidate
 		lookup, err := resolver.LookupFederationTXT(ctx, name)
 		if err != nil {
-			if fallback != "" && (isDNSFallbackFailure(err) || errors.Is(err, context.DeadlineExceeded)) {
-				return StrictFederationRegistryAuthority{RegistryOrigin: fallback}, nil
-			}
-			return StrictFederationRegistryAuthority{}, federationReason("sender_registry_discovery_failed")
+			return StrictFederationRegistryAuthority{}, federationLookupFailed(canonicalDomain, err.Error())
 		}
 		switch lookup.Outcome {
 		case "nxdomain", "nodata", "no_awid_record":
 			continue
-		case "timeout", "servfail", "unreachable", "connection_refused":
-			if fallback != "" {
-				return StrictFederationRegistryAuthority{RegistryOrigin: fallback}, nil
-			}
-			return StrictFederationRegistryAuthority{}, federationReason("sender_registry_discovery_failed")
 		case "record":
 		default:
-			return StrictFederationRegistryAuthority{}, federationReason("sender_registry_discovery_failed")
+			return StrictFederationRegistryAuthority{}, federationLookupFailed(canonicalDomain, lookup.Outcome)
 		}
 		records := make([]string, 0, len(lookup.Records))
 		for _, record := range lookup.Records {
@@ -249,11 +257,11 @@ func discoverFederationRegistry(ctx context.Context, resolver FederationTXTOutco
 			}
 		}
 		if len(records) != 1 {
-			return StrictFederationRegistryAuthority{}, federationReason("sender_registry_discovery_failed")
+			return StrictFederationRegistryAuthority{}, federationRecordUnusable(canonicalDomain, federationReason("sender_registry_discovery_failed"))
 		}
 		controller, registry, explicit, err := parseStrictFederationTXT(records[0], originContext, fallback)
 		if err != nil {
-			return StrictFederationRegistryAuthority{}, err
+			return StrictFederationRegistryAuthority{}, federationRecordUnusable(canonicalDomain, err)
 		}
 		return StrictFederationRegistryAuthority{
 			Selection:        "dns",
@@ -272,6 +280,14 @@ func discoverFederationRegistry(ctx context.Context, resolver FederationTXTOutco
 		return StrictFederationRegistryAuthority{RegistryOrigin: fallback}, nil
 	}
 	return StrictFederationRegistryAuthority{}, federationReason("sender_registry_discovery_failed")
+}
+
+func federationLookupFailed(domain, failure string) error {
+	return &DomainLookupError{Domain: domain, Failure: failure, Err: federationReason("sender_registry_discovery_failed")}
+}
+
+func federationRecordUnusable(domain string, reason error) error {
+	return &DomainLookupError{Domain: domain, Unusable: true, Failure: "it is malformed, or there are several", Err: reason}
 }
 
 func parseStrictFederationTXT(record string, originContext FederationOriginContext, configuredOrigin string) (string, string, bool, error) {

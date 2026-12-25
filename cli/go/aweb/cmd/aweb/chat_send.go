@@ -164,6 +164,9 @@ func newChatSendCmd() *cobra.Command {
 // selected by the confirmed DID, and a new one signs the agent list's member,
 // or, for plaintext, the live roster's.
 func chatSend(ctx context.Context, cmd *cobra.Command, target, message string, opts chat.SendOptions) (*chat.SendResult, error) {
+	if err := refuseSenderLabel(target); err != nil {
+		return nil, err
+	}
 	c, err := newMessagingClient(ctx, cmd, keysForSending)
 	if err != nil {
 		return nil, err

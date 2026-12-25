@@ -134,7 +134,7 @@ func runMachineAddWith(cmd *cobra.Command, add func(context.Context) (machineAdd
 	}
 	started, err := startWakeService(cmd.Context(), service)
 	if err != nil {
-		return serviceNotRunning(added, err)
+		return serviceNotRunning(added, out.ID, err)
 	}
 	ticked, err := tick(cmd.Context())
 	if frameworkUnavailable(err) {
@@ -143,7 +143,7 @@ func runMachineAddWith(cmd *cobra.Command, add func(context.Context) (machineAdd
 	if err != nil {
 		// The service runs and the timer is not installed: one refusal
 		// says so, and a rerun installs the timer.
-		return addNotFinished(timerNotInstalled, added, err)
+		return addNotFinished(timerNotInstalled+machineIDDetail(out.ID), added, err)
 	}
 	out.WakeService, out.Tick = started, ticked
 	return printOutput(cmd, out, func(any) string {
@@ -151,7 +151,7 @@ func runMachineAddWith(cmd *cobra.Command, add func(context.Context) (machineAdd
 		for _, warning := range started.Warnings {
 			text += "Warning: " + warning + "\n"
 		}
-		return text + out.machineActServiceOutput.lines() + ticked.lines() + "Next, in your organization's directory, start an agent:\n\n  aweb spawn aweb-agent\n"
+		return text + out.machineActServiceOutput.lines() + ticked.lines() + "Next, in your organization's directory, start an agent:\n\n  aweb spawn aweb-agent" + machineIDDetail(out.ID) + "\n"
 	})
 }
 
@@ -207,7 +207,7 @@ func (w wrapped) Unwrap() error { return w.err }
 // does not (aweb-expert-reviewer's return of PR 562, round 3). A cause whose
 // own step is that install gets this one in its place; one that says to run
 // aweb by hand, with no service manager, keeps its step.
-func serviceNotRunning(added string, err error) error {
+func serviceNotRunning(added, id string, err error) error {
 	code, cause := "wake_service_failed", err.Error()
 	var not *refusal
 	if errors.As(err, &not) {
@@ -225,7 +225,14 @@ func serviceNotRunning(added string, err error) error {
 	default:
 		text += cause + "\nWhen that is fixed, " + finishAdd
 	}
-	return &refusal{code: code, message: text, exit: 1}
+	return &refusal{code: code, message: text + machineIDDetail(id), exit: 1}
+}
+
+// machineIDDetail is the last line of every answer of an add that added the
+// machine: aweb id revoke needs the ID when the machine is lost, and nothing
+// shows it from another computer.
+func machineIDDetail(id string) string {
+	return "\n\nDetail: this machine's ID is " + id
 }
 
 // finishAdd is the step that finishes a machine add whose service did not
@@ -450,7 +457,7 @@ func machineNotYours(adderID, personID string) *refusal {
 		you, asYou = name, "as "+name
 	}
 	if adder, ok := signInFor(adderID); ok {
-		return refuse("machine_not_yours", "This machine was added by %s, not by the sign-in you are using now (%s).\nTo carry on as %s, run:\n\n  %s\n\nTo use it %s instead, remove it first: every agent started on it stops working, %s's included.\n\n  aweb machine remove\n\n%s",
+		return refuse("machine_not_yours", "This machine was added by %s, not by the sign-in you are using now (%s).\nTo carry on as %s, run:\n\n  %s\n\nTo use it %s instead, remove it first: the agents started on it, %s's included, cannot be started again.\n\n  aweb machine remove\n\n%s",
 			adder.Name(), you, adder.Name(), adder.SelectCommand(), asYou, adder.Name(), detail)
 	}
 	return refuse("machine_not_yours", "This machine was added by another person, who is not signed in on this machine, so it cannot be added as %s.\n%s\n%s", you, moveOrRemove, detail)

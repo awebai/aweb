@@ -396,8 +396,13 @@ async def test_a_sender_that_waited_for_the_evidence_publishes_no_refused_route(
         with pytest.raises(FederationAuthorityError) as refused:
             await _look_up_unrouted_bob(env, authority, "sender", "203.0.113.7")
         assert refused.value.reason == "sender_route_missing"
+        # It leaves what it took: the next lookup neither waits nor reads.
         left = await authority.work.get_result(discovery)
-        assert left is None or left.status != AuthorityResultState.FAILED
+        assert left is not None and left.status == AuthorityResultState.VERIFIED
+        held = await env.db.fetch_all(
+            "SELECT scope_key FROM {{tables.federation_authority_leases}}"
+        )
+        assert [row["scope_key"] for row in held] == [evidence]
 
 
 async def _alice_writes_to(env, address, channel):
