@@ -8512,6 +8512,63 @@ import * as dns2 from "node:dns/promises";
 import { isIP } from "node:net";
 var import_tldts = __toESM(require_cjs(), 1);
 
+// packages/channel-core/src/identity/listening.ts
+var TICK_MS = 100;
+var Listening = class {
+  open = 0;
+  timer;
+  last = 0;
+  lost = 0;
+  /** Watch from now until end; heldUp says for how long, of that time, nobody was listening. */
+  begin() {
+    if (this.open++ === 0) {
+      this.last = Date.now();
+      this.timer = setInterval(() => this.look(true), TICK_MS);
+      this.timer.unref?.();
+    }
+    this.look();
+    const before = this.lost;
+    return {
+      heldUp: () => {
+        this.look();
+        return this.lost - before;
+      },
+      end: () => {
+        if (--this.open === 0) clearInterval(this.timer);
+      }
+    };
+  }
+  look(tick = false) {
+    const now = Date.now(), late = now - this.last - TICK_MS;
+    if (late > 0) this.lost += late;
+    if (tick || late > 0) this.last = now;
+  }
+};
+var nextTurn = setImmediate;
+var Pieces = class {
+  waiting = [];
+  going = false;
+  /** Resolves when the next piece of a work with so much left may be done, at once and without a pause in it. */
+  turn(left) {
+    return new Promise((go) => {
+      this.waiting.push({ left, go });
+      if (!this.going) this.next();
+    });
+  }
+  next() {
+    this.going = this.waiting.length > 0;
+    if (!this.going) return;
+    nextTurn(() => {
+      let least = 0;
+      this.waiting.forEach(({ left }, i) => {
+        if (left < this.waiting[least].left) least = i;
+      });
+      this.waiting.splice(least, 1)[0].go();
+      this.next();
+    });
+  }
+};
+
 // packages/channel-core/src/identity/registry_reads.ts
 var WINDOW_MS = 3e4;
 var OTHERS_TIME_MS = 1e4;
@@ -8520,6 +8577,7 @@ var OWN_READ_MS = 1e4;
 var OTHERS_MAX_BYTES = 64 * 1024;
 var OTHERS_LOG_MAX_BYTES = 128 * 1024;
 var OWN_MAX_BYTES = 10 * 1024 * 1024;
+var HELD_UP_MS = 1e3;
 var STRANGERS_AT_ONCE = 4;
 var ACCEPTED_AT_ONCE = 64;
 var NotAsked = class extends Error {
@@ -8622,14 +8680,21 @@ var RegistryReads = class {
     }
   }
   async within(who, about, limit, cutShort, question, isNone) {
-    const controller = new AbortController();
-    let late, read = false, timer;
+    const controller = new AbortController(), started = this.now(), watch = listening.begin();
+    const heldUp = () => watch.heldUp() > HELD_UP_MS || this.now() - started > limit + HELD_UP_MS;
+    let late, read = false, again = false, timer;
     const timeout = new Promise((_, reject) => {
-      timer = setTimeout(() => {
-        late = cutShort ? new NotAsked(`${who} had only the time that was left`) : read ? new NotAsked(`the answer of ${who} takes longer to check than there is time`) : new Error(`${who} did not answer in ${limit / 1e3} s`);
+      const up = () => {
+        if (!cutShort && !again && heldUp()) {
+          again = true;
+          timer = setTimeout(up, HELD_UP_MS);
+          return;
+        }
+        late = cutShort ? new NotAsked(`${who} had only the time that was left`) : again ? new NotAsked(`the reader was held up while it asked ${who}`) : read ? new NotAsked(`the answer of ${who} takes longer to check than there is time`) : new Error(`${who} did not answer in ${limit / 1e3} s`);
         controller.abort(late);
         reject(late);
-      }, limit);
+      };
+      timer = setTimeout(up, limit);
     });
     try {
       const answer = await Promise.race([question(controller.signal, () => {
@@ -8638,16 +8703,19 @@ var RegistryReads = class {
       if (isNone(answer)) this.failed(who, about, new Error(`${who} did not answer a moment ago`));
       return answer;
     } catch (error) {
-      if (late && cutShort) throw late;
       if (isDNSAnswer(error) || answered(error)) throw error;
+      if (late instanceof NotAsked) throw late;
+      if (!late && !(error instanceof ResponseTooLargeError) && heldUp()) throw new NotAsked(`the reader was held up while it asked ${who}`);
       const failure = error instanceof ResponseTooLargeError ? new NotAsked(`the answer of ${who} is longer than the limit to what is read of it`) : error instanceof Error ? error : new Error(String(error));
-      this.failed(who, about, failure, !!late && !read);
+      this.failed(who, about, failure, !!late);
       throw failure;
     } finally {
       clearTimeout(timer);
+      watch.end();
     }
   }
 };
+var listening = new Listening();
 var Spent = class {
   since = -Infinity;
   ms = 0;
@@ -9292,11 +9360,15 @@ var RegistryResolver = class _RegistryResolver {
       } catch {
         answer = void 0;
       }
-      if (!says(answer)) throw new Error(`${new URL(baseURL).origin} gave an answer that names nobody`);
+      if (!isText(answer) || !says(answer)) throw new Error(`${new URL(baseURL).origin} gave an answer that names nobody`);
       return check ? check(answer, signal) : answer;
     }, alone);
   }
 };
+function isText(answer) {
+  if (typeof answer === "string") return !/\p{Surrogate}/u.test(answer);
+  return typeof answer !== "object" || answer === null || Object.entries(answer).every(([name, value]) => isText(name) && isText(value));
+}
 function named(answer, ...fields) {
   return typeof answer === "object" && answer !== null && fields.every((field) => typeof answer[field] === "string" && answer[field].trim() !== "");
 }
@@ -9510,14 +9582,15 @@ function verifyDidLogEntries(didAW, entries, nowMs) {
   while (!step.done) step = check.next();
   return step.value;
 }
+var logPieces = new Pieces();
 async function checkDidLogInPieces(didAW, entries, nowMs, signal) {
   const check = checkDidLog(didAW, entries, nowMs);
-  for (let checked = 1; ; checked += 1) {
-    const step = check.next();
-    if (step.done) return step.value;
-    if (checked % LOG_PIECE === 0) {
-      await new Promise((resolve2) => setImmediate(resolve2));
-      signal.throwIfAborted();
+  for (let left = entries.length; ; left -= LOG_PIECE) {
+    await logPieces.turn(left);
+    signal.throwIfAborted();
+    for (let i = 0; i < LOG_PIECE; i += 1) {
+      const step = check.next();
+      if (step.done) return step.value;
     }
   }
 }

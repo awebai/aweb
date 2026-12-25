@@ -11,6 +11,7 @@ import { getDomain } from "tldts";
 import { computeStableID, extractPublicKey } from "./did.js";
 import { decodeRawStdBase64 } from "./base64.js";
 import { KeptAnswers } from "./kept_answers.js";
+import { Pieces } from "./listening.js";
 import { answered, NotAsked, RegistryReads } from "./registry_reads.js";
 import { readBoundedJSON, readSafeErrorExcerpt } from "../api/response.js";
 
@@ -834,10 +835,16 @@ export class RegistryResolver {
       }
       let answer: unknown;
       try { answer = await readBoundedJSON(response); } catch { answer = undefined; }
-      if (!says(answer)) throw new Error(`${new URL(baseURL).origin} gave an answer that names nobody`);
+      if (!isText(answer) || !says(answer)) throw new Error(`${new URL(baseURL).origin} gave an answer that names nobody`);
       return check ? check(answer, signal) : answer;
     }, alone);
   }
+}
+
+/** Whether every string of an answer is text: half of a surrogate pair is broken, as bytes that are no text are. */
+function isText(answer: unknown): boolean {
+  if (typeof answer === "string") return !/\p{Surrogate}/u.test(answer);
+  return typeof answer !== "object" || answer === null || Object.entries(answer).every(([name, value]) => isText(name) && isText(value));
 }
 
 /** Whether an answer is an object that has text in each of these fields. */
@@ -1104,15 +1111,18 @@ export function verifyDidLogEntries(didAW: string, entries: DidKeyEvidence[], no
   return step.value;
 }
 
+/** One log is checked at a time in the whole process. */
+const logPieces = new Pieces();
+
 /** As verifyDidLogEntries, letting other work go on in between, until the signal ends it. */
 async function checkDidLogInPieces(didAW: string, entries: DidKeyEvidence[], nowMs: number, signal: AbortSignal): Promise<LogCheck> {
   const check = checkDidLog(didAW, entries, nowMs);
-  for (let checked = 1; ; checked += 1) {
-    const step = check.next();
-    if (step.done) return step.value;
-    if (checked % LOG_PIECE === 0) {
-      await new Promise((resolve) => setImmediate(resolve));
-      signal.throwIfAborted();
+  for (let left = entries.length; ; left -= LOG_PIECE) {
+    await logPieces.turn(left);
+    signal.throwIfAborted();
+    for (let i = 0; i < LOG_PIECE; i += 1) {
+      const step = check.next();
+      if (step.done) return step.value;
     }
   }
 }

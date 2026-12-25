@@ -167,6 +167,7 @@ describe.each(["address", "key", "log"])("to the question for the %s", (question
   test.each([
     ["an empty object", () => Response.json({})], ["null", () => Response.json(null)], ["fields that are null", () => Response.json(question === "log" ? [nobody] : nobody)],
     ["a list of nothing", () => Response.json([])], ["broken text", () => new Response('{"did_aw": "did:aw:', { status: 200 })], ["nothing", () => new Response("", { status: 200 })],
+    ["halves of surrogate pairs", () => { const half = Object.fromEntries(Object.keys(nobody).map((field) => [field, "\ud800"])); return new Response(JSON.stringify(question === "log" ? [half] : half)); }],
     ["bytes that are no text", () => new Response(new Uint8Array([0xff, 0xfe, 0xfd]), { status: 200 })],
   ] as const)("%s is no answer: a first message waits, and a sender accepted before stays", async (_what, bad) => {
     const answer = (what: string) => (what === question ? bad() : right(what));
@@ -328,6 +329,59 @@ describe("reading and checking an answer", () => {
     } finally { vi.useRealTimers(); }
   });
 
+  /** Holds the loop for 0.8 s of every 0.9 s. */
+  function hold() {
+    let on = true;
+    const again = () => { if (!on) return; const until = Date.now() + 800; while (Date.now() < until); setTimeout(again, 100); };
+    setTimeout(again, 0);
+    return () => { on = false; };
+  }
+
+  test("a reader that was held up again and again, a little each time, does not call a home silent, and asks again at once", async () => {
+    let asked = 0;
+    const one = reads(() => (asked++ === 0 ? never() : new Response("{}")));
+    one.asHome("https://a.example", "did:aw:a");
+    const free = hold();
+    const read = () => one.read("https://a.example/v1/did/did:aw:a/key", {}, async (answer) => answer.text());
+    await expect(read()).rejects.toBeInstanceOf(NotAsked);
+    free();
+    expect(await read()).toBe("{}");
+  }, 20_000);
+
+  test("what came while the reader was held up is still read", async () => {
+    // It needs more turns of the loop than there are in five seconds.
+    const one = reads(async () => { for (let i = 0; i < 6; i++) await new Promise((resolve) => setTimeout(resolve, 100)); return new Response("{}"); });
+    const read = one.read("https://a.example/v1/did/did:aw:a/key", {}, async (answer) => answer.text());
+    const until = Date.now() + 5_200;
+    setTimeout(() => { while (Date.now() < until); }, 50);
+    expect(await read).toBe("{}");
+  }, 20_000);
+
+  test.each([["gives nothing", () => never()], ["breaks off", () => new Promise<Response>((_, reject) => setTimeout(() => reject(new TypeError("fetch failed")), 1_000))]] as const)("a machine that slept in the middle of a question that then %s was not listening", async (_, answer) => {
+    vi.useFakeTimers();
+    try {
+      let asked = 0;
+      const one = reads(() => (asked++ === 0 ? answer() : new Response("{}")), () => Date.now());
+      const read = () => one.read("https://a.example/v1/did/did:aw:a/key", {}, async (response) => response.text());
+      const first = expect(read()).rejects.toBeInstanceOf(NotAsked);
+      await vi.advanceTimersByTimeAsync(500);
+      vi.setSystemTime(Date.now() + 60_000);
+      await vi.advanceTimersByTimeAsync(7_000);
+      await first;
+      expect(await read()).toBe("{}");
+    } finally { vi.useRealTimers(); }
+  });
+
+  test("one that listened all the time and got nothing says that the home is silent", async () => {
+    vi.useFakeTimers();
+    try {
+      const read = reads(() => never()).read("https://a.example/v1/did/did:aw:a/key", {}, async (answer) => answer.text()).catch((error: unknown) => error);
+      await vi.advanceTimersByTimeAsync(5_000);
+      expect(await read).toBeInstanceOf(Error);
+      expect(await read).not.toBeInstanceOf(NotAsked);
+    } finally { vi.useRealTimers(); }
+  });
+
   test("the same question by several at a time is asked once", async () => {
     let asked = 0, answer = () => {};
     const one = reads(() => { asked += 1; return new Promise((resolve) => { answer = () => resolve(new Response("{}")); }); });
@@ -360,3 +414,16 @@ describe("reading and checking an answer", () => {
     expect(order).toEqual(Array.from({ length: 70 }, (_, i) => `https://h${i}.example/v1/did/did:aw:a/key`));
   });
 });
+
+test("a reader that is held up does not take a replaced key for good, and the current one is verified once it listens", async () => {
+  let on = true, asked = 0;
+  const hold = () => { if (!on) return; const until = Date.now() + 800; while (Date.now() < until); setTimeout(hold, 100); };
+  const answer = (origin: string, path: string, signal?: AbortSignal | null) => {
+    if (origin !== GOOD || !path.endsWith("/key")) return undefined;
+    return asked++ === 0 ? never(signal) : undefined;
+  };
+  setTimeout(hold, 0);
+  const { shown } = await deliver("takes the connection and never answers", [], owner("K1"), { answer }).finally(() => { on = false; });
+  expect(shown.map(({ status }) => status)).toEqual(["verification_stale"]);
+  expect((await deliver("takes the connection and never answers", [], owner("K2"), {})).shown[0].status).toBe("verified");
+}, 30_000);
