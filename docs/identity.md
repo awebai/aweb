@@ -1158,11 +1158,13 @@ differs is who mints and what the grant may post.
   the session can last, and never `never`. At sign-out the service closes the
   session's streams and discards the grant as under Revoking, above: the
   reading ends then, and not when the grant would have run out.
-- **On the person's own computer.** A command-line session reads only when the
-  person's sign-in there gave it the scope to read, and its grant has no
-  `mail.send`
+- **On the person's own computer** (not built, and not yet agreed). A
+  command-line session reads only in the teams that the person allowed it in
+  their browser, and its grant has `mail.read`, `events.read` and
+  `contacts.read`, and nothing else
   ([what a program there can do](mail-and-chat.md#a-held-persons-own-computer)).
-- **Scopes.** Those above, `contacts.write` and `mail.send`. The session key uses `mail.send`
+- **Scopes.** For the person's browser session: those above, `contacts.write`
+  and `mail.send`. The session key uses `mail.send`
   for one thing: to post a mail that custody built and signed with the
   person's key for one recorded act. An own-key person's grant has no
   `mail.send`.

@@ -270,10 +270,11 @@ Every such signature is bound the same way:
 - **The person's own act.** It follows one act by that person in a live
   signed-in session of their own account. Reads are served only within that
   session and stop when it ends. No other account, administrator, support tool
-  or job can cause a signature or a read. For mail and threads the act is made
-  in the person's browser: a command-line session is a key that every program
-  on that computer can use, so a request it signs does not show that the
-  person acted, and custody signs no mail for it
+  or job can cause a signature or a read. The act is made in the person's
+  browser: a command-line session is a key that every program on that
+  computer can use, so a request it signs does not show that the person
+  acted. A computer may ask, as one that is to be added does; the person
+  answers in their browser, and custody signs on that answer
   ([what a program there can do](https://github.com/awebai/aweb/blob/main/docs/mail-and-chat.md#a-held-persons-own-computer)).
 - **One act per confirmation.** One confirmation authorises one act; a set act
   counts as one.
