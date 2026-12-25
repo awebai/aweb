@@ -42,7 +42,7 @@ func nameComputer(show io.Writer, body map[string]any) error {
 	if show == nil {
 		show = os.Stderr
 	}
-	if _, err := fmt.Fprintf(show, "Sending this computer's name, %s, so that you can find it by that name in your account if you lose it.\n", name); err != nil {
+	if _, err := fmt.Fprintf(show, "This computer will be called %s in your account.\n", name); err != nil {
 		return err
 	}
 	body["computer_name"] = name
