@@ -940,14 +940,20 @@ type InboxMessage struct {
 	// marks are of this read's check.
 	marks    senderMarks
 	waitsFor *DomainLookupError
+	leftOut  bool
 }
+
+// LeftOut says that this mail waits because there was no time to ask about its
+// sender: others whose registries do not answer had used it up.
+func (m InboxMessage) LeftOut() bool { return m.leftOut }
 
 // AwaitsEvidence reports whether reading the message again can settle who sent
 // it: evidence for the sender could not be read. A VerificationStale of which
 // this is false had every question answered, and nothing confirms the sender: it
-// stays until something about the sender changes.
+// stays until something about the sender changes. One of which a question was left
+// out (LeftOut) had not.
 func (m InboxMessage) AwaitsEvidence() bool {
-	return m.VerificationStatus == VerificationStale && !m.marks.nothingUnread
+	return m.VerificationStatus == VerificationStale && (m.leftOut || !m.marks.nothingUnread)
 }
 
 // SenderUnsettled reports, of a message that AwaitsEvidence, that everything
@@ -1073,6 +1079,18 @@ func (c *Client) ListConversationsWithParams(ctx context.Context, params Convers
 	var out ConversationsResponse
 	if err := c.Get(ctx, path, &out); err != nil {
 		return nil, err
+	}
+	if params.StateEvidence {
+		var lists [][]InboxMessage
+		for _, item := range out.Conversations {
+			for _, mails := range []*[]InboxMessage{item.StateEvidence, item.ThreadLines} {
+				if mails != nil {
+					lists = append(lists, *mails)
+				}
+			}
+		}
+		ctx = c.withSenderReading(ctx, false)
+		c.askMailSenders(ctx, lists...)
 	}
 	for i := range out.Conversations {
 		out.Conversations[i].showAddresses()
@@ -1245,7 +1263,8 @@ func (c *Client) normalizeMailRows(ctx context.Context, out *InboxResponse, conv
 	if out == nil {
 		return out, nil
 	}
-	ctx = withAddressReads(WithSenderRosterRead(ctx))
+	ctx = c.withSenderReading(withAddressReads(WithSenderRosterRead(ctx)), false)
+	c.askMailSenders(ctx, out.Messages)
 	for i := range out.Messages {
 		m := &out.Messages[i]
 		r := receivedMailMessage(m)
@@ -1254,9 +1273,11 @@ func (c *Client) normalizeMailRows(ctx context.Context, out *InboxResponse, conv
 		if managed {
 			r.providerDecryptable = &m.Decryptable
 		}
-		if err := c.verifyReceived(ctx, &r); err != nil {
+		leftOut, err := senderReadingOf(ctx).judged(m.FromStableID, func() error { return c.verifyReceived(ctx, &r) })
+		if err != nil {
 			return nil, err
 		}
+		m.leftOut = leftOut && r.status == VerificationStale
 		if managed && r.form() != receivedPlaintext && !r.status.Trusted() {
 			r.subject, r.body = "", ""
 		}

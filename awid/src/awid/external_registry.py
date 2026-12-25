@@ -122,6 +122,13 @@ class ExternalAuthorityEvidence:
         }
 
 
+# What is read of an ID's log at another registry, as it comes, and of any answer
+# of one. The channel reads as much of a log (OTHERS_LOG_MAX_BYTES in channel-core's
+# registry_reads.ts): the two move together, or a sender is accepted here whom the
+# reader can never check. The registry's own reading of the logs that it holds has
+# MAX_LOG_ENTRIES (identity_log_verify).
+MAX_ANSWER_BYTES = 128 * 1024
+
 HTTPFactory = Callable[[str, tuple[str, ...], int], RegistryHTTP]
 
 
@@ -179,6 +186,7 @@ class StrictExternalRegistry:
             origin=origin,
             approved_ips=approved_ips,
             authority_generation=generation,
+            max_response_bytes=MAX_ANSWER_BYTES,
             ssl_context=self.ssl_context,
         )
 
@@ -464,7 +472,8 @@ class StrictExternalRegistry:
                 raise
             if not isinstance(log, list):
                 raise FederationAuthorityError("sender_registry_protocol_invalid")
-            verified = verify_identity_log(
+            verified = await asyncio.to_thread(
+                verify_identity_log,
                 did_aw=did_aw,
                 entries=log,
                 expected_current_did_key=current_did_key,

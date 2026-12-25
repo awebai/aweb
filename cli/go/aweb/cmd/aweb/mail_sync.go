@@ -281,6 +281,11 @@ type syncArrival struct {
 	messageID, conversationID, createdAt string
 	// tried is how many retries read it (retryHeld).
 	tried int
+	// sender is whom a held mail's registries are asked about.
+	sender awid.ReceivedSender
+	// leftOut says that there was no time to ask about the sender
+	// (awid.InboxMessage.LeftOut).
+	leftOut bool
 	// waits is, of a held mail, who it claims to be from and why it waits.
 	waits syncWaitingSender
 }
@@ -292,6 +297,14 @@ type syncReader interface {
 	syncThreads(ctx context.Context, limit int, cursor string) (*syncThreadsPage, error)
 	MailConversationWithParams(ctx context.Context, p awid.MailConversationParams) (*awid.InboxResponse, error)
 }
+
+// senderAsker is a reader that can ask about the senders of several mails at
+// once, so that no sender's registry keeps the others back.
+type senderAsker interface {
+	AskSenders(ctx context.Context, senders []awid.ReceivedSender) context.Context
+}
+
+var _ senderAsker = messaging{}
 
 // syncThreadsPage is one page of the list of the person's threads, the newest
 // activity first.
@@ -585,6 +598,9 @@ func (s *mailSync) run(ctx context.Context, in io.Reader, since string, keepaliv
 		m.Close()
 		return s.failed()
 	}
+	// Before anything runs beside the loop: `aweb mail serve` has no command's
+	// scope, and all that this connection runs shares one.
+	ctx = awid.WithSenderFailures(ctx)
 	sends, answered := make(chan syncOp, 64), make(chan struct{})
 	go s.readLines(ctx, in, sends)
 	go func() {
@@ -615,7 +631,10 @@ func (s *mailSync) run(ctx context.Context, in io.Reader, since string, keepaliv
 	}()
 
 	s.beginFirstCatchUp(ctx)
-	first := s.catchUp(ctx, m)
+	// The loop asks outside registries for a moment only. Whose does not answer in
+	// it, their mail is held, and asked about beside the loop (askHeld).
+	quick := awid.WithQuickSenders(ctx)
+	first := s.catchUp(quick, m)
 	m.Close()
 	close(firstDone)
 
@@ -670,7 +689,7 @@ func (s *mailSync) run(ctx context.Context, in io.Reader, since string, keepaliv
 			return
 		}
 		defer m.Close()
-		after(s.catchUp(ctx, m))
+		after(s.catchUp(quick, m))
 		// A held notice that the catch-up printed: its thread's state.
 		s.heldNoticeStates(ctx, personNotices{s})
 	}
@@ -678,16 +697,44 @@ func (s *mailSync) run(ctx context.Context, in io.Reader, since string, keepaliv
 	// The held mails are read again after mailSyncRetryInitial, and after
 	// twice the last wait each time that a retry printed none, up to
 	// mailSyncRetryMax.
+	// A mail that was left out for want of time does not wait for the end of a
+	// long wait.
 	var heldDue <-chan time.Time
+	var heldAt time.Time
 	heldWait := mailSyncRetryInitial
-	retryHeld := func() {
-		heldDue = nil
-		progress := false
-		m, err := s.open(ctx)
-		if err == nil {
-			progress, err = s.retryHeld(ctx, m)
-			m.Close()
+	retryIn := func(wait time.Duration) {
+		heldWait, heldAt, heldDue = wait, time.Now().Add(wait), time.After(wait)
+	}
+	// asking has the answers about the senders of the next turn, which are asked
+	// for beside the loop, and nil when nobody is asked.
+	type answers struct {
+		ctx   context.Context
+		m     messaging
+		batch []syncArrival
+	}
+	var asking chan answers
+	defer func() {
+		if asking != nil {
+			s.cancel()
+			(<-asking).m.Close()
 		}
+	}()
+	askHeld := func() {
+		heldDue = nil
+		m, err := s.open(ctx)
+		if err != nil {
+			s.readError(err)
+			retryIn(nextHeldWait(heldWait, false))
+			return
+		}
+		batch, answered := s.nextTurn(), make(chan answers, 1)
+		asking = answered
+		go func() { answered <- answers{s.askHeld(ctx, m, batch), m, batch} }()
+	}
+	retryHeld := func(got answers) {
+		asking = nil
+		got.m.Close()
+		progress, err := s.readAsked(got.ctx, got.batch)
 		if err != nil {
 			s.readError(err)
 		} else {
@@ -695,9 +742,8 @@ func (s *mailSync) run(ctx context.Context, in io.Reader, since string, keepaliv
 		}
 		// A held notice whose line is printed now: its thread's state.
 		s.heldNoticeStates(ctx, personNotices{s})
-		heldWait = nextHeldWait(heldWait, progress)
 		if s.holding() {
-			heldDue = time.After(heldWait)
+			retryIn(nextHeldWait(heldWait, progress))
 		}
 	}
 	for {
@@ -716,7 +762,7 @@ func (s *mailSync) run(ctx context.Context, in io.Reader, since string, keepaliv
 			}
 			return err
 		case arrival := <-s.arrived:
-			s.fetch(ctx, arrival)
+			s.fetch(quick, arrival)
 		case <-s.asked:
 			if due != nil {
 				continue
@@ -729,12 +775,16 @@ func (s *mailSync) run(ctx context.Context, in io.Reader, since string, keepaliv
 		case <-due:
 			again()
 		case <-s.heldMore:
-			if heldDue == nil {
-				heldWait = mailSyncRetryInitial
-				heldDue = time.After(heldWait)
+			if asking != nil {
+				continue // The next wait begins when these are read.
+			}
+			if heldDue == nil || s.anyLeftOut() && time.Until(heldAt) > mailSyncRetryInitial {
+				retryIn(mailSyncRetryInitial)
 			}
 		case <-heldDue:
-			retryHeld()
+			askHeld()
+		case got := <-asking:
+			retryHeld(got)
 		}
 	}
 }
@@ -1762,7 +1812,8 @@ func (s *mailSync) hold(mail awid.InboxMessage) {
 	full := !already && len(s.held) >= mailSyncSeenLimit
 	if !full {
 		held := s.held[mail.MessageID]
-		s.held[mail.MessageID] = syncArrival{messageID: mail.MessageID, conversationID: mail.ConversationID, createdAt: mail.CreatedAt, tried: held.tried, waits: waitingSender(mail)}
+		s.held[mail.MessageID] = syncArrival{messageID: mail.MessageID, conversationID: mail.ConversationID, createdAt: mail.CreatedAt, tried: held.tried,
+			sender: awid.MailSender(mail), leftOut: mail.LeftOut(), waits: waitingSender(mail)}
 	}
 	s.mu.Unlock()
 	if keyless {
@@ -1800,9 +1851,48 @@ func (s *mailSync) holding() bool {
 	return len(s.held) > 0
 }
 
-// retryHeld reads held mails again, at most mailSyncHeldBatch, and prints the
-// line of each whose evidence it reads now (printMail): first the ones that
-// the fewest retries read, and of these the oldest. A read that fails ends the
+// heldTurn is the held mails that the next retry reads, at most
+// mailSyncHeldBatch: first those that were left out for want of time, then the
+// ones that the fewest retries read, and of these the oldest. Each sender has one
+// before any has two, so that whoever writes much keeps nobody back.
+func heldTurn(held []syncArrival) []syncArrival {
+	slices.SortFunc(held, func(a, b syncArrival) int {
+		if a.leftOut != b.leftOut {
+			if a.leftOut {
+				return -1
+			}
+			return 1
+		}
+		return cmp.Or(a.tried-b.tried, syncTime(a.createdAt).Compare(syncTime(b.createdAt)), strings.Compare(a.messageID, b.messageID))
+	})
+	var first, more []syncArrival
+	seen := map[string]bool{}
+	for _, one := range held {
+		if who := cmp.Or(one.sender.StableID, one.sender.DID, one.messageID); !seen[who] {
+			seen[who] = true
+			first = append(first, one)
+		} else {
+			more = append(more, one)
+		}
+	}
+	turn := append(first, more...)
+	return turn[:min(len(turn), mailSyncHeldBatch)]
+}
+
+// anyLeftOut says whether a held mail was left out for want of time.
+func (s *mailSync) anyLeftOut() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, held := range s.held {
+		if held.leftOut {
+			return true
+		}
+	}
+	return false
+}
+
+// retryHeld reads held mails again (heldTurn), and prints the
+// line of each whose evidence it reads now (printMail). A read that fails ends the
 // retry, because the service may not answer at all; the next one starts with
 // the others, so no mail that keeps failing, or waiting, keeps them back. A
 // mail that the service no longer gives is held no more, with a word on stderr.
@@ -1810,24 +1900,47 @@ func (s *mailSync) holding() bool {
 // catch-up has run, it prints a synced line whose cursor has moved, but not
 // in a replay, which ends with its own.
 func (s *mailSync) retryHeld(ctx context.Context, r syncReader) (progress bool, err error) {
+	batch := s.nextTurn()
+	return s.readHeld(s.askHeld(ctx, r, batch), r, batch)
+}
+
+// nextTurn is the held mails that the next retry reads.
+func (s *mailSync) nextTurn() []syncArrival {
 	s.mu.Lock()
 	batch := make([]syncArrival, 0, len(s.held))
 	for _, held := range s.held {
 		batch = append(batch, held)
 	}
 	s.mu.Unlock()
-	slices.SortFunc(batch, func(a, b syncArrival) int {
-		if a.tried != b.tried {
-			return a.tried - b.tried
+	return heldTurn(batch)
+}
+
+// askHeld asks about the senders of batch, all at once and with the full time. It
+// prints nothing, so it runs beside the loop.
+func (s *mailSync) askHeld(ctx context.Context, r syncReader, batch []syncArrival) context.Context {
+	if asker, ok := r.(senderAsker); ok {
+		senders := make([]awid.ReceivedSender, 0, len(batch))
+		for _, held := range batch {
+			senders = append(senders, held.sender)
 		}
-		if c := syncTime(a.createdAt).Compare(syncTime(b.createdAt)); c != 0 {
-			return c
-		}
-		return strings.Compare(a.messageID, b.messageID)
-	})
-	if len(batch) > mailSyncHeldBatch {
-		batch = batch[:mailSyncHeldBatch]
+		return asker.AskSenders(ctx, senders)
 	}
+	return ctx
+}
+
+// readAsked is readHeld by a client that is opened now: what the loop learnt while
+// batch's senders were asked about is in it. The answers are in ctx.
+func (s *mailSync) readAsked(ctx context.Context, batch []syncArrival) (progress bool, err error) {
+	m, err := s.open(ctx)
+	if err != nil {
+		return false, err
+	}
+	defer m.Close()
+	return s.readHeld(ctx, m, batch)
+}
+
+// readHeld is retryHeld when batch's senders were asked about.
+func (s *mailSync) readHeld(ctx context.Context, r syncReader, batch []syncArrival) (progress bool, err error) {
 	for _, held := range batch {
 		if !s.triesHeld(held.messageID) {
 			// Another act printed it meanwhile.
@@ -1862,6 +1975,7 @@ func (s *mailSync) triesHeld(messageID string) bool {
 	held, still := s.held[messageID]
 	if still {
 		held.tried++
+		held.leftOut = false // It has its turn now; hold says it again when it is left out anew.
 		s.held[messageID] = held
 	}
 	return still
