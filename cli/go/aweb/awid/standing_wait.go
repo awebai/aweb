@@ -27,7 +27,7 @@ const (
 // until it has. It refuses so before it does anything with the request, so any
 // request may be made again. It never waits past ctx's deadline.
 func waitForStandingCheck(ctx context.Context, resp *http.Response, waits int) (bool, error) {
-	if resp.StatusCode != http.StatusServiceUnavailable || waits >= standingMaxWaits {
+	if resp.StatusCode != http.StatusServiceUnavailable {
 		return false, nil
 	}
 	seconds, err := strconv.ParseUint(strings.TrimSpace(resp.Header.Get("Retry-After")), 10, 16)
@@ -52,8 +52,12 @@ func waitForStandingCheck(ctx context.Context, resp *http.Response, waits int) (
 	if json.Unmarshal(data, &refusal) != nil || refusal.Detail.Code != "standing_unavailable" {
 		return false, nil
 	}
-	if waits == 0 {
+	switch waits {
+	case 0:
 		fmt.Fprintln(os.Stderr, "The service cannot check your ID yet; waiting.")
+	case standingMaxWaits:
+		fmt.Fprintln(os.Stderr, "The service still cannot check your ID. Whoever runs it finds the reason in its log.")
+		return false, nil
 	}
 	timer := time.NewTimer(wait)
 	defer timer.Stop()

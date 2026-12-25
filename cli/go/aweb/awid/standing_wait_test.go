@@ -61,6 +61,9 @@ func TestARequestWaitsForAServiceThatCannotCheckItsCallerYet(t *testing.T) {
 		if times := strings.Count(said, "The service cannot check your ID yet; waiting."); (times == 1) != c.saysItOnce || times > 1 {
 			t.Errorf("%s: it says %q", c.what, said)
 		}
+		if gaveUp := strings.Contains(said, "Whoever runs it finds the reason in its log."); gaveUp != (c.tries == 1+standingMaxWaits) {
+			t.Errorf("%s: it says %q", c.what, said)
+		}
 		for _, body := range bodies {
 			if body != bodies[0] {
 				t.Errorf("%s: the tries differ: %q", c.what, bodies)
