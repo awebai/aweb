@@ -19,6 +19,7 @@ from redis.asyncio import Redis
 
 import awid.registry as registry_module
 from awid.did import did_from_public_key, generate_keypair
+from awid import registry as registry_module
 from awid.registry import CachedRegistryClient, RegistryClient, RegistryError
 from awid.signing import verify_did_key_signature
 from aweb.api import _build_awid_registry_client, create_app
@@ -31,8 +32,8 @@ TEAM_ID = f"{TEAM}:{DOMAIN}"
 BASE = f"/v1/namespaces/{DOMAIN}/teams/{TEAM}"
 OTHER_TEAM_ID = f"other:{DOMAIN}"
 REDIS_URL = os.environ.get("REDIS_URL", "redis://localhost:6379/0")
-# The registry client reads revocations 200 per page.
-REVOCATION_PAGE = 200
+# A small page of revocations, so that a few make a second one.
+REVOCATION_PAGE = 2
 
 
 def configure_member(monkeypatch, tmp_path):
@@ -148,6 +149,7 @@ async def test_server_without_service_token_signs_all_private_and_fresh_reads(
 ):
     team = private_team.team
     # A second revocation page: the client must sign the cursor read as well.
+    monkeypatch.setattr(registry_module, "_REVOCATION_PAGE_ROWS", REVOCATION_PAGE)
     revoked = []
     for index in range(REVOCATION_PAGE + 1):
         cert = await team.issue(
@@ -181,7 +183,10 @@ async def test_server_without_service_token_signs_all_private_and_fresh_reads(
         ] == "server"
         for request in calls[first_read:]:
             assert_signed_by(request, private_team.server_did)
-        assert sum("cursor=" in str(request.url) for request in calls[first_read:]) == 2
+        # A client that keeps the list reads on from it, and signs that too.
+        urls = [str(request.url) for request in calls[first_read:]]
+        assert sum("cursor=" in url for url in urls) == (1 if cached else 2)
+        assert sum("after=" in url for url in urls) == (1 if cached else 0)
         assert private_team.server_key.hex() not in repr(client)
     finally:
         await client.aclose()
