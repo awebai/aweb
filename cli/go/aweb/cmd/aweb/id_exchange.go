@@ -1037,6 +1037,20 @@ func executeIDParentImportWith(ctx context.Context, home standinghome.Home, raw 
 // installChain is aw's installParentChain (cmd/aw/id_parent.go:648-663): the
 // chain goes in through aw's credential update. The caller holds the
 // standing-home lock.
+// installedHead is the certificate ID of the head home has installed: the
+// one a move to another parent replaces.
+func installedHead(home standinghome.Home) (string, error) {
+	bundle, err := standinghome.LoadInstalledChain(home.Root)
+	if err != nil {
+		return "", err
+	}
+	chain, err := awid.IDChainFromBundle(bundle)
+	if err != nil {
+		return "", err
+	}
+	return chain.Leaf().CertificateID()
+}
+
 func installChain(root, requestID string, response []byte, chain map[string]any) error {
 	sum := sha256.Sum256(response)
 	op := awconfig.CredentialOperation{Command: "parent-import", Intent: awconfig.CredentialIntent(map[string]any{
