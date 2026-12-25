@@ -29,7 +29,11 @@ const self = { alias: "bob", address: "own.example/bob", did: computeDIDKey(ed.g
 
 const NOT = { enrolled: false }, ENROLLED = { enrolled: true, domain: normal.domain }, NOTHING = undefined;
 
-interface Given { address: string; saved?: string; home?: unknown; homeDown?: boolean; other?: unknown; revoked?: boolean; aside?: boolean }
+interface Given { address: string; saved?: string; home?: unknown; homeDown?: boolean; other?: unknown; revoked?: boolean; aside?: boolean;
+  /** What the message signs of its sender, where that is not their address, and what the member row says. */
+  signs?: string; row?: Record<string, unknown>;
+  /** The home names this key. */
+  homeKey?: string }
 
 /** What the reader is shown of Ann's message, and who was asked. */
 const receive = async (given: Given) => (await reader(given))();
@@ -41,6 +45,7 @@ async function reader(given: Given) {
   const registry = new RegistryResolver((async (input: RequestInfo | URL) => {
     const { origin, pathname } = new URL(String(input));
     asked.push(`${origin.slice(8).split(".")[0]} ${pathname.split("/").at(pathname.includes("/addresses/") ? -2 : -1)}`);
+    if (given.homeKey && origin === HOME) return Response.json({ did_aw: ann.did_aw, current_did_key: given.homeKey, log_head: head, id_tree: NOT });
     if (origin === STATUS) return Response.json(given.revoked ? vectors.status_fixtures["agent-directly-revoked"] : normal);
     if (origin === HOME && given.homeDown) return new Response("", { status: 503 });
     return Response.json(pathname.includes("/addresses/") ? { did_aw: ann.did_aw, current_did_key: ann.did_key } : pathname.endsWith("/log") ? [head]
@@ -50,21 +55,21 @@ async function reader(given: Given) {
   const client = new APIClient("https://aweb.example", { did: self.did, stableID: self.stableID, signingKey: me, teamID: team, authMode: "team", teamCertificateHeader: "x" });
   const pinStore = new PinStore(), trust = new SenderTrustManager(client, registry, team, self.did, self.stableID), saved = given.saved ?? HOME;
   if (saved) pinStore.advanceReceivedIdentityCheckpoint(saved, ann.did_aw, { seq: 1, entryHash: head.entry_hash, currentDidKey: ann.did_key, stateHash: "", fetchedAt: 1 });
-  if (saved && given.address) pinStore.recordConfirmedIdentity(ann.did_aw, given.address, ann.did_aw, ann.did_key);
+  if (saved && given.address && !given.signs) pinStore.recordConfirmedIdentity(ann.did_aw, given.address, ann.did_aw, ann.did_key);
   let n = 0;
   return async (address = given.address) => {
     const shown: Array<Record<string, string>> = [];
     const message_id = `22222222-2222-4222-8222-${String(++n).padStart(12, "0")}`, conversation_id = "33333333-3333-4333-8333-333333333333", timestamp = "2026-12-24T00:00:00Z";
-    const signed_payload = canonicalJSON({ body: "text", conversation_id, from: address || "ann", from_did: ann.did_key, from_stable_id: ann.did_aw, message_id, subject: "s", timestamp, to: self.address, to_did: self.did, to_stable_id: self.stableID, type: "mail" });
+    const signed_payload = canonicalJSON({ body: "text", conversation_id, from: given.signs ?? (address || "ann"), from_did: ann.did_key, from_stable_id: ann.did_aw, message_id, subject: "s", timestamp, to: self.address, to_did: self.did, to_stable_id: self.stableID, type: "mail" });
     vi.spyOn(client, "get").mockResolvedValue({ messages: [{ message_id, conversation_id, from_agent_id: "a", from_alias: "ann", from_address: address, from_did: ann.did_key, from_stable_id: ann.did_aw, to_did: self.did, to_stable_id: self.stableID,
       to_address: self.address, subject: "s", body: "text", priority: "normal", created_at: timestamp, signing_key_id: ann.did_key, signed_payload, signature: b64(ed.sign(Buffer.from(signed_payload), annSeed)),
-      ...(address ? {} : { sender_membership: { team_id: team, state: "active", member_did_aw: ann.did_aw, member_did_key: ann.did_key, member_alias: "ann" } }) }] } as never);
+      ...(address && !given.signs ? {} : { sender_membership: { team_id: team, state: "active", member_did_aw: ann.did_aw, member_did_key: ann.did_key, member_alias: "ann", ...given.row } }) }] } as never);
     vi.spyOn(client, "post").mockResolvedValue({} as never);
     async function* events(): AsyncGenerator<AgentEvent> { yield { type: "mail_message", message_id } as AgentEvent; }
     await consumeAgentEvents({ client, self, pinStore, pinStoreWriter: { compareAndSet: async () => {} }, trust,
       ...(given.aside ? { setAside: { command: "aweb" }, deliveryStore: await DeliveryStore.load(join(await mkdtemp(join(tmpdir(), "home-enrollment-")), "delivered.json")) } : {}),
       onAwakening: ({ kind, meta }: ChannelAwakening) => { if (kind === "mail") shown.push(meta); } } as never, new Set(), events());
-    return { shown: shown[0], asked };
+    return { shown: shown[0], asked, pinStore };
   };
 }
 
@@ -115,4 +120,30 @@ test("nor does an answer of the other kind of message count", async () => {
   expect((await say("other.example/ann")).shown.trust_status).toBe("verified");
   Object.assign(given, { home: ENROLLED, revoked: true });
   expect((await say("")).shown.trust_status).toBe("failed");
+});
+
+// Every message to a name: a teammate with a registered address signs their name alone.
+describe("a sender who signs a name, whose address only the row gives, is one without an address", () => {
+  const named = { address: "other.example/ann", signs: "ann", home: NOT, other: NOT };
+
+  test.each([["no home yet: the team's registry", "", ["other key"]], ["a home: that one", HOME, ["home key"]]] as const)("%s says the key", async (_, saved, wanted) => {
+    const { shown, asked, pinStore } = await receive({ ...named, saved });
+    expect(shown).toMatchObject({ trust_status: "verified", verified: "true", sender_id: ann.did_aw, from: "ann", sender_team_id: team });
+    expect(asked).toEqual(wanted);
+    expect([pinStore.addresses.size, pinStore.pins.size]).toEqual([0, 0]);
+    expect(pinStore.identityCheckpointRegistries(ann.did_aw)).toEqual([saved || OTHER]);
+  });
+
+  test.each([
+    ["their home gives another key", { homeKey: computeDIDKey(ed.getPublicKey(me)) }, "identity_mismatch"],
+    ["the member row has another name", { row: { member_alias: "mallory" } }, "identity_mismatch"],
+    ["the member row has another ID", { row: { member_did_aw: "did:aw:other" } }, "identity_mismatch"],
+    ["they are no member any more", { row: { state: "inactive" } }, "identity_mismatch"],
+    ["the row is of another team", { row: { team_id: "ops:team.example" } }, "verification_stale"],
+    ["the service does not know the member", { row: { state: "unknown" } }, "verification_stale"],
+  ])("%s", async (_, given, status) => {
+    const { shown } = await receive({ ...named, ...given });
+    expect(shown.trust_status).toBe(status);
+    expect(JSON.stringify(shown)).not.toContain("other.example");
+  });
 });

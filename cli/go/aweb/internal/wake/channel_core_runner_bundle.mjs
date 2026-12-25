@@ -10587,7 +10587,8 @@ var SenderTrustManager = class {
     const membership = context.senderMembership;
     check.status = "verification_stale";
     if (!membership || membership.state === "unknown") return check;
-    if (membership.state !== "active" || membership.member_did_aw !== stableID) {
+    const { did, name } = signedLabel(context.signedName ?? "");
+    if (membership.state !== "active" || membership.member_did_aw !== stableID || !did && name && membership.member_alias && membership.member_alias !== name) {
       check.status = "identity_mismatch";
       return check;
     }
@@ -10965,6 +10966,7 @@ var SenderTrustManager = class {
     }
     const member = await this.lookupMember(localAlias);
     if (member === null) {
+      if (trimmed.includes("/") && !trimmed.toLowerCase().startsWith(qualifiedTeamPrefix)) return this.registry.resolveIdentity(trimmed, !withID);
       throw Object.assign(new Error(`local alias ${localAlias} is not a current member of the authenticated team`), {
         statusCode: 404
       });
@@ -12516,7 +12518,11 @@ async function commitPinStore(options) {
     throw error;
   }
 }
+function claimsNoAddress(msg) {
+  return !!msg.from_stable_id?.startsWith("did:aw:") && !!msg.signed_from && !msg.signed_from.includes("/");
+}
 function checkMessageSender(options, msg, fromAlias, fromAddress, toDID, toStableID, event, lane, presentationRoster, earlyKeyRead) {
+  if (claimsNoAddress(msg)) fromAddress = msg.from_address = void 0;
   const senderAddress = fromAddress?.trim() || (msg.signed_from?.includes("/") ? msg.signed_from : "");
   const trustAddress = senderTrustReference(senderAddress, msg.from_stable_id, msg.from_did);
   const resolveTrustMetadata = options.trust.resolveTrustMetadata;
