@@ -2,7 +2,7 @@ from __future__ import annotations
 
 
 from aweb.messaging.replacement_announcements import announcements_by_message
-from aweb.messaging.kinds import ContentMode
+from aweb.messaging.kinds import SESSION_HOLDS_ENCRYPTED_CHAT_SQL, ContentMode
 
 from aweb.messaging.chat_models import CreateSessionRequest as CreateSessionRequest
 from aweb.messaging.chat_models import SendMessageRequest as SendMessageRequest
@@ -26,6 +26,7 @@ import time
 from collections import defaultdict
 from dataclasses import replace
 from datetime import datetime, timedelta, timezone
+from collections.abc import Mapping
 from typing import Any, AsyncIterator
 from uuid import UUID
 
@@ -1295,13 +1296,23 @@ async def send_message(
     )
 
 
-class SessionListItem(BaseModel):
+class SessionMembers(BaseModel):
+    """A session's members other than the caller; the three lists are parallel."""
+
     session_id: str
-    conversation_id: str
-    team_id: str = ""
     participants: list[str]
     participant_dids: list[str] = Field(default_factory=list)
     participant_addresses: list[str] = Field(default_factory=list)
+
+
+class SessionMembersResponse(SessionMembers):
+    # Whether the session holds an end-to-end encrypted message.
+    encrypted: bool
+
+
+class SessionListItem(SessionMembers):
+    conversation_id: str
+    team_id: str = ""
     created_at: str
     last_activity: str
     sender_waiting: bool = False
@@ -1314,6 +1325,79 @@ class SessionListResponse(BaseModel):
     # True when the limit left sessions out; next_cursor fetches the next page.
     has_more: bool = False
     next_cursor: str | None = None
+
+
+def _other_members(
+    participants: list[dict[str, Any]],
+    *,
+    actor_dids: list[str],
+    identity_map: Mapping[str, dict[str, str]],
+    viewer_team_id: str | None,
+) -> dict[str, list[str]]:
+    """The lists of SessionMembers, for the caller with actor_dids."""
+    others = [
+        (participant, (participant.get("did") or "").strip())
+        for participant in participants
+        if (participant.get("did") or "").strip() not in actor_dids
+    ]
+    return {
+        "participants": [participant["alias"] for participant, _ in others],
+        "participant_dids": [did for _, did in others],
+        "participant_addresses": [
+            (participant.get("address") or "").strip()
+            or routable_chat_address(
+                identity_map.get(did, {}), viewer_team_id, participant["alias"]
+            )
+            for participant, did in others
+        ],
+    }
+
+
+@router.get(
+    "/sessions/{session_id}/participants", response_model=SessionMembersResponse
+)
+async def session_members(
+    session_id: str,
+    db=Depends(get_db),
+    auth: MessagingAuth = Security(
+        get_messaging_auth, scopes=["chat.read", "chat.send"]
+    ),
+) -> SessionMembersResponse:
+    """What a sender needs to know of one session: whom it signs for and encrypts
+    to, and whether the session is encrypted. It gives nothing else of the
+    messages, so a grant that may only send can read it."""
+    session_uuid = UUID(_parse_uuid(session_id, field="session_id"))
+    actor_dids = _actor_dids(auth)
+    rows = [
+        dict(row)
+        for row in await db.get_manager("aweb").fetch_all(
+            """
+            SELECT did, alias, address FROM {{tables.chat_participants}}
+            WHERE session_id = $1
+            ORDER BY alias
+            """,
+            session_uuid,
+        )
+    ]
+    if not any((row.get("did") or "").strip() in actor_dids for row in rows):
+        raise HTTPException(status_code=404, detail="Session not found")
+    return SessionMembersResponse(
+        session_id=str(session_uuid),
+        encrypted=await db.get_manager("aweb").fetch_value(
+            "SELECT "
+            + SESSION_HOLDS_ENCRYPTED_CHAT_SQL
+            + " FROM {{tables.chat_sessions}} s WHERE s.session_id = $1",
+            session_uuid,
+        ),
+        **_other_members(
+            rows,
+            actor_dids=actor_dids,
+            identity_map=await lookup_identity_metadata_by_did(
+                db, [did for row in rows if (did := (row.get("did") or "").strip())]
+            ),
+            viewer_team_id=auth.team_id,
+        ),
+    )
 
 
 @router.get("/sessions", response_model=SessionListResponse)
@@ -1450,26 +1534,12 @@ async def list_sessions(
                 session_id=str(row["session_id"]),
                 conversation_id=str(row["session_id"]),
                 team_id=row["team_id"] or "",
-                participants=[
-                    participant["alias"]
-                    for participant in session_participants
-                    if (participant.get("did") or "").strip() not in actor_dids
-                ],
-                participant_dids=[
-                    (participant.get("did") or "").strip()
-                    for participant in session_participants
-                    if (participant.get("did") or "").strip() not in actor_dids
-                ],
-                participant_addresses=[
-                    (participant.get("address") or "").strip()
-                    or routable_chat_address(
-                        identity_map.get((participant.get("did") or "").strip(), {}),
-                        auth.team_id,
-                        participant["alias"],
-                    )
-                    for participant in session_participants
-                    if (participant.get("did") or "").strip() not in actor_dids
-                ],
+                **_other_members(
+                    session_participants,
+                    actor_dids=actor_dids,
+                    identity_map=identity_map,
+                    viewer_team_id=auth.team_id,
+                ),
                 created_at=_utc_iso(row["created_at"]),
                 last_activity=_utc_iso(row["last_activity"]),
                 sender_waiting=len(waiting) > 0,

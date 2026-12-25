@@ -1,0 +1,1 @@
+- `aweb chat`: a message never goes in plain text into an end-to-end encrypted chat unless `--plaintext` asks for it. A sender that cannot encrypt is refused with `encrypted_conversation_needs_key`, as for mail; it was sent with a notice before. Continuing a chat needs a service of this release or newer.

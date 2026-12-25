@@ -1,0 +1,1 @@
+- The channel, the wake and the Pi extensions: when two first messages of one sender arrived at the same moment, the second could be shown as `verification_stale`, with a warning, although nothing was wrong. Both are now `verified`.

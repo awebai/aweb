@@ -222,6 +222,7 @@ describe("dispatchEvent", () => {
           responsibility: JSON.stringify({ outcome: "unknown", human_id: null, identity_valid: null, kind: null, reason: "unregistered_identity" }),
           trust_status: "verified",
           verified: "true",
+          sender_id: vectors.stableID,
         },
       },
     });
@@ -276,6 +277,7 @@ describe("dispatchEvent", () => {
           responsibility: JSON.stringify({ outcome: "unknown", human_id: null, identity_valid: null, kind: null, reason: "unregistered_identity" }),
           trust_status: "verified",
           verified: "true",
+          sender_id: vectors.stableID,
         },
       },
     });
@@ -376,6 +378,7 @@ describe("dispatchEvent", () => {
           responsibility: JSON.stringify({ outcome: "unknown", human_id: null, identity_valid: null, kind: null, reason: "unregistered_identity" }),
           trust_status: "verified",
           verified: "true",
+          sender_id: vectors.stableID,
         },
       },
     });

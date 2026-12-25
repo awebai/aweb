@@ -79,6 +79,8 @@ type idProxy struct {
 	// refusalStatus (409 when it is 0).
 	refusal       string
 	refusalStatus int
+	// world is the one the proxy stands in (syncBehindIDProxy).
+	world foundedWorld
 	// long answers each read of a conversation as one that holds more mails
 	// than the page has, as the service answers for a thread of more than 500,
 	// from a server that does not say whether the conversation holds an
@@ -803,12 +805,12 @@ func TestParentLineUnderAMessageID(t *testing.T) {
 // syncBehindIDProxy is a founded world whose service is behind an idProxy, and
 // a thread of Bob's with its founder. asBob and asFounder are the flags of
 // their commands, and run runs one.
-func syncBehindIDProxy(t *testing.T, ctx context.Context) (proxy *idProxy, thread string, asBob, asFounder []string, run func(args ...string) commandRun) {
+func syncBehindIDProxy(t *testing.T, ctx context.Context, env ...string) (proxy *idProxy, thread string, asBob, asFounder []string, run func(args ...string) commandRun) {
 	t.Helper()
 	proxy = &idProxy{mount: "/api"}
 	origin := eventsProxyServing(t, proxy.serve)
-	w := newFoundedWorld(t, ctx, "AW_COMMAND_SERVER_PUBLIC_ORIGIN="+strings.Replace(origin, "127.0.0.1", "localhost", 1))
-	proxy.backend = strings.TrimSuffix(w.stack.ServerListenerURL, "/api")
+	w := newFoundedWorld(t, ctx, append(env, "AW_COMMAND_SERVER_PUBLIC_ORIGIN="+strings.Replace(origin, "127.0.0.1", "localhost", 1))...)
+	proxy.backend, proxy.world = strings.TrimSuffix(w.stack.ServerListenerURL, "/api"), w
 	proxy.clientEnv = []string{clientZoneEnv + "=" + w.stack.zoneAddress(), "SSL_CERT_FILE=" + w.stack.RegistryCAFile}
 	founder, teamID, run := w.mailing(t, ctx)
 	resolver, base := w.stack.TXTResolver(), w.stack.ServerURL

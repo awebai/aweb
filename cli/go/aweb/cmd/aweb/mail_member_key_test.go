@@ -8,6 +8,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/http/httputil"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -240,6 +241,11 @@ func newRewrittenWorld(t *testing.T, ctx context.Context, missing string, rewrit
 			return
 		}
 		defer response.Body.Close()
+		if strings.HasPrefix(response.Header.Get("Content-Type"), "text/event-stream") {
+			// Events pass as they come, and name messages without their content.
+			(&httputil.ReverseProxy{Rewrite: func(*httputil.ProxyRequest) {}, Transport: answered{response}, FlushInterval: -1}).ServeHTTP(w, r)
+			return
+		}
 		body, err := io.ReadAll(response.Body)
 		if err != nil {
 			http.Error(w, err.Error(), http.StatusBadGateway)
@@ -267,6 +273,11 @@ func newRewrittenWorld(t *testing.T, ctx context.Context, missing string, rewrit
 	backend.Store(&listener)
 	return w
 }
+
+// answered is a transport whose answer has already come.
+type answered struct{ response *http.Response }
+
+func (a answered) RoundTrip(*http.Request) (*http.Response, error) { return a.response, nil }
 
 func stripMemberDIDKey(value any) bool {
 	stripped := false

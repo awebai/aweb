@@ -5,6 +5,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/url"
 	"sort"
@@ -78,65 +79,72 @@ func removeOneSelfIdentifier(values []string, selfIDs ...string) []string {
 	return filtered
 }
 
-func (c *Client) toAddressForSession(ctx context.Context, sessionID string, preferAddress bool) (string, error) {
-	if sessionID == "" {
-		return "", nil
-	}
-	resp, err := c.ChatListSessions(ctx)
+// sessionParticipant is another member of a chat session: its DID, by which
+// the service holds and checks it, its name in the team, and the address that
+// the session lists for it, or that name when it lists none.
+type sessionParticipant struct {
+	did, alias, name string
+}
+
+// otherSessionParticipants are the members of a session the caller is in, all
+// but the caller. A message is signed for exactly these and encrypted to exactly
+// these, so a session that names one of them with no DID is an error.
+func (c *Client) otherSessionParticipants(ctx context.Context, sessionID string) ([]sessionParticipant, error) {
+	session, err := c.chatSessionMembers(ctx, sessionID)
 	if err != nil {
-		return "", err
+		return nil, err
 	}
-	for _, s := range resp.Sessions {
-		if s.SessionID != sessionID {
+	if len(session.ParticipantDIDs) != len(session.Participants) {
+		return nil, fmt.Errorf("the service does not say who all the members of chat %s are; nothing was sent", sessionID)
+	}
+	others := make([]sessionParticipant, 0, len(session.ParticipantDIDs))
+	for i, did := range session.ParticipantDIDs {
+		did = strings.TrimSpace(did)
+		if did == "" {
+			return nil, fmt.Errorf("the service gives no ID for %s in chat %s; nothing was sent", session.Participants[i], sessionID)
+		}
+		if did == strings.TrimSpace(c.stableID) || did == strings.TrimSpace(c.did) {
 			continue
 		}
-		otherDIDs, otherAddresses := OtherConversationParticipants(
-			s.ParticipantDIDs,
-			s.ParticipantAddresses,
-			c.stableID,
-			c.did,
-			c.address,
-		)
-		if preferAddress {
-			if len(otherDIDs) == 1 && isLocalDIDKey(otherDIDs[0]) {
-				return otherDIDs[0], nil
-			}
-			if toAddr := c.toAddressForAliases(otherAddresses); toAddr != "" {
-				return toAddr, nil
-			}
-			if selfAlias := c.addressAlias(); selfAlias != "" {
-				if toAlias := c.toAddressForAliases(removeOneSelfIdentifier(s.Participants, selfAlias)); toAlias != "" {
-					return toAlias, nil
-				}
+		alias := strings.TrimSpace(session.Participants[i])
+		name := alias
+		if len(session.ParticipantAddresses) == len(session.ParticipantDIDs) {
+			if address := strings.TrimSpace(session.ParticipantAddresses[i]); address != "" {
+				name = address
 			}
 		}
-		if len(otherDIDs) == 1 {
-			return otherDIDs[0], nil
-		}
-		if toAddr := c.toAddressForAliases(otherAddresses); toAddr != "" {
-			return toAddr, nil
-		}
-		selfAlias := c.addressAlias()
-		if selfAlias == "" {
-			return "", nil
-		}
-		others := make([]string, 0, len(s.Participants))
-		removedSelf := false
-		for _, a := range s.Participants {
-			a = strings.TrimSpace(a)
-			if a == "" {
-				continue
-			}
-			if a == selfAlias && !removedSelf {
-				removedSelf = true
-				continue
-			}
-			others = append(others, a)
-		}
-		sort.Strings(others)
-		return c.toAddressForAliases(others), nil
+		others = append(others, sessionParticipant{did: did, alias: alias, name: name})
 	}
-	return "", nil
+	if len(others) == 0 {
+		return nil, fmt.Errorf("chat %s has no other member; nothing was sent", sessionID)
+	}
+	return others, nil
+}
+
+// chatSessionMembers is what a sender needs to know of one of the caller's
+// sessions: its other members, and whether it is end-to-end encrypted.
+type chatSessionMembers struct {
+	SessionID            string   `json:"session_id"`
+	Participants         []string `json:"participants"`
+	ParticipantDIDs      []string `json:"participant_dids"`
+	ParticipantAddresses []string `json:"participant_addresses"`
+	Encrypted            *bool    `json:"encrypted"`
+}
+
+func (c *Client) chatSessionMembers(ctx context.Context, sessionID string) (chatSessionMembers, error) {
+	sessionID = strings.TrimSpace(sessionID)
+	var session chatSessionMembers
+	err := c.Get(ctx, "/v1/chat/sessions/"+urlPathEscape(sessionID)+"/participants", &session)
+	if body, ok := HTTPErrorBody(err); ok && httpStatusIs(err, http.StatusNotFound) && strings.TrimSpace(body) == routeMissingBody {
+		return session, fmt.Errorf("the service cannot say who is in chat %s: it is older than this client and has to be updated; nothing was sent: %w", sessionID, err)
+	}
+	if err != nil {
+		return session, err
+	}
+	if !strings.EqualFold(session.SessionID, sessionID) || session.Encrypted == nil {
+		return session, fmt.Errorf("the service does not answer for chat %s; nothing was sent", sessionID)
+	}
+	return session, nil
 }
 
 // OtherConversationParticipants removes the caller's single participant row
@@ -470,147 +478,118 @@ func (c *Client) prepareE2EEChatSend(ctx context.Context, sessionID string, payl
 }
 
 func (c *Client) e2eeChatRecipientsForSession(ctx context.Context, sessionID string) ([]E2EERecipientKey, error) {
-	if recipient, ok, err := c.addressedSessionParticipant(ctx, sessionID); err != nil {
-		return nil, err
-	} else if ok {
-		return []E2EERecipientKey{recipient}, nil
-	}
-	to, err := c.toAddressForSession(ctx, sessionID, true)
+	others, err := c.otherSessionParticipants(ctx, sessionID)
 	if err != nil {
 		return nil, err
 	}
-	aliases, dids, addresses := classifyE2EEChatTargets(to)
-	if len(addresses) > 0 || len(aliases) > 0 || hasGlobalDIDTarget(dids) {
-		return c.e2eeChatRecipients(ctx, aliases, dids, addresses)
-	}
-	if len(dids) > 0 {
-		if recipients, ok, err := c.learnedE2EEChatRecipients(ctx, sessionID); err != nil {
+	recipients := make([]E2EERecipientKey, 0, len(others))
+	for _, other := range others {
+		recipient, err := c.sessionParticipantKey(ctx, sessionID, other)
+		if err != nil && len(others) > 1 {
+			err = fmt.Errorf("%s: %w", other.name, err)
+		}
+		if err != nil {
 			return nil, err
-		} else if ok {
-			return recipients, nil
 		}
+		recipients = append(recipients, recipient)
 	}
-	return c.e2eeChatRecipients(ctx, aliases, dids, addresses)
+	return recipients, nil
 }
 
-// addressedSessionParticipant resolves the other participant of a one-to-one
-// session through its address or team alias, when the session lists one. It is
-// that participant only if resolution matches the session's did:key; a name
-// now held by another identity cannot replace the participant.
-func (c *Client) addressedSessionParticipant(ctx context.Context, sessionID string) (E2EERecipientKey, bool, error) {
-	resp, err := c.ChatListSessions(ctx)
+// sessionParticipantKey is the encryption key of a session's member, found by
+// its address or team name when the session lists one. It is that member's only
+// if resolution matches the session's DID; a name now held by another identity
+// cannot replace the member.
+func (c *Client) sessionParticipantKey(ctx context.Context, sessionID string, member sessionParticipant) (E2EERecipientKey, error) {
+	aliases, _, addresses := classifyE2EEChatTargets(member.name)
+	if !isLocalDIDKey(member.did) {
+		recipients, err := c.e2eeChatRecipients(ctx, aliases, nil, addresses)
+		if err != nil {
+			return E2EERecipientKey{}, err
+		}
+		if len(recipients) != 1 || strings.TrimSpace(recipients[0].StableID) != member.did {
+			return E2EERecipientKey{}, errNoPublishedEncryptionKey
+		}
+		return recipients[0], nil
+	}
+	if len(aliases) == 1 {
+		// Use the same verified roster lookup as alias mail. Missing alias
+		// metadata is not a new authority requirement for an existing peer.
+		agent, err := c.e2eeRecipientAgent(ctx, "", aliases[0])
+		if err != nil {
+			if status, ok := HTTPStatusCode(err); !ok || status != http.StatusNotFound {
+				return E2EERecipientKey{}, err
+			}
+		} else {
+			if strings.TrimSpace(agent.DIDKey) != member.did {
+				return E2EERecipientKey{}, errNoPublishedEncryptionKey
+			}
+			// An invalid publication must not become an absent publication;
+			// nor may a global identity use local history instead of AWID.
+			if agent.EncryptionKey != nil || agent.encryptionKeyRejected || strings.TrimSpace(agent.DIDAW) != "" {
+				recipient, err := c.e2eeRecipientFromAgent(ctx, agent)
+				if err != nil {
+					return E2EERecipientKey{}, err
+				}
+				if strings.TrimSpace(recipient.DID) != member.did {
+					return E2EERecipientKey{}, errNoPublishedEncryptionKey
+				}
+				return recipient, nil
+			}
+		}
+	}
+	if len(addresses) == 1 {
+		identity, err := c.ResolveIdentity(ctx, addresses[0])
+		if err == nil && identity != nil && identity.EncryptionKey != nil && strings.TrimSpace(identity.DID) == member.did {
+			return E2EERecipientKey{
+				Address:        strings.TrimSpace(identity.Address),
+				DID:            strings.TrimSpace(identity.DID),
+				StableID:       strings.TrimSpace(identity.StableID),
+				EncryptionKey:  identity.EncryptionKey,
+				DeliveryOrigin: strings.TrimSpace(identity.DeliveryOrigin),
+			}, nil
+		}
+	}
+	// A teammate without an address can be listed under one made of the team's
+	// domain and its name. The name finds it, if it is still that member's.
+	if len(addresses) == 1 && member.alias != "" {
+		if agent, err := c.e2eeRecipientAgent(ctx, "", member.alias); err == nil && strings.TrimSpace(agent.DIDKey) == member.did && strings.TrimSpace(agent.DIDAW) == "" {
+			return c.e2eeRecipientFromAgent(ctx, agent)
+		}
+	}
+	// A local peer without a current roster publication may supply its key in
+	// a verified envelope from this conversation and exact DID.
+	learned, err := c.learnedE2EEChatRecipients(ctx, sessionID, []string{member.did})
 	if err != nil {
-		return E2EERecipientKey{}, false, err
+		return E2EERecipientKey{}, err
 	}
-	for _, session := range resp.Sessions {
-		if session.SessionID != sessionID {
-			continue
-		}
-		otherDIDs, otherAddresses := OtherConversationParticipants(session.ParticipantDIDs, session.ParticipantAddresses, c.stableID, c.did, c.address)
-		if len(otherDIDs) != 1 || len(otherAddresses) != 1 || !isLocalDIDKey(otherDIDs[0]) {
-			return E2EERecipientKey{}, false, nil
-		}
-		aliases, _, addresses := classifyE2EEChatTargets(otherAddresses[0])
-		if len(aliases) == 1 {
-			// Use the same verified roster lookup as alias mail. Missing alias
-			// metadata is not a new authority requirement for an existing peer.
-			agent, err := c.e2eeRecipientAgent(ctx, "", aliases[0])
-			if err != nil {
-				if status, ok := HTTPStatusCode(err); !ok || status != http.StatusNotFound {
-					return E2EERecipientKey{}, false, err
-				}
-			} else {
-				if strings.TrimSpace(agent.DIDKey) != strings.TrimSpace(otherDIDs[0]) {
-					return E2EERecipientKey{}, false, errNoPublishedEncryptionKey
-				}
-				// An invalid publication must not become an absent publication;
-				// nor may a global identity use local history instead of AWID.
-				if agent.EncryptionKey != nil || agent.encryptionKeyRejected || strings.TrimSpace(agent.DIDAW) != "" {
-					recipient, err := c.e2eeRecipientFromAgent(ctx, agent)
-					if err != nil {
-						return E2EERecipientKey{}, false, err
-					}
-					if strings.TrimSpace(recipient.DID) != strings.TrimSpace(otherDIDs[0]) {
-						return E2EERecipientKey{}, false, errNoPublishedEncryptionKey
-					}
-					return recipient, true, nil
-				}
-			}
-			// A local peer without a current roster publication may supply its
-			// key in a verified envelope from this conversation and exact DID.
-			recipients, _, err := c.learnedE2EEChatRecipients(ctx, sessionID)
-			if err != nil {
-				return E2EERecipientKey{}, false, err
-			}
-			for _, recipient := range recipients {
-				if strings.TrimSpace(recipient.DID) == strings.TrimSpace(otherDIDs[0]) {
-					return recipient, true, nil
-				}
-			}
-			return E2EERecipientKey{}, false, errNoPublishedEncryptionKey
-		}
-		if len(addresses) != 1 {
-			return E2EERecipientKey{}, false, nil
-		}
-		identity, err := c.ResolveIdentity(ctx, otherAddresses[0])
-		if err != nil || identity == nil || identity.EncryptionKey == nil || strings.TrimSpace(identity.DID) != strings.TrimSpace(otherDIDs[0]) {
-			return E2EERecipientKey{}, false, nil
-		}
-		return E2EERecipientKey{
-			Address:        strings.TrimSpace(identity.Address),
-			DID:            strings.TrimSpace(identity.DID),
-			StableID:       strings.TrimSpace(identity.StableID),
-			EncryptionKey:  identity.EncryptionKey,
-			DeliveryOrigin: strings.TrimSpace(identity.DeliveryOrigin),
-		}, true, nil
+	if len(learned) != 1 {
+		return E2EERecipientKey{}, errNoPublishedEncryptionKey
 	}
-	return E2EERecipientKey{}, false, nil
-}
-
-func hasGlobalDIDTarget(dids []string) bool {
-	for _, did := range dids {
-		if strings.HasPrefix(strings.TrimSpace(did), "did:aw:") {
-			return true
-		}
-	}
-	return false
+	return learned[0], nil
 }
 
 func isLocalDIDKey(did string) bool {
 	return strings.HasPrefix(strings.TrimSpace(did), "did:key:")
 }
 
-func (c *Client) learnedE2EEChatRecipients(ctx context.Context, sessionID string) ([]E2EERecipientKey, bool, error) {
+// learnedE2EEChatRecipients are the keys that the session's own messages give for
+// its participants dids.
+func (c *Client) learnedE2EEChatRecipients(ctx context.Context, sessionID string, dids []string) ([]E2EERecipientKey, error) {
 	history, err := c.ChatHistory(ctx, ChatHistoryParams{SessionID: sessionID, Limit: 50})
 	if err != nil {
-		return nil, false, err
+		return nil, err
 	}
-	recipients := make([]E2EERecipientKey, 0, 1)
-	seen := map[string]bool{}
+	learned := learnedKeys{participants: dids}
 	for _, msg := range history.Messages {
-		// A valid envelope from another conversation, or a projection that
-		// failed verification, cannot authorize this conversation's reply key.
-		if msg.VerificationStatus != Verified || msg.ConversationID != sessionID || msg.Encrypted == nil || msg.Encrypted.ConversationID != sessionID {
+		// A valid envelope from another conversation cannot authorize this
+		// conversation's reply key.
+		if msg.ConversationID != sessionID || msg.Encrypted == nil || msg.Encrypted.ConversationID != sessionID {
 			continue
 		}
-		recipient, ok, err := c.learnedE2EERecipientFromEnvelope(msg.Encrypted)
-		if err != nil {
-			return nil, true, err
-		}
-		if !ok {
-			continue
-		}
-		key := strings.TrimSpace(recipient.DID)
-		if key == "" || seen[key] {
-			continue
-		}
-		seen[key] = true
-		recipients = append(recipients, recipient)
+		learned.learn(msg.checked, msg.DecryptError, msg.Encrypted)
 	}
-	if len(recipients) == 0 {
-		return nil, false, nil
-	}
-	return recipients, true, nil
+	return learned.result()
 }
 
 func (c *Client) learnedE2EEChatRecipientForDID(ctx context.Context, did string) (E2EERecipientKey, bool, error) {
@@ -626,17 +605,12 @@ func (c *Client) learnedE2EEChatRecipientForDID(ctx context.Context, did string)
 		if !stringSliceContainsFold(session.ParticipantDIDs, did) {
 			continue
 		}
-		recipients, ok, err := c.learnedE2EEChatRecipients(ctx, session.SessionID)
+		recipients, err := c.learnedE2EEChatRecipients(ctx, session.SessionID, []string{did})
 		if err != nil {
 			return E2EERecipientKey{}, true, err
 		}
-		if !ok {
-			continue
-		}
-		for _, recipient := range recipients {
-			if strings.EqualFold(strings.TrimSpace(recipient.DID), did) {
-				return recipient, true, nil
-			}
+		if len(recipients) > 0 {
+			return recipients[0], true, nil
 		}
 	}
 	return E2EERecipientKey{}, false, nil
@@ -791,6 +765,8 @@ func (c *Client) ChatPendingWithParams(ctx context.Context, p ChatPendingParams)
 		item := &out.Pending[i]
 		item.LastDecryptError = ""
 		preview, err := c.pendingPreview(ctx, item)
+		item.LastFromAddress = addressOf(item.LastFromAddress, item.LastFromStableID, item.LastFromDID)
+		item.ParticipantAddresses = addressesByPosition(item.ParticipantAddresses, item.ParticipantDIDs)
 		var undecryptable *DecryptionError
 		if err != nil && p.KeepUndecryptable && errors.As(err, &undecryptable) {
 			item.LastMessage, item.LastEncrypted, item.LastDecryptError = "", nil, undecryptable.Code
@@ -842,7 +818,7 @@ func (item *ChatPendingItem) nameSender(signer E2EEIdentityRef) bool {
 			return true
 		}
 	}
-	item.LastFrom = firstNonEmpty(sender.Address, sender.StableID, sender.DID)
+	item.LastFrom = firstNonEmpty(addressOf(sender.Address, sender.StableID), sender.StableID, sender.DID)
 	return true
 }
 
@@ -912,7 +888,13 @@ type ChatMessage struct {
 	// DecryptError is as for InboxMessage: set locally on a listing row this
 	// identity could not decrypt, never taken from the server.
 	DecryptError string `json:"decrypt_error,omitempty"`
+	senderName   string
+	// checked is as for InboxMessage.
+	checked VerificationStatus
 }
+
+// SenderName is as for InboxMessage.
+func (m ChatMessage) SenderName() string { return firstNonEmpty(m.senderName, m.FromAgent) }
 
 type ChatHistoryParams struct {
 	SessionID  string
@@ -945,7 +927,7 @@ func (c *Client) ChatHistory(ctx context.Context, p ChatHistoryParams) (*ChatHis
 	ctx = withAddressReads(WithSenderRosterRead(ctx))
 	for i := range out.Messages {
 		m := &out.Messages[i]
-		if err := c.verifyReceivedChatMessage(ctx, m, p.SessionID, m.FromAgent, p.KeepUndecryptable); err != nil {
+		if err := c.verifyReceivedChatMessage(ctx, m, p.SessionID, p.KeepUndecryptable); err != nil {
 			return nil, err
 		}
 	}
@@ -956,15 +938,13 @@ func (c *Client) ChatHistory(ctx context.Context, p ChatHistoryParams) (*ChatHis
 // verification status and authenticated sender fields, the same way for every
 // reader (chat history and the live stream) and by the rule mail uses
 // (verifyReceived). conversationID is the conversation the reader read the
-// message from; a message from any other conversation is Failed. trustAlias
-// names the sender for trust normalisation when the message carries no
-// address. An error means the message could not be read at all.
-func (c *Client) VerifyReceivedChatMessage(ctx context.Context, m *ChatMessage, conversationID, trustAlias string) error {
-	return c.verifyReceivedChatMessage(ctx, m, conversationID, trustAlias, false)
+// message from; a message from any other conversation is Failed. An error means the message could not be read at all.
+func (c *Client) VerifyReceivedChatMessage(ctx context.Context, m *ChatMessage, conversationID string) error {
+	return c.verifyReceivedChatMessage(ctx, m, conversationID, false)
 }
 
-func (c *Client) verifyReceivedChatMessage(ctx context.Context, m *ChatMessage, conversationID, trustAlias string, keepUndecryptable bool) error {
-	r := receivedChatMessage(m, trustAlias)
+func (c *Client) verifyReceivedChatMessage(ctx context.Context, m *ChatMessage, conversationID string, keepUndecryptable bool) error {
+	r := receivedChatMessage(m)
 	r.requestedConversationID = strings.TrimSpace(conversationID)
 	r.keepUndecryptable = keepUndecryptable
 	if err := c.verifyReceived(ctx, &r); err != nil {
@@ -974,11 +954,10 @@ func (c *Client) verifyReceivedChatMessage(ctx context.Context, m *ChatMessage, 
 	return nil
 }
 
-func receivedChatMessage(m *ChatMessage, trustAlias string) receivedMessage {
+func receivedChatMessage(m *ChatMessage) receivedMessage {
 	return receivedMessage{
 		kind:                    receivedChat,
 		fromAlias:               m.FromAgent,
-		trustAlias:              trustAlias,
 		timestamp:               m.Timestamp,
 		messageID:               m.MessageID,
 		conversationID:          m.ConversationID,
@@ -1012,11 +991,12 @@ func (r *receivedMessage) applyToChat(m *ChatMessage) {
 	m.ToDID = r.toDID
 	m.FromStableID = r.fromStableID
 	m.ToStableID = r.toStableID
-	m.FromAddress = r.fromAddress
+	m.senderName = r.senderName
+	m.FromAddress = r.shownAddress
 	m.ToAddress = r.toAddress
 	m.Attachments = r.attachments
 	m.AttachmentsAvailable = r.attachmentsAvailable
-	m.VerificationStatus = r.status
+	m.VerificationStatus, m.checked = r.status, r.checked
 	m.IsContact = r.isContact
 	m.DecryptError = r.decryptError
 	m.Encrypted, m.Signature, m.SignedPayload = r.encrypted, r.signature, r.signedPayload
@@ -1251,22 +1231,24 @@ func (c *Client) ChatSendMessage(ctx context.Context, sessionID string, req *Cha
 		return &out, nil
 	}
 
-	// In-session messages: include deterministic To for signature verification.
-	// (aweb returns to_address for reconstruction; we sign the same value.)
+	// An in-session message is signed for the DIDs of the session's other
+	// members, which is how the service holds each of them.
 	to := ""
 	from := c.address
-	targetIsAddress := false
 	if c.canAttachPlainMessageSignature() {
-		if toAddr, err := c.toAddressForSession(ctx, sessionID, false); err == nil {
-			to = toAddr
+		others, err := c.otherSessionParticipants(ctx, sessionID)
+		if err != nil {
+			return nil, err
 		}
-		targetIsAddress = isRoutableAddressTarget(to) && !strings.Contains(to, ",")
-		targetIsIdentity := strings.HasPrefix(strings.TrimSpace(to), "did:")
+		dids := make([]string, 0, len(others))
+		for _, other := range others {
+			dids = append(dids, other.did)
+		}
+		to = deterministicTargetList(dids)
 		// In-session continuations may be relayed through federation using the
 		// stored participant route. Sign the full address so the remote envelope
-		// sender_address can be verified even when the recipient target is a
-		// stable did:aw rather than an address.
-		from = c.signedPayloadFrom(false, !(targetIsAddress || targetIsIdentity))
+		// sender_address can be verified.
+		from = c.signedPayloadFrom(false, false)
 	}
 	sf, err := c.signEnvelope(ctx, &MessageEnvelope{
 		From:                          from,
@@ -1277,7 +1259,6 @@ func (c *Client) ChatSendMessage(ctx context.Context, sessionID string, req *Cha
 		ReplyTo:                       payload.ReplyTo,
 		SenderLeaving:                 payload.Leaving,
 		HangOn:                        payload.ExtendWait,
-		RequireRecipientBinding:       targetIsAddress && c.requireRecipientBinding,
 		AllowStoredRouteGlobalBinding: true,
 	})
 	if err != nil {

@@ -33,15 +33,15 @@ type ConversationEncryptionReading struct {
 	Reason string
 }
 
-// The widest page of a conversation's latest rows that every released server
-// returns: chat history has accepted limit up to 2000 since server-v1.0.0,
-// and the mail conversation route up to 500 since it shipped.
-const (
-	chatEncryptionPage = 2000
-	mailEncryptionPage = 500
-)
+// The widest page of a mail conversation's latest rows that every released
+// server returns.
+const mailEncryptionPage = 500
 
-// storedEncryptionRow is the part of a stored chat or mail row that shows
+// routeMissingBody is FastAPI's answer for a route that it does not have
+// (capital F); a hidden or absent conversation is answered in other words.
+const routeMissingBody = `{"detail":"Not Found"}`
+
+// storedEncryptionRow is the part of a stored mail row that shows
 // whether it is end-to-end encrypted.
 type storedEncryptionRow struct {
 	ContentMode    string               `json:"content_mode"`
@@ -50,7 +50,7 @@ type storedEncryptionRow struct {
 }
 
 // storedEncryptionPage is a history answer. Messages is nil when the answer
-// carries no message list, which both routes always return on success.
+// carries no message list, which the route always returns on success.
 // Encrypted is the mail conversation route's answer for the whole
 // conversation, nil from a server that predates it.
 type storedEncryptionPage struct {
@@ -65,12 +65,18 @@ func StoredRowEncrypted(contentMode string, messageVersion int, envelope *E2EEMe
 	return contentMode == ContentModeEncryptedV2 || messageVersion == E2EEMessageVersion || envelope != nil
 }
 
-// ChatSessionEncryption reads a chat session's latest stored rows to learn
-// whether it is end-to-end encrypted, decrypting nothing, so it needs no
-// key. A continuation inherits the answer.
-func (c *Client) ChatSessionEncryption(ctx context.Context, sessionID string) (ConversationEncryptionReading, error) {
-	path := "/v1/chat/sessions/" + urlPathEscape(strings.TrimSpace(sessionID)) + "/messages?limit=" + itoa(chatEncryptionPage)
-	return c.readConversationEncryption(ctx, path, chatEncryptionPage, false)
+// ChatSessionEncryption reads whether a chat session is end-to-end encrypted,
+// from the service's own answer for the whole session. A continuation inherits
+// it. The send itself needs the same read, so one that fails is an error.
+func (c *Client) ChatSessionEncryption(ctx context.Context, sessionID string) (ConversationEncryption, error) {
+	session, err := c.chatSessionMembers(ctx, sessionID)
+	if err != nil {
+		return ConversationEncryptionUnknown, err
+	}
+	if *session.Encrypted {
+		return ConversationEncrypted, nil
+	}
+	return ConversationPlaintext, nil
 }
 
 // MailConversationEncryption reads whether a mail conversation is end-to-end
@@ -84,22 +90,18 @@ func (c *Client) ChatSessionEncryption(ctx context.Context, sessionID string) (C
 // end-to-end encryption (server-v1.26.0): its conversations are plaintext.
 func (c *Client) MailConversationEncryption(ctx context.Context, conversationID string) (ConversationEncryptionReading, error) {
 	path := "/v1/messages/conversations/" + urlPathEscape(strings.TrimSpace(conversationID)) + "?order=desc&limit="
-	reading, widerPage, err := c.readStoredEncryption(ctx, path+"1", 1, true)
+	reading, widerPage, err := c.readStoredEncryption(ctx, path+"1", 1)
 	if err != nil || !widerPage {
 		return reading, err
 	}
-	return c.readConversationEncryption(ctx, path+itoa(mailEncryptionPage), mailEncryptionPage, true)
-}
-
-func (c *Client) readConversationEncryption(ctx context.Context, path string, page int, routeMissingIsPlaintext bool) (ConversationEncryptionReading, error) {
-	reading, _, err := c.readStoredEncryption(ctx, path, page, routeMissingIsPlaintext)
+	reading, _, err = c.readStoredEncryption(ctx, path+itoa(mailEncryptionPage), mailEncryptionPage)
 	return reading, err
 }
 
 // readStoredEncryption reads one history page. widerPage says the answer
 // was a full page without the `encrypted` field and without an encrypted
 // row, so a wider page may say more; a failed read never asks again.
-func (c *Client) readStoredEncryption(ctx context.Context, path string, page int, routeMissingIsPlaintext bool) (ConversationEncryptionReading, bool, error) {
+func (c *Client) readStoredEncryption(ctx context.Context, path string, page int) (ConversationEncryptionReading, bool, error) {
 	var out storedEncryptionPage
 	if err := c.Get(ctx, path, &out); err != nil {
 		if ctxErr := ctx.Err(); ctxErr != nil {
@@ -113,7 +115,7 @@ func (c *Client) readStoredEncryption(ctx context.Context, path string, page int
 			// conversation with RESOURCE_NOT_FOUND_DETAIL "Not found", and no
 			// server from server-v1.19.0 to now raises a bare 404 there
 			// (checked by Antares, ddb76502).
-			case routeMissingIsPlaintext && apiErr.StatusCode == http.StatusNotFound && strings.TrimSpace(apiErr.Body) == `{"detail":"Not Found"}`:
+			case apiErr.StatusCode == http.StatusNotFound && strings.TrimSpace(apiErr.Body) == routeMissingBody:
 				return ConversationEncryptionReading{State: ConversationPlaintext}, false, nil
 			case apiErr.StatusCode == http.StatusForbidden:
 				return ConversationEncryptionReading{State: ConversationEncryptionUnknown, Reason: "the server does not let this identity read the conversation (HTTP 403)"}, false, nil
@@ -166,34 +168,45 @@ type ContinuationDecision struct {
 	Notice    string
 }
 
+// EncryptedNeedsKeyError refuses a message that its sender cannot encrypt, in a
+// conversation that is end-to-end encrypted.
+type EncryptedNeedsKeyError struct {
+	// Reason is why the sender cannot encrypt.
+	Reason string
+}
+
+func (e *EncryptedNeedsKeyError) Error() string {
+	return "this conversation is end-to-end encrypted, and " + e.Reason + ", so this message cannot be encrypted; nothing was sent. --plaintext sends server-readable text into it on purpose"
+}
+
 // ContinuationEncryption is the one continuation rule for chat and mail.
 // --e2ee encrypts and --plaintext sends plaintext, announcing a plaintext
 // send into an encrypted conversation. Otherwise an encrypted conversation
-// is continued encrypted, and plaintext is sent, as released aw sends it,
-// with a notice, when the conversation's encryption is unknown or the sender
-// cannot encrypt. cannotEncrypt is why the sender cannot encrypt, empty when
-// it can (Client.E2EESendUnavailable). Encryption is never forced on a
-// sender that did not ask for it.
-func ContinuationEncryption(conversation ConversationEncryptionReading, choice E2EEChoice, cannotEncrypt string) ContinuationDecision {
+// is continued encrypted, and a sender that cannot encrypt is refused
+// (EncryptedNeedsKeyError): a message never falls back to plaintext there.
+// Only when the conversation's encryption cannot be told is plaintext sent
+// with a notice. cannotEncrypt is why the sender cannot encrypt, empty when it
+// can (Client.E2EESendUnavailable).
+func ContinuationEncryption(conversation ConversationEncryptionReading, choice E2EEChoice, cannotEncrypt string) (ContinuationDecision, error) {
 	switch choice {
 	case E2EERequired:
-		return ContinuationDecision{Encrypt: true}
+		return ContinuationDecision{Encrypt: true}, nil
 	case E2EEPlaintext:
 		if conversation.State == ConversationEncrypted {
-			return ContinuationDecision{Notice: PlaintextIntoEncryptedNotice}
+			return ContinuationDecision{Notice: PlaintextIntoEncryptedNotice}, nil
 		}
-		return ContinuationDecision{}
+		return ContinuationDecision{}, nil
 	}
 	switch conversation.State {
 	case ConversationEncrypted:
 		if cannotEncrypt != "" {
-			return ContinuationDecision{Notice: "this conversation is end-to-end encrypted, but " + cannotEncrypt + "; " + plaintextFallbackNotice + " (pass --e2ee to require encryption)"}
+			return ContinuationDecision{}, &EncryptedNeedsKeyError{Reason: cannotEncrypt}
 		}
-		return ContinuationDecision{Encrypt: true, Inherited: true}
+		return ContinuationDecision{Encrypt: true, Inherited: true}, nil
 	case ConversationPlaintext:
-		return ContinuationDecision{}
+		return ContinuationDecision{}, nil
 	}
-	return ContinuationDecision{Notice: "cannot tell whether this conversation is end-to-end encrypted: " + conversation.Reason + "; " + plaintextFallbackNotice + " (pass --e2ee to encrypt)"}
+	return ContinuationDecision{Notice: "cannot tell whether this conversation is end-to-end encrypted: " + conversation.Reason + "; " + plaintextFallbackNotice + " (pass --e2ee to encrypt)"}, nil
 }
 
 const plaintextFallbackNotice = "sending server-readable plaintext"

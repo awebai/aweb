@@ -175,7 +175,6 @@ interface ResolvedTrustMetadata {
   stableIdentityCheck?: PreparedStableIdentityCheck;
   receivedSender?: ReceivedSenderCheck;
   receivedLocalSender?: { did: string; status: VerificationStatus };
-  projectedLocalSender?: { did: string; status: VerificationStatus };
 }
 
 interface ResolveTrustContext {
@@ -186,6 +185,10 @@ interface ResolveTrustContext {
   senderMembership?: SenderMembership;
   senderTeamID?: string;
   projectedSenderDID?: string;
+  /** The name or address the message signs for its sender, empty when it signs none. */
+  signedName?: string;
+  /** The service's own name for the sender, in the message's row. */
+  senderName?: string;
   presentationRoster?: PresentationRoster;
   /** The ID chain the read presents for its sender, unverified: a lookup hint. */
   senderIdChain?: unknown;
@@ -225,7 +228,6 @@ export function normalizeIdentityScope(
 export class SenderTrustManager {
   private readonly metaCache = new Map<string, AgentMetaCacheEntry>();
   private readonly preparedMetadata = new WeakSet<ResolvedTrustMetadata>();
-  private readonly localMismatchRefreshAfter = new Map<string, number>();
   private teamRosterCache: TeamRosterCacheEntry | undefined;
   private teamRosterRequest: Promise<TeamRosterSnapshot> | undefined;
   private memberLookupUnsupported = false;
@@ -301,20 +303,11 @@ export class SenderTrustManager {
   ): Promise<ResolvedTrustMetadata | undefined> {
     const status = this.checkRecipientBinding(statusToCheck(verificationStatus), toDID, toStableID);
     const trimmedAddress = rawAddress.trim();
-    const local = context && !fromStableID && this.prepareReceivedLocalSender(status, context);
-    if (local) {
+    if (claimsNoPermanentID(fromStableID)) return undefined;
+    if (context && !fromStableID && (this.teamID || context.senderMembership)) {
       const resolved: ResolvedTrustMetadata = {
         trustAddress: this.canonicalTrustAddress(trimmedAddress), meta: this.unavailableAgentMeta(),
-        receivedLocalSender: local,
-      };
-      this.preparedMetadata.add(resolved);
-      return resolved;
-    }
-    const projected = context && !fromStableID && this.prepareProjectedSameTeamSender(status, trimmedAddress, context);
-    if (projected) {
-      const resolved: ResolvedTrustMetadata = {
-        trustAddress: this.canonicalTrustAddress(trimmedAddress), meta: this.unavailableAgentMeta(),
-        projectedLocalSender: projected,
+        receivedLocalSender: await this.checkSenderWithoutID(status, trimmedAddress, context),
       };
       this.preparedMetadata.add(resolved);
       return resolved;
@@ -337,13 +330,6 @@ export class SenderTrustManager {
       return undefined;
     }
     const rosterAlias = this.teamRosterAliasReference(trimmedAddress);
-    if (
-      !isTrustedVerificationStatus(status)
-      && rosterAlias !== undefined
-      && !fromStableID
-    ) {
-      return undefined;
-    }
     const trustAddress = this.canonicalTrustAddress(trimmedAddress);
     const presentationRoster = rosterAlias !== undefined && isTrustedVerificationStatus(status)
       ? context?.presentationRoster
@@ -352,42 +338,10 @@ export class SenderTrustManager {
     if (presentationRoster) {
       // The presentation owns roster freshness. Keep the ordinary registry
       // fallback for a projected address missing from a complete roster.
-      meta = await this.resolveAgentMeta(trimmedAddress, false,
+      meta = await this.resolveAgentMeta(trimmedAddress,
         (alias) => presentationRoster(alias, context?.fromDID));
     } else {
-      const cachedMeta = this.metaCache.get(trustAddress);
-      const cachedRoster = this.teamRosterCache;
-      const usedCachedMetadata = (cachedMeta && this.now() <= cachedMeta.expiresAt)
-        || (cachedRoster && "roster" in cachedRoster && this.now() <= cachedRoster.expiresAt);
       meta = await this.resolveAgentMeta(trimmedAddress);
-      const localKeyMismatch = meta.resolved && meta.identityScope === "local"
-        && meta.did && meta.did !== context?.fromDID;
-      const cachedAbsence = !meta.resolved && meta.resolutionError === "not_found";
-      if (
-        usedCachedMetadata
-        && rosterAlias !== undefined
-        && isTrustedVerificationStatus(status)
-        && context?.fromDID
-        && !fromStableID?.startsWith("did:aw:")
-        && (localKeyMismatch || cachedAbsence)
-        && this.now() >= (this.localMismatchRefreshAfter.get(trustAddress) ?? 0)
-      ) {
-        // Resolve before the pin lock. Local aliases follow the authenticated
-        // roster, not global TOFU continuity. A cached absence can predate a new
-        // member. Concurrent refreshes share the roster request; repeated
-        // non-member keys get a short quiet interval.
-        meta = await this.resolveAgentMeta(trimmedAddress, true);
-        if (meta.resolved && meta.identityScope === "local" && meta.did === context.fromDID) {
-          // The matching row is cached. Let a subsequent authorized transition
-          // refresh immediately, including re-init just after a member joins.
-          this.localMismatchRefreshAfter.delete(trustAddress);
-        } else {
-          this.localMismatchRefreshAfter.set(trustAddress, this.now() + this.jitteredTTL(
-            TEAM_ROSTER_FAILURE_BACKOFF_MIN_MS,
-            TEAM_ROSTER_FAILURE_BACKOFF_JITTER_MS,
-          ));
-        }
-      }
     }
     const stableIdentityCheck = context && meta.resolved && meta.identityScope !== "local"
       ? await this.prepareStableIdentityRegistry(
@@ -512,19 +466,15 @@ export class SenderTrustManager {
     let status = this.checkRecipientBinding(verificationStatus, toDID, toStableID);
     const acceptedInput = isTrustedVerificationStatus(verificationStatus);
     const recipientBindingMismatch = acceptedInput && status === "identity_mismatch";
+    if (acceptedInput && claimsNoPermanentID(fromStableID)) return { status: "identity_mismatch", stored: false };
     if (resolved?.receivedLocalSender) {
       const local = resolved.receivedLocalSender;
       if (!acceptedInput || recipientBindingMismatch) return { status, stored: false };
       if (local.did !== fromDID || fromStableID) return { status: "verification_stale", stored: false };
-      return { status: local.status, stored: local.status === "verified"
-        ? releaseTeamNamePin(store, rawAddress, rawAddress, this.now()) : false };
-    }
-    if (resolved?.projectedLocalSender) {
-      const local = resolved.projectedLocalSender;
-      if (!acceptedInput || recipientBindingMismatch) return { status, stored: false };
-      if (local.did !== fromDID || fromStableID) return { status: "verification_stale", stored: false };
-      return { status: local.status, stored: local.status === "verified"
-        ? releaseTeamNamePin(store, rawAddress, resolved.trustAddress, this.now()) : false };
+      // A sender with no permanent ID is their key, so there is nothing to pin:
+      // another key is another sender. What a pin does for the others, the
+      // member row does here, at every read: it names the member's current key.
+      return { status: local.status, stored: false };
     }
     if (resolved?.receivedSender) {
       const received = resolved.receivedSender;
@@ -537,7 +487,9 @@ export class SenderTrustManager {
       }
       try {
         const checkpoint = store.receivedIdentityCheckpoint(received.registryURL, received.stableID);
-        if (!this.sameCheckpoint(checkpoint, received.checkpoint)) return { status: "verification_stale", stored: false };
+        // Another message of the sender, checked at the same time, may have
+        // recorded the very head that this check verified.
+        if (!this.sameCheckpoint(checkpoint, received.checkpoint) && !this.sameCheckpoint(checkpoint, received.head)) return { status: "verification_stale", stored: false };
         return { status: "verified", stored: store.advanceReceivedIdentityCheckpoint(
           received.registryURL, received.stableID, received.head) };
       } catch (error) {
@@ -567,12 +519,8 @@ export class SenderTrustManager {
       return this.unresolvedMetadataResult(meta);
     }
 
-    if (this.teamRosterAliasReference(rawAddress.trim()) !== undefined && fromDID) {
-      if (meta.identityScope === "local") {
-        return this.verifyResolvedLocalSender(store, rawAddress.trim(), trustAddress, fromDID, meta, status);
-      }
-      if (!fromStableID) return { status: "identity_mismatch", stored: false };
-    }
+    // The message claims a permanent ID, which a local member does not have.
+    if (meta.identityScope === "local") return { status: "identity_mismatch", stored: false };
 
     const registryCheck = this.applyPreparedStableIdentityRegistry(
       store,
@@ -610,102 +558,56 @@ export class SenderTrustManager {
       return { status: verified ? "verification_stale" : pinResult.status, stored: pinResult.stored };
     }
     const checkpointAdvanced = persisted;
-    if (
-      pinResult.status === "identity_mismatch"
-      && fromDID
-      && this.teamRosterAliasReference(rawAddress.trim()) !== undefined
-      && !fromStableID?.startsWith("did:aw:")
-    ) {
-      const localResult = this.verifyLocalSenderAgainstResolvedMetadata(
-        store,
-        rawAddress.trim(),
-        trustAddress,
-        fromDID,
-        meta,
-      );
-      return checkpointAdvanced ? { ...localResult, stored: true } : localResult;
-    }
     return checkpointAdvanced ? { ...pinResult, stored: true } : pinResult;
   }
 
-  private prepareReceivedLocalSender(status: VerificationStatus | undefined, context: ResolveTrustContext)
-    : { did: string; status: VerificationStatus } | undefined {
-    const member = context.senderMembership;
-    const selected = this.teamID;
-    const namespace = (team: string) => {
-      const parts = team.split(":");
-      return parts.length === 2 && parts[0] && parts[1] ? parts[1] : "";
-    };
-    const protectedTeam = context.senderTeamID || "";
-    const address = context.verificationAddress.trim();
-    const addressNamespace = address.includes("/") ? address.split("/")[0] : "";
-    const referenceMatches = (team: string) => addressNamespace === team || addressNamespace === namespace(team);
-    const crossTeam = selected && ((member?.team_id && member.team_id !== selected)
-      || (protectedTeam && protectedTeam !== selected)
-      || (addressNamespace && !referenceMatches(selected)));
-    if (!crossTeam) return;
-    const result = { did: context.fromDID || "", status: status || "unverified" };
+  /**
+   * A sender whose message claims no permanent ID (docs/identity-messaging-contract.md,
+   * "Received cross-team local senders"): verified only by an active member row that
+   * names the key that signed. What the message signs of its sender, a name and a
+   * team, is compared with the row and never looked up. Where the service holds no
+   * row, the reader's own team is asked for the one member of the row's name: that
+   * can contradict the sender and never verify them, for it says nothing of the
+   * standing of their certificate.
+   */
+  private async checkSenderWithoutID(status: VerificationStatus | undefined, rawAddress: string, context: ResolveTrustContext)
+    : Promise<{ did: string; status: VerificationStatus }> {
+    const fromDID = context.fromDID || "";
+    const result = { did: fromDID, status: status || "unverified" };
     if (!isTrustedVerificationStatus(result.status)) return result;
-    result.status = "verification_stale";
-    if (!member) return result;
-    if (member.member_did_aw || member.state === "inactive"
-      // The member's current key, when the server sends it, must be the
-      // signing key: mail signed before a replace-key does not verify
-      // (aweb-aegm.11). A server without the field leaves today's check.
-      || (member.member_did_key && member.member_did_key !== context.fromDID)
-      || (protectedTeam && member.team_id && protectedTeam !== member.team_id)
-      || (addressNamespace && member.team_id && !referenceMatches(member.team_id))
-      // The signed name must name the mail's own team too: a server that
-      // holds no row for the sender names none.
-      || (addressNamespace && protectedTeam && !referenceMatches(protectedTeam))
-      || (context.projectedSenderDID && context.projectedSenderDID !== context.fromDID)) {
-      result.status = "identity_mismatch";
+    const member = context.senderMembership;
+    const signedTeam = context.senderTeamID || "";
+    const label = signedLabel(context.signedName ?? context.verificationAddress);
+    const teams = [member?.team_id, signedTeam].filter((team): team is string => !!team);
+    const contradicted = !!member?.member_did_aw || member?.state === "inactive"
+      // Mail signed before a replace-key does not verify (aweb-aegm.11).
+      || (!!member?.member_did_key && member.member_did_key !== fromDID)
+      || (!!context.projectedSenderDID && context.projectedSenderDID !== fromDID)
+      || new Set(teams).size > 1
+      || (!!label.did && label.did !== fromDID)
+      || (!!label.name && !!member?.member_alias && label.name !== member.member_alias)
+      || (!!label.team && teams.some((team) => label.team !== team && label.team !== teamNamespace(team)));
+    if (contradicted) return { ...result, status: "identity_mismatch" };
+    if (member?.state === "active" && teamNamespace(member.team_id) && member.member_did_key && member.member_alias && context.projectedSenderDID) {
+      try { extractPublicKey(fromDID); } catch { return { ...result, status: "identity_mismatch" }; }
       return result;
     }
-    if (member.state !== "active" || !namespace(member.team_id) || !context.projectedSenderDID || !context.fromDID) return result;
-    try { extractPublicKey(context.fromDID); } catch { result.status = "identity_mismatch"; return result; }
-    result.status = "verified";
-    return result;
+    const ofOwnTeam = signedTeam ? signedTeam === this.teamID
+      : !label.team || label.team === this.teamID || label.team === teamNamespace(this.teamID);
+    const name = context.senderName ?? rawAddress;
+    const stranger = !member?.team_id && ofOwnTeam && await this.contradictedByTeam(name, fromDID);
+    return { ...result, status: stranger ? "identity_mismatch" : "verification_stale" };
   }
 
-  /**
-   * A same-team local sender settled by the read's own membership projection,
-   * with no roster read (aweb-aegq.3.1). The projection comes from the same
-   * authenticated delivery server as the roster, carries certificate standing
-   * the roster does not, and names the member's current key. Only a
-   * reference the live roster would answer (a member name, or an address in
-   * the selected team's namespace) whose projection settles the question is
-   * handled; anything else, including a server that omits
-   * member_did_key, returns undefined and takes the live roster path.
-   */
-  private prepareProjectedSameTeamSender(
-    status: VerificationStatus | undefined, rawAddress: string, context: ResolveTrustContext,
-  ): { did: string; status: VerificationStatus } | undefined {
-    const member = context.senderMembership;
-    const selected = this.teamID;
-    if (!member || !selected || member.team_id !== selected || member.member_did_aw) return;
-    const alias = this.teamRosterAliasReference(rawAddress);
-    if (alias === undefined) return;
-    // A server that sends the member's current key sends its alias with it;
-    // without both the roster path decides, as before.
-    if (member.state === "active" && (!member.member_did_key || !member.member_alias)) return;
-    const result = { did: context.fromDID || "", status: status || "unverified" };
-    if (!isTrustedVerificationStatus(result.status)) return result;
-    const protectedTeam = context.senderTeamID || "";
-    if (member.state === "inactive"
-      || (protectedTeam && protectedTeam !== member.team_id)
-      || (context.projectedSenderDID && context.projectedSenderDID !== context.fromDID)) {
-      result.status = "identity_mismatch";
-    } else if (member.state !== "active" || !context.fromDID) {
-      result.status = "verification_stale";
-    } else if (member.member_did_key !== context.fromDID || member.member_alias !== alias) {
-      // The signed sender name must be this member's current alias: the name
-      // binds to the signing key at read time, as the roster made it.
-      result.status = "identity_mismatch";
-    } else {
-      result.status = "verified";
+  /** Whether the reader's own team has no member of this name, or one with another key. */
+  private async contradictedByTeam(name: string, did: string): Promise<boolean> {
+    if (!name || !(this.client.hasTeamRosterAuth?.(this.teamID) ?? this.client.hasTeamCertificateAuth?.(this.teamID))) return false;
+    try {
+      const member = await this.lookupMember(name);
+      return member === null || (!!member?.did_key && member.did_key !== did);
+    } catch {
+      return false;
     }
-    return result;
   }
 
   private async prepareReceivedSender(
@@ -787,7 +689,11 @@ export class SenderTrustManager {
     };
   }
 
-  /** Whether the address is pinned to this sender and, for a stable identity, to this key. */
+  /**
+   * Whether the address is pinned to this sender: to the key, for one who claims
+   * no stable identity; else to the claimed identity with this key. An entry of
+   * the key alone says nothing of an identity claimed beside it.
+   */
   private pinnedToKey(
     store: PinStore,
     trustAddress: string,
@@ -796,8 +702,11 @@ export class SenderTrustManager {
   ): boolean {
     const pinKey = store.addresses.get(trustAddress);
     if (pinKey === undefined) return false;
-    if (pinKey === fromDID) return true;
-    return !!fromStableID && pinKey === fromStableID && store.pins.get(pinKey)?.did_key === fromDID;
+    if (!fromStableID) return pinKey === fromDID;
+    const pin = store.pins.get(pinKey);
+    // An identity has one entry under its ID. At another address of its own, the
+    // entry stays under the key and names the ID that was confirmed.
+    return pinKey === fromStableID ? pin?.did_key === fromDID : pinKey === fromDID && pin?.stable_id === fromStableID;
   }
 
   private unresolvedMetadataResult(meta: AgentMeta): TrustResult {
@@ -870,7 +779,8 @@ export class SenderTrustManager {
     // message rather than resolving again while holding the pin lock.
     if (prepared.seed) {
       const held = this.heldCheckpoint(store, prepared.seed.registryURL, fromStableID!);
-      if (!this.sameCheckpoint(held?.checkpoint, prepared.seed.checkpoint)) return none("verification_stale");
+      if (!this.sameCheckpoint(held?.checkpoint, prepared.seed.checkpoint)
+        && !(held && this.sameCheckpoint(held.checkpoint, prepared.result.verifiedHead))) return none("verification_stale");
     }
 
     const registryResult = prepared.result;
@@ -955,23 +865,27 @@ export class SenderTrustManager {
       return { status, stored: false };
     }
 
-    if (meta.identityScope === "local") {
-      return { status, stored: releaseTeamNamePin(store, rawAddress, trustAddress, this.now()) };
-    }
-
     if (meta.custody === "custodial" && status === "verified") {
       status = "verified_custodial";
     }
 
-    if (fromStableID && !fromStableID.startsWith("did:aw:")) {
-      fromStableID = undefined;
-    }
+    // The address belongs to this sender when the registry confirmed the
+    // stable identity's current key, or the authority for the address named
+    // the signing key and the stable identity the sender claims.
+    const confirmed = registryConfirmedCurrentKey || (!!meta.did && meta.did === fromDID
+      && (!fromStableID || meta.stableID === fromStableID));
+    // The authority knows the address; with no current key reported for a stable
+    // identity the signing key could not be checked, and otherwise the address
+    // is not this sender's.
+    const unconfirmed: TrustResult = { status: !meta.did && fromStableID ? "verification_stale" : "identity_mismatch", stored: false };
 
     let pinKey = fromDID;
     if (fromStableID) {
       pinKey = fromStableID;
       const existingDID = store.addresses.get(trustAddress);
       if (existingDID === fromDID) {
+        // The entry moves to the claimed identity only once that is confirmed.
+        if (!confirmed) return unconfirmed;
         const rekey = store.bindStableIdentity(fromDID, fromStableID);
         if (rekey.status === "conflict") {
           // A stable id is one key and a pin carries one address, so an
@@ -985,24 +899,11 @@ export class SenderTrustManager {
       }
     }
 
-    // The address belongs to this sender when the registry confirmed the
-    // stable identity's current key, or the authority for the address named
-    // the signing key and the stable identity the sender claims.
-    const namedByAuthority = !!meta.did && meta.did === fromDID
-      && (!fromStableID || meta.stableID === fromStableID);
     const pinResult = store.checkPin(trustAddress, pinKey, meta.identityScope);
     switch (pinResult) {
       case "new":
         // A pin is written only for a sender the registry confirmed.
-        if (!registryConfirmedCurrentKey && !namedByAuthority) {
-          // The authority knows the address; with no current key reported for
-          // a stable identity the signing key could not be checked, and
-          // otherwise the address is not this sender's.
-          return {
-            status: !meta.did && fromStableID ? "verification_stale" : "identity_mismatch",
-            stored: false,
-          };
-        }
+        if (!confirmed) return unconfirmed;
         store.recordConfirmedIdentity(pinKey, trustAddress, fromStableID, fromDID);
         return { status, stored: true };
       case "ok": {
@@ -1161,42 +1062,8 @@ export class SenderTrustManager {
     return this.teamID ? `${this.teamID}/${trimmed}` : trimmed;
   }
 
-  private verifyLocalSenderAgainstResolvedMetadata(
-    store: PinStore,
-    rawAddress: string,
-    trustAddress: string,
-    fromDID: string,
-    resolved: AgentMeta,
-  ): TrustResult {
-    if (!resolved.resolved) return this.unresolvedMetadataResult(resolved);
-    if (resolved.identityScope !== "local") {
-      return { status: "identity_mismatch", stored: false };
-    }
-    return this.verifyResolvedLocalSender(store, rawAddress, trustAddress, fromDID, resolved, "verified");
-  }
-
-  private verifyResolvedLocalSender(
-    store: PinStore,
-    rawAddress: string,
-    trustAddress: string,
-    fromDID: string,
-    fresh: AgentMeta,
-    acceptedStatus: VerificationStatus,
-  ): TrustResult {
-    if (!fresh.did) {
-      return { status: "verification_stale", stored: false };
-    }
-    if (fresh.did !== fromDID) {
-      return { status: "identity_mismatch", stored: false };
-    }
-    // The previous holder of a team-scoped member name keeps its pin under a
-    // retired key (the delivering server never deletes a pin); a real
-    // domain/name address is not released here.
-    return { status: acceptedStatus, stored: releaseTeamNamePin(store, rawAddress, trustAddress, this.now()) };
-  }
-
   private async resolveAgentMeta(
-    address: string, forceRefresh = false, presentationRoster?: PresentationRoster,
+    address: string, presentationRoster?: PresentationRoster,
   ): Promise<AgentMeta> {
     const rawAddress = address.trim();
     const trustAddress = this.canonicalTrustAddress(rawAddress);
@@ -1204,10 +1071,10 @@ export class SenderTrustManager {
       return { identityScope: "global", custody: "self", resolved: false };
     }
     const cached = this.metaCache.get(trustAddress);
-    if (!forceRefresh && !presentationRoster && cached && this.now() <= cached.expiresAt) return cached.meta;
+    if (!presentationRoster && cached && this.now() <= cached.expiresAt) return cached.meta;
 
     try {
-      const identity = await this.resolveIdentity(rawAddress, forceRefresh, presentationRoster);
+      const identity = await this.resolveIdentity(rawAddress, presentationRoster);
       const meta: AgentMeta = {
         did: identity.did,
         stableID: identity.stableID,
@@ -1258,7 +1125,7 @@ export class SenderTrustManager {
   }
 
   private async resolveIdentity(
-    address: string, forceRefresh = false, presentationRoster?: PresentationRoster,
+    address: string, presentationRoster?: PresentationRoster,
   ): Promise<ResolvedIdentity> {
     const trimmed = address.trim();
     if (!trimmed) {
@@ -1288,14 +1155,11 @@ export class SenderTrustManager {
 
     const roster = presentationRoster
       ? await presentationRoster(localAlias)
-      : await this.resolveAuthenticatedTeamRoster(forceRefresh);
+      : await this.resolveAuthenticatedTeamRoster();
     const response = roster.byAlias.get(localAlias);
     if (!response) {
       if (roster.incomplete) throw new IncompleteTeamRosterError();
-      // A forced refresh was selected for a cached local key or absent alias.
-      // Its projected domain address must not fall through to global authority
-      // when the authenticated roster says that local member is gone.
-      if (!forceRefresh && trimmed.includes("/") && !trimmed.toLowerCase().startsWith(qualifiedTeamPrefix)) {
+      if (trimmed.includes("/") && !trimmed.toLowerCase().startsWith(qualifiedTeamPrefix)) {
         return this.registry.resolveIdentity(trimmed);
       }
       throw Object.assign(new Error(`local alias ${localAlias} is absent from the authenticated team roster`), {
@@ -1410,6 +1274,25 @@ function teamRosterAliasReference(value: string, teamID: string, includeProjecte
   return alias;
 }
 
+/** Whether a sender's ID is given and is none that the registry gives: nothing can confirm it. */
+function claimsNoPermanentID(stableID: string | undefined): boolean {
+  return !!stableID && !stableID.startsWith("did:aw:");
+}
+
+/** The namespace of team:namespace, or nothing. */
+function teamNamespace(teamID: string): string {
+  const parts = teamID.split(":");
+  return parts.length === 2 && parts[0] && parts[1] ? parts[1] : "";
+}
+
+/** What a message signs for its sender: a did:key, or a name, alone or after its team or namespace. */
+function signedLabel(value: string): { did: string; team: string; name: string } {
+  const label = value.trim();
+  if (label.startsWith("did:")) return { did: label, team: "", name: "" };
+  const slash = label.indexOf("/");
+  return { did: "", team: label.slice(0, Math.max(slash, 0)), name: label.slice(slash + 1) };
+}
+
 function isTimestampFresh(value: string): boolean {
   const time = Date.parse(value);
   if (Number.isNaN(time)) return false;
@@ -1446,13 +1329,6 @@ function b64Decode(value: string): Uint8Array {
   // the verifier treats an empty signature.
   return decodeRawStdBase64(value);
 }
-/**
- * Frees a team-scoped member name the roster gives to a local identity: the
- * previous holder's pin moves to a retired key that keeps its record and
- * anti-rollback anchor, since the delivering server never deletes a pin
- * (Antares 2e8881d7). A real domain/name address is not a team name: its pin
- * is never touched here. Returns whether the store changed.
- */
 // A legacy-format signature (verified_legacy: the signed envelope has no
 // conversation claim) names the envelope's format, not a trust result. Its
 // sender runs the same checks as a current-format sender, and the message
@@ -1470,26 +1346,4 @@ export function checkedAsVerified<T extends { status: VerificationStatus | undef
   return status === "verified_legacy" && result.status === "verified"
     ? { ...result, status: "verified_legacy" }
     : result;
-}
-
-export function releaseTeamNamePin(store: PinStore, rawAddress: string, trustAddress: string, now: number): boolean {
-  if (!isTeamScopedName(rawAddress)) return false;
-  const retiredAt = new Date(now).toISOString().replace(/\.\d{3}Z$/, "Z");
-  let moved = false;
-  for (const key of new Set([trustAddress, rawAddress.trim()])) {
-    if (key) moved = store.retireAddress(key, `retired:${key}@${retiredAt}`) || moved;
-  }
-  return moved;
-}
-
-/** A member name: bare, or qualified by its team (team:domain/name); never a domain/name address. */
-export function isTeamScopedName(reference: string): boolean {
-  const value = reference.trim();
-  if (!value) return false;
-  if (!value.includes("/") && !value.includes("~")) return true;
-  const slash = value.indexOf("/");
-  const team = value.slice(0, slash);
-  const name = value.slice(slash + 1).trim();
-  const colon = team.indexOf(":");
-  return colon > 0 && colon === team.lastIndexOf(":") && colon < team.length - 1 && name !== "" && !name.includes("/");
 }

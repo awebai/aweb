@@ -44,7 +44,7 @@ from aweb_naapp_testing.network import (
     make_certificates,
 )
 from awid import registry as awid_registry
-from awid.ratelimit import MemoryFixedWindowRateLimiter
+from awid.ratelimit import MemoryFixedWindowRateLimiter, parse_rate_limits
 from awid_service.testing import REGISTRY_URL, SERVICE_TOKEN, running_registry
 from awid.did import did_key_from_signing_key, generate_keypair
 from awid.dns_verify import discover_registry_override
@@ -186,6 +186,19 @@ def refuse_first_id_certificate_registration(app: FastAPI) -> None:
             return JSONResponse(
                 {"detail": "fixture refused the first ID certificate registration"},
                 status_code=503,
+            )
+        return await call_next(request)
+
+
+def fail_address_reads_while(app: FastAPI, away: Path) -> None:
+    """The registry answers each read of an address with a 503 while the file
+    ``away`` exists."""
+
+    @app.middleware("http")
+    async def unavailable(request, call_next):
+        if "/addresses/" in request.url.path and away.exists():
+            return JSONResponse(
+                {"detail": "fixture registry unavailable"}, status_code=503
             )
         return await call_next(request)
 
@@ -562,6 +575,9 @@ async def main(stop: asyncio.Event) -> None:
             )
         )
         registry.app.state.rate_limiter = MemoryFixedWindowRateLimiter()
+        registry.app.state.rate_limits = parse_rate_limits(
+            os.getenv("AWID_RATE_LIMITS")
+        )
         registry.app.state.awid_public_origins = (REGISTRY_URL, registry_url)
         if standing:
             # The fixture owns its loopback issuer and signing key. Use the
@@ -588,6 +604,9 @@ async def main(stop: asyncio.Event) -> None:
             )
         if os.environ.get("AW_COMMAND_ID_CERTIFICATE_REFUSAL") == "true":
             refuse_first_id_certificate_registration(registry.app)
+        away = os.environ.get("AW_COMMAND_ADDRESSES_AWAY_FILE")
+        if away:
+            fail_address_reads_while(registry.app, Path(away))
         registry_apps = [registry.app]
         await serve_fixture_app(
             registry.app,
@@ -611,6 +630,8 @@ async def main(stop: asyncio.Event) -> None:
             )
             if recorded:
                 record_requests(team_registry.app, receipts_file, "team_registry")
+            if away:
+                fail_address_reads_while(team_registry.app, Path(away))
             registry_apps.append(team_registry.app)
             await serve_fixture_app(
                 team_registry.app,
@@ -660,7 +681,7 @@ async def main(stop: asyncio.Event) -> None:
                     max_connections=COMMAND_POOL_MAX_CONNECTIONS,
                 )
             )
-        if peer_registry_url:
+        if peer_registry_url or team_registry_url:
             # The servers discover and verify federation authority over the
             # fixture's real DNS and TLS endpoints.
             host_resolver = FixtureHostResolver(resolver)
