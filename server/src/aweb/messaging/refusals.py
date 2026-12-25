@@ -70,8 +70,8 @@ class RecipientAddressNotFound(DeliveryRefusal):
 
 
 class RecipientLeftTeam(DeliveryRefusal):
-    """A name whose member is no longer in the team: a name reaches only a
-    current member (docs/aweb-sot.md, `GET /v1/agents/by-alias/{alias}`)."""
+    """A name whose member the team has removed: a name reaches only a current
+    member (docs/aweb-sot.md, "Recipient binding validation")."""
 
     code: DeliveryRefusalCode
 

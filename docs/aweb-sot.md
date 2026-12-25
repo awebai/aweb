@@ -1240,9 +1240,11 @@ reach a current member of the team, whoever it is: a person or an agent whose
 certificate stands under the team's current key. The answer comes from the same
 cached team lists that admit a member's own request, with the same bounds
 ([Caching from awid](#caching-from-awid)), read once for a send. A name whose
-member is no longer in the team is refused with 404, `reason`
+member the team has removed is refused with 404, `reason`
 `recipient_identity_not_found`, "NAME is no longer in TEAM. Nothing was sent.",
-and one name of several refuses the whole send. When the lists cannot be read
+and one name of several refuses the whole send. A name that no current member
+holds, as when its agent has yet to reconnect after the team changed its key,
+is refused with 404 and asks for that. When the lists cannot be read
 the send is refused with 503 and can be tried again. An address reaches its
 identity, in the team or not.
 

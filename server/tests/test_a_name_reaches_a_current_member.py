@@ -174,7 +174,9 @@ async def test_a_member_admitted_again_is_reached_again(team, channel):
 async def test_a_member_left_out_by_a_change_of_the_teams_key_is_not_reached(
     team, channel
 ):
-    """Only a certificate under the team's current key is a membership."""
+    """Only a certificate under the team's current key is a membership. The
+    member may have a new one and not have connected with it: nobody says that
+    it left."""
     await admit_messaging_actor(team.env, alias="dev-1", team_id=TEAM, local=True)
     name, domain = TEAM.split(":", 1)
     new_key = bytes(SigningKey.generate())
@@ -190,7 +192,12 @@ async def test_a_member_left_out_by_a_change_of_the_teams_key_is_not_reached(
     team.alice = await admit_messaging_actor(
         team.env, alias="amy", team_id=TEAM, address="acme.com/amy"
     )
-    _left(await _write(team, channel, **_by_name(channel, "dev-1")), "dev-1")
+    stored = await _stored(team)
+    refused = await _write(team, channel, **_by_name(channel, "dev-1"))
+    assert refused.status_code == 404, refused.text
+    assert "ask it to reconnect" in refused.text
+    assert "no longer in" not in refused.text
+    assert await _stored(team) == stored
 
 
 @pytest.mark.asyncio
