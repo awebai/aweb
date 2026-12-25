@@ -29,14 +29,18 @@ from test_person_inbound_default import _connect_again
 
 __all__ = ["privacy_app"]
 
-_LOCK = "SELECT 1 FROM {{tables.agents}} WHERE agent_id = $1 FOR UPDATE"
+
+async def _lock(tx, agent_id):
+    await tx.fetch_value(
+        "SELECT 1 FROM {{tables.agents}} WHERE agent_id = $1 FOR UPDATE", agent_id
+    )
 
 
 async def _while_holding(env, row, writer, then):
     """Lock row, start writer, and once it waits for that lock run then."""
     async with asyncio.timeout(60):
         async with env.db.transaction() as tx:
-            await tx.fetch_value(_LOCK, row)
+            await _lock(tx, row)
             holder = await tx.fetch_value("SELECT pg_backend_pid()")
             running = asyncio.create_task(writer)
             while not await env.db.fetch_value(
@@ -106,9 +110,6 @@ async def test_a_refresh_takes_its_own_row_in_order_with_those_it_clears(privacy
     ]
     own, other = sorted(actors, key=lambda actor: actor.id)
 
-    async def both(tx):
-        await tx.fetch_value(_LOCK, other.id)
-
     # The refresh clears the other row's verification and writes its own.
     await _while_holding(
         env,
@@ -119,7 +120,7 @@ async def test_a_refresh_takes_its_own_row_in_order_with_those_it_clears(privacy
             did_key=own.did,
             binding=IdentityBinding(did_aw=other.stable_id, fresh_observation=True),
         ),
-        both,
+        lambda tx: _lock(tx, other.id),
     )
 
     verified = await env.db.fetch_all(
