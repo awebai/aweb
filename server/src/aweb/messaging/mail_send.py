@@ -1747,7 +1747,12 @@ async def _read_mail_target_fact(
 ) -> Mapping[str, Any] | None:
     """Read the recipient one selector names, as the mail target rule asks."""
     if need.fact is MailTargetFact.SELECTED_MEMBER:
-        return await get_agent_by_id(db, agent_id=need.value, team_id=auth.team_id)
+        return await get_agent_by_id(
+            db,
+            agent_id=need.value,
+            team_id=auth.team_id,
+            registry_client=runtime.registry_client,
+        )
     if need.selector is RecipientSelectorField.ALIAS:
         return await _resolve_message_alias(
             db, auth, need.value, registry_client=runtime.registry_client
@@ -1773,8 +1778,15 @@ async def _read_mail_target_fact(
             signature=payload.signature,
         )
     if auth.team_id:
-        return await get_agent_by_id(db, team_id=auth.team_id, agent_id=need.value)
-    return await get_agent_by_id(db, agent_id=need.value)
+        return await get_agent_by_id(
+            db,
+            agent_id=need.value,
+            team_id=auth.team_id,
+            registry_client=runtime.registry_client,
+        )
+    return await get_agent_by_id(
+        db, agent_id=need.value, registry_client=runtime.registry_client
+    )
 
 
 def _mail_target_refusal(refusal: MailTargetRefusal) -> Exception:

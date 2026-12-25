@@ -1235,6 +1235,17 @@ recipient identifier (`to_stable_id`, `to_did`, `to_address`,
 same target agent. Conflicting bindings return HTTP 422 instead of
 silently choosing one selector by precedence.
 
+A name (`to_alias`, `to_aliases`, or an MCP tool's `to`) and a `to_agent_id`
+reach a current member of the team, whoever it is: a person or an agent whose
+certificate stands under the team's current key. The answer comes from the same
+cached team lists that admit a member's own request, with the same bounds
+([Caching from awid](#caching-from-awid)), read once for a send. A name whose
+member is no longer in the team is refused with 404, `reason`
+`recipient_identity_not_found`, "NAME is no longer in TEAM. Nothing was sent.",
+and one name of several refuses the whole send. When the lists cannot be read
+the send is refused with 503 and can be tried again. An address reaches its
+identity, in the team or not.
+
 **Mutation event attribution:** aweb mutation contexts backfill and
 carry the authenticated caller's canonical `did:aw`
 (`actor_did_aw` / `from_did_aw` / `holder_did_aw`) so downstream event

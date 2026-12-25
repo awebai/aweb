@@ -8,6 +8,7 @@ from aweb.messaging.refusals import (
     DeliveryRefusal,
     DeliveryRefusalCode,
     RecipientAddressNotFound,
+    RecipientLeftTeam,
     SelfSendRefused,
 )
 from aweb.federation.errors import FederationPolicyRefused, authority_error_body
@@ -65,7 +66,13 @@ async def service_error_handler(request: Request, exc: Exception) -> JSONRespons
         )
     content = {"detail": exc.detail}
     if isinstance(
-        exc, (DeliveryPolicyRefused, RecipientAddressNotFound, SelfSendRefused)
+        exc,
+        (
+            DeliveryPolicyRefused,
+            RecipientAddressNotFound,
+            RecipientLeftTeam,
+            SelfSendRefused,
+        ),
     ):
         content["reason"] = exc.code.value
     elif isinstance(exc, CurrentMembershipRefusal):

@@ -2,6 +2,7 @@
 
 from team_facts_fixtures import LegacyTeamFacts
 
+import base64
 import json
 from datetime import datetime, timezone
 from types import SimpleNamespace
@@ -723,6 +724,37 @@ async def test_mcp_encrypted_mail_to_a_hosted_recipient_needs_the_senders_hosted
             "reason": "recipient_custodial_no_e2ee",
         }
         assert await _mail_state(server) == (0, 0)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("tool", ["send_mail", "send_chat"])
+async def test_mcp_does_not_reach_a_removed_member_by_name(mail_server, tool):
+    from messaging_actor_support import admit_messaging_actor
+
+    server = mail_server
+    dev = await admit_messaging_actor(
+        server.fixture, alias="dev-1", team_id="ops:acme.com"
+    )
+    certificate = json.loads(base64.b64decode(dev.certificate))
+    await server.registry.revoke_team_certificate(
+        "acme.com",
+        "ops",
+        team_controller_signing_key=server.fixture.team_sk,
+        certificate_id=certificate["certificate_id"],
+    )
+    before = await _mail_state(server)
+    refused = (
+        await server.mcp_mail(to="dev-1", plaintext=True)
+        if tool == "send_mail"
+        else await server.mcp_call(
+            "send_chat", to="dev-1", message="hello", plaintext=True
+        )
+    )
+    assert refused == {
+        "error": "dev-1 is no longer in ops:acme.com. Nothing was sent.",
+        "reason": "recipient_identity_not_found",
+    }
+    assert await _mail_state(server) == before
 
 
 @pytest.mark.asyncio

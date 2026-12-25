@@ -1,5 +1,6 @@
 """Stable delivery refusal codes shared by transport adapters."""
 
+from collections.abc import Sequence
 from enum import StrEnum
 from http import HTTPStatus
 import logging
@@ -64,6 +65,21 @@ class RecipientAddressNotFound(DeliveryRefusal):
         super().__init__(
             status_code=HTTPStatus.NOT_FOUND,
             detail=f"Recipient address not found: {address}. Check the address and try again.",
+            code=DeliveryRefusalCode.RECIPIENT_IDENTITY_NOT_FOUND,
+        )
+
+
+class RecipientLeftTeam(DeliveryRefusal):
+    """A name whose member is no longer in the team: a name reaches only a
+    current member (docs/aweb-sot.md, `GET /v1/agents/by-alias/{alias}`)."""
+
+    code: DeliveryRefusalCode
+
+    def __init__(self, *, names: Sequence[str], team_id: str) -> None:
+        verb = "is" if len(names) == 1 else "are"
+        super().__init__(
+            status_code=HTTPStatus.NOT_FOUND,
+            detail=f"{', '.join(names)} {verb} no longer in {team_id}. Nothing was sent.",
             code=DeliveryRefusalCode.RECIPIENT_IDENTITY_NOT_FOUND,
         )
 
