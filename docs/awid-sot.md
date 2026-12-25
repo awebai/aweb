@@ -1148,6 +1148,10 @@ GET    /v1/namespaces/{domain}/teams/{name}/revocations
        lost its newest writes, also when it has since taken the same position
        for another change. A list keeps the marks of its newest 10,000
        positions; a reader further behind gets the whole list.
+       A reader keeps every revocation that it has read, also when a whole
+       list no longer has it: a revocation is one-way. The aweb server keeps
+       them for as long as it keeps the team's list, and logs the ones that the
+       registry has lost.
 
 PUT    /v1/namespaces/{domain}/teams/{name}/server
        Publish the team's aweb.team-server/1 record.

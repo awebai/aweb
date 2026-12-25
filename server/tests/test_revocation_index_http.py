@@ -265,6 +265,7 @@ async def test_a_member_removed_after_the_registry_lost_a_write_is_refused(
             assert await status("bob") == 401
             assert await status("alice") == 200
             transport.app = copy
+            assert await status("bob") == 401, "the server knew this one"
             await remove("alice")
             assert await status("alice") == 401
         finally:
