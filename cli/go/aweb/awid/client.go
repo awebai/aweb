@@ -1223,19 +1223,24 @@ func (c *Client) checkStableIdentityRegistry(ctx context.Context, status Verific
 	} else {
 		result = verifier.VerifyStableIdentity(ctx, trustAddress, fromStableID)
 	}
-	if result == nil {
-		return evidence
-	}
-	// A fork that this reader learned of (JoinPinStores) counts at the registry
-	// that told it, and only while that one answers for the identity.
-	if c.pinStore.identityForkedAt(result.RegistryURL, fromStableID) {
+	if result != nil && c.pinStore.identityForkedAt(result.RegistryURL, fromStableID) {
+		// A fork that this reader learned of (JoinPinStores) counts at the
+		// registry that told it, while that one answers for the identity.
 		evidence.status = IdentityMismatch
 		return evidence
 	}
-	if result.RegistryURL == "" && c.pinStore.IdentityForked(fromStableID) {
-		// Which registry answers for it is not known now, and its pin cannot
-		// vouch for it.
-		evidence.status = VerificationStale
+	if c.pinStore.IdentityForked(fromStableID) {
+		// Marked at a registry, it is verified only by the answer of another
+		// one. Until one answers, its pin does not vouch for it.
+		switch {
+		case result != nil && result.Outcome == StableIdentityHardError:
+		case result != nil && result.Outcome == StableIdentityVerified && result.RegistryURL != "":
+		default:
+			evidence.status = VerificationStale
+			return evidence
+		}
+	}
+	if result == nil {
 		return evidence
 	}
 	switch result.Outcome {

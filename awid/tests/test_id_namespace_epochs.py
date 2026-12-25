@@ -30,7 +30,6 @@ from id_tree_support import (
     did_key,
     seed,
 )
-from conftest import build_signed_headers
 from lock_waits import wait_until_blocked_on_lock
 
 
@@ -175,14 +174,21 @@ async def test_a_mixed_order_controller_is_refused_and_opens_no_epoch(
     tree = Tree(clocked_client, manual_clock)
     controller = MixedOrderController()
     _dns_for_key(tree, controller.did_key)
+    body = json.dumps({"domain": DOMAIN}).encode()
 
     resp = await tree.client.post(
         "/v1/namespaces",
-        json={"domain": DOMAIN},
-        headers=controller.signed_headers(domain=DOMAIN, operation="register"),
+        content=body,
+        headers=controller.covering_headers(
+            method="POST",
+            path="/v1/namespaces",
+            body=body,
+            domain=DOMAIN,
+            operation="register",
+        ),
     )
 
-    assert 400 <= resp.status_code < 500, resp.text
+    assert (resp.status_code, resp.json()["detail"]) == (401, "Invalid signature")
     assert await _epochs(awid_db_infra) == []
 
 
@@ -193,18 +199,23 @@ async def test_a_put_to_a_mixed_order_controller_is_refused_and_opens_no_epoch(
     epochs = await _epochs(awid_db_infra)
     controller = MixedOrderController()
     _dns_for_key(tree, controller.did_key)
+    body = json.dumps({"new_controller_did": controller.did_key}).encode()
 
     resp = await tree.client.put(
         f"/v1/namespaces/{DOMAIN}",
-        json={"new_controller_did": controller.did_key},
-        headers=controller.signed_headers(
+        content=body,
+        headers=controller.covering_headers(
+            method="PUT",
+            path=f"/v1/namespaces/{DOMAIN}",
+            body=body,
             domain=DOMAIN,
             operation="rotate_controller",
             new_controller_did=controller.did_key,
         ),
     )
 
-    assert 400 <= resp.status_code < 500, resp.text
+    assert resp.status_code in (401, 422), resp.text
+    assert "covering_request_required" not in resp.text
     assert await _epochs(awid_db_infra) == epochs
 
 
@@ -330,21 +341,15 @@ async def test_pre_upgrade_parent_authorized_post_opens_first_epoch(
     tree = pre_upgrade
     await tree.root(controller="other_human", domain="com")
     data = await _namespace_data(awid_db_infra)
-    parent = build_signed_headers(
+    parent = (
         seed("other_human"),
-        did_key("other_human"),
-        domain=DOMAIN,
-        operation="authorize_subdomain_registration",
-        child_domain=DOMAIN,
-        controller_did=did_key("root"),
+        "authorize_subdomain_registration",
+        {"child_domain": DOMAIN, "controller_did": did_key("root")},
     )
 
     resp = await tree.register_namespace(
         "root",
-        headers={
-            "X-AWEB-Parent-Authorization": parent["Authorization"],
-            "X-AWEB-Parent-Timestamp": parent["X-AWEB-Timestamp"],
-        },
+        parent=parent,
     )
 
     assert resp.status_code == 200, resp.text
@@ -494,21 +499,15 @@ async def test_put_parent_authorization_opens_replaced(
         await tree.did(key_name)
     await tree.enroll("alice", when=at("2026-10-26T00:01:00Z"))
     epochs = await _epochs(awid_db_infra)
-    parent = build_signed_headers(
+    parent = (
         seed("depth1"),
-        did_key("depth1"),
-        domain=DOMAIN,
-        operation="authorize_subdomain_rotation",
-        child_domain=DOMAIN,
-        new_controller_did=did_key("root_rotated"),
+        "authorize_subdomain_rotation",
+        {"child_domain": DOMAIN, "new_controller_did": did_key("root_rotated")},
     )
 
     resp = await tree.replace_controller(
         "root_rotated",
-        headers={
-            "X-AWEB-Parent-Authorization": parent["Authorization"],
-            "X-AWEB-Parent-Timestamp": parent["X-AWEB-Timestamp"],
-        },
+        parent=parent,
     )
 
     assert resp.status_code == 200, resp.text
@@ -660,27 +659,20 @@ async def _delegated_tree(clocked_client, manual_clock):
         )
 
     tree.client.app.dependency_overrides[get_domain_verifier] = lambda: inherited
-    parent = build_signed_headers(
+    parent = (
         seed("depth1"),
-        did_key("depth1"),
-        domain=DOMAIN,
-        operation="authorize_subdomain_registration",
-        child_domain=DOMAIN,
-        controller_did=did_key("root"),
+        "authorize_subdomain_registration",
+        {"child_domain": DOMAIN, "controller_did": did_key("root")},
     )
-    headers = {
-        "X-AWEB-Parent-Authorization": parent["Authorization"],
-        "X-AWEB-Parent-Timestamp": parent["X-AWEB-Timestamp"],
-    }
-    return tree, headers
+    return tree, parent
 
 
 @pytest.mark.asyncio
 async def test_parent_signed_registration_opens_child_epoch_and_status(
     clocked_client, manual_clock, awid_db_infra
 ):
-    tree, headers = await _delegated_tree(clocked_client, manual_clock)
-    response = await tree.register_namespace(headers=headers)
+    tree, parent = await _delegated_tree(clocked_client, manual_clock)
+    response = await tree.register_namespace(parent=parent)
     assert response.status_code == 200, response.text
     assert len(await _epochs(awid_db_infra)) == 1
     witness = {
@@ -697,7 +689,7 @@ async def test_parent_signed_registration_opens_child_epoch_and_status(
     )
     assert response.status_code == 200, response.text
     assert response.json()["namespace"]["delegation"] == witness
-    again = await tree.register_namespace(headers=headers)
+    again = await tree.register_namespace(parent=parent)
     assert again.status_code == 200, again.text
     assert len(await _epochs(awid_db_infra)) == 1
 
@@ -706,7 +698,7 @@ async def test_parent_signed_registration_opens_child_epoch_and_status(
 async def test_bare_ancestor_never_backfills_child_delegation(
     clocked_client, manual_clock, monkeypatch, awid_db_infra
 ):
-    tree, headers = await _delegated_tree(clocked_client, manual_clock)
+    tree, parent = await _delegated_tree(clocked_client, manual_clock)
     monkeypatch.setenv("AWID_SKIP_DNS_VERIFY", "1")
     assert (await tree.register_namespace()).status_code == 200
     monkeypatch.delenv("AWID_SKIP_DNS_VERIFY")
@@ -716,7 +708,7 @@ async def test_bare_ancestor_never_backfills_child_delegation(
     assert response.status_code == 503
     assert response.json()["detail"]["code"] == "evidence_unavailable"
     assert not (await _namespace(tree)).get("delegation")
-    assert (await tree.register_namespace(headers=headers)).status_code == 200
+    assert (await tree.register_namespace(parent=parent)).status_code == 200
     assert len(await _epochs(awid_db_infra)) == 1
 
 
@@ -724,8 +716,8 @@ async def test_bare_ancestor_never_backfills_child_delegation(
 async def test_parent_recovery_withdraws_delegated_children_atomically(
     clocked_client, manual_clock
 ):
-    tree, headers = await _delegated_tree(clocked_client, manual_clock)
-    assert (await tree.register_namespace(headers=headers)).status_code == 200
+    tree, parent = await _delegated_tree(clocked_client, manual_clock)
+    assert (await tree.register_namespace(parent=parent)).status_code == 200
     await tree.replace_root("root_rotated", domain="com")
     assert "delegation" not in await _namespace(tree)
 
@@ -739,24 +731,18 @@ async def test_child_recovery_updates_its_delegation_and_replaced_epoch(
     monkeypatch,
     skip_dns,
 ):
-    tree, headers = await _delegated_tree(clocked_client, manual_clock)
-    assert (await tree.register_namespace(headers=headers)).status_code == 200
+    tree, parent = await _delegated_tree(clocked_client, manual_clock)
+    assert (await tree.register_namespace(parent=parent)).status_code == 200
     if skip_dns:
         monkeypatch.setenv("AWID_SKIP_DNS_VERIFY", "1")
-    parent = build_signed_headers(
+    parent = (
         seed("depth1"),
-        did_key("depth1"),
-        domain=DOMAIN,
-        operation="authorize_subdomain_rotation",
-        child_domain=DOMAIN,
-        new_controller_did=did_key("root_rotated"),
+        "authorize_subdomain_rotation",
+        {"child_domain": DOMAIN, "new_controller_did": did_key("root_rotated")},
     )
     response = await tree.replace_controller(
         "root_rotated",
-        headers={
-            "X-AWEB-Parent-Authorization": parent["Authorization"],
-            "X-AWEB-Parent-Timestamp": parent["X-AWEB-Timestamp"],
-        },
+        parent=parent,
     )
     assert response.status_code == 200, response.text
     assert (await _namespace(tree))["delegation"]["controller_key"] == did_key(
@@ -797,8 +783,8 @@ async def _rotate_controller(tree, domain, previous, new):
 async def test_child_signed_rotation_preserves_delegation_and_epoch_continuity(
     clocked_client, manual_clock, awid_db_infra
 ):
-    tree, headers = await _delegated_tree(clocked_client, manual_clock)
-    assert (await tree.register_namespace(headers=headers)).status_code == 200
+    tree, parent = await _delegated_tree(clocked_client, manual_clock)
+    assert (await tree.register_namespace(parent=parent)).status_code == 200
     response = await _rotate_controller(tree, DOMAIN, "root", "root_rotated")
     assert response.status_code == 200, response.text
     assert response.json()["delegation"]["controller_key"] == did_key("root_rotated")
@@ -819,8 +805,8 @@ async def test_child_signed_rotation_preserves_delegation_and_epoch_continuity(
 async def test_parent_signed_rotation_keeps_child_authority(
     clocked_client, manual_clock, awid_db_infra
 ):
-    tree, headers = await _delegated_tree(clocked_client, manual_clock)
-    assert (await tree.register_namespace(headers=headers)).status_code == 200
+    tree, parent = await _delegated_tree(clocked_client, manual_clock)
+    assert (await tree.register_namespace(parent=parent)).status_code == 200
     tree.exact_dns("root_rotated", "com")
     response = await _rotate_controller(tree, "com", "depth1", "root_rotated")
     assert response.status_code == 200, response.text

@@ -1725,9 +1725,21 @@ needed for two rare administrative events:
   member with one installed membership can continue an existing mail
   conversation with the current key for the same `did:aw`. Use
   `aw mail reply <message-id> --body-file <file>` without `--team`.
-  A new certificate alone leaves the aweb runtime projection bound to the
-  old key. While that binding occupies the previous alias, sending new team
-  mail requires re-admission under a new alias.
+  For each team the controller removes the member and adds it again, since a
+  name has one active certificate; the member then fetches the new certificate
+  and connects. `aw` opens no mail that was encrypted to the member before the
+  new key; `aweb` finds it by the member's `did:aw`.
+  Until it connects with its new certificate (`aw init`), the service holds the
+  member under the old key. The connect, under the same verified `did:aw` and
+  the same name, is the same member: its row takes the new key and certificate
+  and keeps its agent ID, chats, workspace and tasks, also when the team had
+  removed it and takes it in again, as for the same key, unless another member
+  took the name in between. The old key is refused, and its session lease and
+  the session grants issued under it end. A connect whose key was replaced while
+  it was verified changes nothing (`member_key_changed`). Each team is connected
+  again. One ID has one row in a team: a certificate for another name is refused
+  (`alias_mismatch`, which gives the name to use). Another `did:aw`, or none, under a removed member's name is a new
+  agent ("Removal", above).
 - **Team key rotation**: the old certificates were signed by the old
   team key. All active members need new certificates signed by the
   new key.

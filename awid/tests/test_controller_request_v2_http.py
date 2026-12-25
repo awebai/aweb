@@ -10,7 +10,6 @@ from uuid import uuid4
 import httpx
 import pytest
 
-from awid.controller_request import LEGACY_CONTROLLER_AUTH_EVENT
 from awid.signing import canonical_json_bytes, sign_message
 from test_certificates import _register_identity, _signed_certificate_blob
 
@@ -20,17 +19,6 @@ from conftest import (
     controller_request_headers as headers,
     send_controller_request as send,
 )
-
-
-def legacy_counts(env):
-    """Accepted legacy controller operations, summed over client families."""
-    counts = {}
-    for (event, operation, _), count in getattr(
-        env.app.state, "controller_auth_counts", {}
-    ).items():
-        if event == LEGACY_CONTROLLER_AUTH_EVENT:
-            counts[operation] = counts.get(operation, 0) + count
-    return counts
 
 
 def certificate_body(env, *, alias="member", member=None, did_aw=None, address=None):
@@ -56,34 +44,6 @@ def certificate_body(env, *, alias="member", member=None, did_aw=None, address=N
         member_address=address,
     )
     return body
-
-
-@pytest.mark.asyncio
-async def test_new_certificate_requires_blob_even_with_legacy_controller_signature(
-    controller_app,
-):
-    env = controller_app
-    body = certificate_body(env)
-    body.pop("certificate")
-    response = await send(
-        env,
-        "POST",
-        "/v1/namespaces/local/teams/base/certificates",
-        {
-            "domain": "local",
-            "operation": "register_certificate",
-            "team_name": "base",
-            "certificate_id": body["certificate_id"],
-        },
-        body,
-        signer=env.team,
-        covering=False,
-    )
-    assert response.status_code == 422, response.text
-    assert (
-        await env.db.fetch_value("SELECT count(*) FROM {{tables.team_certificates}}")
-        == 0
-    )
 
 
 @pytest.mark.asyncio
@@ -176,34 +136,6 @@ async def test_covering_envelope_requires_target_audience_and_protocol_type(
         )
         == 0
     )
-
-
-@pytest.mark.asyncio
-async def test_covering_header_never_falls_back_to_valid_legacy_signature(
-    controller_app,
-):
-    env = controller_app
-    path = "/v1/namespaces/local/teams"
-    body = {"name": "bound", "team_did_key": keypair()[1]}
-    content = json.dumps(body).encode()
-    signed = headers(
-        *env.controller,
-        {
-            "domain": "local",
-            "operation": "create_team",
-            "name": "bound",
-            "team_did_key": body["team_did_key"],
-        },
-        "POST",
-        path,
-        content,
-        covering=False,
-    )
-    signed["X-AWEB-Signed-Payload"] = "invalid"
-    response = await env.client.post(
-        path, content=content, headers={**signed, "Content-Type": "application/json"}
-    )
-    assert response.status_code == 401
 
 
 @pytest.mark.asyncio
@@ -321,9 +253,8 @@ async def test_registration_refuses_fields_that_disagree_with_signed_blob(
 
 
 @pytest.mark.asyncio
-async def test_covering_team_lifecycle_and_legacy_metric(controller_app):
+async def test_covering_team_lifecycle(controller_app):
     env = controller_app
-    before = legacy_counts(env)
     body = certificate_body(env)
     claims = {
         "domain": "local",
@@ -370,27 +301,13 @@ async def test_covering_team_lifecycle_and_legacy_metric(controller_app):
         {"domain": "local", "operation": "delete_team", "team_name": "base"},
     )
     assert removed.status_code == 200, removed.text
-    assert legacy_counts(env) == before
-    legacy_body = {"name": "legacy", "team_did_key": keypair()[1]}
-    legacy = await send(
-        env,
-        "POST",
-        "/v1/namespaces/local/teams",
-        {"domain": "local", "operation": "create_team", **legacy_body},
-        legacy_body,
-        covering=False,
-    )
-    assert legacy.status_code == 200, legacy.text
-    assert legacy_counts(env)["create_team"] == before["create_team"] + 1
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("parent_covering", [False, True])
 async def test_namespace_parent_envelopes_and_remaining_mutations(
-    controller_app, parent_covering
+    controller_app,
 ):
     env = controller_app
-    before = legacy_counts(env)
     child, rotated = keypair(), keypair()
     path = "/v1/namespaces"
     body = {"domain": "child.local", "controller_did": child[1]}
@@ -415,7 +332,6 @@ async def test_namespace_parent_envelopes_and_remaining_mutations(
             path,
             content,
             parent=True,
-            covering=parent_covering,
         )
     )
     response = await env.client.post(
@@ -449,10 +365,9 @@ async def test_namespace_parent_envelopes_and_remaining_mutations(
             path,
             content,
             parent=True,
-            covering=parent_covering,
         )
     )
-    # A malformed covering parent header cannot fall back to its legacy proof.
+    # A malformed parent payload is refused, never ignored.
     bad = {**signed, "X-AWEB-Parent-Signed-Payload": ""}
     response = await env.client.put(
         path, content=content, headers={**bad, "Content-Type": "application/json"}
@@ -483,13 +398,6 @@ async def test_namespace_parent_envelopes_and_remaining_mutations(
         signer=rotated,
     )
     assert result.status_code == 200, result.text
-    for operation in (
-        "authorize_subdomain_registration",
-        "authorize_subdomain_rotation",
-    ):
-        assert legacy_counts(env).get(operation, 0) == before.get(operation, 0) + (
-            not parent_covering
-        )
     new_team = keypair()
     result = await send(
         env,
@@ -547,19 +455,13 @@ async def test_exact_raw_query_mount_and_host_is_not_audience_configuration(
 
 
 @pytest.mark.asyncio
-async def test_covering_requires_configured_origins_while_legacy_remains_accepted(
-    controller_app,
-):
+async def test_a_registry_with_no_origins_takes_no_controller_request(controller_app):
     env = controller_app
     env.app.state.awid_public_origins = ()
     body = {"name": "unconfigured", "team_did_key": keypair()[1]}
     claims = {"domain": "local", "operation": "create_team", **body}
     result = await send(env, "POST", "/v1/namespaces/local/teams", claims, body)
     assert result.status_code == 503
-    result = await send(
-        env, "POST", "/v1/namespaces/local/teams", claims, body, covering=False
-    )
-    assert result.status_code == 200
 
 
 @pytest.mark.asyncio
