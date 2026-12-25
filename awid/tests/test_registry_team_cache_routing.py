@@ -10,24 +10,23 @@ from uuid import uuid4
 import httpx
 import pytest
 import pytest_asyncio
+from nacl.signing import SigningKey
+from redis.asyncio import Redis
+from test_testing_registry import _certificate, _did_key
+
 from awid.registry import CachedRegistryClient, RegistryError
 from awid.registry_transport import RegistryOverrideTransport
 from awid.signing import canonical_json_bytes, sign_message
 from awid_service.testing import running_registry
-from nacl.signing import SigningKey
-from redis.asyncio import Redis
-from test_registry_audience_dns import (
-    AuthorityAnswer,
-    registry_audience_dns as registry_audience_dns,
-)
-from test_testing_registry import _certificate, _did_key
+from awid_service.testing_dns import FAILS, names
 
 DOMAIN = "example.com"
-OVERRIDE, DEFAULT = "https://override.example", "https://api.awid.ai"
+OVERRIDE, DEFAULT = "https://override.example", "https://own.example"
 
 
 @pytest_asyncio.fixture
-async def team_registries(test_db_factory, registry_audience_dns, monkeypatch, request):
+async def team_registries(test_db_factory, zone, monkeypatch, request):
+    zone.otherwise = names(OVERRIDE)
     name = f"r2-{uuid4().hex}"
     team_id = f"{name}:{DOMAIN}"
     first_db = await test_db_factory.create_db(suffix="team_cache_first")
@@ -102,16 +101,16 @@ def expected_team(key, label):
 
 
 @pytest.mark.asyncio
-async def test_warm_team_reads_do_not_query_dns(team_registries, registry_audience_dns):
+async def test_warm_team_reads_do_not_query_dns(team_registries, zone):
     client, first, second, keys, name = team_registries
     assert await read_team(client, name) == expected_team(keys["first"], "first")
-    before_dns = list(registry_audience_dns.queries)
+    before_dns = list(zone.asked)
     before_http = list(first.transport.calls)
     assert before_dns and len(before_http) == 4
     # A different SDK instance proves the locator is in shared Redis.
     async with aclosing(CachedRegistryClient(DEFAULT, client.redis_client)) as reader:
         assert await read_team(reader, name) == expected_team(keys["first"], "first")
-    assert registry_audience_dns.queries == before_dns
+    assert zone.asked == before_dns
     assert first.transport.calls == before_http
     assert second.transport.calls == []
 
@@ -124,19 +123,19 @@ async def test_warm_team_reads_do_not_query_dns(team_registries, registry_audien
     ids=["same-team-at-default", "team-only-at-override"],
 )
 async def test_dns_outage_uses_only_the_answering_origins_grace(
-    team_registries, registry_audience_dns, cache_age
+    team_registries, zone, cache_age
 ):
     client, first, second, keys, name = team_registries
     assert await client.get_team_public_key(DOMAIN, name) == keys["first"]
     assert await client.get_team_revocations(DOMAIN, name) == {"first-revoked"}
-    queries = len(registry_audience_dns.queries)
+    queries = len(zone.asked)
     cache_age[0] = 180  # Outside freshness and stale-while-refresh, within grace.
-    registry_audience_dns.answer = AuthorityAnswer.UNAVAILABLE
+    zone.otherwise = FAILS
     assert await client.get_team_public_key(DOMAIN, name) == keys["first"]
     assert await client.get_team_revocations_for_certificates(
         DOMAIN, name, ["first-revoked", "second-revoked"]
     ) == {"first-revoked"}
-    assert len(registry_audience_dns.queries) > queries
+    assert len(zone.asked) > queries
     assert len(first.transport.calls) == 2 and second.transport.calls == []
 
     # The same outage must not reset either fact's original age.
@@ -153,7 +152,7 @@ async def test_dns_outage_uses_only_the_answering_origins_grace(
 @pytest.mark.parametrize("fact", ["key", "revocations"])
 @pytest.mark.parametrize("fresh", [False, True], ids=["cold", "fresh-read"])
 async def test_dns_outage_cannot_turn_missing_team_into_authority_evidence(
-    team_registries, registry_audience_dns, cache_age, fact, fresh
+    team_registries, zone, cache_age, fact, fresh
 ):
     client, first, second, keys, name = team_registries
     if fresh:
@@ -161,7 +160,7 @@ async def test_dns_outage_cannot_turn_missing_team_into_authority_evidence(
         assert await client.get_team_revocations(DOMAIN, name) == {"first-revoked"}
         cache_age[0] = 180
     before = list(first.transport.calls)
-    registry_audience_dns.answer = AuthorityAnswer.UNAVAILABLE
+    zone.otherwise = FAILS
 
     with pytest.raises(RegistryError) as unavailable:
         if fact == "key":
@@ -183,10 +182,10 @@ async def test_dns_outage_cannot_turn_missing_team_into_authority_evidence(
 @pytest.mark.asyncio
 @pytest.mark.parametrize("team_registries", ["override-only"], indirect=True)
 async def test_authoritative_missing_team_keeps_existing_read_semantics(
-    team_registries, registry_audience_dns
+    team_registries, zone
 ):
     client, first, second, _, name = team_registries
-    registry_audience_dns.answer = AuthorityAnswer.PUBLIC_DEFAULT
+    zone.otherwise = names(None)
     assert await client.get_team_public_key(DOMAIN, name) is None
     assert await client.get_team_revocations(DOMAIN, name) == set()
     assert not first.transport.calls and len(second.transport.calls) == 2
@@ -194,11 +193,11 @@ async def test_authoritative_missing_team_keeps_existing_read_semantics(
 
 @pytest.mark.asyncio
 async def test_team_reads_change_origins_only_after_freshness_expires(
-    team_registries, registry_audience_dns, cache_age
+    team_registries, zone, cache_age
 ):
     client, first, second, keys, name = team_registries
     assert await read_team(client, name) == expected_team(keys["first"], "first")
-    registry_audience_dns.answer = AuthorityAnswer.PUBLIC_DEFAULT
+    zone.otherwise = names(None)
     assert await read_team(client, name) == expected_team(keys["first"], "first")
     assert second.transport.calls == []
 
@@ -209,7 +208,7 @@ async def test_team_reads_change_origins_only_after_freshness_expires(
 
 @pytest.mark.asyncio
 async def test_failed_registry_read_does_not_install_a_warm_origin(
-    team_registries, registry_audience_dns
+    team_registries, zone
 ):
     client, first, second, keys, name = team_registries
     first.transport.down = True
@@ -218,16 +217,16 @@ async def test_failed_registry_read_does_not_install_a_warm_origin(
     assert refused.value.status_code == 503
     assert len(first.transport.calls) == 1 and second.transport.calls == []
 
-    registry_audience_dns.answer = AuthorityAnswer.PUBLIC_DEFAULT
+    zone.otherwise = names(None)
     assert await client.get_team_public_key(DOMAIN, name) == keys["second"]
     assert len(first.transport.calls) == len(second.transport.calls) == 1
-    assert len(registry_audience_dns.queries) == 2
+    assert len(zone.asked) == 2
 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("new_origin_available", [True, False])
 async def test_delayed_registry_response_cannot_restore_a_displaced_origin(
-    team_registries, registry_audience_dns, monkeypatch, new_origin_available
+    team_registries, zone, monkeypatch, new_origin_available
 ):
     client, first, second, keys, name = team_registries
     first_answered = asyncio.Event()
@@ -246,7 +245,7 @@ async def test_delayed_registry_response_cannot_restore_a_displaced_origin(
         try:
             # Registry A has answered, but the SDK has yet to receive the reply.
             await asyncio.wait_for(first_answered.wait(), timeout=5)
-            registry_audience_dns.answer = AuthorityAnswer.PUBLIC_DEFAULT
+            zone.otherwise = names(None)
             second.transport.down = not new_origin_available
             if new_origin_available:
                 assert await other.get_team_public_key(DOMAIN, name) == keys["second"]
@@ -259,7 +258,7 @@ async def test_delayed_registry_response_cannot_restore_a_displaced_origin(
             release_first.set()
             first_key = await read_from_first
         assert first_key == keys["first"]
-        assert len(registry_audience_dns.queries) == 2
+        assert len(zone.asked) == 2
         assert len(first.transport.calls) == len(second.transport.calls) == 1
 
         # A delayed response must never restore the old locator, even if the
@@ -267,13 +266,13 @@ async def test_delayed_registry_response_cannot_restore_a_displaced_origin(
         assert await other.get_team_public_key(DOMAIN, name) == keys["second"]
         expected_reads = 1 if new_origin_available else 2
         assert len(second.transport.calls) == expected_reads
-        assert len(registry_audience_dns.queries) == expected_reads + 1
+        assert len(zone.asked) == expected_reads + 1
 
         # The current origin's response still warms the shared cache for a peer.
         assert await client.get_team_public_key(DOMAIN, name) == keys["second"]
         assert len(first.transport.calls) == 1
         assert len(second.transport.calls) == expected_reads
-        assert len(registry_audience_dns.queries) == expected_reads + 1
+        assert len(zone.asked) == expected_reads + 1
 
 
 @pytest.mark.asyncio
@@ -288,13 +287,13 @@ async def test_delayed_registry_response_cannot_restore_a_displaced_origin(
     ],
 )
 async def test_dns_outage_never_asks_the_configured_registry(
-    team_registries, registry_audience_dns, read
+    team_registries, zone, read
 ):
     # aweb-adhc: a DNS lookup error is not an answer naming the configured
     # registry. The default registry holds the same team under another key, so
     # asking it would return a different team's authority and certificates.
     client, first, second, keys, name = team_registries
-    registry_audience_dns.answer = AuthorityAnswer.UNAVAILABLE
+    zone.otherwise = FAILS
     reads = {
         "team": lambda: client.get_team(DOMAIN, name),
         "team-fresh": lambda: client.get_team_fresh(DOMAIN, name),

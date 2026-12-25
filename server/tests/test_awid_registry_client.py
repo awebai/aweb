@@ -9,6 +9,7 @@ import pytest
 from redis.exceptions import RedisError
 
 from awid.registry import (
+    RegistryDiscovery,
     AlreadyRegisteredError,
     CachedRegistryClient,
     DIDCurrentKeyMismatchError,
@@ -1123,6 +1124,7 @@ async def test_cached_registry_client_reuses_cached_resolve_key():
         registry_url="https://api.awid.ai",
         redis_client=_FakeRedis(),
         transport=httpx.MockTransport(handler),
+        discovery=RegistryDiscovery.OWN,
     )
 
     first = await client.resolve_key(did_aw)
@@ -1322,6 +1324,7 @@ async def test_cached_registry_client_never_reuses_a_key_resolution_without_enro
         registry_url="https://api.awid.ai",
         redis_client=_FakeRedis(),
         transport=httpx.MockTransport(handler),
+        discovery=RegistryDiscovery.OWN,
     )
 
     first = await client.resolve_key(did_aw)
@@ -1355,6 +1358,7 @@ async def test_cached_registry_client_resolve_key_fresh_bypasses_stale_cache():
         registry_url="https://api.awid.ai",
         redis_client=_FakeRedis(),
         transport=httpx.MockTransport(handler),
+        discovery=RegistryDiscovery.OWN,
     )
 
     stale = await client.resolve_key(did_aw)
@@ -1410,6 +1414,7 @@ async def test_cached_registry_client_fresh_address_and_namespace_bypass_stale_c
         registry_url="https://api.awid.ai",
         redis_client=_FakeRedis(),
         transport=httpx.MockTransport(handler),
+        discovery=RegistryDiscovery.OWN,
     )
     cached_address = await client.resolve_address("acme.com", "bob")
     cached_namespace = await client.get_namespace("acme.com")
@@ -1481,6 +1486,7 @@ async def test_local_address_authority_ignores_cached_old_binding(mutation: str)
         registry_url="https://api.awid.ai",
         redis_client=_FakeRedis(),
         transport=httpx.MockTransport(handler),
+        discovery=RegistryDiscovery.OWN,
     )
     await client.resolve_address("acme.com", "bob")
     await client.get_namespace("acme.com")
@@ -1528,6 +1534,7 @@ async def test_cached_registry_client_reuses_cached_team_metadata():
         registry_url="https://api.awid.ai",
         redis_client=_FakeRedis(),
         transport=httpx.MockTransport(handler),
+        discovery=RegistryDiscovery.OWN,
     )
 
     first = await client.get_team("acme.com", "backend")
@@ -1569,6 +1576,7 @@ async def test_cached_registry_client_serves_stale_team_metadata_then_refreshes_
         registry_url="https://api.awid.ai",
         redis_client=_FakeRedis(),
         transport=httpx.MockTransport(handler),
+        discovery=RegistryDiscovery.OWN,
     )
 
     fresh = await client.get_team("acme.com", "backend")
@@ -1620,6 +1628,7 @@ async def test_cached_registry_client_serves_stale_then_refreshes_in_background(
         registry_url="https://api.awid.ai",
         redis_client=_FakeRedis(),
         transport=httpx.MockTransport(handler),
+        discovery=RegistryDiscovery.OWN,
     )
 
     fresh = await client.resolve_key(did_aw)
@@ -1671,6 +1680,7 @@ async def test_cached_registry_client_uses_address_ttl_for_list_addresses(monkey
         registry_url="https://api.awid.ai",
         redis_client=_FakeRedis(),
         transport=httpx.MockTransport(handler),
+        discovery=RegistryDiscovery.OWN,
     )
 
     fresh = await client.list_addresses("acme.com")
@@ -1718,6 +1728,7 @@ async def test_cached_registry_client_reuses_address_reads_across_callers():
         registry_url="https://api.awid.ai",
         redis_client=_FakeRedis(),
         transport=httpx.MockTransport(handler),
+        discovery=RegistryDiscovery.OWN,
     )
 
     anonymous = await client.resolve_address("acme.com", "support")
@@ -1901,6 +1912,7 @@ async def test_cached_registry_client_invalidates_address_reads_on_update():
         registry_url="https://api.awid.ai",
         redis_client=_FakeRedis(),
         transport=httpx.MockTransport(handler),
+        discovery=RegistryDiscovery.OWN,
     )
 
     before_address = await client.resolve_address("acme.com", "support")
@@ -2062,6 +2074,7 @@ async def test_cached_registry_client_invalidates_namespace_cache_on_rotate():
         registry_url="https://api.awid.ai",
         redis_client=_FakeRedis(),
         transport=httpx.MockTransport(handler),
+        discovery=RegistryDiscovery.OWN,
     )
 
     stale = await client.get_namespace("example.com")
@@ -2158,6 +2171,7 @@ async def test_cached_registry_client_invalidates_address_cache_on_register():
         registry_url="https://api.awid.ai",
         redis_client=_FakeRedis(),
         transport=httpx.MockTransport(handler),
+        discovery=RegistryDiscovery.OWN,
     )
     await client._write_cache_entry(
         await client._generation_cache_key(
@@ -2261,6 +2275,7 @@ async def test_cached_registry_client_invalidates_did_cache_before_rotate_key():
         registry_url="https://api.awid.ai",
         redis_client=_FakeRedis(),
         transport=httpx.MockTransport(handler),
+        discovery=RegistryDiscovery.OWN,
     )
 
     await client.resolve_key(did_aw)
@@ -2318,6 +2333,7 @@ async def test_cached_registry_client_delete_address_invalidates_reverse_lookup_
         registry_url="https://api.awid.ai",
         redis_client=_FakeRedis(),
         transport=httpx.MockTransport(handler),
+        discovery=RegistryDiscovery.OWN,
     )
     await client._write_cache_entry(
         await client._generation_cache_key(
@@ -2464,6 +2480,7 @@ async def test_cached_registry_client_invalidates_reassign_address_caches():
         registry_url="https://api.awid.ai",
         redis_client=_FakeRedis(),
         transport=httpx.MockTransport(handler),
+        discovery=RegistryDiscovery.OWN,
     )
 
     before_old = await client.list_did_addresses(old_did_aw)
@@ -2572,6 +2589,7 @@ async def test_fresh_team_read_bypasses_and_refreshes_the_cached_team():
         registry_url="https://api.awid.ai",
         redis_client=_FakeRedis(),
         transport=httpx.MockTransport(handler),
+        discovery=RegistryDiscovery.OWN,
     )
     assert (
         await client.get_team("acme.com", "backend")

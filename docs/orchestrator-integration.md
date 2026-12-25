@@ -65,7 +65,7 @@ Example shape (names are an orchestrator schema, not an aweb wire format):
   "member_name": "worker-42",
   "certificate_id": "...",
   "aweb_url": "https://app.aweb.ai/api",
-  "awid_registry_url": "https://api.awid.ai",
+  "awid_registry_url": "https://api.awdid.org",
   "workspace_id": "...",
   "event_cursor": null,
   "processed_event_ids": [],

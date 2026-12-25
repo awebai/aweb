@@ -63,12 +63,12 @@ def test_delivery_registry_refusal_keeps_status_and_action_without_input_text(
 
 
 @pytest.mark.asyncio
-async def test_mail_send_returns_coded_422_for_an_unusable_registry_response(
+async def test_mail_send_refuses_an_address_whose_domain_is_none_for_good(
     privacy_app, caplog
 ):
     env = privacy_app
     actor = env.actors["alice"]
-    # The real AWID address route refuses this namespace after canonicalization.
+    # The registry refuses the name too; the server need not ask it.
     registry_path = "/v1/namespaces/.../addresses/bob"
     async with httpx.AsyncClient(
         transport=httpx.ASGITransport(app=env.registry_app),
@@ -99,6 +99,6 @@ async def test_mail_send_returns_coded_422_for_an_unusable_registry_response(
             "Ask the server operator to check the registry."
         ),
     }
-    assert any(call.url.path == registry_path for call in env.registry.transport.calls)
+    assert not [c for c in env.registry.transport.calls if c.url.path == registry_path]
     assert "Invalid domain" not in caplog.text
     assert await env.db.fetch_value("SELECT count(*) FROM {{tables.messages}}") == 0

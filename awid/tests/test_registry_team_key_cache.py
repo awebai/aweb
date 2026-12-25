@@ -7,10 +7,10 @@ from types import SimpleNamespace
 import httpx
 import pytest
 import pytest_asyncio
+from test_registry_client import FakeRedis
 
 import awid.registry as registry_module
-from awid.registry import CachedRegistryClient, RegistryError
-from test_registry_client import FakeRedis
+from awid.registry import CachedRegistryClient, RegistryDiscovery, RegistryError
 
 
 @pytest_asyncio.fixture
@@ -43,6 +43,7 @@ async def key_cache(monkeypatch):
         registry_url="http://registry.test",
         redis_client=redis,
         transport=httpx.MockTransport(handler),
+        discovery=RegistryDiscovery.OWN,
     )
     try:
         yield SimpleNamespace(clock=clock, state=state, redis=redis, registry=registry)

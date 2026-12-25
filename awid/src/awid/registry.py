@@ -43,14 +43,20 @@ from awid.controller_signing import (
 )
 from awid.did import did_key_from_signing_key, validate_did
 from awid.dns_verify import (
-    DEFAULT_AWID_REGISTRY_URL,
-    DnsLookupError,
     DnsVerificationError,
     DomainAuthority,
     DomainVerifier,
 )
 from awid.dns_verify import verify_domain as dns_verify_domain
-from awid.external_authority import OriginContext
+from awid.external_authority import (
+    FROZEN_REGISTRY_ORIGIN,
+    OriginContext,
+    RegistryLookupFailed,
+    SystemTXTOutcomeResolver,
+    canonical_protocol_domain,
+    discover_registry_authority,
+)
+from awid.federation_errors import FederationAuthorityError
 from awid.id_certificates import (
     IDCertificateError,
     IDChainEvidence,
@@ -260,6 +266,9 @@ return ttl + 1
 # grace decision is made on the stored fetch timestamp (data age), not on Redis
 # expiry; Redis merely retains the entries long enough for the grace to
 # be decidable.
+# How long the registry that DNS selected for a domain is kept, as federation
+# keeps its evidence (docs/aweb-sot.md, "Which registry answers").
+_SELECTED_REGISTRY_SECONDS = 60
 _TEAM_REVOCATIONS_OUTAGE_GRACE_SECONDS = 15 * 60
 _TEAM_CERTIFICATES_CACHE_TTL_SECONDS = 10 * 60  # 10 minutes
 # Keep stale entries for one additional TTL window so callers can get
@@ -672,6 +681,26 @@ def _team_certificate_standing_from_status(
     )
 
 
+def _canonical_domain(domain: str) -> str:
+    """``domain``, or the refusal that a registry has for a name that is none.
+
+    It is for good: no later look-up can answer.
+    """
+    try:
+        return canonical_protocol_domain(domain)
+    except FederationAuthorityError as exc:
+        raise RegistryError(f"{domain!r} is not a domain", status_code=400) from exc
+
+
+class RegistryDiscovery(StrEnum):
+    """Which registry answers for a domain (AWEB_REGISTRY_DISCOVERY)."""
+
+    # The one that the domain's record names, else this client's own.
+    DNS = "dns"
+    # This client's own for every domain: a closed world, with no look-up.
+    OWN = "own"
+
+
 @dataclass(frozen=True)
 class RegistryClient:
     """One registry client with a bounded original budget for each request.
@@ -691,6 +720,8 @@ class RegistryClient:
     # DNS-selected routes stay public-only unless a caller explicitly supplies
     # the federation contract's isolated-development context. Never read env.
     registry_origin_context: OriginContext | None = field(default=None, kw_only=True)
+    # A closed world is said, never guessed from the URL or the transport.
+    discovery: RegistryDiscovery = field(default=RegistryDiscovery.DNS, kw_only=True)
     _domain_verifier: DomainVerifier | None = field(
         init=False, repr=False, compare=False
     )
@@ -843,7 +874,7 @@ class RegistryClient:
         Both come from the domain's one ``_awid`` record
         (docs/team-auth-envelope-v2.md, "Ordinary member standing"): the
         registry it names, or the configured one when it names none. A client
-        given a transport or a resolver reads where its host says. A record
+        given a resolver, or told to ask its own, reads there. A record
         that names the frozen registry is refused, except by a client
         configured with it.
         """
@@ -854,13 +885,13 @@ class RegistryClient:
         configured = canonical_server_origin(self.registry_url)
         if self.domain_registry_resolver is not None:
             selected = await self.domain_registry_resolver(domain)
-        elif self.transport is not None or not authority.registry_explicit:
+        elif self.discovery is RegistryDiscovery.OWN or not authority.registry_explicit:
             selected = configured
         else:
             selected = authority.registry_url
             if (
-                canonical_server_origin(selected) == DEFAULT_AWID_REGISTRY_URL
-                and configured != DEFAULT_AWID_REGISTRY_URL
+                canonical_server_origin(selected) == FROZEN_REGISTRY_ORIGIN
+                and configured != FROZEN_REGISTRY_ORIGIN
             ):
                 raise DnsVerificationError(
                     f"{authority.dns_name} names the frozen registry {selected}"
@@ -896,41 +927,43 @@ class RegistryClient:
             },
         }
 
-    def _uses_dns_registry_discovery(self) -> bool:
-        return (
-            self.domain_registry_resolver is None
-            and self.transport is None
-            and canonical_server_origin(self.registry_url) == DEFAULT_AWID_REGISTRY_URL
-        )
-
     async def _registry_url_for_domain(self, domain: str) -> str:
+        """The registry that answers for ``domain``.
+
+        The one its nearest ``_awid`` record names, else this client's own. A
+        failed look-up is no answer and selects nothing.
+        """
         if self.domain_registry_resolver is not None:
             return canonical_server_origin(await self.domain_registry_resolver(domain))
-        default_registry_url = canonical_server_origin(self.registry_url)
-        if not self._uses_dns_registry_discovery():
-            return default_registry_url
-        from awid.dns_verify import discover_registry_override
+        if self.discovery is RegistryDiscovery.OWN:
+            return canonical_server_origin(self.registry_url)
+        return await self._selected_registry(_canonical_domain(domain))
 
+    async def _selected_registry(self, domain: str) -> str:
+        """The registry that DNS says for the canonical ``domain``, looked up now."""
+        own = canonical_server_origin(self.registry_url)
         try:
-            registry_override = await discover_registry_override(domain)
-        except DnsLookupError as exc:
-            # A lookup error is no answer: only a DNS answer without an
-            # override selects the configured registry (aweb-adhc).
+            authority = await discover_registry_authority(
+                domain,
+                SystemTXTOutcomeResolver(),
+                origin_context=replace(
+                    self.registry_origin_context or OriginContext(), own_registry=own
+                ),
+            )
+        except RegistryLookupFailed as exc:
             raise RegistryError(
                 "AWID registry discovery is unavailable",
                 status_code=503,
                 code="unavailable",
             ) from exc
-        except DnsVerificationError as exc:
+        except FederationAuthorityError as exc:
             logger.warning("AWID registry discovery refused for %s: %r", domain, exc)
             raise RegistryError(
                 f"AWID registry discovery is invalid for {domain}. "
                 "Correct the domain's _awid TXT record and retry.",
                 status_code=502,
             ) from exc
-        if registry_override is None:
-            return default_registry_url
-        return canonical_server_origin(registry_override)
+        return authority.registry_origin
 
     async def _request_all_pages(
         self,
@@ -2852,6 +2885,7 @@ class CachedRegistryClient(RegistryClient):
         member_signing_keys: dict[str, bytes] | None = None,
         domain_verifier: DomainVerifier | None = None,
         registry_origin_context: OriginContext | None = None,
+        discovery: RegistryDiscovery = RegistryDiscovery.DNS,
         named_registry_reads: NamedRegistryReads | None = None,
     ) -> None:
         super().__init__(
@@ -2863,6 +2897,7 @@ class CachedRegistryClient(RegistryClient):
             service_token=service_token,
             domain_verifier=domain_verifier,
             registry_origin_context=registry_origin_context,
+            discovery=discovery,
             named_registry_reads=named_registry_reads or NamedRegistryReads(),
             member_signing_keys=dict(member_signing_keys or {}),
         )
@@ -3146,6 +3181,16 @@ class CachedRegistryClient(RegistryClient):
             logger.debug("AWID registry route update unavailable", exc_info=True)
             return False
 
+    async def _selected_registry(self, domain: str) -> str:
+        """As DNS said at most _SELECTED_REGISTRY_SECONDS ago, for every process
+        on this Redis. A look-up that failed is not kept."""
+        key = self._registry_route_key("domain", domain)
+        kept = await self._redis_get(key)
+        if kept is None:
+            kept = await super()._selected_registry(domain)
+            await self._redis_set(key, kept, ex=_SELECTED_REGISTRY_SECONDS)
+        return kept
+
     async def _team_read_origin(
         self,
         domain: str,
@@ -3159,11 +3204,11 @@ class CachedRegistryClient(RegistryClient):
         DNS recovery may change the origin. A lookup outage can point the key
         and CRL readers back to the last origin only to check their own grace;
         without eligible evidence they fail closed.
-        Explicit resolver/transport policies keep their original selection.
+        A resolver, and a client told to ask its own, keep their selection.
         """
         if (
-            not self._uses_dns_registry_discovery()
-            or self.registry_origin_context is not None
+            self.domain_registry_resolver is not None
+            or self.discovery is RegistryDiscovery.OWN
         ):
             registry_url = await self._registry_url_for_domain(domain)
             return _TeamReadOrigin(registry_url=registry_url)
@@ -3175,9 +3220,10 @@ class CachedRegistryClient(RegistryClient):
             return _TeamReadOrigin(registry_url=route.registry_url)
 
         try:
-            origin = await self._registry_url_for_domain(domain)
+            # This route is kept by itself, so it starts from a look-up of now.
+            origin = await super()._selected_registry(_canonical_domain(domain))
         except RegistryError as exc:
-            if not isinstance(exc.__cause__, DnsLookupError):
+            if not isinstance(exc.__cause__, RegistryLookupFailed):
                 raise
             if not outage_grace_seconds:
                 raise

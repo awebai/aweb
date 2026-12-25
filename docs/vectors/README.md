@@ -538,8 +538,9 @@ These bytes authorize no production resolver behavior by themselves.
 Immutable canonical-address, typed DNS walk, public-default selection,
 authority-statement canonical JSON/digest, and selected-registry lookup cases.
 NXDOMAIN/NODATA/no-AWID answers walk or select the public default, while DNS
-failures and malformed/ambiguous AWID records never fall back. The public
-default's controller comes from its exact namespace row. These bytes authorize
+failures and malformed/ambiguous AWID records never fall back. The public default
+is the reading server's own registry, here `https://api.awid.ai`; its controller
+comes from its exact namespace row. These bytes authorize
 no production discovery behavior by themselves.
 
 ### `federation-authority-state-v1.json`

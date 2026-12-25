@@ -178,6 +178,7 @@ def verify_identity_bindings_command(
         try:
             registry = RegistryClient(
                 registry_url=settings.awid_registry_url,
+                discovery=settings.registry_discovery,
                 service_token=settings.awid_service_token,
                 member_signing_keys=settings.awid_member_signing_keys,
             )
@@ -238,6 +239,7 @@ def revalidate_human_kind_command(
         redis = Redis.from_url(settings.redis_url)
         registry = CachedRegistryClient(
             registry_url=settings.awid_registry_url,
+            discovery=settings.registry_discovery,
             redis_client=redis,
             service_token=settings.awid_service_token,
             member_signing_keys=settings.awid_member_signing_keys,

@@ -88,7 +88,6 @@ async def route_pair(test_db_factory, monkeypatch):
     monkeypatch.setenv("APP_ENV", "development")
     monkeypatch.setenv("AWEB_FEDERATION_TEST", "1")
     monkeypatch.setenv("AWID_ALLOW_INSECURE_DELIVERY_ORIGIN", "1")
-    monkeypatch.delenv("AWEB_FEDERATION_TEST_DEFAULT_REGISTRY", raising=False)
     monkeypatch.setenv("AWEB_DATABASE_URL", "postgresql://unused/test")
     monkeypatch.setenv("AWEB_LOG_LEVEL", "error")
     token = "actl-disposable-service-token-32-bytes"

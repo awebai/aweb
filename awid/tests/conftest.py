@@ -25,6 +25,7 @@ from awid.registry_auth import covering_request_headers
 from awid_service.db import AwidDatabaseInfra
 from awid_service.deps import get_domain_verifier
 from awid_service.main import create_app
+from awid_service.testing_dns import Zone, served
 from awid_service.testing_templates import (
     AWID_MIGRATION_DIRECTORY,
     fresh_test_database_pool,
@@ -38,6 +39,21 @@ os.environ.setdefault("ENVIRONMENT", "testing")
 os.environ.setdefault("AWID_LOG_JSON", "false")
 os.environ.setdefault("AWID_RATE_LIMIT_BACKEND", "redis")
 os.environ.setdefault("AWID_DATABASE_URL", "postgresql://unused/test")
+
+
+@pytest.fixture(scope="session", autouse=True)
+def no_domain_has_a_record():
+    """Look-ups are real, and a domain that a test does not name has no record:
+    its registry is the client's own. No test asks the internet."""
+    with served(Zone(did_from_public_key(generate_keypair()[1]))):
+        yield
+
+
+@pytest.fixture
+def zone():
+    """The domains' records of one test (awid_service.testing_dns)."""
+    with served(Zone(did_from_public_key(generate_keypair()[1]))) as records:
+        yield records
 
 
 class FakeRedis:

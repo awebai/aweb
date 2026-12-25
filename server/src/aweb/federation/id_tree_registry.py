@@ -1,14 +1,15 @@
 """ID-tree reads scoped to the authority already admitted by Phase A."""
 
+import asyncio
 import logging
 from contextlib import asynccontextmanager
 
 from awid.dns_verify import DomainAuthority
 from awid.federation_errors import FederationAuthorityError
-from awid.registry import CachedRegistryClient
+from awid.registry import CachedRegistryClient, RegistryDiscovery
 
 from .authority_state import registry_authority_from_cohort
-from .transport import PinnedTransport, admitted_addresses
+from .transport import RESOLVE_TIMEOUT_SECONDS, PinnedTransport
 
 logger = logging.getLogger(__name__)
 
@@ -46,11 +47,10 @@ async def received_registry_client(activation, token, did_key, redis):
     authority = registry_authority_from_cohort(row)
     # Reuse strict resolver address admission, including its isolated-test policy.
     try:
-        approved_ips = await admitted_addresses(
-            authority.registry_origin,
-            host_resolver=activation.resolver.host_resolver,
-            origin_context=activation.resolver.origin_context,
-        )
+        async with asyncio.timeout(RESOLVE_TIMEOUT_SECONDS):
+            approved_ips = await activation.resolver.registry_addresses(
+                authority.registry_origin
+            )
     except TimeoutError as exc:
         logger.warning(
             "Federation ID-tree registry host lookup timed out", exc_info=True
@@ -87,6 +87,8 @@ async def received_registry_client(activation, token, did_key, redis):
             authority.registry_origin, approved_ips, activation.resolver.ssl_context
         ),
         domain_verifier=verify_domain,
+        # The registry is chosen already, and the transport reaches no other.
+        discovery=RegistryDiscovery.OWN,
     )
     object.__setattr__(
         client,

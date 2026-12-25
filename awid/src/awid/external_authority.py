@@ -23,7 +23,9 @@ from awid.did import validate_did
 from awid.federation_errors import FederationAuthorityError
 from awid.signing import canonical_json_bytes
 
-PUBLIC_REGISTRY_ORIGIN = "https://api.awid.ai"
+# The registry before the rename. It takes no writes, and only a server that is
+# configured with it still asks it.
+FROZEN_REGISTRY_ORIGIN = "https://api.awid.ai"
 AUTHORITY_STATEMENT_VERSION = "aweb.federation-authority.dns.v1"
 _DNS_LABEL = re.compile(r"^[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?$")
 
@@ -129,6 +131,10 @@ class OriginContext:
     app_env: str = "production"
     federation_test_enabled: bool = False
     listener_origin: str = ""
+    # The registry that this server is configured with. It answers for a domain
+    # that names none, and may be at a private address. "" for a reader of the
+    # controller alone.
+    own_registry: str = ""
 
 
 @dataclass(frozen=True)
@@ -191,7 +197,11 @@ def canonical_protocol_domain(value: str) -> str:
 def _candidate_domains(domain: str, registered_domain: str | None) -> list[str]:
     domain = canonical_protocol_domain(domain)
     if registered_domain is None:
-        registered_domain = get_sld(domain, strict=True) or domain
+        # A suffix that the public list does not have is one label, by the list's
+        # own default rule. The clients read it so too.
+        registered_domain = get_sld(domain, strict=True) or ".".join(
+            domain.split(".")[-2:]
+        )
     registered_domain = canonical_protocol_domain(registered_domain)
     if domain != registered_domain and not domain.endswith("." + registered_domain):
         raise FederationAuthorityError("sender_registry_discovery_failed")
@@ -203,6 +213,20 @@ def _candidate_domains(domain: str, registered_domain: str | None) -> list[str]:
     ]
 
 
+class RegistryLookupFailed(FederationAuthorityError):
+    """DNS gave no answer, so nothing is known of the domain's registry now."""
+
+    def __init__(self) -> None:
+        super().__init__("sender_registry_discovery_failed")
+
+
+class RegistryRecordInvalid(FederationAuthorityError):
+    """The domain's record cannot be read, or names a registry that is refused."""
+
+    def __init__(self) -> None:
+        super().__init__("sender_registry_discovery_failed")
+
+
 def _parse_awid_record(
     record: str, *, dns_name: str, context: OriginContext
 ) -> RegistryAuthority:
@@ -212,16 +236,24 @@ def _parse_awid_record(
         if not part:
             continue
         if "=" not in part:
-            raise FederationAuthorityError("sender_registry_discovery_failed")
+            raise RegistryRecordInvalid()
         key, value = (piece.strip() for piece in part.split("=", 1))
         if key in fields or key not in {"awid", "controller", "registry"} or not value:
-            raise FederationAuthorityError("sender_registry_discovery_failed")
+            raise RegistryRecordInvalid()
         fields[key] = value
     if fields.get("awid") != "v1" or not validate_did(fields.get("controller", "")):
-        raise FederationAuthorityError("sender_registry_discovery_failed")
+        raise RegistryRecordInvalid()
     explicit = "registry" in fields
-    registry = fields.get("registry", PUBLIC_REGISTRY_ORIGIN)
-    registry = canonical_registry_origin(registry, context=context)
+    registry = context.own_registry
+    # The operator named the server's own, so its scheme and host are no matter.
+    if explicit and fields["registry"].rstrip("/") != context.own_registry:
+        registry = canonical_registry_origin(fields["registry"], context=context)
+        if (
+            registry == FROZEN_REGISTRY_ORIGIN
+            and context.own_registry
+            and context.own_registry != FROZEN_REGISTRY_ORIGIN
+        ):
+            raise RegistryRecordInvalid()
     return RegistryAuthority(
         selection="dns",
         authority_name=dns_name,
@@ -239,6 +271,12 @@ async def discover_registry_authority(
     registered_domain: str | None = None,
     origin_context: OriginContext | None = None,
 ) -> RegistryAuthority:
+    """What the nearest applying ``_awid`` record says of ``domain``.
+
+    The context's own registry answers for a domain without a record, or whose
+    record names no registry; no public default does. The controller plays no
+    part in which registry answers (docs/aweb-sot.md, "Which registry answers").
+    """
     canonical = canonical_protocol_domain(domain)
     context = origin_context or OriginContext()
     for candidate in _candidate_domains(canonical, registered_domain):
@@ -246,18 +284,20 @@ async def discover_registry_authority(
         try:
             result = await resolver.lookup_txt(qname)
         except Exception as exc:
-            raise FederationAuthorityError("sender_registry_discovery_failed") from exc
+            raise RegistryLookupFailed() from exc
         if result.outcome in {"nxdomain", "nodata", "no_awid_record"}:
             continue
+        if result.outcome in {"timeout", "servfail"}:
+            raise RegistryLookupFailed()
         if result.outcome != "record":
-            raise FederationAuthorityError("sender_registry_discovery_failed")
+            raise RegistryRecordInvalid()
         records = tuple(
             record.strip()
             for record in result.records
             if record.strip().startswith("awid=")
         )
         if len(records) != 1:
-            raise FederationAuthorityError("sender_registry_discovery_failed")
+            raise RegistryRecordInvalid()
         authority = _parse_awid_record(records[0], dns_name=qname, context=context)
         return RegistryAuthority(
             selection=authority.selection,
@@ -267,13 +307,14 @@ async def discover_registry_authority(
             registry_explicit=authority.registry_explicit,
             registry_origin=authority.registry_origin,
         )
+    # The value is in signed statements and stored evidence, so it keeps its name.
     return RegistryAuthority(
         selection="public_default",
         authority_name="",
         controller_did=None,
         inherited=False,
         registry_explicit=False,
-        registry_origin=PUBLIC_REGISTRY_ORIGIN,
+        registry_origin=context.own_registry,
     )
 
 
