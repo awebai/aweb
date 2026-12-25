@@ -14,6 +14,8 @@ from uuid import uuid4
 from nacl.signing import SigningKey
 import pytest
 
+from awid.identity_observation import IdentityKind
+from aweb.routes import connect as connect_routes
 from aweb.application_state import application_registry_client
 from aweb.e2ee_messages import encrypt_e2ee_message, generate_x25519_keypair
 from awid.did import did_from_public_key
@@ -24,6 +26,7 @@ from messaging_actor_support import (
     admit_privacy_actor,
     privacy_actor,
     register_messaging_team,
+    set_messaging_inbound_mode,
 )
 from request_signing import team_auth
 from test_cli_human_reply import _cli
@@ -239,6 +242,9 @@ async def test_what_the_old_key_had_ends_with_it(privacy_app, bobs):
         bob.old, "PUT", "/v1/agents/me/encryption-key", assertion
     )
     assert published.status_code == 200, published.text
+    lease = {"session_id": "old", "session_key": "k" * 43, "ttl_seconds": 3600}
+    held = await bob.request(bob.old, "POST", "/v1/session-leases", lease)
+    assert held.status_code == 200, held.text
     grant_id, session_key, session_did = await _mint(env, bob.actor, ["mail.read"])
     grant = (session_key, session_did, grant_id)
     assert (await _use_grant(env, grant)).status_code == 200
@@ -270,6 +276,10 @@ async def test_what_the_old_key_had_ends_with_it(privacy_app, bobs):
         assert refused.status_code in (401, 403), refused.text
     ended = await _use_grant(env, grant)
     assert ended.status_code == 403, ended.text
+    assert "Ask the issuer for a new grant" in ended.json()["detail"]
+    lease = {"session_id": "new", "session_key": "n" * 43, "ttl_seconds": 3600}
+    taken = await bob.request(bob.new, "POST", "/v1/session-leases", lease)
+    assert taken.status_code == 200, taken.text
     assert not await encryption_key()
 
 
@@ -322,7 +332,9 @@ async def test_one_member_has_one_row_in_a_team(privacy_app, bobs):
     await bob.replace_key(alias="robert")
     refused = await bob.connect(bob.new)
     assert refused.status_code == 409, refused.text
-    assert refused.json()["detail"]["code"] == "alias_mismatch"
+    detail = refused.json()["detail"]
+    assert detail["code"] == "alias_mismatch"
+    assert bob.actor.stable_id in detail["message"] and "'bob-r'" in detail["message"]
     rows = await env.db.fetch_all(
         "SELECT did_key FROM {{tables.agents}} WHERE did_aw=$1 AND deleted_at IS NULL",
         bob.actor.stable_id,
@@ -491,3 +503,92 @@ async def test_the_old_and_the_new_key_connect_at_once(privacy_app, bobs):
     assert [tuple(row.values()) for row in map(dict, rows)] == [
         (bob.actor.id, bob.new[1])
     ]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("first", ["old", "another-new"])
+async def test_a_connect_that_asked_before_does_not_take_the_place_back(
+    privacy_app, bobs, monkeypatch, first
+):
+    """A connect waits after its registry answer; a newer key connects."""
+    env = privacy_app
+    bob = await bobs(address="example.test/bob-r")
+    if first == "another-new":
+        # Two new keys, one after the other: the earlier one is the late one.
+        await bob.replace_key()
+    late = bob.old if first == "old" else bob.new
+    asked, go_on = asyncio.Event(), asyncio.Event()
+    connect_agent = connect_routes.connect_agent
+
+    async def waiting(**fields):
+        if fields["cert_info"]["did_key"] == late[1]:
+            asked.set()
+            await go_on.wait()
+        return await connect_agent(**fields)
+
+    monkeypatch.setattr(connect_routes, "connect_agent", waiting)
+    waits = asyncio.create_task(bob.connect(late))
+    await asked.wait()
+    if first == "another-new":
+        newest = SigningKey.generate()
+        old, bob.old = bob.old, bob.new
+        bob.new = (bytes(newest), did_from_public_key(bytes(newest.verify_key)), None)
+        assert old != bob.old
+    await bob.replace_key()
+    newer = await bob.connect(bob.new)
+    assert newer.status_code == 200, newer.text
+    go_on.set()
+    refused = await waits
+    assert refused.status_code == 409, refused.text
+    assert refused.json()["detail"]["code"] == "member_key_changed"
+    row = await env.db.fetch_one(
+        "SELECT did_key FROM {{tables.agents}} WHERE agent_id=$1", bob.actor.id
+    )
+    assert row["did_key"] == bob.new[1]
+    assert (await bob.connect(bob.new)).status_code == 200
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("teams", [(TEAM,), (TEAM, SECOND)], ids=["one", "two"])
+async def test_a_persons_choice_who_may_write_stays(privacy_app, bobs, teams):
+    env = privacy_app
+    bob = await bobs(address="example.test/bob-r", kind=IdentityKind.HUMAN)
+    old = {TEAM: bob.old[2]}
+    for team_id in teams[1:]:
+        await register_messaging_team(env, team_id=team_id)
+        member = await admit_messaging_actor(
+            env,
+            alias="bob-r",
+            team_id=team_id,
+            existing_identity=bob.actor.registered,
+        )
+        old[team_id] = member.certificate
+    await set_messaging_inbound_mode(env, bob.actor.registered, "open")
+    await bob.replace_key()
+    for team_id in teams:
+        certificate = bob.new[2]
+        if team_id != TEAM:
+            certificate = await _certificate(
+                env,
+                team_id,
+                did_key=bob.new[1],
+                did_aw=bob.actor.stable_id,
+                address=bob.actor.address,
+                alias="bob-r",
+                revoke=old[team_id],
+                encoded=True,
+            )
+        connected = await env.client.post(
+            "/v1/connect",
+            content=b"{}",
+            auth=team_auth(*bob.new[:2], team_id, certificate),
+            headers={"Content-Type": "application/json"},
+        )
+        assert connected.status_code == 200, connected.text
+        assert connected.json()["agent_type"] == "human"
+        rows = await env.db.fetch_all(
+            "SELECT inbound_mode FROM {{tables.agents}} "
+            "WHERE did_aw=$1 AND deleted_at IS NULL",
+            bob.actor.stable_id,
+        )
+        assert [row["inbound_mode"] for row in rows] == ["open"] * len(teams)

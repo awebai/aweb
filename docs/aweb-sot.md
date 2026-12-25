@@ -1719,10 +1719,12 @@ needed for two rare administrative events:
   member under the old key. The connect, under the same verified `did:aw` and
   the same name, is the same member: its row takes the new key and certificate
   and keeps its agent ID, chats, workspace and tasks, also when the team had
-  removed it and takes it in again, as for the same key. The old key is refused,
-  and the session grants issued under it end. Each team is connected again. One
-  ID has one row in a team: a certificate for another name is refused
-  (`alias_mismatch`). Another `did:aw`, or none, under a removed member's name is a new
+  removed it and takes it in again, as for the same key, unless another member
+  took the name in between. The old key is refused, and its session lease and
+  the session grants issued under it end. A connect whose key was replaced while
+  it was verified changes nothing (`member_key_changed`). Each team is connected
+  again. One ID has one row in a team: a certificate for another name is refused
+  (`alias_mismatch`, which gives the name to use). Another `did:aw`, or none, under a removed member's name is a new
   agent ("Removal", above).
 - **Team key rotation**: the old certificates were signed by the old
   team key. All active members need new certificates signed by the
