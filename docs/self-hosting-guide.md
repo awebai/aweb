@@ -40,7 +40,7 @@ and `/api/` aliases. A path-prefix reverse proxy is not supported: put the regis
 on its own host name. Registry URLs never contain credentials; front-door
 authentication is a separate concern (see [AWID controller requests](awid-controller-requests.md)).
 
-## 1. Try It Locally
+## 1. Develop on the Services Locally
 
 This runs the services on your own machine, in Docker, with a local `awid`
 registry on `localhost`. It needs no DNS records.
@@ -101,7 +101,7 @@ docker compose up --build -d
 
 That resets Postgres and Redis.
 
-## 2. Company Deployment
+## 2. Run Each Service Yourself
 
 Most companies should follow
 [Your own domain, on your own servers](own-servers-install.md). Use this section
