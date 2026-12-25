@@ -179,6 +179,8 @@ type (
 		ConversationID string `json:"conversation_id"`
 		CreatedAt      string `json:"created_at"`
 		Code           string `json:"code"`
+		// Reason says more than the code: registryFork.
+		Reason string `json:"reason,omitempty"`
 	}
 	// syncReplayLine says that the lines up to the next synced line can be of
 	// mails that the program has: it gave no cursor, or the cursor that it
@@ -1615,7 +1617,11 @@ func (s *mailSync) deliver(mail awid.InboxMessage) bool {
 	}
 	s.remember(mail)
 	if code != "" {
-		return s.emit(syncWithheldLine{Type: "withheld", MessageID: mail.MessageID, ConversationID: mail.ConversationID, CreatedAt: mail.CreatedAt, Code: code})
+		line := syncWithheldLine{Type: "withheld", MessageID: mail.MessageID, ConversationID: mail.ConversationID, CreatedAt: mail.CreatedAt, Code: code}
+		if code == string(awid.IdentityMismatch) && s.reader.forked(mail.FromStableID) {
+			line.Reason = registryFork
+		}
+		return s.emit(line)
 	}
 	line := syncMailLine{Type: "mail"}
 	switch signed, source := typedThreadLine(mail); source {
@@ -2060,6 +2066,8 @@ func syncErrorReason(err error) string {
 		return otherPersonCode
 	case errors.Is(err, errReadingSeat):
 		return codeSendNeedsOwnClient
+	case awid.RecipientRegistryUnavailable(err):
+		return awid.ErrorCodeRecipientRegistryUnavailable
 	}
 	return ""
 }
@@ -2097,6 +2105,9 @@ func syncSendFailure(err error) string {
 	var standing *awid.MemberStandingError
 	var registry *awid.RegistryError
 	if errors.As(err, &unresolved) || errors.As(err, &standing) || errors.As(err, &registry) || errors.Is(err, errReadingSeat) {
+		return syncNotSent
+	}
+	if awid.RecipientRegistryUnavailable(err) {
 		return syncNotSent
 	}
 	if status, answered := awid.HTTPStatusCode(err); answered && status >= http.StatusBadRequest && status < http.StatusInternalServerError {

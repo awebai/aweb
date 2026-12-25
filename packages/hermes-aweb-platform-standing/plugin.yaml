@@ -34,7 +34,7 @@ optional_env:
     prompt: "Allow only active teammates? (true/false)"
     password: false
   - name: AWEB_STANDING_ALLOWED_USERS
-    description: "Comma-separated Aweb sender addresses allowed to talk to Hermes"
+    description: "IDs (did:aw:... or did:key:...) of the Aweb senders allowed to talk to Hermes, comma-separated"
     prompt: "Allowed Aweb senders"
     password: false
   - name: AWEB_STANDING_ALLOW_ALL_USERS

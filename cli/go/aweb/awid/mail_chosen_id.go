@@ -233,7 +233,7 @@ func isMessageIDTaken(err error) bool {
 func sendOutcomeUnknown(err error) bool {
 	var apiErr *APIError
 	if errors.As(err, &apiErr) {
-		return apiErr.StatusCode >= http.StatusInternalServerError
+		return apiErr.StatusCode >= http.StatusInternalServerError && !RecipientRegistryUnavailable(err)
 	}
 	var registryErr *RegistryError
 	var standing *MemberStandingError
@@ -335,8 +335,12 @@ func sentBefore(id string, stored chosenMail) *SendMessageResponse {
 
 // isDefinitiveRefusal reports whether err is the service's refusal of the
 // send: a 4xx answer, but not a timeout (408) or a rate limit (429), which
-// say "later", not "no".
+// say "later", not "no". The refusal of a recipient whom the registry could
+// not name counts too: it says that this send was not made.
 func isDefinitiveRefusal(err error) bool {
+	if RecipientRegistryUnavailable(err) {
+		return true
+	}
 	var apiErr *APIError
 	return errors.As(err, &apiErr) && apiErr.StatusCode >= 400 && apiErr.StatusCode < 500 &&
 		apiErr.StatusCode != http.StatusRequestTimeout && apiErr.StatusCode != http.StatusTooManyRequests

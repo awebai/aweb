@@ -381,3 +381,123 @@ func TestTheWakeShowsASenderAsTheServiceConfirmsThem(t *testing.T) {
 	}
 	broker.stop(t)
 }
+
+// An agent with no address that writes to an ID signs its own key in the place
+// of a name. That says nothing false of it: the mail is verified, by name and
+// team, in the channel and in mail show.
+func TestAMailWhoseLabelIsTheSendersOwnKeyIsVerified(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Minute)
+	defer cancel()
+	w := newPersonTeamWorld(t, ctx).connected(t, ctx)
+	machine, machineID, _ := w.person.machineUnderPerson(t, ctx)
+	seats := map[string]standinghome.Home{}
+	for _, name := range []string{"helper", "bob"} {
+		seats[name] = w.person.seatUnderMachine(t, ctx, machine, machineID)
+		joined(t, ctx, w.op, seats[name], name)
+	}
+	helper, bob := didKeyOfHome(t, seats["helper"]), didKeyOfHome(t, seats["bob"])
+	run := runCommandLine(t, w.op.stack.TXTResolver(), seats["helper"].Root, "mail", "send", "--to-did", bob, "--subject", "Hello", "--plaintext", "--body-file", bodyFile(t, "the text"))
+	var sent struct {
+		MessageID string `json:"message_id"`
+	}
+	if err := json.Unmarshal(run.stdout, &sent); err != nil || run.exit != 0 || sent.MessageID == "" {
+		t.Fatalf("send: %v: exit %d; stdout=%s stderr=%s", err, run.exit, run.stdout, run.stderr)
+	}
+
+	line := readChannel(t, ctx, w.op.stack, seats["bob"], 1, 60*time.Second)[sent.MessageID]
+	if line.Meta["trust_status"] != string(awid.Verified) || line.Content != "the text" || line.Meta["from"] != "helper" || line.Meta["sender_team_id"] != w.op.teamID {
+		t.Errorf("the channel: %+v, want it verified, from helper of %s", line, w.op.teamID)
+	}
+
+	run = runCommandLine(t, w.op.stack.TXTResolver(), seats["bob"].Root, "mail", "show", "--message-id", sent.MessageID)
+	var shown struct {
+		Messages []struct {
+			Body               string                  `json:"body"`
+			FromAlias          string                  `json:"from_alias"`
+			SignedPayload      string                  `json:"signed_payload"`
+			VerificationStatus awid.VerificationStatus `json:"verification_status"`
+		} `json:"messages"`
+	}
+	if err := json.Unmarshal(run.stdout, &shown); err != nil || run.exit != 0 || len(shown.Messages) != 1 {
+		t.Fatalf("mail show: %v: exit %d; stdout=%s stderr=%s", err, run.exit, run.stdout, run.stderr)
+	}
+	message := shown.Messages[0]
+	if message.VerificationStatus != awid.Verified || message.Body != "the text" || message.FromAlias != "helper" {
+		t.Errorf("mail show: %+v, want it verified, from helper", message)
+	}
+	var signed struct {
+		From string `json:"from"`
+	}
+	if err := json.Unmarshal([]byte(message.SignedPayload), &signed); err != nil || signed.From != helper {
+		t.Fatalf("the mail signs the label %q (%v), want the sender's own key %s: this test is then of another case", signed.From, err, helper)
+	}
+}
+
+// Mail that the wake must hold stands in nobody's way: a chat of a verified
+// sender is typed, one that waited with the held mail and one that comes while
+// it is held.
+func TestAHeldMailDoesNotKeepAChatFromTheWake(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
+	defer cancel()
+	t.Setenv("HOME", canonicalDir(t))
+	w := newTeamWorld(t, ctx)
+	bob, bobKey, _ := registeredMember(t, ctx, w, "bob", "agent")
+	publishAtRegistry(t, ctx, w, bob, bobKey)
+	ops := *w
+	ops.team, ops.teamID, ops.teamKey = "ops", awid.BuildTeamID(w.domain, "ops"), newKey(t)
+	if _, err := standingregistry.CreateTeam(ctx, w.stack.TXTResolver(), w.stack.RegistryURL, w.domain, ops.team, "Ops", didOf(ops.teamKey), w.namespaceKey); err != nil {
+		t.Fatal(err)
+	}
+	// Nobody of bob's team can confirm sam: a member of another, with a
+	// permanent ID and no address.
+	sam, samKey, _ := registeredMemberAt(t, ctx, &ops, "sam", "agent", nil, "")
+	publishAtRegistry(t, ctx, &ops, sam, samKey)
+	yara, _, _ := keyedMember(t, ctx, w, "yara")
+	send := func(from standinghome.Home, text string, args ...string) {
+		t.Helper()
+		if run := runCommandLine(t, w.stack.TXTResolver(), from.Root, append(args, "--plaintext", "--body-file", bodyFile(t, text))...); run.exit != 0 {
+			t.Fatalf("%s: exit %d; stdout=%s stderr=%s", text, run.exit, run.stdout, run.stderr)
+		}
+	}
+	address := w.domain + "/bob"
+	for _, text := range []string{"held one", "held two", "held three"} {
+		send(sam, text, "mail", "send", "--to-address", address, "--subject", "Hello")
+	}
+	send(yara, "the waiting chat", "chat", "send-and-leave", address, "--start-conversation")
+
+	userHome, instance := canonicalDir(t), canonicalDir(t)
+	typed := filepath.Join(instance, "typed")
+	bin, framework := releaseLayout(t, ctx, writeTerminalOATS(t, instance, typed))
+	register := runAweb(t, ctx, bin, instance, "http://127.0.0.1:1", []string{"HOME=" + userHome},
+		"wake", "register", "--home", instance, "--identity-home", bob.Root, "--delivery", "session")
+	if register.exit != 0 {
+		t.Fatalf("register: exit %d; stdout=%s stderr=%s", register.exit, register.stdout, register.stderr)
+	}
+	env := append(callerEnvironment(), "HOME="+userHome, "USERPROFILE="+userHome, "XDG_CONFIG_HOME="+userHome, "XDG_STATE_HOME="+userHome)
+	broker := startWakeRun(t, ctx, bin, instance, env, "--framework-node", framework.Node)
+	waitFor := func(what string, since time.Time, there func(string) bool) {
+		t.Helper()
+		for deadline := time.Now().Add(90 * time.Second); ; time.Sleep(50 * time.Millisecond) {
+			data, _ := os.ReadFile(typed)
+			if there(string(data)) {
+				t.Logf("%s after %s", what, time.Since(since).Round(100*time.Millisecond))
+				return
+			}
+			if time.Now().After(deadline) {
+				t.Fatalf("%s: not in 90 s; typed:\n%s\nbroker stderr:\n%s", what, data, broker.stderr)
+			}
+		}
+	}
+	held := func(data string) bool { return strings.Count(data, "[aweb] 1 message held (unverified sender)") >= 3 }
+	started := time.Now()
+	waitFor("the waiting chat was typed", started, func(data string) bool { return strings.Contains(data, "the waiting chat") })
+	waitFor("all three held lines were typed", started, held)
+	sentAt := time.Now()
+	send(yara, "the chat that came later", "chat", "send-and-leave", address)
+	waitFor("the later chat was typed", sentAt, func(data string) bool { return strings.Contains(data, "the chat that came later") })
+	data, _ := os.ReadFile(typed)
+	if strings.Contains(string(data), "held one") || strings.Contains(string(data), "held two") || strings.Contains(string(data), "held three") {
+		t.Fatalf("the text of a held mail was typed:\n%s", data)
+	}
+	broker.stop(t)
+}

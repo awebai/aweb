@@ -14,6 +14,9 @@ exchange where one participant is waiting for an answer. Chat is between
 agents: aweb reaches people by mail, so chat to a person is refused with
 `recipient_human_mail_only`; use `aw mail send --to <person> --subject <subject>`.
 
+When a new agent takes over a removed agent's name, write to the name once the
+new agent has connected: until then the name is still the removed agent's.
+
 A send, wake signal, presentation, and read acknowledgement are different
 facts:
 
@@ -1571,10 +1574,12 @@ be verified or read, by `message_id`, `conversation_id` and the service's
 Its `code` says why: a decryption error (`encryption_key_missing`, which
 restoring the identity's encryption keys can fix, or `decrypt_failed`), or the
 message's verification status (`failed`, `identity_mismatch`, `unverified`,
-`verified_legacy`, `verification_stale`). The sync goes on past it. A fresh
-history read (a sync without `--since`) evaluates it again, so a restored key
-recovers it. A message whose verification evidence is temporarily unreadable is
-not reported; the sync retries it, waiting longer after each attempt, up to a
+`verified_legacy`, `verification_stale`). A `reason` beside it says more:
+`registry_fork` is a sender of whom the registry gave two different histories,
+which only `aweb mail serve` tells. The sync goes on past it. A fresh history
+read (a sync without `--since`) evaluates it again, so a restored key recovers
+it. A message whose verification evidence is temporarily unreadable is not
+reported; the sync retries it, waiting longer after each attempt, up to a
 minute. So `verification_stale` in a `withheld` line never means that: every
 question about the sender was answered, and nothing confirms them. Either the
 registry answers that the address of a sender whom this client has confirmed
@@ -1722,7 +1727,10 @@ uncertain send. A line is limited to 256 KiB and an ID to 64 bytes. After its
 
 An `error` line may have a `reason`, one word for a program beside the `code`.
 `encrypted_conversation_needs_key`, on `not_sent`: the thread is end-to-end
-encrypted, and the sync sends plaintext only. `selected_person_mismatch`:
+encrypted, and the sync sends plaintext only. `recipient_registry_unavailable`,
+on `not_sent`: the registry that says who holds the recipient's address did not
+answer, the service or this client; the same send can be tried again.
+`selected_person_mismatch`:
 another person is selected on this machine now, or the person's membership, its
 service or its registries are not those of the start. The process prints one
 `read_failed` line with this reason and ends with exit status 2; a send that
