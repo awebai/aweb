@@ -192,12 +192,26 @@ For a send to a global address (`domain/name`):
    signed bytes or a signature are absent; storage alone never establishes
    `verified`. These checks preserve the original signed bytes and conversation
    ID.
+   An encrypted message is held to the same sender: the ID its envelope names
+   for the sender must be the authenticated sender's, and an address it names
+   must be the sender's own. A sender without an ID names none.
    A thread participant is the identity (`did:aw` for a global identity), not
    a per-team actor. The address selects identity and route, not a membership.
    Originating address sends leave recipient membership metadata null; a team
    alias may retain its selected member. Receiving services retain known native
    row references for storage and delivery events, without identity/team authority.
    Continuations preserve known references; access still compares participant DIDs.
+   The identity that the registry gives the address to receives a first message
+   to it, wherever that identity lives. A member of a team of that domain who has
+   only the name receives it when nobody holds the address, from its own team and
+   while it is a current member;
+   when the registry does not answer, the send is refused with `503` and reason
+   `recipient_registry_unavailable`, and nothing is sent.
+   That nobody holds an address is kept for up to ten minutes (after five it is
+   asked again behind a send), so an identity that is given the address in that
+   time may be missed until then. A service without
+   DNS or internet cannot ask who holds an address: it refuses a teammate's
+   address, and takes the teammate's bare name.
    Native admission's actor/team authority uses a separate current-membership
    projection for the target identity in the authenticated endpoint team.
 5. Federation delivery uses the resolved delivery origin and the target identity
@@ -564,7 +578,7 @@ is the same row's current alias, also set only when `active`: a reader checks
 that the signed sender name is that alias, so the name binds to the signing key
 at read time, as the roster read did.
 The projection includes humans without publishing them in the agent roster.
-HTTP and MCP inbox and contact-mail reads use this same projection owner after
+HTTP reads and every MCP reader use this same projection owner after
 participant authorization; MCP carries the stored delivery team and sender ID
 rather than selecting a different membership row. Incoming attribution lives
 in `aweb.messaging.mail_attribution`. Event wakes consume its preloaded
@@ -687,10 +701,16 @@ is settled by the projection with no roster read (aweb-aegq.3.1):
 | Projection missing | The authenticated live roster can only contradict: no such member, or one with another key, is `identity_mismatch`; the same key is `verification_stale` |
 | Failed signature or recipient mismatch | Preserve failure; never promote |
 
-The local-sender pin rule is unchanged, with the projection as its evidence: the
-previous holder of a team-scoped name keeps its pin under a retired key, and a
-real domain/name address is never touched
-([`local-sender-v2`](../test-vectors/trust/local-sender-v2.json)).
+The signed name may also be the sender's own `did:key`, which an agent without an
+address signs when it writes to an ID, or be absent: neither contradicts the row.
+Another key there is an `identity_mismatch`.
+
+A sender with no signed stable ID is their key, so nothing is pinned for them:
+another key is another sender, and the member row, read with every message, names
+the member's current key. Their mail reads, writes and frees no trust entry, also
+not one kept under the same name for the identity that holds the name now. Go and
+channel-core answer the same shared cases
+([`sender-label-v1`](../test-vectors/trust/sender-label-v1.json)).
 
 The encrypted sender's `from.team_id` is protected envelope data, not membership
 authority. The read-time server field supplies membership authority and survives
@@ -725,6 +745,66 @@ channel-core:
 `domain/name` stays a way to write a first message to a local member whose name
 nobody holds as an address. It does not select a participant of an existing
 chat.
+
+## Readers that show a message's text
+
+An MCP client verifies nothing itself: it, and the model behind it, reads what
+the tool answers. So every MCP tool that shows a message's words (`check_mail`,
+`list_threads`, `check_chats`, `read_chat`, the replies `send_chat` waited for,
+and `read_contact_messages` for mail and chat) says beside them whose they are,
+through one function (`aweb.messaging.sender_reading`):
+
+- `verification_status`, in the client's words. After the signature:
+
+  | The signed sender | Word |
+  | --- | --- |
+  | The reader's own key | `verified` |
+  | Not the sender, or not the address, the message was accepted from | `identity_mismatch` |
+  | No permanent ID | As the [same-team table](#received-cross-team-local-senders) for a local sender, but no roster is asked |
+  | A permanent ID and no address | `verified` when the membership is active and is this ID's, and the registry gives the ID this key; `verification_stale` when the membership is unknown; otherwise `identity_mismatch` |
+  | A permanent ID and an address | `verified` when the registry gives the address to this ID with this key, whatever its membership: an agent keeps its address when it leaves a team |
+
+  A registry that cannot be read gives `verification_stale`, never `verified`.
+  One that names another address holder, another key for a chat message, or no
+  such address gives `identity_mismatch`.
+
+  In two cases the word is not the clients', since this reader asks neither the
+  ID's log nor a roster. Both are `verification_stale` here, with the text shown,
+  and asking again does not change them:
+
+  - Mail signed by a key that is not the one the registry gives the ID now; the
+    `sender_notice` says so. A client looks in the ID's whole log whether the key
+    was the ID's when the mail was sent
+    ([Mail signed by a retired key](trust-model.md#mail-signed-by-a-retired-key)).
+  - A sender with no permanent ID and no member row. A client asks the reader's
+    own team, and says `identity_mismatch` when it has no such member, or one with
+    another key.
+
+  In all else a sender with no permanent ID reads as the clients read them; the
+  three answer the same shared cases
+  ([`sender-label-v1`](../test-vectors/trust/sender-label-v1.json)).
+- `sender_membership`, the projection above.
+- `from_address`, empty for a sender without a `did:aw`, who is
+  [shown by name and team](#how-a-sender-without-a-didaw-is-shown).
+- `sender_notice`, just before the text: what those two mean, in a sentence, for
+  a reader that is a model. For an inactive membership it is "The sender is no
+  longer in the team `<team ID>`." It is empty when there is nothing to say.
+  `check_mail` marks what it lists as read, so beside a mail that it withholds it
+  says how to list it again.
+- `content_withheld`, true for `failed` and `identity_mismatch`, as
+  [channel-core withholds](receiving-events.md#autonomous-message-presentation).
+  The text, its subject and attachments, and the signed bytes, which hold the
+  text too, are then left out.
+
+`list_threads` shows two mails' words: these members speak of the last mail, and
+`title_verification_status` and `title_sender_notice` of the first, whose
+subject is the title.
+
+A page reads its senders' memberships once, and asks the registry once for each
+sender, through the server's cache; a cached answer that disagrees with the
+message is asked again past the cache, once. The word is for display. Whether a
+conversation may continue is decided from the signed bytes alone, so a thread
+can be answered whatever its last writer reads as.
 
 ## Negotiated human-channel definitions (P0)
 

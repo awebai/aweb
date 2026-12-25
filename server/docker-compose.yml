@@ -1,3 +1,6 @@
+# The services on your own machine, to develop on them: plain HTTP, and a registry
+# without a signing key, so `aweb mail` does not work with it. To run them for
+# people, add docker-compose.own.yml: docs/own-servers-install.md.
 services:
   redis:
     image: redis:7-alpine

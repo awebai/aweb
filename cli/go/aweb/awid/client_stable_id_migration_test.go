@@ -2,6 +2,7 @@ package awid
 
 import (
 	"context"
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"testing"
@@ -149,5 +150,114 @@ func TestStableIDMigrationReportsWhyItDeclined(t *testing.T) {
 				t.Fatalf("decline does not identify the situation: %+v", got[0])
 			}
 		})
+	}
+}
+
+// What a stored entry vouches for when a message claims a permanent ID.
+func TestClaimedIDEntryConformanceVectors(t *testing.T) {
+	raw, err := os.ReadFile(filepath.Join("..", "..", "..", "..", "test-vectors", "trust", "claimed-id-entry-v1.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	type entry struct {
+		Under    string  `json:"under"`
+		StableID *string `json:"stable_id"`
+		DIDKey   string  `json:"did_key"`
+	}
+	var file struct {
+		Schema  string `json:"schema"`
+		Address string `json:"address"`
+		FromDID string `json:"from_did"`
+		Vectors []struct {
+			Name           string             `json:"name"`
+			Entry          *entry             `json:"entry"`
+			ClaimedID      string             `json:"claimed_id"`
+			Registry       string             `json:"registry"`
+			ExpectedStatus VerificationStatus `json:"expected_status"`
+			ExpectedEntry  json.RawMessage    `json:"expected_entry"`
+		} `json:"vectors"`
+	}
+	if err := json.Unmarshal(raw, &file); err != nil {
+		t.Fatal(err)
+	}
+	if file.Schema != "aweb.trust.claimed-id-entry.v1" || len(file.Vectors) == 0 {
+		t.Fatalf("schema=%q with %d vectors", file.Schema, len(file.Vectors))
+	}
+	for _, vector := range file.Vectors {
+		t.Run(vector.Name, func(t *testing.T) {
+			c, pins := migrationClient(t, "")
+			if e := vector.Entry; e != nil {
+				pins.StorePin(e.Under, file.Address, "", "")
+				pins.Pins[e.Under].DIDKey = e.DIDKey
+				if e.StableID != nil {
+					pins.Pins[e.Under].StableID = *e.StableID
+				}
+			}
+			switch vector.Registry {
+			case "confirms":
+				c.SetResolver(registryNaming{did: file.FromDID, stableID: vector.ClaimedID})
+			case "absent":
+				c.SetResolver(registryByAddress{})
+			case "unavailable":
+				c.SetResolver(stubIdentityResolver{resolve: func(context.Context, string) (*ResolvedIdentity, error) { return nil, context.DeadlineExceeded }})
+			default:
+				t.Fatalf("registry=%q", vector.Registry)
+			}
+			got, _ := c.NormalizeReceivedSender(context.Background(), Verified, ReceivedSender{Address: file.Address, Alias: "bob", DID: file.FromDID, StableID: vector.ClaimedID})
+			if got != vector.ExpectedStatus {
+				t.Errorf("status=%s, want %s", got, vector.ExpectedStatus)
+			}
+			if vector.ExpectedEntry == nil {
+				return
+			}
+			var want *entry
+			if err := json.Unmarshal(vector.ExpectedEntry, &want); err != nil {
+				t.Fatal(err)
+			}
+			under := pins.Addresses[file.Address]
+			if want == nil {
+				if under != "" || len(pins.Pins) != 0 {
+					t.Errorf("an entry was written: %+v", pins)
+				}
+				return
+			}
+			pin := pins.Pins[under]
+			if under != want.Under || pin == nil || len(pins.Pins) != 1 || pin.DIDKey != want.DIDKey || want.StableID == nil && pin.StableID != "" || want.StableID != nil && pin.StableID != *want.StableID {
+				t.Errorf("the entry is under %q, %+v; want %+v", under, pin, want)
+			}
+		})
+	}
+}
+
+// An entry of a key alone vouches for no permanent ID: a message that claims
+// one is stale, and the entry stays, until the registry confirms it. The same
+// message then reads verified.
+func TestAKeyOnlyEntryWaitsForTheRegistryToConfirmTheID(t *testing.T) {
+	const address = "acme.com/bob"
+	ctx := context.Background()
+	c, pins := migrationClient(t, "")
+	registry := registryNaming{did: migrationDID, stableID: migrationStableID}
+	away := stubIdentityResolver{resolve: func(context.Context, string) (*ResolvedIdentity, error) { return nil, context.DeadlineExceeded }}
+	read := func(stableID string) VerificationStatus {
+		// The registry's answer is asked again, as by the next command.
+		c.metaCache.Delete(address)
+		status, _ := c.NormalizeReceivedSender(ctx, Verified, ReceivedSender{Address: address, Alias: "bob", DID: migrationDID, StableID: stableID})
+		return status
+	}
+
+	pins.StorePin(migrationDID, address, "", "")
+	c.SetResolver(away)
+	for _, claimed := range []string{migrationStableID, "did:aw:another"} {
+		if got := read(claimed); got != VerificationStale || pins.Addresses[address] != migrationDID || len(pins.Pins) != 1 || pins.Pins[migrationDID].StableID != "" {
+			t.Fatalf("%s with the registry away: %s, entries %+v", claimed, got, pins)
+		}
+	}
+	c.SetResolver(registry)
+	if got := read(migrationStableID); got != Verified || pins.Addresses[address] != migrationStableID || len(pins.Pins) != 1 {
+		t.Fatalf("with the registry's answer: %s, entries %+v", got, pins)
+	}
+	c.SetResolver(away)
+	if got := read(migrationStableID); got != Verified {
+		t.Fatalf("with an entry of the ID and the registry away: %s", got)
 	}
 }

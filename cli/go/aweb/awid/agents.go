@@ -5,6 +5,7 @@ import (
 	"crypto/ed25519"
 	"errors"
 	"fmt"
+	"net/http"
 	"net/url"
 	"os"
 	"strings"
@@ -136,38 +137,6 @@ func (c *Client) e2eeGlobalRecipientFromAgent(ctx context.Context, agent AgentVi
 		DeliveryOrigin: strings.TrimSpace(identity.DeliveryOrigin),
 		InboundMode:    strings.TrimSpace(agent.InboundMode),
 	}, nil
-}
-
-func (c *Client) learnedE2EERecipientFromEnvelope(envelope *E2EEMessageEnvelope) (E2EERecipientKey, bool, error) {
-	if envelope == nil {
-		return E2EERecipientKey{}, false, nil
-	}
-	from := envelope.From
-	if strings.TrimSpace(from.DID) == "" {
-		return E2EERecipientKey{}, false, nil
-	}
-	for _, self := range []string{c.did, c.stableID, c.address} {
-		self = strings.TrimSpace(self)
-		if self == "" {
-			continue
-		}
-		for _, candidate := range []string{from.DID, from.StableID, from.Address} {
-			if strings.EqualFold(strings.TrimSpace(candidate), self) {
-				return E2EERecipientKey{}, false, nil
-			}
-		}
-	}
-	if strings.TrimSpace(from.Address) != "" {
-		return E2EERecipientKey{}, false, nil
-	}
-	if !strings.HasPrefix(strings.TrimSpace(from.DID), "did:key:") {
-		return E2EERecipientKey{}, false, nil
-	}
-	recipient, err := E2EERecipientFromEnvelopeSender(envelope, time.Now().UTC())
-	if err != nil {
-		return E2EERecipientKey{}, true, fmt.Errorf("local-only E2E reply target %s cannot be used: %w", strings.TrimSpace(from.DID), err)
-	}
-	return recipient, true, nil
 }
 
 type ListAgentsResponse struct {
@@ -424,6 +393,10 @@ func (r *TeamRosterResolver) fetchRoster(ctx context.Context, teamID string, for
 		headers = map[string]string{"Cache-Control": "no-cache"}
 	}
 	if err := r.Client.DoWithHeaders(ctx, "GET", "/v1/agents", nil, &out, headers); err != nil {
+		if httpStatusIs(err, http.StatusNotFound) {
+			// The service has no roster to read: that says nothing of a member.
+			return teamRosterSnapshot{}, fmt.Errorf("TeamRosterResolver: the service has no team roster: %v", err)
+		}
 		return teamRosterSnapshot{}, err
 	}
 	if strings.TrimSpace(out.TeamID) != teamID {

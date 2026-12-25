@@ -13,6 +13,81 @@ import (
 // preserve the field without inventing an address for an identity.
 const receivedHeadsField = "received_identity_heads"
 
+// forkedIdentitiesField holds the identities of which one reader's stores had
+// two different log entries at one sequence (JoinPinStores), by registry, with
+// the lowest such sequence. Nothing removes a mark.
+const forkedIdentitiesField = "forked_identities"
+
+// IdentityForked says whether a registry told this reader two histories of
+// stableID. In a store whose marks do not read, every identity is: such a
+// store is refused where it is read (ParsePinStore), and trusts nobody.
+func (ps *PinStore) IdentityForked(stableID string) bool {
+	forks, err := ps.forkedIdentities()
+	for _, ids := range forks {
+		if _, forked := ids[strings.TrimSpace(stableID)]; forked {
+			return true
+		}
+	}
+	return err != nil
+}
+
+// identityForkedAt is IdentityForked for the registry at registryURL. Neither
+// history is trusted, nor a longer one that this registry tells later: what
+// the identity signed is not verified while this registry answers for it. Each
+// check of a sender against a registry asks it, for a sender with an address
+// (checkStableIdentityRegistry) and for one without (normalizeReceivedSender).
+func (ps *PinStore) identityForkedAt(registryURL, stableID string) bool {
+	forks, err := ps.forkedIdentities()
+	_, forked := forks[registryURL][strings.TrimSpace(stableID)]
+	return forked || err != nil
+}
+
+func (ps *PinStore) forkedIdentities() (map[string]map[string]int, error) {
+	if ps == nil {
+		return nil, nil
+	}
+	ps.mu.Lock()
+	defer ps.mu.Unlock()
+	marks, held := ps.unknown[forkedIdentitiesField]
+	if !held {
+		return nil, nil
+	}
+	return decodeForkedIdentities(marks)
+}
+
+// decodeForkedIdentities reads a store's marks. Marks that do not read are an
+// error, and never no marks.
+func decodeForkedIdentities(raw any) (map[string]map[string]int, error) {
+	forks := map[string]map[string]int{}
+	data, err := json.Marshal(raw)
+	if err == nil {
+		err = json.Unmarshal(data, &forks)
+	}
+	if err != nil || len(forks) == 0 {
+		return nil, fmt.Errorf("invalid marks of forked identities")
+	}
+	for _, ids := range forks {
+		if len(ids) == 0 {
+			return nil, fmt.Errorf("invalid marks of forked identities")
+		}
+		for _, seq := range ids {
+			if seq < 1 {
+				return nil, fmt.Errorf("invalid marks of forked identities")
+			}
+		}
+	}
+	return forks, nil
+}
+
+func markFork(forks map[string]map[string]int, registry, id string, seq int) {
+	if forks[registry] == nil {
+		forks[registry] = map[string]int{}
+	}
+	if marked, ok := forks[registry][id]; !ok || seq < marked {
+		forks[registry][id] = seq
+	}
+}
+
 // identityCheckpointWrite records one verified head.
 type identityCheckpointWrite struct {
 	RegistryURL string
@@ -123,9 +198,6 @@ func (c *Client) saveIdentityCheckpoint(write identityCheckpointWrite) error {
 	}
 	c.pinStore.mu.Lock()
 	defer c.pinStore.mu.Unlock()
-	if c.pinStore.unknown == nil {
-		c.pinStore.unknown = make(map[string]any)
-	}
 	heads, err := c.identityCheckpoints()
 	if err != nil {
 		return err
@@ -141,16 +213,9 @@ func (c *Client) saveIdentityCheckpoint(write identityCheckpointWrite) error {
 		return fmt.Errorf("identity checkpoint fork")
 	}
 	heads[write.RegistryURL][write.StableID] = write.Head
-	// Plain values are required by the pin store's unknown-field serializer.
-	data, err := json.Marshal(heads)
-	if err != nil {
+	if err := c.pinStore.setRootField(receivedHeadsField, heads, len(heads)); err != nil {
 		return err
 	}
-	var plain map[string]any
-	if err := json.Unmarshal(data, &plain); err != nil {
-		return err
-	}
-	c.pinStore.unknown[receivedHeadsField] = plain
 	if write.CarriesPinAnchor {
 		if pin, ok := c.pinStore.Pins[write.StableID]; ok && pin != nil {
 			pin.LogSeq, pin.LogEntryHash = 0, ""
@@ -160,5 +225,28 @@ func (c *Client) saveIdentityCheckpoint(write identityCheckpointWrite) error {
 		c.pinStore.undurable.Store(true)
 		return err
 	}
+	return nil
+}
+
+// setRootField keeps value, which has count entries, in the store's root
+// metadata; with none, the field is absent. The caller holds the store's lock.
+func (ps *PinStore) setRootField(field string, value any, count int) error {
+	if count == 0 {
+		delete(ps.unknown, field)
+		return nil
+	}
+	// Plain values are required by the pin store's unknown-field serializer.
+	data, err := json.Marshal(value)
+	if err != nil {
+		return err
+	}
+	var plain map[string]any
+	if err := json.Unmarshal(data, &plain); err != nil {
+		return err
+	}
+	if ps.unknown == nil {
+		ps.unknown = map[string]any{}
+	}
+	ps.unknown[field] = plain
 	return nil
 }

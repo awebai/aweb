@@ -27,9 +27,6 @@ func TestPersistentRefusalBacksOffAndResumeRecovers(t *testing.T) {
 	oats := writeStateOATS(t, root, inputPath, "shell")
 	var acks atomic.Int32
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
-		if serveWakeSender(w, req) {
-			return
-		}
 		if req.Method == http.MethodGet {
 			_ = json.NewEncoder(w).Encode(map[string]any{"messages": []map[string]any{signedWakeMessage(t, "mail", map[string]any{"message_id": "mail-1", "from_alias": "bob", "body": "persistent refusal mail", "created_at": "2026-01-01T00:00:00Z"})}})
 		} else {

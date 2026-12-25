@@ -179,6 +179,8 @@ type (
 		ConversationID string `json:"conversation_id"`
 		CreatedAt      string `json:"created_at"`
 		Code           string `json:"code"`
+		// Reason says more than the code: registryFork.
+		Reason string `json:"reason,omitempty"`
 	}
 	// syncReplayLine says that the lines up to the next synced line can be of
 	// mails that the program has: it gave no cursor, or the cursor that it
@@ -385,6 +387,8 @@ type mailSync struct {
 	// cursor of a synced line never passes it.
 	unheld   bool
 	unheldAt time.Time
+	// saidKeyless: stderr has said that the service names no member's key.
+	saidKeyless bool
 	// cursor is the cursor of the last synced line.
 	cursor string
 	// titles are the titles of threads that the client checked, by
@@ -1613,7 +1617,11 @@ func (s *mailSync) deliver(mail awid.InboxMessage) bool {
 	}
 	s.remember(mail)
 	if code != "" {
-		return s.emit(syncWithheldLine{Type: "withheld", MessageID: mail.MessageID, ConversationID: mail.ConversationID, CreatedAt: mail.CreatedAt, Code: code})
+		line := syncWithheldLine{Type: "withheld", MessageID: mail.MessageID, ConversationID: mail.ConversationID, CreatedAt: mail.CreatedAt, Code: code}
+		if code == string(awid.IdentityMismatch) && s.reader.forked(mail.FromStableID) {
+			line.Reason = registryFork
+		}
+		return s.emit(line)
 	}
 	line := syncMailLine{Type: "mail"}
 	switch signed, source := typedThreadLine(mail); source {
@@ -1657,11 +1665,16 @@ func (s *mailSync) hold(mail awid.InboxMessage) {
 		return
 	}
 	_, already := s.held[mail.MessageID]
+	keyless := !s.saidKeyless && senderKeyNotSent(mail)
+	s.saidKeyless = s.saidKeyless || keyless
 	full := !already && len(s.held) >= mailSyncSeenLimit
 	if !already && !full {
 		s.held[mail.MessageID] = syncArrival{messageID: mail.MessageID, conversationID: mail.ConversationID, createdAt: mail.CreatedAt}
 	}
 	s.mu.Unlock()
+	if keyless {
+		fmt.Fprintln(s.errOut, "aweb mail sync: this server does not say whose key signed a mail, so mail of senders with no permanent ID waits; upgrade the server")
+	}
 	if full {
 		s.mu.Lock()
 		if at := syncTime(mail.CreatedAt); !s.unheld || at.Before(s.unheldAt) {
@@ -1675,6 +1688,13 @@ func (s *mailSync) hold(mail awid.InboxMessage) {
 	case s.heldMore <- struct{}{}:
 	default:
 	}
+}
+
+// senderKeyNotSent says whether mail waits because the service holds its sender
+// as an active member and does not send the member's key.
+func senderKeyNotSent(mail awid.InboxMessage) bool {
+	member := mail.SenderMembership
+	return member != nil && member.State == "active" && member.MemberDIDAW == "" && member.MemberDIDKey == ""
 }
 
 // holding says whether a mail is held.
@@ -2046,6 +2066,8 @@ func syncErrorReason(err error) string {
 		return otherPersonCode
 	case errors.Is(err, errReadingSeat):
 		return codeSendNeedsOwnClient
+	case awid.RecipientRegistryUnavailable(err):
+		return awid.ErrorCodeRecipientRegistryUnavailable
 	}
 	return ""
 }
@@ -2083,6 +2105,9 @@ func syncSendFailure(err error) string {
 	var standing *awid.MemberStandingError
 	var registry *awid.RegistryError
 	if errors.As(err, &unresolved) || errors.As(err, &standing) || errors.As(err, &registry) || errors.Is(err, errReadingSeat) {
+		return syncNotSent
+	}
+	if awid.RecipientRegistryUnavailable(err) {
 		return syncNotSent
 	}
 	if status, answered := awid.HTTPStatusCode(err); answered && status >= http.StatusBadRequest && status < http.StatusInternalServerError {

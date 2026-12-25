@@ -13,8 +13,8 @@ import (
 // A long-running read (aweb mail sync's watch) keeps one sender-roster scope
 // for its whole life. A member who joins after the scope's first read is
 // absent from the reused roster: the reader reads it once more for that
-// sender, and decides on that answer. Present is verified, absent again is
-// identity_mismatch, and a failed read is verification_stale. Each sender
+// sender, and decides on that answer. Absent again is identity_mismatch;
+// present, or a failed read, is verification_stale. Each sender
 // costs at most one such read in the scope (aweb-aegq.4.8).
 func TestSenderRosterScopeReadsAgainOnceForASenderItLacks(t *testing.T) {
 	_, selfKey, err := ed25519.GenerateKey(nil)
@@ -70,15 +70,15 @@ func TestSenderRosterScopeReadsAgainOnceForASenderItLacks(t *testing.T) {
 		}
 	}
 
-	expect("alice", aliceDID, Verified, 1)
-	expect("alice", aliceDID, Verified, 1)
+	expect("alice", aliceDID, VerificationStale, 1)
+	expect("alice", aliceDID, VerificationStale, 1)
 
 	mu.Lock()
 	agents = append(agents, AgentView{Alias: "carol", DIDKey: carolDID, IdentityScope: IdentityModeLocal})
 	mu.Unlock()
-	expect("carol", carolDID, Verified, 2)
-	expect("carol", carolDID, Verified, 2)
-	expect("alice", aliceDID, Verified, 2)
+	expect("carol", carolDID, VerificationStale, 2)
+	expect("carol", carolDID, VerificationStale, 2)
+	expect("alice", aliceDID, VerificationStale, 2)
 
 	// A sender the team does not hold: one read to confirm, then no more.
 	expect("zed", zedDID, IdentityMismatch, 3)
@@ -90,7 +90,7 @@ func TestSenderRosterScopeReadsAgainOnceForASenderItLacks(t *testing.T) {
 	mu.Unlock()
 	expect("dave", daveDID, VerificationStale, 4)
 	expect("dave", daveDID, VerificationStale, 4)
-	expect("carol", carolDID, Verified, 4)
+	expect("carol", carolDID, VerificationStale, 4)
 }
 
 // A sender for whom the server holds no row, and who signs a name of the
