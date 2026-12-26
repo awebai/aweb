@@ -1,12 +1,13 @@
 #!/usr/bin/env node
 // aweb.messaging's hooks and readiness check. The kernel runs it as `node <this> <event>`:
 //   spawn          the seat start (required; publishes its receipt on fd 3, reads acks on fd 4)
+//   launch         every later start: a permanent agent's new grant; another agent's launch stays as recorded
 //   retire         reconciliation within the seat receipt, answered as the last JSON line
 //   binding-check  the readiness check: one JSON request on stdin, one answer on stdout
 // binding-normalize and binding-bind are declared because the binding interface names them; the
 // kernel asks only for the check, and they refuse.
 import { readFileSync, readSync, writeSync } from "node:fs";
-import { hasPermanentGrant, hasPermanentReceipt, retirePermanentRun, startPermanentRun } from "../lib/permanent-run.mjs";
+import { hasPermanentGrant, hasPermanentReceipt, relaunchPermanentRun, retirePermanentRun, startPermanentRun } from "../lib/permanent-run.mjs";
 import { runNative } from "../lib/native.mjs";
 import { checkReadiness } from "../lib/readiness.mjs";
 import { receiptPublisher } from "../lib/receipt.mjs";
@@ -42,6 +43,20 @@ if (event === "spawn") {
   // Every launch of the agent has these: its client, the home it speaks from, and, on Claude, the
   // channel its mail comes through.
   console.log(JSON.stringify({ env: answer.env, ...(answer.launch ? { launch: answer.launch } : {}), ...(answer.warning ? { warning: answer.warning } : {}) }));
+} else if (event === "launch") {
+  let receipt;
+  try { receipt = JSON.parse(process.env.OATS_META || "{}"); } catch { receipt = null; }
+  if (!hasPermanentReceipt(receipt)) console.log(JSON.stringify({ unchanged: true }));
+  else {
+    const { ok, code, message, ...answer } = relaunchPermanentRun(process.env, receipt);
+    if (!ok) {
+      const reason = `aweb.messaging: ${code}: ${message}`;
+      process.stderr.write(`${reason}\n`);
+      console.log(JSON.stringify({ warning: reason }));
+      process.exit(1);
+    }
+    console.log(JSON.stringify(answer));
+  }
 } else if (event === "retire") {
   let receipt;
   try { receipt = JSON.parse(process.env.OATS_META || "{}"); } catch { receipt = null; }

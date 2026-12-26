@@ -9,11 +9,11 @@ import (
 	"github.com/spf13/cobra"
 )
 
-// The verified native owner attaches this command only after it has selected
-// the person and installed the protected resident lookup.
-func newPermanentRunCommand(owner permanentRunOwner) *cobra.Command {
+// newPermanentRunCommand is the framework's own: its hook starts a run and
+// releases it, and a start asks prepare first which agent it is.
+func newPermanentRunCommand(open func(ctx context.Context, operation string) (permanentRunOwner, error)) *cobra.Command {
 	group := &cobra.Command{Use: "permanent-run", Hidden: true}
-	for _, op := range []string{"prepare", "mint", "release"} {
+	for _, op := range []string{"prepare", "start", "release"} {
 		var request string
 		command := &cobra.Command{
 			Use: op, Args: cobra.NoArgs,
@@ -22,17 +22,20 @@ func newPermanentRunCommand(owner permanentRunOwner) *cobra.Command {
 				if request != "-" || !asJSON {
 					return usage("the private permanent run exchange requires --request-json - and --json")
 				}
+				owner, err := open(cmd.Context(), op)
+				if err != nil {
+					return err
+				}
 				return owner.run(cmd.Context(), op, cmd.InOrStdin(), cmd.OutOrStdout())
 			},
 		}
 		command.Flags().StringVar(&request, "request-json", "", "Read the private request from stdin")
 		group.AddCommand(command)
 	}
+	group.AddCommand(newPermanentRunEndCommand())
 	return group
 }
 
-// This is the native side of the private paired invocation. The outer
-// owner adapter supplies the protected lookup separately from stdin.
 func (o permanentRunOwner) run(ctx context.Context, operation string, input io.Reader, output io.Writer) error {
 	raw, err := io.ReadAll(io.LimitReader(input, seatBindingInputMaxBytes+1))
 	if err != nil {
@@ -56,12 +59,12 @@ func (o permanentRunOwner) run(ctx context.Context, operation string, input io.R
 		answer = struct {
 			Binding permanentRunBinding `json:"binding"`
 		}{binding}
-	case "mint":
+	case "start":
 		var request permanentRunMint
 		if err := decodePermanentRun(raw, &request); err != nil {
 			return err
 		}
-		answer, err = o.mint(ctx, request)
+		answer, err = o.start(ctx, request)
 	case "release":
 		var request permanentRunRelease
 		if err := decodePermanentRun(raw, &request); err != nil {

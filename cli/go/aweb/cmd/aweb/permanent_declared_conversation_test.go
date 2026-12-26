@@ -128,7 +128,7 @@ func checkDeclaredPermanentConversation(
 		}
 		scopes := slices.Clone(state.Scopes)
 		slices.Sort(scopes)
-		if !slices.Equal(scopes, []string{"chat.read", "chat.send", "events.read", "mail.read", "mail.send"}) {
+		if !slices.Equal(scopes, slices.Sorted(slices.Values(permanentWorkerScopes))) {
 			t.Fatalf("framework worker has scopes %q", state.Scopes)
 		}
 		checkMailSeatFiles(t, grantHome)
