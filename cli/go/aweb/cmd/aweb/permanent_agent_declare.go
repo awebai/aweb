@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"runtime"
+	"slices"
 	"strings"
 
 	"github.com/awebai/aw/aweb/internal/orgcreate"
@@ -29,6 +30,11 @@ func (m permanentAgentMaker) declare(ctx context.Context, definition *orgDefinit
 	byHand := func(why string, args ...any) error {
 		return refuse("permanent_agent_not_declared", "aweb-org.yaml doesn't name %s yet, and I can't add it here: %s. Nothing was changed.\nAdd this under team %s, or ask your aweb agent to propose it:\n%sCommit it. aweb org plan shows all that waits to take effect; a person who holds the organization's key applies it. Then run this again.",
 			agent.Name, fmt.Sprintf(why, args...), team.Name, entry)
+	}
+	for _, other := range definition.Teams {
+		if other.Name != team.Name && slices.ContainsFunc(other.PermanentAgents, func(there orgPermanentAgent) bool { return there.Name == agent.Name }) {
+			return refuse("permanent_agent_name_taken", "aweb-org.yaml has a permanent agent %s in team %s. Start that one with --team %s, or give the new agent another name.", agent.Name, other.Name, other.Name)
+		}
 	}
 	founder, err := orgcreate.FounderHome(".", definition.Organization)
 	if err != nil {
@@ -97,17 +103,19 @@ func (m permanentAgentMaker) declare(ctx context.Context, definition *orgDefinit
 		question += "I'll commit just that change."
 	}
 	question += " The commit stays on this computer.\n"
-	author, email := commitAuthor(ctx, person)
+	author, email := commitAuthor(ctx, person, plan, definition.Organization)
 	if author != "" {
 		question += "I'll use " + email + " as the author of this commit only.\n"
 	}
 	question += fmt.Sprintf("Then I'll apply the file to %s.\n", definition.Organization)
-	if len(effects) > 0 && effects[0] == startsReportsChange+holdsOnceApplied {
-		effects = effects[1:]
+	effects = beyondAgent(effects, team, agent)
+	shown := effects
+	if len(shown) > 0 && shown[0] == startsReportsChange+holdsOnceApplied {
+		shown = shown[1:]
 		question += "Applying this file lets each team see which of its agents are running, when they run and whether they're working. It doesn't share what they write.\n"
 	}
-	if effects = beyondAgent(effects, team, agent); len(effects) > 0 {
-		question += "It also does this, for the first time:\n" + shownChanges(effects, *agent.Owner)
+	if len(shown) > 0 {
+		question += "It also does this, for the first time:\n" + shownChanges(shown, *agent.Owner)
 	}
 	if address != nil {
 		question += fmt.Sprintf("%s already has an address, from an earlier run.\n", agent.Address)
@@ -116,7 +124,7 @@ func (m permanentAgentMaker) declare(ctx context.Context, definition *orgDefinit
 	if err != nil {
 		return err
 	}
-	yes, err := person.Confirm(question + fmt.Sprintf("Create and start %s in %s on this computer, %s? You'll be responsible for what it does. [y/N] ", agent.Address, team.Name, strings.TrimSuffix(computer, ".local")))
+	yes, err := person.Confirm(question + asWhom(person.ID) + fmt.Sprintf("Create and start %s in %s on this computer, %s? You'll be responsible for what it does. [y/N] ", agent.Address, team.Name, strings.TrimSuffix(computer, ".local")))
 	if err != nil {
 		return err
 	}
@@ -148,7 +156,7 @@ func (m permanentAgentMaker) declare(ctx context.Context, definition *orgDefinit
 	if len(problems) > 0 || !bytes.Equal(written.source, with) {
 		return refuse("organization_changed", "aweb-org.yaml changed after it was committed, so %s wasn't created. Run this again.", agent.Name)
 	}
-	m.agreed = with
+	m.agreed, m.effects = with, effects
 	return m.start(ctx, written, team.Name, agent)
 }
 
@@ -300,8 +308,9 @@ func waitingEffects(definition *orgDefinition, plan *orgPlan, git gitPlace) (eff
 }
 
 // commitAuthor is who the person is in a commit when their Git has no name for
-// them: their address in the organisation. Both are empty when it has one.
-func commitAuthor(ctx context.Context, person *personSelection) (name, email string) {
+// them: their address in organization, else the email they signed in with. Both
+// are empty when it has one.
+func commitAuthor(ctx context.Context, person *personSelection, plan *orgPlan, organization string) (name, email string) {
 	known := true
 	for _, who := range []string{"GIT_AUTHOR_IDENT", "GIT_COMMITTER_IDENT"} {
 		known = known && exec.CommandContext(ctx, "git", "-c", "user.useConfigOnly=true", "var", who).Run() == nil
@@ -309,10 +318,17 @@ func commitAuthor(ctx context.Context, person *personSelection) (name, email str
 	if known {
 		return "", ""
 	}
-	if domain, local, ok := strings.Cut(person.Address, "/"); ok {
-		return person.Address, local + "@" + domain
+	if held, err := plan.client.ListDIDAddressesAt(ctx, plan.registryURL, person.ID); err == nil {
+		for _, address := range held {
+			if address.Domain == organization {
+				return address.Name, address.Name + "@" + organization
+			}
+		}
 	}
-	return person.ID, "noreply@" + person.Domain
+	if person.Address != "" {
+		return person.Address, person.Address
+	}
+	return "aweb", "aweb@" + organization
 }
 
 // commitDefinition writes with in place of held and commits that alone, by

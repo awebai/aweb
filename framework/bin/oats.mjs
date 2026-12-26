@@ -122,7 +122,7 @@ const { firstAgentStep, offeredSouls, spawnCommand } = await kernelImport("first
 const { memberLabel, memberRows, packageRows, workspaceName, workspaceStatusAnswer, workspaceStatusView } = await kernelImport("workspace-read", () => import("../lib/workspace-read.mjs"));
 const { expandInlineValues, flagValue } = await kernelImport("argv", () => import("../lib/argv.mjs"));
 const { launchChoicesOfFlags } = await kernelImport("launch-choices", () => import("../lib/launch-choices.mjs"));
-const { APPROVAL_REMOVED, NATIVE_RECORD_REFUSED, HOST_RUN_USAGE, RESUME_LOCAL_ONLY, RETIRE_USAGE, SOUL_LAUNCH_USAGE, SPAWN_USAGE, SYNC_USAGE, TEAMS_USAGE, WORKTREE_USAGE, BOARD_USAGE, commandArgvProblem, commandFlags, sameWorkDeprecation, spawnTaskAsFlag } = await kernelImport("command-flags", () => import("../lib/command-flags.mjs"));
+const { APPROVAL_REMOVED, NATIVE_RECORD_REFUSED, HOST_RUN_USAGE, RESUME_LOCAL_ONLY, RETIRE_USAGE, SOUL_LAUNCH_USAGE, SPAWN_USAGE, SYNC_USAGE, TEAMS_USAGE, WORKTREE_USAGE, BOARD_USAGE, commandArgvProblem, commandFlags, permanentWordsProblem, sameWorkDeprecation, spawnTaskAsFlag } = await kernelImport("command-flags", () => import("../lib/command-flags.mjs"));
 
 const rawArgs = process.argv.slice(2);
 const { argv: args, problem: argvProblem, inline: inlineValues } = expandInlineValues(rawArgs);
@@ -3103,9 +3103,7 @@ async function spawnCmd() {
   let permanent;
   if (flag("permanent") !== undefined) {
     if (!isFrameworkPair() || basename(found.path) !== ORG_FILE) bail("E_BAD_ARGS", "--permanent requires aweb spawn from an organization's directory");
-    if (args.includes("--no-launch") && !args.includes("--preview")) bail("E_BAD_ARGS", "a permanent grant belongs to a launched run; --no-launch cannot mint it");
-    if (flag("purpose") !== undefined) bail("E_BAD_ARGS", "--purpose cannot be used with --permanent; the agent's working home has the agent's name");
-    if (args.filter((arg) => arg === "--permanent").length !== 1) bail("E_BAD_ARGS", "select exactly one --permanent agent");
+    { const problem = permanentWordsProblem(args); if (problem) bail("E_BAD_ARGS", problem); }
     try {
       const { locatePermanentAgent, permanentSelection, verifyPermanentAgentDefinition, withPermanentSelectionOrigins } = await import("../lib/permanent-agent-definition.mjs");
       const { preparePermanentAgent } = await import("../lib/seat-settings.mjs");

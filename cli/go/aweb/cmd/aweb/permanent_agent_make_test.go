@@ -12,6 +12,7 @@ import (
 	"github.com/awebai/aw/aweb/awconfig"
 	"github.com/awebai/aw/aweb/awid"
 	"github.com/awebai/aw/aweb/internal/standinghome"
+	"github.com/spf13/cobra"
 )
 
 // A person who holds their domain's key declares an agent and starts it: that
@@ -54,13 +55,14 @@ func TestAPersonMakesAPermanentAgentByStartingIt(t *testing.T) {
 	commit := func() { t.Helper(); git("commit", "-q", "-m", "declare") }
 
 	asked, yes, present, question := 0, true, true, ""
+	whileReading := func(string) {}
 	maker := permanentAgentMaker{resolver: resolver, person: func() *personSelection {
 		if !present {
 			return nil
 		}
 		person := noKeychain(t, owner.ID, owner.Domain, &bytes.Buffer{})
 		person.Terminal = func() error { return nil }
-		person.Confirm = func(q string) (bool, error) { asked, question = asked+1, q; return yes, nil }
+		person.Confirm = func(q string) (bool, error) { asked, question = asked+1, q; whileReading(q); return yes, nil }
 		return person
 	}}
 	start := func(name string) (string, error) {
@@ -208,11 +210,38 @@ func TestAPersonMakesAPermanentAgentByStartingIt(t *testing.T) {
 	if _, err := start("reader"); err != nil || !strings.Contains(question, "build-1") {
 		t.Fatalf("a yes to what else the file changes: %v, asked %q", err, question)
 	}
-	declare("    machines: {build-1: {}, build-2: {}}\n", "librarian", "scribe", "reader")
+	// An agent that is applied is not held up by what else waits.
+	automation := func(at string) string {
+		return fmt.Sprintf("    machines: {build-1: {}}\n    automations:\n      nightly: {permanent-agent: librarian, runs: build-1, schedule: \"%s\"}\n", at)
+	}
+	declare(automation("0 3 * * *"), "librarian", "scribe", "reader")
 	commit()
-	present = false
-	if _, err := start("reader"); refusalCode(err) != "definition_not_applied" || !strings.Contains(err.Error(), "build-2") || !strings.Contains(err.Error(), "aweb org apply") {
-		t.Fatalf("a file that changes more: %v", err)
+	asked = 0
+	if _, err := start("reader"); err != nil || asked != 0 {
+		t.Fatalf("an applied agent beside a change that waits: %v, asked %d times", err, asked)
+	}
+	// With a new agent the automation, which no record holds, is shown first.
+	declare(automation("0 3 * * *"), "librarian", "scribe", "reader", "singer")
+	commit()
+	if _, err := start("singer"); err != nil || !strings.Contains(question, "add automation nightly to team crew: librarian is given its work on the schedule \"0 3 * * *\", on computer build-1; responsible: you\n") {
+		t.Fatalf("an automation in the file: %v, asked %q", err, question)
+	}
+	// A commit that is made while the person reads is not signed unseen.
+	declare(automation("0 4 * * *"), "librarian", "scribe", "reader", "singer", "dancer")
+	commit()
+	applied := org.published(t)["definition_commit"]
+	whileReading = func(question string) {
+		if strings.Contains(question, "Apply aweb-org.yaml") {
+			declare(automation("0 5 * * *"), "librarian", "scribe", "reader", "singer", "dancer")
+			commit()
+		}
+	}
+	if _, err := start("dancer"); refusalCode(err) != "definition_changed" || !strings.Contains(err.Error(), "dancer joined crew") || org.published(t)["definition_commit"] != applied {
+		t.Fatalf("a commit during the question: %v, applied %v", err, org.published(t)["definition_commit"])
+	}
+	whileReading = func(string) {}
+	if _, err := start("dancer"); err != nil || !strings.Contains(question, "0 5 * * *") {
+		t.Fatalf("the same command after it: %v, asked %q", err, question)
 	}
 
 	// The name is an agent's that was made elsewhere, and is not this team's.
@@ -220,8 +249,92 @@ func TestAPersonMakesAPermanentAgentByStartingIt(t *testing.T) {
 	if err != nil {
 		t.Fatalf("an agent made elsewhere: %+v, %v", elsewhere, err)
 	}
-	declare("", "librarian", "scribe", "reader", "poet")
+	declare(automation("0 5 * * *"), "librarian", "scribe", "reader", "singer", "dancer", "poet")
 	if _, err := start("poet"); refusalCode(err) != "permanent_agent_name_taken" {
 		t.Fatalf("a name that is taken: %v", err)
 	}
+}
+
+// What `aweb spawn ... --permanent` is given decides whether anything is made:
+// only words that the framework accepts, for an agent of the person in use.
+func TestOnlyAStartThatCanBeMakesAPermanentAgent(t *testing.T) {
+	for _, marker := range agentRuntimeMarkers {
+		t.Setenv(marker, "")
+	}
+	org := foundOrg(t)
+	owner, _ := selectedFounder(t, org.foundedWorld)
+	previous := teamServiceResolver
+	teamServiceResolver = org.stack.TXTResolver()
+	t.Cleanup(func() { teamServiceResolver = previous })
+	file := func(owner string) {
+		writeFileMode(t, "aweb-org.yaml", fmt.Sprintf("organization: %s\nteams:\n  admin: {}\n  main:\n    souls: [reviewer, other]\n    permanent-agents: {librarian: {soul: reviewer, owner: %s}}\n  second: {souls: [reviewer]}\n", org.domain, owner), 0o644)
+	}
+	// Nobody is at a terminal here, so a start that is taken up ends there.
+	const takenUp = "permanent_agent_not_made"
+	file(owner.ID)
+	for args, want := range map[string]string{
+		"reviewer --team main --permanent librarian":                 takenUp,
+		"reviewer --team=main --permanent=librarian --harness codex": takenUp,
+		"reviewer --team main --permanent librarian --preview":       "",
+		"reviewer --team main --permanent librarian --help":          "",
+		"reviewer --team main --permanent librarian --no-launch":     "",
+		"reviewer --team main --permanent librarian --name other":    "",
+		"reviewer --team main --permanent librarian --harness none":  "",
+		"reviewer --team main --permanent librarian --unknown":       "",
+		"reviewer --team main --permanent librarian --base":          "",
+		"other --team main --permanent librarian":                    "",
+		"reviewer --team second --permanent librarian":               "permanent_agent_name_taken",
+		"reviewer --team admin --permanent librarian":                "",
+		"reviewer --team main --permanent nobody":                    "permanent_agent_not_declared",
+	} {
+		err := makeDeclaredPermanentAgent(newSpawnTestCommand(t), strings.Fields(args))
+		if want == "" && err != nil || want != "" && refusalCode(err) != want {
+			t.Errorf("aweb spawn %s: %v, want %q", args, err, want)
+		}
+	}
+	// From a folder below, and back; a mistake in the file is said with its line.
+	below := filepath.Join(org.directory, "docs", "drafts")
+	if err := os.MkdirAll(below, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Chdir(below)
+	if err := makeDeclaredPermanentAgent(newSpawnTestCommand(t), strings.Fields("reviewer --team main --permanent librarian")); refusalCode(err) != takenUp {
+		t.Errorf("from a folder below: %v", err)
+	}
+	if now, err := os.Getwd(); err != nil || canonicalPath(t, now) != canonicalPath(t, below) {
+		t.Errorf("it left the person in %s, %v", now, err)
+	}
+	t.Chdir(org.directory)
+	writeFileMode(t, "aweb-org.yaml", "organization: "+org.domain+"\nteams:\n  admin: {}\n  main: {soul: [reviewer]}\n", 0o644)
+	var said bytes.Buffer
+	mistaken := newSpawnTestCommand(t)
+	mistaken.SetErr(&said)
+	if err := makeDeclaredPermanentAgent(mistaken, strings.Fields("reviewer --team main --permanent librarian")); err == nil || !strings.HasPrefix(said.String(), "aweb-org.yaml:4  soul is not a field here.") {
+		t.Errorf("a mistake in the file: %v, said %q", err, said.String())
+	}
+	file("did:aw:36BhQPTiSs6zPR3yMoBoPQ5zJQXL")
+	if err := makeDeclaredPermanentAgent(newSpawnTestCommand(t), strings.Fields("reviewer --team main --permanent librarian")); refusalCode(err) != "permanent_agent_other_owner" {
+		t.Errorf("somebody else's agent: %v", err)
+	}
+	if homes, err := awconfig.PathInUserState("permanent-agents"); err != nil {
+		t.Fatal(err)
+	} else if _, err := os.Lstat(homes); !os.IsNotExist(err) {
+		t.Errorf("something was made in %s: %v", homes, err)
+	}
+}
+
+func canonicalPath(t *testing.T, path string) string {
+	t.Helper()
+	real, err := filepath.EvalSymlinks(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return real
+}
+
+func newSpawnTestCommand(t *testing.T) *cobra.Command {
+	t.Helper()
+	cmd := newFrameworkCommand("spawn")
+	cmd.SetContext(t.Context())
+	return cmd
 }

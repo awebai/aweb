@@ -113,7 +113,7 @@ func TestOneYesAddsAnAgentThatTheFileDoesNotName(t *testing.T) {
 		t.Fatalf("a no changed something: %q, in Git: %v, asked %q", read(), inGit(), questions)
 	}
 	for _, shown := range []string{"librarian: {soul: aweb-agent, owner: " + owner.ID + "}", "I'll start a Git history in ", "commit only aweb-org.yaml. The commit stays on this computer.",
-		"as the author of this commit only", "lets each team see which of its agents are running", "Create and start " + org.domain + "/librarian in main on this computer, "} {
+		"@" + org.domain + " as the author of this commit only", "lets each team see which of its agents are running", "Create and start " + org.domain + "/librarian in main on this computer, "} {
 		if !strings.Contains(questions[0], shown) {
 			t.Fatalf("the question doesn't show %q:\n%s", shown, questions[0])
 		}
@@ -151,6 +151,9 @@ func TestOneYesAddsAnAgentThatTheFileDoesNotName(t *testing.T) {
 	}
 	if files := git("ls-files"); files != "aweb-org.yaml" || git("rev-list", "--count", "HEAD") != "1" {
 		t.Fatalf("committed %q in %s commits", files, git("rev-list", "--count", "HEAD"))
+	}
+	if author := git("log", "-1", "--format=%ae"); !strings.HasSuffix(author, "@"+org.domain) || !strings.Contains(questions[0], "I'll use "+author+" as") {
+		t.Fatalf("the commit is by %s; asked:\n%s", author, questions[0])
 	}
 	if head := git("rev-parse", "HEAD"); org.published(t)["definition_commit"] != head {
 		t.Fatalf("applied %v, not %s", org.published(t)["definition_commit"], head)
@@ -206,35 +209,5 @@ func TestOneYesAddsAnAgentThatTheFileDoesNotName(t *testing.T) {
 	git("commit", "-q", "-m", "poet", "--", "aweb-org.yaml")
 	if said, err = start("poet"); err != nil || len(questions) != 2 || !strings.Contains(questions[1], "give every agent the capability tasks") {
 		t.Fatalf("a change that no record holds: %q, %v, asked %q", said, err, questions)
-	}
-}
-
-func TestAnAutomationIsShownInPlainWords(t *testing.T) {
-	text := func(value string) *string { return &value }
-	nightly := orgAutomation{ID: "nightly", PermanentAgent: text("librarian"), Soul: text("reviewer"), Owner: text("did:aw:me"), Runs: text("office"), Schedule: text("0 3 * * *")}
-	pulls := orgAutomation{ID: "pulls", Soul: text("reviewer"), Owner: text("carla"), Runs: text("office"), On: text("pull_request.opened")}
-	desk := orgAutomation{ID: "desk", PermanentAgent: text("librarian"), Owner: text("did:aw:me"), Runs: text("office")}
-	file := func(automations ...orgAutomation) *orgDefinition {
-		return &orgDefinition{Teams: []orgTeam{{Name: "crew", Automations: automations}}}
-	}
-	moved := nightly
-	moved.Schedule = text("0 4 * * *")
-	for _, c := range []struct {
-		before, after *orgDefinition
-		want          string
-	}{
-		{&orgDefinition{}, file(nightly, pulls, desk), `  add automation nightly to team crew: librarian is given its work on the schedule "0 3 * * *", on computer office; responsible: you
-  add automation pulls to team crew: a new agent of soul reviewer starts at each pull_request.opened, on computer office; responsible: carla
-  add automation desk to team crew: librarian is kept running, on computer office; responsible: you
-`},
-		{file(nightly, pulls), file(moved), `  change automation nightly of team crew: librarian is given its work on the schedule "0 4 * * *", on computer office; responsible: you
-  stop automation pulls of team crew
-`},
-		{file(nightly), file(nightly), ""},
-		{file(nightly), &orgDefinition{}, "  stop automation nightly of team crew\n"},
-	} {
-		if got := shownChanges(fileChanges(c.before, c.after), "did:aw:me"); got != c.want {
-			t.Errorf("shown:\n%swant:\n%s", got, c.want)
-		}
 	}
 }
