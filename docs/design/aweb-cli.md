@@ -2712,8 +2712,8 @@ a repeat safe, so the client keeps nothing: after a lost answer the person
 runs the command again.
 
 The plan names what the registry's record holds and what only the file says:
-souls, automations, packages, default capabilities, repositories and
-`report-agents`, compared with the file at the commit that the applied record
+souls, automations, packages, default capabilities, repositories, the soul of a
+permanent agent and `report-agents`, compared with the file at the commit that the applied record
 names (a record that names none has none of them yet). Where that commit cannot
 be read here, they are listed as not compared. What is signed is the plan that
 was made, or shown: when the file or its commit is another by then, nothing is
