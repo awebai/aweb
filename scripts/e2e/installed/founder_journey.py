@@ -408,13 +408,14 @@ def main_person_row(
 def check_delivered(
     answer: dict, exit_code: int, recipient: str, recipient_key: str
 ) -> str:
-    """A `mail send` with no unlock: delivered to RECIPIENT, its did:aw or, for an agent with none, empty, and its
-    did:key, with exactly the specified keys (mail_send.py:1334); the message id."""
+    """A `mail send` with no unlock: delivered to RECIPIENT, its did:aw, and its did:key, with exactly the specified
+    keys (mail_send.py:1334); the message id. An agent with no did:aw is RECIPIENT empty, and the client's answer
+    leaves the field out (awid/mail.go SendMessageResponse)."""
     if (
         exit_code != 0
-        or set(answer) != SENT_KEYS
+        or set(answer) != SENT_KEYS - (set() if recipient else {"recipient_stable_id"})
         or answer.get("status") != "delivered"
-        or (answer.get("recipient_stable_id") or "") != recipient
+        or answer.get("recipient_stable_id", "") != recipient
         or answer.get("recipient_did") != recipient_key
         or not answer.get("message_id")
     ):
@@ -498,24 +499,28 @@ def standing_not_read_yet(stdout: str, exit_code: int) -> bool:
 
 def check_refused_send(stdout: str, exit_code: int, stderr: str) -> str:
     """A `mail send --json` after its sender's certificate was revoked: nonzero, and stdout exactly one error
-    envelope saying so: certificate_revoked, reason revoked, or standing_denied whose message or detail is the team
-    statement's invalidation; that code."""
+    envelope saying so. Either the registry gives the sender no more standing (409), and aweb says that they were
+    removed from main (mail_send.go removedSenderError); or the service refuses first, its code in reason:
+    certificate_revoked, or standing_denied for the team statement's invalidation. What it said, or that reason."""
     try:
         answer = json.loads(stdout)
     except ValueError:
         answer = None
     error = answer.get("error") if isinstance(answer, dict) else None
     error = error if isinstance(error, dict) else {}
-    code = error.get("code")
-    said = f"{error.get('message') or ''} {error.get('detail') or ''}"
+    message, reason = error.get("message") or "", error.get("reason")
+    removed = re.match(
+        rf"(You were|This agent was) removed from the team main:{re.escape(DOMAIN)}, ",
+        message,
+    )
     refused = (
         exit_code != 0
         and isinstance(answer, dict)
         and set(answer) == {"error"}
         and (
-            code == CERTIFICATE_REVOKED
-            or error.get("reason") == "revoked"
-            or (code == "standing_denied" and TEAM_INVALIDATED in said)
+            (error.get("http_status") == 409 and removed)
+            or reason == CERTIFICATE_REVOKED
+            or (reason == "standing_denied" and TEAM_INVALIDATED in message)
         )
     )
     if not refused:
@@ -523,7 +528,7 @@ def check_refused_send(stdout: str, exit_code: int, stderr: str) -> str:
             f"the removed member's send exited {exit_code} with {stdout.strip()[:400]!r} "
             f"{stderr.strip()[:400]!r}; expected its revocation's refusal"
         )
-    return code
+    return reason or removed.group(1)
 
 
 def screened(text: str, lines: int = WAKE_LOG_LINES) -> str:

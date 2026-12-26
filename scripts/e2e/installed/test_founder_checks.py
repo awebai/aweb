@@ -1496,12 +1496,14 @@ class OwnServers(unittest.TestCase):
         self.assertEqual(
             fj.check_delivered(self.SENT, 0, "did:aw:F", "did:key:zF"), "m-1"
         )
-        agent = {
-            **self.SENT,
-            "recipient_stable_id": None,
-            "recipient_did": "did:key:zG",
-        }
+        agent = {**self.SENT, "recipient_did": "did:key:zG"}
+        del agent["recipient_stable_id"]
         self.assertEqual(fj.check_delivered(agent, 0, "", "did:key:zG"), "m-1")
+        # A person's answer names their did:aw, and an agent's names none.
+        with self.assertRaises(fj.Unexpected):
+            fj.check_delivered(agent, 0, "did:aw:F", "did:key:zG")
+        with self.assertRaises(fj.Unexpected):
+            fj.check_delivered(self.SENT, 0, "", "did:key:zF")
         for bad, code in (
             ({**self.SENT, "recipient_stable_id": "did:aw:B"}, 0),
             ({**self.SENT, "recipient_did": "did:key:zB"}, 0),
@@ -1709,36 +1711,83 @@ class OwnServersStanding(unittest.TestCase):
         with self.assertRaises(fj.Unexpected):
             fj.check_revoked(answer, 0, "cert-b")
 
+    # What a removed person's send answers (aweb mail_send.go removedSenderError), as a real one did.
+    REMOVED = {
+        "code": "http_error",
+        "message": "You were removed from the team main:awebai.org, so nothing can be sent as its member. To take "
+        "part in it again, ask one of its admins to invite you back.",
+        "http_status": 409,
+    }
+
     def test_a_removed_member_s_send_is_refused_by_its_revocation(self):
         denied = (
             "Member standing is not established here (team statement: credential standing was invalidated). "
             "Connect to this service again with the current team certificate, then retry."
         )
-        for error in (
-            {"code": "certificate_revoked", "http_status": 403},
-            {"code": "team_certificate_invalid", "reason": "revoked"},
-            {"code": "standing_denied", "message": denied, "http_status": 403},
-            {"code": "standing_denied", "message": "refused", "detail": denied},
+        for error, said in (
+            (self.REMOVED, "You were"),
+            (
+                {
+                    **self.REMOVED,
+                    "message": "This agent was removed from the team main:awebai.org, so nothing can be sent as "
+                    "its member. To take part in it again, one of the team's admins must add it back.",
+                },
+                "This agent was",
+            ),
+            (
+                {
+                    "code": "http_error",
+                    "message": "This team certificate has been revoked.",
+                    "http_status": 401,
+                    "reason": "certificate_revoked",
+                },
+                "certificate_revoked",
+            ),
+            (
+                {
+                    "code": "http_error",
+                    "message": denied,
+                    "http_status": 403,
+                    "detail": denied,
+                    "reason": "standing_denied",
+                },
+                "standing_denied",
+            ),
         ):
             self.assertEqual(
-                fj.check_refused_send(json.dumps({"error": error}), 2, ""),
-                error["code"],
+                fj.check_refused_send(json.dumps({"error": error}), 2, ""), said
             )
         neighbours = (
+            # Another team's removal, and an agent whose person alone was removed (answering_person.py).
+            {
+                **self.REMOVED,
+                "message": "You were removed from the team crew:awebai.org, so nothing can be sent as its member.",
+            },
+            {**self.REMOVED, "http_status": 503},
+            {
+                "code": "http_error",
+                "message": "The person this agent answers to is no longer a member of this team, so the team no "
+                "longer accepts this agent.",
+                "http_status": 403,
+                "reason": "standing_denied",
+            },
             # The server's other standing refusals, which no revocation gives (standing_admission.py:367-387).
             {
-                "code": "standing_denied",
+                "code": "http_error",
+                "reason": "standing_denied",
                 "message": "Member standing is not established here (no live-connect row binds this credential).",
             },
             {
-                "code": "standing_denied",
+                "code": "http_error",
+                "reason": "standing_denied",
                 "message": "Member standing is not established here (ID statement: credential standing was invalidated).",
             },
             {
-                "code": "standing_invalid",
+                "code": "http_error",
+                "reason": "standing_invalid",
                 "message": "standing must be an array of one team statement",
             },
-            {"code": "standing_required"},
+            {"code": "http_error", "reason": "standing_required"},
         )
         for error in neighbours:
             with self.subTest(error=error), self.assertRaises(fj.Unexpected):
@@ -1749,10 +1798,10 @@ class OwnServersStanding(unittest.TestCase):
             ("", 0),
             ("", 125),
             ("", 1),
-            ('{"error": {"code": "certificate_revoked"}}', 0),
+            ('{"error": {"reason": "certificate_revoked"}}', 0),
             ('{"error": {"code": "rate_limited"}}', 2),
             ('{"error": {"code": "standing_unavailable"}}', 2),
-            ('{"error": {"code": "certificate_revoked"}, "message_id": "m-9"}', 2),
+            ('{"error": {"reason": "certificate_revoked"}, "message_id": "m-9"}', 2),
             ("Error response from daemon: No such container", 125),
         ):
             with (
@@ -1803,8 +1852,8 @@ class OwnServersSteps(unittest.TestCase):
     def test_a_refusal_is_awaited_past_an_unrelated_failure_each_try_given_the_time_left(
         self,
     ):
-        refused = json.dumps({"error": {"code": "certificate_revoked"}})
-        neighbour = json.dumps({"error": {"code": "standing_invalid"}})
+        refused = json.dumps({"error": {"reason": "certificate_revoked"}})
+        neighbour = json.dumps({"error": {"reason": "standing_invalid"}})
         journey = self.journey(
             [
                 self.Result(125, "", "no such container"),
