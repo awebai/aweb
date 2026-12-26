@@ -39,7 +39,7 @@ import { withDirLock as withSharedDirLock } from "./dir-lock.mjs";
 import { pollSourced, tickTriggers } from "./triggers.mjs";
 import { SCHEDULE_NAME_RE, HOST_NAME_RE, readSnapshot, hostOf, trusted, parseOwner, MODEL_RE, automationError, baseRow, localEntry, localId, soulOriginOf, splitId, validateDescription } from "./automations.mjs";
 import { LAUNCH_HARNESSES, SESSION_PROVIDER_NAME_RE } from "./kernel-features.mjs";
-import { MAX_INSTANCE_NAME, shq, shellWord, findAgent, findInstanceHomes, inspectInstanceSession, inputInstanceSession, readHomeRecord, sessionServerGone, startInstanceSession, retirePendingMarkerPath } from "./core.mjs";
+import { MAX_INSTANCE_NAME, shq, shellWord, findAgent, findInstanceHomes, inspectInstanceSession, inputInstanceSession, readHomeRecord, restartInstanceSession, sessionServerGone, startInstanceSession, retirePendingMarkerPath } from "./core.mjs";
 import { writeThroughPrivateFile } from "./write-through-private-file.mjs";
 import { readStartExited, readStopReceipt, sessionEndOf } from "./session-end.mjs";
 import { SESSION_END } from "./session-resume-contract.mjs";
@@ -996,9 +996,20 @@ function makePermanentHome(ws, agent, io) {
     return envelope.result;
   } finally { rmSync(taskFile, { force: true }); }
 }
+/** Start a home in its last conversation, `how` being "resume" for a session that was lost and "continue" for a
+ *  program that ended; with none to go on in, a plain start. A harness whose conversation cannot be brought back
+ *  (resumeConversation) starts a new one, and so does one that asks a person at its terminal first, as Claude does
+ *  before a long conversation: nobody is there. → the start's answer; its `resume.resumed` says that it went on. */
+function startCarriedOn(home, how) {
+  let r;
+  try { r = startInstanceSession(home, { [how]: true }); }
+  catch (e) { if (e?.code !== "E_CONTINUE_UNAVAILABLE") throw e; }
+  if (r?.resume?.waiting) return restartInstanceSession(home);
+  return r ?? startInstanceSession(home);
+}
 /** One wake: `def.message` reaches the agent of `def.home`, which is started for it when it is stopped, and made
  *  first when it is a permanent agent (`def.permanentAgent`) with no home here yet; `def.home` is then that home. */
-export function performWake(ws, def, io, { startIfStopped = true, canStart = true, reserve, unreserve } = {}) {
+export function performWake(ws, def, io, { startIfStopped = true, canStart = true, reserve, unreserve, carryOn = null } = {}) {
   if (def.permanentAgent && !(def.home && existsSync(def.home))) {
     if (!startIfStopped) return { kind: "wake", action: "skipped", reason: "it has no home here yet, which is made only at the next due minute; delivery pending", pending: true };
     if (!canStart) return { kind: "wake", action: "skipped", reason: "host busy: starting this session needs a launch slot; delivery pending", pending: true };
@@ -1040,7 +1051,8 @@ export function performWake(ws, def, io, { startIfStopped = true, canStart = tru
     // contract: a skip, its slot released, retried at the next due minute.
     if (reserve && !reserve()) return { kind: "wake", action: "skipped", reason: "the job's slot is held by another process; delivery pending", pending: true };
     try {
-      const r = (io?.start || (seen.provider ? (home) => startProviderHomeViaCli(home, io) : startInstanceSession))(def.home);
+      const r = (io?.start || (seen.provider ? (home) => startProviderHomeViaCli(home, io) : carryOn ? (home) => startCarriedOn(home, carryOn) : startInstanceSession))(def.home);
+      if (r.resume?.resumed) return { kind: "wake", action: "started", instance: r.instance, target: r.target, home: def.home, incarnation: incarnationOfHome(def.home), reason: "it goes on in its last conversation, and has read there that it was started again", pending: false, startedHarness: true, carriedOn: true, ...runWarnings(r) };
       return { kind: "wake", action: "started", instance: r.instance, target: r.target, home: def.home, incarnation: incarnationOfHome(def.home), reason: "session was stopped; the message is pending until the session is active", pending: true, startedHarness: true, ...runWarnings(r) };
     } catch (e) {
       if (claimRefused(e)) {
@@ -1248,6 +1260,14 @@ function staysOff(def, js, io, now) {
   const again = Date.parse(kept.startedAt) + Math.min(KEPT_ON_FIRST_MS * 2 ** (kept.starts - 1), KEPT_ON_MOST_MS);
   return now.getTime() < again ? `it did not stay up after ${kept.starts} ${kept.starts === 1 ? "start" : "starts"}; it is started again at ${new Date(again).toISOString()}` : null;
 }
+/** How an always-on agent that is due is started: in its last conversation, by how its session ended (startCarriedOn).
+ *  One that did not stay up after its last start gets a new conversation, since the last one may be why: null. */
+function carriesOn(def, js) {
+  if (js.keptOn.starts || !def.home || !existsSync(def.home)) return null;
+  const record = readHomeRecord(def.home);
+  if (record.state !== "record" || record.meta.launched !== true) return null;
+  return sessionEndOf(def.home, record.meta) === SESSION_END.EXITED ? "continue" : "resume";
+}
 /** Count what the wake `run` of an always-on agent did when a start was due (staysOff said null): it was started,
  *  or, on a session provider, brought back by its message, or neither worked. */
 function countStart(js, run, now) {
@@ -1344,7 +1364,7 @@ export function tickWorkspace(ws, { now = new Date(), firedAt = now, io, reg, ws
       // A delivery to a running session takes no slot; starting a stopped
       // one does, and the slot is held (the job lock) until that home ends.
       const holdsSlot = !!jobLockInfo(ws, id);
-      const run = heldRun(id, def, js, def.alwaysOn ? performWake(ws, def, io) : performWake(ws, def, io, { startIfStopped: true, canStart: holdsSlot || liveLocks(wsAll) < bound, reserve: () => holdsSlot || acquireJobLock(ws, id, { scheduledFor: minute.toISOString(), wake: true, home: def.home }), unreserve: () => { if (!holdsSlot) releaseJobLock(ws, id); } }), now);
+      const run = heldRun(id, def, js, def.alwaysOn ? performWake(ws, def, io, { carryOn: carriesOn(def, js) }) : performWake(ws, def, io, { startIfStopped: true, canStart: holdsSlot || liveLocks(wsAll) < bound, reserve: () => holdsSlot || acquireJobLock(ws, id, { scheduledFor: minute.toISOString(), wake: true, home: def.home }), unreserve: () => { if (!holdsSlot) releaseJobLock(ws, id); } }), now);
       if (def.alwaysOn && !off) countStart(js, run, now);
       if (run.startedHarness) js.lastLaunchedAt = now.toISOString();
       if (!def.home || !existsSync(def.home)) releaseJobLock(ws, id);

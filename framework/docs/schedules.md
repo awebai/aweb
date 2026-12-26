@@ -908,10 +908,15 @@ automations:
 ```
 
 The timer looks each minute whether the agent runs, and starts it when it does
-not: in its one home, which is made first when there is none, in a new
-conversation, with a message that says so. So it comes up with the machine, and
-again when it falls over.
+not, in its one home, which is made first when there is none. So it comes up with
+the machine, and again when it falls over.
 
+- **It goes on in its last conversation,** which says that it was started again:
+  Claude Code and Pi. Codex and Antigravity cannot go back into one yet and get a
+  new conversation. So does one that does not stay up for ten minutes, since its
+  conversation may be why, and Claude Code where it would first ask at the
+  terminal how to go on with a long one: nobody is there. A new conversation gets
+  a message that says what started it; the notes and files are the same.
 - **Stopped stays stopped.** After `aweb stop NAME` this automation does not start
   it, also not after a restart of the machine, until somebody runs `aweb start
   NAME`. A schedule or a trigger of the same agent does start it at its time, and

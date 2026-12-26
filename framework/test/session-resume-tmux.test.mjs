@@ -26,6 +26,7 @@ import { CLI, v2Deployment } from "./helpers/v2-deployment.mjs";
 import { fakeBin } from "./helpers/fake-ssh.mjs";
 import { agentScopeWarning, isAgentScopeWarning } from "../lib/tmux-server-scope.mjs";
 import { readEvents } from "../lib/instance-events.mjs";
+import { readState, scheduleStateKey, tickWorkspace } from "../lib/schedule.mjs";
 import { START_ENV_FILE, START_ENV_KEY_FILE, launchEnvUnverifiedWarning } from "../lib/start-env.mjs";
 import { processStartToken } from "../lib/worktree-hooks.mjs";
 
@@ -827,4 +828,70 @@ test("a restart records its stop before it ends the old harness (#1601): a faile
   assert.equal(readFileSync(stopRecord("r5"), "utf8"), r5Record, "the stopped home's record is as it was");
   const rows = statusRows(R);
   assert.deepEqual([rows.r4.sessionEnd, rows.r5.sessionEnd], [SESSION_END.LOST, SESSION_END.STOPPED]);
+});
+
+// A permanent agent that is kept on (framework/docs/schedules.md): the tick starts it in its last conversation, once.
+test("an always-on agent goes on in its last conversation, and has a new one when that does not stay up", TMUX, async () => {
+  const { A } = deployments, KEY = scheduleStateKey("product/desk");
+  /** A permanent agent `name` under `config`, running, and one minute's tick of the automation that keeps it on. */
+  const keptOn = async (name, config, marks = []) => {
+    rmSync(join(A.dep, ".agents", "schedules"), { recursive: true, force: true }); // each agent has its own record
+    const home = await spawnHome(A, name, config);
+    for (const mark of marks) writeFileSync(join(home, mark), "");
+    const path = join(home, "instance.json"), meta = readJson(path);
+    writeFileSync(path, JSON.stringify({ ...meta, capabilityMeta: { ...meta.capabilityMeta, "aweb.messaging": { kind: "permanent-run" } } }));
+    await startHome(A, home, name);
+    const ctx = { triggers: [], schedules: [{ id: "product/desk", name: "desk", member: "product", owner: "did:aw:ana", runsOn: "product/build-1", origin: { kind: "organisation", team: "product" }, placement: { runsHere: true, reason: null, enabledHere: true },
+      definition: { id: "desk", kind: "wake", cron: "* * * * *", tz: "UTC", permanentAgent: { name, soul: "dev", team: "product" }, alwaysOn: true, message: "You were started." } }] };
+    let clock = Date.parse("2026-09-07T03:00:00Z");
+    const after = async (minutes) => {
+      clock += minutes * 60_000;
+      const [c] = await A.inEnv(() => tickWorkspace(A.dep, { now: new Date(clock), reg: { maxConcurrent: 5 }, wsList: [A.dep], ctx }));
+      return c;
+    };
+    const runs = async (n) => { await waitUntil(() => launches(name).length === n, `${name}'s stand-in to run for the ${n}. time`); return launches(name).at(-1).args; };
+    const conversation = () => {
+      const dir = join(base, config === "pi-a" ? "pi-dep-a/sessions" : "claude-dep-a/projects");
+      const [file] = transcripts(dir).filter((f) => readFileSync(join(dir, f), "utf8").includes(JSON.stringify(home)));
+      return config === "pi-a" ? JSON.parse(readFileSync(join(dir, file), "utf8")).id : file.split("/").pop().replace(/\.jsonl$/, "");
+    };
+    return { home, after, runs, conversation, falls: async () => { killWindow(home); await waitUntil(() => statusRows(A)[name].running === false, `${name} to be gone`); } };
+  };
+
+  const k1 = await keptOn("k1", "claude-a"), id = k1.conversation();
+  assert.equal((await k1.after(0)).reason, "it runs");
+  await k1.falls();
+  // The conversation it had, with the kernel's word that it was started again, and no message beside it.
+  assert.deepEqual([(await k1.after(1)).pending, await k1.runs(2)], [false, ["--resume", id, "--from-a", "--", RESUME_NOTICE]]);
+  assert.equal(readState(A.dep).jobs[KEY].lastRun.carriedOn, true);
+  // It does not stay up: a new conversation, and the message.
+  await k1.falls();
+  const again = await k1.after(1);
+  assert.deepEqual([again.action, again.pending, (await k1.runs(3)).includes("--resume")], ["started", true, false]);
+  await A.inEnv(() => stopInstanceSession(k1.home, { graceMs: 5000 }));
+
+  // Pi goes on too; Codex has no way back yet, and starts a new one at once.
+  const k2 = await keptOn("k2", "pi-a"), other = k2.conversation();
+  await k2.falls();
+  assert.deepEqual([(await k2.after(1)).pending, (await k2.runs(2)).slice(-3, -1)], [false, ["--session", other]]);
+  const k3 = await keptOn("k3", "codex-a");
+  await k3.falls();
+  assert.deepEqual([(await k3.after(1)).pending, (await k3.runs(2)).includes("--resume")], [true, false]);
+
+  // Its program ended by itself: it goes on as well.
+  const k4 = await keptOn("k4", "claude-a", ["exit-now"]);
+  await waitUntil(() => readStartExited(k4.home) !== null, "k4's exit marker");
+  rmSync(join(k4.home, "exit-now"));
+  const last = k4.conversation();
+  assert.equal((await k4.after(1)).pending, false);
+  const args = await k4.runs(2);
+  assert.deepEqual([args.slice(0, 2), /^OATS continued this session/.test(args.at(-1))], [["--resume", last], true]);
+
+  // Claude asks at the terminal how to go on with a long conversation. Nobody is there: a new one.
+  const k5 = await keptOn("k5", "claude-a", ["show-dialog"]);
+  await k5.falls();
+  assert.equal((await k5.after(1)).pending, true, "it waits to be told that it was started");
+  assert.equal((await k5.runs(3)).includes("--resume"), false);
+  assert.equal(launches("k5")[1].args.includes("--resume"), true, "it was tried first");
+  for (const { home } of [k2, k3, k4, k5]) await A.inEnv(() => stopInstanceSession(home, { graceMs: 5000 }));
 });
