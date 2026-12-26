@@ -1061,7 +1061,7 @@ export function performWake(ws, def, io, { startIfStopped = true, canStart = tru
         unreserve?.();
         return { kind: "wake", action: "skipped", reason: `start refused before any effect: ${claimRefusalSaid(e)} (${e.code}); the session is started again at the next due minute; delivery pending`, error: e.message, errorCode: e.code, pending: true };
       }
-      return { kind: "wake", action: "skipped", reason: `start did not complete (${e.code || "error"}): ${e.message}; the slot is kept until the session is observed stopped or absent`, error: e.message, errorCode: e.code, pending: true, startedHarness: "unconfirmed" };
+      return { kind: "wake", action: "skipped", reason: `start did not complete (${e.code || "error"}): ${e.message}; ${def.permanentAgent ? "it is tried again at the next due time" : "the slot is kept until the session is observed stopped or absent"}`, error: e.message, errorCode: e.code, pending: true, startedHarness: "unconfirmed" };
     }
   }
   // A hold waits as long as the claim lives: no expiry, and no key of any kind because it ran long.

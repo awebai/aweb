@@ -177,6 +177,11 @@ func dispatchFrameworkCommand(root *cobra.Command, args []string) (int, bool, er
 		if exit, handled, err := beforeFrameworkVerb(context.Background(), verb, frameworkArgs, asJSON, root.OutOrStdout(), root.ErrOrStderr()); err != nil || handled {
 			return exit, true, err
 		}
+		if verb == "spawn" && len(frameworkArgs) > 0 && frameworkFlag(frameworkArgs, "--permanent") != "" {
+			if err := makeDeclaredPermanentAgent(root, frameworkArgs); err != nil {
+				return 1, true, err
+			}
+		}
 	}
 	if verb == "spawn" {
 		parsed, err := parseForThreadArgs(frameworkArgs, globals.json)
