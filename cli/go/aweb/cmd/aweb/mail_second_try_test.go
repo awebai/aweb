@@ -115,6 +115,48 @@ func TestARefusedSecondTryDoesNotSayThatNothingWasSent(t *testing.T) {
 	}
 }
 
+// A send that the service stored, and no try of which got an answer, is not a
+// failed one. The client reads the mail by its ID, and where nothing can be read
+// says that it is not known: also of a thread's first mail, which it sends once.
+func TestASendWithoutAnAnswerIsLookedUp(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
+	defer cancel()
+	proxy, thread, _, asFounder, run := syncBehindIDProxy(t, ctx)
+	send := func(body string, to ...string) commandRun {
+		return run(append(append([]string{"mail", "send", "--body", body}, to...), asFounder...)...)
+	}
+	stored := func(body string) string {
+		t.Helper()
+		return stackSQL(t, ctx, proxy.world.stack, "SELECT count(*) FROM aweb.messages WHERE body = :'body';", "body="+body)
+	}
+	for what, to := range map[string][]string{"a new thread": {"--to", "bob", "--subject", "New"}, "a known one": {"--conversation-id", thread}} {
+		for _, read := range []bool{true, false} {
+			body, tries := fmt.Sprintf("To %s, read %v", what, read), 0
+			proxy.set(func(p *idProxy) {
+				p.lose, p.failReads = 1, !read
+				// Whatever comes after the first try finds nobody.
+				p.before = func(r *http.Request, path string) {
+					if r.Method == http.MethodPost && path == "/v1/messages" {
+						if tries++; tries > 1 {
+							panic(http.ErrAbortHandler)
+						}
+					}
+				}
+			})
+			r := send(body, to...)
+			proxy.set(func(p *idProxy) { p.lose, p.failReads, p.before = 0, false, nil })
+			if stored(body) != "1" {
+				t.Fatalf("%s: %s stored after %d tries; %s", body, stored(body), tries, r.stderr)
+			}
+			if !read {
+				saysThatItIsNotKnown(t, body, r)
+			} else if answer := idAnswer(t, r); r.exit != 0 || answer["result"] != resultSentBefore {
+				t.Errorf("%s: exit %d; %v", body, r.exit, answer)
+			}
+		}
+	}
+}
+
 func TestARefusedSecondTryOfAChatDoesNotSayThatNothingWasSent(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
 	defer cancel()

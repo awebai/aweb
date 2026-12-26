@@ -334,24 +334,16 @@ func isManifestHelpToken(value string) bool {
 }
 
 // executeInstalledApp is aw's executeInstalledManifestTool (plugin.go:1316-1434)
-// over the home's installed manifest, signed by its resident.
+// over the app that appSourceFor finds, signed by the home's resident.
 func executeInstalledApp(home standinghome.Home, team string, reserved map[string]bool, name string, args []string) (*installedManifestToolResult, bool, error) {
-	manifestPath := manifestPluginManifestPath(home.Root, name)
-	data, err := readFileBounded(manifestPath, maxManifestBytes)
-	if err != nil {
-		if errors.Is(err, os.ErrNotExist) {
-			return nil, false, nil
-		}
-		return nil, true, err
-	}
-	identityInstalled, err := identityDispatchCheck(home, team, name, data)
+	source, err := appSourceFor(context.Background(), home, team, reserved, name)
 	if err != nil {
 		return nil, true, err
 	}
-	resolved, err := appmanifest.Load(data, reserved)
-	if err != nil {
-		return nil, true, fmt.Errorf("installed manifest %s: %w", manifestPath, manifestError(err))
+	if source == nil {
+		return nil, false, nil
 	}
+	resolved, identityInstalled := source.resolved, source.identity
 	manifest := resolved.Manifest
 	for len(args) > 0 && (args[0] == "--json" || strings.HasPrefix(args[0], "--json=")) {
 		if _, _, err := parseManifestDispatchArgs(args[:1]); err != nil {
