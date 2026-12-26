@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
     inputs:
       candidate:
-        description: The commit whose installed pair the macOS journeys run; without it they don't
+        description: The commit whose installed pair the macOS journeys run; without it, the wake service alone
         required: false
 
 permissions:
@@ -21,6 +21,7 @@ concurrency:
 jobs:
   wake-service:
     name: ${{ matrix.manager }}
+    if: ${{ !inputs.candidate }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 20
     strategy:
