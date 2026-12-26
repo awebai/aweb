@@ -105,15 +105,19 @@ func (m permanentAgentMaker) make(ctx context.Context, definition *orgDefinition
 			return refuse("permanent_agent_not_made", "%s is not made yet, and only you can say yes to that. Run this at your own terminal.", agent.Address)
 		}
 		// Asked before anything is made, so that a no leaves nothing behind.
-		yes, err := person.Confirm(fmt.Sprintf("Make %s your permanent agent? You are responsible for what it does. [y/N] ", agent.Address))
+		question := fmt.Sprintf("Make %s your permanent agent? You are responsible for what it does. [y/N] ", agent.Address)
+		if address != nil {
+			question = takeResponsibility(agent.Address)
+		}
+		yes, err := person.Confirm(question)
 		if err != nil {
 			return err
 		}
 		if !yes && address != nil {
-			return refuse("permanent_agent_not_signed", "%s was begun by an earlier run and is not finished: it answers to nobody and was not started. Run the same command again if you want it.", agent.Address)
+			return refuse("permanent_agent_not_signed", "Cancelled. An earlier run created %s, and that stays: nobody is responsible for it yet, and it hasn't started. Run the same command again to go on with it.", agent.Address)
 		}
 		if !yes {
-			return refuse("permanent_agent_not_made", "%s was not made. Run the same command again if you want it.", agent.Address)
+			return refuse("permanent_agent_not_made", "Cancelled. %s wasn't created.", agent.Address)
 		}
 		agreed := *person
 		agreed.Confirm = func(string) (bool, error) { return true, nil }
@@ -134,9 +138,9 @@ func (m permanentAgentMaker) make(ctx context.Context, definition *orgDefinition
 	// 2. Its membership of the team, and the team's service.
 	if _, err := standinghome.LoadSignedService(home, team.TeamID); err != nil {
 		if err := m.join(ctx, record, home, founder, team, agent); err != nil {
-			return err
+			return stoppedAfter(fmt.Sprintf("%s is created, but hasn't joined %s", agent.Name, team.Name), err)
 		}
-		fmt.Fprintf(m.out, "%s is made. It is in team %s and answers to you.\n", agent.Address, team.Name)
+		fmt.Fprintf(m.out, "You created %s in team %s.\n", agent.Address, team.Name)
 	}
 	if err := m.delivered(ctx, record, home, founder, team, agent); err != nil {
 		return err
@@ -153,7 +157,7 @@ func (m permanentAgentMaker) make(ctx context.Context, definition *orgDefinition
 func (m permanentAgentMaker) join(ctx context.Context, record *orgPlan, home standinghome.Home, founder string, team orgTeam, agent orgPermanentAgent) error {
 	// As id team add-member --founder-home: no agent uses a founder's key.
 	if marker := agentRuntimeMarker(); marker != "" {
-		return refuse("permanent_agent_not_admitted", "%s is not in team %s yet, and an agent cannot take it in (%s is set). Run this at your own terminal.", agent.Address, team.Name, marker)
+		return refuse("permanent_agent_not_admitted", "An agent cannot take it in (%s is set). Run this at your own terminal.", marker)
 	}
 	domain, _, err := awid.ParseTeamID(team.TeamID)
 	if err != nil {
@@ -202,7 +206,7 @@ func (m permanentAgentMaker) delivered(ctx context.Context, record *orgPlan, hom
 		return err
 	}
 	if address.Delivery == nil || address.Delivery.Origin != origin {
-		return refuse("permanent_delivery_mismatch", "Mail for the addresses of %s is not delivered to this team's service yet. Run aweb org set-delivery-origin --domain %s --origin %s --founder-home %s, then this again.", domain, domain, origin, shellQuote(founder))
+		return refuse("permanent_delivery_mismatch", "%s joined %s but hasn't started. Mail for the addresses of %s is not delivered to this team's service yet. Run aweb org set-delivery-origin --domain %s --origin %s --founder-home %s, then this again.", agent.Name, team.Name, domain, domain, origin, shellQuote(founder))
 	}
 	return nil
 }
@@ -238,7 +242,7 @@ func (m permanentAgentMaker) apply(ctx context.Context, definition *orgDefinitio
 		return nil
 	}
 	if definitionCommit(ctx, definition.source) == nil {
-		return refuse("definition_not_committed", "%s is made. Commit aweb-org.yaml, which names it, then run this again.", agent.Address)
+		return refuse("definition_not_committed", "%s joined %s but hasn't started. Commit aweb-org.yaml, which names it, then run this again.", agent.Name, team.Name)
 	}
 	own := func(change string) bool {
 		return change == fmt.Sprintf("add permanent agent %s to team %s", did, team.Name)
@@ -247,29 +251,39 @@ func (m permanentAgentMaker) apply(ctx context.Context, definition *orgDefinitio
 	if len(others) > 0 {
 		more := fmt.Sprintf("aweb-org.yaml changes more than this agent:\n  %s\n", strings.Join(others, "\n  "))
 		if len(plan.uncompared) > 0 {
-			more += "What it says of these is applied too, and cannot be compared here: " + strings.Join(plan.uncompared, ", ") + ".\n"
+			more += "Also applied, whether changed or not: its " + strings.Join(plan.uncompared, ", ") + ".\n"
 		}
 		person := m.person()
 		if person == nil {
-			return refuse("definition_not_applied", "%sIt was not applied, so %s was not started. Run this at your own terminal, or apply the file with aweb org apply.", more, agent.Name)
+			return refuse("definition_not_applied", "%s joined %s but hasn't started. %sRun this at your own terminal to apply it, or run aweb org apply.", agent.Name, team.Name, more)
 		}
 		yes, err := person.Confirm(more + "Apply aweb-org.yaml with these changes? [y/N] ")
 		if err != nil {
 			return err
 		}
 		if !yes {
-			return refuse("definition_not_applied", "You did not apply aweb-org.yaml, so %s was not started. Run the same command again when it says what you want.", agent.Name)
+			return refuse("definition_not_applied", "Cancelled. aweb-org.yaml wasn't applied. %s joined %s but hasn't started. Run the same command again when the file says what you want.", agent.Name, team.Name)
 		}
 	}
 	if err := runOrgApply(ctx, io.Discard, m.resolver, orgApply{home: founder}, false); err != nil {
-		return err
+		return stoppedAfter(fmt.Sprintf("%s joined %s but hasn't started, and aweb-org.yaml wasn't applied", agent.Name, team.Name), err)
 	}
-	holds := ""
-	if len(plan.uncompared) > 0 {
-		holds = ", with what it says of: " + strings.Join(plan.uncompared, ", ")
+	applied := "Applied aweb-org.yaml."
+	if slices.Contains(plan.uncompared, "automations") {
+		applied = "Applied aweb-org.yaml, its automations too."
 	}
-	fmt.Fprintf(m.out, "Applied aweb-org.yaml%s. Starting %s.\n", holds, agent.Name)
+	fmt.Fprintf(m.out, "%s Starting %s.\n", applied, agent.Name)
 	return nil
+}
+
+// stoppedAfter is err with what was done before it, and the next act where err
+// names none itself.
+func stoppedAfter(done string, err error) error {
+	var refused *refusal
+	if errors.As(err, &refused) {
+		return refuse(refused.code, "%s. %s", done, refused.message)
+	}
+	return fmt.Errorf("%s: %w. Run the same command again to go on", done, err)
 }
 
 // recordNames is whether an organisation's record has the agent did in team.

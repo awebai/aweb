@@ -278,10 +278,10 @@ func TestIDCreateWithTheFoundingsHomeSignsForTheAgent(t *testing.T) {
 	// A no: created, unsigned, said so, asked once by name.
 	home := freshHome(t)
 	out, err = create(home, "librarian", answer(false, nil))
-	if err != nil || out.HumanID != "" || !strings.Contains(out.Unsigned, "you did not make it yours") || !strings.Contains(out.Unsigned, command+out.DIDAW) {
+	if err != nil || out.HumanID != "" || !strings.Contains(out.Unsigned, "you did not take responsibility for it") || !strings.Contains(out.Unsigned, command+out.DIDAW) {
 		t.Fatalf("create with a no: %+v, %v", out, err)
 	}
-	if len(questions) != 1 || !strings.Contains(questions[0], org.domain+"/librarian") || !strings.Contains(questions[0], "You are responsible for what it does") {
+	if len(questions) != 1 || !strings.Contains(questions[0], org.domain+"/librarian") || !strings.Contains(questions[0], "Will you take responsibility for it?") {
 		t.Fatalf("the question should name the agent and what a yes means, once: %q", questions)
 	}
 	created := out
