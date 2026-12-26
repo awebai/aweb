@@ -2,7 +2,7 @@ import "../scripts/test-file-tmpdir.mjs";
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
-import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { copyFileSync, cpSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
@@ -18,10 +18,7 @@ test("the foreground kernel selects the bundled permanent hook and scopes its co
     copyFileSync(new URL(`../lib/${name}`, import.meta.url), join(kernel, "lib", name));
   }
   const capability = "oats-package/capabilities/aweb-messaging/lib";
-  mkdirSync(join(kernel, capability), { recursive: true });
-  for (const name of ["permanent-run.mjs", "native.mjs"]) {
-    copyFileSync(new URL(`../${capability}/${name}`, import.meta.url), join(kernel, capability, name));
-  }
+  cpSync(new URL(`../${capability}`, import.meta.url), join(kernel, capability), { recursive: true });
   symlinkSync(process.execPath, join(root, "aweb"));
   const client = { path: realpathSync(process.execPath), sha256: createHash("sha256").update(readFileSync(process.execPath)).digest("hex") };
   const module = pathToFileURL(join(kernel, "lib/permanent-run-foreground.mjs")).href;

@@ -18,7 +18,7 @@ test("a permanent run publishes its intent before mint and releases only its exa
     import { createHash } from "node:crypto";
     import { readFileSync } from "node:fs";
     import { join } from "node:path";
-    import { startPermanentRun, retirePermanentRun } from ${JSON.stringify(module)};
+    import { deliverTo, startPermanentRun, retirePermanentRun } from ${JSON.stringify(module)};
     const runtime = join(process.argv[1], "runtime");
     const binding = {
       organization: "fixture.test", team_id: "crew:fixture.test", name: "resident", soul: "fixture",
@@ -36,11 +36,15 @@ test("a permanent run publishes its intent before mint and releases only its exa
         "/permanent_run/" + key, { kind: "host", at: "aweb spawn --permanent" },
       ])),
     };
-    const receipts = [];
-    const result = startPermanentRun({
+    const receipts = [], wakes = [];
+    let wakeAnswer = { status: 0 };
+    const waking = (argv) => argv[1] === "wake" && (wakes.push(argv.slice(1)), wakeAnswer);
+    const mint = {
       ...launch,
       publish: (receipt) => receipts.push(receipt),
       run(argv, options) {
+        const woken = waking(argv);
+        if (woken) return woken;
         assert.deepEqual(argv.slice(1), ["id", "permanent-run", "mint", "--request-json", "-", "--json"]);
         assert.equal(options.ownerFD, 5);
         const input = JSON.parse(options.input);
@@ -48,11 +52,30 @@ test("a permanent run publishes its intent before mint and releases only its exa
         assert.equal(receipts[0].run_id, input.run_id);
         assert.equal(receipts[0].grant_id, undefined);
         return { status: 0, json: { status: "ready", run_id: input.run_id, grant_id: grantId,
-          grant_home: input.grant_home, scopes: ["mail.read", "mail.send", "chat.read", "chat.send", "events.read"] } };
+          grant_home: input.grant_home, scopes: ["mail.read", "mail.send", "chat.read", "chat.send", "events.read"] },
+          stderr: "Waiting for something.\\nThis run is without notes, an app of crew:fixture.test: it did not answer\\n" };
       },
-    });
+    };
+    const result = startPermanentRun(mint);
     assert.equal(result.ok, true, result.message);
-    assert.deepEqual(result.env, { AWEB_STANDING_CLIENT: client, AWEB_STANDING_IDENTITY_HOME: join(runtime, ".aweb-permanent-grant") });
+    assert.equal(result.warning, "This run is without notes, an app of crew:fixture.test: it did not answer");
+    // Its mail reaches it as any other agent's: by the wake service, with the grant's home.
+    const grantHome = join(runtime, ".aweb-permanent-grant"), agentEnv = { AWEB_STANDING_CLIENT: client, AWEB_STANDING_IDENTITY_HOME: grantHome };
+    assert.deepEqual([result.env, result.launch], [agentEnv, undefined]);
+    assert.deepEqual(wakes.splice(0), [["wake", "register", "--home", runtime, "--identity-home", grantHome, "--delivery", "session", "--json"]]);
+    // Claude and pi hold the stream themselves, so the wake service is not asked: two would deliver twice.
+    for (const [harness, launches] of [["claude", /--plugin-dir .*aweb-channel-standing@inline$/], ["pi", /^--extension .*pi-extension/]]) {
+      const own = deliverTo({ ...env, OATS_HARNESS: harness }, { path: client, sha256 }, runtime, grantHome, () => assert.fail("nothing is run"));
+      assert.deepEqual([own.ok, own.env.AWEB_STANDING_IDENTITY_HOME, own.env.AWEB_DELIVERY], [true, grantHome, "channel"]);
+      assert.match(own.launch[harness], launches);
+    }
+    // A run that no mail would reach does not start.
+    wakeAnswer = { status: 2, json: { error: { code: "wake_binding_unverified", message: "the reason" } } };
+    const deaf = deliverTo(env, { path: client, sha256 }, runtime, grantHome, waking);
+    assert.equal(deaf.ok, false);
+    assert.match(deaf.message, /no mail would reach it: the reason$/);
+    wakeAnswer = { status: 0 };
+    wakes.length = 0;
     assert.equal(receipts.length, 2);
     assert.deepEqual(receipts[1], { ...receipts[0], grant_id: grantId });
     assert.equal(Object.hasOwn(receipts[1], "wake_state_dir"), false);
@@ -68,6 +91,8 @@ test("a permanent run publishes its intent before mint and releases only its exa
     function retire(receipt, answer) {
       const calls = [];
       const out = retirePermanentRun(env, receipt, (argv, options) => {
+        const woken = waking(argv);
+        if (woken) return woken;
         calls.push({ args: argv.slice(1), input: JSON.parse(options.input), ownerFD: options.ownerFD });
         return answer;
       });
@@ -76,6 +101,12 @@ test("a permanent run publishes its intent before mint and releases only its exa
     const revoked = { status: "revoked", run_id: minted.run_id, grant_id: grantId };
     const ok = retire(minted, { status: 0, json: revoked });
     assert.equal(ok.out.meta.retired, true);
+    // It leaves the wake service before its grant ends; one that cannot leave is kept.
+    assert.deepEqual(wakes.splice(0), [["wake", "deregister", "--home", runtime, "--json"]]);
+    wakeAnswer = { status: 1 };
+    const held = retire(minted, { status: 0, json: revoked });
+    assert.deepEqual([held.out.meta.retired, held.calls], [false, []]);
+    wakeAnswer = { status: 0 };
     assert.deepEqual(ok.calls, [{ args: ["id", "permanent-run", "release", "--request-json", "-", "--json"], input: releaseRequest, ownerFD: 5 }]);
     for (const answer of [
       { status: 1 },
