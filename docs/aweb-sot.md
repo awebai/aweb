@@ -1531,6 +1531,10 @@ bugs).
 }
 ```
 
+A token's life is how soon somebody who has left a team stops getting its
+notices, since aweb knows no more of them than the token says. Give one that
+lasts ten minutes or less; aweb sets no bound.
+
 The JWT validation is local (no awid call at request time). aweb does
 query awid for team metadata (team_did_key, revocation list, visibility)
 but those reads are cached.
