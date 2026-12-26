@@ -305,5 +305,8 @@ func clearPermanentSeat(seat string) error {
 			return err
 		}
 	}
+	if err := os.Remove(standinghome.SeatChainPath(seat)); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
 	return os.RemoveAll(seatAppsRoot(seat))
 }

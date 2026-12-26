@@ -7,11 +7,11 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 
 const ROOT = fileURLToPath(new URL('..', import.meta.url));
 const BUILDER = fileURLToPath(new URL('./build-aweb-dev-pair.sh', import.meta.url));
@@ -39,7 +39,7 @@ function elf(path) {
   return { class64: head[4] === 2, machine: head.readUInt16LE(18) };
 }
 
-test(`a ${TARGET.name} pair built on another host: the receipt, the executable and its installer are for that target`, t => {
+test(`a ${TARGET.name} pair built on another host: the receipt, the executable and its installer are for that target, and its framework has the channels it names`, async t => {
   const out = join(scratch(t), 'pair');
   const run = spawnSync('bash', [BUILDER, '--version', '0.0.0-test', '--target', TARGET.name, '--out', out], { encoding: 'utf8' });
   assert.equal(run.status, 0, run.stderr);
@@ -58,6 +58,21 @@ test(`a ${TARGET.name} pair built on another host: the receipt, the executable a
   assert.equal(receipt.installer, 'aweb-release-pair');
   assert.deepEqual(elf(join(out, 'aweb-release-pair')), { class64: true, machine: TARGET.machine });
   assert.equal(receipt.installer_sha256, sha256(join(out, 'aweb-release-pair')));
+
+  // A permanent agent's start runs the pair's own messaging hook (framework/lib/pair-hook.mjs), which gives each
+  // harness the channel beside it: one that is not there leaves the agent running and hearing no mail.
+  const messaging = 'oats-package/capabilities/aweb-messaging';
+  const { NATIVE } = await import(pathToFileURL(join(out, 'stage', 'framework', messaging, 'lib', 'delivery.mjs')));
+  for (const [harness, { launch }] of Object.entries(NATIVE)) {
+    const [, channel] = /^--\S+ '([^']+)'/.exec(launch);
+    assert.ok(existsSync(channel), `${harness}: the pair has no ${channel}`);
+  }
+  // All of it: the hook names other files of its capability too.
+  const files = root => readdirSync(join(root, messaging), { recursive: true }).sort().map(path => {
+    const file = join(root, messaging, path), stat = statSync(file);
+    return stat.isDirectory() ? path : [path, sha256(file), Boolean(stat.mode & 0o100)];
+  });
+  assert.deepEqual(files(join(out, 'stage', 'framework')), files(join(ROOT, 'framework')));
 });
 
 // What a person is given (docs/native-aweb-install.md), installed as they install it.

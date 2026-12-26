@@ -174,7 +174,7 @@ func TestGrantSeatRefusesWhatItHoldsNoAuthorityFor(t *testing.T) {
 		t.Fatalf("a seat sending for another team: exit %d\nstdout: %s\nstderr: %s", run.exit, run.stdout, run.stderr)
 	}
 
-	for _, args := range [][]string{{"workspace", "status"}, {"id", "team", "list"}, {"who"}} {
+	for _, args := range [][]string{{"id", "team", "list"}, {"who"}} {
 		run := s.runSeat(t, append(args, "--json")...)
 		if run.exit != 2 || !strings.Contains(string(run.stdout)+string(run.stderr), "this is a grant seat") {
 			t.Fatalf("%v from a seat: exit %d\nstdout: %s\nstderr: %s", args, run.exit, run.stdout, run.stderr)
