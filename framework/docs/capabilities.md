@@ -746,9 +746,10 @@ Hooks receive:
   It is an address that `git clone` takes, in the transport that the file
   writes: `https://github.com/acme/souls.git` for `github.com/acme/souls`,
   an `ssh` address as it stands, an absolute path for a local repository.
-  It never holds a user's password, a branch or a folder. It is the empty
-  string everywhere else, and when there is no repository. An instance keeps
-  the one it was spawned with.
+  It never holds a password or a token, which `aweb-org.yaml` may not
+  contain, nor a branch or a folder. It is the empty string everywhere
+  else, and when there is no repository. An instance keeps the one it was
+  spawned with.
 
 A spawn hook also gets `OATS_TASK`, `OATS_REPO`, `OATS_BRANCH`, `OATS_WORK`,
 `OATS_HARNESS`, `OATS_KIND` and, for a spawn a trigger started,

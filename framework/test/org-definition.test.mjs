@@ -141,3 +141,15 @@ test("a file that is not YAML is one problem", () => {
     assert.ok(problems[0].message);
   }
 });
+
+test("a repository's address holds no password or token, and the refusal does not repeat it", () => {
+  const read = (ref) => parseOrgDefinition(Buffer.from(`organization: acme.com\nrepositories: ["${ref}"]\nteams:\n  product: { repositories: ["${ref}"] }\n`));
+  for (const ref of ["ssh://git:SECRET@github.com/acme/souls.git", "ssh://git%3ASECRET@github.com/acme/souls.git", "SSH://git:SECRET@github.com/acme/souls.git", "https://SECRET@github.com/acme/souls.git", "https://git:SECRET@github.com/acme/souls.git"]) {
+    const { valid, problems } = read(ref);
+    assert.equal(valid, false, ref);
+    assert.deepEqual(problems.map((p) => p.pointer).sort(), ["/repositories/0", "/teams/product/repositories/0"], ref);
+    for (const { message } of problems) assert.match(message, /^This address holds a password or a token\./, ref);
+    assert.doesNotMatch(JSON.stringify(problems), /SECRET/, ref);
+  }
+  for (const ref of ["ssh://git@github.com:2222/acme/souls.git", "ssh://github.com/acme/souls.git", "git@github.com:acme/souls.git"]) assert.deepEqual(read(ref).definition?.repositories, [ref], ref);
+});

@@ -30,6 +30,13 @@ function isRegisteredDID(text) {
   return leadingZeros + significantBytes === 20;
 }
 
+/** Whether the address `text` holds more than a plain user name before its host: a password or a token, also an
+ *  encoded one. Anybody who can read the file would have it, and so would whatever is handed the address. */
+function holdsSecret(text) {
+  const [, scheme, user] = /^([a-z][a-z0-9+.-]*):\/\/([^/]*)@/i.exec(text) ?? [];
+  return user !== undefined && !(scheme.toLowerCase() === "ssh" && /^[A-Za-z0-9._-]+$/.test(user));
+}
+
 const isMap = (value) => value !== null && typeof value === "object" && !Array.isArray(value);
 const isDomain = (text) => text.length <= 253 && text.split(".").every((label) => LABEL_RE.test(label));
 const under = (pointer, key) => `${pointer}/${String(key).replace(/~/g, "~0").replace(/\//g, "~1")}`;
@@ -95,8 +102,14 @@ function readDefinition(root, refuse) {
     if (!Array.isArray(value)) { refuse(pointer, `${pointer} must be a list.`); return []; }
     return value.map((item, i) => text(item, under(pointer, i), what, isValid));
   };
-  const repositories = (value, pointer) => list(value, pointer, "a repository, like github.com/acme/souls, with no revision",
-    (ref) => repositoryRef(ref) !== null).map((ref) => ref && repositoryRef(ref));
+  const repositories = (value, pointer) => {
+    const secret = (ref) => typeof ref === "string" && holdsSecret(ref);
+    if (Array.isArray(value)) value.forEach((ref, i) => {
+      if (secret(ref)) refuse(under(pointer, i), "This address holds a password or a token. Write it without, and give Git the access: an SSH key, or a credential helper.");
+    });
+    return list(Array.isArray(value) ? value.map((ref) => (secret(ref) ? undefined : ref)) : value, pointer, "a repository, like github.com/acme/souls, with no revision",
+      (ref) => repositoryRef(ref) !== null).map((ref) => ref && repositoryRef(ref));
+  };
 
   if (!map(root, "", ["organization", "repositories", "packages", "defaults", "rules", "teams"])) return null;
   if (root.organization === undefined) refuse("", "The file does not name the organization. Add organization: with its domain.");
