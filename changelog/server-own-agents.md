@@ -1,0 +1,1 @@
+- aweb server: `GET /v1/agents/mine` lists a person's own agents in every team the server serves, and the computer each came through, on the person's signature alone. An agent connected before this shows its computer after its next request. It also names the computers that a permanent agent's runs were on. Migration 030 builds an index concurrently, outside a transaction.
