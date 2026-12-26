@@ -156,8 +156,9 @@ computer is silent, a run that had not ended has `result: "running"` with
 **A time that was missed.** A computer that was off or asleep at the time does
 not start the automation later, and reports nothing of it: there was no run. So
 a page can see it, and says it: by `when`, the last time that is past is later
-than `last_run.cause.at`. `machine.offline_since` may say why. A run that is
-still going also keeps the next from starting.
+than `last_run.cause.at`. `machine.offline_since` may say why. Or the last
+run reads `running`: its agent is still there, also when it has finished its
+work and did not retire, and keeps the next from starting. A page says that.
 
 `run_count` is `null` when there were more than the 50 that are kept.
 
