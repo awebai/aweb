@@ -177,8 +177,8 @@ test("session start --continue: refuses bad flag combinations without starting",
   assert.equal(JSON.parse(withModel.stdout).error.code, "E_BAD_ARGS");
 });
 
-test("session start --continue: refuses unproven harnesses (codex, antigravity) with E_CONTINUE_UNAVAILABLE", async (t) => {
-  for (const harness of ["codex", "antigravity"]) {
+test("session start --continue: refuses the unproven harness (antigravity) with E_CONTINUE_UNAVAILABLE", async (t) => {
+  for (const harness of ["antigravity"]) {
     const { fx } = makeFixture(t);
     const { home } = await fx.spawn("dev", { name: `seat-${harness}`, noLaunch: true });
     const metaPath = join(home, "instance.json");

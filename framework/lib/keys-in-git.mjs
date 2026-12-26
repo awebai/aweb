@@ -41,7 +41,8 @@ function git(dir, ...args) {
 export function keepHomeOut(home) {
   try { addLines(join(home, ".gitignore"), KEYS); }
   catch (e) { return { keys: `${join(home, ".gitignore")} could not be written (${e.message})`, notes: null }; }
-  return { keys: null, notes: excludeFolder(home) };
+  try { return { keys: null, notes: excludeFolder(home) }; }
+  catch (e) { return { keys: null, notes: e.message }; }
 }
 /** What else the organisation's directory can hold of keys, by the names that aweb writes and no other, since a
  *  person's own file may end in .key too, and the agents' homes: the list that aweb writes into a
@@ -82,9 +83,16 @@ export function trackedKeys(home) {
 }
 
 /** Before a start of `home`, which may have been made by an earlier version: what is missing is written. The start goes
- *  on whatever comes of it. → warnings */
-export function keysAtStart(home) {
-  const { keys, notes } = keepHomeOut(home), tracked = trackedKeys(home);
-  return [...(keys ? [`the private keys of ${basename(home)} could not be kept out of Git's commits: ${keys}. Until then don't commit ${home}`] : []),
-    ...(notes ? [notesTaken(home, notes)] : []), ...(tracked ? [tracked] : [])];
+ *  on whatever comes of it, so nothing is thrown here: what could not be done is a warning. `keep` and `tracked` are the
+ *  two parts, a test's to replace. → warnings */
+export function keysAtStart(home, { keep = keepHomeOut, tracked = trackedKeys } = {}) {
+  const name = basename(home), said = [];
+  try {
+    const { keys, notes } = keep(home);
+    if (keys) said.push(`the private keys of ${name} could not be kept out of Git's commits: ${keys}. Until then don't commit ${home}`);
+    if (notes) said.push(notesTaken(home, notes));
+  } catch (e) { said.push(`whether Git's commits leave out the private keys of ${name} could not be looked at (${e?.message ?? e}). Until then don't commit ${home}`); }
+  try { const keys = tracked(home); if (keys) said.push(keys); }
+  catch (e) { said.push(`whether Git has a private key of ${name} could not be looked at (${e?.message ?? e})`); }
+  return said;
 }

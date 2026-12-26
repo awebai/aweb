@@ -270,6 +270,26 @@ the keys of your teams, and so shut your own agents out. To replace your
 domain's own key they need your domain's DNS, so keep that access safe. aweb
 has no command yet that gives you new keys.
 
+## If Git has your organization's keys
+
+Your organization's keys must never be in a Git repository. If the folder
+`.aweb-founder` was committed, whoever has the repository, or a copy of it,
+controls your organization. In this order:
+
+1. **Stop the reading.** Make the repository private and take out everybody who
+   doesn't need it. A key that was public has to be taken for known.
+2. **Copy the folder `.aweb-founder` to a safe place outside of Git.** It may be
+   your only one, and step 3 deletes it on every other computer that pulls.
+3. Run `git rm -r --cached .aweb-founder`, and commit that. The files stay on
+   this computer. The earlier commits still hold the keys: don't share this
+   repository again, start a new one from the files of today.
+4. **Look who is in your teams:** `aweb id team members --team-id admin:acme.com`,
+   and the same for every other team. Take out whom you don't know, as in
+   [If you lose this computer](#if-you-lose-this-computer).
+5. **Keep your domain's DNS safe.** Only with it can the domain's own key be
+   replaced. Until aweb has a command for new keys, look at step 4 again now and
+   then.
+
 ## Later: a new version
 
 As in [Install aweb](native-aweb-install.md#later-a-new-version).

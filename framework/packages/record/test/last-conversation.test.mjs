@@ -130,4 +130,11 @@ test("codex: generic format lookup", t => {
   const path = transcript(join(dir, `rollout-2020-01-01T00-10-00-${id}.jsonl`), [{ type: "session_meta", payload: { id, cwd: f.home } }], at(10));
   transcript(join(dir, `rollout-2020-01-01T00-20-00-${randomUUID()}.jsonl`), [{ type: "session_meta", payload: { cwd: join(f.home, "work") } }], at(20));
   assert.deepEqual(lastConversation(f.home, { harness: "codex", since }), { sessionId: id, path });
+  // As codex-cli 0.177.1 writes them: the instance's own, and later ones of its helpers and of codex exec.
+  const own = randomUUID(), at30 = join(dir, `rollout-2020-01-01T00-30-00-${own}.jsonl`);
+  transcript(at30, [{ type: "session_meta", payload: { id: own, cwd: f.home, source: "cli", thread_source: "user" } }], at(30));
+  for (const [n, by] of [{ source: { subagent: { thread_spawn: { parent_thread_id: own } } }, thread_source: "subagent" }, { source: "cli", thread_source: "subagent" }, { source: "exec", thread_source: "user" }].entries()) {
+    transcript(join(dir, `rollout-2020-01-01T00-4${n}-00-${randomUUID()}.jsonl`), [{ type: "session_meta", payload: { cwd: f.home, ...by } }], at(40 + n));
+  }
+  assert.deepEqual(lastConversation(f.home, { harness: "codex", since }), { sessionId: own, path: at30 });
 });
