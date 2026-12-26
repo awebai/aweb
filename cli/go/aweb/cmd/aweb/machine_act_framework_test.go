@@ -950,41 +950,81 @@ func TestAStartThatFailedAfterItsSeatWasAdmitted(t *testing.T) {
 	f.is("a stop of "+name, f.stopAgent(name), awid.MachineActStopped, "")
 }
 
-// A permanent agent is made only where its program can start: one that is
-// missing or too old is said, by the real framework, before the person is
-// asked, and nothing is made. A soul that is not offered is the start's own to
-// refuse.
+// A permanent agent is made only where its program can start. The program is
+// the one that the start itself would run, on its launch configuration's PATH
+// and not on the caller's, so a person whose own pi is too old is asked, and
+// one whose configuration's pi is too old, or is not there, is told so, is not
+// asked, and nothing is made. The real framework says which.
 func TestAPermanentAgentsProgramIsLookedForBeforeItIsMade(t *testing.T) {
+	for _, marker := range agentRuntimeMarkers {
+		t.Setenv(marker, "")
+	}
 	f := newFrameworkActs(t)
-	t.Chdir(f.w.directory)
 	useFramework(t, f.framework)
-	said := func(words string) error { return programForPermanentAgents(f.ctx, strings.Fields(words)) }
-	const start = "reviewer --team product --permanent librarian --harness "
-	for _, words := range []string{start + "pi", start + "claude", "nobody --team product --permanent librarian --harness pi"} {
-		if err := said(words); err != nil {
-			t.Errorf("aweb spawn %s: %v", words, err)
+	t.Chdir(f.w.directory)
+	pi := func(version string) string {
+		t.Helper()
+		dir := canonicalDir(t)
+		of := filepath.Join(dir, "node_modules", "@earendil-works", "pi-coding-agent")
+		if err := os.MkdirAll(of, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		writeFileMode(t, filepath.Join(of, "package.json"), `{"name":"@earendil-works/pi-coding-agent","version":"`+version+`"}`, 0o644)
+		writeFileMode(t, filepath.Join(of, "pi"), "#!/bin/sh\nexit 1\n", 0o755)
+		if err := os.Symlink(filepath.Join(of, "pi"), filepath.Join(dir, "pi")); err != nil {
+			t.Fatal(err)
+		}
+		return dir
+	}
+	old, supported, nowhere := pi("0.80.3"), pi("0.85.1"), canonicalDir(t)
+	configs := filepath.Join(os.Getenv("OATS_HOME_DIR"), "config")
+	if err := os.MkdirAll(configs, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	writeFileMode(t, filepath.Join(configs, "launch-configs.yaml"), "launch-configs:\n"+
+		"  old: { harness: pi, env: { PATH: "+old+" } }\n"+
+		"  supported: { harness: pi, env: { PATH: "+supported+" } }\n"+
+		"  nowhere: { harness: pi, env: { PATH: "+nowhere+" } }\n", 0o600)
+
+	definition, problems, err := readOrgDefinition(f.ctx)
+	if err != nil || len(problems) > 0 {
+		t.Fatalf("read aweb-org.yaml: %v %v", problems, err)
+	}
+	before, err := os.ReadFile("aweb-org.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range []struct{ config, callers, says string }{
+		{"supported", old, ""},
+		{"old", supported, "the pi here is 0.80.3, and agents need 0.85.1 or newer"},
+		{"nowhere", supported, "pi is not available to its pane"},
+	} {
+		t.Setenv("PATH", c.callers+":"+os.Getenv("PATH"))
+		words, asked := strings.Fields("reviewer --team product --permanent librarian --launch-config "+c.config), 0
+		maker := permanentAgentMaker{resolver: f.w.stack.TXTResolver(), out: &bytes.Buffer{}, person: func() *personSelection {
+			person := noKeychain(t, f.a.person.Person.StableID, f.w.domain, &bytes.Buffer{})
+			person.Terminal = func() error { return nil }
+			person.Confirm = func(string) (bool, error) { asked++; return false, nil }
+			return person
+		}, computer: func(ctx context.Context) error { return programForPermanentAgents(ctx, words) }}
+		err := maker.start(f.ctx, definition, "product", orgPermanentAgent{Name: "librarian", Address: f.w.domain + "/librarian", Soul: "reviewer", Owner: &f.a.person.Person.StableID})
+		if c.says == "" {
+			if refusalCode(err) == "permanent_agent_program" || asked != 1 {
+				t.Errorf("a supported pi: %v, asked %d times", err, asked)
+			}
+		} else if refusalCode(err) != "permanent_agent_program" || !strings.Contains(err.Error(), c.says) || !strings.HasSuffix(err.Error(), "Nothing was created.") || asked != 0 {
+			t.Errorf("%s: %v, asked %d times", c.config, err, asked)
+		}
+		if now, err := os.ReadFile("aweb-org.yaml"); err != nil || !bytes.Equal(now, before) {
+			t.Errorf("%s: aweb-org.yaml is changed: %v\n%s", c.config, err, now)
 		}
 	}
-	old, name := canonicalDir(t), filepath.Join("node_modules", "@earendil-works", "pi-coding-agent")
-	if err := os.MkdirAll(filepath.Join(old, name), 0o755); err != nil {
+	if homes, err := awconfig.PathInUserState("permanent-agents"); err != nil {
 		t.Fatal(err)
+	} else if _, err := os.Lstat(homes); !os.IsNotExist(err) {
+		t.Errorf("something was made in %s: %v", homes, err)
 	}
-	writeFileMode(t, filepath.Join(old, name, "package.json"), `{"name":"@earendil-works/pi-coding-agent","version":"0.80.3"}`, 0o644)
-	writeFileMode(t, filepath.Join(old, name, "pi"), "#!/bin/sh\nexit 1\n", 0o755)
-	if err := os.Symlink(filepath.Join(old, name, "pi"), filepath.Join(old, "pi")); err != nil {
-		t.Fatal(err)
-	}
-	t.Setenv("PATH", old+":"+os.Getenv("PATH"))
-	if err := said(start + "pi"); refusalCode(err) != "permanent_agent_program" || !strings.HasPrefix(err.Error(), "the pi here is 0.80.3, and agents need 0.85.1 or newer") {
-		t.Errorf("an old pi: %v", err)
-	}
-	if err := said(start + "antigravity"); refusalCode(err) != "permanent_agent_program" || !strings.HasPrefix(err.Error(), "antigravity is not installed on this machine") {
-		t.Errorf("a program that is not here: %v", err)
-	}
-	if len(f.agents()) != 0 {
-		t.Errorf("a look at a program made %v", f.agents())
-	}
-	if _, err := os.Lstat(filepath.Join(f.w.directory, "agents")); !os.IsNotExist(err) {
+	if _, err := os.Lstat("agents"); !os.IsNotExist(err) {
 		t.Errorf("a look at a program made agents/: %v", err)
 	}
 }

@@ -650,11 +650,17 @@ soul from a repository or a package the cache does not hold is not known
 (`topLevelThreads: null`, with what was not read), never `false`. The
 launcher's private `org-souls` command prints its answer as one JSON line.
 
+`lib/pi-version.mjs` tells which pi package an executable is part of and
+whether it is older than the oldest that agents run in (`OLDEST_PI`), for the
+check before a launch and for the tests with a real pi.
+
 `lib/spawn-program.mjs` is what `aweb spawn --permanent` asks before it makes
 an agent (`spawnProgramProblem(dir, args)`): why this computer cannot run the
 program that a spawn with those words would start, as the `problem` of its
-`Launch` report, or `null`. It needs neither the lock nor `agents/`, which an
-organisation has only after its first start. The launcher's private
+`Launch` report, or `null`: the harness is looked up as that spawn looks it up,
+on the `PATH` of its launch configuration, else of the pane it would get
+(`launchReportFor` with `cwd`). It needs neither the lock nor `agents/`, which
+an organisation has only after its first start. The launcher's private
 `permanent-spawn-program` command prints its answer as one JSON line.
 
 `lib/thread-tie.mjs` (feature `thread-tie`) reads `oats spawn`'s

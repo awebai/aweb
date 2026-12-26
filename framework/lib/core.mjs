@@ -71,6 +71,7 @@ import { refuseHomeOfAnotherUser } from "./home-owner.mjs";
 import { oatsError, afterEndedSteps, afterFirstEffect, asKernelError, BEFORE_EFFECT_CODES, checkHolderByHand, errorCause, ifItDoesNotEnd, isAnswerCode, isDefect, isKernelCode, kernelCode, lifecycleBusy, nothingAfter, reportDefect, OWN_NAME_FAILURES, OWN_START_REMEDY, herdrInstanceBusy, herdrInstanceRemoved, herdrSettingRemoved, HERDR_REMOVED } from "./errors.mjs";
 import { envRows, recordedTeams } from "./teams.mjs";
 import { safeText } from "./refused-text.mjs";
+import { OLDEST_PI, PI_PACKAGE, tooOldPi } from "./pi-version.mjs";
 import { PANE_PATH_FIX, harnessNotOnPanePath, harnessUnavailable, launchConfigAmbiguous, launchConfigUnknown, launchConfigUnknownFix, launchLayers, launchPreferenceUnmatched, launchPreferenceUnmatchedProblem, launchReport, selectionFrom } from "./launch-preference.mjs";
 import { shq, shellWord } from "./shell-word.mjs";
 import { CONFIG_DIR_VAR, HARNESS_FOLDER_VAR, awebTrusts, claudeTrusts, codexTrustsRoot, harnessConfigFile, harnessTrustWarning, launchConfigFolder } from "./harness-trust.mjs";
@@ -2901,29 +2902,6 @@ function executableNotOnPanePath(executable, { harness, config, from, at }) {
   if (!executable.declared) return harnessNotOnPanePath({ harness, from, at, why: executable.missing });
   return oatsError("E_LAUNCH_EXECUTABLE", `launch configuration ${config?.name}: ${executable.missing}; ${PANE_PATH_FIX}`);
 }
-/** The oldest pi that aweb supports: the oldest that the tests with a real pi pass with
- *  (packages/pi/test/real-pi.mjs). */
-export const OLDEST_PI = "0.85.1";
-const PI_PACKAGE = "@earendil-works/pi-coding-agent";
-/** pi's package, and the name that it had before. */
-const PI_PACKAGES = new Set([PI_PACKAGE, "@mariozechner/pi-coding-agent"]);
-/** Why the pi at `path` is too old to start, or null: also for one whose version cannot be told (a wrapper, a
- *  stand-in). Read from the package that the file is part of; nothing is run. */
-export function tooOldPi(path) {
-  try {
-    for (let d = dirname(realpathSync(path)); d !== dirname(d); d = dirname(d)) {
-      const manifest = join(d, "package.json");
-      if (!existsSync(manifest)) continue;
-      const { name, version } = JSON.parse(readFileSync(manifest, "utf8"));
-      if (!PI_PACKAGES.has(name)) continue;
-      const parts = (v) => /^(\d+)\.(\d+)\.(\d+)/.exec(v)?.slice(1).map(Number), have = parts(version), least = parts(OLDEST_PI);
-      if (!have) return null;
-      const at = have.findIndex((n, i) => n !== least[i]);
-      return at < 0 || have[at] > least[at] ? null : `the pi here is ${version}, and agents need ${OLDEST_PI} or newer: update pi (npm install -g ${PI_PACKAGE}), then run the same command. It is ${path}`;
-    }
-  } catch { /* what it is cannot be told */ }
-  return null;
-}
 /** What is wrong with a launch's executable, with the launch configuration that chose it, if one did. */
 const ofLaunchConfig = (config, why) => config?.name ? `launch configuration ${config.name}: ${why}` : why;
 /** null when `path` is a regular executable file, and a `harness` that aweb can run; otherwise why not. */
@@ -2932,7 +2910,8 @@ export function checkLaunchExecutable(path, harness) {
     const st = statSync(path);
     if (!st.isFile()) return `${path} is not a regular file`;
     accessSync(path, fsConstants.X_OK);
-    return harness === "pi" ? tooOldPi(path) : null;
+    const old = harness === "pi" ? tooOldPi(path) : null;
+    return old && `the pi here is ${old.version}, and agents need ${OLDEST_PI} or newer: update pi (npm install -g ${PI_PACKAGE}), then run the same command. It is ${path}`;
   } catch (e) { return `${path} ${e.code === "ENOENT" ? "does not exist" : e.code === "EACCES" ? "is not executable" : e.message}`; }
 }
 /** Source names of host references that cannot be resolved. Status recipes redact literals
@@ -3071,8 +3050,10 @@ export function selectNewLaunch({ launchConfigs = {}, agent, flags = {}, layers 
  *  (`model` is the configured id) and a spawn's refusal becomes `problem` {code, message, fix}. `contextDir`
  *  is the deployment (where a harness executable resolves). A key of souls.launch that names no soul
  *  (E_LAUNCH_PREFERENCE_UNMATCHED) is the problem before any other, as in a spawn; `effective` stays the
- *  launch the fall-through would have given. With `flags`, a spawn's, it is the report of that spawn. */
-export function launchReportFor({ layers, flags = {}, launchConfigs = {}, contextDir }) {
+ *  launch the fall-through would have given. With `flags`, a spawn's, it is the report of
+ *  that spawn. With `cwd`, the home that it would make, the harness is looked up where that spawn looks it up
+ *  (launchLookup on the pane it expects), and a session that could not be made is the problem too. */
+export function launchReportFor({ layers, flags = {}, launchConfigs = {}, contextDir, cwd }) {
   const choice = selectionFrom({ flags, layers });
   const unmatched = launchPreferenceUnmatchedProblem({ choice, layers });
   const report = (harness, model, launchConfig, problem = null) => launchReport({ declared: layers?.declared ?? null, harness, model, launchConfig, from: choice.from, at: choice.at,
@@ -3090,9 +3071,18 @@ export function launchReportFor({ layers, flags = {}, launchConfigs = {}, contex
   if (!config && !(choice.selection.launchConfig === "none" && !choice.preference)) { config = harnessDefaultConfig(launchConfigs, harness); if (config && !model) model = typeof config.model === "string" && config.model ? config.model : null; }
   const ambiguous = launchConfigAmbiguous({ launchConfigs, harness, config, choice });
   if (ambiguous) return report(harness, model, null, { code: ambiguous.code, message: ambiguous.message, fix: ambiguous.details.fix });
+  const lookup = () => {
+    if (cwd === undefined || config?.executable?.includes("/")) return undefined;
+    const { tmuxSession } = sessionDefaults(contextDir);
+    return launchLookup(launchEnvironment({ configEnv: config?.env, configName: config?.name, cwd, pane: () => expectedPaneEnvironment(planOatsTmuxSession(tmuxSession), tmuxSession, undefined, cwd) }));
+  };
   let exe;
-  try { exe = resolveLaunchExecutable({ harness, declared: config?.executable, declaringDir: config?.source, contextDir }); }
-  catch (e) { if (e?.code !== "E_CLAUDE_CONFIG_REMOVED") throw e; return report(harness, model, config?.name, { code: e.code, message: e.message, fix: `declare a claude default launch configuration (oats launch-config set), then delete ${e.details.file}` }); }
+  try { exe = resolveLaunchExecutable({ harness, declared: config?.executable, declaringDir: config?.source, contextDir, lookup: lookup() }); }
+  catch (e) {
+    if (cwd !== undefined && isKernelCode(e?.code) && e.code !== "E_CLAUDE_CONFIG_REMOVED") return report(harness, model, config?.name, { code: e.code, message: e.message, fix: e.details?.fix ?? "" });
+    if (e?.code !== "E_CLAUDE_CONFIG_REMOVED") throw e; return report(harness, model, config?.name, { code: e.code, message: e.message, fix: `declare a claude default launch configuration (oats launch-config set), then delete ${e.details.file}` });
+  }
+  if (!exe.path && exe.lookup) { const e = executableNotOnPanePath(exe, { harness, config, from: choice.from, at: choice.at }); return report(harness, model, config?.name, { code: e.code, message: e.message, fix: PANE_PATH_FIX }); }
   if (!exe.path && !config?.executable) { const e = harnessUnavailable({ harness, from: choice.from, at: choice.at, why: exe.missing }); return report(harness, model, config?.name, { code: e.code, message: e.message, fix: e.details.fix }); }
   if (!exe.path) return report(harness, model, config.name, { code: "E_LAUNCH_EXECUTABLE", message: `launch configuration ${config.name}: ${exe.missing}`, fix: `fix the executable of launch configuration ${config.name} (oats launch-config set)` });
   const bad = checkLaunchExecutable(exe.path, harness);

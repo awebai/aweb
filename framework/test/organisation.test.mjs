@@ -1000,7 +1000,7 @@ test("a pi that is older than aweb supports is refused by name before anything i
     return bin;
   };
   const spawn = (bin) => w.aweb(["spawn", "helper", "--team", "product", "--no-launch", "--harness", "pi"], { env: { PATH: [bin, w.fx.env.PATH].join(delimiter) } });
-  for (const [name, version] of [["@earendil-works/pi-coding-agent", "0.80.3"], ["@earendil-works/pi-coding-agent", "0.85.0"], ["@mariozechner/pi-coding-agent", "0.73.1"]]) {
+  for (const [name, version] of [["@earendil-works/pi-coding-agent", "0.80.3"], ["@earendil-works/pi-coding-agent", "0.85.0"], ["@earendil-works/pi-coding-agent", "0.85.1-rc.1"], ["@mariozechner/pi-coding-agent", "0.73.1"]]) {
     const bin = install(name, version), { error } = spawn(bin);
     assert.equal(error?.code, "E_LAUNCH_EXECUTABLE", version);
     assert.equal(error.message, `the pi here is ${version}, and agents need 0.85.1 or newer: update pi (npm install -g @earendil-works/pi-coding-agent), then run the same command. It is ${join(bin, "pi")}`);

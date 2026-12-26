@@ -4,25 +4,19 @@
 // where none does. Under npm the first pi on PATH is node_modules/.bin's, the
 // root's development dependency, which can be older; the search goes on past
 // it.
-import { existsSync, readFileSync, realpathSync } from "node:fs";
+import { existsSync } from "node:fs";
 import { delimiter, dirname, join } from "node:path";
-import { OLDEST_PI, tooOldPi } from "../../../lib/core.mjs";
-
-const PI_PACKAGE = "@earendil-works/pi-coding-agent";
+import { OLDEST_PI, PI_PACKAGE, piPackageOf, tooOldPi } from "../../../lib/pi-version.mjs";
 
 /** The pi SDK behind one `pi` binary, or why it does not qualify. */
 function sdkOf(bin) {
-  for (let d = dirname(realpathSync(bin)); d !== dirname(d); d = dirname(d)) {
-    const manifest = join(d, "package.json");
-    if (!existsSync(manifest)) continue;
-    const { name, version } = JSON.parse(readFileSync(manifest, "utf8"));
-    if (name !== PI_PACKAGE) continue;
-    if (tooOldPi(bin)) return { reason: `${bin} is ${PI_PACKAGE} ${version}, older than ${OLDEST_PI}` };
-    const piAi = [join(d, "node_modules", "@earendil-works", "pi-ai"), join(dirname(d), "pi-ai")].find((p) => existsSync(join(p, "dist", "index.js")));
-    if (!piAi) return { reason: `${bin} is ${PI_PACKAGE} ${version} with no resolvable @earendil-works/pi-ai` };
-    return { root: d, version, piAiEntry: join(piAi, "dist", "index.js") };
-  }
-  return { reason: `${bin} is not part of ${PI_PACKAGE}` };
+  const pi = piPackageOf(bin);
+  if (!pi) return { reason: `${bin} is not part of ${PI_PACKAGE}` };
+  const { root, name, version } = pi;
+  if (tooOldPi(bin)) return { reason: `${bin} is ${name} ${version}, older than ${OLDEST_PI}` };
+  const piAi = [join(root, "node_modules", "@earendil-works", "pi-ai"), join(dirname(root), "pi-ai")].find((p) => existsSync(join(p, "dist", "index.js")));
+  if (!piAi) return { reason: `${bin} is ${name} ${version} with no resolvable @earendil-works/pi-ai` };
+  return { root, version, piAiEntry: join(piAi, "dist", "index.js") };
 }
 /** The first qualifying pi SDK on PATH, or why there is none. */
 function findPi() {
