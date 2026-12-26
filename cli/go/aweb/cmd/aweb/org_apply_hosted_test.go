@@ -156,6 +156,12 @@ func checkHostedOrgApply(t *testing.T, o hostedOrganization) {
 		t.Fatalf("a founder home for a key the hosted service holds: %v", err)
 	}
 
+	t.Setenv(agentRuntimeMarkers[0], "1")
+	if _, err := apply(t, orgApply{person: asPerson}); refusalCode(err) != "definition_not_applied" || len(service.asked) != 0 {
+		t.Fatalf("in an agent's session: %v, %d requests", err, len(service.asked))
+	}
+	t.Setenv(agentRuntimeMarkers[0], "")
+
 	const unsettled = `{"status":"unsettled","instruction_id":"i-1"}`
 	for name, c := range map[string]struct {
 		answers []applyAnswer
