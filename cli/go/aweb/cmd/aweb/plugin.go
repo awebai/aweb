@@ -672,13 +672,13 @@ func keepsConnections(ctx context.Context, client *aweb.Client, team, name strin
 	}
 	stand := readConnections(ctx, client, team, app.name, current)
 	if stand == connectionsUnread {
-		return refuse("app_connections_unread", "Nothing has changed. We couldn't check what %s is connected to for %s. Try again in a moment.", name, teamInWords(team))
+		return refuse("app_connections_unread", "We couldn't check how %s works with other apps for %s. Nothing has changed. Try again in a moment.", name, teamInWords(team))
 	}
 	hooks := app.resolved.Manifest.Hooks
 	if stand == connectionsNone && (hooks == nil || len(hooks.Registrations)+len(hooks.Productions) == 0) {
 		return nil
 	}
-	return refuse("app_update_ends_connections", "Nothing has changed. %s can't be updated for %s yet. It works together with the team's other apps, for example to record what agents do, and an update would turn that off.\n\nThe app has changed since your team added it, so agents may not be able to use it until this update is possible. Removing it and adding it again brings the new version, but what it does together with other apps is off then.", name, teamInWords(team))
+	return refuse("app_update_ends_connections", "%[1]s can't be updated for %[2]s yet. An update could interrupt how %[1]s works with other apps. Nothing has changed.\n\n%[1]s has changed since your team added it, so agents may not be able to use it until this update is possible. You can remove it and add it again to get the new version, but its connections won't be active then.", name, teamInWords(team))
 }
 
 // confirmTeamInstallation makes app the team's installation, with

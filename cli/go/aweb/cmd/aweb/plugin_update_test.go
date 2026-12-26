@@ -103,7 +103,7 @@ func TestAnAppThatWorksWithOthersIsNotUpdatedPlainly(t *testing.T) {
 	stays := func(what string) {
 		t.Helper()
 		before := bindings()
-		if _, refused, exit := person("install", w.appOrigin, "--json"); exit == 0 || refused.Code != "app_update_ends_connections" || !strings.HasPrefix(refused.Message, "Nothing has changed. fixture can't be updated for "+teamInWords(w.teamID)+" yet.") || !strings.Contains(refused.Message, "agents may not be able to use it until this update is possible. Removing it and adding it again") || asked != 0 {
+		if _, refused, exit := person("install", w.appOrigin, "--json"); exit == 0 || refused.Code != "app_update_ends_connections" || !strings.HasPrefix(refused.Message, "fixture can't be updated for "+teamInWords(w.teamID)+" yet. ") || !strings.Contains(refused.Message, " Nothing has changed.\n\nfixture has changed since your team added it, so agents may not be able to use it until this update is possible. You can remove it and add it again") || asked != 0 {
 			t.Fatalf("%s, a person: exit %d %+v, asked %d times", what, exit, refused, asked)
 		}
 		for _, args := range [][]string{{"plugin", "install", w.appOrigin}, {"plugin", "update", "fixture"}} {
@@ -115,11 +115,11 @@ func TestAnAppThatWorksWithOthersIsNotUpdatedPlainly(t *testing.T) {
 			t.Fatalf("%s: the bindings are %s, and were %s", what, now, before)
 		}
 	}
-	off := "for example to record each use, and that isn't on."
+	off := "Some connections aren't active yet."
 
 	// The version that the team has: it says that they are not on, and the same
 	// once one of the two is.
-	if said, _, exit := person("install", w.appOrigin); exit != 0 || !strings.Contains(said, "already, in this version.") || !strings.Contains(said, off) {
+	if said, _, exit := person("install", w.appOrigin); exit != 0 || !strings.Contains(said, "already has this version of fixture.") || !strings.Contains(said, off) {
 		t.Fatalf("installed, and its bindings pending: exit %d %s", exit, said)
 	}
 	w.ownerActWorld.app.publish(version("2.0.0"))
@@ -129,7 +129,7 @@ func TestAnAppThatWorksWithOthersIsNotUpdatedPlainly(t *testing.T) {
 
 	// Removed and added again, without any: updated as ever, and nothing said.
 	w.ownerActWorld.run(t, w.owner, "plugin", "uninstall", "fixture").must(t)
-	if said, _, exit := person("install", w.appOrigin); exit != 0 || asked != 1 || strings.Contains(said, "other apps") {
+	if said, _, exit := person("install", w.appOrigin); exit != 0 || asked != 1 || strings.Contains(said, "connections") {
 		t.Fatalf("an app without bindings: exit %d, asked %d times: %s", exit, asked, said)
 	}
 	w.ownerActWorld.app.publish(withoutHooks(t, version("3.0.0")))

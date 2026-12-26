@@ -355,6 +355,25 @@ func ownWords(app *installableApp, added []string) string {
 func formatTeamInstall(v any) string {
 	out := v.(teamInstallOutput)
 	team := teamInWords(out.TeamID)
+	granted := "No team permissions were granted."
+	if len(out.GrantedScopes) > 0 {
+		granted = "Permissions granted: " + strings.Join(out.GrantedScopes, ", ")
+	}
+	facts := "\n\nAddress: " + out.Origin + "\n" + granted + "\n"
+	if out.connections == connectionsOff || out.connections == connectionsUnread {
+		// Agents may not be able to use it, so nothing is said of using it next.
+		result, stand := out.name+" was added to "+team, ", but some connections aren't active yet.\nFeatures that need those connections are unavailable."
+		switch {
+		case out.AlreadyInstalled:
+			result, stand = team+" already has this version of "+out.name, ". Some connections aren't active yet.\nFeatures that need those connections are unavailable."
+		case out.updated:
+			result = out.name + " was updated for " + team
+		}
+		if out.connections == connectionsUnread {
+			stand = ".\nWe couldn't check whether its connections are active."
+		}
+		return result + stand + facts
+	}
 	result := out.name + " is connected to " + team + ". Permanent agents get it the next time they start."
 	switch {
 	case out.AlreadyInstalled:
@@ -362,17 +381,7 @@ func formatTeamInstall(v any) string {
 	case out.updated:
 		result = out.name + " is updated on " + team + ". Permanent agents get the update the next time they start."
 	}
-	switch out.connections {
-	case connectionsOff:
-		result += "\n\nIt works together with the team's other apps, for example to record each use, and that isn't on. Until it is, agents can't use what depends on it."
-	case connectionsUnread:
-		result += "\n\nIt may work together with the team's other apps, for example to record each use. We couldn't check whether that is on. Run this again to see."
-	}
-	granted := "No team permissions were granted."
-	if len(out.GrantedScopes) > 0 {
-		granted = "Permissions granted: " + strings.Join(out.GrantedScopes, ", ")
-	}
-	return fmt.Sprintf("%s\n\nAddress: %s\n%s\n\nRun aweb %s help to see the commands.\n", result, out.Origin, granted, out.AppID)
+	return result + facts + "\nRun aweb " + out.AppID + " help to see the commands.\n"
 }
 
 // installAdminRefusal says who can do what the team's service refused to this

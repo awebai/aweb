@@ -71,7 +71,7 @@ func TestAPersonInstallsAnAppForTheirTeam(t *testing.T) {
 
 	// The team has the app: nothing is asked of the service that a member may
 	// not do.
-	if out, _ := run("install", w.appOrigin); out.exit != 0 || !strings.HasPrefix(string(out.stdout), "fixture is connected to "+teamInWords(w.teamID)+" already, in this version. Nothing has changed.\n\nIt works together with the team's other apps, for example to record each use, and that isn't on. Until it is, agents can't use what depends on it.\n\nAddress: "+w.appOrigin+"\n") {
+	if out, _ := run("install", w.appOrigin); out.exit != 0 || !strings.HasPrefix(string(out.stdout), teamInWords(w.teamID)+" already has this version of fixture. Some connections aren't active yet.\nFeatures that need those connections are unavailable.\n\nAddress: "+w.appOrigin+"\n") {
 		t.Fatalf("an app that the team has: exit %d\n%s\n%s", out.exit, out.stdout, out.stderr)
 	}
 	w.ownerActWorld.run(t, w.owner, "plugin", "uninstall", "fixture").must(t)
@@ -337,10 +337,28 @@ func TestTheInstallReceiptSaysWhatStands(t *testing.T) {
 	if got, want := formatTeamInstall(out), "Tasks is updated on main at acme.example. Permanent agents get the update the next time they start."+rest; got != want {
 		t.Fatalf("updated: %q", got)
 	}
-	for stand, says := range map[appConnections]string{connectionsNone: "", connectionsOn: "", connectionsOff: "and that isn't on. Until it is, agents can't use", connectionsUnread: "We couldn't check whether that is on."} {
-		out.connections = stand
-		if got := formatTeamInstall(out); strings.Contains(got, "other apps") != (says != "") || !strings.Contains(got, says) {
-			t.Fatalf("connections %d: %q", stand, got)
+	out.connections = connectionsOn
+	if got := formatTeamInstall(out); !strings.Contains(got, "is updated on") || !strings.HasSuffix(got, rest) {
+		t.Fatalf("its connections active: %q", got)
+	}
+	// Not active, or not known: what stands, and nothing of using it next.
+	facts := "\n\nAddress: https://tasks.example\nPermissions granted: tasks.read\n"
+	const inactive, unknown = "Some connections aren't active yet.\nFeatures that need those connections are unavailable.", "We couldn't check whether its connections are active."
+	for _, c := range []struct {
+		already, updated bool
+		connections      appConnections
+		want             string
+	}{
+		{false, false, connectionsOff, "Tasks was added to main at acme.example, but s" + inactive[1:]},
+		{false, true, connectionsOff, "Tasks was updated for main at acme.example, but s" + inactive[1:]},
+		{true, true, connectionsOff, "main at acme.example already has this version of Tasks. " + inactive},
+		{false, false, connectionsUnread, "Tasks was added to main at acme.example.\n" + unknown},
+		{true, true, connectionsUnread, "main at acme.example already has this version of Tasks.\n" + unknown},
+	} {
+		of := out
+		of.AlreadyInstalled, of.updated, of.connections = c.already, c.updated, c.connections
+		if got := formatTeamInstall(of); got != c.want+facts {
+			t.Fatalf("%+v: %q", c, got)
 		}
 	}
 	out.connections = connectionsNone
