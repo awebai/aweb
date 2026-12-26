@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"net/http"
@@ -9,6 +10,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/awebai/aw/aweb/awid"
 )
 
 // A command that sends more than one mail, whose first went: what stops the
@@ -16,7 +19,8 @@ import (
 // open a second thread. It names the thread, what is missing and the command
 // that sends only that, and that command does. The rest is stopped by the read
 // of who the thread is with, and by the service's own refusal, whose words are
-// those of a send of its own.
+// those of a send of its own. The command is run as printed, by somebody whose
+// own mailbox is another agent's.
 func TestAMailWhoseFirstHalfWentIsNeverCalledUnsent(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 9*time.Minute)
 	defer cancel()
@@ -28,6 +32,16 @@ func TestAMailWhoseFirstHalfWentIsNeverCalledUnsent(t *testing.T) {
 	apart := &secondApart{}
 	agent := apart.runs(w.agent)
 	parent := agent("send", "--to-did", w.to, "--subject", "Parent", "--body", "Top.").thread(t).ConversationID
+	other, _ := h.newSeat("other")
+	printed := func(args ...string) commandRun {
+		t.Helper()
+		t.Setenv("AWEB_IDENTITY_HOME", other.Root)
+		defer t.Setenv("AWEB_IDENTITY_HOME", "")
+		var stdout, stderr bytes.Buffer
+		exit := runCLI(append(append([]string{"mail"}, args...), "--json"), &stdout, &stderr)
+		return commandRun{stdout: stdout.Bytes(), stderr: stderr.Bytes(), exit: exit}
+	}
+	into := []string{"send", "--conversation-id", "THREAD"}
 	command := regexp.MustCompile(`(?m)^  aweb mail ((?:send|ask) .*)$`)
 
 	send := []string{"send", "--to-did", w.to, "--subject", "Child", "--body", "The mail."}
@@ -54,10 +68,21 @@ func TestAMailWhoseFirstHalfWentIsNeverCalledUnsent(t *testing.T) {
 		"send --parent --task":               {append(slices.Clone(send), "--parent", parent, "--task", "a-task"), 1, "the task line, the mail", []string{"parent: " + parent, "task: a-task", "The mail."}},
 		"send --parent --task, two mails in": {append(slices.Clone(send), "--parent", parent, "--task", "a-task"), 2, "the mail", []string{"parent: " + parent, "task: a-task", "The mail."}},
 		"ask --parent":                       {append(slices.Clone(ask), "--parent", parent), 1, "the mail", []string{"parent: " + parent, "The mail."}},
+		"into a thread, --parent":            {append(slices.Clone(into), "--parent", parent, "--body", "The mail."), 1, "the parent line", []string{"Old.", "The mail.", "parent: " + parent}},
+		"into a thread, --task":              {append(slices.Clone(into), "--task", "a-task", "--priority", "high", "--body", "The mail."), 1, "the mail", []string{"Old.", "task: a-task", "The mail."}},
+		"into a thread, lines alone":         {append(slices.Clone(into), "--parent", parent, "--task", "a-task"), 1, "the task line", []string{"Old.", "parent: " + parent, "task: a-task"}},
 		"ask --task":                         {append(slices.Clone(ask), "--task", "a-task"), 1, "the task line", []string{"The mail.", "task: a-task"}},
 	} {
 		for stop, stopped := range stops {
+			at := slices.Index(c.args, "THREAD")
+			if at > 0 && stop != "the service's refusal" {
+				continue // Who is in a thread that exists is read once, before the first mail.
+			}
 			t.Run(name+", "+stop, func(t *testing.T) {
+				args := slices.Clone(c.args)
+				if at > 0 {
+					args[at] = agent("send", "--to-did", w.to, "--subject", "Old", "--body", "Old.").thread(t).ConversationID
+				}
 				went := 0
 				proxy.set(func(p *idProxy) {
 					p.hold = func() func() {
@@ -67,7 +92,7 @@ func TestAMailWhoseFirstHalfWentIsNeverCalledUnsent(t *testing.T) {
 						return func() {}
 					}
 				})
-				run := agent(c.args...)
+				run := agent(args...)
 				proxy.set(func(p *idProxy) { p.hold, p.before, p.refusal, p.refusalStatus = nil, nil, "", 0 })
 				var failed cliErrorEnvelope
 				if err := json.Unmarshal(run.stdout, &failed); err != nil || run.exit == 0 || went != c.after {
@@ -90,7 +115,10 @@ func TestAMailWhoseFirstHalfWentIsNeverCalledUnsent(t *testing.T) {
 				if !strings.Contains(strings.SplitN(said, ";", 2)[0], thread) {
 					t.Fatalf("the thread %s is not named first: %q", thread, said)
 				}
-				if rest := agent(words...); rest.exit != 0 {
+				if strings.Contains(found[1], "--body-file") != strings.HasSuffix(c.missing, "the mail") || strings.Contains(found[1], "--priority high") != slices.Contains(c.args, "high") {
+					t.Fatalf("missing %s: %q", c.missing, found[1])
+				}
+				if rest := apart.runs(printed)(words...); rest.exit != 0 {
 					t.Fatalf("%q: exit %d; %s %s", found[1], rest.exit, rest.stdout, rest.stderr)
 				}
 				got := w.bodies(t, thread)
@@ -101,6 +129,44 @@ func TestAMailWhoseFirstHalfWentIsNeverCalledUnsent(t *testing.T) {
 					t.Fatalf("the thread holds %q, want %q", got, c.holds)
 				}
 			})
+		}
+	}
+}
+
+// The rest of an encrypted command stays encrypted: the command for it asks for
+// that by name, also where the thread does not say.
+func TestTheRestOfAnEncryptedMailStaysEncrypted(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
+	defer cancel()
+	w := newIDWorld(t, ctx)
+	alice, _, _ := keyedMember(t, ctx, w.teamWorld, "alice")
+	_, _, bob := keyedMember(t, ctx, w.teamWorld, "bob")
+	stopAfterOne := func(p *idProxy) {
+		p.hold = func() func() {
+			w.proxy.set(func(p *idProxy) { p.refusal, p.refusalStatus = noRegistryAnswer, http.StatusServiceUnavailable })
+			return func() {}
+		}
+	}
+	for flag, mode := range map[string]string{"--e2ee": awid.ContentModeEncryptedV2, "--plaintext": ""} {
+		w.proxy.set(stopAfterOne)
+		run := w.mail(t, alice, "send", "--to", "bob", flag, "--subject", "Sealed", "--body", "secret", "--task", "a-task")
+		w.proxy.set(func(p *idProxy) { p.hold, p.refusal, p.refusalStatus = nil, "", 0 })
+		var failed cliErrorEnvelope
+		if err := json.Unmarshal(run.stdout, &failed); err != nil || !strings.Contains(failed.Error.Message, "not sent: the task line. ") {
+			t.Fatalf("%s: exit %d; %s %s", flag, run.exit, run.stdout, run.stderr)
+		}
+		_, rest, _ := strings.Cut(failed.Error.Message, "\n  aweb mail ")
+		rest, _, _ = strings.Cut(rest, "\n")
+		if !strings.Contains(rest, " "+flag+" ") {
+			t.Fatalf("%s is lost: %q", flag, rest)
+		}
+		words, err := shellWords(rest)
+		if err != nil {
+			t.Fatal(err)
+		}
+		id, _ := idAnswer(t, w.mail(t, alice, words...))["message_id"].(string)
+		if got := received(t, ctx, bob, id); got.Body != "task: a-task" || mode != "" && got.ContentMode != mode || mode == "" && got.ContentMode == awid.ContentModeEncryptedV2 {
+			t.Fatalf("%s: the rest came as %q in mode %q", flag, got.Body, got.ContentMode)
 		}
 	}
 }

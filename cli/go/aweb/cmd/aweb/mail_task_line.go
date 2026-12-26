@@ -3,6 +3,7 @@ package main
 import (
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/awebai/aw/aweb/awid"
@@ -83,8 +84,15 @@ func lineNames(lines []threadLine) []string {
 // sendMailWithParent, unchanged. A chosen ID's conflict or unknown outcome
 // is the command's result, named by the mail's own ID. A command that sends
 // more than one mail chooses the ID itself when its caller did not, so that
-// what it says of a lost answer is never of a line's ID.
-func sendMailWithLines(c messaging, send mailRequestSender, req *awid.SendMessageRequest, parent, task string, bodyless bool) (*awid.SendMessageResponse, []string, error) {
+// what it says of a lost answer is never of a line's ID. again is for
+// a command that sends the rest (halfSentError).
+func sendMailWithLines(c messaging, send mailRequestSender, req *awid.SendMessageRequest, parent, task string, bodyless bool, again sendAgain) (_ *awid.SendMessageResponse, _ []string, err error) {
+	defer func() {
+		var half *halfSentError
+		if errors.As(err, &half) {
+			half.again = again
+		}
+	}()
 	mails := 0
 	for _, given := range []bool{parent != "", task != "", !bodyless} {
 		if given {
@@ -119,13 +127,19 @@ func sendMailAndItsLines(send mailRequestSender, req *awid.SendMessageRequest, p
 	}
 	lines := threadLinesOf(parent, task, req.MessageID, req.SettleByMessageID)
 	names := lineNames(lines)
+	var last threadLine
 	if bodyless {
-		last := lines[len(lines)-1]
+		last = lines[len(lines)-1]
 		req.Body = last.body
 		lines = lines[:len(lines)-1]
 	}
 	resp, err := sendMailAndLines(send, req, lines)
 	if err != nil {
+		// The mail of a command with no body is its last line.
+		var half *halfSentError
+		if errors.As(err, &half) && bodyless && half.mail {
+			half.missing, half.mail = append(slices.Clone(half.missing), last), false
+		}
 		if req.SettleByMessageID {
 			return nil, nil, chosenSendError(err)
 		}
@@ -223,54 +237,97 @@ func sendMailAndLines(send mailRequestSender, req *awid.SendMessageRequest, line
 
 // linesNotSent is the error of a send that failed after some of its mails
 // went: which went and into which thread, what did not (missing, then the mail
-// when mail), and the command that sends only that. went says what is in the
-// thread by this command, "" for nothing, where err stands as it is when it
-// says that nothing was sent. A chosen ID's conflict or unknown outcome stays
-// the command's result, named by the mail's own ID.
+// when mail), and the command that sends only that (halfSentError). went says
+// what is in the thread by this command, "" for nothing, where err stands as
+// it is when it says that nothing was sent. A chosen ID's conflict or unknown
+// outcome stays the command's result, named by the mail's own ID.
 func linesNotSent(err error, req *awid.SendMessageRequest, conversationID, went string, missing []threadLine, mail bool) error {
-	names := make([]string, 0, len(missing)+1)
-	for _, line := range missing {
-		names = append(names, "the "+line.name+" line")
-	}
-	if mail {
-		names = append(names, "the mail")
-	}
-	what := strings.Join(names, ", ")
+	half := &halfSentError{err: err, req: *req, conversationID: conversationID, went: went, missing: missing, mail: mail}
 	if req.SettleByMessageID && isChosenSendOutcome(err) {
-		return chosenSendResultError(err, req.MessageID, conversationID, fmt.Sprintf("thread %s: %s", conversationID, what))
+		return chosenSendResultError(err, req.MessageID, conversationID, fmt.Sprintf("thread %s: %s", conversationID, half.what()))
 	}
-	unsent := awid.RecipientRegistryUnavailable(err)
-	if went == "" {
-		if unsent {
-			return err
-		}
-		return fmt.Errorf("thread %s: not sent, or not known to be sent: %s. Read it with aweb mail show --conversation-id %s before you send again.\nDetail: %s", conversationID, what, conversationID, halfSentCause(err))
+	if went == "" && awid.RecipientRegistryUnavailable(err) {
+		return err
 	}
-	then := "not sent, or not known to be sent: " + what + ". See what the thread holds:\n\n  aweb mail show --conversation-id " + conversationID + "\n\nThen send"
-	if unsent {
-		then = "not sent: " + what + ". Send"
-	}
-	return fmt.Errorf("%s; %s only what is missing, into that thread:\n\n  %s\n\nDetail: %s", went, then, missingCommand(req, conversationID, missing, mail), halfSentCause(err))
+	return half
 }
 
-// missingCommand sends missing, and with mail the mail or question itself,
-// into conversationID.
-func missingCommand(req *awid.SendMessageRequest, conversationID string, missing []threadLine, mail bool) string {
-	command := "aweb mail send --conversation-id " + conversationID
-	if mail {
-		if act := req.ThreadAct; act != nil && act.Act == awid.ThreadAsk {
-			command = "aweb mail ask --conversation-id " + conversationID
-			for _, choice := range act.Choices {
-				command += " --choice " + shellQuoteIfNeeded(termtext.Line(choice))
-			}
-		}
-		command += " --body-file FILE"
+// halfSentError is a command that sends more than one mail and was stopped
+// between them. It gives err's cause as text only: err's class is that of a
+// send of its own.
+type halfSentError struct {
+	err            error
+	req            awid.SendMessageRequest
+	conversationID string
+	went           string
+	missing        []threadLine
+	mail           bool
+	again          sendAgain
+}
+
+// sendAgain is what a command that sends the rest of another repeats of it:
+// the mailbox that it was given, as its flags, and --plaintext.
+type sendAgain struct {
+	mailbox   string
+	plaintext bool
+}
+
+func (e *halfSentError) what() string {
+	names := make([]string, 0, len(e.missing)+1)
+	for _, line := range e.missing {
+		names = append(names, "the "+line.name+" line")
 	}
-	for _, line := range missing {
+	if e.mail {
+		names = append(names, "the mail")
+	}
+	return strings.Join(names, ", ")
+}
+
+func (e *halfSentError) Error() string {
+	unknown := "not sent, or not known to be sent: " + e.what() + ". See what the thread holds:\n\n  aweb mail show" + e.again.mailbox + " --conversation-id " + e.conversationID + "\n\nThen send"
+	went := e.went
+	switch {
+	case went == "":
+		went = "thread " + e.conversationID
+	case awid.RecipientRegistryUnavailable(e.err):
+		unknown = "not sent: " + e.what() + ". Send"
+	}
+	return went + "; " + unknown + " only what is missing, into that thread:\n\n  " + e.rest() + "\n\nDetail: " + halfSentCause(e.err)
+}
+
+// rest is the command that sends what is missing as the first command would
+// have: from its mailbox, encrypted when it was, and the mail with its
+// priority and under its chosen ID.
+func (e *halfSentError) rest() string {
+	command := "aweb mail send"
+	var choices []string
+	if act := e.req.ThreadAct; e.mail && act != nil && act.Act == awid.ThreadAsk {
+		command, choices = "aweb mail ask", act.Choices
+	}
+	command += e.again.mailbox + " --conversation-id " + e.conversationID
+	switch {
+	case e.req.EncryptE2EE:
+		command += " --e2ee"
+	case e.again.plaintext:
+		command += " --plaintext"
+	}
+	for _, line := range e.missing {
 		_, value, _ := strings.Cut(line.body, ": ")
 		command += " --" + line.name + " " + shellQuoteIfNeeded(termtext.Line(value))
 	}
-	return command
+	if !e.mail {
+		return command
+	}
+	for _, choice := range choices {
+		command += " --choice " + shellQuoteIfNeeded(termtext.Line(choice))
+	}
+	if priority := e.req.Priority; priority != "" && priority != awid.PriorityNormal {
+		command += " --priority " + shellQuoteIfNeeded(termtext.Line(string(priority)))
+	}
+	if e.req.SettleByMessageID {
+		command += " --message-id " + e.req.MessageID
+	}
+	return command + " --body-file FILE"
 }
 
 // halfSentCause is what stopped the rest of a command whose first mail went.

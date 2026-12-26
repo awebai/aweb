@@ -554,15 +554,15 @@ type threadActAnswer struct {
 // sendThreadAct sends req, which carries an act, and answers with the thread
 // as it is then.
 func sendThreadAct(ctx context.Context, c messaging, req *awid.SendMessageRequest) (threadActAnswer, error) {
-	return sendThreadActWithLines(ctx, c, req, "", "")
+	return sendThreadActWithLines(ctx, c, req, "", "", sendAgain{})
 }
 
 // sendThreadActWithLines is sendThreadAct with the act's parent and task
 // lines (sendMailWithLines).
-func sendThreadActWithLines(ctx context.Context, c messaging, req *awid.SendMessageRequest, parent, task string) (threadActAnswer, error) {
+func sendThreadActWithLines(ctx context.Context, c messaging, req *awid.SendMessageRequest, parent, task string, again sendAgain) (threadActAnswer, error) {
 	resp, linesSent, err := sendMailWithLines(c, func(req *awid.SendMessageRequest) (*awid.SendMessageResponse, error) {
 		return c.SendMessageByIdentity(ctx, req)
-	}, req, parent, task, false)
+	}, req, parent, task, false, again)
 	if err != nil {
 		if isChosenSendOutcome(err) {
 			return threadActAnswer{}, err
@@ -740,7 +740,7 @@ func newMailAskCmd() *cobra.Command {
 					return err
 				}
 			}
-			answer, err := sendThreadActWithLines(ctx, c, req, parentID, taskID)
+			answer, err := sendThreadActWithLines(ctx, c, req, parentID, taskID, sendAgain{mailbox: mailSelectionOf(cmd).flags()})
 			if err != nil {
 				return err
 			}
