@@ -189,7 +189,10 @@ team's admin approved them, and the run is the agent itself. Its grant carries
 their team tools from the pinned manifest, never an identity tool. An app that
 cannot be read is left out and named, and does not stop the start. An app that
 is installed or updated later is there from the agent's next start; one that is
-uninstalled is refused at the next call. Any other grant that carries app tools
+uninstalled is refused at the next call. The run also has a copy of each
+manifest, beside its grant: with it the agent lists its apps
+(`aweb plugin installed`), reads their help and calls the tools that nobody
+signs. The copy is no authority. Any other grant that carries app tools
 still needs the resident's approval of the current installation, as
 [CLI upgrade and replacement approval](#cli-upgrade-and-replacement-approval)
 requires. Offering a command is not approving it for a grant.

@@ -18,6 +18,7 @@ import (
 type teamApp struct {
 	Installation grantapps.Installation
 	Resolved     *appmanifest.Resolved
+	Manifest     []byte
 }
 
 // installedTeamApp reads the app appID of team teamID with client, the
@@ -73,5 +74,5 @@ func pinnedTeamApp(ctx context.Context, teamID, appID string, installation grant
 	if resolved.Manifest.App.ID != appID {
 		return nil, withErrorCode(appmanifest.CodeVariantMismatch, fmt.Errorf("the manifest at %s is of the app %s, not %s", base, resolved.Manifest.App.ID, appID))
 	}
-	return &teamApp{Installation: installation, Resolved: resolved}, nil
+	return &teamApp{Installation: installation, Resolved: resolved, Manifest: variant.Bytes}, nil
 }

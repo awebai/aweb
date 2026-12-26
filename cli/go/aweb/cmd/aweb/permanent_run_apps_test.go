@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -28,7 +29,7 @@ type permanentAppsWorld struct {
 
 func newPermanentAppsWorld(t *testing.T, ctx context.Context) permanentAppsWorld {
 	helper := buildCustodyCompanion(t, ctx)
-	w := newOwnerActWorldIn(t, ctx, 2, false, func(origin string) []byte { return hookedManifest(t, origin, "1.0.0") }, newPermanentTestTeamWith)
+	w := newOwnerActWorldIn(t, ctx, 2, false, func(origin string) []byte { return manifestWithOpenTool(t, origin) }, newPermanentTestTeamWith)
 	calls := &workspaceApp{}
 	w.app.handle(calls)
 
@@ -75,6 +76,24 @@ func newPermanentAppsWorld(t *testing.T, ctx context.Context) permanentAppsWorld
 		t.Fatal(err)
 	}
 	return permanentAppsWorld{ownerActWorld: w, calls: calls, resident: resident, lifecycle: lifecycle, binding: prepared.Binding}
+}
+
+// manifestWithOpenTool is hookedManifest with a tool more, which nobody signs.
+func manifestWithOpenTool(t *testing.T, origin string) []byte {
+	t.Helper()
+	var manifest map[string]any
+	if err := json.Unmarshal(hookedManifest(t, origin, "1.0.0"), &manifest); err != nil {
+		t.Fatal(err)
+	}
+	manifest["tools"] = append(manifest["tools"].([]any), map[string]any{
+		"name": "open-list", "description": "What everybody may read.", "method": "GET", "path": "/v1/open", "auth": "none",
+		"input_schema": map[string]any{"type": "object", "additionalProperties": false}, "params": []any{},
+	})
+	data, err := json.MarshalIndent(manifest, "", "  ")
+	if err != nil {
+		t.Fatal(err)
+	}
+	return data
 }
 
 // custodyServiceID is the ID that the custody on socket gives itself, as the
@@ -151,10 +170,44 @@ func TestAPermanentAgentUsesItsTeamsApps(t *testing.T) {
 			t.Fatalf("the agent printed %s, not the app's answer", out.stdout)
 		}
 	}
+	// The agent finds out which apps it has and what they do.
+	if got := installedAppsOf(t, w.worker(t, first, "plugin", "installed").must(t).stdout)["apps"].([]any); len(got) != 1 || got[0] != "fixture" {
+		t.Fatalf("the run lists the apps %v", got)
+	}
+	if help := w.worker(t, first, "fixture", "help").must(t); !strings.Contains(string(help.stdout), "workspace-read") {
+		t.Fatalf("the app's help on a run: %s", help.stdout)
+	}
+	if help := w.worker(t, first, "fixture", "workspace-read", "--help").must(t); !strings.Contains(string(help.stdout), "--page_id") {
+		t.Fatalf("the verb's help on a run: %s", help.stdout)
+	}
+	// A tool that nobody signs is called without anything of the agent's.
+	w.worker(t, first, "fixture", "open-list").must(t)
+	open := w.calls.requests()[len(w.calls.requests())-1]
+	if open.URL.Path != "/v1/open" || open.Header.Get("Authorization") != "" || open.Header.Get("X-AWID-Team-Certificate") != "" {
+		t.Fatalf("the open tool: %s with %v", open.URL.Path, open.Header)
+	}
+	// Its copy of the manifest gives it nothing: custody signs by its own.
+	copied := manifestPluginManifestPath(seatAppsRoot(first.GrantHome), "fixture")
+	manifest, err := os.ReadFile(copied)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(copied, []byte(strings.ReplaceAll(string(manifest), "/v1/workspaces/", "/v1/elsewhere/")), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	w.worker(t, first, read...).must(t)
+	if err := os.WriteFile(copied, manifest, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	seen := slices.DeleteFunc(w.calls.requests(), func(r *http.Request) bool { return r.URL.Path == "/v1/open" })
+	for _, request := range seen {
+		if request.URL.Path != "/v1/workspaces/p1" {
+			t.Fatalf("a changed copy moved the call to %s", request.URL.Path)
+		}
+	}
 	// The app knows the agent as the same member on every run.
-	seen := w.calls.requests()
-	if len(seen) != 2 {
-		t.Fatalf("the app received %d requests, want one of each run", len(seen))
+	if len(seen) != 3 {
+		t.Fatalf("the app received %d requests, want 3", len(seen))
 	}
 	for _, request := range seen {
 		cert, err := awid.DecodeTeamCertificateHeader(request.Header.Get("X-AWID-Team-Certificate"))

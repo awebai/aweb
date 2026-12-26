@@ -9,6 +9,7 @@ import (
 
 	aweb "github.com/awebai/aw/aweb"
 	"github.com/awebai/aw/aweb/internal/grantapps"
+	"github.com/awebai/aw/aweb/internal/standinghome"
 	"github.com/spf13/cobra"
 )
 
@@ -25,7 +26,8 @@ func newPluginInstalledCommand() *cobra.Command {
 		Long: "List the apps that a team has installed and its agents can use, as its service\n" +
 			"gives them now: aweb <app> help shows what each one does.\n\n" +
 			"With --human DID --human-domain D, or signed in on this machine with no home\n" +
-			"selected, the person asks as a member of the team; else the selected home does.",
+			"selected, the person asks as a member of the team; else the selected home does.\n" +
+			"A permanent agent's run lists the apps that it was given at its start.",
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			person, err := actingPerson(cmd)
@@ -40,7 +42,14 @@ func newPluginInstalledCommand() *cobra.Command {
 				defer m.Close()
 				return printInstalledApps(cmd, m.Client, m.Service.Team)
 			}
-			home, err := residentHome(cmd)
+			if home, err := resolveHome(cmd); err == nil && home.State == standinghome.StateGrantSeat {
+				out, err := seatApps(home, teamID)
+				if err != nil {
+					return err
+				}
+				return printOutput(cmd, out, formatInstalledApps)
+			}
+			home, err := selectedHome(cmd)
 			if err != nil {
 				return err
 			}
@@ -54,6 +63,23 @@ func newPluginInstalledCommand() *cobra.Command {
 	cmd.Flags().StringVar(&teamID, "team-id", "", "Team ID (team:domain); defaults to the home's or person's active team")
 	addPersonFlags(cmd, &human, &humanDomain, "Read")
 	return cmd
+}
+
+// seatApps are the apps that a permanent agent's run was given at its start.
+func seatApps(home standinghome.Home, team string) (pluginInstalledOutput, error) {
+	seat, err := standinghome.LoadGrantSeat(home, team)
+	if err != nil {
+		return pluginInstalledOutput{}, err
+	}
+	held, err := installedPlugins(seatAppsRoot(home.Root))
+	if err != nil {
+		return pluginInstalledOutput{}, err
+	}
+	out := pluginInstalledOutput{TeamID: seat.Service.Team, Apps: []string{}}
+	for _, app := range held {
+		out.Apps = append(out.Apps, app.Name)
+	}
+	return out, nil
 }
 
 func printInstalledApps(cmd *cobra.Command, client *aweb.Client, team string) error {

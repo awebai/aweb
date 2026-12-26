@@ -112,7 +112,7 @@ func dispatchInstalledApp(root *cobra.Command, args []string, stdout io.Writer) 
 	var result *installedManifestToolResult
 	switch home.State {
 	case standinghome.StateGrantSeat:
-		result, err = executeGrantSeatApp(home, globals.team, commandName, args[commandIndex+1:])
+		result, err = executeGrantSeatApp(home, globals.team, reserved, commandName, args[commandIndex+1:])
 	case standinghome.StateStanding:
 		var exists bool
 		result, exists, err = executeInstalledApp(home, globals.team, reserved, commandName, args[commandIndex+1:])
@@ -333,6 +333,59 @@ func isManifestHelpToken(value string) bool {
 	}
 }
 
+// prepareManifestCall is what args ask of the app name by its manifest: its
+// help, or the request of one of its agent tools that allowed takes.
+func prepareManifestCall(resolved *appmanifest.Resolved, reserved map[string]bool, name string, args []string, allowed func(*appmanifest.Tool) error) (*installedManifestToolResult, *appmanifest.InterpretedRequest, error) {
+	for len(args) > 0 && (args[0] == "--json" || strings.HasPrefix(args[0], "--json=")) {
+		if _, _, err := parseManifestDispatchArgs(args[:1]); err != nil {
+			return nil, nil, err
+		}
+		args = args[1:]
+	}
+	if len(args) == 0 || strings.TrimSpace(args[0]) == "" {
+		return nil, nil, fmt.Errorf("missing verb for app %q; run `aweb %s --help`", name, name)
+	}
+	if isManifestHelpToken(args[0]) {
+		if strings.TrimSpace(args[0]) == "help" && len(args) == 2 {
+			tool, err := installedAgentTool(resolved, args[1])
+			if err != nil {
+				return nil, nil, err
+			}
+			return &installedManifestToolResult{Status: http.StatusOK, Body: renderInstalledManifestVerbHelp(name, tool)}, nil, nil
+		}
+		if len(args) != 1 {
+			return nil, nil, usage("help accepts at most one verb")
+		}
+		return &installedManifestToolResult{Status: http.StatusOK, Body: renderInstalledManifestAppHelp(name, resolved)}, nil, nil
+	}
+	verb := strings.TrimSpace(args[0])
+	tool, err := installedAgentTool(resolved, verb)
+	if err != nil {
+		return nil, nil, err
+	}
+	if len(args) == 2 && isManifestHelpToken(args[1]) {
+		return &installedManifestToolResult{Status: http.StatusOK, Body: renderInstalledManifestVerbHelp(name, tool)}, nil, nil
+	}
+	if err := allowed(tool); err != nil {
+		return nil, nil, err
+	}
+	parsedArgs, rawBody, err := parseManifestDispatchArgs(args[1:])
+	if err != nil {
+		return nil, nil, err
+	}
+	if err := validateManifestDispatchArgs(name, tool, parsedArgs); err != nil {
+		return nil, nil, err
+	}
+	spec, err := appmanifest.Interpret(appmanifest.InterpretRequest{
+		Manifest:      resolved.Manifest,
+		Verb:          verb,
+		Args:          parsedArgs,
+		RawBody:       rawBody,
+		ReservedNames: reserved,
+	})
+	return nil, spec, err
+}
+
 // executeInstalledApp is aw's executeInstalledManifestTool (plugin.go:1316-1434)
 // over the app that appSourceFor finds, signed by the home's resident.
 func executeInstalledApp(home standinghome.Home, team string, reserved map[string]bool, name string, args []string) (*installedManifestToolResult, bool, error) {
@@ -343,59 +396,14 @@ func executeInstalledApp(home standinghome.Home, team string, reserved map[strin
 	if source == nil {
 		return nil, false, nil
 	}
-	resolved, identityInstalled := source.resolved, source.identity
-	manifest := resolved.Manifest
-	for len(args) > 0 && (args[0] == "--json" || strings.HasPrefix(args[0], "--json=")) {
-		if _, _, err := parseManifestDispatchArgs(args[:1]); err != nil {
-			return nil, true, err
+	help, spec, err := prepareManifestCall(source.resolved, reserved, name, args, func(tool *appmanifest.Tool) error {
+		if source.identity == nil {
+			return nil
 		}
-		args = args[1:]
-	}
-	if len(args) == 0 || strings.TrimSpace(args[0]) == "" {
-		return nil, true, fmt.Errorf("missing verb for app %q; run `aweb %s --help`", name, name)
-	}
-	if isManifestHelpToken(args[0]) {
-		if strings.TrimSpace(args[0]) == "help" && len(args) == 2 {
-			tool, err := installedAgentTool(resolved, args[1])
-			if err != nil {
-				return nil, true, err
-			}
-			return &installedManifestToolResult{Status: http.StatusOK, Body: renderInstalledManifestVerbHelp(name, tool)}, true, nil
-		}
-		if len(args) != 1 {
-			return nil, true, usage("help accepts at most one verb")
-		}
-		return &installedManifestToolResult{Status: http.StatusOK, Body: renderInstalledManifestAppHelp(name, resolved)}, true, nil
-	}
-	verb := strings.TrimSpace(args[0])
-	tool, err := installedAgentTool(resolved, verb)
-	if err != nil {
-		return nil, true, err
-	}
-	if len(args) == 2 && isManifestHelpToken(args[1]) {
-		return &installedManifestToolResult{Status: http.StatusOK, Body: renderInstalledManifestVerbHelp(name, tool)}, true, nil
-	}
-	if identityInstalled != nil {
-		if err := refuseTeamToolOfIdentityInstall(name, tool); err != nil {
-			return nil, true, err
-		}
-	}
-	parsedArgs, rawBody, err := parseManifestDispatchArgs(args[1:])
-	if err != nil {
-		return nil, true, err
-	}
-	if err := validateManifestDispatchArgs(name, tool, parsedArgs); err != nil {
-		return nil, true, err
-	}
-	spec, err := appmanifest.Interpret(appmanifest.InterpretRequest{
-		Manifest:      manifest,
-		Verb:          verb,
-		Args:          parsedArgs,
-		RawBody:       rawBody,
-		ReservedNames: reserved,
+		return refuseTeamToolOfIdentityInstall(name, tool)
 	})
-	if err != nil {
-		return nil, true, err
+	if err != nil || help != nil {
+		return help, true, err
 	}
 	parsedURL, err := url.Parse(spec.URL)
 	if err != nil {
@@ -451,10 +459,13 @@ func executeInstalledApp(home standinghome.Home, team string, reserved map[strin
 }
 
 // executeGrantSeatApp is aw's executeGrantManifestTool (plugin.go:1404-1465)
-// for a grant seat. The seat holds no manifest: custody re-interprets the call
+// for a grant seat. The seat has no authority over an app: custody re-interprets the call
 // against the grant's mint-time snapshot of the tool and returns the exact
 // signed request, which is sent as it is, never to a redirect target.
-func executeGrantSeatApp(home standinghome.Home, team, name string, args []string) (*installedManifestToolResult, error) {
+func executeGrantSeatApp(home standinghome.Home, team string, reserved map[string]bool, name string, args []string) (*installedManifestToolResult, error) {
+	if result, done, err := executeSeatManifest(home, reserved, name, args); done {
+		return result, err
+	}
 	for len(args) > 0 && (args[0] == "--json" || strings.HasPrefix(args[0], "--json=")) {
 		if _, _, err := parseManifestDispatchArgs(args[:1]); err != nil {
 			return nil, err
@@ -633,4 +644,44 @@ func addManifestArgValue(out map[string]any, name, value string) {
 		return
 	}
 	out[name] = value
+}
+
+// executeSeatManifest answers what needs no authority from the copy of the
+// app's manifest that a permanent run has beside its seat: help, a mistake in the
+// call, and a tool that nobody signs. It is done when there is an answer; a
+// team tool is custody's, by its own snapshot and never by this copy.
+func executeSeatManifest(home standinghome.Home, reserved map[string]bool, name string, args []string) (*installedManifestToolResult, bool, error) {
+	data, err := readFileBounded(manifestPluginManifestPath(seatAppsRoot(home.Root), name), maxManifestBytes)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, false, nil
+	}
+	if err != nil {
+		return nil, true, err
+	}
+	resolved, err := appmanifest.Load(data, reserved)
+	if err != nil {
+		return nil, true, fmt.Errorf("the manifest of %s in this run: %w", name, manifestError(err))
+	}
+	help, spec, err := prepareManifestCall(resolved, reserved, name, args, func(tool *appmanifest.Tool) error {
+		if strings.TrimSpace(tool.Auth) == "identity" {
+			return refuse(string(awid.CustodyRefusalAppToolDenied), "%s %s signs with the agent's own identity, and a permanent agent's run cannot use such a tool", name, strings.TrimSpace(tool.Name))
+		}
+		return nil
+	})
+	if err != nil || help != nil {
+		return help, true, err
+	}
+	if spec.Auth != "none" {
+		return nil, false, nil
+	}
+	target, err := url.Parse(spec.URL)
+	if err != nil {
+		return nil, true, err
+	}
+	headers := make(http.Header)
+	for key, value := range spec.Headers {
+		headers.Set(key, value)
+	}
+	result, err := executeUnsignedManifestRequest(spec.Method, target, spec.Body, headers)
+	return result, true, err
 }
