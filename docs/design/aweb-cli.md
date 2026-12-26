@@ -685,9 +685,17 @@ and `remove` first drain it, in the store's private `machine-custody.json`:
 `{"version":1,"drain":"<uuid>","drain_owner":"did:aw:…","drain_lease":"<dev>:<ino>","runs":{…}}`. The
 drain is authorized by the selected machine owner. While it is recorded,
 custody admission refuses with "the installed machine owner is draining
-resident custody". A recorded run that still depends on custody refuses the
-change. A change that completes clears the drain and discharges its closed
-runs. A failed change clears the drain and keeps the runs.
+resident custody". The drain keeps new runs out while the unit changes.
+
+An `install`, by an update or after a change of Node, keeps the recorded runs,
+open or closed: to a permanent agent that runs it is one more restart of the
+service. The run stands on its grant and on the agent's own key, neither of
+which the service holds. The new unit restores the custody of each open run
+on the same socket within seconds, and its entry identifies the socket that a
+killed one left. A `remove` leaves nothing that could restore them: a recorded
+run that still depends on custody refuses it, and one that completes
+discharges the closed runs. A change that fails clears the drain and keeps the
+runs.
 
 For its whole drain, the process holds an exclusive lock on the lease file
 `machine-custody.drain`, from before it records the drain until after it
@@ -715,8 +723,9 @@ and before anything is written, so an `install` cannot create the unit or
 start its job between the answer and the takeover; and it settles only the
 drain still recorded there. Likewise, `remove` deletes a
 plist only after launchd has either unloaded the job or said it has none. The
-takeover itself discharges nothing: while a run still depends on custody it
-refuses, and the earlier drain stays recorded. It is refused:
+takeover itself discharges nothing: while a run still depends on custody, a
+`remove` refuses, and the earlier drain stays recorded; an `install` goes on,
+whichever of the two was interrupted. It is refused:
 - while another process holds the lease: "a change of the machine custody unit
   is in progress: rerun once it has finished";
 - when another owner recorded the drain: "an earlier machine custody drain
