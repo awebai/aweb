@@ -583,6 +583,9 @@ func registerAppInstallation(ctx context.Context, client *aweb.Client, home stri
 		(selectedScopes == nil || (update && previous != nil && slices.Equal(current.GrantedScopes, grantedScopes) && previous.RegisteredTeam == service.Team && previous.RegisteredServer == service.Base))
 	installed := current
 	if !reuse {
+		if err := keepsConnections(ctx, client, service.Team, app.name, app, current); err != nil {
+			return false, err
+		}
 		installed, err = confirmTeamInstallation(ctx, client, service.Team, app, grantedScopes, expected)
 		if err != nil {
 			return false, err
@@ -626,6 +629,60 @@ func readTeamInstallation(ctx context.Context, client *aweb.Client, team, appID 
 // bytes.
 func (app *installableApp) isInstalled(installation grantapps.Installation) bool {
 	return installation.State == "active" && installation.OriginVerified && installation.Digest == app.variant.Digest
+}
+
+// appConnections is how the hook bindings of a team's installation stand: what
+// it receives from other apps and sends to them, such as the record of its use.
+type appConnections int
+
+const (
+	connectionsNone appConnections = iota
+	connectionsOn
+	connectionsOff
+	connectionsUnread
+)
+
+// readConnections reads them for current. One that is on is in force only from
+// its active_from, a minute after its activation.
+func readConnections(ctx context.Context, client *aweb.Client, team, appID string, current grantapps.Installation) appConnections {
+	listed, err := listHookBindings(ctx, client, team, appID)
+	if err != nil {
+		return connectionsUnread
+	}
+	stand := connectionsNone
+	for _, binding := range listed.Bindings {
+		if binding.InstallationID != current.InstallationID || binding.Generation != current.Generation {
+			continue
+		}
+		from, err := time.Parse(time.RFC3339, binding.ActiveFrom)
+		if binding.State != "active" || err != nil || time.Now().Before(from) {
+			return connectionsOff
+		}
+		stand = connectionsOn
+	}
+	return stand
+}
+
+// keepsConnections refuses to put app in the place of current where one of the
+// two has connections: a new version ends those that are on, and nothing here
+// turns the new ones on in the same yes. It is asked before the person is.
+func keepsConnections(ctx context.Context, client *aweb.Client, team, name string, app *installableApp, current grantapps.Installation) error {
+	if current.InstallationID == "" || current.State == "uninstalled" {
+		return nil
+	}
+	stand := readConnections(ctx, client, team, app.name, current)
+	if stand == connectionsUnread {
+		return refuse("app_connections_unread", "We couldn't check how %s works with other apps for %s. Nothing has changed. Try again in a moment.", name, teamInWords(team))
+	}
+	hooks := app.resolved.Manifest.Hooks
+	if stand == connectionsNone && (hooks == nil || len(hooks.Registrations)+len(hooks.Productions) == 0) {
+		return nil
+	}
+	says := fmt.Sprintf("%[1]s can't be updated for %[2]s yet. An update could interrupt how %[1]s works with other apps. We left the setup of %[2]s unchanged.", name, teamInWords(team))
+	if current.Digest != app.variant.Digest {
+		says += fmt.Sprintf("\n\nThe service now offers a different version of %[1]s. Agents may be unable to use it until %[2]s can update. Don't remove %[1]s to update it: adding it again won't restore its connections.", name, teamInWords(team))
+	}
+	return refuse("app_update_ends_connections", "%s", says)
 }
 
 // confirmTeamInstallation makes app the team's installation, with
