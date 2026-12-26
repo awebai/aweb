@@ -97,7 +97,8 @@ to add another kind of agent, or a team. To leave it running, press Ctrl-b, then
 
 A permanent agent keeps its name, its address, its notes and its mail while it
 is stopped and started again. Run this at your own terminal, in your
-organization's directory, on the computer where you made it:
+organization's directory, on the computer where you made it and which you added
+(step 4):
 
 ```sh
 aweb spawn aweb-agent --team main --permanent librarian
