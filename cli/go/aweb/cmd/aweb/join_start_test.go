@@ -11,6 +11,7 @@ import (
 
 	"github.com/awebai/aw/aweb/awid"
 	"github.com/awebai/aw/aweb/internal/foundercli"
+	"github.com/awebai/aw/aweb/internal/orgcreate"
 )
 
 // Somebody who joins a team is left a directory their agents start in, as
@@ -57,7 +58,9 @@ func TestWhoJoinsCanStartAnAgent(t *testing.T) {
 	if said := start(main); said != "To run agents of yours on this computer:\n\n  aweb machine add\n"+foundercli.FirstAgent()+"\n" {
 		t.Fatalf("said %q", said)
 	}
-	if left, err := os.ReadFile(orgDefinitionFile); err != nil || !bytes.Equal(afterFirstLine(left), afterFirstLine(founders)) {
+	// The founder's says that the organisation's agents are reported; that is
+	// the organisation's to say, not theirs.
+	if left, err := os.ReadFile(orgDefinitionFile); err != nil || !orgcreate.IsDefinition(afterFirstLine(left), afterFirstLine(founders)) || bytes.Contains(left, []byte("report-agents")) {
 		t.Fatalf("left %s, %v; the founder has %s", left, err, founders)
 	}
 	if out, err := o.plan(t); err != nil || !strings.HasPrefix(out, nothingToApply+"\n") {

@@ -518,6 +518,12 @@ func Definition(name, domain string, main bool) []byte {
 	if main {
 		file = TeamDefinition(name, domain, MainTeam)
 	}
+	return WithReports(file)
+}
+
+// WithReports is file, a definition that this package wrote without it, with
+// report-agents.
+func WithReports(file []byte) []byte {
 	return bytes.Replace(file, []byte("\nteams:\n"), []byte("\n"+reportAgentsLine+"teams:\n"), 1)
 }
 
