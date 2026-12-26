@@ -92,24 +92,6 @@ func TestAgentStartsAThreadWithItsPerson(t *testing.T) {
 	refuses(person.StableID, "--conversation-id cannot be combined", "--conversation-id", sent.ConversationID)
 
 	team := w.op.teamWorld(t)
-	// The actual registry orders the roster by alias in the client output.
-	// Exercise a second active certificate on either side of "person".
-	for _, alias := range []string{"a-person-duplicate", "z-person-duplicate"} {
-		duplicate, err := awid.SignTeamCertificate(team.teamKey, awid.TeamCertificateFields{
-			Team: team.teamID, Alias: alias, MemberDIDAW: person.StableID,
-			MemberDIDKey: person.DIDKey, IdentityScope: awid.IdentityModeGlobal,
-		})
-		if err != nil {
-			t.Fatal(err)
-		}
-		if err := team.registry.RegisterCertificate(ctx, w.op.pin(t), team.domain, team.team, duplicate, team.teamKey); err != nil {
-			t.Fatal(err)
-		}
-		refuses(person.StableID, "recipient_membership_ambiguous")
-		if err := team.registry.RevokeCertificate(ctx, w.op.pin(t), team.domain, team.team, duplicate.CertificateID, team.teamKey); err != nil {
-			t.Fatal(err)
-		}
-	}
 	awaitMailFeed(t, ctx, w)
 	var listed struct {
 		Conversations []threadRun `json:"conversations"`
@@ -139,6 +121,30 @@ func TestAgentStartsAThreadWithItsPerson(t *testing.T) {
 		t.Fatal(err)
 	}
 	refuses(person.StableID, "recipient_key_changed")
+
+	// Whoever a change of the team's key leaves out keeps an unrevoked
+	// certificate that does not stand, so taken in again they are in the roster
+	// twice. The client's output orders it by alias: the second is on either
+	// side of "person".
+	passing := didOf(newKey(t))
+	rotateTeamKeyAtRegistry(t, w.op.stack, w.op.pin(t), team.domain, team.team, didOf(team.teamKey), passing, w.op.controller)
+	rotateTeamKeyAtRegistry(t, w.op.stack, w.op.pin(t), team.domain, team.team, passing, didOf(team.teamKey), w.op.controller)
+	for _, alias := range []string{"a-person-duplicate", "z-person-duplicate"} {
+		duplicate, err := awid.SignTeamCertificate(team.teamKey, awid.TeamCertificateFields{
+			Team: team.teamID, Alias: alias, MemberDIDAW: person.StableID,
+			MemberDIDKey: person.DIDKey, IdentityScope: awid.IdentityModeGlobal,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := team.registry.RegisterCertificate(ctx, w.op.pin(t), team.domain, team.team, duplicate, team.teamKey); err != nil {
+			t.Fatal(err)
+		}
+		refuses(person.StableID, "recipient_membership_ambiguous")
+		if err := team.registry.RevokeCertificate(ctx, w.op.pin(t), team.domain, team.team, duplicate.CertificateID, team.teamKey); err != nil {
+			t.Fatal(err)
+		}
+	}
 }
 
 func TestMailSendToAnAddressedTeammateByStableID(t *testing.T) {

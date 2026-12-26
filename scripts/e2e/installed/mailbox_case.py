@@ -52,6 +52,8 @@ INVITATION_KEYS = {
     "verifier",
     "expires_at",
     "name",
+    # How to ask, on this computer, what came of it.
+    "show_command",
 }
 # id_enroll.go idEnrollOutput: the pending answer has every field but the registration's two and the address,
 # and waiting_for; the registered answer has no waiting_for.
@@ -744,7 +746,10 @@ class Case:
         founded = self.at_terminal(
             "alice-create",
             home,
-            [*there, "org", "create", "--root-domain", D, ORGANISATION, "--json"],
+            [
+                *(*there, "org", "create", "--root-domain", D, ORGANISATION),
+                *("--service", self.j.service, "--json"),
+            ],
             [],
         )
         check_founded(
