@@ -109,7 +109,7 @@ test("every capability of the package is named as its directory is, aweb's own t
   for (const slug of ["aweb-tasks", "oats-core"]) {
     const copied = copyPackage(temp(t)), file = join(copied, "capabilities", slug, "oats.json");
     write(file, JSON.stringify({ ...JSON.parse(readFileSync(file, "utf8")), capability: "aweb.other" }));
-    assert.throws(() => checkKnowledgeTheoryPackage({ packageRoot: copied, parity: false }), (e) => e.message === `capabilities/${slug}`);
+    assert.throws(() => checkKnowledgeTheoryPackage({ packageRoot: copied, parity: false }), new RegExp(`^AssertionError.*: capabilities/${slug}\\b`));
   }
 });
 
