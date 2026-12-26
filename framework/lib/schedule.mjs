@@ -1629,6 +1629,8 @@ function formatAge(s) {
 
 export const SCHEDULE_ID_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
 /** A schedule id this host cannot run: unknown, or a workspace schedule placed elsewhere. */
+/** Refusals about who starts the agent and where (lib/seat-settings.mjs), not about its soul. */
+const SEAT_REFUSALS = new Set(["E_AUTOMATION_OWNER", "E_MACHINE_NOT_ADDED", "E_TEAM_MEMBERSHIP"]);
 /** `oats schedule test <id>`: what running it on this host would do, without running it — its
  *  placement, whether its soul resolves (the kernel's own `oats spawn <soul> --preview`, which
  *  writes nothing) and when it is next due. Spawns nothing, records nothing, takes no lock. */
@@ -1652,7 +1654,7 @@ export function testSchedule(ws, qid, io, { now = new Date(), ctx = null } = {})
       soul.resolves = true;
     } catch (e) {
       soul.error = { code: e.code || "E_SPAWN_FAILED", message: e.message };
-      problems.push(`soul ${def.agent} does not resolve: ${e.message}`);
+      problems.push(SEAT_REFUSALS.has(e.code) ? e.message : `soul ${def.agent} does not resolve: ${e.message}`);
     }
   }
   return {
