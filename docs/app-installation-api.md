@@ -258,6 +258,12 @@ The admin surface displays that reason and offers another re-verify action.
 A worker runs `aweb run-installation-verifications` periodically to process the
 queue; the job pin is checked again before activation.
 
+A new generation ends every hook binding of the one before, those too that are
+active. So `aweb plugin install` and `aweb plugin update` do not write over an
+installation that has a pending or active binding, nor bring it a first one:
+they refuse with `app_update_ends_connections` before the person is asked, and
+with `app_connections_unread` when the bindings could not be read.
+
 ## Member requests and retirement
 
 An ordinary member's install refusal offers the explicit admin-request flow.

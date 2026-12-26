@@ -34,6 +34,8 @@ type teamInstallOutput struct {
 	// had it before.
 	name    string
 	updated bool
+	// connections is how what it does with the team's other apps stands.
+	connections appConnections
 }
 
 // installingPerson is actingPerson, and in an agent's session with no agent
@@ -186,6 +188,9 @@ func installForTeam(cmd *cobra.Command, person *personSelection, source string, 
 	offered := offeredWords(cmd.Context(), m.Client, app)
 	installed, already := current, selectedScopes == nil && app.isInstalled(current)
 	if !already {
+		if err := keepsConnections(cmd.Context(), m.Client, team, shownName(app, offered), app, current); err != nil {
+			return err
+		}
 		if err := confirmInstall(person, team, app, offered, current, selectedScopes); err != nil {
 			return err
 		}
@@ -197,6 +202,7 @@ func installForTeam(cmd *cobra.Command, person *personSelection, source string, 
 		TeamID: team, AppID: app.name, Origin: app.origin, InstallationID: installed.InstallationID, Generation: installed.Generation,
 		GrantedScopes: append([]string{}, installed.GrantedScopes...), AlreadyInstalled: already,
 		name: shownName(app, offered), updated: current.State == "active",
+		connections: readConnections(cmd.Context(), m.Client, team, app.name, installed),
 	}
 	return printOutput(cmd, out, formatTeamInstall)
 }
@@ -355,6 +361,12 @@ func formatTeamInstall(v any) string {
 		result = out.name + " is connected to " + team + " already, in this version. Nothing has changed."
 	case out.updated:
 		result = out.name + " is updated on " + team + ". Permanent agents get the update the next time they start."
+	}
+	switch out.connections {
+	case connectionsOff:
+		result += "\n\nIt works together with the team's other apps, for example to record each use, and that isn't on. Until it is, agents can't use what depends on it."
+	case connectionsUnread:
+		result += "\n\nIt may work together with the team's other apps, for example to record each use. We couldn't check whether that is on. Run this again to see."
 	}
 	granted := "No team permissions were granted."
 	if len(out.GrantedScopes) > 0 {

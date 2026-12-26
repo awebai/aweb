@@ -71,7 +71,7 @@ func TestAPersonInstallsAnAppForTheirTeam(t *testing.T) {
 
 	// The team has the app: nothing is asked of the service that a member may
 	// not do.
-	if out, _ := run("install", w.appOrigin); out.exit != 0 || !strings.HasPrefix(string(out.stdout), "fixture is connected to "+teamInWords(w.teamID)+" already, in this version. Nothing has changed.\n\nAddress: "+w.appOrigin+"\n") {
+	if out, _ := run("install", w.appOrigin); out.exit != 0 || !strings.HasPrefix(string(out.stdout), "fixture is connected to "+teamInWords(w.teamID)+" already, in this version. Nothing has changed.\n\nIt works together with the team's other apps, for example to record each use, and that isn't on. Until it is, agents can't use what depends on it.\n\nAddress: "+w.appOrigin+"\n") {
 		t.Fatalf("an app that the team has: exit %d\n%s\n%s", out.exit, out.stdout, out.stderr)
 	}
 	w.ownerActWorld.run(t, w.owner, "plugin", "uninstall", "fixture").must(t)
@@ -337,6 +337,13 @@ func TestTheInstallReceiptSaysWhatStands(t *testing.T) {
 	if got, want := formatTeamInstall(out), "Tasks is updated on main at acme.example. Permanent agents get the update the next time they start."+rest; got != want {
 		t.Fatalf("updated: %q", got)
 	}
+	for stand, says := range map[appConnections]string{connectionsNone: "", connectionsOn: "", connectionsOff: "and that isn't on. Until it is, agents can't use", connectionsUnread: "We couldn't check whether that is on."} {
+		out.connections = stand
+		if got := formatTeamInstall(out); strings.Contains(got, "other apps") != (says != "") || !strings.Contains(got, says) {
+			t.Fatalf("connections %d: %q", stand, got)
+		}
+	}
+	out.connections = connectionsNone
 	out.GrantedScopes = nil
 	if got := formatTeamInstall(out); !strings.Contains(got, "\nNo team permissions were granted.\n") {
 		t.Fatalf("without permissions: %q", got)
