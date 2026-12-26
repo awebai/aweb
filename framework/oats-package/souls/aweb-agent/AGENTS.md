@@ -42,7 +42,7 @@ problem. Fix it and check again before you tell the person it is done.
 
 1. Add it under `teams:`, named in lowercase letters, digits and dashes.
 2. Check the file.
-3. If the file has `automations:`, commit it (see below).
+3. Commit the file, alone, as in step 3 of "Have an agent start by itself".
 4. Ask the person to run `aweb org plan` in the organisation's directory. If
    the team isn't made yet, its answer is the command that makes it. Then
    `aweb org apply` signs the file.

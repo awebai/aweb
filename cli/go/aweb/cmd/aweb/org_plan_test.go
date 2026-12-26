@@ -173,7 +173,7 @@ func checkHostedOrgPlan(t *testing.T, hosted hostedOrganization) {
 		t.Fatalf("the file of a new hosted organization: %q, %v", out, err)
 	}
 	hosted.define(t, "  admin: { machines: { build-1: {} } }\n")
-	want := "add machine build-1 to team admin\n1 change, not applied yet. Apply it with aweb org apply.\n"
+	want := "add machine build-1 to team admin\n1 change, not applied yet. Commit aweb-org.yaml, then apply it with aweb org apply.\n"
 	if out, err := hosted.plan(t); err != nil || out != want {
 		t.Fatalf("one change to a hosted organization: %q, %v", out, err)
 	}
@@ -211,7 +211,7 @@ func checkOrgPlan(t *testing.T, o foundedOrg) {
 		t.Fatalf("a team the registry does not have: %v", err)
 	}
 	o.createTeam(t, "product")
-	want := "add machine build-1 to team admin\nadd team product\n2 changes, not applied yet. Apply them with aweb org apply.\n"
+	want := "add machine build-1 to team admin\nadd team product\n2 changes, not applied yet. Commit aweb-org.yaml, then apply it with aweb org apply.\n"
 	if out, err := o.plan(t); err != nil || out != want {
 		t.Fatalf("two changes: %q, %v", out, err)
 	}
@@ -241,7 +241,7 @@ func checkOrgPlan(t *testing.T, o foundedOrg) {
 	}
 
 	o.define(t, "  admin: { souls: [reviewer], machines: { m: {} }, automations: { nightly: { soul: reviewer, owner: ana, runs: m, schedule: \"0 6 * * *\" } } }\n  main: {}\ndefaults: { capabilities: [tasks] }\n")
-	want = "add machine m to team admin\n1 change, not applied yet. Apply it with aweb org apply.\nNot compared: souls, automations, default capabilities. The registry's record does not hold them.\n"
+	want = "add machine m to team admin\n1 change, not applied yet. Commit aweb-org.yaml, then apply it with aweb org apply.\nNot compared: souls, automations, default capabilities. The registry's record does not hold them.\n"
 	if out, err := o.plan(t); err != nil || out != want {
 		t.Fatalf("a change, beside what the record does not hold: %q, %v", out, err)
 	}
