@@ -45,7 +45,7 @@ New entries go in files of their own under `changelog/`; see
 - An ordinary agent made by this version keeps its mail and chat when you go back to an earlier version of aweb, and when you update again.
 - **An automation in the organization's file can run a permanent agent:** `permanent-agent: NAME`, with `schedule:` or `on:`. The agent is started in its own home when it is stopped, and told its work as a message; its notes and files stay from one run to the next. `aweb org check` refuses a permanent agent without an owner.
 - `aweb org apply` refuses an `aweb-org.yaml` that isn't committed when the applied one was: applied like that, every automation would stop and no permanent agent would start. Commit it, then apply again.
-- **Don't go back to an earlier version on a computer where a permanent agent has run with 0.1.11:** the earlier version can't take over aweb's background service there. If you did, install 0.1.11 again and start the agent.
+- **Don't go back to an earlier version on a computer where a permanent agent has run with 0.1.11:** the earlier version can't take over aweb's background service there, and a permanent agent that it starts hears nothing. If you did, stop the agent, install 0.1.11 again, and start the agent. Nothing is lost.
 - **Before you update, if your `aweb-org.yaml` says `every-agent-answers-to-a-person: false`: give each permanent agent an `owner:`,** the `did:aw` of the person it answers to, and apply the file. Only its owner can start it, so an agent without one does not run, nor do the automations that name it, and `aweb org check` refuses the file. Everything else in an applied file goes on as before. In every other organization a permanent agent had to have an owner already.
 - **One command makes a permanent agent.** Name it in `aweb-org.yaml`, commit the file, and run `aweb spawn SOUL --team TEAM --permanent NAME` where you made your organization. The first time, it asks you once whether you want it, since you are responsible for what it does, takes it into its team, applies the file and starts it.
 - **A permanent agent is stopped and started like any other agent.** It has one working home, by its own name, which keeps its notes and files between runs: `aweb stop NAME`, `aweb start NAME`. Each start gives it a new grant and ends the one before, also after it was killed, and a stop ends it. A start that was interrupted never holds up the next one. If you have a run made before this release, end it and start it anew once, after the update: "Before you install it", under "Release preparation: aweb 0.1.11", has the two commands.
@@ -2614,7 +2614,8 @@ tag `aweb-v0.1.11` of this repository, both from the same commit.
   `_awid` record names.
 - Don't go back to an earlier version on a computer where a permanent agent has
   run with 0.1.11: the earlier version can't take over aweb's background service
-  there. If you did, install 0.1.11 again and start the agent.
+  there, and a permanent agent that it starts hears nothing. If you did, stop the
+  agent, install 0.1.11 again, and start the agent. Nothing is lost.
 - Before you go back to an earlier version on any other computer, take the `report-agents` line and the
   automations of permanent agents out of `aweb-org.yaml`, commit it, push it and
   apply it, while you are still on 0.1.11.
