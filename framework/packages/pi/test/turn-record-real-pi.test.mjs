@@ -22,7 +22,7 @@ test("real pi: the first turn of a start reads working until it ends, and an abo
   writeFileSync(join(home, "instance.json"), "{}\n");
   // The home's start, as its row carries it: before pi is launched.
   const startedAt = new Date().toISOString();
-  const env = { ...process.env, OATS_PKG_ROOT: REPO_ROOT };
+  const env = { ...process.env, OATS_PKG_ROOT: REPO_ROOT, JITI_FS_CACHE: "false" }; // pi's loader keeps no compiled copy in the temporary directory
   delete env.NODE_TEST_CONTEXT;
   const r = spawnSync(process.execPath, [RUNNER, PI.root, PI.piAiEntry, home, startedAt], { env, encoding: "utf8", timeout: 90000 });
   assert.equal(r.status, 0, r.stderr);

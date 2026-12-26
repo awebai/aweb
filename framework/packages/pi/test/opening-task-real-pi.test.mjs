@@ -22,7 +22,7 @@ function run(t, scenario) {
   const home = mkdtempSync(join(tmpdir(), "oats-pi-opening-real-"));
   t.after(() => rmSync(home, { recursive: true, force: true }));
   writeFileSync(join(home, "instance.json"), "{}\n");
-  const env = { ...process.env, OATS_PKG_ROOT: REPO_ROOT };
+  const env = { ...process.env, OATS_PKG_ROOT: REPO_ROOT, JITI_FS_CACHE: "false" }; // pi's loader keeps no compiled copy in the temporary directory
   delete env.NODE_TEST_CONTEXT;
   const r = spawnSync(process.execPath, [RUNNER, PI.root, PI.piAiEntry, scenario, home], { env, encoding: "utf8", timeout: 60000 });
   assert.equal(r.status, 0, r.stderr);

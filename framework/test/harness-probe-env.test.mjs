@@ -26,6 +26,8 @@ process.stdout.write(JSON.stringify([{ id: "chat@acme-market", scope: "user", en
   assert.deepEqual(rows.map((r) => r.source), ["chat@acme-market"], "the answer is read as before");
   const probe = JSON.parse(readFileSync(log, "utf8"));
   assert.deepEqual(probe.argv, ["plugin", "list", "--json"]);
+  // macOS adds this name to every process that starts without it: the system's, not the probe's.
+  if (process.platform === "darwin") delete probe.env.__CF_USER_TEXT_ENCODING;
   assert.deepEqual(probe.env, { ...given, DISABLE_TELEMETRY: "1" }, "one name added, nothing else changed");
   assert.deepEqual(env, given, "the caller's environment is not changed");
   // A value the gate was given is replaced for this run only.

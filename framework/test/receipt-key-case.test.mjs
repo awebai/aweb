@@ -162,23 +162,30 @@ setInterval(() => { if (existsSync(join(home, "release-" + process.pid))) proces
 const harnessReady = (home) => waitUntil(() => { try { process.kill(Number(readFileSync(join(home, "harness-ready"), "utf8")), 0); return true; } catch { return false; } }, `${basename(home)} fixture harness ready`);
 const releaseHarness = (home) => writeFileSync(join(home, `release-${readFileSync(join(home, "harness-ready"), "utf8")}`), "");
 
-test("#780 T3: a start records the launch in the receipt it found: a legacy receipt stays where it is, and no second receipt appears", FOLDS, async () => {
+test("#780 T3: a home that a kernel before 0.49.0 spawned under another letter case is not started: the start says so, and the retire it names keeps the work", FOLDS, async () => {
   const home = await startableHome("t3");
   const legacy = upper(home);
   asLegacyReceipt(home, legacy);
-  const before = receiptFiles(home);
-  const r = startInstanceSession(legacy);
-  assert.equal(r.reused, "new");
-  assert.deepEqual(r.target, { backend: "tmux", session, window: "t3", socket: resolve(socket) });
-  assert.deepEqual(readJson(receiptAt(legacy)).runtime, { launched: true, tmux: { session, window: "t3", socket: resolve(socket) } }, "the legacy receipt records the launch");
-  assert.equal(readJson(receiptAt(legacy)).home, legacy, "and keeps its own home");
-  assert.equal(existsSync(receiptAt(home)), false, "no canonical receipt was created");
-  assert.deepEqual(receiptFiles(home), before);
-  await harnessReady(home);
-  assert.equal(inspectInstanceSession(legacy).present, true);
-  releaseHarness(home);
-  await waitUntil(() => inspectInstanceSession(legacy).state === "shell", "harness exit");
-  tmux("kill-window", "-t", `=${session}:=t3`);
+  const before = receiptFiles(home), record = readFileSync(join(home, "instance.json"), "utf8");
+  // A start holds the claim of the home as it is on disk and runs on that path (#1602), where a
+  // receipt keyed by another spelling is not found. No spelling starts such a home.
+  for (const spelling of [legacy, home]) assert.throws(() => startInstanceSession(spelling), (e) => missingNaming(receiptAt(home))(e) && /with the deployment spelled as at its spawn, by `--dir`, such a home is inspected and retired, but it is not started again\)/.test(e.message) && /`oats retire t3 --plan` and `oats retire t3` \(work is preserved\), and respawn/.test(e.message));
+  assert.deepEqual(receiptFiles(home), before, "no receipt was made or moved");
+  assert.equal(readFileSync(join(home, "instance.json"), "utf8"), record, "nothing was recorded");
+  assert.equal(existsSync(join(home, "harness-ready")), false, "nothing was started");
+  // The way out it names.
+  const work = join(home, "work");
+  writeFileSync(join(work, "unsaved.txt"), "not committed\n");
+  writeFileSync(join(home, "notes.md"), "a note\n");
+  // From another spelling it is refused before anything is touched; from the spawn's it keeps both.
+  const refused = fx.cli(["retire", "t3", "--dir", fx.dep, "--json"]);
+  assert.equal(refused.status, 1, refused.stdout + refused.stderr);
+  assert.deepEqual([JSON.parse(refused.stdout).error.code, existsSync(join(work, "unsaved.txt"))], ["E_WORK_INSPECTION_FAILED", true]);
+  const retired = fx.cli(["retire", "t3", "--dir", upper(fx.dep), "--json"]);
+  assert.equal(retired.status, 0, retired.stdout + retired.stderr);
+  assert.equal(existsSync(home), false);
+  const kept = readdirSync(JSON.parse(retired.stdout).workRecovery.path, { recursive: true, withFileTypes: true }).filter((e) => e.isFile()).map((e) => [e.name, readFileSync(join(e.parentPath, e.name), "utf8")]);
+  assert.deepEqual(kept.filter(([name]) => ["unsaved.txt", "notes.md"].includes(name)).sort(), [["notes.md", "a note\n"], ["unsaved.txt", "not committed\n"]]);
 });
 
 test("#780: retire through a case-variant spelling of the deployment finds the receipt, quiesces the session and retires", FOLDS, async () => {

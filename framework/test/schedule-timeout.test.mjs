@@ -5,9 +5,29 @@ import { execFileSync, spawn } from "node:child_process";
 import { existsSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { pathToFileURL } from "node:url";
 
 const scheduleUrl = new URL("../lib/schedule.mjs", import.meta.url).href;
-const timeoutMs = 400, graceMs = 100, watchdogMs = 4000;
+const timeoutMs = 400, graceMs = 100, watchdogMs = 4000, startMs = 60_000;
+
+// The deadline is the supervisor's timer, and it starts with the child: on a busy host it can end
+// before the child and its own child run at all, and then nothing is shown about them. This holds
+// that one timer until both have said that they run. From there the time is the product's own.
+const holdDeadline = (dir) => `
+import { existsSync } from 'node:fs';
+if (process.argv[1]?.endsWith('/schedule-command-child.mjs')) {
+  const real = globalThis.setTimeout;
+  globalThis.setTimeout = (fn, ms, ...args) => {
+    if (ms !== ${timeoutMs}) return real(fn, ms, ...args);
+    const ready = setInterval(() => {
+      if (!existsSync(${JSON.stringify(dir)} + '/grandchild.pid')) return;
+      clearInterval(ready);
+      real(fn, ms, ...args);
+    }, 5);
+    return ready;
+  };
+}
+`;
 
 // A detached test runner gives the watchdog a process group it can safely kill
 // even against the regression: spawnSync's timeout waits forever for a child
@@ -29,7 +49,8 @@ function recordedPid(dir, name) {
 
 async function scenario(kind) {
   const dir = realpathSync(mkdtempSync(join(tmpdir(), "oats-schedule-timeout-")));
-  const childFile = join(dir, "child.mjs"), runnerFile = join(dir, "runner.mjs");
+  const childFile = join(dir, "child.mjs"), runnerFile = join(dir, "runner.mjs"), holdFile = join(dir, "hold.mjs");
+  writeFileSync(holdFile, holdDeadline(dir));
   writeFileSync(childFile, `
 import { spawn } from 'node:child_process';
 import { mkdirSync, writeFileSync } from 'node:fs';
@@ -43,7 +64,7 @@ setInterval(() => {}, 1000);
 `);
   writeFileSync(runnerFile, `
 import assert from 'node:assert/strict';
-import { mkdirSync, writeFileSync } from 'node:fs';
+import { mkdirSync, statSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 process.env.OATS_HOME_DIR = ${JSON.stringify(join(dir, "oats-home"))};
 delete process.env.OATS_INSTANCE; delete process.env.OATS_INSTANCE_HOME; delete process.env.PI_AGENTS_ROOT;
@@ -65,7 +86,6 @@ S.addSchedule(ws, { id: 'next', cron: '* * * * *', tz: 'UTC', kind: 'command', c
 S.writeRegistry({ ...S.readRegistry(), maxConcurrent: 1 });
 const io = { oatsBin: ${JSON.stringify(childFile)}, commandTimeoutMs: ${timeoutMs}, commandGraceMs: ${graceMs} };
 const now = new Date('2026-10-03T10:00:00Z');
-const started = Date.now();
 if (kind === 'preview') {
   const result = S.testSchedule(ws, 'blocked', io, { now });
   assert.equal(result.ok, false);
@@ -101,15 +121,24 @@ if (kind === 'preview') {
   assert.match(S.readState(ws).jobs.blocked.attempt.error, /timed out/, 'original timeout survives later ticks');
 }
 assert.equal(S.withHostLock(() => true), true, 'the host lock is released for the next scheduler/lifecycle command');
-process.stdout.write(JSON.stringify({ elapsedMs: Date.now() - started }));
+process.stdout.write(JSON.stringify({ elapsedMs: Date.now() - statSync(${JSON.stringify(join(dir, "grandchild.pid"))}).mtimeMs }));
 `);
-  const runner = spawn(process.execPath, [runnerFile], { detached: true, stdio: ["ignore", "pipe", "pipe"] });
-  let stdout = "", stderr = "", expired = false;
+  const runner = spawn(process.execPath, [runnerFile], { detached: true, stdio: ["ignore", "pipe", "pipe"], env: { ...process.env, NODE_OPTIONS: `--import=${pathToFileURL(holdFile).href}` } });
+  let stdout = "", stderr = "", expired = false, neverStarted = false;
   runner.stdout.on("data", (data) => { stdout += data; });
   runner.stderr.on("data", (data) => { stderr += data; });
-  const timer = setTimeout(() => { expired = true; kill(runner.pid, true); }, watchdogMs);
+  // The watchdog counts from the same moment: it judges the deadline, not the host's start of processes.
+  // Processes that never start are ended after startMs: no result rests on it.
+  let timer = setTimeout(() => { neverStarted = true; kill(runner.pid, true); }, startMs);
+  const untilRunning = setInterval(() => {
+    if (!existsSync(join(dir, "grandchild.pid"))) return;
+    clearInterval(untilRunning);
+    clearTimeout(timer);
+    timer = setTimeout(() => { expired = true; kill(runner.pid, true); }, watchdogMs);
+  }, 5);
   try {
     const code = await new Promise((resolve, reject) => { runner.once("error", reject); runner.once("close", resolve); });
+    assert.equal(neverStarted, false, `${kind}: the child and its own child did not start in ${startMs}ms`);
     assert.equal(expired, false, `${kind}: scheduler exceeded ${watchdogMs}ms watchdog despite ${timeoutMs}ms timeout + ${graceMs}ms grace`);
     assert.equal(code, 0, `${kind}: ${stderr}`);
     assert.ok(JSON.parse(stdout).elapsedMs < 2500, 'deadline and short grace bound synchronous scheduler return');
@@ -120,6 +149,7 @@ process.stdout.write(JSON.stringify({ elapsedMs: Date.now() - started }));
       assert.ok(existsSync(join(dir, `${name}.term`)), `${name} received graceful termination before escalation`);
     }
   } finally {
+    clearInterval(untilRunning);
     clearTimeout(timer);
     kill(runner.pid, true);
     for (const name of ["child", "grandchild"]) {

@@ -72,7 +72,9 @@ export function legacyRetirementBaselinePath(home) {
  *  under this caller's spelling, else the canonical path (absent). Read-only: a receipt found at the
  *  legacy key is used where it is, never moved, copied or rewritten elsewhere.
  *
- *  Limits. A legacy receipt written under spelling S is found only from S, or from the canonical
+ *  Limits. No start finds a legacy receipt whose spelling is not the on-disk one: it runs on the home as
+ *  it is on disk (core.mjs startClaimed), so such a home is retired, from its spawn's spelling, and spawned
+ *  again. A legacy receipt written under spelling S is found only from S, or from the canonical
  *  spelling when that is S: a third spelling of such a home misses it (address the home as
  *  `oats status` prints it, the spawn's spelling). Receipts outlive retire, so a reused name can
  *  leave an earlier incarnation's receipt behind; the canonical one wins, which is right for every

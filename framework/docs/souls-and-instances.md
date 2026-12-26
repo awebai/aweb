@@ -1366,7 +1366,9 @@ home exactly as `oats status` prints it: a deployment directory moved since the
 spawn looks for the receipt elsewhere. So does a letter-case spelling other
 than the spawn's for a home spawned before 0.49.0, whose receipt is keyed by
 the spawn's spelling and found from that spelling (or from the on-disk one,
-when the two are the same). A home can also be without
+when the two are the same). When they differ, `session start` and `restart`
+refuse such a home: retire it with `--dir` naming the deployment as it was
+spelled at the spawn, and spawn it again. A home can also be without
 its receipt because it was spawned before 0.25.9, it was copied, the
 `.oats-retirement` beside it was removed, or its creation did not finish;
 `session inspect`, `start` and `restart` then refuse with
