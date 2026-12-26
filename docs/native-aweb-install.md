@@ -225,6 +225,21 @@ says so and prints the one command to run in your own terminal:
 `aweb wake service install`. Keep the old version's directory while any agent
 you started with it is still there.
 
+A permanent agent that you started with 0.1.10 or earlier does not hear new
+messages until you end it and start it anew once:
+
+```sh
+aweb --identity-home HOME retire RUN
+aweb spawn SOUL --team TEAM --permanent NAME
+```
+
+HOME is the agent's identity directory, the one that `aweb id create` made. RUN
+is what `aweb status` calls it. SOUL, TEAM and NAME are as you started it.
+
+It keeps its name and its mail. Its notes and files don't come along: `retire`
+prints the folder where it keeps a copy. Copy what it needs into its new home.
+What it wrote in your organization's directory stays where it was.
+
 Upgrading Node.js does not stop the wake service when Node comes from
 Homebrew, or from fnm's default alias. With nvm or asdf, the wake service
 uses the version that was first on `PATH` when you installed it. After you
