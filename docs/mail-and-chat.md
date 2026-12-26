@@ -150,9 +150,10 @@ that breaks off. Only a refusal that says that a registry could not be asked
 (`recipient_registry_unavailable`) means that nothing was sent. Whatever became
 of the client's later tries, a refusal or no connection, says nothing of that
 one, and a new thread's first mail is not tried again. The client then settles
-the mail by its ID as above, and answers `sent_before` or `unknown` with the ID:
-the mail's, also when the lost answer was that of a line that the command sends
-beside it (`--parent`, `--task`), so that the same command again under that ID
+the mail by its ID as above, and answers `sent_before` or `unknown` with the ID,
+in the text of an `unknown` as in `message_id`: the mail's, also when the lost
+answer was that of a line that the command sends beside it (`--parent`,
+`--task`), so that the same command again under that ID
 completes what is missing. A chat message is `unknown` then: look in the
 conversation before you send it again.
 
