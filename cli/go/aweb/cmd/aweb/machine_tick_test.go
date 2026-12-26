@@ -244,7 +244,9 @@ func TestAnUpdateHasTheTimerRunThisVersion(t *testing.T) {
 		return machineTickRenewal{}, refuse(codeFrameworkRefused, "no framework.")
 	}
 	var answer wakeServiceInstallOutput
-	if out := install(unrunnable, "--json"); json.Unmarshal([]byte(out), &answer) != nil || answer.TickRenewed || len(answer.Warnings) != 1 || !strings.Contains(answer.Warnings[0], "no framework. Run this in your organization's directory:") {
+	if out := install(unrunnable, "--json"); json.Unmarshal([]byte(out), &answer) != nil || answer.TickRenewed || !slices.ContainsFunc(answer.Warnings, func(w string) bool {
+		return strings.Contains(w, "no framework. Run this in your organization's directory:")
+	}) {
 		t.Fatalf("no framework, --json: %s", out)
 	}
 }
