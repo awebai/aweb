@@ -32,22 +32,24 @@ const (
 // or certificate rather than a route.
 var routeParts = regexp.MustCompile(`(/v1/did/|/v1/namespaces/|/teams/|/certificates/|/addresses/)[^/]+`)
 
-// feedReads is how often each registry was asked for its revocation feed.
-func (r registryRequests) feedReads(t *testing.T) map[string]int {
+// feedHeads is how often the service has applied a complete head of each
+// registry's revocation feed, by its issuer: what a view is fresh by. A read
+// that failed is none.
+func (r registryRequests) feedHeads(t *testing.T) map[string]int {
 	t.Helper()
 	raw, err := os.ReadFile(r.receipts)
 	if err != nil {
 		t.Fatal(err)
 	}
-	reads := map[string]int{}
+	heads := map[string]int{}
 	for line := range strings.Lines(string(raw)) {
-		var request struct{ Service, Path string }
+		var head struct{ Service, Issuer string }
 		// The last line may still be written.
-		if json.Unmarshal([]byte(line), &request) == nil && request.Path == revocationFeed {
-			reads[request.Service]++
+		if json.Unmarshal([]byte(line), &head) == nil && head.Service == "feed_head" {
+			heads[head.Issuer]++
 		}
 	}
-	return reads
+	return heads
 }
 
 // since is the requests after the first n the registries received.

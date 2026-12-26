@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"net/http"
 	"path/filepath"
 	"strconv"
@@ -15,7 +16,7 @@ import (
 // restartsBetweenTries lets the service store the next send and lose its
 // answer, as when it restarts, and has it cold and without its registry before
 // the client tries again. tried is how often the client did, gives the registry
-// back, and waits until the service has read each feed again, which feeds counts:
+// back, and waits until the service has read each feed anew, which feeds says:
 // it trusts a view for 30 seconds, and one from before the outage can end between
 // a client's read and its send, whose first try is then refused and not stored.
 func restartsBetweenTries(t *testing.T, proxy *idProxy, stack realStack, away string, feeds registryRequests) (tried func() int) {
@@ -34,24 +35,57 @@ func restartsBetweenTries(t *testing.T, proxy *idProxy, stack realStack, away st
 	return func() int {
 		t.Helper()
 		proxy.set(func(p *idProxy) { p.before = nil })
-		asked := feeds.feedReads(t)
+		before := feeds.feedHeads(t)
 		back()
-		// One follower for each feed reads one after the other: the second
-		// request is after the first one's answer.
-		for deadline := time.Now().Add(time.Minute); ; time.Sleep(50 * time.Millisecond) {
-			waits := ""
-			for feed, now := range feeds.feedReads(t) {
-				if now < asked[feed]+2 {
-					waits = feed
-				}
-			}
-			if waits == "" {
-				return tries
-			}
-			if time.Now().After(deadline) {
-				t.Fatalf("the service has not read the feed of %s since it is back", waits)
+		untilHeads(t, feeds, before)
+		return tries
+	}
+}
+
+// untilHeads waits until the service has applied a complete head of each feed
+// in before, by its issuer, beyond those counted there.
+func untilHeads(t *testing.T, feeds registryRequests, before map[string]int) {
+	t.Helper()
+	for deadline := time.Now().Add(time.Minute); ; time.Sleep(50 * time.Millisecond) {
+		now, waits := feeds.feedHeads(t), ""
+		for issuer, count := range before {
+			if now[issuer] <= count {
+				waits = issuer
 			}
 		}
+		if waits == "" {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("the service has not read the feed of %s anew", waits)
+		}
+	}
+}
+
+// What the tests wait by: while the registry answers each read with a failure,
+// the service reads on and applies no head, and once it is back it does.
+func TestAFailedReadOfAFeedIsNoHead(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Minute)
+	defer cancel()
+	t.Setenv("HOME", canonicalDir(t))
+	away := filepath.Join(t.TempDir(), "away")
+	feeds := registryRequests{receipts: filepath.Join(t.TempDir(), "requests.jsonl")}
+	newTeamWorld(t, ctx, "AWEB_MEMBER_STANDING=true", "AW_COMMAND_HTTP_RECEIPTS="+feeds.receipts, "AW_COMMAND_REGISTRY_AWAY_FILE="+away)
+	begun := feeds.feedHeads(t)
+	if len(begun) == 0 {
+		t.Fatal("the service has read no feed")
+	}
+	for _, how := range []string{"unavailable", "refused"} {
+		back := loseRegistry(t, away, how)
+		// A read under way may still end; then the feed is asked once a second.
+		time.Sleep(2 * time.Second)
+		during := feeds.feedHeads(t)
+		time.Sleep(4 * time.Second)
+		if after := feeds.feedHeads(t); !maps.Equal(after, during) {
+			t.Fatalf("%s: heads while the registry is away: %v, then %v", how, during, after)
+		}
+		back()
+		untilHeads(t, feeds, during)
 	}
 }
 
