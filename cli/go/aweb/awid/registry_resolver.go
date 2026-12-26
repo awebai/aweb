@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -622,9 +623,6 @@ func (r *RegistryResolver) verifiedDIDLog(ctx context.Context, registryURL, stab
 			ReadError:     err,
 		}
 	}
-	if len(entries) == 0 {
-		return nil, &StableIdentityVerification{Outcome: StableIdentityDegraded, CurrentDIDKey: currentDIDKey, Error: errNamesNobody.Error(), ReadError: errNamesNobody}
-	}
 	return senderReadingOf(ctx).checkLog(ctx, registryURL, stableID, entries, func() ([]DidKeyEvidence, *StableIdentityVerification) {
 		return r.checkDIDLog(ctx, registryURL, stableID, currentDIDKey, entries)
 	})
@@ -771,9 +769,6 @@ func (r *RegistryResolver) resolveAddressFresh(ctx context.Context, domain, name
 	if err := r.getAddressJSON(ctx, authority.RegistryURL, domain, name, forceRefresh, &resp); err != nil {
 		return nil, r.addressMissing(err, canonicalizeDomain(domain), authority)
 	}
-	if namesNobody(resp.DIDAW) {
-		return nil, errNamesNobody
-	}
 	value := &registryAddressCacheValue{
 		authority: authority,
 		response:  &resp,
@@ -803,9 +798,20 @@ type addressAnswer struct {
 type addressReadsKey struct{}
 
 // namesNobody says whether an answer has nothing, or broken text, for an ID or a
-// key. The decoder puts U+FFFD for what is no text.
-func namesNobody(name string) bool {
-	return strings.TrimSpace(name) == "" || strings.ContainsRune(name, utf8.RuneError)
+// key, or is a history of nothing. The decoder puts U+FFFD for what is no text.
+func namesNobody(answer any) bool {
+	names := []string{}
+	switch answer := answer.(type) {
+	case *[]DidKeyEvidence:
+		return len(*answer) == 0
+	case *registryAddressResponse:
+		names = append(names, answer.DIDAW)
+	case *didKeyResolutionWire:
+		names = append(names, answer.DIDAW, answer.CurrentDIDKey)
+	}
+	return slices.ContainsFunc(names, func(name string) bool {
+		return strings.TrimSpace(name) == "" || strings.ContainsRune(name, utf8.RuneError)
+	})
 }
 
 var noCache = map[string]string{"Cache-Control": "no-cache"}
@@ -899,9 +905,6 @@ func (r *RegistryResolver) resolveKeyFresh(ctx context.Context, registryURL, did
 	}
 	if err != nil {
 		return nil, err
-	}
-	if namesNobody(wire.DIDAW) || namesNobody(wire.CurrentDIDKey) {
-		return nil, errNamesNobody
 	}
 	res := &DidKeyResolution{
 		idTree:          wire.idTreeEnrollment(),
@@ -1017,7 +1020,11 @@ func (r *RegistryResolver) getJSONWithHeaders(ctx context.Context, baseURL, path
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return newAPIError(resp, readBodyString(resp))
+		err := newAPIError(resp, readBodyString(resp))
+		if RegistryUnavailable(err) {
+			return unheard(resp, err)
+		}
+		return err
 	}
 	data, err := ReadAllBounded(resp.Body, r.answerMax(baseURL, path))
 	if err != nil {
@@ -1025,6 +1032,9 @@ func (r *RegistryResolver) getJSONWithHeaders(ctx context.Context, baseURL, path
 	}
 	if err := json.Unmarshal(data, out); err != nil {
 		return unheard(resp, fmt.Errorf("%w: %w", errUnreadable, err))
+	}
+	if namesNobody(out) {
+		return unheard(resp, errNamesNobody)
 	}
 	return nil
 }

@@ -793,9 +793,11 @@ runtimes read at most 128 KB of an ID's log, about 200 changes of its key, and `
 most 2 MB. A sender whose log is longer than that is not verified by a reader who has to
 read the whole of it: at a first message, or when the key changed more than once since
 the last one. A question left out because a limit was used up makes the message wait
-(`verification_stale`), whatever its key. So does a question whose time ran out while
-the reader itself was held up, by its own work, a busy machine or one that slept: a home
-is silent only when the reader can show that it was listening. A home that answers that
+(`verification_stale`), whatever its key. So does a question that failed in any of these
+ways while the reader itself was held up: its time ran out, or what came broke off, does
+not read, names nobody, or is a server error or "too many requests". The reader was held
+up by its own work, a busy machine or one that slept: a home is silent only when the
+reader can show that it was listening. A home that answers that
 it has no such ID can be read, and then every key is `verification_stale`.
 While a home is silent, whether the ID has ended cannot be asked either: the message
 keeps its status, and the reader says that nobody could be asked who answers for the
