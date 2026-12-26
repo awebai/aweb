@@ -48,7 +48,14 @@ func (r commandRun) refused(t *testing.T, code string) {
 // the mail command of each, and the check that both read the same of a thread.
 func personAndHelper(t *testing.T, ctx context.Context) (w personTeamWorld, agent, person func(...string) commandRun, both func(conversation, resolvedBy string, questions ...threadQuestion)) {
 	t.Helper()
-	w = newPersonTeamWorld(t, ctx).connected(t, ctx)
+	return personAndHelperIn(t, ctx, newPersonTeamWorld(t, ctx))
+}
+
+// personAndHelperIn is personAndHelper in the world start, which nobody has
+// connected to yet.
+func personAndHelperIn(t *testing.T, ctx context.Context, start personTeamWorld) (w personTeamWorld, agent, person func(...string) commandRun, both func(conversation, resolvedBy string, questions ...threadQuestion)) {
+	t.Helper()
+	w = start.connected(t, ctx)
 	prompts := new(int)
 	w.asPerson(t, prompts)
 	t.Chdir(canonicalDir(t))

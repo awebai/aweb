@@ -30,6 +30,13 @@ function isRegisteredDID(text) {
   return leadingZeros + significantBytes === 20;
 }
 
+/** Whether the address `text` holds more than a plain ssh user name before its host: a password or a token, also an
+ *  encoded one. Anybody who can read the file would have it, and so would whatever is handed the address. */
+function holdsSecret(text) {
+  const [, scheme, user] = /^(?:([a-z][a-z0-9+.-]*):\/\/)?([^/]*)@/i.exec(text) ?? [];
+  return user !== undefined && !((scheme ?? "ssh").toLowerCase() === "ssh" && /^[A-Za-z0-9._-]+$/.test(user));
+}
+
 const isMap = (value) => value !== null && typeof value === "object" && !Array.isArray(value);
 const isDomain = (text) => text.length <= 253 && text.split(".").every((label) => LABEL_RE.test(label));
 const under = (pointer, key) => `${pointer}/${String(key).replace(/~/g, "~0").replace(/\//g, "~1")}`;
@@ -95,8 +102,18 @@ function readDefinition(root, refuse) {
     if (!Array.isArray(value)) { refuse(pointer, `${pointer} must be a list.`); return []; }
     return value.map((item, i) => text(item, under(pointer, i), what, isValid));
   };
-  const repositories = (value, pointer) => list(value, pointer, "a repository, like github.com/acme/souls, with no revision",
-    (ref) => repositoryRef(ref) !== null).map((ref) => ref && repositoryRef(ref));
+  // Read trimmed, as parseRepoRef reads it. What is refused is named by its place and never repeated: it may hold a secret.
+  const repositories = (value, pointer) => {
+    if (value !== undefined && !Array.isArray(value)) refuse(pointer, `${pointer} must be a list.`);
+    return (Array.isArray(value) ? value : []).map((found, i) => {
+      const ref = typeof found === "string" ? found.trim() : "", secret = holdsSecret(ref);
+      const read = secret ? null : repositoryRef(ref);
+      if (read === null) refuse(under(pointer, i), secret
+        ? "This address holds a password or a token. Write it without, and give Git the access: an SSH key, or a credential helper."
+        : "This is not a repository, like github.com/acme/souls, with no revision.");
+      return read;
+    });
+  };
 
   if (!map(root, "", ["organization", "repositories", "packages", "defaults", "rules", "teams"])) return null;
   if (root.organization === undefined) refuse("", "The file does not name the organization. Add organization: with its domain.");

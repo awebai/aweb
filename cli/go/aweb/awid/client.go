@@ -51,6 +51,10 @@ func (c *Client) SignsThreadLines() bool {
 	return c.canSignMessages()
 }
 
+// SignsMail reports whether this client signs its plain mails, itself or by a
+// grant's signer: only such a mail can be sent under a chosen message ID.
+func (c *Client) SignsMail() bool { return c.canAttachPlainMessageSignature() }
+
 func (c *Client) canAttachPlainMessageSignature() bool {
 	return c.canSignMessages() || (c != nil && c.plainMessageSigner != nil && strings.TrimSpace(c.grantID) != "")
 }
@@ -1955,13 +1959,16 @@ func (c *Client) DoWithHeaders(ctx context.Context, method, path string, in any,
 		return c.refusal(resp, ReadErrorExcerpt(resp.Body))
 	}
 	data, err := ReadAllBounded(resp.Body, MaxResponseSize)
+	if err == nil && out != nil {
+		err = json.Unmarshal(data, out)
+	}
 	if err != nil {
-		return err
-	}
-	if out == nil {
-		return nil
-	}
-	if err := json.Unmarshal(data, out); err != nil {
+		// The service took it, and its answer does not say what it made.
+		if sent, marshalErr := json.Marshal(in); marshalErr == nil {
+			if messageID, _ := sentMessageID(method, path, sent); messageID != "" {
+				return unknownAfterNoAnswer(messageID, path, err)
+			}
+		}
 		return err
 	}
 	return nil
@@ -2099,6 +2106,15 @@ func (c *Client) DoRawWithHeaders(ctx context.Context, method, path, accept stri
 		if sendID != "" && mayBeStored && resp.StatusCode >= http.StatusBadRequest {
 			defer resp.Body.Close()
 			return nil, unknownAfterRefusal(sendID, path, c.refusal(resp, ReadErrorExcerpt(resp.Body)))
+		}
+		if messageID != "" && resp.StatusCode >= http.StatusInternalServerError {
+			// Of the service, or of a proxy before it that got no answer from it.
+			defer resp.Body.Close()
+			refused := c.refusal(resp, ReadErrorExcerpt(resp.Body))
+			if sendOutcomeUnknown(refused) {
+				return nil, unknownAfterNoAnswer(messageID, path, refused)
+			}
+			return nil, refused
 		}
 		return resp, nil
 	}
