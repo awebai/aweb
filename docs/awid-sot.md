@@ -1100,7 +1100,7 @@ GET    /v1/namespaces/{domain}/teams/{name}/certificates
 
 GET    /v1/namespaces/{domain}/teams/{name}/certificates/{certificate_id}/status
        Anonymous for public and private teams. Own certificate_status public-IP
-       bucket: 60 reads per 60 seconds; trusted service reads are exempt.
+       bucket: 1200 reads per 60 seconds; trusted service reads are exempt.
        Response (exactly five fields):
          { "team_id": "backend:acme.com", "team_did_key": "did:key:z6Mk...",
            "status": "active" | "revoked", "revoked_at": null | "RFC3339",
@@ -1235,7 +1235,7 @@ PUT    /v1/namespaces/{domain}/teams/{name}/server
 
 GET    /v1/namespaces/{domain}/teams/{name}/server
        Anonymous for public and private teams. Own team_server_get public-IP
-       bucket: 120 reads per 60 seconds; trusted service reads are exempt.
+       bucket: 600 reads per 60 seconds; trusted service reads are exempt.
        Response: { "record", "signature" } exactly as signed.
        Unknown or deleted team, and a team with no record: identical 404
        { "detail": "Team server record not found" }.
