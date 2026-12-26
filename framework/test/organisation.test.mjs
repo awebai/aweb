@@ -1138,3 +1138,42 @@ test("a capability is handed the repository of its soul: the soul's own, or the 
     assert.equal(JSON.parse(r.stdout).repository, repository.key.slice("local/".length), `${soul}'s command: ${r.stderr}`);
   }
 });
+
+// What the team's app Tasks is for an agent (aweb.tasks, in aweb's own package): there only when the start read
+// that the team has the app. The start's reading is an input here (lib/seat-settings.mjs appsOf asks the client).
+test("aweb.tasks comes to an agent whose team has the app, and is left out, in one sentence, of any other", async (t) => {
+  const org = organisation(t);
+  const souls = repository(org.base, "souls", { souls: ["helper", "own"], files: {
+    "souls/without/soul.yaml": "schemaVersion: 2\nname: without\ndescription: Wants no tasks.\nwork: directory\nmessaging: none\ntasks: none\n", "souls/without/AGENTS.md": "# without\n",
+    "souls/own/soul.yaml": "schemaVersion: 2\nname: own\ndescription: Names it itself.\nwork: directory\nmessaging: none\ncapabilities:\n  aweb.tasks: { from: package }\n",
+  } });
+  org.write(`organization: acme.example\nrepositories: [${souls.ref}]\ndefaults: { capabilities: [aweb.tasks] }\nteams:\n  product: { souls: [helper, without, own] }\n`);
+  assert.equal(spawnSync(process.execPath, [CLI, "sync"], { cwd: org.dir, env: org.env }).status, 0);
+  const resolved = (soul, apps) => {
+    const script = `import { prepareInstance } from ${JSON.stringify(new URL("../lib/instance-resolution.mjs", import.meta.url).href)};
+      const { resolution: r } = await prepareInstance(process.cwd(), ${JSON.stringify(soul)}, { spawn: { apps: ${JSON.stringify(apps)} }, remoteOptions: { cacheDir: process.env.OATS_REMOTE_CACHE } });
+      console.log(JSON.stringify({ modules: r.modules.map((m) => m.name), skills: r.skills.map((s) => s.name), slot: r.slots.tasks, warnings: r.warnings.filter((w) => w.capability === "aweb.tasks").map((w) => w.code + ": " + w.message) }));`;
+    const run = spawnSync(process.execPath, ["--input-type=module", "-e", script], { cwd: org.dir, env: org.env, encoding: "utf8" });
+    assert.equal(run.status, 0, run.stderr);
+    return JSON.parse(run.stdout);
+  };
+  const there = { modules: ["aweb.tasks"], skills: ["team-tasks"], slot: "aweb.tasks", warnings: [] }, gone = { modules: [], skills: [], slot: null };
+  assert.deepEqual(resolved("helper", { ids: ["secrets", "tasks"] }), there);
+  assert.deepEqual(resolved("helper", { ids: ["secrets"] }), { ...gone, warnings: ["default-without-app: helper starts without aweb.tasks: its team does not have the app tasks."] });
+  assert.deepEqual(resolved("helper", { why: "the service did not answer" }), there, "the agent looks for itself");
+  assert.deepEqual(resolved("helper", undefined), { ...there, warnings: ["default-app-not-asked: helper gets aweb.tasks only if its team has the app tasks, which was not asked here."] });
+  assert.deepEqual(resolved("without", { ids: ["tasks"] }), { ...gone, warnings: [] });
+  assert.deepEqual(resolved("own", { ids: [] }), there, "what a soul names itself is never left out");
+  // A preview, a permanent agent's too, asks nobody; a start whose question fails says why.
+  const { startApps } = await import("../lib/seat-settings.mjs");
+  const modules = [{ name: "aweb.tasks", manifest: { requiresApp: "tasks" } }], needing = { modules, capabilitiesFrom: { "aweb.tasks": "workspace" } };
+  assert.equal(startApps(needing, "product:acme.example", { preview: true }), undefined);
+  assert.equal(startApps({ modules: [{ name: "notes", manifest: {} }], capabilitiesFrom: { notes: "workspace" } }, "product:acme.example"), undefined);
+  assert.equal(startApps({ modules, capabilitiesFrom: { "aweb.tasks": "soul" } }, "product:acme.example"), undefined, "what the soul names stays: nobody is asked");
+  assert.equal(typeof startApps(needing, "product:acme.example", { person: { did_aw: "did:aw:x", domain: "acme.example" } }).why, "string");
+  // A start of an agent that joins no team has no list to read, and its person hears the sentence alone.
+  const { meta, error } = org.spawn("helper", "--team", "product");
+  assert.equal(error, undefined, JSON.stringify(error));
+  assert.deepEqual(Object.keys(meta.modules), []);
+  assert.deepEqual(Object.keys(org.spawn("own", "--team", "product").meta.modules), ["aweb.tasks"]);
+});

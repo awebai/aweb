@@ -108,6 +108,30 @@ export function namesIn(team, person) {
   return json.members.map((m) => m.alias);
 }
 
+/** Which apps `team` has installed, by their IDs: `{ ids }`, or `{ why }` when that could not be read, which stops
+ *  no start. Asked as `person`, or without one as the team's member who is signed in here. A start by its owner's
+ *  signed act has nobody to ask as: the act gives the machine no right to read the team. */
+export function appsOf(team, { person, ownerAct } = {}) {
+  if (ownerAct) return { why: "nobody is signed in" };
+  let answer;
+  try {
+    const member = person ? { person } : memberIn(team);
+    if (member.why) return { why: member.why };
+    answer = ask(nativeClient(), ["plugin", "installed", "--team-id", team, "--human", member.person.did_aw, "--human-domain", member.person.domain, "--json"]);
+  } catch (e) { return { why: e.message }; }
+  const { team_id, apps } = answer.json ?? {};
+  return team_id === team && Array.isArray(apps) && apps.every((id) => typeof id === "string") ? { ids: apps } : { why: answer.why ?? "aweb gave no list" };
+}
+
+/** Whether `resolution` has a default that is there only if the team has its app. What the soul names itself stays
+ *  whatever the team has. */
+export const hasAppDefault = (resolution) => resolution.modules.some((m) => m.manifest.requiresApp !== undefined && resolution.capabilitiesFrom[m.name] === "workspace");
+/** What a start of `resolution` in `team` reads of the team's apps (appsOf), for resolveSoul's `spawn.apps`: nothing
+ *  without such a default, nor for a preview, which asks nobody and says so. */
+export function startApps(resolution, team, { preview = false, ...caller } = {}) {
+  return preview || !hasAppDefault(resolution) ? undefined : appsOf(team, caller);
+}
+
 /** The client's code for a person who holds no membership of the team. */
 const NO_MEMBERSHIP = "team_membership_missing";
 /** What a start that names no team joins, of the teams that offer its soul: the one the person is a member of.
