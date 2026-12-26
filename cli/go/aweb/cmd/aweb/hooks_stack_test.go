@@ -190,6 +190,26 @@ func hookedManifest(t *testing.T, origin, version string) []byte {
 	return append(data, '\n')
 }
 
+// withoutHooks is manifest as an app that works with no other one.
+func withoutHooks(t *testing.T, manifest []byte) []byte {
+	t.Helper()
+	var doc map[string]any
+	if err := json.Unmarshal(manifest, &doc); err != nil {
+		t.Fatal(err)
+	}
+	delete(doc, "hooks")
+	data, err := json.MarshalIndent(doc, "", "  ")
+	if err != nil {
+		t.Fatal(err)
+	}
+	return append(data, '\n')
+}
+
+func plainManifest(t *testing.T, origin, version string) []byte {
+	t.Helper()
+	return withoutHooks(t, hookedManifest(t, origin, version))
+}
+
 // grantInstallAdmin makes member an install admin of team with the server's
 // own operator command, on the database the stack created.
 func grantInstallAdmin(t *testing.T, database, team, member string) {
@@ -417,6 +437,13 @@ func TestTheOwnerActivatesAndRevokesHookBindingsOnTheRealServer(t *testing.T) {
 	var activated hookBinding
 	if err := json.Unmarshal(out.stdout, &activated); err != nil || activated.BindingID != registration.BindingID || activated.State != "active" {
 		t.Fatalf("activation answered %s (%v)", out.stdout, err)
+	}
+	// A new version would end it, so it isn't taken: what is on stays on.
+	origin.publish(hookedManifest(t, w.appOrigin, "2.0.0"))
+	refused(run(owner, "plugin", "install", w.appOrigin), "app_update_ends_connections")
+	origin.publish(manifest)
+	if state("registration") != "active" {
+		t.Fatal("a refused update ended the binding")
 	}
 
 	// Activation grants only what the origin still declares at the pinned

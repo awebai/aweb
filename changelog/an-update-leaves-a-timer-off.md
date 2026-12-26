@@ -1,0 +1,1 @@
+- **An update leaves the timer of your organization's automations off when you had turned it off,** and says so. It turned it on again.

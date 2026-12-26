@@ -1,1 +1,0 @@
-- A permanent agent writes to the person it answers to, with a thread's parent and Task, and gets their answer in its session. It can't send a question with choices yet, and can't resolve a thread: `aweb mail ask`, `answered`, `withdraw`, `resolve` and `reopen` say so there, with the ordinary mail that works instead.

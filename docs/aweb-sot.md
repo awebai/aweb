@@ -862,6 +862,8 @@ authority remains the ordered SQL itself; this SOT does not duplicate that DDL.
 - `conversation_thread_lines`
 - `machines`
 - `agent_states`
+- `automations`
+- `automation_runs`
 <!-- END SOURCE INVENTORY: aweb-tables -->
 
 `maintenance_leases` holds one row per periodic
@@ -962,6 +964,7 @@ router entry.
 - `service_registration`
 - `team_admission_requests`
 - `agent_states`
+- `automations`
 - `workspaces`
 <!-- END SOURCE INVENTORY: aweb-routers -->
 
@@ -1323,7 +1326,9 @@ transient `did:key`.
 | `GET /v1/agents` | The complete team roster, unchanged, for the released callers that read it: the frozen `aw` (`cli/go/awid/agents.go` ListAgents), the deployed aweb clients from `f37fdf17`, and the downstream client fork. It is removed in a later release once nothing calls it, theirs included, with its removal agreed with that fork's client owner. New clients pass `limit`. |
 | `PATCH /v1/agents/me` | Update workspace info |
 | `PUT /v1/agents/me/machine` | A permanent agent's run, under its session grant, names the computer it is on, once: that computer may then report its state ([agent-state.md](agent-state.md)) |
-| `POST /v1/machines/agent-states` | A computer's signed report of what its agents do, or that it is there ([agent-state.md](agent-state.md)). Each member that the roster and the keyed reads give carries it as `live` |
+| `POST /v1/machines/agent-states` | A computer's signed report of what its agents do, or that it is there ([agent-state.md](agent-state.md)). Each member that the roster and the keyed reads give carries it as `live`. It also holds the automations that the computer runs, and their runs ([automation-runs.md](automation-runs.md)) |
+| `GET /v1/automations` | The automations of the caller's team, as its members' computers reported them, each with its last run ([automation-runs.md](automation-runs.md)) |
+| `GET /v1/automations/runs?automation=&machine=` | The runs that are kept of one of them, newest first |
 | `POST /v1/agents/{alias}/replace-key` | Compare-and-swap a local identity key and append the audit record; auth is a request signature by the team's controller `did:key`, not member team-cert auth |
 | `POST /v1/agents/{alias}/control` | Control signals |
 | `GET /v1/conversations` | List conversations visible to the authenticated identity across mail and chat. Auth: MessagingAuth (identity-scoped, not team-scoped). |
@@ -1498,7 +1503,7 @@ upstream operator that holds `AWEB_DASHBOARD_JWT_SECRET`.
 |-------|---------|
 | `GET /v1/teams/{team_id}/agents` | List active agents in team |
 | `GET /v1/teams/{team_id}/agents/{alias}` | Agent detail |
-| `GET /v1/teams/{team_id}/events/stream` | Authenticated dashboard SSE, including for public teams. Subscribe to `team-events:{team_id}` before building the initial snapshot, then stream presence events. No mail/chat events or participant metadata. First frames are `connected` then `snapshot` with current `online_aliases`. |
+| `GET /v1/teams/{team_id}/events/stream` | Authenticated dashboard SSE, including for public teams. Subscribe to `team-events:{team_id}` before building the initial snapshot, then stream presence events. No mail/chat events or participant metadata. First frames are `connected` then `snapshot` with current `online_aliases`. The stream ends when its token expires: the dashboard service gives a new token to whoever may still read the team, and the page opens the stream again. |
 
 ### Dashboard auth
 
@@ -1530,6 +1535,10 @@ bugs).
   "exp": 1775500000
 }
 ```
+
+A token's life is how soon somebody who has left a team stops getting its
+notices, since aweb knows no more of them than the token says. Give one that
+lasts ten minutes or less; aweb sets no bound.
 
 The JWT validation is local (no awid call at request time). aweb does
 query awid for team metadata (team_did_key, revocation list, visibility)
