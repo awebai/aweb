@@ -75,7 +75,9 @@ async def test_revocation_by_the_rotated_in_key_after_rotation_is_accepted(
     revocation = await _revoke(env, cert_id, new)()
 
     assert revocation.status_code == 200, revocation.text
-    assert revocation.json() == {"revoked": True, "certificate_id": cert_id}
+    answer = revocation.json()
+    assert answer.pop("revoked_at")
+    assert answer == {"revoked": True, "certificate_id": cert_id, "keys": []}
     assert await _status(env, cert_id) == "revoked"
 
 

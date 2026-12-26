@@ -1064,6 +1064,11 @@ POST   /v1/namespaces/{domain}/teams/{name}/certificates
        ID, of the same key, or of the key that the new certificate, also
        without a permanent ID, takes the place of. Any other is refused with
        409 replaces_another_member, also one that is revoked already.
+       With `replaces`, "effective_from" says since when the key of the
+       replaced certificate is not trusted, and "trust_again" can be said here
+       too ("Not trusted since", below). A key for which a time counts is
+       refused without a trust_again for it: 409 member_not_trusted, with the
+       key and its time.
        A refusal changes nothing. A certificate_id that is registered already
        stays 409 certificate_already_registered, so a request sent again
        after a lost answer hears that it was done.
@@ -1097,11 +1102,15 @@ GET    /v1/namespaces/{domain}/teams/{name}/certificates
 GET    /v1/namespaces/{domain}/teams/{name}/certificates/{certificate_id}/status
        Anonymous for public and private teams. Own certificate_status public-IP
        bucket: 1200 reads per 60 seconds; trusted service reads are exempt.
-       Response (exactly five fields):
+       Response (exactly seven fields):
          { "team_id": "backend:acme.com", "team_did_key": "did:key:z6Mk...",
            "status": "active" | "revoked", "revoked_at": null | "RFC3339",
-           "replaced_by": null | "uuid" }
-       replaced_by is as in the revocations list, below.
+           "replaced_by": null | "uuid",
+           "not_trusted_since": null | "RFC3339", "said_at": null | "RFC3339" }
+       replaced_by is as in the revocations list, below. not_trusted_since is
+       the time that counts now for the key that the certificate names, and
+       said_at when AWID took the word that decides ("Not trusted since",
+       below). An active certificate can have one.
        Unknown/deleted team, unknown certificate, or certificate belonging to
        another team: identical 404 { "detail": "Certificate not found" }.
        No member identity, alias, addresses, enumeration, or history.
@@ -1135,8 +1144,20 @@ GET    /v1/namespaces/{domain}/teams/{name}/members/{alias}
 POST   /v1/namespaces/{domain}/teams/{name}/certificates/revoke
        Revoke a certificate.
        Auth: team controller DIDKey signature.
-       Body: { "certificate_id": "uuid" }
-       Response: { "revoked": true }
+       Body: { "certificate_id": "uuid",
+               "effective_from": "RFC3339",
+               "trust_again": [{ "did_key": "did:key:z6Mk...",
+                                 "since": null | "RFC3339" }] }
+       effective_from and trust_again are optional: "Not trusted since", below.
+       With either, the request is also taken for a certificate that is already
+       revoked, whose revoked_at stays; trust_again only for such a one, else
+       409 certificate_not_revoked. With neither, a second revocation is refused
+       with 409.
+       Response: { "revoked": true, "certificate_id": "uuid",
+                   "revoked_at": "...",
+                   "keys": [{ "did_key": "...", "not_trusted_since": null,
+                              "said_at": null }] }
+       keys are the member's, once the team has said a word about one of them.
        Sets revoked_at on the certificate row. The signer must still be the
        team's key when the row is written: the check repeats on the team row
        locked FOR SHARE in the writing transaction, so a revocation signed by
@@ -1159,6 +1180,10 @@ GET    /v1/namespaces/{domain}/teams/{name}/revocations
                  one that waited for a lock appears later with an older time
        Response: { "revocations": [{ "certificate_id": "uuid",
                    "revoked_at": "...", "replaced_by": null }],
+                   "key_words": [{ "id": "uuid", "kind": "effective_from",
+                   "did_key": "did:key:z6Mk...", "since": "...",
+                   "change": null, "certificate_id": "uuid",
+                   "said_at": "..." }],
                    "has_more": false, "next_cursor": null,
                    "position": "...", "after": null }
        This is what services cache to reject removed members.
@@ -1192,6 +1217,36 @@ GET    /v1/namespaces/{domain}/teams/{name}/revocations
        list no longer has it: a revocation is one-way. The aweb server keeps
        them for as long as it keeps the team's list, and logs the ones that the
        registry has lost.
+       `key_words` are what the team has said of its members' keys ("Not trusted
+       since", below), in their order and after the last revocation: a page can
+       have words alone. With `after`, only those since that position. A read
+       with `since` carries none.
+
+       Not trusted since. A team can say of a member's key that nothing its
+       service accepted under it at or after a time is trusted. That holds for a
+       member who is active too, and for this team only. Times are UTC, in whole
+       seconds or with up to six decimals; 1970-01-01T00:00:00Z is "never".
+       - `effective_from` on a certificate's revocation sets the time for the key
+         that the certificate names. It is taken when none counts for that key or
+         when it is earlier; an equal one writes nothing. A later one, or one in
+         the future, is refused with 409 invalid_cutoff.
+       - `trust_again` names a key and, with `since`, the time that counts from
+         now on in place of what stood; null means that the key is trusted. It
+         may name only keys of that member: of their ID's log, of their
+         certificates, or of those that `replaces` leads to. Any other is refused
+         with 409 not_this_members_key. It is taken also for a key without a time.
+       - Each is one word, a row with a random ID that is never written over.
+         AWID adds a word `named` when a certificate first names a key of a member
+         of whom something was said, and with a member's first word one for each
+         key that a certificate of theirs names already.
+       The time that counts now for a key is worked out from all words in order:
+       the newest trust_again that names it and all that came after it, the
+       earliest of them; without one, the earliest of all. A key that a
+       certificate names keeps the time that counted for it when it was named. A
+       key in the ID's log that no certificate names has the time of the nearest
+       earlier key that one does name; once a trust_again has named it, only what
+       is said of that earlier key afterwards. So naming a key heals nothing, and
+       only a trust_again does. `awid.key_times` is this rule.
 
 PUT    /v1/namespaces/{domain}/teams/{name}/server
        Publish the team's aweb.team-server/1 record.

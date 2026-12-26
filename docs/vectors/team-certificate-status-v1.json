@@ -10,7 +10,9 @@
         "team_did_key": "did:key:z6MkiTBz1ymuepAQ4HEHYSF1H8quG5GLVVQR3djdX3mDooWp",
         "status": "active",
         "revoked_at": null,
-        "replaced_by": null
+        "replaced_by": null,
+        "not_trusted_since": null,
+        "said_at": null
       }
     },
     {
@@ -21,7 +23,9 @@
         "team_did_key": "did:key:z6MkiTBz1ymuepAQ4HEHYSF1H8quG5GLVVQR3djdX3mDooWp",
         "status": "revoked",
         "revoked_at": "2026-01-02T03:04:05+00:00",
-        "replaced_by": null
+        "replaced_by": null,
+        "not_trusted_since": null,
+        "said_at": null
       }
     }
   ],

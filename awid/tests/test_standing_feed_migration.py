@@ -116,7 +116,9 @@ async def test_signed_revoke_of_a_pre_migration_certificate_needs_no_append(
 
     revoked = await _revoke(env, certificate_id)
     assert revoked.status_code == 200, revoked.text
-    assert revoked.json() == {"revoked": True, "certificate_id": certificate_id}
+    answer = revoked.json()
+    assert answer.pop("revoked_at")
+    assert answer == {"revoked": True, "certificate_id": certificate_id, "keys": []}
     after = await _certificate_row(env.db, certificate_id)
     assert after.pop("revoked_at") is not None
     del prior["revoked_at"]

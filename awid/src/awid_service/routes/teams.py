@@ -26,7 +26,7 @@ from awid.dns_auth import (
     require_timestamp,
 )
 from awid.dns_auth import validate_did_key as _validate_did_key
-from awid.key_times import KeyTime, WordKind
+from awid.key_times import KeyTime, WordKind, key_times
 from awid.pagination import (
     decode_cursor,
     encode_cursor,
@@ -74,7 +74,14 @@ from awid_service.standing_feed import (
     new_handle,
     sign_member_standing,
 )
-from awid_service.team_key_words import KeyWords, member_keys
+from awid_service.team_key_words import (
+    KeyWords,
+    MemberKeys,
+    has_words,
+    member_keys,
+    read_words,
+    word_of,
+)
 
 _TEAM_NAME_PATTERN = re.compile(r"^[a-z0-9]([a-z0-9-]*[a-z0-9])?$")
 
@@ -559,6 +566,35 @@ class TeamVisibilityRequest(BaseModel):
         return value
 
 
+def _wire_time(value: str) -> datetime:
+    """A time in the ID tree's form or in whole seconds."""
+    try:
+        return parse_utc_microseconds(value)
+    except ValueError:
+        return parse_utc_seconds(value)
+
+
+class TrustAgain(BaseModel):
+    """The team trusts the key again: wholly, or up to ``since``."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    did_key: str = Field(..., min_length=1, max_length=256)
+    since: str | None
+
+    @field_validator("did_key")
+    @classmethod
+    def validate_key(cls, value: str) -> str:
+        return _validate_did_key(value)
+
+    @field_validator("since")
+    @classmethod
+    def validate_since(cls, value: str | None) -> str | None:
+        if value is not None:
+            _wire_time(value)
+        return value
+
+
 class CertificateRegisterRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -571,6 +607,22 @@ class CertificateRegisterRequest(BaseModel):
     certificate: str | None = Field(default=None, max_length=16384)
     # The member's standing certificate that this one takes the place of.
     replaces: str | None = Field(default=None, min_length=1, max_length=256)
+    # Since when the key of the replaced certificate is not trusted.
+    effective_from: str | None = None
+    trust_again: list[TrustAgain] = Field(default_factory=list, max_length=100)
+
+    @field_validator("effective_from")
+    @classmethod
+    def validate_effective_from(cls, value: str | None) -> str | None:
+        if value is not None:
+            _wire_time(value)
+        return value
+
+    @model_validator(mode="after")
+    def effective_from_is_of_the_replaced(self):
+        if self.effective_from is not None and self.replaces is None:
+            raise ValueError("effective_from needs the certificate that replaces names")
+        return self
 
     @model_validator(mode="before")
     @classmethod
@@ -613,6 +665,10 @@ class CertificateStatusResponse(BaseModel):
     revoked_at: str | None
     # The member's next certificate after a revoked one, or null.
     replaced_by: str | None
+    # The time that counts now for the key that the certificate names, or null,
+    # and when the registry took the word that decides.
+    not_trusted_since: str | None
+    said_at: str | None
 
 
 class CertificateResponse(BaseModel):
@@ -649,35 +705,6 @@ class TeamMemberReferenceResponse(BaseModel):
     alias: str
     identity_scope: str
     issued_at: str
-
-
-def _wire_time(value: str) -> datetime:
-    """A time in the ID tree's form or in whole seconds."""
-    try:
-        return parse_utc_microseconds(value)
-    except ValueError:
-        return parse_utc_seconds(value)
-
-
-class TrustAgain(BaseModel):
-    """The team trusts the key again: wholly, or up to ``since``."""
-
-    model_config = ConfigDict(extra="forbid")
-
-    did_key: str = Field(..., min_length=1, max_length=256)
-    since: str | None
-
-    @field_validator("did_key")
-    @classmethod
-    def validate_key(cls, value: str) -> str:
-        return _validate_did_key(value)
-
-    @field_validator("since")
-    @classmethod
-    def validate_since(cls, value: str | None) -> str | None:
-        if value is not None:
-            _wire_time(value)
-        return value
 
 
 class CertificateRevokeRequest(BaseModel):
@@ -728,8 +755,25 @@ class RevocationEntry(BaseModel):
     replaced_by: str | None
 
 
+class KeyWordEntry(BaseModel):
+    """One word of the team about a key (docs/awid-sot.md, "Not trusted since")."""
+
+    id: str
+    kind: WordKind
+    did_key: str | None
+    since: str | None
+    # The word of the change of the team's key that a later time belongs to.
+    change: str | None
+    # The certificate that it was said with, or that named the key.
+    certificate_id: str | None
+    said_at: str
+
+
 class RevocationListResponse(BaseModel):
     revocations: list[RevocationEntry]
+    # The team's words in their order, after the last revocation: a page can
+    # have both, or words alone.
+    key_words: list[KeyWordEntry]
     # Revocation consumers must follow the cursor until has_more is false.
     # Missing pagination fields cannot establish completeness for a server
     # that truncates its response at a row limit.
@@ -1382,10 +1426,10 @@ def _stands(certificate: dict[str, Any], team_did_key: str) -> bool:
 
 async def _end_replaced_certificate(
     tx, team: dict, body: CertificateRegisterRequest
-) -> bytes | None:
+) -> dict[str, Any] | None:
     """Keep one standing certificate for each member of a team.
 
-    Revokes the one that ``body.replaces`` names and returns its handle. Refuses
+    Revokes the one that ``body.replaces`` names and returns it. Refuses
     a name that is not this member's own standing certificate, and a member who
     has a standing certificate that the request does not name.
     """
@@ -1454,7 +1498,7 @@ async def _end_replaced_certificate(
         team["team_uuid"],
         body.replaces,
     )
-    return replaced["standing_handle"]
+    return replaced
 
 
 @router.post(
@@ -1511,7 +1555,7 @@ async def register_certificate(
                 body.certificate_id,
             ):
                 raise _certificate_already_registered()
-            ended_handle = await _end_replaced_certificate(tx, team_row, body)
+            replaced = await _end_replaced_certificate(tx, team_row, body)
             await tx.execute(
                 """
                 INSERT INTO {{tables.team_certificates}}
@@ -1531,8 +1575,15 @@ async def register_certificate(
                 new_handle(),
                 body.replaces,
             )
-            if ended_handle is not None:
-                await append_invalidations(tx, [ended_handle])
+            await _say_at_registration(
+                tx,
+                domain,
+                name,
+                body,
+                replaced["member_did_key"] if replaced else body.member_did_key,
+            )
+            if replaced is not None and replaced["standing_handle"] is not None:
+                await append_invalidations(tx, [replaced["standing_handle"]])
     except StandingFeedUnavailableError as exc:
         raise HTTPException(
             status_code=503, detail="Standing feed position unavailable"
@@ -1786,7 +1837,7 @@ async def certificate_status(
     db = db_infra.get_manager("aweb")
     row = await db.fetch_one(
         """
-        SELECT t.team_did_key,
+        SELECT t.team_did_key, tc.member_did_aw, tc.member_did_key,
                {{tables.first_team_certificate_revocation}}($1, $2, $3) AS first_revoked_at,
                (SELECT {{tables.team_certificate_replaced_by}}(r.id)
                 FROM {{tables.team_certificates}} r
@@ -1806,12 +1857,22 @@ async def certificate_status(
     if row is None:
         raise HTTPException(status_code=404, detail="Certificate not found")
     revoked_at = row["first_revoked_at"]
+    did_key = row["member_did_key"]
+    counts = None
+    if await has_words(db, domain, name):
+        keys = await member_keys(
+            db, domain, name, did_aw=row["member_did_aw"], did_key=did_key
+        )
+        words = await read_words(db, domain, name, keys)
+        counts = key_times(words, key_log=keys.log).get(did_key)
     return CertificateStatusResponse(
         team_id=build_team_id(domain, name),
         team_did_key=row["team_did_key"],
         status="revoked" if revoked_at is not None else "active",
         revoked_at=revoked_at.isoformat() if revoked_at is not None else None,
         replaced_by=row["replaced_by"],
+        not_trusted_since=None if counts is None else counts.since.isoformat(),
+        said_at=None if counts is None else counts.word.said_at.isoformat(),
     )
 
 
@@ -2128,25 +2189,12 @@ def _invalid_cutoff(message: str, counts: KeyTime | None) -> HTTPException:
     )
 
 
-async def _say_key_words(
-    tx, domain: str, name: str, certificate, body: CertificateRevokeRequest
-) -> list[KeyTrust]:
-    """What the request says of the member's keys, and the times that count then.
-
-    ``trust_again`` comes first: one request can take a mistyped time back and
-    give the right one."""
-    keys = await member_keys(
-        tx,
-        domain,
-        name,
-        did_aw=certificate["member_did_aw"],
-        did_key=certificate["member_did_key"],
-    )
-    words = await KeyWords.open(tx, domain, name)
-    now = await tx.fetch_value("SELECT clock_timestamp()")
-    for again in body.trust_again:
+async def _say_trust_again(
+    words: KeyWords, keys: MemberKeys, said: list[TrustAgain], certificate_id: str
+) -> None:
+    for again in said:
         since = None if again.since is None else _wire_time(again.since)
-        if since is not None and since > now:
+        if since is not None and since > await words.now():
             raise _invalid_cutoff("The time is in the future; nothing changed", None)
         if again.did_key not in keys:
             raise HTTPException(
@@ -2162,30 +2210,96 @@ async def _say_key_words(
             WordKind.TRUST_AGAIN,
             again.did_key,
             since=since,
-            certificate_id=body.certificate_id,
+            certificate_id=certificate_id,
         )
+
+
+async def _say_effective_from(
+    words: KeyWords, keys: MemberKeys, did_key: str, said: str, certificate_id: str
+) -> None:
+    since = _wire_time(said)
+    counts = (await words.times(keys)).get(did_key)
+    if since > await words.now() or (counts is not None and since > counts.since):
+        raise _invalid_cutoff(
+            "The time is in the future, or later than the one that counts for"
+            " this key; nothing changed. To correct a time to a later one, say"
+            " it with trust_again",
+            counts,
+        )
+    if counts is None or since < counts.since:
+        await words.say(
+            keys,
+            WordKind.EFFECTIVE_FROM,
+            did_key,
+            since=since,
+            certificate_id=certificate_id,
+        )
+
+
+async def _say_at_revocation(
+    tx, domain: str, name: str, certificate, body: CertificateRevokeRequest
+) -> list[KeyTrust]:
+    """What the request says of the member's keys, and the times that count then.
+
+    ``trust_again`` comes first: one request can take a mistyped time back and
+    give the right one."""
+    did_key = certificate["member_did_key"]
+    keys = await member_keys(
+        tx, domain, name, did_aw=certificate["member_did_aw"], did_key=did_key
+    )
+    words = KeyWords(tx, domain, name)
+    await words.hold()
+    await _say_trust_again(words, keys, body.trust_again, body.certificate_id)
     if body.effective_from is not None:
-        since = _wire_time(body.effective_from)
-        did_key = certificate["member_did_key"]
-        counts = (await words.times(keys)).get(did_key)
-        if since > now or (counts is not None and since > counts.since):
-            raise _invalid_cutoff(
-                "The time is in the future, or later than the one that counts for"
-                " this key; nothing changed. To correct a time to a later one, say"
-                " it with trust_again",
-                counts,
-            )
-        if counts is None or since < counts.since:
-            await words.say(
-                keys,
-                WordKind.EFFECTIVE_FROM,
-                did_key,
-                since=since,
-                certificate_id=body.certificate_id,
-            )
+        await _say_effective_from(
+            words, keys, did_key, body.effective_from, body.certificate_id
+        )
     if not any(word.did_key for word in await words.of(keys)):
         return []
     return _key_trust(await words.times(keys))
+
+
+async def _say_at_registration(
+    tx, domain: str, name: str, body: CertificateRegisterRequest, replaced_key: str
+) -> None:
+    """What a certificate that was just registered says of its member's keys.
+
+    The replaced key gets its time first, and the new one is named after it: so
+    it takes that time over. A key for which a time counts is refused, unless
+    the request says of that key what the team trusts."""
+    said = body.effective_from is not None or body.trust_again
+    if not said and not await has_words(tx, domain, name):
+        return
+    keys = await member_keys(
+        tx,
+        domain,
+        name,
+        did_aw=body.member_did_aw,
+        did_key=body.member_did_key,
+        naming=body.certificate_id,
+    )
+    words = KeyWords(tx, domain, name)
+    if body.effective_from is not None:
+        await _say_effective_from(
+            words, keys, replaced_key, body.effective_from, str(body.replaces)
+        )
+    await _say_trust_again(words, keys, body.trust_again, body.certificate_id)
+    counts = (await words.times(keys)).get(body.member_did_key)
+    if counts is not None and all(
+        again.did_key != body.member_did_key for again in body.trust_again
+    ):
+        raise HTTPException(
+            status_code=409,
+            detail={
+                "code": "member_not_trusted",
+                "message": f"The team does not trust {body.member_did_key} since"
+                f" {counts.since.isoformat()}; nothing changed. If the key is the"
+                " member's own, say so with trust_again",
+                "did_key": body.member_did_key,
+                "not_trusted_since": counts.since.isoformat(),
+            },
+        )
+    await words.name(keys, body.member_did_key, body.certificate_id)
 
 
 @router.post(
@@ -2272,7 +2386,7 @@ async def revoke_certificate(
                     raise HTTPException(
                         status_code=409, detail="Certificate already revoked"
                     )
-            keys = await _say_key_words(tx, domain, name, row, body)
+            keys = await _say_at_revocation(tx, domain, name, row, body)
             if row["standing_handle"] is not None:
                 await append_invalidations(tx, [row["standing_handle"]])
     except StandingFeedUnavailableError as exc:
@@ -2389,10 +2503,17 @@ async def list_revocations(
         params.append(since_ts)
         where_clauses.append(f"revoked_at > ${len(params)}::timestamptz")
 
+    # The words come after the last revocation, in their own order.
+    words_from = decoded_cursor.get("words_from") if decoded_cursor else None
+    if words_from is not None and type(words_from) is not int:
+        raise HTTPException(status_code=400, detail="Invalid cursor")
+
     # Pagination orders by (revoked_at, id): a mass revocation (team rotation)
     # stamps many rows with one revoked_at, so a timestamp-only cursor would
     # drop rows at page boundaries — the exact rows a verifier most needs.
-    if decoded_cursor is not None and from_position is not None:
+    if words_from is not None:
+        where_clauses.append("FALSE")
+    elif decoded_cursor is not None and from_position is not None:
         last_position = await _position_in(db, listed, decoded_cursor)
         last_id = decoded_cursor.get("id")
         if last_position is None or not isinstance(last_id, str):
@@ -2443,7 +2564,35 @@ async def list_revocations(
                 }
             )
 
+    # A word is in the list from its position on, as a revocation is; ``since``
+    # is the released readers', who read no words.
+    page_words = []
+    if not has_more and since is None:
+        room = validated_limit - len(page_rows)
+        found = await db.fetch_all(
+            """
+            SELECT word_id, kind, did_key, since, change_id, certificate_id,
+                   said_at, ordinal
+            FROM {{tables.team_key_words}}
+            WHERE domain = $1 AND team_name = $2
+              AND position > $3 AND ordinal > $4
+            ORDER BY ordinal
+            LIMIT $5
+            """,
+            domain,
+            name,
+            from_position or 0,
+            words_from or 0,
+            room + 1,
+        )
+        page_words = found[:room]
+        if len(found) > room:
+            has_more = True
+            last_word = page_words[-1]["ordinal"] if page_words else words_from or 0
+            next_cursor = encode_cursor({"words_from": last_word})
+
     return RevocationListResponse(
+        key_words=[_key_word_entry(row) for row in page_words],
         revocations=[
             RevocationEntry(
                 certificate_id=r["certificate_id"],
@@ -2501,6 +2650,19 @@ async def _position_in(db, listed, given: dict | None) -> int | None:
     if mark is None or mark != await _position_mark(db, listed, position):
         return None
     return position
+
+
+def _key_word_entry(row) -> KeyWordEntry:
+    word = word_of(row)
+    return KeyWordEntry(
+        id=word.id,
+        kind=word.kind,
+        did_key=word.did_key,
+        since=None if word.since is None else word.since.isoformat(),
+        change=word.change,
+        certificate_id=row["certificate_id"],
+        said_at=word.said_at.isoformat(),
+    )
 
 
 def _team_response(row) -> TeamResponse:

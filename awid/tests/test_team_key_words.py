@@ -8,8 +8,9 @@ from datetime import datetime, timedelta, timezone
 
 import pytest
 from awid.did import stable_id_from_did_key
+from awid.pagination import encode_cursor
 from test_controller_request_v2_http import certificate_body, keypair, send
-from test_team_certificate_replaces import _registered
+from test_team_certificate_replaces import _list, _register, _registered
 from test_team_server_rotation import BASE
 
 pytestmark = pytest.mark.asyncio
@@ -144,15 +145,104 @@ async def test_a_permanent_ids_keys_follow_one_another(controller_app):
     first = await _registered(
         env, certificate_body(env, alias="m", member=member, did_aw=did_aw)
     )
-    # unreachable-state: the thief's change of the ID's key, without its proofs.
     thief = keypair()[1]
+    await _log(env, did_aw, member[1], thief)
+    since = _at(hours=2)
+    expected = {member[1]: _iso(since), thief: _iso(since)}
+    assert await _times(env, first, effective_from=since) == expected
+
+
+async def _status(env, certificate_id):
+    response = await env.client.get(f"{BASE}/certificates/{certificate_id}/status")
+    assert response.status_code == 200, response.text
+    return response.json()
+
+
+async def _registration_refused(env, code, body, **said):
+    async def state():
+        certificates = await env.db.fetch_all(
+            "SELECT * FROM {{tables.team_certificates}} ORDER BY id"
+        )
+        return certificates, await _rows(env)
+
+    before = await state()
+    response = await _register(env, body, **said)
+    assert response.status_code == 409, response.text
+    assert response.json()["detail"]["code"] == code
+    assert await state() == before
+
+
+async def test_a_key_with_a_time_is_named_only_with_a_word_for_it(controller_app):
+    env = controller_app
+    member = keypair()
+    key, since = member[1], _at(hours=2)
+    first = await _registered(env, certificate_body(env, alias="m", member=member))
+    await _times(env, first, effective_from=since)
+    back = certificate_body(env, alias="m", member=member)
+    await _registration_refused(env, "member_not_trusted", back)
+    # Another key's word is not enough, nor one that is not this member's.
+    foreign = {"did_key": keypair()[1], "since": None}
+    await _registration_refused(
+        env, "not_this_members_key", back, trust_again=[foreign]
+    )
+    future = {"did_key": key, "since": _at(hours=-1)}
+    await _registration_refused(env, "invalid_cutoff", back, trust_again=[future])
+
+    assert (await _status(env, first))["not_trusted_since"] == _iso(since)
+    again = {"did_key": key, "since": None}
+    second = await _registered(env, back, trust_again=[again])
+    for certificate in (first, second):
+        status = await _status(env, certificate)
+        assert (status["not_trusted_since"], status["said_at"]) == (None, None)
+    # The team trusts the key up to a time: it stands, and the time counts.
+    late = _at(hours=1)
+    upto = {"did_key": key, "since": late}
+    third = await _registered(
+        env,
+        certificate_body(env, alias="n", member=member),
+        replaces=second,
+        trust_again=[upto],
+    )
+    status = await _status(env, third)
+    assert (status["status"], status["not_trusted_since"]) == ("active", _iso(late))
+    assert status["said_at"]
+
+
+async def test_a_replaced_key_gets_its_time_in_the_same_act(controller_app):
+    """Without a permanent ID the new key is in no log with the old one, and
+    needs no word."""
+    env = controller_app
+    old, new, since = keypair(), keypair(), _at(hours=2)
+    first = await _registered(env, certificate_body(env, alias="m", member=old))
+    body = certificate_body(env, alias="m", member=new)
+    alone = await _register(env, body, effective_from=since)
+    assert alone.status_code == 422, alone.text
+    await _registration_refused(
+        env, "invalid_cutoff", body, replaces=first, effective_from=_at(hours=-1)
+    )
+    second = await _registered(env, body, replaces=first, effective_from=since)
+    replaced, standing = await _status(env, first), await _status(env, second)
+    assert (replaced["status"], replaced["not_trusted_since"]) == (
+        "revoked",
+        _iso(since),
+    )
+    assert (standing["status"], standing["not_trusted_since"]) == ("active", None)
+    assert [(row["kind"], row["did_key"]) for row in await _rows(env)] == [
+        ("named", old[1]),
+        ("effective_from", old[1]),
+        ("named", new[1]),
+    ]
+
+
+async def _log(env, did_aw, *keys):
+    # unreachable-state: changes of an ID's key, without their proofs.
     await env.db.execute(
         "INSERT INTO {{tables.did_aw_mappings}} (did_aw, current_did_key)"
         " VALUES ($1, $2)",
         did_aw,
-        thief,
+        keys[-1],
     )
-    for seq, key in enumerate((member[1], thief), start=1):
+    for seq, key in enumerate(keys, start=1):
         await env.db.execute(
             "INSERT INTO {{tables.did_aw_log}} (did_aw, seq, operation, new_did_key,"
             " entry_hash, state_hash, authorized_by, signature, timestamp)"
@@ -162,6 +252,54 @@ async def test_a_permanent_ids_keys_follow_one_another(controller_app):
             key,
             f"{did_aw}-{seq}",
         )
-    since = _at(hours=2)
-    expected = {member[1]: _iso(since), thief: _iso(since)}
-    assert await _times(env, first, effective_from=since) == expected
+
+
+async def test_a_new_key_of_a_permanent_id_takes_the_time_over(controller_app):
+    env = controller_app
+    old, new, since = keypair(), keypair(), _at(hours=2)
+    did_aw = stable_id_from_did_key(old[1])
+    first = await _registered(
+        env, certificate_body(env, alias="m", member=old, did_aw=did_aw)
+    )
+    await _log(env, did_aw, old[1], new[1])
+    body = certificate_body(env, alias="m", member=new, did_aw=did_aw)
+    act = {"replaces": first, "effective_from": since}
+    await _registration_refused(env, "member_not_trusted", body, **act)
+    own = {"did_key": new[1], "since": None}
+    second = await _registered(env, body, **act, trust_again=[own])
+    assert (await _status(env, first))["not_trusted_since"] == _iso(since)
+    assert (await _status(env, second))["not_trusted_since"] is None
+
+
+async def test_the_list_gives_the_words_in_their_order(controller_app):
+    env = controller_app
+    member = keypair()
+    first = await _registered(env, certificate_body(env, alias="m", member=member))
+    await _registered(env, certificate_body(env, alias="o"))
+    await _times(env, first, effective_from=_at(hours=2))
+    whole = await _list(env)
+    assert [entry["certificate_id"] for entry in whole["revocations"]] == [first]
+    assert [word["kind"] for word in whole["key_words"]] == ["named", "effective_from"]
+    assert {word["certificate_id"] for word in whole["key_words"]} == {first}
+
+    # Only what is new after a position, and page by page.
+    again = {"did_key": member[1], "since": None}
+    await _times(env, first, trust_again=[again], effective_from=NEVER)
+    newer = await _list(env, after=whole["position"])
+    assert newer["after"] == whole["position"]
+    assert [word["kind"] for word in newer["key_words"]] == [
+        "trust_again",
+        "effective_from",
+    ]
+    for start in ({}, {"after": whole["position"]}):
+        expected = (await _list(env, **start))["key_words"]
+        page = await _list(env, limit=1, **start)
+        key_words = page["key_words"]
+        while page["has_more"]:
+            page = await _list(env, limit=1, cursor=page["next_cursor"], **start)
+            assert len(page["key_words"]) + len(page["revocations"]) <= 1
+            key_words = key_words + page["key_words"]
+        assert key_words == expected
+    broken = encode_cursor({"words_from": "x"})
+    response = await env.client.get(f"{BASE}/revocations", params={"cursor": broken})
+    assert response.status_code == 400

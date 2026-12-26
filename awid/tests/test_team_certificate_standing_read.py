@@ -273,6 +273,8 @@ async def test_pinned_budgeted_status_preserves_response_and_one_lookup(
                 "status": "active",
                 "revoked_at": None,
                 "replaced_by": None,
+                "not_trusted_since": None,
+                "said_at": None,
             }
             revoked = await read("dropped")
             assert revoked["team_id"] == team_id

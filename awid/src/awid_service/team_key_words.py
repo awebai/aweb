@@ -22,18 +22,32 @@ class MemberKeys:
 
     log: tuple[str, ...]
     named: dict[str, str]
+    # The key that a certificate names now for the first time: theirs, and not
+    # yet among ``named``.
+    naming: str | None = None
 
     def __contains__(self, did_key: str) -> bool:
-        return did_key in self.log or did_key in self.named
+        return did_key in self.all
+
+    @property
+    def all(self) -> set[str]:
+        return {*self.log, *self.named, *([self.naming] if self.naming else [])}
 
 
 async def member_keys(
-    tx, domain: str, team_name: str, *, did_aw: str | None, did_key: str
+    tx,
+    domain: str,
+    team_name: str,
+    *,
+    did_aw: str | None,
+    did_key: str,
+    naming: str | None = None,
 ) -> MemberKeys:
     """The keys of the member with this permanent ID or, without one, this key.
 
     Their certificates are those of the same ID or key and those that
-    ``replaces`` links to one of them."""
+    ``replaces`` links to one of them. ``naming`` is the ID of the one that is
+    being registered."""
     rows = await tx.fetch_all(
         """
         WITH RECURSIVE theirs AS (
@@ -101,10 +115,15 @@ async def member_keys(
         """,
         sorted(ids),
     )
-    return MemberKeys(tuple(row["new_did_key"] for row in log), named)
+    first = naming is not None and named.get(did_key) == naming
+    if first:
+        del named[did_key]
+    return MemberKeys(
+        tuple(row["new_did_key"] for row in log), named, did_key if first else None
+    )
 
 
-def _word(row) -> Word:
+def word_of(row) -> Word:
     return Word(
         id=str(row["word_id"]),
         kind=WordKind(row["kind"]),
@@ -116,21 +135,23 @@ def _word(row) -> Word:
 
 
 class KeyWords:
-    """A team's words, in the transaction that adds to them.
+    """A team's words, in the transaction that adds to them. Either it holds the
+    team's row FOR UPDATE, or it calls ``hold`` before it reads."""
 
-    Opening it takes the next position of the team's list, whose lock is held
-    until the commit: what is read here is the newest there is."""
-
-    def __init__(self, tx, domain: str, team_name: str, position: int) -> None:
+    def __init__(self, tx, domain: str, team_name: str) -> None:
         self._tx, self._domain, self._name = tx, domain, team_name
-        self._position = position
 
-    @classmethod
-    async def open(cls, tx, domain: str, team_name: str) -> "KeyWords":
-        position = await tx.fetch_value(
-            "SELECT {{tables.take_team_revocation_position}}($1, $2)", domain, team_name
+    async def hold(self) -> None:
+        """Take the next position of the team's list, whose lock is held until
+        the commit: what is read after it is the newest there is."""
+        await self._tx.execute(
+            "SELECT {{tables.take_team_revocation_position}}($1, $2)",
+            self._domain,
+            self._name,
         )
-        return cls(tx, domain, team_name, position)
+
+    async def now(self) -> datetime:
+        return await self._tx.fetch_value("SELECT clock_timestamp()")
 
     async def of(self, keys: MemberKeys) -> list[Word]:
         return await read_words(self._tx, self._domain, self._name, keys)
@@ -177,11 +198,11 @@ class KeyWords:
             INSERT INTO {{tables.team_key_words}}
                 (domain, team_name, position, kind, did_key, since, certificate_id,
                  change_id)
-            VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+            VALUES ($1, $2, {{tables.take_team_revocation_position}}($1, $2),
+                    $3, $4, $5, $6, $7)
             """,
             self._domain,
             self._name,
-            self._position,
             kind.value,
             did_key,
             since,
@@ -190,9 +211,19 @@ class KeyWords:
         )
 
 
+async def has_words(db, domain: str, team_name: str) -> bool:
+    """Whether the team has said anything of a key: most never have."""
+    return await db.fetch_value(
+        "SELECT EXISTS (SELECT 1 FROM {{tables.team_key_words}}"
+        " WHERE domain = $1 AND team_name = $2)",
+        domain,
+        team_name,
+    )
+
+
 async def read_words(db, domain: str, team_name: str, keys: MemberKeys) -> list[Word]:
     """The words for a member's keys and the changes of the team's key."""
-    wanted: Sequence[str] = sorted({*keys.log, *keys.named})
+    wanted: Sequence[str] = sorted(keys.all)
     rows = await db.fetch_all(
         """
         SELECT word_id, kind, did_key, since, change_id, said_at
@@ -205,4 +236,4 @@ async def read_words(db, domain: str, team_name: str, keys: MemberKeys) -> list[
         team_name,
         wanted,
     )
-    return [_word(row) for row in rows]
+    return [word_of(row) for row in rows]

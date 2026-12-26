@@ -91,6 +91,8 @@ async def test_registration_with_no_rotation_meanwhile_is_registered(controller_
         "status": "active",
         "revoked_at": None,
         "replaced_by": None,
+        "not_trusted_since": None,
+        "said_at": None,
     }
 
 
