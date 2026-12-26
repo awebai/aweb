@@ -285,6 +285,15 @@ func bareWakeService() (wakeservice.Service, error) {
 			if store == nil {
 				return nil, refuse("permanent_custody_unavailable", "The machine's original custody store is unavailable.")
 			}
+			if keepRuns {
+				// The unit changes, and nobody's run ends: whoever uses this
+				// computer may do that, for the person who added it.
+				owner, err := installedMachineOwner(ctx, &awid.NetTXTResolver{})
+				if err != nil {
+					return nil, err
+				}
+				return beginConfirmedMachineCustodyDrain(store.Dir(), initialize, true, owner.ID, owner.whileStanding, confirm)
+			}
 			actor, err := selectedMachineCustodyOwner(ctx)
 			if err != nil {
 				return nil, err
