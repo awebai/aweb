@@ -197,6 +197,8 @@ func TestAnUpdateHasTheTimerRunThisVersion(t *testing.T) {
 	}
 	asBefore()
 
+	// The timer's managers are tickerWorld's, not the service's.
+	tickerPath := os.Getenv("PATH")
 	take := wakeServiceWorld(t, ctx)
 	service := take(runtime.GOOS)
 	install := func(renew func(context.Context) (machineTickRenewal, error), args ...string) string {
@@ -215,7 +217,11 @@ func TestAnUpdateHasTheTimerRunThisVersion(t *testing.T) {
 		return out.String()
 	}
 	renew := func(ctx context.Context) (machineTickRenewal, error) {
-		// The timer's managers are tickerWorld's, not the service's.
+		servicePath := os.Getenv("PATH")
+		if err := os.Setenv("PATH", tickerPath); err != nil {
+			return machineTickRenewal{}, err
+		}
+		defer os.Setenv("PATH", servicePath)
 		return renewMachineTick(ctx, c.framework)
 	}
 	if out := install(renew); !strings.HasSuffix(out, "The organization's automations run with this version of aweb too.\n") {
