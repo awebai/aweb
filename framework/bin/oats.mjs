@@ -3509,7 +3509,8 @@ function failedSpawnBranchLine(r, items, { local = false, host } = {}) {
 /** Whether this process's retire (retireCmd) has returned from the kernel: set once, read by the dispatch. */
 let retireReturned = false;
 function retireCmd() {
-  const name = args[1];
+  // `retire --self`, as a scheduled run's task says it, is the calling instance.
+  const name = args[1] === "--self" && process.env.OATS_INSTANCE ? process.env.OATS_INSTANCE : args[1];
   if (!name || name.startsWith("--")) return cmdFail("E_USAGE", usageOf(RETIRE_USAGE));
   let homeFlag = flag("home");
   if (homeFlag === true) die("--home needs the instance home path");
