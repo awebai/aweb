@@ -373,6 +373,15 @@ test("a permanent agent takes none of the host's places, and is not kept waiting
   assert.deepEqual([jobLockInfo(fx.dep, NIGHTLY_KEY), jobLockInfo(fx.dep, "product~other") !== null], [null, true]);
 });
 
+test("a permanent agent's start that does not complete is said without a place it never had", async () => {
+  const fx = await scheduled({ job: false });
+  permanent(startableHome(fx, "keeper").home);
+  const ctx = { triggers: [], schedules: [{ ...organisationsNightly.schedules[0], definition: { kind: "wake", cron: "0 3 * * *", tz: "UTC", permanentAgent: { name: "dev-keeper", soul: "dev", team: "product" }, message: "Count the oats." } }] };
+  const io = { start: () => { throw Object.assign(new Error("You are signed out."), { code: "E_LAUNCH_PREPARATION" }); } };
+  const [run] = await fx.inEnv(() => tickWorkspace(fx.dep, { now: new Date("2026-09-07T03:00:00Z"), io, reg: { maxConcurrent: 5 }, wsList: [fx.dep], ctx }));
+  assert.equal(run.reason, "start did not complete (E_LAUNCH_PREPARATION): You are signed out.; it is tried again at the next due time");
+});
+
 test("an ordinary agent that has the permanent agent's name is told nothing and started for nothing", async () => {
   const fx = await scheduled({ job: false });
   const { home } = startableHome(fx, "keeper"); // stopped, and nobody's permanent agent

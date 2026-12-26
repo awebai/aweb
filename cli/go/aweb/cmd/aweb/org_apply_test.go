@@ -5,6 +5,7 @@ package main
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"maps"
 	"os"
 	"os/exec"
@@ -134,6 +135,15 @@ func checkOrgApply(t *testing.T, o foundedOrg) {
 	if err := runOrgApply(t.Context(), &bytes.Buffer{}, o.stack.TXTResolver(), orgApply{named: true}, false); err == nil || !strings.Contains(err.Error(), "--human") {
 		t.Fatalf("a person named for a domain whose key is held here: %v", err)
 	}
+	// An agent's session does not apply it, and leaves the command to the person.
+	t.Setenv(agentRuntimeMarkers[0], "1")
+	if _, err := o.apply(t, ""); refusalCode(err) != "definition_not_applied" || !strings.Contains(err.Error(), "aweb org apply at your own terminal") {
+		t.Fatalf("in an agent's session: %v", err)
+	}
+	if teams := o.published(t)["teams"].([]any); len(teams) != 2 {
+		t.Fatalf("an agent's session changed the record: %v", teams)
+	}
+	t.Setenv(agentRuntimeMarkers[0], "")
 	want := "add team product\nadd machine build-1 to team product\ngive operation teams.rotate to team product\nApplied.\nNot compared: souls, automations. The registry's record does not hold them.\n"
 	if out, err := o.apply(t, ""); err != nil || out != want {
 		t.Fatalf("apply: %q, %v", out, err)
@@ -209,9 +219,7 @@ func checkOrgApply(t *testing.T, o foundedOrg) {
 		}
 		return false, nil
 	})
-	// Beside an agent nobody is at the terminal.
-	t.Setenv("CLAUDECODE", "1")
-	refused("no terminal", "confirmation_required", removed, nil)
+	refused("no terminal", "confirmation_required", removed, func(string) (bool, error) { return false, errors.New("no terminal") })
 	if after := o.published(t); !reflect.DeepEqual(before, after) {
 		t.Fatalf("a refused apply changed the record: %v", after)
 	}

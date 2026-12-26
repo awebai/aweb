@@ -16,6 +16,12 @@ an operator-managed admin grant. The named refusal is
 `403` with `detail.code: "admin_required"`; another team's context gets `404`.
 Ordinary members can preview and request an installation, without granting use.
 
+In an organization on the hosted service, installing, updating and uninstalling
+an app is the operation `apps.install`. Like every operation it belongs to the
+admin team, unless the organization's file gives it to another team
+([the organization record](awid-sot.md#public-organisation-record)). A person who holds
+it and is a member of the team may do it; an agent may not.
+
 Install/update and request approval first check the optional
 `app.state.install_admission_policy(tx, subject, *, action, app_id,
 unverified_origin)`. This admits only fetching; the requested origin is an
@@ -96,7 +102,8 @@ unless `--grant-scope` selects a smaller set. `aw plugin update <app>` preserves
 the team's existing selection by default, dropping scopes the new bytes no
 longer request. It never silently grants new scopes; an admin selects those
 explicitly with `--grant-scope` (repeat or comma-separate; an empty value grants
-none).
+none). This holds for an install or update from an agent's home. A person's yes
+grants all that the command showed them, and it names what is new.
 
 Every successful confirmation returns the installation record. It stores the
 fetched bytes and their digest, sets `state: "active"` and
@@ -111,6 +118,22 @@ without an explicit scope selection, install preserves the existing grants
 that the new manifest still requests, just as update does.
 
 There is no legacy any-member or unverified-install path.
+
+**A person installs an app for a team.** `aweb plugin install <origin>` and
+`aweb plugin uninstall <app-id>`, with `--human` and `--human-domain`, or signed
+in on this machine with no home selected, act for the team of `--team`, or for
+the person's active one, through the same routes and rules as from an agent's
+home. The person signs as a member of the team. Before anything is written they
+are shown the app's address, what its commands say they do and the permissions it
+asks for, and are asked once. `--grant-scope` is their yes to the permissions it
+names: with all of them named nothing is asked, and with any missing and no
+terminal the install is refused with `confirmation_required`. A yes grants what the
+app asks for. Nothing is stored on the
+machine and no event subscription is made: both are an agent's own. The team's
+agents can use the app at once, a permanent agent from its next start.
+`admin_required` names who can do it. In an agent's session both are refused with
+`person_required` before anything is opened or asked, and the refusal gives the
+command for the person.
 
 ## Installation reads
 
