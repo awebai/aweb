@@ -1,0 +1,1 @@
+- **The aweb agent can put your organization's file on GitHub, and then proposes every change there as a pull request.** It asks you first, the repository is private, and only you merge. Without GitHub, everything goes on working from your computer as before.

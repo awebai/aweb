@@ -1,1 +1,0 @@
-- After applying `aweb-org.yaml` from a commit that no remote has yet, aweb asks you to push the branch, and not to squash it: your organization's other computers look for that very commit. When the applied file can't be read on this computer, aweb asks before it replaces it. An agent that tries to make a permanent agent gets the command for its person.
