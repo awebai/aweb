@@ -433,11 +433,23 @@ func installStandInClaude(t *testing.T, home, markers string) string {
 // screen and ends the start E_SPAWN_INCOMPLETE. The confirmation is the
 // framework's own synthetic one (framework/test/launch-prompt-integration.test.mjs
 // confirm-stub).
+//
+// As Claude does, it keeps its conversation under ~/.claude/projects, and goes
+// on in the one that --resume names; the markers conversation and resumed say
+// which. It ends by itself after 20 seconds, unless there is a marker stays.
 func standInClaude(node, markers string) string {
 	return "#!" + node + `
 const fs = require('fs');
 fs.writeFileSync(` + strconv.Quote(markers) + ` + '/started-' + process.pid, (process.env.PWD || process.cwd()) + '\n' + (process.env.OATS_INSTANCE_HOME || '') + '\n');
-setTimeout(() => process.exit(0), 20000);
+const markers = ` + strconv.Quote(markers) + ` + '/', resumes = process.argv.indexOf('--resume');
+if (resumes > 0) fs.writeFileSync(markers + 'resumed', process.argv[resumes + 1]);
+else if (process.env.OATS_INSTANCE_HOME) {
+  const id = require('crypto').randomUUID(), dir = (process.env.CLAUDE_CONFIG_DIR || process.env.HOME + '/.claude') + '/projects/stand-in';
+  fs.mkdirSync(dir, { recursive: true });
+  fs.writeFileSync(dir + '/' + id + '.jsonl', JSON.stringify({ type: 'user', cwd: fs.realpathSync(process.env.OATS_INSTANCE_HOME), sessionId: id }) + '\n');
+  fs.writeFileSync(markers + 'conversation', id);
+}
+setTimeout(() => process.exit(0), fs.existsSync(markers + 'stays') ? 1200000 : 20000);
 const flag = process.argv.indexOf('--dangerously-load-development-channels');
 if (flag < 0) { process.stdout.write('> '); return; }
 const paragraphs = ['WARNING: Loading development channels',

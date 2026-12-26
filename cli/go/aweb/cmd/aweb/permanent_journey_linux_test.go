@@ -92,6 +92,16 @@ func TestInstalledPairRunsAPermanentAgent(t *testing.T) {
 		"GIT_CONFIG_KEY_1=protocol.file.allow", "GIT_CONFIG_VALUE_1=always")
 	markers := canonicalDir(t)
 	standIn := installStandInClaude(t, home, markers)
+	// The agent's program stays until somebody ends it.
+	writeFileMode(t, filepath.Join(markers, "stays"), "", 0o600)
+	marker := func(name string) string {
+		t.Helper()
+		data, err := os.ReadFile(filepath.Join(markers, name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(data)
+	}
 	installed := func(t *testing.T, args ...string) awebRun {
 		t.Helper()
 		cmd := exec.CommandContext(ctx, bin, args...)
@@ -417,16 +427,25 @@ func TestInstalledPairRunsAPermanentAgent(t *testing.T) {
 		}
 	}
 	keptOn("skipped", "it runs")
+	conversation := marker("conversation")
 	killed()
-	keptOn("started", "")
+	const meanwhile = "Written while nobody ran the agent"
+	third := d.send(t, meanwhile, first.ConversationID)
+	keptOn("started", "goes on in its last conversation")
 	kept := current()
+	if kept.id == nightly.id || kept.grant.GrantID == nightly.grant.GrantID {
+		t.Fatalf("it goes on with the last grant: %+v after %+v", kept, nightly)
+	}
+	if went := marker("resumed"); went != conversation {
+		t.Fatalf("it went on in conversation %q, want its last one, %q", went, conversation)
+	}
 	ended("the kill that it was started after", nightly)
-	received(kept.grantHome, later, stopped)
-	keptOn("delivered", "")
+	received(kept.grantHome, third, meanwhile)
+	keptOn("skipped", "it runs")
 	must("stop it while it is kept on", installed(t, "stop", d.name, "--json"), nil)
 	keptOn("skipped", d.name+" was stopped, and stays so")
 	ended("the stop of one that is kept on", kept)
-	step("kept on: started again after it was killed, and stopped for as long as its owner wants")
+	step("kept on: killed, it went on in the same conversation with a new grant and read its mail; and stopped for as long as its owner wants")
 
 	// 9. Its owner ends it here: the run, its grant and its files. The agent
 	// keeps its identity and its mail, and can be started afresh.
@@ -440,8 +459,8 @@ func TestInstalledPairRunsAPermanentAgent(t *testing.T) {
 	must("retire the agent again", installed(t, "retire", d.name, "--json"), nil)
 	ended("the second retire", four)
 	step("retired; a new home of the same agent has its mail")
-	entries, _ := os.ReadDir(markers)
-	receipt["harness_starts"] = len(entries)
+	starts, _ := filepath.Glob(filepath.Join(markers, "started-*"))
+	receipt["harness_starts"] = len(starts)
 	receipt["runs"] = []map[string]string{
 		{"run": one.id, "grant": one.grant.GrantID}, {"run": two.id, "grant": two.grant.GrantID},
 		{"run": three.id, "grant": three.grant.GrantID}, {"run": nightly.id, "grant": nightly.grant.GrantID}, {"run": kept.id, "grant": kept.grant.GrantID}, {"run": four.id, "grant": four.grant.GrantID},
