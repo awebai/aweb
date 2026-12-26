@@ -261,7 +261,7 @@ func (i *permanentRunIntent) sessionKey() (ed25519.PrivateKey, error) {
 	return private, nil
 }
 
-func (i *permanentRunIntent) completeSeat(key ed25519.PrivateKey, registry, identityRegistry string, state *awconfig.GrantHome) error {
+func (i *permanentRunIntent) completeSeat(key ed25519.PrivateKey, signed standinghome.SignedService, state *awconfig.GrantHome) error {
 	seat := i.grantHome()
 	lock, err := awconfig.TryLockExistingExclusive(filepath.Join(seat, standinghome.MarkerFile))
 	if err != nil {
@@ -276,7 +276,7 @@ func (i *permanentRunIntent) completeSeat(key ed25519.PrivateKey, registry, iden
 		return refuse("permanent_grant_home_conflict", "The run's staged session key changed.")
 	}
 	pin, identityPin, pinErr := standinghome.ReadGrantRegistry(seat, state.TeamID)
-	if pinErr == nil && (pin != registry || identityPin != identityRegistry) {
+	if pinErr == nil && (pin != signed.Registry || identityPin != signed.IdentityRegistry) {
 		return refuse("permanent_grant_registry_mismatch", "The grant home's registry pin differs from the resident's verified registry.")
 	}
 	if pinErr != nil && !errors.Is(pinErr, os.ErrNotExist) {
@@ -293,7 +293,10 @@ func (i *permanentRunIntent) completeSeat(key ed25519.PrivateKey, registry, iden
 		return err
 	}
 	if pinErr != nil {
-		if err := standinghome.WriteGrantRegistry(seat, registry, identityRegistry); err != nil {
+		if err := standinghome.WriteSeatChain(seat, signed.Chain); err != nil {
+			return err
+		}
+		if err := standinghome.WriteGrantRegistry(seat, signed.Registry, signed.IdentityRegistry); err != nil {
 			return err
 		}
 	}

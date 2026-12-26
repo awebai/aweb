@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"net/http"
 	"path/filepath"
 	"strconv"
@@ -14,9 +15,11 @@ import (
 
 // restartsBetweenTries lets the service store the next send and lose its
 // answer, as when it restarts, and has it cold and without its registry before
-// the client tries again. tried is how often the client did, and gives the
-// registry back.
-func restartsBetweenTries(t *testing.T, proxy *idProxy, stack realStack, away string) (tried func() int) {
+// the client tries again. tried is how often the client did, gives the registry
+// back, and waits until the service has read each feed anew, which feeds says:
+// it trusts a view for 30 seconds, and one from before the outage can end between
+// a client's read and its send, whose first try is then refused and not stored.
+func restartsBetweenTries(t *testing.T, proxy *idProxy, stack realStack, away string, feeds registryRequests) (tried func() int) {
 	t.Helper()
 	tries, back := 0, func() {}
 	proxy.set(func(p *idProxy) {
@@ -32,8 +35,57 @@ func restartsBetweenTries(t *testing.T, proxy *idProxy, stack realStack, away st
 	return func() int {
 		t.Helper()
 		proxy.set(func(p *idProxy) { p.before = nil })
+		before := feeds.feedHeads(t)
 		back()
+		untilHeads(t, feeds, before)
 		return tries
+	}
+}
+
+// untilHeads waits until the service has applied a complete head of each feed
+// in before, by its issuer, beyond those counted there.
+func untilHeads(t *testing.T, feeds registryRequests, before map[string]int) {
+	t.Helper()
+	for deadline := time.Now().Add(time.Minute); ; time.Sleep(50 * time.Millisecond) {
+		now, waits := feeds.feedHeads(t), ""
+		for issuer, count := range before {
+			if now[issuer] <= count {
+				waits = issuer
+			}
+		}
+		if waits == "" {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("the service has not read the feed of %s anew", waits)
+		}
+	}
+}
+
+// What the tests wait by: while the registry answers each read with a failure,
+// the service reads on and applies no head, and once it is back it does.
+func TestAFailedReadOfAFeedIsNoHead(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Minute)
+	defer cancel()
+	t.Setenv("HOME", canonicalDir(t))
+	away := filepath.Join(t.TempDir(), "away")
+	feeds := registryRequests{receipts: filepath.Join(t.TempDir(), "requests.jsonl")}
+	newTeamWorld(t, ctx, "AWEB_MEMBER_STANDING=true", "AW_COMMAND_HTTP_RECEIPTS="+feeds.receipts, "AW_COMMAND_REGISTRY_AWAY_FILE="+away)
+	begun := feeds.feedHeads(t)
+	if len(begun) == 0 {
+		t.Fatal("the service has read no feed")
+	}
+	for _, how := range []string{"unavailable", "refused"} {
+		back := loseRegistry(t, away, how)
+		// A read under way may still end; then the feed is asked once a second.
+		time.Sleep(2 * time.Second)
+		during := feeds.feedHeads(t)
+		time.Sleep(4 * time.Second)
+		if after := feeds.feedHeads(t); !maps.Equal(after, during) {
+			t.Fatalf("%s: heads while the registry is away: %v, then %v", how, during, after)
+		}
+		back()
+		untilHeads(t, feeds, during)
 	}
 }
 
@@ -55,7 +107,8 @@ func TestARefusedSecondTryDoesNotSayThatNothingWasSent(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Minute)
 	defer cancel()
 	away := filepath.Join(t.TempDir(), "away")
-	proxy, thread, _, asFounder, run := syncBehindIDProxy(t, ctx, "AW_COMMAND_REGISTRY_AWAY_FILE="+away)
+	feeds := registryRequests{receipts: filepath.Join(t.TempDir(), "requests.jsonl")}
+	proxy, thread, _, asFounder, run := syncBehindIDProxy(t, ctx, "AW_COMMAND_REGISTRY_AWAY_FILE="+away, "AW_COMMAND_HTTP_RECEIPTS="+feeds.receipts)
 	stack := proxy.world.stack
 	stored := func(body string) string {
 		t.Helper()
@@ -72,7 +125,7 @@ func TestARefusedSecondTryDoesNotSayThatNothingWasSent(t *testing.T) {
 				more = []string{"--message-id", newMessageID(t)}
 			}
 			readable(read)
-			tried := restartsBetweenTries(t, proxy, stack, away)
+			tried := restartsBetweenTries(t, proxy, stack, away, feeds)
 			r := run(command(body, more...)...)
 			if tries := tried(); tries < 2 || stored(body) != "1" {
 				t.Fatalf("%s: %d tries, %s stored; %s", body, tries, stored(body), r.stderr)
@@ -99,7 +152,7 @@ func TestARefusedSecondTryDoesNotSayThatNothingWasSent(t *testing.T) {
 		})
 		return lines[len(lines)-1]
 	}
-	tried := restartsBetweenTries(t, proxy, stack, away)
+	tried := restartsBetweenTries(t, proxy, stack, away, feeds)
 	line := answer()
 	readable(true)
 	if tries := tried(); tries < 2 || line["type"] != "error" || line["code"] != syncUnknownOutcome {
@@ -244,11 +297,12 @@ func TestARefusedSecondTryOfAChatDoesNotSayThatNothingWasSent(t *testing.T) {
 	away := filepath.Join(t.TempDir(), "away")
 	proxy := &idProxy{mount: "/api"}
 	origin := eventsProxyServing(t, proxy.serve)
-	w := newTeamWorld(t, ctx, "AW_COMMAND_REGISTRY_AWAY_FILE="+away, "AW_COMMAND_SERVER_PUBLIC_ORIGIN="+strings.Replace(origin, "127.0.0.1", "localhost", 1))
+	feeds := registryRequests{receipts: filepath.Join(t.TempDir(), "requests.jsonl")}
+	w := newTeamWorld(t, ctx, "AW_COMMAND_HTTP_RECEIPTS="+feeds.receipts, "AW_COMMAND_REGISTRY_AWAY_FILE="+away, "AW_COMMAND_SERVER_PUBLIC_ORIGIN="+strings.Replace(origin, "127.0.0.1", "localhost", 1))
 	proxy.backend = strings.TrimSuffix(w.stack.ServerListenerURL, "/api")
 	alice, _, _ := keyedMember(t, ctx, w, "alice")
 	keyedMember(t, ctx, w, "bob")
-	tried := restartsBetweenTries(t, proxy, w.stack, away)
+	tried := restartsBetweenTries(t, proxy, w.stack, away, feeds)
 	r := runCommandLine(t, w.stack.TXTResolver(), alice.Root, "--team", w.teamID, "chat", "send-and-leave", "bob", "Hello", "--start-conversation", "--json")
 	if tries, stored := tried(), stackSQL(t, ctx, w.stack, "SELECT count(*) FROM aweb.chat_messages;"); tries < 2 || stored != "1" {
 		t.Fatalf("%d tries, %s stored; %s", tries, stored, r.stderr)

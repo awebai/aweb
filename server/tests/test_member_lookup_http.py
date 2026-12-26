@@ -243,9 +243,9 @@ async def test_a_lookup_costs_the_same_at_any_team_size(lookup_stack, monkeypatc
         print(
             f"LOOKUP_COST members={members} path={path[:20]} statements={len(statements)}"
         )
-        # The caller's own authenticated row, the member row, then its
-        # workspaces: never a roster, and the same count at every size.
-        assert len(statements) == 3, statements
+        # The caller's own authenticated row, the member row, its workspaces,
+        # then its state: never a roster, and the same count at every size.
+        assert len(statements) == 4, statements
         assert (
             sum(
                 "FROM {{tables.agents}} a\n        CROSS JOIN LATERAL" in q

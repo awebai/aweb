@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"strings"
@@ -537,6 +538,10 @@ func checkParentAgent(ctx context.Context, c messaging) error {
 		return refuse("parent_requires_agent", "only an agent can set a thread parent")
 	}
 	who, err := c.parentStatus.checkSelf(ctx, c.Home)
+	var known *refusal
+	if errors.As(err, &known) && known.code == codeRunWithoutCertificate {
+		return err // The same command again would not help.
+	}
 	switch selfProof(who, err, c.identity().id()) {
 	case parentLineProven:
 		return nil

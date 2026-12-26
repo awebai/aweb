@@ -1,0 +1,1 @@
+- The server keeps which automations a team's computers run, and the last 50 runs of each: what started it, how it ended, and why a start failed (`GET /v1/automations`, `docs/automation-runs.md`). It takes them from a computer that reports them; no released aweb does yet.

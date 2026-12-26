@@ -1304,7 +1304,10 @@ body, so `mail reply` alone sends one: a reply whose body says `state: read`
 carries `answers`, the message it replies to (a mail's reply-to is neither
 signed nor kept). The client still refuses `state: read` by hand to anyone
 but the stream bridge (`read_line_by_hand`). A mail the client does not sign
-itself (a grant seat's, which its custody host signs) carries no field.
+itself (a grant seat's, which its custody host signs) carries no field, and
+no `thread_act` either: in a grant seat `mail ask`, `answered`, `withdraw`,
+`resolve` and `reopen` are refused (`act_not_signed_in_a_run`) before anything
+is sent.
 
 **The reader's rule.** When a mail carries the field, the field decides: it
 is the line when the body says the same, and otherwise the mail is ordinary

@@ -2615,6 +2615,7 @@ In:
            { "name": "API_KEY", "value": "…", "source": "launch-config-reference", "secret": true } ],
   "unset": ["NAME"],
   "pathPrepend": ["/abs/home/.oats/bin"],
+  "pathAppend": ["/abs/node/bin"],
   "args": ["--flag", "value"],
   "promptFile": "/abs/home/TASK.md",
   "previous": null,
@@ -2634,6 +2635,9 @@ In:
   left out of this launch.
 - `pathPrepend` is the home's kernel shim directory. Put it first on the
   agent's `PATH`, so its plain `oats` is the kernel that launched it.
+- `pathAppend` is the directory of the Node that runs the kernel. Put it last
+  on the agent's `PATH`, so that its channel, its hooks and its `oats` find a
+  `node` where nothing before it has one.
 - `args` is the launch configuration's arguments, then the capabilities'
   launch arguments for the harness, as the words a shell would hand it
   (arguments the kernel cannot read as words are refused,
