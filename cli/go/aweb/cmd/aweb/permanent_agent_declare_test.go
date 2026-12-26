@@ -311,3 +311,13 @@ func TestOneYesAddsAnAgentThatTheFileDoesNotName(t *testing.T) {
 type writerFunc func([]byte) (int, error)
 
 func (f writerFunc) Write(line []byte) (int, error) { return f(line) }
+
+func TestAPermanentAgentWhereAwebHoldsTheKeyInWords(t *testing.T) {
+	got := notWithAKeyThatAwebHolds("acme.aweb.ai", "main", "librarian").Error()
+	want := "You can't make a permanent agent in acme.aweb.ai yet. Nothing was changed.\n" +
+		"aweb keeps this organization's key for you, and this version of the command can't use it for that.\n" +
+		"An ordinary agent works here: aweb spawn librarian --team main"
+	if got != want {
+		t.Fatalf("said %q, want %q", got, want)
+	}
+}

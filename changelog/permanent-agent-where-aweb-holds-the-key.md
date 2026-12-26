@@ -1,0 +1,1 @@
+- `aweb spawn ... --permanent` in an organization on aweb.ai whose key aweb holds says that it can't be done there yet, and why. It sent you to an administrator, who can't do it either.
