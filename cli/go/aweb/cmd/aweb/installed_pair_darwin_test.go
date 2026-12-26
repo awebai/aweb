@@ -24,8 +24,6 @@ func installedPairStack(t *testing.T, ctx context.Context, home string) (founded
 	t.Helper()
 	foundingHome = home
 	t.Cleanup(func() { foundingHome = "" })
-	w := newFoundedWorld(t, ctx)
-	selection, _ := selectedFounder(t, w)
 	run := func(name string, args ...string) string {
 		t.Helper()
 		out, err := exec.CommandContext(ctx, name, args...).CombinedOutput()
@@ -34,10 +32,14 @@ func installedPairStack(t *testing.T, ctx context.Context, home string) (founded
 		}
 		return string(out)
 	}
-	run("sudo", "-n", "security", "add-trusted-cert", "-d", "-r", "trustRoot", "-p", "ssl", "-k", "/Library/Keychains/System.keychain", w.stack.RegistryCAFile)
-	t.Cleanup(func() {
-		_ = exec.Command("sudo", "-n", "security", "remove-trusted-cert", "-d", w.stack.RegistryCAFile).Run()
-	})
+	// Before the founding: this process's own clients verify with the keychain.
+	foundingTrust = func(ca string) {
+		run("sudo", "-n", "security", "add-trusted-cert", "-d", "-r", "trustRoot", "-p", "ssl", "-k", "/Library/Keychains/System.keychain", ca)
+		t.Cleanup(func() { _ = exec.Command("sudo", "-n", "security", "remove-trusted-cert", "-d", ca).Run() })
+	}
+	t.Cleanup(func() { foundingTrust = nil })
+	w := newFoundedWorld(t, ctx)
+	selection, _ := selectedFounder(t, w)
 
 	// Go reads TXT records from the servers of /etc/resolv.conf, at port 53.
 	before, err := os.ReadFile("/etc/resolv.conf")
