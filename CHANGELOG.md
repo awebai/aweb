@@ -2599,8 +2599,12 @@ tag `aweb-v0.1.11` of this repository, both from the same commit.
 - A permanent agent that you started with an earlier version does not hear new
   messages until you end it and start it anew once: `aweb --identity-home HOME
   retire RUN`, then `aweb --identity-home HOME spawn SOUL --team TEAM --permanent
-  NAME`. It keeps its name and its mail. Its notes and files stay behind: `retire`
-  prints the folder where it keeps a copy.
+  NAME`. HOME is the agent's identity directory. To find RUN, run this in your
+  organization's directory, with the agent's address:
+  `grep -l "DOMAIN/NAME" agents/*/instances/*/instance.json`. RUN is the
+  directory's name before `/instance.json`. Check it: `retire` ends whichever
+  agent you name. The agent keeps its name and its mail. Its notes and files stay
+  behind: `retire` prints the folder where it keeps a copy.
 - An app that was installed in one agent's home, and that the team does not have,
   is an unknown command afterwards. Install it for the team with
   `aweb plugin install <origin>`.

@@ -236,10 +236,18 @@ aweb --identity-home HOME retire RUN
 aweb --identity-home HOME spawn SOUL --team TEAM --permanent NAME
 ```
 
-HOME is the agent's identity directory, the one that `aweb id create` made. RUN
-is what `aweb status` calls it. SOUL, TEAM and NAME are as you started it.
+HOME is the agent's identity directory, the one that `aweb id create` made. SOUL,
+TEAM and NAME are as you started it. To find RUN, run this in your organization's
+directory, with the agent's address:
 
-It keeps its name and its mail. Its notes and files don't come along: `retire`
+```sh
+grep -l "DOMAIN/NAME" agents/*/instances/*/instance.json
+```
+
+RUN is the directory's name before `/instance.json`. Check it: `retire` ends
+whichever agent you name.
+
+The agent keeps its name and its mail. Its notes and files don't come along: `retire`
 prints the folder where it keeps a copy. Copy what it needs into its new home.
 What it wrote in your organization's directory stays where it was.
 
