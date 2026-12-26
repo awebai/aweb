@@ -5,6 +5,7 @@ New entries go in files of their own under `changelog/`; see
 
 ## Unreleased
 
+- `aweb id enroll` has a new person type the passphrase of their key a second time, and creates nothing where the two differ. In 0.1.9 it did not ask again, so a slip went unnoticed and the key did not open with the passphrase the person meant.
 - `aweb-key-holder found`, with which the operator names the founder, runs without `--registry-origin` and `--origin`, as `docs/own-servers-install.md` and `aweb org prepare` write it.
 - The command that aweb prints for your first agent fits your computer: `aweb spawn aweb-agent` with Claude Code, and with `--harness codex` or `--harness pi` where only Codex or Pi is installed. With none of them it says that you need one. The install guide names all three.
 - aweb: a person whose key their service holds can read their mail on their own computer, once the service offers it: `mail inbox`, `mail show --conversation-id`, `mail threads`, `mail sync` and `events stream` print what the service read for them, and `team connect` says whether the service has connected them. Nothing there sends as the person or marks mail read: those commands name the service's address in the browser.
