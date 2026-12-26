@@ -214,6 +214,22 @@ func TestAPersonMakesAPermanentAgentByStartingIt(t *testing.T) {
 	if _, err := start("reader"); refusalCode(err) != "definition_not_applied" || !strings.Contains(err.Error(), "build-2") || !strings.Contains(err.Error(), "aweb org apply") {
 		t.Fatalf("a file that changes more: %v", err)
 	}
+	// It changes nothing but an agent that is in its team: an agent's session does not apply that either.
+	declare("    machines: {build-1: {}}\n", "librarian", "scribe")
+	commit()
+	if said, err := org.applyAsking(t, org.home, func(string) (bool, error) { return true, nil }); err != nil {
+		t.Fatalf("take the reader out of the record: %q, %v", said, err)
+	}
+	declare("    machines: {build-1: {}}\n", "librarian", "scribe", "reader")
+	commit()
+	t.Setenv(agentRuntimeMarkers[0], "1")
+	if _, err := start("reader"); refusalCode(err) != "definition_not_applied" || !strings.Contains(err.Error(), "aweb org apply at your own terminal") {
+		t.Fatalf("applied in an agent's session: %v", err)
+	}
+	t.Setenv(agentRuntimeMarkers[0], "")
+	if said, err := start("reader"); err != nil || !strings.Contains(said, "Applied aweb-org.yaml") {
+		t.Fatalf("applied outside of it: %q, %v", said, err)
+	}
 
 	// The name is an agent's that was made elsewhere, and is not this team's.
 	elsewhere, err := executeIDCreate(ctx, freshHome(t), idCreateRequest{Name: "poet", Domain: org.domain, FounderHome: org.home, Resolver: resolver})

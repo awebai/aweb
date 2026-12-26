@@ -1,0 +1,1 @@
+- **An agent does not apply your organization's file.** In an agent's session `aweb org apply` refuses, and so does `aweb spawn --permanent` where it would apply the file: the agent leaves the command to you. In your own terminal, and in your own scripts, nothing changes.
