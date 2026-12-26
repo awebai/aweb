@@ -62,7 +62,21 @@ func refuseAgentSession(cmd *cobra.Command, again ...string) error {
 		marker, shellCommand(append([]string{"aweb", "plugin"}, again...)...))
 }
 
+// refuseHeldPerson refuses a person whose key their service holds: nothing
+// here can sign as them, and the service has no way yet to ask them.
+func refuseHeldPerson(cmd *cobra.Command, person *personSelection) error {
+	held, _, err := heldSignIn(cmd.Context(), person.ID, person.Domain, teamServiceResolver)
+	if err != nil || held == nil {
+		return err
+	}
+	held.Close()
+	return refuse("held_key_unsupported", "You can't add or remove apps in this organization yet. Nothing was changed.")
+}
+
 func installForTeam(cmd *cobra.Command, person *personSelection, source string, selectedScopes []string) error {
+	if err := refuseHeldPerson(cmd, person); err != nil {
+		return err
+	}
 	again := []string{"install", source}
 	if selectedScopes != nil {
 		again = append(again, "--grant-scope", strings.Join(selectedScopes, ","))
@@ -192,6 +206,9 @@ func installAdminRefusal(err error, team, doing string) error {
 
 // uninstallForTeam is uninstallTeamApp as person.
 func uninstallForTeam(cmd *cobra.Command, person *personSelection, appID string, expected int64) error {
+	if err := refuseHeldPerson(cmd, person); err != nil {
+		return err
+	}
 	if err := refuseAgentSession(cmd, "uninstall", appID); err != nil {
 		return err
 	}
