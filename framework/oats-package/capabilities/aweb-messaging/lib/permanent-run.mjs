@@ -3,6 +3,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import { fstatSync, lstatSync, readFileSync, realpathSync } from "node:fs";
 import { isAbsolute, join } from "node:path";
+import { agentEnvOf, channelAnswer } from "./delivery.mjs";
 import { runNative } from "./native.mjs";
 
 const PERMANENT_SELECTION_SOURCE = "aweb spawn --permanent";
@@ -27,16 +28,20 @@ function permanentClient(path) {
   return { path: canonical, sha256: createHash("sha256").update(readFileSync(canonical)).digest("hex") };
 }
 
-function callPinned(client, args, request, run, ownerFD = null, said = () => {}) {
+/** One run of the client that the receipt pins, or null when it is another by now. */
+function runPinned(client, args, options, run) {
   try {
     const verified = permanentClient(client.path);
     if (verified.path !== client.path || verified.sha256 !== client.sha256) return null;
-    const result = run([verified.path, ...args], { timeoutMs, input: JSON.stringify(request) + "\n", ownerFD });
-    said(result.stderr ?? "");
-    return result.status === 0 ? result.json : null;
+    return run([verified.path, ...args], { timeoutMs, ...options });
   } catch {
     return null;
   }
+}
+function callPinned(client, args, request, run, ownerFD = null, said = () => {}) {
+  const result = runPinned(client, args, { input: JSON.stringify(request) + "\n", ownerFD }, run);
+  said(result?.stderr ?? "");
+  return result?.status === 0 ? result.json : null;
 }
 
 // The kernel uses FD 3 and 4 for its receipt protocol and passes the
@@ -95,7 +100,25 @@ export function startPermanentRun({ env, settings, origins, publish, run = runNa
     return unavailable("the native owner did not confirm the exact scoped grant; retain the run for reconciliation");
   }
   publish({ ...receipt, grant_id: ack.grant_id });
-  return { ok: true, env: { AWEB_STANDING_CLIENT: client.path, AWEB_STANDING_IDENTITY_HOME: grant_home }, ...(without ? { warning: without } : {}) };
+  const answer = deliverTo(env, client, runtime_home, grant_home, run);
+  return answer.ok && without ? { ...answer, warning: without } : answer;
+}
+
+/** Have the run's mail reach it as any other agent's does (delivery.mjs): the hook's answer. A start that makes
+ *  a new grant takes the agent off the broker before the last one ends (leaveBroker). */
+export function deliverTo(env, client, runtimeHome, grantHome, run = runNative) {
+  const channelled = channelAnswer(env, client.path, grantHome);
+  if (channelled) return channelled;
+  const said = broker(client, run, "register", "--home", runtimeHome, "--identity-home", grantHome, "--delivery", "session");
+  return said ? unavailable(`the wake service did not take the run, so no mail would reach it: ${said}`) : { ok: true, env: agentEnvOf(client.path, grantHome) };
+}
+/** Take the agent of `runtimeHome` off the broker, which nothing has to have put there; why it could not, or "". */
+export const leaveBroker = (client, runtimeHome, run = runNative) => broker(client, run, "deregister", "--home", runtimeHome);
+
+function broker(client, run, ...args) {
+  const answer = runPinned(client, ["wake", ...args, "--json"], {}, run);
+  if (answer?.status === 0) return "";
+  return answer?.json?.error?.message ?? (answer ? `exit ${answer.status}` : `the client ${client.path} is not the one this run started with`);
 }
 
 export function retirePermanentRun(env, receipt, run = runNative) {
@@ -112,6 +135,8 @@ export function retirePermanentRun(env, receipt, run = runNative) {
     return incomplete("the permanent run's receipt cannot be verified; the home is kept");
   }
   const { binding, run_id, grant_id } = receipt;
+  const still = leaveBroker(receipt.client, runtime_home, run);
+  if (still) return incomplete(`the agent is still registered for wakes, and its home is kept: ${still}`);
   const ack = call(receipt.client, "release", { binding, run_id, runtime_home, ...(grant_id ? { grant_id } : {}) }, run);
   const absent = closed(ack, ["status", "run_id"]) && ack.status === "absent" && grant_id === undefined;
   const revoked = closed(ack, ["status", "run_id", "grant_id"]) && ack.status === "revoked" &&
