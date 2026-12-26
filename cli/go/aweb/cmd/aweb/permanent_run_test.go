@@ -146,7 +146,7 @@ func testPermanentRun(t *testing.T, mode string) {
 			t.Fatal(err)
 		}
 		if result.Status != "ready" || result.RunID != run.RunID || result.GrantHome != run.GrantHome ||
-			!reflect.DeepEqual(result.Scopes, []string{"mail.read", "mail.send", "events.read"}) {
+			!reflect.DeepEqual(result.Scopes, permanentWorkerScopes) {
 			t.Fatalf("mint result %+v", result)
 		}
 		if _, err := standinghome.LoadGrantSeat(resolvedSeat(t, result.GrantHome), binding.TeamID); err != nil {
@@ -1010,6 +1010,20 @@ func testPermanentRun(t *testing.T, mode string) {
 		}
 		if result, err := release(run, grantID); err != nil || result.Status != "revoked" {
 			t.Fatalf("release reopened run %+v: %v", result, err)
+		}
+	})
+
+	t.Run("a run made with other scopes is ended", func(t *testing.T) {
+		today := permanentWorkerScopes
+		permanentWorkerScopes = []string{"mail.read", "mail.send", "events.read"}
+		defer func() { permanentWorkerScopes = today }()
+		run := makeRun(t, 11)
+		before := mint(t, run)
+		permanentWorkerScopes = today
+		_, err := lifecycle.mint(ctx, permanentRunMint{permanentRunRequest: run.permanentRunRequest, GrantHome: run.grantHome()})
+		assertRefuses(t, err, "permanent_run_pending")
+		if result, err := release(run, before.GrantID); err != nil || result.Status != "revoked" || result.GrantID != before.GrantID {
+			t.Fatalf("release a run of three scopes: %+v, %v", result, err)
 		}
 	})
 

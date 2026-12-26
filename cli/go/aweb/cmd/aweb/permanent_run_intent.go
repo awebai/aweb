@@ -276,11 +276,24 @@ func (i *permanentRunIntent) completeSeat(key ed25519.PrivateKey, registry, iden
 	return awconfig.SaveGrantHomeTo(awconfig.GrantHomeStatePath(seat), state)
 }
 
-func (i *permanentRunIntent) checkGrant(view *aweb.IdentityGrantView) error {
+// ownsGrant holds when view is this run's grant: all that ending it needs.
+// What the grant allows is no matter there, so a run made when the scopes were
+// others can always be ended.
+func (i *permanentRunIntent) ownsGrant(view *aweb.IdentityGrantView) error {
 	if view == nil || !permanentRunUUID.MatchString(view.GrantID) ||
 		(i.GrantID != "" && i.GrantID != view.GrantID) || view.GrantDIDKey != i.SessionDID ||
-		view.TeamID != i.Binding.TeamID || view.SubjectDIDAW != i.Binding.ResidentDID ||
-		!slices.Equal(view.Scopes, permanentWorkerScopes) || view.ExpiresAt != "never" {
+		view.TeamID != i.Binding.TeamID || view.SubjectDIDAW != i.Binding.ResidentDID {
+		return wrongPermanentGrant()
+	}
+	return nil
+}
+
+// checkGrant holds when view is this run's grant and allows what a run needs.
+func (i *permanentRunIntent) checkGrant(view *aweb.IdentityGrantView) error {
+	if err := i.ownsGrant(view); err != nil {
+		return err
+	}
+	if !slices.Equal(view.Scopes, permanentWorkerScopes) || view.ExpiresAt != "never" {
 		return wrongPermanentGrant()
 	}
 	return nil
@@ -300,7 +313,7 @@ func (i *permanentRunIntent) findGrant(ctx context.Context, client *aweb.Client)
 		if found != nil || view.Label != i.RunID {
 			return nil, wrongPermanentGrant()
 		}
-		if err := i.checkGrant(view); err != nil {
+		if err := i.ownsGrant(view); err != nil {
 			return nil, err
 		}
 		found = view

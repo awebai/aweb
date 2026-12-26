@@ -14,7 +14,8 @@ import (
 	"github.com/awebai/aw/aweb/internal/standinghome"
 )
 
-var permanentWorkerScopes = []string{"mail.read", "mail.send", "events.read"}
+// A permanent agent does mail and chat like any other agent.
+var permanentWorkerScopes = []string{"mail.read", "mail.send", "chat.read", "chat.send", "events.read"}
 
 type permanentRunRequest struct {
 	Binding     permanentRunBinding `json:"binding"`
