@@ -160,6 +160,10 @@ func TestAPermanentAgentUsesItsTeamsApps(t *testing.T) {
 	read := []string{"fixture", "workspace-read", "--page_id", "p1"}
 	before, _ := w.start(t, 1)
 	w.worker(t, before, read...).refused(t, "app_tool_denied")
+	// The team has no app, which is another answer than not knowing it.
+	if got := installedAppsOf(t, w.worker(t, before, "plugin", "installed").must(t).stdout)["apps"].([]any); len(got) != 0 {
+		t.Fatalf("the run of a team without apps lists %v", got)
+	}
 
 	w.run(t, w.owner, "plugin", "install", w.appOrigin).must(t)
 	// An app installed later is there from the agent's next start.
@@ -235,12 +239,33 @@ func TestAPermanentAgentUsesItsTeamsApps(t *testing.T) {
 	if err != nil || len(handed.Apps) != 0 {
 		t.Fatalf("a grant minted by hand holds %+v (%v)", handed.Apps, err)
 	}
+	// It does not know the team's apps, and does not say that there are none.
+	w.worker(t, permanentRunMint{GrantHome: byHand}, "plugin", "installed").refused(t, "apps_unknown")
+	// Nor does a run whose start could not read them.
+	client, _, err := signedTeamClient(ctx, w.resident, w.teamID, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	stopped, stop := context.WithCancel(ctx)
+	stop()
+	unread := canonicalDir(t)
+	if _, run := teamGrantApps(stopped, client, w.teamID, nil, nil, t.Logf); run.save(unread) != nil {
+		t.Fatal("a run that could not read its apps was stopped")
+	}
+	if _, err := os.Lstat(seatAppsRoot(unread)); !os.IsNotExist(err) {
+		t.Fatalf("a run that could not read its apps has a list of them: %v", err)
+	}
 
 	// The app serves another manifest than the approved one: the start goes on
 	// without the app. The runs that have it keep the approved tools.
 	w.app.publish(hookedManifest(t, w.appOrigin, "2.0.0"))
 	without, _ := w.start(t, 4)
 	w.worker(t, without, read...).refused(t, "app_tool_denied")
+	var listed pluginInstalledOutput
+	if out := w.worker(t, without, "plugin", "installed").must(t).stdout; json.Unmarshal(out, &listed) != nil ||
+		len(listed.Apps) != 0 || !slices.Equal(listed.LeftOut, []string{"fixture"}) {
+		t.Fatalf("a run started without an installed app says %s", out)
+	}
 	w.worker(t, second, read...).must(t)
 
 	// Once its run has ended, the old grant calls nothing.
@@ -257,10 +282,37 @@ func TestAPermanentAgentUsesItsTeamsApps(t *testing.T) {
 	if out := w.worker(t, first, read...); out.exit == 0 {
 		t.Fatalf("a released run called the app: %s", out.stdout)
 	}
+	if _, err := os.Lstat(seatAppsRoot(first.GrantHome)); !os.IsNotExist(err) {
+		t.Fatalf("a released run leaves its apps: %v", err)
+	}
 	// Nor does a running one call an app that the team uninstalled.
 	w.run(t, w.owner, "plugin", "uninstall", "fixture").must(t)
 	w.worker(t, second, read...).refused(t, "app_installation_inactive")
 	if now := len(w.calls.requests()); now != reached {
 		t.Fatalf("a refused call reached the app: %d requests, then %d", reached, now)
+	}
+}
+
+// The framework removes a retired agent's home when nothing in it is the
+// agent's own: what a run keeps there is on its list.
+func TestARetireCountsTheRunsFoldersAsNoWorkOfTheAgent(t *testing.T) {
+	raw, err := os.ReadFile(filepath.Join(processDirectory, "../../../../../framework/oats-package/capabilities/aweb-messaging/oats.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var capability struct {
+		Retirement struct {
+			Disposable struct {
+				Home []string `json:"home"`
+			} `json:"disposable"`
+		} `json:"retirement"`
+	}
+	if err := json.Unmarshal(raw, &capability); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{permanentGrantDir, seatAppsRoot(permanentGrantDir)} {
+		if !slices.Contains(capability.Retirement.Disposable.Home, name) {
+			t.Errorf("%s is not among the disposable names %v", name, capability.Retirement.Disposable.Home)
+		}
 	}
 }

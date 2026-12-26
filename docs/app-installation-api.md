@@ -192,7 +192,9 @@ is installed or updated later is there from the agent's next start; one that is
 uninstalled is refused at the next call. The run also has a copy of each
 manifest, beside its grant: with it the agent lists its apps
 (`aweb plugin installed`), reads their help and calls the tools that nobody
-signs. The copy is no authority. Any other grant that carries app tools
+signs. The copy is no authority. The list names the apps that the run was
+started without in `left_out`; a grant that does not know its team's apps
+refuses with `apps_unknown` and never answers with an empty list. Any other grant that carries app tools
 still needs the resident's approval of the current installation, as
 [CLI upgrade and replacement approval](#cli-upgrade-and-replacement-approval)
 requires. Offering a command is not approving it for a grant.
