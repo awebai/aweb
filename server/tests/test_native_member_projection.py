@@ -28,6 +28,7 @@ def native_json_snapshot():
         "inbound_mode": "team_and_contacts",
         "answers_to_did_aw": None,
         "answers_to_certificate_id": None,
+        "answers_to_machine_id": None,
     }
 
 
