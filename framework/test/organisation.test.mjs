@@ -1181,6 +1181,16 @@ test("aweb.tasks comes to an agent whose team has the app, and is left out, in o
   assert.deepEqual(Object.keys(org.spawn("own", "--team", "product").meta.modules), ["aweb.tasks"]);
 });
 
+test("a stop of an agent that isn't running says that it stays stopped, and one that never ran does not", async (t) => {
+  const w = await beside(t), said = () => spawnSync(process.execPath, [LAUNCHER, "stop", "helper-1"], { cwd: w.dir, env: w.fx.env, encoding: "utf8" }).stdout.split("\n")[0];
+  const { home } = spawnHelper(w).result;
+  assert.equal(said(), "  helper-1: already not-launched");
+  assert.equal(w.aweb(["start", "helper-1"]).ok, true);
+  await waitUntil(() => readStartExited(home) !== null, "its program to end");
+  for (let twice = 0; twice < 2; twice++) assert.equal(said(), "  helper-1 wasn't running. It stays stopped until you start it.");
+  assert.equal(JSON.parse(readFileSync(join(home, ".oats-stop.json"), "utf8")).stop, null);
+});
+
 // aweb keeps the keys it writes out of a person's commits: the agents' homes (lib/keys-in-git.mjs), with real Git.
 // The keys in other places are the native client's tests'.
 // Every place in a home where a key is, by the names that aweb gives them.

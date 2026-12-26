@@ -82,6 +82,7 @@ const { LAUNCH_KEY_UNCHECKED, LAUNCH_PREFERENCE_UNMATCHED, LAUNCH_PROBLEM_TEXT_M
 const { ORG_FILE, canonicalDeploymentPath, deploymentAbove, isDeployment } = await kernelImport("deployment-path", () => import("../lib/deployment-path.mjs"));
 const { canonicalHomePath } = await kernelImport("real-path", () => import("../lib/real-path.mjs"));
 const { readHomeRecord, readRetireFacts } = await kernelImport("instance-listing", () => import("../lib/instance-listing.mjs"));
+const { SESSION_END, sessionEndOf } = await kernelImport("session-end", () => import("../lib/session-end.mjs"));
 const { clientCommand, isFrameworkPair } = await kernelImport("framework-pair", () => import("../lib/framework-pair.mjs"));
 const { safeText, terminalText } = await kernelImport("refused-text", () => import("../lib/refused-text.mjs"));
 const { disabledEntriesUnmatched, qualifiedSoulName, soulCandidates, soulsOffered } = await kernelImport("instance-resolution", () => import("../lib/instance-resolution.mjs"));
@@ -4178,7 +4179,13 @@ function stopAnswer(receipt) {
   // Not part of the receipt, whose shape is contract: on stderr in both modes.
   for (const w of receipt[STOP_WARNINGS] || []) console.error(`${clientCommand()}: warning: ${w}`);
   if (JSON_MODE) { jsonOk(receipt); return; }
-  for (const r of receipt.results) console.log(`  ${r.instance}: ${r.ok ? (r.stopped ? "stopped" : `already ${r.state}`) : `${r.code} — ${r.message}`}`);
+  // One that was down is said to stay so only where its stop is recorded.
+  const idle = (r) => {
+    const record = readHomeRecord(r.home);
+    const kept = record.state === "record" && record.meta.launched === true && sessionEndOf(r.home, record.meta) === SESSION_END.STOPPED;
+    return kept ? " wasn't running. It stays stopped until you start it." : `: already ${r.state}`;
+  };
+  for (const r of receipt.results) console.log(`  ${r.instance}${r.ok ? (r.stopped ? ": stopped" : idle(r)) : `: ${r.code} — ${r.message}`}`);
   console.log(stopClosingLine(receipt));
   if (!receipt.ok) process.exit(1);
 }

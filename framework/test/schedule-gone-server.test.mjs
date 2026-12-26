@@ -14,6 +14,7 @@ import { v2Deployment } from "./helpers/v2-deployment.mjs";
 import { leaveEnclosingInstance, oatsSocket, waitUntil } from "./helpers/host-fixture.mjs";
 import { alive, endServers, killServer, recordLaunch, startServer } from "./helpers/recorded-tmux-server.mjs";
 import { addSchedule, jobLockInfo, readState, tickWorkspace } from "../lib/schedule.mjs";
+import { readStartExited } from "../lib/session-end.mjs";
 import { inspectInstanceSession, shq, startInstanceSession, stopInstanceSession } from "../lib/core.mjs";
 
 const fixtures = [];
@@ -489,6 +490,48 @@ test("an always-on agent is started again when it falls over, and stays stopped 
   assert.match((await after(60)).reason, /^dev-watcher was retired here, and stays so: aweb spawn dev --team product --permanent dev-watcher makes it again$/);
   assert.equal(made.length, 1);
 });
+
+// A person stops an agent just when it keeps falling over, and then it is down already.
+for (const how of ["its program ended with 1", "its session was lost"]) {
+  test(`a stop of an always-on agent that is down holds until somebody starts it: ${how}`, async (t) => {
+    const fx = await scheduled({ job: false });
+    t.after(leaveEnclosingInstance(fx.base));
+    const permanentAgent = { name: "dev-watcher", soul: "dev", team: "product" };
+    const ctx = { triggers: [], schedules: [{ ...organisationsNightly.schedules[0], definition: { kind: "wake", cron: "* * * * *", tz: "UTC", permanentAgent, alwaysOn: true, message: "Count the oats." } }] };
+    const { home } = startableHome(fx, "watcher", 'while [ ! -e "$OATS_INSTANCE_HOME/end" ]; do /bin/sleep 0.1; done; exit 1');
+    permanent(home);
+    const ready = join(home, "harness-ready"), end = join(home, "end");
+    let clock = Date.parse("2026-09-07T03:00:00Z");
+    const after = async (minutes) => {
+      clock += minutes * 60_000;
+      const [c] = await fx.inEnv(() => tickWorkspace(fx.dep, { now: new Date(clock), reg: { maxConcurrent: 5 }, wsList: [fx.dep], ctx }));
+      return c;
+    };
+    const falls = async () => {
+      if (how === "its session was lost") return reboot(fx, home);
+      const { startId } = JSON.parse(readFileSync(join(home, "instance.json"), "utf8"));
+      writeFileSync(end, "");
+      await waitUntil(() => readStartExited(home)?.startId === startId, "its program to end");
+      assert.equal(readStartExited(home).status, 1);
+      rmSync(end); rmSync(ready);
+    };
+    await fx.inEnv(() => creatingServer(() => startInstanceSession(home)));
+    await waitUntil(() => existsSync(ready), `${how}: it runs`);
+    await falls();
+    const stopped = await fx.inEnv(() => stopInstanceSession(home, { graceMs: 5000 }));
+    assert.deepEqual([stopped.stopped, stopped.alreadyIdle], [false, true], how);
+    for (let minute = 0; minute <= 60; minute++) assert.match((await after(1)).reason, /^dev-watcher was stopped, and stays so: aweb start dev-watcher starts it$/, how);
+    assert.equal(existsSync(ready), false, `${how}: nothing started it`);
+    // A start by hand lifts it, and it is kept on again.
+    const byHand = () => startInstanceSession(home);
+    await fx.inEnv(() => (how === "its session was lost" ? creatingServer(byHand) : byHand()));
+    await waitUntil(() => existsSync(ready), `${how}: started by hand`);
+    await falls();
+    assert.equal((await after(1)).action, "started", how);
+    await waitUntil(() => existsSync(ready), `${how}: kept on again`);
+    await stopSession(fx, home);
+  });
+}
 
 test("an always-on agent that cannot be made is asked for less and less often", async () => {
   const fx = await scheduled({ job: false });
