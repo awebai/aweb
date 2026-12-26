@@ -343,6 +343,9 @@ test("an organisation's automation makes, starts and tells its permanent agent, 
   await waitUntil(() => up(home), "its command runs");
   assert.deepEqual(await act("2026-09-07T03:01:00Z"), ["delivered", false]);
   await waitUntil(() => told(home) === 1, "it is told its work");
+  const lastRun = () => readState(fx.dep).jobs[NIGHTLY_KEY].lastRun;
+  await at("2026-09-07T03:02:00Z");
+  assert.equal(lastRun().stoppedAt, undefined, "it still runs");
   // The next night it still runs: told again, and nothing is made or started.
   assert.deepEqual(await act("2026-09-08T03:00:00Z"), ["delivered", false]);
   await waitUntil(() => told(home) === 2, "it is told again");
@@ -350,6 +353,10 @@ test("an organisation's automation makes, starts and tells its permanent agent, 
   await stopSession(fx, home);
   rmSync(join(home, "harness-ready"));
   assert.deepEqual(await act("2026-09-08T09:00:00Z"), [undefined, undefined]);
+  // Its run takes no slot, and its record says when it was over, and how.
+  assert.deepEqual([lastRun().outcome, lastRun().stoppedAt, lastRun().sessionEnd], ["delivered", "2026-09-08T09:00:00.000Z", "stopped"]);
+  await at("2026-09-08T09:01:00Z");
+  assert.equal(lastRun().stoppedAt, "2026-09-08T09:00:00.000Z", "said once");
   assert.deepEqual(await act("2026-09-09T03:00:00Z"), ["started", true]);
   await waitUntil(() => up(home), "its command runs again");
   assert.deepEqual(await act("2026-09-09T03:01:00Z"), ["delivered", false]);
@@ -419,6 +426,7 @@ test("an always-on agent is started again when it falls over, and stays stopped 
   // While it runs nothing is told or started, and it holds none of the machine's slots.
   for (const minutes of [1, 5]) assert.deepEqual([(await after(minutes)).reason, jobLockInfo(fx.dep, NIGHTLY_KEY)], ["it runs", null]);
 
+  const lastRun = () => readState(fx.dep).jobs[NIGHTLY_KEY].lastRun;
   // It ran for less than ten minutes: a first pause of a minute has passed. It is told again.
   await reboot(fx, home);
   assert.equal((await after(1)).action, "started");
@@ -428,6 +436,7 @@ test("an always-on agent is started again when it falls over, and stays stopped 
   // Again at once: now the pause is longer, and it grows.
   await reboot(fx, home);
   assert.match((await after(0)).reason, /^it did not stay up after 2 starts; it is started again at 2026-09-07T03:10:00\.000Z$/);
+  assert.deepEqual([lastRun().outcome, lastRun().sessionEnd], ["delivered", "lost"], "the run before says how it was over");
   assert.equal((await after(1)).action, "started");
   await waitUntil(() => up(home), "a third time");
   await after(1);

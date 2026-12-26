@@ -41,7 +41,7 @@ import { SCHEDULE_NAME_RE, HOST_NAME_RE, readSnapshot, hostOf, trusted, parseOwn
 import { LAUNCH_HARNESSES, SESSION_PROVIDER_NAME_RE } from "./kernel-features.mjs";
 import { MAX_INSTANCE_NAME, shq, shellWord, findAgent, findInstanceHomes, inspectInstanceSession, inputInstanceSession, readHomeRecord, sessionServerGone, startInstanceSession, retirePendingMarkerPath } from "./core.mjs";
 import { writeThroughPrivateFile } from "./write-through-private-file.mjs";
-import { readStartExited, sessionEndOf } from "./session-end.mjs";
+import { readStartExited, readStopReceipt, sessionEndOf } from "./session-end.mjs";
 import { SESSION_END } from "./session-resume-contract.mjs";
 import { providerHomeStoppedByOats } from "./session-inspect.mjs";
 import { appendEvent, waitingHold } from "./instance-events.mjs";
@@ -685,6 +685,29 @@ function startupInProgress(home) {
   return readStartExited(home)?.startId !== String(pending?.id);
 }
 
+/** The session of a permanent agent's home now: `{ session, end }`, the id of its start and, when it is over, how
+ *  it ended (SESSION_END); null for a home that is gone. */
+export function permanentSession(home, io) {
+  if (!existsSync(home)) return null;
+  const record = readHomeRecord(home), meta = record.state === "record" ? record.meta : null;
+  const over = meta !== null && observeHome(home, io).outcome === "stopped";
+  return { session: meta?.startId ?? null, end: over ? sessionEndOf(home, meta) : null };
+}
+/** `run`, a run of a permanent agent: work that it was told, or is to be. The run takes no slot, so its record alone
+ *  says when it was over (`stoppedAt`) and how (`sessionEnd`): when the session it was told in is, `now`
+ *  (permanentSession) being what its home has. → `run`, or it with what is new. */
+export function watchedRun(run, now, at) {
+  if (!run?.home || run.stoppedAt || !["started", "delivered"].includes(run.outcome)) return run;
+  const ended = (sessionEnd, note) => ({ ...run, stoppedAt: at.toISOString(), sessionEnd, note });
+  if (now === null) return ended(SESSION_END.STOPPED, "it was retired here");
+  const seen = run.session === undefined ? { ...run, session: now.session } : run;
+  if (now.session !== seen.session) {
+    const stop = readStopReceipt(run.home);
+    return ended(stop?.startId === seen.session && stop.resume !== true ? SESSION_END.STOPPED : SESSION_END.LOST, "another session of it has started since");
+  }
+  return now.end === null ? seen : { ...seen, stoppedAt: at.toISOString(), sessionEnd: now.end, note: "its session is over" };
+}
+
 /** All homes for an instance name across the scope's roster (every known
  *  agents root). */
 export function findHomesInScope(ws, instance) {
@@ -1116,6 +1139,12 @@ function observePrevious(ws, id, def, js, io, now, { mutate }) {
   // Unconfirmed effects need reconcile, which an organisation's run does by itself.
   if (js.attempt && !(mutate && ofOrganisation(def) && settleAttempt(ws, id, def, js, io, now))) return;
   const lr = js.lastRun;
+  if (def.permanentAgent) {
+    if (mutate && lr?.home && !lr.stoppedAt) js.lastRun = watchedRun(lr, permanentSession(lr.home, io), now);
+    // (An aweb before 0.1.11 gave such a run a slot.)
+    if (mutate && lock && observeHome(lock.home || def.home, io).outcome !== "active") releaseJobLock(ws, id);
+    return;
+  }
   const home = def.kind === "wake" ? (lock?.home || lr?.home || def.home) : (lock?.home || lr?.home);
   const tracked = def.kind === "wake" ? !!lock : !!home && ["launched", "active", "starting", "stopped", "unknown"].includes(lr?.outcome);
   if (!tracked || !home) return;

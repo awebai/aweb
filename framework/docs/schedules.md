@@ -896,7 +896,9 @@ automation names none. At its time, or for each pull request:
   next due time, or poll.
 
 All automations of one permanent agent name the same machine. `aweb stop NAME`
-stops it until its next time. It is never retired by a run.
+stops it until its next time. It is never retired by a run. The record of each run
+says when the session was over that it was told its work in (`stoppedAt`), and how
+(`sessionEnd`: `stopped`, `exited` or `lost`).
 
 **Always on: a permanent agent's automation with neither `schedule:` nor `on:`.**
 
