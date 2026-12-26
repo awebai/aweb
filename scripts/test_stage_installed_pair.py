@@ -22,7 +22,7 @@ class Source(unittest.TestCase):
     """A pair is the candidate's when everything it was built from is the same in both commits."""
 
     def setUp(self):
-        self.repo = Path(tempfile.mkdtemp())
+        self.repo = Path(self.enterContext(tempfile.TemporaryDirectory()))
         self.git("init", "-q")
         for path in (*staging.BUILT_FROM, "other.txt"):
             self.change(path)
@@ -84,12 +84,14 @@ class Source(unittest.TestCase):
 
 class Stage(unittest.TestCase):
     def setUp(self):
-        self.source = Path(tempfile.mkdtemp())
+        self.source = Path(self.enterContext(tempfile.TemporaryDirectory()))
         self.environ = pair(self.source)
         (self.source / "unrelated.txt").write_text(
             "not part of the pair", encoding="utf-8"
         )
-        self.dest = Path(tempfile.mkdtemp()) / "installed-pair"
+        self.dest = (
+            Path(self.enterContext(tempfile.TemporaryDirectory())) / "installed-pair"
+        )
 
     def tearDown(self):
         if self.dest.exists():
@@ -154,7 +156,7 @@ class Identity(unittest.TestCase):
     change to a pinned file or to what the receipt names gives another."""
 
     def setUp(self):
-        self.source = Path(tempfile.mkdtemp())
+        self.source = Path(self.enterContext(tempfile.TemporaryDirectory()))
         self.environ = pair(self.source)
 
     def test_the_identity_binds_every_pin_and_the_receipt_s_source_bundle_and_target(
@@ -181,7 +183,7 @@ class Identity(unittest.TestCase):
 
     def test_another_pair_has_another_identity(self):
         first = staging.identity(self.source, self.environ)
-        other = Path(tempfile.mkdtemp())
+        other = Path(self.enterContext(tempfile.TemporaryDirectory()))
         environ = pair(other)
         (other / "aweb-release-pair").write_bytes(b"another installer")
         receipt = (other / "build-receipt.json").read_text(encoding="utf-8")
@@ -210,7 +212,7 @@ class CommandLine(unittest.TestCase):
     def test_identity_prints_the_pair_s_identity_and_anything_else_is_a_usage_error(
         self,
     ):
-        source = Path(tempfile.mkdtemp())
+        source = Path(self.enterContext(tempfile.TemporaryDirectory()))
         environ = pair(source)
         printed = io.StringIO()
         with unittest.mock.patch.dict(os.environ, environ), redirect_stdout(printed):
