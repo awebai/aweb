@@ -25,7 +25,7 @@ export function tickOrganisation(cwd, { exec } = {}) {
 }
 
 /** The host timer that an earlier version of aweb installed, renewed to run this one, while a directory is
- *  registered with it. → `{ renewed, warnings }`, or `{ renewed: false, warnings: [], failed, organisations }`:
+ *  registered with it; on or off, it stays as it was. → `{ renewed, active, warnings }`, or `{ renewed: false, warnings: [], failed, organisations }`:
  *  why it could not be, and the organisations' directories in which `aweb machine add` installs it again. */
 export function renewTick({ exec } = {}) {
   let organisations = [];
