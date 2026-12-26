@@ -1,1 +1,0 @@
-- Agents and MCP tools no longer show the text of a message whose sender check gave an answer that they do not know, as from a newer client or service. Such a message is withheld like one that failed, with the command to read it on purpose. What is shown for every answer that they know stays as it was.
