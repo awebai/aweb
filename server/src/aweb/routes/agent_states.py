@@ -14,6 +14,8 @@ from pydantic import BaseModel, Field, model_validator
 from redis.exceptions import RedisError
 
 from aweb.agent_state import GRANT_ENDED_SECONDS, ReportedState
+from aweb.answering_person import nearest_human, resolve_answering_person
+from aweb.application_state import application_registry_client
 from aweb.automation_runs import (
     ReportedAutomation,
     ReportedRun,
@@ -24,8 +26,6 @@ from aweb.automation_runs import (
     keep_runs,
     reporting_teams,
 )
-from aweb.answering_person import nearest_human, resolve_answering_person
-from aweb.application_state import application_registry_client
 from aweb.deps import get_db, get_redis
 from aweb.events import (
     TeamAgentStatesChangedEvent,
