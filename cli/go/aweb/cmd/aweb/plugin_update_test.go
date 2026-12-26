@@ -100,10 +100,13 @@ func TestAnAppThatWorksWithOthersIsNotUpdatedPlainly(t *testing.T) {
 	// The agent's own approval ends with the installation that it was for, and
 	// then only an install goes on.
 	reinstalled := false
+	team := teamInWords(w.teamID)
+	unchanged := "fixture can't be updated for " + team + " yet. An update could interrupt how fixture works with other apps. We left the setup of " + team + " unchanged."
+	cannot := unchanged + "\n\nThe service now offers a different version of fixture. Agents may be unable to use it until " + team + " can update. Don't remove fixture to update it: adding it again won't restore its connections."
 	stays := func(what string) {
 		t.Helper()
 		before := bindings()
-		if _, refused, exit := person("install", w.appOrigin, "--json"); exit == 0 || refused.Code != "app_update_ends_connections" || !strings.HasPrefix(refused.Message, "fixture can't be updated for "+teamInWords(w.teamID)+" yet. ") || !strings.Contains(refused.Message, " Nothing has changed.\n\nfixture has changed since your team added it, so agents may not be able to use it until this update is possible. You can remove it and add it again") || asked != 0 {
+		if _, refused, exit := person("install", w.appOrigin, "--json"); exit == 0 || refused.Code != "app_update_ends_connections" || refused.Message != cannot || asked != 0 {
 			t.Fatalf("%s, a person: exit %d %+v, asked %d times", what, exit, refused, asked)
 		}
 		for _, args := range [][]string{{"plugin", "install", w.appOrigin}, {"plugin", "update", "fixture"}} {
@@ -121,6 +124,11 @@ func TestAnAppThatWorksWithOthersIsNotUpdatedPlainly(t *testing.T) {
 	// once one of the two is.
 	if said, _, exit := person("install", w.appOrigin); exit != 0 || !strings.Contains(said, "already has this version of fixture.") || !strings.Contains(said, off) {
 		t.Fatalf("installed, and its bindings pending: exit %d %s", exit, said)
+	}
+	// The same version with its permissions named: no other version is spoken of.
+	scopes := "fixture:delete,fixture:export,fixture:human-input,fixture:lifecycle,fixture:read,fixture:usage,fixture:write"
+	if _, refused, exit := person("install", w.appOrigin, "--grant-scope", scopes, "--json"); exit == 0 || refused.Code != "app_update_ends_connections" || refused.Message != unchanged || asked != 0 {
+		t.Fatalf("the same version, its permissions named: exit %d %+v, asked %d times", exit, refused, asked)
 	}
 	w.ownerActWorld.app.publish(version("2.0.0"))
 	stays("a new version with bindings")

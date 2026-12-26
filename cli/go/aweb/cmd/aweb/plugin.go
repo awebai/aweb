@@ -678,7 +678,11 @@ func keepsConnections(ctx context.Context, client *aweb.Client, team, name strin
 	if stand == connectionsNone && (hooks == nil || len(hooks.Registrations)+len(hooks.Productions) == 0) {
 		return nil
 	}
-	return refuse("app_update_ends_connections", "%[1]s can't be updated for %[2]s yet. An update could interrupt how %[1]s works with other apps. Nothing has changed.\n\n%[1]s has changed since your team added it, so agents may not be able to use it until this update is possible. You can remove it and add it again to get the new version, but its connections won't be active then.", name, teamInWords(team))
+	says := fmt.Sprintf("%[1]s can't be updated for %[2]s yet. An update could interrupt how %[1]s works with other apps. We left the setup of %[2]s unchanged.", name, teamInWords(team))
+	if current.Digest != app.variant.Digest {
+		says += fmt.Sprintf("\n\nThe service now offers a different version of %[1]s. Agents may be unable to use it until %[2]s can update. Don't remove %[1]s to update it: adding it again won't restore its connections.", name, teamInWords(team))
+	}
+	return refuse("app_update_ends_connections", "%s", says)
 }
 
 // confirmTeamInstallation makes app the team's installation, with
