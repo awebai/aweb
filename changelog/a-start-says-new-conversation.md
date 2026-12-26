@@ -1,0 +1,1 @@
+- `aweb stop` and `aweb start` say that a start begins a new conversation, and that `aweb start NAME --continue` goes on in the last one.

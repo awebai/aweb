@@ -22,9 +22,10 @@ const REMOTE_LINE = `lost: on build-host, run oats session start --resume --home
 test("the word and the way back, from fixture rows", () => {
   const rows = [
     ["lost", { running: false, sessionEnd: SESSION_END.LOST }, "LOST", true],
-    ["stopped", { running: false, sessionEnd: SESSION_END.STOPPED }, "idle", false],
-    ["no sessionEnd (never launched, or a host's older kernel)", { running: false }, "idle", false],
-    ["a sessionEnd that is not one of the three", { running: false, sessionEnd: "LOST" }, "idle", false],
+    ["stopped", { running: false, sessionEnd: SESSION_END.STOPPED, startedAt: "2026-12-26T22:05:22Z" }, "stopped", false],
+    ["never launched", { running: false, startedAt: null }, "not started yet", false],
+    ["no sessionEnd (a host's older kernel)", { running: false, startedAt: "2026-12-26T22:05:22Z" }, "not running", false],
+    ["a sessionEnd that is not one of the three", { running: false, sessionEnd: "LOST" }, "not running", false],
     ["running", { running: true }, "RUNNING", false],
     ["running, with a stale lost", { running: true, sessionEnd: SESSION_END.LOST }, "RUNNING", false],
     ["running null", { running: null }, "unknown", false],
@@ -102,7 +103,7 @@ test("CLI: oats status prints LOST or ENDED and the way back, and neither for a 
   assert.equal(lineAfter(text.stdout, "s-lost"), `          lost: oats session start --resume --home ${homes["s-lost"]} brings it back; so does the next oats session resume (run when OATS Desktop or oats tui opens) if it can vouch for the loss`);
   assert.match(rowLine(text.stdout, "s-exited"), /^ {6}• s-exited {2}ENDED {2}\(directory\)/, text.stdout);
   assert.match(lineAfter(text.stdout, "s-exited"), new RegExp(`^ {10}its program( \\([a-z]+\\))? has ended, so nobody answers it: \`oats session start --home ${homes["s-exited"]}\` starts it again, and with --continue in its last conversation$`));
-  for (const name of ["s-stopped", "s-never"]) assert.match(rowLine(text.stdout, name), new RegExp(`^ {6}• ${name} {2}idle {2}\\(directory\\)`), name);
+  for (const [name, word] of [["s-stopped", "stopped"], ["s-never", "not started yet"]]) assert.match(rowLine(text.stdout, name), new RegExp(`^ {6}• ${name} {2}${word} {2}\\(directory\\)`), name);
   assert.equal(text.stdout.split("\n").filter((l) => l.includes("lost:")).length, 1, "the way back once, under the lost row only");
 });
 
@@ -136,6 +137,6 @@ test("CLI: oats status --server prints LOST and names the host to run the way ba
   assert.equal(r.status, 0, r.stderr);
   assert.equal(rowLine(r.stdout, "r-lost"), "      • r-lost  LOST", r.stdout);
   assert.equal(lineAfter(r.stdout, "r-lost"), `          lost: on build-host, run oats session start --resume --home ${home["r-lost"]} there, or its next oats session resume`);
-  assert.equal(rowLine(r.stdout, "r-stopped"), "      • r-stopped  idle", r.stdout);
+  assert.equal(rowLine(r.stdout, "r-stopped"), "      • r-stopped  stopped", r.stdout);
   assert.equal(r.stdout.split("\n").filter((l) => l.includes("lost:")).length, 1, "the way back once, under the lost row only");
 });
