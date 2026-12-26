@@ -3189,7 +3189,7 @@ async function spawnCmd() {
         const answersTo = valueFlag("answers-to");
         if (answersTo !== undefined) (await import("../lib/seat-settings.mjs")).seatSettings(wsPrepared.resolution, undefined, undefined, answersTo);
       } else if (local.organisation) {
-        const [{ namesIn, ownTeam, seatSettings, startApps }, { MESSAGING }] = await Promise.all([import("../lib/seat-settings.mjs"), import("../lib/organisation.mjs")]);
+        const [{ hasAppDefault, namesIn, ownTeam, seatSettings, startApps }, { MESSAGING }] = await Promise.all([import("../lib/seat-settings.mjs"), import("../lib/organisation.mjs")]);
         let member;
         if (spawnChoices.team === undefined && isFrameworkPair() && wsPrepared.resolution.slots.messaging === MESSAGING && wsPrepared.resolution.teams.length > 1) {
           ({ label: spawnChoices.team, member } = ownTeam(wsPrepared.resolution.teams));
@@ -3205,7 +3205,7 @@ async function spawnCmd() {
           wsPrepared = await prepareInstance(dirname(localPath), name, { spawn: spawnChoices, remoteOptions, discovery, local: { ...local, settings: { ...local.settings, [MESSAGING]: seat.settings } } });
           // An agent is named in its team as it is here: the name chosen for it is one the team has had nobody by.
           if (flag("name") === undefined) teamNames = namesIn(wsPrepared.resolution.defaultTeam.team, seat.person);
-        } else if (needsApp(wsPrepared.resolution)) {
+        } else if (hasAppDefault(wsPrepared.resolution)) {
           spawnChoices.apps = { ids: [] }; // It takes no messaging, so it joins no team, and no app knows it.
           wsPrepared = await prepareInstance(dirFlag(), name, { spawn: spawnChoices, remoteOptions, discovery });
         }
@@ -3502,8 +3502,6 @@ async function spawnCmd() {
 /** The warnings of a start that its person is told under aweb. A default left out is one plain sentence, without its code. */
 const personsWarnings = (warnings = []) => warnings.filter((w) => w !== STANDING_CHANNEL_STATEMENT)
   .map((w) => { const code = [DEFAULT_WITHOUT_REPOSITORY, DEFAULT_WITHOUT_APP].find((c) => w.startsWith(`${c}: `)); return code ? w.slice(code.length + 2) : w; });
-/** Whether a start has to ask which apps the team has: a capability of `resolution` teaches one. */
-const needsApp = (resolution) => resolution.modules.some((m) => m.manifest.requiresApp !== undefined);
 
 /** The line naming the branch a FAILED_SPAWN_BRANCH_LEFT item speaks of, on a line of its own: the item names
  *  none. The receipt's `retention.recordedBranch` when the worktree step ran; otherwise the retained home's

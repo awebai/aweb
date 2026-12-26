@@ -123,10 +123,13 @@ export function appsOf(team, { person, ownerAct } = {}) {
   return team_id === team && Array.isArray(apps) && apps.every((id) => typeof id === "string") ? { ids: apps } : { why: answer.why ?? "aweb gave no list" };
 }
 
+/** Whether `resolution` has a default that is there only if the team has its app. What the soul names itself stays
+ *  whatever the team has. */
+export const hasAppDefault = (resolution) => resolution.modules.some((m) => m.manifest.requiresApp !== undefined && resolution.capabilitiesFrom[m.name] === "workspace");
 /** What a start of `resolution` in `team` reads of the team's apps (appsOf), for resolveSoul's `spawn.apps`: nothing
- *  when no capability teaches an app, nor for a preview, which asks nobody and says so. */
+ *  without such a default, nor for a preview, which asks nobody and says so. */
 export function startApps(resolution, team, { preview = false, ...caller } = {}) {
-  return preview || !resolution.modules.some((m) => m.manifest.requiresApp !== undefined) ? undefined : appsOf(team, caller);
+  return preview || !hasAppDefault(resolution) ? undefined : appsOf(team, caller);
 }
 
 /** The client's code for a person who holds no membership of the team. */
