@@ -150,6 +150,8 @@ MAX_REGISTRY_PAGES = 500
 # A registry that allows fewer rows a page answers with fewer.
 _REVOCATION_PAGE_ROWS = 1000
 _LOST_REVOCATIONS_A_LINE = 20
+_LOST_REVOCATIONS_NAMED = 1000
+_LOGGED_ID_CHARACTERS = 100
 
 
 # One original timeout covers network reads and waits. Keep these aliases
@@ -328,9 +330,15 @@ class _RevocationScan:
 
 
 def _log_lost_revocations(domain: str, name: str, lost: set[str]) -> None:
-    """Name each one, for whoever has to revoke it again."""
+    """Name them, for whoever has to revoke them again.
+
+    The registry can be somebody else's, and an ID any text: each one is quoted
+    and cut, and their number is bounded.
+    """
     ids = sorted(lost)
-    for start in range(0, len(ids), _LOST_REVOCATIONS_A_LINE):
+    for start in range(
+        0, min(len(ids), _LOST_REVOCATIONS_NAMED), _LOST_REVOCATIONS_A_LINE
+    ):
         line = ids[start : start + _LOST_REVOCATIONS_A_LINE]
         logger.warning(
             "AWID has lost revocations of team %s/%s that this server read before "
@@ -341,7 +349,14 @@ def _log_lost_revocations(domain: str, name: str, lost: set[str]) -> None:
             start + 1,
             start + len(line),
             len(ids),
-            ", ".join(line),
+            ", ".join(ascii(i[:_LOGGED_ID_CHARACTERS]) for i in line),
+        )
+    if len(ids) > _LOST_REVOCATIONS_NAMED:
+        logger.warning(
+            "AWID has lost %d more revocations of team %s/%s, not named here",
+            len(ids) - _LOST_REVOCATIONS_NAMED,
+            domain,
+            name,
         )
 
 

@@ -7,8 +7,10 @@ from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from uuid import uuid4
 
+import httpx
 import pytest
 from awid.id_certificates import encode_id_chain_header
+from awid.registry import CachedRegistryClient
 from awid.signing import canonical_json_bytes, sign_message
 from nacl.signing import SigningKey
 from pgdbm import AsyncDatabaseManager
@@ -490,4 +492,40 @@ async def test_a_teams_states_are_one_query(world, monkeypatch):  # noqa: F811
         for agent in listed.json()["agents"]
         if agent["did_key"] in {agent.did for agent in agents}
     ] == ["idle"] * 5
+    assert len(asked) == 1
+
+
+@pytest.mark.asyncio
+async def test_strangers_cost_a_computers_registry_one_question_a_minute(world):  # noqa: F811
+    """What the service asks names the computer and not the key, and its answer
+    is kept: neither do strangers ask more, nor do they hold up the computer."""
+    env = world.env
+    agent = await _connect(world)
+    registry = env.app.state.awid_registry_client
+    asked = []
+
+    class Counting(httpx.AsyncBaseTransport):
+        async def handle_async_request(self, request):
+            if request.url.path == "/v1/id-certificates/status":
+                asked.append(request.content)
+            return await env.registry.transport.handle_async_request(request)
+
+    env.app.state.awid_registry_client = CachedRegistryClient(
+        redis_client=env.redis,
+        registry_url=registry.registry_url,
+        service_token=registry.service_token,
+        transport=Counting(),
+        domain_verifier=env.registry.namespace_authority,
+    )
+    for _ in range(3):
+        key = SigningKey.generate()
+        refused = await _report(
+            world,
+            _said(agent, "failed"),
+            change=lambda r: r["machine"].update(did_key=_did(key)),
+            key=key,
+        )
+        assert (refused.status_code, _code(refused)) == (403, "machine_invalid")
+    taken = await _report(world, _said(agent, "idle"))
+    assert taken.status_code == 200, taken.text
     assert len(asked) == 1
