@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -223,6 +224,38 @@ func TestAPersonWhoseKeyTheServiceHoldsListsTheAppsOfTheirTeam(t *testing.T) {
 				t.Fatalf("%q: exit %d %s %s", command, exit, stdout.String(), stderr.String())
 			}
 		}
+	}
+	// The person at their own terminal: they type the command alone, and then
+	// each command as it was printed to them, unchanged.
+	noHomeSelected(t)
+	atTerminal(t, nil)
+	t.Chdir(t.TempDir())
+	typed := func(line string) (string, string, int) {
+		t.Helper()
+		var stdout, stderr bytes.Buffer
+		exit := runCLI(strings.Fields(line)[1:], &stdout, &stderr)
+		return stdout.String(), stderr.String(), exit
+	}
+	out, said, exit := typed("aweb plugin installed")
+	if exit == 0 || out != "" {
+		t.Fatalf("no team named at a terminal: exit %d\n%s%s", exit, out, said)
+	}
+	shown := map[string]string{}
+	for _, line := range strings.Split(said, "\n") {
+		if strings.HasPrefix(line, "  aweb ") {
+			listed, told, exit := typed(line)
+			if exit != 0 {
+				t.Fatalf("%q as printed: exit %d\n%s%s", line, exit, listed, told)
+			}
+			shown[strings.TrimSpace(line)] = listed
+		}
+	}
+	if want := map[string]string{
+		"aweb plugin installed --team-id " + team:                   "Apps of " + team + ":\n  secrets\n  tasks\n",
+		"aweb plugin installed --team-id " + empty:                  empty + " has installed no apps.\n",
+		"aweb plugin installed --team-id product:elsewhere.example": "Apps of product:elsewhere.example:\n  logs\n",
+	}; !maps.Equal(shown, want) {
+		t.Fatalf("the printed commands show %q, want %q; all that was said:\n%s", shown, want, said)
 	}
 	h.organizations = nil
 	if _, refused := read(""); refused.Message != "You haven't joined a team yet. Ask an administrator of your organization to invite you to one." {
