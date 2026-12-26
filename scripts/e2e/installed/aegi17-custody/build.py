@@ -15,9 +15,10 @@ NATIVE_OVERLAY_FILES = (
     "member_standing.go",
     "member_standing_binding.go",
     "id_standing.go",
-    "permanent_foreground_peer_darwin.go",
-    "permanent_foreground_peer_linux.go",
-    "permanent_foreground_peer_other.go",
+    "encryption_key_renewal.go",
+    "peer_process_darwin.go",
+    "peer_process_linux.go",
+    "peer_process_other.go",
 )
 
 
@@ -30,7 +31,7 @@ def legacy_overlay_file(path):
     return path.name == "tmux_guard.sh" or (
         path.suffix == ".go"
         and not path.name.endswith("_test.go")
-        and path.name != "main.go"
+        and path.name not in ("main.go", "encryption_renewal.go")
     )
 
 
@@ -53,6 +54,11 @@ def build_helper(module, helper, overlay, managed=False):
     )
     replacements[str(private / "managed.go")] = str(
         Path(__file__).with_name("managed.go").resolve()
+    )
+    # aw's encryption_renewal.go locks a file that a standing home does not know;
+    # this one renews as aweb does.
+    replacements[str(private / "encryption.go")] = str(
+        Path(__file__).with_name("encryption.go").resolve()
     )
     overlay.write_text(json.dumps({"Replace": replacements}, indent=2) + "\n")
     stamp = ["-ldflags", "-X main.managedCustody=true"] if managed else []

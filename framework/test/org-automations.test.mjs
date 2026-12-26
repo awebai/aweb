@@ -307,3 +307,13 @@ test("an organisation's automation starts its agent in the team that declared it
   const triggered = oats.calls().slice(2);
   assert.ok(triggered.length > 0 && triggered.every((argv) => argv.includes("--team=product") && argv.includes("--answers-to=carla")), `the trigger's spawn names its team and owner: ${JSON.stringify(triggered)}`);
 });
+
+test("a permanent agent's automation is never started as a new agent of its soul", async (t) => {
+  const o = organisation(t);
+  const definition = { organization: "acme.com", teams: [{ name: "product", repositories: [], automations: [
+    { id: "nightly", permanentAgent: "librarian", soul: "reviewer", owner: "did:aw:x", runs: "build-1", schedule: "0 6 * * *", on: null, notes: null },
+  ] }] };
+  const found = O.orgAutomationEntries({ organization: "acme.com", commit: o.head, definition }, { origin: null, tz: "UTC", parseRepoRef: (ref) => ({ key: ref }) });
+  assert.deepEqual(found.byKind, { schedule: [], trigger: [] });
+  assert.match(found.problems[0].message, /runs permanent agent librarian/);
+});

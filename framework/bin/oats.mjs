@@ -153,7 +153,7 @@ const AWEB_USAGE = {
     "      --resume            carry on from where it was, after a crash or a restart",
     "      --continue          carry on from where it was, after it was stopped",
   ],
-  retire: ["  aweb retire <agent>", "      End an ordinary agent: its id stops being valid, and its files are removed.", "      For a permanent agent, end this run and revoke its grant. Its identity, team and mail stay."],
+  retire: ["  aweb retire <agent>", "      End an ordinary agent: its id stops being valid, and its files are removed.", "      For a permanent agent, end its run and its grant, and remove its files here. Its id, team and mail stay."],
   session: [
     "  aweb session input --home <home> --text-file <file>",
     "      Type the file's text into an agent's session, as one line that it reads as a turn.",
@@ -3083,10 +3083,6 @@ async function spawnCmd() {
   // checks it and shows nothing of it, and only an apply records it (lib/thread-tie.mjs).
   const forThreadTie = forThreadOfFlags({ forThread: flag("for-thread"), threadTitle: flag("thread-title"), doing: flag("doing"), forTask: flag("for-task") });
   if (forThreadTie.problem) bail("E_BAD_ARGS", forThreadTie.problem);
-  const { permanentForegroundFD } = await import("../lib/permanent-run-foreground.mjs");
-  if (permanentForegroundFD() !== null && flag("permanent") === undefined) {
-    bail("E_BAD_ARGS", "--identity-home before spawn requires an explicit permanent declaration");
-  }
   let root;
   // A spawn needs a workspace deployment (lead decision c3-1): no oats-local.yaml
   // in reach is E_LOCAL_MISSING, before anything else is read. The agents root is
@@ -3108,6 +3104,7 @@ async function spawnCmd() {
   if (flag("permanent") !== undefined) {
     if (!isFrameworkPair() || basename(found.path) !== ORG_FILE) bail("E_BAD_ARGS", "--permanent requires aweb spawn from an organization's directory");
     if (args.includes("--no-launch") && !args.includes("--preview")) bail("E_BAD_ARGS", "a permanent grant belongs to a launched run; --no-launch cannot mint it");
+    if (flag("purpose") !== undefined) bail("E_BAD_ARGS", "--purpose cannot be used with --permanent; the agent's working home has the agent's name");
     if (args.filter((arg) => arg === "--permanent").length !== 1) bail("E_BAD_ARGS", "select exactly one --permanent agent");
     try {
       const { locatePermanentAgent, permanentSelection, verifyPermanentAgentDefinition, withPermanentSelectionOrigins } = await import("../lib/permanent-agent-definition.mjs");
@@ -3141,6 +3138,9 @@ async function spawnCmd() {
   // A deployment without its agents/ root is E_NO_DEPLOYMENT, naming the remedy.
   try { root = ensureRoot(dirFlag()); }
   catch (e) { bail("E_NO_DEPLOYMENT", e.message || e); throw e; }
+  // A permanent agent has one working home, by its own name, which stays between its runs.
+  const working = permanent && findInstanceHome(root, permanent.binding.name);
+  if (working) bail("E_INSTANCE_NAME_TAKEN", `${permanent.binding.name} has its working home here already, with its notes and files: ${shortPath(working.home ?? working)}. Start it with aweb start ${permanent.binding.name}.`);
   // --agents-root <abs>: the exact root the soul must live in (as inspect and
   // readiness take it) — the deployment's one agents root, or E_SOUL_UNKNOWN.
   const agentsRootFlag = flag("agents-root");
@@ -3368,7 +3368,7 @@ async function spawnCmd() {
     const launchChoices = launchChoiceFlags();
     { const spawnOpts = {
       prepared,
-      purpose: flag("purpose"), ...(nameFlag !== undefined ? { name: String(nameFlag) } : {}), task: taskText ?? stdinTask, taskFile: stdinTask === undefined ? taskFileFlag : undefined, relation, relativeTo, relativeRoot,
+      purpose: flag("purpose"), ...(permanent ? { name: permanent.binding.name } : nameFlag !== undefined ? { name: String(nameFlag) } : {}), task: taskText ?? stdinTask, taskFile: stdinTask === undefined ? taskFileFlag : undefined, relation, relativeTo, relativeRoot,
       ...(args.includes("--allow-child-spawns") ? { allowChildSpawns: true } : args.includes("--no-child-spawns") ? { allowChildSpawns: false } : {}),
       // Feature instance-related-work: the kernel binds it to the parent the new home records, else to its
       // sibling, or refuses.
