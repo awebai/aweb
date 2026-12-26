@@ -33,9 +33,10 @@ func installedPairStack(t *testing.T, ctx context.Context, home string) (founded
 		return string(out)
 	}
 	// Before the founding: this process's own clients verify with the keychain.
+	// It stays: taking trust away waits for a person's yes on the screen, and
+	// the CA, made for this run, ends within the hour.
 	foundingTrust = func(ca string) {
 		run("sudo", "-n", "security", "add-trusted-cert", "-d", "-r", "trustRoot", "-p", "ssl", "-k", "/Library/Keychains/System.keychain", ca)
-		t.Cleanup(func() { _ = exec.Command("sudo", "-n", "security", "remove-trusted-cert", "-d", ca).Run() })
 	}
 	t.Cleanup(func() { foundingTrust = nil })
 	w := newFoundedWorld(t, ctx)
