@@ -85,25 +85,37 @@ async def office(client, controller_identity, monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_fifty_people_behind_one_address_are_not_refused(office):
+async def test_fifty_people_behind_one_address_are_not_refused_a_read(office):
+    client, _, team = office
+    # Nothing is set. Only registering an identity, a write, is refused.
+    refused = await _a_minute_at_the_office(client, team)
+    assert refused == {"register": PEOPLE - 10}
+
+    # The same address is still limited.
+    for _ in range(600):
+        answer = await client.get(f"/v1/did/{DID}/key")
+    assert answer.status_code == 429, answer.text
+    assert answer.headers["X-RateLimit-Limit"] == "600"
+
+
+@pytest.mark.asyncio
+async def test_the_documented_setting_lets_fifty_people_register(office):
     client, app, team = office
     app.state.rate_limits = parse_rate_limits(_documented())
     assert await _a_minute_at_the_office(client, team) == {}
 
-    # The same address is still limited.
-    limit = app.state.rate_limits["did_key"]
-    for _ in range(limit):
-        answer = await client.get(f"/v1/did/{DID}/key")
-    assert answer.status_code == 429, answer.text
-    assert answer.headers["X-RateLimit-Limit"] == str(limit)
-
 
 @pytest.mark.asyncio
-async def test_the_default_limits_refuse_the_office(office):
-    client, _, team = office
-    refused = await _a_minute_at_the_office(client, team)
-    assert refused["register"] == PEOPLE - 10
-    assert refused["POST /v1/id-certificates/status"] > 0
+async def test_a_dozen_agents_behind_one_address_look_up_each_other(office):
+    client, _, _ = office
+    # Each reads the address and the log of each of the others.
+    for _ in range(12 * 11):
+        for path, unknown in (
+            (f"/v1/namespaces/{DOMAIN}/addresses/dev-1", 404),
+            (f"/v1/did/{DID}/log", 200),
+        ):
+            answer = await client.get(path)
+            assert answer.status_code == unknown, (path, answer.text)
 
 
 @pytest.mark.parametrize(

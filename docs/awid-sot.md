@@ -268,16 +268,27 @@ Public reads count against the address they come from, and an office has one.
 window; the window, a minute for reads and an hour for writes, stays. An unknown
 name, a name set twice or a number below 1 prevents startup.
 
-This value serves fifty people behind one address, all adding a machine,
-starting an agent and reading mail in the same minute:
+With nothing set, the reads of fifty people behind one address are served, all
+adding a machine, starting an agent and reading mail in the same minute. Each
+of these reads allows, a minute:
 
-```
-AWID_RATE_LIMITS=id_certificate_status=600,certificate_status=1200,certificate_fetch=600,certificate_list=600,team_get=600,team_server_get=600,revocation_list=600,did_key=600,did_register=200
-```
+| Read | Requests |
+| --- | --- |
+| `certificate_status` | 1200 |
+| `id_certificate_status`, `certificate_fetch`, `certificate_list`, `team_get`, `team_server_get`, `revocation_list`, `did_key`, `address_get` | 600 |
+| `did_log` | 300 |
 
 The limits still apply, so an unauthenticated caller at that address is refused
-past them. `did_register` is an hour's limit: raising it lets one address
-register that many identities.
+past them.
+
+DID registration stays at 10 an hour, so fifty people who all register an
+identity from one address in one hour need it raised:
+
+```
+AWID_RATE_LIMITS=did_register=200
+```
+
+Raising it lets one address register that many identities.
 
 ### Client IP rate attribution
 
@@ -1815,7 +1826,7 @@ POST /v1/id-certificates/status     Snapshot of exact registered IDs and namespa
 The body is exactly `{v: 1, domain, ids}` with 0–8 distinct canonical did:aw
 strings; any other field (a prefix, a search) is `invalid_shape`. This is a
 public, unsigned read. Requests are charged to their source IP's
-`id_certificate_status` bucket, which allows 60 requests per minute. The
+`id_certificate_status` bucket, which allows 600 requests per minute. The
 configured service token skips that budget. Limits are checked before the DNS
 lookup and any database read. The domain is canonicalized (lowercase, no
 trailing dot) and must be a valid name.
