@@ -73,7 +73,9 @@ async def test_the_released_app_library_reads_a_members_certificate_at_this_regi
     """Every call to an app reads the status of its caller's certificate, with
     the library that the app was released with (docs/awid-sot.md, the
     certificate's status): the one from PyPI that this server locks. A field
-    more in that answer makes it refuse everybody."""
+    more in that answer makes it refuse everybody. Whoever moves the lock to a
+    newer one asks whether apps still run with the old one, which this test then
+    no longer reads."""
     sdk, team_key, _, certificate, header = await _registered_team(real_stack)
     team, certificate_id = "generation:local", certificate["certificate_id"]
     async with aclosing(sdk):
