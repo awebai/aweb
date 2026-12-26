@@ -52,6 +52,8 @@ func TestAFounderAddsTheirMachine(t *testing.T) {
 	var refused *awid.IDCertificateError
 	if out, err := executeMachineAdd(ctx, founder(false), selection.Registry, resolver); !errors.As(err, &refused) || refused.Code != "human_approval_required" {
 		t.Fatalf("the founder said no: %+v, %v", out, err)
+	} else if want := "This computer wasn't added. To add it later, run this in your organization's directory:\n\n  aweb machine add"; err.Error() != want || errorEnvelope(err, err.Error()).Error.Code != "human_approval_required" {
+		t.Fatalf("a no is answered %q", err)
 	}
 	declined := resolvedHome(t, root)
 

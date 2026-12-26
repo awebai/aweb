@@ -363,7 +363,7 @@ func TestInstalledPairRunsTheOrganisationsSchedule(t *testing.T) {
 					t.Cleanup(func() {
 						ending, done := context.WithTimeout(context.Background(), 2*time.Minute)
 						defer done()
-						cmd := exec.CommandContext(ending, bin, "retire", observed.Instance, "--json")
+						cmd := exec.CommandContext(ending, bin, "retire", observed.Instance, "--yes", "--json")
 						cmd.Env, cmd.Dir = env, w.directory
 						if out, err := cmd.CombinedOutput(); err != nil {
 							t.Errorf("retire the agent that the timer started: %v %s", err, out)

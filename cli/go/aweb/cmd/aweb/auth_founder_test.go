@@ -137,7 +137,7 @@ func TestFounderEmailLoginRoutesWithoutDashboardOrTerminal(t *testing.T) {
 				return result, raw, errOut.String()
 			}
 			first, raw, stderr := run("", false)
-			if first["status"] != "pending" || first["code"] != "sign_in_pending" || !strings.Contains(stderr, "We emailed an 8-digit code to") {
+			if first["status"] != "pending" || first["code"] != "sign_in_pending" || !strings.Contains(stderr, "for your sign-in code.") {
 				t.Fatalf("first sign-in: %s %s", raw, stderr)
 			}
 			// The code signs the account in, and the sign-in gives it no ID.

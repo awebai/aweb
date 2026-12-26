@@ -175,7 +175,7 @@ class LostComputer(Walk):
             time.sleep(3)
 
         section("The new computer, cleaned up")
-        self.typed(BOB, f"aweb retire {AGENT}")
+        self.typed(BOB, f"aweb retire {AGENT} --yes")
         assert "This machine is removed." in self.typed(BOB, "aweb machine remove")
         say("\nWALKED")
 

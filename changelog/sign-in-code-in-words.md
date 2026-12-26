@@ -1,0 +1,1 @@
+- `aweb auth login` says what to do when no code arrives, and from when it can request another. A wrong code no longer sends you to look for a newer email that nobody sent.

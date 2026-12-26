@@ -50,7 +50,7 @@ func TestASignInRefusalPrintsTheExactRetry(t *testing.T) {
 		t.Fatal(err)
 	}
 	exit, said = run("68195342\n", words...)
-	if exit != 0 || !strings.Contains(said, "We emailed a code to "+address+" earlier and it still works") {
+	if exit != 0 || !strings.Contains(said, "You're continuing your earlier sign-in for "+address+". No new code was requested.") {
 		t.Fatalf("%s: exit %d, said\n%s", want, exit, said)
 	}
 }
@@ -91,7 +91,7 @@ func TestASignInWithNoCodeStopsAtItsTimeoutAndFreesTheLock(t *testing.T) {
 		t.Fatalf("no code: exit %d, said\n%s", exit, said)
 	}
 	exit, said = run(strings.NewReader("68195342\n"), append(args, address)...)
-	if exit != 0 || !strings.Contains(said, "We emailed a code to "+address+" earlier and it still works") {
+	if exit != 0 || !strings.Contains(said, "You're continuing your earlier sign-in for "+address+". No new code was requested.") {
 		t.Fatalf("the rerun: exit %d, said\n%s", exit, said)
 	}
 }

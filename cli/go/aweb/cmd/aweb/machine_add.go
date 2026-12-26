@@ -331,7 +331,16 @@ func executeMachineAdd(ctx context.Context, person *personSelection, registry st
 		name = "you"
 	}
 	question := fmt.Sprintf("Add this machine, so the agents on it act for %s? aweb will also run in the background so mail reaches them, and Claude Code will trust their folders. [y/N] ", name)
-	if err := personSignsFor(ctx, machine, machineID, machineKey, person, question, resolver); err != nil {
+	declined, asked := false, *person
+	asked.Confirm = func(question string) (bool, error) {
+		yes, err := person.Confirm(question)
+		declined = err == nil && !yes
+		return yes, err
+	}
+	if err := personSignsFor(ctx, machine, machineID, machineKey, &asked, question, resolver); err != nil {
+		if declined {
+			err = withErrorCode("human_approval_required", &plainRefusal{text: "This computer wasn't added. To add it later, run this in your organization's directory:\n\n  aweb machine add", err: err})
+		}
 		return machineAddOutput{}, err
 	}
 	return machineAddOutput{Status: "added", ID: machineID, HumanID: person.ID}, nil

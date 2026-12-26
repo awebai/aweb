@@ -167,7 +167,7 @@ func TestInstalledPairRunsAPermanentAgent(t *testing.T) {
 	}
 	t.Cleanup(func() {
 		if standing := installed(t, "status", "--json"); strings.Contains(string(standing.stdout), d.name) {
-			if retired := installed(t, "retire", d.name, "--json"); retired.exit != 0 {
+			if retired := installed(t, "retire", d.name, "--yes", "--json"); retired.exit != 0 {
 				t.Errorf("retire %s: %s%s", d.name, retired.stdout, retired.stderr)
 			}
 		}
@@ -450,14 +450,14 @@ func TestInstalledPairRunsAPermanentAgent(t *testing.T) {
 
 	// 9. Its owner ends it here: the run, its grant and its files. The agent
 	// keeps its identity and its mail, and can be started afresh.
-	must("retire the agent", installed(t, "retire", d.name, "--json"), nil)
+	must("retire the agent", installed(t, "retire", d.name, "--yes", "--json"), nil)
 	ended("the retire", kept)
 	if _, err := os.Stat(place); !os.IsNotExist(err) {
 		t.Fatalf("the retired agent's home is still there: %v", err)
 	}
 	four := launch()
 	received(four.grantHome, later, stopped)
-	must("retire the agent again", installed(t, "retire", d.name, "--json"), nil)
+	must("retire the agent again", installed(t, "retire", d.name, "--yes", "--json"), nil)
 	ended("the second retire", four)
 	step("retired; a new home of the same agent has its mail")
 	starts, _ := filepath.Glob(filepath.Join(markers, "started-*"))

@@ -1188,7 +1188,7 @@ test("a stop of an agent that isn't running says that it stays stopped, and one 
   assert.equal(said(), "  helper-1: already not-launched");
   assert.equal(w.aweb(["start", "helper-1"]).ok, true);
   await waitUntil(() => readStartExited(home) !== null, "its program to end");
-  for (let twice = 0; twice < 2; twice++) assert.equal(said(), "  helper-1 wasn't running. It stays stopped until you start it.");
+  for (let twice = 0; twice < 2; twice++) assert.equal(said(), "  helper-1 has stopped. It stays stopped until you start it.");
   assert.equal(JSON.parse(readFileSync(join(home, ".oats-stop.json"), "utf8")).stop, null);
   // What the snapshot holds of this machine's automations that run a permanent agent of that name.
   const permanentAgent = { name: "helper-1", soul: "helper", team: "product" };
@@ -1199,7 +1199,7 @@ test("a stop of an agent that isn't running says that it stays stopped, and one 
     triggers: [row("trigger", "review-1", { on: {}, spawn: { permanentAgent } }), row("trigger", "review-2", { on: {}, spawn: { permanentAgent } })] };
   mkdirSync(join(w.dir, ".agents", "automations"), { recursive: true });
   writeFileSync(join(w.dir, ".agents", "automations", "snapshot.json"), JSON.stringify(snapshot));
-  assert.equal(said(), "  helper-1 wasn't running. It stays stopped until you start it, or until its next automation runs (digest, review).");
+  assert.equal(said(), "  helper-1 has stopped. It stays stopped until you start it, or until its next automation runs (digest, review).");
 });
 
 // aweb keeps the keys it writes out of a person's commits: the agents' homes (lib/keys-in-git.mjs), with real Git.

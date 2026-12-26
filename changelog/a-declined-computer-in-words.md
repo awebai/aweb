@@ -1,0 +1,1 @@
+- When you say no to `aweb machine add`, it says that the computer wasn't added and how to add it later.

@@ -1,0 +1,1 @@
+- **`aweb retire NAME` asks before it ends an agent.** A script of yours that calls it needs `--yes` from this version on; without it, and with nobody at a terminal, nothing is retired. `aweb retire --self` asks nothing.

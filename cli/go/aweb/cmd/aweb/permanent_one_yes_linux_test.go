@@ -50,7 +50,7 @@ func TestInstalledPairMakesAPermanentAgentByOneYes(t *testing.T) {
 	started := func(name string) run {
 		t.Helper()
 		t.Cleanup(func() {
-			cmd := exec.CommandContext(ctx, bin, "retire", name, "--json")
+			cmd := exec.CommandContext(ctx, bin, "retire", name, "--yes", "--json")
 			cmd.Env, cmd.Dir = env, w.directory
 			if out, err := cmd.CombinedOutput(); err != nil {
 				t.Errorf("retire %s: %v %s", name, err, out)

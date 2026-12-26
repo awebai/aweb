@@ -64,20 +64,20 @@ func authOptions(cmd *cobra.Command, address string) (founderauth.Options, error
 	o.Origin, o.Address, o.Home, o.Registry, o.Domain = s.Origin, s.Address, s.Home, s.Registry, s.Domain
 	return o, nil
 }
-func codeReader(cmd *cobra.Command, address string) func(context.Context) (string, error) {
+func codeReader(cmd *cobra.Command) func(context.Context) (string, error) {
 	input := cmd.InOrStdin()
 	reader := bufio.NewReader(io.LimitReader(input, 128))
 	return func(ctx context.Context) (string, error) {
 		if err := ctx.Err(); err != nil {
 			return "", err
 		}
-		// The first-run analysis, J3: what was sent, and that typing does
+		// The first-run analysis, J3: that typing does
 		// not show at a terminal.
 		file, ok := input.(*os.File)
 		atTerminal := ok && term.IsTerminal(int(file.Fd()))
-		prompt := fmt.Sprintf("We emailed an 8-digit code to %s. Type it here: ", address)
+		prompt := "Type the 8-digit code: "
 		if atTerminal {
-			prompt = fmt.Sprintf("We emailed an 8-digit code to %s. Type it here (it does not show as you type): ", address)
+			prompt = "Type the 8-digit code (the digits won't show as you type): "
 		}
 		if _, err := fmt.Fprint(cmd.ErrOrStderr(), prompt); err != nil {
 			return "", err
@@ -202,7 +202,7 @@ func runEmailLogin(cmd *cobra.Command, address string, resolver awid.TXTResolver
 	}
 	defer p.Close()
 	result := founderauth.IdentityResult{Status: "pending", CreationGrade: "unproved"}
-	if err := p.LoginSession(ctx, codeReader(cmd, options.Address)); err != nil {
+	if err := p.LoginSession(ctx, codeReader(cmd)); err != nil {
 		return writeAuth(cmd, options.Address, result, err)
 	}
 	result, err = p.Finish(ctx)

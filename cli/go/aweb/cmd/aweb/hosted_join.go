@@ -171,7 +171,7 @@ func runHostedJoin(cmd *cobra.Command, input *hostedJoinInput, raw string, perso
 			terminal = int(file.Fd())
 		}
 		return founderauth.ReadUntil(ctx, terminal, func() (string, error) {
-			return input.line("Enter the code from the email: ")
+			return input.line("Type the 8-digit code: ")
 		})
 	}
 	out := hostedJoinOutput{Identity: hostedJoinIdentity{Status: "pending"}, Admission: hostedJoinAdmission{Status: "pending"}}
