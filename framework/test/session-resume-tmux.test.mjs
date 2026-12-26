@@ -67,16 +67,20 @@ const { existsSync, mkdirSync, realpathSync, renameSync, writeFileSync } = requi
 const { join } = require("node:path");
 const { randomUUID } = require("node:crypto");
 const args = process.argv.slice(2), env = process.env, home = env.OATS_INSTANCE_HOME;
-const resumed = args.includes("--resume") || args.includes("--session");
+const resumed = args.includes("--resume") || args.includes("--session") || args.includes("resume");
 const file = join(${JSON.stringify(records)}, env.OATS_INSTANCE + "." + Date.now() + "." + process.pid + ".json");
 writeFileSync(file + ".tmp", JSON.stringify({ args, mark: env.RESUME_MARK ?? null, secret: env.RESUME_SECRET ?? null }));
 renameSync(file + ".tmp", file);
-if (!resumed && !env.NO_TRANSCRIPT && env.STANDIN_HARNESS !== "codex") {
+if (!resumed && !env.NO_TRANSCRIPT) {
   const id = randomUUID(), cwd = realpathSync(process.cwd()), now = new Date().toISOString();
   if (env.STANDIN_HARNESS === "pi") {
     const dir = join(env.PI_CODING_AGENT_DIR, "sessions", "--home--");
     mkdirSync(dir, { recursive: true });
     writeFileSync(join(dir, now.replace(/[:.]/g, "-") + "_" + id + ".jsonl"), JSON.stringify({ type: "session", version: 3, id, timestamp: now, cwd }) + "\\n");
+  } else if (env.STANDIN_HARNESS === "codex") {
+    const dir = join(env.CODEX_HOME, "sessions", "2026", "12", "26");
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(join(dir, "rollout-" + now.slice(0, 19).replace(/:/g, "-") + "-" + id + ".jsonl"), JSON.stringify({ type: "session_meta", timestamp: now, payload: { id, cwd, source: "cli", thread_source: "user" } }) + "\\n");
   } else {
     const dir = join(env.CLAUDE_CONFIG_DIR, "projects", "p");
     mkdirSync(dir, { recursive: true });
@@ -122,6 +126,8 @@ const statusRows = (fx) => {
   assert.equal(r.status, 0, r.stdout + r.stderr);
   return Object.fromEntries(JSON.parse(r.stdout).agents.flatMap((a) => a.instances).map((i) => [i.instance, i]));
 };
+/** The id in the name of a Codex conversation's file. */
+const rolloutId = (file) => /([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})\.jsonl$/.exec(file)[1];
 const transcripts = (dir) => (existsSync(dir) ? readdirSync(dir, { recursive: true }).filter((f) => String(f).endsWith(".jsonl")).map(String) : []);
 
 async function spawnHome(fx, name, launchConfig, { launch = false, env = {} } = {}) {
@@ -168,12 +174,12 @@ test("after the tmux server dies, the sweep resumes the lost homes in their own 
   assert.deepEqual(readStartExited(homes.a3), { startId: readJson(join(homes.a3, "instance.json")).startId, status: 0 });
 
   const conversation = (name) => {
-    const dir = name === "a4" ? join(base, "pi-dep-a", "sessions") : join(base, "claude-dep-a", "projects");
+    const dir = name === "a4" ? join(base, "pi-dep-a", "sessions") : name === "a5" ? join(base, "codex-dep-a", "sessions") : join(base, "claude-dep-a", "projects");
     const files = transcripts(dir).filter((f) => readFileSync(join(dir, f), "utf8").includes(JSON.stringify(homes[name])));
     assert.equal(files.length, 1, `${name} wrote one transcript: ${files}`);
-    return name === "a4" ? JSON.parse(readFileSync(join(dir, files[0]), "utf8")).id : files[0].split("/").pop().replace(/\.jsonl$/, "");
+    return name === "a5" ? rolloutId(files[0]) : name === "a4" ? JSON.parse(readFileSync(join(dir, files[0]), "utf8")).id : files[0].split("/").pop().replace(/\.jsonl$/, "");
   };
-  const ids = { a1: conversation("a1"), a4: conversation("a4"), a6: conversation("a6"), a7: conversation("a7") };
+  const ids = { a1: conversation("a1"), a4: conversation("a4"), a5: conversation("a5"), a6: conversation("a6"), a7: conversation("a7") };
 
   // A status while they run: what the kernel saw of them, read by the sweep (lib/session-seen.mjs).
   const runningNow = { ...statusRows(A), ...statusRows(C) };
@@ -199,7 +205,7 @@ test("after the tmux server dies, the sweep resumes the lost homes in their own 
   const plan = ok(cli(A, ["session", "resume", "--plan", "--json"]), "plan");
   assert.equal(plan.plan, true);
   const planned = Object.fromEntries(plan.rows.map((r) => [r.instance, [r.outcome, r.reason ?? r.sessionId ?? null]]));
-  assert.deepEqual(planned, { a1: [OUTCOME.RESUMED, ids.a1], a4: [OUTCOME.RESUMED, ids.a4], a5: [OUTCOME.FRESH, FRESH_REASON.RESUME_UNPROVEN], a6: [OUTCOME.RESUMED, ids.a6], a7: [OUTCOME.RESUMED, ids.a7], c1: [OUTCOME.FRESH, FRESH_REASON.NO_CONVERSATION], c2: [OUTCOME.REFUSED, ROW_REASON.START_REFUSED] });
+  assert.deepEqual(planned, { a1: [OUTCOME.RESUMED, ids.a1], a4: [OUTCOME.RESUMED, ids.a4], a5: [OUTCOME.RESUMED, ids.a5], a6: [OUTCOME.RESUMED, ids.a6], a7: [OUTCOME.RESUMED, ids.a7], c1: [OUTCOME.FRESH, FRESH_REASON.NO_CONVERSATION], c2: [OUTCOME.REFUSED, ROW_REASON.START_REFUSED] });
   assert.equal(plan.rows.find((r) => r.instance === "c2").code, "E_LAUNCH_ENV_MISSING", "a plan predicts the start's refusal of an unset reference");
   assert.deepEqual([existsSync(join(oatsHome, "session-resume", "lock")), existsSync(join(oatsHome, "session-resume", "note.json"))], [false, false], "a plan takes no lock and writes no note");
   const judgements = (fx) => Object.fromEntries(Object.entries(readSeen(join(fx.dep, "agents")).homes).map(([home, r]) => [home.split("/").pop(), r.judgedBy?.outcome ?? null]));
@@ -227,7 +233,7 @@ test("after the tmux server dies, the sweep resumes the lost homes in their own 
   const outcome = (r) => [r.outcome, r.reason ?? null, r.sessionId ?? null, r.code ?? null];
   assert.deepEqual(outcome(rows.a1), [OUTCOME.RESUMED, null, ids.a1, null]);
   assert.deepEqual(outcome(rows.a4), [OUTCOME.RESUMED, null, ids.a4, null]);
-  assert.deepEqual(outcome(rows.a5), [OUTCOME.FRESH, FRESH_REASON.RESUME_UNPROVEN, null, null]);
+  assert.deepEqual(outcome(rows.a5), [OUTCOME.RESUMED, null, ids.a5, null]);
   assert.deepEqual(outcome(rows.a6), [OUTCOME.RESUMED, null, ids.a6, null]);
   assert.deepEqual(outcome(rows.a7), [OUTCOME.BLOCKED, ROW_REASON.RESUME_CONFIRMATION, ids.a7, null]);
   assert.deepEqual(outcome(rows.c1), [OUTCOME.FRESH, FRESH_REASON.NO_CONVERSATION, null, null]);
@@ -243,8 +249,8 @@ test("after the tmux server dies, the sweep resumes the lost homes in their own 
   const pi = last("a4").args;
   assert.deepEqual(pi.slice(pi.indexOf("--session"), pi.indexOf("--session") + 3), ["--session", ids.a4, RESUME_NOTICE]);
   assert.ok(!pi.includes("@TASK.md"));
-  assert.equal(last("a5").args.at(-1), "Read TASK.md in this directory first: it is your briefing and your task.", "Codex: the fresh start");
-  assert.ok(!last("a5").args.includes("resume"));
+  assert.ok(last("a5").args.includes("resume"));
+  assert.deepEqual(last("a5").args.slice(-3), [ids.a5, "--", RESUME_NOTICE]);
   assert.deepEqual(last("c1").args, ["--from-c", "--", "@TASK.md"], "C's home under C's launch configuration, fresh (R2)");
   assert.equal(last("c1").mark, "dep-c");
   assert.equal(before("c2"), counts.c2, "a refused start launched nothing");
@@ -850,15 +856,16 @@ test("an always-on agent goes on in its last conversation, and has a new one whe
       return c;
     };
     const runs = async (n) => { await waitUntil(() => launches(name).length === n, `${name}'s stand-in to run for the ${n}. time`); return launches(name).at(-1).args; };
-    const conversation = () => {
-      const dir = join(base, config === "pi-a" ? "pi-dep-a/sessions" : "claude-dep-a/projects");
-      const [file] = transcripts(dir).filter((f) => readFileSync(join(dir, f), "utf8").includes(JSON.stringify(home)));
-      return config === "pi-a" ? JSON.parse(readFileSync(join(dir, file), "utf8")).id : file.split("/").pop().replace(/\.jsonl$/, "");
+    const conversation = async () => {
+      const dir = join(base, { "pi-a": "pi-dep-a/sessions", "codex-a": "codex-dep-a/sessions" }[config] ?? "claude-dep-a/projects");
+      let file;
+      await waitUntil(() => { [file] = transcripts(dir).filter((f) => readFileSync(join(dir, f), "utf8").includes(JSON.stringify(home))); return !!file; }, `${name}'s conversation`);
+      return config === "codex-a" ? rolloutId(file) : config === "pi-a" ? JSON.parse(readFileSync(join(dir, file), "utf8")).id : file.split("/").pop().replace(/\.jsonl$/, "");
     };
     return { home, after, runs, conversation, falls: async () => { killWindow(home); await waitUntil(() => statusRows(A)[name].running === false, `${name} to be gone`); } };
   };
 
-  const on1 = await keptOn("on1", "claude-a"), id = on1.conversation();
+  const on1 = await keptOn("on1", "claude-a"), id = await on1.conversation();
   assert.equal((await on1.after(0)).reason, "it runs");
   await on1.falls();
   // The conversation it had, with the kernel's word that it was started again, and no message beside it.
@@ -870,19 +877,21 @@ test("an always-on agent goes on in its last conversation, and has a new one whe
   assert.deepEqual([again.action, again.pending, (await on1.runs(3)).includes("--resume")], ["started", true, false]);
   await A.inEnv(() => stopInstanceSession(on1.home, { graceMs: 5000 }));
 
-  // Pi goes on too; Codex has no way back yet, and starts a new one at once.
-  const on2 = await keptOn("on2", "pi-a"), other = on2.conversation();
+  // Pi and Codex go on too.
+  const on2 = await keptOn("on2", "pi-a"), other = await on2.conversation();
   await on2.falls();
   assert.deepEqual([(await on2.after(1)).pending, (await on2.runs(2)).slice(-3, -1)], [false, ["--session", other]]);
-  const on3 = await keptOn("on3", "codex-a");
+  const on3 = await keptOn("on3", "codex-a"), rollout = await on3.conversation();
   await on3.falls();
-  assert.deepEqual([(await on3.after(1)).pending, (await on3.runs(2)).includes("--resume")], [true, false]);
+  assert.equal((await on3.after(1)).pending, false);
+  const codex = await on3.runs(2);
+  assert.deepEqual([codex.includes("resume"), codex.slice(-3)], [true, [rollout, "--", RESUME_NOTICE]]);
 
   // Its program ended by itself: it goes on as well.
   const on4 = await keptOn("on4", "claude-a", ["exit-now"]);
   await waitUntil(() => readStartExited(on4.home) !== null, "on4's exit marker");
   rmSync(join(on4.home, "exit-now"));
-  const last = on4.conversation();
+  const last = await on4.conversation();
   assert.equal((await on4.after(1)).pending, false);
   const args = await on4.runs(2);
   assert.deepEqual([args.slice(0, 2), /^OATS continued this session/.test(args.at(-1))], [["--resume", last], true]);

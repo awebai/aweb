@@ -918,7 +918,7 @@ not, in its one home, which is made first when there is none. So it comes up wit
 the machine, and again when it falls over.
 
 - **It goes on in its last conversation,** which says that it was started again:
-  Claude Code and Pi. Codex and Antigravity cannot go back into one yet and get a
+  Claude Code, Codex and Pi. Antigravity cannot go back into one yet and gets a
   new conversation. So does one that does not stay up for ten minutes, since its
   conversation may be why, and Claude Code where it would first ask at the
   terminal how to go on with a long one: nobody is there. A new conversation gets
