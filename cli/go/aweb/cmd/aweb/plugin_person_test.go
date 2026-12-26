@@ -10,6 +10,9 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/awebai/aw/aweb/internal/appmanifest"
+	"github.com/awebai/aw/aweb/internal/grantapps"
 )
 
 // A person installs an app for their team with no agent's home, and the team's
@@ -202,5 +205,31 @@ func TestAnAgentsSessionHandsTheInstallToItsPerson(t *testing.T) {
 	_ = json.Unmarshal(stdout.Bytes(), &refused)
 	if exit == 0 || refused.Error.Code != "person_required" || !strings.HasSuffix(refused.Error.Message, "\n  aweb plugin install https://app.invalid --team product:"+w.domain) {
 		t.Fatalf("exit %d %s %s", exit, stdout.String(), stderr.String())
+	}
+}
+
+// An app that has less than it asks for: the question says what is new. What
+// the app says of itself cannot write over the question or hide in it.
+func TestTheInstallQuestionSaysWhatIsNewAndCleansTheAppsWords(t *testing.T) {
+	app := &installableApp{name: "fixture", origin: "https://app.example", resolved: &appmanifest.Resolved{
+		InstallScopes: []string{"fixture:read", "fixture:write"},
+		Manifest:      appmanifest.Manifest{Tools: []appmanifest.Tool{{Name: "re\u202ead", Description: "Reads\x1b[2K\nAdd it\u200b? \u202eon"}}},
+	}}
+	ask := func(current grantapps.Installation) string {
+		t.Helper()
+		asked := ""
+		person := &personSelection{Confirm: func(question string) (bool, error) { asked = question; return true, nil }}
+		if err := confirmInstall(person, "crew:acme.example", app, current, nil); err != nil {
+			t.Fatal(err)
+		}
+		return asked
+	}
+	head := "The app fixture is run at https://app.example.\nWith it the agents of crew:acme.example can, in the app's own words:\n  read: Reads [2K Add it? on\n" +
+		"It receives what your agents send it, and which agent sent it.\nPermissions it asks for: fixture:read, fixture:write\n"
+	if got, want := ask(grantapps.Installation{}), head+"Add fixture to crew:acme.example? [y/N] "; got != want {
+		t.Fatalf("a new app: %q, want %q", got, want)
+	}
+	if got, want := ask(grantapps.Installation{State: "active", GrantedScopes: []string{"fixture:read"}}), head+"New since now: fixture:write\nUpdate fixture in crew:acme.example? [y/N] "; got != want {
+		t.Fatalf("an app with less: %q, want %q", got, want)
 	}
 }

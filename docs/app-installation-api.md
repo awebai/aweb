@@ -102,7 +102,8 @@ unless `--grant-scope` selects a smaller set. `aw plugin update <app>` preserves
 the team's existing selection by default, dropping scopes the new bytes no
 longer request. It never silently grants new scopes; an admin selects those
 explicitly with `--grant-scope` (repeat or comma-separate; an empty value grants
-none).
+none). This holds for an install or update from an agent's home. A person's yes
+grants all that the command showed them, and it names what is new.
 
 Every successful confirmation returns the installation record. It stores the
 fetched bytes and their digest, sets `state: "active"` and

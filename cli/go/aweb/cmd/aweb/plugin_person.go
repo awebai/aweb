@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"unicode"
 
 	"github.com/awebai/aw/aweb/awid"
 	"github.com/awebai/aw/aweb/internal/grantapps"
@@ -121,6 +122,17 @@ const (
 	shownAppWords = 160
 )
 
+// appWords is what an app says of itself, on one line, without the characters
+// that nobody sees and that can turn the writing round (Unicode Cf).
+func appWords(text string) string {
+	return awid.SanitizeErrorText(strings.Map(func(r rune) rune {
+		if unicode.Is(unicode.Cf, r) {
+			return -1
+		}
+		return r
+	}, text))
+}
+
 // confirmInstall shows the person what app is and what it asks for, and has
 // them say yes once, before anything is written. A person who named every
 // permission that it asks for with --grant-scope has said yes to it. What the
@@ -134,9 +146,9 @@ func confirmInstall(person *personSelection, team string, app *installableApp, c
 	if selectedScopes != nil && len(unnamed) == 0 {
 		return nil
 	}
-	verb := "Add"
+	question := "Add " + app.name + " to " + team
 	if current.State == "active" {
-		verb = "Update"
+		question = "Update " + app.name + " in " + team
 	}
 	var shown strings.Builder
 	fmt.Fprintf(&shown, "The app %s is run at %s.\nWith it the agents of %s can, in the app's own words:\n", app.name, app.origin, team)
@@ -146,8 +158,8 @@ func confirmInstall(person *personSelection, team string, app *installableApp, c
 			fmt.Fprintf(&shown, "  and %d more\n", len(tools)-i)
 			break
 		}
-		line := "  " + awid.SanitizeErrorText(tool.Name)
-		if about := []rune(awid.SanitizeErrorText(tool.Description)); len(about) > shownAppWords {
+		line := "  " + appWords(tool.Name)
+		if about := []rune(appWords(tool.Description)); len(about) > shownAppWords {
 			line += ": " + string(about[:shownAppWords]) + "…"
 		} else if len(about) > 0 {
 			line += ": " + string(about)
@@ -158,11 +170,17 @@ func confirmInstall(person *personSelection, team string, app *installableApp, c
 	if len(asks) > 0 {
 		fmt.Fprintf(&shown, "Permissions it asks for: %s\n", strings.Join(asks, ", "))
 	}
+	if current.State == "active" {
+		added := slices.DeleteFunc(slices.Clone(asks), func(scope string) bool { return slices.Contains(current.GrantedScopes, scope) })
+		if len(added) > 0 {
+			fmt.Fprintf(&shown, "New since now: %s\n", strings.Join(added, ", "))
+		}
+	}
 	confirm := person.Confirm
 	if confirm == nil {
 		confirm = confirmAtTerminal
 	}
-	yes, err := confirm(fmt.Sprintf("%s%s %s to %s? [y/N] ", shown.String(), verb, app.name, team))
+	yes, err := confirm(shown.String() + question + "? [y/N] ")
 	if err != nil {
 		missing := ""
 		if selectedScopes != nil {
