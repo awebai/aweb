@@ -213,6 +213,10 @@ enrolled sender cannot be established (`stale_issuer_key`, `status_expired`, or
 Definitive identity refusals still report `failed` and withhold content. This
 presentation rule grants no authority to make an authenticated request or to
 act for a human.
+Who answers for a sender is asked only of one who was confirmed. The metadata of
+another has no `responsibility`: a sender who could not be checked
+(`verification_stale`) is never said to be somebody else, and the Claude channel tells
+the agent so, and how to check again.
 Other untrusted results carry warnings on the native adapters, subject to the
 terminal broker's separate hold policy. See [the terminal adapter contract](channel-core-terminal-adapter.md).
 
