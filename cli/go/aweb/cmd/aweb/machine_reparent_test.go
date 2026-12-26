@@ -160,9 +160,14 @@ func TestAMachineMovesToThePersonSignedInHere(t *testing.T) {
 
 	// Asked again, the machine is already theirs: nothing is signed.
 	asked = nil
+	// Theirs already: a yes that they gave since stays.
+	if err := chooseReportAgents(true); err != nil {
+		t.Fatal(err)
+	}
 	if again, err := executeMachineReparent(ctx, replacement(true), resolver); err != nil || again.Status != "already_yours" || len(asked) != 0 {
 		t.Fatalf("a second move: %+v, %v, asked %q", again, err, asked)
 	}
+	reports("a move to the person whose it is", true)
 
 	// A move to a third person at the head read before the last move is
 	// refused, and changes nothing here.
