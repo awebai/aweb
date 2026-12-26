@@ -336,15 +336,19 @@ func TestInstalledPairRunsAPermanentAgent(t *testing.T) {
 	step("second run received the mail written while it was stopped, and its history")
 
 	// 7. Killed, with nobody there to end its grant: the next start does.
-	if out, err := exec.CommandContext(ctx, "pkill", "-KILL", "-f", standIn).CombinedOutput(); err != nil {
-		t.Fatalf("kill the agent's program: %v %s", err, out)
-	}
-	for exec.CommandContext(ctx, "pgrep", "-f", standIn).Run() == nil {
-		if ctx.Err() != nil {
-			t.Fatal("the killed program still runs")
+	killed := func() {
+		t.Helper()
+		if out, err := exec.CommandContext(ctx, "pkill", "-KILL", "-f", standIn).CombinedOutput(); err != nil {
+			t.Fatalf("kill the agent's program: %v %s", err, out)
 		}
-		time.Sleep(50 * time.Millisecond)
+		for exec.CommandContext(ctx, "pgrep", "-f", standIn).Run() == nil {
+			if ctx.Err() != nil {
+				t.Fatal("the killed program still runs")
+			}
+			time.Sleep(50 * time.Millisecond)
+		}
 	}
+	killed()
 	three := again("start it after it was killed", two)
 	step("started after it was killed: the grant that was left is ended")
 	// However often it starts, the machine keeps one entry for the agent.
@@ -398,10 +402,36 @@ func TestInstalledPairRunsAPermanentAgent(t *testing.T) {
 	scheduled("delivered")
 	step("its schedule started it in its own home, with a new grant, and told it its work")
 
+	// Its other automation keeps it on. While it runs, nothing is done. Killed,
+	// it is started again; stopped by its owner, it stays stopped.
+	keptOn := func(action, reason string) {
+		t.Helper()
+		var ran struct {
+			Result struct {
+				Considered []struct{ Action, Reason string }
+			}
+		}
+		raw := framework("schedule", "run", d.team+"/desk", "--json")
+		if err := json.Unmarshal(raw, &ran); err != nil || len(ran.Result.Considered) != 1 || ran.Result.Considered[0].Action != action || !strings.Contains(ran.Result.Considered[0].Reason, reason) {
+			t.Fatalf("keeping it on, want %s, %q: %s, %v", action, reason, raw, err)
+		}
+	}
+	keptOn("skipped", "it runs")
+	killed()
+	keptOn("started", "")
+	kept := current()
+	ended("the kill that it was started after", nightly)
+	received(kept.grantHome, later, stopped)
+	keptOn("delivered", "")
+	must("stop it while it is kept on", installed(t, "stop", d.name, "--json"), nil)
+	keptOn("skipped", d.name+" was stopped, and stays so")
+	ended("the stop of one that is kept on", kept)
+	step("kept on: started again after it was killed, and stopped for as long as its owner wants")
+
 	// 9. Its owner ends it here: the run, its grant and its files. The agent
 	// keeps its identity and its mail, and can be started afresh.
 	must("retire the agent", installed(t, "retire", d.name, "--json"), nil)
-	ended("the retire", nightly)
+	ended("the retire", kept)
 	if _, err := os.Stat(place); !os.IsNotExist(err) {
 		t.Fatalf("the retired agent's home is still there: %v", err)
 	}
@@ -414,7 +444,7 @@ func TestInstalledPairRunsAPermanentAgent(t *testing.T) {
 	receipt["harness_starts"] = len(entries)
 	receipt["runs"] = []map[string]string{
 		{"run": one.id, "grant": one.grant.GrantID}, {"run": two.id, "grant": two.grant.GrantID},
-		{"run": three.id, "grant": three.grant.GrantID}, {"run": nightly.id, "grant": nightly.grant.GrantID}, {"run": four.id, "grant": four.grant.GrantID},
+		{"run": three.id, "grant": three.grant.GrantID}, {"run": nightly.id, "grant": nightly.grant.GrantID}, {"run": kept.id, "grant": kept.grant.GrantID}, {"run": four.id, "grant": four.grant.GrantID},
 	}
 	done = true
 }

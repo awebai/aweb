@@ -397,6 +397,7 @@ test("an always-on agent is started again when it falls over, and stays stopped 
   const made = [];
   const io = { makePermanentHome: () => {
     const run = startableHome(fx, "watcher", 'exec cat >> "$OATS_INSTANCE_HOME/told"');
+    permanent(run.home);
     creatingServer(() => startInstanceSession(run.home));
     made.push(run);
     return run;

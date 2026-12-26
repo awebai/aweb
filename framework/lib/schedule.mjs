@@ -1309,7 +1309,8 @@ export function tickWorkspace(ws, { now = new Date(), firedAt = now, io, reg, ws
       js.lastRun = { ...(sameRun ? js.lastRun : { kind: def.kind }), outcome: "unknown", error: invalid ? `invalid admitted attempt: ${invalid.message}` : js.attempt.error, ...(invalid ? { errorCode: invalid.code } : {}), scheduledFor: js.attempt.scheduledFor, startedAt: js.attempt.startedAt };
       continue;
     }
-    if (off) { record(id, "skipped", { reason: off }); continue; }
+    // (Run by hand while its message waits, one that runs is told it.)
+    if (off && !(off === IT_RUNS && js.pendingWake)) { record(id, "skipped", { reason: off }); continue; }
     if (def.kind === "wake") {
       // A delivery to a running session takes no slot; starting a stopped
       // one does, and the slot is held (the job lock) until that home ends.
