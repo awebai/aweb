@@ -148,12 +148,20 @@ func TestInItsSessionAnAgentSendsOnlyItsOwnFiles(t *testing.T) {
 			t.Errorf("%s: %q, want %q", path, got, want)
 		}
 	}
+	// The rule holds as well where the session names only the agent's identity.
+	t.Setenv("OATS_INSTANCE_HOME", "")
+	if got, want := refusal(files["secret"]), fmt.Sprintf(outside, "id_ed25519"); got != want {
+		t.Errorf("without the home's name: %q", got)
+	}
+	if body, err := resolveMailBody("", files["own"]); err != nil || body != "own" {
+		t.Errorf("without the home's name: %q, %v", body, err)
+	}
 	// Its own keys lie in its home, and are never sent, by whatever name.
 	seat, grant := filepath.Join(home, standinghome.SeatDirName), filepath.Join(home, ".aweb-permanent-grant")
 	for path, text := range map[string]string{
 		filepath.Join(seat, "signing.key"): "k", filepath.Join(seat, standinghome.MarkerFile): "{}", filepath.Join(seat, "deeper", "notes.md"): "n",
 		filepath.Join(grant, standinghome.GrantFile): "g", filepath.Join(home, ".aw", "identity.yaml"): "i",
-		filepath.Join(home, "signing.key"): "copied", filepath.Join(home, "harmless.md"): "-----BEGIN OPENSSH PRIVATE KEY-----\nx",
+		filepath.Join(home, "signing.key"): "copied", filepath.Join(home, "harmless.md"): strings.Repeat("words\n", 2000) + "-----BEGIN OPENSSH PRIVATE KEY-----\nx",
 		filepath.Join(home, ".aweb-stream", "unsent", "reply.md"): "an answer that was not sent",
 	} {
 		if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
@@ -163,7 +171,7 @@ func TestInItsSessionAnAgentSendsOnlyItsOwnFiles(t *testing.T) {
 	}
 	for _, path := range []string{filepath.Join(seat, "signing.key"), filepath.Join(seat, "deeper", "notes.md"), filepath.Join(grant, standinghome.GrantFile),
 		filepath.Join(home, ".aw", "identity.yaml"), filepath.Join(home, "signing.key"), filepath.Join(home, "harmless.md")} {
-		if got := refusal(path); !strings.HasPrefix(got, "file_is_key: Nothing was sent. The message file '"+filepath.Base(path)+"' is a private key") {
+		if got := refusal(path); !strings.HasPrefix(got, "file_is_key: Nothing was sent. The message file '"+filepath.Base(path)+"' holds a private key") {
 			t.Errorf("%s: %q", path, got)
 		}
 	}

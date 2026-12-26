@@ -60,15 +60,38 @@ func seatSpeaksAsItself(cmd *cobra.Command) error {
 	return refuse("person_required", "Nothing was done: in an agent's session this command acts as the agent itself, and %s names somebody else. Leave it out. A person who means another identity runs the command in a terminal of their own.", other)
 }
 
+// readMessageFile reads the file at path that goes into a message (openMessageFile).
+// In an agent's session one that holds a private key is refused.
+func readMessageFile(path string) ([]byte, error) {
+	file, err := openMessageFile(path)
+	if err != nil {
+		return nil, err
+	}
+	contents, err := readBounded(file, maxBodyFileBytes)
+	if err == nil && seatHome() != "" && bytes.Contains(contents, []byte("PRIVATE KEY-----")) {
+		return nil, keyRefusal(path)
+	}
+	return contents, err
+}
+
+func keyRefusal(path string) error {
+	return refuse("file_is_key", "Nothing was sent. The message file '%s' holds a private key, or lies among this agent's keys. Those are never sent.", filepath.Base(path))
+}
+
 // openMessageFile opens the file at path that goes into a message. In an
 // agent's session it is one of the agent's own: a regular file in its home, its
 // work trees or the temporary folder, by its real path, and never a key or what
 // lies beside one. What is judged is the open file, which is then read, so
 // that nothing can be put in its place in between.
 func openMessageFile(path string) (*os.File, error) {
-	home := strings.TrimSpace(os.Getenv("OATS_INSTANCE_HOME"))
-	if seatHome() == "" || home == "" {
+	seat := seatHome()
+	if seat == "" {
 		return os.Open(path)
+	}
+	home := strings.TrimSpace(os.Getenv("OATS_INSTANCE_HOME"))
+	if home == "" {
+		// The agent's identity lies in its home.
+		home = filepath.Dir(seat)
 	}
 	outside := refuse("file_outside_agent", "Nothing was sent. The message file '%s' is outside this agent's folders. If you meant to share it, copy it into the agent's home folder and try again with that copy.", filepath.Base(path))
 	real, err := filepath.EvalSymlinks(path)
@@ -102,9 +125,9 @@ func openMessageFile(path string) (*os.File, error) {
 			_ = file.Close()
 			return nil, outside
 		}
-		if amongKeys(folder, within) || holdsPrivateKey(file) {
+		if amongKeys(folder, within) {
 			_ = file.Close()
-			return nil, refuse("file_is_key", "Nothing was sent. The message file '%s' is a private key, or lies among this agent's keys. Those are never sent.", filepath.Base(path))
+			return nil, keyRefusal(path)
 		}
 		return file, nil
 	}
@@ -126,14 +149,6 @@ func amongKeys(folder, within string) bool {
 		}
 	}
 	return slices.Contains(keys, filepath.Base(within))
-}
-
-// holdsPrivateKey reports whether file is one in PEM, and leaves it at its
-// beginning.
-func holdsPrivateKey(file *os.File) bool {
-	head := make([]byte, 4096)
-	n, _ := file.ReadAt(head, 0)
-	return bytes.Contains(head[:n], []byte("PRIVATE KEY-----"))
 }
 
 // fileInSession reports whether in is a file and this an agent's session: it

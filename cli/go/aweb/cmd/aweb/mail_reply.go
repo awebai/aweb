@@ -239,11 +239,7 @@ func resolveMailBody(bodyArg, bodyFileArg string) (string, error) {
 	if !fileSet {
 		return "", errors.New("missing required flag: --body or --body-file")
 	}
-	var contents []byte
-	file, err := openMessageFile(bodyFileArg)
-	if err == nil {
-		contents, err = readBounded(file, maxBodyFileBytes)
-	}
+	contents, err := readMessageFile(bodyFileArg)
 	var refused *refusal
 	if errors.As(err, &refused) {
 		return "", err
