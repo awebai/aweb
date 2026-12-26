@@ -53,8 +53,29 @@ async def _get(env, path, *, params=None, alias="alice"):
     )
 
 
+async def _everybody_has_a_state(env):
+    """Each member has a computer of its own, a state it reported and a run."""
+    for statement in (
+        """INSERT INTO {{tables.machines}}
+               (machine_id, did_key, person_id, checked_at, made_at, heard_at,
+                next_within)
+           SELECT 'did:aw:' || agent_id, did_key, 'did:aw:person', now(), now(),
+                  now(), 60 FROM {{tables.agents}}""",
+        """INSERT INTO {{tables.agent_states}} (subject, machine_id, state, state_at)
+           SELECT did_key, 'did:aw:' || agent_id, 'working', now() FROM {{tables.agents}}""",
+        """INSERT INTO {{tables.identity_session_grants}}
+               (team_id, subject_agent_id, grant_did_key, scopes,
+                issued_by_certificate_id, issued_at, expires_at, machine_id)
+           SELECT team_id, agent_id, did_key, ARRAY['mail'], 'unread', now(),
+                  now() + interval '1 hour', 'did:aw:' || agent_id
+           FROM {{tables.agents}}""",
+    ):
+        await env.db.execute(statement)
+
+
 async def _analyze(env):
-    await env.db.execute("ANALYZE {{tables.agents}}")
+    for table in ("agents", "agent_states", "machines", "identity_session_grants"):
+        await env.db.execute(f"ANALYZE {{{{tables.{table}}}}}")
 
 
 def _count_statements(env, monkeypatch):
@@ -63,7 +84,7 @@ def _count_statements(env, monkeypatch):
     def observe(original):
         async def observed(manager, sql, *args, **kwargs):
             if manager is env.db:
-                statements.append(sql)
+                statements.append((sql, args))
             return await original(manager, sql, *args, **kwargs)
 
         return observed
@@ -73,6 +94,12 @@ def _count_statements(env, monkeypatch):
             AsyncDatabaseManager, name, observe(getattr(AsyncDatabaseManager, name))
         )
     return statements
+
+
+async def _plan(env, sql, *args):
+    [result] = await env.db.fetch_all(f"EXPLAIN (ANALYZE, FORMAT JSON) {sql}", *args)
+    raw = result["QUERY PLAN"]
+    return (json.loads(raw) if isinstance(raw, str) else raw)[0]["Plan"]
 
 
 def _nodes(plan):
@@ -230,6 +257,7 @@ async def test_the_complete_list_is_unchanged_for_released_callers(lookup_stack)
 async def test_a_lookup_costs_the_same_at_any_team_size(lookup_stack, monkeypatch):
     env = lookup_stack
     members = len(env.actors)
+    await _everybody_has_a_state(env)
     await _analyze(env)
     await _get(env, "/v1/agents/by-alias/bob")  # warm caches
     statements = _count_statements(env, monkeypatch)
@@ -243,13 +271,13 @@ async def test_a_lookup_costs_the_same_at_any_team_size(lookup_stack, monkeypatc
         print(
             f"LOOKUP_COST members={members} path={path[:20]} statements={len(statements)}"
         )
-        # The caller's own authenticated row, the member row, then its
-        # workspaces: never a roster, and the same count at every size.
-        assert len(statements) == 3, statements
+        # The caller's own authenticated row, the member row, its workspaces,
+        # then its state: never a roster, and the same count at every size.
+        assert len(statements) == 4, statements
         assert (
             sum(
                 "FROM {{tables.agents}} a\n        CROSS JOIN LATERAL" in q
-                for q in statements
+                for q, _ in statements
             )
             == 1
         )
@@ -259,14 +287,19 @@ async def test_a_lookup_costs_the_same_at_any_team_size(lookup_stack, monkeypatc
         ("AND a.did_key = $2", env.actors["bob"].did),
     ):
         lookup_sql = _member_rows_sql(key_sql, "LIMIT 2")
-        [result] = await env.db.fetch_all(
-            f"EXPLAIN (ANALYZE, FORMAT JSON) {lookup_sql}", TEAM, key
-        )
-        raw = result["QUERY PLAN"]
-        plan = (json.loads(raw) if isinstance(raw, str) else raw)[0]["Plan"]
+        plan = await _plan(env, lookup_sql, TEAM, key)
         scans = [n for n in _nodes(plan) if n.get("Relation Name") == "agents"]
         assert scans and all(n["Node Type"] != "Seq Scan" for n in scans), plan
         assert max(n.get("Actual Rows", 0) for n in scans) <= 1, plan
+
+    [(state_sql, key)] = [(q, args) for q, args in statements if "agent_states" in q]
+    plan = await _plan(env, state_sql, *key)
+    scans = [n for n in _nodes(plan) if "Relation Name" in n]
+    assert len(scans) == 4, plan
+    # PostgreSQL reads a table of ten rows whole; a larger one it reads by key.
+    if members > 10:
+        assert all(n["Node Type"] != "Seq Scan" for n in scans), plan
+        assert max(n["Actual Rows"] for n in scans) <= 1, plan
 
 
 @pytest.mark.asyncio
