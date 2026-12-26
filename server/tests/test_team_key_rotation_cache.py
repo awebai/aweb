@@ -9,7 +9,6 @@ test_team_key_pinning.py and test_admitted_team_key_cache.py.
 from __future__ import annotations
 
 import asyncio
-import os
 from types import SimpleNamespace
 from uuid import uuid4
 
@@ -22,7 +21,7 @@ from aweb.team_auth_deps import verify_request_certificate
 from awid.registry import CachedRegistryClient
 from awid.signing import sign_message
 from fastapi import HTTPException
-from redis.asyncio import Redis
+from registry_cache_redis import redis_for_domain
 from team_facts_fixtures import LegacyTeamFacts
 from test_team_auth_deps import (
     _encode_certificate,
@@ -115,7 +114,7 @@ async def world(monkeypatch, aweb_cloud_db):
         return value
 
     env.client = client
-    async with Redis.from_url(os.environ["REDIS_URL"], decode_responses=True) as redis:
+    async with redis_for_domain(domain) as redis:
         env.redis = redis
         try:
             env.registry = client()
@@ -128,8 +127,6 @@ async def world(monkeypatch, aweb_cloud_db):
         finally:
             for value in env.clients:
                 await value.aclose()
-            async for key in redis.scan_iter(match=f"*{domain}*"):
-                await redis.delete(key)
 
 
 async def _elapse(env, seconds):
