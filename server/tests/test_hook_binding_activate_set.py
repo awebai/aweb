@@ -256,7 +256,7 @@ async def test_one_binding_that_cannot_activate_keeps_the_whole_set_pending(env)
     vault = await _installed(env, "vault", [PRODUCTION], hook_keys=False)
     signing, signature = _sign(env, [*logs, *vault])
 
-    with pytest.raises(ConflictError, match="hook keys"):
+    with pytest.raises(ConflictError, match="^hook_keys_required: "):
         await _activate_set(env, signing, signature)
 
     assert set((await _states(env, "logs")).values()) == {"pending"}

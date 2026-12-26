@@ -147,7 +147,7 @@ through two more calls of `aweb.embedding`:
     `team_mismatch`, `audience_mismatch`, `expired` or `act_not_allowed`.
   - `409`: `subject_mismatch` or `nonce_reused`, or a binding that is
     superseded, ended, not pending, without installation identity, or a
-    production without a `hook-event` key.
+    production without a `hook-event` key (`hook_keys_required`).
   - `422`: a malformed request body, including an `act` that is not standard
     base64.
   - `503`: AWID cannot be reached for the team's key. Nothing is changed, and

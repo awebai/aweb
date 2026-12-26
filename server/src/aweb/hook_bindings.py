@@ -488,7 +488,7 @@ async def _require_production_keys(tx, binding: HookBinding) -> None:
     )
     if not from_bytes:
         raise ConflictError(
-            "a production activates only for an install registered from its pinned manifest bytes"
+            "hook_keys_required: a production activates only for an install registered from its pinned manifest bytes"
         )
     keys = await tx.fetch_value(
         """
@@ -504,7 +504,7 @@ async def _require_production_keys(tx, binding: HookBinding) -> None:
     )
     if not keys:
         raise ConflictError(
-            "a production activates only once the install registers hook keys (hook-event) from its pinned bytes"
+            "hook_keys_required: a production activates only once the install registers hook keys (hook-event) from its pinned bytes"
         )
 
 
