@@ -35,7 +35,7 @@ func TestWorkspaceStatusShowsTheSelectedTeamsRoster(t *testing.T) {
 	home := world.connected(t, ctx, "seat")
 	world.connected(t, ctx, "peer")
 
-	out, err := executeWorkspaceStatus(ctx, resolvedHome(t, home), 50)
+	out, err := executeWorkspaceStatus(ctx, resolvedHome(t, home), "", 50)
 	if err != nil {
 		t.Fatalf("status: %v", err)
 	}
@@ -61,7 +61,7 @@ func TestWorkspaceStatusBoundsTheRoster(t *testing.T) {
 	world.connected(t, ctx, "peer")
 	world.connected(t, ctx, "other")
 
-	out, err := executeWorkspaceStatus(ctx, resolvedHome(t, home), 1)
+	out, err := executeWorkspaceStatus(ctx, resolvedHome(t, home), "", 1)
 	if err != nil {
 		t.Fatalf("status: %v", err)
 	}
@@ -138,7 +138,7 @@ func TestWorkspaceStatusReadsTheCheckedTeam(t *testing.T) {
 	}
 	t.Cleanup(func() { afterBindingRead = nil })
 
-	out, err := executeWorkspaceStatus(ctx, resolvedHome(t, home), 50)
+	out, err := executeWorkspaceStatus(ctx, resolvedHome(t, home), "", 50)
 	if err != nil {
 		t.Fatalf("status: %v", err)
 	}
@@ -174,7 +174,7 @@ func TestWorkspaceStatusRefusesAnotherTeamsCertificate(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	_, err = executeWorkspaceStatus(ctx, resolvedHome(t, home), 50)
+	_, err = executeWorkspaceStatus(ctx, resolvedHome(t, home), "", 50)
 	if err == nil || !strings.Contains(err.Error(), "for team") {
 		t.Fatalf("status: %v, want the certificate's team to refuse it", err)
 	}
@@ -222,7 +222,7 @@ func TestWorkspaceStatusRefusesANonpositiveLimit(t *testing.T) {
 	world := newServiceTeam(t, ctx)
 	home := world.connected(t, ctx, "seat")
 	for _, limit := range []int{0, -1} {
-		if _, err := executeWorkspaceStatus(ctx, resolvedHome(t, home), limit); err == nil || !strings.Contains(err.Error(), "--limit") {
+		if _, err := executeWorkspaceStatus(ctx, resolvedHome(t, home), "", limit); err == nil || !strings.Contains(err.Error(), "--limit") {
 			t.Fatalf("status with --limit %d: %v, want it refused", limit, err)
 		}
 	}
