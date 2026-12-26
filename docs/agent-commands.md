@@ -29,7 +29,8 @@ retiring agents, changing contacts, and any command that is not in the table.
 - the client's path in plain letters, and the folder, told at the beginning of
   each conversation, when one is continued and when one was made short. A
   command with a variable, a pipe or a redirection in it matches nothing in the
-  list, so it is asked.
+  list, so it is asked. So is one that sets or takes away a variable first,
+  such as `AWEB_STANDING_IDENTITY_HOME`, by which the client knows the agent.
 
 A client whose path has a space or a sign that means something in a rule gets no
 list. A Claude Code that a person starts by hand in the agent's home has none
