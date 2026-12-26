@@ -121,23 +121,14 @@ func (r *StrictFederationExternalResolver) fetchEvidenceWithOrigin(ctx context.C
 	}
 	ctx, cancel := context.WithDeadline(ctx, deadline)
 	defer cancel()
-	configuredOrigin, ownDomain := "", ""
+	authority, configuredOrigin := StrictFederationRegistryAuthority{}, ""
+	own := false
 	if outboundRegistry != nil {
-		outboundRegistry.mu.Lock()
-		configuredOrigin, ownDomain = outboundRegistry.fallbackRegistryURL, outboundRegistry.identityDomain
-		outboundRegistry.mu.Unlock()
+		authority.RegistryOrigin, configuredOrigin, own = outboundRegistry.registryPolicy(domain)
 	}
-	authority := StrictFederationRegistryAuthority{RegistryOrigin: configuredOrigin}
-	if configuredOrigin == "" || domain != ownDomain {
-		boundedDiscovery := ctx
-		stopDiscovery := func() {}
-		if configuredOrigin != "" {
-			// Leave time to read from the configured pin if DNS times out.
-			boundedDiscovery, stopDiscovery = context.WithTimeout(ctx, 2*time.Second)
-		}
-		authority, err = discoverFederationRegistry(boundedDiscovery, txtResolver, domain,
+	if !own {
+		authority, err = discoverFederationRegistry(ctx, txtResolver, domain,
 			registeredDomainBoundary(domain), r.OriginContext, configuredOrigin)
-		stopDiscovery()
 		if err != nil {
 			return nil, "", err
 		}
@@ -150,10 +141,10 @@ func (r *StrictFederationExternalResolver) fetchEvidenceWithOrigin(ctx context.C
 	}
 	var client *http.Client
 	var approved []string
-	if SameRegistryOrigin(configuredOrigin, registryOrigin) {
+	if authority.Selection == "" || SameRegistryOrigin(configuredOrigin, registryOrigin) {
 		// The registry pin's existing transport policy decides whether
 		// this configured origin may use a private or local address.
-		client = outboundRegistry.httpClientFor(configuredOrigin)
+		client = outboundRegistry.httpClientFor(registryOrigin)
 	} else {
 		client, approved, err = r.externalRegistryClient(ctx, registryOrigin, generation)
 		if err != nil {

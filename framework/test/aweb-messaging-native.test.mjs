@@ -26,9 +26,9 @@ test("a run past its limit is ended, with no answer", (t) => {
   assert.ok(Date.now() - started < 4_000, "ended at its limit");
 });
 
-test("a run within its limit answers its status, its JSON and its stdout as printed", (t) => {
-  const client = script(t, "sleep 0.3\necho '{\"ok\":1}'\nexit 3");
-  assert.deepEqual(runNative([client], { timeoutMs: 5_000 }), { status: 3, json: { ok: 1 }, stdout: '{"ok":1}\n' });
+test("a run within its limit answers its status, its JSON, and its stdout and stderr as printed", (t) => {
+  const client = script(t, "sleep 0.3\necho '{\"ok\":1}'\necho said >&2\nexit 3");
+  assert.deepEqual(runNative([client], { timeoutMs: 5_000 }), { status: 3, json: { ok: 1 }, stdout: '{"ok":1}\n', stderr: "said\n" });
 });
 
 test("the client is told its limit", (t) => {

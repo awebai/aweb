@@ -10,6 +10,7 @@ import (
 
 	aweb "github.com/awebai/aw/aweb"
 	"github.com/awebai/aw/aweb/awid"
+	"github.com/awebai/aw/aweb/internal/termtext"
 	"github.com/spf13/cobra"
 )
 
@@ -151,6 +152,9 @@ func newMailReplyCmd() *cobra.Command {
 				}
 				req.ReplyToMessageID = source.MessageID
 				req.E2EERecipient = &recipient
+				if source.VerificationStatus == awid.VerificationStale || source.VerificationStatus == awid.Unverified {
+					fmt.Fprintf(cmd.ErrOrStderr(), "%s's message could not be checked; your answer goes to the key that signed it.\n", termtext.Line(source.FromAlias))
+				}
 				req.ToDID = recipient.DID
 				req.ToStableID = recipient.StableID
 			}

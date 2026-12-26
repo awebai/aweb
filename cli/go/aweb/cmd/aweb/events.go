@@ -74,12 +74,17 @@ func runEventsStream(cmd *cobra.Command, timeoutSeconds int) error {
 	if keepalive && !asJSON {
 		return errors.New("--keepalive is for --json: its line is a JSON object")
 	}
+	lines := &eventOutput{out: out, enc: json.NewEncoder(out)}
+	if held, err := heldMailOf(cmd); err != nil {
+		return err
+	} else if held != nil {
+		return held.runEvents(ctx, lines, asJSON, keepalive, out, errOut)
+	}
 	source, err := newEventsSource(ctx, cmd)
 	if err != nil {
 		return err
 	}
 
-	lines := &eventOutput{out: out, enc: json.NewEncoder(out)}
 	return followEvents(ctx, eventsFollow{source: source, lines: lines, asJSON: asJSON, keepalive: keepalive, out: out, errOut: errOut, name: "aweb events stream"})
 }
 

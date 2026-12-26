@@ -30,10 +30,12 @@ type personCustody struct {
 }
 
 // selectionNames reports whether the retained selection names exactly the
-// person id of domain; a missing selection names no one.
+// person id of domain; a missing selection names no one, and neither does a
+// sign-in that has no ID yet.
 func selectionNames(id, domain string) (bool, error) {
 	selection, err := personlocal.Selected()
-	if errors.Is(err, personlocal.ErrNoSelection) {
+	var noID *personlocal.NoIDError
+	if errors.Is(err, personlocal.ErrNoSelection) || errors.As(err, &noID) {
 		return false, nil
 	}
 	if err != nil {

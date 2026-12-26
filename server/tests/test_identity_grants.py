@@ -1518,6 +1518,8 @@ def test_route_grant_scope_declarations_are_known_and_reviewable():
         ("GET", "/v1/agents", GRANT_SCOPE_ANY),
         ("GET", "/v1/agents/by-alias/{alias}", GRANT_SCOPE_ANY),
         ("GET", "/v1/agents/by-did/{did}", GRANT_SCOPE_ANY),
+        ("GET", "/v1/automations", GRANT_SCOPE_ANY),
+        ("GET", "/v1/automations/runs", GRANT_SCOPE_ANY),
         (
             "GET",
             "/v1/chat/messages/{message_id}/attachments/{attachment_id}",
@@ -1564,6 +1566,8 @@ def test_route_grant_scope_declarations_are_known_and_reviewable():
         ("POST", "/v1/messaging/prepare", "mail.send"),
         ("POST", "/v1/messaging/resolve", GRANT_SCOPE_ANY),
         ("POST", "/v1/workspaces/heartbeat", "presence.write"),
+        # A run names its computer, whatever its scopes (docs/agent-state.md).
+        ("PUT", "/v1/agents/me/machine", GRANT_SCOPE_ANY),
     ]
     assert all(scope in known for _, _, scope in table)
     assert table == expected

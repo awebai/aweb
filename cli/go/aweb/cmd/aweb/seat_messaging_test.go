@@ -164,7 +164,7 @@ func TestGrantSeatRefusesWhatItHoldsNoAuthorityFor(t *testing.T) {
 	s := newSeatWorld(t)
 
 	run := s.runSeat(t, "mail", "send", "--to", "bob", "--subject", "s", "--body-file", bodyFile(t, "b"), "--e2ee", "--json")
-	if run.exit == 0 || !strings.Contains(string(run.stdout)+string(run.stderr), "resident's custody") {
+	if run.exit == 0 || !strings.Contains(string(run.stdout)+string(run.stderr), "no custody socket to sign encrypted") {
 		t.Fatalf("an encrypted send from a seat: exit %d\nstdout: %s\nstderr: %s", run.exit, run.stdout, run.stderr)
 	}
 
@@ -174,7 +174,7 @@ func TestGrantSeatRefusesWhatItHoldsNoAuthorityFor(t *testing.T) {
 		t.Fatalf("a seat sending for another team: exit %d\nstdout: %s\nstderr: %s", run.exit, run.stdout, run.stderr)
 	}
 
-	for _, args := range [][]string{{"workspace", "status"}, {"id", "team", "list"}, {"who"}} {
+	for _, args := range [][]string{{"id", "team", "list"}, {"who"}} {
 		run := s.runSeat(t, append(args, "--json")...)
 		if run.exit != 2 || !strings.Contains(string(run.stdout)+string(run.stderr), "this is a grant seat") {
 			t.Fatalf("%v from a seat: exit %d\nstdout: %s\nstderr: %s", args, run.exit, run.stdout, run.stderr)

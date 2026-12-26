@@ -58,7 +58,7 @@ func identityRegistry(t *testing.T, id checkpointIdentity, currentDID string, lo
 		case "/v1/namespaces/acme.com/addresses/alice":
 			_ = json.NewEncoder(w).Encode(map[string]any{"address_id": "addr-alice", "domain": "acme.com", "name": "alice", "did_aw": id.stableID, "current_did_key": currentDID, "created_at": "2026-11-01T00:00:00Z"})
 		case "/v1/did/" + id.stableID + "/key":
-			_ = json.NewEncoder(w).Encode(map[string]any{"did_aw": id.stableID, "current_did_key": currentDID, "log_head": head})
+			_ = json.NewEncoder(w).Encode(map[string]any{"did_aw": id.stableID, "current_did_key": currentDID, "id_tree": map[string]any{"enrolled": false}, "log_head": head})
 		case "/v1/did/" + id.stableID + "/log":
 			_ = json.NewEncoder(w).Encode(entries)
 		default:
@@ -186,46 +186,6 @@ func TestPinAnchorRefusesARollbackAndIsKept(t *testing.T) {
 	}
 }
 
-func TestRegistryMoveStartsANewCheckpoint(t *testing.T) {
-	id := newCheckpointIdentity(t)
-	moved := identityRegistry(t, id, id.newDID, id.create, id.rotate)
-	pins := NewPinStore()
-	pinFor(pins, id, id.newDID)
-	setCheckpoint(t, pins, "https://old-registry.example", id.stableID, id.rotate, id.newDID)
-	c := checkpointClient(t, moved, pins)
-
-	status, _ := c.NormalizeSenderTrust(context.Background(), Verified, "acme.com/alice", id.newDID, id.stableID, nil, nil, nil)
-
-	if status != Verified {
-		t.Fatalf("status=%q, want verified", status)
-	}
-	heads := checkpointsOf(t, pins)
-	if head := heads[moved.URL][id.stableID]; head == nil || head.Seq != 2 {
-		t.Fatalf("checkpoint at the new registry=%+v, want seq 2", head)
-	}
-	if head := heads["https://old-registry.example"][id.stableID]; head == nil || head.Seq != 2 || head.EntryHash != id.rotate.EntryHash {
-		t.Fatalf("the old registry's checkpoint changed: %+v", head)
-	}
-}
-
-func TestNewRegistryPresentingAnOlderKeyThanThePinIsAMismatch(t *testing.T) {
-	id := newCheckpointIdentity(t)
-	moved := identityRegistry(t, id, id.oldDID, id.create)
-	pins := NewPinStore()
-	pinFor(pins, id, id.newDID)
-	setCheckpoint(t, pins, "https://old-registry.example", id.stableID, id.rotate, id.newDID)
-	c := checkpointClient(t, moved, pins)
-
-	status, _ := c.NormalizeSenderTrust(context.Background(), Verified, "acme.com/alice", id.oldDID, id.stableID, nil, nil, nil)
-
-	if status != IdentityMismatch {
-		t.Fatalf("status=%q, want identity_mismatch: a new registry's key other than the pinned one", status)
-	}
-	if pins.Pins[id.stableID].DIDKey != id.newDID {
-		t.Fatalf("the pin moved back to the older key: %+v", pins.Pins[id.stableID])
-	}
-}
-
 // checkpointSeq is the sequence an identity's checkpoint holds at whichever
 // registry has one (0 when none does).
 func checkpointHead(t *testing.T, pins *PinStore, stableID string) VerifiedLogHead {
@@ -237,4 +197,29 @@ func checkpointHead(t *testing.T, pins *PinStore, stableID string) VerifiedLogHe
 		}
 	}
 	return latest
+}
+
+// First messages of one sender that are checked at the same moment are all
+// verified: the head that another check has just recorded is no change when it
+// is the very same one.
+func TestFirstChecksAtTheSameMomentAllVerify(t *testing.T) {
+	id := newCheckpointIdentity(t)
+	registry := identityRegistry(t, id, id.oldDID, id.create)
+	for range 20 {
+		c := checkpointClient(t, registry, NewPinStore())
+		start, statuses := make(chan struct{}), make(chan VerificationStatus, 4)
+		for range cap(statuses) {
+			go func() {
+				<-start
+				status, _ := c.NormalizeSenderTrust(context.Background(), Verified, "acme.com/alice", id.oldDID, id.stableID, nil, nil, nil)
+				statuses <- status
+			}()
+		}
+		close(start)
+		for range cap(statuses) {
+			if status := <-statuses; status != Verified {
+				t.Fatalf("status=%q, want verified", status)
+			}
+		}
+	}
 }

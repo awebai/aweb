@@ -1,4 +1,4 @@
-"""A real terminal for case m's people, beside the reviewed E5 adapter's terminal() (e5-person-pty.py bed0114b),
+"""A real terminal for case m's people, beside the reviewed E5 adapter's terminal() (e5-person-pty.py),
 which is left unchanged and still drives case j.
 
 The E5 terminal answers a fixed list of prompts in a fixed order with fixed answers. Bob's `aweb id enroll` needs

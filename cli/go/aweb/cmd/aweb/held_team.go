@@ -46,13 +46,6 @@ func heldSignIn(ctx context.Context, id, domain string, resolver awid.TXTResolve
 	return held, selection, err
 }
 
-// hostedTeam reports whether domain is an organisation selection's service
-// made (founderauth.OrganisationSlug). The service holds the keys of such
-// an organisation's teams.
-func hostedTeam(selection personlocal.Selection, domain string) bool {
-	return selection.Kind == "hosted" && founderauth.OrganisationSlug(awconfig.NormalizeDomain(domain), awconfig.NormalizeDomain(selection.Domain)) != ""
-}
-
 // heldTeamExport is `fetch-cert --export` for the held person: their
 // certificate of domain/team, given by the service and proved current at the
 // team's registry (founderauth.CurrentMembership), written to path as the
@@ -123,6 +116,21 @@ func heldTeamMembers(ctx context.Context, held *founderauth.Profile, selection p
 	out := teamMembers(teamID, rows)
 	nameKinds(ctx, out.Members, pin, resolver)
 	return out, nil
+}
+
+// heldInstalledApps is `plugin installed` for p when their service holds
+// their key: the apps of a team they are in, read by the service as them.
+func heldInstalledApps(ctx context.Context, p *personSelection, teamID string) (out pluginInstalledOutput, held bool, err error) {
+	profile, _, err := heldSignIn(ctx, p.ID, p.Domain, teamServiceResolver)
+	if err != nil || profile == nil {
+		return out, false, err
+	}
+	defer profile.Close()
+	apps, err := profile.HeldTeamApps(ctx, strings.TrimSpace(teamID))
+	if err != nil {
+		return out, true, heldRefusal(err)
+	}
+	return pluginInstalledOutput{TeamID: strings.TrimSpace(teamID), Apps: apps}, true, nil
 }
 
 // anonymousTeamRead reads the team with no member's signature: a public

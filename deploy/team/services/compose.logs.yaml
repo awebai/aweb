@@ -22,7 +22,7 @@ services:
       LOGS_APP_ID: ${LOGS_APP_ID:?LOGS_APP_ID is required, logs.appId}
       LOGS_PUBLIC_ORIGIN: ${LOGS_PUBLIC_ORIGIN:?LOGS_PUBLIC_ORIGIN is required, logs.publicOrigin}
       LOGS_CONSOLE_ORIGIN: ${LOGS_CONSOLE_ORIGIN:?LOGS_CONSOLE_ORIGIN is required, logs.consoleOrigin}
-      LOGS_AWID_REGISTRY_URL: ${AWID_REGISTRY_URL:-https://api.awid.ai}
+      LOGS_AWID_REGISTRY_URL: ${AWID_REGISTRY_URL:?AWID_REGISTRY_URL is required, team.registryUrl}
       # The app is an ordinary member of the team: it holds that member's key
       # and certificate, and no AWID_SERVICE_TOKEN.
       LOGS_AWID_MEMBER_CREDENTIALS: >-

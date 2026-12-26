@@ -18,7 +18,11 @@ async def test_shared_recipient_projection_keeps_identity_mail_and_chat_actor_fr
 ):
     env = privacy_app
     bob = env.actors["bob"]
-    row = await messages.get_agent_by_id(env.infra, agent_id=str(bob.id))
+    row = await messages.get_agent_by_id(
+        env.infra,
+        agent_id=str(bob.id),
+        registry_client=env.app.state.awid_registry_client,
+    )
     assert isinstance(row, Recipient) and row.agent_id == bob.id
     assert row.did_key == bob.did and row.residence is RecipientResidence.LOCAL
 

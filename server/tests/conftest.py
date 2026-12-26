@@ -27,6 +27,8 @@ from pgdbm import AsyncDatabaseManager, DatabaseConfig  # noqa: E402
 
 from aweb.connection_scope import DatabaseManager  # noqa: E402
 from aweb.migrations import apply_native_migrations  # noqa: E402
+from awid.did import did_from_public_key, generate_keypair  # noqa: E402
+from awid_service.testing_dns import Zone, served  # noqa: E402
 from awid_service.testing_templates import fresh_test_database_pool  # noqa: E402
 from tests.connection_held_guard import ConnectionHeldGuard, install  # noqa: E402
 
@@ -39,6 +41,21 @@ pytest_plugins = (
     "pgdbm.fixtures.conftest",
     "tests.real_stack",
 )
+
+
+@pytest.fixture(scope="session", autouse=True)
+def no_domain_has_a_record():
+    """Look-ups are real, and a domain that a test does not name has no record:
+    its registry is the client's own. No test asks the internet."""
+    with served(Zone(did_from_public_key(generate_keypair()[1]))):
+        yield
+
+
+@pytest.fixture
+def zone():
+    """The domains' records of one test (awid_service.testing_dns)."""
+    with served(Zone(did_from_public_key(generate_keypair()[1]))) as records:
+        yield records
 
 
 @pytest.fixture(scope="session")
@@ -147,6 +164,13 @@ async def aweb_cloud_db(shared_test_pool):
     await apply_native_migrations(aweb_db)
 
     yield DatabaseManagers(aweb_db)
+
+
+@pytest.fixture(autouse=True)
+def _registry_public_origins(monkeypatch):
+    """The origin an in-process registry is reached at, set as a deployment
+    sets it; a test that serves one elsewhere sets its own."""
+    monkeypatch.setenv("AWID_PUBLIC_ORIGINS", "http://registry.test")
 
 
 @pytest.fixture(autouse=True)

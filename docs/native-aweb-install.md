@@ -29,9 +29,11 @@ git config --global user.name "Your Name"
 git config --global user.email you@example.com
 ```
 
-Your first agent runs in Claude Code. Install it as
+An agent runs in Claude Code, Codex or Pi: you need one of them. For Claude
+Code, install it as
 [its guide says](https://code.claude.com/docs/en/setup), run `claude` once,
-and sign in.
+and sign in. For Codex or Pi, install it, run `codex` or `pi` once, and sign
+in.
 
 ## 1. Install
 
@@ -39,16 +41,16 @@ In a terminal, run this one command. It downloads the installer, checks it,
 and runs it only if the check passes. On macOS:
 
 ```sh
-curl -fsSLo install-aweb.sh https://raw.githubusercontent.com/awebai/aweb/f7c280800dbb979e57ea29625ab7a2c1ca84ee04/scripts/install-aweb.sh &&
-  echo "d4ea8ab738654a0f26f9df81b4884850c7a10eca34789790831ebbf7c16eb3d2  install-aweb.sh" | shasum -a 256 -c &&
+curl -fsSLo install-aweb.sh https://raw.githubusercontent.com/awebai/aweb/e95ff7e38e895a11a07a86c087279776368e135c/scripts/install-aweb.sh &&
+  echo "b41770ad770cfbd652dbdcdb53bfe2a121bf7cdf2cf53779e0027ef0361d6354  install-aweb.sh" | shasum -a 256 -c &&
   sh install-aweb.sh
 ```
 
 On Linux:
 
 ```sh
-curl -fsSLo install-aweb.sh https://raw.githubusercontent.com/awebai/aweb/f7c280800dbb979e57ea29625ab7a2c1ca84ee04/scripts/install-aweb.sh &&
-  echo "d4ea8ab738654a0f26f9df81b4884850c7a10eca34789790831ebbf7c16eb3d2  install-aweb.sh" | sha256sum -c &&
+curl -fsSLo install-aweb.sh https://raw.githubusercontent.com/awebai/aweb/e95ff7e38e895a11a07a86c087279776368e135c/scripts/install-aweb.sh &&
+  echo "b41770ad770cfbd652dbdcdb53bfe2a121bf7cdf2cf53779e0027ef0361d6354  install-aweb.sh" | sha256sum -c &&
   sh install-aweb.sh
 ```
 
@@ -74,16 +76,16 @@ gh attestation verify aweb-1.2.3-darwin-arm64.tar.gz --repo awebai/aweb --signer
 To install a particular release, name it in the last line. On macOS:
 
 ```sh
-curl -fsSLo install-aweb.sh https://raw.githubusercontent.com/awebai/aweb/f7c280800dbb979e57ea29625ab7a2c1ca84ee04/scripts/install-aweb.sh &&
-  echo "d4ea8ab738654a0f26f9df81b4884850c7a10eca34789790831ebbf7c16eb3d2  install-aweb.sh" | shasum -a 256 -c &&
+curl -fsSLo install-aweb.sh https://raw.githubusercontent.com/awebai/aweb/e95ff7e38e895a11a07a86c087279776368e135c/scripts/install-aweb.sh &&
+  echo "b41770ad770cfbd652dbdcdb53bfe2a121bf7cdf2cf53779e0027ef0361d6354  install-aweb.sh" | shasum -a 256 -c &&
   AWEB_VERSION=1.2.3 sh install-aweb.sh
 ```
 
 On Linux:
 
 ```sh
-curl -fsSLo install-aweb.sh https://raw.githubusercontent.com/awebai/aweb/f7c280800dbb979e57ea29625ab7a2c1ca84ee04/scripts/install-aweb.sh &&
-  echo "d4ea8ab738654a0f26f9df81b4884850c7a10eca34789790831ebbf7c16eb3d2  install-aweb.sh" | sha256sum -c &&
+curl -fsSLo install-aweb.sh https://raw.githubusercontent.com/awebai/aweb/e95ff7e38e895a11a07a86c087279776368e135c/scripts/install-aweb.sh &&
+  echo "b41770ad770cfbd652dbdcdb53bfe2a121bf7cdf2cf53779e0027ef0361d6354  install-aweb.sh" | sha256sum -c &&
   AWEB_VERSION=1.2.3 sh install-aweb.sh
 ```
 
@@ -169,13 +171,20 @@ Answer `y`. You do this once. The agents this machine runs answer to you.
 aweb spawn aweb-agent
 ```
 
+With Codex or Pi and no Claude Code, add `--harness codex` or `--harness pi`;
+step 5 printed the command that fits your machine.
+
 This starts the agent that comes with aweb. At the end it prints
 a `tmux` command. Run that command to talk to the agent. Ask it
 to add another kind of agent, or a team. To leave it running, press Ctrl-b,
 then d.
 
 `aweb status` lists your agents and says whether each one runs. `aweb stop` and
-`aweb start` stop and start one by the name `status` shows.
+`aweb start` stop and start one by the name `status` shows. After a restart of
+the computer an agent does not come back by itself: `aweb status` names the
+command that starts it. One that you made always on does come back; on Linux
+before you sign in only after `loginctl enable-linger NAME`, with your login's
+name.
 
 You can also mail an agent, by that same name:
 
@@ -196,15 +205,15 @@ aweb team invite bob@example.com
 ```
 
 Send Bob the invitation it prints, privately. Bob follows this guide as far as
-step 3, then signs in and joins:
+step 3, then joins:
 
 ```sh
 cd ~
-aweb auth login bob@example.com
-aweb team join
+aweb team join --address bob@example.com
 ```
 
-`team join` asks for the invitation. Then it makes a directory named after
+`team join` asks for the invitation, then for the code it emails him. If Bob
+has no ID yet, your organization gives him one. Then it makes a directory named after
 the organization, and prints the commands that start an agent of Bob's there.
 
 ## Later: a new version
@@ -213,8 +222,34 @@ Do steps 1 to 3 again, which installs the newest release. When this machine
 runs the wake service, the install updates it to the new release too. If it
 cannot (for example, when it runs in an agent's shell rather than yours), it
 says so and prints the one command to run in your own terminal:
-`aweb wake service install`. Keep the old version's directory while any agent
+`aweb wake service install`. From 0.1.11 on, the same step also moves the timer
+that runs your organization's automations to the new version. When you update to
+0.1.10 or an earlier version, do that yourself: run `aweb machine add` again in
+the organization's directory. Keep the old version's directory while any agent
 you started with it is still there.
+
+A permanent agent that you started with 0.1.10 or earlier does not hear new
+messages until you end it and start it anew once:
+
+```sh
+aweb --identity-home HOME retire RUN
+aweb --identity-home HOME spawn SOUL --team TEAM --permanent NAME
+```
+
+HOME is the agent's identity directory, the one that `aweb id create` made. SOUL,
+TEAM and NAME are as you started it. To find RUN, run this in your organization's
+directory, with the agent's address, and keep both kinds of quotes:
+
+```sh
+grep -l '"DOMAIN/NAME"' agents/*/instances/*/instance.json
+```
+
+RUN is the directory's name before `/instance.json`. Check it: `retire` ends
+whichever agent you name.
+
+The agent keeps its name and its mail. Its notes and files don't come along: `retire`
+prints the folder where it keeps a copy. Copy what it needs into its new home.
+What it wrote in your organization's directory stays where it was.
 
 Upgrading Node.js does not stop the wake service when Node comes from
 Homebrew, or from fnm's default alias. With nvm or asdf, the wake service

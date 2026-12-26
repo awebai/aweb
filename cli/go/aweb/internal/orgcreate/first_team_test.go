@@ -42,9 +42,14 @@ func TestPrepareMakesTheFirstTeam(t *testing.T) {
 	again.MemberName = "bob"
 	_, err = Prepare(again)
 	code(t, err, "founder_setup_conflict")
-	again.MemberName = "ada byron"
-	_, err = Prepare(again)
-	code(t, err, "member_name_invalid")
+	// A name that cannot be one is refused, and so is one with a capital:
+	// it is never changed into the name it would be in lower case (ada,
+	// which this founding has).
+	for _, name := range []string{"ada byron", "Ada"} {
+		again.MemberName = name
+		_, err = Prepare(again)
+		code(t, err, "member_name_invalid")
+	}
 }
 
 // The first team cannot share another role's key.

@@ -18,7 +18,7 @@ from awid.did import did_from_public_key, generate_keypair, stable_id_from_did_k
 from awid.log import identity_state_hash, log_entry_payload
 from awid.signing import sign_message
 
-from conftest import build_signed_headers
+from conftest import controller_auth
 
 
 _TS = "2026-06-06T09:30:00Z"
@@ -48,10 +48,8 @@ def test_atomic_claim_conflict_codes_match_shared_vector():
 async def _register_namespace(
     client, signing_key, controller_did, domain="example.com"
 ):
-    headers = build_signed_headers(
-        signing_key, controller_did, domain=domain, operation="register"
-    )
-    resp = await client.post("/v1/namespaces", json={"domain": domain}, headers=headers)
+    auth = controller_auth(signing_key, domain=domain, operation="register")
+    resp = await client.post("/v1/namespaces", json={"domain": domain}, auth=auth)
     assert resp.status_code == 200, resp.text
     return resp.json()
 

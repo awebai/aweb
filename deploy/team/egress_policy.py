@@ -11,7 +11,8 @@ authorities, in AWID's own TXT encoding.
 
 import ipaddress
 
-from awid.dns_verify import _parse_awid_record, awid_txt_name, awid_txt_value
+from awid.dns_verify import awid_txt_name, awid_txt_value
+from awid.external_authority import parse_awid_record
 
 ROLES = ("aweb", "secrets", "logs", "registry")
 # The roles agents may reach on the internet, each at one fixed origin: the
@@ -28,7 +29,7 @@ def _origins(config: dict) -> dict[str, str]:
         "aweb": config["aweb"]["publicOrigin"],
         "secrets": config["secrets"]["publicOrigin"],
         "logs": config["logs"]["publicOrigin"],
-        "registry": config["team"].get("registryUrl", "https://api.awid.ai"),
+        "registry": config["team"]["registryUrl"],
     }
 
 
@@ -94,7 +95,7 @@ def derive(config: dict, addresses: dict[str, list[str]], denied: list[str]) -> 
         names.add(name)
         text = awid_txt_value(authority["controllerDidKey"], origins["registry"])
         # The record agents will be answered is one AWID itself accepts.
-        _parse_awid_record(text, dns_name=name)
+        parse_awid_record(text, dns_name=name)
         records.append({"name": name, "text": text})
     policy = {
         "frontAddress": config["agents"]["resolverIp"],

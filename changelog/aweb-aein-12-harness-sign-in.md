@@ -1,1 +1,0 @@
-- A person can sign a harness in and out on their own machine from their page: the machine runs the harness's own sign-in command (`codex login --device-auth`, `claude auth login`) for its owner, and what the command prints and what the person types pass sealed between the page and the machine, readable by nothing between them. See `docs/machine-act-harness.md`.

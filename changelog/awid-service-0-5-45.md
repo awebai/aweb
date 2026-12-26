@@ -1,1 +1,0 @@
-- awid-service is 0.5.45: `awid.db_config.pool_sizes_from_env` reads a service's two pool-size settings, for awid-service and the aweb server alike. The aweb server needs this version.

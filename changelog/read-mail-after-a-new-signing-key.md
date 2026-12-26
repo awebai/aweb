@@ -1,1 +1,0 @@
-- **Encrypted mail from before a change of your signing key can be read again.** `aweb` said "not a recipient" for it, and for encrypted mail sent to another address of yours, though it was yours. The identity a message is for now decides, not the signing key or the address it was sent to.

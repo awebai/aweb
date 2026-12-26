@@ -17,7 +17,7 @@ import pytest
 import pytest_asyncio
 
 from awid.dns_verify import DnsLookupError, DnsVerificationError
-from conftest import build_signed_headers
+from conftest import controller_auth
 from id_tree_support import (
     DOMAIN,
     Tree,
@@ -197,9 +197,8 @@ async def test_the_root_lists_persons_addresses_and_private_teams(tree):
                 "did_aw": did_aw(owner),
                 "current_did_key": did_key(owner),
             },
-            headers=build_signed_headers(
+            auth=controller_auth(
                 seed("root"),
-                did_key("root"),
                 domain=DOMAIN,
                 operation="register_address",
                 name=name,
@@ -211,9 +210,8 @@ async def test_the_root_lists_persons_addresses_and_private_teams(tree):
         answer = await tree.client.post(
             f"{NAMESPACE}/teams",
             json=claims | {"visibility": visibility},
-            headers=build_signed_headers(
+            auth=controller_auth(
                 seed("root"),
-                did_key("root"),
                 domain=DOMAIN,
                 operation="create_team",
                 **claims,

@@ -47,7 +47,7 @@ test.each([
   });
   const trust = new SenderTrustManager(client, registry, team, did(receiver));
 
-  const result = await trust.normalizeTrust(new PinStore(), verified, "acme.com/alice", did(sender), undefined, did(receiver));
+  const result = await trust.normalizeTrust(new PinStore(), verified, "acme.com/alice", did(sender), "did:aw:alice", did(receiver));
 
   expect(result.status).toBe(expected);
   expect(registryRequests).toEqual(["https://registry.example/v1/namespaces/acme.com/addresses/alice"]);
