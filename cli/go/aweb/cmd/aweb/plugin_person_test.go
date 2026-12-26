@@ -1,3 +1,5 @@
+//go:build unix
+
 package main
 
 import (
@@ -5,7 +7,11 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
+	"os"
+	"os/exec"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -13,6 +19,7 @@ import (
 
 	"github.com/awebai/aw/aweb/internal/appmanifest"
 	"github.com/awebai/aw/aweb/internal/grantapps"
+	"github.com/creack/pty"
 )
 
 // A person installs an app for their team with no agent's home, and the team's
@@ -93,26 +100,26 @@ func TestAPersonInstallsAnAppForTheirTeam(t *testing.T) {
 	if len(questions) != 1 || !strings.HasPrefix(questions[0], "The app fixture is run at "+w.appOrigin+".\n") || !strings.HasSuffix(questions[0], "\nPermissions it asks for: "+strings.Join(scopes, ", ")+"\nAdd fixture to "+w.teamID+"? [y/N] ") {
 		t.Fatalf("the person was asked %q", questions)
 	}
-	answer = func() (bool, error) { return false, errors.New("no terminal here") }
-	for _, named := range []struct{ scopes, says string }{
-		{"", "Nothing was changed: this needs your yes at a terminal. To say yes here to all that it asks for, add --grant-scope " + strings.Join(scopes, ",")},
-		{strings.Join(scopes[:5], ","), "Nothing was changed: this needs your yes at a terminal, and --grant-scope does not name fixture:usage, fixture:write. To say yes here to all that it asks for, add --grant-scope " + strings.Join(scopes, ",")},
-	} {
-		asked := []string{"install", w.appOrigin, "--json"}
-		if named.scopes != "" {
-			asked = append(asked, "--grant-scope", named.scopes)
-		}
-		if out, refused := run(asked...); out.exit == 0 || refused.Code != "confirmation_required" || !strings.HasSuffix(refused.Message, named.says) {
-			t.Fatalf("no terminal, with %q: exit %d %+v", named.scopes, out.exit, refused)
-		}
+	// With every permission named a person at a terminal is asked all the same.
+	questions = nil
+	if out, refused := run("install", w.appOrigin, "--grant-scope", strings.Join(scopes, ","), "--json"); out.exit == 0 || refused.Code != "install_not_confirmed" || len(questions) != 1 {
+		t.Fatalf("all named, and a no: exit %d %+v, asked %q", out.exit, refused, questions)
+	}
+	// With a part named nothing is added, and nothing asked.
+	answer = func() (bool, error) { return true, nil }
+	questions = nil
+	says := "fixture asks for more than you named: fixture:usage, fixture:write. Nothing was added. To see everything that it asks for and decide, run:\n  " +
+		shellCommand("aweb", "plugin", "install", w.appOrigin, "--team", w.teamID)
+	if out, refused := run("install", w.appOrigin, "--grant-scope", strings.Join(scopes[:5], ","), "--json"); out.exit == 0 || refused.Code != "scopes_not_named" || refused.Message != says || len(questions) != 0 {
+		t.Fatalf("a part named: exit %d %+v, asked %q", out.exit, refused, questions)
 	}
 	if got := teamHas(); len(got) != 0 {
 		t.Fatalf("without a yes the team has %v", got)
 	}
 	questions = nil
 	out, _ := run("install", w.appOrigin, "--grant-scope", strings.Join(scopes, ","), "--json")
-	if len(questions) != 0 {
-		t.Fatalf("a script that names all permissions was asked %q", questions)
+	if len(questions) != 1 {
+		t.Fatalf("a person at a terminal was asked %q", questions)
 	}
 	var installed teamInstallOutput
 	if err := json.Unmarshal(out.stdout, &installed); err != nil || out.exit != 0 {
@@ -172,22 +179,37 @@ func TestAPersonWhoseKeyTheServiceHoldsListsTheAppsOfTheirTeam(t *testing.T) {
 			t.Fatalf("the apps of %s: %v", teamID, got)
 		}
 	}
-	// They cannot install or remove one yet, and an agent of theirs is not
-	// given a command that would fail. A request to the service that it does
-	// not know fails the test.
-	for _, session := range []string{"", "1"} {
-		t.Setenv("CLAUDECODE", session)
-		for _, asked := range [][]string{{"install", "https://app.invalid"}, {"uninstall", "tasks"}} {
-			var stdout, stderr bytes.Buffer
-			exit := runCLI([]string{"plugin", asked[0], asked[1], "--team", team, "--human", selection.ID, "--human-domain", selection.Domain}, &stdout, &stderr)
-			if exit == 0 || !strings.Contains(stderr.String(), "You can't add or remove apps in this organization yet. Nothing was changed.") {
-				t.Fatalf("%v: exit %d %s %s", asked, exit, stdout.String(), stderr.String())
-			}
+	// They cannot install or remove one yet. A request to the service that it
+	// does not know fails the test.
+	change := func(asked ...string) string {
+		t.Helper()
+		var stdout, stderr bytes.Buffer
+		if exit := runCLI(append([]string{"plugin"}, append(asked, "--team", team, "--human", selection.ID, "--human-domain", selection.Domain)...), &stdout, &stderr); exit == 0 {
+			t.Fatalf("%v: %s", asked, stdout.String())
+		}
+		return stderr.String()
+	}
+	changes := [][]string{{"install", "https://app.invalid"}, {"uninstall", "tasks"}}
+	for _, asked := range changes {
+		if said := change(asked...); !strings.Contains(said, "You can't add or remove apps in this organization yet. Nothing was changed.") {
+			t.Fatalf("%v: %s", asked, said)
 		}
 	}
 	for teamID, code := range map[string]string{unread: "apps_answer_invalid", "elsewhere:" + w.domain: "team_membership_missing"} {
 		if out, refused := read(teamID); out.exit == 0 || refused.Code != code {
 			t.Fatalf("read the apps of %s: exit %d %+v, want %s", teamID, out.exit, refused, code)
+		}
+	}
+	// An agent gets the command for its person before their sign-in is opened:
+	// here it cannot be.
+	login := filepath.Join(selection.Home, "login.json")
+	if err := os.Rename(login, login+".away"); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("CLAUDECODE", "1")
+	for _, asked := range changes {
+		if said := change(asked...); !strings.Contains(said, "\n  "+shellCommand("aweb", "plugin", asked[0], asked[1], "--team", team)) {
+			t.Fatalf("%v with a sign-in that cannot be opened: %s", asked, said)
 		}
 	}
 }
@@ -218,7 +240,7 @@ func TestTheInstallQuestionSaysWhatIsNewAndCleansTheAppsWords(t *testing.T) {
 	ask := func(current grantapps.Installation) string {
 		t.Helper()
 		asked := ""
-		person := &personSelection{Confirm: func(question string) (bool, error) { asked = question; return true, nil }}
+		person := &personSelection{Terminal: func() error { return nil }, Confirm: func(question string) (bool, error) { asked = question; return true, nil }}
 		if err := confirmInstall(person, "crew:acme.example", app, current, nil); err != nil {
 			t.Fatal(err)
 		}
@@ -231,5 +253,68 @@ func TestTheInstallQuestionSaysWhatIsNewAndCleansTheAppsWords(t *testing.T) {
 	}
 	if got, want := ask(grantapps.Installation{State: "active", GrantedScopes: []string{"fixture:read"}}), head+"New since now: fixture:write\nUpdate fixture in crew:acme.example? [y/N] "; got != want {
 		t.Fatalf("an app with less: %q, want %q", got, want)
+	}
+}
+
+// Where nobody can be asked, only every permission named is a yes.
+func TestAnInstallInAScriptNeedsEveryPermissionNamed(t *testing.T) {
+	app := &installableApp{name: "fixture", origin: "https://app.example", resolved: &appmanifest.Resolved{InstallScopes: []string{"fixture:read", "fixture:write"}}}
+	person := &personSelection{
+		Terminal: func() error { return errors.New("no terminal here") },
+		Confirm:  func(string) (bool, error) { t.Error("somebody was asked"); return true, nil },
+	}
+	for named, code := range map[string]string{"": "confirmation_required", "fixture:read": "scopes_not_named", "fixture:read,fixture:write": "", "fixture:read,fixture:other": "scope_not_requested"} {
+		var scopes []string
+		if named != "" {
+			scopes = strings.Split(named, ",")
+		}
+		err := confirmInstall(person, "crew:acme.example", app, grantapps.Installation{}, scopes)
+		var refused *refusal
+		if code == "" && err != nil || code != "" && (!errors.As(err, &refused) || refused.code != code) {
+			t.Errorf("--grant-scope %q: %v, want %q", named, err, code)
+		}
+	}
+}
+
+// At a real terminal, the command that an agent hands to its person, with
+// every permission named, shows the app and waits for the answer.
+func TestAHandedOverInstallAsksAtARealTerminal(t *testing.T) {
+	const child = "AWEB_TEST_CONFIRM_INSTALL"
+	if os.Getenv(child) != "" {
+		app := &installableApp{name: "fixture", origin: "https://app.example", resolved: &appmanifest.Resolved{InstallScopes: []string{"fixture:read"}}}
+		fmt.Printf("answered: %v\n", confirmInstall(&personSelection{}, "crew:acme.example", app, grantapps.Installation{}, []string{"fixture:read"}))
+		return
+	}
+	for answer, want := range map[string]string{"y\n": "answered: <nil>", "\n": "answered: fixture wasn't added. Nothing was changed."} {
+		command := exec.CommandContext(t.Context(), os.Args[0], "-test.run=^TestAHandedOverInstallAsksAtARealTerminal$")
+		for _, entry := range os.Environ() {
+			if name, _, _ := strings.Cut(entry, "="); !slices.Contains(agentRuntimeMarkers, name) {
+				command.Env = append(command.Env, entry)
+			}
+		}
+		command.Env = append(command.Env, child+"=1")
+		terminal, err := pty.Start(command)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer terminal.Close()
+		shown, buffer := "", make([]byte, 4096)
+		for asked := false; ; {
+			n, err := terminal.Read(buffer)
+			shown += string(buffer[:n])
+			if !asked && strings.Contains(shown, "Add fixture to crew:acme.example? [y/N] ") {
+				asked = true
+				if _, err := terminal.WriteString(answer); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err != nil {
+				break
+			}
+		}
+		_ = command.Wait()
+		if !strings.Contains(shown, "The app fixture is run at https://app.example.") || !strings.Contains(shown, "Add fixture to crew:acme.example? [y/N] ") || !strings.Contains(shown, want) {
+			t.Fatalf("answered %q, the terminal showed %q, want %q", answer, shown, want)
+		}
 	}
 }

@@ -863,8 +863,8 @@ the name they have in the team works too, until somebody else has it. Where it
 names somebody else the start is refused (`E_AUTOMATION_OWNER`), nothing runs,
 and `oats schedule test` and `oats trigger test` say so before. A soul with
 `messaging: none` joins no team, so its owner is not compared. `aweb org check` refuses an automation
-with neither `schedule:` nor `on:` (always on), and one with both: those do not
-run yet. Past runs are the machine's own, as for every schedule and
+with both `schedule:` and `on:`, and one of a soul with neither: that would always
+be on, which only a permanent agent can be (below). Past runs are the machine's own, as for every schedule and
 trigger: `oats schedule show`, `oats trigger status`.
 
 **A run that is over holds nothing.** Nobody watches these runs on the machine,
@@ -898,7 +898,45 @@ automation names none. At its time, or for each pull request:
 All automations of one permanent agent name the same machine. `aweb stop NAME`
 stops it until its next time. It is never retired by a run. It takes none of the
 host's places for scheduled runs (`maxConcurrent`): those limit the agents that
-automations make anew.
+automations make anew. The record of each run says when the session was over that
+it was told its work in (`stoppedAt`), and how (`sessionEnd`: `stopped`, `exited`
+or `lost`).
+
+To move it to another machine, stop it on the old one first (`aweb stop NAME`),
+then name the new one in `runs:`. Nothing on the old machine stops it by itself,
+and the agent would run twice.
+
+**Always on: a permanent agent's automation with neither `schedule:` nor `on:`.**
+
+```yaml
+automations:
+  desk: { permanent-agent: front-desk, runs: office }
+```
+
+The timer looks each minute whether the agent runs, and starts it when it does
+not, in its one home, which is made first when there is none. So it comes up with
+the machine, and again when it falls over. On Linux it comes up with the machine
+only after `loginctl enable-linger NAME`, with your login's name: without it
+nothing of yours runs until you sign in. An agent that is not always on does not
+come back by itself after a restart: `aweb status` names the command that starts
+it.
+
+- **It goes on in its last conversation,** which says that it was started again:
+  Claude Code, Codex and Pi. Antigravity cannot go back into one yet and gets a
+  new conversation. So does one that does not stay up for ten minutes, since its
+  conversation may be why, and Claude Code where it would first ask at the
+  terminal how to go on with a long one: nobody is there. A new conversation gets
+  a message that says what started it; the notes and files are the same.
+- **Stopped stays stopped.** After `aweb stop NAME` this automation does not start
+  it, also not after a restart of the machine, until somebody runs `aweb start
+  NAME`. That holds too where the agent was down already when it was stopped. A schedule or a trigger of the same agent does start it at its time, and
+  from then on it is kept on again. One that was retired here is not made
+  again until somebody does it with `aweb spawn ... --permanent NAME`.
+- **One that does not stay up is started less and less often.** The first start
+  is at once; then the pause grows from one minute to an hour. Ten minutes up,
+  and it counts as new. A start that is refused counts too, and the run's record
+  says why.
+- To end it, take the automation out of the file, apply it, and stop the agent.
 
 **For pull requests from people outside, name a `soul:`, not a permanent agent.**
 A permanent agent's notes stay from one run to the next, so what a stranger wrote
@@ -911,7 +949,11 @@ that directory and installs the timer, with the launcher's private
 `tick-install`. Run anywhere else, it registers nothing and installs no timer:
 a personal machine runs none of an organisation's automations. Under the
 native pair the unit runs the pair's launcher (`node <release>/framework/aweb-framework
-schedule tick --host --json`), not `bin/oats.mjs`.
+schedule tick --host --json`), not `bin/oats.mjs`. An update of aweb runs `aweb
+wake service install`, which has such a unit run the new release, with the
+launcher's private `tick-renew`: its `PATH` stays, and its node too while that
+can run the new release. A unit that `oats schedule host install` wrote is left
+as it is.
 
 A directory whose `aweb-local.yaml` is gone, or has no `machine:`, leaves the
 registry at the next tick (`deregistered`, with the reason), once none of its

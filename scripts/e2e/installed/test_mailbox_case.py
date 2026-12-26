@@ -278,7 +278,7 @@ class MailRead(unittest.TestCase):
     """Case.mail with its two Mailpit reads answered here: the code is returned, never written."""
 
     def test_the_code_is_never_written(self):
-        directory = Path(tempfile.mkdtemp())
+        directory = Path(self.enterContext(tempfile.TemporaryDirectory()))
         code = "246813579024"
         answers = [
             {
@@ -378,7 +378,7 @@ class OperatorRole(unittest.TestCase):
         return case, calls
 
     def test_operator_commands_run_as_the_state_owner_from_the_image_environment(self):
-        directory = Path(tempfile.mkdtemp())
+        directory = Path(self.enterContext(tempfile.TemporaryDirectory()))
         (directory / "holder").mkdir(mode=0o700)
         case, calls = self.case(directory)
         case.operator(
@@ -394,7 +394,7 @@ class OperatorRole(unittest.TestCase):
         self.assertIn("/src/mailbox-verifier/.venv/bin/aweb-mailbox-verifier", argv)
 
     def test_state_must_be_the_runs_own_private_directory(self):
-        directory = Path(tempfile.mkdtemp())
+        directory = Path(self.enterContext(tempfile.TemporaryDirectory()))
         (directory / "own").mkdir(mode=0o700)
         m.owned_private(directory / "own")
         (directory / "open").mkdir(mode=0o755)
@@ -409,7 +409,7 @@ class OperatorRole(unittest.TestCase):
             m.owned_private(directory / "missing")
 
     def test_an_operator_command_refuses_state_that_is_not_private(self):
-        directory = Path(tempfile.mkdtemp())
+        directory = Path(self.enterContext(tempfile.TemporaryDirectory()))
         (directory / "holder").mkdir(mode=0o755)
         case, calls = self.case(directory)
         with self.assertRaises(m.Refused):
@@ -417,7 +417,7 @@ class OperatorRole(unittest.TestCase):
         self.assertEqual(calls, [])
 
     def test_a_code_answer_s_reads_are_bounded_by_the_terminal_s_time_left(self):
-        directory = Path(tempfile.mkdtemp())
+        directory = Path(self.enterContext(tempfile.TemporaryDirectory()))
         case, calls = self.case(directory)
         answer = case.mailed_code("bob-mail", "bob@bob-mail.test", 1)
         match = __import__("re").search(

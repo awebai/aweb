@@ -200,7 +200,7 @@ func newMailSendCmd() *cobra.Command {
 					return c.SendMessage(ctx, req)
 				}
 				return c.SendMessageByIdentity(ctx, req)
-			}, req, parent, task, bodyless)
+			}, req, parent, task, bodyless, sendAgain{mailbox: mailSelectionOf(cmd).flags(), plaintext: choice == awid.E2EEPlaintext})
 			if err != nil {
 				if targetKind == "conversation" || isChosenSendOutcome(err) {
 					return chosenSendError(err)
@@ -475,6 +475,11 @@ func clientAgentForAlias(ctx context.Context, c *aweb.Client, targetAlias string
 func recipientLookupError(c messaging, alias, source string, err error) error {
 	if ownCertificateRevoked(err) {
 		return removedSenderError{team: c.Service.Team, person: c.person != nil, err: err}
+	}
+	// Nobody can say it now, so no other spelling helps either.
+	var unread *awid.UnansweredReadError
+	if errors.As(err, &unread) {
+		return awid.NotSent(fmt.Sprintf("Whether %s is in your team could not be checked now.", termtext.Line(alias)), err)
 	}
 	return fmt.Errorf("cannot confirm recipient %q: %s lookup failed: %w; retry or use the recipient's full address or DID", alias, source, err)
 }

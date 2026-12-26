@@ -4,6 +4,8 @@ import (
 	"context"
 	"fmt"
 	"slices"
+	"strings"
+	"unicode"
 )
 
 // holdsOnceApplied ends a change that no record holds: it counts from the
@@ -26,17 +28,17 @@ func (p *orgPlan) compareFiles(ctx context.Context, definition *orgDefinition) {
 	if commit, _ := p.current["definition_commit"].(string); commit != "" {
 		file, err := definitionAt(ctx, commit)
 		if err != nil {
+			p.unread = true
 			p.uncompared = append(definition.uncompared(), "report-agents (the applied file, at commit "+commit+", cannot be read here; what this one says holds once it is committed and applied)")
 			return
 		}
 		applied = file
 	}
-	p.stopsReports = applied.ReportAgents && !definition.ReportAgents
 	if committed {
 		p.changes = append(p.changes, fileChanges(applied, definition)...)
 		return
 	}
-	if p.stopsReports {
+	if applied.ReportAgents && !definition.ReportAgents {
 		p.changes = append(p.changes, stopsReportsChange+holdsOnceApplied)
 	}
 	p.uncompared = definition.uncompared()
@@ -136,6 +138,20 @@ func fileChanges(applied, next *orgDefinition) []string {
 		}
 	}
 	return changes
+}
+
+// oneLine is text with every character that does not print written out, so
+// that a name in the file cannot look like another line of the plan.
+func oneLine(text string) string {
+	var line strings.Builder
+	for _, r := range text {
+		if unicode.IsPrint(r) {
+			line.WriteRune(r)
+		} else {
+			fmt.Fprintf(&line, "\\u%04x", r)
+		}
+	}
+	return line.String()
 }
 
 func offersSoul(team, soul string) string {

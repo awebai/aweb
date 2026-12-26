@@ -6,6 +6,7 @@ import { createRequire } from "node:module";
 import { tmpdir, userInfo } from "node:os";
 import { delimiter, dirname, isAbsolute, join, resolve, sep } from "node:path";
 
+import { stableNode } from "../../lib/stable-node.mjs";
 import { SYSTEM_TOOL_DIRS } from "../../lib/system-tools.mjs";
 
 // A new test file that does not import the guard fails here, before it can reach a live tmux server
@@ -58,6 +59,8 @@ export function fixtureBase(prefix = "oats-") {
   return realpathSync(mkdtempSync(join(fixtureParent(), prefix)));
 }
 
+/** The directory a start puts last on PATH: the kernel's Node's (core.mjs startPath). */
+export const KERNEL_NODE_DIR = dirname(stableNode().node);
 /** NAME_MAX and PATH_MAX of the platform's usual filesystems, from a table, not a native call. */
 export const FS_LIMITS = process.platform === "darwin" ? { name: 255, path: 1024 } : { name: 255, path: 4096 };
 /** Room every name and path leaves for what git and the kernel append (`.lock`, a temporary suffix). */

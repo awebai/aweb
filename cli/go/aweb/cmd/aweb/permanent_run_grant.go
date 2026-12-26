@@ -208,7 +208,7 @@ func (o permanentRunOwner) mint(ctx context.Context, req permanentRunMint) (perm
 	}
 	crashtest.Checkpoint("permanent-run-before-seat", intent.path)
 	if err := o.withRetainedActor(ctx, "the worker seat could be published", func() error {
-		return intent.completeSeat(key, signed.Registry, signed.IdentityRegistry, &state)
+		return intent.completeSeat(key, signed, &state)
 	}); err != nil {
 		return permanentRunResult{}, permanentRunPending(err)
 	}

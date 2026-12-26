@@ -2,13 +2,16 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
 
+	"github.com/awebai/aw/aweb/awconfig"
 	"github.com/awebai/aw/aweb/awid"
+	"github.com/awebai/aw/aweb/internal/orgcreate"
 )
 
 // A new organization in a folder that is not in Git, as aweb org create leaves
@@ -106,6 +109,44 @@ func TestOneYesAddsAnAgentThatTheFileDoesNotName(t *testing.T) {
 	t.Setenv("PATH", path)
 	refused("no Git on the computer", "git_missing", err, "Install it")
 
+	// A computer that isn't added, and then one without the service: told
+	// before the question, and nothing is made.
+	maker.computer = func(ctx context.Context) error { return computerForPermanentAgents(ctx, resolver) }
+	untouched := func(what string) {
+		t.Helper()
+		if read() != created || inGit() || len(questions) != 0 {
+			t.Fatalf("%s: it asked %q, or changed the file or folder", what, questions)
+		}
+		if _, _, err := org.client(t).GetNamespaceAddressAt(ctx, org.pin, org.domain, "librarian"); !registryHasNo(err) {
+			t.Fatalf("%s: the registry has the agent: %v", what, err)
+		}
+		if homes, err := awconfig.PathInUserState("permanent-agents"); err != nil {
+			t.Fatal(err)
+		} else if _, err := os.Lstat(homes); !os.IsNotExist(err) {
+			t.Fatalf("%s: a home was made: %v", what, err)
+		}
+	}
+	yes = true
+	_, err = start("librarian")
+	refused("a computer that isn't added", "machine_not_added", err, "Run aweb machine add first, then this command again. Nothing was created.")
+	untouched("a computer that isn't added")
+	adding := noKeychain(t, owner.ID, owner.Domain, &bytes.Buffer{})
+	adding.Terminal = func() error { return nil }
+	adding.Confirm = func(string) (bool, error) { return true, nil }
+	if _, err := executeMachineAdd(ctx, adding, owner.Registry, resolver); err != nil {
+		t.Fatalf("add the computer: %v", err)
+	}
+	t.Setenv("XDG_CONFIG_HOME", "")
+	_, err = start("librarian")
+	refused("a computer without the service", "background_service_unavailable", err, "isn't installed on this computer", "Nothing was created.")
+	for _, raw := range []string{"plist", "lstat", ".service"} {
+		if strings.Contains(err.Error(), raw) {
+			t.Fatalf("the refusal shows %q: %v", raw, err)
+		}
+	}
+	untouched("a computer without the service")
+	maker.computer, yes = nil, false
+
 	// A no leaves everything as it was.
 	_, err = start("librarian")
 	refused("a no", "permanent_agent_not_made", err, "wasn't created or started")
@@ -152,7 +193,7 @@ func TestOneYesAddsAnAgentThatTheFileDoesNotName(t *testing.T) {
 	if err != nil || len(questions) != 1 || !strings.Contains(questions[0], "isn't committed yet") {
 		t.Fatalf("one yes: %q, %v, asked %q", said, err, questions)
 	}
-	for _, line := range []string{"Added librarian to aweb-org.yaml and committed it.", "You created " + org.domain + "/librarian in team main.", "Applied aweb-org.yaml. Starting librarian."} {
+	for _, line := range []string{"Added librarian to aweb-org.yaml and committed it.", "You created " + org.domain + "/librarian in team main.", "Applied aweb-org.yaml.\nDoes your organization have another computer?", "Starting librarian."} {
 		if !strings.Contains(said, line) {
 			t.Fatalf("it doesn't say %q: %q", line, said)
 		}
@@ -186,6 +227,50 @@ func TestOneYesAddsAnAgentThatTheFileDoesNotName(t *testing.T) {
 		t.Fatalf("staged %q, committed %q", staged, changed)
 	}
 
+	// With a remote the person is told to push, and which branch.
+	remote := canonicalDir(t)
+	git("init", "-q", "--bare", remote)
+	git("remote", "add", "origin", remote)
+	git("push", "-q", "origin", "HEAD")
+	branch := git("symbolic-ref", "--short", "HEAD")
+	if said, err = start("painter"); err != nil || !strings.Contains(questions[0], "just that change on branch "+branch+". The commit stays on this computer until you push it.") || !strings.Contains(said, "Push "+branch+", so that your other computers know painter too. Don't squash it") {
+		t.Fatalf("with a remote: %q, %v, asked %q", said, err, questions)
+	}
+	git("push", "-q", "origin", "HEAD")
+	if note := pushNote(ctx, git("rev-parse", "HEAD"), "this"); note != "" {
+		t.Fatalf("a commit that is pushed: %q", note)
+	}
+
+	// Somebody else applies a file that can't be read here, after the yes and
+	// before the apply: theirs is not replaced unasked.
+	theirs := org.published(t)
+	theirs["definition_commit"] = strings.Repeat("ab", 20)
+	race := writerFunc(func(line []byte) (int, error) {
+		if strings.Contains(string(line), "You created ") {
+			if err := orgcreate.Apply(ctx, org.home, org.domain, org.client(t), theirs, nil); err != nil {
+				t.Error(err)
+			}
+			yes = false
+		}
+		return len(line), nil
+	})
+	raced := maker
+	raced.out = race
+	definition, _, err = readOrgDefinition(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	questions = nil
+	err = raced.start(ctx, definition, "main", orgPermanentAgent{Name: "racer", Address: org.domain + "/racer", Soul: "aweb-agent", Owner: &owner.ID})
+	refused("two applies at one time", "definition_not_applied", err, "racer joined main")
+	if len(questions) != 2 || !strings.Contains(questions[1], "can't be read here") || org.published(t)["definition_commit"] != theirs["definition_commit"] {
+		t.Fatalf("their file was replaced, or nobody was asked: %q, %v", questions, org.published(t)["definition_commit"])
+	}
+	yes = true
+	if said, err = start("racer"); err != nil {
+		t.Fatalf("go on after it: %q, %v", said, err)
+	}
+
 	// Their hook refuses the commit: the file is as it was, and nothing is made.
 	before := read()
 	writeFileMode(t, filepath.Join(org.directory, ".git", "hooks", "pre-commit"), "#!/bin/sh\necho not today >&2\nexit 1\n", 0o755)
@@ -202,7 +287,7 @@ func TestOneYesAddsAnAgentThatTheFileDoesNotName(t *testing.T) {
 	// and nothing is written.
 	writeFileMode(t, file, strings.Replace(before, "capabilities: []", "capabilities: [tasks]", 1), 0o644)
 	git("commit", "-q", "-m", "a capability", "--", "aweb-org.yaml")
-	if planned, err := org.plan(t); err != nil || !strings.Contains(planned, "give every agent the capability tasks\n1 change") {
+	if planned, err := org.plan(t); err != nil || !strings.Contains(planned, "give every agent the capability tasks\n1 change, not applied yet. Apply it with aweb org apply.") {
 		t.Fatalf("the plan: %q, %v", planned, err)
 	}
 	waiting := read()
@@ -222,3 +307,7 @@ func TestOneYesAddsAnAgentThatTheFileDoesNotName(t *testing.T) {
 		t.Fatalf("a change that no record holds: %q, %v, asked %q", said, err, questions)
 	}
 }
+
+type writerFunc func([]byte) (int, error)
+
+func (f writerFunc) Write(line []byte) (int, error) { return f(line) }

@@ -479,8 +479,15 @@ func TestAMachineRunsItsOwnersActs(t *testing.T) {
 	t.Run("not_running", func(t *testing.T) {
 		defer w.status()
 		w.refused(w.asks(ctx, w.signed(w.ownerKey, w.stop(nil))), awid.MachineActNotRunning)
+		// One that is down is stopped all the same, so that it stays so.
 		w.status(w.here("dev-1", "developer", "codex", w.team(), false))
-		w.refused(w.asks(ctx, w.signed(w.ownerKey, w.stop(nil))), awid.MachineActNotRunning)
+		w.stopped("dev-1", false)
+		if answer := w.asks(ctx, w.signed(w.ownerKey, w.stop(nil))); answer.Outcome != awid.MachineActRefused || answer.Code != awid.MachineActNotRunning {
+			t.Fatalf("an agent that is down: %+v", answer)
+		}
+		if ran := w.runs(); len(ran) != 1 || !strings.HasSuffix(ran[0], ": stop dev-1 --json") {
+			t.Fatalf("the framework was not told of the stop: %q", ran)
+		}
 		// Another machine's agent of that name is not this machine's to stop.
 		w.status(w.heldBy(another, "dev-1", "developer", "codex", w.team(), true))
 		w.refused(w.asks(ctx, w.signed(w.ownerKey, w.stop(nil))), awid.MachineActNotRunning)

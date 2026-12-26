@@ -1,0 +1,1 @@
+- `aweb workspace status` answers in a permanent agent's session, so that one on Pi hears its mail and chat.

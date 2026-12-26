@@ -20,7 +20,8 @@ import (
 func TestMailToOnesPersonAnswersTheRegistrysLimitAsThat(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Minute)
 	defer cancel()
-	w, agent, _, _ := personAndHelper(t, ctx)
+	// Limits of the test's own, low enough that a run of sends meets them.
+	w, agent, _, _ := personAndHelperIn(t, ctx, newPersonTeamWorldWith(t, ctx, false, "AWID_RATE_LIMITS=did_log=30,id_certificate_status=60"))
 	open := func(subject string) commandRun {
 		return agent("send", "--to-did", w.person.Person.StableID, "--subject", subject, "--body", "It starts.")
 	}
@@ -54,26 +55,32 @@ func TestMailToOnesPersonAnswersTheRegistrysLimitAsThat(t *testing.T) {
 
 	// With the limit of the status reads spent, a send fails at its one status
 	// read: the agent's check of its own chain, which used to be read as "no
-	// person".
-	spent := false
-	for range most {
-		status, err := pinnedStatus(ctx, w.op.stack.TXTResolver(), w.person.Domain, w.op.pin(t))
-		if err != nil {
-			t.Fatal(err)
+	// person". The registry counts anew each minute, so a send that a new
+	// minute may have reached shows nothing and is made again.
+	spend := func() {
+		for range most {
+			status, err := pinnedStatus(ctx, w.op.stack.TXTResolver(), w.person.Domain, w.op.pin(t))
+			if err != nil {
+				t.Fatal(err)
+			}
+			_, err = status.ReadIDChainEvidence(ctx, nil, awid.IDChainSubject{ID: w.person.Person.StableID, DIDKey: w.person.Person.DIDKey}, w.person.Domain)
+			if code, _ := awid.HTTPStatusCode(err); code == http.StatusTooManyRequests {
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
 		}
-		_, err = status.ReadIDChainEvidence(ctx, nil, awid.IDChainSubject{ID: w.person.Person.StableID, DIDKey: w.person.Person.DIDKey}, w.person.Domain)
-		if code, _ := awid.HTTPStatusCode(err); code == http.StatusTooManyRequests {
-			spent = true
-			break
-		}
-		if err != nil {
-			t.Fatal(err)
-		}
-	}
-	if !spent {
 		t.Fatalf("%d status reads met no registry limit", most)
 	}
-	for range 3 {
-		limited(t, open("At the limit"), "verify the sending agent's responsible person")
+	minute := func() int64 { return time.Now().Unix() / 60 }
+	for {
+		started := minute()
+		spend()
+		run := open("At the limit")
+		if minute() == started {
+			limited(t, run, "verify the sending agent's responsible person")
+			return
+		}
 	}
 }

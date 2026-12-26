@@ -179,7 +179,10 @@ class FirstSend(unittest.TestCase):
 
     def send(self, *answers):
         journey = fj.Journey.__new__(fj.Journey)
-        journey.calls, journey.step = Path(tempfile.mkdtemp()), 0
+        journey.calls, journey.step = (
+            Path(self.enterContext(tempfile.TemporaryDirectory())),
+            0,
+        )
         names, clock = [], [0.0]
 
         def native_raw(name, argv, env=(), cwd=""):
@@ -379,7 +382,9 @@ class Roster(unittest.TestCase):
             ([], [main], False),
         ):
             journey = fj.Journey.__new__(fj.Journey)
-            journey.work = journey.calls = Path(tempfile.mkdtemp())
+            journey.work = journey.calls = Path(
+                self.enterContext(tempfile.TemporaryDirectory())
+            )
             journey.step, asked = 0, []
 
             def world(name, *args, admin=admin, rows=rows, asked=asked):
@@ -1197,7 +1202,7 @@ class Spawn(unittest.TestCase):
 
         for leaves in (False, True):
             journey = fj.Journey.__new__(fj.Journey)
-            journey.fs = Path(tempfile.mkdtemp())
+            journey.fs = Path(self.enterContext(tempfile.TemporaryDirectory()))
 
             def spawn(name, home, cwd, team, journey=journey, leaves=leaves):
                 if leaves:
@@ -1219,7 +1224,7 @@ class Spawn(unittest.TestCase):
         from pathlib import Path
 
         journey = fj.Journey.__new__(fj.Journey)
-        directory = Path(tempfile.mkdtemp())
+        directory = Path(self.enterContext(tempfile.TemporaryDirectory()))
         instances = directory / "agents/helper/instances"
         for name in ("helper-1", ".oats-native-record", ".oats-retirement"):
             (instances / name).mkdir(parents=True)
@@ -1402,7 +1407,7 @@ class ManualCrossRegistry(unittest.TestCase):
             installed_cases.selected_case({installed_cases.SELECTOR: "ox"})
 
     def journey_against(self, forward_dns):
-        work = Path(tempfile.mkdtemp())
+        work = Path(self.enterContext(tempfile.TemporaryDirectory()))
         state = {
             "origin": fj.SELF_HOSTED_ORIGIN,
             "namespaces": [fj.DOMAIN],
@@ -1889,7 +1894,7 @@ class OwnServersSteps(unittest.TestCase):
 
     def test_the_wake_log_is_kept_only_screened(self):
         token = "B" * 48
-        calls = Path(tempfile.mkdtemp())
+        calls = Path(self.enterContext(tempfile.TemporaryDirectory()))
         names = []
         journey = types.SimpleNamespace(
             cli="c",
@@ -1938,7 +1943,7 @@ class PersonJoinPrompts(unittest.TestCase):
         from pathlib import Path
 
         journey = fj.Journey.__new__(fj.Journey)
-        journey.exchange = Path(tempfile.mkdtemp())
+        journey.exchange = Path(self.enterContext(tempfile.TemporaryDirectory()))
         journey.passphrases = {"did:aw:B": "pw"}
         journey.homes = {"did:aw:B": "/home/person/bob"}
         journey.person_exec = lambda *argv, home=None: list(argv)
@@ -2082,7 +2087,7 @@ class Machine(unittest.TestCase):
         from pathlib import Path
 
         journey = fj.Journey.__new__(fj.Journey)
-        journey.exchange = Path(tempfile.mkdtemp())
+        journey.exchange = Path(self.enterContext(tempfile.TemporaryDirectory()))
         journey.origin = REGISTRY
         journey.passphrases = {"did:aw:B": "pw"}
         journey.homes = {"did:aw:B": None}
@@ -2271,7 +2276,7 @@ class Machine(unittest.TestCase):
         journey.machine = "p-machine"
         journey.machine_image = "sha256:" + "m" * 64
         journey.archive, journey.installer = Path("/a.tar.gz"), Path("/installer")
-        journey.exchange = Path(tempfile.mkdtemp())
+        journey.exchange = Path(self.enterContext(tempfile.TemporaryDirectory()))
         journey.bundle_sha256 = "b" * 64
         installed = b"\x7fELF aweb"
         journey.executable_sha256 = hashlib.sha256(installed).hexdigest()
@@ -2348,7 +2353,7 @@ class Machine(unittest.TestCase):
 
         journey = fj.Journey.__new__(fj.Journey)
         journey.case, journey.state = "k", {"project": "p"}
-        journey.fs = Path(tempfile.mkdtemp())
+        journey.fs = Path(self.enterContext(tempfile.TemporaryDirectory()))
         journey.adapter = lambda: None
         journey.start = lambda: None
         journey.k = lambda: None
@@ -2362,5 +2367,5 @@ class Machine(unittest.TestCase):
                 mock.patch.dict(os.environ, {fj.MACHINE_IMAGE_ENV: bad}),
                 self.assertRaises(fj.Unexpected),
             ):
-                journey.fs = Path(tempfile.mkdtemp())
+                journey.fs = Path(self.enterContext(tempfile.TemporaryDirectory()))
                 journey.run()

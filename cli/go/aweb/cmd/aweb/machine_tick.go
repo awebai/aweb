@@ -68,8 +68,8 @@ func frameworkUnavailable(err error) bool {
 	return errors.As(err, &not) && not.code == codeFrameworkRefused
 }
 
-// frameworkTick runs the proved framework's private `tick-install` or
-// `tick-remove` in dir and decodes its one JSON line into answer.
+// frameworkTick runs the proved framework's private `tick-install`,
+// `tick-renew` or `tick-remove` in dir and decodes its one JSON line into answer.
 func frameworkTick(ctx context.Context, framework frameworkbundle.Framework, command, dir string, answer any) error {
 	proof, interpreter, err := framework.Prove()
 	if err != nil {
@@ -117,6 +117,25 @@ func installMachineTick(ctx context.Context, framework frameworkbundle.Framework
 		return machineTickOutput{Reason: answer.Reason}, nil
 	}
 	return machineTickOutput{Installed: true, Directory: *answer.Directory, Machine: *answer.Machine, Warnings: answer.Warnings}, nil
+}
+
+// machineTickRenewal is what an update did to the host timer: whether the
+// timer ran an earlier version and now runs this one, or why it still does,
+// with the organisations' directories in which an add installs it again.
+type machineTickRenewal struct {
+	Renewed       bool     `json:"renewed"`
+	Warnings      []string `json:"warnings"`
+	Failed        string   `json:"failed"`
+	Organisations []string `json:"organisations"`
+}
+
+// renewMachineTick has the host timer that an earlier version installed run
+// this one, while a directory is registered with it. Where there is no such
+// timer it does nothing. It runs from "/", as removeIdleMachineTick does.
+func renewMachineTick(ctx context.Context, framework frameworkbundle.Framework) (machineTickRenewal, error) {
+	var answer machineTickRenewal
+	err := frameworkTick(ctx, framework, "tick-renew", "/", &answer)
+	return answer, err
 }
 
 // removeIdleMachineTick removes the host timer when no organisation's

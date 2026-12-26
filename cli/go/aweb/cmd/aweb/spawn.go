@@ -183,6 +183,9 @@ func dispatchFrameworkCommand(root *cobra.Command, args []string) (int, bool, er
 			}
 		}
 	}
+	if verb == "spawn" || verb == "start" {
+		sayOrganizationKeysTracked(root.ErrOrStderr())
+	}
 	if verb == "spawn" {
 		parsed, err := parseForThreadArgs(frameworkArgs, globals.json)
 		if err != nil {

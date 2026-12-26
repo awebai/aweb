@@ -60,8 +60,8 @@ while the registry does not answer. When the registry names a newer file that
 this computer cannot read, the older one's answer ends at once.
 
 **Turning it off** in the file holds once the change is committed and applied.
-`aweb org plan` and `aweb org apply` name it, and `apply` refuses a file that takes
-the yes back and is not committed.
+`aweb org plan` and `aweb org apply` name it, and `apply` refuses a file that is not
+committed.
 
 **When it is turned off,** the service gets one last report with `whole: true`,
 which holds none of that organization's agents, so it drops what it kept of them.

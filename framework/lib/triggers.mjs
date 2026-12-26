@@ -40,7 +40,7 @@ import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, isAbsolute, join } from "node:path";
-import { readDefinitions, writeDefinitions, stateDir, withScopeLock, childEnv, observeHome, parseEnvelopeText, performWake, permanentHome, SEAT_REFUSALS, schedulerStatus, readRegistry, definitionsPath, runWarnings } from "./schedule.mjs";
+import { readDefinitions, writeDefinitions, stateDir, withScopeLock, childEnv, observeHome, parseEnvelopeText, performWake, permanentHome, permanentSession, SEAT_REFUSALS, watchedRun, schedulerStatus, readRegistry, definitionsPath, runWarnings } from "./schedule.mjs";
 import { herdrSettingRemoved } from "./errors.mjs";
 import { MODEL_RE, SNAPSHOT_MAX_AGE_MS, automationError, baseRow, localEntry, localId, parseOwner, qualifiedId, soulOriginOf, validateDescription } from "./automations.mjs";
 import { LAUNCH_HARNESSES, SESSION_PROVIDER_NAME_RE } from "./kernel-features.mjs";
@@ -962,6 +962,17 @@ export function spawnForEvent(ws, def, ev, io, pv = previewSoul(ws, def, io)) {
   return { instance: r.envelope.result?.instance, home: r.envelope.result?.home, ...runWarnings(r.envelope.result) };
 }
 
+/** Record of each event that a permanent agent was told, when and how the session was over that it was told in
+ *  (lib/schedule.mjs watchedRun). */
+function watchFired(ts, io, now) {
+  const open = Object.entries(ts.fired).filter(([, f]) => f.home && !f.stoppedAt);
+  const homes = new Map();
+  for (const [key, f] of open) {
+    if (!homes.has(f.home)) homes.set(f.home, permanentSession(f.home, io));
+    const { outcome: _told, ...row } = watchedRun({ ...f, outcome: "delivered" }, homes.get(f.home), now);
+    ts.fired[key] = row;
+  }
+}
 /** One pending event for the permanent agent that the trigger runs: a message in its one home, which is started, or
  *  made, for it first (lib/schedule.mjs performWake). The event stays pending until the message is in its session.
  *  → `{ fired }`, the run, or `{ held }`, why not yet; throws what a start was refused with. */
@@ -1083,6 +1094,7 @@ export function tickTriggers(ws, { now = new Date(), io, dryRun = false, ctx = n
     if (!e.placement.runsHere) continue;
     const def = runDef(e);
     const ts = stateOf(st, id, def);
+    if (def.spawn.permanentAgent && !dryRun) watchFired(ts, io, now);
     const last = ts.lastPollAt ? Date.parse(ts.lastPollAt) : 0;
     if (now.getTime() - last + POLL_LEEWAY_MS < parsePoll(def.on.poll)) { rec(id, "not-due", { nextPollAt: new Date(last + parsePoll(def.on.poll)).toISOString() }); continue; }
     if (isCapabilitySource(def.on.source)) { sourced.push({ ws, id, def, lastPollAt: ts.lastPollAt ?? null }); continue; }
@@ -1167,7 +1179,7 @@ function triggerRow(ws, e, st, ctx) {
   const ts = stateFor(st.triggers[e.id], e.definition?.on?.source);
   const fired = Object.entries(ts?.fired || {}).map(([key, f]) => ({ key, ...f })).sort((a, b) => b.at.localeCompare(a.at));
   const pollMs = parsePoll(e.definition?.on?.poll ?? DEFAULT_POLL);
-  const lastRun = fired[0] ? { at: fired[0].at, instance: fired[0].instance ?? null, home: fired[0].home ?? null, event: fired[0].event, number: fired[0].number, subject: subjectOf(fired[0]), key: fired[0].key, ...runWarnings(fired[0]) } : null;
+  const lastRun = fired[0] ? { at: fired[0].at, instance: fired[0].instance ?? null, home: fired[0].home ?? null, event: fired[0].event, number: fired[0].number, subject: subjectOf(fired[0]), key: fired[0].key, ...(fired[0].stoppedAt ? { stoppedAt: fired[0].stoppedAt, sessionEnd: fired[0].sessionEnd } : {}), ...runWarnings(fired[0]) } : null;
   const nextDue = e.placement.runsHere && ts?.lastPollAt && pollMs ? new Date(Date.parse(ts.lastPollAt) + pollMs).toISOString() : null;
   const local = e.member === "local";
   const def = e.definition || {};

@@ -1,0 +1,1 @@
+- `aweb spawn ... --permanent NAME` looks first whether this computer is added and aweb's background service runs, before it asks or makes anything, and says what to run. `aweb start` and `aweb spawn` say the same in plain words when the service stops in between.

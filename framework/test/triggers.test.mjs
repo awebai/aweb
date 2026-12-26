@@ -686,7 +686,11 @@ test("an organisation's trigger tells its permanent agent each pull request, onc
   state = "stopped";
   fx.gh.pulls([pr(1), pr(2), pr(3)]);
   assert.deepEqual([await run("2026-09-26T12:06:10Z"), told.length], [["held"], 2]);
+  // Of the two that it was told, the record says when the session was over that it was told them in, and how.
+  const fired = () => Object.values(T.readTriggerState(fx.dep).triggers["okf/review"].fired).map((f) => [f.number, f.stoppedAt, f.sessionEnd]).sort();
+  assert.deepEqual(fired(), [1, 2].map((number) => [number, "2026-09-26T12:06:10.000Z", "lost"]));
   assert.deepEqual([await run("2026-09-26T12:09:10Z"), told, made], [["fired"], ["1", "2", "3"], 1]);
+  assert.deepEqual(fired()[2], [3, undefined, undefined]);
   // Typed into Antigravity's input line and left there for a person's Enter: never typed twice.
   io.input = (at, message) => { told.push(/#(\d+)/.exec(message)[1]); throw Object.assign(new Error("not submitted"), { code: "E_SESSION_PROMPT_OPEN", details: { screen: "draft", unsubmitted: true } }); };
   fx.gh.pulls([pr(1), pr(2), pr(3), pr(4)]);

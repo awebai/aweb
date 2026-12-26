@@ -158,10 +158,10 @@ test("what cannot be meant, or does not run yet, is refused with one plain sente
     ["automation y runs permanent agent a on n, and automation x runs it on m. A permanent agent lives on one machine: name the same one in both."]);
   assert.deepEqual(agent('x: { permanent-agent: a, owner: ana, runs: m, schedule: "0 6 * * *" }'),
     ["automation x names an owner, and permanent agent a has its own. Remove owner: here."]);
-  assert.deepEqual(agent("x: { permanent-agent: a, runs: m }"),
-    ["automation x has no schedule: and no on:, so it would always be on, which this version of aweb cannot run yet. Add schedule: or on:."]);
+  // With neither schedule: nor on: it is always on, which only a permanent agent can be.
+  assert.deepEqual(agent("x: { permanent-agent: a, runs: m }"), []);
   assert.deepEqual(agent("x: { soul: s, owner: ana, runs: m }"),
-    ["automation x has no schedule: and no on:, so it would always be on, which this version of aweb cannot run yet. Add schedule: or on:."]);
+    ["automation x has no schedule: and no on:, so it would always be on, and only a permanent agent can be. Name one with permanent-agent: in place of soul:, or add schedule: or on:."]);
 });
 
 test("a file that is not YAML is one problem", () => {

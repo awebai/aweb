@@ -65,6 +65,9 @@ Git. Copy it again after you add a team, which has a key of its own there. Copy
 `aweb-org.yaml` too, each time you change it.
 [Below](#if-you-lose-this-computer) is how to use the copies.
 
+aweb keeps the keys it writes out of your commits. A copy that you make
+yourself it does not know of.
+
 ## 4. Add this machine
 
 ```sh
@@ -94,7 +97,8 @@ to add another kind of agent, or a team. To leave it running, press Ctrl-b, then
 
 A permanent agent keeps its name, its address, its notes and its mail while it
 is stopped and started again. Run this at your own terminal, in your
-organization's directory, on the computer where you made it:
+organization's directory, on the computer where you made it and which you added
+(step 4):
 
 ```sh
 aweb spawn aweb-agent --team main --permanent librarian
@@ -106,7 +110,9 @@ and what applying the file does, and asks once. After your yes it
 
 - adds the agent to the file, with you as its owner, and commits that change
   alone. A directory that is not in Git yet gets a Git history of its own, with
-  only `aweb-org.yaml` in it. Nothing is pushed;
+  only `aweb-org.yaml` in it. aweb pushes nothing. When your organization has
+  other computers, push that branch, without squashing it: they look for this
+  very commit;
 - creates the agent, takes it into the team, and applies the file;
 - starts it.
 
@@ -148,8 +154,8 @@ aweb org apply
 
 Apply signs the definition only. It shows the verified owner, admits nobody
 and reads no team membership: the agent's and the owner's membership are
-checked when the agent starts. Keep your terminal open to answer a removal
-confirmation.
+checked when the agent starts. It shows what the file changes first, and asks
+once.
 
 If the namespace delivery default needs configuration, the controller
 operator runs the existing delivery command as a separate step:
@@ -264,6 +270,26 @@ whoever has it can still let agents in again. Whoever has them can also replace
 the keys of your teams, and so shut your own agents out. To replace your
 domain's own key they need your domain's DNS, so keep that access safe. aweb
 has no command yet that gives you new keys.
+
+## If Git has your organization's keys
+
+Your organization's keys must never be in a Git repository. If the folder
+`.aweb-founder` was committed, whoever has the repository, or a copy of it,
+controls your organization. In this order:
+
+1. **Stop the reading.** Make the repository private and take out everybody who
+   doesn't need it. A key that was public has to be taken for known.
+2. **Copy the folder `.aweb-founder` to a safe place outside of Git.** It may be
+   your only one, and step 3 deletes it on every other computer that pulls.
+3. Run `git rm -r --cached .aweb-founder`, and commit that. The files stay on
+   this computer. The earlier commits still hold the keys: don't share this
+   repository again, start a new one from the files of today.
+4. **Look who is in your teams:** `aweb id team members --team-id admin:acme.com`,
+   and the same for every other team. Take out whom you don't know, as in
+   [If you lose this computer](#if-you-lose-this-computer).
+5. **Keep your domain's DNS safe.** Only with it can the domain's own key be
+   replaced. Until aweb has a command for new keys, look at step 4 again now and
+   then.
 
 ## Later: a new version
 

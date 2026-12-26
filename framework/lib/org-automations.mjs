@@ -50,6 +50,7 @@ export async function appliedDefinition(dir, { applied, fetchOrigin }) {
 /** The task of one run. The file names a soul, which knows its work; the task says only who started it. A
  *  trigger's names the pull request by its repository, number and link, never its title or body. */
 const scheduleTask = (org, team, a) => `Automation ${a.id} of team ${team} (${org}) started you on its schedule (${a.schedule}). Do the work your soul is for.`;
+const alwaysOnTask = (org, team, a) => `Automation ${a.id} of team ${team} (${org}) keeps you on, and has just started you. Read your notes and go on with the work your soul is for.`;
 const triggerTask = (org, team, a) => `Automation ${a.id} of team ${team} (${org}) started you for pull request {repo}#{number} ({url}), on ${a.on}. Do the work your soul is for.`;
 
 /** The name of the trigger that watches one repository: the automation's, then 8 hex of SHA-256 over the
@@ -87,6 +88,12 @@ export function orgAutomationEntries({ organization, commit, definition }, { ori
           source: { definition: permanentAgent
             ? { kind: "wake", cron: a.schedule, tz, permanentAgent, message: scheduleTask(organization, team.name, a) }
             : { kind: "spawn", cron: a.schedule, tz, agent: a.soul, task: scheduleTask(organization, team.name, a) } } });
+        continue;
+      }
+      if (a.on === null) {
+        // Always on: looked at each minute.
+        add({ ...base, kind: "schedule", id: `${team.name}/${a.id}`, name: a.id,
+          source: { definition: { kind: "wake", cron: "* * * * *", tz, permanentAgent, alwaysOn: true, message: alwaysOnTask(organization, team.name, a) } } });
         continue;
       }
       const watched = team.repositories.length ? team.repositories : origin ? [origin.ref] : [];

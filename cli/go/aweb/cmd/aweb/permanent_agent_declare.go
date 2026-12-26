@@ -36,11 +36,17 @@ func (m permanentAgentMaker) declare(ctx context.Context, definition *orgDefinit
 			return refuse("permanent_agent_name_taken", "aweb-org.yaml has a permanent agent %s in team %s. Start that one with --team %s, or give the new agent another name.", agent.Name, other.Name, other.Name)
 		}
 	}
+	if marker := agentRuntimeMarker(); marker != "" {
+		return m.personRuns(marker)
+	}
 	founder, err := orgcreate.FounderHome(".", definition.Organization)
 	if err != nil {
 		return err
 	}
 	if _, err := os.Lstat(founder); errors.Is(err, os.ErrNotExist) {
+		if record, err := readOrgRecord(ctx, m.resolver, definition.Organization); err == nil && record.hosted {
+			return refuse("permanent_agent_not_declared", "aweb-org.yaml doesn't name %s yet. Nothing was changed. Ask an administrator of %s: a permanent agent can't be made from a terminal in this organization yet.", agent.Name, definition.Organization)
+		}
 		return byHand("the organization's key, which applies the file, isn't on this computer")
 	} else if err != nil {
 		return err
@@ -48,6 +54,9 @@ func (m permanentAgentMaker) declare(ctx context.Context, definition *orgDefinit
 	person := m.person()
 	if person == nil {
 		return byHand("only you can say yes to that, at your own terminal")
+	}
+	if err := m.checkComputer(ctx, true); err != nil {
+		return err
 	}
 	if exec.CommandContext(ctx, "git", "--version").Run() != nil {
 		get := "with your system's package manager, for example sudo apt install git"
@@ -102,7 +111,14 @@ func (m permanentAgentMaker) declare(ctx context.Context, definition *orgDefinit
 	default:
 		question += "I'll commit just that change."
 	}
-	question += " The commit stays on this computer.\n"
+	if branch := gitBranch(ctx); branch != "" {
+		question = strings.TrimSuffix(question, ".") + " on branch " + branch + "."
+	}
+	if hasRemote(ctx) {
+		question += " The commit stays on this computer until you push it.\n"
+	} else {
+		question += " The commit stays on this computer.\n"
+	}
 	author, email := commitAuthor(ctx, person, plan, definition.Organization)
 	if author != "" {
 		question += "I'll use " + email + " as the author of this commit only.\n"
@@ -308,11 +324,12 @@ func waitingEffects(definition *orgDefinition, plan *orgPlan, git gitPlace) (eff
 }
 
 // keysInFolder are what an organisation's directory can hold of private keys: a
-// founding's home, an identity, the homes of the agents here, and a key by its
-// name anywhere.
-var keysInFolder = []string{"/.aweb-founder/", ".aw/", "/agents/*/instances/", "*.key", "encryption-keys/", "credential-update.json"}
+// founding's home, an identity, the homes of the agents here, and a key by the
+// name that aweb gives it, anywhere: a person's own file may end in .key too.
+// The framework writes the same at each start (framework/lib/keys-in-git.mjs).
+var keysInFolder = []string{"/.aweb-founder/", ".aw/", "/agents/*/instances/", "signing.key", "grant-signing.key", "encryption-keys/", "credential-update.json"}
 
-// keepKeysOutOfGit has the repository that was just started here ignore
+// keepKeysOutOfGit has the repository of a first commit here ignore
 // keysInFolder: aweb keeps the keys it writes out of a person's commits. It
 // changes no file of theirs.
 func keepKeysOutOfGit(ctx context.Context) error {
@@ -321,6 +338,10 @@ func keepKeysOutOfGit(ctx context.Context) error {
 		return fmt.Errorf("find Git's list of what it ignores: %w", err)
 	}
 	exclude := strings.TrimSpace(string(path))
+	list := "\n# aweb: private keys\n" + strings.Join(keysInFolder, "\n") + "\n"
+	if held, err := os.ReadFile(exclude); err == nil && strings.Contains(string(held), list) {
+		return nil
+	}
 	if err := os.MkdirAll(filepath.Dir(exclude), 0o755); err != nil {
 		return err
 	}
@@ -328,7 +349,7 @@ func keepKeysOutOfGit(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	_, err = file.WriteString("\n# aweb: private keys\n" + strings.Join(keysInFolder, "\n") + "\n")
+	_, err = file.WriteString(list)
 	return errors.Join(err, file.Close())
 }
 
@@ -372,8 +393,10 @@ func commitDefinition(ctx context.Context, held, with []byte, git gitPlace, auth
 		if err := run(nil, "init", "-q"); err != nil {
 			return refuse("definition_not_committed", "Git wasn't started here, and nothing was changed. %v", err)
 		}
+	}
+	if git.first {
 		if err := keepKeysOutOfGit(ctx); err != nil {
-			return refuse("definition_not_committed", "Git was started here, and the folders that hold keys couldn't be kept out of it, so nothing was committed or created. %v", err)
+			return refuse("definition_not_committed", "Nothing was committed or created: Git here couldn't be told to leave private keys out. %v", err)
 		}
 	}
 	var env []string

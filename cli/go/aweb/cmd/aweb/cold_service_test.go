@@ -112,12 +112,31 @@ func TestASendThroughAColdServiceIsNotSentAndGoesLater(t *testing.T) {
 					send{who + ", mail to " + to, home, "", mail},
 					send{who + ", chat to " + to, home, "", []string{"chat", "send-and-leave", to, "Later", "--start-conversation"}})
 			}
+			// A thread that both are in already. A service that requires member
+			// standing reads its members from the feed, and sends there also
+			// without its registry.
+			if strings.HasSuffix(standing, "=true") {
+				continue
+			}
+			got, _ := run(home, "mail", "send", "--to", "zoe", "--subject", "Before", "--body", "Before")
+			var begun struct {
+				ConversationID string `json:"conversation_id"`
+			}
+			if err := json.Unmarshal(got.stdout, &begun); err != nil || begun.ConversationID == "" {
+				t.Fatalf("%s begins a thread: %s %s", who, got.stdout, got.stderr)
+			}
+			id := newMessageID(t)
+			sends = append(sends, send{who + ", mail into a thread", home, id, []string{"mail", "send", "--conversation-id", begun.ConversationID, "--body", "Once", "--message-id", id}})
 		}
+		before := stackSQL(t, ctx, w.stack, "SELECT (SELECT count(*) FROM aweb.messages) + (SELECT count(*) FROM aweb.chat_messages);")
 		back := coldService(t, w.stack, away, how)
 		for _, s := range sends {
 			got, failed := run(s.home, s.args...)
 			if got.exit != 2 || failed.Code == "error" || failed.Reason != awid.ErrorCodeRecipientRegistryUnavailable {
 				t.Errorf("%s: exit %d; %s %s", s.what, got.exit, got.stdout, got.stderr)
+			}
+			if !strings.Contains(failed.Message, "Nothing was sent; send it again later") || strings.Contains(failed.Message, "retry or use") {
+				t.Errorf("%s: a person is told %q", s.what, failed.Message)
 			}
 		}
 		back()
@@ -125,8 +144,8 @@ func TestASendThroughAColdServiceIsNotSentAndGoesLater(t *testing.T) {
 			got, _ := run(local.Root, "mail", "inbox")
 			return got
 		})
-		if got := stackSQL(t, ctx, w.stack, "SELECT (SELECT count(*) FROM aweb.messages) + (SELECT count(*) FROM aweb.chat_messages);"); got != "0" {
-			t.Errorf("%s messages were stored", got)
+		if got := stackSQL(t, ctx, w.stack, "SELECT (SELECT count(*) FROM aweb.messages) + (SELECT count(*) FROM aweb.chat_messages);"); got != before {
+			t.Errorf("%s messages are stored, %s before the outage", got, before)
 		}
 		apart := &secondApart{}
 		for _, s := range sends {
