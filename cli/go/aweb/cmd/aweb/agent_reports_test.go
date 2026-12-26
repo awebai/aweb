@@ -96,6 +96,20 @@ func TestTheAppliedFileDecidesWhetherAgentsAreReported(t *testing.T) {
 	if kept.allows(t.Context(), o.domain, []string{o.directory}) {
 		t.Error("the last answer holds for more than an hour")
 	}
+
+	// A newer file that this machine cannot read ends the answer at once.
+	kept.resolver = o.stack.TXTResolver()
+	clock = clock.Add(reportsAsked)
+	if !kept.allows(t.Context(), o.domain, nil) {
+		t.Fatalf("the file that was read says yes, and the record names it still; it said %q", said)
+	}
+	o.define(t, teams)
+	git("commit", "-qam", "silence again")
+	apply("silence again")
+	clock = clock.Add(reportsAsked)
+	if kept.allows(t.Context(), o.domain, nil) {
+		t.Error("an older file's yes holds although a newer one was applied")
+	}
 }
 
 // A record without a commit that holds what only a file can say.

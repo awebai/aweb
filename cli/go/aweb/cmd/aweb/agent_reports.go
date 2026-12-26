@@ -76,6 +76,11 @@ func (r *agentReports) allows(ctx context.Context, domain string, directories []
 		answer.asked = now
 		says, commit, err := r.read(ctx, domain, directories, *answer)
 		failure := ""
+		var unread *fileNotRead
+		if errors.As(err, &unread) {
+			// What it said before is out of date, and that is known.
+			answer.says, answer.commit = reportsNotKnown, ""
+		}
 		if err != nil {
 			failure = err.Error()
 		} else {
@@ -96,6 +101,10 @@ func (r *agentReports) allows(ctx context.Context, domain string, directories []
 	return answer.says == reportsYes
 }
 
+// fileNotRead is that the organisation's record was read, and names a file that
+// this machine cannot read.
+type fileNotRead struct{ error }
+
 func (r *agentReports) read(ctx context.Context, domain string, directories []string, last organisationAnswer) (organisationReports, string, error) {
 	ctx, cancel := context.WithTimeout(ctx, reportsReadLimit)
 	defer cancel()
@@ -109,7 +118,7 @@ func (r *agentReports) read(ctx context.Context, domain string, directories []st
 	commit, _ := record.current["definition_commit"].(string)
 	if commit == "" {
 		if recordOfAFile(record.current) {
-			return reportsNotKnown, "", errors.New("its file was applied without being committed; commit it, push it and apply it again")
+			return reportsNotKnown, "", &fileNotRead{errors.New("its file was applied without being committed; commit it, push it and apply it again")}
 		}
 		return reportsNoFile, "", nil
 	}
@@ -140,7 +149,7 @@ func (r *agentReports) read(ctx context.Context, domain string, directories []st
 			return reportsNo, commit, nil
 		}
 	}
-	return reportsNotKnown, "", err
+	return reportsNotKnown, "", &fileNotRead{err}
 }
 
 // recordOfAFile is whether a record that names no commit holds what only an
