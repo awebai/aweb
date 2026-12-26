@@ -183,8 +183,14 @@ in it: what these commands sign and start names the installation. The owner stil
 sees the act, the app and its origin before signing, and every check those
 commands make is unchanged.
 
-This rule changes no consent. Minting a grant that carries app tools still
-needs the explicit per-resident approval of the current installation, as
+**A permanent agent's run.** The run of a permanent agent that its team declares
+takes the team's active installations in the same way, at each start: the
+team's admin approved them, and the run is the agent itself. Its grant carries
+their team tools from the pinned manifest, never an identity tool. An app that
+cannot be read is left out and named, and does not stop the start. An app that
+is installed or updated later is there from the agent's next start; one that is
+uninstalled is refused at the next call. Any other grant that carries app tools
+still needs the resident's approval of the current installation, as
 [CLI upgrade and replacement approval](#cli-upgrade-and-replacement-approval)
 requires. Offering a command is not approving it for a grant.
 
