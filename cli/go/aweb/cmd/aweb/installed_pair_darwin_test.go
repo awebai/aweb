@@ -6,6 +6,7 @@ import (
 	"net/url"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -36,7 +37,7 @@ func installedPairStack(t *testing.T, ctx context.Context, home string) (founded
 	// It stays: taking trust away waits for a person's yes on the screen, and
 	// the CA, made for this run, ends within the hour.
 	foundingTrust = func(ca string) {
-		run("sudo", "-n", "security", "add-trusted-cert", "-d", "-r", "trustRoot", "-p", "ssl", "-k", "/Library/Keychains/System.keychain", ca)
+		run("sudo", "-n", "security", "add-trusted-cert", "-d", "-r", "trustRoot", "-k", "/Library/Keychains/System.keychain", ca)
 	}
 	t.Cleanup(func() { foundingTrust = nil })
 	w := newFoundedWorld(t, ctx)
@@ -90,7 +91,21 @@ func installedPairStack(t *testing.T, ctx context.Context, home string) (founded
 			t.Fatalf("this Mac does not answer the founded domain: %v\n%s", err, now)
 		}
 	}
-	return w, selection, []string{"HOME=" + home, "PATH=/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin", "LANG=en_US.UTF-8", "AW_NO_UPDATE_CHECK=1",
+	// An agent's channel is a Node program: the Node that a login finds must
+	// trust the stack too, or every agent is deaf. (Not with -p ssl above, and
+	// not Homebrew's 24.24 of GitHub's Macs at all, 26 Dec 2026.)
+	node, err := exec.LookPath("node")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ask := exec.CommandContext(ctx, "/bin/zsh", "-lc", `command -v node; node --version; node -e 'fetch(process.argv[1]).then(() => {}, (e) => { console.log(e.cause?.code ?? e); process.exit(1) })' "$0"`, selection.Registry)
+	ask.Env = []string{"HOME=" + home, "NODE_USE_SYSTEM_CA=1"}
+	if out, err := ask.CombinedOutput(); err != nil {
+		t.Fatalf("the Node of a login here does not trust the stack, so no agent could hear: %v\n%s", err, out)
+	} else {
+		t.Logf("an agent's Node trusts the stack: %s", out)
+	}
+	return w, selection, []string{"HOME=" + home, "PATH=" + filepath.Dir(node) + ":/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin", "LANG=en_US.UTF-8", "AW_NO_UPDATE_CHECK=1",
 		"USER=" + os.Getenv("USER"), "LOGNAME=" + os.Getenv("USER"), "SHELL=/bin/zsh"}
 }
 

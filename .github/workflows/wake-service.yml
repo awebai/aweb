@@ -131,6 +131,11 @@ jobs:
             echo "PGHOST=127.0.0.1"; echo "PGPORT=55432"; echo "PGUSER=$USER"; echo "PGDATABASE=postgres"; echo "PGPASSWORD="
           } >> "$GITHUB_ENV"
           echo "$bin" >> "$GITHUB_PATH"
+      - name: A Node that trusts the keychain, where only this user can write
+        run: |
+          cp -R "$(dirname "$(dirname "$(node -p 'require("fs").realpathSync(process.execPath)')")")" "$HOME/node"
+          chmod -R go-w "$HOME/node"
+          echo "$HOME/node/bin" >> "$GITHUB_PATH"
       - name: What the tests need
         run: make prepare-native-cli-tests
       - name: The candidate's pair, installed
@@ -144,7 +149,7 @@ jobs:
           cat "$build/build-receipt.json"
           "$pair/aweb" version
           # As a person's login has it: where Claude is installed, and Homebrew.
-          echo 'export PATH="$HOME/.local/bin:/opt/homebrew/bin:$PATH"' >> "$HOME/.zprofile"
+          echo 'export PATH="$HOME/.local/bin:$HOME/node/bin:/opt/homebrew/bin:$PATH"' >> "$HOME/.zprofile"
       - name: ${{ matrix.journey }}
         working-directory: cli/go
         run: |
