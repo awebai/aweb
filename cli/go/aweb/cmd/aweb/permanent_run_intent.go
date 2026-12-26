@@ -11,11 +11,13 @@ import (
 	"reflect"
 	"regexp"
 	"slices"
+	"time"
 
 	aweb "github.com/awebai/aw/aweb"
 	"github.com/awebai/aw/aweb/awconfig"
 	"github.com/awebai/aw/aweb/awid"
 	"github.com/awebai/aw/aweb/internal/crashtest"
+	"github.com/awebai/aw/aweb/internal/grantapps"
 	"github.com/awebai/aw/aweb/internal/pathpreflight"
 	"github.com/awebai/aw/aweb/internal/standinghome"
 )
@@ -144,6 +146,40 @@ func (i *permanentRunIntent) save(phase, grantID string) error {
 	return nil
 }
 
+// requestOutlives is how long a mint whose answer was lost may still make its
+// grant. The service takes a signature for five minutes only, but no clock
+// bounds when a request that it took is committed (aweb-fable 23484012).
+const requestOutlives = 24 * time.Hour
+
+// closeUnanswered closes a run for whose request the service lists no grant,
+// once that request can make none any more. Until then its record stays open
+// and holds nothing up. The record was last written as the request left.
+func (i *permanentRunIntent) closeUnanswered() error {
+	info, err := os.Stat(i.path)
+	if err != nil {
+		return err
+	}
+	if time.Since(info.ModTime()) < requestOutlives {
+		return nil
+	}
+	next := *i
+	next.IssuerCertificateID = ""
+	if err := next.save(runAbsent, ""); err != nil {
+		return err
+	}
+	*i = next
+	return nil
+}
+
+// saveEnded closes a run whose grant has ended, and takes away what the
+// agent's home kept for that grant: the team's apps as the run had them.
+func (i *permanentRunIntent) saveEnded(home standinghome.Home, grantID string) error {
+	if err := i.save(runRevoked, grantID); err != nil {
+		return err
+	}
+	return grantapps.Remove(home.Root, grantID)
+}
+
 func (i *permanentRunIntent) closed() bool {
 	return i.Phase == runRevoked || i.Phase == runAbsent
 }
@@ -265,11 +301,24 @@ func (i *permanentRunIntent) completeSeat(key ed25519.PrivateKey, registry, iden
 	return awconfig.SaveGrantHomeTo(awconfig.GrantHomeStatePath(seat), state)
 }
 
-func (i *permanentRunIntent) checkGrant(view *aweb.IdentityGrantView) error {
+// ownsGrant holds when view is this run's grant: all that ending it needs.
+// What the grant allows is no matter there, so a run made when the scopes were
+// others can always be ended.
+func (i *permanentRunIntent) ownsGrant(view *aweb.IdentityGrantView) error {
 	if view == nil || !permanentRunUUID.MatchString(view.GrantID) ||
 		(i.GrantID != "" && i.GrantID != view.GrantID) || view.GrantDIDKey != i.SessionDID ||
-		view.TeamID != i.Binding.TeamID || view.SubjectDIDAW != i.Binding.ResidentDID ||
-		!slices.Equal(view.Scopes, permanentWorkerScopes) || view.ExpiresAt != "never" {
+		view.TeamID != i.Binding.TeamID || view.SubjectDIDAW != i.Binding.ResidentDID {
+		return wrongPermanentGrant()
+	}
+	return nil
+}
+
+// checkGrant holds when view is this run's grant and allows what a run needs.
+func (i *permanentRunIntent) checkGrant(view *aweb.IdentityGrantView) error {
+	if err := i.ownsGrant(view); err != nil {
+		return err
+	}
+	if !slices.Equal(view.Scopes, permanentWorkerScopes) || view.ExpiresAt != "never" {
 		return wrongPermanentGrant()
 	}
 	return nil
@@ -289,7 +338,7 @@ func (i *permanentRunIntent) findGrant(ctx context.Context, client *aweb.Client)
 		if found != nil || view.Label != i.RunID {
 			return nil, wrongPermanentGrant()
 		}
-		if err := i.checkGrant(view); err != nil {
+		if err := i.ownsGrant(view); err != nil {
 			return nil, err
 		}
 		found = view

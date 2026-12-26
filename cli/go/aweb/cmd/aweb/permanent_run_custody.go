@@ -39,7 +39,7 @@ func (i *permanentRunIntent) checkCustodyIssuer(certificateID string) error {
 	return nil
 }
 
-func (o permanentRunOwner) admitForegroundCustody(ctx context.Context, selection *permanentResidentSelection, signed standinghome.SignedService, intent *permanentRunIntent) error {
+func (o permanentRunOwner) admitCustody(ctx context.Context, selection *permanentResidentSelection, signed standinghome.SignedService, intent *permanentRunIntent) error {
 	if err := o.recheckActor(); err != nil {
 		return err
 	}
@@ -69,7 +69,7 @@ func (o permanentRunOwner) admitForegroundCustody(ctx context.Context, selection
 		}
 		return err
 	}
-	socket, serviceID, err := o.foregroundCustody(ctx, selection.Home, signed, intent.permanentRunRequest, commit)
+	socket, serviceID, err := o.custody(ctx, selection.Home, signed, intent.permanentRunRequest, commit)
 	if err != nil {
 		return err
 	}

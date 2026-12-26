@@ -56,6 +56,10 @@ type idCreateOutput struct {
 	RegistryStatus  string `json:"registry_status"`
 	RegistryURL     string `json:"registry_url,omitempty"`
 	RegistryError   string `json:"registry_error,omitempty"`
+	// HumanID is the person who signed for the agent as it was created.
+	// Unsigned says, when nobody did, how its owner signs for it.
+	HumanID  string `json:"human_id,omitempty"`
+	Unsigned string `json:"unsigned,omitempty"`
 }
 
 type idCreateRequest struct {
@@ -130,7 +134,10 @@ func newIDCreateCmd() *cobra.Command {
 			"Prepare the controller first with `aweb id namespace prepare-controller`.\n" +
 			"This registers the namespace if needed, mints a did:aw, stores the signing\n" +
 			"key, and claims the address atomically at the controller's pinned registry. Retry with the same\n" +
-			"home and parameters after an interruption.",
+			"home and parameters after an interruption.\n" +
+			"With --founder-home, the person at the terminal is asked to sign for the agent.\n" +
+			"The exit code is 0 whether they do or not: with --json, human_id names who\n" +
+			"signed, and unsigned says that nobody did and what to run.",
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			if cmd.Flags().Changed("founder-home") {
@@ -175,10 +182,19 @@ func newIDCreateCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			out, err := executeIDCreate(cmd.Context(), home, idCreateRequest{
-				Name: name, Domain: domain, Registry: registry, ControllerHome: controllerHome, FounderHome: founderHome, Resolver: &awid.NetTXTResolver{},
-				PromptIn: cmd.InOrStdin(), PromptOut: cmd.ErrOrStderr(),
-			})
+			resolver := &awid.NetTXTResolver{}
+			create := func(ctx context.Context) (idCreateOutput, error) {
+				return executeIDCreate(ctx, home, idCreateRequest{
+					Name: name, Domain: domain, Registry: registry, ControllerHome: controllerHome, FounderHome: founderHome, Resolver: resolver,
+					PromptIn: cmd.InOrStdin(), PromptOut: cmd.ErrOrStderr(),
+				})
+			}
+			var out idCreateOutput
+			if cmd.Flags().Changed("founder-home") {
+				out, err = createAndSign(cmd.Context(), home, name, domain, create, creatingPerson(cmd), resolver)
+			} else {
+				out, err = create(cmd.Context())
+			}
 			if err != nil {
 				return err
 			}
@@ -1005,6 +1021,12 @@ func formatIDCreate(v any) string {
 	sb.WriteString(fmt.Sprintf("Registry:   %s (%s)\n", out.RegistryURL, out.RegistryStatus))
 	if out.RegistryError != "" {
 		sb.WriteString(fmt.Sprintf("Note:       %s\n", out.RegistryError))
+	}
+	if out.HumanID != "" {
+		sb.WriteString(fmt.Sprintf("Answers to: %s\n", out.HumanID))
+	}
+	if out.Unsigned != "" {
+		sb.WriteString("\n" + out.Unsigned + "\n")
 	}
 	return sb.String()
 }

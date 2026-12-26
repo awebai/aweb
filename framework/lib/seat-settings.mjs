@@ -9,7 +9,6 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 import { isFrameworkPair } from "./framework-pair.mjs";
 import { MESSAGING } from "./organisation.mjs";
-import { permanentForegroundFD } from "./permanent-run-foreground.mjs";
 import { PKG_ROOT } from "./version.mjs";
 
 const fail = (code, message) => Object.assign(new Error(message), { code });
@@ -19,11 +18,10 @@ const SELECTORS = ["AWEB_IDENTITY_HOME", "AWEB_STANDING_IDENTITY_HOME"];
 const digest = (path) => createHash("sha256").update(readFileSync(path)).digest("hex");
 
 /** The client's one JSON answer, or why it gave none and that answer's code. */
-function ask(client, argv, input, ownerFD = null, cwd = undefined) {
+function ask(client, argv, input, cwd = undefined) {
   const env = { ...process.env };
   for (const k of SELECTORS) delete env[k];
   const stdio = [input === undefined ? "ignore" : "pipe", "pipe", "pipe"];
-  if (ownerFD !== null) stdio.push(ownerFD);
   const r = spawnSync(client, argv, { env, encoding: "utf8", timeout: CLIENT_TIMEOUT_MS, input, stdio, cwd });
   let json = null;
   try { json = JSON.parse(r.stdout); } catch { json = null; }
@@ -52,13 +50,26 @@ export function preparePermanentAgent(declaration) {
     owner_did_aw: declaration.owner,
   };
   const { json, why } = ask(path, ["id", "permanent-run", "prepare", "--request-json", "-", "--json"],
-    JSON.stringify(request) + "\n", permanentForegroundFD());
+    JSON.stringify(request) + "\n");
   if (why) return { why };
   const binding = json?.binding;
   if (!binding || Object.keys(json).length !== 1 || Object.keys(binding).length !== PERMANENT_BINDING_FIELDS.length ||
       !PERMANENT_BINDING_FIELDS.every((key) => Object.hasOwn(binding, key) && typeof binding[key] === "string" && binding[key] !== "") ||
       digest(path) !== sha256) return null;
   return { binding, client: { path, sha256 } };
+}
+
+/** End the grant of the permanent agent whose working home `home` was stopped: a stopped agent holds none. The
+ *  grant's own key asks, so nobody has to be signed in. → what the person is told when it still stands, or null. */
+export function endPermanentRun(home) {
+  let meta; try { meta = JSON.parse(readFileSync(join(home, "instance.json"), "utf8")); } catch { return null; }
+  const run = meta?.capabilityMeta?.[MESSAGING];
+  // (A home from before 0.1.11 has no hook that makes a new grant at its start: its retire ends the one it has.)
+  if (!isFrameworkPair() || run?.kind !== "permanent-run" || run.v !== 2) return null;
+  // Off the wake service first, which would hold on to the grant that ends.
+  ask(nativeClient(), ["wake", "deregister", "--home", realpathSync(home), "--json"]);
+  const { why } = ask(nativeClient(), ["id", "permanent-run", "end", "--runtime-home", realpathSync(home), "--json"]);
+  return why ? `${meta.instance}: it is stopped, and its grant still stands: ${why}. Its next start ends that grant, and so does aweb retire ${meta.instance}.` : null;
 }
 
 /** The commit the organisation's signed record, as its registry holds it, was applied from: the pair's own
@@ -68,12 +79,12 @@ export function preparePermanentAgent(declaration) {
 export function appliedRecord(dir) {
   let client;
   try { client = nativeClient(); } catch (e) { return { why: `no aweb client beside the framework (${e.code || e.message})` }; }
-  const { json, why, code } = ask(client, ["org", "applied", "--json"], undefined, null, dir);
+  const { json, why, code } = ask(client, ["org", "applied", "--json"], undefined, dir);
   if (why) return { why, code };
   return json;
 }
 
-/** The person's own current certificate in `team`, read at its registry and kept by its bytes: `{ person, kept,
+/** The person's own current certificate in `team`, read at its registry and kept by its bytes: `{ person, alias, kept,
  *  sha256 }`, or `{ why, code }`. With `ownerAct`, the file of a start a machine's owner asked for with nobody
  *  signed in (`aweb spawn --owner-act`), the person is that act's owner: the client proves the act and the
  *  owner's membership itself, and this trusts its answer exactly as it trusts the one about a person signed in. */
@@ -86,7 +97,7 @@ function memberIn(team, ownerAct) {
   if (why) return { why, code };
   const sha256 = digest(exported), kept = join(memberships, `${sha256}.json`);
   renameSync(exported, kept);
-  return { person: json.person, kept, sha256 };
+  return { person: json.person, alias: json.alias, kept, sha256 };
 }
 
 /** The name of each member `team` has or has had, read as `person`, whom nothing here asks to be at a terminal.
@@ -121,9 +132,13 @@ export function admissionSettings(person, state) {
   return { hosted_invitation_file: join(invitations, randomUUID()) };
 }
 
+/** Whether `owner`, an automation's in aweb-org.yaml, is the person `member` is of: their did:aw, or the name
+ *  they have in the team. */
+export const namesPerson = (owner, member) => owner === member.person.did_aw || owner === member.alias;
+
 /** aweb.messaging's settings for a start of `resolution` (lib/instance-resolution.mjs), and the person they are
  *  for, or null when the soul takes no messaging. `member` is the person's membership, when ownTeam has read it. */
-export function seatSettings(resolution, member, ownerAct) {
+export function seatSettings(resolution, member, ownerAct, answersTo) {
   if (resolution.slots.messaging !== MESSAGING) return null;
   const team = resolution.defaultTeam?.team;
   if (!team) throw fail("E_TEAM_NOT_ELIGIBLE", "no team offers this soul: list it under a team other than admin in aweb-org.yaml");
@@ -134,7 +149,6 @@ export function seatSettings(resolution, member, ownerAct) {
   member ??= memberIn(team, ownerAct);
   if (member.why) throw fail("E_TEAM_MEMBERSHIP", `you cannot start an agent in ${team}: ${member.why}`);
   const { person } = member;
-
   // Where: this machine is one that person added.
   const machine = join(state, "machine");
   const enrollment = join(machine, "id-chain.json");
@@ -143,6 +157,10 @@ export function seatSettings(resolution, member, ownerAct) {
   if (who.why) throw fail("E_MACHINE_NOT_ADDED", `this machine's id could not be checked: ${who.why}`);
   if (who.json.outcome !== "nearest_human" || who.json.human_id !== person.did_aw) {
     throw fail("E_MACHINE_NOT_ADDED", who.json.human_id ? `this machine was added by ${who.json.human_id}, not by you (${person.did_aw})` : `this machine's id does not answer to a person (${who.json.reason || who.json.outcome})`);
+  }
+  // After the machine: a person who did not add it would otherwise be told to become the owner.
+  if (answersTo !== undefined && !namesPerson(answersTo, member)) {
+    throw fail("E_AUTOMATION_OWNER", `this automation answers to ${answersTo}, and an agent started here answers to ${member.alias} (${person.did_aw}). Run it on a machine that ${answersTo} added, or make ${member.alias} its owner in aweb-org.yaml.`);
   }
   const settings = {
     enrollment_identity_home: machine, enrollment_id: who.json.id, enrollment_domain: who.json.domain,

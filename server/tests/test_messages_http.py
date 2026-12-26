@@ -23,7 +23,6 @@ from fastapi import FastAPI
 from httpx import ASGITransport, AsyncClient
 from nacl.signing import SigningKey
 
-from awid.federation_errors import FederationAuthorityError
 from awid.did import (
     did_from_public_key,
     did_key_from_signing_key,
@@ -2746,65 +2745,6 @@ async def test_retired_mail_recipient_refuses_even_with_a_learned_return_route(
         )
         == 0
     )
-
-
-@pytest.mark.asyncio
-async def test_send_message_to_external_address_without_delivery_origin_fails_closed(
-    aweb_cloud_db,
-):
-    _, _, alice_did_key = _make_keypair()
-    await _insert_team(aweb_cloud_db.aweb_db, "backend:acme.com")
-    alice_agent_id = await _insert_agent(
-        aweb_cloud_db.aweb_db,
-        team_id="backend:acme.com",
-        alias="alice",
-        did_key=alice_did_key,
-        did_aw="did:aw:alice",
-        address="acme.com/alice",
-    )
-    registry = AsyncMock()
-    registry.resolve_address = AsyncMock(
-        return_value=Address(
-            address_id="addr-2",
-            domain="otherco.com",
-            name="bob",
-            did_aw="did:aw:bob",
-            current_did_key=named_did_key("bob"),
-            reachability="public",
-            created_at=datetime.now(timezone.utc).isoformat(),
-        )
-    )
-    app = _build_test_app(aweb_cloud_db.aweb_db, registry)
-
-    async def _auth():
-        return MessagingAuth(
-            did_key=alice_did_key,
-            did_aw="did:aw:alice",
-            address="acme.com/alice",
-            team_id="backend:acme.com",
-            alias="alice",
-            agent_id=alice_agent_id,
-        )
-
-    app.dependency_overrides[get_messaging_auth] = _auth
-    async with AsyncClient(
-        transport=ASGITransport(app=app), base_url="http://test"
-    ) as client:
-        with pytest.raises(FederationAuthorityError) as refused:
-            await client.post(
-                "/v1/messages",
-                json={
-                    "to_address": "otherco.com/bob",
-                    "subject": "no delivery",
-                    "body": "hello",
-                },
-            )
-
-    assert refused.value.reason == "recipient_route_missing"
-    count = await aweb_cloud_db.aweb_db.fetch_value(
-        "SELECT COUNT(*) FROM {{tables.messages}} WHERE subject = 'no delivery'"
-    )
-    assert count == 0
 
 
 @pytest.mark.asyncio

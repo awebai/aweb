@@ -132,10 +132,10 @@ settled by the read of the message by its ID (`GET /v1/messages/{id}`).
 | `result` | What is true | Exit |
 |---|---|---|
 | `sent` | The service stored the mail now, or answered an exact retry with its stored result. | 0 |
-| `sent_before` | The ID is taken, or the service refused the send, and the read by ID shows this mail: the same sender, conversation and body, and for a thread act the same act (for a question, the same choices and version). For a new thread: the same sender, recipient, subject and body. Nothing was sent again. | 0 |
+| `sent_before` | The ID is taken, or the service refused the send or gave no answer, and the read by ID shows this mail: the same sender, conversation and body, and for a thread act the same act (for a question, the same choices and version). For a new thread: the same sender, recipient, subject and body. Nothing was sent again. | 0 |
 | `sent_before_body_not_compared` | As `sent_before`, but the stored mail is encrypted and this client cannot open its own copy of it (its encryption key is no longer in this home): its sender and its conversation (or recipient) are compared, its body is not. One line on stderr says so, and why. | 0 |
 | `conflict` | Another message has the ID: another sender, conversation, recipient, subject, body or act. Nothing was sent. Code `message_id_conflict`. Send this mail under a new ID. | 2 |
-| `unknown` | The outcome cannot be told: no answer, a 5xx, or a 409 for the ID, or a refusal after a try that got no answer, whose read fails, is missing (404) or does not verify. Code `unknown_outcome`. Run the same command again under the same ID. | 75 |
+| `unknown` | The outcome cannot be told: a 5xx; or no answer, a 409 for the ID, or a refusal after a try that got no answer, whose read by ID fails, is missing (404) or does not verify. Code `unknown_outcome`. Run the same command again under the same ID. | 75 |
 
 With `--json`, the answer has `result` beside `message_id`, and
 `conversation_id` when it is known: a `sent_before` of a new thread names the
@@ -144,10 +144,10 @@ conversation, and an `unknown` names the conversation of a continuation and
 none for a new thread. A `conflict` or an `unknown` also has `error` (`code`,
 `message`). Without `--json`, each result is one line (a `conflict` or an
 `unknown` on stderr). Without `--message-id`, the client
-chooses the ID, and the answer has no `result`, but for one case: where the
-client tried a send again by itself because no answer came, and the service
-refused that later try, the refusal says nothing of the first one. The client
-then settles the mail by its ID as above, and answers `sent_before` or
+chooses the ID, and the answer has no `result`, but for one case: where a try
+that may have reached the service got no answer. Whatever became of the client's
+later tries, a refusal or no connection, says nothing of that one, and a new
+thread's first mail is not tried again. The client then settles the mail by its ID as above, and answers `sent_before` or
 `unknown` with the ID. A chat message is `unknown` then: look in the
 conversation before you send it again.
 

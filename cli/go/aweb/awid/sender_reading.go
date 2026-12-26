@@ -462,6 +462,28 @@ type senderAnswer struct {
 	body    []byte
 	records []string
 	err     error
+	// heldUp: the reader was, while it asked.
+	heldUp bool
+}
+
+// heardBody is the body of an answer about a sender, and whether the reader was
+// held up while it asked for it.
+type heardBody struct {
+	io.ReadCloser
+	reading *senderReading
+	heldUp  func() bool
+}
+
+// unheard is err, why the answer resp does not read, and that nobody was asked when
+// the reader was held up meanwhile: an answer that came to nothing then says nothing
+// of whoever gave it.
+func unheard(resp *http.Response, err error) error {
+	body, ok := resp.Body.(heardBody)
+	if !ok || err == nil || errors.Is(err, ErrResponseTooLarge) || !body.heldUp() {
+		return err
+	}
+	body.reading.leftOut.Store(true)
+	return errors.Join(errNotAsked, err)
 }
 
 type (
@@ -611,7 +633,7 @@ func (s *senderReading) ask(req *http.Request, send func(*http.Request) (*http.R
 	}
 	return &http.Response{
 		Status: fmt.Sprintf("%d %s", answer.status, http.StatusText(answer.status)), StatusCode: answer.status, Proto: "HTTP/1.1", ProtoMajor: 1, ProtoMinor: 1,
-		Header: answer.header.Clone(), Body: io.NopCloser(bytes.NewReader(answer.body)), ContentLength: int64(len(answer.body)), Request: req,
+		Header: answer.header.Clone(), Body: heardBody{io.NopCloser(bytes.NewReader(answer.body)), s, func() bool { return answer.heldUp }}, ContentLength: int64(len(answer.body)), Request: req,
 	}, nil
 }
 
@@ -642,6 +664,9 @@ func (s *senderReading) askOwn(req *http.Request, origin string, send func(*http
 		s.ownFailed[subject] = err
 		s.ownUsed += time.Since(started)
 		s.mu.Unlock()
+	}
+	if err == nil {
+		resp.Body = heardBody{resp.Body, s, func() bool { return listening.heldUp(APITimeout()) }}
 	}
 	return resp, err
 }
@@ -731,7 +756,8 @@ func (s *senderReading) once(ctx context.Context, question, whom string, ask fun
 	listening, given := s.failures.listen(), time.Until(ends)
 	done := s.begun(known)
 	answer.err = ask(bounded, answer)
-	heldUp := answer.err != nil && listening.heldUp(given)
+	answer.heldUp = listening.heldUp(given)
+	heldUp := answer.err != nil && answer.heldUp
 	done(answer.err != nil && !errors.Is(answer.err, ErrResponseTooLarge) && !isTXTNotFound(answer.err), heldUp)
 	switch {
 	case answer.err == nil, errors.Is(answer.err, errNotAsked), isTXTNotFound(answer.err):

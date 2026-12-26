@@ -631,3 +631,29 @@ test("a stem too long even for the preview's numbered name (63) is refused as to
   assert.equal(st.lastError.code, "E_INSTANCE_NAME_INVALID");
   assert.match(st.lastError.message, /^the soul name is too long for a triggered spawn: soul s{63} cannot name even a numbered instance \(.*"s{63}-1" is 65/);
 });
+
+test("an agent whose session is gone holds no later pull request of an organisation's trigger, and still holds a local one's", async (t) => {
+  const fx = fixture(); t.after(fx.cleanup);
+  let state = "unknown"; // what the sessions of the agents read: running, or stopped
+  const io = { noLaunch: true, inspect: () => ({ present: state !== "stopped", state }) };
+  const run = (iso, ctx) => fx.inEnv(() => {
+    const path = process.env.PATH;
+    process.env.PATH = fx.env.PATH;
+    try { return T.tickTriggers(fx.dep, { now: new Date(iso), io, ctx }); } finally { process.env.PATH = path; }
+  });
+  const one = { concurrency: { max: 1, perKey: 1 } };
+  ok(fx.cli(["trigger", "add", "--file", writeJson(fx, definition(one)), "--json"]), "trigger add");
+  const organisations = { triggers: [{ id: "okf/review", name: "review", member: "okf", owner: "carla", enabled: true, origin: { kind: "organisation" }, // its team is passed on as another test shows
+    placement: { runsHere: true, reason: null, enabledHere: true },
+    definition: T.validateTrigger(definition({ id: "review", ...one, spawn: { ...definition().spawn, purpose: "org-pr-{number}", teams: [] } })) }] };
+  const actions = (considered, id) => considered.filter((c) => c.trigger === id).map((c) => c.action);
+  fx.gh.pulls([pr(1), pr(2)]);
+  const first = await run("2026-09-26T12:00:10Z", organisations);
+  for (const id of ["local/kb-review", "okf/review"]) assert.deepEqual(actions(first, id).sort(), ["fired", "held"], JSON.stringify(first));
+  // While it runs, it holds the next one.
+  assert.deepEqual(actions(await run("2026-09-26T12:03:10Z", organisations), "okf/review"), ["held"]);
+  state = "stopped";
+  const after = await run("2026-09-26T12:06:10Z", organisations);
+  assert.deepEqual([actions(after, "okf/review"), actions(after, "local/kb-review")], [["fired"], ["held"]], JSON.stringify(after));
+  assert.equal(T.liveTriggerInstances(fx.dep, "okf/review").length, 2, "the first agent stays as it is");
+});

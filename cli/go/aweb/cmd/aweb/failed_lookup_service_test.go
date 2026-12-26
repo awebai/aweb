@@ -346,6 +346,23 @@ func TestMailSyncNamesADomainThatFailsOnce(t *testing.T) {
 	}
 }
 
+// A mail that waited for a domain, and that the service no longer gives, ends the
+// wait too: a later failure of the domain is news.
+func TestMailSyncNamesADomainAgainWhenItsMailIsGone(t *testing.T) {
+	s, _, _ := testSync()
+	failed := &awid.DomainLookupError{Domain: "other.org", Failure: "i/o timeout"}
+	if !s.saysLookup(failed) {
+		t.Fatal("the first failure is not said")
+	}
+	s.held["m-1"] = syncArrival{messageID: "m-1", conversationID: "c-1", lookup: "other.org"}
+	if _, err := s.retryHeld(t.Context(), &syncReaderFake{}); err != nil || s.holding() {
+		t.Fatalf("the mail that the service no longer gives: %v, held %v", err, s.holding())
+	}
+	if !s.saysLookup(failed) {
+		t.Error("no mail waits for other.org, and its next failure is not said")
+	}
+}
+
 // On the real service, a first mail from another domain waits while its record
 // cannot be looked up, and the person is told for what: by the inbox under the
 // mail, and by mail sync once, however many mails wait. When DNS answers, the

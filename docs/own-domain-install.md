@@ -105,10 +105,12 @@ teams:
 ```
 
 Check it with `aweb org check` and see the changes with `aweb org plan`.
-While the agent does not exist yet, or its owner has not signed for it yet,
-`aweb org plan` refuses and gives the command that comes next: the
-`aweb id create` that creates the agent in a directory of its own, then the
-`aweb id child invite` its owner starts with. The team admits the agent with
+While the agent does not exist yet, `aweb org plan` refuses and gives the
+command that comes next: the `aweb id create` that creates the agent in a
+directory of its own. Run at your own terminal, it asks once whether you
+sign for the agent, so that it answers to you. If someone else is to own
+it, answer no: the command then gives the `aweb id child invite` its owner
+starts with. The team admits the agent with
 `aweb id team add-member --member "$DOMAIN/NAME"`, which asks who signed for
 it and refuses an agent nobody signed for.
 

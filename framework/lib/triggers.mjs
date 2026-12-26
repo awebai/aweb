@@ -40,7 +40,7 @@ import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, isAbsolute, join } from "node:path";
-import { readDefinitions, writeDefinitions, stateDir, withScopeLock, childEnv, parseEnvelopeText, schedulerStatus, readRegistry, definitionsPath, runWarnings } from "./schedule.mjs";
+import { readDefinitions, writeDefinitions, stateDir, withScopeLock, childEnv, observeHome, parseEnvelopeText, schedulerStatus, readRegistry, definitionsPath, runWarnings } from "./schedule.mjs";
 import { herdrSettingRemoved } from "./errors.mjs";
 import { MODEL_RE, SNAPSHOT_MAX_AGE_MS, automationError, baseRow, localEntry, localId, parseOwner, qualifiedId, soulOriginOf, validateDescription } from "./automations.mjs";
 import { LAUNCH_HARNESSES, SESSION_PROVIDER_NAME_RE } from "./kernel-features.mjs";
@@ -340,7 +340,7 @@ function requireTrigger(ws, id, ctx) {
 /** The definition a tick or test runs: the validated one, carrying its qualified id (`qid`) for
  *  the state, the dedup keys and the instance's trigger record; `id` stays the bare id `{trigger}`
  *  renders. */
-const runDef = (e) => ({ ...e.definition, qid: e.id, ...(e.origin?.kind === "organisation" ? { team: e.origin.team } : {}) });
+const runDef = (e) => ({ ...e.definition, qid: e.id, ...(e.origin?.kind === "organisation" ? { team: e.origin.team, answersTo: e.owner, organisation: true } : {}) });
 /** A workspace trigger is changed in Git, never here. */
 function refuseWorkspace(e, verb) {
   if (e.member === "local") return;
@@ -872,6 +872,7 @@ function launchArgs(def) {
   if (def.spawn.yolo === true) argv.push("--yolo"); else if (def.spawn.yolo === false) argv.push("--no-yolo");
   // An organisation's automation starts its agent in the team that declared it (lib/org-automations.mjs).
   if (def.team) argv.push(`--team=${def.team}`);
+  if (def.answersTo) argv.push(`--answers-to=${def.answersTo}`);
   return argv;
 }
 /** What `oats spawn <soul> --preview` says about the soul: its qualified resolution, its instance
@@ -953,6 +954,12 @@ export function spawnForEvent(ws, def, ev, io, pv = previewSoul(ws, def, io)) {
   return { instance: r.envelope.result?.instance, home: r.envelope.result?.home, ...runWarnings(r.envelope.result) };
 }
 
+/** The live instances that count against `def`'s concurrency. Nobody watches the agents of an organisation's
+ *  automation on the machine, so one whose session is gone holds no later event; it stays as it is. */
+function holding(ws, def, io) {
+  const live = liveTriggerInstances(ws, def.qid ?? def.id);
+  return def.organisation ? live.filter((l) => observeHome(l.home, io).outcome !== "stopped") : live;
+}
 /** Admission of one pending event against the trigger's concurrency. → null | reason */
 function heldBy(def, ev, live) {
   if (live.length >= def.concurrency.max) return `concurrency.max ${def.concurrency.max} reached (${live.length} live)`;
@@ -967,7 +974,7 @@ function heldBy(def, ev, live) {
  *  it (a dry run names the instance and spawns nothing) and record it fired, or record why not.
  *  The soul's preview (its stem, its messaging capability) runs once, before the first spawn. */
 function firePending(ws, def, work, queue, { now, io, dryRun, host, rec }) {
-  const live = liveTriggerInstances(ws, def.qid ?? def.id);
+  const live = holding(ws, def, io);
   let pv = null;
   for (const ev of queue) {
     if (!dryRun && !hostRunAdmissionOpen()) break;
@@ -1319,7 +1326,7 @@ export async function testTrigger(ws, id, { io, now = new Date(), workspaceTeams
       const ts = JSON.parse(JSON.stringify(st.triggers[id] || { prs: {}, pending: {}, fired: {} }));
       const source = sourceOf(def);
       source.fold(def, ts, source.poll(def, io), now);
-      const live = liveTriggerInstances(ws, id);
+      const live = holding(ws, def, io);
       for (const ev of pendingQueue(ts)) {
         const held = heldBy(def, ev, live);
         // The name spawn would be asked to derive, by the tick's own function (unknown when the soul does not resolve).
@@ -1387,7 +1394,7 @@ async function testSourceTrigger(ws, e, def, placement, { io, now, workspaceTeam
     const st = readTriggerState(ws);
     const ts = JSON.parse(JSON.stringify(st.triggers[id] || { prs: {}, pending: {}, fired: {} }));
     foldListing(def, ts, answer, now);
-    const live = liveTriggerInstances(ws, id);
+    const live = holding(ws, def, io);
     for (const ev of pendingQueue(ts)) {
       const held = heldBy(def, ev, live);
       let nm = { instance: null, nameCut: null };

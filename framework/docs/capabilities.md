@@ -903,7 +903,9 @@ after the start succeeds — the same record the spawn hook wrote and the retire
 hook later reads as `OATS_META` — so a provider that re-issues a credential at
 start (a renewed session grant, for example) leaves the CURRENT one on record. A
 launch hook that answers without `meta` keeps its previous entry; a start whose
-preparation fails changes nothing.
+preparation fails changes nothing. A hook that has nothing to change for this
+home answers `{"unchanged": true}`, with no `launch` and no `env`: what its
+provider contributed before stands.
 
 A launch hook's `brief` is not used. A home's `TASK.md` (which carries the
 spawn hooks' briefs) and `AGENTS.md` are composed once, at spawn, and no start
@@ -930,7 +932,9 @@ a real start. It runs twice per start:
    Desktop's start dialog uses) runs only this pass.
 2. **For real, without the flag.** This pass runs only once preflight has
    passed, including the check that the home is not already running
-   (`E_SESSION_RUNNING`), and before a restart stops the running harness.
+   (`E_SESSION_RUNNING`), and before a restart stops the running harness. A
+   permanent agent's restart stops it first: that hook ends the grant which
+   the running session speaks by.
 
 The real run's `meta` and warnings are what the start records. If its
 contribution differs from its preview contribution, the start is refused
