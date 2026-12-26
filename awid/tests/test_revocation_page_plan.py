@@ -7,9 +7,14 @@ a disposable relation created LIKE team_certificates INCLUDING INDEXES, so it
 carries the schema's real indexes, holding a history of two sizes ten times
 apart. A plan control, not a product write: only the distribution matters.
 The page's buffer work must stay small and must not grow with the history.
+
+Only the relation's own blocks are counted. EXPLAIN adds to a query's shared
+blocks what the session reads of the system catalogs, and it reads them again
+whenever other work on the same PostgreSQL has made it drop its caches.
 """
 
 import json
+import re
 
 import httpx
 import pytest
@@ -21,6 +26,7 @@ from nacl.signing import SigningKey
 DOMAIN = "history.example"
 NAME = "ops"
 SMALL, LARGE = 2_000, 20_000
+PAGE = 201
 
 
 def _did_key(key: SigningKey) -> str:
@@ -81,7 +87,8 @@ async def _observed_page_sql(registry, monkeypatch):
 
 
 async def _page_buffers(db, conn, team_uuid, query, rows):
-    """Buffers the route's page SQL touches over `rows` revoked rows."""
+    """The blocks that the route's page SQL reads of a history of `rows`: the
+    page alone, and with each row's replaced_by looked up in that history."""
     await conn.execute("DROP TABLE IF EXISTS ctl_history")
     create = db.prepare_query(
         "CREATE TEMP TABLE ctl_history"
@@ -109,6 +116,22 @@ async def _page_buffers(db, conn, team_uuid, query, rows):
     page = db.prepare_query(
         query.replace("{{tables.team_certificates}}", "ctl_history")
     )
+    function = db.prepare_query("{{tables.team_certificate_replaced_by}}")
+    definition = await conn.fetchval("SELECT pg_get_functiondef($1::regproc)", function)
+    table = db.prepare_query("{{tables.team_certificates}}")
+    own = "pg_temp.ctl_replaced_by"
+    copy = re.sub(r"FUNCTION \S+\(", f"FUNCTION {own}(", definition, count=1)
+    assert table in copy
+    copy = copy.replace(table, "pg_temp.ctl_history")
+    await conn.execute(copy)  # nonliteral-call: the schema's function, over the copy
+    assert function in page
+    return [
+        await _own_blocks(conn, sql, cursor)
+        for sql in (page, page.replace(function, own))
+    ]
+
+
+async def _own_blocks(conn, page, cursor):
     plan = (
         await conn.fetchval(  # nonliteral-call: EXPLAIN the observed revocations page
             "EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) " + page,
@@ -116,20 +139,13 @@ async def _page_buffers(db, conn, team_uuid, query, rows):
             NAME,
             cursor["revoked_at"],
             cursor["id"],
-            201,
+            PAGE,
         )
     )
     top = (json.loads(plan) if isinstance(plan, str) else plan)[0]["Plan"]
-    assert top["Actual Rows"] == 201, top
-    return sum(
-        top.get(field, 0)
-        for field in (
-            "Shared Hit Blocks",
-            "Shared Read Blocks",
-            "Local Hit Blocks",
-            "Local Read Blocks",
-        )
-    )
+    assert top["Actual Rows"] == PAGE, top
+    # A temporary relation's blocks are local; the catalogs' are shared.
+    return top["Local Hit Blocks"] + top["Local Read Blocks"]
 
 
 @pytest.mark.asyncio
@@ -148,7 +164,8 @@ async def test_a_revocations_page_does_not_read_the_rest_of_the_history(
             small = await _page_buffers(registry.db, conn, team_uuid, query, SMALL)
             large = await _page_buffers(registry.db, conn, team_uuid, query, LARGE)
 
-    # One page of 201 rows: a handful of index and heap pages at either size,
-    # and one lookup for each row, for its replaced_by.
-    assert large <= small + 5, (small, large)
-    assert large < 100 + 201, (small, large)
+    # One page of 201 rows: a handful of index and heap pages at either size.
+    assert large[0] <= small[0] + 5, (small, large)
+    assert large[0] < 100, (small, large)
+    # With replaced_by: a few lookups by index for each row at either size.
+    assert small[1] < 20 * PAGE and large[1] < 20 * PAGE, (small, large)
