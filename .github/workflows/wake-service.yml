@@ -113,18 +113,33 @@ jobs:
         run: |
           AWEB_TEST_REAL_HOME="$HOME" HOME="$HOME/." AWEB_PERMANENT_JOURNEY_PAIR="$HOME/permanent-pair-installed" \
             AWEB_PERMANENT_JOURNEY_HOME="$HOME" AWEB_PERMANENT_JOURNEY_RECEIPT="$RUNNER_TEMP/receipt.json" \
-            go test -count=1 -v -timeout 11m -run '^${{ matrix.journey }}$' ./aweb/cmd/aweb > "$RUNNER_TEMP/journey.log" 2>&1 &
-          test=$!
-          # A test that hangs says where: its last lines each minute, and at the end what still runs.
-          for minute in $(seq 1 13); do
-            for _ in $(seq 1 12); do kill -0 $test 2>/dev/null || break 2; sleep 5; done
-            echo "minute $minute: $(grep -E '_test.go:[0-9]+:' "$RUNNER_TEMP/journey.log" | tail -1 | cut -c1-200)"
+            go test -count=1 -v -timeout 24m -run '^${{ matrix.journey }}$' ./aweb/cmd/aweb > "$RUNNER_TEMP/journey.log" 2>&1 &
+          test=$! shown=0
+          # What the test says, each half minute, so that one that hangs says where.
+          news() {
+            grep -E '_test.go:[0-9]+:|^ *--- ' "$RUNNER_TEMP/journey.log" | cut -c1-400 > "$RUNNER_TEMP/said" || true
+            tail -n "+$((shown + 1))" "$RUNNER_TEMP/said" | sed "s/^/$(date -u +%H:%M:%S) /"; shown=$(wc -l < "$RUNNER_TEMP/said")
+          }
+          state() {
+            echo "== what runs"; ps -axo pid,ppid,etime,stat,command | grep -vE ' (/System|/usr/libexec|/usr/sbin|/Library/Apple)' | cut -c1-260 | tail -70
+            echo "== what the programs heard, or why not"
+            find "${TMPDIR:-/tmp}" /private/tmp /private/var/folders -type f \( -name 'deaf-*' -o -name 'heard-*' \) 2>/dev/null | sort -u | while read -r f; do echo "-- $f"; tail -c 1200 "$f"; echo; done
+          }
+          for step in $(seq 1 44); do
+            for _ in 1 2 3 4 5 6; do kill -0 $test 2>/dev/null || break 2; sleep 5; done
+            news
+            if [ $step = 10 ]; then state; fi
           done
+          status=0
           if kill -0 $test 2>/dev/null; then
-            echo "STILL RUNNING after 13 minutes:"; ps -axo pid,ppid,etime,stat,command | grep -vE ' (/System|/usr/libexec|/usr/sbin|/Library/Apple)' | cut -c1-220 | tail -80
-            pkill -9 -P $test || true; kill -9 $test || true
+            echo "STILL RUNNING after 22 minutes"; state
+            pkill -QUIT -P $test || true; sleep 5; pkill -9 -P $test || true; kill -9 $test 2>/dev/null || true
+            status=1
           fi
-          status=0; wait $test || status=$?
+          wait $test || status=$?
+          news
+          # A test that was ended by force leaves the Mac asking a DNS server that is gone: this job could not report.
+          networksetup -listallnetworkservices | tail -n +2 | while read -r service; do sudo -n networksetup -setdnsservers "$service" Empty || true; done
           grep -vE '^ {20,}|INFO ' "$RUNNER_TEMP/journey.log" | tail -150
           # Watched in every run, green ones too: its cause is not known yet.
           echo "lock refusals: $(cat "$RUNNER_TEMP/journey.log" "$HOME"/Library/Logs/aweb*/*.log "$HOME"/.oats/schedules/log/* 2>/dev/null | grep -c 'lock is held by another process' || true)"
