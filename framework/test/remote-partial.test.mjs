@@ -1270,7 +1270,7 @@ test("a name that git was given is no evidence of why it failed, whatever stands
   };
   execFileSync("git", ["init", "-q", "--bare", join(dir, "there.git")]);
   execFileSync("git", ["init", "-q", join(dir, "w")]);
-  for (const name of ["403", "it's/403", "it's/forbidden", "boys' 403", "a 'quoted' 403", "tls-403: x", "403' does not appear"]) {
+  for (const name of ["403", "it's/403", "it's/forbidden", "boys' 403", "a 'quoted' 403", "tls-403: x", "403' does not appear", "a\n403", "a\nforbidden: it's\n\n403"]) {
     for (const repo of [join(dir, name, "missing.git"), pathToFileURL(join(dir, name, "missing.git")).href]) {
       const said = git("ls-remote", repo);
       assert.match(said, /does not appear to be a git repository/, "premise");
@@ -1282,6 +1282,10 @@ test("a name that git was given is no evidence of why it failed, whatever stands
       assert.ok(said.includes(branch), "premise");
       assert.equal(classifyRemoteFailure(gitError(said)), "not-found", said);
     }
+  }
+  // A name goes into no other message: what another one says before or after it still counts.
+  for (const said of ["fatal: 'a' is odd\nremote: HTTP 403\nfatal: '/x\n1' does not appear to be a git repository\n", "fatal: '/x\n1' does not appear to be a git repository\nfatal: Authentication failed for 'https://h/r/'\n"]) {
+    assert.equal(classifyRemoteFailure(gitError(said)), "auth", said);
   }
   // What the transport says of the same names still counts.
   for (const name of ["it's/there", "boys' 403"]) {

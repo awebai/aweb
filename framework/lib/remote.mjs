@@ -534,10 +534,11 @@ export function classifyRemoteFailure(error) {
 const OBJECT_ID_RE = /\b[0-9a-f]{40}(?:[0-9a-f]{24})?\b/g;
 /** The sentences in which git names something it was given (a repository, a url, a ref, an object), with that
  *  name between what stands before it and what comes after. Git prints a name as it is, an apostrophe or a space
- *  in it too, so it goes up to the LAST place in the line where its sentence goes on, not to the next quote. */
+ *  in it too, so it goes up to the LAST place where its sentence goes on, not to the next quote. */
 const NAMED_RES = [
-  /()'.*'( does not appear to be a git repository)/g,
-  /(repository )'.*'( not found| does not exist)/g,
+  // A local path may hold a newline: it goes on over the lines, but into no other message, each of which has its prefix.
+  /(^fatal: )'(?:(?!\n(?:fatal|error|warning|remote|hint|ssh): )[\s\S])*'( does not appear to be a git repository)/gm,
+  /(^fatal: repository )'(?:(?!\n(?:fatal|error|warning|remote|hint|ssh): )[\s\S])*'( not found| does not exist)/gm,
   /(unable to access |could not read (?:username|password) for )'.*'(:)/g,
   /(authentication failed for )'.*'()/g,
   /(couldn't find remote ref ).*()$/gm,
