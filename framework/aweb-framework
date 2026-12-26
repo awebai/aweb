@@ -30,6 +30,12 @@ if (process.argv[2] === "org-definition" && process.argv.length === 3) {
   const chunks = [];
   for await (const chunk of process.stdin) chunks.push(chunk);
   process.stdout.write(`${JSON.stringify(await checkOrgDefinition(Buffer.concat(chunks), { kinds: [scheduleKind(), triggerKind()] }))}\n`);
+} else if (process.argv[2] === "org-definition" && process.argv[3] === "--standing" && process.argv.length === 4) {
+  // The file on stdin as the organization has it, which an earlier version may have taken (lib/org-definition.mjs).
+  const { parseOrgDefinition } = await import("./lib/org-definition.mjs");
+  const chunks = [];
+  for await (const chunk of process.stdin) chunks.push(chunk);
+  process.stdout.write(`${JSON.stringify(parseOrgDefinition(Buffer.concat(chunks)))}\n`);
 } else if (process.argv[2] === "org-definition" && process.argv[3] === "--applied" && process.argv.length === 6) {
   // The file at the commit that the caller read in the organization's signed record, in the directory it runs in.
   const { appliedDefinition, fetchOrigin } = await import("./lib/org-automations.mjs");

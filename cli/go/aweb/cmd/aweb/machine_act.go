@@ -556,8 +556,8 @@ func (m *machineActs) teamLabel(ctx context.Context, teamID string) (string, boo
 		m.logf("machine act: %v", err)
 		return "", false
 	}
-	definition, _, err := orgDefinitionOf(ctx, m.framework, source)
-	if err != nil || definition == nil {
+	definition, err := standingOrgDefinition(ctx, m.framework, source)
+	if err != nil {
 		m.logf("machine act: the organisation's definition in %s could not be read: %v", m.directory, err)
 		return "", false
 	}

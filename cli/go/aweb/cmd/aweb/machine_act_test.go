@@ -1413,3 +1413,19 @@ func TestAStartClearsOnlyTheHomeItsOwnFailedStartLeft(t *testing.T) {
 	}
 	alone("a home it has no record for", own, planned(marker), awid.MachineActRefused, awid.MachineActNameTaken, []string{"plan dev-1"})
 }
+
+// A start or stop asked for in the browser reads the file that is there, as
+// every other start does: a permanent agent with no owner, which an earlier
+// version took, refuses nobody else's team. aweb org check goes on refusing it.
+func TestAnActsTeamIsReadFromAFileWithAnOwnerlessPermanentAgent(t *testing.T) {
+	framework, directory := newOrgClient(t).framework, canonicalDir(t)
+	source := "organization: acme.test\nrules: { every-agent-answers-to-a-person: false }\nteams:\n  admin: {}\n  crew:\n    souls: [developer]\n    permanent-agents: { librarian: { soul: developer } }\n"
+	writeFileMode(t, filepath.Join(directory, orgDefinitionFile), source, 0o644)
+	acts := &machineActs{directory: directory, framework: framework, logf: t.Logf}
+	if label, ok := acts.teamLabel(t.Context(), "crew:acme.test"); !ok || label != "crew" {
+		t.Fatalf("the team of an act: %q, %v", label, ok)
+	}
+	if _, problems, err := readDefinitionBy(t.Context(), framework, []byte(source)); err != nil || len(problems) != 1 || problems[0].Pointer != "/teams/crew/permanent-agents/librarian" {
+		t.Fatalf("aweb org check of that file: %+v, %v", problems, err)
+	}
+}
