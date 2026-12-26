@@ -5,6 +5,10 @@ name: Wake service
 
 on:
   workflow_dispatch:
+    inputs:
+      candidate:
+        description: The commit whose installed pair the macOS journeys run; without it they don't
+        required: false
 
 permissions:
   contents: read
@@ -49,3 +53,63 @@ jobs:
         env:
           AWEB_TEST_SERVICE_MANAGER: "1"
         run: go test ./cmd/aweb -run '^(TestTheWakeServiceUnderTheRealManager|TestAUserWithNoEntryHasNoWakeService)$' -count=1 -v -timeout 15m
+
+  # A permanent agent on a Mac: the installed pair of the candidate, the real
+  # service and registry, and what launchd starts. It changes the login's own
+  # services, keychain trust and DNS, so it runs only on a disposable Mac.
+  permanent-agent:
+    name: permanent agent, launchd (${{ matrix.journey }})
+    if: inputs.candidate != ''
+    runs-on: macos-latest
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        journey: [TestInstalledPairMakesAPermanentAgentByOneYes, TestInstalledPairRunsAPermanentAgent]
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: cli/go/go.mod
+          cache-dependency-path: cli/go/go.sum
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - uses: astral-sh/setup-uv@v7
+      - name: PostgreSQL, Redis and tmux
+        run: |
+          HOMEBREW_NO_AUTO_UPDATE=1 brew install -q postgresql@17 redis tmux
+          bin="$(brew --prefix postgresql@17)/bin"
+          "$bin/initdb" -D "$RUNNER_TEMP/pg" -U "$USER" --auth=trust >/dev/null
+          "$bin/pg_ctl" -D "$RUNNER_TEMP/pg" -o "-p 55432 -c listen_addresses=127.0.0.1 -c unix_socket_directories=''" -l "$RUNNER_TEMP/pg.log" -w start
+          {
+            echo "PGHOST=127.0.0.1"; echo "PGPORT=55432"; echo "PGUSER=$USER"; echo "PGDATABASE=postgres"; echo "PGPASSWORD="
+          } >> "$GITHUB_ENV"
+          echo "$bin" >> "$GITHUB_PATH"
+      - name: What the tests need
+        run: make prepare-native-cli-tests
+      - name: The candidate's pair, installed
+        run: |
+          git worktree add --detach "$RUNNER_TEMP/candidate" "${{ inputs.candidate }}"
+          cd "$RUNNER_TEMP/candidate"
+          build="$HOME/permanent-pair-build" pair="$HOME/permanent-pair-installed"
+          scripts/build-aweb-dev-pair.sh --version "0.0.0-dev.$(git rev-parse --short=12 HEAD)" --out "$build"
+          read -r installer archive digest < <(node -e 'const r=JSON.parse(require("fs").readFileSync(process.argv[1]));console.log(r.installer,r.archive,r.framework.bundle_sha256)' "$build/build-receipt.json")
+          "$build/$installer" install "$build/$archive" "$pair" "$digest"
+          cat "$build/build-receipt.json"
+          "$pair/aweb" version
+          # As a person's login has it: where Claude is installed, and Homebrew.
+          echo 'export PATH="$HOME/.local/bin:/opt/homebrew/bin:$PATH"' >> "$HOME/.zprofile"
+      - name: ${{ matrix.journey }}
+        working-directory: cli/go
+        run: |
+          status=0
+          AWEB_TEST_REAL_HOME="$HOME" HOME="$HOME/." AWEB_PERMANENT_JOURNEY_PAIR="$HOME/permanent-pair-installed" \
+            AWEB_PERMANENT_JOURNEY_HOME="$HOME" AWEB_PERMANENT_JOURNEY_RECEIPT="$RUNNER_TEMP/receipt.json" \
+            go test -count=1 -v -timeout 25m -run '^${{ matrix.journey }}$' ./aweb/cmd/aweb > "$RUNNER_TEMP/journey.log" 2>&1 || status=$?
+          grep -vE '^ {20,}|INFO ' "$RUNNER_TEMP/journey.log" | tail -150
+          cat "$RUNNER_TEMP/receipt.json" || true
+          tail -60 "$HOME"/Library/Logs/aweb*/*.log "$HOME"/.oats/schedules/*.log "$HOME"/.oats/schedules/*.err 2>/dev/null || true
+          exit "$status"
