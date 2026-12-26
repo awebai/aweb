@@ -174,6 +174,41 @@ func TestHumanInitMismatchedPassphrasesCreateNothing(t *testing.T) {
 	}
 }
 
+// A command that asks for the passphrase once still has a new one typed
+// twice: a slip would otherwise lock the person out of their own key. The
+// signatures after it ask for nothing more.
+func TestANewPassphraseIsTypedTwiceWhereItIsAskedOnce(t *testing.T) {
+	for _, c := range []struct {
+		again   string
+		created int
+	}{{humanPassphrase + "!", 0}, {humanPassphrase, 1}} {
+		h := newHumanInitHarness(t)
+		answers := []string{humanPassphrase, c.again}
+		person := &personSelection{Prompt: func(prompt string) ([]byte, error) {
+			h.prompts = append(h.prompts, prompt)
+			if len(answers) == 0 {
+				return nil, errors.New("no answer left for " + prompt)
+			}
+			answer := answers[0]
+			answers = answers[1:]
+			return []byte(answer), nil
+		}}
+		forget := askPassphraseOnce(person)
+		_, err := executeIDHumanInit(context.Background(), idHumanInitOptions{
+			Domain: humanInitDomain, HumanAtTerminal: func() error { return nil }, Keychain: awconfig.HumanKeychain{}, Prompt: person.Prompt,
+		})
+		if (err == nil) != (c.created == 1) || len(h.prompts) != 2 || len(h.records()) != c.created {
+			t.Fatalf("typed again as %q: err=%v prompts=%q records=%d", c.again, err, h.prompts, len(h.records()))
+		}
+		if c.created == 1 {
+			if given, err := person.Prompt("Passphrase for that human key: "); err != nil || string(given) != humanPassphrase || len(h.prompts) != 2 {
+				t.Fatalf("a signature after it: %v, prompts=%q", err, h.prompts)
+			}
+		}
+		forget()
+	}
+}
+
 // One unfinished human on the request path is returned as it is; two are
 // refused before either is touched.
 func TestHumanInitRefusesToGuessBetweenUnfinishedHumans(t *testing.T) {
