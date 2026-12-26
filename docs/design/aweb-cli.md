@@ -2722,11 +2722,18 @@ applied (`definition_changed`).
 Hosted or own-domain, `aweb org apply` asks before it removes anything: when
 the file would remove a team, or a machine, an operation or a permanent agent
 of one, the command names each and asks at the terminal. A no is
-`apply_not_confirmed`. With no person at a terminal, or inside an agent
-runtime, it refuses with `confirmation_required`, naming them. On an own
+`apply_not_confirmed`. With no person at a terminal it refuses with
+`confirmation_required`, naming them. On an own
 domain, where publishing replaces whatever record is there, a record that
 changed while the person answered is `organization_changed`. Each applies
 nothing. A file that removes nothing is not asked about.
+
+An agent does not apply the file, whatever it changes. In a
+recognised agent runtime `aweb org apply`, and the apply in `aweb spawn
+--permanent`, refuse with `definition_not_applied` and give the person the
+command. That keeps an agent from doing it by mistake; it is no boundary
+against a program that hides where it runs. A script of a person's own, outside
+an agent runtime, applies as before.
 
 ### 3.8 Inviting a person who holds an ID into one team (.11.6.2)
 

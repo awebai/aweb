@@ -83,6 +83,10 @@ func applyOrgPlan(ctx context.Context, out io.Writer, resolver awid.TXTResolver,
 		plan.notePermanentMembership()
 		return plan.write(out, asJSON, "unchanged", nothingToApply)
 	}
+	// Product spec section 7: an admin applies the file.
+	if marker := agentRuntimeMarker(); marker != "" {
+		return refuse("definition_not_applied", "aweb-org.yaml was not applied: an agent cannot apply it (%s is set). See what it changes with aweb org plan, and run aweb org apply at your own terminal.", marker)
+	}
 	if plan.hosted {
 		if request.home != "" {
 			return usage("--home is for a domain whose key you hold; the hosted service holds the key of %s", definition.Organization)
