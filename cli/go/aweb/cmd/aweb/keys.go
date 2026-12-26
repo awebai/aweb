@@ -186,7 +186,7 @@ func prepareRegistryEncryptionKey(ctx context.Context, home standinghome.Home, s
 		}
 		return nil
 	}
-	if _, err := renewEncryptionKeyOf(home, signing, did, stableID, false, publish); err != nil && !shouldRefreshEncryptionKeyForIdentityBinding(err) {
+	if _, err := renewEncryptionKeyOf(home, signing, did, stableID, false, publish); err != nil && !errors.Is(err, awconfig.ErrLockUnavailable) && !shouldRefreshEncryptionKeyForIdentityBinding(err) {
 		return nil, err
 	}
 	_, assertion, err := prepareLocalEncryptionKey(ctx, home, signing, did, stableID, false)
@@ -264,6 +264,9 @@ func (c *messaging) renewEncryptionKey(ctx context.Context, force bool) error {
 		}
 		return err
 	})
+	if errors.Is(err, awconfig.ErrLockUnavailable) {
+		return nil
+	}
 	if err != nil || !renewed || c.Keys == nil {
 		return err
 	}

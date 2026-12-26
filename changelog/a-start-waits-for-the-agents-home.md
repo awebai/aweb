@@ -1,0 +1,1 @@
+- Starting a permanent agent no longer stops now and then with "lock is held by another process": a command that writes to an agent's home waits a moment for another one, such as the renewal of the agent's encryption key.
