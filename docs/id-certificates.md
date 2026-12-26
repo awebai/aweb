@@ -804,7 +804,7 @@ over-depth or over-limit evidence means unavailable, never a partial success.
 details, secrets and a human directory are not exposed by this endpoint.
 
 Use the existing source-IP rate limiter under the operation
-`id_certificate_status`, with a default of 60 requests per minute per source
+`id_certificate_status`, with a default of 600 requests per minute per source
 IP. This is a public read; there is no signed caller-key budget. The existing
 configured `X-AWID-Service-Token` exempts the source-IP budget. A submitted ID
 is not caller identity; limit before expensive history/proof work and return

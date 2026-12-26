@@ -240,6 +240,41 @@ func TestMailSendContinuesAConversation(t *testing.T) {
 	}
 }
 
+// So does one that somebody of another service began: whoever goes on in it
+// names nobody, and their mail reaches the one who began it.
+func TestMailSendContinuesAConversationThatAnotherServiceBegan(t *testing.T) {
+	p := newPermanentMailWorld(t, true, admittedMailResident)
+	sender := func(args ...string) awebRun {
+		return p.runMailCLI(t, p.sender.Root, p.senderTeam.teamID, args...)
+	}
+	resident := func(args ...string) awebRun {
+		return p.runMailCLI(t, p.resident.Root, p.w.teamID, args...)
+	}
+	for _, run := range []func(...string) awebRun{sender, resident} {
+		if r := run("id", "encryption-key", "setup"); r.exit != 0 {
+			t.Fatalf("an encryption key: exit %d; stdout=%s stderr=%s", r.exit, r.stdout, r.stderr)
+		}
+	}
+	for _, mode := range []string{"--plaintext", "--e2ee"} {
+		began := decodeSend(t, sender("mail", "send", mode, "--to-address", p.target.Address, "--subject", "Theirs"+mode, "--body", "start"))
+		reads := func(who string, run func(...string) awebRun, id, body string) {
+			t.Helper()
+			waitFor(t, who+" reads "+body, func() bool {
+				r := run("mail", "show", "--message-id", id)
+				return r.exit == 0 && strings.Contains(string(r.stdout), body) && strings.Contains(string(r.stdout), `"verified"`)
+			})
+		}
+		reads("the resident", resident, began.MessageID, "start")
+		for _, body := range []string{"the first answer", "the second answer"} {
+			sent := decodeSend(t, resident("mail", "send", "--conversation-id", began.ConversationID, "--body", body))
+			if sent.ConversationID != began.ConversationID {
+				t.Fatalf("%s: went on in %s, not %s", mode, sent.ConversationID, began.ConversationID)
+			}
+			reads("the sender", sender, sent.MessageID, body)
+		}
+	}
+}
+
 // An encrypted conversation between local teammates, continued with
 // --conversation-id and no flag, stays encrypted to the teammate's published
 // key, the key the team's agent list holds for that exact did:key, as the

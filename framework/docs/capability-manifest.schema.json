@@ -116,6 +116,10 @@
       "items": { "enum": ["knowledge", "messaging", "tasks"] },
       "uniqueItems": true
     },
+    "requiresRepository": {
+      "const": true,
+      "description": "The capability keeps its files in the repository of the soul that has it. In an organisation (aweb-org.yaml), a default that declares it is left out for a soul that has none, with the warning default-without-repository. A soul that names it keeps it, and the capability says itself what it lacks."
+    },
     "helperInjection": {"$ref":"#/$defs/HelperInjection","deprecated":true,"description":"Tolerated and ignored (accepted so existing manifests validate; changes nothing). Omit it."},
     "environment": {
       "type": "array",
