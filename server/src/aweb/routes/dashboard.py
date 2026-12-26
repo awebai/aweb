@@ -35,6 +35,7 @@ from aweb.deps import get_db, get_redis
 from aweb.event_types import TransportEventType
 from aweb.events import (
     TeamAgentStatesChangedEvent,
+    TeamAutomationRunsChangedEvent,
     team_events_channel_name,
 )
 from aweb.grant_liveness_policy import GrantLivenessFailurePolicy
@@ -245,7 +246,7 @@ async def _sse_dashboard_events(*, request: Request, db, redis, team_id: str):
 
         loop = asyncio.get_running_loop()
         last_keepalive = loop.time()
-        states_changed = False
+        changed: set[str] = set()
         last_states = last_keepalive - STATES_GATHERED_SECONDS
         read_again = random.uniform(*STATES_READ_AGAIN_SECONDS)
 
@@ -282,20 +283,19 @@ async def _sse_dashboard_events(*, request: Request, db, redis, team_id: str):
                     continue
                 # Older/external publishers may still send sensitive messaging
                 # events. Team access never establishes message participation.
-                if event_type == TransportEventType.AGENT_STATES_CHANGED:
-                    states_changed = True
+                if event_type in REPORTED:
+                    changed.add(event_type)
                 elif not event_type.startswith(("message.", "chat.")):
                     yield _format_sse(event_type, payload)
 
             since_states = now - last_states
-            if (
-                states_changed and since_states >= STATES_GATHERED_SECONDS
-            ) or since_states >= read_again:
-                yield _format_sse(
-                    TransportEventType.AGENT_STATES_CHANGED.value,
-                    TeamAgentStatesChangedEvent(team_id=team_id).to_dict(),
-                )
-                states_changed, last_states = False, now
+            if since_states >= read_again:
+                changed = set(REPORTED)
+            if changed and since_states >= STATES_GATHERED_SECONDS:
+                for event_type, event in REPORTED.items():
+                    if event_type in changed:
+                        yield _format_sse(event_type, event(team_id=team_id).to_dict())
+                changed, last_states = set(), now
                 read_again = random.uniform(*STATES_READ_AGAIN_SECONDS)
 
             if now - last_keepalive >= DASHBOARD_KEEPALIVE_SECONDS:

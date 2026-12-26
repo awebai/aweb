@@ -27,7 +27,11 @@ from aweb.automation_runs import (
 from aweb.answering_person import nearest_human, resolve_answering_person
 from aweb.application_state import application_registry_client
 from aweb.deps import get_db, get_redis
-from aweb.events import TeamAgentStatesChangedEvent, queue_team_event
+from aweb.events import (
+    TeamAgentStatesChangedEvent,
+    TeamAutomationRunsChangedEvent,
+    queue_team_event,
+)
 from aweb.routes.service_registration import _public_service_url, _service_base
 from aweb.routes.signed_requests import (
     Closed,
@@ -168,56 +172,107 @@ async def _is_member(registry, team_id: str, person: str) -> bool | None:
     return member.certificate_id is not None and not member.revoked
 
 
-async def _whose(
-    aweb, report: _Report
-) -> tuple[dict[str, str], dict[str, str], set[str]]:
-    """For each subject of the report that is this computer's the person it was
-    found to answer to, or for a grant its team; why the others are not; and
-    the domains that the chains of its agents name for it."""
-    machine = report.machine.id
-    named = {entry.subject for entry in report.agents}
-    own: dict[str, str] = {}
-    known: set[str] = set()
-    domains: set[str] = set()
+class _Whose:
+    """What the service knows of the agents that a report names."""
+
+    def __init__(self) -> None:
+        # For each that is this computer's the person it was found to answer to,
+        # or for a grant its team; and why the others are not.
+        self.own: dict[str, str] = {}
+        self.not_own: dict[str, str] = {}
+        # The domains that the chains of its agents name for the computer.
+        self.domains: set[str] = set()
+        # The agent's row in each team that it is a member of.
+        self.agent_ids: dict[tuple[str, str], str] = {}
+
+
+async def _whose(aweb, report: _Report) -> _Whose:
+    machine, found, known = report.machine.id, _Whose(), set()
+    agents = [subject for subject in report.subjects if _is_agent(subject)]
     for row in await aweb.fetch_all(
         """
-        SELECT did_key, answers_to_did_aw, answers_to_machine_id,
-               answers_to_machine_domain
+        SELECT did_key, team_id, agent_id::text AS agent_id, answers_to_did_aw,
+               answers_to_machine_id, answers_to_machine_domain
         FROM {{tables.agents}} WHERE did_key = ANY($1::text[]) AND deleted_at IS NULL
         """,
-        [entry.agent for entry in report.agents if entry.agent],
+        agents,
     ):
         known.add(row["did_key"])
         if row["answers_to_machine_id"] == machine:
-            own[row["did_key"]] = row["answers_to_did_aw"]
-            domains.add(row["answers_to_machine_domain"])
+            found.own[row["did_key"]] = row["answers_to_did_aw"]
+            found.domains.add(row["answers_to_machine_domain"])
+            found.agent_ids[row["did_key"], row["team_id"]] = row["agent_id"]
     for row in await aweb.fetch_all(
         """
-        SELECT grant_id::text AS grant_id, team_id, machine_id
+        SELECT grant_id::text AS grant_id, team_id, machine_id,
+               subject_agent_id::text AS agent_id
         FROM {{tables.identity_session_grants}}
         WHERE grant_id = ANY($1::uuid[]) AND machine_id IS NOT NULL
           AND LEAST(expires_at, revoked_at) > now() - $2::int * interval '1 second'
         """,
-        [entry.grant for entry in report.agents if entry.grant],
+        list(report.subjects.difference(agents)),
         GRANT_ENDED_SECONDS,
     ):
         known.add(row["grant_id"])
         if row["machine_id"] == machine:
-            own[row["grant_id"]] = row["team_id"]
-    not_own = {
+            found.own[row["grant_id"]] = row["team_id"]
+            found.agent_ids[row["grant_id"], row["team_id"]] = row["agent_id"]
+    found.not_own = {
         subject: "not_this_computers" if subject in known else "agent_not_found"
-        for subject in named - own.keys()
+        for subject in report.subjects - found.own.keys()
     }
-    return own, not_own, domains
+    return found
 
 
-async def _tell_teams(aweb, redis, subjects: list[str]) -> None:
-    """Tell whoever watches the teams of subjects that states have changed. The
-    report is taken already, so a failure here is no refusal of it: a stream
-    says it again by itself (routes/dashboard.py)."""
-    if redis is None or not subjects:
+def _is_agent(subject: str) -> bool:
+    return subject.startswith("did:key:")
+
+
+def _judge_runs(
+    report: _Report, member_of: dict[str, bool | None], whose: _Whose
+) -> tuple[list[ReportedAutomation], list[ReportedRun], list[NotTaken]]:
+    """The automations and runs of the report that may be kept, and the others."""
+
+    def of_team(team: str) -> str | None:
+        member = member_of.get(team, False)
+        return None if member else TEAM_NOT_READ if member is None else "not_a_member"
+
+    automations, runs, refused = [], [], []
+    for one in report.automations or ():
+        if code := of_team(one.team):
+            named = NamedAutomation(team=one.team, name=one.name)
+            refused.append(NotTaken(automation=named, code=code))
+        else:
+            automations.append(one)
+    for run in report.runs or ():
+        code = of_team(run.team)
+        if code is None and run.subject is not None:
+            code = whose.not_own.get(run.subject)
+            if code is None and (run.subject, run.team) not in whose.agent_ids:
+                code = "agent_not_found"
+        if code:
+            refused.append(NotTaken(run=run.id, code=code))
+        else:
+            runs.append(run)
+    return automations, runs, refused
+
+
+async def _teams_here(aweb, teams: set[str]) -> set[str]:
+    rows = await aweb.fetch_all(
+        "SELECT team_id FROM {{tables.teams}} WHERE team_id = ANY($1::text[])",
+        list(teams),
+    )
+    return {row["team_id"] for row in rows}
+
+
+async def _tell_teams(aweb, redis, subjects: list[str], run_teams: set[str]) -> None:
+    """Tell whoever watches the teams of subjects that states have changed, and
+    those of run_teams that runs have. The report is taken already, so a failure
+    here is no refusal of it: a stream says it again by itself
+    (routes/dashboard.py)."""
+    if redis is None or not (subjects or run_teams):
         return
-    teams = await aweb.fetch_all(
+    teams = subjects and await aweb.fetch_all(
         """
         SELECT team_id FROM {{tables.agents}}
         WHERE did_key = ANY($1::text[]) AND deleted_at IS NULL
@@ -234,13 +289,18 @@ async def _tell_teams(aweb, redis, subjects: list[str]) -> None:
                 queue_team_event(
                     pipeline, TeamAgentStatesChangedEvent(team_id=row["team_id"])
                 )
+            for team_id in run_teams:
+                queue_team_event(
+                    pipeline, TeamAutomationRunsChangedEvent(team_id=team_id)
+                )
             await pipeline.execute()
     except RedisError:
         logger.warning("Agents' changed states were not announced", exc_info=True)
 
 
 async def _forget_silent(request: Request, aweb, now: datetime) -> None:
-    """Once a day in each process, forget the computers silent for long."""
+    """Once a day in each process, forget the computers silent for long, and the
+    automations that nobody has reported for long."""
     state = request.app.state
     if now < getattr(state, "machines_forgotten_at", now - FORGET_EVERY) + FORGET_EVERY:
         return
@@ -255,9 +315,28 @@ async def _forget_silent(request: Request, aweb, now: datetime) -> None:
         now - FORGOTTEN_AFTER,
         FORGET_AT_ONCE,
     )
-    if len(gone) == FORGET_AT_ONCE:
+    forgotten = await forget_gone(aweb, now, FORGET_AT_ONCE)
+    if FORGET_AT_ONCE in (len(gone), forgotten):
         # The next report goes on.
         state.machines_forgotten_at = now - FORGET_EVERY
+
+
+def _started(report: _Report, now: datetime) -> dict[str, datetime]:
+    """When each run of the report was started."""
+    try:
+        started = {
+            run.id: parse_zoned_timestamp(run.started_at) for run in report.runs or ()
+        }
+        for run in report.runs or ():
+            if run.cause.kind == "schedule":
+                parse_zoned_timestamp(run.cause.at)
+    except ValueError:
+        raise malformed("report") from None
+    if any(at > now + REPORT_SKEW for at in started.values()) or len(started) != len(
+        report.runs or ()
+    ):
+        raise malformed("report")
+    return started
 
 
 def _too_soon():
@@ -301,6 +380,7 @@ async def report_states(
         raise malformed("report") from None
     if abs(now - made_at) > REPORT_SKEW:
         raise clock_wrong(service_time=now.isoformat())
+    started = _started(report, now)
 
     aweb = db.get_manager("aweb")
     kept = await aweb.fetch_one(
@@ -313,9 +393,8 @@ async def report_states(
             )
         if now - kept["heard_at"] < REPORTS_APART:
             raise _too_soon()
-    own, not_own, domains = (
-        await _whose(aweb, report) if report.agents else ({}, {}, set())
-    )
+    whose = await _whose(aweb, report) if report.subjects else _Whose()
+    own, not_own, domains = whose.own, whose.not_own, whose.domains
     if kept is None and not own:
         # No registry is asked, and nothing kept, for a stranger's word.
         raise refuse(
@@ -338,22 +417,22 @@ async def report_states(
         person, checked_at = await _machine_person(machine, registry), now
     else:
         person, checked_at = kept["person_id"], kept["checked_at"]
-    member_of: dict[str, bool | None] = {}
-    for entry in report.agents:
-        whose = own.get(entry.subject)
-        if whose is None:
-            continue
-        if entry.grant:
-            if whose not in member_of:
-                member_of[whose] = await _is_member(registry, whose, person)
-            theirs = member_of[whose]
-        else:
-            theirs = whose == person
+    # Whether that person is a member of the teams of its grants, and of those
+    # whose automations it reports, or reported when they are due to be asked again.
+    named = {one.team for one in report.automations or ()} | {
+        run.team for run in report.runs or ()
+    }
+    if checked_at == now:
+        named |= await reporting_teams(aweb, machine.id)
+    named = await _teams_here(aweb, named) if named else named
+    named |= {team for subject, team in own.items() if not _is_agent(subject)}
+    member_of = {team: await _is_member(registry, team, person) for team in named}
+    for subject, answers_to in list(own.items()):
+        theirs = answers_to == person if _is_agent(subject) else member_of[answers_to]
         if not theirs:
-            del own[entry.subject]
-            not_own[entry.subject] = (
-                TEAM_NOT_READ if theirs is None else "not_this_computers"
-            )
+            del own[subject]
+            not_own[subject] = TEAM_NOT_READ if theirs is None else "not_this_computers"
+    automations, runs, refused = _judge_runs(report, member_of, whose)
 
     taken = [entry for entry in report.agents if entry.subject in own]
     async with aweb.transaction() as tx:
@@ -384,9 +463,10 @@ async def report_states(
         if first is None:
             # Another report of this computer came in between.
             raise _too_soon()
-        changed = []
+        run_teams: set[str] = set()
+        changed, dropped = [], []
         if report.whole:
-            changed += await tx.fetch_all(
+            dropped = await tx.fetch_all(
                 """
                 DELETE FROM {{tables.agent_states}}
                 WHERE machine_id = $1 AND subject <> ALL($2::text[])
@@ -430,7 +510,49 @@ async def report_states(
                 "SELECT subject FROM {{tables.agent_states}} WHERE machine_id = $1",
                 machine.id,
             )
-    await _tell_teams(aweb, redis, [row["subject"] for row in changed])
+            run_teams |= await reporting_teams(tx, machine.id)
+        run_teams |= await follow_agents(
+            tx,
+            machine_id=machine.id,
+            changed=[row["subject"] for row in changed],
+            dropped=[row["subject"] for row in dropped],
+            now=now,
+        )
+        run_teams |= await keep_membership(
+            tx,
+            machine_id=machine.id,
+            member_of={
+                team: member for team, member in member_of.items() if member is not None
+            },
+            now=now,
+        )
+        if report.automations is not None:
+            run_teams |= await keep_automations(
+                tx,
+                machine_id=machine.id,
+                person=person,
+                now=now,
+                reported=automations,
+                whole=[(one.team, one.name) for one in report.automations]
+                if report.whole
+                else None,
+            )
+        if runs:
+            teams, unknown = await keep_runs(
+                tx,
+                machine_id=machine.id,
+                reported=runs,
+                started=started,
+                agent_ids=whose.agent_ids,
+            )
+            run_teams |= teams
+            refused += [
+                NotTaken(run=run.id, code="automation_not_found")
+                for run in runs
+                if run.id in unknown
+            ]
+    subjects = [row["subject"] for row in changed + dropped]
+    await _tell_teams(aweb, redis, subjects, run_teams)
     await _forget_silent(request, aweb, now)
     return ReportAnswer(
         next_within=NEXT_WITHIN,
@@ -439,5 +561,6 @@ async def report_states(
             NotTaken(agent=entry.agent, grant=entry.grant, code=not_own[entry.subject])
             for entry in report.agents
             if entry.subject in not_own
-        ],
+        ]
+        + refused,
     )

@@ -68,6 +68,12 @@ class TriggerWhen(Closed):
     repositories: list[Line] = Field(max_length=50)
 
 
+class Always(Closed):
+    """A permanent agent that is kept on (framework/docs/schedules.md)."""
+
+    kind: Literal["always"]
+
+
 class Other(Closed):
     """What started it, or starts it, is of a kind that this service does not
     know."""
@@ -76,13 +82,17 @@ class Other(Closed):
 
 
 def _known_kind(said: Any) -> Any:
-    if isinstance(said, Mapping) and said.get("kind") not in ("schedule", "trigger"):
+    if isinstance(said, Mapping) and said.get("kind") not in (
+        "schedule",
+        "trigger",
+        "always",
+    ):
         return {"kind": "other"}
     return said
 
 
 When = Annotated[
-    ScheduleWhen | TriggerWhen | Other,
+    ScheduleWhen | TriggerWhen | Always | Other,
     Field(discriminator="kind"),
     BeforeValidator(_known_kind),
 ]
@@ -118,7 +128,7 @@ class TriggerCause(Closed):
 
 
 Cause = Annotated[
-    ScheduleCause | TriggerCause | Other,
+    ScheduleCause | TriggerCause | Always | Other,
     Field(discriminator="kind"),
     BeforeValidator(_known_kind),
 ]
@@ -411,6 +421,10 @@ def _ended(row) -> tuple[Result, datetime | None]:
     docs/automation-runs.md, "How a run ended", without its thread."""
     if row["failure"] is not None:
         return "failed", row["started_at"]
+    if row["next_at"] is not None:
+        # The same session was told its next work: what is said of the agent
+        # since is not of this run.
+        return "stopped", row["next_at"]
     state, at = row["state"], row["state_at"]
     if state in ("failed", "lost", "stopped"):
         return state, at
@@ -441,7 +455,10 @@ def _run(row) -> RunView:
 _RUN_COLUMNS = """
     r.run_id, r.failure, r.cause, r.started_at, r.state, r.state_at,
     r.agent_gone_at, r.agent_id, g.did_key, g.alias,
-    g.agent_id IS NOT NULL AND g.deleted_at IS NULL AS agent_current
+    g.agent_id IS NOT NULL AND g.deleted_at IS NULL AS agent_current,
+    (SELECT min(next.started_at) FROM {{tables.automation_runs}} next
+     WHERE next.subject = r.subject AND next.machine_id = r.machine_id
+       AND (next.started_at, next.run_id) > (r.started_at, r.run_id)) AS next_at
 """
 
 
