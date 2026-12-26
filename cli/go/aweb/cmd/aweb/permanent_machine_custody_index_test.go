@@ -418,7 +418,7 @@ func TestMachineCustodyDrainConfirmsUnderItsLease(t *testing.T) {
 	}
 	refusal := errors.New("the job is still loaded")
 	var told []bool
-	_, err = beginConfirmedMachineCustodyDrain(dir, false, drainOwnerFixture, authorizedDrain, func(retained bool) error {
+	_, err = beginConfirmedMachineCustodyDrain(dir, false, false, drainOwnerFixture, authorizedDrain, func(retained bool) error {
 		told = append(told, retained)
 		if _, err := takeMachineCustodyLease(dir); !errors.Is(err, errMachineCustodyDrainHeld) {
 			t.Errorf("confirm ran without the drain's lease held: %v", err)
@@ -436,7 +436,7 @@ func TestMachineCustodyDrainConfirmsUnderItsLease(t *testing.T) {
 		t.Fatalf("a refused confirm changed the index:\n%s\n%s", before, after)
 	}
 
-	finish, err := beginConfirmedMachineCustodyDrain(dir, false, drainOwnerFixture, authorizedDrain, func(retained bool) error {
+	finish, err := beginConfirmedMachineCustodyDrain(dir, false, false, drainOwnerFixture, authorizedDrain, func(retained bool) error {
 		told = append(told, retained)
 		return nil
 	})
@@ -446,7 +446,7 @@ func TestMachineCustodyDrainConfirmsUnderItsLease(t *testing.T) {
 	if err := finish(true); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := beginConfirmedMachineCustodyDrain(dir, false, drainOwnerFixture, authorizedDrain, func(retained bool) error {
+	if _, err := beginConfirmedMachineCustodyDrain(dir, false, false, drainOwnerFixture, authorizedDrain, func(retained bool) error {
 		told = append(told, retained)
 		return refusal
 	}); !errors.Is(err, refusal) || len(told) != 3 || told[1] != true || told[2] != false {

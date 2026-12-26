@@ -202,14 +202,18 @@ func (dep machineCustodyDependency) matches(ref permanentRunCustody) bool {
 // takeover discharges nothing, and while a run still depends on custody the
 // earlier drain stays recorded, keeping admission refused.
 func beginMachineCustodyDrain(dir string, initialize bool, owner string, authorize func(func() error) error) (func(bool) error, error) {
-	return beginConfirmedMachineCustodyDrain(dir, initialize, owner, authorize, nil)
+	return beginConfirmedMachineCustodyDrain(dir, initialize, false, owner, authorize, nil)
 }
 
 // beginConfirmedMachineCustodyDrain is beginMachineCustodyDrain with a
 // confirm step run under the lease, after the index is read and the owner
 // checked, before anything is written. It is told whether an earlier drain is
 // recorded; its error ends the attempt with the index untouched.
-func beginConfirmedMachineCustodyDrain(dir string, initialize bool, owner string, authorize func(func() error) error, confirm func(bool) error) (func(bool) error, error) {
+//
+// With keepRuns the unit is changed for another that serves the same runs, as
+// a restart of it does: no run has to be over, and the recorded runs stay, by
+// which the new unit restores their custody and knows the sockets of the old.
+func beginConfirmedMachineCustodyDrain(dir string, initialize, keepRuns bool, owner string, authorize func(func() error) error, confirm func(bool) error) (func(bool) error, error) {
 	if !strings.HasPrefix(owner, "did:aw:") {
 		return nil, errors.New("the machine custody drain needs its selected machine owner")
 	}
@@ -257,6 +261,9 @@ func beginConfirmedMachineCustodyDrain(dir string, initialize bool, owner string
 			}
 		}
 		for id, dep := range index.Runs {
+			if keepRuns {
+				break
+			}
 			if err := dep.closed(); err != nil {
 				lease.release()
 				return nil, fmt.Errorf("resident custody remains in use by run %s: %w; the earlier machine custody drain stays recorded until a change completes", id, err)
@@ -304,13 +311,16 @@ func beginConfirmedMachineCustodyDrain(dir string, initialize bool, owner string
 	// refused with nothing to resolve them. The lease goes only once the
 	// drain it covered is cleared.
 	finish := func(completed bool) error {
-		if err := finishMachineCustodyDrain(dir, index.Drain, completed); err != nil {
+		if err := finishMachineCustodyDrain(dir, index.Drain, completed && !keepRuns); err != nil {
 			return err
 		}
 		lease.release()
 		return nil
 	}
 	for id, dep := range index.Runs {
+		if keepRuns {
+			break
+		}
 		if err := dep.closed(); err != nil {
 			inUse := fmt.Errorf("resident custody remains in use by run %s: %w", id, err)
 			if err := finishMachineCustodyDrain(dir, index.Drain, false); err != nil {

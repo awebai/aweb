@@ -23,7 +23,7 @@ from awid.dns_verify import DnsVerificationError, DomainAuthority
 from awid.id_certificates import encode_id_chain_header, id_certificate_signing_bytes
 from awid.registry import CachedRegistryClient, IDTreeEnrollment, RegistryClient
 from awid_service.deps import get_domain_verifier
-from aweb.api import _build_awid_registry_client
+from aweb.api import _build_awid_registry_client, create_app
 from aweb.identity_binding import IdentityBinding, verify_identity_binding
 from test_awid_registry_client import _FakeRedis
 from test_cli_never_grants import registry_listener
@@ -141,7 +141,7 @@ async def test_factory_without_cached_evidence_never_fetches_a_tree(
         # The enrolled domain publishes no _awid authority: evidence is unavailable.
         raise DnsVerificationError(f"No TXT records found for _awid.{domain}")
 
-    app = FastAPI()
+    app = create_app()
     client = _build_awid_registry_client(
         app,
         redis=_FakeRedis() if redis_present else None,

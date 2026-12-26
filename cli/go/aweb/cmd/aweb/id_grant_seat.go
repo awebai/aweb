@@ -108,7 +108,7 @@ func writeGrantSeatFromFile(from, out string) (grantSeatOutput, error) {
 	if err != nil {
 		return grantSeatOutput{}, err
 	}
-	if err := writeGrantSeat(out, seat.SessionKey, seat.Service, seat.Grant); err != nil {
+	if err := writeGrantSeat(out, seat.SessionKey, seat.Service, nil, seat.Grant); err != nil {
 		return grantSeatOutput{}, err
 	}
 	// The seat must read back as this client reads every seat, or it is not one.

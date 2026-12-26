@@ -3129,13 +3129,19 @@ export function writeKernelShim(home) {
     throw oatsError("E_LAUNCH_SHIM", `cannot write the kernel shim ${shim}${target ? ` (to ${target})` : ""}: ${e.message}; nothing was started`);
   }
 }
-/** A parsed launch command's environment prefix with the home's shim directory first on PATH: a
- *  configuration's PATH (literal or reference) follows it, else the PATH the command runs under. */
-function shimPathPrefix(tokens, binary, home) {
-  const dir = shq(kernelShimDir(home));
+/** What a start puts around the PATH its harness runs under. `prepend`: the home's kernel shim.
+ *  `append`: the directory of this kernel's Node, for the harness's channel, hooks and `oats`, which
+ *  run `node` by name: a tmux server keeps the PATH it was born with, and that may name only a Node
+ *  that is gone. Last, so a `node` the PATH does have wins. */
+const startPath = (home) => ({ prepend: [kernelShimDir(home)], append: [dirname(kernelNode().node)] });
+/** A parsed launch command's environment prefix with startPath's directories around PATH: a
+ *  configuration's PATH (literal or reference), else the PATH the command runs under. */
+function startPathPrefix(tokens, binary, home) {
+  const { prepend, append } = startPath(home);
+  const around = (path) => `PATH=${[...prepend.map(shq), path, ...append.map(shq)].join(":")}`;
   const prefix = tokens.slice(0, binary);
-  const texts = prefix.map((t) => t.name !== "PATH" ? t.text : t.kind === "env" ? `PATH=${dir}:${shq(t.value)}` : `PATH=${dir}:"$${t.source}"`);
-  if (!prefix.some((t) => t.name === "PATH")) texts.push(`PATH=${dir}:"$PATH"`);
+  const texts = prefix.map((t) => t.name !== "PATH" ? t.text : around(t.kind === "env" ? shq(t.value) : `"$${t.source}"`));
+  if (!prefix.some((t) => t.name === "PATH")) texts.push(around(`"$PATH"`));
   return texts;
 }
 /** codex runs tool commands with the PATH it is given here, the one the launching shell has (the
@@ -3152,7 +3158,7 @@ function executionArgv(tokens, binary, harness) {
  *  first on PATH. The persisted bytes never carry it (they stay a shape parseLaunchCommand reads). */
 export function launchShellCommand(command, home, harness) {
   const { tokens, binary } = parseLaunchCommand(command);
-  return [...shimPathPrefix(tokens, binary, home), ...executionArgv(tokens, binary, harness)].join(" ");
+  return [...startPathPrefix(tokens, binary, home), ...executionArgv(tokens, binary, harness)].join(" ");
 }
 
 /** The deployment directory a home belongs to: the one its spawn recorded, else the nearest
@@ -3311,7 +3317,7 @@ function nativeRecordCommand(command, home, harness, { start, scope } = {}) {
   const id = nativeRecorded(harness) ? start ?? prepareNativeStart(home, harness) : null;
   const inner = `${id ? `${shq(process.execPath)} ${shq(recorder)} ${shq(home)} ${shq(id)} ${shq(harness)} ${shq(JSON.stringify(args))} && ` : ""}exec ${executionArgv(tokens, binary, harness).join(" ")}`;
   const wrapper = scope ? agentScopeArgv(scope, agentScopeUnit({ home })).map(shq) : [];
-  return `${[...shimPathPrefix(tokens, binary, home), ...wrapper].join(" ")} /bin/sh -c ${shq(inner)}`;
+  return `${[...startPathPrefix(tokens, binary, home), ...wrapper].join(" ")} /bin/sh -c ${shq(inner)}`;
 }
 /** The agent's scope of the launch of `command` in a pane with `pane`'s environment (paneEnvironment)
  *  → agentScope's answer. The values the probe gets for SCOPE_ENV_NAMES are the ones systemd-run
@@ -3693,9 +3699,9 @@ export function describeLaunchCommand(command) {
  *  `launch-config-reference` (a configuration's fromEnv/fromFile: a secret source, `secret: true`,
  *  its value read on this host as a window's would be). `unset`: the names the launch removes.
  *  `pathPrepend`: the home's kernel shim directory, first on a window's PATH, so the agent's plain
- *  `oats` is this kernel. `args`: the configuration's arguments, then the capabilities' launch
- *  arguments for the harness; never the kernel's own flags, which are `model`, `yolo` and the
- *  prompt (`promptFile`, the home's TASK.md). `previous`: the endpoint of the session this launch
+ *  `oats` is this kernel. `pathAppend`: the directory of this kernel's Node, last on it. `args`: the
+ *  configuration's arguments, then the capabilities' launch arguments for the harness; never the
+ *  kernel's own flags, which are `model`, `yolo` and the prompt (`promptFile`, the home's TASK.md). `previous`: the endpoint of the session this launch
  *  replaces (a start, a restart), null for a home's first launch. */
 /** The trees of a home, as a provider's launch (and its check) is handed them: `<home>/work`,
  *  always and first, then every extra tree of the home by its name. An extra tree is what Git
@@ -3749,7 +3755,7 @@ function providerLaunchInput({ home, instance, recipe, env: hostEnv, removed = [
   }
   return {
     home, instance, harness: recipe.harness, model: recipe.model ?? null, yolo: recipe.yolo ?? null,
-    env, unset: [...removed], pathPrepend: [kernelShimDir(home)],
+    env, unset: [...removed], pathPrepend: startPath(home).prepend, pathAppend: startPath(home).append,
     args: [...(recipe.args || []), ...hookWords], promptFile: join(home, "TASK.md"), previous,
     // The launch's choices (feature launch-choices): names this provider declares, values it reads as data.
     ...(recipe.choices ? { choices: { ...recipe.choices } } : {}),
