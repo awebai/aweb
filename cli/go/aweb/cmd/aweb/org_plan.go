@@ -24,6 +24,7 @@ func newOrgPlanCommand() *cobra.Command {
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			asJSON, _ := cmd.Root().PersistentFlags().GetBool("json")
+			sayOrganizationKeysTracked(cmd.ErrOrStderr())
 			return runOrgPlan(cmd.Context(), cmd.OutOrStdout(), &awid.NetTXTResolver{}, asJSON)
 		},
 	}
