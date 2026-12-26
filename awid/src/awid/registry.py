@@ -149,7 +149,9 @@ MAX_NAMED_REGISTRY_RESPONSE_BYTES = 2 * 1024 * 1024
 MAX_REGISTRY_PAGES = 500
 # A registry that allows fewer rows a page answers with fewer.
 _REVOCATION_PAGE_ROWS = 1000
-_LOST_REVOCATIONS_NAMED = 20
+_LOST_REVOCATIONS_A_LINE = 20
+_LOST_REVOCATIONS_NAMED = 1000
+_LOGGED_ID_CHARACTERS = 100
 
 
 # One original timeout covers network reads and waits. Keep these aliases
@@ -325,6 +327,37 @@ class _RevocationScan:
     # Where the list stood when the read began, to go on from next time. None
     # from a registry without positions, and for a list that never had one.
     position: str | None
+
+
+def _log_lost_revocations(domain: str, name: str, lost: set[str]) -> None:
+    """Name them, for whoever has to revoke them again.
+
+    The registry can be somebody else's, and an ID any text: each one is quoted
+    and cut, and their number is bounded.
+    """
+    ids = sorted(lost)
+    for start in range(
+        0, min(len(ids), _LOST_REVOCATIONS_NAMED), _LOST_REVOCATIONS_A_LINE
+    ):
+        line = ids[start : start + _LOST_REVOCATIONS_A_LINE]
+        logger.warning(
+            "AWID has lost revocations of team %s/%s that this server read before "
+            "(%d to %d of %d). It goes on refusing these certificates; revoke them "
+            "again: %s",
+            domain,
+            name,
+            start + 1,
+            start + len(line),
+            len(ids),
+            ", ".join(ascii(i[:_LOGGED_ID_CHARACTERS]) for i in line),
+        )
+    if len(ids) > _LOST_REVOCATIONS_NAMED:
+        logger.warning(
+            "AWID has lost %d more revocations of team %s/%s, not named here",
+            len(ids) - _LOST_REVOCATIONS_NAMED,
+            domain,
+            name,
+        )
 
 
 def _revocation_ids_to_json(scan: _RevocationScan) -> list[str]:
@@ -2318,6 +2351,15 @@ class RegistryClient:
                 if page == 0 and is_team_not_found(exc.status_code, exc.body):
                     # Released SDK/Cloud callers interpret this as no team;
                     # their independent key read must still establish authority.
+                    if known and base.position is not None:
+                        # Once: what is kept from here has no position.
+                        logger.warning(
+                            "AWID no longer knows team %s/%s. This server goes on "
+                            "refusing the %d certificates that it read as revoked",
+                            domain,
+                            name,
+                            len(known),
+                        )
                     return _RevocationScan(known, None)
                 raise
             entries = _revocation_page_entries(
@@ -2360,18 +2402,7 @@ class RegistryClient:
                 f"AWID revocations pagination exceeded {MAX_REGISTRY_PAGES} pages",
                 status_code=502,
             )
-        lost = sorted(known - revoked)
-        if lost:
-            logger.warning(
-                "AWID has lost %d revocations of team %s/%s that this server read "
-                "before. It goes on refusing these certificates; revoke them "
-                "again: %s%s",
-                len(lost),
-                domain,
-                name,
-                ", ".join(lost[:_LOST_REVOCATIONS_NAMED]),
-                ", ..." if len(lost) > _LOST_REVOCATIONS_NAMED else "",
-            )
+        _log_lost_revocations(domain, name, known - revoked)
         return _RevocationScan(revoked | known, position)
 
     async def get_team_certificate_status_fresh(

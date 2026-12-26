@@ -153,6 +153,16 @@ A self-contained package has an `oats.json`:
   `/compatibility` when it has none), and an older kernel refuses the
   capability with `E_CAPABILITY_INCOMPATIBLE` instead of composing it
   unchecked.
+- `requiresRepository: true` is optional: the capability keeps its files in
+  the repository of the soul that has it, as a knowledge capability does. It
+  counts only in an organization's directory (`aweb-org.yaml`): a soul from a
+  repository has that one, and a soul from a package has the first that the
+  file lists under `repositories:`. A **default** that declares it is left out
+  of a soul that has none, and preview, spawn and `doctor --soul` say so with
+  the warning `default-without-repository`; under aweb the person who starts
+  the agent reads the sentence alone, and `aweb org check` says which defaults
+  wait for a repository. A capability the **soul** names is not left out: it
+  says itself what it lacks.
 - The hooks are `spawn`, `launch`, `retire`, `worktree` and `upgrade`
   ([The worktree event](#the-worktree-event),
   [The upgrade event](#the-upgrade-event)). A hook is a
