@@ -64,9 +64,14 @@ func refuseAgentSession(cmd *cobra.Command, again ...string) error {
 }
 
 // refuseHeldPerson refuses a person whose key their service holds: nothing
-// here can sign as them, and the service has no way yet to ask them.
+// here can sign as them, and the service has no way yet to ask them. In an
+// agent's session a sign-in that cannot be opened is no refusal of its own:
+// refuseAgentSession, which comes next, gives the command for the person.
 func refuseHeldPerson(cmd *cobra.Command, person *personSelection) error {
 	held, _, err := heldSignIn(cmd.Context(), person.ID, person.Domain, teamServiceResolver)
+	if err != nil && agentRuntimeMarker() != "" {
+		return nil
+	}
 	if err != nil || held == nil {
 		return err
 	}

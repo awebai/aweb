@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -191,9 +192,24 @@ func TestAPersonWhoseKeyTheServiceHoldsListsTheAppsOfTheirTeam(t *testing.T) {
 			}
 		}
 	}
+	t.Setenv("CLAUDECODE", "")
 	for teamID, code := range map[string]string{unread: "apps_answer_invalid", "elsewhere:" + w.domain: "team_membership_missing"} {
 		if out, refused := read(teamID); out.exit == 0 || refused.Code != code {
 			t.Fatalf("read the apps of %s: exit %d %+v, want %s", teamID, out.exit, refused, code)
+		}
+	}
+	// A sign-in that cannot be opened hides no command from the person of an
+	// agent.
+	login := filepath.Join(selection.Home, "login.json")
+	if err := os.Rename(login, login+".away"); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("CLAUDECODE", "1")
+	for _, asked := range [][]string{{"install", "https://app.invalid"}, {"uninstall", "tasks"}} {
+		var stdout, stderr bytes.Buffer
+		exit := runCLI([]string{"plugin", asked[0], asked[1], "--team", team, "--human", selection.ID, "--human-domain", selection.Domain}, &stdout, &stderr)
+		if exit == 0 || !strings.Contains(stderr.String(), "\n  "+shellCommand("aweb", "plugin", asked[0], asked[1], "--team", team)) {
+			t.Fatalf("%v with a sign-in that cannot be opened: exit %d %s", asked, exit, stderr.String())
 		}
 	}
 }
