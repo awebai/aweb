@@ -1,0 +1,1 @@
+- **aweb keeps the keys it writes out of your commits.** Where you name a folder for an identity that is in no Git repository, it says that the folder holds a private key. If Git has a key of an agent already, starting that agent says which one and what to do.

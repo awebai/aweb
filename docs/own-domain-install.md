@@ -65,6 +65,9 @@ Git. Copy it again after you add a team, which has a key of its own there. Copy
 `aweb-org.yaml` too, each time you change it.
 [Below](#if-you-lose-this-computer) is how to use the copies.
 
+aweb keeps the keys it writes out of your commits. A copy that you make
+yourself it does not know of.
+
 ## 4. Add this machine
 
 ```sh

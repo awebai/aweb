@@ -198,6 +198,7 @@ func newIDCreateCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
+			sayHoldsKey(cmd.ErrOrStderr(), home.Root)
 			return printOutput(cmd, out, formatIDCreate)
 		},
 	}

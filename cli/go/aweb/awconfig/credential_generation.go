@@ -15,6 +15,7 @@ import (
 	"strings"
 
 	"github.com/awebai/aw/aweb/awid"
+	"github.com/awebai/aw/aweb/internal/githome"
 	"gopkg.in/yaml.v3"
 )
 
@@ -411,6 +412,10 @@ func UpdateCredentials(home string, op CredentialOperation, write func(begin fun
 		}
 		data, err := json.Marshal(CredentialMarker{TxID: hex.EncodeToString(txid), Operation: op, Base: base, TargetGeneration: base.Generation + 1})
 		if err != nil {
+			return err
+		}
+		// It names what replaces a key, so it is kept out of Git as a key is.
+		if err := githome.KeepKeyOut(filepath.Join(home, credentialMarkerFile)); err != nil {
 			return err
 		}
 		if err := atomicWriteFile(filepath.Join(home, credentialMarkerFile), data); err != nil {

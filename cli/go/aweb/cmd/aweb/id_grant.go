@@ -461,6 +461,7 @@ func newIDGrantMintCommand() *cobra.Command {
 					fmt.Fprintf(cmd.ErrOrStderr(), "App %s excluded: %s. Re-approve for this team's installation: %s\n", skipped.AppID, skipped.Code, shellCommand(skipped.RecoveryCommand...))
 				}
 			}
+			sayHoldsKey(cmd.ErrOrStderr(), out)
 			return printOutput(cmd, answer, formatGrantMint)
 		},
 	}

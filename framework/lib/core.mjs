@@ -175,6 +175,7 @@ import { LAYERS, PACKAGE_ID_RE } from "./package-catalog.mjs";
 import { RESERVED_LAUNCH_ENV } from "./reserved-launch-env.mjs";
 import { INSTANCE_IDENTITY_ENV, callerInstance } from "./caller-instance.mjs";
 import { clientCommand, isFrameworkPair } from "./framework-pair.mjs";
+import { keepKeysOut, keysAtStart } from "./keys-in-git.mjs";
 import { readAutomation } from "./made-by-automation.mjs";
 import { workspaceOf } from "./agents-root.mjs";
 export { RESERVED_LAUNCH_ENV } from "./reserved-launch-env.mjs";
@@ -4922,6 +4923,8 @@ function* spawnBody(root, agent, o = {}) {
     catch (x) { e.message += ` — rollback INCOMPLETE, remove ${home} manually: ${x.message}`; unconfirmedSpawn(e); }
     return e;
   };
+  // Before anything can write a key into it.
+  if (isFrameworkPair()) { try { keepKeysOut(home); } catch (e) { throw rollbackEmptyOrPreparedHome(e); } }
   // Workspace model: copy every resolved capability WHOLE into the new home
   // (.oats/modules/<cap>/, its skills flat in .agents/skills/<skill>/) and record modules/providers
   // in instance.json. Then REBUILD the capability rows against the copies that
@@ -6614,7 +6617,8 @@ function treeDigests(root, { excludeRoot = new Set(), excludePaths = [], instanc
       const childRel = rel.length ? Buffer.concat([rel, PATH_SEPARATOR_BYTES, nameBytes]) : nameBytes;
       if ((!relText && excludeRoot.has(name)) || (excluded.size && excluded.has(childRel.toString("hex")))) continue;
       const childRelText = relText ? join(relText, name) : name;
-      const storedPassesOver = instanceHome && ((!relText && (KERNEL_HOME_RECEIPTS.has(name) || KERNEL_HOME_RECEIPT_PATTERNS.some((p) => p.test(name)))) || HARNESS_HOME_SETTINGS.has(childRelText) || KERNEL_HOME_STATE_DIRS.has(childRelText) || (relText === ".oats" && (UPGRADE_RECEIPT_NAME_RE.test(name) || /^\.staging-upgrade-[a-f0-9]+$/.test(name) || KERNEL_HOME_TURN_RECORD_RE.test(name))));
+      // (`.gitignore`: a start writes it into a home that an earlier version made, lib/keys-in-git.mjs.)
+      const storedPassesOver = instanceHome && ((!relText && (name === ".gitignore" || KERNEL_HOME_RECEIPTS.has(name) || KERNEL_HOME_RECEIPT_PATTERNS.some((p) => p.test(name)))) || HARNESS_HOME_SETTINGS.has(childRelText) || KERNEL_HOME_STATE_DIRS.has(childRelText) || (relText === ".oats" && (UPGRADE_RECEIPT_NAME_RE.test(name) || /^\.staging-upgrade-[a-f0-9]+$/.test(name) || KERNEL_HOME_TURN_RECORD_RE.test(name))));
       if (storedPassesOver && !x) continue;
       const on = storedOn && !storedPassesOver;
       const s = on ? outerS : null, v = on ? outerV : null;
@@ -8386,11 +8390,12 @@ function startClaimed(verb, home, o) {
   }
   const held = claimHomeFor(verb, basename(real), real);
   try {
+    const keys = isFrameworkPair() ? keysAtStart(real) : [];
     let started;
     try { started = startSession(real, requested ? { ...o, [REQUESTED_HOME_GUARD]: requested } : o); }
     catch (e) { noteStartFailed(real, e); throw e; }
     noteStartFailed(real, null);
-    return started;
+    return keys.length ? { ...started, warnings: [...(started.warnings ?? []), ...keys] } : started;
   } finally { releaseHomeClaim(held); }
 }
 /** Feature thread-tie (lib/live-state.mjs): the home's record of a failed start, under the start's claim.
