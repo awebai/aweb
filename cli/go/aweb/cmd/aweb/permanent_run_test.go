@@ -314,13 +314,24 @@ func testPermanentRun(t *testing.T, mode string) {
 			if err != nil {
 				t.Fatal(err)
 			}
+			// The apps of the run, which its mint wrote beside the grant home.
+			apps := filepath.Join(seatAppsRoot(held.GrantHome), pluginsDir)
+			if err := os.MkdirAll(apps, 0o700); err != nil {
+				t.Fatal(err)
+			}
 			service.away.Store(true)
 			_, kept, err := start(home, binding)
 			if err != nil || kept.Status != "kept" || kept.GrantID != held.GrantID || kept.RunID != held.RunID || !strings.Contains(kept.Reason, "503") {
 				t.Fatalf("a start while the service is away: %+v, %v", kept, err)
 			}
+			if _, err := os.Stat(apps); err != nil {
+				t.Fatalf("a run that goes on lost its apps: %v", err)
+			}
 			if err := clearPermanentSeat(held.GrantHome); err != nil {
 				t.Fatal(err)
+			}
+			if _, err := os.Lstat(seatAppsRoot(held.GrantHome)); !os.IsNotExist(err) {
+				t.Fatalf("an ended run leaves its apps: %v", err)
 			}
 			if _, _, err := start(home, binding); refusalCode(err) != "permanent_service_unavailable" {
 				t.Fatalf("a start with no grant and no service: %v", err)
