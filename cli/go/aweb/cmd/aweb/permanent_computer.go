@@ -51,22 +51,29 @@ func backgroundServiceRuns(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	return serviceForPermanentAgents(status, nil, func() error { return service.VerifyManagedPID(ctx, status.PID, self) })
+	return serviceForPermanentAgents(status, nil, func(pid int) error { return service.VerifyManagedPID(ctx, pid, self) })
 }
 
 // serviceForPermanentAgents is why the service that status describes cannot
 // hold a permanent agent's identity, or nil. unread is why status could not be
-// told; verify is whether its process is this aweb's.
-func serviceForPermanentAgents(status wakeservice.Status, unread error, verify func() error) error {
+// told; verify is whether the process pid is this aweb's service, as the start
+// itself asks it.
+func serviceForPermanentAgents(status wakeservice.Status, unread error, verify func(pid int) error) error {
 	const code = "background_service_unavailable"
+	// The process that the service names itself: a shell without the settings
+	// of the person's session gets no PID from systemd for one that runs.
+	pid := status.PID
+	if status.Broker.Running {
+		pid = status.Broker.PID
+	}
 	switch {
 	case unread != nil:
 		return refuse(code, "aweb can't tell whether its background service runs on this computer, and a permanent agent needs it. aweb wake service status says more.")
 	case !status.Installed:
 		return refuse(code, "aweb's background service isn't installed on this computer, and a permanent agent needs it. Run aweb machine add, then this command again.")
-	case status.PID == 0:
+	case pid == 0:
 		return refuse(code, "aweb's background service is installed on this computer and isn't running, and a permanent agent needs it. Run aweb wake service install to start it, then this command again.")
-	case verify() != nil:
+	case verify(pid) != nil:
 		return refuse(code, "aweb's background service on this computer isn't the one of this aweb, and a permanent agent needs that one. Run aweb wake service install, then this command again.")
 	}
 	return nil
