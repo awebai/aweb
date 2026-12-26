@@ -106,6 +106,23 @@ func (p *permanentRunWorld) answers(round string, ids []string, waited <-chan aw
 // Claude's and pi's way: aweb's own channel.
 func TestTheChannelBringsAPermanentRunItsMailAndChat(t *testing.T) {
 	p := newPermanentRunWorld(t)
+	// Its team sees when it was last here, as any other agent: only the
+	// channel's heartbeat, under the run's grant, moves that.
+	lastSeen := func() string {
+		t.Helper()
+		var status workspaceStatusOutput
+		if run := p.as(p.bob, "workspace", "status", "--json"); run.exit != 0 || json.Unmarshal(run.stdout, &status) != nil {
+			t.Fatalf("bob's team: exit %d: %s%s", run.exit, run.stdout, run.stderr)
+		}
+		for _, member := range status.Team {
+			if member.Alias == "resident" {
+				return derefString(member.LastSeen)
+			}
+		}
+		t.Fatalf("bob's team has no resident: %+v", status.Team)
+		return ""
+	}
+	connected := lastSeen()
 	texts, waited := p.writes("channel")
 	ids := make([]string, len(texts))
 	for id, line := range readChannel(t, p.ctx, p.w.stack, p.grant, len(texts), time.Minute) {
@@ -114,6 +131,9 @@ func TestTheChannelBringsAPermanentRunItsMailAndChat(t *testing.T) {
 			t.Fatalf("the channel gives the run %+v", line)
 		}
 		ids[i] = id
+	}
+	if here := lastSeen(); here <= connected {
+		t.Fatalf("its team last saw it at %s, and it ran since %s", here, connected)
 	}
 	p.answers("channel", ids, waited)
 	// The run has ended: nothing goes out under its grant.

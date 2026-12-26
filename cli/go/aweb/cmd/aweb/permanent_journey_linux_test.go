@@ -346,6 +346,14 @@ func TestInstalledPairRunsAPermanentAgent(t *testing.T) {
 	}
 	three := again("start it after it was killed", two)
 	step("started after it was killed: the grant that was left is ended")
+	// However often it starts, the machine keeps one entry for the agent.
+	store, err := wakeStore("", false)
+	if err != nil || store == nil {
+		t.Fatalf("the machine's wake store: %v", err)
+	}
+	if index, err := readMachineCustodyIndex(store.Dir()); err != nil || len(index.Runs) != 1 || index.Runs[three.id].Request.RunID != three.id {
+		t.Fatalf("the machine's custody after three starts: %+v, %v", index.Runs, err)
+	}
 
 	// 8. Its owner ends it here: the run, its grant and its files. The agent
 	// keeps its identity and its mail, and can be started afresh.
