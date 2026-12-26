@@ -1,6 +1,7 @@
 package main
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/awebai/aw/aweb/awid"
@@ -63,6 +64,9 @@ func TestApplyAsksOnceAtATerminalAndLetsAScriptGoOn(t *testing.T) {
 		{name: "a no at a terminal", plan: plan(), answer: func(string) (bool, error) { return false, nil }, refused: "apply_not_confirmed"},
 		{name: "a program that reads JSON", plan: plan(), answer: func(string) (bool, error) { t.Error("asked"); return false, nil }, asJSON: true},
 		{name: "nothing to change", plan: &orgPlan{record: map[string]any{}}, answer: func(string) (bool, error) { t.Error("asked"); return false, nil }},
+		{name: "an applied file that can't be read here", plan: &orgPlan{record: map[string]any{}, unread: true, uncompared: []string{"automations"}}, answer: func(question string) (bool, error) {
+			return strings.Contains(question, "Not compared: automations"), nil
+		}, asked: true},
 		{name: "a removal with nobody there", plan: plan("remove team main"), answer: func(string) (bool, error) { return false, awid.ErrNoTerminal }, refused: "confirmation_required"},
 	} {
 		asked, err := confirmChanges(c.plan, c.answer, c.asJSON)
