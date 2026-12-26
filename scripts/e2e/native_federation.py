@@ -9,7 +9,8 @@ back independently, from the registry or from the server's own Postgres.
 
 The journey proves, in order: the build is this source; each namespace's team
 exists under its controller's key act; each side's addressed member and local
-teammate hold their team certificates; each team is registered with, and
+teammate hold their team certificates, the addressed member signed for by a
+person; each team is registered with, and
 publishes, its own server; each member's workspace is bound to its own server
 and to no other; plaintext mail and its reply are stored on the members' own
 server only. Then the cross-server control: native aweb has no command that
@@ -23,10 +24,13 @@ the project left nothing behind.
 """
 
 from dataclasses import dataclass
+import importlib.util
 import json
 import os
 from pathlib import Path
+import re
 import secrets
+import shlex
 import shutil
 import signal
 import subprocess
@@ -41,6 +45,7 @@ ORIGINS = {side: f"http://{side}.localhost:8000" for side in SIDES}
 DOMAINS = {side: f"{side}.test.local" for side in SIDES}
 MEMBERS = {"alpha": "alice", "beta": "bob"}
 TEAMMATES = {"alpha": "ann", "beta": "bea"}
+PERSON_DOMAIN = "people.test.local"
 SERVICE_TOKEN = "native-federation-probe-service-token-32-bytes"
 # With a federation authority, the sending server resolves the recipient's
 # address through it, and refuses an address with no delivery origin as the
@@ -65,6 +70,7 @@ ZONE_HEAD = (
 )
 COREFILE = ".:53 {\n  errors\n  file /zones/test.local.zone test.local {\n    reload 1s\n  }\n  forward . 127.0.0.11\n}\n"
 HOMES = "/work/homes"
+PERSON_USER = f"{HOMES}/person-user"
 
 
 @dataclass
@@ -365,6 +371,16 @@ def stage_launcher(work):
     copied.chmod(0o644)
 
 
+def person_terminal():
+    """The reviewed E5 adapter's terminal, whose file name is no module name."""
+    spec = importlib.util.spec_from_file_location(
+        "e5_person_pty", REPO / "scripts/e2e/installed/e5-person-pty.py"
+    )
+    adapter = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(adapter)
+    return adapter.terminal
+
+
 class Probe:
     def __init__(self, evidence, work, source_sha, runner=None):
         self.runner = runner or run_command
@@ -376,14 +392,15 @@ class Probe:
         self.records = {}
         self.serial = 1
         self.facts = {side: {} for side in SIDES}
+        self.person = None
 
     # --- the project ---
 
     def run(self, *args, input=None, timeout=600):
         return self.runner(args, input=input, timeout=timeout)
 
-    def compose(self, *args, input=None, timeout=600):
-        return self.run(
+    def compose_argv(self, *args):
+        return [
             "docker",
             "compose",
             "-p",
@@ -391,9 +408,10 @@ class Probe:
             "-f",
             str(self.compose_file),
             *args,
-            input=input,
-            timeout=timeout,
-        )
+        ]
+
+    def compose(self, *args, input=None, timeout=600):
+        return self.run(*self.compose_argv(*args), input=input, timeout=timeout)
 
     def require(self, result, what):
         if result.code != 0:
@@ -585,18 +603,42 @@ class Probe:
         selected = ["--identity-home", f"{HOMES}/{home}"] if home else []
         return self.client("aweb", "--json", *selected, *args)
 
-    def client(self, *argv, workdir=None):
-        """One command in the client container, from workdir when one is
-        named; every invocation, with that workdir, is kept in the evidence."""
+    def as_person(self, *args, workdir=None):
+        """One aweb command in the client container by the person who answers
+        for the agents: another user of it, with a HOME of their own."""
+        return self.client("aweb", "--json", *args, workdir=workdir, home=PERSON_USER)
+
+    def person_types(self, *args, question, reply):
+        """One aweb command by that person at a terminal of their own, who
+        types reply when it asks exactly question."""
+        argv = ["aweb", "--json", *args]
+        shown = person_terminal()(
+            self.compose_argv("exec", "-e", f"HOME={PERSON_USER}", "cli", *argv),
+            [("question", re.escape(question), reply)],
+        )
+        result = Result(shown["exit"], shown["stdout"], shown["error"] or "")
+        self.record(argv, result, home=PERSON_USER)
+        expect(shown["error"] is None, f"{argv} at the terminal: {shown}")
+        return result
+
+    def client(self, *argv, workdir=None, home=None):
+        """One command in the client container, from workdir and with HOME
+        home when they are named; every invocation, with both, is kept in the
+        evidence."""
         argv = list(argv)
         where = ["-w", workdir] if workdir else []
+        where += ["-e", f"HOME={home}"] if home else []
         result = self.compose("exec", "-T", *where, "cli", *argv, timeout=120)
+        self.record(argv, result, workdir=workdir, home=home)
+        return result
+
+    def record(self, argv, result, **where):
         with (self.evidence / "commands.jsonl").open("a") as log:
             log.write(
                 json.dumps(
                     dict(
                         argv=argv,
-                        **({"workdir": workdir} if workdir else {}),
+                        **{name: value for name, value in where.items() if value},
                         code=result.code,
                         stdout=result.stdout,
                         stderr=result.stderr,
@@ -604,7 +646,6 @@ class Probe:
                 )
                 + "\n"
             )
-        return result
 
     def registry_get(self, path):
         """One record as the registry serves it, or None when it has none."""
@@ -724,9 +765,115 @@ def namespace_team(probe, side):
     return dict(prepared=prepared, created=created, key_act=act)
 
 
+def answering_person(probe):
+    """The person who answers for both sides' addressed agents: they found an
+    organisation at a domain of their own, which makes their ID."""
+    organisation = f"{HOMES}/person-organisation"
+    for path in (PERSON_USER, organisation):
+        (probe.work / "homes" / Path(path).name).mkdir(mode=0o700)
+    prepared = answer(
+        probe.as_person(
+            "org",
+            "prepare",
+            "--root-domain",
+            PERSON_DOMAIN,
+            "--registry",
+            REGISTRY,
+            "--home",
+            f"{HOMES}/person-founder",
+            workdir=organisation,
+        ),
+        "aweb org prepare",
+    )
+    probe.publish(prepared["dns"]["name"], prepared["dns"]["value"])
+    probe.await_record(prepared["dns"]["name"], prepared["dns"]["value"])
+    finish = shlex.split(prepared["finish_command"])[1:]
+    created = answer(
+        probe.as_person(
+            *("people" if word == "NAME" else word for word in finish),
+            workdir=organisation,
+        ),
+        "aweb org create",
+    )
+    expect(
+        (created["status"], created["code"], created["founder_id"])
+        == ("created", "organisation_ready", prepared["founder_id"]),
+        f"org create answered {created}",
+    )
+    probe.person = created["founder_id"]
+    return dict(prepared=prepared, created=created)
+
+
+def signed_for(probe, home, name, did_aw):
+    """The person signs for the registered agent did_aw of home, as aweb tells
+    the owner of an agent nobody signed for: they invite it, it asks for its
+    certificate, they approve it at their terminal by its key's fingerprint,
+    and it imports and registers the certificate."""
+    child = ["id", "child", "--human", probe.person, "--human-domain", PERSON_DOMAIN]
+    request, response = f"{HOMES}/{home}.request.json", f"{HOMES}/{home}.response.json"
+    invitation = answer(
+        probe.as_person(
+            *child,
+            "invite",
+            "--kind",
+            "agent",
+            "--subject-id",
+            did_aw,
+            "--recipient",
+            name,
+        ),
+        "aweb id child --human invite",
+    )
+    requested = answer(
+        probe.aweb(
+            home,
+            "id",
+            "parent",
+            "request",
+            "--invitation-id",
+            invitation["invitation_id"],
+            "--parent",
+            probe.person,
+            "--domain",
+            PERSON_DOMAIN,
+            "--out",
+            request,
+        ),
+        "aweb id parent request --parent",
+    )
+    received = answer(
+        probe.as_person(*child, "receive", request), "aweb id child --human receive"
+    )
+    expect(
+        (received["id"], received["request_id"]) == (did_aw, requested["request_id"]),
+        f"the person received {received}, not {requested}",
+    )
+    approved = probe.person_types(
+        *child,
+        "approve",
+        requested["request_id"],
+        "--out",
+        response,
+        question=f"Fingerprint {requested['fingerprint']}. "
+        f"Does it match what {name} told you? [y/N] ",
+        reply="y",
+    )
+    expect(approved.code == 0, f"approve exited {approved.code}: {approved.stdout}")
+    imported = answer(
+        probe.aweb(home, "id", "parent", "import", response, "--domain", PERSON_DOMAIN),
+        "aweb id parent import",
+    )
+    expect(
+        (imported["id"], imported["registration"]) == (did_aw, "registered"),
+        f"import answered {imported}, not {did_aw} registered",
+    )
+    return imported
+
+
 def addressed_member(probe, side):
-    """The owner's home creates the side's addressed identity, which the team
-    key's owner admits as a global member; it fetches its certificate."""
+    """The owner's home creates the side's addressed identity, which the
+    person signs for and the team key's owner then admits as a global member;
+    it fetches its certificate."""
     facts = probe.facts[side]
     person, domain = MEMBERS[side], facts["domain"]
     created = answer(
@@ -753,6 +900,7 @@ def addressed_member(probe, side):
         == (created["did_aw"], created["did_key"]),
         f"the registry holds the address as {registered}",
     )
+    signed = signed_for(probe, facts["owner"], person, created["did_aw"])
     added = answer(
         probe.aweb(
             facts["owner"],
@@ -781,7 +929,13 @@ def addressed_member(probe, side):
             home=facts["owner"], alias=person, address=address, did_aw=created["did_aw"]
         )
     )
-    return dict(created=created, registered=registered, added=added, fetched=fetched)
+    return dict(
+        created=created,
+        registered=registered,
+        signed=signed,
+        added=added,
+        fetched=fetched,
+    )
 
 
 def fetch_certificate(probe, side, home, added, alias):
@@ -1363,6 +1517,7 @@ def cases():
     ]
     return [
         ("head-build", head_build),
+        ("answering-person", answering_person),
         *each(namespace_team),
         *each(addressed_member),
         *each(local_teammate),
