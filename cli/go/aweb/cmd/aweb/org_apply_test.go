@@ -22,8 +22,10 @@ import (
 func (o foundedOrg) apply(t *testing.T, home string) (string, error) {
 	t.Helper()
 	return o.applyAsking(t, home, func(question string) (bool, error) {
-		t.Errorf("asked %q, though nothing is removed", question)
-		return false, nil
+		if !strings.HasSuffix(question, "\nApply these changes to "+o.domain+"? [y/N] ") {
+			t.Errorf("asked %q, without the changes", question)
+		}
+		return true, nil
 	})
 }
 

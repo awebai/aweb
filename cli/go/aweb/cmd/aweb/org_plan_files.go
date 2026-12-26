@@ -4,6 +4,8 @@ import (
 	"context"
 	"fmt"
 	"slices"
+	"strings"
+	"unicode"
 )
 
 // holdsOnceApplied ends a change that no record holds: it counts from the
@@ -136,6 +138,20 @@ func fileChanges(applied, next *orgDefinition) []string {
 		}
 	}
 	return changes
+}
+
+// oneLine is text with every character that does not print written out, so
+// that a name in the file cannot look like another line of the plan.
+func oneLine(text string) string {
+	var line strings.Builder
+	for _, r := range text {
+		if unicode.IsPrint(r) {
+			line.WriteRune(r)
+		} else {
+			fmt.Fprintf(&line, "\\u%04x", r)
+		}
+	}
+	return line.String()
 }
 
 func offersSoul(team, soul string) string {

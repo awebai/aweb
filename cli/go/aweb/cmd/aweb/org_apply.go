@@ -10,12 +10,14 @@ import (
 	"os/exec"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"time"
 
 	"github.com/awebai/aw/aweb/awid"
 	"github.com/awebai/aw/aweb/internal/orgcreate"
 	"github.com/spf13/cobra"
+	"golang.org/x/term"
 )
 
 func newOrgApplyCommand() *cobra.Command {
@@ -91,7 +93,7 @@ func applyOrgPlan(ctx context.Context, out io.Writer, resolver awid.TXTResolver,
 		if request.home != "" {
 			return usage("--home is for a domain whose key you hold; the hosted service holds the key of %s", definition.Organization)
 		}
-		if err := confirmPlan(ctx, resolver, definition, plan, commit, request); err != nil {
+		if err := confirmPlan(ctx, out, resolver, definition, plan, commit, request, asJSON); err != nil {
 			return err
 		}
 		return applyHostedOrg(ctx, out, resolver, plan, request, asJSON)
@@ -108,7 +110,7 @@ func applyOrgPlan(ctx context.Context, out io.Writer, resolver awid.TXTResolver,
 	if home, err = filepath.Abs(home); err != nil {
 		return err
 	}
-	if err := confirmPlan(ctx, resolver, definition, plan, commit, request); err != nil {
+	if err := confirmPlan(ctx, out, resolver, definition, plan, commit, request, asJSON); err != nil {
 		return err
 	}
 	check := func() error {
@@ -125,11 +127,20 @@ func applyOrgPlan(ctx context.Context, out io.Writer, resolver awid.TXTResolver,
 	return plan.write(out, asJSON, "applied", "Applied.")
 }
 
-// confirmPlan has the person confirm what plan removes, unless they have said
-// yes to all of it, and then holds that what they read is still so.
-func confirmPlan(ctx context.Context, resolver awid.TXTResolver, definition *orgDefinition, plan *orgPlan, commit any, request orgApply) error {
+// confirmPlan shows what plan changes before any of it is signed, has the
+// person at the terminal confirm it, unless they have said yes to all of it,
+// and then holds that what they read is still so. With nobody at a terminal a
+// plan that removes nothing goes on, as a person's own script needs.
+func confirmPlan(ctx context.Context, out io.Writer, resolver awid.TXTResolver, definition *orgDefinition, plan *orgPlan, commit any, request orgApply, asJSON bool) error {
+	asked := request.shown
 	if !request.shown {
-		if err := confirmRemovals(plan, request.confirm); err != nil {
+		if !asJSON {
+			if err := plan.announce(out); err != nil {
+				return err
+			}
+		}
+		var err error
+		if asked, err = confirmChanges(out, plan, request.confirm, asJSON); err != nil {
 			return err
 		}
 	}
@@ -137,7 +148,7 @@ func confirmPlan(ctx context.Context, resolver awid.TXTResolver, definition *org
 	if err != nil || !bytes.Equal(held, definition.source) || definitionCommit(ctx, definition.source) != commit {
 		return refuse("definition_changed", "aweb-org.yaml, or its commit, changed meanwhile, so nothing was applied. Run this again to see what it changes now.")
 	}
-	if !request.shown && len(plan.removes) == 0 {
+	if !asked {
 		return nil
 	}
 	// Publishing replaces whatever record is there, and what was confirmed is
@@ -152,24 +163,33 @@ func confirmPlan(ctx context.Context, resolver awid.TXTResolver, definition *org
 	return nil
 }
 
-// confirmRemovals asks, naming everything that plan removes, whether to apply
-// it. A plan that removes nothing is not asked about.
-func confirmRemovals(plan *orgPlan, confirm awid.ConfirmPrompt) error {
-	if len(plan.removes) == 0 {
-		return nil
+// confirmChanges asks whether to apply what plan changes, and reports whether
+// it did. A plan that removes something is always asked about; any other only
+// at a terminal, and not for a program that reads JSON.
+func confirmChanges(out io.Writer, plan *orgPlan, confirm awid.ConfirmPrompt, asJSON bool) (bool, error) {
+	present := confirm != nil || humanAtTerminal() == nil
+	if len(plan.changes) == 0 || len(plan.removes) == 0 && (asJSON || !present) {
+		return false, nil
 	}
 	if confirm == nil {
 		confirm = confirmAtTerminal
 	}
-	removes := strings.Join(plan.removes, "\n") + "\n"
-	confirmed, err := confirm(fmt.Sprintf("Applying aweb-org.yaml to %s will:\n%sApply it? [y/N] ", plan.record["domain"], removes))
+	question := fmt.Sprintf("Apply these changes to %s? [y/N] ", plan.record["domain"])
+	if screen, ok := out.(*os.File); asJSON || !ok || !term.IsTerminal(int(screen.Fd())) {
+		// What was printed, or not, is not on the person's screen.
+		question = strings.Join(append(slices.Clone(plan.changes), question), "\n")
+	}
+	confirmed, err := confirm(question)
+	if err != nil && len(plan.removes) > 0 {
+		return false, refuse("confirmation_required", "Applying aweb-org.yaml to %s will:\n%s\nIt needs a person at a terminal to confirm that. Nothing was applied.", plan.record["domain"], strings.Join(plan.removes, "\n"))
+	}
 	if err != nil {
-		return refuse("confirmation_required", "Applying aweb-org.yaml to %s will:\n%sIt needs a person at a terminal to confirm that. Nothing was applied.", plan.record["domain"], removes)
+		return false, err
 	}
 	if !confirmed {
-		return refuse("apply_not_confirmed", "Nothing was applied.")
+		return false, refuse("apply_not_confirmed", "Nothing was applied.")
 	}
-	return nil
+	return true, nil
 }
 
 // confirmAtTerminal asks the person at the terminal, and fails when there is
