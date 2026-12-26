@@ -272,9 +272,9 @@ has no command yet that gives you new keys.
 
 ## If Git has your organization's keys
 
-An earlier version of aweb could keep the keys in the organization's directory,
-in `.aweb-founder`. If that folder was committed, whoever has the repository, or
-a copy of it, controls your organization. In this order:
+Your organization's keys must never be in a Git repository. If the folder
+`.aweb-founder` was committed, whoever has the repository, or a copy of it,
+controls your organization. In this order:
 
 1. **Stop the reading.** Make the repository private and take out everybody who
    doesn't need it. A key that was public has to be taken for known.

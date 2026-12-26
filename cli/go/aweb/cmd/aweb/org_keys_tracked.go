@@ -27,8 +27,8 @@ func guideLink(file, anchor string) string {
 }
 
 // organizationKeysTracked is what the person has to know when Git has the keys
-// of organization, in the founding's folder that an earlier version kept in the
-// organization's directory dir; empty when it has none. An agent may read it
+// of organization, in .aweb-founder of the organization's directory dir; empty
+// when it has none. An agent may read it
 // too, so it names no command.
 func organizationKeysTracked(dir, organization string) string {
 	if filepath.Base(organization) != organization {
