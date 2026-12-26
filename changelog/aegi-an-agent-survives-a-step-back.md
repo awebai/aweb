@@ -1,1 +1,1 @@
-- An agent made by this version keeps its mail and chat when you go back to an earlier version of aweb, and when you update again.
+- An agent made by this version keeps its mail and chat when you go back to an earlier version of aweb, and when you update again. Stop your permanent agents (`aweb stop NAME`) before you go back: an earlier version may refuse to start them until you update again.
