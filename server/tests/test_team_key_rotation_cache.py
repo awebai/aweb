@@ -13,6 +13,7 @@ import os
 from types import SimpleNamespace
 from uuid import uuid4
 
+import awid.registry as registry_module
 import httpx
 from request_signing import signed_request_headers
 import pytest
@@ -104,8 +105,6 @@ async def world(monkeypatch, aweb_cloud_db):
             == 0
         )
 
-    env.redis = Redis.from_url(os.environ["REDIS_URL"], decode_responses=True)
-
     def client():
         value = LegacyCacheRegistry(
             registry_url="http://registry.test",
@@ -116,20 +115,21 @@ async def world(monkeypatch, aweb_cloud_db):
         return value
 
     env.client = client
-    env.registry = client()
-    for name in env.keys:
-        await env.registry.get_team_public_key(domain, name)
-        await env.registry.get_team_revocations(domain, name)
-    env.key_reads = env.revocation_reads = 0
-    env.entered.clear()
-    try:
-        yield env
-    finally:
-        for value in env.clients:
-            await value.aclose()
-        async for key in env.redis.scan_iter(match=f"*{domain}*"):
-            await env.redis.delete(key)
-        await env.redis.aclose()
+    async with Redis.from_url(os.environ["REDIS_URL"], decode_responses=True) as redis:
+        env.redis = redis
+        try:
+            env.registry = client()
+            for name in env.keys:
+                await env.registry.get_team_public_key(domain, name)
+                await env.registry.get_team_revocations(domain, name)
+            env.key_reads = env.revocation_reads = 0
+            env.entered.clear()
+            yield env
+        finally:
+            for value in env.clients:
+                await value.aclose()
+            async for key in redis.scan_iter(match=f"*{domain}*"):
+                await redis.delete(key)
 
 
 async def _elapse(env, seconds):
@@ -276,12 +276,14 @@ async def test_new_key_retry_reads_revocations_again(world):
 @pytest.mark.asyncio
 @pytest.mark.parametrize("status", [200, 500, 404])
 async def test_unchanged_or_failed_refresh_keeps_401_and_original_fact_age(
-    world, status
+    world, status, monkeypatch
 ):
     env = world
     cache_key = env.registry._team_public_key_cache_key(env.domain, "backend")
     before = await env.redis.get(cache_key)
-    await _elapse(env, 2)
+    # A read that renewed the age would write another second than the first.
+    now = registry_module._cache_now
+    monkeypatch.setattr(registry_module, "_cache_now", lambda: now() + 2)
     env.status = status
     assert (await _refused(env))["code"] == "team_key_not_current"
     assert env.key_reads == 1
