@@ -47,10 +47,10 @@ func (e *MessageIDConflictError) Error() string {
 }
 
 // SendOutcomeUnknownError is a send whose outcome cannot be told: the service
-// did not answer, or it refused the ID as taken and the read that must tell
-// failed or showed nothing that could be checked, or it refused a second try
-// after a first one that may be stored. The same mail under the same ID may be
-// tried again: it never makes a second message.
+// did not answer, refused the ID as taken, or refused a second try after a first
+// one that may be stored, and the read that must tell failed or showed nothing
+// that could be checked. The same mail under the same ID may be tried again: it
+// never makes a second message.
 type SendOutcomeUnknownError struct {
 	MessageID string
 	// Chat: a chat message, which no command sends again under its ID.
@@ -82,6 +82,14 @@ func unknownAfterRefusal(messageID, path string, refused *APIError) error {
 	return &SendOutcomeUnknownError{
 		MessageID: messageID, Chat: isChatSendPath(path),
 		Err: fmt.Errorf("the first try got no answer, and a later one was refused (%s)", why),
+	}
+}
+
+// unknownAfterNoAnswer is a send that may be stored, though no try of it got an answer.
+func unknownAfterNoAnswer(messageID, path string, err error) error {
+	return &SendOutcomeUnknownError{
+		MessageID: messageID, Chat: isChatSendPath(path),
+		Err: fmt.Errorf("the service did not answer the send: %w", err),
 	}
 }
 
