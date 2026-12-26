@@ -245,7 +245,9 @@ func newRoleHolderWorld(t *testing.T, ctx context.Context, manifest func(origin,
 func TestAPersonRegistersAPasskeyAndTheOwnerDesignatesThem(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Minute)
 	defer cancel()
-	w := newRoleHolderWorld(t, ctx, func(origin, humanOrigin string) []byte { return holderManifest(t, origin, humanOrigin) })
+	w := newRoleHolderWorld(t, ctx, func(origin, humanOrigin string) []byte {
+		return withoutHooks(t, holderManifest(t, origin, humanOrigin))
+	})
 	app, principal, person, installationID, cert := w.app, w.principal, w.person, w.installationID, w.cert
 	credential := testHolderExport().Credential
 	credential.RPID = "localhost"
@@ -365,7 +367,7 @@ func TestAPersonRegistersAPasskeyAndTheOwnerDesignatesThem(t *testing.T) {
 	// nothing is started or signed from either, until the team takes it.
 	starts, acts := len(app.starts), len(receiver.delivered())
 	revoke := []string{"app", "role", "revoke", "fixture", "--role", "fixture.steward", "--principal", principal, "--yes"}
-	w.ownerActWorld.app.publish(bytes.ReplaceAll(holderManifest(t, w.appOrigin, w.humanOrigin), []byte("fixture.owner"), []byte("fixture.steward")))
+	w.ownerActWorld.app.publish(bytes.ReplaceAll(withoutHooks(t, holderManifest(t, w.appOrigin, w.humanOrigin)), []byte("fixture.owner"), []byte("fixture.steward")))
 	if out, code := register("fixture", "--role", "fixture.steward"); out.exit == 0 || code != appmanifest.CodeVariantDigestMismatch || !strings.Contains(string(out.stdout), "aweb plugin update fixture") {
 		t.Fatalf("a changed manifest: exit %d code %q\n%s", out.exit, code, out.stdout)
 	}

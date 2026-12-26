@@ -250,6 +250,9 @@ func (c *Client) signEnvelope(ctx context.Context, env *MessageEnvelope) (signed
 	if c.plainMessageSigner == nil || strings.TrimSpace(c.grantID) == "" {
 		return signedFields{}, nil
 	}
+	if env.ThreadAct != nil {
+		return c.signThreadActViaCustody(ctx, env)
+	}
 	// Grant session keys are request-auth keys only.  A local custody signer may
 	// build and sign an ordinary message envelope with the resident subject key.
 	audience := "local-resident-custody"

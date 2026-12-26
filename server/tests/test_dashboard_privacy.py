@@ -13,6 +13,7 @@ import json
 import os
 import socket
 import ssl
+import time
 from types import SimpleNamespace
 from uuid import uuid4
 
@@ -502,6 +503,42 @@ async def test_team_stream_suppresses_old_publishers_and_keeps_task_activity(
         }
         await env.redis.publish(team_events_channel_name(TEAM), json.dumps(control))
         assert await _next_event(lines) == control
+
+
+@pytest.mark.asyncio
+async def test_the_team_stream_ends_with_the_token_that_opened_it(
+    registered_privacy_app,
+):
+    env = registered_privacy_app
+    end = int(time.time()) + 3
+    received = []
+
+    async def publish():
+        while True:
+            event = {"type": "task.created", "team_id": TEAM, "sent": time.time()}
+            await env.redis.publish(team_events_channel_name(TEAM), json.dumps(event))
+            await asyncio.sleep(0.05)
+
+    async with (
+        asyncio.timeout(20),
+        env.client.stream(
+            "GET",
+            f"/v1/teams/{TEAM}/events/stream",
+            headers={"X-Dashboard-Token": _make_jwt([TEAM], exp=end)},
+        ) as response,
+    ):
+        publisher = asyncio.create_task(publish())
+        try:
+            async for line in response.aiter_lines():
+                if line.startswith("data: ") and "sent" in (
+                    event := json.loads(line.removeprefix("data: "))
+                ):
+                    received.append(event["sent"])
+        finally:
+            publisher.cancel()
+
+    assert received
+    assert max(received) < end
 
 
 @pytest.mark.asyncio

@@ -342,6 +342,13 @@ person leaves it in place.
 A revoked ID of the person needs no link: the member's chain no longer
 verifies.
 
+The row also keeps the ID directly under the person in that chain, when the
+member stands below it (`answers_to_machine_id`): the computer that it came
+through. It is written with the person at connect and at the first
+ordinary request whose chain shows another. A connect that shows no chain
+leaves both in place. A person reads their own from it
+(`GET /v1/agents/mine`), so as to find what ran on a computer they lost.
+
 ### Alias vs Address
 
 An **alias** is the routing name for a local identity:
@@ -862,6 +869,8 @@ authority remains the ordered SQL itself; this SOT does not duplicate that DDL.
 - `conversation_thread_lines`
 - `machines`
 - `agent_states`
+- `automations`
+- `automation_runs`
 <!-- END SOURCE INVENTORY: aweb-tables -->
 
 `maintenance_leases` holds one row per periodic
@@ -962,6 +971,7 @@ router entry.
 - `service_registration`
 - `team_admission_requests`
 - `agent_states`
+- `automations`
 - `workspaces`
 <!-- END SOURCE INVENTORY: aweb-routers -->
 
@@ -1319,11 +1329,14 @@ transient `did:key`.
 | `POST /v1/agents/heartbeat` | Keep-alive |
 | `POST /v1/agents/suggest-alias-prefix` | Suggest the next available classic alias prefix |
 | `GET /v1/agents/by-alias/{alias}`, `GET /v1/agents/by-did/{did}` | One current member of the caller's team by alias, or by `did:key` or verified `did:aw`: one keyed read. Unlike the roster, which lists agents only, it also finds a verified human member, with `agent_type: "human"`: a sender reads from it that its recipient is a person ([Mail with a person](e2e-messaging-contract.md#mail-with-a-person)). A member whose human label is not verified is found by neither. The answer is the member's roster entry plus `team_id` and `standing` (`active`, `inactive` or `unknown`: the `sender_membership` state for that member, certificate-checked) and its encryption-key assertion. No current member, and a member of another team, give one byte-identical 404 `{"detail":{"code":"member_not_found"}}`; a malformed DID gives 422. Every answer carries `Cache-Control: no-store`. The member row is read live. `standing` is current to the server's certificate cache: with `AWEB_MEMBER_STANDING` on, the certificate status cache (60 s); off (the default), the team revocations cache (60 s, 120 s at worst with stale-while-revalidate); in a registry outage, the last-known-good revocations for up to 15 minutes, then `unknown`. Team removal is live. A client maps only `member_not_found` to "not a member"; a 404 or 405 without that code is a server that predates the routes, and the client reads the roster instead. |
+| `GET /v1/agents/mine?limit=N&cursor=C` | The asking person's own members, in every team this server serves: those whose verified ID chain named them as the person they answer to. Identity-only auth with a `did:aw`, and no team certificate, so a person who has left a team still finds an agent of theirs in it. A session grant is refused. Each entry has `team_id`, `agent_id`, `alias`, `did_key`, `did_aw`, `certificate_id`, `computer`, `ran_on`, the `hostname` and `last_seen` of its newest workspace. `computer` is the ID directly under the person in the chain: the computer that every agent below it came through. It is null for the computer itself and for any other member the person issued directly, and while no chain has shown it (a member that has not asked anything since this was recorded). `ran_on` lists each computer that a run of a permanent agent named (`PUT /v1/agents/me/machine`). `N` is 1-200, the default 200, ordered by `agent_id`; `has_more` and `next_cursor` as for the roster. A member stays listed however long it is silent, until its row ends. It reads the person's own rows by index and never walks a team. The list says what the chains showed and is no authority: a removal is decided on current evidence. A member that never showed a chain, or never connected, is not in it. |
 | `GET /v1/agents?limit=N&cursor=C` | The team roster as a keyset page ordered by alias (unique among a team's live members). `N` is 1-200; `cursor` is the opaque `next_cursor` of the previous page. The answer adds `has_more` and `next_cursor`. A page may hold fewer than `N` entries while `has_more` holds, since a member whose certificate is out of standing is not listed. A cursor without `limit` is refused with 422. |
 | `GET /v1/agents` | The complete team roster, unchanged, for the released callers that read it: the frozen `aw` (`cli/go/awid/agents.go` ListAgents), the deployed aweb clients from `f37fdf17`, and the downstream client fork. It is removed in a later release once nothing calls it, theirs included, with its removal agreed with that fork's client owner. New clients pass `limit`. |
 | `PATCH /v1/agents/me` | Update workspace info |
 | `PUT /v1/agents/me/machine` | A permanent agent's run, under its session grant, names the computer it is on, once: that computer may then report its state ([agent-state.md](agent-state.md)) |
-| `POST /v1/machines/agent-states` | A computer's signed report of what its agents do, or that it is there ([agent-state.md](agent-state.md)). Each member that the roster and the keyed reads give carries it as `live` |
+| `POST /v1/machines/agent-states` | A computer's signed report of what its agents do, or that it is there ([agent-state.md](agent-state.md)). Each member that the roster and the keyed reads give carries it as `live`. It also holds the automations that the computer runs, and their runs ([automation-runs.md](automation-runs.md)) |
+| `GET /v1/automations` | The automations of the caller's team, as its members' computers reported them, each with its last run ([automation-runs.md](automation-runs.md)) |
+| `GET /v1/automations/runs?automation=&machine=` | The runs that are kept of one of them, newest first |
 | `POST /v1/agents/{alias}/replace-key` | Compare-and-swap a local identity key and append the audit record; auth is a request signature by the team's controller `did:key`, not member team-cert auth |
 | `POST /v1/agents/{alias}/control` | Control signals |
 | `GET /v1/conversations` | List conversations visible to the authenticated identity across mail and chat. Auth: MessagingAuth (identity-scoped, not team-scoped). |
@@ -1498,7 +1511,7 @@ upstream operator that holds `AWEB_DASHBOARD_JWT_SECRET`.
 |-------|---------|
 | `GET /v1/teams/{team_id}/agents` | List active agents in team |
 | `GET /v1/teams/{team_id}/agents/{alias}` | Agent detail |
-| `GET /v1/teams/{team_id}/events/stream` | Authenticated dashboard SSE, including for public teams. Subscribe to `team-events:{team_id}` before building the initial snapshot, then stream presence events. No mail/chat events or participant metadata. First frames are `connected` then `snapshot` with current `online_aliases`. |
+| `GET /v1/teams/{team_id}/events/stream` | Authenticated dashboard SSE, including for public teams. Subscribe to `team-events:{team_id}` before building the initial snapshot, then stream presence events. No mail/chat events or participant metadata. First frames are `connected` then `snapshot` with current `online_aliases`. The stream ends when its token expires: the dashboard service gives a new token to whoever may still read the team, and the page opens the stream again. |
 
 ### Dashboard auth
 
@@ -1530,6 +1543,10 @@ bugs).
   "exp": 1775500000
 }
 ```
+
+A token's life is how soon somebody who has left a team stops getting its
+notices, since aweb knows no more of them than the token says. Give one that
+lasts ten minutes or less; aweb sets no bound.
 
 The JWT validation is local (no awid call at request time). aweb does
 query awid for team metadata (team_did_key, revocation list, visibility)

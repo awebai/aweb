@@ -1,1 +1,0 @@
-- A server's read of a team's revoked certificates goes on only from a position that the registry recognizes; for any other it gets the whole list, also when the position cannot be read. A registry whose database was restored needs no step by hand for it. Registry migration 009.
