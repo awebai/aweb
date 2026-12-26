@@ -314,9 +314,10 @@ did not answer), or when the seat's request has no final answer.
 ### `agent.stop`
 
 The agent of that name that this machine started in that team is stopped
-through the framework's `stop`; the outcome is `stopped`. None of that name,
-one already stopped, one this machine did not start, or one of another team:
-`not_running`. A team the directory's definition does not list:
+through the framework's `stop`; the outcome is `stopped`. One that is down
+answers `not_running`, and its stop is recorded all the same: nothing starts it
+again but a start. None of that name, one this machine did not start, or one of
+another team: `not_running`. A team the directory's definition does not list:
 `team_not_allowed`. A machine with no directory: `no_organization_directory`.
 
 ### `machine.describe`

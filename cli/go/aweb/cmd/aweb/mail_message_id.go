@@ -155,7 +155,10 @@ func chosenSendError(err error) error {
 
 // chosenSendResultError is a send's error as chosenSendError makes it, with
 // the message ID and conversation that the command reports in place of the
-// ones in err: the mail's own, for an error of its parent line.
+// ones in err: the mail's own, for an error of its parent line. The text of an
+// outcome that cannot be told gives that ID too, and not the line's: the
+// command chose it when its caller did not, and only the command run again
+// under it writes nothing twice.
 func chosenSendResultError(err error, messageID, conversationID, what string) error {
 	var conflict *awid.MessageIDConflictError
 	if errors.As(err, &conflict) {
@@ -169,7 +172,7 @@ func chosenSendResultError(err error, messageID, conversationID, what string) er
 	if errors.As(err, &unknown) {
 		return &refusal{
 			code: unknownOutcomeCode, exit: exitUnknownOutcome,
-			message: fmt.Sprintf("%s: %v; run the command again with the same --message-id", what, unknown),
+			message: fmt.Sprintf("%s: whether it was sent cannot be told now: %v. Run the whole command again with --message-id %s: nothing is sent twice", what, unknown.Err, messageID),
 			outcome: &sendOutcome{Result: resultUnknown, MessageID: messageID, ConversationID: conversationID},
 		}
 	}

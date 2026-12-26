@@ -7476,13 +7476,14 @@ function stopStartId(home) {
 function recordStop(home, stop, { withHost = false } = {}) {
   writeJsonAtomic(join(home, STOP_RECEIPT_FILE), { instance: basename(home), at: new Date().toISOString(), stop, retained: ["home", "work", "transcript", "launch"], startId: stopStartId(home), ...(withHost ? { resume: true, reason: HOST_STOP_REASON } : {}) });
 }
-/** An explicit stop of a launched home found idle whose session reads `lost` (the host went down or
- *  its tmux server died; or a home from before 0.69 whose harness ended): nothing is signalled, but
- *  the stop is recorded (`stop: null`), so a resume does not bring the home back. Best effort: a
- *  home that cannot be written (a full disk) answers as any idle stop, and stays `lost`. */
+/** An explicit stop of a launched home found idle, however its session ended (`lost`: the host went
+ *  down or its tmux server died; `exited`: its program ended by itself): nothing is signalled, but
+ *  the stop is recorded (`stop: null`), so that no resume and no automation that keeps the agent on
+ *  brings the home back. A person stops an agent just when it keeps falling over. Best effort: a
+ *  home that cannot be written (a full disk) answers as any idle stop, and stays as it was. */
 function recordIdleStop(realHome) {
   const meta = readJsonOrUndefined(join(realHome, "instance.json"));
-  if (meta?.launched !== true || sessionEndOf(realHome, meta) !== SESSION_END.LOST) return;
+  if (meta?.launched !== true || sessionEndOf(realHome, meta) === SESSION_END.STOPPED) return;
   try { recordStop(realHome, null); }
   catch { /* the idle stop's answer is unchanged: see above */ }
 }
