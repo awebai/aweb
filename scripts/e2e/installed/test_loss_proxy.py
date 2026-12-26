@@ -63,7 +63,9 @@ class Loss(unittest.TestCase):
         self.addCleanup(self.upstream.server_close)
         self.addCleanup(self.upstream.shutdown)
         self.port = free_port()
-        self.record = Path(tempfile.mkdtemp()) / "loss.jsonl"
+        self.record = (
+            Path(self.enterContext(tempfile.TemporaryDirectory())) / "loss.jsonl"
+        )
         self.proxy = subprocess.Popen(
             [
                 sys.executable,

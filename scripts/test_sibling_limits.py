@@ -13,7 +13,7 @@ SHIM = ROOT / "candidate-gate/bin/docker"
 
 class SiblingWeights(unittest.TestCase):
     def setUp(self):
-        self.tmp = Path(tempfile.mkdtemp())
+        self.tmp = Path(self.enterContext(tempfile.TemporaryDirectory()))
         self.calls = self.tmp / "calls.jsonl"
         real = self.tmp / "real-docker"
         # The real Docker answers Compose's service listing and records calls.
@@ -34,7 +34,11 @@ class SiblingWeights(unittest.TestCase):
 
     def shim(self, *args):
         result = subprocess.run(
-            ["bash", str(SHIM), *args], env=self.env, capture_output=True, text=True, cwd=self.tmp
+            ["bash", str(SHIM), *args],
+            env=self.env,
+            capture_output=True,
+            text=True,
+            cwd=self.tmp,
         )
         self.assertEqual(result.returncode, 0, result.stderr)
         return [json.loads(line) for line in self.calls.read_text().splitlines()]
@@ -53,7 +57,11 @@ class SiblingWeights(unittest.TestCase):
         (self.tmp / "compose.yaml").write_text("services:\n  api:\n    image: x\n")
         calls = self.shim("compose", "up", "-d")
         final = calls[-1]
-        overrides = [final[i + 1] for i, a in enumerate(final) if a == "-f" and "limits" in final[i + 1]]
+        overrides = [
+            final[i + 1]
+            for i, a in enumerate(final)
+            if a == "-f" and "limits" in final[i + 1]
+        ]
         self.assertEqual(len(overrides), 1, final)
         text = Path(overrides[0]).read_text()
         self.assertIn("mem_limit:", text)
