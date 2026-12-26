@@ -2015,7 +2015,11 @@ func (c *Client) DoRawWithHeaders(ctx context.Context, method, path, accept stri
 
 	certificateRefreshed := false
 	standingRenewed := false
-	sendID := repeatableSendID(method, path, bodyBytes)
+	messageID, repeatable := sentMessageID(method, path, bodyBytes)
+	sendID := ""
+	if repeatable {
+		sendID = messageID
+	}
 	mayBeStored := false // An earlier try of this send may have made the message.
 	standingWaits := 0
 	for attempt := 0; ; attempt++ {
@@ -2033,6 +2037,9 @@ func (c *Client) DoRawWithHeaders(ctx context.Context, method, path, accept stri
 					return nil, sleepErr
 				}
 				continue
+			}
+			if messageID != "" && (mayBeStored || !neverConnected(err)) {
+				return nil, unknownAfterNoAnswer(messageID, path, decorated)
 			}
 			return nil, decorated
 		}
@@ -2166,26 +2173,26 @@ func isSafeHTTPMethod(method string) bool {
 	}
 }
 
-// repeatableSendID is the message ID of a send that the service takes once
-// however often it comes, or "" for any other request.
-func repeatableSendID(method, path string, body []byte) string {
+// sentMessageID is the message ID of a send, or "" for any other request, and
+// whether the service takes the send once however often it comes.
+func sentMessageID(method, path string, body []byte) (id string, repeatable bool) {
 	if strings.ToUpper(strings.TrimSpace(method)) != http.MethodPost {
-		return ""
+		return "", false
 	}
 	path = strings.TrimSpace(path)
 	if path != "/v1/messages" && !isChatSendPath(path) {
-		return ""
+		return "", false
 	}
 	var request struct {
 		MessageID       string `json:"message_id"`
 		NewConversation bool   `json:"new_conversation"`
 	}
+	if json.Unmarshal(body, &request) != nil {
+		return "", false
+	}
 	// A successful first attempt makes this ID ineligible for another fresh
 	// send. A lost response must not trigger a second delivery attempt.
-	if json.Unmarshal(body, &request) != nil || (path == "/v1/messages" && request.NewConversation) {
-		return ""
-	}
-	return strings.TrimSpace(request.MessageID)
+	return strings.TrimSpace(request.MessageID), path != "/v1/messages" || !request.NewConversation
 }
 
 func isChatSendPath(path string) bool {

@@ -38,17 +38,18 @@ function runPinned(client, args, options, run) {
     return null;
   }
 }
-function callPinned(client, args, request, run, ownerFD = null) {
+function callPinned(client, args, request, run, ownerFD = null, said = () => {}) {
   const result = runPinned(client, args, { input: JSON.stringify(request) + "\n", ownerFD }, run);
+  said(result?.stderr ?? "");
   return result?.status === 0 ? result.json : null;
 }
 
 // The kernel uses FD 3 and 4 for its receipt protocol and passes the
 // foreground's connected native owner to this hook on FD 5.
-function call(client, verb, request, run) {
+function call(client, verb, request, run, said) {
   let ownerFD = null;
   try { if (fstatSync(5).isSocket()) ownerFD = 5; } catch { /* no owner: the native refusal */ }
-  return callPinned(client, ["id", "permanent-run", verb, "--request-json", "-", "--json"], request, run, ownerFD);
+  return callPinned(client, ["id", "permanent-run", verb, "--request-json", "-", "--json"], request, run, ownerFD, said);
 }
 
 export function hasPermanentReceipt(receipt) {
@@ -87,7 +88,11 @@ export function startPermanentRun({ env, settings, origins, publish, run = runNa
   const request = { binding, run_id: randomUUID(), runtime_home, grant_home };
   const receipt = { kind: RUN_KIND, v: 1, client, ...request };
   publish(receipt);
-  const ack = call(client, "mint", request, run);
+  let without = "";
+  const ack = call(client, "mint", request, run, (stderr) => {
+    // The team's apps that the run does without, one a line.
+    without = stderr.split("\n").filter((line) => line.startsWith("This run ")).join(" ");
+  });
   if (!closed(ack, ["status", "run_id", "grant_id", "grant_home", "scopes"]) || ack.status !== "ready" ||
       ack.run_id !== request.run_id || !UUID.test(ack.grant_id ?? "") || ack.grant_home !== grant_home ||
       !Array.isArray(ack.scopes) || ack.scopes.length !== WORKER_SCOPES.length ||
@@ -95,7 +100,8 @@ export function startPermanentRun({ env, settings, origins, publish, run = runNa
     return unavailable("the native owner did not confirm the exact scoped grant; retain the run for reconciliation");
   }
   publish({ ...receipt, grant_id: ack.grant_id });
-  return deliverTo(env, client, runtime_home, grant_home, run);
+  const answer = deliverTo(env, client, runtime_home, grant_home, run);
+  return answer.ok && without ? { ...answer, warning: without } : answer;
 }
 
 /** Have the run's mail reach it as any other agent's does (delivery.mjs): the hook's answer. A start that makes

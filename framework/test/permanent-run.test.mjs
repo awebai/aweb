@@ -52,11 +52,13 @@ test("a permanent run publishes its intent before mint and releases only its exa
         assert.equal(receipts[0].run_id, input.run_id);
         assert.equal(receipts[0].grant_id, undefined);
         return { status: 0, json: { status: "ready", run_id: input.run_id, grant_id: grantId,
-          grant_home: input.grant_home, scopes: ["mail.read", "mail.send", "chat.read", "chat.send", "events.read"] } };
+          grant_home: input.grant_home, scopes: ["mail.read", "mail.send", "chat.read", "chat.send", "events.read"] },
+          stderr: "Waiting for something.\\nThis run is without notes, an app of crew:fixture.test: it did not answer\\n" };
       },
     };
     const result = startPermanentRun(mint);
     assert.equal(result.ok, true, result.message);
+    assert.equal(result.warning, "This run is without notes, an app of crew:fixture.test: it did not answer");
     // Its mail reaches it as any other agent's: by the wake service, with the grant's home.
     const grantHome = join(runtime, ".aweb-permanent-grant"), agentEnv = { AWEB_STANDING_CLIENT: client, AWEB_STANDING_IDENTITY_HOME: grantHome };
     assert.deepEqual([result.env, result.launch], [agentEnv, undefined]);

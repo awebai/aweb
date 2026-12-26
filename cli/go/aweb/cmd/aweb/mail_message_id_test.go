@@ -464,8 +464,9 @@ func TestMailSendUnderAMessageIDWhenTheAnswerIsLost(t *testing.T) {
 	id := newMessageID(t)
 	start := []string{"send", "--to", "bob", "--subject", "Lost answer", "--body", "Are you there?", "--message-id", id}
 
-	w.proxy.set(func(p *idProxy) { p.lose = 1 })
+	w.proxy.set(func(p *idProxy) { p.lose, p.failReads = 1, true })
 	lost := failure(t, w.mail(t, alice, start...), resultUnknown, id)
+	w.proxy.set(func(p *idProxy) { p.failReads = false })
 	if _, named := lost["conversation_id"]; named {
 		t.Fatalf("a new thread's unknown send names a conversation: %v", lost)
 	}
@@ -878,9 +879,9 @@ func TestMailSyncSendUnderAMessageID(t *testing.T) {
 	}
 
 	n := newMessageID(t)
-	proxy.set(func(p *idProxy) { p.lose = 100 })
+	proxy.set(func(p *idProxy) { p.lose, p.failReads = 100, true })
 	lost := send("s-4", "Lost on the way back", n)
-	proxy.set(func(p *idProxy) { p.lose = 0 })
+	proxy.set(func(p *idProxy) { p.lose, p.failReads = 0, false })
 	is(lost, "error", resultUnknown, n)
 	if lost["code"] != unknownOutcomeCode {
 		t.Fatalf("the unknown's code: %v", lost)
