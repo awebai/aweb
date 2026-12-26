@@ -208,6 +208,11 @@ version has no such record and is not reported. They are told to the service of
 the automation's team: the one that an agent of the team here has, or had. The
 organization's `report-agents` decides, as for the states.
 
+Runs hold no state back: when a service refuses a report with the two lists as
+malformed or too large, the computer sends the next one without them, says so in
+`aweb wake service status`, and tries them again when they have changed, or after
+an hour.
+
 A permanent agent's run that began and ended while the service could not be
 reached, more than 15 minutes ago, is not taken any more.
 

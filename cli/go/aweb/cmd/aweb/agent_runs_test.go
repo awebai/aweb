@@ -122,6 +122,61 @@ func TestAComputerSaysItsAutomationsAndTheirRuns(t *testing.T) {
 	}
 }
 
+// A service that refuses what a computer says of its runs still gets the
+// states of its agents.
+func TestRunsThatAServiceRefusesHoldNoStateBack(t *testing.T) {
+	w := newStatesWorld(t)
+	home, did := w.agent()
+	domain, team, err := awid.ParseTeamID(w.teamID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeFileMode(t, filepath.Join(w.acts.directory, "aweb-org.yaml"), "organization: "+domain+"\n", 0o644)
+	here := func(id string) {
+		of := map[string]any{"organization": domain, "team": team, "name": "nightly", "commit": "c1", "when": map[string]any{"kind": "always"}, "soul": "librarian", "owner": "did:aw:ana"}
+		run := map[string]any{"organization": domain, "team": team, "automation": "nightly", "id": id, "started_at": "2026-12-26T05:00:00Z", "cause": map[string]any{"kind": "always"}, "agent": did}
+		w.answer("runs.json", map[string]any{"automations": []any{of}, "runs": []any{run}})
+	}
+	w.actWorld.status(working(home))
+	here("r1")
+	w.desk.answer = deskTakesRuns("")
+	w.after(0)
+	for n, code := range []string{codeMalformed, codeReportTooLarge} {
+		// It refuses each report with one of the lists.
+		w.desk.answer = func(out http.ResponseWriter) {
+			if last := w.desk.reports[len(w.desk.reports)-1]; last.Automations != nil || last.Runs != nil {
+				deskRefuses(http.StatusUnprocessableEntity, code)(out)
+				return
+			}
+			deskTakesRuns("")(out)
+		}
+		here(fmt.Sprint("r", 2*n+1))
+		w.actWorld.status(with(working(home), map[string]any{"activity": "idle"}))
+		got, want := runsSaid(append(w.after(time.Minute), w.after(agentStatesApart)...)), []string{"true [nightly] r1:agent; true -", "false - r3:agent; false -"}[n]
+		if last := w.desk.reports[len(w.desk.reports)-1]; got != want || len(last.Agents) != 1 || *last.Agents[0].State != "idle" {
+			t.Fatalf("%s: %q, want %q, and the states %+v; it logged %q", code, got, want, last.Agents, w.said)
+		}
+		w.actWorld.status(working(home))
+		if got := runsSaid(w.after(time.Minute)); got != "false -" || len(w.status) != 1 || !strings.Contains(w.status[0].LastError, code) {
+			t.Fatalf("%s: then %q, and its status is %+v", code, got, w.status)
+		}
+		if n > 0 {
+			break
+		}
+		// They changed: tried again.
+		w.desk.answer = deskTakesRuns("")
+		here("r2")
+		if got := runsSaid(w.after(time.Minute)); got != "true [nightly] r2:agent" || w.status[0].LastError != "" {
+			t.Fatalf("after a change %q; its status is %+v", got, w.status)
+		}
+	}
+	// And after an hour, though they are the same.
+	w.desk.answer = deskTakesRuns("")
+	if got := runsSaid(w.after(time.Hour + time.Minute)); got != "false - r3:agent" || w.status[0].LastError != "" {
+		t.Fatalf("after an hour %q; its status is %+v", got, w.status)
+	}
+}
+
 // One report holds what the service takes; the newest runs go first and the
 // rest with the next.
 func TestMoreRunsThanAReportHolds(t *testing.T) {

@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/awebai/aw/aweb/awid"
 	"github.com/awebai/aw/aweb/internal/frameworkbundle"
@@ -34,6 +35,9 @@ const (
 	// started, is told there.
 	teamServicesFile = "team-services.json"
 	codeAgentUnknown = "agent_not_found"
+	// runsHeldFor is how long the two lists stay out of the reports to a
+	// service that refused one with them, unless they change.
+	runsHeldFor = time.Hour
 )
 
 // machineRuns is the framework's answer to org-runs (framework/lib/org-runs.mjs).
@@ -105,7 +109,19 @@ type toldRuns struct {
 	neverKnown map[string]bool
 	// whole is that all automations are to be said, as at the start.
 	whole bool
+	// held is until when the lists are left out, since the service refused a
+	// report with them, and refused what they said then.
+	held    time.Time
+	refused string
 }
+
+// leftOut reports whether now's lists stay out of the report: the states of the
+// agents have to come through whatever is wrong with the runs.
+func (t *toldRuns) leftOut(now teamRuns, at time.Time) bool {
+	return at.Before(t.held) && t.refused == now.words()
+}
+
+func (r teamRuns) words() string { return wordsOf([]any{r.automations, r.runs}) }
 
 func newToldRuns() toldRuns {
 	return toldRuns{

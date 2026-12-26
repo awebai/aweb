@@ -30,14 +30,17 @@ const failureOf = (code) => (Object.hasOwn(FAILURES, code) ? FAILURES[code] : "o
 /** One line of at most 200 characters, as the service takes it; null when there is nothing in it. */
 const line = (text) => (typeof text === "string" ? [...text.replace(/[\p{Cc}\p{Zl}\p{Zp}]+/gu, " ").trim()].slice(0, 200).join("") || null : null);
 
-/** The runs of one schedule's job, as its state holds them. */
-function scheduleRuns(js, always) {
+const runId = (...of) => createHash("sha256").update(of.join("|")).digest("hex").slice(0, 24);
+
+/** The runs of the schedule `id`, as its job's state `js` holds them. Two schedules that start in one minute have
+ *  the same runIdOf there, so the report's ID has the schedule in it. */
+function scheduleRuns(id, js, always) {
   const rows = new Map((js?.recentRuns ?? []).filter((r) => typeof r?.runId === "string").map((r) => [r.runId, r]));
   // A run that goes on is in the history once it is settled.
   const last = runIdOf(js?.lastRun);
   if (last) rows.set(last, js.lastRun);
-  return [...rows].map(([id, r]) => {
-    const run = { id, started_at: r.startedAt ?? r.scheduledFor, cause: always ? { kind: "always" } : { kind: "schedule", at: r.scheduledFor ?? r.startedAt } };
+  return [...rows].map(([key, r]) => {
+    const run = { id: runId(id, key), started_at: r.startedAt ?? r.scheduledFor, cause: always ? { kind: "always" } : { kind: "schedule", at: r.scheduledFor ?? r.startedAt } };
     if (r.who) return { ...run, ...r.who, harness: r.harness, over: !!(r.stoppedAt || r.endedAt || ["stopped", "ended"].includes(r.outcome)) };
     const failed = r.outcome === "launch-failed" || (r.outcome === "skipped" && r.errorCode && !claimRefused({ code: r.errorCode }));
     return failed ? { ...run, failure: failureOf(r.errorCode), over: true } : null;
@@ -47,7 +50,7 @@ function scheduleRuns(js, always) {
 /** The runs of one trigger, which watches one repository: each event that it fired for, and each start that failed. */
 function triggerRuns(ts, on) {
   const run = (key, at, attempt, { event, number }) => ({
-    id: createHash("sha256").update(`${key}|${at}|${attempt}`).digest("hex").slice(0, 24), started_at: at,
+    id: runId(key, at, attempt), started_at: at,
     cause: { kind: "trigger", event: PR_EVENTS.includes(event) ? event : "other", subject: Number.isSafeInteger(number) ? `#${number}` : null,
       url: Number.isSafeInteger(number) && /^[^/\s]+\/[^/\s]+\/[^/\s]+$/.test(on.repo) ? `https://${on.repo}/pull/${number}` : null },
   });
@@ -68,7 +71,7 @@ export function orgRuns(ws, { ctx = scopeAutomations(ws) } = {}) {
     const { organization, team, commit, pointer } = entry.origin, def = entry.definition;
     // A trigger's own name has its repository in it: one automation is as many triggers as it watches repositories.
     const of = { organization, team, name: pointer.split("/").pop() };
-    const found = entry.kind === "trigger" ? triggerRuns(fired[entry.id], def.on) : scheduleRuns(jobs[scheduleStateKey(entry.id)], def.alwaysOn === true);
+    const found = entry.kind === "trigger" ? triggerRuns(fired[entry.id], def.on) : scheduleRuns(entry.id, jobs[scheduleStateKey(entry.id)], def.alwaysOn === true);
     const known = automations.get(pointer);
     if (known) known.when.repositories.push(line(def.on.repo));
     else automations.set(pointer, {

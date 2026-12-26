@@ -109,3 +109,18 @@ test("a home says who its agent is for the service", (t) => {
   assert.deepEqual(serviceSubject({ "aweb.messaging": { kind: "permanent-run", grant_id: GRANT } }), { grant: GRANT });
   for (const none of [{ "aweb.messaging": { kind: "permanent-run" } }, { "aweb.messaging": { steps: { create: { state: "unstarted" } } } }, {}, undefined]) assert.equal(serviceSubject(none), null);
 });
+
+test("runs of several automations that one tick starts are several runs", async (t) => {
+  const { dir, ctx } = await deployment(t);
+  const before = process.env.OATS_HOME_DIR;
+  process.env.OATS_HOME_DIR = join(dir, "host");
+  t.after(() => { if (before === undefined) delete process.env.OATS_HOME_DIR; else process.env.OATS_HOME_DIR = before; });
+  const nightly = ctx.schedules.find((a) => a.name === "nightly"), pointer = nightly.origin.pointer.replace("nightly", "weekly");
+  ctx.schedules.push({ ...nightly, id: "product/weekly", name: "weekly", origin: { ...nightly.origin, pointer } });
+  const refused = () => { throw Object.assign(new Error("no"), { code: "E_AUTOMATION_OWNER" }); };
+  // 06:00 in Madrid; the one that is always on is due as well.
+  S.tickWorkspace(dir, { now: new Date("2026-09-07T04:00:10Z"), io: { spawn: refused, makePermanentHome: refused }, reg: { maxConcurrent: 5 }, wsList: [dir], ctx });
+  const { runs } = orgRuns(dir, { ctx });
+  assert.deepEqual(runs.map((r) => r.automation).sort(), ["kept", "nightly", "weekly"]);
+  assert.equal(new Set(runs.map((r) => r.id)).size, 3);
+});

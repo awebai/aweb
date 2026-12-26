@@ -38,6 +38,8 @@ const (
 	agentStatesLeaveFor  = 24 * time.Hour
 	codeClockWrong       = "clock_wrong"
 	codeMachineUnknown   = "machine_unknown"
+	codeMalformed        = "validation_error"
+	codeReportTooLarge   = "report_too_large"
 )
 
 // stateSubject is whom a state is of: an agent by its key, or a permanent
@@ -337,7 +339,7 @@ func (l *agentStateLoop) tell(ctx context.Context, root, service string, to *tol
 			to.whole = true
 		}
 	}
-	takes := l.takes[service] && known
+	takes := l.takes[service] && known && !to.runs.leftOut(runs, now)
 	if takes && (to.runs.whole || to.runs.gone(runs)) {
 		to.whole = true
 	}
@@ -374,6 +376,13 @@ func (l *agentStateLoop) tell(ctx context.Context, root, service string, to *tol
 		if ctx.Err() != nil {
 			return
 		}
+		if code := awid.RefusalCode(err); (automations != nil || len(started) > 0) && (code == codeMalformed || code == codeReportTooLarge) {
+			// The next report goes without them, as soon as the service takes one.
+			to.runs.held, to.runs.refused = now.Add(runsHeldFor), runs.words()
+			to.next, to.late = now.Add(agentStatesApart), true
+			l.failed(service, to, "it refused what this computer says of its automations and their runs ("+code+"). What the agents do is told without that")
+			return
+		}
 		to.failed = machineActBackoff(to.failed, machineActRetryFirst)
 		to.next = now.Add(machineActRetryWait(to.failed, rand.Float64()))
 		message := err.Error()
@@ -387,19 +396,16 @@ func (l *agentStateLoop) tell(ctx context.Context, root, service string, to *tol
 		case code == "" && errors.As(err, &refused) && refused.StatusCode == http.StatusNotFound:
 			message = "this service does not take it yet: it is older than this computer's aweb"
 		}
-		if message != to.status.LastError {
-			to.status.LastErrorAt = now.UTC()
-			if message != "" {
-				l.logf("agents' states: %s: %s", service, message)
-			}
-		}
-		to.status.LastError = message
+		l.failed(service, to, message)
 		return
 	}
 	if whole {
 		to.told = map[stateSubject]string{}
 	}
-	to.failed, to.whole, to.status.LastError, to.status.LastErrorAt = 0, answer.SendWhole, "", time.Time{}
+	to.failed, to.whole = 0, answer.SendWhole
+	if !to.runs.leftOut(runs, now) {
+		to.status.LastError, to.status.LastErrorAt = "", time.Time{}
+	}
 	l.takes[service] = slices.Contains(answer.Takes, takesRuns)
 	l.took(&to.runs, runs, whole, automations, started, answer.NotTaken)
 	to.late = left
@@ -432,6 +438,17 @@ func (l *agentStateLoop) tell(ctx context.Context, root, service string, to *tol
 	// A little before the service's time, and not all machines together.
 	within := time.Duration(min(max(answer.NextWithin, 30), 3600)) * time.Second
 	to.by = now.Add(within - time.Duration(rand.Float64()*float64(within)/5))
+}
+
+// failed notes why the service was not told, and since when.
+func (l *agentStateLoop) failed(service string, to *toldService, message string) {
+	if message != to.status.LastError {
+		to.status.LastErrorAt = l.now().UTC()
+		if message != "" {
+			l.logf("agents' states: %s: %s", service, message)
+		}
+	}
+	to.status.LastError = message
 }
 
 // send signs one report as the machine and gives it to the service.
