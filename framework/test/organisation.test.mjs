@@ -1171,6 +1171,7 @@ test("aweb.tasks comes to an agent whose team has the app, and is left out, in o
   assert.equal(startApps({ modules: [{ name: "notes", manifest: {} }], capabilitiesFrom: { notes: "workspace" } }, "product:acme.example"), undefined);
   assert.equal(startApps({ modules, capabilitiesFrom: { "aweb.tasks": "soul" } }, "product:acme.example"), undefined, "what the soul names stays: nobody is asked");
   assert.equal(typeof startApps(needing, "product:acme.example", { person: { did_aw: "did:aw:x", domain: "acme.example" } }).why, "string");
+  assert.deepEqual(startApps(needing, "product:acme.example", { person: { did_aw: "did:aw:x", domain: "acme.example" }, ownerAct: "/act" }), { why: "a start on its owner's signed act may not read them" });
   // A start of an agent that joins no team has no list to read, and its person hears the sentence alone.
   const { meta, error } = org.spawn("helper", "--team", "product");
   assert.equal(error, undefined, JSON.stringify(error));
