@@ -71,73 +71,8 @@ func TestInstalledPairAgentsHearTheirMessages(t *testing.T) {
 	applied("organization: " + p.w.domain + "\nteams:\n  admin: {}\n  main:\n    machines: {build-1: {}}\n")
 	writeFileMode(t, filepath.Join(p.w.directory, "aweb-local.yaml"), "organization: github.com/acme/org\nmachine: main/build-1\n", 0o644)
 
-	team := awid.BuildTeamID(p.w.domain, "main")
-	place := func(name string) string {
-		return filepath.Join(p.w.directory, "agents", "aweb-agent", "instances", name)
-	}
-	made := func(name string, words ...string) {
-		t.Helper()
-		t.Cleanup(func() {
-			cmd := exec.CommandContext(p.ctx, p.bin, "retire", name, "--json")
-			cmd.Env, cmd.Dir = p.env, p.w.directory
-			if out, err := cmd.CombinedOutput(); err != nil {
-				t.Errorf("retire %s: %v %s", name, err, out)
-			}
-		})
-		if said, exit := p.answering(name, "y", words...); exit != 0 {
-			t.Fatalf("make %s: exit %d\n%s", name, exit, said)
-		}
-	}
-
-	// Who writes to them all.
-	made("scribe")
-	data, err := os.ReadFile(filepath.Join(place("scribe"), "instance.json"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	var record struct {
-		CapabilityMeta map[string]struct {
-			GrantHome string `json:"grant_home"`
-		}
-	}
-	if err := json.Unmarshal(data, &record); err != nil || record.CapabilityMeta["aweb.messaging"].GrantHome == "" {
-		t.Fatalf("the writer's record: %v %s", err, data)
-	}
-	writes := func(args ...string) {
-		t.Helper()
-		p.installed(place("scribe"), append([]string{"--identity-home", record.CapabilityMeta["aweb.messaging"].GrantHome, "--team", team}, args...)...)
-	}
-
-	// hears writes a mail and a chat to name, and waits until its program on
-	// harness has both. Each has a word of its own.
-	arrivals := map[string]string{}
-	p.receipt["arrivals"] = arrivals
-	said := 0
-	hears := func(name, harness, when string) {
-		t.Helper()
-		said++
-		words := map[string]string{"mail": fmt.Sprintf("oats-by-mail-%d", said), "chat": fmt.Sprintf("oats-by-chat-%d", said)}
-		writes("mail", "send", "--plaintext", "--to", name, "--subject", words["mail"], "--body", words["mail"], "--json")
-		writes("chat", "send-and-leave", name, words["chat"], "--start-conversation", "--plaintext", "--json")
-		until := time.Now().Add(time.Minute)
-		for _, kind := range []string{"mail", "chat"} {
-			what := name + " on " + harness + ", " + when + ", a " + kind
-			for {
-				heard, _ := os.ReadFile(filepath.Join(p.markers, "heard-"+harness))
-				if strings.Contains(string(heard), words[kind]) {
-					arrivals[what] = "arrived"
-					break
-				}
-				if time.Now().After(until) {
-					deaf, _ := os.ReadFile(filepath.Join(p.markers, "deaf-"+harness))
-					arrivals[what] = "NOT in a minute"
-					t.Errorf("%s: not in a minute; its program said: %s", what, deaf)
-					break
-				}
-				time.Sleep(200 * time.Millisecond)
-			}
-		}
-	}
+	h := newHearing(t, p)
+	place, made, hears := h.place, h.made, h.hears
 	// killed ends the program of name as a crash does.
 	killed := func(name string) {
 		t.Helper()
@@ -205,4 +140,94 @@ func TestInstalledPairAgentsHearTheirMessages(t *testing.T) {
 		hears(name, harness, "brought back after it was killed")
 	}
 	p.receipt["programs"] = map[string]string{"node": node, "are": "stand-ins"}
+}
+
+// heldRun is what the record of a permanent agent's home names of its run.
+type heldRun struct {
+	GrantID   string `json:"grant_id"`
+	GrantHome string `json:"grant_home"`
+}
+
+// hearing is an installed person with a permanent agent, scribe, that writes
+// to the others. place is an agent's working home, made makes a permanent one
+// by one yes, and hears notes in the receipt whether a mail and a chat to name
+// arrive by themselves in its program on harness.
+type hearing struct {
+	team  string
+	place func(name string) string
+	made  func(name string, words ...string)
+	grant func(name string) heldRun
+	hears func(name, harness, when string)
+}
+
+func newHearing(t *testing.T, p installedPerson) hearing {
+	t.Helper()
+	team := awid.BuildTeamID(p.w.domain, "main")
+	place := func(name string) string {
+		return filepath.Join(p.w.directory, "agents", "aweb-agent", "instances", name)
+	}
+	made := func(name string, words ...string) {
+		t.Helper()
+		t.Cleanup(func() {
+			cmd := exec.CommandContext(p.ctx, p.bin, "retire", name, "--json")
+			cmd.Env, cmd.Dir = p.env, p.w.directory
+			if out, err := cmd.CombinedOutput(); err != nil {
+				t.Errorf("retire %s: %v %s", name, err, out)
+			}
+		})
+		if said, exit := p.answering(name, "y", words...); exit != 0 {
+			t.Fatalf("make %s: exit %d\n%s", name, exit, said)
+		}
+	}
+
+	// Who writes to them all.
+	made("scribe")
+	grant := func(name string) heldRun {
+		t.Helper()
+		data, err := os.ReadFile(filepath.Join(place(name), "instance.json"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		var record struct{ CapabilityMeta map[string]heldRun }
+		if err := json.Unmarshal(data, &record); err != nil || record.CapabilityMeta["aweb.messaging"].GrantHome == "" {
+			t.Fatalf("the record of %s: %v %s", name, err, data)
+		}
+		return record.CapabilityMeta["aweb.messaging"]
+	}
+	writes := func(args ...string) {
+		t.Helper()
+		p.installed(place("scribe"), append([]string{"--identity-home", grant("scribe").GrantHome, "--team", team}, args...)...)
+	}
+
+	// hears writes a mail and a chat to name, and waits until its program on
+	// harness has both. Each has a word of its own.
+	arrivals := map[string]string{}
+	p.receipt["arrivals"] = arrivals
+	said := 0
+	hears := func(name, harness, when string) {
+		t.Helper()
+		said++
+		words := map[string]string{"mail": fmt.Sprintf("oats-by-mail-%d", said), "chat": fmt.Sprintf("oats-by-chat-%d", said)}
+		writes("mail", "send", "--plaintext", "--to", name, "--subject", words["mail"], "--body", words["mail"], "--json")
+		writes("chat", "send-and-leave", name, words["chat"], "--start-conversation", "--plaintext", "--json")
+		until := time.Now().Add(time.Minute)
+		for _, kind := range []string{"mail", "chat"} {
+			what := name + " on " + harness + ", " + when + ", a " + kind
+			for {
+				heard, _ := os.ReadFile(filepath.Join(p.markers, "heard-"+harness))
+				if strings.Contains(string(heard), words[kind]) {
+					arrivals[what] = "arrived"
+					break
+				}
+				if time.Now().After(until) {
+					deaf, _ := os.ReadFile(filepath.Join(p.markers, "deaf-"+harness))
+					arrivals[what] = "NOT in a minute"
+					t.Errorf("%s: not in a minute; its program said: %s", what, deaf)
+					break
+				}
+				time.Sleep(200 * time.Millisecond)
+			}
+		}
+	}
+	return hearing{team, place, made, grant, hears}
 }
