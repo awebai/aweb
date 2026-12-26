@@ -16,6 +16,12 @@ an operator-managed admin grant. The named refusal is
 `403` with `detail.code: "admin_required"`; another team's context gets `404`.
 Ordinary members can preview and request an installation, without granting use.
 
+In an organization on the hosted service, installing, updating and uninstalling
+an app is the operation `apps.install`. Like every operation it belongs to the
+admin team, unless the organization's file gives it to another team
+([the organization record](awid-sot.md#public-organisation-record)). A person who holds
+it and is a member of the team may do it; an agent may not.
+
 Install/update and request approval first check the optional
 `app.state.install_admission_policy(tx, subject, *, action, app_id,
 unverified_origin)`. This admits only fetching; the requested origin is an
@@ -111,6 +117,15 @@ without an explicit scope selection, install preserves the existing grants
 that the new manifest still requests, just as update does.
 
 There is no legacy any-member or unverified-install path.
+
+**A person installs an app for a team.** `aweb plugin install <origin>` and
+`aweb plugin uninstall <app-id>`, with `--human` and `--human-domain`, or signed
+in on this machine with no home selected, act for the team of `--team`, or for
+the person's active one, through the same routes and rules as from an agent's
+home. The person signs as a member of the team. Nothing is stored on the
+machine and no event subscription is made: both are an agent's own. The team's
+agents can use the app at once, a permanent agent from its next start.
+`admin_required` names who can do it.
 
 ## Installation reads
 

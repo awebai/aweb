@@ -39,7 +39,7 @@ import (
 func newPluginCommand() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "plugin",
-		Short: "Install, list, update, remove and uninstall an agent's apps",
+		Short: "Install, list, update, remove and uninstall the apps of a team and its agents",
 	}
 	cmd.AddCommand(newPluginInstallCommand(), newPluginListCommand(), newPluginInstalledCommand(), newPluginUpdateCommand(), newPluginRemoveCommand(), newPluginUninstallCommand())
 	return cmd
@@ -80,23 +80,42 @@ func newPluginUpdateCommand() *cobra.Command {
 func newPluginInstallCommand() *cobra.Command {
 	var grantScopes []string
 	var identity bool
+	var human, humanDomain string
 	cmd := &cobra.Command{
 		Use:   "install <origin>",
-		Short: "Install an app on the selected team and approve it for this resident",
-		Args:  cobra.ExactArgs(1),
+		Short: "Install an app for a team, so that its agents can use it",
+		Long: "Install an app for a team, so that its agents can use it. origin is the address\n" +
+			"that the app is served at.\n\n" +
+			"With --human DID --human-domain D, or signed in on this machine with no home\n" +
+			"selected, the person installs it for the team of --team, or their active one.\n" +
+			"Else the selected home does, and approves the app for itself. The team's service\n" +
+			"decides who may: in an organization its administrators, unless its file gives\n" +
+			"apps.install to another team.",
+		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			var selected []string
 			if cmd.Flags().Changed("grant-scope") {
 				selected = append([]string{}, grantScopes...)
 			}
 			if identity {
+				if personRequested(cmd) {
+					return usage("--identity installs for the selected home's own identity: leave out --human and --human-domain")
+				}
 				return runIdentityInstall(cmd, strings.TrimSpace(args[0]), selected)
+			}
+			person, err := actingPerson(cmd)
+			if err != nil {
+				return err
+			}
+			if person != nil {
+				return installForTeam(cmd, person, strings.TrimSpace(args[0]), selected)
 			}
 			return runPluginInstall(cmd, strings.TrimSpace(args[0]), selected)
 		},
 	}
 	cmd.Flags().StringSliceVar(&grantScopes, "grant-scope", nil, "Grant only these requested scopes (repeat or comma-separate; default: all requested scopes)")
 	cmd.Flags().BoolVar(&identity, "identity", false, "Install the app's identity tools for this identity, with no team")
+	addPersonFlags(cmd, &human, &humanDomain, "Install")
 	return cmd
 }
 
@@ -236,37 +255,13 @@ func installManifestApp(cmd *cobra.Command, home standinghome.Home, source strin
 		}
 	}
 
-	base, err := manifestBaseForSource(source)
+	app, err := fetchInstallableApp(cmd, source)
 	if err != nil {
 		return err
 	}
-	variant, err := discoverManifest(cmd.Context(), base, true)
-	if err != nil {
-		return manifestError(err)
-	}
-	manifestBytes, digest := variant.Bytes, variant.Digest
-	resolved, err := appmanifest.Load(manifestBytes, reservedRootCommandNames(cmd.Root()))
-	if err != nil {
-		return manifestError(err)
-	}
-	manifest := resolved.Manifest
-	claimedBase, err := manifestBaseForSource(manifest.App.Origin)
-	if err != nil {
-		return err
-	}
-	if claimedBase != base {
-		return refuse("origin_verification_required", "origin_verification_required: manifest fetched from %s claims origin %s (expected base %s); install from the app's served origin", variant.URL, manifest.App.Origin, claimedBase)
-	}
-	name := strings.TrimSpace(manifest.App.ID)
-	if err := validAppName(name); err != nil {
-		return err
-	}
+	name, origin, manifest := app.name, app.origin, app.resolved.Manifest
 	if update != "" && name != update {
 		return usage("app_manifest_mismatch: update returned a different app id")
-	}
-	origin, err := grantapps.CanonicalOrigin(manifest.App.Origin)
-	if err != nil {
-		return err
 	}
 	if update != "" && approval.Origin != origin {
 		return usage("app_origin_mismatch: %s changed origin; reinstall to approve", name)
@@ -304,12 +299,12 @@ func installManifestApp(cmd *cobra.Command, home standinghome.Home, source strin
 		AppVersion:      strings.TrimSpace(manifest.App.Version),
 		Origin:          strings.TrimSpace(manifest.App.Origin),
 		Source:          source,
-		ManifestURL:     variant.URL,
-		Digest:          digest,
+		ManifestURL:     app.variant.URL,
+		Digest:          app.variant.Digest,
 		InstalledAt:     installedAt,
 		UpdatedAt:       now,
 	}
-	registered, err := registerAppInstallation(cmd.Context(), client, home.Root, signed.Service, resolved, digest, previous, &provenance, update != "", selectedScopes, approval.InstallationID)
+	registered, err := registerAppInstallation(cmd.Context(), client, home.Root, signed.Service, app, previous, &provenance, update != "", selectedScopes, approval.InstallationID)
 	if err != nil {
 		return err
 	}
@@ -320,7 +315,7 @@ func installManifestApp(cmd *cobra.Command, home standinghome.Home, source strin
 	if update != "" {
 		subscriptions = 0
 	}
-	if err := recordInstalledApp(home, signed, name, origin, manifestBytes, &provenance, registered, subscriptions); err != nil {
+	if err := recordInstalledApp(home, signed, name, origin, app.variant.Bytes, &provenance, registered, subscriptions); err != nil {
 		return err
 	}
 
@@ -331,6 +326,47 @@ func installManifestApp(cmd *cobra.Command, home standinghome.Home, source strin
 	}
 	countActiveGrants(cmd.Context(), client, out)
 	return printOutput(cmd, out, formatPluginInstall)
+}
+
+// installableApp is an app's manifest as its origin serves it now.
+type installableApp struct {
+	variant      *appmanifest.Variant
+	resolved     *appmanifest.Resolved
+	name, origin string
+}
+
+// fetchInstallableApp reads the manifest at source, which must be the app's
+// own origin.
+func fetchInstallableApp(cmd *cobra.Command, source string) (*installableApp, error) {
+	base, err := manifestBaseForSource(source)
+	if err != nil {
+		return nil, err
+	}
+	variant, err := discoverManifest(cmd.Context(), base, true)
+	if err != nil {
+		return nil, manifestError(err)
+	}
+	resolved, err := appmanifest.Load(variant.Bytes, reservedRootCommandNames(cmd.Root()))
+	if err != nil {
+		return nil, manifestError(err)
+	}
+	claimed := resolved.Manifest.App.Origin
+	claimedBase, err := manifestBaseForSource(claimed)
+	if err != nil {
+		return nil, err
+	}
+	if claimedBase != base {
+		return nil, refuse("origin_verification_required", "origin_verification_required: manifest fetched from %s claims origin %s (expected base %s); install from the app's served origin", variant.URL, claimed, claimedBase)
+	}
+	name := strings.TrimSpace(resolved.Manifest.App.ID)
+	if err := validAppName(name); err != nil {
+		return nil, err
+	}
+	origin, err := grantapps.CanonicalOrigin(claimed)
+	if err != nil {
+		return nil, err
+	}
+	return &installableApp{variant: variant, resolved: resolved, name: name, origin: origin}, nil
 }
 
 // recordInstalledApp approves the registered installation for the resident and
@@ -529,44 +565,27 @@ func reservedRootCommandNames(root *cobra.Command) map[string]bool {
 //
 // registered reports whether it sent the server a registration; a reused
 // current installation is not one.
-func registerAppInstallation(ctx context.Context, client *aweb.Client, home string, service standinghome.Service, resolved *appmanifest.Resolved, fetchedDigest string, previous, next *pluginProvenance, update bool, selectedScopes []string, approvedInstallationID string) (bool, error) {
-	manifest := resolved.Manifest
-	var current grantapps.Installation
-	var expected *int64
-	err := client.Get(ctx, "/v1/apps/"+url.PathEscape(manifest.App.ID)+"/installation?team_id="+url.QueryEscape(service.Team), &current)
+func registerAppInstallation(ctx context.Context, client *aweb.Client, home string, service standinghome.Service, app *installableApp, previous, next *pluginProvenance, update bool, selectedScopes []string, approvedInstallationID string) (registered bool, err error) {
+	manifest := app.resolved.Manifest
+	current, expected, err := readTeamInstallation(ctx, client, service.Team, app.name)
 	if err != nil {
-		var apiErr *awid.APIError
-		if !errors.As(err, &apiErr) || apiErr.StatusCode != http.StatusNotFound {
-			return false, fmt.Errorf("read current app installation: %w", err)
-		}
-	} else {
-		if current.InstallationID == "" || current.Generation <= 0 {
-			return false, refuse("installation_identity_required", "installation_identity_required: the team server returned no installation identity")
-		}
-		expected = &current.Generation
+		return false, err
 	}
 	if update && (approvedInstallationID == "" || current.InstallationID != approvedInstallationID || current.State == "uninstalled") {
 		return false, installationApprovalError("app_installation_changed", manifest.App.Origin, home, service.Team)
 	}
-	grantedScopes, err := installationScopes(resolved.InstallScopes, current.GrantedScopes, expected != nil, selectedScopes)
+	grantedScopes, err := installationScopes(app.resolved.InstallScopes, current.GrantedScopes, expected != nil, selectedScopes)
 	if err != nil {
 		return false, err
 	}
-	reuse := current.State == "active" && current.OriginVerified && current.Digest == fetchedDigest &&
+	reuse := app.isInstalled(current) &&
 		(selectedScopes == nil || (update && previous != nil && slices.Equal(current.GrantedScopes, grantedScopes) && previous.RegisteredTeam == service.Team && previous.RegisteredServer == service.Base))
 	installed := current
 	if !reuse {
-		body := map[string]any{
-			"app_id": manifest.App.ID, "origin": manifest.App.Origin,
-			"digest": fetchedDigest, "granted_scopes": append([]string{}, grantedScopes...),
-			"expected_generation": expected,
+		installed, err = confirmTeamInstallation(ctx, client, service.Team, app, grantedScopes, expected)
+		if err != nil {
+			return false, err
 		}
-		if err := client.Post(ctx, "/v1/apps/install?team_id="+url.QueryEscape(service.Team), body, &installed); err != nil {
-			return false, fmt.Errorf("register app installation (existing local installation retained): %w", err)
-		}
-	}
-	if installed.InstallationID == "" || installed.Generation <= 0 || installed.State != "active" || !installed.OriginVerified || installed.Digest != fetchedDigest {
-		return false, refuse("installation_identity_required", "installation_identity_required: the team server returned an invalid confirmation")
 	}
 	// Updates replace declarations and keys, but never reset the subscriber's
 	// chosen intent. Only an explicit install creates the default subscriptions.
@@ -581,9 +600,48 @@ func registerAppInstallation(ctx context.Context, client *aweb.Client, home stri
 			}
 		}
 	}
-	next.RegisteredDigest, next.RegisteredTeam, next.RegisteredServer = fetchedDigest, service.Team, service.Base
+	next.RegisteredDigest, next.RegisteredTeam, next.RegisteredServer = app.variant.Digest, service.Team, service.Base
 	next.RegisteredInstallationID, next.RegisteredGeneration = installed.InstallationID, installed.Generation
 	return !reuse, nil
+}
+
+// readTeamInstallation is team's record of an app, with the generation that a
+// change of it must name: nil when the team has none.
+func readTeamInstallation(ctx context.Context, client *aweb.Client, team, appID string) (current grantapps.Installation, expected *int64, err error) {
+	err = client.Get(ctx, "/v1/apps/"+url.PathEscape(appID)+"/installation?team_id="+url.QueryEscape(team), &current)
+	var apiErr *awid.APIError
+	switch {
+	case errors.As(err, &apiErr) && apiErr.StatusCode == http.StatusNotFound:
+		return grantapps.Installation{}, nil, nil
+	case err != nil:
+		return current, nil, fmt.Errorf("read current app installation: %w", err)
+	case current.InstallationID == "" || current.Generation <= 0:
+		return current, nil, refuse("installation_identity_required", "installation_identity_required: the team server returned no installation identity")
+	}
+	return current, &current.Generation, nil
+}
+
+// isInstalled reports whether installation is an active one of exactly app's
+// bytes.
+func (app *installableApp) isInstalled(installation grantapps.Installation) bool {
+	return installation.State == "active" && installation.OriginVerified && installation.Digest == app.variant.Digest
+}
+
+// confirmTeamInstallation makes app the team's installation, with
+// grantedScopes.
+func confirmTeamInstallation(ctx context.Context, client *aweb.Client, team string, app *installableApp, grantedScopes []string, expected *int64) (installed grantapps.Installation, err error) {
+	body := map[string]any{
+		"app_id": app.resolved.Manifest.App.ID, "origin": app.resolved.Manifest.App.Origin,
+		"digest": app.variant.Digest, "granted_scopes": append([]string{}, grantedScopes...),
+		"expected_generation": expected,
+	}
+	if err := client.Post(ctx, "/v1/apps/install?team_id="+url.QueryEscape(team), body, &installed); err != nil {
+		return installed, installAdminRefusal(err, team, "register app installation")
+	}
+	if installed.InstallationID == "" || installed.Generation <= 0 || !app.isInstalled(installed) {
+		return installed, refuse("installation_identity_required", "installation_identity_required: the team server returned an invalid confirmation")
+	}
+	return installed, nil
 }
 
 // installationScopes is aw's (cli/go/cmd/aw/app_events.go:111-131).
