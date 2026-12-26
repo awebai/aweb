@@ -14,7 +14,7 @@
   ],
   "version": "6.3.0",
   "source": {
-    "repository": "https://github.com/awebai/oats-okf.git",
+    "repository": "https://github.com/oats-project/oats-okf.git",
     "branch": "HEAD",
     "head": "29dfd3403d06ec1f14136f81f4dfae63dafcbd9f",
     "dirty": false,

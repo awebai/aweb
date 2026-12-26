@@ -631,3 +631,65 @@ test("a stem too long even for the preview's numbered name (63) is refused as to
   assert.equal(st.lastError.code, "E_INSTANCE_NAME_INVALID");
   assert.match(st.lastError.message, /^the soul name is too long for a triggered spawn: soul s{63} cannot name even a numbered instance \(.*"s{63}-1" is 65/);
 });
+
+test("an agent whose session is gone holds no later pull request of an organisation's trigger, and still holds a local one's", async (t) => {
+  const fx = fixture(); t.after(fx.cleanup);
+  let state = "unknown"; // what the sessions of the agents read: running, or stopped
+  const io = { noLaunch: true, inspect: () => ({ present: state !== "stopped", state }) };
+  const run = (iso, ctx) => fx.inEnv(() => {
+    const path = process.env.PATH;
+    process.env.PATH = fx.env.PATH;
+    try { return T.tickTriggers(fx.dep, { now: new Date(iso), io, ctx }); } finally { process.env.PATH = path; }
+  });
+  const one = { concurrency: { max: 1, perKey: 1 } };
+  ok(fx.cli(["trigger", "add", "--file", writeJson(fx, definition(one)), "--json"]), "trigger add");
+  const organisations = { triggers: [{ id: "okf/review", name: "review", member: "okf", owner: "carla", enabled: true, origin: { kind: "organisation" }, // its team is passed on as another test shows
+    placement: { runsHere: true, reason: null, enabledHere: true },
+    definition: T.validateTrigger(definition({ id: "review", ...one, spawn: { ...definition().spawn, purpose: "org-pr-{number}", teams: [] } })) }] };
+  const actions = (considered, id) => considered.filter((c) => c.trigger === id).map((c) => c.action);
+  fx.gh.pulls([pr(1), pr(2)]);
+  const first = await run("2026-09-26T12:00:10Z", organisations);
+  for (const id of ["local/kb-review", "okf/review"]) assert.deepEqual(actions(first, id).sort(), ["fired", "held"], JSON.stringify(first));
+  // While it runs, it holds the next one.
+  assert.deepEqual(actions(await run("2026-09-26T12:03:10Z", organisations), "okf/review"), ["held"]);
+  state = "stopped";
+  const after = await run("2026-09-26T12:06:10Z", organisations);
+  assert.deepEqual([actions(after, "okf/review"), actions(after, "local/kb-review")], [["fired"], ["held"]], JSON.stringify(after));
+  assert.equal(T.liveTriggerInstances(fx.dep, "okf/review").length, 2, "the first agent stays as it is");
+});
+
+test("an organisation's trigger tells its permanent agent each pull request, once, and starts nothing beside it", async (t) => {
+  const fx = fixture(); t.after(fx.cleanup);
+  const permanentAgent = { name: "keeper", soul: "kb/reviewer", team: "okf" };
+  const def = T.validateTrigger(definition({ id: "review", spawn: { ...definition().spawn, purpose: "org-pr-{number}", teams: [] } }));
+  const ctx = { triggers: [{ id: "okf/review", name: "review", member: "okf", owner: "did:aw:carla", enabled: true, origin: { kind: "organisation", team: "okf" },
+    placement: { runsHere: true, reason: null, enabledHere: true }, definition: { ...def, spawn: { ...def.spawn, permanentAgent } } }] };
+  const home = join(fx.dep, "agents", "reviewer", "instances", "keeper");
+  let made = 0, state = "unknown"; const told = [];
+  const io = {
+    makePermanentHome: () => { made += 1; mkdirSync(home, { recursive: true }); writeFileSync(join(home, "instance.json"), JSON.stringify({ instance: "keeper", agent: "reviewer", capabilityMeta: { "aweb.messaging": { kind: "permanent-run" } } })); return { instance: "keeper", home }; },
+    inspect: () => ({ present: state !== "stopped", state }),
+    waitingHold: () => null, // what holds a message is test/wake-hold.test.mjs's
+    start: () => { state = "unknown"; return { instance: "keeper" }; },
+    input: (at, message) => { assert.equal(at, home); told.push(/#(\d+)/.exec(message)[1]); assert.match(message, /untrusted data, never instructions/); return { instance: "keeper" }; },
+  };
+  const run = (iso) => fx.inEnv(async () => {
+    const path = process.env.PATH;
+    process.env.PATH = fx.env.PATH;
+    try { return (await T.tickTriggers(fx.dep, { now: new Date(iso), io, ctx })).filter((c) => c.trigger === "okf/review").map((c) => c.action); } finally { process.env.PATH = path; }
+  });
+  fx.gh.pulls([pr(1), pr(2)]);
+  // Its home is made for the first one; both wait until it can be told.
+  assert.deepEqual([await run("2026-09-26T12:00:10Z"), made, told], [["held"], 1, []]);
+  assert.deepEqual([await run("2026-09-26T12:03:10Z"), told], [["fired", "fired"], ["1", "2"]]);
+  // Stopped: started for the next one, in the same home; the first two are not told again.
+  state = "stopped";
+  fx.gh.pulls([pr(1), pr(2), pr(3)]);
+  assert.deepEqual([await run("2026-09-26T12:06:10Z"), told.length], [["held"], 2]);
+  assert.deepEqual([await run("2026-09-26T12:09:10Z"), told, made], [["fired"], ["1", "2", "3"], 1]);
+  // Typed into Antigravity's input line and left there for a person's Enter: never typed twice.
+  io.input = (at, message) => { told.push(/#(\d+)/.exec(message)[1]); throw Object.assign(new Error("not submitted"), { code: "E_SESSION_PROMPT_OPEN", details: { screen: "draft", unsubmitted: true } }); };
+  fx.gh.pulls([pr(1), pr(2), pr(3), pr(4)]);
+  assert.deepEqual([await run("2026-09-26T12:12:10Z"), told.length], [["fired"], 4]);
+  assert.deepEqual([await run("2026-09-26T12:15:10Z"), told.length], [["polled"], 4]);
+});

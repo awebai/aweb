@@ -8194,6 +8194,11 @@ async function resolveGrantConfig(identityHome, options) {
     alias: (subject.alias || "").trim(),
     teamID,
     registryURL: "",
+    // The grant names its one service; it records no registry.
+    storedBaseURL: grant.aweb_url || "",
+    storedIdentityRegistryURL: "",
+    teamServiceURL: grant.aweb_url || "",
+    teamRegistryURL: "",
     signingKey,
     teamCertificateHeader: "",
     authMode: "grant",
@@ -12057,7 +12062,8 @@ function validatedNoticeID(value) {
   return value && value === value.trim() && noticeIDPattern.test(value) ? value : void 0;
 }
 function messageTrustMetadata({ status, subject, responsibility }) {
-  if (isTrustedVerificationStatus(status) && idRequestDisposition(responsibility, subject, true).ordinary === "refuse") {
+  if (!isTrustedVerificationStatus(status)) return { trust_status: status || "unknown", verified: "false" };
+  if (idRequestDisposition(responsibility, subject, true).ordinary === "refuse") {
     if (isUnavailableIdEvidence(responsibility.reason)) {
       return { trust_status: "unverified", verified: "false", responsibility_status: "responsibility_unavailable" };
     }
@@ -12113,6 +12119,7 @@ function presentMessageAwakening(awakening) {
 import { execFile, spawn } from "node:child_process";
 import { promisify } from "node:util";
 var execFileAsync = promisify(execFile);
+var LOCAL_AW_TIMEOUT_MS = 6e4;
 var PinStoreCASConflictError = class extends Error {
   constructor(message) {
     super(message);
@@ -12137,7 +12144,7 @@ function createLocalAWDecryptProvider(options) {
   const awCommand = options.awCommand || process.env.AW_BIN || "aw";
   const identityArgs = options.identityHome?.trim() ? ["--identity-home", options.identityHome.trim()] : [];
   const teamArgs = options.teamID?.trim() ? ["--team", options.teamID.trim()] : [];
-  const execOptions = { cwd: options.workdir, timeout: 15e3, maxBuffer: 1024 * 1024 };
+  const execOptions = { cwd: options.workdir, timeout: LOCAL_AW_TIMEOUT_MS, maxBuffer: 1024 * 1024 };
   return {
     async mailMessage(messageID) {
       const id = messageID.trim();
@@ -12177,7 +12184,7 @@ function createLocalAWStandingSource(options) {
     const { stdout } = await execFileAsync(
       awCommand,
       [...identityArgs, ...teamArgs, "channel", "standing", ...renew ? ["--renew"] : []],
-      { cwd: options.workdir, timeout: 3e4, maxBuffer: 1024 * 1024 }
+      { cwd: options.workdir, timeout: LOCAL_AW_TIMEOUT_MS, maxBuffer: 1024 * 1024 }
     );
     const { statements } = parseJSONOutput(stdout);
     const expiry = Math.min(...(statements ?? []).map((statement) => Date.parse(statement.expires_at ?? "")));

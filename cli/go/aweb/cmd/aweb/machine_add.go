@@ -29,6 +29,9 @@ type machineAddOutput struct {
 	ID      string `json:"did_aw"`
 	HumanID string `json:"human_id"`
 
+	// ReportAgents is this machine's own choice (docs/agent-state.md).
+	ReportAgents bool `json:"report_agents"`
+
 	machineActServiceOutput
 	WakeService wakeServiceOutput `json:"wake_service"`
 	Tick        machineTickOutput `json:"tick"`
@@ -59,8 +62,9 @@ func newMachineCommand() *cobra.Command {
 				if readerIsTerminal(in) {
 					return usage("--enrolment-stdin is for a rented machine's first boot: it reads the machine's enrolment from standard input, which is a terminal here. To add a machine of your own, run aweb machine add.")
 				}
+				reports, _ := cmd.Flags().GetBool("report-agents")
 				return runMachineAddWith(cmd, func(ctx context.Context) (machineAddOutput, error) {
-					return executeEnrolledMachineAdd(ctx, in, resolver, heldMachinePoll, machineEnrolmentLife)
+					return executeEnrolledMachineAdd(ctx, in, resolver, reports, heldMachinePoll, machineEnrolmentLife)
 				}, hostWakeService, hostMachineTick)
 			}
 			selection, err := personlocal.Selected()
@@ -98,9 +102,11 @@ func newMachineCommand() *cobra.Command {
 			return runMachineAdd(cmd, person, selection.Registry, resolver, hostWakeService, hostMachineTick)
 		},
 	}
+	add.Flags().Bool("report-agents", false, "Let your team see whether the agents on this computer work, are idle or stopped, and when they ran, where no organization's file says so")
 	add.Flags().BoolVar(&enrolment, "enrolment-stdin", false, "At a rented machine's first boot: read its enrolment from standard input, and add it with nobody at its terminal")
 	machine.AddCommand(add)
 	machine.AddCommand(newMachineActServiceCommand())
+	machine.AddCommand(newMachineReportAgentsCommand(confirmReports))
 	machine.AddCommand(newMachineRemoveCommand())
 	machine.AddCommand(newMachineReparentCommand())
 	return machine
@@ -129,6 +135,12 @@ func runMachineAddWith(cmd *cobra.Command, add func(context.Context) (machineAdd
 	if err != nil {
 		return err
 	}
+	if err := askToReport(cmd); err != nil {
+		return err
+	}
+	if out.ReportAgents, err = machineReportsAgents(); err != nil {
+		return err
+	}
 	added := "This machine is added"
 	if out.Status == "already_added" {
 		added = "This machine is already added"
@@ -152,7 +164,7 @@ func runMachineAddWith(cmd *cobra.Command, add func(context.Context) (machineAdd
 		for _, warning := range started.Warnings {
 			text += "Warning: " + warning + "\n"
 		}
-		return text + out.machineActServiceOutput.lines() + ticked.lines() + "Next, in your organization's directory, start an agent:\n\n" + strings.TrimSuffix(foundercli.FirstAgent(), "\n") + machineIDDetail(out.ID) + "\n"
+		return text + reportAgentsText(out.ReportAgents) + out.machineActServiceOutput.lines() + ticked.lines() + "Next, in your organization's directory, start an agent:\n\n" + strings.TrimSuffix(foundercli.FirstAgent(), "\n") + machineIDDetail(out.ID) + "\n"
 	})
 }
 
@@ -302,36 +314,45 @@ func executeMachineAdd(ctx context.Context, person *personSelection, registry st
 	if err != nil {
 		return machineAddOutput{}, err
 	}
-	issuer := issuerSelection{Person: person}
-	requestID, err := issuedRequest(ctx, machine, issuer, person.Domain, resolver)
-	if err != nil {
-		return machineAddOutput{}, err
-	}
-	if requestID == "" {
-		if requestID, err = machineRequest(ctx, machine, machineID, machineKey, issuer, resolver); err != nil {
-			return machineAddOutput{}, err
-		}
-	}
-	// The request was made here, by this command, so there is nothing for the
-	// person to compare its fingerprint with, or to read: they are asked only
-	// whether the machine is theirs.
-	confirm := *person
-	confirm.Show = io.Discard
 	name := person.Address
 	if name == "" {
 		name = "you"
 	}
-	confirm.Confirm = func(string) (bool, error) {
-		return person.Confirm(fmt.Sprintf("Add this machine, so the agents on it act for %s? aweb will also run in the background so mail reaches them, and Claude Code will trust their folders. [y/N] ", name))
-	}
-	response, read, err := approveIDChild(ctx, issuerSelection{Person: &confirm}, requestID, resolver, nil)
-	if err != nil {
-		return machineAddOutput{}, err
-	}
-	if _, err := executeIDParentImport(ctx, machine, response, idParentImportInput{Domain: person.Domain, Resolver: resolver, Issuer: read}); err != nil {
+	question := fmt.Sprintf("Add this machine, so the agents on it act for %s? aweb will also run in the background so mail reaches them, and Claude Code will trust their folders. [y/N] ", name)
+	if err := personSignsFor(ctx, machine, machineID, machineKey, person, question, resolver); err != nil {
 		return machineAddOutput{}, err
 	}
 	return machineAddOutput{Status: "added", ID: machineID, HumanID: person.ID}, nil
+}
+
+// personSignsFor gives the registered identity id in home, on this machine,
+// the person's signature for it: the person's `id child invite`, the home's
+// `id parent request`, the person's receive and approve, and the home's
+// import. The person is asked question once, at their terminal; one stopped
+// after that goes on with what they signed.
+func personSignsFor(ctx context.Context, home standinghome.Home, id, key string, person *personSelection, question string, resolver awid.TXTResolver) error {
+	issuer := issuerSelection{Person: person}
+	requestID, err := issuedRequest(ctx, home, issuer, person.Domain, resolver)
+	if err != nil {
+		return err
+	}
+	if requestID == "" {
+		if requestID, err = machineRequest(ctx, home, id, key, issuer, resolver); err != nil {
+			return err
+		}
+	}
+	// The request was made here, by this command, so there is nothing for the
+	// person to compare its fingerprint with, or to read: they are asked only
+	// the question.
+	confirm := *person
+	confirm.Show = io.Discard
+	confirm.Confirm = func(string) (bool, error) { return person.Confirm(question) }
+	response, read, err := approveIDChild(ctx, issuerSelection{Person: &confirm}, requestID, resolver, nil)
+	if err != nil {
+		return err
+	}
+	_, err = executeIDParentImport(ctx, home, response, idParentImportInput{Domain: person.Domain, Resolver: resolver, Issuer: read})
+	return err
 }
 
 // machineRequest is the request the machine makes of the person, and the

@@ -66,7 +66,7 @@ import { BY_TEAM_REMOVED, chosenTeam, reportRows, soulTeams, teamKeyOf, teamMode
 import { bindRemote, packageProviding, readPackageManifests, validateLock } from "./packages.mjs";
 import { APPROVED_HOOKS, settingValueProblems } from "./capability-contract.mjs";
 import { memberRowByKey } from "./workspace.mjs";
-import { DEFAULT_WITHOUT_REPOSITORY, repositoryOfSoul } from "./organisation.mjs";
+import { DEFAULT_APP_NOT_ASKED, DEFAULT_WITHOUT_APP, DEFAULT_WITHOUT_REPOSITORY, repositoryOfSoul } from "./organisation.mjs";
 import { currentRepoKey, sameRepo } from "./repo-moves.mjs";
 import { clientCommand } from "./framework-pair.mjs";
 
@@ -737,18 +737,32 @@ export async function resolveSoul(discovery, soulEntry, { local = null, lock = n
   const lacksLayer = (m) => requiredLayersOf(m.manifest).find((l) => !filled(l));
   // In an organisation, a default that keeps its files in the soul's repository (manifest `requiresRepository`)
   // is left out the same way for a soul that has none. One that the soul names itself stays, and says so itself.
-  const homeless = Boolean(workspace?.organisation) && !repositoryOfSoul(workspace, soulEntry);
-  const lacksRepository = (m) => homeless && m.manifest.requiresRepository === true;
+  const repositoryKey = workspace?.organisation ? repositoryOfSoul(workspace, soulEntry) : null;
+  const homeless = Boolean(workspace?.organisation) && !repositoryKey;
+  // So is one that teaches an app (manifest `requiresApp`) when the agent's team does not have it. `spawn.apps` is
+  // what a start read of the team: `{ ids }`, or `{ why }` when it could not. An unread list leaves nothing out: the
+  // capability tells the agent to look for itself. Nothing else asks, and a resolution without `apps` says so.
+  /** Why the default `m` is left out, as its warning, or null. */
+  const omission = (m) => {
+    const layer = lacksLayer(m), without = `${soul.name} starts without ${m.name}`;
+    if (layer) return { code: "threads-default-omitted", capability: m.name, layer, message: `${soul.name} has no ${layer} capability, so the workspace default ${m.name} is left out` };
+    if (homeless && m.manifest.requiresRepository === true) return { code: DEFAULT_WITHOUT_REPOSITORY, capability: m.name, message: `${without}: ${workspace.organisation} has no repository to keep it in. List one under repositories: in aweb-org.yaml.` };
+    const app = workspace?.organisation ? m.manifest.requiresApp : undefined;
+    if (app === undefined || !spawn.apps?.ids || spawn.apps.ids.includes(app)) return null;
+    return { code: DEFAULT_WITHOUT_APP, capability: m.name, app, message: `${without}: its team does not have the app ${app}.` };
+  };
   for (;;) {
-    const omitted = modules.map((m) => ({ m, layer: lacksLayer(m) })).filter((x) => (x.layer || lacksRepository(x.m)) && viaOf.get(x.m.name) !== "soul");
+    const omitted = modules.filter((m) => viaOf.get(m.name) !== "soul").map((m) => ({ m, warning: omission(m) })).filter((x) => x.warning);
     if (!omitted.length) break;
-    for (const { m, layer } of omitted) {
+    for (const { m, warning } of omitted) {
       modules.splice(modules.indexOf(m), 1);
       for (let i = skills.length - 1; i >= 0; i--) if (skills[i].module === m.name) skills.splice(i, 1);
       for (let i = injects.length - 1; i >= 0; i--) if (injects[i].module === m.name) injects.splice(i, 1);
-      if (!layer) warnings.push({ code: DEFAULT_WITHOUT_REPOSITORY, capability: m.name, message: `${soul.name} starts without ${m.name}: ${workspace.organisation} has no repository to keep it in. List one under repositories: in aweb-org.yaml.` });
-      else warnings.push({ code: "threads-default-omitted", capability: m.name, layer, message: `${soul.name} has no ${layer} capability, so the workspace default ${m.name} is left out` });
+      warnings.push(warning);
     }
+  }
+  if (workspace?.organisation && spawn.apps === undefined) for (const m of modules) if (m.manifest.requiresApp !== undefined && viaOf.get(m.name) !== "soul") {
+    warnings.push({ code: DEFAULT_APP_NOT_ASKED, capability: m.name, app: m.manifest.requiresApp, message: `${soul.name} gets ${m.name} only if its team has the app ${m.manifest.requiresApp}, which was not asked here.` });
   }
   // What the soul names and lacks a layer for: composing refuses it first, with the layer to fill, so its
   // own kernel range (below) is not what a person is told, and a home's start is not refused by it.
@@ -909,7 +923,10 @@ export async function resolveSoul(discovery, soulEntry, { local = null, lock = n
   turnedOff.sort((a, b) => byCodepoint(a.name, b.name));
   // `warnings` (what preview, spawn and `doctor --soul` say about the composition: a default left out for
   // a layer it needs, no work briefing) is provenance too, outside both fingerprints.
-  return deepFreeze({ ...decl, payloads, payloadOrigins: origins, teams, defaultTeam, teamChoice, slotsFrom, capabilitiesFrom, instructionOrder: order, turnedOff, warnings, declRevision, payloadRevision, revision });
+  // `soulRepository`: in an organisation, the address of the repository that a capability keeps this soul's files
+  // in (organisation.mjs repositoryOfSoul), which its hooks and commands are handed (hook-env.mjs); else null.
+  const soulRepository = repositoryKey ? remote.parseRepoRef(memberRef(discovery, remote, repositoryKey)).url : null;
+  return deepFreeze({ ...decl, soulRepository, payloads, payloadOrigins: origins, teams, defaultTeam, teamChoice, slotsFrom, capabilitiesFrom, instructionOrder: order, turnedOff, warnings, declRevision, payloadRevision, revision });
 }
 
 /** Where a composed capability came from, as the Desktop names it (`layers.<layer>.from`): the soul's own

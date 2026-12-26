@@ -42,9 +42,9 @@ type permanentRunOwner struct {
 	actorDID string
 	lookup   func(residentDID, teamID string) (permanentResidentSelection, error)
 
-	foregroundCustody permanentForegroundCustody
-	confirmActor      func() error
-	retainActor       func(action string, effect func() error) error
+	custody      permanentCustody
+	confirmActor func() error
+	retainActor  func(action string, effect func() error) error
 }
 
 func (o permanentRunOwner) recheckActor() error {
@@ -135,9 +135,6 @@ func (o permanentRunOwner) readApplied(ctx context.Context, declaration permanen
 	resolved, err := namespaceAddress(ctx, plan.client, plan.registryURL, domain, declaration.Name, nil)
 	if err != nil {
 		return permanentRunBinding{}, fmt.Errorf("read the permanent resident address %s: %w", address, err)
-	}
-	if resolved.Domain != domain || resolved.Name != declaration.Name || !awid.RegisteredIDValid(resolved.DIDAW) {
-		return permanentRunBinding{}, refuse("permanent_address_mismatch", "The registry returned a different address or an invalid resident identity.")
 	}
 	for _, entry := range plan.current["teams"].([]any) {
 		team := entry.(map[string]any)

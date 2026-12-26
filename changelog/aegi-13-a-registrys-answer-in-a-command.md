@@ -1,0 +1,1 @@
+- `aweb id team add-member` checks the address and the ID that a registry returns before it writes them into the command that it gives you to run.

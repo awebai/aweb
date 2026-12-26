@@ -21,6 +21,7 @@
  *  succeeded. A launch whose side effects cannot be confirmed stays
  *  `unknown`, its job blocked until `reconcile` proves what happened; it keeps
  *  its host slot too, unless it is a command whose process exit was observed. */
+import { isPermanentRun } from "./pair-hook.mjs";
 import { hostRunAdmissionOpen, hostRunChildArgs } from "./host-run-admission.mjs";
 import { runScheduleCommand } from "./schedule-command.mjs";
 import { kernelCommand } from "./kernel-command.mjs";
@@ -86,7 +87,7 @@ export function shapeError(def) {
   if (typeof def.cron !== "string" || typeof def.tz !== "string") return "cron and tz must be strings";
   if (def.kind === "spawn" && typeof def.agent !== "string") return "agent must be a string";
   if (def.kind === "command" && (typeof def.cwd !== "string" || !Array.isArray(def.argv))) return "cwd and argv are required";
-  if (def.kind === "wake" && (typeof def.home !== "string" || typeof def.message !== "string")) return "home and message are required";
+  if (def.kind === "wake" && (typeof def.home !== "string" && !def.permanentAgent || typeof def.message !== "string")) return "home and message are required";
   if (def.kind === "operation" && (typeof def.operation !== "string" || typeof def.home !== "string")) return "operation and home are required";
   // A stored captured (versioned) definition is never evaluated or run (removed in 0.26): it reads
   // as invalid, migration required, on that job only.
@@ -427,7 +428,7 @@ function orphanState(key, js, absent, dir = "") {
   return { said: `schedule ${id}, which ${absent}, has retained state${attempt ? ` with a launch attempt for ${due} that has no recorded result` : ""}`,
     remedy: `once no run of schedule ${id} is running (${clientCommand()} status lists the instances it started), run oats schedule reconcile ${id} --clear${dir} to clear its state` };
 }
-const launchFailedRun = (js, attempt, kind, clear) => ({ scheduledFor: attempt.scheduledFor, startedAt: js.lastRun?.startedAt || attempt.startedAt, kind, launched: false, outcome: "launch-failed", error: clear ? "cleared by the operator after checking by hand" : "no instance found in the scope's roster for the unrecorded attempt" });
+const launchFailedRun = (js, attempt, kind, clear) => ({ scheduledFor: attempt.scheduledFor, startedAt: attempt.startedAt || js.lastRun?.startedAt, kind, launched: false, outcome: "launch-failed", error: clear ? "cleared by the operator after checking by hand" : "no instance found in the scope's roster for the unrecorded attempt" });
 /** Whether `key` names an entry directly among a scope's slots (lockDir), and nothing beyond them. */
 const slotName = (key) => typeof key === "string" && key !== "" && key !== "." && key !== ".." && !/[/\\\0]/.test(key);
 export function releaseJobLock(ws, id) {
@@ -550,6 +551,7 @@ export function effectiveDefinitions(ws, ctx) {
     if (!a.placement.runsHere) continue;
     const key = scheduleStateKey(a.id);
     defs.jobs[key] = { ...a.definition, id: key, enabled: true, purpose: a.definition.purpose ?? a.name, workspace: { qid: a.id, name: a.name, member: a.member, origin: a.origin, runsOn: a.runsOn, owner: a.owner } };
+    if (a.definition.permanentAgent) defs.jobs[key].home = permanentHome(ws, a.definition.permanentAgent.name);
   }
   return defs;
 }
@@ -578,6 +580,13 @@ export function scheduleKind({ dep = null } = {}) {
  *  command's cwd is relative to the deployment. */
 export function validateWorkspaceSchedule(dep, a) {
   const d = a.source?.definition || {};
+  // A permanent agent's home is found by its name when it runs (effectiveDefinitions), or made then.
+  if (d.permanentAgent && a.origin?.kind === "organisation") {
+    if (!ID_RE.test(a.name)) throw scheduleError("E_SCHEDULE_INVALID", "id: lowercase letters, digits and dashes, 1 to 100 characters", { field: "id" });
+    validateCron(d.cron, d.tz);
+    validateMessage(d.message, "message");
+    return { id: a.name, kind: "wake", cron: d.cron.trim(), tz: d.tz.trim(), permanentAgent: d.permanentAgent, message: d.message };
+  }
   const spec = { ...d, id: a.name, enabled: true };
   if (spec.kind === "command") {
     if (d.cwd !== undefined && (typeof d.cwd !== "string" || isAbsolute(d.cwd))) throw scheduleError("E_SCHEDULE_INVALID", "cwd: a directory relative to the deployment (a workspace schedule never names a machine path)", { field: "cwd" });
@@ -709,8 +718,14 @@ export function workspaceSpawnContext(ws) {
  *  and its previews. (The yolo is the run's own: a session provider's check is asked with the
  *  launch that is planned, and one that launches only in full mode refuses a job by it.)
  *  Every value travels as ONE `--flag=value` token. */
+/** The owner an organisation's automation declared; undefined otherwise. */
+const organisationOwner = (def) => (def?.workspace?.origin?.kind === "organisation" ? def.workspace.owner ?? undefined : undefined);
 /** The team an organisation's automation declared, from a job's workspace origin; undefined otherwise. */
-const organisationTeam = (def) => (def?.workspace?.origin?.kind === "organisation" ? def.workspace.origin.team : undefined);
+const organisationTeam = (def) => (ofOrganisation(def) ? def.workspace.origin.team : undefined);
+/** Whether a job is an automation of the organisation's file. Nobody watches its runs on the machine, so an
+ *  earlier one that is over holds nothing: neither an agent whose session is gone (observePrevious) nor a
+ *  start whose outcome was never known (settleAttempt). */
+const ofOrganisation = (def) => def?.workspace?.origin?.kind === "organisation";
 function spawnSelectorArgs(opts) {
   const argv = [];
   if (opts.launchConfig) argv.push(`--launch-config=${opts.launchConfig}`);
@@ -723,6 +738,9 @@ function spawnSelectorArgs(opts) {
   // the run and its preview both name it.
   const team = opts.team ?? organisationTeam(opts);
   if (team) argv.push(`--team=${team}`);
+  const owner = opts.answersTo ?? organisationOwner(opts);
+  if (owner) argv.push(`--answers-to=${owner}`);
+  if (opts.permanentAgent) argv.push("--permanent", opts.permanentAgent.name);
   return argv;
 }
 /** The kernel's own `oats spawn <agent> --preview --json` in the deployment, with the job's
@@ -813,7 +831,7 @@ function withoutHold(record) {
 function launchSpawn(ws, def, minute, io) {
   const { root, agent, discover } = resolveScheduledAgent(ws, def);
   const purpose = `${def.purpose || def.id}-${purposeSuffix(minute)}`;
-  const opts = { discover, task: def.task.trimEnd() + scheduleBlock(def, minute), purpose, launchConfig: def.launchConfig, harness: def.harness, model: def.model, yolo: def.yolo, backend: def.backend, repo: def.repo, team: organisationTeam(def), launch: io?.noLaunch === true ? false : true, automation: def.workspace?.qid ?? localId(def.id) };
+  const opts = { discover, task: def.task.trimEnd() + scheduleBlock(def, minute), purpose, launchConfig: def.launchConfig, harness: def.harness, model: def.model, yolo: def.yolo, backend: def.backend, repo: def.repo, team: organisationTeam(def), answersTo: organisationOwner(def), launch: io?.noLaunch === true ? false : true, automation: def.workspace?.qid ?? localId(def.id) };
   let r;
   if (io?.spawn) r = io.spawn(root, agent, opts);
   else r = spawnViaCli(ws, root, agent, opts, workspaceSpawnContext(ws), io);
@@ -930,7 +948,47 @@ function wakeHeldBy(home, io) {
   try { return (io?.waitingHold || waitingHold)(home); }
   catch { return { claimReason: null, producer: null, unreadable: "the claims could not be read" }; }
 }
-function performWake(def, io, { startIfStopped = true, canStart = true, reserve, unreserve } = {}) {
+/** The one working home of the permanent agent `name` in the deployment; undefined when it has none yet. An
+ *  ordinary agent may have that name here: its home is not this one. */
+export const permanentHome = (ws, name) => findHomesInScope(ws, name).find((home) => {
+  try { return isPermanentRun(JSON.parse(readFileSync(join(home, "instance.json"), "utf8"))?.capabilityMeta); } catch { return false; }
+});
+/** What a permanent agent's home is made with. Its work comes to it as messages, the first one too. */
+const permanentTask = ({ name, team }) => `You are ${name}, a permanent agent of team ${team}. You have this home from one run to the next, with your notes and files. Your work comes to you as messages. Read your notes, and wait for the first one.`;
+/** Make the working home of a permanent agent and start it: \`aweb spawn SOUL --team TEAM --permanent NAME\`, as its
+ *  owner runs it. Every check of that start is its own (the owner signed in here, their machine, the applied file). */
+function makePermanentHome(ws, agent, io) {
+  if (io?.makePermanentHome) return io.makePermanentHome(agent);
+  const dir = join(stateDir(ws), "tasks");
+  mkdirSync(dir, { recursive: true });
+  const taskFile = join(dir, `${agent.name}-${process.pid}.md`);
+  writeFileSync(taskFile, permanentTask(agent), { mode: 0o600 });
+  try {
+    const argv = ["spawn", agent.soul, `--dir=${ws}`, `--team=${agent.team}`, "--permanent", agent.name, `--task-file=${taskFile}`, "--json"];
+    const r = runScheduleCommand(process.execPath, hostRunChildArgs(io?.oatsBin || kernelCommand(), argv, true), { cwd: ws, timeout: io?.commandTimeoutMs || COMMAND_TIMEOUT_MS, graceMs: io?.commandGraceMs, maxBuffer: 16 * 1024 * 1024, env: childEnv() });
+    const envelope = parseEnvelopeText(r.stdout);
+    if (typeof envelope?.ok !== "boolean") throw scheduleError("E_SPAWN_UNCONFIRMED", `its spawn answered no envelope (exit ${r.status ?? r.signal})${r.stderr ? `: ${String(r.stderr).trim().split("\n").pop()}` : ""}`);
+    if (!envelope.ok) throw scheduleError(envelope.error?.code || "E_SPAWN_FAILED", String(envelope.error?.message || "spawn failed"));
+    return envelope.result;
+  } finally { rmSync(taskFile, { force: true }); }
+}
+/** One wake: `def.message` reaches the agent of `def.home`, which is started for it when it is stopped, and made
+ *  first when it is a permanent agent (`def.permanentAgent`) with no home here yet; `def.home` is then that home. */
+export function performWake(ws, def, io, { startIfStopped = true, canStart = true, reserve, unreserve } = {}) {
+  if (def.permanentAgent && !(def.home && existsSync(def.home))) {
+    if (!startIfStopped) return { kind: "wake", action: "skipped", reason: "it has no home here yet, which is made only at the next due minute; delivery pending", pending: true };
+    if (!canStart) return { kind: "wake", action: "skipped", reason: "host busy: starting this session needs a launch slot; delivery pending", pending: true };
+    if (reserve && !reserve()) return { kind: "wake", action: "skipped", reason: "the job's slot is held by another process; delivery pending", pending: true };
+    try {
+      const r = makePermanentHome(ws, def.permanentAgent, io);
+      def.home = r.home;
+      return { kind: "wake", action: "started", instance: r.instance, home: r.home, incarnation: incarnationOfHome(r.home), reason: "its home was made; the message is pending until the session is active", pending: true, startedHarness: true, ...runWarnings(r) };
+    } catch (e) {
+      // Whatever a failed spawn left is found by the agent's name at the next tick.
+      unreserve?.();
+      return { kind: "wake", action: "skipped", reason: `${def.permanentAgent.name} could not be started (${e.code || "error"}): ${e.message}`, error: e.message, errorCode: e.code, pending: true };
+    }
+  }
   const seen = observeHome(def.home, io);
   if (seen.outcome === "ended") return { kind: "wake", action: "skipped", reason: "home is gone", pending: false };
   if (seen.outcome === "unknown") return { kind: "wake", action: "skipped", reason: `cannot observe the session: ${seen.error}`, pending: true };
@@ -1054,7 +1112,8 @@ function observePrevious(ws, id, def, js, io, now, { mutate }) {
   if (shapeError(def)) return;
   const lock = jobLockInfo(ws, id);
   validateActiveExecution(js, lock); // No observation may erase invalid custody.
-  if (js.attempt) return; // Unconfirmed effects need reconcile.
+  // Unconfirmed effects need reconcile, which an organisation's run does by itself.
+  if (js.attempt && !(mutate && ofOrganisation(def) && settleAttempt(ws, id, def, js, io, now))) return;
   const lr = js.lastRun;
   const home = def.kind === "wake" ? (lock?.home || lr?.home || def.home) : (lock?.home || lr?.home);
   const tracked = def.kind === "wake" ? !!lock : !!home && ["launched", "active", "starting", "stopped", "unknown"].includes(lr?.outcome);
@@ -1074,7 +1133,48 @@ function observePrevious(ws, id, def, js, io, now, { mutate }) {
   const { error: _error, note: _note, ...run } = lr;
   js.lastRun = { ...run, outcome, ...(seen.error ? { error: seen.error } : {}), ...(seen.note ? { note: seen.note } : {}), ...(seen.outcome === "ended" ? { endedAt: now.toISOString() } : {}) };
   if (seen.outcome === "ended") releaseJobLock(ws, id);
+  if (ofOrganisation(def)) {
+    // Its session is gone, retired or not: the next run starts, and this agent stays as it is. Started
+    // again by a person before then, it holds the next run as any other that runs.
+    if (outcome === "stopped") releaseJobLock(ws, id);
+    else if (outcome === "active" && !jobLockInfo(ws, id)) acquireJobLock(ws, id, { scheduledFor: lr.scheduledFor, resumed: true });
+  }
   return outcome;
+}
+/** How long the start of an organisation's run whose outcome is not known is looked for. */
+const ATTEMPT_LOOKED_FOR_MS = 10 * 60_000;
+/** The agent that the attempt of the job `qid` made: the home that records this automation (`automation`,
+ *  which the spawn writes with the home) and was made since the attempt. Its name proves nothing: a soul of a
+ *  package or of another repository names its runs otherwise (runNameProven). */
+function runOfAttempt(ws, qid, attempt) {
+  const since = Date.parse(attempt.wallClock ?? attempt.startedAt);
+  let found = null;
+  for (const root of scopeRoots(ws)) {
+    for (const soul of existsSync(root) ? readdirSync(root) : []) {
+      const instances = join(root, soul, "instances");
+      for (const name of existsSync(instances) ? readdirSync(instances) : []) {
+        const home = join(instances, name);
+        let meta; try { meta = JSON.parse(readFileSync(join(home, "instance.json"), "utf8")); } catch { continue; }
+        const made = Date.parse(meta?.createdAt);
+        if (readAutomation(meta?.automation)?.qualifiedId === qid && made >= since && !(found?.made >= made)) found = { instance: meta.instance ?? name, home, made };
+      }
+    }
+  }
+  return found && { instance: found.instance, home: found.home };
+}
+/** Settle an organisation's attempt whose outcome is not known → whether it is settled. Its agent is there:
+ *  the run is that agent's. It is not there after ATTEMPT_LOOKED_FOR_MS: the start failed. */
+function settleAttempt(ws, id, def, js, io, now) {
+  const { attempt } = js;
+  const adopted = runOfAttempt(ws, def.workspace.qid, attempt);
+  if (!adopted && now.getTime() - Date.parse(attempt.startedAt) < ATTEMPT_LOOKED_FOR_MS) return false;
+  delete js.attempt;
+  if (adopted) adoptRun(ws, id, js, attempt, def.kind, adopted, io);
+  else {
+    js.lastRun = { ...launchFailedRun(js, attempt, def.kind, false), error: attempt.error ?? "the start left no result and no agent", errorCode: "E_SPAWN_UNCONFIRMED" };
+    releaseJobLock(ws, id);
+  }
+  return true;
 }
 /** Why a due spawn job whose slot is held is skipped: the instance it
  *  launched (`outcome`, as observed) stopped, which needs a person, or it
@@ -1083,6 +1183,12 @@ function heldSlotReason(js, outcome) {
   if (outcome !== "stopped") return "still running";
   const { instance, home } = js.lastRun;
   return `previous instance stopped: retire it (${clientCommand()} retire ${shellWord(instance || basename(home))}) or start it again (oats session start --home ${shellWord(home)})`;
+}
+
+/** heldSlotReason for a dry run, which has recorded no observation; undefined when a real run would not be held. */
+function dryHeldReason(ws, id, def, js, io, now) {
+  const outcome = observePrevious(ws, id, def, js, io, now, { mutate: false });
+  return outcome === "stopped" && ofOrganisation(def) ? undefined : heldSlotReason(js, outcome);
 }
 
 /** Evaluate every enabled job of `ws` for the current minute (or, with
@@ -1133,9 +1239,9 @@ export function tickWorkspace(ws, { now = new Date(), firedAt = now, io, reg, ws
       const dueNow = due && js.lastAttemptedMinute !== key;
       const held = !!jobLockInfo(ws, id);
       const canStart = held || liveLocks(wsAll) < bound;
-      const run = heldRun(id, def, js, performWake(def, io, { startIfStopped: dueNow, canStart, reserve: () => held || acquireJobLock(ws, id, { scheduledFor: js.pendingWake.scheduledFor, wake: true, home: def.home }), unreserve: () => { if (!held) releaseJobLock(ws, id); } }), now);
+      const run = heldRun(id, def, js, performWake(ws, def, io, { startIfStopped: dueNow, canStart, reserve: () => held || acquireJobLock(ws, id, { scheduledFor: js.pendingWake.scheduledFor, wake: true, home: def.home }), unreserve: () => { if (!held) releaseJobLock(ws, id); } }), now);
       if (run.startedHarness) js.lastLaunchedAt = now.toISOString();
-      if (!existsSync(def.home)) releaseJobLock(ws, id);
+      if (!def.home || !existsSync(def.home)) releaseJobLock(ws, id);
       js.lastRun = { ...withoutHold(withoutWarnings(js.lastRun)), ...run, outcome: run.action, completedPending: run.action === "delivered", pendingSince: js.pendingWake.scheduledFor, startedAt: js.lastRun?.startedAt || now.toISOString() };
       if (!run.pending) delete js.pendingWake;
       else if (run.held) js.pendingWake.heldSince = run.held.since;
@@ -1149,7 +1255,7 @@ export function tickWorkspace(ws, { now = new Date(), firedAt = now, io, reg, ws
     if (!due) continue;
     if (dryRun) {
       // A dry run recorded no observation: the held slot's instance is observed here.
-      const reason = js.attempt ? "an earlier launch has no recorded result; run oats schedule reconcile" : jobLockInfo(ws, id) && def.kind !== "wake" ? heldSlotReason(js, observePrevious(ws, id, def, js, io, now, { mutate: false })) : liveLocks(wsAll) >= bound && def.kind !== "wake" ? "host busy" : undefined;
+      const reason = js.attempt ? "an earlier launch has no recorded result; run oats schedule reconcile" : jobLockInfo(ws, id) && def.kind !== "wake" ? dryHeldReason(ws, id, def, js, io, now) : liveLocks(wsAll) >= bound && def.kind !== "wake" ? "host busy" : undefined;
       record(id, reason ? "skipped" : "due", reason ? { reason } : {});
       continue;
     }
@@ -1169,9 +1275,9 @@ export function tickWorkspace(ws, { now = new Date(), firedAt = now, io, reg, ws
       // A delivery to a running session takes no slot; starting a stopped
       // one does, and the slot is held (the job lock) until that home ends.
       const holdsSlot = !!jobLockInfo(ws, id);
-      const run = heldRun(id, def, js, performWake(def, io, { startIfStopped: true, canStart: holdsSlot || liveLocks(wsAll) < bound, reserve: () => holdsSlot || acquireJobLock(ws, id, { scheduledFor: minute.toISOString(), wake: true, home: def.home }), unreserve: () => { if (!holdsSlot) releaseJobLock(ws, id); } }), now);
+      const run = heldRun(id, def, js, performWake(ws, def, io, { startIfStopped: true, canStart: holdsSlot || liveLocks(wsAll) < bound, reserve: () => holdsSlot || acquireJobLock(ws, id, { scheduledFor: minute.toISOString(), wake: true, home: def.home }), unreserve: () => { if (!holdsSlot) releaseJobLock(ws, id); } }), now);
       if (run.startedHarness) js.lastLaunchedAt = now.toISOString();
-      if (!existsSync(def.home)) releaseJobLock(ws, id);
+      if (!def.home || !existsSync(def.home)) releaseJobLock(ws, id);
       if (run.pending) js.pendingWake = { scheduledFor: minute.toISOString(), ...(run.held ? { heldSince: run.held.since } : {}) }; else delete js.pendingWake;
       js.lastRun = { scheduledFor: minute.toISOString(), startedAt: now.toISOString(), home: def.home, ...run, outcome: run.action, ...(run.instance ? { instance: run.instance } : {}) };
       record(id, run.action, { ...(run.reason ? { reason: run.reason } : {}), pending: !!run.pending, ...(run.held ? { held: run.held } : {}) });
@@ -1313,6 +1419,12 @@ export function runNow(ws, qid, { now = new Date(), io, force = false, ctx = nul
   });
 }
 
+/** Record that `attempt` made the agent `adopted`, as it looks now, and hold the job's slot while it is there. */
+function adoptRun(ws, id, js, attempt, kind, adopted, io) {
+  const seen = observeHome(adopted.home, io);
+  js.lastRun = { scheduledFor: attempt.scheduledFor, startedAt: attempt.startedAt || js.lastRun?.startedAt, kind, launched: true, ...adopted, outcome: seen.outcome, ...(seen.error ? { error: seen.error } : {}), ...(seen.note ? { note: seen.note } : {}) };
+  if (seen.outcome !== "ended") { if (!jobLockInfo(ws, id)) acquireJobLock(ws, id, { scheduledFor: attempt.scheduledFor, reconciled: true }); } else releaseJobLock(ws, id);
+}
 /** Resolve an attempt whose result was never recorded, under the host lock:
  *  a spawn attempt adopts the instance named for its minute (deterministic
  *  identity), a command attempt only the instance its answer NAMED. Nothing
@@ -1362,11 +1474,8 @@ export function reconcile(ws, qid, { io, now = new Date(), clear = false, ctx = 
     if (ambiguous && !clear) return { schedule: describeHere(), reconciled: "unknown", remedy: `${ambiguous}; retire or adopt by hand, then run oats schedule reconcile ${id} --clear or oats schedule remove --force ${id}` };
     if (ambiguous) adopted = undefined;
     delete js.attempt;
-    if (adopted) {
-      const seen = observeHome(adopted.home, io);
-      js.lastRun = { scheduledFor: attempt.scheduledFor, startedAt: js.lastRun?.startedAt || attempt.startedAt, kind: attemptKind, launched: true, ...adopted, outcome: seen.outcome, ...(seen.error ? { error: seen.error } : {}), ...(seen.note ? { note: seen.note } : {}) };
-      if (seen.outcome !== "ended") { if (!jobLockInfo(ws, id)) acquireJobLock(ws, id, { scheduledFor: attempt.scheduledFor, reconciled: true }); } else releaseJobLock(ws, id);
-    } else {
+    if (adopted) adoptRun(ws, id, js, attempt, attemptKind, adopted, io);
+    else {
       js.lastRun = launchFailedRun(js, attempt, attemptKind, clear);
       releaseJobLock(ws, id);
     }
@@ -1570,6 +1679,8 @@ function formatAge(s) {
 
 export const SCHEDULE_ID_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
 /** A schedule id this host cannot run: unknown, or a workspace schedule placed elsewhere. */
+/** Refusals about who starts the agent and where (lib/seat-settings.mjs), not about its soul. */
+export const SEAT_REFUSALS = new Set(["E_AUTOMATION_OWNER", "E_MACHINE_NOT_ADDED", "E_TEAM_MEMBERSHIP", "E_PERMANENT_AGENT_UNAVAILABLE"]);
 /** `oats schedule test <id>`: what running it on this host would do, without running it — its
  *  placement, whether its soul resolves (the kernel's own `oats spawn <soul> --preview`, which
  *  writes nothing) and when it is next due. Spawns nothing, records nothing, takes no lock. */
@@ -1577,7 +1688,7 @@ export function testSchedule(ws, qid, io, { now = new Date(), ctx = null } = {})
   const row = describe(ws, qid, io, { now, ctx });
   const { scope, name } = splitId(qid);
   const entry = scope === "local" ? null : (ctx?.schedules || []).find((x) => x.id === `${scope}/${name}`);
-  const def = entry ? { ...entry.definition, workspace: { qid: entry.id, origin: entry.origin } } : readDefinitions(ws).jobs[name];
+  const def = entry ? { ...entry.definition, workspace: { qid: entry.id, origin: entry.origin, owner: entry.owner } } : readDefinitions(ws).jobs[name];
   const problems = [];
   if (row.invalid) problems.push(`${row.qualifiedId} is invalid: ${row.invalid.message}`);
   if (!row.runsHere) problems.push(`${row.qualifiedId} does not run on this host (${row.reason ?? "disabled here"}${row.reasonDetail ? `: ${row.reasonDetail}` : ""})`);
@@ -1585,15 +1696,18 @@ export function testSchedule(ws, qid, io, { now = new Date(), ctx = null } = {})
   // The next cron match, whether or not this host runs it (placement says that).
   let nextDue = null; try { nextDue = def?.cron ? nextRunAfter(def, now) : null; } catch (e) { problems.push(`cron: ${e.message}`); }
   let soul = null;
-  if (def?.kind === "spawn") {
-    soul = { name: def.agent, origin: row.soul?.origin ?? null, resolves: false, error: null };
+  // (A permanent agent that has its home here is started there: there is nothing more to resolve.)
+  const makes = def?.permanentAgent && !permanentHome(ws, def.permanentAgent.name) ? { ...def, agent: def.permanentAgent.soul } : null;
+  if (def?.kind === "spawn" || makes) {
+    const agent = makes?.agent ?? def.agent;
+    soul = { name: agent, origin: row.soul?.origin ?? null, resolves: false, error: null };
     try {
-      const { root, discover } = resolveScheduledAgent(ws, def);
-      spawnPreview(ws, def, { root, discover }, io);
+      const run = makes ?? def, { root, discover } = resolveScheduledAgent(ws, run);
+      spawnPreview(ws, run, { root, discover }, io);
       soul.resolves = true;
     } catch (e) {
       soul.error = { code: e.code || "E_SPAWN_FAILED", message: e.message };
-      problems.push(`soul ${def.agent} does not resolve: ${e.message}`);
+      problems.push(SEAT_REFUSALS.has(e.code) ? e.message : `soul ${agent} does not resolve: ${e.message}`);
     }
   }
   return {
@@ -1808,7 +1922,7 @@ export function removeWakeForHome(ws, home) {
   return withHostLock(() => withScopeLock(ws, () => {
     const defs = readDefinitions(ws);
     const gone = [];
-    for (const [id, def] of Object.entries(defs.jobs)) if (def.kind === "wake" && resolve(def.home) === resolve(home)) { delete defs.jobs[id]; gone.push(id); releaseJobLock(ws, id); }
+    for (const [id, def] of Object.entries(defs.jobs)) if (def.kind === "wake" && def.home && resolve(def.home) === resolve(home)) { delete defs.jobs[id]; gone.push(id); releaseJobLock(ws, id); }
     if (gone.length) { writeDefinitions(ws, defs); const st = readState(ws); for (const id of gone) delete st.jobs[id]; writeState(ws, st); }
     return gone;
   }), { retryMs: 10000 });

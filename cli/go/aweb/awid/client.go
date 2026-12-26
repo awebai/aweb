@@ -51,6 +51,10 @@ func (c *Client) SignsThreadLines() bool {
 	return c.canSignMessages()
 }
 
+// SignsMail reports whether this client signs its plain mails, itself or by a
+// grant's signer: only such a mail can be sent under a chosen message ID.
+func (c *Client) SignsMail() bool { return c.canAttachPlainMessageSignature() }
+
 func (c *Client) canAttachPlainMessageSignature() bool {
 	return c.canSignMessages() || (c != nil && c.plainMessageSigner != nil && strings.TrimSpace(c.grantID) != "")
 }
@@ -1955,13 +1959,16 @@ func (c *Client) DoWithHeaders(ctx context.Context, method, path string, in any,
 		return c.refusal(resp, ReadErrorExcerpt(resp.Body))
 	}
 	data, err := ReadAllBounded(resp.Body, MaxResponseSize)
+	if err == nil && out != nil {
+		err = json.Unmarshal(data, out)
+	}
 	if err != nil {
-		return err
-	}
-	if out == nil {
-		return nil
-	}
-	if err := json.Unmarshal(data, out); err != nil {
+		// The service took it, and its answer does not say what it made.
+		if sent, marshalErr := json.Marshal(in); marshalErr == nil {
+			if messageID, _ := sentMessageID(method, path, sent); messageID != "" {
+				return unknownAfterNoAnswer(messageID, path, err)
+			}
+		}
 		return err
 	}
 	return nil
@@ -2015,7 +2022,11 @@ func (c *Client) DoRawWithHeaders(ctx context.Context, method, path, accept stri
 
 	certificateRefreshed := false
 	standingRenewed := false
-	sendID := repeatableSendID(method, path, bodyBytes)
+	messageID, repeatable := sentMessageID(method, path, bodyBytes)
+	sendID := ""
+	if repeatable {
+		sendID = messageID
+	}
 	mayBeStored := false // An earlier try of this send may have made the message.
 	standingWaits := 0
 	for attempt := 0; ; attempt++ {
@@ -2033,6 +2044,9 @@ func (c *Client) DoRawWithHeaders(ctx context.Context, method, path, accept stri
 					return nil, sleepErr
 				}
 				continue
+			}
+			if messageID != "" && (mayBeStored || !neverConnected(err)) {
+				return nil, unknownAfterNoAnswer(messageID, path, decorated)
 			}
 			return nil, decorated
 		}
@@ -2092,6 +2106,15 @@ func (c *Client) DoRawWithHeaders(ctx context.Context, method, path, accept stri
 		if sendID != "" && mayBeStored && resp.StatusCode >= http.StatusBadRequest {
 			defer resp.Body.Close()
 			return nil, unknownAfterRefusal(sendID, path, c.refusal(resp, ReadErrorExcerpt(resp.Body)))
+		}
+		if messageID != "" && resp.StatusCode >= http.StatusInternalServerError {
+			// Of the service, or of a proxy before it that got no answer from it.
+			defer resp.Body.Close()
+			refused := c.refusal(resp, ReadErrorExcerpt(resp.Body))
+			if sendOutcomeUnknown(refused) {
+				return nil, unknownAfterNoAnswer(messageID, path, refused)
+			}
+			return nil, refused
 		}
 		return resp, nil
 	}
@@ -2166,26 +2189,26 @@ func isSafeHTTPMethod(method string) bool {
 	}
 }
 
-// repeatableSendID is the message ID of a send that the service takes once
-// however often it comes, or "" for any other request.
-func repeatableSendID(method, path string, body []byte) string {
+// sentMessageID is the message ID of a send, or "" for any other request, and
+// whether the service takes the send once however often it comes.
+func sentMessageID(method, path string, body []byte) (id string, repeatable bool) {
 	if strings.ToUpper(strings.TrimSpace(method)) != http.MethodPost {
-		return ""
+		return "", false
 	}
 	path = strings.TrimSpace(path)
 	if path != "/v1/messages" && !isChatSendPath(path) {
-		return ""
+		return "", false
 	}
 	var request struct {
 		MessageID       string `json:"message_id"`
 		NewConversation bool   `json:"new_conversation"`
 	}
+	if json.Unmarshal(body, &request) != nil {
+		return "", false
+	}
 	// A successful first attempt makes this ID ineligible for another fresh
 	// send. A lost response must not trigger a second delivery attempt.
-	if json.Unmarshal(body, &request) != nil || (path == "/v1/messages" && request.NewConversation) {
-		return ""
-	}
-	return strings.TrimSpace(request.MessageID)
+	return strings.TrimSpace(request.MessageID), path != "/v1/messages" || !request.NewConversation
 }
 
 func isChatSendPath(path string) bool {

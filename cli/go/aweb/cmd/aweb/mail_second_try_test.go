@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -112,6 +113,109 @@ func TestARefusedSecondTryDoesNotSayThatNothingWasSent(t *testing.T) {
 	}
 	if line["type"] != "sent" || line["result"] != resultSentBefore || stored("By sync") != "1" {
 		t.Errorf("mail sync, the same send again: %v", line)
+	}
+}
+
+// A send that the service stored, and no try of which got an answer, is not a
+// failed one. The client reads the mail by its ID, and where nothing can be read
+// says that it is not known: also of a thread's first mail, which it sends once.
+func TestASendWithoutAnAnswerIsLookedUp(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
+	defer cancel()
+	proxy, thread, _, asFounder, run := syncBehindIDProxy(t, ctx)
+	send := func(body string, to ...string) commandRun {
+		return run(append(append([]string{"mail", "send", "--body", body}, to...), asFounder...)...)
+	}
+	stored := func(body string) string {
+		t.Helper()
+		return stackSQL(t, ctx, proxy.world.stack, "SELECT count(*) FROM aweb.messages WHERE body = :'body';", "body="+body)
+	}
+	for what, to := range map[string][]string{"a new thread": {"--to", "bob", "--subject", "New"}, "a known one": {"--conversation-id", thread}} {
+		for _, as := range []string{"", "502", "cut"} {
+			for _, read := range []bool{true, false} {
+				body, tries := fmt.Sprintf("To %s, %q, read %v", what, as, read), 0
+				proxy.set(func(p *idProxy) {
+					p.lose, p.loseAs, p.failReads = 1, as, !read
+					// Whatever comes after the first try finds nobody.
+					p.before = func(r *http.Request, path string) {
+						if r.Method == http.MethodPost && path == "/v1/messages" {
+							if tries++; tries > 1 {
+								panic(http.ErrAbortHandler)
+							}
+						}
+					}
+				})
+				r := send(body, to...)
+				proxy.set(func(p *idProxy) { p.lose, p.loseAs, p.failReads, p.before = 0, "", false, nil })
+				if stored(body) != "1" {
+					t.Fatalf("%s: %s stored after %d tries; %s", body, stored(body), tries, r.stderr)
+				}
+				if !read {
+					saysThatItIsNotKnown(t, body, r)
+				} else if answer := idAnswer(t, r); r.exit != 0 || answer["result"] != resultSentBefore {
+					t.Errorf("%s: exit %d; %v", body, r.exit, answer)
+				}
+			}
+		}
+	}
+}
+
+// A command that sends a line beside its mail names the mail's ID when an answer
+// is lost, whichever of the two it was: the same command again under that ID makes
+// one thread with one mail.
+func TestALostAnswerNamesTheMailAndNotItsLine(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 6*time.Minute)
+	defer cancel()
+	proxy := &idProxy{mount: "/api"}
+	origin := eventsProxyServing(t, proxy.serve)
+	start := newPersonTeamWorldBehind(t, ctx, false, func(listener string) { proxy.backend = strings.TrimSuffix(listener, "/api") }, "AW_COMMAND_SERVER_PUBLIC_ORIGIN="+strings.Replace(origin, "127.0.0.1", "localhost", 1))
+	w, agent, _, _ := personAndHelperIn(t, ctx, start)
+	to := w.person.Person.StableID
+	thread := agent("send", "--to-did", to, "--subject", "Parent", "--body", "Top.").thread(t).ConversationID
+	count := func(query string, vars ...string) string {
+		t.Helper()
+		return stackSQL(t, ctx, w.op.stack, query, vars...)
+	}
+	for what, args := range map[string][]string{
+		"mail send --parent": {"send", "--to-did", to, "--subject", "Child", "--parent", thread, "--body"},
+		"mail ask --parent":  {"ask", "--subject", "Question", "--choice", "Yes", "--parent", thread, "--body"},
+		"mail send --task":   {"send", "--conversation-id", thread, "--task", "the-task", "--body"},
+	} {
+		for nth := 1; nth <= 2; nth++ {
+			body, sends := fmt.Sprintf("%s, answer %d", what, nth), 0
+			threads := count("SELECT count(*) FROM aweb.conversations;")
+			proxy.set(func(p *idProxy) {
+				p.failReads, p.loseAs = true, "502"
+				if nth == 1 {
+					p.lose = 1
+				}
+				p.before = func(r *http.Request, path string) {
+					if r.Method == http.MethodPost && path == "/v1/messages" {
+						if sends++; sends == nth-1 {
+							p.set(func(p *idProxy) { p.lose = 1 }) // The next one's.
+						}
+					}
+				}
+			})
+			command := append(append([]string{}, args...), body)
+			lost := agent(command...)
+			proxy.set(func(p *idProxy) { p.lose, p.loseAs, p.failReads, p.before = 0, "", false, nil })
+			saysThatItIsNotKnown(t, body, lost)
+			id, _ := idAnswer(t, lost)["message_id"].(string)
+			if again := agent(append(command, "--message-id", id)...); again.exit != 0 {
+				t.Fatalf("%s, again under %q: exit %d; %s %s", body, id, again.exit, again.stdout, again.stderr)
+			}
+			if stored := count("SELECT count(*) FROM aweb.messages WHERE body LIKE :'body' || '%' AND message_id::text = :'id';", "body="+body, "id="+id); stored != "1" {
+				t.Errorf("%s: %s mails under the ID that it named", body, stored)
+			}
+			if all := count("SELECT count(*) FROM aweb.messages WHERE body LIKE :'body' || '%';", "body="+body); all != "1" {
+				t.Errorf("%s: %s mails", body, all)
+			}
+			want := map[bool]int{true: 1, false: 0}[!strings.Contains(what, "--task")]
+			if before, _ := strconv.Atoi(threads); count("SELECT count(*) FROM aweb.conversations;") != strconv.Itoa(before+want) {
+				t.Errorf("%s: %s threads after %s, want %d more", body, count("SELECT count(*) FROM aweb.conversations;"), threads, want)
+			}
+		}
 	}
 }
 

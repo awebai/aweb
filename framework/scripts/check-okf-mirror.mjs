@@ -42,7 +42,7 @@ export const MIRROR_PATHS = CAPABILITY_PATHS.map(mirrorPath);
 const CAPABILITY_IDS = { "capabilities/oats-okf": "oats.okf", "capabilities/oats-okf-harvest": "oats.okf-harvest", "capabilities/oats-okf-maintenance": "oats.okf-maintenance" };
 export const DISTRIBUTION_PATH = "oats-package";
 export const INVENTORY_PATH = "scripts/okf-source-inventory.json";
-const SOURCE_REPOSITORY = "https://github.com/awebai/oats-okf.git";
+const SOURCE_REPOSITORY = "https://github.com/oats-project/oats-okf.git";
 const sha256 = (bytes) => createHash("sha256").update(bytes).digest("hex");
 const compare = (a, b) => a < b ? -1 : a > b ? 1 : 0;
 const OBJECT_ID = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;

@@ -818,6 +818,9 @@ organization: github.com/acme/org   # the repository that holds aweb-org.yaml
 machine: product/build-1            # <team>/<machine>, as aweb-org.yaml declares it
 ```
 
+In a directory whose repository has no origin, kept on this machine alone,
+`organization:` is left out.
+
 The file has only these two keys; any other key, a `machine:` that is not
 `<team>/<machine>`, or an `organization:` that is not this directory's origin
 means the machine runs none of the organisation's automations
@@ -854,10 +857,46 @@ its runs' agents, `<soul>-<name>-<YYYYMMDDHHMM>`, within 64.
 
 Its agent starts in the team that declared it (`--team <team>`), and its task
 names the automation and what started it; a pull request's title and body
-never reach it. `aweb org check` refuses an automation of a permanent agent,
-one with neither `schedule:` nor `on:` (always on), and one with both: those
-do not run yet. Past runs are the machine's own, as for every schedule and
+never reach it. It answers to the person whose machine this is, and the
+file's `owner:` has to name that person. Write their `did:aw`, which stays theirs;
+the name they have in the team works too, until somebody else has it. Where it
+names somebody else the start is refused (`E_AUTOMATION_OWNER`), nothing runs,
+and `oats schedule test` and `oats trigger test` say so before. A soul with
+`messaging: none` joins no team, so its owner is not compared. `aweb org check` refuses an automation
+with neither `schedule:` nor `on:` (always on), and one with both: those do not
+run yet. Past runs are the machine's own, as for every schedule and
 trigger: `oats schedule show`, `oats trigger status`.
+
+**A run that is over holds nothing.** Nobody watches these runs on the machine,
+so an automation goes on by itself where a schedule or trigger of your own waits
+for you:
+
+- An agent whose session is gone (the machine restarted, its program ended, it
+  was stopped) without `retire --self` holds neither the next run nor the next
+  pull request. It stays as it is, and you retire it when you no longer want it
+  (`aweb retire <agent>`). One that still runs holds the next, also when a
+  person has started it again.
+- A scheduled start whose outcome is not known is settled each minute: the run
+  is the agent's that records this automation, whatever that agent is called.
+  With no such agent after 10 minutes the start failed
+  (`E_SPAWN_UNCONFIRMED`), and the next run comes at its time. No `reconcile` is
+  needed.
+
+**An automation of a permanent agent is a message to it.** `permanent-agent:
+NAME` in place of `soul:` runs the team's own agent, in its one home, with the
+notes and files that it left there. It answers to that agent's owner, so the
+automation names none. At its time, or for each pull request:
+
+- an agent that runs is told its work, in the session that it has;
+- a stopped one is started first, and one with no home here yet gets it, as
+  `aweb spawn ... --permanent NAME` gives it, with that start's own checks: its
+  owner is signed in here and added this machine. It is told once its session
+  runs, at the next tick, or at the trigger's next poll;
+- a start that is refused says why in the run's record, and is tried again at the
+  next due time, or poll.
+
+All automations of one permanent agent name the same machine. `aweb stop NAME`
+stops it until its next time. It is never retired by a run.
 
 **The timer runs the directories this machine was added in.** The host timer
 ticks only the directories in its registry. `aweb machine add`, run in an

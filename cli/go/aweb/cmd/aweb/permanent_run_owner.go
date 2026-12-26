@@ -14,21 +14,20 @@ import (
 	"github.com/awebai/aw/aweb/internal/standinghome"
 )
 
-// The installed owner calls commit while holding resident/team service
-// ownership, after proving the live endpoint and before returning it.
-type permanentForegroundCustody func(ctx context.Context, home standinghome.Home, signed standinghome.SignedService,
+// permanentCustody is the machine's custody of the resident. It calls commit
+// while it holds the resident's and the team's service, after proving the live
+// endpoint and before returning it.
+type permanentCustody func(ctx context.Context, home standinghome.Home, signed standinghome.SignedService,
 	run permanentRunRequest, commit func(socket, serviceID string) error) (socket, serviceID string, err error)
 
-// newPermanentForegroundOwner receives the native launcher's deliberate
-// resident selection. The launcher keeps it for one verified invocation.
-// Reopening the retained person is independent of reopening that home.
-func newPermanentForegroundOwner(home standinghome.Home, custody permanentForegroundCustody) (func(context.Context, string) (permanentRunOwner, error), error) {
-	if home.Source != standinghome.SourceFlag || home.State != standinghome.StateStanding {
-		return nil, refuse("permanent_resident_unavailable", "Select the permanent resident's own standing home explicitly.")
-	}
+// openPermanentOwner is the person in use on this machine as the owner of its
+// permanent agents, for one operation. homeOf is where an agent has its home.
+// Nothing here depends on who called the command: a schedule's start has
+// nobody in front, and passes the same checks as a person's.
+func openPermanentOwner(ctx context.Context, operation string, homeOf func(did string) (standinghome.Home, error), custody permanentCustody) (permanentRunOwner, error) {
 	actor, err := personlocal.Selected()
 	if err != nil {
-		return nil, err
+		return permanentRunOwner{}, err
 	}
 	checkActor := func() error {
 		current, err := personlocal.Selected()
@@ -36,82 +35,85 @@ func newPermanentForegroundOwner(home standinghome.Home, custody permanentForegr
 			return err
 		}
 		if current != actor {
-			return refuse("permanent_owner_mismatch", "The selected person changed during this permanent run invocation.")
+			return refuse("permanent_owner_mismatch", "The selected person changed during this permanent run operation.")
 		}
 		return nil
 	}
 	resolver := &awid.NetTXTResolver{}
-	return func(ctx context.Context, operation string) (permanentRunOwner, error) {
-		switch operation {
-		case "prepare", "mint":
-			if custody == nil {
-				return permanentRunOwner{}, refuse("permanent_custody_unavailable", "The native owner has no verified resident custody provider.")
+	if operation == "start" {
+		if custody == nil {
+			return permanentRunOwner{}, refuse("permanent_custody_unavailable", "This aweb has no resident custody beside it, so it starts no permanent agent.")
+		}
+		if err := checkOwnersMachine(ctx, actor, resolver); err != nil {
+			return permanentRunOwner{}, err
+		}
+	}
+	membership, err := openOwnerStanding(ctx, actor, resolver)
+	if err != nil {
+		return permanentRunOwner{}, err
+	}
+	if err := checkActor(); err != nil {
+		return permanentRunOwner{}, err
+	}
+	return permanentRunOwner{
+		resolver: resolver, actorDID: actor.ID, custody: custody, confirmActor: checkActor,
+		retainActor: func(action string, effect func() error) error {
+			return retainSelectedActor(actor, action, effect)
+		},
+		lookup: func(resident, team string) (permanentResidentSelection, error) {
+			home, err := homeOf(resident)
+			if err != nil {
+				return permanentResidentSelection{}, err
 			}
-		case "release":
-		default:
-			return permanentRunOwner{}, usage("unknown permanent run operation")
-		}
-		if err := checkActor(); err != nil {
-			return permanentRunOwner{}, err
-		}
-		currentHome, err := standinghome.Resolve("", &home.Root)
-		if err != nil {
-			return permanentRunOwner{}, err
-		}
-		if currentHome != home {
-			return permanentRunOwner{}, refuse("permanent_resident_unavailable", "The selected resident's standing home is no longer available.")
-		}
-		if err := localcustody.Check(home.Root, true); err != nil {
-			return permanentRunOwner{}, err
-		}
-		if operation == "prepare" {
-			if err := checkOwnersMachine(ctx, actor, resolver); err != nil {
-				return permanentRunOwner{}, err
+			if err := localcustody.Check(home.Root, true); err != nil {
+				return permanentResidentSelection{}, err
 			}
-		}
-		membership, err := openOwnerStanding(ctx, actor, resolver)
-		if err != nil {
-			return permanentRunOwner{}, err
-		}
-		if err := checkActor(); err != nil {
-			return permanentRunOwner{}, err
-		}
-		return permanentRunOwner{
-			resolver: resolver, actorDID: actor.ID, foregroundCustody: custody, confirmActor: checkActor,
-			retainActor: func(action string, effect func() error) error {
-				return retainSelectedActor(actor, action, effect)
-			},
-			lookup: func(resident, team string) (permanentResidentSelection, error) {
-				key := permanentResidentKey{identity: resident, team: team}
-				lookup := func(want permanentResidentKey) (permanentResidentLocator, bool) {
-					return permanentResidentLocator{home: currentHome, owner: actor.ID}, want == key
-				}
-				signed, err := resolvePermanentResident(ctx, lookup, key, actor.ID, resolver)
-				if err != nil {
+			key := permanentResidentKey{identity: resident, team: team}
+			lookup := func(want permanentResidentKey) (permanentResidentLocator, bool) {
+				return permanentResidentLocator{home: home, owner: actor.ID}, want == key
+			}
+			signed, err := resolvePermanentResident(ctx, lookup, key, actor.ID, resolver)
+			if err != nil {
+				return permanentResidentSelection{}, err
+			}
+			owned, err := membership(ctx, signed)
+			if err != nil {
+				return permanentResidentSelection{}, err
+			}
+			if operation == "release" {
+				// Prepare and start check this certificate in currentResident.
+				registry := awid.NewAWIDRegistryClient(nil, resolver)
+				if err := registry.TrustRegistryOrigin(signed.Registry); err != nil {
 					return permanentResidentSelection{}, err
 				}
-				owned, err := membership(ctx, signed)
-				if err != nil {
-					return permanentResidentSelection{}, err
+				check := awid.CurrentTeamCertificateCheck{RegistryURL: signed.Registry, Certificate: owned}
+				if err := registry.CheckCurrentTeamCertificate(ctx, check); err != nil {
+					return permanentResidentSelection{}, fmt.Errorf("verify the selected person's current membership: %w", err)
 				}
-				if operation == "release" {
-					// Prepare and mint check this certificate in currentResident.
-					registry := awid.NewAWIDRegistryClient(nil, resolver)
-					if err := registry.TrustRegistryOrigin(signed.Registry); err != nil {
-						return permanentResidentSelection{}, err
-					}
-					check := awid.CurrentTeamCertificateCheck{RegistryURL: signed.Registry, Certificate: owned}
-					if err := registry.CheckCurrentTeamCertificate(ctx, check); err != nil {
-						return permanentResidentSelection{}, fmt.Errorf("verify the selected person's current membership: %w", err)
-					}
-				}
-				if err := checkActor(); err != nil {
-					return permanentResidentSelection{}, err
-				}
-				return permanentResidentSelection{Home: currentHome, OwnerDID: actor.ID, OwnerCertificate: owned}, nil
-			},
-		}, nil
+			}
+			if err := checkActor(); err != nil {
+				return permanentResidentSelection{}, err
+			}
+			return permanentResidentSelection{Home: home, OwnerDID: actor.ID, OwnerCertificate: owned}, nil
+		},
 	}, nil
+}
+
+// installedCustody is the custody of this installed pair, or nil when the
+// companion is not beside this program.
+func installedCustody() permanentCustody {
+	self, err := os.Executable()
+	if err != nil {
+		return nil
+	}
+	if self, err = filepath.EvalSymlinks(self); err != nil {
+		return nil
+	}
+	info, err := os.Lstat(filepath.Join(filepath.Dir(self), "framework", "aweb-resident-custody"))
+	if err != nil || !info.Mode().IsRegular() || info.Mode().Perm()&0o100 == 0 {
+		return nil
+	}
+	return attachMachineCustody
 }
 
 // ownerMembership is the owner's own certificate of the team that the resident

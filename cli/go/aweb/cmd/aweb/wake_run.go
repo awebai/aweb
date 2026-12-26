@@ -162,7 +162,8 @@ func newWakeRunCommand(stateDir *string, stateDirFlag func(*cobra.Command), noAr
 						}
 						return homes
 					},
-					watch: agentWatch{framework: framework, now: time.Now, logf: logf},
+					watch:  agentWatch{framework: framework, now: time.Now, logf: logf},
+					allows: (&agentReports{resolver: &awid.NetTXTResolver{}, framework: framework, chosen: machineReportsAgents, now: time.Now, logf: logf}).allows,
 				}
 				states.run(ctx)
 			}()
@@ -224,13 +225,17 @@ func wakeHeartbeat(ctx context.Context, identityHome, teamID string) error {
 	return err
 }
 
-// wakeTeamBinding resolves the team client of a binding's identity home, which must
-// be a standing home: a grant or frozen home is not served.
+// wakeTeamBinding resolves the team client of a binding's identity home: a
+// standing home, or the grant of a permanent agent's run, read anew each time,
+// since the next start puts another there. A frozen home is not served.
 func wakeTeamBinding(ctx context.Context, identityHome, teamID string) (*aweb.Client, standinghome.Service, error) {
 	value := identityHome
 	home, err := standinghome.Resolve("", &value)
 	if err != nil {
 		return nil, standinghome.Service{}, err
+	}
+	if home.State == standinghome.StateGrantSeat {
+		return grantSeatClient(ctx, home, teamID)
 	}
 	if home.State != standinghome.StateStanding {
 		return nil, standinghome.Service{}, fmt.Errorf("%s is not a standing identity home", identityHome)

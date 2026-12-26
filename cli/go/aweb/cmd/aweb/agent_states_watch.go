@@ -226,12 +226,19 @@ func (w *agentWatch) look(ctx context.Context, directory string, homes []string)
 	if directory != "" {
 		ask(directory)
 	}
+	asked := map[string]bool{directory: true}
 	for _, home := range homes {
-		if covered[home] {
+		// Once for each deployment, also when it does not answer.
+		dir, in := organizationDirectoryOf(home)
+		if !in {
+			dir = home
+		}
+		if covered[home] || asked[dir] {
 			continue
 		}
 		if _, err := os.Stat(home); err == nil {
-			ask(home)
+			asked[dir] = true
+			ask(dir)
 		}
 	}
 	if w.answers = answers; failure != w.failure && failure != "" {

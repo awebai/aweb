@@ -1,0 +1,1 @@
+- `oats schedule test` and `oats trigger test` say when an automation of the organization's file would be refused on this machine because of its `owner:`.
