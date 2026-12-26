@@ -1,13 +1,14 @@
 # The runs of an automation, for its team
 
-Status: agreed text, not built yet.
+Status: built in the service; the computer does not report them yet.
 
 An automation of the organization's file starts an agent at a time, or when
-something happens in a repository. Its team sees which automations it has, when
+something happens in a repository; or it keeps a permanent agent on. Its team sees which automations it has, when
 each ran, what started it and how it ended; also a run that never started.
 
 It is built on [the state of an agent](agent-state.md): **a run is one agent**,
-made by an automation, and its state is the agent's. What is said there of who
+made by an automation, and its state is the agent's. A permanent agent is one for
+all its runs: each is work that it was told, in a session under one grant. What is said there of who
 may report, of time, silence and trust holds here too. Everything here is for
 display.
 
@@ -38,8 +39,11 @@ has read that, since a service that does not know them refuses the whole report.
   watches several repositories is one.
 - A run with an `agent` is reported once, when the agent is there. How it goes
   on is the agent's own state. A permanent agent's run names its `grant` in
-  place of `agent`, as its state does, and is reported again, with the same `id`,
-  when the grant was renewed.
+  place of `agent`, as its state does. Several runs can name one grant: the agent
+  is told its next work in the session that it has.
+- **`when` and `cause`** are of the `kind` `schedule`, `trigger` or `always`. The
+  last says no more than its kind: a permanent agent that is kept on, and a run
+  of it is one start.
 - **`agent: null` is a start that failed,** and only then there is a `failure`,
   one of the kinds below. It is over when it is reported. The text of the
   failure stays on the computer: it can hold paths and more. An agent that has
@@ -79,12 +83,18 @@ its next time.
 
 The report is checked first, as for the states. Then:
 
-1. The computer's person is an active member of `team`; else `not_a_member`.
+1. The computer's person is an active member of `team`; else `not_a_member`, also
+   for a team that this service does not have. When the team's registry does not
+   answer now it is `team_not_read`, and what was kept stays.
 2. A run's `agent` is this computer's, by the same rule as its state, and a
    member of `team`; else `agent_not_found` or `not_this_computers`. The
    computer says it again, since it may be reported before it has connected.
 3. A run's automation is one that this computer reported; else
    `automation_not_found`.
+
+A computer is known to a service from its first agent there. One whose first
+starts have all failed is `machine_unknown` as for the states: its person sees the
+reason on that computer.
 
 What is not taken stands in `not_taken`, as `{"automation": {"team", "name"},
 "code"}` or `{"run": "<id>", "code"}`, and spoils nothing else. A list that is
@@ -125,7 +135,7 @@ The first that applies:
 | `stopped` | its thread is resolved as dropped: a normal end |
 | `failed`, `lost` | its agent's state is `failed`, or `lost` |
 | `needs-you` | a question is open in its thread |
-| `stopped` | its agent has stopped, or is gone, and nothing says that the work was done |
+| `stopped` | its agent has stopped, or is gone, or was told its next run in the same session, and nothing says that the work was done |
 | `running` | else |
 
 Only an open question makes a run `needs-you`, since a person can answer it
@@ -137,7 +147,7 @@ afterwards. What is said of a thread holds once a run has one
 Until that is built no run reads `done`.
 
 `ended_at` is the service's time of what ended it, the thread's resolve or the
-agent's state, and `null` while it is `running` or `needs-you`. While its
+agent's state, or the `started_at` of the next run in the same session, and `null` while it is `running` or `needs-you`. While its
 computer is silent, a run that had not ended has `result: "running"` with
 `machine.offline_since`: nobody knows more.
 

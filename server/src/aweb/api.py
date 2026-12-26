@@ -49,6 +49,7 @@ from .routes.agent_states import router as agent_states_router
 from .routes.agents import router as agents_router
 from .routes.app_hooks import router as app_hooks_router
 from .routes.apps import router as apps_router
+from .routes.automations import router as automations_router
 from .routes.chat import router as chat_router
 from .routes.connect import router as connect_router
 from .routes.contacts import router as contacts_router
@@ -617,6 +618,7 @@ def create_app(
     app.include_router(service_registration_router)
     app.include_router(team_admission_requests_router)
     app.include_router(agent_states_router)
+    app.include_router(automations_router)
     app.include_router(workspaces_router)
 
     if not host_runs_outbox_recovery:

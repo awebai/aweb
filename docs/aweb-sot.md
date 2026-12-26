@@ -862,6 +862,8 @@ authority remains the ordered SQL itself; this SOT does not duplicate that DDL.
 - `conversation_thread_lines`
 - `machines`
 - `agent_states`
+- `automations`
+- `automation_runs`
 <!-- END SOURCE INVENTORY: aweb-tables -->
 
 `maintenance_leases` holds one row per periodic
@@ -962,6 +964,7 @@ router entry.
 - `service_registration`
 - `team_admission_requests`
 - `agent_states`
+- `automations`
 - `workspaces`
 <!-- END SOURCE INVENTORY: aweb-routers -->
 
@@ -1323,7 +1326,9 @@ transient `did:key`.
 | `GET /v1/agents` | The complete team roster, unchanged, for the released callers that read it: the frozen `aw` (`cli/go/awid/agents.go` ListAgents), the deployed aweb clients from `f37fdf17`, and the downstream client fork. It is removed in a later release once nothing calls it, theirs included, with its removal agreed with that fork's client owner. New clients pass `limit`. |
 | `PATCH /v1/agents/me` | Update workspace info |
 | `PUT /v1/agents/me/machine` | A permanent agent's run, under its session grant, names the computer it is on, once: that computer may then report its state ([agent-state.md](agent-state.md)) |
-| `POST /v1/machines/agent-states` | A computer's signed report of what its agents do, or that it is there ([agent-state.md](agent-state.md)). Each member that the roster and the keyed reads give carries it as `live` |
+| `POST /v1/machines/agent-states` | A computer's signed report of what its agents do, or that it is there ([agent-state.md](agent-state.md)). Each member that the roster and the keyed reads give carries it as `live`. It also holds the automations that the computer runs, and their runs ([automation-runs.md](automation-runs.md)) |
+| `GET /v1/automations` | The automations of the caller's team, as its members' computers reported them, each with its last run ([automation-runs.md](automation-runs.md)) |
+| `GET /v1/automations/runs?automation=&machine=` | The runs that are kept of one of them, newest first |
 | `POST /v1/agents/{alias}/replace-key` | Compare-and-swap a local identity key and append the audit record; auth is a request signature by the team's controller `did:key`, not member team-cert auth |
 | `POST /v1/agents/{alias}/control` | Control signals |
 | `GET /v1/conversations` | List conversations visible to the authenticated identity across mail and chat. Auth: MessagingAuth (identity-scoped, not team-scoped). |

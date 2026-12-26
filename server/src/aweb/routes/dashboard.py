@@ -55,6 +55,11 @@ STATES_GATHERED_SECONDS = 5.0
 # these has passed: no report tells that a computer has gone silent
 # (docs/agent-state.md), and not all pages read together.
 STATES_READ_AGAIN_SECONDS = (240.0, 360.0)
+# What computers report, gathered so and said again so.
+REPORTED = {
+    TransportEventType.AGENT_STATES_CHANGED.value: TeamAgentStatesChangedEvent,
+    TransportEventType.AUTOMATION_RUNS_CHANGED.value: TeamAutomationRunsChangedEvent,
+}
 
 
 # ---------------------------------------------------------------------------

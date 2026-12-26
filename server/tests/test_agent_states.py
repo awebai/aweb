@@ -148,6 +148,7 @@ async def test_a_member_sees_an_agent_go_from_idle_to_working_to_needs_you(world
             "next_within": 300,
             "send_whole": state == "idle",
             "not_taken": [],
+            "takes": ["runs"],
         }
         live = await other.live(agent.did)
         assert (live["state"], live["state_read"]) == (state, True)
@@ -480,6 +481,7 @@ async def test_an_open_page_is_told_that_states_changed(world, monkeypatch):  # 
         ]
 
     changed = ("agent.states_changed", TEAM)
+    runs = ("automation.runs_changed", TEAM)
     async with env.client.stream("GET", path, headers=headers) as stream:
         lines = stream.aiter_lines()
         for opening in ("connected", "snapshot"):
@@ -494,12 +496,28 @@ async def test_an_open_page_is_told_that_states_changed(world, monkeypatch):  # 
         for state in ("working", "idle", "working"):
             await _report(world, _said(agents[0], state))
         assert await told(lines) == [changed, changed]
+        # Its team's automations are gathered and told the same way.
+        automation = {
+            "team": TEAM,
+            "name": "nightly",
+            "commit": "c" * 40,
+            "when": {"kind": "always"},
+            "soul": "librarian",
+            "soul_description": None,
+            "harness": None,
+            "owner": "did:aw:ana",
+        }
+        for _ in range(2):
+            await _report(
+                world, change=lambda report: report.update(automations=[automation])
+            )
+        assert await told(lines) == [runs]
         # A computer that was silent speaks again.
         monkeypatch.setattr(agent_states, "NEXT_WITHIN", 1)
         await _report(world)
         assert await told(lines) == []
         await _report(world)
-        assert await told(lines) == [changed]
+        assert await told(lines) == [changed, runs]
 
     # No report tells of a silent computer, so a stream says it unasked.
     monkeypatch.setattr(dashboard, "STATES_READ_AGAIN_SECONDS", (4.0, 4.4))
@@ -507,7 +525,7 @@ async def test_an_open_page_is_told_that_states_changed(world, monkeypatch):  # 
         lines = stream.aiter_lines()
         for opening in ("connected", "snapshot"):
             assert (await _next_event(lines))["type"] == opening
-        assert set(await told(lines)) == {changed}
+        assert set(await told(lines)) == {changed, runs}
 
 
 @pytest.mark.asyncio
