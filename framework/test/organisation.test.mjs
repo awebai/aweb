@@ -1182,7 +1182,8 @@ test("aweb.tasks comes to an agent whose team has the app, and is left out, in o
 });
 
 test("a stop of an agent that isn't running says that it stays stopped, and one that never ran does not", async (t) => {
-  const w = await beside(t), said = () => spawnSync(process.execPath, [LAUNCHER, "stop", "helper-1"], { cwd: w.dir, env: w.fx.env, encoding: "utf8" }).stdout.split("\n")[0];
+  const w = await beside(t);
+  const said = () => { const r = spawnSync(process.execPath, [LAUNCHER, "stop", "helper-1"], { cwd: w.dir, env: w.fx.env, encoding: "utf8" }); assert.equal(r.status, 0, r.stderr); return r.stdout.split("\n")[0]; };
   const { home } = spawnHelper(w).result;
   assert.equal(said(), "  helper-1: already not-launched");
   assert.equal(w.aweb(["start", "helper-1"]).ok, true);
