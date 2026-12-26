@@ -3,11 +3,15 @@ package main
 import (
 	"context"
 	"errors"
+	"io"
 	"net"
+	"os"
+	"slices"
 	"testing"
 	"time"
 
 	"github.com/awebai/aw/aweb/awid"
+	"github.com/awebai/aw/aweb/internal/frameworkbundle"
 	"github.com/awebai/aw/aweb/internal/orgcreate"
 	"github.com/awebai/aw/aweb/internal/personlocal"
 	"github.com/awebai/aw/aweb/internal/standinghome"
@@ -66,6 +70,30 @@ func TestAPersonWhoseKeyTheServiceHoldsOwnsAPermanentAgent(t *testing.T) {
 	var refused *refusal
 	if _, err := openOwner(ctx, "start"); !errors.As(err, &refused) || refused.code != "machine_not_added" {
 		t.Fatalf("a start on a machine that nobody added: %v", err)
+	}
+
+	// The person's own identity directory, in front of retire, names to the
+	// framework whose run may be ended; what a shell held of it does not count.
+	t.Setenv(retireAgentEnv, "did:aw:left-over")
+	var named []string
+	previousFramework := foregroundFramework
+	foregroundFramework = func() (frameworkbundle.Framework, error) {
+		named = append(named, os.Getenv(retireAgentEnv))
+		return frameworkbundle.Framework{}, errors.New("not run here")
+	}
+	t.Cleanup(func() { foregroundFramework = previousFramework })
+	runCLI([]string{"retire", "helper-1"}, io.Discard, io.Discard)
+	agentHome, err := standinghome.Resolve("", &w.home)
+	if err != nil {
+		t.Fatal(err)
+	}
+	self, err := selectStandingIdentity(agentHome, resolver)
+	if err != nil {
+		t.Fatal(err)
+	}
+	runCLI([]string{"--identity-home", w.home, "retire", "helper-1"}, io.Discard, io.Discard)
+	if !slices.Equal(named, []string{"", self.record.StableID}) {
+		t.Fatalf("whose run may be ended: %q", named)
 	}
 
 	membership, err := openOwnerStanding(ctx, selection, resolver)
