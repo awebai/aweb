@@ -14,6 +14,16 @@ from pydantic import BaseModel, Field, model_validator
 from redis.exceptions import RedisError
 
 from aweb.agent_state import GRANT_ENDED_SECONDS, ReportedState
+from aweb.automation_runs import (
+    ReportedAutomation,
+    ReportedRun,
+    follow_agents,
+    forget_gone,
+    keep_automations,
+    keep_membership,
+    keep_runs,
+    reporting_teams,
+)
 from aweb.answering_person import nearest_human, resolve_answering_person
 from aweb.application_state import application_registry_client
 from aweb.deps import get_db, get_redis
@@ -35,6 +45,10 @@ router = APIRouter(prefix="/v1/machines", tags=["agent-states"])
 REPORT_TYPE = b"aweb.agent-states/1\n"
 MAX_REPORT_BYTES = 262144
 MAX_AGENTS = 1000
+MAX_AUTOMATIONS = 200
+MAX_RUNS = 1000
+# What this service takes in a report beside the states (docs/automation-runs.md).
+TAKES = ["runs"]
 # A computer's clock may be this far from the service's.
 REPORT_SKEW = timedelta(seconds=30)
 REPORTS_APART = timedelta(seconds=5)
@@ -79,6 +93,17 @@ class _Report(Closed):
     made_at: str
     whole: bool
     agents: list[_AgentState] = Field(max_length=MAX_AGENTS)
+    # None: the computer says nothing of them.
+    automations: list[ReportedAutomation] | None = Field(
+        default=None, max_length=MAX_AUTOMATIONS
+    )
+    runs: list[ReportedRun] | None = Field(default=None, max_length=MAX_RUNS)
+
+    @property
+    def subjects(self) -> set[str]:
+        return {entry.subject for entry in self.agents} | {
+            run.subject for run in self.runs or () if run.subject
+        }
 
 
 class _SignedReport(Closed):
@@ -86,9 +111,16 @@ class _SignedReport(Closed):
     signature: str
 
 
+class NamedAutomation(BaseModel):
+    team: str
+    name: str
+
+
 class NotTaken(BaseModel):
     agent: str | None = None
     grant: str | None = None
+    automation: NamedAutomation | None = None
+    run: str | None = None
     code: str
 
 
@@ -96,6 +128,7 @@ class ReportAnswer(BaseModel):
     next_within: int
     send_whole: bool
     not_taken: list[NotTaken]
+    takes: list[str] = TAKES
 
 
 async def _machine_person(machine: _Machine, registry) -> str:

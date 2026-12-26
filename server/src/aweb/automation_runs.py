@@ -6,10 +6,10 @@ from __future__ import annotations
 import json
 from collections.abc import Collection, Mapping, Sequence
 from datetime import datetime, timedelta
-from typing import Annotated, Literal
+from typing import Annotated, Any, Literal, get_args
 from uuid import UUID
 
-from pydantic import BaseModel, Field, model_validator
+from pydantic import BaseModel, BeforeValidator, Field, model_validator
 
 from aweb.agent_state import LiveMachine
 from aweb.routes.signed_requests import Closed
@@ -27,17 +27,32 @@ Line = Annotated[
 ]
 Name = Annotated[str, Field(pattern=r"^[a-z0-9-]{1,100}$")]
 TeamID = Annotated[str, Field(max_length=300, pattern=r"^[^\s:/]+:[^\s:/]+$")]
-Failure = Literal[
+
+
+def _known(words: Any) -> BeforeValidator:
+    """A word that this service does not know is "other": the computer that said
+    it may be newer."""
+    return BeforeValidator(
+        lambda said: (
+            said if said in get_args(words) or not isinstance(said, str) else "other"
+        )
+    )
+
+
+_Failure = Literal[
     "harness_missing",
     "not_signed_in",
     "repository_unreachable",
     "not_admitted",
+    "wrong_owner",
     "unconfirmed",
     "other",
 ]
-RepositoryEvent = Literal[
-    "opened", "reopened", "ready_for_review", "labeled", "synchronize"
+Failure = Annotated[_Failure, _known(_Failure)]
+_Event = Literal[
+    "opened", "reopened", "ready_for_review", "labeled", "synchronize", "other"
 ]
+RepositoryEvent = Annotated[_Event, _known(_Event)]
 Result = Literal["failed", "done", "stopped", "lost", "needs-you", "running"]
 
 
@@ -53,11 +68,31 @@ class TriggerWhen(Closed):
     repositories: list[Line] = Field(max_length=50)
 
 
+class Other(Closed):
+    """What started it, or starts it, is of a kind that this service does not
+    know."""
+
+    kind: Literal["other"]
+
+
+def _known_kind(said: Any) -> Any:
+    if isinstance(said, Mapping) and said.get("kind") not in ("schedule", "trigger"):
+        return {"kind": "other"}
+    return said
+
+
+When = Annotated[
+    ScheduleWhen | TriggerWhen | Other,
+    Field(discriminator="kind"),
+    BeforeValidator(_known_kind),
+]
+
+
 class ReportedAutomation(Closed):
     team: TeamID
     name: Name
     commit: Line
-    when: ScheduleWhen | TriggerWhen = Field(discriminator="kind")
+    when: When
     soul: Line
     soul_description: Line | None
     harness: Line | None
@@ -82,6 +117,13 @@ class TriggerCause(Closed):
     )
 
 
+Cause = Annotated[
+    ScheduleCause | TriggerCause | Other,
+    Field(discriminator="kind"),
+    BeforeValidator(_known_kind),
+]
+
+
 class ReportedRun(Closed):
     id: str = Field(pattern=r"^[0-9a-f]{24}$")
     team: TeamID
@@ -90,7 +132,7 @@ class ReportedRun(Closed):
     grant: str | None = None
     failure: Failure | None = None
     started_at: str = Field(max_length=40)
-    cause: ScheduleCause | TriggerCause = Field(discriminator="kind")
+    cause: Cause
 
     @model_validator(mode="after")
     def _is_an_agents_or_failed(self):
@@ -115,7 +157,7 @@ class RunView(BaseModel):
     id: str
     result: Result
     failure: Failure | None = None
-    cause: ScheduleCause | TriggerCause
+    cause: Cause
     started_at: datetime
     ended_at: datetime | None = None
     agent: RunAgent | None = None
@@ -126,7 +168,7 @@ class AutomationView(BaseModel):
     team: str
     name: str
     on: bool
-    when: ScheduleWhen | TriggerWhen
+    when: When
     soul: str
     soul_description: str | None
     harness: str | None
@@ -147,10 +189,10 @@ async def keep_automations(
     person: str,
     now: datetime,
     reported: Sequence[ReportedAutomation],
-    whole: bool,
+    whole: Collection[tuple[str, str]] | None,
 ) -> set[str]:
-    """Keep what the computer reported, all of it when whole; the teams for
-    which something changed."""
+    """Keep what the computer reported; whole is the team and name of all that
+    it has, when it said all. The teams for which something changed."""
     rows = await tx.fetch_all(
         """
         INSERT INTO {{tables.automations}} AS a
@@ -171,7 +213,7 @@ async def keep_automations(
         [one.name for one in reported],
         [json.dumps(one.model_dump(exclude={"team", "name"})) for one in reported],
     )
-    if whole:
+    if whole is not None:
         rows += await tx.fetch_all(
             """
             UPDATE {{tables.automations}} SET gone_at = $2
@@ -182,25 +224,38 @@ async def keep_automations(
             """,
             machine_id,
             now,
-            [one.team for one in reported],
-            [one.name for one in reported],
+            [team for team, _ in whole],
+            [name for _, name in whole],
         )
     return {row["team_id"] for row in rows}
 
 
-async def person_left(
-    tx, *, machine_id: str, teams: Collection[str], now: datetime
+async def reporting_teams(db, machine_id: str) -> set[str]:
+    """The teams for which the computer has reported automations."""
+    rows = await db.fetch_all(
+        "SELECT DISTINCT team_id FROM {{tables.automations}} WHERE machine_id = $1",
+        machine_id,
+    )
+    return {row["team_id"] for row in rows}
+
+
+async def keep_membership(
+    tx, *, machine_id: str, member_of: Mapping[str, bool], now: datetime
 ) -> set[str]:
-    """The computer's person is no member of teams: its automations there are
-    off, and their runs stay."""
+    """Whether the computer's person is a member of each team: its automations
+    are off where they are not, and their runs stay. The teams that changed."""
     rows = await tx.fetch_all(
         """
-        UPDATE {{tables.automations}} SET gone_at = $3
-        WHERE machine_id = $1 AND team_id = ANY($2::text[]) AND gone_at IS NULL
-        RETURNING team_id
+        UPDATE {{tables.automations}} a
+        SET left_at = CASE WHEN said.member THEN NULL ELSE $4::timestamptz END
+        FROM unnest($2::text[], $3::boolean[]) AS said(team_id, member)
+        WHERE a.machine_id = $1 AND a.team_id = said.team_id
+          AND (a.left_at IS NULL) <> said.member
+        RETURNING a.team_id
         """,
         machine_id,
-        list(teams),
+        list(member_of),
+        list(member_of.values()),
         now,
     )
     return {row["team_id"] for row in rows}
@@ -341,7 +396,7 @@ async def forget_gone(db, now: datetime, at_once: int) -> int:
             SELECT a.machine_id, a.team_id, a.name FROM {{tables.automations}} a
             LEFT JOIN {{tables.machines}} m ON m.machine_id = a.machine_id
             WHERE COALESCE(a.last_run_at, a.reported_at) < $1
-              AND (a.gone_at < $1 OR m.machine_id IS NULL)
+              AND (a.gone_at < $1 OR a.left_at < $1 OR m.machine_id IS NULL)
             LIMIT $2 FOR UPDATE OF a SKIP LOCKED)
         RETURNING name
         """,
@@ -357,17 +412,12 @@ def _ended(row) -> tuple[Result, datetime | None]:
     if row["failure"] is not None:
         return "failed", row["started_at"]
     state, at = row["state"], row["state_at"]
-    if state in ("failed", "lost"):
+    if state in ("failed", "lost", "stopped"):
         return state, at
-    gone = row["agent_gone_at"]
-    if gone is None and row["machine_forgotten"]:
-        gone = at or row["started_at"]
-    if gone is None and state == "needs-you":
-        return "needs-you", None
-    if state == "stopped":
-        return "stopped", at
-    if gone is not None:
-        return "stopped", gone
+    if row["agent_gone_at"] is not None:
+        return "stopped", row["agent_gone_at"]
+    if row["machine_forgotten"]:
+        return "stopped", at or row["started_at"]
     return "running", None
 
 
@@ -420,7 +470,9 @@ async def team_automations(db, team_id: str) -> list[AutomationView]:
             team=row["team_id"],
             name=row["name"],
             person=row["person_id"],
-            on=row["gone_at"] is None and not row["machine_forgotten"],
+            on=row["gone_at"] is None
+            and row["left_at"] is None
+            and not row["machine_forgotten"],
             machine=LiveMachine(
                 id=row["machine_id"],
                 offline_since=row["heard_at"] if row["silent"] else None,

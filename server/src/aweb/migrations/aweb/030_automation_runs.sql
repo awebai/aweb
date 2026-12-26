@@ -9,8 +9,10 @@ CREATE TABLE {{tables.automations}} (
     person_id text NOT NULL,
     -- when, soul, soul_description, harness, owner and commit, as reported.
     definition jsonb NOT NULL,
-    -- Since when its computer reports it no more, or its person is no member.
+    -- Since when its computer reports it no more, and since when that person
+    -- is no member of the team.
     gone_at timestamp with time zone,
+    left_at timestamp with time zone,
     reported_at timestamp with time zone NOT NULL,
     last_run_at timestamp with time zone,
     runs_total integer NOT NULL DEFAULT 0,
