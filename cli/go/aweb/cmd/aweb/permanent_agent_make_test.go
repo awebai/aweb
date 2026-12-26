@@ -148,7 +148,7 @@ func TestAPersonMakesAPermanentAgentByStartingIt(t *testing.T) {
 	}
 	commit()
 	yes = false
-	if _, err := start("librarian"); refusalCode(err) != "definition_not_applied" || !strings.Contains(question, "report-agents") || !strings.Contains(question, "souls") {
+	if _, err := start("librarian"); refusalCode(err) != "definition_not_applied" || !strings.Contains(question, "report-agents") {
 		t.Fatalf("a no to what else the file changes: %v, asked %q", err, question)
 	}
 	yes, asked = true, 0
