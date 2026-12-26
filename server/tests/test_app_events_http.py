@@ -581,6 +581,69 @@ async def test_subscription_get_refuses_a_forwarded_actor_that_is_not_an_active_
     assert listed.status_code == 403, listed.text
 
 
+@pytest.mark.asyncio
+async def test_an_agent_takes_back_only_its_own_subscription(
+    aweb_cloud_db, monkeypatch
+):
+    db = aweb_cloud_db.aweb_db
+    monkeypatch.setattr(events_routes, "get_team_identity", _fake_team_identity)
+    _, did_key = _make_app_keypair()
+    app = _build_events_app(db)
+    await _seed_team_and_agent(db)
+    await _install_folio(db, did_key=did_key)
+    other = UUID("00000000-0000-0000-0000-000000000778")
+    await db.execute(
+        """
+        INSERT INTO {{tables.agents}} (
+            agent_id, team_id, did_key, alias, human_name, status, identity_scope, inbound_mode, name_prefix
+        )
+        VALUES ($1, $2, 'did:key:z6Mkbob', 'bob', 'Bob', 'active', 'global', 'open', $3)
+        """,
+        other,
+        TEAM_ID,
+        member_name_prefix("bob"),
+    )
+    await db.execute(
+        """
+        INSERT INTO {{tables.app_event_subscriptions}}
+            (team_id, agent_id, event_type, resource_ref, delivery_intent)
+        VALUES ($1, $2, 'folio/doc.changed', 'theirs', 'wake')
+        """,
+        TEAM_ID,
+        other,
+    )
+    path = "/v1/events/subscriptions"
+    kind = {"type": "folio/doc.changed"}
+
+    async with AsyncClient(
+        transport=ASGITransport(app=app), base_url="http://test"
+    ) as client:
+        for resource in ({}, {"resource_ref": "pitch"}):
+            made = await client.post(path, json=kind | resource)
+            assert made.status_code == 200, made.text
+
+        for absent in ("theirs", "nowhere"):
+            refused = await client.delete(path, params=kind | {"resource_ref": absent})
+            assert (refused.status_code, refused.json()["detail"]) == (
+                404,
+                "subscription_not_found",
+            )
+
+        gone = await client.delete(path, params=kind)
+        assert gone.status_code == 200, gone.text
+        assert gone.json()["resource_ref"] is None
+        assert (await client.delete(path, params=kind)).status_code == 404
+        # One can be taken back when the app no longer declares the event.
+        await db.execute("DELETE FROM {{tables.team_app_event_types}}")
+        gone = await client.delete(path, params=kind | {"resource_ref": "pitch"})
+        assert gone.status_code == 200, gone.text
+
+    left = await db.fetch_all("SELECT * FROM {{tables.app_event_subscriptions}}")
+    assert [(row["agent_id"], row["resource_ref"]) for row in left] == [
+        (other, "theirs")
+    ]
+
+
 async def _emit_doc_changed(
     app, *, signing_key: bytes, did_key: str, team_id: str, kid: str
 ):
