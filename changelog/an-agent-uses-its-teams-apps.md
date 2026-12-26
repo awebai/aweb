@@ -1,0 +1,1 @@
+- An agent uses the apps that its team has installed, with no `aweb plugin install` of its own: `aweb <app> <verb>` and `aweb <app> help` follow the team's installation, and stop when the team uninstalls the app. The app's manifest is the one that the team approved, or none. An app that a home installed itself goes on working where the team has no installation of it.
