@@ -131,7 +131,6 @@ async def test_only_exact_holder_acquires_statement(
         "team_did_key",
         "status",
         "revoked_at",
-        "replaced_by",
     }
 
     handle = await _standing_handle(env.db, cert["certificate_id"])
