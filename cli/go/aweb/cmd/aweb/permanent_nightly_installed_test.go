@@ -60,11 +60,25 @@ func TestInstalledPairsTimerRunsAPermanentAgentEachNight(t *testing.T) {
 		}
 		return record.CapabilityMeta["aweb.messaging"].Binding.Address
 	}
-	stopped := func() {
+	// ends stops it and writes it a mail; the grant that it had is read before,
+	// since from the stop on the timer may start it. The mail's word and ID, and
+	// that grant.
+	ends := func(night string) (body, id, grant string) {
 		t.Helper()
+		grant = h.grant(name).GrantID
 		p.installed(p.w.directory, "stop", name, "--json")
+		body = "oats-of-the-" + night + "-night"
+		var sent sendAnswer
+		if raw := h.writes("mail", "send", "--plaintext", "--to", name, "--subject", body, "--body", body, "--json"); json.Unmarshal(raw, &sent) != nil || sent.MessageID == "" {
+			t.Fatalf("write to the stopped agent: %s", raw)
+		}
+		return body, sent.MessageID, grant
 	}
-	stopped()
+	lives := address()
+	if lives != p.w.domain+"/"+name {
+		t.Fatalf("%s is at %q", name, lives)
+	}
+	body, mail, last := ends("first")
 	// In place of each night, each minute.
 	definition, err := os.ReadFile(file)
 	if err != nil {
@@ -75,24 +89,14 @@ func TestInstalledPairsTimerRunsAPermanentAgentEachNight(t *testing.T) {
 
 	nights := []map[string]string{}
 	p.receipt["nights"] = nights
-	last, lives := h.grant(name).GrantID, address()
-	if lives != p.w.domain+"/"+name {
-		t.Fatalf("%s is at %q", name, lives)
-	}
 	for _, night := range []string{"first", "second"} {
-		if len(nights) > 0 {
-			stopped()
-			last = h.grant(name).GrantID
-		}
-		body := "oats-of-the-" + night + "-night"
-		var sent sendAnswer
-		if raw := h.writes("mail", "send", "--plaintext", "--to", name, "--subject", body, "--body", body, "--json"); json.Unmarshal(raw, &sent) != nil || sent.MessageID == "" {
-			t.Fatalf("write to the stopped agent: %s", raw)
+		if night == "second" {
+			body, mail, last = ends(night)
 		}
 		// The timer starts it, at the next minute that it finds the file.
 		began := time.Now()
 		run := h.grant(name)
-		for ; run.GrantID == last || run.GrantHome == ""; run = h.grant(name) {
+		for ; run.GrantID == last; run = h.grant(name) {
 			if time.Since(began) > 5*time.Minute {
 				p.receipt["schedule"] = string(p.installed(p.w.directory, "schedule", "show", "main/nightly", "--json"))
 				t.Fatalf("the %s night: the timer did not start %s in five minutes", night, name)
@@ -115,7 +119,7 @@ func TestInstalledPairsTimerRunsAPermanentAgentEachNight(t *testing.T) {
 		}
 		// It answers, under this run's grant, and the one who wrote has it.
 		answer := "read, the " + night + " night"
-		p.installed(place, "--identity-home", run.GrantHome, "--team", h.team, "mail", "reply", sent.MessageID, "--body", answer, "--json")
+		p.installed(place, "--identity-home", run.GrantHome, "--team", h.team, "mail", "reply", mail, "--body", answer, "--json")
 		if inbox := string(h.writes("mail", "inbox", "--show-all", "--json")); !strings.Contains(inbox, answer) || !strings.Contains(inbox, lives) {
 			t.Fatalf("the %s night's answer: %s", night, inbox)
 		}
