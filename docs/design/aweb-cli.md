@@ -2717,7 +2717,9 @@ permanent agent and `report-agents`, compared with the file at the commit that t
 names (a record that names none has none of them yet). Where that commit cannot
 be read here, they are listed as not compared. What is signed is the plan that
 was made, or shown: when the file or its commit is another by then, nothing is
-applied (`definition_changed`).
+applied (`definition_changed`). Where the applied record names a commit, a file
+that is not committed is refused (`definition_not_committed`): the new record
+would name none, every automation would stop and no permanent agent would start.
 
 Hosted or own-domain, `aweb org apply` prints the plan before it signs anything,
 as `aweb org plan` prints it, each change on one line whatever a name in the
