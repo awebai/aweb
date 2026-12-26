@@ -36,22 +36,50 @@ async def member_keys(
     ``replaces`` links to one of them."""
     rows = await tx.fetch_all(
         """
-        WITH RECURSIVE of_name AS (
-            SELECT c.certificate_id, c.replaces, c.member_did_key, c.member_did_aw,
-                   c.issued_at, c.id,
-                   {{tables.team_member_identity}}(c.member_did_aw, c.member_did_key)
-                       AS member
-            FROM {{tables.teams}} t
-            JOIN {{tables.team_certificates}} c ON c.team_uuid = t.team_uuid
-            WHERE t.domain = $1 AND t.name = $2
-        ),
-        theirs AS (
-            SELECT * FROM of_name WHERE member = $3
+        WITH RECURSIVE theirs AS (
+            SELECT * FROM (
+                SELECT c.id, c.team_uuid, c.certificate_id, c.replaces,
+                       c.member_did_key, c.member_did_aw, c.issued_at
+                FROM {{tables.team_certificates}} c
+                WHERE c.revoked_at IS NOT NULL
+                  AND c.revoked_domain = $1 AND c.revoked_team_name = $2
+                  AND {{tables.team_member_identity}}(c.member_did_aw, c.member_did_key) = $3
+                UNION ALL
+                SELECT c.id, c.team_uuid, c.certificate_id, c.replaces,
+                       c.member_did_key, c.member_did_aw, c.issued_at
+                FROM {{tables.teams}} t
+                JOIN {{tables.team_certificates}} c ON c.team_uuid = t.team_uuid
+                WHERE t.domain = $1 AND t.name = $2 AND t.deleted_at IS NULL
+                  AND c.revoked_at IS NULL
+                  AND {{tables.team_member_identity}}(c.member_did_aw, c.member_did_key) = $3
+            ) first
             UNION
-            SELECT o.* FROM of_name o JOIN theirs m
-              ON o.member = m.member
-              OR o.replaces = m.certificate_id
-              OR m.replaces = o.certificate_id
+            SELECT linked.* FROM theirs m CROSS JOIN LATERAL (
+                SELECT c.id, c.team_uuid, c.certificate_id, c.replaces,
+                       c.member_did_key, c.member_did_aw, c.issued_at
+                FROM {{tables.team_certificates}} c
+                WHERE c.team_uuid = m.team_uuid AND c.replaces = m.certificate_id
+                UNION ALL
+                SELECT c.id, c.team_uuid, c.certificate_id, c.replaces,
+                       c.member_did_key, c.member_did_aw, c.issued_at
+                FROM {{tables.team_certificates}} c
+                WHERE c.team_uuid = m.team_uuid AND c.certificate_id = m.replaces
+                UNION ALL
+                SELECT c.id, c.team_uuid, c.certificate_id, c.replaces,
+                       c.member_did_key, c.member_did_aw, c.issued_at
+                FROM {{tables.team_certificates}} c
+                WHERE c.revoked_at IS NOT NULL
+                  AND c.revoked_domain = $1 AND c.revoked_team_name = $2
+                  AND {{tables.team_member_identity}}(c.member_did_aw, c.member_did_key)
+                      = {{tables.team_member_identity}}(m.member_did_aw, m.member_did_key)
+                UNION ALL
+                SELECT c.id, c.team_uuid, c.certificate_id, c.replaces,
+                       c.member_did_key, c.member_did_aw, c.issued_at
+                FROM {{tables.team_certificates}} c
+                WHERE c.team_uuid = m.team_uuid AND c.revoked_at IS NULL
+                  AND {{tables.team_member_identity}}(c.member_did_aw, c.member_did_key)
+                      = {{tables.team_member_identity}}(m.member_did_aw, m.member_did_key)
+            ) linked
         )
         SELECT certificate_id, member_did_key, member_did_aw FROM theirs
         ORDER BY issued_at, id

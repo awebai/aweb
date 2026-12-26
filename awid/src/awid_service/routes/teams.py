@@ -648,15 +648,68 @@ class TeamMemberReferenceResponse(BaseModel):
     issued_at: str
 
 
+def _wire_time(value: str) -> datetime:
+    """A time in the ID tree's form or in whole seconds."""
+    try:
+        return parse_utc_microseconds(value)
+    except ValueError:
+        return parse_utc_seconds(value)
+
+
+class TrustAgain(BaseModel):
+    """The team trusts the key again: wholly, or up to ``since``."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    did_key: str = Field(..., min_length=1, max_length=256)
+    since: str | None
+
+    @field_validator("did_key")
+    @classmethod
+    def validate_key(cls, value: str) -> str:
+        return _validate_did_key(value)
+
+    @field_validator("since")
+    @classmethod
+    def validate_since(cls, value: str | None) -> str | None:
+        if value is not None:
+            _wire_time(value)
+        return value
+
+
 class CertificateRevokeRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     certificate_id: str = Field(..., min_length=1, max_length=256)
+    # Since when the key that the certificate names is not trusted; with the
+    # revocation, or later on a certificate that is already revoked.
+    effective_from: str | None = None
+    # Only on a certificate that is already revoked: it takes nobody in.
+    trust_again: list[TrustAgain] = Field(default_factory=list, max_length=100)
+
+    @field_validator("effective_from")
+    @classmethod
+    def validate_effective_from(cls, value: str | None) -> str | None:
+        if value is not None:
+            _wire_time(value)
+        return value
+
+
+class KeyTrust(BaseModel):
+    """The time that counts now for one key of a member, or null, and when the
+    registry took the word that decides."""
+
+    did_key: str
+    not_trusted_since: str | None
+    said_at: str | None
 
 
 class CertificateRevokeResponse(BaseModel):
     revoked: bool
     certificate_id: str
+    revoked_at: str
+    # The member's keys, once the team has said a word about one of them.
+    keys: list[KeyTrust]
 
 
 # Released clients without pagination read one page as the complete set.
@@ -2050,6 +2103,81 @@ def _fetched_member_standing(
     )
 
 
+def _key_trust(times: dict[str, KeyTime | None]) -> list[KeyTrust]:
+    return [
+        KeyTrust(
+            did_key=key,
+            not_trusted_since=None if found is None else found.since.isoformat(),
+            said_at=None if found is None else found.word.said_at.isoformat(),
+        )
+        for key, found in times.items()
+    ]
+
+
+async def _say_key_words(
+    tx, domain: str, name: str, certificate, body: CertificateRevokeRequest
+) -> list[KeyTrust]:
+    """What the request says of the member's keys, and the times that count then.
+
+    ``trust_again`` comes first: one request can take a mistyped time back and
+    give the right one."""
+    keys = await member_keys(
+        tx,
+        domain,
+        name,
+        did_aw=certificate["member_did_aw"],
+        did_key=certificate["member_did_key"],
+    )
+    words = await KeyWords.open(tx, domain, name)
+    for again in body.trust_again:
+        if again.did_key not in keys:
+            raise HTTPException(
+                status_code=409,
+                detail={
+                    "code": "not_this_members_key",
+                    "message": f"{again.did_key} is not a key of this member;"
+                    " nothing changed",
+                },
+            )
+        await words.say(
+            keys,
+            WordKind.TRUST_AGAIN,
+            again.did_key,
+            since=None if again.since is None else _wire_time(again.since),
+            certificate_id=body.certificate_id,
+        )
+    if body.effective_from is not None:
+        since = _wire_time(body.effective_from)
+        did_key = certificate["member_did_key"]
+        counts = (await words.times(keys)).get(did_key)
+        if since > await tx.fetch_value("SELECT clock_timestamp()") or (
+            counts is not None and since > counts.since
+        ):
+            raise HTTPException(
+                status_code=409,
+                detail={
+                    "code": "invalid_cutoff",
+                    "message": "The time is in the future, or later than the one that"
+                    " counts for this key; nothing changed. To correct a time to a"
+                    " later one, say it with trust_again",
+                    "not_trusted_since": None
+                    if counts is None
+                    else counts.since.isoformat(),
+                },
+            )
+        if counts is None or since < counts.since:
+            await words.say(
+                keys,
+                WordKind.EFFECTIVE_FROM,
+                did_key,
+                since=since,
+                certificate_id=body.certificate_id,
+            )
+    if not any(word.did_key for word in await words.of(keys)):
+        return []
+    return _key_trust(await words.times(keys))
+
+
 @router.post(
     "/{name}/certificates/revoke",
     response_model=CertificateRevokeResponse,
@@ -2101,26 +2229,40 @@ async def revoke_certificate(
                 UPDATE {{tables.team_certificates}}
                 SET revoked_at = NOW()
                 WHERE team_uuid = $1 AND certificate_id = $2 AND revoked_at IS NULL
-                RETURNING CASE WHEN NOT standing_handle_ended THEN standing_handle END
+                RETURNING member_did_key, member_did_aw, revoked_at,
+                    CASE WHEN NOT standing_handle_ended THEN standing_handle END
                     AS standing_handle
                 """,
                 team_row["team_uuid"],
                 body.certificate_id,
             )
+            if row is not None and body.trust_again:
+                raise HTTPException(
+                    status_code=409,
+                    detail={
+                        "code": "certificate_not_revoked",
+                        "message": "trust_again is said on a revoked certificate, or in"
+                        " a new one; nothing changed",
+                    },
+                )
             if row is None:
-                exists = await tx.fetch_one(
+                row = await tx.fetch_one(
                     """
-                    SELECT 1 FROM {{tables.team_certificates}}
+                    SELECT member_did_key, member_did_aw, revoked_at,
+                           NULL::bytea AS standing_handle
+                    FROM {{tables.team_certificates}}
                     WHERE team_uuid = $1 AND certificate_id = $2
                     """,
                     team_row["team_uuid"],
                     body.certificate_id,
                 )
-                if exists is not None:
+                if row is None:
+                    raise HTTPException(status_code=404, detail="Certificate not found")
+                if body.effective_from is None and not body.trust_again:
                     raise HTTPException(
                         status_code=409, detail="Certificate already revoked"
                     )
-                raise HTTPException(status_code=404, detail="Certificate not found")
+            keys = await _say_key_words(tx, domain, name, row, body)
             if row["standing_handle"] is not None:
                 await append_invalidations(tx, [row["standing_handle"]])
     except StandingFeedUnavailableError as exc:
@@ -2128,7 +2270,12 @@ async def revoke_certificate(
             status_code=503, detail="Standing feed position unavailable"
         ) from exc
 
-    return CertificateRevokeResponse(revoked=True, certificate_id=body.certificate_id)
+    return CertificateRevokeResponse(
+        revoked=True,
+        certificate_id=body.certificate_id,
+        revoked_at=row["revoked_at"].isoformat(),
+        keys=keys,
+    )
 
 
 @router.get(
