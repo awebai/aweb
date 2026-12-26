@@ -1,0 +1,1 @@
+- A repository that is missing is said to be missing also when its path or name holds `403` or `forbidden`. It was reported as a sign-in that was refused.

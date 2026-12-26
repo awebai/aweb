@@ -1269,6 +1269,10 @@ test("what git could not explain is unknown, with git's last line scrubbed; netw
   // An object id is evidence of nothing; an HTTP status is.
   for (const id of ["8cc834859992ea403d394e514826263be431fb85", `${"a".repeat(30)}403${"b".repeat(31)}`]) assert.equal(classifyRemoteFailure(gitError(`fatal: could not fetch ${id} from promisor remote\n`)), "unknown", id);
   assert.equal(classifyRemoteFailure(gitError("fatal: unable to access 'https://h/r/': The requested URL returned error: 403\n")), "auth");
+  // Nor is a path or a name that git quotes, whatever stands in it.
+  for (const path of ["/tmp/ot-abc/403/remotes/missing.git", "/srv/forbidden/tls-403.git"]) assert.equal(classifyRemoteFailure(gitError(`fatal: '${path}' does not appear to be a git repository\nfatal: Could not read from remote repository.\n`)), "not-found", path);
+  assert.equal(classifyRemoteFailure(gitError("fatal: couldn't find remote ref 'refs/heads/unauthorized'\n")), "not-found");
+  assert.equal(classifyRemoteFailure(gitError("fatal: could not read Username for 'https://h': terminal prompts disabled\n")), "auth");
   // The network, as git, libcurl and ssh say it.
   for (const text of [
     "fatal: unable to access 'https://h/r/': Could not resolve host: h", "ssh: Could not resolve hostname h: Name or service not known", "fatal: unable to look up h (port 9418) (Temporary failure in name resolution)",

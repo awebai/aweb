@@ -532,12 +532,14 @@ export function classifyRemoteFailure(error) {
 
 /** An object id as git prints it (SHA-1 or SHA-256). */
 const OBJECT_ID_RE = /\b[0-9a-f]{40}(?:[0-9a-f]{24})?\b/g;
+/** What git quotes: a repository, a path or a ref, never its own words. An apostrophe within a word (couldn't) opens no quote. */
+const QUOTED_RE = /(^|[\s(=:])'[^'\n]*'/gm;
 /** The stderr-text half of classifyRemoteFailure; null when the text says nothing recognisable. The object
- *  ids git names are taken out first: an id is evidence of nothing, and one that holds `403` must not read
- *  as a refusal of the operator's credentials. The network texts are git's own and its transports' (libcurl's
+ *  ids git names and what it quotes are taken out first: an id or a path is evidence of nothing, and one
+ *  that holds `403` must not read as a refusal of the operator's credentials. The network texts are git's own and its transports' (libcurl's
  *  come after git's "unable to access"; ssh's and getaddrinfo's are named). */
 function classifyText(error) {
-  const text = stderrText(error).toLowerCase().replace(OBJECT_ID_RE, "");
+  const text = stderrText(error).toLowerCase().replace(OBJECT_ID_RE, "").replace(QUOTED_RE, "$1''");
   if (/authentication failed|could not read username|could not read password|permission denied|publickey|403|forbidden|terminal prompts disabled|invalid username or password|access denied|unauthori[sz]ed/.test(text)) return "auth";
   if (/repository not found|repository '.*' not found|not found|does not appear to be a git repository|no such file or directory|not our ref|unadvertised object|couldn't find remote ref|remote ref .* not found|not a valid object name|not a tree object|bad object|is not a valid revision|no such ref/.test(text)) return "not-found";
   if (/could not resolve host|could not resolve proxy|name or service not known|temporary failure in name resolution|connection refused|connection timed out|operation timed out|network is unreachable|no route to host|unable to access|early eof|remote end hung up|unexpected disconnect|connection reset|connection closed by|ssl|tls|unable to connect|failed to connect/.test(text)) return "network";
