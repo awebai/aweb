@@ -149,9 +149,9 @@ func TestGuardedConnect(t *testing.T) {
 		}
 	})
 
-	// replaceCertificate installs, through the install owner, a new
-	// team-signed and registered certificate for the same seat key under
-	// another alias.
+	// replaceCertificate ends the seat's certificate and installs, through the
+	// install owner, a new team-signed and registered one for the same seat key
+	// under another alias.
 	replaceCertificate := func(t *testing.T, seat, key string) {
 		t.Helper()
 		team := resolvedHome(t, w.op.home).Root
@@ -161,6 +161,13 @@ func TestGuardedConnect(t *testing.T) {
 		}
 		cert, err := awid.SignTeamCertificate(teamKey, awid.TeamCertificateFields{Team: w.binding.Team.ID, MemberDIDKey: key, Alias: "replacement-seat", IdentityScope: awid.IdentityModeLocal})
 		if err != nil {
+			t.Fatal(err)
+		}
+		old, err := awconfig.LoadTeamCertificateForTeamFromIdentityHome(seat, w.binding.Team.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := w.op.registry(t).RevokeCertificate(ctx, w.binding.Team.RegistryURL, w.binding.Team.Namespace, w.binding.Team.Name, old.CertificateID, teamKey); err != nil {
 			t.Fatal(err)
 		}
 		if err := w.op.registry(t).RegisterCertificate(ctx, w.binding.Team.RegistryURL, w.binding.Team.Namespace, w.binding.Team.Name, cert, teamKey); err != nil {
