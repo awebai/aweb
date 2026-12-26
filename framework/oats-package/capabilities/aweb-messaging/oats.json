@@ -37,7 +37,7 @@
   },
   "launchPreview": true,
   "spawnReceipt": true,
-  "retirement": { "disposable": { "home": [".aweb-standing-seat", ".aweb-permanent-grant", ".aweb-permanent-grant.apps"] } },
+  "retirement": { "disposable": { "home": [".aweb-standing-seat", ".aweb-permanent-grant", ".aweb-permanent-grant.apps", ".aweb-permanent-grant.id-chain.json"] } },
   "settings": {
     "permanent_run": {
       "hostOnly": true,

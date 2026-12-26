@@ -175,6 +175,7 @@ import { LAYERS, PACKAGE_ID_RE } from "./package-catalog.mjs";
 import { RESERVED_LAUNCH_ENV } from "./reserved-launch-env.mjs";
 import { INSTANCE_IDENTITY_ENV, callerInstance } from "./caller-instance.mjs";
 import { clientCommand, isFrameworkPair } from "./framework-pair.mjs";
+import { keepHomeOut, keysAtStart, notesTaken } from "./keys-in-git.mjs";
 import { readAutomation } from "./made-by-automation.mjs";
 import { workspaceOf } from "./agents-root.mjs";
 export { RESERVED_LAUNCH_ENV } from "./reserved-launch-env.mjs";
@@ -561,6 +562,8 @@ function retainedPromptError(home, instance, target, parentLineageCommitted, lau
   const message = isFrameworkPair()
     ? harness === "antigravity"
       ? `${name} did not finish starting Antigravity (${launchPrompts.reason}). Inspect its pane with tmux${socket} attach -t ${shellWord(target?.session ?? name)}. ${advice}`
+      : launchPrompts.asks
+      ? `${name} is running, but Claude waits for an answer: it asks ${launchPrompts.asks}. Answer it here: tmux${socket} attach -t ${shellWord(target?.session ?? name)}. Then start ${name} again: aweb stop ${name}, and aweb start ${name}`
       : `${name} is running, but Claude is not ready (${launchPrompts.reason}). If Claude is not set up on this computer yet, run claude once and sign in. Then start ${name} again: aweb stop ${name}, and aweb start ${name}. To see what Claude shows: tmux${socket} attach -t ${shellWord(target?.session ?? name)}`
     : `${launchPrompts.reason}; home and pane retained: inspect ${home}, then use oats session start --home ${shellWord(home)}. ${advice}${hint}`;
   return Object.assign(oatsError("E_SPAWN_INCOMPLETE", message), {
@@ -3126,13 +3129,19 @@ export function writeKernelShim(home) {
     throw oatsError("E_LAUNCH_SHIM", `cannot write the kernel shim ${shim}${target ? ` (to ${target})` : ""}: ${e.message}; nothing was started`);
   }
 }
-/** A parsed launch command's environment prefix with the home's shim directory first on PATH: a
- *  configuration's PATH (literal or reference) follows it, else the PATH the command runs under. */
-function shimPathPrefix(tokens, binary, home) {
-  const dir = shq(kernelShimDir(home));
+/** What a start puts around the PATH its harness runs under. `prepend`: the home's kernel shim.
+ *  `append`: the directory of this kernel's Node, for the harness's channel, hooks and `oats`, which
+ *  run `node` by name: a tmux server keeps the PATH it was born with, and that may name only a Node
+ *  that is gone. Last, so a `node` the PATH does have wins. */
+const startPath = (home) => ({ prepend: [kernelShimDir(home)], append: [dirname(kernelNode().node)] });
+/** A parsed launch command's environment prefix with startPath's directories around PATH: a
+ *  configuration's PATH (literal or reference), else the PATH the command runs under. */
+function startPathPrefix(tokens, binary, home) {
+  const { prepend, append } = startPath(home);
+  const around = (path) => `PATH=${[...prepend.map(shq), path, ...append.map(shq)].join(":")}`;
   const prefix = tokens.slice(0, binary);
-  const texts = prefix.map((t) => t.name !== "PATH" ? t.text : t.kind === "env" ? `PATH=${dir}:${shq(t.value)}` : `PATH=${dir}:"$${t.source}"`);
-  if (!prefix.some((t) => t.name === "PATH")) texts.push(`PATH=${dir}:"$PATH"`);
+  const texts = prefix.map((t) => t.name !== "PATH" ? t.text : around(t.kind === "env" ? shq(t.value) : `"$${t.source}"`));
+  if (!prefix.some((t) => t.name === "PATH")) texts.push(around(`"$PATH"`));
   return texts;
 }
 /** codex runs tool commands with the PATH it is given here, the one the launching shell has (the
@@ -3149,7 +3158,7 @@ function executionArgv(tokens, binary, harness) {
  *  first on PATH. The persisted bytes never carry it (they stay a shape parseLaunchCommand reads). */
 export function launchShellCommand(command, home, harness) {
   const { tokens, binary } = parseLaunchCommand(command);
-  return [...shimPathPrefix(tokens, binary, home), ...executionArgv(tokens, binary, harness)].join(" ");
+  return [...startPathPrefix(tokens, binary, home), ...executionArgv(tokens, binary, harness)].join(" ");
 }
 
 /** The deployment directory a home belongs to: the one its spawn recorded, else the nearest
@@ -3308,7 +3317,7 @@ function nativeRecordCommand(command, home, harness, { start, scope } = {}) {
   const id = nativeRecorded(harness) ? start ?? prepareNativeStart(home, harness) : null;
   const inner = `${id ? `${shq(process.execPath)} ${shq(recorder)} ${shq(home)} ${shq(id)} ${shq(harness)} ${shq(JSON.stringify(args))} && ` : ""}exec ${executionArgv(tokens, binary, harness).join(" ")}`;
   const wrapper = scope ? agentScopeArgv(scope, agentScopeUnit({ home })).map(shq) : [];
-  return `${[...shimPathPrefix(tokens, binary, home), ...wrapper].join(" ")} /bin/sh -c ${shq(inner)}`;
+  return `${[...startPathPrefix(tokens, binary, home), ...wrapper].join(" ")} /bin/sh -c ${shq(inner)}`;
 }
 /** The agent's scope of the launch of `command` in a pane with `pane`'s environment (paneEnvironment)
  *  → agentScope's answer. The values the probe gets for SCOPE_ENV_NAMES are the ones systemd-run
@@ -3690,9 +3699,9 @@ export function describeLaunchCommand(command) {
  *  `launch-config-reference` (a configuration's fromEnv/fromFile: a secret source, `secret: true`,
  *  its value read on this host as a window's would be). `unset`: the names the launch removes.
  *  `pathPrepend`: the home's kernel shim directory, first on a window's PATH, so the agent's plain
- *  `oats` is this kernel. `args`: the configuration's arguments, then the capabilities' launch
- *  arguments for the harness; never the kernel's own flags, which are `model`, `yolo` and the
- *  prompt (`promptFile`, the home's TASK.md). `previous`: the endpoint of the session this launch
+ *  `oats` is this kernel. `pathAppend`: the directory of this kernel's Node, last on it. `args`: the
+ *  configuration's arguments, then the capabilities' launch arguments for the harness; never the
+ *  kernel's own flags, which are `model`, `yolo` and the prompt (`promptFile`, the home's TASK.md). `previous`: the endpoint of the session this launch
  *  replaces (a start, a restart), null for a home's first launch. */
 /** The trees of a home, as a provider's launch (and its check) is handed them: `<home>/work`,
  *  always and first, then every extra tree of the home by its name. An extra tree is what Git
@@ -3746,7 +3755,7 @@ function providerLaunchInput({ home, instance, recipe, env: hostEnv, removed = [
   }
   return {
     home, instance, harness: recipe.harness, model: recipe.model ?? null, yolo: recipe.yolo ?? null,
-    env, unset: [...removed], pathPrepend: [kernelShimDir(home)],
+    env, unset: [...removed], pathPrepend: startPath(home).prepend, pathAppend: startPath(home).append,
     args: [...(recipe.args || []), ...hookWords], promptFile: join(home, "TASK.md"), previous,
     // The launch's choices (feature launch-choices): names this provider declares, values it reads as data.
     ...(recipe.choices ? { choices: { ...recipe.choices } } : {}),
@@ -4920,6 +4929,9 @@ function* spawnBody(root, agent, o = {}) {
     catch (x) { e.message += ` — rollback INCOMPLETE, remove ${home} manually: ${x.message}`; unconfirmedSpawn(e); }
     return e;
   };
+  // Before anything can write a key into it.
+  const kept = isFrameworkPair() ? keepHomeOut(home) : { keys: null, notes: null };
+  if (kept.keys) throw rollbackEmptyOrPreparedHome(oatsError("E_KEYS_IN_GIT", `${instance} was not made: its private keys can't be kept out of Git's commits here: ${kept.keys}`));
   // Workspace model: copy every resolved capability WHOLE into the new home
   // (.oats/modules/<cap>/, its skills flat in .agents/skills/<skill>/) and record modules/providers
   // in instance.json. Then REBUILD the capability rows against the copies that
@@ -5181,7 +5193,7 @@ function* spawnBody(root, agent, o = {}) {
   }
 
   // What the composed modules declare and this kernel ignores (an unknown hook event), as the preview said.
-  const warnings = [...(launchPromptNotice ? [launchPromptNotice] : []), ...contractWarningMessages(resolutionContractWarnings(o.prepared?.resolution)), ...resolutionWarningMessages(o.prepared?.resolution)];
+  const warnings = [...(launchPromptNotice ? [launchPromptNotice] : []), ...(kept.notes ? [notesTaken(home, kept.notes)] : []), ...contractWarningMessages(resolutionContractWarnings(o.prepared?.resolution)), ...resolutionWarningMessages(o.prepared?.resolution)];
 
   // Establish directory ownership while these are still the kernel's own roots.
   // A hook may replace either path; it must never mint authority for that target.
@@ -6612,7 +6624,8 @@ function treeDigests(root, { excludeRoot = new Set(), excludePaths = [], instanc
       const childRel = rel.length ? Buffer.concat([rel, PATH_SEPARATOR_BYTES, nameBytes]) : nameBytes;
       if ((!relText && excludeRoot.has(name)) || (excluded.size && excluded.has(childRel.toString("hex")))) continue;
       const childRelText = relText ? join(relText, name) : name;
-      const storedPassesOver = instanceHome && ((!relText && (KERNEL_HOME_RECEIPTS.has(name) || KERNEL_HOME_RECEIPT_PATTERNS.some((p) => p.test(name)))) || HARNESS_HOME_SETTINGS.has(childRelText) || KERNEL_HOME_STATE_DIRS.has(childRelText) || (relText === ".oats" && (UPGRADE_RECEIPT_NAME_RE.test(name) || /^\.staging-upgrade-[a-f0-9]+$/.test(name) || KERNEL_HOME_TURN_RECORD_RE.test(name))));
+      // (`.gitignore`: a start writes it into a home that an earlier version made, lib/keys-in-git.mjs.)
+      const storedPassesOver = instanceHome && ((!relText && (name === ".gitignore" || KERNEL_HOME_RECEIPTS.has(name) || KERNEL_HOME_RECEIPT_PATTERNS.some((p) => p.test(name)))) || HARNESS_HOME_SETTINGS.has(childRelText) || KERNEL_HOME_STATE_DIRS.has(childRelText) || (relText === ".oats" && (UPGRADE_RECEIPT_NAME_RE.test(name) || /^\.staging-upgrade-[a-f0-9]+$/.test(name) || KERNEL_HOME_TURN_RECORD_RE.test(name))));
       if (storedPassesOver && !x) continue;
       const on = storedOn && !storedPassesOver;
       const s = on ? outerS : null, v = on ? outerV : null;
@@ -7469,13 +7482,14 @@ function stopStartId(home) {
 function recordStop(home, stop, { withHost = false } = {}) {
   writeJsonAtomic(join(home, STOP_RECEIPT_FILE), { instance: basename(home), at: new Date().toISOString(), stop, retained: ["home", "work", "transcript", "launch"], startId: stopStartId(home), ...(withHost ? { resume: true, reason: HOST_STOP_REASON } : {}) });
 }
-/** An explicit stop of a launched home found idle whose session reads `lost` (the host went down or
- *  its tmux server died; or a home from before 0.69 whose harness ended): nothing is signalled, but
- *  the stop is recorded (`stop: null`), so a resume does not bring the home back. Best effort: a
- *  home that cannot be written (a full disk) answers as any idle stop, and stays `lost`. */
+/** An explicit stop of a launched home found idle, however its session ended (`lost`: the host went
+ *  down or its tmux server died; `exited`: its program ended by itself): nothing is signalled, but
+ *  the stop is recorded (`stop: null`), so that no resume and no automation that keeps the agent on
+ *  brings the home back. A person stops an agent just when it keeps falling over. Best effort: a
+ *  home that cannot be written (a full disk) answers as any idle stop, and stays as it was. */
 function recordIdleStop(realHome) {
   const meta = readJsonOrUndefined(join(realHome, "instance.json"));
-  if (meta?.launched !== true || sessionEndOf(realHome, meta) !== SESSION_END.LOST) return;
+  if (meta?.launched !== true || sessionEndOf(realHome, meta) === SESSION_END.STOPPED) return;
   try { recordStop(realHome, null); }
   catch { /* the idle stop's answer is unchanged: see above */ }
 }
@@ -8384,11 +8398,12 @@ function startClaimed(verb, home, o) {
   }
   const held = claimHomeFor(verb, basename(real), real);
   try {
+    const keys = isFrameworkPair() ? keysAtStart(real) : [];
     let started;
     try { started = startSession(real, requested ? { ...o, [REQUESTED_HOME_GUARD]: requested } : o); }
     catch (e) { noteStartFailed(real, e); throw e; }
     noteStartFailed(real, null);
-    return started;
+    return keys.length ? { ...started, warnings: [...(started.warnings ?? []), ...keys] } : started;
   } finally { releaseHomeClaim(held); }
 }
 /** Feature thread-tie (lib/live-state.mjs): the home's record of a failed start, under the start's claim.

@@ -915,7 +915,11 @@ automations:
 
 The timer looks each minute whether the agent runs, and starts it when it does
 not, in its one home, which is made first when there is none. So it comes up with
-the machine, and again when it falls over.
+the machine, and again when it falls over. On Linux it comes up with the machine
+only after `loginctl enable-linger NAME`, with your login's name: without it
+nothing of yours runs until you sign in. An agent that is not always on does not
+come back by itself after a restart: `aweb status` names the command that starts
+it.
 
 - **It goes on in its last conversation,** which says that it was started again:
   Claude Code, Codex and Pi. Antigravity cannot go back into one yet and gets a
@@ -925,7 +929,7 @@ the machine, and again when it falls over.
   a message that says what started it; the notes and files are the same.
 - **Stopped stays stopped.** After `aweb stop NAME` this automation does not start
   it, also not after a restart of the machine, until somebody runs `aweb start
-  NAME`. A schedule or a trigger of the same agent does start it at its time, and
+  NAME`. That holds too where the agent was down already when it was stopped. A schedule or a trigger of the same agent does start it at its time, and
   from then on it is kept on again. One that was retired here is not made
   again until somebody does it with `aweb spawn ... --permanent NAME`.
 - **One that does not stay up is started less and less often.** The first start
@@ -945,7 +949,11 @@ that directory and installs the timer, with the launcher's private
 `tick-install`. Run anywhere else, it registers nothing and installs no timer:
 a personal machine runs none of an organisation's automations. Under the
 native pair the unit runs the pair's launcher (`node <release>/framework/aweb-framework
-schedule tick --host --json`), not `bin/oats.mjs`.
+schedule tick --host --json`), not `bin/oats.mjs`. An update of aweb runs `aweb
+wake service install`, which has such a unit run the new release, with the
+launcher's private `tick-renew`: its `PATH` stays, and its node too while that
+can run the new release. A unit that `oats schedule host install` wrote is left
+as it is.
 
 A directory whose `aweb-local.yaml` is gone, or has no `machine:`, leaves the
 registry at the next tick (`deregistered`, with the reason), once none of its

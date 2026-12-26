@@ -56,7 +56,8 @@ func TestInstalledPairRunsAPermanentAgent(t *testing.T) {
 		t.Setenv(marker, "")
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 12*time.Minute)
-	defer cancel()
+	// Not deferred: that would end it before the clean-up below, which uses it.
+	t.Cleanup(cancel)
 	receipt := map[string]any{"result": "fail"}
 	steps := []string{}
 	done := false

@@ -22,13 +22,13 @@ const orgDefinitionFile = "aweb-org.yaml"
 // orgDefinition is what an aweb-org.yaml declares, as the framework's
 // lib/org-definition.mjs reads it.
 type orgDefinition struct {
-	Organization               string            `json:"organization"`
-	EveryAgentAnswersToAPerson bool              `json:"everyAgentAnswersToAPerson"`
-	ReportAgents               bool              `json:"reportAgents"`
-	Repositories               []string          `json:"repositories"`
-	Packages                   []json.RawMessage `json:"packages"`
-	DefaultCapabilities        []string          `json:"defaultCapabilities"`
-	Teams                      []orgTeam         `json:"teams"`
+	Organization               string       `json:"organization"`
+	EveryAgentAnswersToAPerson bool         `json:"everyAgentAnswersToAPerson"`
+	ReportAgents               bool         `json:"reportAgents"`
+	Repositories               []string     `json:"repositories"`
+	Packages                   []orgPackage `json:"packages"`
+	DefaultCapabilities        []string     `json:"defaultCapabilities"`
+	Teams                      []orgTeam    `json:"teams"`
 	// source is the file's content.
 	source []byte
 	// node and launcher are the framework that read the file, proved.
@@ -42,8 +42,25 @@ type orgTeam struct {
 	Souls           []string            `json:"souls"`
 	Machines        []orgMachine        `json:"machines"`
 	PermanentAgents []orgPermanentAgent `json:"permanentAgents"`
-	Automations     []json.RawMessage   `json:"automations"`
+	Automations     []orgAutomation     `json:"automations"`
 	Operations      []string            `json:"operations"`
+}
+
+type orgPackage struct {
+	ID      string `json:"id"`
+	Version string `json:"version"`
+}
+
+// orgAutomation is one automation: PermanentAgent or, with none, a new agent of
+// Soul; Schedule or On, or neither for one that is always on.
+type orgAutomation struct {
+	ID             string  `json:"id"`
+	PermanentAgent *string `json:"permanentAgent"`
+	Soul           *string `json:"soul"`
+	Owner          *string `json:"owner"`
+	Runs           *string `json:"runs"`
+	Schedule       *string `json:"schedule"`
+	On             *string `json:"on"`
 }
 
 type orgMachine struct {
@@ -286,9 +303,31 @@ func standingOrgDefinition(ctx context.Context, framework frameworkbundle.Framew
 // readDefinitionBy is the file content source as framework reads it: strictly,
 // as somebody is about to apply it, or as how says.
 func readDefinitionBy(ctx context.Context, framework frameworkbundle.Framework, source []byte, how ...string) (*orgDefinition, []orgProblem, error) {
+	said, node, launcher, err := askDefinitionReader(ctx, framework, source, how...)
+	if err != nil {
+		return nil, nil, err
+	}
+	var answer struct {
+		Valid      bool           `json:"valid"`
+		Definition *orgDefinition `json:"definition"`
+		Problems   []orgProblem   `json:"problems"`
+	}
+	if err := json.Unmarshal(said, &answer); err != nil || answer.Valid != (answer.Definition != nil) || answer.Valid != (len(answer.Problems) == 0) {
+		return nil, nil, refuse("definition_reader_failed", "the framework's answer about %s is malformed", orgDefinitionFile)
+	}
+	if answer.Definition != nil {
+		answer.Definition.source = source
+		answer.Definition.node, answer.Definition.launcher = node, launcher
+	}
+	return answer.Definition, answer.Problems, nil
+}
+
+// askDefinitionReader is what framework's org-definition command says, given
+// how, of the file content source, and the node and launcher that said it.
+func askDefinitionReader(ctx context.Context, framework frameworkbundle.Framework, source []byte, how ...string) (said []byte, node, launcher string, err error) {
 	proof, interpreter, err := framework.Prove()
 	if err != nil {
-		return nil, nil, refuse(codeFrameworkRefused, "%v", err)
+		return nil, "", "", refuse(codeFrameworkRefused, "%v", err)
 	}
 	var stdout, stderr bytes.Buffer
 	reader := exec.CommandContext(ctx, interpreter.Path, append([]string{proof.Launcher, "org-definition"}, how...)...)
@@ -296,19 +335,7 @@ func readDefinitionBy(ctx context.Context, framework frameworkbundle.Framework, 
 	reader.Stdout = &stdout
 	reader.Stderr = &stderr
 	if err := reader.Run(); err != nil {
-		return nil, nil, refuse("definition_reader_failed", "the framework could not read %s: %v\n%s", orgDefinitionFile, err, strings.TrimSpace(stderr.String()))
+		return nil, "", "", refuse("definition_reader_failed", "the framework could not read %s: %v\n%s", orgDefinitionFile, err, strings.TrimSpace(stderr.String()))
 	}
-	var answer struct {
-		Valid      bool           `json:"valid"`
-		Definition *orgDefinition `json:"definition"`
-		Problems   []orgProblem   `json:"problems"`
-	}
-	if err := json.Unmarshal(stdout.Bytes(), &answer); err != nil || answer.Valid != (answer.Definition != nil) || answer.Valid != (len(answer.Problems) == 0) {
-		return nil, nil, refuse("definition_reader_failed", "the framework's answer about %s is malformed", orgDefinitionFile)
-	}
-	if answer.Definition != nil {
-		answer.Definition.source = source
-		answer.Definition.node, answer.Definition.launcher = interpreter.Path, proof.Launcher
-	}
-	return answer.Definition, answer.Problems, nil
+	return stdout.Bytes(), interpreter.Path, proof.Launcher, nil
 }

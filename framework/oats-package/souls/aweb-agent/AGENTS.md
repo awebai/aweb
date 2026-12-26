@@ -42,7 +42,7 @@ problem. Fix it and check again before you tell the person it is done.
 
 1. Add it under `teams:`, named in lowercase letters, digits and dashes.
 2. Check the file.
-3. If the file has `automations:`, commit it (see below).
+3. Commit the file, alone, as in step 3 of "Have an agent start by itself".
 4. Ask the person to run `aweb org plan` in the organisation's directory. If
    the team isn't made yet, its answer is the command that makes it. Then
    `aweb org apply` signs the file.
@@ -95,6 +95,10 @@ asks by mail, what it sends, and that it ends itself when that is done. Name
 that person with their full address too, such as `acme.com/ana`: their mail to
 you comes from it, and mail to a first name may not arrive.
 
+Before you write it, show the person the finished automation in plain words:
+what the agent does, when, on which computer, and who is responsible for it.
+Wait for their yes.
+
 1. In `aweb-org.yaml`, under the team, give this computer a name and add the
    automation:
 
@@ -123,7 +127,7 @@ you comes from it, and mail to a first name may not arrive.
    `aweb-org.yaml` alone. From then on, commit every change to it before the
    person applies it, or the automations stop.
 4. Ask the person to run, in the organisation's directory, `aweb org apply`,
-   and then `aweb machine add`, which sets the timer on this computer, and to
+   which shows what the file changes and asks them once, and then `aweb machine add`, which sets the timer on this computer, and to
    tell you when both are done.
 5. Then run `aweb automations refresh` and `aweb schedule list` in `./work`
    yourself, and tell the person in words when it starts next.

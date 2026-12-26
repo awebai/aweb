@@ -86,7 +86,7 @@ func TestTheAppliedFileDecidesWhetherAgentsAreReported(t *testing.T) {
 	planned, err = o.plan(t)
 	says("plan of a yes taken back", planned, err, "stop telling teams whether the organization's agents work, and when they ran (report-agents); it holds once")
 	said, err := o.apply(t, "")
-	says("apply of one that is not committed", said, err, "Commit aweb-org.yaml, push it, and run aweb org apply again. Nothing was applied")
+	says("apply of one that is not committed", said, err, "Commit it, then run aweb org apply again. Nothing was applied")
 	expect("a yes taken back without a commit", true)
 	git("commit", "-qam", "silence")
 	chosen = true

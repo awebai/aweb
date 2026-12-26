@@ -82,6 +82,7 @@ const { LAUNCH_KEY_UNCHECKED, LAUNCH_PREFERENCE_UNMATCHED, LAUNCH_PROBLEM_TEXT_M
 const { ORG_FILE, canonicalDeploymentPath, deploymentAbove, isDeployment } = await kernelImport("deployment-path", () => import("../lib/deployment-path.mjs"));
 const { canonicalHomePath } = await kernelImport("real-path", () => import("../lib/real-path.mjs"));
 const { readHomeRecord, readRetireFacts } = await kernelImport("instance-listing", () => import("../lib/instance-listing.mjs"));
+const { sessionEndOf } = await kernelImport("session-end", () => import("../lib/session-end.mjs"));
 const { clientCommand, isFrameworkPair } = await kernelImport("framework-pair", () => import("../lib/framework-pair.mjs"));
 const { safeText, terminalText } = await kernelImport("refused-text", () => import("../lib/refused-text.mjs"));
 const { disabledEntriesUnmatched, qualifiedSoulName, soulCandidates, soulsOffered } = await kernelImport("instance-resolution", () => import("../lib/instance-resolution.mjs"));
@@ -111,7 +112,7 @@ const { readEvents, setWaiting, incarnationOf } = await kernelImport("instance-e
 const { readBoardDetail, askBoardQuestion, clearBoardQuestion, setBoardFact, unsetBoardFact } = await kernelImport("instance-board", () => import("../lib/instance-board.mjs"));
 const { CLIENT_VIA, addDeployment, deploymentAtOrAbove, importDesktopDeployments, listDeployments, listResolved, removeDeployment } = await kernelImport("deployments", () => import("../lib/deployments.mjs"));
 const { observeResolvedDeployment } = await kernelImport("resolved-deployment", () => import("../lib/resolved-deployment.mjs"));
-const { SESSION_RESUME_FEATURE } = await kernelImport("session-resume-contract", () => import("../lib/session-resume-contract.mjs"));
+const { SESSION_END, SESSION_RESUME_FEATURE } = await kernelImport("session-resume-contract", () => import("../lib/session-resume-contract.mjs"));
 const { BOARD_API, BUILTIN_SESSION_BACKENDS, KERNEL_FEATURES, LAUNCH_HARNESSES, READER_API, SESSION_PROVIDER_NAME_RE } = await kernelImport("kernel-features", () => import("../lib/kernel-features.mjs"));
 const { declaredTopLevelThreads } = await kernelImport("top-level-threads", () => import("../lib/top-level-threads.mjs"));
 const { forThreadOfFlags } = await kernelImport("thread-tie", () => import("../lib/thread-tie.mjs"));
@@ -122,7 +123,7 @@ const { firstAgentStep, offeredSouls, spawnCommand } = await kernelImport("first
 const { memberLabel, memberRows, packageRows, workspaceName, workspaceStatusAnswer, workspaceStatusView } = await kernelImport("workspace-read", () => import("../lib/workspace-read.mjs"));
 const { expandInlineValues, flagValue } = await kernelImport("argv", () => import("../lib/argv.mjs"));
 const { launchChoicesOfFlags } = await kernelImport("launch-choices", () => import("../lib/launch-choices.mjs"));
-const { APPROVAL_REMOVED, NATIVE_RECORD_REFUSED, HOST_RUN_USAGE, RESUME_LOCAL_ONLY, RETIRE_USAGE, SOUL_LAUNCH_USAGE, SPAWN_USAGE, SYNC_USAGE, TEAMS_USAGE, WORKTREE_USAGE, BOARD_USAGE, commandArgvProblem, commandFlags, sameWorkDeprecation, spawnTaskAsFlag } = await kernelImport("command-flags", () => import("../lib/command-flags.mjs"));
+const { APPROVAL_REMOVED, NATIVE_RECORD_REFUSED, HOST_RUN_USAGE, RESUME_LOCAL_ONLY, RETIRE_USAGE, SOUL_LAUNCH_USAGE, SPAWN_USAGE, SYNC_USAGE, TEAMS_USAGE, WORKTREE_USAGE, BOARD_USAGE, commandArgvProblem, commandFlags, permanentWordsProblem, sameWorkDeprecation, spawnTaskAsFlag } = await kernelImport("command-flags", () => import("../lib/command-flags.mjs"));
 
 const rawArgs = process.argv.slice(2);
 const { argv: args, problem: argvProblem, inline: inlineValues } = expandInlineValues(rawArgs);
@@ -3104,9 +3105,7 @@ async function spawnCmd() {
   let permanent;
   if (flag("permanent") !== undefined) {
     if (!isFrameworkPair() || basename(found.path) !== ORG_FILE) bail("E_BAD_ARGS", "--permanent requires aweb spawn from an organization's directory");
-    if (args.includes("--no-launch") && !args.includes("--preview")) bail("E_BAD_ARGS", "a permanent grant belongs to a launched run; --no-launch cannot mint it");
-    if (flag("purpose") !== undefined) bail("E_BAD_ARGS", "--purpose cannot be used with --permanent; the agent's working home has the agent's name");
-    if (args.filter((arg) => arg === "--permanent").length !== 1) bail("E_BAD_ARGS", "select exactly one --permanent agent");
+    { const problem = permanentWordsProblem(args); if (problem) bail("E_BAD_ARGS", problem); }
     try {
       const { locatePermanentAgent, permanentSelection, verifyPermanentAgentDefinition, withPermanentSelectionOrigins } = await import("../lib/permanent-agent-definition.mjs");
       const { preparePermanentAgent } = await import("../lib/seat-settings.mjs");
@@ -4176,12 +4175,30 @@ function stopCmd() {
   stopAnswer(receipt);
 }
 
+/** What else starts the stopped agent `name`: the automations of the organisation that run a permanent agent of that
+ *  name at a time or for an event (docs/schedules.md, "Stopped stays stopped"): all of one agent name one machine. The
+ *  one that keeps it on does not. */
+function untilItsAutomations(name) {
+  try {
+    const { schedules, triggers } = scopeAutomations(dirFlag());
+    const its = [...schedules, ...triggers].filter(({ definition: d, placement }) => placement.enabledHere && d?.alwaysOn !== true && (d?.permanentAgent ?? d?.spawn?.permanentAgent)?.name === name);
+    const names = [...new Set(its.map((a) => a.origin.pointer.split("/").pop()))];
+    return names.length ? `, or until its next automation runs (${names.join(", ")})` : "";
+  } catch { return ", or until one of its automations runs"; }
+}
+
 /** Prints a stop's receipt. */
 function stopAnswer(receipt) {
   // Not part of the receipt, whose shape is contract: on stderr in both modes.
   for (const w of receipt[STOP_WARNINGS] || []) console.error(`${clientCommand()}: warning: ${w}`);
   if (JSON_MODE) { jsonOk(receipt); return; }
-  for (const r of receipt.results) console.log(`  ${r.instance}: ${r.ok ? (r.stopped ? "stopped" : `already ${r.state}`) : `${r.code} — ${r.message}`}`);
+  // One that was down is said to stay so only where its stop is recorded.
+  const idle = (r) => {
+    const record = readHomeRecord(r.home);
+    const kept = record.state === "record" && record.meta.launched === true && sessionEndOf(r.home, record.meta) === SESSION_END.STOPPED;
+    return kept ? ` wasn't running. It stays stopped until you start it${untilItsAutomations(r.instance)}.` : `: already ${r.state}`;
+  };
+  for (const r of receipt.results) console.log(`  ${r.instance}${r.ok ? (r.stopped ? ": stopped" : idle(r)) : `: ${r.code} — ${r.message}`}`);
   console.log(stopClosingLine(receipt));
   if (!receipt.ok) process.exit(1);
 }

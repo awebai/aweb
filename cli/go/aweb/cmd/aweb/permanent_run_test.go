@@ -408,6 +408,11 @@ func testPermanentRun(t *testing.T, mode string) {
 		lock()
 		onlyActive(applied)
 
+		// It has a copy of the agent's certificate, by which it knows its person.
+		if own, chain, err := ownIdentity(resolvedSeat(t, applied.GrantHome)); err != nil || chain == nil || own.StableID != applied.Binding.ResidentDID {
+			t.Fatalf("whom the run speaks as: %+v, %v", own, err)
+		}
+
 		// A run ends its own grant with nobody signed in, and only then is its
 		// key gone; the next start closes its record.
 		ended, err := endOwnRun(ctx, home)
@@ -416,6 +421,9 @@ func testPermanentRun(t *testing.T, mode string) {
 		}
 		if _, err := os.Lstat(awconfig.GrantHomeSigningKeyPath(applied.GrantHome)); !errors.Is(err, os.ErrNotExist) {
 			t.Fatalf("the key of an ended grant: %v", err)
+		}
+		if _, err := os.Lstat(standinghome.SeatChainPath(applied.GrantHome)); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("the copy of the certificate of an ended run: %v", err)
 		}
 		if again, err := endOwnRun(ctx, home); err != nil || again.Status != "none" {
 			t.Fatalf("nothing left to end: %+v, %v", again, err)
@@ -501,6 +509,27 @@ func testPermanentRun(t *testing.T, mode string) {
 		}
 		if after, err := readMachineCustodyIndex(dir); err != nil || after.Drain != crashed.Drain || after.DrainOwner != drainOwnerFixture || after.DrainLease != crashed.DrainLease {
 			t.Fatalf("a takeover refused by an open run ended the earlier drain: %+v %v", after, err)
+		}
+		// The unit changed for another one, as an update or a change of Node
+		// does: the run goes on, also where a killed change left its drain,
+		// and its entry stays, by which the new unit restores its custody.
+		for _, left := range []string{"by a killed change", "by none"} {
+			finish, err := beginConfirmedMachineCustodyDrain(dir, false, true, drainOwnerFixture, authorizedDrain, nil)
+			if err != nil {
+				t.Fatalf("a change that keeps the runs, a drain left %s: %v", left, err)
+			}
+			if _, err := readMachineCustodyAdmission(dir); err == nil {
+				t.Fatal("admission crossed the change of the unit")
+			}
+			if err := finish(true); err != nil {
+				t.Fatal(err)
+			}
+			if after, err := readMachineCustodyAdmission(dir); err != nil || !reflect.DeepEqual(after.Runs, reopened.Runs) {
+				t.Fatalf("the runs after the change: %+v, %v", after, err)
+			}
+		}
+		if err := writeMachineCustodyIndex(dir, crashed); err != nil {
+			t.Fatal(err)
 		}
 		if _, err := readMachineCustodyAdmission(dir); err == nil {
 			t.Fatal("admission crossed a crashed drain")

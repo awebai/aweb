@@ -498,7 +498,7 @@ func TestKeyHolderServiceLetsAMachinesAgentIn(t *testing.T) {
 	t.Run("a founding stands where the wake service cannot run", func(t *testing.T) {
 		var said bytes.Buffer
 		startKeyHolder(ctx, func() (wakeservice.Service, error) {
-			return wakeservice.Service{}, refuse(wakeservice.CodeUnsupported, "no wake service here")
+			return wakeservice.Service{}, refuse(wakeservice.CodeManager, "no wake service here")
 		}, &said)
 		if !strings.Contains(said.String(), "no wake service here") || !strings.Contains(said.String(), "aweb machine add") {
 			t.Fatalf("it said %q", said.String())
