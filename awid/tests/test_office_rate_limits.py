@@ -46,9 +46,12 @@ READS = Counter(
 )
 
 
-def _documented() -> str:
-    text = (Path(__file__).parents[2] / "docs/awid-sot.md").read_text()
-    (value,) = re.findall(r"^AWID_RATE_LIMITS=(.+)$", text, re.M)
+def _own_servers() -> str:
+    """What an install on somebody's own servers sets."""
+    path = Path(__file__).parents[2] / "server/docker-compose.own.yml"
+    (value,) = re.findall(
+        r"^ +AWID_RATE_LIMITS: \$\{AWID_RATE_LIMITS:-(.+)\}$", path.read_text(), re.M
+    )
     return value
 
 
@@ -99,9 +102,10 @@ async def test_fifty_people_behind_one_address_are_not_refused_a_read(office):
 
 
 @pytest.mark.asyncio
-async def test_the_documented_setting_lets_fifty_people_register(office):
+async def test_an_own_servers_install_also_lets_fifty_people_register(office):
     client, app, team = office
-    app.state.rate_limits = parse_rate_limits(_documented())
+    app.state.rate_limits = parse_rate_limits(_own_servers())
+    assert app.state.rate_limits == {"did_register": 200}
     assert await _a_minute_at_the_office(client, team) == {}
 
 

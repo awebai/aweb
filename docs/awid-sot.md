@@ -281,14 +281,10 @@ of these reads allows, a minute:
 The limits still apply, so an unauthenticated caller at that address is refused
 past them.
 
-DID registration stays at 10 an hour, so fifty people who all register an
-identity from one address in one hour need it raised:
-
-```
-AWID_RATE_LIMITS=did_register=200
-```
-
-Raising it lets one address register that many identities.
+DID registration is built in at 10 an hour, for a registry that strangers use.
+Each person and each computer that joins registers one, so an install on your
+own servers sets 200 (`server/docker-compose.own.yml`). `AWID_RATE_LIMITS` in
+its `.env` replaces that value: name `did_register` there too.
 
 ### Client IP rate attribution
 
