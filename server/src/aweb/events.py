@@ -155,6 +155,16 @@ class TeamAgentStatesChangedEvent(TeamEvent):
     type: str = field(default=TransportEventType.AGENT_STATES_CHANGED.value, init=False)
 
 
+@dataclass
+class TeamAutomationRunsChangedEvent(TeamEvent):
+    """A computer said something new of the team's automations or their runs:
+    whoever shows them reads them again (docs/automation-runs.md)."""
+
+    type: str = field(
+        default=TransportEventType.AUTOMATION_RUNS_CHANGED.value, init=False
+    )
+
+
 def _channel_name(workspace_id: str) -> str:
     """Generate Redis channel name for a workspace."""
     return f"events:{workspace_id}"

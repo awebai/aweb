@@ -10,8 +10,9 @@
 //
 // A text that was lost: the bridge writes one empty file for each into `.aweb-stream/lost/`, beside
 // the waiting store (lib/stream-bridge.mjs, LostTexts). The hook removes the files that it finds and
-// adds one fixed text for them (LOST_TEXT). The remove is the claim, so of several runs at once only
-// one tells. The bridge can be wrong about a loss, so the text says "if", and does no harm then.
+// adds one fixed text for them (LOST_TEXT). It renames a file first, and that is the claim: of
+// several runs at once only one tells. The remove is none: macOS says to several at once that each
+// of them removed the file. The bridge can be wrong about a loss, so the text says "if", and does no harm then.
 // Claude runs no hook for a call that it rejects before the call runs (a bad input, a permission):
 // the text then comes after the next call, so it names an earlier call too.
 //
@@ -43,7 +44,7 @@
 // backstop; it can fire only while the input is read, before the lock is taken. Claude ends the
 // hook at the 2 s that the bridge gives it: then `told` is not written, and the lock is taken over
 // after LOCK_STALE_MS.
-import { closeSync, lstatSync, openSync, readFileSync, readdirSync, renameSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
+import { closeSync, lstatSync, openSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { isIP } from "node:net";
 import { basename, dirname, isAbsolute, join } from "node:path";
 
@@ -130,7 +131,9 @@ export function tellLost(dir) {
     if (!privateFolder(dirname(dir)) || !privateFolder(lost)) return "";
     for (const name of readdirSync(lost)) {
       if (!UUID.test(name)) continue;
-      try { unlinkSync(join(lost, name)); claimed += 1; } catch { /* another run took it */ }
+      const mine = join(lost, `${name}.${process.pid}`);
+      try { renameSync(join(lost, name), mine); claimed += 1; } catch { continue; /* another run took it */ }
+      rmSync(mine, { force: true });
     }
   } catch { /* none */ }
   return claimed ? LOST_TEXT : "";

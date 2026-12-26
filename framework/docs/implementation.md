@@ -623,14 +623,23 @@ long for its triggers' or agents' names) is refused at its place before it is
 applied.
 
 `lib/org-tick.mjs` decides which organisation directories the host timer
-ticks, for the launcher's private `tick-install` (run by `aweb machine add`)
-and `tick-remove` (run by `aweb wake service remove`). It registers a
+ticks, for the launcher's private `tick-install` (run by `aweb machine add`),
+`tick-renew` (run by `aweb wake service install`, so by an update) and
+`tick-remove` (run by `aweb wake service remove`). It registers a
 directory only when its `aweb-local.yaml` names a machine, using
 `lib/schedule.mjs` for the registry and `lib/schedule-host.mjs` for the unit.
 The tick (`tickHost`) drops a directory that names no machine any more
 (`lib/org-machine.mjs` `namesNoMachine`). The commands the tick starts run
 `lib/kernel-command.mjs`'s `kernelCommand`, so under the pair an
 organisation's start keeps the pair's path.
+
+`lib/keys-in-git.mjs` keeps the private keys in an agent's home out of Git
+under aweb's launcher: a spawn and a start write a `.gitignore` in the home that
+names where they are, and, where the organisation's directory is in a
+repository, the homes and every other key there into its `info/exclude`. The first keeps the keys out whatever the repository is
+like; where the second can't be written, the spawn or start says so and goes
+on. Nothing is written into a directory that holds an identity. A start warns
+when Git tracks a key of the home already.
 
 `lib/org-souls.mjs` is what `aweb org check` reads of the souls once the
 file is valid: for each team that lists souls, whether one of them may hold

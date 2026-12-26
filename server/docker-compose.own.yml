@@ -40,6 +40,10 @@ services:
       APP_ENV: production
       AWID_PUBLIC_ORIGINS: https://${REGISTRY_HOSTNAME}
       AWID_STANDING_SIGNING_KEY_FILE: /run/registry-key/standing.pem
+      # Each person and each computer that joins registers an ID, and an office
+      # has one address: the built-in 10 an hour would stop it on its first
+      # morning. The other limits stay as they are built in.
+      AWID_RATE_LIMITS: ${AWID_RATE_LIMITS:-did_register=200}
       # Only the front and the server reach it; the front says who asks
       # (docs/awid-sot.md, "Client IP rate attribution").
       FORWARDED_ALLOW_IPS: "*"

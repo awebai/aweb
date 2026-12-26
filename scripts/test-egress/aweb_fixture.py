@@ -106,6 +106,25 @@ def record_requests(
         return response
 
 
+def record_feed_heads(destination: Callable[[], Path | None]) -> None:
+    """Record each sync of a registry's feed that applied a complete head, by
+    its issuer, in the file destination names: FeedFollower.sync_once's own
+    answer. A read that failed, or a page with more behind it, is none."""
+    sync_once = FeedFollower.sync_once
+
+    async def recorded(self: FeedFollower) -> bool:
+        head = await sync_once(self)
+        receipts = destination()
+        if head and receipts is not None:
+            with receipts.open("a") as output:
+                output.write(
+                    json.dumps({"service": "feed_head", "issuer": self.issuer}) + "\n"
+                )
+        return head
+
+    FeedFollower.sync_once = recorded
+
+
 async def lose_committed_body(body, reason):
     async for chunk in body:
         if chunk:
@@ -624,6 +643,7 @@ async def main(stop: asyncio.Event) -> None:
 
         if recorded:
             record_requests(registry.app, receipts_file, "registry")
+            record_feed_heads(receipts_file)
         if destination := os.environ.get("AW_COMMAND_CERTIFICATE_DESTINATION"):
             fail_after_certificate_registration(
                 registry.app,

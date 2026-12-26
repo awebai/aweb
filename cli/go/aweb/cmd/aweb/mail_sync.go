@@ -1805,8 +1805,8 @@ func (s *mailSync) remember(mail awid.InboxMessage) {
 
 // saysLookup reports whether stderr is to name failed: a domain is named once,
 // however many lookups of it fail and in whatever words, until a mail that waited
-// for it has its line, or its record is there and cannot be used. The caller
-// holds mu.
+// for it has its line or is gone, or its record is there and cannot be used. The
+// caller holds mu.
 func (s *mailSync) saysLookup(failed *awid.DomainLookupError) bool {
 	if failed == nil {
 		return false
@@ -1982,6 +1982,7 @@ func (s *mailSync) readHeld(ctx context.Context, r syncReader, batch []syncArriv
 		err = s.printMail(ctx, r, held)
 		if errors.Is(err, errSyncMailGone) {
 			s.mu.Lock()
+			delete(s.saidLookups, s.held[held.messageID].lookup) // Its wait ended, so a new failure is news.
 			delete(s.held, held.messageID)
 			s.mu.Unlock()
 			fmt.Fprintf(s.errOut, "aweb mail sync: the service no longer gives the mail %s, which waited for its evidence\n", held.messageID)

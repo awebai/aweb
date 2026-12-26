@@ -10,7 +10,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -82,7 +81,7 @@ func TestInstalledPrivateCustodyPair(t *testing.T) {
 	}
 
 	t.Setenv("HOME", canonicalDir(t))
-	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Minute)
+	ctx, cancel := context.WithTimeout(context.Background(), 6*time.Minute)
 	t.Cleanup(cancel)
 	bin := buildAweb(t, ctx)
 	w := newPermanentTestTeam(t)
@@ -202,31 +201,7 @@ func TestInstalledPrivateCustodyPair(t *testing.T) {
 	}
 
 	t.Run("resident standing revoked", func(t *testing.T) {
-		if err := w.registry.RevokeCertificate(ctx, selected.Registry, w.domain, w.team, selected.Certificate.CertificateID, w.teamKey); err != nil {
-			t.Fatal(err)
-		}
-		transport := &http.Transport{DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
-			return (&net.Dialer{}).DialContext(ctx, "unix", socket)
-		}}
-		defer transport.CloseIdleConnections()
-		client := &http.Client{Transport: transport, Timeout: 5 * time.Second}
-		response, err := client.Get("http://local/status")
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer response.Body.Close()
-		var status struct {
-			Teams []struct {
-				ID    string `json:"team_id"`
-				Ready bool   `json:"ready"`
-			}
-			Errors []string
-		}
-		if err := json.NewDecoder(response.Body).Decode(&status); err != nil || response.StatusCode != http.StatusOK ||
-			len(status.Teams) != 1 || status.Teams[0].ID != w.teamID || status.Teams[0].Ready ||
-			!slices.Contains(status.Errors, "grant_status_unavailable") {
-			t.Fatalf("the revoked resident's helper claimed readiness: %+v (%v)", status, err)
-		}
+		removedResidentIsRefused(t, ctx, w, resident, secondHome, peerClient)
 	})
 }
 

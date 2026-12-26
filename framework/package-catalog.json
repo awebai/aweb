@@ -2,7 +2,7 @@
   "policy": "docs/official-catalog.md",
   "packages": {
     "oats.okf": {
-      "url": "https://github.com/awebai/oats-okf.git",
+      "url": "https://github.com/oats-project/oats-okf.git",
       "ref": "v6.3.0",
       "path": "oats-package"
     },

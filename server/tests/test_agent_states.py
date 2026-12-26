@@ -14,7 +14,7 @@ from awid.registry import CachedRegistryClient
 from awid.signing import canonical_json_bytes, sign_message
 from nacl.signing import SigningKey
 from pgdbm import AsyncDatabaseManager
-from request_signing import team_auth
+from request_signing import signed_request_headers, team_auth
 from test_cross_domain_human_membership import _signer
 from test_dashboard import _make_jwt
 from test_dashboard_privacy import TEAM, _next_event
@@ -30,7 +30,7 @@ from test_team_admission_requests import (
     world,  # noqa: F401
 )
 
-from aweb import agent_state
+from aweb import agent_state, answering_person
 from aweb.events import team_events_channel_name
 from aweb.routes import agent_states, dashboard
 
@@ -148,6 +148,7 @@ async def test_a_member_sees_an_agent_go_from_idle_to_working_to_needs_you(world
             "next_within": 300,
             "send_whole": state == "idle",
             "not_taken": [],
+            "takes": ["runs"],
         }
         live = await other.live(agent.did)
         assert (live["state"], live["state_read"]) == (state, True)
@@ -401,6 +402,43 @@ async def test_a_permanent_agents_run_and_its_computer_have_to_agree(
 
 
 @pytest.mark.asyncio
+async def test_a_team_that_cannot_be_read_spoils_no_other_state(
+    world,  # noqa: F811
+    monkeypatch,
+):
+    agent = await _connect(world)
+    subject = Agent(
+        world, world.person_key, world.person.team_certificate, world.person.chain
+    )
+    run = await _run(world, subject)
+    named = await run.request(
+        "PUT", "/v1/agents/me/machine", {"machine": world.machine_id}
+    )
+    assert named.status_code == 200, named.text
+    entries = [{"grant": run.grant_id, "state": "working"}, _said(agent, "idle")]
+    assert (await _report(world, *entries)).json()["not_taken"] == []
+
+    asked = []
+
+    async def away(*_, **__):
+        asked.append(1)
+        raise answering_person._unavailable()
+
+    monkeypatch.setattr(agent_states, "resolve_answering_person", away)
+    entries = [{"grant": run.grant_id, "state": "idle"}, _said(agent, "working")]
+    answered = await _report(world, *entries, whole=True)
+    assert answered.status_code == 200, answered.text
+    assert answered.json()["not_taken"] == [
+        {"grant": run.grant_id, "code": "team_not_read"}
+    ]
+    kept = await world.env.db.fetch_all(
+        "SELECT state FROM {{tables.agent_states}} ORDER BY state"
+    )
+    assert [row["state"] for row in kept] == ["working", "working"]
+    assert len(asked) == 1
+
+
+@pytest.mark.asyncio
 async def test_a_computer_silent_for_a_month_is_forgotten(world, monkeypatch):  # noqa: F811
     agent = await _connect(world)
     for computer in (await _another_computer(world), await _another_computer(world)):
@@ -443,6 +481,7 @@ async def test_an_open_page_is_told_that_states_changed(world, monkeypatch):  # 
         ]
 
     changed = ("agent.states_changed", TEAM)
+    runs = ("automation.runs_changed", TEAM)
     async with env.client.stream("GET", path, headers=headers) as stream:
         lines = stream.aiter_lines()
         for opening in ("connected", "snapshot"):
@@ -457,12 +496,28 @@ async def test_an_open_page_is_told_that_states_changed(world, monkeypatch):  # 
         for state in ("working", "idle", "working"):
             await _report(world, _said(agents[0], state))
         assert await told(lines) == [changed, changed]
+        # Its team's automations are gathered and told the same way.
+        automation = {
+            "team": TEAM,
+            "name": "nightly",
+            "commit": "c" * 40,
+            "when": {"kind": "always"},
+            "soul": "librarian",
+            "soul_description": None,
+            "harness": None,
+            "owner": "did:aw:ana",
+        }
+        for _ in range(2):
+            await _report(
+                world, change=lambda report: report.update(automations=[automation])
+            )
+        assert await told(lines) == [runs]
         # A computer that was silent speaks again.
         monkeypatch.setattr(agent_states, "NEXT_WITHIN", 1)
         await _report(world)
         assert await told(lines) == []
         await _report(world)
-        assert await told(lines) == [changed]
+        assert await told(lines) == [changed, runs]
 
     # No report tells of a silent computer, so a stream says it unasked.
     monkeypatch.setattr(dashboard, "STATES_READ_AGAIN_SECONDS", (4.0, 4.4))
@@ -470,7 +525,7 @@ async def test_an_open_page_is_told_that_states_changed(world, monkeypatch):  # 
         lines = stream.aiter_lines()
         for opening in ("connected", "snapshot"):
             assert (await _next_event(lines))["type"] == opening
-        assert set(await told(lines)) == {changed}
+        assert set(await told(lines)) == {changed, runs}
 
 
 @pytest.mark.asyncio
@@ -529,3 +584,43 @@ async def test_strangers_cost_a_computers_registry_one_question_a_minute(world):
     taken = await _report(world, _said(agent, "idle"))
     assert taken.status_code == 200, taken.text
     assert len(asked) == 1
+
+
+@pytest.mark.asyncio
+async def test_a_person_reads_which_computers_their_permanent_agent_ran_on(
+    world,  # noqa: F811
+):
+    """Its key may be on each of them, though it came through none."""
+    agent = await _connect(world)
+    permanent = await _connect(
+        replace(world, machine_key=world.person_key, machine_chain=world.person.chain)
+    )
+    for computer in ("did:aw:one", "did:aw:two", "did:aw:one"):
+        run = await _run(world, permanent)
+        named = await run.request("PUT", "/v1/agents/me/machine", {"machine": computer})
+        assert named.status_code == 200, named.text
+
+    path = "/v1/agents/mine"
+    person = world.person.chain["certificates"][-1]["certificate"]["id"]
+    read = await world.env.client.get(
+        path,
+        headers={
+            **signed_request_headers(
+                bytes(world.person_key),
+                _did(world.person_key),
+                audience=str(world.env.client.base_url).rstrip("/"),
+                path=path,
+                did_aw=person,
+            ),
+            "X-AWEB-DID-AW": person,
+        },
+    )
+
+    assert read.status_code == 200, read.text
+    assert {
+        one["did_key"]: (one["computer"], one["ran_on"])
+        for one in read.json()["agents"]
+    } == {
+        agent.did: (world.machine_id, []),
+        permanent.did: (None, ["did:aw:one", "did:aw:two"]),
+    }

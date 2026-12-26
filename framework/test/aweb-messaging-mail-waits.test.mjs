@@ -10,10 +10,12 @@ import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSyn
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { Worker } from "node:worker_threads";
 import { LostTexts, WaitingStore } from "../oats-package/capabilities/aweb-messaging/lib/stream-bridge.mjs";
 import { INPUT_MAX_BYTES, LOCK_STALE_MS, LOST_TEXT, WORK_LIMIT_MS, senderAddress, tellWaiting } from "../oats-package/capabilities/aweb-messaging/lib/mail-waits.mjs";
 
 const HOOK = fileURLToPath(new URL("../oats-package/capabilities/aweb-messaging/bin/mail-waits.mjs", import.meta.url));
+const LIB = new URL("../oats-package/capabilities/aweb-messaging/lib/mail-waits.mjs", import.meta.url).href;
 const SENT = "2026-01-02T03:04:05.678Z";
 
 /** A home with the bridge's store, as the bridge makes it (folders of mode 0700). */
@@ -245,6 +247,31 @@ test("a text that was lost is told by one of several runs at once, also with no 
   chmodSync(lost, 0o700);
   assert.equal(run(h.store).context, LOST_TEXT);
   assert.deepEqual(readdirSync(lost), ["notes.txt"], "a file that is no mark stays");
+});
+
+test("of several runs at the same instant exactly one tells a lost text", async (t) => {
+  // Each store has one mark, and all runs go for it together: on macOS several removes of one file succeed.
+  const stores = Array.from({ length: 300 }, () => {
+    const { store, dir } = home(t);
+    new LostTexts(join(dir, ".aweb-stream", "lost"), (line) => assert.fail(line)).add();
+    return store;
+  });
+  const runs = 4, waiting = new SharedArrayBuffer(4 * stores.length);
+  const told = await Promise.all(Array.from({ length: runs }, (_, run) => new Promise((resolve, reject) => {
+    const worker = new Worker(`
+      const { parentPort, workerData: { lib, stores, runs, waiting } } = require("node:worker_threads");
+      import(lib).then(({ tellLost }) => {
+        const here = new Int32Array(waiting);
+        parentPort.postMessage(stores.map((store, i) => {
+          Atomics.add(here, i, 1);
+          while (Atomics.load(here, i) < runs);
+          return tellLost(store) !== "";
+        }));
+      });`, { eval: true, workerData: { lib: LIB, stores, runs, waiting } });
+    worker.once("message", resolve);
+    worker.once("error", reject);
+  })));
+  assert.deepEqual(stores.map((_, i) => told.filter((of) => of[i]).length).filter((times) => times !== 1), []);
 });
 
 test("a sender is told in the forms that aweb's channel shows, and in no other", () => {

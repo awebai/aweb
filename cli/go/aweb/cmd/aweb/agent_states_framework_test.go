@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"os"
 	"os/exec"
@@ -11,6 +12,7 @@ import (
 
 	"github.com/awebai/aw/aweb/awconfig"
 	"github.com/awebai/aw/aweb/awid"
+	"github.com/awebai/aw/aweb/internal/personlocal"
 	"github.com/awebai/aw/aweb/internal/standinghome"
 	"github.com/awebai/aw/aweb/internal/wake"
 )
@@ -41,6 +43,7 @@ func TestTheTeamSeesWhatAnAgentOnThisComputerDoes(t *testing.T) {
 		homes:  func() []string { return []string{home} },
 		report: func(states []wake.AgentStatesStatus) { reported = states },
 		watch:  agentWatch{framework: f.framework, now: time.Now, logf: t.Logf},
+		allows: func(context.Context, string, []string) bool { return true },
 	}
 	framework := func(args ...string) {
 		t.Helper()
@@ -101,6 +104,18 @@ func TestTheTeamSeesWhatAnAgentOnThisComputerDoes(t *testing.T) {
 			}
 		}
 		t.Errorf("%s writes no file that is looked at", what)
+	}
+
+	// The organisation's directory is in Git, which takes none of the seat's
+	// keys, though everything is added.
+	for _, args := range [][]string{{"add", "-A"}, {"diff", "--cached", "--name-only"}} {
+		out, err := exec.Command("git", append([]string{"-C", w.directory}, args...)...).CombinedOutput()
+		if err != nil || strings.Contains(string(out), "instances/") || strings.Contains(string(out), ".key") {
+			t.Fatalf("git %v: %v %s", args, err, out)
+		}
+	}
+	if _, err := os.Lstat(filepath.Join(seat, "signing.key")); err != nil {
+		t.Fatalf("the seat's key: %v", err)
 	}
 
 	// The stand-in says nothing of itself: it runs, and is not called idle.
@@ -181,4 +196,105 @@ func TestTheTeamSeesWhatAnAgentOnThisComputerDoes(t *testing.T) {
 		t.Fatalf("its status is %+v", reported)
 	}
 	reads("started again", "unknown", false)
+}
+
+// TestTheTeamSeesTheRunsOfItsAutomations: the framework really runs two
+// automations of the applied file, one that starts its agent and one that
+// answers to somebody else, and the real service gives them to a member of the
+// team as this computer says them.
+func TestTheTeamSeesTheRunsOfItsAutomations(t *testing.T) {
+	f := newFrameworkActs(t)
+	if f.tmux == "" {
+		t.Skip("needs a real tmux (" + machineActTmuxEnv + ")")
+	}
+	ctx, w := f.ctx, f.w
+	framework := func(args ...string) []byte {
+		t.Helper()
+		out, errOut, _, err := captureFramework(ctx, f.framework, w.directory, nil, args...)
+		if err != nil {
+			t.Fatalf("%v: %v %s %s", args, err, out, errOut)
+		}
+		return out
+	}
+	// At their own computer the person is signed in, and so its timer starts
+	// their agents.
+	if err := personlocal.Select(f.selection); err != nil {
+		t.Fatal(err)
+	}
+	framework("automations", "refresh", "--json")
+	var ran struct {
+		Result struct {
+			Run struct{ Home, Outcome string }
+		}
+	}
+	if out := framework("schedule", "run", "product/nightly", "--json"); json.Unmarshal(out, &ran) != nil || ran.Result.Run.Home == "" {
+		t.Fatalf("run nightly: %s", out)
+	}
+	framework("schedule", "run", "product/weekly", "--json")
+
+	loop := &agentStateLoop{
+		home: machineHomePath, resolver: w.stack.TXTResolver(), now: time.Now, logf: t.Logf,
+		homes:  func() []string { return []string{ran.Result.Run.Home} },
+		watch:  agentWatch{framework: f.framework, now: time.Now, logf: t.Logf},
+		allows: func(context.Context, string, []string) bool { return true },
+	}
+	client, _, err := newTeamClient(ctx, resolvedHome(t, filepath.Join(ran.Result.Run.Home, standinghome.SeatDirName)), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	type run struct {
+		Result  string `json:"result"`
+		Failure string `json:"failure"`
+		Agent   *struct {
+			Alias string `json:"alias"`
+		} `json:"agent"`
+	}
+	reads := func() map[string]run {
+		t.Helper()
+		var listed struct {
+			Automations []struct {
+				Name            string `json:"name"`
+				On              bool   `json:"on"`
+				Soul            string `json:"soul"`
+				SoulDescription string `json:"soul_description"`
+				LastRun         *run   `json:"last_run"`
+			} `json:"automations"`
+		}
+		if err := client.Get(ctx, "/v1/automations", &listed); err != nil {
+			t.Fatal(err)
+		}
+		found := map[string]run{}
+		for _, one := range listed.Automations {
+			if !one.On || one.Soul != "reviewer" || one.SoulDescription != "Reviews." {
+				t.Fatalf("the team reads %+v", one)
+			}
+			if one.LastRun != nil {
+				found[one.Name] = *one.LastRun
+			}
+		}
+		return found
+	}
+	var found map[string]run
+	for range 6 {
+		// The service takes no two reports within 5 seconds, by its own clock.
+		time.Sleep(agentStatesApart)
+		loop.round(ctx)
+		if found = reads(); len(found) == 2 {
+			break
+		}
+	}
+	if nightly := found["nightly"]; nightly.Result != "running" || nightly.Agent == nil || nightly.Agent.Alias != filepath.Base(ran.Result.Run.Home) {
+		t.Fatalf("nightly reads %+v of %+v", nightly, found)
+	}
+	if weekly := found["weekly"]; weekly.Result != "failed" || weekly.Failure != "wrong_owner" || weekly.Agent != nil {
+		t.Fatalf("weekly reads %+v of %+v", weekly, found)
+	}
+
+	// Its agent is stopped: so is its run.
+	framework("stop", filepath.Base(ran.Result.Run.Home), "--json")
+	time.Sleep(agentStatesApart)
+	loop.round(ctx)
+	if nightly := reads()["nightly"]; nightly.Result != "stopped" || nightly.Agent == nil {
+		t.Fatalf("after its agent's stop nightly reads %+v", nightly)
+	}
 }

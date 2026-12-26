@@ -11,6 +11,12 @@ import { memberNameOf } from "./teams.mjs";
 export const ADMIN = "admin";
 /** The code of the warning that a default capability is left out of an agent that has no repository to keep it in. */
 export const DEFAULT_WITHOUT_REPOSITORY = "default-without-repository";
+/** The same for one whose app the agent's team does not have. */
+export const DEFAULT_WITHOUT_APP = "default-without-app";
+/** The code of the warning that a start could not read whether the team has its app: the default stays. */
+export const DEFAULT_APP_UNREAD = "default-app-unread";
+/** The code of the warning that a default is there only if the team has its app, which this command did not ask. */
+export const DEFAULT_APP_NOT_ASKED = "default-app-not-asked";
 /** The capability that makes an agent a member of its team. */
 export const MESSAGING = "aweb.messaging";
 

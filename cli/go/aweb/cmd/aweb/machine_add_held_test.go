@@ -51,6 +51,9 @@ type heldPersonService struct {
 	// fingerprint, when set, is what the service says the key's fingerprint
 	// is, in place of the request's.
 	fingerprint string
+	// ends, when set, are the codes with which the next requests end without
+	// a certificate, one each; the prepare after it invites anew.
+	ends []string
 	// organizations is what the service answers the session's read of the
 	// person's organizations, and organizationsDown has it answer 503.
 	organizations     []map[string]any
@@ -58,9 +61,13 @@ type heldPersonService struct {
 	// memberships is the person's certificate of each team, by team ID, as
 	// the service answers the session's read of it.
 	memberships map[string]string
+	// appsPage is the page that the service names for a team's apps, if any.
+	appsPage string
 	// rosters is each team's members as the registry lists them to one, by
 	// team ID.
 	rosters map[string][]awid.RegistryCertificate
+	// apps are the IDs of each team's installed apps, by team.
+	apps map[string][]string
 	// minted is the team server's answer to the mint the service signs as
 	// the person, less its token, for the body asked; mintToken is the token
 	// the service draws; mintRefusal, when set, is why the mint is refused.
@@ -72,6 +79,9 @@ type heldPersonService struct {
 	mints       []map[string]any
 	mintReads   int
 	mintSettled bool
+	// nobodyYet is an account whose person has not begun in the browser: the
+	// session names none, and every organization is unknown.
+	nobodyYet bool
 	// mail, when set, serves the session's mail (held_mail_test.go).
 	mail *heldMailDoor
 	// mintStalls has the service never settle the mint it was asked.
@@ -161,6 +171,19 @@ func (h *heldPersonService) serve(w http.ResponseWriter, r *http.Request) {
 		}
 		reply(http.StatusAccepted, map[string]any{"state": "pending", "approve_url": heldApproveURL, "key_fingerprint": fingerprint, "expires_at": later})
 	}
+	if h.nobodyYet {
+		answer := reply
+		reply = func(status int, body any) {
+			if session, ok := body.(map[string]any); ok && session["person"] != nil {
+				session["person"] = nil
+			}
+			answer(status, body)
+		}
+		if strings.HasPrefix(r.URL.Path, sessionPath+"/organizations/") {
+			reply(http.StatusNotFound, map[string]any{"code": "organisation_unknown"})
+			return
+		}
+	}
 	switch r.Method + " " + r.URL.Path {
 	case "POST /api/v1/cli/sign-in/start":
 		var body struct {
@@ -213,6 +236,12 @@ func (h *heldPersonService) serve(w http.ResponseWriter, r *http.Request) {
 		pending()
 	case "GET " + sessionPath + "/machine/issue":
 		h.reads++
+		if len(h.ends) > 0 {
+			code := h.ends[0]
+			h.ends, h.invitation, h.request, h.reads = h.ends[1:], "", "", 0
+			reply(http.StatusForbidden, map[string]any{"code": code})
+			return
+		}
 		// The person approves in the browser between the first read and
 		// the second.
 		if h.reads < 2 || h.fingerprint != "" {
@@ -269,6 +298,12 @@ func (h *heldPersonService) serveTeam(r *http.Request, raw []byte, sessionPath s
 	switch r.Method + " " + what {
 	case "GET members":
 		reply(http.StatusOK, map[string]any{"members": h.rosters[team]})
+	case "GET apps":
+		answer := map[string]any{"team_id": team, "apps": h.apps[team]}
+		if page := h.appsPage; page != "" {
+			answer["page_url"] = page
+		}
+		reply(http.StatusOK, answer)
 	case "POST agent-invitations":
 		if len(h.mints) > 0 && !h.mintSettled {
 			reply(http.StatusConflict, map[string]any{"code": "already_asking", "id": "asking-1"})
@@ -378,6 +413,18 @@ func TestAPersonWhoseKeyTheServiceHoldsAddsTheirMachine(t *testing.T) {
 		return out
 	}(), " "), "cli.machine_add") {
 		t.Fatalf("the sign-in asks for scopes %v, without cli.machine_add", h.scopes)
+	}
+
+	// Refused in the browser, or left too long: the terminal says which, and
+	// the same command asks again.
+	h.ends = []string{"approval_refused", "request_expired", "not_added"}
+	for _, code := range slices.Clone(h.ends) {
+		var not *refusal
+		_, err := executeHeldMachineAdd(ctx, selection, resolver, io.Discard, 10*time.Millisecond)
+		if !errors.As(err, &not) || not.code != code || not.message != machineApprovalEnds[code] || !strings.Contains(not.message, "aweb machine add again") {
+			t.Fatalf("a request that ended %s: %v", code, err)
+		}
+		keepsTheStandard(t, not.message)
 	}
 
 	var shown bytes.Buffer

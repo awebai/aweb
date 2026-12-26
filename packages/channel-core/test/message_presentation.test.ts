@@ -39,7 +39,8 @@ test("a verified sender's ID is given to compare, and an unverified sender's cla
     expect(messageTrustMetadata({ status, subject, responsibility }).sender_id).toBe(subject.id);
   }
   for (const status of ["unverified", "failed", "identity_mismatch", "verification_stale", undefined] as const) {
-    expect(messageTrustMetadata({ status, subject, responsibility })).not.toHaveProperty("sender_id");
+    // Nor is any result given of a question that nobody asked: "could not be checked" is not "somebody else".
+    expect(messageTrustMetadata({ status, subject, responsibility: { ...responsibility, reason: "subject_mismatch", identity_valid: false } })).toEqual({ trust_status: status ?? "unknown", verified: "false" });
   }
   // A registered sender whose evidence cannot be read, or is refused, is not presented as verified.
   for (const reason of ["evidence_unavailable", "subject_mismatch"] as const) {

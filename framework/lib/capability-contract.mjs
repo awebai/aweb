@@ -16,6 +16,8 @@
 import { WORK_MODES } from "./work-briefing.mjs";
 import { rangeAdmitsBelow } from "./version-range.mjs";
 
+/** An app's ID, as its registry admits it (server/src/aweb/app_registry.py normalize_app_id). */
+const APP_ID_RE = /^[a-z](?:[a-z0-9]|-(?=[a-z0-9])){0,62}$/;
 /** The layer slots a manifest's `requiresLayers` may name. */
 export const REQUIRABLE_LAYERS = Object.freeze(["knowledge", "messaging", "tasks"]);
 /** The first kernel that enforces `requiresLayers` (E_CAPABILITY_LAYER_MISSING): a manifest declaring it
@@ -178,6 +180,9 @@ export function manifestContract(m) {
   // `requiresRepository`: the capability keeps its files in the repository of the soul that has it. No kernel
   // range goes with it: under a kernel that does not know it, the capability says itself that it has none.
   if (m.requiresRepository !== undefined && m.requiresRepository !== true) bad("/requiresRepository", "manifest requiresRepository must be true, or left out");
+
+  // `requiresApp`: the app, by its ID, that the capability teaches an agent to use.
+  if (m.requiresApp !== undefined && !(typeof m.requiresApp === "string" && APP_ID_RE.test(m.requiresApp))) bad("/requiresApp", "manifest requiresApp must be an app's ID, like tasks");
 
   if (m.spawnReceipt !== undefined) {
     if (typeof m.spawnReceipt !== "boolean") bad("/spawnReceipt", "manifest spawnReceipt must be a boolean");

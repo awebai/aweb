@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"math/rand/v2"
 	"net/http"
 	"os"
@@ -34,8 +35,11 @@ const (
 	agentStatesApart     = 6 * time.Second
 	agentStatesCallLimit = 15 * time.Second
 	agentStatesMost      = 1000
+	agentStatesLeaveFor  = 24 * time.Hour
 	codeClockWrong       = "clock_wrong"
 	codeMachineUnknown   = "machine_unknown"
+	codeMalformed        = "validation_error"
+	codeReportTooLarge   = "report_too_large"
 )
 
 // stateSubject is whom a state is of: an agent by its key, or a permanent
@@ -53,13 +57,16 @@ type saidState struct {
 
 type notTakenState struct {
 	stateSubject
-	Code string `json:"code"`
+	Automation *automationName `json:"automation"`
+	Run        string          `json:"run"`
+	Code       string          `json:"code"`
 }
 
 type agentStatesAnswer struct {
 	NextWithin int64           `json:"next_within"`
 	SendWhole  bool            `json:"send_whole"`
 	NotTaken   []notTakenState `json:"not_taken"`
+	Takes      []string        `json:"takes"`
 }
 
 // toldService is what one service was told, and when it is called again.
@@ -69,8 +76,12 @@ type toldService struct {
 	// agent may be seen before it has connected.
 	again map[stateSubject]retryAt
 	whole bool
-	// late says that a round had to leave the service alone until next.
+	runs  toldRuns
+	// late says that a round had to leave the service alone until next, or
+	// that one report could not hold all.
 	late bool
+	// leaving is since when none of this machine's agents is to be told there.
+	leaving time.Time
 	// next is the soonest next call, and by the latest: a sign of life.
 	next, by time.Time
 	failed   time.Duration
@@ -99,6 +110,9 @@ type agentStateLoop struct {
 	logf     func(string, ...any)
 	report   func([]wake.AgentStatesStatus)
 	watch    agentWatch
+	// allows is whether the organisation of domain wants its agents reported,
+	// given the organisations' directories here (agentReports).
+	allows func(ctx context.Context, domain string, directories []string) bool
 
 	services map[string]*toldService
 	// named are the grants whose run has said that it is on this machine.
@@ -107,7 +121,11 @@ type agentStateLoop struct {
 	unnamed map[string]unnamedRun
 	// unread is why an agent's seat could not be read, by its home.
 	unread map[string]string
-	said   []wake.AgentStatesStatus
+	// serviceOf is the service of each team that had an agent here (teamServicesFile).
+	serviceOf map[string]string
+	// takes is whether a service takes automations and runs, once it answered.
+	takes map[string]bool
+	said  []wake.AgentStatesStatus
 }
 
 func (l *agentStateLoop) run(ctx context.Context) {
@@ -136,26 +154,40 @@ func (l *agentStateLoop) round(ctx context.Context) {
 		directory = record.Directory
 	}
 	asked := l.watch.asked
+	l.watch.takesRuns = l.asksForRuns(root)
 	l.watch.look(ctx, directory, l.homes())
 	if l.services == nil {
-		l.services, l.named, l.unnamed = map[string]*toldService{}, map[string]bool{}, map[string]unnamedRun{}
+		l.services, l.named, l.unnamed, l.takes = map[string]*toldService{}, map[string]bool{}, map[string]unnamedRun{}, map[string]bool{}
 	}
 	if l.watch.asked.Equal(asked) && !l.due() {
 		return
 	}
-	now := l.states(ctx, root)
-	for service := range now {
-		if l.services[service] == nil {
-			l.services[service] = &toldService{told: map[stateSubject]string{}, again: map[stateSubject]retryAt{}, whole: true}
+	allows := l.allowed(ctx, directory)
+	now := l.states(ctx, root, allows)
+	runs, known := l.runs(root, allows)
+	for _, service := range slices.Concat(slices.Collect(maps.Keys(now)), slices.Collect(maps.Keys(runs))) {
+		if l.services[service] == nil && (len(now[service]) > 0 || l.mayTake(service)) {
+			l.services[service] = &toldService{told: map[stateSubject]string{}, again: map[stateSubject]retryAt{}, whole: true, runs: newToldRuns()}
 		}
 	}
 	for service, to := range l.services {
-		if len(now[service]) == 0 && len(to.told) == 0 {
-			// It has no agent of this machine any more.
+		of := runs[service]
+		if of == nil {
+			of = &teamRuns{}
+		}
+		none := len(now[service]) == 0 && (len(of.automations) == 0 || !l.mayTake(service))
+		if !none {
+			to.leaving = time.Time{}
+		} else if to.leaving.IsZero() {
+			to.leaving = l.now()
+		}
+		if none && (len(to.told) == 0 && len(to.runs.automations) == 0 || l.now().Sub(to.leaving) > agentStatesLeaveFor) {
+			// It has no agent of this machine any more, or none that may be
+			// told there, and knows it, or has not taken it for a day.
 			delete(l.services, service)
 			continue
 		}
-		l.tell(ctx, root, service, to, now[service])
+		l.tell(ctx, root, service, to, now[service], *of, known)
 	}
 	l.say()
 }
@@ -167,8 +199,11 @@ func (l *agentStateLoop) due() bool {
 		if !now.Before(to.next) && (to.failed != 0 || to.whole || to.late || !now.Before(to.by)) {
 			return true
 		}
-		for _, again := range to.again {
-			if !now.Before(again.at) && !now.Before(to.next) {
+		if now.Before(to.next) {
+			continue
+		}
+		for _, again := range slices.Concat(slices.Collect(maps.Values(to.again)), slices.Collect(maps.Values(to.runs.againAutomations)), slices.Collect(maps.Values(to.runs.againRuns))) {
+			if !now.Before(again.at) {
 				return true
 			}
 		}
@@ -176,13 +211,27 @@ func (l *agentStateLoop) due() bool {
 	return false
 }
 
+// allowed says of a team whether its organisation wants its agents reported.
+func (l *agentStateLoop) allowed(ctx context.Context, directory string) func(team string) bool {
+	directories := []string{}
+	for _, dir := range append([]string{directory}, slices.Sorted(maps.Keys(l.watch.answers))...) {
+		if of, in := organizationDirectoryOf(dir); dir != "" && in && !slices.Contains(directories, of) {
+			directories = append(directories, of)
+		}
+	}
+	return func(team string) bool {
+		domain, _, err := awid.ParseTeamID(team)
+		return err == nil && l.allows(ctx, domain, directories)
+	}
+}
+
 // states is the state of each agent of this machine by the service of its
-// team, "" for one that is not known.
-func (l *agentStateLoop) states(ctx context.Context, root string) map[string]map[stateSubject]string {
-	found, unread := map[string]map[stateSubject]string{}, map[string]string{}
+// team, "" for one that is not known, of the teams that allows says.
+func (l *agentStateLoop) states(ctx context.Context, root string, allows func(team string) bool) map[string]map[stateSubject]string {
+	found, unread, services := map[string]map[stateSubject]string{}, map[string]string{}, map[string]string{}
 	for _, answer := range l.watch.answers {
 		for _, row := range answer.rows {
-			service, subject, err := l.seat(ctx, root, row.Home)
+			team, service, subject, err := l.seat(ctx, root, row.Home, allows)
 			if err != nil {
 				unread[row.Home] = err.Error()
 				if l.unread[row.Home] != err.Error() {
@@ -192,6 +241,7 @@ func (l *agentStateLoop) states(ctx context.Context, root string) map[string]map
 			if err != nil || service == "" {
 				continue
 			}
+			services[team] = service
 			state := row.state()
 			if l.now().Sub(answer.at) > stateReadFor {
 				state = ""
@@ -203,12 +253,14 @@ func (l *agentStateLoop) states(ctx context.Context, root string) map[string]map
 		}
 	}
 	l.unread = unread
+	l.keepServices(root, services)
 	return found
 }
 
-// seat is the service and the name there of the agent whose home is
-// agentHome; the service is "" for one that has no seat of aweb's.
-func (l *agentStateLoop) seat(ctx context.Context, root, agentHome string) (service string, subject stateSubject, err error) {
+// seat is the team, its service and the name there of the agent whose home is
+// agentHome; the service is "" for one that has no seat of aweb's, or whose
+// team's organisation is not to be told, as allows says.
+func (l *agentStateLoop) seat(ctx context.Context, root, agentHome string, allows func(team string) bool) (team, service string, subject stateSubject, err error) {
 	var home standinghome.Home
 	for _, name := range []string{standinghome.SeatDirName, permanentGrantDir} {
 		dir := filepath.Join(agentHome, name)
@@ -216,44 +268,47 @@ func (l *agentStateLoop) seat(ctx context.Context, root, agentHome string) (serv
 			continue
 		}
 		if home, err = standinghome.Resolve(agentHome, &dir); err != nil {
-			return "", stateSubject{}, err
+			return "", "", stateSubject{}, err
 		}
 		break
 	}
 	switch home.State {
 	case "":
-		return "", stateSubject{}, nil
+		return "", "", stateSubject{}, nil
 	case standinghome.StateGrantSeat:
 		seat, err := standinghome.LoadGrantSeat(home, "")
-		if err != nil || seatOfPerson(seat) {
-			return "", stateSubject{}, err
+		if err != nil || seatOfPerson(seat) || !allows(seat.Service.Team) {
+			return "", "", stateSubject{}, err
 		}
 		grant := strings.TrimSpace(seat.Grant.GrantID)
 		if !l.named[grant] {
 			before := l.unnamed[grant]
 			if l.now().Before(before.at) {
-				return "", stateSubject{}, before.err
+				return "", "", stateSubject{}, before.err
 			}
 			if err := l.nameMachine(ctx, root, seat, grant); err != nil {
 				wait := machineActBackoff(before.wait, machineActRetryFirst)
 				err = fmt.Errorf("its run could not say which computer it is on: %w", err)
 				l.unnamed[grant] = unnamedRun{retryAt{l.now().Add(machineActRetryWait(wait, rand.Float64())), wait}, err}
-				return "", stateSubject{}, err
+				return "", "", stateSubject{}, err
 			}
 			delete(l.unnamed, grant)
 			l.named[grant] = true
 		}
-		return seat.Service.Base, stateSubject{Grant: grant}, nil
+		return seat.Service.Team, seat.Service.Base, stateSubject{Grant: grant}, nil
 	}
 	record, err := awconfig.LoadWorktreeIdentityFrom(filepath.Join(home.Root, standinghome.IdentityFile))
 	if err != nil {
-		return "", stateSubject{}, err
+		return "", "", stateSubject{}, err
 	}
 	binding, err := standinghome.LoadService(home, "")
 	if err != nil {
-		return "", stateSubject{}, err
+		return "", "", stateSubject{}, err
 	}
-	return binding.Base, stateSubject{Agent: record.DID}, nil
+	if !allows(binding.Team) {
+		return "", "", stateSubject{}, nil
+	}
+	return binding.Team, binding.Base, stateSubject{Agent: record.DID}, nil
 }
 
 // nameMachine has a permanent agent's run say, under its own grant, that it is
@@ -273,7 +328,8 @@ func (l *agentStateLoop) nameMachine(ctx context.Context, root string, seat stan
 }
 
 // tell calls the service when something is new to it, or a sign of life is due.
-func (l *agentStateLoop) tell(ctx context.Context, root, service string, to *toldService, states map[stateSubject]string) {
+// known is whether runs is all that there is of them.
+func (l *agentStateLoop) tell(ctx context.Context, root, service string, to *toldService, states map[stateSubject]string, runs teamRuns, known bool) {
 	now := l.now()
 	if to.late = now.Before(to.next); to.late {
 		return
@@ -282,6 +338,10 @@ func (l *agentStateLoop) tell(ctx context.Context, root, service string, to *tol
 		if _, here := states[subject]; !here {
 			to.whole = true
 		}
+	}
+	takes := l.takes[service] && known && !to.runs.leftOut(runs, now)
+	if takes && (to.runs.whole || to.runs.gone(runs)) {
+		to.whole = true
 	}
 	var entries []saidState
 	for subject, state := range states {
@@ -295,19 +355,32 @@ func (l *agentStateLoop) tell(ctx context.Context, root, service string, to *tol
 			entries = append(entries, entry)
 		}
 	}
-	if len(entries) == 0 && !to.whole && now.Before(to.by) {
+	// What one report cannot hold goes with the next, and is then no whole.
+	whole := to.whole && len(entries) <= agentStatesMost
+	var automations []saidAutomation
+	var started []saidRun
+	left := false
+	if takes {
+		automations, started, left = l.newRuns(&to.runs, runs, whole)
+	}
+	if len(entries) == 0 && !to.whole && len(automations) == 0 && len(started) == 0 && now.Before(to.by) {
 		return
 	}
 	slices.SortFunc(entries, func(a, b saidState) int {
 		return cmp.Or(strings.Compare(a.Agent, b.Agent), strings.Compare(a.Grant, b.Grant))
 	})
-	// What one report cannot hold goes with the next, and is then no whole.
-	whole := to.whole && len(entries) <= agentStatesMost
 	entries = entries[:min(len(entries), agentStatesMost)]
-	answer, err := l.send(ctx, root, service, whole, entries)
+	answer, err := l.send(ctx, root, service, whole, entries, automations, started)
 	now = l.now()
 	if err != nil {
 		if ctx.Err() != nil {
+			return
+		}
+		if code := awid.RefusalCode(err); (automations != nil || len(started) > 0) && (code == codeMalformed || code == codeReportTooLarge) {
+			// The next report goes without them, as soon as the service takes one.
+			to.runs.held, to.runs.refused = now.Add(runsHeldFor), runs.words()
+			to.next, to.late = now.Add(agentStatesApart), true
+			l.failed(service, to, "it refused what this computer says of its automations and their runs ("+code+"). What the agents do is told without that")
 			return
 		}
 		to.failed = machineActBackoff(to.failed, machineActRetryFirst)
@@ -323,21 +396,24 @@ func (l *agentStateLoop) tell(ctx context.Context, root, service string, to *tol
 		case code == "" && errors.As(err, &refused) && refused.StatusCode == http.StatusNotFound:
 			message = "this service does not take it yet: it is older than this computer's aweb"
 		}
-		if message != to.status.LastError {
-			to.status.LastErrorAt = now.UTC()
-			if message != "" {
-				l.logf("agents' states: %s: %s", service, message)
-			}
-		}
-		to.status.LastError = message
+		l.failed(service, to, message)
 		return
 	}
 	if whole {
 		to.told = map[stateSubject]string{}
 	}
-	to.failed, to.whole, to.status.LastError, to.status.LastErrorAt = 0, answer.SendWhole, "", time.Time{}
+	to.failed, to.whole = 0, answer.SendWhole
+	if !to.runs.leftOut(runs, now) {
+		to.status.LastError, to.status.LastErrorAt = "", time.Time{}
+	}
+	l.takes[service] = slices.Contains(answer.Takes, takesRuns)
+	l.took(&to.runs, runs, whole, automations, started, answer.NotTaken)
+	to.late = left
 	refused := map[stateSubject]bool{}
 	for _, not := range answer.NotTaken {
+		if not.stateSubject == (stateSubject{}) {
+			continue
+		}
 		refused[not.stateSubject] = true
 		wait := min(max(2*to.again[not.stateSubject].wait, agentStatesApart), machineActAskLatest)
 		to.again[not.stateSubject] = retryAt{at: now.Add(wait), wait: wait}
@@ -364,8 +440,19 @@ func (l *agentStateLoop) tell(ctx context.Context, root, service string, to *tol
 	to.by = now.Add(within - time.Duration(rand.Float64()*float64(within)/5))
 }
 
+// failed notes why the service was not told, and since when.
+func (l *agentStateLoop) failed(service string, to *toldService, message string) {
+	if message != to.status.LastError {
+		to.status.LastErrorAt = l.now().UTC()
+		if message != "" {
+			l.logf("agents' states: %s: %s", service, message)
+		}
+	}
+	to.status.LastError = message
+}
+
 // send signs one report as the machine and gives it to the service.
-func (l *agentStateLoop) send(ctx context.Context, root, service string, whole bool, entries []saidState) (answer agentStatesAnswer, err error) {
+func (l *agentStateLoop) send(ctx context.Context, root, service string, whole bool, entries []saidState, automations []saidAutomation, runs []saidRun) (answer agentStatesAnswer, err error) {
 	home, err := standinghome.Resolve(root, &root)
 	if err != nil {
 		return answer, err
@@ -378,13 +465,21 @@ func (l *agentStateLoop) send(ctx context.Context, root, service string, whole b
 	if err != nil {
 		return answer, err
 	}
-	report, err := json.Marshal(map[string]any{
+	content := map[string]any{
 		"machine":     map[string]string{"id": self.id, "did_key": self.record.DID, "domain": domain},
 		"service_url": service,
 		"made_at":     l.now().UTC().Format("2006-01-02T15:04:05.000Z"),
 		"whole":       whole,
 		"agents":      append([]saidState{}, entries...),
-	})
+	}
+	// (An older service refuses a report with a list that it does not know.)
+	if automations != nil {
+		content["automations"] = automations
+	}
+	if runs != nil {
+		content["runs"] = runs
+	}
+	report, err := json.Marshal(content)
 	if err != nil {
 		return answer, err
 	}

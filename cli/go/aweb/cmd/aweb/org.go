@@ -39,7 +39,14 @@ func newOrgCommand() *cobra.Command {
 		if o, err = atHolder(cmd, o); err != nil {
 			return answer(cmd, orgcreate.Result{}, err)
 		}
+		keyNotice := ""
+		o.OwnKey = func(directory string) error {
+			notice := foundercli.DomainKeyNotice(directory, o.Holder != "")
+			keyNotice = notice.Loss
+			return notice.Say(cmd.Context(), cmd, foundercli.AskAtTerminal(cmd))
+		}
 		out, err := orgcreate.Prepare(o)
+		out.KeyNotice = keyNotice
 		return answer(cmd, out, err)
 	}}
 	foundercli.AddFlags(prepare, false)
@@ -61,7 +68,7 @@ func newOrgCommand() *cobra.Command {
 			if handled, err := connectServedOrganization(cmd, args[0], connect); handled || err != nil {
 				return err
 			}
-			return foundercli.RunHostedCreate(cmd, args[0], connect)
+			return foundercli.RunHostedCreate(cmd, args[0], teamServiceResolver, connect)
 		}
 		for _, flag := range []string{"auth-home", "timeout"} {
 			if cmd.Flags().Changed(flag) {

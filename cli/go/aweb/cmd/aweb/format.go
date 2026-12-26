@@ -108,6 +108,31 @@ func writeMailReplyHint(sb *strings.Builder, messages []awid.InboxMessage, selec
 	}
 }
 
+// writeMailAnswerHint says how to answer the questions with choices among the
+// listed messages: by a choice's number. In words they are answered as any
+// other mail is (writeMailReplyHint).
+func writeMailAnswerHint(sb *strings.Builder, messages []awid.InboxMessage, selection mailSelection) {
+	if selection.browser != "" {
+		return
+	}
+	var ids []string
+	for _, msg := range messages {
+		if msg.VerificationStatus != awid.Verified && msg.VerificationStatus != awid.VerifiedCustodial {
+			continue
+		}
+		if act := msg.ThreadAct(); act != nil && act.Act == awid.ThreadAsk && len(act.Choices) > 0 {
+			ids = append(ids, strings.TrimSpace(msg.MessageID))
+		}
+	}
+	switch len(ids) {
+	case 0:
+	case 1:
+		sb.WriteString("\nTo answer the question, run this with the number of your choice in place of N:\n\n  aweb mail answer" + selection.flags() + " " + shellQuoteIfNeeded(termtext.Line(ids[0])) + " N\n")
+	default:
+		sb.WriteString("\nTo answer a question, run this with its Message ID in place of MESSAGE_ID and the number of your choice in place of N:\n\n  aweb mail answer" + selection.flags() + " MESSAGE_ID N\n")
+	}
+}
+
 // mailSelection is the mailbox a mail command read, as its flags gave it:
 // the commands a listing prints repeat them, so they act on the same mailbox.
 type mailSelection struct {
@@ -210,6 +235,7 @@ func formatMailInbox(resp *awid.InboxResponse, continuation inboxContinuation) s
 		}
 		writeMailMessageID(&sb, msg.MessageID)
 	}
+	writeMailAnswerHint(&sb, resp.Messages, continuation.mailSelection)
 	writeMailReplyHint(&sb, resp.Messages, continuation.mailSelection)
 	if resp.HasMore {
 		sb.WriteString("\nMore messages are not shown on this page.\n")

@@ -141,7 +141,7 @@ func (c *Client) AddressMailConversation(ctx context.Context, req *SendMessageRe
 	target, err := c.targetForMailConversation(ctx, strings.TrimSpace(req.ConversationID), req.EncryptE2EE)
 	if err != nil {
 		if RegistryUnavailable(err) {
-			return &UnansweredReadError{Err: err}
+			return NotSent("Who takes part in this thread could not be checked now.", &UnansweredReadError{Err: err})
 		}
 		return err
 	}
