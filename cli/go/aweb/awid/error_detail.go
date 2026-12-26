@@ -87,27 +87,33 @@ const ErrorCodeRecipientRegistryUnavailable = "recipient_registry_unavailable"
 // conversation, that nobody answered now: the service failed or was not
 // reached, or could not say. It says nothing about what it asked for. The send
 // was not made, and can be tried again.
-type UnansweredReadError struct {
-	Err error
-	// Unsent, when set, says it to a person whose send this stopped, before
-	// the cause.
-	Unsent string
+type UnansweredReadError struct{ Err error }
+
+func (e *UnansweredReadError) Error() string { return e.Err.Error() }
+
+func (e *UnansweredReadError) Unwrap() error { return e.Err }
+
+// NotSent is err, a read before a send that nobody answered, as a person is
+// told it: what could not be checked, that nothing was sent, and the cause.
+// It classifies as err does.
+func NotSent(what string, err error) error { return &notSentError{what: what, err: err} }
+
+type notSentError struct {
+	what string
+	err  error
 }
 
-func (e *UnansweredReadError) Error() string {
-	if e.Unsent == "" {
-		return e.Err.Error()
-	}
-	cause := e.Err.Error()
-	if body, status, refused := refusalBody(e.Err); refused {
+func (e *notSentError) Error() string {
+	cause := e.err.Error()
+	if body, status, refused := refusalBody(e.err); refused {
 		if _, text := responseDetail(body); text != "" {
 			cause = fmt.Sprintf("HTTP %d: %s", status, text)
 		}
 	}
-	return e.Unsent + " Nothing was sent; send it again later.\nDetail: " + cause
+	return e.what + " Nothing was sent; send it again later.\nDetail: " + cause
 }
 
-func (e *UnansweredReadError) Unwrap() error { return e.Err }
+func (e *notSentError) Unwrap() error { return e.err }
 
 // RecipientRegistryUnavailable reports whether a send failed for that reason:
 // the service's refusal with that code, or a read before the send that nobody

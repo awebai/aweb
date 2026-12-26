@@ -479,7 +479,7 @@ func recipientLookupError(c messaging, alias, source string, err error) error {
 	// Nobody can say it now, so no other spelling helps either.
 	var unread *awid.UnansweredReadError
 	if errors.As(err, &unread) {
-		return &awid.UnansweredReadError{Err: err, Unsent: fmt.Sprintf("Whether %s is in your team could not be checked now.", termtext.Line(alias))}
+		return awid.NotSent(fmt.Sprintf("Whether %s is in your team could not be checked now.", termtext.Line(alias)), err)
 	}
 	return fmt.Errorf("cannot confirm recipient %q: %s lookup failed: %w; retry or use the recipient's full address or DID", alias, source, err)
 }
