@@ -12,6 +12,7 @@ import (
 
 	"github.com/awebai/aw/aweb/awconfig"
 	"github.com/awebai/aw/aweb/awid"
+	"github.com/awebai/aw/aweb/internal/personlocal"
 	"github.com/awebai/aw/aweb/internal/standinghome"
 	"github.com/awebai/aw/aweb/internal/wake"
 )
@@ -202,6 +203,11 @@ func TestTheTeamSeesTheRunsOfItsAutomations(t *testing.T) {
 			t.Fatalf("%v: %v %s %s", args, err, out, errOut)
 		}
 		return out
+	}
+	// At their own computer the person is signed in, and so its timer starts
+	// their agents.
+	if err := personlocal.Select(f.selection); err != nil {
+		t.Fatal(err)
 	}
 	framework("automations", "refresh", "--json")
 	var ran struct {

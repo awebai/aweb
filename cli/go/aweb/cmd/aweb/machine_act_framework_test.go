@@ -87,6 +87,8 @@ type frameworkActs struct {
 	// harness is the directory of the soul's harness, a stand-in that stays
 	// up; tmux that of a real tmux, or empty (machineActTmuxEnv).
 	harness, tmux string
+	// selection is the machine's person, who is not signed in on it.
+	selection personlocal.Selection
 	// pair is the directory of the client and framework the machine runs;
 	// presented the file the soul's pi says what it was given in (standInPi).
 	pair, presented string
@@ -360,7 +362,7 @@ func newFrameworkActs(t *testing.T) frameworkActs {
 		signed.Invitation = service.invite(act["request_id"].(string), name)
 		return signed
 	}
-	return frameworkActs{ctx: ctx, w: w, a: a, service: service, framework: framework, ownerKey: ownerKey, harness: harness, tmux: tmux, pair: pair, presented: presented,
+	return frameworkActs{ctx: ctx, w: w, a: a, service: service, framework: framework, ownerKey: ownerKey, selection: selection, harness: harness, tmux: tmux, pair: pair, presented: presented,
 		start: start, stopAgent: stopAgent, is: is, agents: agents, hostedStart: hostedStart}
 }
 
