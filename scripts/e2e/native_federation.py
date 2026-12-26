@@ -1549,7 +1549,8 @@ def journey(probe, steps=None, label="native-federation", needs=None):
                 outcomes.append(dict(case=name, status="PASSED", evidence=case(probe)))
             except Exception as error:
                 outcomes.append(dict(case=name, status="FAILED", error=repr(error)))
-            print(f"{label} {name}: {outcomes[-1]['status']}", flush=True)
+            why = f": {outcomes[-1]['error']}" if "error" in outcomes[-1] else ""
+            print(f"{label} {name}: {outcomes[-1]['status']}{why}", flush=True)
         status[name] = outcomes[-1]["status"]
     return outcomes
 
