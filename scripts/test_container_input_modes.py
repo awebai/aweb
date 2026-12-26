@@ -34,6 +34,9 @@ class StackInputModes(unittest.TestCase):
                     )
                     stack["prepare_container_inputs"]()
                     work = stack["WORK"]
+                    # The case runner imports the terminal from beside itself.
+                    for name in ("user_paths_aweb.py", "dialogue.py"):
+                        self.assertTrue((work / name).is_file(), name)
                     for path in work.rglob("*"):
                         with self.subTest(input=str(path.relative_to(work))):
                             if path.is_dir():

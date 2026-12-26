@@ -17,13 +17,10 @@ import functools
 import json
 import os
 from pathlib import Path
-import pty
 import queue
 import re
 import secrets
-import select
 import shlex
-import signal
 import subprocess
 import tempfile
 import threading
@@ -3394,52 +3391,18 @@ def chat_history_plain_and_encrypted():
     )
 
 
-def at_terminal(*args, question, reply, env, timeout=60):
-    """aweb run by a person at a terminal of their own, who types reply when
-    the command asks question. -> its exit and what the terminal showed."""
-    pid, terminal = pty.fork()
-    if pid == 0:
-        try:
-            os.execve(AWEB, [AWEB, *args], dict(os.environ, **env))
-        finally:
-            os._exit(127)
-    shown, replied, deadline = b"", False, time.monotonic() + timeout
-    try:
-        while True:
-            left = max(0, deadline - time.monotonic())
-            if not select.select([terminal], [], [], left)[0]:
-                raise AssertionError(f"aweb {args} did not end: {shown.decode()}")
-            try:
-                chunk = os.read(terminal, 4096)
-            except OSError:  # Linux: the command closed its terminal.
-                chunk = b""
-            if not chunk:
-                break
-            shown += chunk
-            if not replied and question.encode() in shown:
-                os.write(terminal, f"{reply}\n".encode())
-                replied = True
-    except BaseException:
-        os.kill(pid, signal.SIGKILL)
-        raise
-    finally:
-        status = os.waitpid(pid, 0)[1]
-        os.close(terminal)
-    if not replied:
-        raise AssertionError(f"aweb {args} never asked {question!r}: {shown.decode()}")
-    return os.waitstatus_to_exitcode(status), shown.decode()
-
-
 @functools.cache
 def person():
     """The person who answers for this lane's addressed agents: they found an
     organisation at a domain of their own, which makes their ID. They are
     another user of the machine, with a HOME of their own, so that no other
-    actor of the lane acts as them. -> id, domain and env."""
-    user = WORK / "aweb" / "person-user"
+    actor of the lane acts as them. A founding that failed is not cached: the
+    next case that needs a person founds afresh. -> id, domain and env."""
+    label = f"person-{secrets.token_hex(3)}"
+    user = WORK / "aweb" / f"{label}-user"
     user.mkdir(mode=0o700, parents=True)
     env = dict(ACROSS_NAMESPACES, HOME=str(user))
-    domain, cwd, prepared, finish = founder_prepared("person", env)
+    domain, cwd, prepared, finish = founder_prepared(label, env)
     publish_txt(prepared["dns"]["name"], prepared["dns"]["value"])
     created, _ = org_created(domain, cwd, finish, env)
     return dict(id=created["founder_id"], domain=domain, env=env)
@@ -3493,19 +3456,26 @@ def signed_for(flags, name, did_aw):
     )
     if (received["id"], received["request_id"]) != (did_aw, requested["request_id"]):
         raise AssertionError(f"the person received {received}, not {requested}")
-    status, shown = at_terminal(
-        *child,
-        "approve",
-        requested["request_id"],
-        "--out",
-        response,
-        question=f"Fingerprint {requested['fingerprint']}. "
-        f"Does it match what {name} told you? [y/N] ",
-        reply="y",
-        env=owner["env"],
+    # The stack puts scripts/e2e/installed/dialogue.py beside this file.
+    from dialogue import Rule, terminal
+
+    question = (
+        f"Fingerprint {requested['fingerprint']}. "
+        f"Does it match what {name} told you? [y/N] "
     )
-    if status != 0:
-        raise AssertionError(f"aweb id child --human approve exited {status}: {shown}")
+    setting = [f"{key}={value}" for key, value in owner["env"].items()]
+    approved = terminal(
+        ["env", *setting, AWEB, *child]
+        + ["approve", requested["request_id"], "--out", response],
+        [Rule("fingerprint", re.escape(question), "y")],
+        timeout=60,
+    )
+    if (approved["exit"], approved["prompts"], approved["error"]) != (
+        0,
+        ["fingerprint"],
+        None,
+    ):
+        raise AssertionError(f"aweb id child --human approve answered {approved}")
     imported = answer(
         aweb(
             *flags,
