@@ -43,6 +43,10 @@ if (process.argv[2] === "org-definition" && process.argv.length === 3) {
   const { appliedDefinition, fetchOrigin } = await import("./lib/org-automations.mjs");
   const [definition_commit, organization] = process.argv.slice(4);
   process.stdout.write(`${JSON.stringify(await appliedDefinition(process.cwd(), { applied: () => ({ organization, definition_commit }), fetchOrigin }))}\n`);
+} else if (process.argv[2] === "permanent-spawn-words") {
+  // The words of an `aweb spawn` of a permanent agent, before aweb makes it (lib/command-flags.mjs).
+  const { acceptsPermanentSpawn } = await import("./lib/command-flags.mjs");
+  process.stdout.write(`${JSON.stringify({ accepted: acceptsPermanentSpawn(process.argv.slice(3)) })}\n`);
 } else if ((process.argv[2] === "tick-install" || process.argv[2] === "tick-remove") && process.argv.length === 3) {
   const { tickOrganisation, removeIdleTick } = await import("./lib/org-tick.mjs");
   try {
