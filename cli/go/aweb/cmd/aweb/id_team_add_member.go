@@ -375,15 +375,24 @@ func addressRegistry(ctx context.Context, registry *awid.RegistryClient, resolve
 	return registryURL, nil
 }
 
-// namespaceAddress reads domain/name's registered address, signed with key
-// when there is one, as aw reads it.
+// namespaceAddress is the record of domain/name at registryURL. What a registry
+// answers for it is copied into commands that a person runs, so an answer that
+// names another address, or no registered ID, is refused.
 func namespaceAddress(ctx context.Context, registry *awid.RegistryClient, registryURL, domain, name string, key ed25519.PrivateKey) (*awid.RegistryAddress, error) {
+	read := registry.GetNamespaceAddressAt
 	if key != nil {
-		address, _, err := registry.GetNamespaceAddressAtSigned(ctx, registryURL, domain, name, key)
-		return address, err
+		read = func(ctx context.Context, registryURL, domain, name string) (*awid.RegistryAddress, string, error) {
+			return registry.GetNamespaceAddressAtSigned(ctx, registryURL, domain, name, key)
+		}
 	}
-	address, _, err := registry.GetNamespaceAddressAt(ctx, registryURL, domain, name)
-	return address, err
+	address, _, err := read(ctx, registryURL, domain, name)
+	if err != nil {
+		return nil, err
+	}
+	if address.Domain != awconfig.NormalizeDomain(domain) || address.Name != strings.ToLower(strings.TrimSpace(name)) || !awid.RegisteredIDValid(address.DIDAW) {
+		return nil, refuse("agent_identity_conflict", "The registry returned a different address or invalid identity for %s/%s.", domain, name)
+	}
+	return address, nil
 }
 
 // validateMemberAddressForCertificate is aw's: an address a certificate names
