@@ -12,6 +12,7 @@ import (
 
 	"github.com/awebai/aw/aweb/awconfig"
 	"github.com/awebai/aw/aweb/awid"
+	"github.com/awebai/aw/aweb/internal/agentinvitation"
 	"github.com/awebai/aw/aweb/internal/founderauth"
 	"github.com/awebai/aw/aweb/internal/personlocal"
 	"github.com/awebai/aw/aweb/internal/registrysel"
@@ -46,6 +47,12 @@ func (m heldAgentMaker) make(ctx context.Context, teamID string, agent orgPerman
 	if err != nil {
 		return err
 	}
+	// An agent that has its address needs nobody's yes any more.
+	if self, err := awconfig.LoadWorktreeIdentityFrom(filepath.Join(root, "identity.yaml")); err != nil {
+		return err
+	} else if self.Address == agent.Address {
+		return m.joined(ctx, home, teamID, agent)
+	}
 	invitation, err := m.held.PermanentAgentPrepare(ctx, teamID, founderauth.PermanentAgentAsk{Name: agent.Name, ID: id, Key: key, Machine: computer})
 	if err != nil {
 		return heldAgentEnded(agent, err)
@@ -60,7 +67,113 @@ func (m heldAgentMaker) make(ctx context.Context, teamID string, agent orgPerman
 	if err := m.addressed(ctx, agent, invitation.ID); err != nil {
 		return err
 	}
-	return m.recordAddress(ctx, home, agent)
+	if err := m.recordAddress(ctx, home, agent); err != nil {
+		return err
+	}
+	return m.joined(ctx, home, teamID, agent)
+}
+
+// teamInvitation is the file beside the agent's own home that keeps the
+// invitation to its team until it has joined: the service gives it once.
+const teamInvitation = "team-invitation"
+
+// joined takes the agent into its team by an invitation that the service mints
+// as the person, and connects it to the team's service. The agent accepts by its
+// own key, under exactly the name that the person said yes to.
+func (m heldAgentMaker) joined(ctx context.Context, home standinghome.Home, teamID string, agent orgPermanentAgent) error {
+	if _, err := standinghome.LoadSignedService(home, teamID); err == nil {
+		return nil
+	}
+	domain, team, err := awid.ParseTeamID(teamID)
+	if err != nil {
+		return err
+	}
+	served, err := heldTeamShowServer(ctx, m.person, team, domain, m.resolver)
+	if err != nil {
+		return err
+	}
+	self, err := selectStandingIdentity(home, m.resolver)
+	if err != nil {
+		return err
+	}
+	accept := globalAcceptRequest{file: standinghome.BesidePath(home.Root, teamInvitation), team: team, namespace: domain,
+		name: agent.Name, service: served.ServerURL, subject: self.record.StableID}
+	for until, minted := time.Now().Add(heldAddressLimit), false; ; {
+		if _, err := os.Lstat(accept.file); errors.Is(err, fs.ErrNotExist) {
+			if err := m.invited(ctx, home, teamID, accept); err != nil {
+				return err
+			}
+			minted = true
+		} else if err != nil {
+			return err
+		}
+		out, err := executeGlobalHostedAccept(ctx, home, accept, m.resolver)
+		if err != nil {
+			// One that an earlier run left, and that nothing was accepted
+			// with, may be too old by now: a new one is asked for, once.
+			kept, readErr := readHostedAcceptIndexAt(home.Root, true)
+			if minted || readErr != nil || len(kept) > 0 {
+				return err
+			}
+			if err := os.Remove(accept.file); err != nil {
+				return err
+			}
+			continue
+		}
+		if out.Status == "admitted" {
+			break
+		}
+		if out.Status != "pending" || !time.Now().Before(until) {
+			return refuse("admission_pending", "%s is yours, and it hasn't joined %s yet. It isn't running yet. Run the same command again to go on.", agent.Address, team)
+		}
+		if err := waitOnce(ctx, m.poll); err != nil {
+			return err
+		}
+	}
+	if _, err := executeWorkspaceConnect(ctx, home, served.ServerURL, teamID, m.resolver); err != nil {
+		return err
+	}
+	return os.Remove(accept.file)
+}
+
+// invited has the service mint the agent's invitation to teamID, and keeps it
+// in accept's file.
+func (m heldAgentMaker) invited(ctx context.Context, home standinghome.Home, teamID string, accept globalAcceptRequest) error {
+	agent, err := verifyPermanentAgent(ctx, home, accept.subject, accept.service, m.resolver)
+	if err != nil {
+		return err
+	}
+	prepared, err := permanentAdmissionPreparation(agent)
+	if err != nil {
+		return err
+	}
+	request, err := agentinvitation.BuildMint(prepared, agentinvitation.MintOptions{AliasHint: accept.name})
+	if err != nil {
+		return err
+	}
+	if err := os.MkdirAll(filepath.Dir(accept.file), 0o700); err != nil {
+		return err
+	}
+	file, err := prepareInvitationFile(accept.file)
+	if err != nil {
+		return err
+	}
+	defer file.discard()
+	_, err = heldAgentInvite(ctx, m.held, m.person, &agentMint{teamID: teamID, domain: accept.namespace, team: accept.team, base: accept.service,
+		name: accept.name, out: accept.file, prepared: prepared, request: request, file: file}, m.resolver)
+	return err
+}
+
+// waitOnce waits for, or until ctx ends.
+func waitOnce(ctx context.Context, wait time.Duration) error {
+	timer := time.NewTimer(wait)
+	defer timer.Stop()
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-timer.C:
+		return nil
+	}
 }
 
 // computer is the ID of this computer, which the person added.
@@ -139,12 +252,8 @@ func (m heldAgentMaker) addressed(ctx context.Context, agent orgPermanentAgent, 
 		case !time.Now().Before(until):
 			return refuse("address_pending", "%s is yours, and the service hasn't registered its address yet. It isn't running yet. Run the same command again to go on.", agent.Address)
 		}
-		timer := time.NewTimer(m.poll)
-		select {
-		case <-ctx.Done():
-			timer.Stop()
-			return ctx.Err()
-		case <-timer.C:
+		if err := waitOnce(ctx, m.poll); err != nil {
+			return err
 		}
 	}
 }
