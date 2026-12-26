@@ -238,10 +238,10 @@ aweb --identity-home HOME spawn SOUL --team TEAM --permanent NAME
 
 HOME is the agent's identity directory, the one that `aweb id create` made. SOUL,
 TEAM and NAME are as you started it. To find RUN, run this in your organization's
-directory, with the agent's address:
+directory, with the agent's address, and keep both kinds of quotes:
 
 ```sh
-grep -l "DOMAIN/NAME" agents/*/instances/*/instance.json
+grep -l '"DOMAIN/NAME"' agents/*/instances/*/instance.json
 ```
 
 RUN is the directory's name before `/instance.json`. Check it: `retire` ends

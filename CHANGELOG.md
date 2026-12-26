@@ -2600,8 +2600,8 @@ tag `aweb-v0.1.11` of this repository, both from the same commit.
   messages until you end it and start it anew once: `aweb --identity-home HOME
   retire RUN`, then `aweb --identity-home HOME spawn SOUL --team TEAM --permanent
   NAME`. HOME is the agent's identity directory. To find RUN, run this in your
-  organization's directory, with the agent's address:
-  `grep -l "DOMAIN/NAME" agents/*/instances/*/instance.json`. RUN is the
+  organization's directory, with the agent's address, and keep both kinds of
+  quotes: `grep -l '"DOMAIN/NAME"' agents/*/instances/*/instance.json`. RUN is the
   directory's name before `/instance.json`. Check it: `retire` ends whichever
   agent you name. The agent keeps its name and its mail. Its notes and files stay
   behind: `retire` prints the folder where it keeps a copy.
