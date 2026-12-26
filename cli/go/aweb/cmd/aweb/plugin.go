@@ -114,7 +114,7 @@ func newPluginInstallCommand() *cobra.Command {
 			return runPluginInstall(cmd, strings.TrimSpace(args[0]), selected)
 		},
 	}
-	cmd.Flags().StringSliceVar(&grantScopes, "grant-scope", nil, "Grant only these requested scopes (repeat or comma-separate; default: all requested scopes); a person says yes to these without being asked")
+	cmd.Flags().StringSliceVar(&grantScopes, "grant-scope", nil, "Grant only these requested scopes (repeat or comma-separate; default: all requested scopes). As a person: your yes in a script, where nobody can be asked; it must name all that the app asks for, and at a terminal you are asked all the same")
 	cmd.Flags().BoolVar(&identity, "identity", false, "Install the app's identity tools for this identity, with no team")
 	addPersonFlags(cmd, &human, &humanDomain, "Install")
 	return cmd
