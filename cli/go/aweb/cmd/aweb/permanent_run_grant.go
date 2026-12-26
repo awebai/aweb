@@ -182,10 +182,14 @@ func (o permanentRunOwner) mint(ctx context.Context, req permanentRunMint) (perm
 		return permanentRunResult{}, permanentRunPending(fmt.Errorf("read the apps of this grant: %w", err))
 	}
 	if !fixed {
-		apps = teamGrantApps(ctx, client, binding.TeamID, grantapps.DeniedOrigins(signed.Base, signed.Registry),
+		var run runApps
+		apps, run = teamGrantApps(ctx, client, binding.TeamID, grantapps.DeniedOrigins(signed.Base, signed.Registry),
 			reservedRootCommandNames(newRootCommand(io.Discard, io.Discard)), func(format string, args ...any) {
 				fmt.Fprintf(os.Stderr, format+"\n", args...)
 			})
+		if err := run.save(req.GrantHome); err != nil {
+			return permanentRunResult{}, permanentRunPending(fmt.Errorf("write the apps of this run: %w", err))
+		}
 	}
 	if err := withHomeLock(selection.Home, func() error {
 		if err := requireSelectedResident(selection.Home, signed, "the grant was not handed to the runtime"); err != nil {
