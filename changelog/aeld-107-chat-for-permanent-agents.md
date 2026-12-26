@@ -1,1 +1,0 @@
-- A permanent agent may read and send chat as well as mail.
