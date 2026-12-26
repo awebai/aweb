@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"net"
+	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
@@ -12,6 +13,25 @@ import (
 
 	"github.com/awebai/aw/aweb/awid"
 )
+
+// outageSettings are the settings of a stack whose service can lose its registry
+// (loseRegistry), by the file away, and whose registries write down what they
+// answered (feedReads).
+func outageSettings(away string) []string {
+	return []string{"AW_COMMAND_REGISTRY_AWAY_FILE=" + away, "AW_COMMAND_HTTP_RECEIPTS=" + away + ".requests"}
+}
+
+// feedReads counts how often the service has read the feed of each registry.
+func feedReads(t *testing.T, away string) map[string]int {
+	t.Helper()
+	reads := map[string]int{}
+	for _, answered := range readStandingReceipts(t, away+".requests") {
+		if answered.Path == revocationFeed && answered.Status == http.StatusOK {
+			reads[answered.Service]++
+		}
+	}
+	return reads
+}
 
 // loseRegistry makes the service lose its registry, which the clients still
 // reach, in one of two ways: each request is answered 503, or its connection
@@ -49,10 +69,21 @@ func coldService(t *testing.T, stack realStack, away, how string) (back func()) 
 }
 
 // untilServed waits until the service answers a member again: one that requires
-// member standing does so once it has read the registry's feed anew.
-func untilServed(t *testing.T, ask func() commandRun) {
+// member standing does so once it has read the registry's feed anew. An answer
+// alone does not show that: while the last reading from before the outage is not
+// 30 seconds old, the service answers by it, and refuses the next request. So each
+// feed is read two times first, and the first reading is then applied.
+func untilServed(t *testing.T, away string, ask func() commandRun) {
 	t.Helper()
 	deadline := time.Now().Add(90 * time.Second)
+	for registry, before := range feedReads(t, away) {
+		for feedReads(t, away)[registry] < before+2 {
+			if time.Now().After(deadline) {
+				t.Fatalf("the service does not read the feed of the %s after the outage", registry)
+			}
+			time.Sleep(100 * time.Millisecond)
+		}
+	}
 	for {
 		got := ask()
 		if got.exit == 0 {
@@ -87,7 +118,7 @@ func TestASendThroughAColdServiceIsNotSentAndGoesLater(t *testing.T) {
 		defer cancel()
 		t.Setenv("HOME", canonicalDir(t))
 		away := filepath.Join(t.TempDir(), "away")
-		w := newTeamWorld(t, ctx, standing, "AW_COMMAND_REGISTRY_AWAY_FILE="+away)
+		w := newTeamWorld(t, ctx, append(outageSettings(away), standing)...)
 		local, _, _ := keyedMember(t, ctx, w, "lena")
 		registered, _, _ := registeredMemberAt(t, ctx, w, "sam", "agent", nil, "")
 		_, _, _ = keyedMember(t, ctx, w, "zoe")
@@ -121,7 +152,7 @@ func TestASendThroughAColdServiceIsNotSentAndGoesLater(t *testing.T) {
 			}
 		}
 		back()
-		untilServed(t, func() commandRun {
+		untilServed(t, away, func() commandRun {
 			got, _ := run(local.Root, "mail", "inbox")
 			return got
 		})
@@ -155,7 +186,7 @@ func TestAPersonsSendThroughAColdServiceGoesLater(t *testing.T) {
 		ctx, cancel := context.WithTimeout(context.Background(), 8*time.Minute)
 		defer cancel()
 		away := filepath.Join(t.TempDir(), "away")
-		proxy, thread, _, asFounder, run := syncBehindIDProxy(t, ctx, standing, "AW_COMMAND_REGISTRY_AWAY_FILE="+away)
+		proxy, thread, _, asFounder, run := syncBehindIDProxy(t, ctx, append(outageSettings(away), standing)...)
 		sync := startMailSync(t, asFounder...)
 		sync.until("synced line", lineIs("synced"))
 		apart := &secondApart{}
@@ -201,7 +232,7 @@ func TestAPersonsSendThroughAColdServiceGoesLater(t *testing.T) {
 			}
 		}
 		back()
-		untilServed(t, func() commandRun { return run(append([]string{"mail", "inbox"}, asFounder...)...) })
+		untilServed(t, away, func() commandRun { return run(append([]string{"mail", "inbox"}, asFounder...)...) })
 		for what, args := range commands {
 			for range 2 {
 				if got := run(args...); got.exit != 0 {
