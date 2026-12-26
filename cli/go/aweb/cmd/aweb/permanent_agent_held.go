@@ -8,6 +8,8 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
+	"strings"
 	"time"
 
 	"github.com/awebai/aw/aweb/awconfig"
@@ -31,6 +33,8 @@ type heldAgentMaker struct {
 	poll     time.Duration
 	// commit is the one at which aweb-org.yaml names the agent.
 	commit string
+	// apply asks for the file alone, for an agent whose yes got too old.
+	apply func(context.Context) error
 }
 
 // make makes agent of teamID, whose own identity is or will be in root. The
@@ -49,7 +53,7 @@ func (m heldAgentMaker) make(ctx context.Context, teamID string, agent orgPerman
 	if err != nil {
 		return err
 	}
-	invitation, err := m.held.PermanentAgentPrepare(ctx, teamID, founderauth.PermanentAgentAsk{Name: agent.Name, ID: id, Key: key, Machine: computer, Commit: m.commit})
+	invitation, err := m.held.PermanentAgentPrepare(ctx, teamID, founderauth.PermanentAgentAsk{Name: agent.Name, ID: id, Key: key, Machine: computer})
 	if err != nil {
 		return heldAgentEnded(agent, err)
 	}
@@ -81,8 +85,12 @@ func (m heldAgentMaker) applied(ctx context.Context, agent orgPermanentAgent, in
 		return issue.Apply, err
 	}
 	now, err := read(ctx)
-	if err == nil {
+	switch {
+	case err != nil:
+	case now.State == "waiting" || now.State == "applying" || now.State == "applied":
 		err = appliedInBrowser(ctx, m.show, m.poll, m.commit, now, read)
+	default:
+		err = m.apply(ctx)
 	}
 	if err != nil {
 		return stoppedAfter(agent.Address+" is made and in its team, and isn't running yet", heldAgentEnded(agent, err))
@@ -214,7 +222,7 @@ func (m heldAgentMaker) signed(ctx context.Context, home standinghome.Home, agen
 	if err != nil {
 		return err
 	}
-	asked, err := m.held.PermanentAgentRequest(ctx, invitation.ID, request)
+	asked, err := m.held.PermanentAgentRequest(ctx, invitation.ID, request, m.commit)
 	if err != nil {
 		return heldAgentEnded(agent, err)
 	}
@@ -277,6 +285,7 @@ func (m heldAgentMaker) addressed(ctx context.Context, agent orgPermanentAgent, 
 
 // heldAgentEnds says how an asking for a permanent agent ended without one.
 var heldAgentEnds = map[string]string{
+	"request_conflict":  "aweb-org.yaml was committed again since you were asked. Say no to the first request in your browser, or wait half an hour, then run the same command again.",
 	"declined":          "Cancelled in the browser. The agent wasn't made.",
 	"request_expired":   "The yes was not given in time, and the agent wasn't made. Run the same command again for a new one.",
 	"not_registered":    "The agent's certificate didn't reach the registry in time. Run the same command again.",
@@ -332,7 +341,21 @@ func (m permanentAgentMaker) makeHeld(ctx context.Context, definition *orgDefini
 			return true, err
 		}
 	}
-	maker := heldAgentMaker{held: held, person: selection, resolver: m.resolver, show: m.out, poll: heldInvitePoll, commit: commit}
+	apply := func(ctx context.Context) error {
+		plan, err := planOrg(ctx, m.resolver, definition)
+		if err != nil {
+			return err
+		}
+		others := beyondAgent(slices.DeleteFunc(slices.Clone(plan.changes), func(change string) bool {
+			return strings.HasPrefix(change, "add permanent agent ") && recordNames(plan.record, team.TeamID, strings.Fields(change)[3])
+		}), team, agent)
+		if applied, _ := plan.current["definition_commit"].(string); applied != "" && len(others)+len(plan.uncompared) > 0 {
+			return refuse("definition_not_applied", "aweb-org.yaml changes more than this agent now:\n%sRun aweb org apply, then this again.", shownChanges(others, *agent.Owner))
+		}
+		plan.record["definition_commit"] = commit
+		return applyHeldOrg(ctx, held, m.out, plan)
+	}
+	maker := heldAgentMaker{held: held, person: selection, resolver: m.resolver, show: m.out, poll: heldInvitePoll, commit: commit, apply: apply}
 	return true, maker.make(ctx, team.TeamID, agent, root)
 }
 
@@ -353,7 +376,7 @@ func (m permanentAgentMaker) heldWaiting(ctx context.Context, definition *orgDef
 		return nil
 	}
 	if commit != "" {
-		return refuse("definition_not_applied", "%s isn't made yet: aweb-org.yaml changes more than this agent, and those changes aren't applied yet:\n%sApply them first, or take them out, then run this again.", agent.Name, shownChanges(others, *agent.Owner))
+		return refuse("definition_not_applied", "%s isn't made yet: aweb-org.yaml changes more than this agent, and those changes aren't applied yet:\n%sRun aweb org apply for them first, or take them out, then run this again.", agent.Name, shownChanges(others, *agent.Owner))
 	}
 	fmt.Fprintf(m.out, "Putting aweb-org.yaml into effect also does this, for the first time:\n%s", shownChanges(others, *agent.Owner))
 	return nil

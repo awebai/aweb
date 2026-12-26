@@ -40,11 +40,7 @@ func appliedInBrowser(ctx context.Context, show io.Writer, poll time.Duration, c
 			return refuse("apply_refused", "aweb-org.yaml wasn't put into effect: %s.", why)
 		}
 		if now.ApproveURL != "" && !shown {
-			fmt.Fprintf(show, "To put aweb-org.yaml into effect, say yes in your browser:\n  %s\nCheck that the page shows this commit: %s\n", now.ApproveURL, commit)
-			if now.Code != "" {
-				fmt.Fprintf(show, "and this code: %s\n", now.Code)
-			}
-			fmt.Fprintln(show, "Waiting for your yes…")
+			fmt.Fprintf(show, "To put aweb-org.yaml into effect, say yes in your browser:\n  %s\nCheck that the page shows this commit: %s\nWaiting for your yes…\n", now.ApproveURL, commit)
 			shown = true
 		}
 		if !time.Now().Before(until) {

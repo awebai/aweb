@@ -20,9 +20,6 @@ type PermanentAgentAsk struct {
 	ID      string
 	Key     string
 	Machine string
-	// Commit is the one at which the organization's file names the agent. The
-	// person's yes covers putting the file into effect as it is there.
-	Commit string
 }
 
 // PermanentAgentIssue is what the agent's request has come to. An issued one
@@ -38,7 +35,7 @@ type PermanentAgentIssue struct {
 
 // PermanentAgentPrepare asks for the invitation for the agent, whose name the
 // service holds from here. For the same agent it answers the same one, also
-// when the agent is made; an apply that ended without effect is asked for anew. It is checked to be exactly that: for this agent, to
+// when the agent is made. It is checked to be exactly that: for this agent, to
 // the held person, live, under its own address.
 func (p *Profile) PermanentAgentPrepare(ctx context.Context, teamID string, ask PermanentAgentAsk) (MachineInvitation, error) {
 	var answer struct {
@@ -57,7 +54,7 @@ func (p *Profile) PermanentAgentPrepare(ctx context.Context, teamID string, ask 
 	if err != nil {
 		return answer.Invitation, err
 	}
-	body := map[string]any{"name": ask.Name, "subject_did_aw": ask.ID, "subject_did_key": ask.Key, "machine_did_aw": ask.Machine, "definition_commit": ask.Commit}
+	body := map[string]any{"name": ask.Name, "subject_did_aw": ask.ID, "subject_did_key": ask.Key, "machine_did_aw": ask.Machine}
 	if err := p.do(ctx, http.MethodPost, path, body, false, &answer); err != nil {
 		return answer.Invitation, notAMember(err, teamID)
 	}
@@ -68,9 +65,11 @@ func (p *Profile) PermanentAgentPrepare(ctx context.Context, teamID string, ask 
 }
 
 // PermanentAgentRequest gives the service the agent's request under the
-// invitation; the same bytes again present the same request.
-func (p *Profile) PermanentAgentRequest(ctx context.Context, invitation string, request []byte) (PermanentAgentIssue, error) {
-	return p.permanentAgentIssue(ctx, http.MethodPost, invitation, map[string]any{"request_b64url": base64.RawURLEncoding.EncodeToString(request)})
+// invitation; the same bytes again present the same request. commit is the one
+// at which the organization's file names the agent: the person's yes covers
+// putting the file into effect as it is there.
+func (p *Profile) PermanentAgentRequest(ctx context.Context, invitation string, request []byte, commit string) (PermanentAgentIssue, error) {
+	return p.permanentAgentIssue(ctx, http.MethodPost, invitation, map[string]any{"request_b64url": base64.RawURLEncoding.EncodeToString(request), "definition_commit": commit})
 }
 
 // PermanentAgentIssued reads what the agent's request has come to: pending
