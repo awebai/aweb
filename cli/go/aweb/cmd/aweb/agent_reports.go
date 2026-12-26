@@ -23,11 +23,13 @@ import (
 const (
 	reportAgentsFile = "report-agents.json"
 	// An answer is asked for again after reportsAsked, one that was not had
-	// after reportsAskedAgain, and counts for reportsHold.
-	reportsAsked      = 5 * time.Minute
-	reportsAskedAgain = time.Minute
-	reportsHold       = time.Hour
-	reportsReadLimit  = 30 * time.Second
+	// after reportsAskedAgain, and counts for reportsHold. What only a person
+	// can change is asked for after reportsAskedSeldom.
+	reportsAsked       = 5 * time.Minute
+	reportsAskedAgain  = time.Minute
+	reportsAskedSeldom = time.Hour
+	reportsHold        = time.Hour
+	reportsReadLimit   = 30 * time.Second
 )
 
 type organisationReports int
@@ -55,6 +57,9 @@ type organisationAnswer struct {
 	commit      string
 	asked, read time.Time
 	failure     string
+	// seldom is that this machine cannot read the organisation's file, or
+	// there is no organisation.
+	seldom bool
 }
 
 // allows is whether the agents of domain's teams are reported. What is not
@@ -69,7 +74,9 @@ func (r *agentReports) allows(ctx context.Context, domain string, directories []
 		r.of[domain] = answer
 	}
 	every := reportsAsked
-	if answer.failure != "" {
+	if answer.seldom {
+		every = reportsAskedSeldom
+	} else if answer.failure != "" {
 		every = reportsAskedAgain
 	}
 	if now := r.now(); answer.asked.IsZero() || now.Sub(answer.asked) >= every {
@@ -89,7 +96,7 @@ func (r *agentReports) allows(ctx context.Context, domain string, directories []
 		if failure != "" && failure != answer.failure && ctx.Err() == nil {
 			r.logf("agents' states: whether %s wants its agents reported is not known: %s", domain, failure)
 		}
-		answer.failure = failure
+		answer.failure, answer.seldom = failure, unread != nil || refusalCode(err) == "organization_not_found"
 	}
 	if answer.says == reportsNotKnown || r.now().Sub(answer.read) > reportsHold {
 		return false
@@ -109,10 +116,8 @@ func (r *agentReports) read(ctx context.Context, domain string, directories []st
 	ctx, cancel := context.WithTimeout(ctx, reportsReadLimit)
 	defer cancel()
 	record, err := readOrgRecord(ctx, r.resolver, domain)
-	if refusalCode(err) == "organization_not_found" {
-		return reportsNoFile, "", nil
-	}
 	if err != nil {
+		// Also when there is no organisation: nobody signed that there is none.
 		return reportsNotKnown, "", err
 	}
 	commit, _ := record.current["definition_commit"].(string)
@@ -206,6 +211,18 @@ func chooseReportAgents(yes bool) error {
 	return standinghome.WriteBeside(root, reportAgentsFile, data)
 }
 
+// personAllowsReports asks the person at the terminal for this machine's yes.
+func personAllowsReports(confirm awid.ConfirmPrompt) error {
+	yes, err := confirm(reportsSeen + " Allow that? [y/N] ")
+	if err != nil {
+		return err
+	}
+	if !yes {
+		return refuse("report_agents_not_confirmed", "Nothing was changed.")
+	}
+	return nil
+}
+
 // reportAgentsText says to a person what this machine chose, and what holds
 // before it.
 func reportAgentsText(yes bool) string {
@@ -215,8 +232,12 @@ func reportAgentsText(yes bool) string {
 	return "Nobody is told what the agents on this computer do, unless the aweb-org.yaml that your organization applied says report-agents: true. To let your team see whether they work, and when they ran: aweb machine report-agents on\n"
 }
 
-// newMachineReportAgentsCommand is `aweb machine report-agents on|off`.
-func newMachineReportAgentsCommand() *cobra.Command {
+// reportsSeen is what a yes means, said before it is given.
+const reportsSeen = "Your team will see whether the agents on this computer are working, idle or stopped, and when they ran."
+
+// newMachineReportAgentsCommand is `aweb machine report-agents on|off`. A yes
+// is a person's, at their terminal; anybody may say no.
+func newMachineReportAgentsCommand(confirm awid.ConfirmPrompt) *cobra.Command {
 	return &cobra.Command{
 		Use:       "report-agents on|off",
 		Short:     "Let your team see whether the agents on this computer work, and when they ran, or keep it private",
@@ -233,6 +254,11 @@ func newMachineReportAgentsCommand() *cobra.Command {
 				return err
 			}
 			choice := reportAgentsChoice{ReportAgents: args[0] == "on"}
+			if choice.ReportAgents {
+				if err := personAllowsReports(confirm); err != nil {
+					return err
+				}
+			}
 			if err := chooseReportAgents(choice.ReportAgents); err != nil {
 				return err
 			}

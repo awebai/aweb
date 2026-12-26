@@ -105,7 +105,7 @@ func newMachineCommand() *cobra.Command {
 	add.Flags().BoolVar(&enrolment, "enrolment-stdin", false, "At a rented machine's first boot: read its enrolment from standard input, and add it with nobody at its terminal")
 	machine.AddCommand(add)
 	machine.AddCommand(newMachineActServiceCommand())
-	machine.AddCommand(newMachineReportAgentsCommand())
+	machine.AddCommand(newMachineReportAgentsCommand(confirmAtTerminal))
 	machine.AddCommand(newMachineRemoveCommand())
 	machine.AddCommand(newMachineReparentCommand())
 	return machine
@@ -130,11 +130,22 @@ func runMachineAdd(cmd *cobra.Command, person *personSelection, registry string,
 // runMachineAddWith is runMachineAdd with the add itself given: the person
 // signs here, or the service signs for a person whose key it holds.
 func runMachineAddWith(cmd *cobra.Command, add func(context.Context) (machineAddOutput, error), service func() (wakeservice.Service, error), tick func(context.Context) (machineTickOutput, error)) error {
+	reports, _ := cmd.Flags().GetBool("report-agents")
+	if reports {
+		fmt.Fprintln(cmd.ErrOrStderr(), reportsSeen)
+	}
 	out, err := add(cmd.Context())
 	if err != nil {
 		return err
 	}
-	if yes, _ := cmd.Flags().GetBool("report-agents"); yes {
+	if chosen, err := machineReportsAgents(); reports && !(err == nil && chosen) {
+		// The person who adds a machine says yes with the command. Nobody was
+		// asked when it was added before.
+		if enrolled, _ := cmd.Flags().GetBool("enrolment-stdin"); out.Status == "already_added" && !enrolled {
+			if err := personAllowsReports(confirmAtTerminal); err != nil {
+				return err
+			}
+		}
 		if err := chooseReportAgents(true); err != nil {
 			return err
 		}

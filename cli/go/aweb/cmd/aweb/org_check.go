@@ -24,6 +24,7 @@ const orgDefinitionFile = "aweb-org.yaml"
 type orgDefinition struct {
 	Organization               string            `json:"organization"`
 	EveryAgentAnswersToAPerson bool              `json:"everyAgentAnswersToAPerson"`
+	ReportAgents               bool              `json:"reportAgents"`
 	Repositories               []string          `json:"repositories"`
 	Packages                   []json.RawMessage `json:"packages"`
 	DefaultCapabilities        []string          `json:"defaultCapabilities"`

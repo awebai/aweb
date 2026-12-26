@@ -41,15 +41,23 @@ reports those of the one that says yes.
 
 **An organization that never applied a file** has nobody to say yes in it, so the
 computer's own choice counts: `aweb machine add --report-agents`, or later
-`aweb machine report-agents on` and `off`. Without that word nothing is sent. A
+`aweb machine report-agents on` and `off`. A person says `on`, at their terminal;
+`off` anybody may say. Without that word nothing is sent. A
 file that is applied later decides from then on, also by its silence. A computer
 that was added before this version reports nothing until it is told to.
 
-**What is not known is no.** That is so when the registry does not answer, when
-the file's commit is not on this computer and cannot be fetched, or when a file
-was applied that is in no commit. An answer that was read counts for an hour
+**What is not known is no.** That is so when the registry does not answer or knows
+no organization of that domain, when the file's commit is not on this computer
+and cannot be fetched, or when a file was applied that is in no commit. So a
+computer whose organization's directory is no clone of its repository does not
+report, as that of somebody who joined with `aweb team join`. What only a person
+can change is asked for again after an hour. An answer that was read counts for an hour
 while the registry does not answer. When the registry names a newer file that
 this computer cannot read, the older one's answer ends at once.
+
+**Turning it off** in the file holds once the change is committed and applied.
+`aweb org plan` and `aweb org apply` name it, and `apply` refuses a file that takes
+the yes back and is not committed.
 
 **When it is turned off,** the service gets one last report with `whole: true`,
 which holds none of that organization's agents, so it drops what it kept of them.
