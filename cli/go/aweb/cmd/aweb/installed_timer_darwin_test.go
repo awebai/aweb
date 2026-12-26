@@ -7,7 +7,9 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -95,7 +97,17 @@ func TestInstalledPairsTimerStartsAnAgentOnAMac(t *testing.T) {
 	if !strings.Contains(timer(), launcher) {
 		t.Fatalf("the timer does not run the installed pair's launcher:\n%s", timer())
 	}
-	t.Cleanup(func() { _ = exec.Command("launchctl", "remove", label).Run() })
+	// The timer first, then the programs it started: one that still listens
+	// keeps the stack from ending.
+	t.Cleanup(func() {
+		_ = exec.Command("launchctl", "remove", label).Run()
+		marks, _ := filepath.Glob(filepath.Join(markers, "started-*"))
+		for _, mark := range marks {
+			if pid, err := strconv.Atoi(strings.TrimPrefix(filepath.Base(mark), "started-")); err == nil {
+				_ = syscall.Kill(pid, syscall.SIGTERM)
+			}
+		}
+	})
 
 	// The timer as an earlier version left it, loaded, whose directory is gone;
 	// then what an update runs. Only that has the timer run this version.
