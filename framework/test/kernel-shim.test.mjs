@@ -15,7 +15,7 @@ import { createHash } from "node:crypto";
 import { dirname, join, resolve } from "node:path";
 import { OATS_VERSION, launchEnvRefs, launchShellCommand, parseLaunchCommand, renderLaunchCommand, restartInstanceSession, startInstanceSession } from "../lib/core.mjs";
 import { v2Deployment } from "./helpers/v2-deployment.mjs";
-import { KERNEL_NODE_DIR, isolateSessionEnvironment, oatsSocket, waitUntil } from "./helpers/host-fixture.mjs";
+import { kernelNodeDir, isolateSessionEnvironment, oatsSocket, waitUntil } from "./helpers/host-fixture.mjs";
 
 const KERNEL_BIN = realpathSync(resolve(new URL("../bin/oats.mjs", import.meta.url).pathname));
 const base = realpathSync(mkdtempSync(join(tmpdir(), "oats-kernel-shim-")));
@@ -94,18 +94,18 @@ test("spawn --no-launch writes the shim to this kernel and records it; the compo
   // The host's PATH finds the fake kernel first; the instance does not.
   assert.equal(execFileSync("/bin/sh", ["-c", "command -v oats"], { encoding: "utf8" }).trim(), fakeKernel);
   const seen = runComposed(home);
-  assert.equal(seen.path, `${shimDir(home)}:${process.env.PATH}:${KERNEL_NODE_DIR}`, "the shim directory first, the kernel's Node last, the rest of PATH unchanged");
+  assert.equal(seen.path, `${shimDir(home)}:${process.env.PATH}:${kernelNodeDir()}`, "the shim directory first, the kernel's Node last, the rest of PATH unchanged");
   assert.equal(seen.which, shim);
   assert.equal(seen.version, OATS_VERSION, "plain oats is this kernel");
 });
 
 test("a configuration's PATH, literal or a reference, keeps the shim first", async () => {
   const literal = await spawnHome("shim-literal", "literal");
-  assert.equal(runComposed(literal).path, `${shimDir(literal)}:${systemBin}:/usr/bin:/bin:${KERNEL_NODE_DIR}`);
+  assert.equal(runComposed(literal).path, `${shimDir(literal)}:${systemBin}:/usr/bin:/bin:${kernelNodeDir()}`);
   process.env.SHIM_TEST_PATH = `${systemBin}:/opt/elsewhere`; // a reference must resolve at spawn
   const ref = await spawnHome("shim-ref", "ref");
   const seen = runComposed(ref);
-  assert.equal(seen.path, `${shimDir(ref)}:${systemBin}:/opt/elsewhere:${KERNEL_NODE_DIR}`);
+  assert.equal(seen.path, `${shimDir(ref)}:${systemBin}:/opt/elsewhere:${kernelNodeDir()}`);
   assert.equal(seen.version, OATS_VERSION);
 });
 
@@ -147,8 +147,8 @@ test("a start in a tmux server born with a Node that is gone finds this kernel's
   assert.equal(await nodeOf("which-node.txt"), join(old, "node"), "the server's own Node");
   renameSync(old, `${old}-gone`); renameSync(join(home, "pid.txt"), join(home, "pid-before.txt"));
   restartInstanceSession(home, { stopGraceMs: 5000 });
-  assert.equal(await nodeOf("which-node.txt"), join(KERNEL_NODE_DIR, "node"), "this kernel's");
-  assert.equal(pathOf(home), `${shimDir(home)}:${old}:${tools}:${KERNEL_NODE_DIR}`);
+  assert.equal(await nodeOf("which-node.txt"), join(kernelNodeDir(), "node"), "this kernel's");
+  assert.equal(pathOf(home), `${shimDir(home)}:${old}:${tools}:${kernelNodeDir()}`);
 });
 
 test("a codex start also sets the shim-first PATH for its tool commands; the persisted command carries no PATH", async () => {
@@ -173,7 +173,7 @@ test("a codex configuration's literal PATH reaches tool commands behind the shim
   startInstanceSession(home);
   await waitUntil(() => existsSync(join(home, "pid.txt")), "the harness to start");
   const set = readFileSync(join(home, "args.txt"), "utf8").split("\n").filter((a) => a.startsWith("shell_environment_policy.set.PATH="));
-  assert.deepEqual(set, [`shell_environment_policy.set.PATH=${JSON.stringify(`${shimDir(home)}:${systemBin}:/usr/bin:/bin:${KERNEL_NODE_DIR}`)}`]);
+  assert.deepEqual(set, [`shell_environment_policy.set.PATH=${JSON.stringify(`${shimDir(home)}:${systemBin}:/usr/bin:/bin:${kernelNodeDir()}`)}`]);
 });
 
 test("a home that records only its command still gets the shim and the PATH, with nothing recorded", async () => {
@@ -215,9 +215,9 @@ test("a command an earlier kernel recorded round-trips byte for byte, and runs w
   const recorded = `OATS_INSTANCE='dev-1' OATS_INSTANCE_HOME='/w/agents/dev/instances/it'\\''s' PI_AGENT_INSTANCE='dev-1' PI_AGENT_HOME='/w/agents/dev/instances/it'\\''s' AWEB_DELIVERY='session' KEY="$OATS_LAUNCH_REF_KEY" '/opt/homebrew/bin/claude' --dangerously-skip-permissions -- "$(cat TASK.md)"`;
   assert.equal(renderLaunchCommand(parseLaunchCommand(recorded).tokens), recorded);
   const dir = `'/w/agents/dev/instances/it'\\''s/.oats/bin'`;
-  assert.equal(launchShellCommand(recorded, home), recorded.replace(` '/opt/homebrew/bin/claude'`, ` PATH=${dir}:"$PATH":'${KERNEL_NODE_DIR}' '/opt/homebrew/bin/claude'`));
+  assert.equal(launchShellCommand(recorded, home), recorded.replace(` '/opt/homebrew/bin/claude'`, ` PATH=${dir}:"$PATH":'${kernelNodeDir()}' '/opt/homebrew/bin/claude'`));
   const withPath = recorded.replace(`KEY="$OATS_LAUNCH_REF_KEY"`, `KEY="$OATS_LAUNCH_REF_KEY" PATH='/usr/bin:/bin'`);
-  assert.equal(launchShellCommand(withPath, home), recorded.replace(`KEY="$OATS_LAUNCH_REF_KEY"`, `KEY="$OATS_LAUNCH_REF_KEY" PATH=${dir}:'/usr/bin:/bin':'${KERNEL_NODE_DIR}'`));
+  assert.equal(launchShellCommand(withPath, home), recorded.replace(`KEY="$OATS_LAUNCH_REF_KEY"`, `KEY="$OATS_LAUNCH_REF_KEY" PATH=${dir}:'/usr/bin:/bin':'${kernelNodeDir()}'`));
 });
 
 test("a symlinked .oats or .oats/bin is refused: the shim is never written outside the home, and nothing starts", async () => {

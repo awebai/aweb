@@ -286,11 +286,13 @@ def prepare_container_inputs() -> None:
     # These public fixtures are read by Postgres/CoreDNS, not CLIENT_USER.
     for relative in ("init.sql", "dns/Corefile", "dns/test.zone"):
         (WORK / relative).chmod(0o644)
-    # The case runner reads its own source from the mounted work directory.
-    shutil.copy2(REPO / "scripts/e2e/user_paths_aweb.py", WORK / "user_paths_aweb.py")
-    (WORK / "user_paths_aweb.py").chmod(0o644)
+    # The case runner reads its own source from the mounted work directory,
+    # and beside it the terminal its person types at.
     (EVIDENCE / "harness").mkdir(exist_ok=True)
-    shutil.copy2(REPO / "scripts/e2e/user_paths_aweb.py", EVIDENCE / "harness")
+    for source in ("user_paths_aweb.py", "installed/dialogue.py"):
+        staged = Path(shutil.copy2(REPO / "scripts/e2e" / source, WORK))
+        staged.chmod(0o644)
+        shutil.copy2(staged, EVIDENCE / "harness")
 
 
 def record(result):

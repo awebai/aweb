@@ -1,6 +1,7 @@
 // A permanent agent's runs are made and ended by the installed pair's own messaging hook, with the pair's own
 // client, never by the copy in the agent's home. That copy is of the version its home was made with, and the
 // agent can write to it.
+import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { isFrameworkPair } from "./framework-pair.mjs";
 import { MESSAGING } from "./organisation.mjs";
@@ -8,6 +9,17 @@ import { PKG_ROOT } from "./version.mjs";
 
 /** Whether a home, given what its capabilities recorded, is a permanent agent's. */
 export const isPermanentRun = (capabilityMeta) => capabilityMeta?.[MESSAGING]?.kind === "permanent-run";
+
+/** Who runs in a home, given what its capabilities recorded, as its team's service knows it: `{ grant }` for a
+ *  permanent agent's run, `{ agent }`, its key, for another; null when nothing says so. */
+export function serviceSubject(capabilityMeta) {
+  const receipt = capabilityMeta?.[MESSAGING];
+  if (isPermanentRun(capabilityMeta)) return typeof receipt.grant_id === "string" ? { grant: receipt.grant_id } : null;
+  try {
+    const agent = JSON.parse(readFileSync(receipt.steps.create.result.path, "utf8")).seat.did_key;
+    return typeof agent === "string" && agent.startsWith("did:key:") ? { agent } : null;
+  } catch { return null; }
+}
 
 /** The program that runs `event`'s hook of `capability` in place of the home's own, given what is recorded of
  *  that capability there (`prior`) → `{ file, args }`, or null for every other hook. */
