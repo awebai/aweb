@@ -200,7 +200,7 @@ func newMailSendCmd() *cobra.Command {
 					return c.SendMessage(ctx, req)
 				}
 				return c.SendMessageByIdentity(ctx, req)
-			}, req, parent, task, bodyless)
+			}, req, parent, task, bodyless, sendAgain{mailbox: mailSelectionOf(cmd).flags(), plaintext: choice == awid.E2EEPlaintext})
 			if err != nil {
 				if targetKind == "conversation" || isChosenSendOutcome(err) {
 					return chosenSendError(err)
