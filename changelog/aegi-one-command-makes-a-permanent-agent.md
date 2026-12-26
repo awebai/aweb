@@ -1,1 +1,0 @@
-- **One command makes a permanent agent.** Name it in `aweb-org.yaml`, commit the file, and run `aweb spawn SOUL --team TEAM --permanent NAME` where you made your organization. The first time, it asks you once whether you want it, since you are responsible for what it does, takes it into its team, applies the file and starts it.

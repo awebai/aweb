@@ -1,1 +1,0 @@
-- `aweb org apply` refuses an `aweb-org.yaml` that isn't committed when the applied one was: applied like that, every automation would stop and no permanent agent would start. Commit it, then apply again.

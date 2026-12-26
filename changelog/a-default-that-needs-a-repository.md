@@ -1,1 +1,0 @@
-- A default capability that keeps its files in a repository is left out of an agent whose organization has none. The start says so in one sentence, and `aweb org check` names such defaults.

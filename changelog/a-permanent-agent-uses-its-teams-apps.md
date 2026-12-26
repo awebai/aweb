@@ -1,1 +1,0 @@
-- A permanent agent uses the apps that its team has installed. Each start gives its run the team's apps as they are then, with the tools that the team's admin approved, and nothing is installed or approved in the agent's own home. An app that cannot be read is left out and named; the agent starts all the same.

@@ -1,1 +1,0 @@
-- A server that is configured with no registry uses `https://api.awdid.org`.

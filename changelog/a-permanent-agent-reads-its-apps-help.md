@@ -1,1 +1,0 @@
-- A permanent agent finds out what it can use: `aweb plugin installed` lists the apps of its run, and `aweb <app> help` and `aweb <app> <verb> --help` work there as in any agent's home. It can also call an app's tools that need no signature.

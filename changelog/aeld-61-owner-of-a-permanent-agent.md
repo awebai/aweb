@@ -1,1 +1,0 @@
-- A person whose key the hosted service holds can start and end a run of a permanent agent they own: the start checks that the owner is current and in the team, and no longer opens their key. A start that is refused says why, also when somebody else added the machine or owns the agent.

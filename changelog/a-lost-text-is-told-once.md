@@ -1,1 +1,0 @@
-- An agent on a Mac is told only once that a text of its running turn was lost, also when several of its tool calls end at the same instant.

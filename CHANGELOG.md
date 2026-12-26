@@ -5,6 +5,92 @@ New entries go in files of their own under `changelog/`; see
 
 ## Unreleased
 
+- A 502 from a proxy, or an answer that breaks off, no longer counts as a mail that was not sent: `aweb` looks the mail up by its ID, as after a lost answer. With `--parent` or `--task`, `aweb` names the ID of the mail and not of the line beside it, so the same command again under that ID completes what is missing.
+- **Before you go back to an earlier version,** take the `report-agents` line and the automations of permanent agents out of `aweb-org.yaml`, commit it, push it and apply it, while you are still on 0.1.11. An earlier version refuses the whole file otherwise, and starts nothing. `aweb org create` of this version writes `report-agents` into the file. Update every computer that reads the file before you add either. After you have gone back, `aweb retire` of an agent that 0.1.11 made or started may say that it preserved work that was not committed, even where there is none: the agent is retired all the same, and nothing is lost. You can delete the folder that it names, once you have seen that nothing of yours is in it.
+- In an organization, a capability is told the address of the repository in which it keeps its soul's files (`OATS_SOUL_REPOSITORY`). The catalog names `oats.okf` at `github.com/oats-project/oats-okf`.
+- `AWEB_REGISTRY_DISCOVERY` is `dns` (the default) or `own`: the server's own registry for every domain, with no look-up. It takes the place of `AWEB_FEDERATION_TEST_DEFAULT_REGISTRY`, which is gone.
+- A command waits, up to half a minute, for a service that has just started and cannot check your ID yet, and says so. It gave up at once, and a mail had to be sent again by hand. `aweb` did this already when it connected.
+- A default capability that keeps its files in a repository is left out of an agent whose organization has none. The start says so in one sentence, and `aweb org check` names such defaults.
+- `aweb mail sync` names a domain whose DNS lookup fails again on stderr when the service no longer gives the mail that waited for it.
+- `aweb mail sync` says on stderr that a domain fails in DNS again, also when a mail from it had waited for something else meanwhile.
+- `aweb mail sync` names a domain whose DNS lookup fails once on stderr, until a mail from it has come.
+- `aweb mail send` and `aweb mail ask` with `--parent` or `--task` send more than one mail. When the first went and the rest did not, the message no longer ends in "Nothing was sent; send it again later", which would have made a second thread: it says what is in which thread, what is missing, and the one command that sends only that.
+- When a registry's answer about a sender breaks off or does not read while the computer sleeps or is very busy, `aweb` asks again, and the message waits until then.
+- A server goes on refusing a certificate that it knew to be revoked, also when the registry has lost the revocation, and logs which ones to revoke again, up to 1,000. It also refuses the connect of an agent whose person it knew to be removed.
+- When the answer to a parent or task line of `aweb mail send` or `aweb mail ask` is lost, the message gives the mail's own ID and says to run the command again with `--message-id` and that ID, which writes nothing twice. It gave the line's ID, and asked for "the same" one, which nobody had seen.
+- An agent on a Mac is told only once that a text of its running turn was lost, also when several of its tool calls end at the same instant.
+- A server's read of a team's revoked certificates goes on only from a position that the registry recognizes; for any other it gets the whole list, also when the position cannot be read. A registry whose database was restored needs no step by hand for it. Registry migration 009.
+- An address that had no delivery origin can be written to within seconds after its owner sets one.
+- **A permanent agent can be always on.** An automation in `aweb-org.yaml` that names a `permanent-agent:` and has neither `schedule:` nor `on:` keeps it running on its machine: it comes up with the machine, and again when it falls over, in its last conversation (Claude Code, Codex and Pi; Antigravity starts a new one), with a growing pause when it does not stay up. `aweb stop` still stops it: it stays stopped until `aweb start`, or until another automation of it runs at its time (`framework/docs/schedules.md`).
+- **A permanent agent that runs hears its mail and chat, as every other agent does.** Nothing woke it before: it found its mail only when it looked. Claude and Pi get aweb's channel, and any other program is woken by the background service (`aweb wake service`). That holds for mail and chat sent with `--e2ee` too: the agent's keeper, `aweb-resident-custody`, opens them for the run and encrypts its answers, after asking the service for the stored message and the run's grant each time, and renews the agent's key before it ends.
+- A permanent agent finds out what it can use: `aweb plugin installed` lists the apps of its run, and `aweb <app> help` and `aweb <app> <verb> --help` work there as in any agent's home. It can also call an app's tools that need no signature.
+- A permanent agent uses the apps that its team has installed. Each start gives its run the team's apps as they are then, with the tools that the team's admin approved, and nothing is installed or approved in the agent's own home. An app that cannot be read is left out and named; the agent starts all the same.
+- A person installs an app for a team: `aweb plugin install <origin> --team <team>`, signed in and outside an agent's directory, and `aweb plugin uninstall <app>` takes it away. The command first shows what the app can do and which permissions it asks for, and asks once; in a script, `--grant-scope` says yes to the permissions that it names. It never replaces the question at a terminal, and an app that asks for more than it names is not installed. The team's agents can use it at once, a permanent agent from its next start. In an organization its administrators may do this, unless its file gives `apps.install` to another team; anybody else is told whom to ask. An agent may not do it with its person's sign-in, and gets the command for them. A person who signed up in a browser, so that the service holds their key, can't add or remove apps yet, and the command says so. `aweb plugin uninstall` of an app that the team never had says so.
+- When the client tries a mail again by itself because no answer came, and the
+  server refuses that later try, `aweb` reads the mail by its ID: it says that the
+  mail was sent before, or that the outcome is not known (`unknown_outcome`,
+  exit 75) and which message to look for. A chat message is `unknown_outcome`.
+- A mail or chat that `aweb` could not send because the service or its registry did not answer a lookup says so to a person in every case: "Nothing was sent; send it again later." A reply into a thread, and a send to a teammate's name, showed the service's raw answer, and advised another spelling of the name, which could not help.
+- An agent of a second team, started from the browser, starts again on a computer whose `aweb-org.yaml` is as `aweb org create` wrote it: aweb adds the team to the file and keeps what it says of `report-agents`. A file that you have changed stays yours.
+- When the service stored a mail and its answer was lost, `aweb` looks the mail up by its ID and says that it was sent, or that the outcome is not known and under which ID to send it again; also for the first mail of a thread. A chat says to look in the conversation first.
+- **`aweb stop` always holds,** also for an agent that isn't running at that moment: one that is always on stays stopped until you start it, or until another automation of it runs at its time.
+- **Who waits for an answer in an encrypted chat gets it.** `aweb chat send-and-wait --e2ee` ended with "encrypted chat message is missing its encrypted envelope" when the answer came: the server sent the envelope on the stream as a text and not as an object. Update the server; the client stays as it is.
+- The wake service counts a message that waits under a sender status it does not know as refused, as it withholds its text, and tries it again as seldom as one.
+- `aweb id team add-member` checks the address and the ID that a registry returns before it writes them into the command that it gives you to run.
+- **`aweb id create --founder-home` signs for the agent it creates.** Run by a person at their terminal, it asks once, and the new agent answers to that person. Without a terminal it creates the agent and prints the command that signs for it.
+- `aweb id team add-member` asks who signed for an agent that has an address, and refuses one that nobody signed for, with the owner's command. `aweb org plan` names the next command while a declared permanent agent does not exist yet or its owner has not signed for it.
+- `aweb org apply` takes a new permanent agent by itself. It signs the definition only and reads no team membership, which is checked when the agent starts. `--membership-evidence` and `scripts/apply-own-domain-permanent-agent.py` are gone.
+- An ordinary agent made by this version keeps its mail and chat when you go back to an earlier version of aweb, and when you update again. A permanent agent isn't started by an earlier version; nothing is lost, and it starts again after the update.
+- **An automation in the organization's file can run a permanent agent:** `permanent-agent: NAME`, with `schedule:` or `on:`. The agent is started in its own home when it is stopped, and told its work as a message; its notes and files stay from one run to the next. `aweb org check` refuses a permanent agent without an owner.
+- `aweb org apply` refuses an `aweb-org.yaml` that isn't committed when the applied one was: applied like that, every automation would stop and no permanent agent would start. Commit it, then apply again.
+- **Before you update, if your `aweb-org.yaml` says `every-agent-answers-to-a-person: false`: give each permanent agent an `owner:`,** the `did:aw` of the person it answers to, and apply the file. Only its owner can start it, so an agent without one does not run, nor do the automations that name it, and `aweb org check` refuses the file. Everything else in an applied file goes on as before. In every other organization a permanent agent had to have an owner already.
+- **One command makes a permanent agent.** Name it in `aweb-org.yaml`, commit the file, and run `aweb spawn SOUL --team TEAM --permanent NAME` where you made your organization. The first time, it asks you once whether you want it, since you are responsible for what it does, takes it into its team, applies the file and starts it.
+- **A permanent agent is stopped and started like any other agent.** It has one working home, by its own name, which keeps its notes and files between runs: `aweb stop NAME`, `aweb start NAME`. Each start gives it a new grant and ends the one before, also after it was killed, and a stop ends it. A start that was interrupted never holds up the next one. If you have a run made before this release, retire it and start the agent again with `aweb spawn SOUL --team TEAM --permanent NAME`.
+- **A permanent agent by one command and one yes, in a new organization too.** `aweb spawn SOUL --team TEAM --permanent NAME`, where `aweb-org.yaml` doesn't name the agent: it shows the entry that it adds, the commit that it makes and what applying the file does, asks once, and makes and starts the agent. A directory that isn't in Git yet gets a history with only that file. Where another change waits, it writes nothing and gives the entry to add. A mistake in the file is said with its line, and the command works from a folder below.
+- **`aweb org apply` shows what the file changes before it signs, and asks once at a terminal,** also when nothing is removed. A script of your own, with no terminal, goes on as before. Where an agent doesn't start because `aweb-org.yaml` differs from the applied file, the refusal names `aweb org plan` and `aweb org apply`.
+- `aweb org plan` names the commit first where `aweb-org.yaml` isn't committed: "Commit aweb-org.yaml, then apply it with aweb org apply." The agent that comes with aweb commits the file whenever it adds a team.
+- After applying `aweb-org.yaml` from a commit that no remote has yet, aweb asks you to push the branch, and not to squash it: your organization's other computers look for that very commit. When the applied file can't be read on this computer, aweb asks before it replaces it. An agent that tries to make a permanent agent gets the command for its person.
+- `aweb spawn ... --permanent NAME` looks first whether this computer is added and aweb's background service runs, before it asks or makes anything, and says what to run. `aweb start` and `aweb spawn` say the same in plain words when the service stops in between.
+- `aweb org plan` shows what `aweb-org.yaml` changes of souls, automations, packages, capabilities and repositories too, by comparing it with the applied file; an added automation is said in plain words: what it does, when, on which computer and who is responsible. Starting a new permanent agent shows all of that before its one yes, and nothing that was not shown is signed: when the file or its commit changes meanwhile, nothing is applied. `aweb spawn ... --permanent NAME --help`, or with words that are not accepted, makes nothing.
+- A permanent agent may read and send chat as well as mail.
+- awid: many people and agents behind one internet address no longer meet the registry's read limits where its operator set none. For each address and minute the registry now allows 1200 reads of `certificate_status`, 600 of `id_certificate_status`, `certificate_fetch`, `certificate_list`, `team_get`, `team_server_get`, `revocation_list`, `did_key` and `address_get`, and 300 of `did_log`; it was 30 to 120. The built-in limits of writes are the same; an install with `docker-compose.own.yml` now allows 200 ID registrations an hour for each address (`did_register`), and `AWID_RATE_LIMITS` still sets a deployment's own.
+- A person whose key the hosted service holds can start and end a run of a permanent agent they own: the start checks that the owner is current and in the team, and no longer opens their key. A start that is refused says why, also when somebody else added the machine or owns the agent.
+- An automation in `aweb-org.yaml` runs only where its `owner:` is the person its agent would answer to: the one who added the machine, by their `did:aw` or the name they have in the team. Before, an agent started for one person's automation could answer to somebody else, and nothing said so.
+- `oats schedule test` and `oats trigger test` say when an automation of the organization's file would be refused on this machine because of its `owner:`.
+- `deploy/team`: `team.registryUrl` is `https://api.awdid.org` when the file does not give it, in place of `https://api.awid.ai`, which takes no writes any more. If your file has no `team.registryUrl`, write into it, before you upgrade, the registry that your domain's `_awid` record names. Otherwise the server may read your team at another registry than its own, as a stranger.
+- **An agent does not apply your organization's file.** In an agent's session `aweb org apply` refuses, and so does `aweb spawn --permanent` where it would apply the file: the agent leaves the command to you. In a terminal that you opened yourself, and in your own scripts, nothing changes; one that was opened from an agent's session counts as the agent's.
+- **An agent that cannot hear its mail says so.** When the connection that an agent listens on stays away for 20 seconds, or the service refuses it, `aweb status` and the apps show "It cannot hear its mail" with the reason, for example that the service's certificate is not trusted. It goes when the connection is back. This holds for every way an agent listens: the stream form of Claude, the Claude plugin, Pi, and the wake service.
+- An agent uses the apps that its team has installed, with no `aweb plugin install` of its own: `aweb <app> <verb>` and `aweb <app> help` follow the team's installation, and stop when the team uninstalls the app. The app's manifest is the one that the team approved, or none. That holds for a home with a copy of its own too: the copy is used while it is the approved manifest, or while the team's service cannot be read.
+- The capability `aweb.tasks` teaches an agent to use the tasks of its team, in the app Tasks. As a default of an organization it is left out of an agent whose team does not have the app; the start says so in one sentence. Installing Tasks does not add this capability to the homes of agents that exist already, a permanent agent's included. When a start can't read which apps the team has, it says so.
+- **`aweb mail` in an agent's own directory finds that agent,** and says as whom it acts. In a plain terminal there it answered that there is no agent in the directory, or that nobody is signed in. Naming the directory with `--identity-home` now says where the agent's ID is, in place of words about a symbolic link.
+- **Before you update:** an app that was installed in one agent's home, but that the team does not have, is an unknown command afterwards when the team has a coordination server. Install it for the team with `aweb plugin install <origin>`; every agent of the team then has it. Apps that an agent installed for its own identity stay as they are, and so do those in a team without a coordination server.
+- **An automation of the organization's file goes on after its last agent was lost.** When the computer restarted during a run, or the agent's program ended without retiring, that automation never ran again, and nothing said so; a trigger took no pull request any more. The lost agent now stays as it is, and the next run starts at its time. A start whose outcome was unclear is settled by the computer within 10 minutes, where it waited for `schedule reconcile`.
+- **You decide whether your team sees what the agents on your computers do.** `report-agents: true` under `rules:` in the `aweb-org.yaml` that you applied turns it on; `false`, or no such line, sends nothing. A new organization's file has the line, with what is sent and to whom: which agents run, whether they work, and when; nothing that they write and no names of files. Without an applied file, `aweb machine add --report-agents` or `aweb machine report-agents on` turns it on for that computer, and `off` turns it off. A computer added before this version sends nothing until it is told to. Update every computer that reads the file before you add the line: an older aweb refuses a file with a word it does not know (`docs/agent-state.md`).
+- Agents and MCP tools no longer show the text of a message whose sender check gave an answer that they do not know, as from a newer client or service. Such a message is withheld like one that failed, with the command to read it on purpose. What is shown for every answer that they know stays as it was.
+- The agent that comes with aweb can set up an agent that starts by itself, at a set time or when a pull request opens, and says what the computer needs for it. It keeps a new soul in a folder on your computer unless you want it online, and shows you the text to judge. An organization in a folder without a repository online can run automations: its `aweb-local.yaml` then needs only `machine:`.
+- **aweb keeps the keys it writes out of your commits.** Where you name a folder for a new identity, it says that the folder holds a private key, and makes none where it can't keep it out of the repository around it. If Git has a key of an agent already, starting that agent says which one and what to do.
+- When a sender could not be checked, for example because a registry was not reached, the message no longer carries a mismatch that nobody found. An agent in Claude Code is told what happened and how to check again.
+- **The wake service asks less.** A team that has no server yet was looked up at its registry every 3 seconds, for as long as the computer that holds its key was on. It is now asked about ever less often, down to once a minute, and at once when its server is set on that computer.
+- `aweb mail inbox` says how to answer a question by the number of a choice: `aweb mail answer ID N`.
+- **A server behind a company's own certificate authority.** The channel and the wake service, which run on Node.js, now trust the authorities that the `aweb` command trusts: the file that `SSL_CERT_FILE` names, else the system's own. Before, mail went by hand and no agent was woken. On a Mac the keychain is read by Node.js 22.19 and 24.6 or later. A `NODE_EXTRA_CA_CERTS` of your own stands.
+- The registry keeps one standing certificate for each member of a team. A second one is refused (`member_has_certificate`, with the name that the member has), also under the same name, where it was `alias_active`. With `aweb` the one who invites meets the refusal, and no invitation is made. `aw id team reissue-cert` for a member who still has two from before, under two names, revokes the one and is then refused; they stay a member under the other name. A registration that names the member's certificate in `replaces` ends it and registers the new one in one act. A revoked certificate says in `replaced_by` which one the member has next, in its status and in the list of revocations. Registry migrations 010 to 012; 011 builds indexes concurrently, outside a transaction, and wants a direct or session-pooled connection.
+- `aweb org create`, run again after an update in a directory that an older aweb had begun, goes on. The `aweb-org.yaml` that the older one wrote was taken for somebody else's, because the new one has a line more.
+- `aweb retire --self`, which the task of an agent that starts by itself tells it to end with, works without the agent's name. It was refused, and an agent that stopped there held up its next run.
+- A server reads only what changed in a team's list of revoked certificates. Before, it read the whole list about once a minute for each team in use, 50 requests at 10,000 revocations, and above 100,000 the read failed and the team was refused. `GET /v1/namespaces/{domain}/teams/{name}/revocations` gives a `position` and takes it back as `after`; a page has up to 1,000 rows. With an older registry the server reads the whole list, as before. Registry migrations 006 to 008; 008 builds an index concurrently, outside a transaction.
+- aweb names the right next step in more places. An `aweb org apply` without a confirmed result sends you to `aweb org plan`, which shows whether the change is in, and no longer to a second apply, which submits the file as it is by then. A change that the registry declined is said in words. `aweb machine add` on a computer whose Node.js cannot be used no longer tells you to start an agent there, and says when the request was refused in the browser or ran out. A start that Claude's first questions hold up says what Claude asks and where to answer.
+- **`aweb status` says when an agent's program has ended.** Such an agent read `idle`, like one that was stopped, while nobody answered what was sent to it. It now reads `ENDED`, with the command that starts it again.
+- A server that is configured with no registry uses `https://api.awdid.org`.
+- The server asks the registry that a domain's `_awid` record names, for an address, a contact, a sender and a foreign team that connects. For a domain that names none it asks its own (`AWID_REGISTRY_URL`). Before, a server on any registry but `https://api.awid.ai` asked its own about every domain, and federation asked a public one. A DNS look-up that fails is a `503`, never another registry's answer. If `AWID_REGISTRY_URL` is an inner address (such as `http://awid:8010`) while your domains' records name the public one, set the public one: otherwise the server reads your own domains as a stranger, without its token, and cannot read a private team. The server and the registry now refuse an `_awid` record that they do not understand in full: one with a word other than `awid`, `controller` and `registry`, with a part that has no `=`, with an empty `registry=`, or, on a server that is configured with another registry, one that names `https://api.awid.ai`, which takes no writes any more. Before, they passed over the first three, as the `aweb` command still does. So look at your domain's record before you upgrade: `awid=v1; controller=did:key:...; registry=https://...;` is the whole form.
+- A server with `AWEB_MEMBER_STANDING=true` goes on by itself after its registry was restored from a backup or switched to another copy of its database. It names its place in the registry's feed by a mark, and one that the registry does not know is answered with the recent ends. Such a server also reads the feed when it starts, and no more at the first request. Older servers and registries work with newer ones as before; the self-hosting guide has the step for them after a restore. Registry migrations 013 and 014; 013 rewrites the feed's table, 014 builds an index concurrently, outside a transaction.
+- **A team sees what an agent on another computer does:** working, idle, needs somebody, stopped, failed or lost. The computer's background service (`aweb wake service`) tells the service of the agent's team, which gives it to the team's members as `live` on each agent, and says on the team's event stream when to read again (docs/agent-state.md). A computer that has been silent for 10 minutes reads "unknown", with its last word. An agent that was connected before the service was updated has no state until its next start.
+- `aweb plugin installed` lists the apps that your team has installed and its agents can use. A person asks as themselves, an agent from its own home. `--json` answers with `team_id` and `apps`.
+- When `aweb` reads mail or chat, it asks who answers for a sender with a permanent
+  ID, as the channel does, and gives it as `responsibility` in `--json`. A message
+  from an identity that had ended when it came is `failed`. What came before the end
+  keeps its status, and is shown with "this identity has ended since" (`ended_at`).
+  The registry of the sender's ID has to run awid-service 0.5.34 or newer: an older
+  one does not say whether an ID is enrolled, and every sender with a permanent ID
+  there reads `verification_stale`. Update a registry of your own first.
 - `aweb id enroll` has a new person type the passphrase of their key a second time, and creates nothing where the two differ. In 0.1.9 it did not ask again, so a slip went unnoticed and the key did not open with the passphrase the person meant.
 - `aweb-key-holder found`, with which the operator names the founder, runs without `--registry-origin` and `--origin`, as `docs/own-servers-install.md` and `aweb org prepare` write it.
 - The command that aweb prints for your first agent fits your computer: `aweb spawn aweb-agent` with Claude Code, and with `--harness codex` or `--harness pi` where only Codex or Pi is installed. With none of them it says that you need one. The install guide names all three.
@@ -2490,6 +2576,65 @@ New entries go in files of their own under `changelog/`; see
 
 
 ## Release preparations
+
+### Release preparation: aweb 0.1.11
+
+Changes are since `aweb-v0.1.10`. This release publishes one thing, the `aweb`
+client 0.1.11. Whoever runs the aweb server or the registry takes them from the
+tag `aweb-v0.1.11` of this repository, both from the same commit.
+
+**Before you install it**
+
+- Update every `aweb` that uses the same home directory, and every computer that
+  reads your organization's file before you add anything new to that file: an
+  earlier version refuses the whole file then, and starts nothing.
+- If your `aweb-org.yaml` says `every-agent-answers-to-a-person: false`, give each
+  permanent agent an `owner:` and apply the file. One without an owner does not
+  run.
+- If you have a run of a permanent agent made before this release, retire it and
+  start the agent again with `aweb spawn SOUL --team TEAM --permanent NAME`.
+- An app that was installed in one agent's home, and that the team does not have,
+  is an unknown command afterwards. Install it for the team with
+  `aweb plugin install <origin>`.
+- If you run your own registry or server: update the registry first. The registry
+  has migrations 006 to 014, the server 028 and 029. `deploy/team` reads `https://api.awdid.org` where your
+  file gives no `team.registryUrl`; set it to the registry that your domain's
+  `_awid` record names.
+- Before you go back to an earlier version, take the `report-agents` line and the
+  automations of permanent agents out of `aweb-org.yaml`, commit it, push it and
+  apply it, while you are still on 0.1.11.
+
+**What you can do now**
+
+- Make a permanent agent with one command and one yes: `aweb spawn SOUL --team
+  TEAM --permanent NAME`. It has one home, which keeps its notes, and you stop and
+  start it like any other agent.
+- Write to it by mail and chat: it hears both while it runs.
+- Keep it running: an automation that names a `permanent-agent:` and has neither
+  `schedule:` nor `on:` brings it back when it falls over, in its last
+  conversation. With `schedule:` or `on:` the automation gives it work at its time.
+- Decide whether your team sees what the agents on your computers do:
+  `report-agents` in `aweb-org.yaml`, or `aweb machine report-agents on`.
+- Install an app for a whole team: `aweb plugin install <origin> --team <team>`.
+  Every agent of the team can use it.
+- See what `aweb org apply` changes before you sign it, and be asked once. An
+  agent does not apply the file; it leaves the command to you.
+- Read in `aweb status` that an agent's program has ended, or that an agent cannot
+  hear its mail, and why.
+
+**For programs**
+
+- A mail whose answer was lost is looked up by its ID. Where the outcome is not
+  known, `aweb` says so (`unknown_outcome`, exit 75) and does not say that nothing
+  was sent.
+- `aweb mail` and `aweb chat` with `--json` give who answers for a sender as
+  `responsibility`. It needs a registry with awid-service 0.5.34 or newer.
+- The registry keeps one standing certificate for each member of a team and
+  refuses a second one with `member_has_certificate`.
+- `AWEB_REGISTRY_DISCOVERY` takes the place of
+  `AWEB_FEDERATION_TEST_DEFAULT_REGISTRY`, which is gone.
+
+The entries under Unreleased have every change and its details.
 
 ### Release preparation: aweb 0.1.10
 

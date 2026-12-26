@@ -1,1 +1,0 @@
-- An address that had no delivery origin can be written to within seconds after its owner sets one.
