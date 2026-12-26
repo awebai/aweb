@@ -18,9 +18,10 @@ import (
 )
 
 // computerForPermanentAgents refuses a computer on which a permanent agent of
-// the person in use could not start: it is not theirs, or aweb's background
-// service, which holds the agent's identity while it runs, does not run.
-func computerForPermanentAgents(ctx context.Context, resolver awid.TXTResolver) error {
+// the person in use could not start by a spawn with the words args: it is not
+// theirs, it cannot run the agent's program, or aweb's background service,
+// which holds the agent's identity while it runs, does not run.
+func computerForPermanentAgents(ctx context.Context, resolver awid.TXTResolver, args []string) error {
 	root, err := machineHomePath()
 	if err != nil {
 		return err
@@ -33,6 +34,9 @@ func computerForPermanentAgents(ctx context.Context, resolver awid.TXTResolver) 
 		return err
 	}
 	if err := checkOwnersMachine(ctx, selected, resolver); err != nil {
+		return err
+	}
+	if err := programForPermanentAgents(ctx, args); err != nil {
 		return err
 	}
 	return backgroundServiceRuns(ctx)

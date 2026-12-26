@@ -121,7 +121,7 @@ const { callSession, parseMaxAge, readBudget } = await kernelImport("read-call",
 const { cachedWorkspace, legacyLayoutProblems, statusAnswer, statusView } = await kernelImport("roster-read", () => import("../lib/roster-read.mjs"));
 const { firstAgentStep, offeredSouls, spawnCommand } = await kernelImport("first-agent", () => import("../lib/first-agent.mjs"));
 const { memberLabel, memberRows, packageRows, workspaceName, workspaceStatusAnswer, workspaceStatusView } = await kernelImport("workspace-read", () => import("../lib/workspace-read.mjs"));
-const { expandInlineValues, flagValue } = await kernelImport("argv", () => import("../lib/argv.mjs"));
+const { expandInlineValues, flagValue, harnessOfFlags } = await kernelImport("argv", () => import("../lib/argv.mjs"));
 const { launchChoicesOfFlags } = await kernelImport("launch-choices", () => import("../lib/launch-choices.mjs"));
 const { APPROVAL_REMOVED, NATIVE_RECORD_REFUSED, HOST_RUN_USAGE, RESUME_LOCAL_ONLY, RETIRE_USAGE, SOUL_LAUNCH_USAGE, SPAWN_USAGE, SYNC_USAGE, TEAMS_USAGE, WORKTREE_USAGE, BOARD_USAGE, commandArgvProblem, commandFlags, permanentWordsProblem, sameWorkDeprecation, spawnTaskAsFlag } = await kernelImport("command-flags", () => import("../lib/command-flags.mjs"));
 
@@ -233,11 +233,10 @@ const die = (msg, exit = 1) => { console.error(`${clientCommand()}: ${msg}`); pr
  *  a 0.26-era Desktop pass it) — read either, with the deprecation warning. Both, disagreeing,
  *  are refused. `get` reads one flag (the command's own reader where it has one). */
 function harnessFlag(get = flag) {
-  const harness = get("harness"), runtime = get("runtime");
-  if (runtime === undefined) return harness;
-  if (harness !== undefined && harness !== runtime) cmdFail("E_BAD_ARGS", `--harness ${harness} and --runtime ${runtime} disagree; --runtime is the pre-0.27 name of --harness — give one`);
-  noteRuntimeName("the --runtime flag (use --harness)");
-  return runtime;
+  const { harness, old, problem } = harnessOfFlags(get);
+  if (problem) cmdFail("E_BAD_ARGS", problem);
+  if (old) noteRuntimeName("the --runtime flag (use --harness)");
+  return harness;
 }
 const cmdFail = (code, msg, details) => (JSON_MODE ? jsonFail(code, msg, details) : die(msg));
 /** Resolve the --dir flag with central validation: a value-taking flag given

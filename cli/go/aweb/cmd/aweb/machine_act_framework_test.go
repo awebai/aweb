@@ -13,6 +13,7 @@ import (
 	"github.com/awebai/aw/aweb/awconfig"
 	"github.com/awebai/aw/aweb/internal/personlocal"
 	"github.com/awebai/aw/aweb/internal/registrysel"
+	"io"
 	"net/http"
 	"os"
 	"os/exec"
@@ -28,6 +29,7 @@ import (
 	"github.com/awebai/aw/aweb/internal/frameworkbundle"
 	"github.com/awebai/aw/aweb/internal/frameworkbundle/frameworktest"
 	"github.com/awebai/aw/aweb/internal/orgcreate"
+	"github.com/creack/pty"
 )
 
 // machineActTmuxEnv names the directory of a real tmux. With it, the test
@@ -90,6 +92,8 @@ type frameworkActs struct {
 	// pair is the directory of the client and framework the machine runs;
 	// presented the file the soul's pi says what it was given in (standInPi).
 	pair, presented string
+	// founder is who was signed in here until the machine was added.
+	founder personlocal.Selection
 
 	start     func(name, soul, harness string) awid.MachineActAnswer
 	stopAgent func(name string) awid.MachineActAnswer
@@ -360,7 +364,7 @@ func newFrameworkActs(t *testing.T) frameworkActs {
 		signed.Invitation = service.invite(act["request_id"].(string), name)
 		return signed
 	}
-	return frameworkActs{ctx: ctx, w: w, a: a, service: service, framework: framework, ownerKey: ownerKey, harness: harness, tmux: tmux, pair: pair, presented: presented,
+	return frameworkActs{ctx: ctx, w: w, a: a, service: service, framework: framework, ownerKey: ownerKey, harness: harness, tmux: tmux, pair: pair, presented: presented, founder: selection,
 		start: start, stopAgent: stopAgent, is: is, agents: agents, hostedStart: hostedStart}
 }
 
@@ -954,13 +958,13 @@ func TestAStartThatFailedAfterItsSeatWasAdmitted(t *testing.T) {
 // the one that the start itself would run, on its launch configuration's PATH
 // and not on the caller's, so a person whose own pi is too old is asked, and
 // one whose configuration's pi is too old, or is not there, is told so, is not
-// asked, and nothing is made. The real framework says which.
+// asked, and nothing is made. The command is typed at a real terminal, and the
+// real framework says which.
 func TestAPermanentAgentsProgramIsLookedForBeforeItIsMade(t *testing.T) {
 	for _, marker := range agentRuntimeMarkers {
 		t.Setenv(marker, "")
 	}
 	f := newFrameworkActs(t)
-	useFramework(t, f.framework)
 	t.Chdir(f.w.directory)
 	pi := func(version string) string {
 		t.Helper()
@@ -982,41 +986,45 @@ func TestAPermanentAgentsProgramIsLookedForBeforeItIsMade(t *testing.T) {
 		t.Fatal(err)
 	}
 	writeFileMode(t, filepath.Join(configs, "launch-configs.yaml"), "launch-configs:\n"+
-		"  old: { harness: pi, env: { PATH: "+old+" } }\n"+
+		"  old: { harness: pi, default: true, env: { PATH: "+old+" } }\n"+
 		"  supported: { harness: pi, env: { PATH: "+supported+" } }\n"+
 		"  nowhere: { harness: pi, env: { PATH: "+nowhere+" } }\n", 0o600)
 
-	definition, problems, err := readOrgDefinition(f.ctx)
-	if err != nil || len(problems) > 0 {
-		t.Fatalf("read aweb-org.yaml: %v %v", problems, err)
+	// The founder is signed in at this computer again.
+	if _, err := personlocal.SelectForCompletion(f.founder); err != nil {
+		t.Fatal(err)
+	}
+	framework, err := json.Marshal(f.framework)
+	if err != nil {
+		t.Fatal(err)
 	}
 	before, err := os.ReadFile("aweb-org.yaml")
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, c := range []struct{ config, callers, says string }{
-		{"supported", old, ""},
-		{"old", supported, "the pi here is 0.80.3, and agents need 0.85.1 or newer"},
-		{"nowhere", supported, "pi is not available to its pane"},
+	for words, c := range map[string]struct{ callers, says string }{
+		// Past the program, to what is looked at next: here no service runs.
+		"--launch-config supported": {old, "background service"},
+		"--launch-config old":       {supported, "the pi here is 0.80.3, and agents need 0.85.1 or newer"},
+		"--launch-config nowhere":   {supported, "pi is not available to its pane"},
+		"--harness pi":              {supported, "the pi here is 0.80.3, and agents need 0.85.1 or newer"},
+		"--runtime pi":              {supported, "the pi here is 0.80.3, and agents need 0.85.1 or newer"},
 	} {
-		t.Setenv("PATH", c.callers+":"+os.Getenv("PATH"))
-		words, asked := strings.Fields("reviewer --team product --permanent librarian --launch-config "+c.config), 0
-		maker := permanentAgentMaker{resolver: f.w.stack.TXTResolver(), out: &bytes.Buffer{}, person: func() *personSelection {
-			person := noKeychain(t, f.a.person.Person.StableID, f.w.domain, &bytes.Buffer{})
-			person.Terminal = func() error { return nil }
-			person.Confirm = func(string) (bool, error) { asked++; return false, nil }
-			return person
-		}, computer: func(ctx context.Context) error { return programForPermanentAgents(ctx, words) }}
-		err := maker.start(f.ctx, definition, "product", orgPermanentAgent{Name: "librarian", Address: f.w.domain + "/librarian", Soul: "reviewer", Owner: &f.a.person.Person.StableID})
-		if c.says == "" {
-			if refusalCode(err) == "permanent_agent_program" || asked != 1 {
-				t.Errorf("a supported pi: %v, asked %d times", err, asked)
-			}
-		} else if refusalCode(err) != "permanent_agent_program" || !strings.Contains(err.Error(), c.says) || !strings.HasSuffix(err.Error(), "Nothing was created.") || asked != 0 {
-			t.Errorf("%s: %v, asked %d times", c.config, err, asked)
+		cmd := exec.CommandContext(f.ctx, filepath.Join(f.pair, "aweb"), append(strings.Fields("spawn reviewer --team product --permanent librarian"), strings.Fields(words)...)...)
+		cmd.Env = append(callerEnvironment(), clientZoneEnv+"="+f.w.stack.zoneAddress(), clientFrameworkEnv+"="+string(framework), "PATH="+c.callers+":"+os.Getenv("PATH"))
+		terminal, err := pty.StartWithSize(cmd, &pty.Winsize{Rows: 50, Cols: 1000})
+		if err != nil {
+			t.Fatal(err)
+		}
+		// It ends when the command does (EIO on Linux). Nobody answers, so a
+		// question would hold it to the test's end.
+		screen, _ := io.ReadAll(terminal)
+		_ = terminal.Close()
+		if err := cmd.Wait(); err == nil || !strings.Contains(string(screen), c.says) || strings.Contains(string(screen), "[y/N]") || strings.Contains(string(screen), "0.80.3") != strings.Contains(c.says, "0.80.3") {
+			t.Errorf("aweb spawn … %s: %v\n%s", words, err, screen)
 		}
 		if now, err := os.ReadFile("aweb-org.yaml"); err != nil || !bytes.Equal(now, before) {
-			t.Errorf("%s: aweb-org.yaml is changed: %v\n%s", c.config, err, now)
+			t.Errorf("%s: aweb-org.yaml is changed: %v\n%s", words, err, now)
 		}
 	}
 	if homes, err := awconfig.PathInUserState("permanent-agents"); err != nil {

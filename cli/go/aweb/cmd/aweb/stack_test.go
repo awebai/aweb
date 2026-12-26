@@ -12,6 +12,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/awebai/aw/aweb/internal/frameworkbundle"
 	"io"
 	"net"
 	"net/http"
@@ -233,8 +234,20 @@ func zoneResolver(address string) *net.Resolver {
 // its own process, whose DNS is the stack's server at the address it holds.
 const clientZoneEnv = "AWEB_TEST_CLIENT_ZONE"
 
+// clientFrameworkEnv holds, as JSON, the framework that such a client runs: a
+// test binary has none beside it.
+const clientFrameworkEnv = "AWEB_TEST_CLIENT_FRAMEWORK"
+
 func runAsClient(zone string) int {
 	net.DefaultResolver = zoneResolver(zone)
+	if given := os.Getenv(clientFrameworkEnv); given != "" {
+		var framework frameworkbundle.Framework
+		if err := json.Unmarshal([]byte(given), &framework); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			return 1
+		}
+		foregroundFramework = func() (frameworkbundle.Framework, error) { return framework, nil }
+	}
 	return run()
 }
 

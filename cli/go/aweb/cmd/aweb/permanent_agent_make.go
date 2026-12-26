@@ -88,12 +88,7 @@ func makeDeclaredPermanentAgent(cmd *cobra.Command, args []string) (made error) 
 		return nil
 	}
 	maker := permanentAgentMaker{resolver: teamServiceResolver, out: cmd.ErrOrStderr(), person: func() *personSelection { return creatingPerson(cmd) }, command: append([]string{"aweb", "spawn"}, args...),
-		computer: func(ctx context.Context) error {
-			if err := computerForPermanentAgents(ctx, teamServiceResolver); err != nil {
-				return err
-			}
-			return programForPermanentAgents(ctx, args)
-		}}
+		computer: func(ctx context.Context) error { return computerForPermanentAgents(ctx, teamServiceResolver, args) }}
 	return maker.start(ctx, definition, team, orgPermanentAgent{Name: name, Address: definition.Organization + "/" + name, Soul: soul, Owner: &selected.ID})
 }
 
