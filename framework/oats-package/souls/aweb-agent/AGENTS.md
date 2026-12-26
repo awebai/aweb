@@ -127,7 +127,7 @@ Wait for their yes.
    `aweb-org.yaml` alone. From then on, commit every change to it before the
    person applies it, or the automations stop.
 4. Ask the person to run, in the organisation's directory, `aweb org apply`,
-   and then `aweb machine add`, which sets the timer on this computer, and to
+   which shows what the file changes and asks them once, and then `aweb machine add`, which sets the timer on this computer, and to
    tell you when both are done.
 5. Then run `aweb automations refresh` and `aweb schedule list` in `./work`
    yourself, and tell the person in words when it starts next.

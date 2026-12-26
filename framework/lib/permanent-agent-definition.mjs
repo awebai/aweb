@@ -50,7 +50,7 @@ export function verifyPermanentAgentDefinition(path, selection, binding) {
   if (!object.ok) throw unavailable("the applied definition's exact Git object is unavailable here");
   const committed = Buffer.from(object.out, "latin1");
   if (!committed.equals(readFileSync(path))) {
-    throw unavailable("aweb-org.yaml differs from the definition in the current applied organization record");
+    throw unavailable(`${ORG_FILE} here differs from the applied one, and an agent starts only as applied: aweb org plan shows the difference, and aweb org apply applies it. Then run this again`);
   }
   const declaration = selectDefinition(readOrganisation(committed, path), selection);
   if (binding.organization !== declaration.organization || binding.team_id !== declaration.teamID ||

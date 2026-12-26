@@ -2719,14 +2719,16 @@ be read here, they are listed as not compared. What is signed is the plan that
 was made, or shown: when the file or its commit is another by then, nothing is
 applied (`definition_changed`).
 
-Hosted or own-domain, `aweb org apply` asks before it removes anything: when
-the file would remove a team, or a machine, an operation or a permanent agent
-of one, the command names each and asks at the terminal. A no is
-`apply_not_confirmed`. With no person at a terminal it refuses with
-`confirmation_required`, naming them. On an own
-domain, where publishing replaces whatever record is there, a record that
-changed while the person answered is `organization_changed`. Each applies
-nothing. A file that removes nothing is not asked about.
+Hosted or own-domain, `aweb org apply` prints the plan before it signs anything,
+as `aweb org plan` prints it, each change on one line whatever a name in the
+file holds. At a terminal it then asks once: "Apply these changes to acme.com?
+[y/N]". A no is `apply_not_confirmed`. Without a terminal it goes on, so that a
+person's own script works, unless the file would remove a team, or a machine, an
+operation or a permanent agent of one: then it refuses with
+`confirmation_required`, naming them. With `--json` it asks about a removal
+only. On an own domain, where publishing replaces whatever record is there, a
+record that changed while the person answered is `organization_changed`. Each
+refusal applies nothing. A file that changes nothing is not asked about.
 
 An agent does not apply the file, whatever it changes. In a
 recognised agent runtime `aweb org apply`, and the apply in `aweb spawn

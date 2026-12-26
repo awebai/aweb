@@ -168,10 +168,12 @@ def build(repo, out, run, deadline=None, clock=None, environ=None):
 
 class Base(unittest.TestCase):
     def setUp(self):
-        self.pair_dir = Path(tempfile.mkdtemp())
+        self.pair_dir = Path(self.enterContext(tempfile.TemporaryDirectory()))
         self.environ = pair(self.pair_dir)
-        self.out = Path(tempfile.mkdtemp()) / "lane"
-        self.evidence = Path(tempfile.mkdtemp()) / "evidence"
+        self.out = Path(self.enterContext(tempfile.TemporaryDirectory())) / "lane"
+        self.evidence = (
+            Path(self.enterContext(tempfile.TemporaryDirectory())) / "evidence"
+        )
 
     def run_lane(self, world, journeys, clock=None):
         printed = io.StringIO()
@@ -370,7 +372,7 @@ class Removal(Base):
     def test_a_removal_that_leaves_the_runtime_in_place_is_read_back_as_a_cleanup_failure(
         self,
     ):
-        work = Path(tempfile.mkdtemp()) / "case"
+        work = Path(self.enterContext(tempfile.TemporaryDirectory())) / "case"
         (work / "private").mkdir(parents=True)
         original = lane.shutil.rmtree
         lane.shutil.rmtree = lambda path: None
@@ -561,11 +563,11 @@ class Crossed(Base):
 
 class Main(unittest.TestCase):
     def test_a_lane_that_cannot_start_still_leaves_its_verdict_in_the_evidence(self):
-        directory = Path(tempfile.mkdtemp())
+        directory = Path(self.enterContext(tempfile.TemporaryDirectory()))
         environ = pair(directory)
         out, evidence = (
-            Path(tempfile.mkdtemp()) / "lane",
-            Path(tempfile.mkdtemp()) / "evidence",
+            Path(self.enterContext(tempfile.TemporaryDirectory())) / "lane",
+            Path(self.enterContext(tempfile.TemporaryDirectory())) / "evidence",
         )
         printed = io.StringIO()
         with redirect_stdout(printed):
@@ -591,7 +593,7 @@ class Main(unittest.TestCase):
 
 class Pair(unittest.TestCase):
     def setUp(self):
-        self.directory = Path(tempfile.mkdtemp())
+        self.directory = Path(self.enterContext(tempfile.TemporaryDirectory()))
         self.environ = pair(self.directory)
 
     def test_the_admitted_pair_matches_every_pin(self):
@@ -606,8 +608,8 @@ class Pair(unittest.TestCase):
             lane.lane(
                 self.directory,
                 REPO,
-                Path(tempfile.mkdtemp()) / "lane",
-                Path(tempfile.mkdtemp()) / "evidence",
+                Path(self.enterContext(tempfile.TemporaryDirectory())) / "lane",
+                Path(self.enterContext(tempfile.TemporaryDirectory())) / "evidence",
                 run=Journeys(),
                 held=World(),
                 build=lambda *a, **k: built.append(1),

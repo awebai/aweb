@@ -182,7 +182,7 @@ func checkHostedOrgApply(t *testing.T, o hostedOrganization) {
 		t.Run(name, func(t *testing.T) {
 			service.answer(c.answers...)
 			out, err := apply(t, orgApply{person: asPerson, wait: time.Minute})
-			if confirmationClass(err) != c.code || !strings.Contains(err.Error(), c.says) || out != "" {
+			if confirmationClass(err) != c.code || !strings.Contains(err.Error(), c.says) || strings.Contains(out, "Applied") {
 				t.Fatalf("got %q, %v", out, err)
 			}
 			unchanged(t)
@@ -241,14 +241,14 @@ func checkHostedOrgApply(t *testing.T, o hostedOrganization) {
 
 	// A removal is confirmed before the person's key is used.
 	o.define(t, "  admin: {}\n")
-	asks := "Applying aweb-org.yaml to " + o.domain + " will:\nremove machine build-1 from team admin\nApply it? [y/N] "
+	asks := "remove machine build-1 from team admin\nApply these changes to " + o.domain + "? [y/N] "
 	out, err = apply(t, orgApply{person: nobody, confirm: func(question string) (bool, error) {
 		if question != asks {
 			t.Errorf("asked %q, want %q", question, asks)
 		}
 		return false, nil
 	}})
-	if confirmationClass(err) != "apply_not_confirmed" || out != "" || len(service.asked) != 0 {
+	if confirmationClass(err) != "apply_not_confirmed" || out != "remove machine build-1 from team admin\n" || len(service.asked) != 0 {
 		t.Fatalf("a no: %q, %v, %d requests", out, err, len(service.asked))
 	}
 	service.answer(applyAnswer{status: 200, body: `{"status":"applied","instruction_id":"i-2"}`, does: func(asked map[string]any) {
@@ -345,7 +345,7 @@ func TestHostedOrgPermanentAgentRefusesReassignedAddressAfterConfirmation(t *tes
 			return true, nil
 		},
 	}, false)
-	if !confirmed || confirmationClass(err) != "agent_identity_conflict" || out.Len() != 0 || len(service.asked) != 0 {
+	if !confirmed || confirmationClass(err) != "agent_identity_conflict" || strings.Contains(out.String(), "Applied") || len(service.asked) != 0 {
 		t.Errorf("reassigned address: confirmed %v, %d POSTs, output %q, err %v", confirmed, len(service.asked), out.String(), err)
 	}
 	if after := org.published(t); !reflect.DeepEqual(before, after) {
