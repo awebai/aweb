@@ -26,6 +26,7 @@ from awid.dns_auth import (
     require_timestamp,
 )
 from awid.dns_auth import validate_did_key as _validate_did_key
+from awid.key_times import KeyTime, WordKind
 from awid.pagination import (
     decode_cursor,
     encode_cursor,
@@ -47,6 +48,7 @@ from awid.signing import (
 from awid.team_certificate import TeamCertificateError, verify_team_certificate_claims
 from awid.team_ids import build_team_id
 from awid.team_server_record import TeamServerRecordError, verify_team_server_record
+from awid.utc_timestamps import parse_utc_microseconds, parse_utc_seconds
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from fastapi.exceptions import RequestValidationError
 from pgdbm.errors import QueryError
@@ -72,6 +74,7 @@ from awid_service.standing_feed import (
     new_handle,
     sign_member_standing,
 )
+from awid_service.team_key_words import KeyWords, member_keys
 
 _TEAM_NAME_PATTERN = re.compile(r"^[a-z0-9]([a-z0-9-]*[a-z0-9])?$")
 
@@ -2114,6 +2117,17 @@ def _key_trust(times: dict[str, KeyTime | None]) -> list[KeyTrust]:
     ]
 
 
+def _invalid_cutoff(message: str, counts: KeyTime | None) -> HTTPException:
+    return HTTPException(
+        status_code=409,
+        detail={
+            "code": "invalid_cutoff",
+            "message": message,
+            "not_trusted_since": None if counts is None else counts.since.isoformat(),
+        },
+    )
+
+
 async def _say_key_words(
     tx, domain: str, name: str, certificate, body: CertificateRevokeRequest
 ) -> list[KeyTrust]:
@@ -2129,7 +2143,11 @@ async def _say_key_words(
         did_key=certificate["member_did_key"],
     )
     words = await KeyWords.open(tx, domain, name)
+    now = await tx.fetch_value("SELECT clock_timestamp()")
     for again in body.trust_again:
+        since = None if again.since is None else _wire_time(again.since)
+        if since is not None and since > now:
+            raise _invalid_cutoff("The time is in the future; nothing changed", None)
         if again.did_key not in keys:
             raise HTTPException(
                 status_code=409,
@@ -2143,27 +2161,19 @@ async def _say_key_words(
             keys,
             WordKind.TRUST_AGAIN,
             again.did_key,
-            since=None if again.since is None else _wire_time(again.since),
+            since=since,
             certificate_id=body.certificate_id,
         )
     if body.effective_from is not None:
         since = _wire_time(body.effective_from)
         did_key = certificate["member_did_key"]
         counts = (await words.times(keys)).get(did_key)
-        if since > await tx.fetch_value("SELECT clock_timestamp()") or (
-            counts is not None and since > counts.since
-        ):
-            raise HTTPException(
-                status_code=409,
-                detail={
-                    "code": "invalid_cutoff",
-                    "message": "The time is in the future, or later than the one that"
-                    " counts for this key; nothing changed. To correct a time to a"
-                    " later one, say it with trust_again",
-                    "not_trusted_since": None
-                    if counts is None
-                    else counts.since.isoformat(),
-                },
+        if since > now or (counts is not None and since > counts.since):
+            raise _invalid_cutoff(
+                "The time is in the future, or later than the one that counts for"
+                " this key; nothing changed. To correct a time to a later one, say"
+                " it with trust_again",
+                counts,
             )
         if counts is None or since < counts.since:
             await words.say(
