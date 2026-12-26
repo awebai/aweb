@@ -68,7 +68,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        journey: [TestInstalledPairMakesAPermanentAgentByOneYes, TestInstalledPairRunsAPermanentAgent, TestInstalledPairsTimerStartsAnAgentOnAMac]
+        journey: [TestInstalledPairMakesAPermanentAgentByOneYes, TestInstalledPairRunsAPermanentAgent, TestInstalledPairsTimerStartsAnAgentOnAMac, TestInstalledPairAgentsHearTheirMessages]
     steps:
       - uses: actions/checkout@v7
         with:
