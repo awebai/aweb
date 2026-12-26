@@ -14,6 +14,7 @@ import (
 	"github.com/awebai/aw/aweb/awid"
 	"github.com/awebai/aw/aweb/internal/founderauth"
 	"github.com/awebai/aw/aweb/internal/personlocal"
+	"github.com/awebai/aw/aweb/internal/registrysel"
 	"github.com/awebai/aw/aweb/internal/standinghome"
 )
 
@@ -56,7 +57,10 @@ func (m heldAgentMaker) make(ctx context.Context, teamID string, agent orgPerman
 	} else if err != nil {
 		return err
 	}
-	return m.addressed(ctx, agent, invitation.ID)
+	if err := m.addressed(ctx, agent, invitation.ID); err != nil {
+		return err
+	}
+	return m.recordAddress(ctx, home, agent)
 }
 
 // computer is the ID of this computer, which the person added.
@@ -171,4 +175,50 @@ func heldAgentEnded(agent orgPermanentAgent, err error) error {
 // heldAgentHome is where the own identity of the held person's agent goes.
 func heldAgentHome(agent orgPermanentAgent, domain string) (string, error) {
 	return awconfig.PathInUserState("permanent-agents", "homes", domain, agent.Name)
+}
+
+// recordAddress writes the agent's address into its own identity here, which
+// its membership and each run read, once the registry gives that address with
+// this ID and key: the service's word alone is not enough.
+func (m heldAgentMaker) recordAddress(ctx context.Context, home standinghome.Home, agent orgPermanentAgent) error {
+	self, err := selectStandingIdentity(home, m.resolver)
+	if err != nil {
+		return err
+	}
+	if self.record.Address == agent.Address {
+		return nil
+	}
+	if self.record.Address != "" {
+		return refuse("address_mismatch", "The identity in %s is %s and not %s.", home.Root, self.record.Address, agent.Address)
+	}
+	domain, name, err := parseAddress(agent.Address)
+	if err != nil {
+		return err
+	}
+	registry, err := registrysel.Client(m.resolver, self.record.RegistryURL)
+	if err != nil {
+		return err
+	}
+	pin, err := addressRegistry(ctx, registry, m.resolver, domain, self.record.RegistryURL)
+	if err != nil {
+		return err
+	}
+	registered, err := namespaceAddress(ctx, registry, pin, domain, name, self.key)
+	if err != nil {
+		return fmt.Errorf("read back %s: %w", agent.Address, err)
+	}
+	if registered.DIDAW != self.record.StableID || registered.CurrentDIDKey != self.record.DID {
+		return refuse("address_mismatch", "%s is registered for another identity, so the agent wasn't started.", agent.Address)
+	}
+	return withHomeLock(home, func() error {
+		current, err := awconfig.LoadWorktreeIdentityFrom(filepath.Join(home.Root, "identity.yaml"))
+		if err != nil {
+			return err
+		}
+		if current.StableID != registered.DIDAW || current.DID != registered.CurrentDIDKey || current.Address != "" {
+			return refuse("address_mismatch", "The identity in %s changed while its address was read. Run the same command again.", home.Root)
+		}
+		current.Address = agent.Address
+		return standinghome.WriteIdentity(home, current, current.RegistryURL)
+	})
 }
