@@ -161,7 +161,7 @@ only the secrets, the logins and the installs that capture their shell.
 
        ```bash
        git -C "<dir>" ls-tree -r --name-only HEAD
-       P='BEGIN [A-Z ]*PRIVATE KEY|(api[_-]?key|secret|token|passw(or)?d)[a-z0-9_-]*[[:space:]]*[:=]' && git -C "<dir>" log --all --root -m -i -G"$P" --format='%h' --name-only | sort -u
+       P='BEGIN [A-Z ]*PRIVATE KEY|(api[_-]?key|secret|token|passw(or)?d)[a-z0-9_-]*[[:space:]]*[:=]' && git -C "<dir>" log --all --root -m --text -i -G"$P" --format='%h' --name-only | sort -u
        ```
 
        Uncommitted changes stay behind unless they are committed first,
@@ -182,7 +182,7 @@ only the secrets, the logins and the installs that capture their shell.
          such as `.env.example` are not), or one holding a private key (a
          file the content scan named that `grep -l 'BEGIN [A-Z ]*PRIVATE KEY' <file>`
          matches, or
-         `git -C "<dir>" log --all --root -m -G'BEGIN [A-Z ]*PRIVATE KEY' --format='%h' --name-only`).
+         `git -C "<dir>" log --all --root -m --text -G'BEGIN [A-Z ]*PRIVATE KEY' --format='%h' --name-only`).
          A new repository leaves these out. In a repository with commits,
          one in its history means push nothing.
        - **Possible:** every other file the content scan named. Ordinary
