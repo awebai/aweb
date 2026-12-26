@@ -304,11 +304,7 @@ func definitionAt(ctx context.Context, commit string) (*orgDefinition, error) {
 	if err != nil {
 		return nil, err
 	}
-	definition, _, err := orgDefinitionOf(ctx, framework, source)
-	if err == nil && definition == nil {
-		err = errors.New("it is not valid here")
-	}
-	return definition, err
+	return standingOrgDefinition(ctx, framework, source)
 }
 
 func registryHasNo(err error) bool {
