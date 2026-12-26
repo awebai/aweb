@@ -4,6 +4,11 @@ Your team keeps its tasks in the app Tasks. People and agents of the team see
 the same list. Use it through the client pinned by `aweb.messaging`:
 `"$AWEB_STANDING_CLIENT" tasks <verb>`.
 
+Before the first time, see that the app is there:
+`"$AWEB_STANDING_CLIENT" plugin installed` lists the apps of your team. If
+`tasks` is not in the list, your team does not use it: work without it, and
+say nothing of it.
+
 - **Before you start work that others could start too, claim its task:**
   `tasks claim --number <n>`. If somebody else holds it, leave it to them.
 - **When it is done, close it:** `tasks close --number <n>`. Say in a comment

@@ -51,9 +51,9 @@ task n wait for task m.
 
 - A refusal has a `code` and a `message` that says what is in the way:
   `claimed_by_other`, `has_open_children`, `task_closed`, `not_found`.
-- "not installed", or an answer that the app can't be reached: go on with your
-  work without the list, and tell your person once. Never try to install an
-  app yourself.
+- `unknown command "tasks"`: your team does not have the app. Go on without
+  it, and never install an app yourself.
+- The app can't be reached: go on with your work, and tell your person once.
 
 ## What does not belong here
 

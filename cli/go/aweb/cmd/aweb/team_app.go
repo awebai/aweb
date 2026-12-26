@@ -27,16 +27,32 @@ func installedTeamApp(ctx context.Context, client *aweb.Client, teamID, appID st
 	if err := validAppName(appID); err != nil {
 		return nil, err
 	}
+	installation, err := activeTeamInstallation(ctx, client, teamID, appID)
+	if err != nil {
+		return nil, err
+	}
+	return pinnedTeamApp(ctx, teamID, appID, installation, reserved)
+}
+
+// activeTeamInstallation is grantapps.ActiveInstallation with its refusals in
+// words.
+func activeTeamInstallation(ctx context.Context, client *aweb.Client, teamID, appID string) (grantapps.Installation, error) {
 	installation, err := grantapps.ActiveInstallation(ctx, client, teamID, appID)
 	var unavailable *grantapps.Unavailable
 	switch {
 	case errors.As(err, &unavailable) && unavailable.Hinted:
-		return nil, withErrorCode(err.Error(), fmt.Errorf("%s's installation in team %s could not be read now; the service asks to retry after %d seconds: %w", appID, teamID, int64(unavailable.RetryAfter/time.Second), err))
+		return installation, withErrorCode(err.Error(), fmt.Errorf("%s's installation in team %s could not be read now; the service asks to retry after %d seconds: %w", appID, teamID, int64(unavailable.RetryAfter/time.Second), err))
 	case errors.As(err, &unavailable):
-		return nil, withErrorCode(err.Error(), fmt.Errorf("%s's installation in team %s could not be read now: %w", appID, teamID, err))
+		return installation, withErrorCode(err.Error(), fmt.Errorf("%s's installation in team %s could not be read now: %w", appID, teamID, err))
 	case err != nil:
-		return nil, withErrorCode(err.Error(), fmt.Errorf("%s is not installed in team %s. An agent of the team installs it with aweb plugin install", appID, teamID))
+		return installation, withErrorCode(err.Error(), fmt.Errorf("%s is not installed in team %s. An agent of the team installs it with aweb plugin install", appID, teamID))
 	}
+	return installation, nil
+}
+
+// pinnedTeamApp is the app of an active installation, by the manifest that it
+// pins, read at its origin now.
+func pinnedTeamApp(ctx context.Context, teamID, appID string, installation grantapps.Installation, reserved map[string]bool) (*teamApp, error) {
 	base, err := manifestBaseForSource(installation.Origin)
 	if err != nil {
 		return nil, err

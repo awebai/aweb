@@ -227,9 +227,10 @@ class RegistryRecordInvalid(FederationAuthorityError):
         super().__init__("sender_registry_discovery_failed")
 
 
-def _parse_awid_record(
-    record: str, *, dns_name: str, context: OriginContext
+def parse_awid_record(
+    record: str, *, dns_name: str, context: OriginContext = OriginContext()
 ) -> RegistryAuthority:
+    """What one ``_awid`` record says, or RegistryRecordInvalid."""
     fields: dict[str, str] = {}
     for raw_part in record.split(";"):
         part = raw_part.strip()
@@ -300,7 +301,7 @@ async def discover_registry_authority(
         )
         if len(records) != 1:
             raise RegistryRecordInvalid()
-        authority = _parse_awid_record(records[0], dns_name=qname, context=context)
+        authority = parse_awid_record(records[0], dns_name=qname, context=context)
         return RegistryAuthority(
             selection=authority.selection,
             authority_name=authority.authority_name,

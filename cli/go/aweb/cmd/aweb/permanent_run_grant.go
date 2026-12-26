@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"slices"
@@ -11,10 +12,12 @@ import (
 	aweb "github.com/awebai/aw/aweb"
 	"github.com/awebai/aw/aweb/awconfig"
 	"github.com/awebai/aw/aweb/internal/crashtest"
+	"github.com/awebai/aw/aweb/internal/grantapps"
 	"github.com/awebai/aw/aweb/internal/standinghome"
 )
 
-var permanentWorkerScopes = []string{"mail.read", "mail.send", "events.read"}
+// A permanent agent does mail and chat like any other agent.
+var permanentWorkerScopes = []string{"mail.read", "mail.send", "chat.read", "chat.send", "events.read"}
 
 type permanentRunRequest struct {
 	Binding     permanentRunBinding `json:"binding"`
@@ -163,9 +166,30 @@ func (o permanentRunOwner) mint(ctx context.Context, req permanentRunMint) (perm
 		AwebURL: signed.Base, MintedAt: checked.IssuedAt, TeamDIDKey: teamKey,
 	}
 	state.Custody.SocketPath = selection.CustodySocket
+	// The run calls the apps that the agent's team has installed. They are
+	// fixed for this grant once: a repeated mint keeps them.
+	var apps map[string]grantapps.App
+	_, err = grantapps.Load(selection.Home.Root, state.GrantID)
+	fixed := err == nil
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return permanentRunResult{}, permanentRunPending(fmt.Errorf("read the apps of this grant: %w", err))
+	}
+	if !fixed {
+		apps = teamGrantApps(ctx, client, binding.TeamID, grantapps.DeniedOrigins(signed.Base, signed.Registry),
+			reservedRootCommandNames(newRootCommand(io.Discard, io.Discard)), func(format string, args ...any) {
+				fmt.Fprintf(os.Stderr, format+"\n", args...)
+			})
+	}
 	if err := withHomeLock(selection.Home, func() error {
 		if err := requireSelectedResident(selection.Home, signed, "the grant was not handed to the runtime"); err != nil {
 			return err
+		}
+		if len(apps) > 0 {
+			if err := grantapps.Save(selection.Home.Root, &grantapps.Snapshot{
+				Version: grantapps.SnapshotVersion, GrantID: state.GrantID, TeamID: binding.TeamID, Apps: apps,
+			}); err != nil {
+				return err
+			}
 		}
 		return intent.save(runMinted, state.GrantID)
 	}); err != nil {

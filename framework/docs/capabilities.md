@@ -166,9 +166,10 @@ A self-contained package has an `oats.json`:
 - `requiresApp` is optional: the ID of the app that the capability teaches an
   agent to use, as `aweb.tasks` does with `tasks`. It counts only in an
   organization's directory. A start reads which apps the agent's team has
-  installed, and leaves out a **default** whose app is not among them, or
-  that nobody could tell of, with the warning `default-without-app`; the
-  start goes on. Preview, `inspect --soul` and `doctor --soul` read no apps:
+  installed, and leaves out a **default** whose app is not among them, with
+  the warning `default-without-app`. When the list cannot be read, the
+  default stays, so its text has to tell the agent to look for itself
+  (`aweb plugin installed`). Preview, `inspect --soul` and `doctor --soul` read no apps:
   they keep the default and say `default-app-not-asked`. A capability the
   **soul** names is not left out. An existing instance keeps what it was
   spawned with.

@@ -555,7 +555,7 @@ A running server goes on refusing the certificates that it knew to be revoked,
 and its log names the ones to revoke again. It knows them only for as long as it
 keeps the team's list, some minutes after the last use, so revoke them soon.
 With `AWEB_MEMBER_STANDING=true` a server goes on refusing them for about 30
-minutes, and its log does not name them: revoke them again within that time.
+minutes, and its log may not name them: revoke them again within that time.
 
 If the lost writes include a change of a team's key, or a new certificate for a
 member, the registry has the old certificate again and not the new one, and the

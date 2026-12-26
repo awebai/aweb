@@ -1,0 +1,327 @@
+//go:build linux
+
+package main
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	aweb "github.com/awebai/aw/aweb"
+	"github.com/awebai/aw/aweb/awconfig"
+	"github.com/awebai/aw/aweb/awid"
+)
+
+// The permanent agent's journey (aweb-aegi.2, .3, .13, .16), by the commands
+// a person runs and on the installed pair: a team declares a permanent
+// agent, an admin applies the definition, the agent is launched for a run
+// with `aweb --identity-home DIR spawn SOUL --team TEAM --permanent NAME`,
+// receives the mail that was written before it ran, replies, and is retired;
+// its second run is the same agent, with the same did:aw and address and the
+// mail written while it was stopped, and the first run's grant is refused.
+//
+// Nothing here is the fixture's: the machine's custody owner is the wake
+// service the installed aweb installs under the real systemd user manager,
+// and the owner is the person signed in on this machine.
+//
+// It runs only on a disposable Linux machine, as the ordinary login whose
+// home is AWEB_PERMANENT_JOURNEY_HOME, with passwordless sudo for the stack's
+// CA and the resolver route (installedPairStack), the pair installed at
+// AWEB_PERMANENT_JOURNEY_PAIR, and tmux, git and node on PATH. It writes its
+// receipt to AWEB_PERMANENT_JOURNEY_RECEIPT. The harness is the stand-in
+// claude of the schedule witness: the journey is the agent's identity, mail
+// and grants, not a model's work. Without its inputs it skips, and a skip
+// witnesses nothing.
+func TestInstalledPairRunsAPermanentAgent(t *testing.T) {
+	pair := os.Getenv("AWEB_PERMANENT_JOURNEY_PAIR")
+	home := os.Getenv("AWEB_PERMANENT_JOURNEY_HOME")
+	receiptPath := os.Getenv("AWEB_PERMANENT_JOURNEY_RECEIPT")
+	if pair == "" || home == "" || receiptPath == "" {
+		t.Skip("runs on a disposable systemd machine with the installed pair")
+	}
+	if own, err := os.UserHomeDir(); err != nil || canonicalOrSame(own) != canonicalOrSame(home) {
+		t.Fatalf("run it as the login whose home is %s, with HOME set to it (HOME is %s: %v)", home, own, err)
+	}
+	for _, marker := range agentRuntimeMarkers {
+		t.Setenv(marker, "")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 12*time.Minute)
+	defer cancel()
+	receipt := map[string]any{"result": "fail"}
+	steps := []string{}
+	done := false
+	t.Cleanup(func() {
+		if done && !t.Failed() {
+			receipt["result"] = "pass"
+		}
+		receipt["steps"] = steps
+		data, _ := json.MarshalIndent(receipt, "", "  ")
+		if err := os.WriteFile(receiptPath, append(data, '\n'), 0o600); err != nil {
+			t.Error(err)
+		}
+	})
+	step := func(name string) {
+		steps = append(steps, name)
+		t.Log(name)
+	}
+	bin := filepath.Join(pair, "aweb")
+	receipt["pair"] = map[string]string{"aweb": bin, "aweb_sha256": fileSHA(t, bin)}
+
+	source, err := filepath.Abs("../../../../../framework")
+	if err != nil {
+		t.Fatal(err)
+	}
+	useFramework(t, newOrgClient(t).framework)
+	w, selection, env := installedPairStack(t, ctx, home)
+	t.Chdir(w.directory)
+	// The launch fetches the framework's package from the catalog's
+	// repository, whose tag is cut at a release: git fetches it from a mirror
+	// of this source instead.
+	remote, _, mirror, _ := frameworkMirror(t, ctx, source, filepath.Join(pair, "framework"))
+	env = append(env, "GIT_CONFIG_COUNT=2", "GIT_CONFIG_KEY_0=url.file://"+mirror+".insteadOf", "GIT_CONFIG_VALUE_0="+remote,
+		"GIT_CONFIG_KEY_1=protocol.file.allow", "GIT_CONFIG_VALUE_1=always")
+	markers := canonicalDir(t)
+	installStandInClaude(t, home, markers)
+	installed := func(t *testing.T, args ...string) awebRun {
+		t.Helper()
+		cmd := exec.CommandContext(ctx, bin, args...)
+		cmd.Env, cmd.Dir = env, w.directory
+		var stdout, stderr bytes.Buffer
+		cmd.Stdout, cmd.Stderr = &stdout, &stderr
+		if err := cmd.Run(); err != nil && cmd.ProcessState == nil {
+			t.Fatalf("installed aweb %v: %v", args, err)
+		}
+		return awebRun{stdout: stdout.Bytes(), stderr: stderr.Bytes(), exit: cmd.ProcessState.ExitCode()}
+	}
+	must := func(what string, run awebRun, into any) {
+		t.Helper()
+		if run.exit != 0 {
+			t.Fatalf("%s: exit %d\n%s%s", what, run.exit, run.stdout, run.stderr)
+		}
+		if into != nil {
+			if err := json.Unmarshal(run.stdout, into); err != nil {
+				t.Fatalf("%s: %v in %s", what, err, run.stdout)
+			}
+		}
+	}
+
+	// 1. The team declares the agent and the admin applies the definition.
+	const soul = "oats.framework/aweb-agent"
+	d := declarePermanentAgent(t, ctx, w, soul, installed)
+	receipt["declared"] = map[string]string{"organization": w.domain, "team": d.teamID, "agent": d.identity.StableID,
+		"address": d.identity.Address, "owner": d.owner.ID, "definition_commit": d.commit}
+	step("declared and applied")
+
+	// 2. This machine is the owner's: added, with the wake service that holds
+	// a permanent agent's custody run by the user's systemd.
+	person := noKeychain(t, selection.ID, selection.Domain, &bytes.Buffer{})
+	person.Terminal = func() error { return nil }
+	person.Confirm = func(string) (bool, error) { return true, nil }
+	if _, err := executeMachineAdd(ctx, person, selection.Registry, w.stack.TXTResolver()); err != nil {
+		t.Fatalf("add the machine: %v", err)
+	}
+	cmd := exec.CommandContext(ctx, bin, "wake", "service", "install", "--json")
+	cmd.Env, cmd.Dir = env, home
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("install the wake service: %v %s", err, out)
+	}
+	t.Cleanup(func() {
+		removing, stop := context.WithTimeout(context.Background(), 2*time.Minute)
+		defer stop()
+		cmd := exec.CommandContext(removing, bin, "wake", "service", "remove", "--json")
+		cmd.Env, cmd.Dir = env, home
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Errorf("remove the wake service: %v %s", err, out)
+		}
+	})
+	step("machine added, wake service installed")
+
+	// 3. Mail written to the agent's address before it has ever run.
+	const before = "Written before any run"
+	first := d.send(t, before, "")
+
+	type run struct {
+		instance, home, id, grantHome string
+		grant                         aweb.IdentityGrantView
+	}
+	running := map[string]string{}
+	t.Cleanup(func() {
+		for instance, dir := range running {
+			if _, err := os.Stat(dir); err == nil {
+				if retired := installed(t, "--identity-home", d.home.Root, "retire", instance, "--json"); retired.exit != 0 {
+					t.Errorf("retire %s: %s%s", instance, retired.stdout, retired.stderr)
+				}
+			}
+		}
+	})
+	grantRow := func(id string) aweb.IdentityGrantView {
+		t.Helper()
+		var row aweb.IdentityGrantView
+		must("the agent reads its grant", installed(t, "--identity-home", d.home.Root, "--team", d.teamID, "id", "grant", "show", id, "--json"), &row)
+		if row.GrantID != id || row.TeamID != d.teamID || row.SubjectDIDAW != d.identity.StableID {
+			t.Fatalf("grant %s is another grant, team or agent: %+v", id, row)
+		}
+		return row
+	}
+	launch := func() run {
+		t.Helper()
+		var answer struct {
+			OK     bool
+			Result struct {
+				Instance string
+				Home     string
+				Launched bool
+			}
+		}
+		must("launch the permanent agent", installed(t, "--identity-home", d.home.Root, "spawn", soul, "--team", d.team, "--permanent", d.name, "--json"), &answer)
+		result := answer.Result
+		rel, err := filepath.Rel(w.directory, result.Home)
+		if !answer.OK || !result.Launched || result.Instance == "" || err != nil || !filepath.IsLocal(rel) || rel == "." {
+			t.Fatalf("the launch's answer: %+v", answer)
+		}
+		running[result.Instance] = result.Home
+		data, err := os.ReadFile(filepath.Join(result.Home, "instance.json"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		var record struct {
+			CapabilityMeta map[string]struct {
+				Kind        string
+				RunID       string `json:"run_id"`
+				GrantID     string `json:"grant_id"`
+				GrantHome   string `json:"grant_home"`
+				RuntimeHome string `json:"runtime_home"`
+				Binding     struct {
+					TeamID string `json:"team_id"`
+					DID    string `json:"did_aw"`
+					Owner  string `json:"owner_did_aw"`
+					Addr   string `json:"address"`
+				}
+			}
+		}
+		if err := json.Unmarshal(data, &record); err != nil {
+			t.Fatal(err)
+		}
+		meta := record.CapabilityMeta["aweb.messaging"]
+		// The run is the declared agent: its did:aw, address, owner and team.
+		if meta.Kind != "permanent-run" || meta.RunID == "" || meta.GrantID == "" || meta.RuntimeHome != result.Home ||
+			meta.GrantHome == "" || meta.Binding.TeamID != d.teamID || meta.Binding.DID != d.identity.StableID ||
+			meta.Binding.Owner != d.owner.ID || meta.Binding.Addr != d.identity.Address {
+			t.Fatalf("the run's record does not bind the declared agent, owner and team: %+v", meta)
+		}
+		state, err := awconfig.LoadGrantHome(meta.GrantHome)
+		if err != nil {
+			t.Fatal(err)
+		}
+		scopes := slices.Clone(state.Scopes)
+		slices.Sort(scopes)
+		if state.GrantID != meta.GrantID || state.TeamID != d.teamID || state.Subject.DIDAW != d.identity.StableID ||
+			state.Subject.Address != d.identity.Address || !slices.Equal(scopes, []string{"chat.read", "chat.send", "events.read", "mail.read", "mail.send"}) {
+			t.Fatalf("the run's grant: %+v", state)
+		}
+		// The run holds a session key of its own, never the agent's.
+		grant := grantRow(meta.GrantID)
+		if grant.Status != "active" || grant.GrantDIDKey == "" || grant.GrantDIDKey == d.identity.DID {
+			t.Fatalf("the run's grant at the service: %+v", grant)
+		}
+		return run{result.Instance, result.Home, meta.RunID, meta.GrantHome, grant}
+	}
+	retire := func(r run) {
+		t.Helper()
+		var answer struct {
+			Retired        string
+			RemovedDir     bool
+			CapabilityMeta map[string]struct{ Retired bool }
+		}
+		must("retire the run", installed(t, "--identity-home", d.home.Root, "retire", r.instance, "--json"), &answer)
+		released := grantRow(r.grant.GrantID)
+		if answer.Retired != r.instance || !answer.RemovedDir || !answer.CapabilityMeta["aweb.messaging"].Retired ||
+			released.Status != "revoked" || released.RevokedAt == "" {
+			t.Fatalf("retire: %+v, grant %+v", answer, released)
+		}
+		delete(running, r.instance)
+		if _, err := os.Stat(r.home); !os.IsNotExist(err) {
+			t.Fatalf("the retired run's home is still there: %v", err)
+		}
+	}
+	worker := func(grantHome string, args ...string) awebRun {
+		return installed(t, append(append([]string{"--identity-home", grantHome, "--team", d.teamID}, args...), "--json")...)
+	}
+	received := func(grantHome string, sent sendAnswer, body string) {
+		t.Helper()
+		var inbox awid.InboxResponse
+		must("the run reads its inbox", worker(grantHome, "mail", "inbox", "--show-all"), &inbox)
+		got := message(t, inbox, sent.MessageID)
+		if got.VerificationStatus != awid.Verified || got.Body != body || got.ConversationID != sent.ConversationID ||
+			got.FromStableID != d.sender.StableID || got.FromDID != d.sender.DID ||
+			got.ToStableID != d.identity.StableID || got.ToAddress != d.identity.Address {
+			t.Fatalf("the run did not receive the verified mail to its address: %+v", got)
+		}
+	}
+
+	// 4. Launched for a run, it receives the mail that waited, and replies as
+	// itself: the sender verifies the agent's address, did:aw and key.
+	one := launch()
+	step("first run launched")
+	received(one.grantHome, first, before)
+	step("first run received the mail written before it ran")
+	const reply = "Reply from the permanent agent"
+	var answered sendAnswer
+	must("the run replies", worker(one.grantHome, "mail", "reply", first.MessageID, "--plaintext", "--body", reply), &answered)
+	var senderInbox awid.InboxResponse
+	must("the sender reads the reply", d.aweb(t, "as-sender", "mail", "inbox", "--show-all", "--json"), &senderInbox)
+	got := message(t, senderInbox, answered.MessageID)
+	if got.VerificationStatus != awid.Verified || got.Body != reply || got.FromDID != d.identity.DID ||
+		got.FromStableID != d.identity.StableID || got.FromAddress != d.identity.Address ||
+		got.ConversationID != first.ConversationID || answered.ConversationID != first.ConversationID {
+		t.Fatalf("the reply is not the agent's, verified, in the conversation: %+v", got)
+	}
+	step("the sender verified the agent's reply")
+
+	// 5. Retired: the grant is revoked, and a copy of the run's grant kept
+	// from before is refused by the service, with nothing returned.
+	stale := copiedHome(t, one.grantHome)
+	retire(one)
+	refused := worker(stale.Root, "mail", "inbox", "--show-all")
+	var refusal cliErrorEnvelope
+	var returned awid.InboxResponse
+	if refused.exit != 2 || json.Unmarshal(refused.stdout, &refusal) != nil || refusal.Error.HTTPStatus != 403 ||
+		refusal.Error.Detail != "grant revoked" || json.Unmarshal(refused.stdout, &returned) != nil || len(returned.Messages) != 0 {
+		t.Fatalf("the first run's grant after retirement: exit %d\n%s%s", refused.exit, refused.stdout, refused.stderr)
+	}
+	step("first run retired, its grant refused")
+
+	// 6. Mail written while the agent is stopped, then its second run: the
+	// same agent, with a new run and a new grant, the stopped-period mail and
+	// its history.
+	const stopped = "Written while the agent was stopped"
+	later := d.send(t, stopped, first.ConversationID)
+	two := launch()
+	if two.id == one.id || two.grant.GrantID == one.grant.GrantID || two.grant.GrantDIDKey == one.grant.GrantDIDKey ||
+		later.ConversationID != first.ConversationID {
+		t.Fatalf("the second run reused the first run's id, grant or key: %+v after %+v", two, one)
+	}
+	step("second run launched: the same did:aw and address, a new grant")
+	received(two.grantHome, later, stopped)
+	received(two.grantHome, first, before)
+	step("second run received the mail written while it was stopped, and its history")
+	refused = worker(stale.Root, "mail", "inbox", "--show-all")
+	if refused.exit != 2 || !strings.Contains(string(refused.stdout), "grant revoked") {
+		t.Fatalf("the first run's grant during the second run: exit %d\n%s%s", refused.exit, refused.stdout, refused.stderr)
+	}
+	retire(two)
+	step("second run retired")
+	entries, _ := os.ReadDir(markers)
+	receipt["harness_starts"] = len(entries)
+	receipt["runs"] = []map[string]string{
+		{"run": one.id, "grant": one.grant.GrantID}, {"run": two.id, "grant": two.grant.GrantID},
+	}
+	done = true
+}

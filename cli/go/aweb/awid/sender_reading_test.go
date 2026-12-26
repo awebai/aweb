@@ -829,14 +829,16 @@ func TestALiveChatMessageThatWasLeftOutLeavesNothing(t *testing.T) {
 }
 
 // A machine that sleeps while it asks was not listening: the home is not silent
-// for that, and it is asked again at the next look.
+// for that, whether nothing came, or what came breaks off or does not read, and it is
+// asked again at the next look.
 func TestAReaderThatWasHeldUpHeardNoSilence(t *testing.T) {
-	for _, own := range []bool{false, true} {
+	for i, how := range []string{"did:silent", "did:drip", "did: ", "did:silent", "did:drip", "did: "} {
+		own := i > 2
 		if own {
 			t.Setenv(APITimeoutEnvVar, readingLimit.String())
 		}
 		w := newReadingWorld(t)
-		s := w.sender("alice", "did:silent")
+		s := w.sender("alice", how)
 		if own {
 			s.registry = "own.registry.test"
 		}
@@ -859,16 +861,18 @@ func TestAReaderThatWasHeldUpHeardNoSilence(t *testing.T) {
 			return out.Messages[0].VerificationStatus, out.Messages[0].LeftOut()
 		}
 		if got, leftOut := read(s.key); got != VerificationStale || !leftOut {
-			t.Errorf("own %v: the replaced key, by a machine that slept: %s, left out %v", own, got, leftOut)
+			t.Errorf("own %v, %q: the replaced key, by a machine that slept: %s, left out %v", own, how, got, leftOut)
 		}
 		// Awake, and the home answers: nothing was remembered against it.
 		failures.wall = nil
+		w.mu.Lock()
 		w.answers["alice"] = ""
+		w.mu.Unlock()
 		if got, _ := read(s.key); got != IdentityMismatch {
-			t.Errorf("own %v: the replaced key, awake: %s", own, got)
+			t.Errorf("own %v, %q: the replaced key, awake: %s", own, how, got)
 		}
 		if got, _ := read(seededKey(201)); got != VerifiedLegacy {
-			t.Errorf("own %v: the present key, awake: %s", own, got)
+			t.Errorf("own %v, %q: the present key, awake: %s", own, how, got)
 		}
 	}
 }

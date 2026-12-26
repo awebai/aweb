@@ -30,15 +30,12 @@ type orgPermanentCheck struct {
 // resolvePermanentAgent proves the public configuration against the exact
 // address and the identity issuer. Team membership is checked separately.
 func (p *orgPlan) resolvePermanentAgent(ctx context.Context, resolver awid.TXTResolver, domain string, agent orgPermanentAgent) (orgPermanentIdentity, error) {
-	address, _, err := p.client.GetNamespaceAddressAt(ctx, p.registryURL, domain, agent.Name)
+	address, err := namespaceAddress(ctx, p.client, p.registryURL, domain, agent.Name, nil)
 	if registryHasNo(err) {
 		return orgPermanentIdentity{}, p.agentUnresolved(domain, agent)
 	}
 	if err != nil {
 		return orgPermanentIdentity{}, fmt.Errorf("resolve %s: %w", agent.Address, err)
-	}
-	if address.Domain != domain || address.Name != agent.Name || !awid.RegisteredIDValid(address.DIDAW) {
-		return orgPermanentIdentity{}, refuse("agent_identity_conflict", "The registry returned a different address or invalid identity for %s.", agent.Address)
 	}
 	checked, inTree, err := registeredIDChain(ctx, resolver, p.client, p.registryURL, address)
 	if err != nil {

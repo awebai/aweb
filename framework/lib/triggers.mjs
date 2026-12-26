@@ -340,7 +340,7 @@ function requireTrigger(ws, id, ctx) {
 /** The definition a tick or test runs: the validated one, carrying its qualified id (`qid`) for
  *  the state, the dedup keys and the instance's trigger record; `id` stays the bare id `{trigger}`
  *  renders. */
-const runDef = (e) => ({ ...e.definition, qid: e.id, ...(e.origin?.kind === "organisation" ? { team: e.origin.team } : {}) });
+const runDef = (e) => ({ ...e.definition, qid: e.id, ...(e.origin?.kind === "organisation" ? { team: e.origin.team, answersTo: e.owner } : {}) });
 /** A workspace trigger is changed in Git, never here. */
 function refuseWorkspace(e, verb) {
   if (e.member === "local") return;
@@ -872,6 +872,7 @@ function launchArgs(def) {
   if (def.spawn.yolo === true) argv.push("--yolo"); else if (def.spawn.yolo === false) argv.push("--no-yolo");
   // An organisation's automation starts its agent in the team that declared it (lib/org-automations.mjs).
   if (def.team) argv.push(`--team=${def.team}`);
+  if (def.answersTo) argv.push(`--answers-to=${def.answersTo}`);
   return argv;
 }
 /** What `oats spawn <soul> --preview` says about the soul: its qualified resolution, its instance

@@ -73,7 +73,7 @@ export function appliedRecord(dir) {
   return json;
 }
 
-/** The person's own current certificate in `team`, read at its registry and kept by its bytes: `{ person, kept,
+/** The person's own current certificate in `team`, read at its registry and kept by its bytes: `{ person, alias, kept,
  *  sha256 }`, or `{ why, code }`. With `ownerAct`, the file of a start a machine's owner asked for with nobody
  *  signed in (`aweb spawn --owner-act`), the person is that act's owner: the client proves the act and the
  *  owner's membership itself, and this trusts its answer exactly as it trusts the one about a person signed in. */
@@ -86,7 +86,7 @@ function memberIn(team, ownerAct) {
   if (why) return { why, code };
   const sha256 = digest(exported), kept = join(memberships, `${sha256}.json`);
   renameSync(exported, kept);
-  return { person: json.person, kept, sha256 };
+  return { person: json.person, alias: json.alias, kept, sha256 };
 }
 
 /** The name of each member `team` has or has had, read as `person`, whom nothing here asks to be at a terminal.
@@ -97,16 +97,16 @@ export function namesIn(team, person) {
   return json.members.map((m) => m.alias);
 }
 
-/** Which apps `team` has installed, by their IDs: `{ ids }`, or `{ why }` when that could not be read, which never
- *  stops a start. Asked as `person`, as the owner whose act `ownerAct` starts the agent, or, for a permanent run,
- *  as the owner whose foreground this start has. */
+/** Which apps `team` has installed, by their IDs: `{ ids }`, or `{ why }` when that could not be read, which stops
+ *  no start. Asked as `person`, or without one as whoever is signed in here. A start by its owner's signed act has
+ *  nobody to ask as: the act gives the machine no right to read the team. */
 export function appsOf(team, { person, ownerAct } = {}) {
-  const caller = ownerAct ? ["--owner-act", ownerAct] : person ? ["--human", person.did_aw, "--human-domain", person.domain] : [];
+  if (ownerAct) return { why: "nobody is signed in" };
   let answer;
-  try { answer = ask(nativeClient(), ["plugin", "installed", "--team-id", team, ...caller, "--json"], undefined, ownerAct || person ? null : permanentForegroundFD()); }
+  try { answer = ask(nativeClient(), ["plugin", "installed", "--team-id", team, ...(person ? ["--human", person.did_aw, "--human-domain", person.domain] : []), "--json"]); }
   catch (e) { answer = { why: e.message }; }
-  const ids = answer.json?.team_id === team && Array.isArray(answer.json.apps) && answer.json.apps.every((id) => typeof id === "string") ? answer.json.apps : null;
-  return ids ? { ids } : { why: String(answer.why ?? "aweb gave no list").split("\n")[0].replace(/\.+$/, "") };
+  const { team_id, apps } = answer.json ?? {};
+  return team_id === team && Array.isArray(apps) && apps.every((id) => typeof id === "string") ? { ids: apps } : { why: answer.why ?? "aweb gave no list" };
 }
 
 /** The client's code for a person who holds no membership of the team. */
@@ -133,9 +133,13 @@ export function admissionSettings(person, state) {
   return { hosted_invitation_file: join(invitations, randomUUID()) };
 }
 
+/** Whether `owner`, an automation's in aweb-org.yaml, is the person `member` is of: their did:aw, or the name
+ *  they have in the team. */
+export const namesPerson = (owner, member) => owner === member.person.did_aw || owner === member.alias;
+
 /** aweb.messaging's settings for a start of `resolution` (lib/instance-resolution.mjs), and the person they are
  *  for, or null when the soul takes no messaging. `member` is the person's membership, when ownTeam has read it. */
-export function seatSettings(resolution, member, ownerAct) {
+export function seatSettings(resolution, member, ownerAct, answersTo) {
   if (resolution.slots.messaging !== MESSAGING) return null;
   const team = resolution.defaultTeam?.team;
   if (!team) throw fail("E_TEAM_NOT_ELIGIBLE", "no team offers this soul: list it under a team other than admin in aweb-org.yaml");
@@ -146,7 +150,6 @@ export function seatSettings(resolution, member, ownerAct) {
   member ??= memberIn(team, ownerAct);
   if (member.why) throw fail("E_TEAM_MEMBERSHIP", `you cannot start an agent in ${team}: ${member.why}`);
   const { person } = member;
-
   // Where: this machine is one that person added.
   const machine = join(state, "machine");
   const enrollment = join(machine, "id-chain.json");
@@ -155,6 +158,10 @@ export function seatSettings(resolution, member, ownerAct) {
   if (who.why) throw fail("E_MACHINE_NOT_ADDED", `this machine's id could not be checked: ${who.why}`);
   if (who.json.outcome !== "nearest_human" || who.json.human_id !== person.did_aw) {
     throw fail("E_MACHINE_NOT_ADDED", who.json.human_id ? `this machine was added by ${who.json.human_id}, not by you (${person.did_aw})` : `this machine's id does not answer to a person (${who.json.reason || who.json.outcome})`);
+  }
+  // After the machine: a person who did not add it would otherwise be told to become the owner.
+  if (answersTo !== undefined && !namesPerson(answersTo, member)) {
+    throw fail("E_AUTOMATION_OWNER", `this automation answers to ${answersTo}, and an agent started here answers to ${member.alias} (${person.did_aw}). Run it on a machine that ${answersTo} added, or make ${member.alias} its owner in aweb-org.yaml.`);
   }
   const settings = {
     enrollment_identity_home: machine, enrollment_id: who.json.id, enrollment_domain: who.json.domain,

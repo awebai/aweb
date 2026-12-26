@@ -854,7 +854,12 @@ its runs' agents, `<soul>-<name>-<YYYYMMDDHHMM>`, within 64.
 
 Its agent starts in the team that declared it (`--team <team>`), and its task
 names the automation and what started it; a pull request's title and body
-never reach it. `aweb org check` refuses an automation of a permanent agent,
+never reach it. It answers to the person whose machine this is, and the
+file's `owner:` has to name that person. Write their `did:aw`, which stays theirs;
+the name they have in the team works too, until somebody else has it. Where it
+names somebody else the start is refused (`E_AUTOMATION_OWNER`), nothing runs,
+and `oats schedule test` and `oats trigger test` say so before. A soul with
+`messaging: none` joins no team, so its owner is not compared. `aweb org check` refuses an automation of a permanent agent,
 one with neither `schedule:` nor `on:` (always on), and one with both: those
 do not run yet. Past runs are the machine's own, as for every schedule and
 trigger: `oats schedule show`, `oats trigger status`.

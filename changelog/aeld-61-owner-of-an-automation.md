@@ -1,0 +1,1 @@
+- An automation in `aweb-org.yaml` runs only where its `owner:` is the person its agent would answer to: the one who added the machine, by their `did:aw` or the name they have in the team. Before, an agent started for one person's automation could answer to somebody else, and nothing said so.

@@ -739,22 +739,17 @@ export async function resolveSoul(discovery, soulEntry, { local = null, lock = n
   // is left out the same way for a soul that has none. One that the soul names itself stays, and says so itself.
   const repositoryKey = workspace?.organisation ? repositoryOfSoul(workspace, soulEntry) : null;
   const homeless = Boolean(workspace?.organisation) && !repositoryKey;
-  // So is one that teaches an app (manifest `requiresApp`) when the agent's team does not have it, or when that
-  // could not be read. `spawn.apps` is what a start read of the team: `{ ids }`, or `{ why }`. Nothing else asks: a
-  // resolution without it keeps the default, and says that it was not asked.
-  const unaskedApps = [];
+  // So is one that teaches an app (manifest `requiresApp`) when the agent's team does not have it. `spawn.apps` is
+  // what a start read of the team: `{ ids }`, or `{ why }` when it could not. An unread list leaves nothing out: the
+  // capability tells the agent to look for itself. Nothing else asks, and a resolution without `apps` says so.
   /** Why the default `m` is left out, as its warning, or null. */
   const omission = (m) => {
     const layer = lacksLayer(m), without = `${soul.name} starts without ${m.name}`;
     if (layer) return { code: "threads-default-omitted", capability: m.name, layer, message: `${soul.name} has no ${layer} capability, so the workspace default ${m.name} is left out` };
     if (homeless && m.manifest.requiresRepository === true) return { code: DEFAULT_WITHOUT_REPOSITORY, capability: m.name, message: `${without}: ${workspace.organisation} has no repository to keep it in. List one under repositories: in aweb-org.yaml.` };
     const app = workspace?.organisation ? m.manifest.requiresApp : undefined;
-    if (app === undefined || spawn.apps?.ids?.includes(app)) return null;
-    if (spawn.apps === undefined) {
-      if (!unaskedApps.includes(m.name)) unaskedApps.push(m.name);
-      return null;
-    }
-    return { code: DEFAULT_WITHOUT_APP, capability: m.name, app, message: spawn.apps.ids ? `${without}: its team does not have the app ${app}.` : `${without}: whether its team has the app ${app} could not be read (${spawn.apps.why}).` };
+    if (app === undefined || !spawn.apps?.ids || spawn.apps.ids.includes(app)) return null;
+    return { code: DEFAULT_WITHOUT_APP, capability: m.name, app, message: `${without}: its team does not have the app ${app}.` };
   };
   for (;;) {
     const omitted = modules.filter((m) => viaOf.get(m.name) !== "soul").map((m) => ({ m, warning: omission(m) })).filter((x) => x.warning);
@@ -766,7 +761,9 @@ export async function resolveSoul(discovery, soulEntry, { local = null, lock = n
       warnings.push(warning);
     }
   }
-  for (const m of modules) if (unaskedApps.includes(m.name)) warnings.push({ code: DEFAULT_APP_NOT_ASKED, capability: m.name, app: m.manifest.requiresApp, message: `${soul.name} gets ${m.name} only if its team has the app ${m.manifest.requiresApp}, which was not asked here.` });
+  if (workspace?.organisation && spawn.apps === undefined) for (const m of modules) if (m.manifest.requiresApp !== undefined && viaOf.get(m.name) !== "soul") {
+    warnings.push({ code: DEFAULT_APP_NOT_ASKED, capability: m.name, app: m.manifest.requiresApp, message: `${soul.name} gets ${m.name} only if its team has the app ${m.manifest.requiresApp}, which was not asked here.` });
+  }
   // What the soul names and lacks a layer for: composing refuses it first, with the layer to fill, so its
   // own kernel range (below) is not what a person is told, and a home's start is not refused by it.
   const layerless = new Set(modules.filter((m) => lacksLayer(m)).map((m) => m.name));
