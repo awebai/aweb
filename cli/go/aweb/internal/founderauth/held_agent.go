@@ -20,6 +20,9 @@ type PermanentAgentAsk struct {
 	ID      string
 	Key     string
 	Machine string
+	// Commit is the one at which the organization's file names the agent. The
+	// person's yes covers putting the file into effect as it is there.
+	Commit string
 }
 
 // PermanentAgentIssue is what the agent's request has come to. An issued one
@@ -29,10 +32,13 @@ type PermanentAgentIssue struct {
 	MachineIssue
 	Address string
 	Refused string
+	// Apply is how putting the file into effect stands.
+	Apply HeldApply
 }
 
 // PermanentAgentPrepare asks for the invitation for the agent, whose name the
-// service holds from here. It is checked to be exactly that: for this agent, to
+// service holds from here. For the same agent it answers the same one, also
+// when the agent is made; an apply that ended without effect is asked for anew. It is checked to be exactly that: for this agent, to
 // the held person, live, under its own address.
 func (p *Profile) PermanentAgentPrepare(ctx context.Context, teamID string, ask PermanentAgentAsk) (MachineInvitation, error) {
 	var answer struct {
@@ -51,7 +57,7 @@ func (p *Profile) PermanentAgentPrepare(ctx context.Context, teamID string, ask 
 	if err != nil {
 		return answer.Invitation, err
 	}
-	body := map[string]any{"name": ask.Name, "subject_did_aw": ask.ID, "subject_did_key": ask.Key, "machine_did_aw": ask.Machine}
+	body := map[string]any{"name": ask.Name, "subject_did_aw": ask.ID, "subject_did_key": ask.Key, "machine_did_aw": ask.Machine, "definition_commit": ask.Commit}
 	if err := p.do(ctx, http.MethodPost, path, body, false, &answer); err != nil {
 		return answer.Invitation, notAMember(err, teamID)
 	}
@@ -87,8 +93,9 @@ func (p *Profile) permanentAgentIssue(ctx context.Context, method, invitation st
 	}
 	var answer struct {
 		machineIssueAnswer
-		Address *string `json:"address"`
-		Code    string  `json:"code"`
+		Address *string    `json:"address"`
+		Code    string     `json:"code"`
+		Apply   *HeldApply `json:"apply"`
 	}
 	if err := p.do(ctx, method, path, body, false, &answer); err != nil {
 		return PermanentAgentIssue{}, err
@@ -101,6 +108,11 @@ func (p *Profile) permanentAgentIssue(ctx context.Context, method, invitation st
 		return PermanentAgentIssue{}, err
 	}
 	out := PermanentAgentIssue{MachineIssue: issue}
+	if answer.Apply != nil {
+		if out.Apply, err = p.heldApply(*answer.Apply); err != nil {
+			return PermanentAgentIssue{}, err
+		}
+	}
 	if answer.Address != nil {
 		out.Address = *answer.Address
 	}

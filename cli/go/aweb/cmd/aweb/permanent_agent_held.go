@@ -29,6 +29,8 @@ type heldAgentMaker struct {
 	resolver awid.TXTResolver
 	show     io.Writer
 	poll     time.Duration
+	// commit is the one at which aweb-org.yaml names the agent.
+	commit string
 }
 
 // make makes agent of teamID, whose own identity is or will be in root. The
@@ -47,13 +49,7 @@ func (m heldAgentMaker) make(ctx context.Context, teamID string, agent orgPerman
 	if err != nil {
 		return err
 	}
-	// An agent that has its address needs nobody's yes any more.
-	if self, err := awconfig.LoadWorktreeIdentityFrom(filepath.Join(root, "identity.yaml")); err != nil {
-		return err
-	} else if self.Address == agent.Address {
-		return m.joined(ctx, home, teamID, agent)
-	}
-	invitation, err := m.held.PermanentAgentPrepare(ctx, teamID, founderauth.PermanentAgentAsk{Name: agent.Name, ID: id, Key: key, Machine: computer})
+	invitation, err := m.held.PermanentAgentPrepare(ctx, teamID, founderauth.PermanentAgentAsk{Name: agent.Name, ID: id, Key: key, Machine: computer, Commit: m.commit})
 	if err != nil {
 		return heldAgentEnded(agent, err)
 	}
@@ -70,7 +66,28 @@ func (m heldAgentMaker) make(ctx context.Context, teamID string, agent orgPerman
 	if err := m.recordAddress(ctx, home, agent); err != nil {
 		return err
 	}
-	return m.joined(ctx, home, teamID, agent)
+	if err := m.joined(ctx, home, teamID, agent); err != nil {
+		return err
+	}
+	return m.applied(ctx, agent, invitation.ID)
+}
+
+// applied waits until the service has put the file into effect that names the
+// agent, which it does once the agent is in its team. After a yes that got too
+// old it asks for that alone, and never for a second agent.
+func (m heldAgentMaker) applied(ctx context.Context, agent orgPermanentAgent, invitation string) error {
+	read := func(ctx context.Context) (founderauth.HeldApply, error) {
+		issue, err := m.held.PermanentAgentIssued(ctx, invitation)
+		return issue.Apply, err
+	}
+	now, err := read(ctx)
+	if err == nil {
+		err = appliedInBrowser(ctx, m.show, m.poll, m.commit, now, read)
+	}
+	if err != nil {
+		return stoppedAfter(agent.Address+" is made and in its team, and isn't running yet", heldAgentEnded(agent, err))
+	}
+	return nil
 }
 
 // teamInvitation is the file beside the agent's own home that keeps the
@@ -213,7 +230,7 @@ func (m heldAgentMaker) signed(ctx context.Context, home standinghome.Home, agen
 	}
 	issue, err = approvedInBrowser(ctx, issue, heldApproval{
 		fingerprint: fingerprint, show: m.show, poll: m.poll,
-		asks:    fmt.Sprintf("To make %s, say yes in your browser", agent.Address),
+		asks:    fmt.Sprintf("To make %s, and to put aweb-org.yaml into effect as it is at commit %s, say yes in your browser", agent.Address, m.commit),
 		subject: agent.Address, again: "the same command", ended: heldAgentEnds,
 		read: func(ctx context.Context) (founderauth.MachineIssue, error) {
 			now, err := m.held.PermanentAgentIssued(ctx, invitation.ID)
@@ -281,9 +298,65 @@ func heldAgentEnded(agent orgPermanentAgent, err error) error {
 	return err
 }
 
-// heldAgentHome is where the own identity of the held person's agent goes.
-func heldAgentHome(agent orgPermanentAgent, domain string) (string, error) {
-	return awconfig.PathInUserState("permanent-agents", "homes", domain, agent.Name)
+// makeHeld makes the agent of a person whose key their service holds, from the
+// file that names it at a commit: one yes in the browser, and nothing asked
+// here. false is for everybody else.
+func (m permanentAgentMaker) makeHeld(ctx context.Context, definition *orgDefinition, record *orgPlan, team orgTeam, agent orgPermanentAgent) (bool, error) {
+	held, selection, err := heldSignIn(ctx, *agent.Owner, "", m.resolver)
+	if err != nil || held == nil {
+		return false, heldRefusal(err)
+	}
+	defer held.Close()
+	commit, _ := definitionCommit(ctx, definition.source).(string)
+	if commit == "" {
+		return true, refuse("definition_not_committed", "%s isn't made yet. Commit aweb-org.yaml, which names it, then run this again.", agent.Name)
+	}
+	root, home, address, err := m.place(ctx, record, team, agent)
+	if err != nil {
+		return true, err
+	}
+	if address != nil && home.State == standinghome.StateFresh {
+		return true, nil // The team has it, from elsewhere: the start says how to tell where it is.
+	}
+	if applied, _ := record.current["definition_commit"].(string); address != nil && applied == commit && recordNames(record.current, team.TeamID, address.DIDAW) {
+		return true, nil
+	}
+	if marker := agentRuntimeMarker(); marker != "" {
+		return true, m.personRuns(marker)
+	}
+	if err := m.checkComputer(ctx, address == nil); err != nil {
+		return true, err
+	}
+	if m.agreed == nil {
+		if err := m.heldWaiting(ctx, definition, record, team, agent); err != nil {
+			return true, err
+		}
+	}
+	maker := heldAgentMaker{held: held, person: selection, resolver: m.resolver, show: m.out, poll: heldInvitePoll, commit: commit}
+	return true, maker.make(ctx, team.TeamID, agent, root)
+}
+
+// heldWaiting shows what putting a file that names the agent already into
+// effect does, and refuses one that changes more than that of an applied file:
+// the page in the browser can't show it.
+func (m permanentAgentMaker) heldWaiting(ctx context.Context, definition *orgDefinition, record *orgPlan, team orgTeam, agent orgPermanentAgent) error {
+	applied := &orgDefinition{}
+	commit, _ := record.current["definition_commit"].(string)
+	if commit != "" {
+		var err error
+		if applied, err = definitionAt(ctx, commit); err != nil {
+			return refuse("definition_not_applied", "%s isn't made yet: the applied aweb-org.yaml can't be read here, so I can't tell what else would take effect. Bring this folder's Git up to date, then run this again.", agent.Name)
+		}
+	}
+	others := beyondAgent(fileChanges(applied, definition), team, agent)
+	if len(others) == 0 {
+		return nil
+	}
+	if commit != "" {
+		return refuse("definition_not_applied", "%s isn't made yet: aweb-org.yaml changes more than this agent, and those changes aren't applied yet:\n%sApply them first, or take them out, then run this again.", agent.Name, shownChanges(others, *agent.Owner))
+	}
+	fmt.Fprintf(m.out, "Putting aweb-org.yaml into effect also does this, for the first time:\n%s", shownChanges(others, *agent.Owner))
+	return nil
 }
 
 // recordAddress writes the agent's address into its own identity here, which

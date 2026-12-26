@@ -132,14 +132,19 @@ func (m permanentAgentMaker) make(ctx context.Context, definition *orgDefinition
 	if err != nil {
 		return err
 	}
-	if _, err := os.Lstat(founder); errors.Is(err, os.ErrNotExist) {
-		return nil // Another computer holds the domain's key, or a service does.
-	} else if err != nil {
-		return err
+	_, kept := os.Lstat(founder)
+	if kept != nil && !errors.Is(kept, os.ErrNotExist) {
+		return kept
 	}
 	record, err := readOrgRecord(ctx, m.resolver, domain)
 	if err != nil {
 		return err
+	}
+	if kept != nil {
+		if record.hosted {
+			_, err = m.makeHeld(ctx, definition, record, team, agent)
+		}
+		return err // Another computer holds the domain's key.
 	}
 	root, home, address, err := m.place(ctx, record, team, agent)
 	if err != nil {
