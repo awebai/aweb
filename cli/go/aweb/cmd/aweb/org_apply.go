@@ -140,7 +140,7 @@ func confirmPlan(ctx context.Context, out io.Writer, resolver awid.TXTResolver, 
 			}
 		}
 		var err error
-		if asked, err = confirmChanges(out, plan, request.confirm, asJSON); err != nil {
+		if asked, err = confirmChanges(plan, request.confirm, asJSON); err != nil {
 			return err
 		}
 	}
@@ -166,7 +166,7 @@ func confirmPlan(ctx context.Context, out io.Writer, resolver awid.TXTResolver, 
 // confirmChanges asks whether to apply what plan changes, and reports whether
 // it did. A plan that removes something is always asked about; any other only
 // at a terminal, and not for a program that reads JSON.
-func confirmChanges(out io.Writer, plan *orgPlan, confirm awid.ConfirmPrompt, asJSON bool) (bool, error) {
+func confirmChanges(plan *orgPlan, confirm awid.ConfirmPrompt, asJSON bool) (bool, error) {
 	present := confirm != nil || humanAtTerminal() == nil
 	if len(plan.changes) == 0 || len(plan.removes) == 0 && (asJSON || !present) {
 		return false, nil
@@ -175,8 +175,8 @@ func confirmChanges(out io.Writer, plan *orgPlan, confirm awid.ConfirmPrompt, as
 		confirm = confirmAtTerminal
 	}
 	question := fmt.Sprintf("Apply these changes to %s? [y/N] ", plan.record["domain"])
-	if screen, ok := out.(*os.File); asJSON || !ok || !term.IsTerminal(int(screen.Fd())) {
-		// What was printed, or not, is not on the person's screen.
+	if asJSON || !term.IsTerminal(int(os.Stdout.Fd())) {
+		// The plan went elsewhere, or was not printed: it is not on the screen.
 		question = strings.Join(append(slices.Clone(plan.changes), question), "\n")
 	}
 	confirmed, err := confirm(question)

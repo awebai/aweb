@@ -1,7 +1,6 @@
 package main
 
 import (
-	"io"
 	"testing"
 
 	"github.com/awebai/aw/aweb/awid"
@@ -66,17 +65,17 @@ func TestApplyAsksOnceAtATerminalAndLetsAScriptGoOn(t *testing.T) {
 		{name: "nothing to change", plan: &orgPlan{record: map[string]any{}}, answer: func(string) (bool, error) { t.Error("asked"); return false, nil }},
 		{name: "a removal with nobody there", plan: plan("remove team main"), answer: func(string) (bool, error) { return false, awid.ErrNoTerminal }, refused: "confirmation_required"},
 	} {
-		asked, err := confirmChanges(io.Discard, c.plan, c.answer, c.asJSON)
-		if asked != c.asked || refusalCode(err) != c.refused {
+		asked, err := confirmChanges(c.plan, c.answer, c.asJSON)
+		if asked != c.asked || c.refused == "" && err != nil || c.refused != "" && refusalCode(err) != c.refused {
 			t.Errorf("%s: asked %v, %v", c.name, asked, err)
 		}
 	}
 	// No terminal: this process has none in an agent's session.
 	t.Setenv(agentRuntimeMarkers[0], "1")
-	if asked, err := confirmChanges(io.Discard, plan(), nil, false); asked || err != nil {
+	if asked, err := confirmChanges(plan(), nil, false); asked || err != nil {
 		t.Errorf("a script: asked %v, %v", asked, err)
 	}
-	if _, err := confirmChanges(io.Discard, plan("remove team main"), nil, false); refusalCode(err) != "confirmation_required" {
+	if _, err := confirmChanges(plan("remove team main"), nil, false); refusalCode(err) != "confirmation_required" {
 		t.Errorf("a script that removes something: %v", err)
 	}
 }

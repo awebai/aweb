@@ -237,7 +237,7 @@ func checkOrgApply(t *testing.T, o foundedOrg) {
 		t.Fatalf("a team was removed from a record nobody was asked about: %v", teams)
 	}
 	yes := func(string) (bool, error) { return true, nil }
-	if out, err := o.applyAsking(t, "", yes); err != nil || !strings.HasPrefix(out, removed) || !strings.HasSuffix(out, "Applied.\n") || recordTeams(o.published(t))["product:"+o.domain] != nil || o.published(t)["definition_commit"] != nil {
+	if out, err := o.applyAsking(t, "", yes); err != nil || !strings.HasSuffix(out, removed+"Applied.\n") || recordTeams(o.published(t))["product:"+o.domain] != nil || o.published(t)["definition_commit"] != nil {
 		t.Fatalf("a file that differs from its commit: %q, %v, %v", out, err, o.published(t))
 	}
 	if _, err := o.applied(t, o.domain); !refusedAs(t, err, "definition_commit_unavailable") {

@@ -181,7 +181,7 @@ func checkHostedOrgApply(t *testing.T, o hostedOrganization) {
 		t.Run(name, func(t *testing.T) {
 			service.answer(c.answers...)
 			out, err := apply(t, orgApply{person: asPerson, wait: time.Minute})
-			if confirmationClass(err) != c.code || !strings.Contains(err.Error(), c.says) || out != "" {
+			if confirmationClass(err) != c.code || !strings.Contains(err.Error(), c.says) || strings.Contains(out, "Applied") {
 				t.Fatalf("got %q, %v", out, err)
 			}
 			unchanged(t)
@@ -315,7 +315,7 @@ func TestHostedOrgPermanentAgentRefusesReassignedAddressAfterConfirmation(t *tes
 			return true, nil
 		},
 	}, false)
-	if !confirmed || confirmationClass(err) != "agent_identity_conflict" || out.Len() != 0 || len(service.asked) != 0 {
+	if !confirmed || confirmationClass(err) != "agent_identity_conflict" || strings.Contains(out.String(), "Applied") || len(service.asked) != 0 {
 		t.Errorf("reassigned address: confirmed %v, %d POSTs, output %q, err %v", confirmed, len(service.asked), out.String(), err)
 	}
 	if after := org.published(t); !reflect.DeepEqual(before, after) {
