@@ -48,7 +48,7 @@ New entries go in files of their own under `changelog/`; see
 - **Don't go back to an earlier version on a computer where a permanent agent has run with 0.1.11:** the earlier version can't take over aweb's background service there. If you did, install 0.1.11 again and start the agent.
 - **Before you update, if your `aweb-org.yaml` says `every-agent-answers-to-a-person: false`: give each permanent agent an `owner:`,** the `did:aw` of the person it answers to, and apply the file. Only its owner can start it, so an agent without one does not run, nor do the automations that name it, and `aweb org check` refuses the file. Everything else in an applied file goes on as before. In every other organization a permanent agent had to have an owner already.
 - **One command makes a permanent agent.** Name it in `aweb-org.yaml`, commit the file, and run `aweb spawn SOUL --team TEAM --permanent NAME` where you made your organization. The first time, it asks you once whether you want it, since you are responsible for what it does, takes it into its team, applies the file and starts it.
-- **A permanent agent is stopped and started like any other agent.** It has one working home, by its own name, which keeps its notes and files between runs: `aweb stop NAME`, `aweb start NAME`. Each start gives it a new grant and ends the one before, also after it was killed, and a stop ends it. A start that was interrupted never holds up the next one. If you have a run made before this release, retire it and start the agent again with `aweb spawn SOUL --team TEAM --permanent NAME`.
+- **A permanent agent is stopped and started like any other agent.** It has one working home, by its own name, which keeps its notes and files between runs: `aweb stop NAME`, `aweb start NAME`. Each start gives it a new grant and ends the one before, also after it was killed, and a stop ends it. A start that was interrupted never holds up the next one. If you have a run made before this release, end it and start it anew once, after the update: "Before you install it", under "Release preparation: aweb 0.1.11", has the two commands.
 - **A permanent agent by one command and one yes, in a new organization too.** `aweb spawn SOUL --team TEAM --permanent NAME`, where `aweb-org.yaml` doesn't name the agent: it shows the entry that it adds, the commit that it makes and what applying the file does, asks once, and makes and starts the agent. A directory that isn't in Git yet gets a history with only that file. Where another change waits, it writes nothing and gives the entry to add. A mistake in the file is said with its line, and the command works from a folder below.
 - **`aweb org apply` shows what the file changes before it signs, and asks once at a terminal,** also when nothing is removed. A script of your own, with no terminal, goes on as before. Where an agent doesn't start because `aweb-org.yaml` differs from the applied file, the refusal names `aweb org plan` and `aweb org apply`.
 - `aweb org plan` names the commit first where `aweb-org.yaml` isn't committed: "Commit aweb-org.yaml, then apply it with aweb org apply." The agent that comes with aweb commits the file whenever it adds a team.
@@ -2596,10 +2596,10 @@ tag `aweb-v0.1.11` of this repository, both from the same commit.
 - If your `aweb-org.yaml` says `every-agent-answers-to-a-person: false`, give each
   permanent agent an `owner:` and apply the file. One without an owner does not
   run.
-- A permanent agent that you started with an earlier version does not hear new
-  messages until you end it and start it anew once: `aweb --identity-home HOME
-  retire RUN`, then `aweb --identity-home HOME spawn SOUL --team TEAM --permanent
-  NAME`. HOME is the agent's identity directory. To find RUN, run this in your
+- After the update, end each permanent agent that you started with an earlier
+  version, and start it anew once; until then it does not hear new messages:
+  `aweb --identity-home HOME retire RUN`, then `aweb --identity-home HOME spawn
+  SOUL --team TEAM --permanent NAME`. HOME is the agent's identity directory. To find RUN, run this in your
   organization's directory, with the agent's address, and keep both kinds of
   quotes: `grep -l '"DOMAIN/NAME"' agents/*/instances/*/instance.json`. RUN is the
   directory's name before `/instance.json`. Check it: `retire` ends whichever
