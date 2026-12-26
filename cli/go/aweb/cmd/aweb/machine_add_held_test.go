@@ -61,6 +61,8 @@ type heldPersonService struct {
 	// memberships is the person's certificate of each team, by team ID, as
 	// the service answers the session's read of it.
 	memberships map[string]string
+	// appsPage is the page that the service names for a team's apps, if any.
+	appsPage string
 	// rosters is each team's members as the registry lists them to one, by
 	// team ID.
 	rosters map[string][]awid.RegistryCertificate
@@ -281,7 +283,11 @@ func (h *heldPersonService) serveTeam(r *http.Request, raw []byte, sessionPath s
 	case "GET members":
 		reply(http.StatusOK, map[string]any{"members": h.rosters[team]})
 	case "GET apps":
-		reply(http.StatusOK, map[string]any{"team_id": team, "apps": h.apps[team]})
+		answer := map[string]any{"team_id": team, "apps": h.apps[team]}
+		if page := h.appsPage; page != "" {
+			answer["page_url"] = page
+		}
+		reply(http.StatusOK, answer)
 	case "POST agent-invitations":
 		if len(h.mints) > 0 && !h.mintSettled {
 			reply(http.StatusConflict, map[string]any{"code": "already_asking", "id": "asking-1"})

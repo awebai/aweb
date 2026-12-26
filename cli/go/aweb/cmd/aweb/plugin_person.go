@@ -1,12 +1,17 @@
 package main
 
 import (
+	"context"
 	"errors"
 	"fmt"
+	"net/url"
 	"slices"
+	"strconv"
 	"strings"
+	"time"
 	"unicode"
 
+	aweb "github.com/awebai/aw/aweb"
 	"github.com/awebai/aw/aweb/awid"
 	"github.com/awebai/aw/aweb/internal/grantapps"
 	"github.com/awebai/aw/aweb/internal/personlocal"
@@ -63,26 +68,81 @@ func refuseAgentSession(cmd *cobra.Command, again ...string) error {
 		marker, shellCommand(append([]string{"aweb", "plugin"}, again...)...))
 }
 
-// refuseHeldPerson refuses a person whose key their service holds: nothing
-// here can sign as them, and the service has no way yet to ask them.
-func refuseHeldPerson(cmd *cobra.Command, person *personSelection) error {
+// sendHeldPerson sends a person whose key their service holds to the service's
+// page for the team's apps: nothing here can sign as them, and there they see
+// what the app at add can do and say their one yes. add is "" for a removal.
+func sendHeldPerson(cmd *cobra.Command, person *personSelection, add string) error {
 	held, _, err := heldSignIn(cmd.Context(), person.ID, person.Domain, teamServiceResolver)
 	if err != nil || held == nil {
 		return err
 	}
-	held.Close()
-	return refuse("held_key_unsupported", "You can't add or remove apps in this organization yet. Nothing was changed.")
+	defer held.Close()
+	team := selectedTeam(cmd)
+	if team == "" {
+		return refuse("team_required", "Say for which team: add --team NAME:DOMAIN. Nothing was changed.")
+	}
+	page, err := held.HeldTeamAppsPage(cmd.Context(), team)
+	if err != nil {
+		return heldRefusal(err)
+	}
+	if page == "" {
+		return refuse("held_key_unsupported", "You can't add or remove apps in this organization yet. Nothing was changed.")
+	}
+	does := "remove"
+	if add != "" {
+		does, page = "add", page+"?add="+url.QueryEscape(add)
+	}
+	return refuse("confirm_in_browser", "Nothing was changed yet: you %s apps in your browser, where you see what changes and say yes once. Open:\n  %s", does, page)
+}
+
+// offeredApp is what the team's service says of an app that it offers by name,
+// in its own words, of the one version whose digest it names.
+type offeredApp struct {
+	AppID     string `json:"app_id"`
+	Name      string `json:"name"`
+	Origin    string `json:"origin"`
+	Digest    string `json:"digest"`
+	AgentsCan string `json:"agents_can"`
+	AppSees   string `json:"app_sees"`
+}
+
+// offeredWait is how long the question waits for the service's words.
+const offeredWait = 5 * time.Second
+
+// offeredWords are the service's words for exactly app as it was fetched, nil
+// when it has none: a service need not offer any app (docs/app-installation-api.md),
+// and then the app's own words are shown.
+func offeredWords(ctx context.Context, client *aweb.Client, app *installableApp) *offeredApp {
+	ctx, cancel := context.WithTimeout(ctx, offeredWait)
+	defer cancel()
+	var answer struct {
+		Apps []offeredApp `json:"apps"`
+	}
+	if err := client.Get(ctx, "/v1/apps/offered", &answer); err != nil {
+		return nil
+	}
+	for _, offered := range answer.Apps {
+		if offered.AppID == app.name && offered.Origin == app.origin && offered.Digest == app.variant.Digest && offered.AgentsCan != "" && offered.AppSees != "" {
+			return &offered
+		}
+	}
+	return nil
 }
 
 func installForTeam(cmd *cobra.Command, person *personSelection, source string, selectedScopes []string) error {
 	again := []string{"install", source}
 	if selectedScopes != nil {
+		// "a, b" names b too.
+		selectedScopes = slices.Clone(selectedScopes)
+		for i := range selectedScopes {
+			selectedScopes[i] = strings.TrimSpace(selectedScopes[i])
+		}
 		again = append(again, "--grant-scope", strings.Join(selectedScopes, ","))
 	}
 	if err := refuseAgentSession(cmd, again...); err != nil {
 		return err
 	}
-	if err := refuseHeldPerson(cmd, person); err != nil {
+	if err := sendHeldPerson(cmd, person, source); err != nil {
 		return err
 	}
 	app, err := fetchInstallableApp(cmd, source)
@@ -101,7 +161,7 @@ func installForTeam(cmd *cobra.Command, person *personSelection, source string, 
 	}
 	installed, already := current, selectedScopes == nil && app.isInstalled(current)
 	if !already {
-		if err := confirmInstall(person, team, app, current, selectedScopes); err != nil {
+		if err := confirmInstall(person, team, app, offeredWords(cmd.Context(), m.Client, app), current, selectedScopes); err != nil {
 			return err
 		}
 		if installed, err = confirmTeamInstallation(cmd.Context(), m.Client, team, app, app.resolved.InstallScopes, expected); err != nil {
@@ -137,8 +197,10 @@ func appWords(text string) string {
 // them say yes once, before anything is written. --grant-scope never leads to
 // more than it names, and is a yes only where there is no terminal: a command
 // that an agent hands to its person must not say yes for them. What the app
-// says of itself is a stranger's text, so it is told as that and cleaned.
-func confirmInstall(person *personSelection, team string, app *installableApp, current grantapps.Installation, selectedScopes []string) error {
+// says of itself is a stranger's text, so it is told as that and cleaned. Where
+// the team's service describes this version itself, its words stand in place of
+// the app's; what the app asks for is shown all the same.
+func confirmInstall(person *personSelection, team string, app *installableApp, offered *offeredApp, current grantapps.Installation, selectedScopes []string) error {
 	asks := app.resolved.InstallScopes
 	if _, err := installationScopes(asks, nil, false, selectedScopes); err != nil {
 		return err
@@ -161,22 +223,12 @@ func confirmInstall(person *personSelection, team string, app *installableApp, c
 		question = "Update " + app.name + " in " + team
 	}
 	var shown strings.Builder
-	fmt.Fprintf(&shown, "The app %s is run at %s.\nWith it the agents of %s can, in the app's own words:\n", app.name, app.origin, team)
-	tools := app.resolved.Manifest.Tools
-	for i, tool := range tools {
-		if i == shownAppTools {
-			fmt.Fprintf(&shown, "  and %d more\n", len(tools)-i)
-			break
-		}
-		line := "  " + appWords(tool.Name)
-		if about := []rune(appWords(tool.Description)); len(about) > shownAppWords {
-			line += ": " + string(about[:shownAppWords]) + "…"
-		} else if len(about) > 0 {
-			line += ": " + string(about)
-		}
-		shown.WriteString(line + "\n")
+	fmt.Fprintf(&shown, "The app %s is run at %s.\n", app.name, app.origin)
+	if offered != nil {
+		fmt.Fprintf(&shown, "Your team's service says of it:\n  %s\n  %s\n", appWords(offered.AgentsCan), appWords(offered.AppSees))
+	} else {
+		shown.WriteString(ownWords(app, team))
 	}
-	shown.WriteString("It receives what your agents send it, and which agent sent it.\n")
 	if len(asks) > 0 {
 		fmt.Fprintf(&shown, "Permissions it asks for: %s\n", strings.Join(asks, ", "))
 	}
@@ -201,6 +253,28 @@ func confirmInstall(person *personSelection, team string, app *installableApp, c
 		return refuse("install_not_confirmed", "%s wasn't added. Nothing was changed.", app.name)
 	}
 	return nil
+}
+
+// ownWords are what app says that the agents of team can do with it.
+func ownWords(app *installableApp, team string) string {
+	var shown strings.Builder
+	fmt.Fprintf(&shown, "With it the agents of %s can, in the app's own words:\n", team)
+	tools := app.resolved.Manifest.Tools
+	for i, tool := range tools {
+		if i == shownAppTools {
+			fmt.Fprintf(&shown, "  and %d more\n", len(tools)-i)
+			break
+		}
+		line := "  " + appWords(tool.Name)
+		if about := []rune(appWords(tool.Description)); len(about) > shownAppWords {
+			line += ": " + string(about[:shownAppWords]) + "…"
+		} else if len(about) > 0 {
+			line += ": " + string(about)
+		}
+		shown.WriteString(line + "\n")
+	}
+	shown.WriteString("It receives what your agents send it, and which agent sent it.\n")
+	return shown.String()
 }
 
 func formatTeamInstall(v any) string {
@@ -233,10 +307,14 @@ func installAdminRefusal(err error, team, doing string) error {
 
 // uninstallForTeam is uninstallTeamApp as person.
 func uninstallForTeam(cmd *cobra.Command, person *personSelection, appID string, expected int64) error {
-	if err := refuseAgentSession(cmd, "uninstall", appID); err != nil {
+	again := []string{"uninstall", appID}
+	if expected > 0 {
+		again = append(again, "--expected-generation", strconv.FormatInt(expected, 10))
+	}
+	if err := refuseAgentSession(cmd, again...); err != nil {
 		return err
 	}
-	if err := refuseHeldPerson(cmd, person); err != nil {
+	if err := sendHeldPerson(cmd, person, ""); err != nil {
 		return err
 	}
 	m, err := personMessaging(cmd.Context(), person, selectedTeam(cmd), "uninstall an app of a team")

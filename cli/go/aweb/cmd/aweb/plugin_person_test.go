@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -17,6 +18,7 @@ import (
 	"testing"
 	"time"
 
+	aweb "github.com/awebai/aw/aweb"
 	"github.com/awebai/aw/aweb/internal/appmanifest"
 	"github.com/awebai/aw/aweb/internal/grantapps"
 	"github.com/creack/pty"
@@ -56,7 +58,7 @@ func TestAPersonInstallsAnAppForTheirTeam(t *testing.T) {
 	// the app stays, and the person gets the command.
 	t.Run("an agent's session", func(t *testing.T) {
 		t.Setenv("CLAUDECODE", "1")
-		for _, asked := range [][]string{{"install", w.appOrigin, "--grant-scope", "fixture:read"}, {"uninstall", "fixture"}} {
+		for _, asked := range [][]string{{"install", w.appOrigin, "--grant-scope", "fixture:read"}, {"uninstall", "fixture"}, {"uninstall", "fixture", "--expected-generation", "3"}} {
 			out, refused := run(append(slices.Clone(asked), "--json")...)
 			if out.exit == 0 || refused.Code != "person_required" || !strings.HasSuffix(refused.Message, "\n  "+shellCommand(append(append([]string{"aweb", "plugin"}, asked...), "--team", w.teamID)...)) || len(out.stderr) != 0 {
 				t.Fatalf("%v in an agent's session: exit %d %+v\n%s", asked, out.exit, refused, out.stderr)
@@ -117,7 +119,7 @@ func TestAPersonInstallsAnAppForTheirTeam(t *testing.T) {
 		t.Fatalf("without a yes the team has %v", got)
 	}
 	questions = nil
-	out, _ := run("install", w.appOrigin, "--grant-scope", strings.Join(scopes, ","), "--json")
+	out, _ := run("install", w.appOrigin, "--grant-scope", strings.Join(scopes, ", "), "--json")
 	if len(questions) != 1 {
 		t.Fatalf("a person at a terminal was asked %q", questions)
 	}
@@ -179,8 +181,8 @@ func TestAPersonWhoseKeyTheServiceHoldsListsTheAppsOfTheirTeam(t *testing.T) {
 			t.Fatalf("the apps of %s: %v", teamID, got)
 		}
 	}
-	// They cannot install or remove one yet. A request to the service that it
-	// does not know fails the test.
+	// They add and remove one on the service's own page, and nothing is changed
+	// here. A request to the service that it does not know fails the test.
 	change := func(asked ...string) string {
 		t.Helper()
 		var stdout, stderr bytes.Buffer
@@ -192,7 +194,20 @@ func TestAPersonWhoseKeyTheServiceHoldsListsTheAppsOfTheirTeam(t *testing.T) {
 	changes := [][]string{{"install", "https://app.invalid"}, {"uninstall", "tasks"}}
 	for _, asked := range changes {
 		if said := change(asked...); !strings.Contains(said, "You can't add or remove apps in this organization yet. Nothing was changed.") {
-			t.Fatalf("%v: %s", asked, said)
+			t.Fatalf("%v at a service without the page: %s", asked, said)
+		}
+	}
+	page := h.origin + "/organisations/" + w.domain + "/teams/product/apps"
+	h.appsPage = page
+	for i, link := range []string{page + "?add=https%3A%2F%2Fapp.invalid", page} {
+		if said := change(changes[i]...); !strings.Contains(said, "Nothing was changed yet") || !strings.HasSuffix(strings.TrimSpace(said), "\n  "+link) {
+			t.Fatalf("%v: %s", changes[i], said)
+		}
+	}
+	for _, elsewhere := range []string{"https://elsewhere.example/apps", strings.Replace(page, "://", "://you@", 1)} {
+		h.appsPage = elsewhere
+		if said := change(changes[0]...); !strings.Contains(said, "that is not its own") || strings.Contains(said, elsewhere) {
+			t.Fatalf("a page at %s: %s", elsewhere, said)
 		}
 	}
 	for teamID, code := range map[string]string{unread: "apps_answer_invalid", "elsewhere:" + w.domain: "team_membership_missing"} {
@@ -241,7 +256,7 @@ func TestTheInstallQuestionSaysWhatIsNewAndCleansTheAppsWords(t *testing.T) {
 		t.Helper()
 		asked := ""
 		person := &personSelection{Terminal: func() error { return nil }, Confirm: func(question string) (bool, error) { asked = question; return true, nil }}
-		if err := confirmInstall(person, "crew:acme.example", app, current, nil); err != nil {
+		if err := confirmInstall(person, "crew:acme.example", app, nil, current, nil); err != nil {
 			t.Fatal(err)
 		}
 		return asked
@@ -268,7 +283,7 @@ func TestAnInstallInAScriptNeedsEveryPermissionNamed(t *testing.T) {
 		if named != "" {
 			scopes = strings.Split(named, ",")
 		}
-		err := confirmInstall(person, "crew:acme.example", app, grantapps.Installation{}, scopes)
+		err := confirmInstall(person, "crew:acme.example", app, nil, grantapps.Installation{}, scopes)
 		var refused *refusal
 		if code == "" && err != nil || code != "" && (!errors.As(err, &refused) || refused.code != code) {
 			t.Errorf("--grant-scope %q: %v, want %q", named, err, code)
@@ -282,7 +297,7 @@ func TestAHandedOverInstallAsksAtARealTerminal(t *testing.T) {
 	const child = "AWEB_TEST_CONFIRM_INSTALL"
 	if os.Getenv(child) != "" {
 		app := &installableApp{name: "fixture", origin: "https://app.example", resolved: &appmanifest.Resolved{InstallScopes: []string{"fixture:read"}}}
-		fmt.Printf("answered: %v\n", confirmInstall(&personSelection{}, "crew:acme.example", app, grantapps.Installation{}, []string{"fixture:read"}))
+		fmt.Printf("answered: %v\n", confirmInstall(&personSelection{}, "crew:acme.example", app, nil, grantapps.Installation{}, []string{"fixture:read"}))
 		return
 	}
 	for answer, want := range map[string]string{"y\n": "answered: <nil>", "\n": "answered: fixture wasn't added. Nothing was changed."} {
@@ -316,5 +331,60 @@ func TestAHandedOverInstallAsksAtARealTerminal(t *testing.T) {
 		if !strings.Contains(shown, "The app fixture is run at https://app.example.") || !strings.Contains(shown, "Add fixture to crew:acme.example? [y/N] ") || !strings.Contains(shown, want) {
 			t.Fatalf("answered %q, the terminal showed %q, want %q", answer, shown, want)
 		}
+	}
+}
+
+// The question has the service's own words for the one version that they were
+// written for, and what the app asks for all the same; for any other version,
+// and where the service offers nothing, it has the app's.
+func TestTheQuestionHasTheServicesWordsForTheVersionTheyWereWrittenFor(t *testing.T) {
+	manifest := hookedManifest(t, "https://notes.example", "1.0.0")
+	resolved, err := appmanifest.Load(manifest, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	app := &installableApp{name: "fixture", origin: "https://notes.example", resolved: resolved, variant: &appmanifest.Variant{Digest: "sha256:" + strings.Repeat("a", 64)}}
+	offered := map[string]any{"app_id": app.name, "name": "Notes", "origin": app.origin, "digest": app.variant.Digest,
+		"agents_can": "Agents can read\u202e your notes.", "app_sees": "It receives which agent reads.", "purpose": "a field more"}
+	status := http.StatusOK
+	service := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/api/v1/apps/offered" {
+			t.Errorf("asked %s", r.URL.Path)
+		}
+		w.WriteHeader(status)
+		_ = json.NewEncoder(w).Encode(map[string]any{"apps": []any{offered}})
+	}))
+	t.Cleanup(service.Close)
+	client, err := aweb.New(service.URL + "/api")
+	if err != nil {
+		t.Fatal(err)
+	}
+	asked := func() string {
+		t.Helper()
+		var question string
+		person := &personSelection{Terminal: func() error { return nil }, Confirm: func(q string) (bool, error) { question = q; return true, nil }}
+		if err := confirmInstall(person, "main:acme.example", app, offeredWords(t.Context(), client, app), grantapps.Installation{}, nil); err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(question, "\nPermissions it asks for: ") || !strings.HasPrefix(question, "The app fixture is run at https://notes.example.\n") {
+			t.Fatalf("asked %q", question)
+		}
+		return question
+	}
+	ours, theirs := "\nYour team's service says of it:\n  Agents can read your notes.\n  It receives which agent reads.\n", "in the app's own words:"
+	if question := asked(); !strings.Contains(question, ours) || strings.Contains(question, theirs) {
+		t.Fatalf("this version: %q", question)
+	}
+	for field, value := range map[string]any{"digest": "sha256:" + strings.Repeat("b", 64), "origin": "https://other.example", "app_id": "other", "app_sees": ""} {
+		kept := offered[field]
+		offered[field] = value
+		if question := asked(); strings.Contains(question, "service says of it") || !strings.Contains(question, theirs) {
+			t.Fatalf("another %s: %q", field, question)
+		}
+		offered[field] = kept
+	}
+	status = http.StatusNotFound
+	if question := asked(); !strings.Contains(question, theirs) {
+		t.Fatalf("a service that offers nothing: %q", question)
 	}
 }
