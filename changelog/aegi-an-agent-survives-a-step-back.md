@@ -1,0 +1,1 @@
+- An agent made by this version keeps its mail and chat when you go back to an earlier version of aweb, and when you update again.
