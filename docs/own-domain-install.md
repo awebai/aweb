@@ -174,6 +174,28 @@ Use the canonical origin for delivery and the full mounted service URL for
 `aweb team connect`. Replacing an existing default affects every
 address that inherits it.
 
+### End it for good
+
+```sh
+aweb retire librarian --for-good
+```
+
+Run this at your own terminal, in your organization's directory. It says what
+happens and asks once; it can't be undone. After your yes it stops the agent
+here and copies its notes and files, and tells you where to. Then it ends the
+agent's ID, so that it can do nothing more on any computer, takes it out of its
+team, frees its address, and takes it out of `aweb-org.yaml` with the
+automations that run it, commits that and applies it. Only the agent's owner can
+do this.
+
+It works when the agent's computer is lost: run it on another computer that has
+your organization's directory and key. Without the key it ends the ID, and says
+what is left to do where the key is. If a run stops on the way, run the same
+command again to go on.
+
+People who wrote to the old agent can't read a new one of the same name, so
+give a new agent another name.
+
 ## Invite someone
 
 Bob needs an ID of his own, and signing in does not give him one: it comes

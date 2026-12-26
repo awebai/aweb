@@ -1,0 +1,1 @@
+- `aweb retire NAME --for-good` ends a permanent agent by one yes: its run, its ID, its place in its team, its address, and its entry in `aweb-org.yaml` with the automations that run it. It works when the agent's computer is lost, and goes on where an earlier run stopped.

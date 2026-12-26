@@ -23,7 +23,7 @@ import (
 // A new organization as `aweb org create` leaves it, in a folder that is not
 // in Git, on a computer whose Git has no name for the person: one command and
 // one yes at a terminal, with the installed pair, and the agent runs. A second
-// one reads what the first writes to it. A no before that leaves nothing.
+// one reads what the first writes to it. A no before that leaves nothing. One more yes ends the second for good.
 //
 // It runs where TestInstalledPairRunsAPermanentAgent does, by the same inputs,
 // in a run of its own. The harness is the stand-in claude: what a model
@@ -47,9 +47,13 @@ func TestInstalledPairMakesAPermanentAgentByOneYes(t *testing.T) {
 	}
 
 	type run struct{ home, grantHome, address string }
+	ended := map[string]bool{}
 	started := func(name string) run {
 		t.Helper()
 		t.Cleanup(func() {
+			if ended[name] {
+				return
+			}
 			cmd := exec.CommandContext(ctx, bin, "retire", name, "--json")
 			cmd.Env, cmd.Dir = env, w.directory
 			if out, err := cmd.CombinedOutput(); err != nil {
@@ -106,6 +110,27 @@ func TestInstalledPairMakesAPermanentAgentByOneYes(t *testing.T) {
 	if at < 0 || inbox.Messages[at].VerificationStatus != awid.Verified || inbox.Messages[at].Body != body || inbox.Messages[at].FromAddress != librarian.address {
 		t.Fatalf("the second agent's inbox: %+v", inbox)
 	}
+
+	// One yes ends the second for good, while it runs: its run, its place in
+	// the file and its address go, and the first can't write to it any more.
+	said, exit = p.atTerminal("scribe ends", "y", "retire", "scribe", "--for-good")
+	ended["scribe"] = exit == 0
+	if exit != 0 || strings.Count(said, "[y/N]") != 1 || !strings.Contains(said, "Stopped scribe here.") || !strings.Contains(said, scribe.address+" is ended for good.") {
+		t.Fatalf("end scribe for good: exit %d\n%s", exit, said)
+	}
+	if _, err := os.Stat(scribe.home); !os.IsNotExist(err) {
+		t.Errorf("its folder here is still there: %v", err)
+	}
+	if now, err := os.ReadFile(file); err != nil || strings.Contains(string(now), "scribe") || !strings.Contains(string(now), "librarian") {
+		t.Errorf("the file, %v:\n%s", err, now)
+	}
+	write := exec.CommandContext(ctx, bin, "--identity-home", librarian.grantHome, "--team", team, "mail", "send", "--plaintext", "--to-address", scribe.address, "--subject", "Oats", "--body", "Are you there?", "--json")
+	write.Env, write.Dir = env, librarian.home
+	out, err := write.CombinedOutput()
+	p.receipt["a mail to an ended agent"] = string(out)
+	if err == nil {
+		t.Errorf("a mail to an ended agent was taken: %s", out)
+	}
 }
 
 // installedPerson is a new person on a disposable systemd machine, with the
@@ -123,6 +148,9 @@ type installedPerson struct {
 	// question.
 	installed func(dir string, args ...string) []byte
 	answering func(name, answer string, words ...string) (string, int)
+	// atTerminal runs aweb with args at a terminal, in the organization's
+	// directory, and gives answer to each question; the screen is kept as name.
+	atTerminal func(name, answer string, args ...string) (string, int)
 }
 
 func newInstalledPerson(t *testing.T, limit time.Duration) installedPerson {
@@ -205,10 +233,9 @@ func newInstalledPerson(t *testing.T, limit time.Duration) installedPerson {
 		}
 	})
 
-	// answering runs the one command at a terminal and gives answer to its question.
-	answering := func(name, answer string, words ...string) (string, int) {
+	atTerminal := func(name, answer string, args ...string) (string, int) {
 		t.Helper()
-		cmd := exec.CommandContext(ctx, bin, append([]string{"spawn", "aweb-agent", "--team", "main", "--permanent", name}, words...)...)
+		cmd := exec.CommandContext(ctx, bin, args...)
 		cmd.Env, cmd.Dir = env, w.directory
 		tty, err := pty.StartWithSize(cmd, &pty.Winsize{Rows: 50, Cols: 160})
 		if err != nil {
@@ -243,8 +270,12 @@ func newInstalledPerson(t *testing.T, limit time.Duration) installedPerson {
 		}
 		shown.Lock()
 		defer shown.Unlock()
-		screens[name+" "+answer] = strings.ReplaceAll(screen.String(), "\r\n", "\n")
-		return screens[name+" "+answer], cmd.ProcessState.ExitCode()
+		screens[name] = strings.ReplaceAll(screen.String(), "\r\n", "\n")
+		return screens[name], cmd.ProcessState.ExitCode()
 	}
-	return installedPerson{ctx, w, home, bin, markers, env, receipt, screens, installed, answering}
+	answering := func(name, answer string, words ...string) (string, int) {
+		t.Helper()
+		return atTerminal(name+" "+answer, answer, append([]string{"spawn", "aweb-agent", "--team", "main", "--permanent", name}, words...)...)
+	}
+	return installedPerson{ctx, w, home, bin, markers, env, receipt, screens, installed, answering, atTerminal}
 }
