@@ -55,6 +55,9 @@ func (m permanentAgentMaker) declare(ctx context.Context, definition *orgDefinit
 	if person == nil {
 		return byHand("only you can say yes to that, at your own terminal")
 	}
+	if err := m.checkComputer(ctx, true); err != nil {
+		return err
+	}
 	if exec.CommandContext(ctx, "git", "--version").Run() != nil {
 		get := "with your system's package manager, for example sudo apt install git"
 		if runtime.GOOS == "darwin" {

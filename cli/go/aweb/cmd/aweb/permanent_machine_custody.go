@@ -90,6 +90,18 @@ func configureMachineCustody(ctx context.Context, cfg *wake.Config, pair framewo
 
 func attachMachineCustody(ctx context.Context, home standinghome.Home, signed standinghome.SignedService,
 	run permanentRunRequest, commit func(socket, serviceID string) error) (string, string, error) {
+	socket, serviceID, err := attachToMachineUnit(ctx, home, signed, run, commit)
+	if err != nil {
+		// Where the service is why, the person is told that and what to run.
+		if missing := backgroundServiceRuns(ctx); missing != nil {
+			return "", "", missing
+		}
+	}
+	return socket, serviceID, err
+}
+
+func attachToMachineUnit(ctx context.Context, home standinghome.Home, signed standinghome.SignedService,
+	run permanentRunRequest, commit func(socket, serviceID string) error) (string, string, error) {
 	if os.Getenv(standingwake.EnvVar) != "" {
 		return "", "", errors.New("the machine custody owner uses the default wake store")
 	}
