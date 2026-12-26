@@ -6,7 +6,7 @@ import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSy
 import { tmpdir } from "node:os";
 import { createHash } from "node:crypto";
 import { dirname, join, resolve } from "node:path";
-import { startInstanceSession } from "../lib/core.mjs";
+import { startInstanceSession, stopInstanceSession } from "../lib/core.mjs";
 import { v2Deployment } from "./helpers/v2-deployment.mjs";
 import { isolateSessionEnvironment, oatsSocket, waitUntil } from "./helpers/host-fixture.mjs";
 
@@ -26,7 +26,7 @@ test.after(() => { try { tmux("kill-server"); } catch { /* gone */ } finally { r
 function write(p, c) { mkdirSync(dirname(p), { recursive: true }); writeFileSync(p, c); }
 // A harness that records its pid, then idles.
 const binDir = join(base, "bin"); mkdirSync(binDir);
-write(join(binDir, "polite"), `#!/bin/sh\necho $$ > "$OATS_INSTANCE_HOME/pid.txt"\nexec sleep 86400\n`);
+write(join(binDir, "polite"), `#!/bin/sh\n[ -e "$OATS_INSTANCE_HOME/stubborn" ] && trap '' TERM\necho $$ > "$OATS_INSTANCE_HOME/pid.txt"\nexec sleep 86400\n`);
 chmodSync(join(binDir, "polite"), 0o755);
 for (const n of ["claude", "codex", "pi"]) { write(join(binDir, n), readFileSync(join(binDir, "polite"), "utf8")); chmodSync(join(binDir, n), 0o755); }
 process.env.PATH = `${binDir}:${process.env.PATH}`;
@@ -198,4 +198,58 @@ test("volatileEnv may name only env the same hook returned, and never a harness'
   home = await volatileHome("volatile-selector", { env: { CLAUDE_CONFIG_DIR: "/tmp/x" }, volatileEnv: ["CLAUDE_CONFIG_DIR"] }, { env: { CLAUDE_CONFIG_DIR: "/tmp/y" } });
   assert.throws(() => startInstanceSession(home, { env: env() }), (e) => e.code === "E_LAUNCH_PREPARATION" && /CLAUDE_CONFIG_DIR volatile/.test(e.message) && /harness package resolution/.test(e.message));
   assert.deepEqual(realRuns(home), [], "refused in preflight: no real run");
+});
+
+test("a launch hook that answers unchanged keeps what the provider contributed before", async () => {
+  const contributed = { env: { TEST_STEADY: "s" }, launch: { claude: "--verbose" } };
+  const home = await volatileHome("volatile-unchanged", contributed, contributed);
+  startInstanceSession(home, { env: env() });
+  assert.ok(await waitUntil(() => existsSync(join(home, "pid.txt")), "harness up"));
+  const before = readJson(join(home, "instance.json"));
+  stopInstanceSession(home, {});
+  rmSync(join(home, "pid.txt"));
+  const answer = (o) => { for (const f of ["preview.json", "real.json"]) write(join(home, f), JSON.stringify(o)); };
+  answer({ unchanged: true, env: {} });
+  assert.throws(() => startInstanceSession(home, { env: env() }), (e) => e.code === "E_LAUNCH_PREPARATION" && /answered unchanged and a contribution/.test(e.message));
+  answer({ unchanged: true });
+  startInstanceSession(home, { env: env() });
+  assert.ok(await waitUntil(() => existsSync(join(home, "pid.txt")), "harness up again"));
+  const after = readJson(join(home, "instance.json"));
+  assert.deepEqual([after.launch.hooks, after.command], [before.launch.hooks, before.command]);
+  assert.match(after.command, /TEST_STEADY='s'.*--verbose/);
+});
+
+// Its launch hook ends the grant that the running session speaks by (aweb.messaging, relaunchPermanentRun).
+test("a permanent agent's restart runs its launch hook only once the session is stopped", async () => {
+  const contributed = { env: { TEST_STEADY: "s" } };
+  const alive = (home) => { try { process.kill(Number(readFileSync(join(home, "pid.txt"), "utf8")), 0); return true; } catch { return false; } };
+  const running = async (name) => {
+    const home = await volatileHome(name, contributed, contributed);
+    const meta = readJson(join(home, "instance.json"));
+    write(join(home, "instance.json"), JSON.stringify({ ...meta, capabilityMeta: { ...meta.capabilityMeta, "aweb.messaging": { kind: "permanent-run" } } }, null, 2) + "\n");
+    return home;
+  };
+  const start = async (home) => {
+    startInstanceSession(home, { env: env() });
+    assert.ok(await waitUntil(() => existsSync(join(home, "pid.txt")) && alive(home), "harness up"));
+    rmSync(join(home, "hook-runs.jsonl"));
+  };
+
+  // The harness does not end: it keeps the grant that it speaks by.
+  const stays = await running("permanent-stays");
+  write(join(stays, "stubborn"), "");
+  await start(stays);
+  assert.throws(() => startInstanceSession(stays, { restart: true, stopGraceMs: 500, env: env() }), (e) => e.code === "E_SESSION_STOP_FAILED");
+  assert.deepEqual([realRuns(stays), alive(stays)], [[], true]);
+  process.kill(Number(readFileSync(join(stays, "pid.txt"), "utf8")), "SIGKILL"); // test cleanup only
+
+  // The hook fails: no session is left on a grant that has ended.
+  const fails = await running("permanent-fails");
+  await start(fails);
+  rmSync(join(fails, "real.json"));
+  assert.throws(() => startInstanceSession(fails, { restart: true, env: env() }), (e) => e.code === "E_LAUNCH_PREPARATION");
+  assert.deepEqual([realRuns(fails).length, alive(fails)], [1, false]);
+  // And it starts again once the hook can.
+  write(join(fails, "real.json"), JSON.stringify(contributed));
+  await start(fails);
 });

@@ -79,8 +79,32 @@ func lineNames(lines []threadLine) []string {
 // ""), and says which lines went. bodyless: the command has no body, and the
 // last line is req itself (its Body is set here). Without task, it is
 // sendMailWithParent, unchanged. A chosen ID's conflict or unknown outcome
-// is the command's result, named by the mail's own ID.
-func sendMailWithLines(send mailRequestSender, req *awid.SendMessageRequest, parent, task string, bodyless bool) (*awid.SendMessageResponse, []string, error) {
+// is the command's result, named by the mail's own ID. A command that sends
+// more than one mail chooses the ID itself when its caller did not, so that
+// what it says of a lost answer is never of a line's ID.
+func sendMailWithLines(c messaging, send mailRequestSender, req *awid.SendMessageRequest, parent, task string, bodyless bool) (*awid.SendMessageResponse, []string, error) {
+	mails := 0
+	for _, given := range []bool{parent != "", task != "", !bodyless} {
+		if given {
+			mails++
+		}
+	}
+	if mails > 1 && req.MessageID == "" && (req.EncryptE2EE || c.SignsMail()) {
+		id, err := awid.GenerateUUID4()
+		if err != nil {
+			return nil, nil, err
+		}
+		chooseMessageID(req, id)
+		resp, names, err := sendMailAndItsLines(send, req, parent, task, bodyless)
+		if resp != nil && resp.Result == resultSent {
+			resp.Result = "" // It is said of an ID that the caller chose.
+		}
+		return resp, names, err
+	}
+	return sendMailAndItsLines(send, req, parent, task, bodyless)
+}
+
+func sendMailAndItsLines(send mailRequestSender, req *awid.SendMessageRequest, parent, task string, bodyless bool) (*awid.SendMessageResponse, []string, error) {
 	if task == "" {
 		resp, err := sendMailWithParent(send, req, parent, bodyless && parent != "")
 		if err != nil {

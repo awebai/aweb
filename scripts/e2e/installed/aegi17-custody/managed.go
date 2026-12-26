@@ -85,7 +85,7 @@ func managedCustodyParent(ctx context.Context) (int, error) {
 		return 0, err
 	}
 	parent := os.Getppid()
-	executable, err := permanentForegroundExecutable(parent)
+	executable, err := processExecutable(parent)
 	if err != nil || executable != filepath.Join(filepath.Dir(filepath.Dir(self)), "aweb") {
 		return 0, refused
 	}
@@ -110,7 +110,7 @@ func verifyManagedCustodyPeer(conn *net.UnixConn, parent int) error {
 	var peer int
 	var peerErr error
 	if err := raw.Control(func(fd uintptr) {
-		peer, peerErr = permanentForegroundPeer(int(fd))
+		peer, peerErr = socketPeer(int(fd))
 	}); err != nil || peerErr != nil || peer != parent {
 		return errors.New("the custody socket does not belong to its paired machine unit")
 	}

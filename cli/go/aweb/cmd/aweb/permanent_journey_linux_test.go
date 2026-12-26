@@ -21,11 +21,13 @@ import (
 
 // The permanent agent's journey (aweb-aegi.2, .3, .13, .16), by the commands
 // a person runs and on the installed pair: a team declares a permanent
-// agent, an admin applies the definition, the agent is launched for a run
-// with `aweb --identity-home DIR spawn SOUL --team TEAM --permanent NAME`,
-// receives the mail that was written before it ran, replies, and is retired;
-// its second run is the same agent, with the same did:aw and address and the
-// mail written while it was stopped, and the first run's grant is refused.
+// agent, an admin applies the definition, the agent is started with
+// `aweb --identity-home DIR spawn SOUL --team TEAM --permanent NAME`, receives
+// the mail that was written before it ran and replies. It is stopped, and its
+// grant ends with it; `aweb start NAME` runs it again in the same home, with
+// the same did:aw, address and notes, a new grant and the mail written while
+// it was stopped. Killed, it starts again the same way. `aweb retire NAME`
+// ends its run and its files here, and the agent keeps its identity and mail.
 //
 // Nothing here is the fixture's: the machine's custody owner is the wake
 // service the installed aweb installs under the real systemd user manager,
@@ -88,7 +90,7 @@ func TestInstalledPairRunsAPermanentAgent(t *testing.T) {
 	env = append(env, "GIT_CONFIG_COUNT=2", "GIT_CONFIG_KEY_0=url.file://"+mirror+".insteadOf", "GIT_CONFIG_VALUE_0="+remote,
 		"GIT_CONFIG_KEY_1=protocol.file.allow", "GIT_CONFIG_VALUE_1=always")
 	markers := canonicalDir(t)
-	installStandInClaude(t, home, markers)
+	standIn := installStandInClaude(t, home, markers)
 	installed := func(t *testing.T, args ...string) awebRun {
 		t.Helper()
 		cmd := exec.CommandContext(ctx, bin, args...)
@@ -151,13 +153,10 @@ func TestInstalledPairRunsAPermanentAgent(t *testing.T) {
 		instance, home, id, grantHome string
 		grant                         aweb.IdentityGrantView
 	}
-	running := map[string]string{}
 	t.Cleanup(func() {
-		for instance, dir := range running {
-			if _, err := os.Stat(dir); err == nil {
-				if retired := installed(t, "--identity-home", d.home.Root, "retire", instance, "--json"); retired.exit != 0 {
-					t.Errorf("retire %s: %s%s", instance, retired.stdout, retired.stderr)
-				}
+		if standing := installed(t, "status", "--json"); strings.Contains(string(standing.stdout), d.name) {
+			if retired := installed(t, "retire", d.name, "--json"); retired.exit != 0 {
+				t.Errorf("retire %s: %s%s", d.name, retired.stdout, retired.stderr)
 			}
 		}
 	})
@@ -170,24 +169,11 @@ func TestInstalledPairRunsAPermanentAgent(t *testing.T) {
 		}
 		return row
 	}
-	launch := func() run {
+	// current is the run that the agent's one working home records.
+	var place string
+	current := func() run {
 		t.Helper()
-		var answer struct {
-			OK     bool
-			Result struct {
-				Instance string
-				Home     string
-				Launched bool
-			}
-		}
-		must("launch the permanent agent", installed(t, "--identity-home", d.home.Root, "spawn", soul, "--team", d.team, "--permanent", d.name, "--json"), &answer)
-		result := answer.Result
-		rel, err := filepath.Rel(w.directory, result.Home)
-		if !answer.OK || !result.Launched || result.Instance == "" || err != nil || !filepath.IsLocal(rel) || rel == "." {
-			t.Fatalf("the launch's answer: %+v", answer)
-		}
-		running[result.Instance] = result.Home
-		data, err := os.ReadFile(filepath.Join(result.Home, "instance.json"))
+		data, err := os.ReadFile(filepath.Join(place, "instance.json"))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -211,7 +197,7 @@ func TestInstalledPairRunsAPermanentAgent(t *testing.T) {
 		}
 		meta := record.CapabilityMeta["aweb.messaging"]
 		// The run is the declared agent: its did:aw, address, owner and team.
-		if meta.Kind != "permanent-run" || meta.RunID == "" || meta.GrantID == "" || meta.RuntimeHome != result.Home ||
+		if meta.Kind != "permanent-run" || meta.RunID == "" || meta.GrantID == "" || meta.RuntimeHome != place ||
 			meta.GrantHome == "" || meta.Binding.TeamID != d.teamID || meta.Binding.DID != d.identity.StableID ||
 			meta.Binding.Owner != d.owner.ID || meta.Binding.Addr != d.identity.Address {
 			t.Fatalf("the run's record does not bind the declared agent, owner and team: %+v", meta)
@@ -223,7 +209,7 @@ func TestInstalledPairRunsAPermanentAgent(t *testing.T) {
 		scopes := slices.Clone(state.Scopes)
 		slices.Sort(scopes)
 		if state.GrantID != meta.GrantID || state.TeamID != d.teamID || state.Subject.DIDAW != d.identity.StableID ||
-			state.Subject.Address != d.identity.Address || !slices.Equal(scopes, []string{"chat.read", "chat.send", "events.read", "mail.read", "mail.send"}) {
+			state.Subject.Address != d.identity.Address || !slices.Equal(scopes, slices.Sorted(slices.Values(permanentWorkerScopes))) {
 			t.Fatalf("the run's grant: %+v", state)
 		}
 		// The run holds a session key of its own, never the agent's.
@@ -231,25 +217,42 @@ func TestInstalledPairRunsAPermanentAgent(t *testing.T) {
 		if grant.Status != "active" || grant.GrantDIDKey == "" || grant.GrantDIDKey == d.identity.DID {
 			t.Fatalf("the run's grant at the service: %+v", grant)
 		}
-		return run{result.Instance, result.Home, meta.RunID, meta.GrantHome, grant}
+		return run{d.name, place, meta.RunID, meta.GrantHome, grant}
 	}
-	retire := func(r run) {
+	launch := func() run {
 		t.Helper()
 		var answer struct {
-			Retired        string
-			RemovedDir     bool
-			CapabilityMeta map[string]struct{ Retired bool }
+			OK     bool
+			Result struct {
+				Instance string
+				Home     string
+				Launched bool
+			}
 		}
-		must("retire the run", installed(t, "--identity-home", d.home.Root, "retire", r.instance, "--json"), &answer)
-		released := grantRow(r.grant.GrantID)
-		if answer.Retired != r.instance || !answer.RemovedDir || !answer.CapabilityMeta["aweb.messaging"].Retired ||
-			released.Status != "revoked" || released.RevokedAt == "" {
-			t.Fatalf("retire: %+v, grant %+v", answer, released)
+		must("launch the permanent agent", installed(t, "--identity-home", d.home.Root, "spawn", soul, "--team", d.team, "--permanent", d.name, "--json"), &answer)
+		result := answer.Result
+		rel, err := filepath.Rel(w.directory, result.Home)
+		if !answer.OK || !result.Launched || result.Instance != d.name || err != nil || !filepath.IsLocal(rel) || rel == "." {
+			t.Fatalf("the launch's answer: %+v", answer)
 		}
-		delete(running, r.instance)
-		if _, err := os.Stat(r.home); !os.IsNotExist(err) {
-			t.Fatalf("the retired run's home is still there: %v", err)
+		place = result.Home
+		return current()
+	}
+	ended := func(what string, r run) {
+		t.Helper()
+		if row := grantRow(r.grant.GrantID); row.Status != "revoked" || row.RevokedAt == "" {
+			t.Fatalf("the grant after %s: %+v", what, row)
 		}
+	}
+	again := func(what string, before run) run {
+		t.Helper()
+		must(what, installed(t, "start", d.name, "--json"), nil)
+		next := current()
+		if next.id == before.id || next.grant.GrantID == before.grant.GrantID || next.grant.GrantDIDKey == before.grant.GrantDIDKey {
+			t.Fatalf("%s reused the run's id, grant or key before: %+v after %+v", what, next, before)
+		}
+		ended(what, before)
+		return next
 	}
 	worker := func(grantHome string, args ...string) awebRun {
 		return installed(t, append(append([]string{"--identity-home", grantHome, "--team", d.teamID}, args...), "--json")...)
@@ -285,43 +288,90 @@ func TestInstalledPairRunsAPermanentAgent(t *testing.T) {
 	}
 	step("the sender verified the agent's reply")
 
-	// 5. Retired: the grant is revoked, and a copy of the run's grant kept
-	// from before is refused by the service, with nothing returned.
+	// 5. Stopped: its home stays, with what it wrote there, and its grant is
+	// ended. A copy kept from before is refused by the service, with nothing
+	// returned.
 	stale := copiedHome(t, one.grantHome)
-	retire(one)
-	refused := worker(stale.Root, "mail", "inbox", "--show-all")
-	var refusal cliErrorEnvelope
-	var returned awid.InboxResponse
-	if refused.exit != 2 || json.Unmarshal(refused.stdout, &refusal) != nil || refusal.Error.HTTPStatus != 403 ||
-		refusal.Error.Detail != "grant revoked" || json.Unmarshal(refused.stdout, &returned) != nil || len(returned.Messages) != 0 {
-		t.Fatalf("the first run's grant after retirement: exit %d\n%s%s", refused.exit, refused.stdout, refused.stderr)
+	note := filepath.Join(one.home, "notes-of-its-own.md")
+	writeFileMode(t, note, "Oats arrive on Tuesday.\n", 0o600)
+	must("stop the agent", installed(t, "stop", d.name, "--json"), nil)
+	ended("the stop", one)
+	refusedStale := func(when string) {
+		t.Helper()
+		refused := worker(stale.Root, "mail", "inbox", "--show-all")
+		var refusal cliErrorEnvelope
+		var returned awid.InboxResponse
+		if refused.exit != 2 || json.Unmarshal(refused.stdout, &refusal) != nil || refusal.Error.HTTPStatus != 403 ||
+			refusal.Error.Detail != "grant revoked" || json.Unmarshal(refused.stdout, &returned) != nil || len(returned.Messages) != 0 {
+			t.Fatalf("the first run's grant %s: exit %d\n%s%s", when, refused.exit, refused.stdout, refused.stderr)
+		}
 	}
-	step("first run retired, its grant refused")
+	refusedStale("after the stop")
+	step("stopped, its grant refused, its home kept")
 
-	// 6. Mail written while the agent is stopped, then its second run: the
-	// same agent, with a new run and a new grant, the stopped-period mail and
-	// its history.
+	// Its home is its own: a second one is refused, with the command that
+	// starts it.
+	if second := installed(t, "--identity-home", d.home.Root, "spawn", soul, "--team", d.team, "--permanent", d.name, "--json"); second.exit == 0 ||
+		!strings.Contains(string(second.stdout)+string(second.stderr), "aweb start "+d.name) {
+		t.Fatalf("a second working home: exit %d\n%s%s", second.exit, second.stdout, second.stderr)
+	}
+
+	// 6. Mail written while the agent is stopped, then it runs again: the
+	// same agent in the same home, with its note, a new run and a new grant,
+	// the stopped-period mail and its history.
 	const stopped = "Written while the agent was stopped"
 	later := d.send(t, stopped, first.ConversationID)
-	two := launch()
-	if two.id == one.id || two.grant.GrantID == one.grant.GrantID || two.grant.GrantDIDKey == one.grant.GrantDIDKey ||
-		later.ConversationID != first.ConversationID {
-		t.Fatalf("the second run reused the first run's id, grant or key: %+v after %+v", two, one)
+	if later.ConversationID != first.ConversationID {
+		t.Fatalf("the later mail is in another conversation: %+v", later)
 	}
-	step("second run launched: the same did:aw and address, a new grant")
+	two := again("start it again", one)
+	if kept, err := os.ReadFile(note); err != nil || string(kept) != "Oats arrive on Tuesday.\n" {
+		t.Fatalf("the agent's own note after a stop and a start: %q, %v", kept, err)
+	}
+	step("started again: the same did:aw, address, home and note, a new grant")
 	received(two.grantHome, later, stopped)
 	received(two.grantHome, first, before)
+	refusedStale("during the second run")
 	step("second run received the mail written while it was stopped, and its history")
-	refused = worker(stale.Root, "mail", "inbox", "--show-all")
-	if refused.exit != 2 || !strings.Contains(string(refused.stdout), "grant revoked") {
-		t.Fatalf("the first run's grant during the second run: exit %d\n%s%s", refused.exit, refused.stdout, refused.stderr)
+
+	// 7. Killed, with nobody there to end its grant: the next start does.
+	if out, err := exec.CommandContext(ctx, "pkill", "-KILL", "-f", standIn).CombinedOutput(); err != nil {
+		t.Fatalf("kill the agent's program: %v %s", err, out)
 	}
-	retire(two)
-	step("second run retired")
+	for exec.CommandContext(ctx, "pgrep", "-f", standIn).Run() == nil {
+		if ctx.Err() != nil {
+			t.Fatal("the killed program still runs")
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	three := again("start it after it was killed", two)
+	step("started after it was killed: the grant that was left is ended")
+	// However often it starts, the machine keeps one entry for the agent.
+	store, err := wakeStore("", false)
+	if err != nil || store == nil {
+		t.Fatalf("the machine's wake store: %v", err)
+	}
+	if index, err := readMachineCustodyIndex(store.Dir()); err != nil || len(index.Runs) != 1 || index.Runs[three.id].Request.RunID != three.id {
+		t.Fatalf("the machine's custody after three starts: %+v, %v", index.Runs, err)
+	}
+
+	// 8. Its owner ends it here: the run, its grant and its files. The agent
+	// keeps its identity and its mail, and can be started afresh.
+	must("retire the agent", installed(t, "retire", d.name, "--json"), nil)
+	ended("the retire", three)
+	if _, err := os.Stat(place); !os.IsNotExist(err) {
+		t.Fatalf("the retired agent's home is still there: %v", err)
+	}
+	four := launch()
+	received(four.grantHome, later, stopped)
+	must("retire the agent again", installed(t, "retire", d.name, "--json"), nil)
+	ended("the second retire", four)
+	step("retired; a new home of the same agent has its mail")
 	entries, _ := os.ReadDir(markers)
 	receipt["harness_starts"] = len(entries)
 	receipt["runs"] = []map[string]string{
 		{"run": one.id, "grant": one.grant.GrantID}, {"run": two.id, "grant": two.grant.GrantID},
+		{"run": three.id, "grant": three.grant.GrantID}, {"run": four.id, "grant": four.grant.GrantID},
 	}
 	done = true
 }

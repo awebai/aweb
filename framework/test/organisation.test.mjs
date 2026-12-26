@@ -1116,3 +1116,25 @@ test("a default that needs a repository is left out, in one sentence, until ther
   assert.deepEqual((start().result.warnings ?? []).filter((w) => w.startsWith("default-without-repository")), []);
   assert.equal(check(), undefined);
 });
+
+// Where a capability keeps a soul's files (lib/organisation.mjs repositoryOfSoul): its hooks and commands are
+// handed the address, and never one of the caller's.
+test("a capability is handed the repository of its soul: the soul's own, or the organisation's first for a package's", (t) => {
+  const probe = { capability: "acme.notes", version: "1.0.0", description: "Keeps notes.", compatibility: { oats: ">=0.24.0" }, requiresRepository: true, command: "notes", commands: { where: "where.mjs" }, hooks: { spawn: "hook.mjs" } };
+  const pkg = packageRepo({ souls: { keeper: { soul: { messaging: "none", capabilities: {} } } }, manifest: { capabilities: ["capabilities/acme-tool", "capabilities/acme.notes"] }, files: {
+    "capabilities/acme.notes/oats.json": probe,
+    "capabilities/acme.notes/where.mjs": "console.log(JSON.stringify({ repository: process.env.OATS_SOUL_REPOSITORY }));\n",
+    "capabilities/acme.notes/hook.mjs": "import { writeFileSync } from 'node:fs';\nwriteFileSync(process.env.OATS_INSTANCE_HOME + '/hook-repository', process.env.OATS_SOUL_REPOSITORY);\nconsole.log('{}');\n",
+  } }); t.after(pkg.cleanup);
+  const org = organisation(t);
+  org.env.OATS_SOUL_REPOSITORY = "https://github.com/ambient/ambient.git";
+  const first = repository(org.base, "first", { souls: ["helper"] }), own = repository(org.base, "design", { souls: ["designer"] });
+  org.write(`organization: acme.example\nrepositories: [${first.ref}]\npackages: { acme.pkg: "${pkg.ref}@${pkg.commit1}" }\ndefaults: { capabilities: [acme.notes] }\nteams:\n  design: { repositories: [${own.ref}], souls: [helper, designer, acme.pkg/keeper] }\n`);
+  for (const [soul, repository] of [["helper", first], ["designer", own], ["acme.pkg/keeper", first]]) {
+    const { home, error } = org.spawn(soul, "--team", "design");
+    assert.equal(error, undefined, JSON.stringify(error));
+    assert.equal(readFileSync(join(home, "hook-repository"), "utf8"), repository.key.slice("local/".length), `${soul}'s hook`);
+    const r = spawnSync(process.execPath, [CLI, "notes", "where"], { cwd: home, env: org.env, encoding: "utf8" });
+    assert.equal(JSON.parse(r.stdout).repository, repository.key.slice("local/".length), `${soul}'s command: ${r.stderr}`);
+  }
+});
