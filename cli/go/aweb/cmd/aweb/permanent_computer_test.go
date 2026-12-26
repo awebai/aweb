@@ -26,7 +26,7 @@ func TestAPermanentAgentsServiceIsSaidInAPersonsWords(t *testing.T) {
 		{"installed and stopped", wakeservice.Status{Installed: true}, nil, raw, "isn't running, and a permanent agent needs it. Run aweb wake service install"},
 		{"another aweb's", wakeservice.Status{Installed: true, PID: 7}, nil, raw, "isn't the one of this aweb"},
 	} {
-		err := serviceForPermanentAgents(c.status, c.unread, func() error { return c.verify })
+		err := serviceForPermanentAgents(c.status, c.unread, func(int) error { return c.verify })
 		if refusalCode(err) != "background_service_unavailable" || !strings.Contains(err.Error(), c.says) || strings.Contains(err.Error(), "lstat") || strings.Contains(err.Error(), "standing-wake") {
 			t.Errorf("%s: %v", c.name, err)
 		}
@@ -34,7 +34,19 @@ func TestAPermanentAgentsServiceIsSaidInAPersonsWords(t *testing.T) {
 			t.Errorf("%s says that the computer isn't set up: %v", c.name, err)
 		}
 	}
-	if err := serviceForPermanentAgents(wakeservice.Status{Installed: true, PID: 7}, nil, func() error { return nil }); err != nil {
-		t.Errorf("a service that runs: %v", err)
+	runs := func(pid int) error {
+		if pid != 7 {
+			return raw
+		}
+		return nil
+	}
+	for name, status := range map[string]wakeservice.Status{
+		"a service that runs": {Installed: true, PID: 7},
+		// As after su or sudo on Linux: systemd isn't found from that shell.
+		"one whose manager gives this shell no PID": {Installed: true, Broker: wakeservice.Daemon{Running: true, PID: 7}},
+	} {
+		if err := serviceForPermanentAgents(status, nil, runs); err != nil {
+			t.Errorf("%s: %v", name, err)
+		}
 	}
 }
