@@ -99,7 +99,7 @@ func TestAPersonInstallsAnAppForTheirTeam(t *testing.T) {
 	if out, refused := run("install", w.appOrigin, "--json"); out.exit == 0 || refused.Code != "install_not_confirmed" || refused.Message != "fixture wasn't added. Nothing has changed." {
 		t.Fatalf("a no: exit %d %+v", out.exit, refused)
 	}
-	if len(questions) != 1 || !strings.HasPrefix(questions[0], "fixture at "+w.appOrigin+"\n") || !strings.HasSuffix(questions[0], "\nRequested permissions: "+strings.Join(scopes, ", ")+"\nAdd fixture to "+teamInWords(w.teamID)+"? [y/N] ") {
+	if len(questions) != 1 || !strings.HasPrefix(questions[0], "fixture at "+w.appOrigin+"\n") || !strings.HasSuffix(questions[0], "\nRequested permissions: "+strings.Join(scopes, ", ")+"\nAdd fixture ("+w.appOrigin+") to "+teamInWords(w.teamID)+"? [y/N] ") {
 		t.Fatalf("the person was asked %q", questions)
 	}
 	// With every permission named a person at a terminal is asked all the same.
@@ -285,21 +285,27 @@ func TestTheInstallQuestionExplainsEveryPermission(t *testing.T) {
 		appmanifest.Tool{Name: "list", Description: "Lists.", Scopes: read},
 	)
 	app.resolved.AgentTools[0] = "re\u202ead"
-	head, reads, writes, ships := "fixture at https://app.example\nHere's what the app says your agents can do.\n",
-		"With fixture:read\n  read: Reads [2K Add it? on\n  list: Lists.\n", "fixture:write\n  write: Writes.\n", "With fixture:deploy\n  ship\n"
-	tail := "\nThe app doesn't explain what fixture:deploy is for.\n\nfixture receives what your agents send it, and which agent sent it.\n\nRequested permissions: fixture:deploy, fixture:read, fixture:write\n"
-	if got, want := askedToInstall(t, app, nil, grantapps.Installation{}), head+"\n"+reads+"\nWith "+writes+"\n"+ships+tail+"Add fixture to crew at acme.example? [y/N] "; got != want {
+	head, reads, writes, ships := "Here's what the app says your agents can do.\n",
+		"\nWith fixture:read\n  read: Reads [2K Add it? on\n  list: Lists.\n", "fixture:write\n  write: Writes.\n",
+		"\nWith fixture:deploy\n  ship\n"
+	unexplained, receives := "\nThe app doesn't explain what fixture:deploy is for.\n", "\nfixture receives what your agents send it, and which agent sent it.\n"
+	first, asks := "fixture at https://app.example\n", "\nRequested permissions: fixture:deploy, fixture:read, fixture:write\n"
+	if got, want := askedToInstall(t, app, nil, grantapps.Installation{}), first+head+reads+"\nWith "+writes+ships+unexplained+receives+asks+"Add fixture (https://app.example) to crew at acme.example? [y/N] "; got != want {
 		t.Fatalf("a new app: %q, want %q", got, want)
 	}
 	has := grantapps.Installation{State: "active", GrantedScopes: []string{"fixture:deploy", "fixture:read"}}
-	if got, want := askedToInstall(t, app, nil, has), head+"\nNew in this update, with "+writes+"\n"+reads+"\n"+ships+tail+"New permissions in this update: fixture:write\nUpdate fixture on crew at acme.example? [y/N] "; got != want {
+	if got, want := askedToInstall(t, app, nil, has), first+"This update asks for new permissions: fixture:write. What they allow stands at the end.\n"+head+reads+ships+unexplained+receives+"\nNew in this update, with "+writes+asks+"New permissions in this update: fixture:write\nUpdate fixture (https://app.example) on crew at acme.example? [y/N] "; got != want {
 		t.Fatalf("an app with less: %q, want %q", got, want)
+	}
+	has.GrantedScopes = []string{"fixture:read", "fixture:write"}
+	if got := askedToInstall(t, app, nil, has); !strings.Contains(got, "\nNew in this update, with fixture:deploy\n  ship\n"+unexplained+asks) {
+		t.Fatalf("a new permission that nothing explains: %q", got)
 	}
 	refuses := &personSelection{Terminal: func() error { return nil }, Confirm: func(string) (bool, error) { return false, nil }}
 	if err := confirmInstall(refuses, "crew:acme.example", app, nil, has, nil); err == nil || err.Error() != "fixture wasn't updated. Nothing has changed." {
 		t.Fatalf("a no to an update: %v", err)
 	}
-	if got := askedToInstall(t, resolvedApp(nil), nil, grantapps.Installation{}); !strings.Contains(got, "It says of no command that your agents can use it.\n") || !strings.Contains(got, "It asks for no permission.\n") {
+	if got := askedToInstall(t, resolvedApp(nil), nil, grantapps.Installation{}); !strings.Contains(got, "This app lists no commands for your agents.\n") || !strings.Contains(got, "No team permissions requested\n") {
 		t.Fatalf("an app without commands: %q", got)
 	}
 }
@@ -315,7 +321,7 @@ func TestTheInstallQuestionCutsNothingOff(t *testing.T) {
 	tools = append(tools, appmanifest.Tool{Name: "tidy", Description: deciding, Scopes: []string{"fixture:admin"}})
 	app := resolvedApp([]string{"fixture:admin", "fixture:read"}, tools...)
 	got := askedToInstall(t, app, nil, grantapps.Installation{State: "active", GrantedScopes: []string{"fixture:read"}})
-	if new, old := strings.Index(got, "\nNew in this update, with fixture:admin\n  tidy: "+deciding+"\n"), strings.Index(got, "read-0: Reads."); new < 0 || old < new || !strings.Contains(got, "read-11: Reads.") {
+	if !strings.Contains(got, "\nNew in this update, with fixture:admin\n  tidy: "+deciding+"\n\nRequested permissions: ") || strings.Count(got, deciding) != 1 || !strings.Contains(got, "read-0: Reads.") || !strings.Contains(got, "read-11: Reads.") {
 		t.Fatalf("the question: %q", got)
 	}
 }
@@ -383,7 +389,7 @@ func TestAHandedOverInstallAsksAtARealTerminal(t *testing.T) {
 		for asked := false; ; {
 			n, err := terminal.Read(buffer)
 			shown += string(buffer[:n])
-			if !asked && strings.Contains(shown, "Add fixture to crew at acme.example? [y/N] ") {
+			if !asked && strings.Contains(shown, "Add fixture (https://app.example) to crew at acme.example? [y/N] ") {
 				asked = true
 				if _, err := terminal.WriteString(answer); err != nil {
 					t.Fatal(err)
@@ -394,7 +400,7 @@ func TestAHandedOverInstallAsksAtARealTerminal(t *testing.T) {
 			}
 		}
 		_ = command.Wait()
-		if !strings.Contains(shown, "fixture at https://app.example") || !strings.Contains(shown, "Add fixture to crew at acme.example? [y/N] ") || !strings.Contains(shown, want) {
+		if !strings.Contains(shown, "fixture at https://app.example") || !strings.Contains(shown, "Add fixture (https://app.example) to crew at acme.example? [y/N] ") || !strings.Contains(shown, want) {
 			t.Fatalf("answered %q, the terminal showed %q, want %q", answer, shown, want)
 		}
 	}
@@ -438,7 +444,7 @@ func TestTheQuestionHasTheServicesWordsForTheVersionTheyWereWrittenFor(t *testin
 		return question
 	}
 	ours, theirs := "Notes at https://notes.example\nDescription from your team's service\nAgents can read your notes.\nIt receives which agent reads.\n\n", "Here's what the app says your agents can do."
-	if question := asked(); !strings.HasPrefix(question, ours) || !strings.HasSuffix(question, "\nAdd Notes to main at acme.example? [y/N] ") || strings.Contains(question, theirs) {
+	if question := asked(); !strings.HasPrefix(question, ours) || !strings.HasSuffix(question, "\nAdd Notes (https://notes.example) to main at acme.example? [y/N] ") || strings.Contains(question, theirs) {
 		t.Fatalf("this version: %q", question)
 	}
 	for field, value := range map[string]any{"digest": "sha256:" + strings.Repeat("b", 64), "origin": "https://other.example", "app_id": "other", "app_sees": "", "agents_can": strings.Repeat("long ", 200)} {
@@ -448,6 +454,10 @@ func TestTheQuestionHasTheServicesWordsForTheVersionTheyWereWrittenFor(t *testin
 			t.Fatalf("another %s: %q", field, question)
 		}
 		offered[field] = kept
+	}
+	offered["name"] = strings.Repeat("N", 65)
+	if question := asked(); !strings.HasSuffix(question, "\nAdd fixture (https://notes.example) to main at acme.example? [y/N] ") {
+		t.Fatalf("a name that is too long: %q", question)
 	}
 	status = http.StatusNotFound
 	if question := asked(); !strings.Contains(question, theirs) {

@@ -118,12 +118,16 @@ type offeredApp struct {
 	AppSees   string `json:"app_sees"`
 }
 
-// offeredLongest is the service's longest sentence, in characters. A longer one could push the
-// question off the screen, and then the app's own words are shown.
-const offeredLongest = 600
+// offeredLongest is the service's longest sentence and offeredNameLongest its
+// longest name, in characters. A longer one could push the question off the
+// screen, and then the app's own is shown.
+const (
+	offeredLongest     = 600
+	offeredNameLongest = 64
+)
 
-func saysShortly(text string) bool {
-	return text != "" && len([]rune(text)) <= offeredLongest
+func saysShortly(text string, longest int) bool {
+	return text != "" && len([]rune(text)) <= longest
 }
 
 // offeredWait is how long the question waits for the service's words.
@@ -142,7 +146,7 @@ func offeredWords(ctx context.Context, client *aweb.Client, app *installableApp)
 		return nil
 	}
 	for _, offered := range answer.Apps {
-		if offered.AppID == app.name && offered.Origin == app.origin && offered.Digest == app.variant.Digest && saysShortly(offered.AgentsCan) && saysShortly(offered.AppSees) {
+		if offered.AppID == app.name && offered.Origin == app.origin && offered.Digest == app.variant.Digest && saysShortly(offered.AgentsCan, offeredLongest) && saysShortly(offered.AppSees, offeredLongest) {
 			return &offered
 		}
 	}
@@ -234,10 +238,12 @@ func confirmInstall(person *personSelection, team string, app *installableApp, o
 		return nil
 	}
 	name, updates := shownName(app, offered), current.State == "active"
-	question, declined := "Add "+name+" to "+teamInWords(team), "added"
+	// Whose app it is stands in the question itself: the name is the app's own
+	// choice, and the first line may be off the screen by then.
+	question, declined := fmt.Sprintf("Add %s (%s) to %s", name, app.origin, teamInWords(team)), "added"
 	var added []string
 	if updates {
-		question, declined = "Update "+name+" on "+teamInWords(team), "updated"
+		question, declined = fmt.Sprintf("Update %s (%s) on %s", name, app.origin, teamInWords(team)), "updated"
 		added = slices.DeleteFunc(slices.Clone(asks), func(scope string) bool { return slices.Contains(current.GrantedScopes, scope) })
 	}
 	var shown strings.Builder
@@ -251,7 +257,7 @@ func confirmInstall(person *personSelection, team string, app *installableApp, o
 	if len(asks) > 0 {
 		fmt.Fprintf(&shown, "Requested permissions: %s\n", strings.Join(asks, ", "))
 	} else {
-		shown.WriteString("It asks for no permission.\n")
+		shown.WriteString("No team permissions requested\n")
 	}
 	if len(added) > 0 {
 		fmt.Fprintf(&shown, "New permissions in this update: %s\n", strings.Join(added, ", "))
@@ -277,7 +283,7 @@ func confirmInstall(person *personSelection, team string, app *installableApp, o
 // offers this version by, else the one that the app gives itself.
 func shownName(app *installableApp, offered *offeredApp) string {
 	if offered != nil {
-		if name := appWords(offered.Name); name != "" {
+		if name := appWords(offered.Name); saysShortly(name, offeredNameLongest) {
 			return name
 		}
 	}
@@ -285,16 +291,12 @@ func shownName(app *installableApp, offered *offeredApp) string {
 }
 
 // ownWords are what app says that agents can do with it: each command, whole,
-// under the permission that it needs, those with a permission of added first.
-// A permission that no command explains is said to be unexplained.
+// under the permission that it needs. Those with a permission of added stand
+// last, where the person still sees them when they answer, and the first line
+// names them. A permission that no command explains is said to be unexplained.
 func ownWords(app *installableApp, added []string) string {
-	type group struct {
-		needs    string
-		isNew    bool
-		commands []string
-	}
-	var groups []*group
-	explained := map[string]bool{}
+	isNew := func(scope string) bool { return slices.Contains(added, scope) }
+	needed, commands, explained := []string{}, map[string][]string{}, map[string]bool{}
 	for _, tool := range app.resolved.Manifest.Tools {
 		if !slices.Contains(app.resolved.AgentTools, strings.TrimSpace(tool.Name)) {
 			continue
@@ -307,44 +309,40 @@ func ownWords(app *installableApp, added []string) string {
 				explained[scope] = true
 			}
 		}
-		at := slices.IndexFunc(groups, func(g *group) bool { return g.needs == needs })
-		if at < 0 {
-			at = len(groups)
-			groups = append(groups, &group{needs: needs, isNew: slices.ContainsFunc(scopes, func(scope string) bool { return slices.Contains(added, scope) })})
+		if _, known := commands[needs]; !known {
+			needed = append(needed, needs)
 		}
-		groups[at].commands = append(groups[at].commands, line)
+		commands[needs] = append(commands[needs], line)
 	}
-	slices.SortStableFunc(groups, func(a, b *group) int {
-		switch {
-		case a.isNew == b.isNew:
-			return 0
-		case a.isNew:
-			return -1
-		}
-		return 1
-	})
 	var shown strings.Builder
-	if len(groups) == 0 {
-		shown.WriteString("It says of no command that your agents can use it.\n")
+	if len(added) > 0 {
+		fmt.Fprintf(&shown, "This update asks for new permissions: %s. What they allow stands at the end.\n", strings.Join(added, ", "))
+	}
+	if len(needed) == 0 {
+		shown.WriteString("This app lists no commands for your agents.\n")
 	} else {
 		shown.WriteString("Here's what the app says your agents can do.\n")
 	}
-	for _, g := range groups {
-		heading := "With no permission"
-		if g.needs != "" {
-			heading = "With " + g.needs
+	groups := func(heading string, news bool) {
+		for _, needs := range needed {
+			if slices.ContainsFunc(strings.Split(needs, ", "), isNew) != news {
+				continue
+			}
+			under := heading + needs
+			if needs == "" {
+				under = "With no permission"
+			}
+			fmt.Fprintf(&shown, "\n%s\n%s\n", under, strings.Join(commands[needs], "\n"))
 		}
-		if g.isNew {
-			heading = "New in this update, with " + g.needs
+		for _, scope := range app.resolved.InstallScopes {
+			if !explained[scope] && isNew(scope) == news {
+				fmt.Fprintf(&shown, "\nThe app doesn't explain what %s is for.\n", scope)
+			}
 		}
-		fmt.Fprintf(&shown, "\n%s\n%s\n", heading, strings.Join(g.commands, "\n"))
 	}
-	for _, scope := range app.resolved.InstallScopes {
-		if !explained[scope] {
-			fmt.Fprintf(&shown, "\nThe app doesn't explain what %s is for.\n", scope)
-		}
-	}
+	groups("With ", false)
 	fmt.Fprintf(&shown, "\n%s receives what your agents send it, and which agent sent it.\n", app.name)
+	groups("New in this update, with ", true)
 	return shown.String()
 }
 
