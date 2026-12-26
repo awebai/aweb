@@ -2121,6 +2121,15 @@ the table above, or a member home holding a seat's entry, is refused as mixed.
 absent for an agent. `aweb id grant mint` writes none; a person's seat is
 written by `aweb id grant seat`.
 
+**A permanent agent's run hears by its seat as any agent does by its home.**
+`channel stdio`, `wake register` and the wake service take an agent's grant seat,
+and refuse a person's. The seat's own `grant.yaml` names the one team and
+service. The next start puts another grant in the same place: it deregisters the
+agent first, ends the old grant, and registers it again with the new one. The
+agent's custody signs what the run sends; it opens nothing, so an encrypted mail
+is announced and stays closed.
+
+
 `aweb id grant seat --from FILE --out DIR [--json]` writes the seat of a grant
 whose session key another program holds: a service that reads a person's mail
 under a grant ([a grant held by a service](../identity.md#a-grant-held-by-a-service)).

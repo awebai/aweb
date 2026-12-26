@@ -5,7 +5,7 @@ import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync } from "node
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
-import { relaunchPermanentRun, retirePermanentRun, startPermanentRun } from "../oats-package/capabilities/aweb-messaging/lib/permanent-run.mjs";
+import { deliverTo, relaunchPermanentRun, retirePermanentRun, startPermanentRun } from "../oats-package/capabilities/aweb-messaging/lib/permanent-run.mjs";
 
 // The hook's side of the exchange with the native owner, whose answers are given here: what it asks, what it
 // records and what it says. The owner's own rules are tested on the real service
@@ -26,10 +26,11 @@ function runtime(t) {
   mkdirSync(join(home, "runtime"), { mode: 0o700 });
   return join(home, "runtime");
 }
-/** A native owner that answers `answer(input)`, and what it was asked. */
-function owner(answer) {
-  const asked = [];
-  return { asked, run(argv, options) {
+/** A native owner that answers `answer(input)`, and what it was asked; `wakes` are the wake service's own calls. */
+function owner(answer, wake = { status: 0 }) {
+  const asked = [], wakes = [];
+  return { asked, wakes, run(argv, options) {
+    if (argv[1] === "wake") { wakes.push(argv.slice(1)); return wake; }
     const input = JSON.parse(options.input);
     asked.push({ args: argv.slice(1), input });
     return answer(input);
@@ -55,6 +56,21 @@ test("a first start publishes what it asks for before it asks, and then the gran
   assert.deepEqual(native.asked, [{ args: ["id", "permanent-run", "start", "--request-json", "-", "--json"],
     input: { binding, run_id: receipts[0].run_id, runtime_home: home, grant_home: receipts[0].grant_home } }]);
   assert.deepEqual(receipts[1], { ...receipts[0], grant_id: grants[0] });
+  // Its mail reaches it as any other agent's: by the wake service, with the grant's home.
+  const { env: { AWEB_STANDING_IDENTITY_HOME: grantHome } } = result;
+  const registered = ["wake", "register", "--home", home, "--identity-home", grantHome, "--delivery", "session", "--json"];
+  assert.deepEqual(native.wakes, [registered]);
+
+  // Claude and pi hold the stream themselves, so the wake service is not asked: two would deliver twice.
+  for (const [harness, launches] of [["claude", /--plugin-dir .*aweb-channel-standing@inline$/], ["pi", /^--extension .*pi-extension/]]) {
+    const own = deliverTo({ OATS_HARNESS: harness }, { path: client, sha256 }, home, grantHome, () => assert.fail("nothing is run"));
+    assert.deepEqual([own.ok, own.env.AWEB_STANDING_IDENTITY_HOME, own.env.AWEB_DELIVERY], [true, grantHome, "channel"]);
+    assert.match(own.launch[harness], launches);
+  }
+  // A run that no mail would reach does not start.
+  const deaf = deliverTo({}, { path: client, sha256 }, home, grantHome, owner(null, { status: 2, json: { error: { message: "the reason" } } }).run);
+  assert.equal(deaf.ok, false);
+  assert.match(deaf.message, /no mail would reach it: the reason$/);
 
   // A selection without every host origin never reaches the native owner.
   let effects = 0;
@@ -73,16 +89,18 @@ test("a later start takes a new run and grant, under the file as it is applied n
   const { meta, ...answer } = relaunchPermanentRun(env, last, native.run);
   assert.deepEqual(answer, { ok: true, ...contribution });
   assert.notEqual(meta.run_id, last.run_id);
+  // Off the wake service before the grant that it holds ends, and on it again with the new one.
+  assert.deepEqual(native.wakes.map((w) => w[1]), ["deregister", "register"]);
   assert.deepEqual(meta, { ...last, binding: applied, run_id: native.asked[0].input.run_id, grant_id: grants[1] });
 
   // The service does not answer: the grant and the run before, and the person is told.
-  const kept = relaunchPermanentRun(env, meta, (argv, { input }) => ({ status: 0, json: { status: "kept", run_id: meta.run_id, grant_id: meta.grant_id,
-    grant_home: JSON.parse(input).grant_home, scopes, binding: applied, reason: "503" } }));
+  const kept = relaunchPermanentRun(env, meta, owner((input) => ({ status: 0, json: { status: "kept", run_id: meta.run_id, grant_id: meta.grant_id,
+    grant_home: input.grant_home, scopes, binding: applied, reason: "503" } })).run);
   assert.deepEqual(kept.meta, meta);
   assert.match(kept.warning, /goes on under the grant of its last run, because its service does not answer: 503/);
 
   // Refused: in the native owner's own words.
-  const refused = relaunchPermanentRun(env, meta, () => ({ status: 1, json: { error: { code: "x", message: "You are signed out." } } }));
+  const refused = relaunchPermanentRun(env, meta, owner(() => ({ status: 1, json: { error: { code: "x", message: "You are signed out." } } })).run);
   assert.deepEqual(refused, { ok: false, code: "permanent_run_unavailable", message: "You are signed out." });
   // An answer about another agent, or a home that is not the receipt's, starts nothing.
   assert.equal(relaunchPermanentRun(env, meta, owner(ready(grants[1], { ...applied, did_aw: "did:aw:other" })).run).ok, false);
@@ -112,6 +130,9 @@ test("a retire releases the home's runs, and says what the native owner did not 
   // Interrupted before its grant was confirmed: none was found, or the one it made is ended.
   assert.equal(retire(intent, { status: 0, json: { status: "absent", run_id: minted.run_id } }).out.meta.retired, true);
   assert.equal(retire(intent, { status: 0, json: revoked }).out.meta.retired, true);
+  // One that the wake service keeps is not released, and its home stays.
+  const woken = owner(() => assert.fail("released while it is still registered"), { status: 1, json: { error: { message: "the reason" } } });
+  assert.match(retirePermanentRun({ OATS_INSTANCE_HOME: home }, minted, woken.run).warning, /still registered for wakes, and its home is kept: the reason/);
   // A receipt for another home is never released.
   const crossed = retire({ ...minted, runtime_home: join(home, "..") }, { status: 0, json: revoked });
   assert.deepEqual([crossed.out.meta.retired, crossed.asked.length], [false, 0]);

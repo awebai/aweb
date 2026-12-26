@@ -66,6 +66,8 @@ export function endPermanentRun(home) {
   const run = meta?.capabilityMeta?.[MESSAGING];
   // (A home from before 0.1.11 has no hook that makes a new grant at its start: its retire ends the one it has.)
   if (!isFrameworkPair() || run?.kind !== "permanent-run" || run.v !== 2) return null;
+  // Off the wake service first, which would hold on to the grant that ends.
+  ask(nativeClient(), ["wake", "deregister", "--home", realpathSync(home), "--json"]);
   const { why } = ask(nativeClient(), ["id", "permanent-run", "end", "--runtime-home", realpathSync(home), "--json"]);
   return why ? `${meta.instance}: it is stopped, and its grant still stands: ${why}. Its next start ends that grant, and so does aweb retire ${meta.instance}.` : null;
 }

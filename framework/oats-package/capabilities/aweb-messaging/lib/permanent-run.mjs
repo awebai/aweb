@@ -4,6 +4,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { lstatSync, readFileSync, realpathSync } from "node:fs";
 import { isAbsolute, join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { agentEnvOf, channelAnswer } from "./delivery.mjs";
 import { runNative } from "./native.mjs";
 
 const PERMANENT_SELECTION_SOURCE = "aweb spawn --permanent";
@@ -34,17 +35,19 @@ function pairClient() {
   return lstatSync(path, { throwIfNoEntry: false })?.isFile() ? permanentClient(path) : null;
 }
 
-/** One request to the native owner → its answer, or `{ refused }`: why there is none. */
-function call(client, verb, request, run) {
+/** One run of the client that `client` pins → what it answered, or `{ refused }`: why it did not. */
+function runPinned(client, args, options, run) {
   try {
     const verified = permanentClient(client.path);
     if (verified.path !== client.path || verified.sha256 !== client.sha256) return { refused: `${client.path} is not the client that this agent was started with; it was not run` };
-    const result = run([client.path, "id", "permanent-run", verb, "--request-json", "-", "--json"], { timeoutMs, input: JSON.stringify(request) + "\n" });
-    return result.status === 0 && result.json ? result.json : { refused: result.json?.error?.message ?? "the aweb client gave no answer" };
+    const result = run([client.path, ...args, "--json"], { timeoutMs, ...options });
+    return result.status === 0 ? result.json ?? {} : { refused: result.json?.error?.message ?? `the aweb client gave no answer (exit ${result.status})` };
   } catch (e) {
     return { refused: `the aweb client could not be run (${e.code ?? e.message})` };
   }
 }
+/** One request to the native owner. */
+const call = (client, verb, request, run) => runPinned(client, ["id", "permanent-run", verb, "--request-json", "-"], { input: JSON.stringify(request) + "\n" }, run);
 
 export function hasPermanentReceipt(receipt) {
   return receipt?.kind === RUN_KIND;
@@ -85,8 +88,16 @@ function start(intent, run) {
     ...(kept ? { warning: `aweb.messaging: the agent goes on under the grant of its last run, because its service does not answer: ${ack.reason}` } : {}) };
 }
 
-/** What every launch of the agent has: its client and the home it speaks from. */
-const contribution = (client, grantHome) => ({ env: { AWEB_STANDING_CLIENT: client.path, AWEB_STANDING_IDENTITY_HOME: grantHome } });
+/** Have the agent's mail reach it as any other agent's does (delivery.mjs): the hook's answer. Each start makes a
+ *  new grant, so it takes the agent off the broker before the last one ends (leaveBroker). */
+export function deliverTo(env, client, runtimeHome, grantHome, run = runNative) {
+  const channelled = channelAnswer(env, client.path, grantHome);
+  if (channelled) return channelled;
+  const { refused } = runPinned(client, ["wake", "register", "--home", runtimeHome, "--identity-home", grantHome, "--delivery", "session"], {}, run);
+  return refused ? unavailable(`the wake service did not take the run, so no mail would reach it: ${refused}`) : { ok: true, env: agentEnvOf(client.path, grantHome) };
+}
+/** Take the agent of `runtimeHome` off the broker, which nothing has to have put there; why it could not, or "". */
+export const leaveBroker = (client, runtimeHome, run = runNative) => runPinned(client, ["wake", "deregister", "--home", runtimeHome], {}, run).refused ?? "";
 
 /** The first start, in a home that is being made: its receipt is published before the grant is asked for. */
 export function startPermanentRun({ env, settings, origins, publish, run = runNative }) {
@@ -106,7 +117,7 @@ export function startPermanentRun({ env, settings, origins, publish, run = runNa
   const started = start(intent, run);
   if (!started.ok) return started;
   publish(started.receipt);
-  return { ok: true, ...contribution(client, grant_home) };
+  return deliverTo(env, client, runtime_home, grant_home, run);
 }
 
 /** Every later start of the home. A preview says what the start will contribute, and does nothing. */
@@ -114,12 +125,14 @@ export function relaunchPermanentRun(env, receipt, run = runNative) {
   const runtime_home = realpathSync(env.OATS_INSTANCE_HOME);
   if (!fitsPermanentRun(receipt, runtime_home)) return unavailable("this home's record of its agent cannot be verified");
   const client = pairClient() ?? receipt.client;
-  const answer = contribution(client, receipt.grant_home);
-  if (env.OATS_LAUNCH_PREVIEW === "1") return { ok: true, ...answer };
+  if (env.OATS_LAUNCH_PREVIEW === "1") return channelAnswer(env, client.path, receipt.grant_home) ?? { ok: true, env: agentEnvOf(client.path, receipt.grant_home) };
+  const still = leaveBroker(client, runtime_home, run);
+  if (still) return unavailable(`the wake service still has the agent's last run: ${still}`);
   const { grant_id: _ended, ...last } = receipt;
   const started = start({ ...last, client, run_id: randomUUID() }, run);
   if (!started.ok) return started;
-  return { ok: true, ...answer, meta: started.receipt, ...(started.warning ? { warning: started.warning } : {}) };
+  const answer = deliverTo(env, client, runtime_home, receipt.grant_home, run);
+  return answer.ok ? { ...answer, meta: started.receipt, ...(started.warning ? { warning: started.warning } : {}) } : answer;
 }
 
 export function retirePermanentRun(env, receipt, run = runNative) {
@@ -136,7 +149,10 @@ export function retirePermanentRun(env, receipt, run = runNative) {
     return incomplete("the permanent run's receipt cannot be verified; the home is kept");
   }
   const { binding, run_id, grant_id } = receipt;
-  const ack = call(pairClient() ?? receipt.client, "release", { binding, run_id, runtime_home, ...(grant_id ? { grant_id } : {}) }, run);
+  const client = pairClient() ?? receipt.client;
+  const still = leaveBroker(client, runtime_home, run);
+  if (still) return incomplete(`the agent is still registered for wakes, and its home is kept: ${still}`);
+  const ack = call(client, "release", { binding, run_id, runtime_home, ...(grant_id ? { grant_id } : {}) }, run);
   if (ack.refused) return incomplete(`${ack.refused} The home is kept.`);
   const absent = closed(ack, ["status", "run_id"]) && ack.status === "absent" && grant_id === undefined;
   const revoked = closed(ack, ["status", "run_id", "grant_id"]) && ack.status === "revoked" &&
