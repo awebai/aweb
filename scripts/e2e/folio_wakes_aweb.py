@@ -1083,8 +1083,10 @@ def dispatch_cases(resident, as_resident, seat_home):
         os.chown(shadow / "manifest.json", MEMBER_UID, MEMBER_UID)
         result = aweb("--identity-home", resident["home"], "mail", "--help")
         assert result.returncode == 0, (result.returncode, result.stdout, result.stderr)
-        assert "Mail for the selected home's team" in result.stdout, result.stdout
-        assert "Available verbs:" not in result.stdout, result.stdout
+        subcommands = set(
+            re.findall(r"^  ([a-z][a-z-]*)[ \t]", result.stdout, re.MULTILINE)
+        )
+        assert {"inbox", "reply", "send", "threads"} <= subcommands, result.stdout
     finally:
         (shadow / "manifest.json").unlink(missing_ok=True)
         shadow.rmdir()
