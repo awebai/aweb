@@ -5,11 +5,12 @@ import "../scripts/test-file-tmpdir.mjs";
  * never fetches lazily. Tests build SMALL repos inline. */
 import test from "node:test";
 import assert from "node:assert/strict";
-import { execFileSync, spawn } from "node:child_process";
+import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { chmodSync, existsSync, lstatSync, lutimesSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, lstatSync, lutimesSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { isAbsolute, join } from "node:path";
+import { pathToFileURL } from "node:url";
 import {
   classifyRemoteFailure, contentDigest, createReadSession, fetchRemoteTree, listRemoteFiles, listRemoteTree, observeRemote, parseRepoRef, readRemoteFile, runGit, scrubGitLine,
   FILE_BUDGET, GIT_LINE_MAX, OATS_ALIAS_SYMLINK, PARTIAL_FETCH_GIT, SMALL_BLOB_LIMIT, gitVersion, keepsPartialCache,
@@ -1257,6 +1258,43 @@ test("a commit's fetch the kernel cannot classify gets its second attempt, whate
   assert.equal(unknown.fetches.length, 2);
   assert.deepEqual(e.details, { url: f.bare, key: parseRepoRef(f.bare).key, reason: "unknown", commit: f.commit }, "no field added");
   assert.equal(e.message, `cannot read remote ${f.bare} (unknown): fatal: something nobody has seen before`);
+});
+
+test("a name that git was given is no evidence of why it failed, whatever stands in it: git's own answers", (t) => {
+  const dir = realpathSync(mkdtempSync(join(tmpdir(), "names-")));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const git = (...args) => {
+    const r = spawnSync("git", args, { cwd: dir, encoding: "utf8", env: { ...process.env, LC_ALL: "C", GIT_TERMINAL_PROMPT: "0" } });
+    assert.notEqual(r.status, 0, args.join(" "));
+    return r.stderr;
+  };
+  execFileSync("git", ["init", "-q", "--bare", join(dir, "there.git")]);
+  execFileSync("git", ["init", "-q", join(dir, "w")]);
+  for (const name of ["403", "it's/403", "it's/forbidden", "boys' 403", "a 'quoted' 403", "tls-403: x", "403' does not appear", "a\n403", "a\nforbidden: it's\n\n403"]) {
+    for (const repo of [join(dir, name, "missing.git"), pathToFileURL(join(dir, name, "missing.git")).href]) {
+      const said = git("ls-remote", repo);
+      assert.match(said, /does not appear to be a git repository/, "premise");
+      assert.equal(classifyRemoteFailure(gitError(said)), "not-found", said);
+    }
+  }
+  for (const branch of ["fix-403", "forbidden", "publickey/it's-403"]) {
+    for (const said of [git("-C", join(dir, "w"), "fetch", join(dir, "there.git"), `refs/heads/${branch}`), git("clone", "-q", "-b", branch, join(dir, "there.git"), join(dir, "c")), git("-C", join(dir, "w"), "cat-file", "-t", branch)]) {
+      assert.ok(said.includes(branch), "premise");
+      assert.equal(classifyRemoteFailure(gitError(said)), "not-found", said);
+    }
+  }
+  // A name goes into no other message: what another one says before or after it still counts.
+  for (const said of ["fatal: 'a' is odd\nremote: HTTP 403\nfatal: '/x\n1' does not appear to be a git repository\n", "fatal: '/x\n1' does not appear to be a git repository\nfatal: Authentication failed for 'https://h/r/'\n"]) {
+    assert.equal(classifyRemoteFailure(gitError(said)), "auth", said);
+  }
+  // What the transport says of the same names still counts.
+  for (const name of ["it's/there", "boys' 403"]) {
+    assert.equal(classifyRemoteFailure(gitError(`fatal: unable to access 'https://h/${name}/': The requested URL returned error: 403\n`)), "auth", name);
+    assert.equal(classifyRemoteFailure(gitError(`fatal: unable to access 'https://h/${name}/': Could not resolve host: h\n`)), "network", name);
+    assert.equal(classifyRemoteFailure(gitError(`fatal: could not read Username for 'https://h/${name}': terminal prompts disabled\n`)), "auth", name);
+    assert.equal(classifyRemoteFailure(gitError(`fatal: Authentication failed for 'https://h/${name}/'\n`)), "auth", name);
+    assert.equal(classifyRemoteFailure(gitError(`remote: Repository not found.\nfatal: repository 'https://h/${name}/' not found\n`)), "not-found", name);
+  }
 });
 
 test("what git could not explain is unknown, with git's last line scrubbed; network is what the text shows to be the network (#1059)", async () => {
