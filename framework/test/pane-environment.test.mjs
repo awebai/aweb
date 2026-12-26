@@ -16,7 +16,7 @@ import { execFileSync } from "node:child_process";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { KERNEL_NODE_DIR, isolateSessionEnvironment, oatsSocket, systemExecutable, waitUntil } from "./helpers/host-fixture.mjs";
+import { kernelNodeDir, isolateSessionEnvironment, oatsSocket, systemExecutable, waitUntil } from "./helpers/host-fixture.mjs";
 import { v2Deployment } from "./helpers/v2-deployment.mjs";
 import { launchEffectiveEnv, launchEnvironment } from "../lib/core.mjs";
 import { briefingCore, withBriefingCore } from "./helpers/briefing-core.mjs";
@@ -782,7 +782,7 @@ test("the package probe runs the program the launch's lookup selected, with the 
   serverAccount.plugin(true);
   const child = spawned(spawn("rel-start", { soul: "gated", extra: ["--dir", fx.dep], ...from }));
   await ready(child.home);
-  assert.equal(paneEnv(child.home).PATH, `${join(child.home, ".oats", "bin")}:.:${SERVER_PATH}:${KERNEL_NODE_DIR}`, "the launch itself does not change: the server's PATH, between the launch's own directories");
+  assert.equal(paneEnv(child.home).PATH, `${join(child.home, ".oats", "bin")}:.:${SERVER_PATH}:${kernelNodeDir()}`, "the launch itself does not change: the server's PATH, between the launch's own directories");
   assert.equal(readJson(join(child.home, "instance.json")).launch.executable, join(probeBin, "claude"));
   assert.deepEqual(who(), []);
   // A start: the home is the pane's directory, and it now holds a claude: the one the pane's "."
