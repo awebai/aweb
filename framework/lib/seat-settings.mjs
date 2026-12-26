@@ -98,13 +98,16 @@ export function namesIn(team, person) {
 }
 
 /** Which apps `team` has installed, by their IDs: `{ ids }`, or `{ why }` when that could not be read, which stops
- *  no start. Asked as `person`, or without one as whoever is signed in here. A start by its owner's signed act has
- *  nobody to ask as: the act gives the machine no right to read the team. */
+ *  no start. Asked as `person`, or without one as the team's member who is signed in here. A start by its owner's
+ *  signed act has nobody to ask as: the act gives the machine no right to read the team. */
 export function appsOf(team, { person, ownerAct } = {}) {
   if (ownerAct) return { why: "nobody is signed in" };
   let answer;
-  try { answer = ask(nativeClient(), ["plugin", "installed", "--team-id", team, ...(person ? ["--human", person.did_aw, "--human-domain", person.domain] : []), "--json"]); }
-  catch (e) { answer = { why: e.message }; }
+  try {
+    const member = person ? { person } : memberIn(team);
+    if (member.why) return { why: member.why };
+    answer = ask(nativeClient(), ["plugin", "installed", "--team-id", team, "--human", member.person.did_aw, "--human-domain", member.person.domain, "--json"]);
+  } catch (e) { return { why: e.message }; }
   const { team_id, apps } = answer.json ?? {};
   return team_id === team && Array.isArray(apps) && apps.every((id) => typeof id === "string") ? { ids: apps } : { why: answer.why ?? "aweb gave no list" };
 }
