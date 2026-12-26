@@ -1,0 +1,1 @@
+- `aweb mail send` and `aweb mail ask` with `--parent` or `--task` send more than one mail. When the first went and the rest did not, the message no longer ends in "Nothing was sent; send it again later", which would have made a second thread: it says what is in which thread, what is missing, and the one command that sends only that.
