@@ -206,11 +206,18 @@ export async function discoverAutomations(discovery, { remote, memberName, kinds
 /** The soul index a snapshot keeps, so list rows can say where a soul comes from. */
 export function soulIndexOf(discovery, memberName) {
   const byName = {}, byQualified = {};
-  const add = (name, qualified, origin) => { (byName[name] ||= []).push(origin); byQualified[qualified] = origin; };
-  for (const m of discovery?.members || []) for (const s of m.souls || []) add(s.name, `${memberName(m.key)}/${s.name}`, { kind: "member", repoKey: m.key, member: memberName(m.key) });
-  for (const s of discovery?.packageSouls || []) add(s.name, s.qualifiedName, { kind: "package", package: s.package, version: s.version });
-  for (const e of discovery?.external || []) add(e.soul.name, `${memberName(e.key)}/${e.soul.name}`, { kind: "external", repoKey: e.key, source: e.source });
+  for (const { soul, qualified, origin } of soulsOf(discovery, memberName)) { (byName[soul.name] ||= []).push(origin); byQualified[qualified] = origin; }
   return { byName, byQualified };
+}
+const soulsOf = (discovery, memberName) => [
+  ...(discovery?.members || []).flatMap((m) => (m.souls || []).map((soul) => ({ soul, qualified: `${memberName(m.key)}/${soul.name}`, origin: { kind: "member", repoKey: m.key, member: memberName(m.key) } }))),
+  ...(discovery?.packageSouls || []).map((soul) => ({ soul, qualified: soul.qualifiedName, origin: { kind: "package", package: soul.package, version: soul.version } })),
+  ...(discovery?.external || []).map((e) => ({ soul: e.soul, qualified: `${memberName(e.key)}/${e.soul.name}`, origin: { kind: "external", repoKey: e.key, source: e.source } })),
+];
+/** What the soul that an automation names says that it is for (soul.yaml `description`); null when that is not known. */
+export function soulDescriptionOf(discovery, memberName, name) {
+  const hits = soulsOf(discovery, memberName).filter((s) => name === (name?.includes("/") ? s.qualified : s.soul.name));
+  return hits.length === 1 ? hits[0].soul.definition?.description ?? null : null;
 }
 /** Where a soul named by a trigger or schedule comes from, per the snapshot. → origin | null */
 export function soulOriginOf(index, soul) {

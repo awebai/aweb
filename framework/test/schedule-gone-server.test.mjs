@@ -309,9 +309,10 @@ test("an organisation's start whose outcome is not known is settled by the compu
 });
 
 /** Record `home` as a permanent agent's, as its start does (aweb.messaging, startPermanentRun). */
+const GRANT = "0f8b6a2e-1111-4222-8333-944445555666";
 function permanent(home) {
   const path = join(home, "instance.json"), meta = JSON.parse(readFileSync(path, "utf8"));
-  writeFileSync(path, JSON.stringify({ ...meta, capabilityMeta: { ...meta.capabilityMeta, "aweb.messaging": { kind: "permanent-run" } } }));
+  writeFileSync(path, JSON.stringify({ ...meta, capabilityMeta: { ...meta.capabilityMeta, "aweb.messaging": { kind: "permanent-run", grant_id: GRANT } } }));
 }
 
 // An automation of a permanent agent (lib/org-automations.mjs): one home, by the agent's name, made at the first
@@ -346,6 +347,7 @@ test("an organisation's automation makes, starts and tells its permanent agent, 
   const lastRun = () => readState(fx.dep).jobs[NIGHTLY_KEY].lastRun;
   await at("2026-09-07T03:02:00Z");
   assert.equal(lastRun().stoppedAt, undefined, "it still runs");
+  assert.deepEqual([lastRun().who, lastRun().harness], [{ grant: GRANT }, JSON.parse(readFileSync(join(home, "instance.json"), "utf8")).harness], "the run says under which grant");
   // The next night it still runs: told again, and nothing is made or started.
   assert.deepEqual(await act("2026-09-08T03:00:00Z"), ["delivered", false]);
   await waitUntil(() => told(home) === 2, "it is told again");

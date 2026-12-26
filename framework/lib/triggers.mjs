@@ -40,7 +40,7 @@ import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, isAbsolute, join } from "node:path";
-import { readDefinitions, writeDefinitions, stateDir, withScopeLock, childEnv, observeHome, parseEnvelopeText, performWake, permanentHome, permanentSession, SEAT_REFUSALS, watchedRun, schedulerStatus, readRegistry, definitionsPath, runWarnings } from "./schedule.mjs";
+import { readDefinitions, writeDefinitions, stateDir, withScopeLock, childEnv, observeHome, parseEnvelopeText, performWake, permanentHome, whoRuns, permanentSession, SEAT_REFUSALS, watchedRun, schedulerStatus, readRegistry, definitionsPath, runWarnings } from "./schedule.mjs";
 import { herdrSettingRemoved } from "./errors.mjs";
 import { MODEL_RE, SNAPSHOT_MAX_AGE_MS, automationError, baseRow, localEntry, localId, parseOwner, qualifiedId, soulOriginOf, validateDescription } from "./automations.mjs";
 import { LAUNCH_HARNESSES, SESSION_PROVIDER_NAME_RE } from "./kernel-features.mjs";
@@ -779,7 +779,7 @@ const isNewEvent = (ts, key) => !ts.fired[key] && !ts.pending[key];
 const pendingQueue = (ts) => Object.values(ts.pending).map(withSubject).sort((a, b) => a.observedAt.localeCompare(b.observedAt) || a.key.localeCompare(b.key));
 /** Record a spawned event as fired (only after its spawn succeeded: at least once). */
 function recordFired(ts, ev, run, now) {
-  ts.fired[ev.key] = { at: now.toISOString(), instance: run.instance ?? null, home: run.home ?? null, event: ev.event, number: ev.number ?? null, subject: ev.subject, ...runWarnings(run) };
+  ts.fired[ev.key] = { at: now.toISOString(), instance: run.instance ?? null, home: run.home ?? null, event: ev.event, number: ev.number ?? null, subject: ev.subject, ...whoRuns(run.home), ...runWarnings(run) };
   resolveFailures(ts, ev.key, run, now);
   delete ts.pending[ev.key];
   ts.lastFiredAt = now.toISOString();

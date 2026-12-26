@@ -23,6 +23,9 @@
 // team of the working directory's aweb-org.yaml has a soul that may hold
 // top-level threads, and prints the answer as one JSON line (lib/org-souls.mjs).
 // It exits 0 whatever the answer.
+//
+// `org-runs` is aweb's too: the organization's automations that this machine runs, in the working directory's
+// deployment, and their runs, as one JSON line (lib/org-runs.mjs).
 import { enterFrameworkPair } from "./lib/framework-pair.mjs";
 
 enterFrameworkPair();
@@ -55,4 +58,7 @@ if (process.argv[2] === "org-definition" && process.argv.length === 3) {
 } else if (process.argv[2] === "org-souls" && process.argv.length === 3) {
   const { orgSouls } = await import("./lib/org-souls.mjs");
   process.stdout.write(`${JSON.stringify(await orgSouls(process.cwd()))}\n`);
+} else if (process.argv[2] === "org-runs" && process.argv.length === 3) {
+  const { orgRuns } = await import("./lib/org-runs.mjs");
+  process.stdout.write(`${JSON.stringify(orgRuns(process.cwd()))}\n`);
 } else await import("./bin/oats.mjs");
