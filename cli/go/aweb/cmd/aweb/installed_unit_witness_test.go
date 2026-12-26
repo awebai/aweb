@@ -199,11 +199,6 @@ func TestInstalledUnitManagerWitness(t *testing.T) {
 	receipt["result"] = "pass"
 }
 
-// realTasksHost is where the hosted Tasks is served, and the only place but
-// loopback where it may call itself tasks: a journey with the real app serves
-// it there, on its own machine.
-const realTasksHost = "tasks.aweb.ai"
-
 // installedPairStack founds a world whose founder is the login whose home is
 // home, on a disposable Linux machine with passwordless sudo, and makes the
 // machine's own TLS and DNS reach its stack: the stack's CA in system trust,
@@ -238,7 +233,9 @@ func installedPairStack(t *testing.T, ctx context.Context, home string, settings
 	sudo("ip", "address", "add", "192.0.2.53/32", "dev", "aegiw")
 	sudo("ip", "link", "set", "aegiw", "up")
 	sudo("resolvectl", "dns", "aegiw", w.stack.zoneAddress())
-	sudo("resolvectl", "domain", "aegiw", "~test", "~"+realTasksHost)
+	// Our hosted names are this stack's too: a journey serves the real apps
+	// there, and nothing on the machine reaches the hosted ones.
+	sudo("resolvectl", "domain", "aegiw", "~test", "~aweb.ai")
 	// The stack's registry host, which the test process reaches through its
 	// loopback proxy, is the machine's own name here.
 	registryURL, err := url.Parse(selection.Registry)

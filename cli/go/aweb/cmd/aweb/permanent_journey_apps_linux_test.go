@@ -25,6 +25,21 @@ import (
 	"github.com/awebai/aw/aweb/internal/testhome"
 )
 
+// realApp is one of our apps as its image runs it, at its own hosted origin.
+type realApp struct {
+	// id is the app's, and its directory's and its keys' name.
+	id, host string
+	// serve is what uvicorn is given.
+	serve []string
+}
+
+var (
+	realTasks = realApp{"tasks", "tasks.aweb.ai", []string{"aweb_tasks.app:serve", "--factory"}}
+	realFolio = realApp{"folio", "folio.aweb.ai", []string{"folio.api:app"}}
+)
+
+func (a realApp) origin() string { return "https://" + a.host }
+
 // realServerHost is the team's service, at a name that the machine's DNS
 // answers with the machine's own address: a real app refuses a team server on
 // loopback, and one that is not https.
@@ -34,12 +49,14 @@ const realServerHost = "aweb-server.test"
 // (aweb-aeld.107, .113). The founder installs Tasks for the team by command.
 // An ordinary agent opens a task. A permanent agent, started twice by ordinary
 // commands, opens one on its first run and closes it on its second, as the
-// same member. The first run's grant is refused once that run has ended, and
-// so is every agent once the founder has uninstalled the app.
+// same member. Folio is refused to it until the founder installs it, and its
+// next run writes with it. The first run's grant is refused once that run has
+// ended, and so is every agent once the founder has uninstalled the app.
 //
 // It runs where TestInstalledPairRunsAPermanentAgent does, with its inputs,
 // in a test process of its own, and with a checkout of awebai/naapp at
-// AWEB_NAAPP_SOURCE whose naapp/tasks project is synced (uv sync --frozen).
+// AWEB_NAAPP_SOURCE whose projects naapp/tasks and naapp/folio are synced
+// (uv sync --frozen --no-dev).
 // Without them it skips, and a skip witnesses nothing. Its receipt goes to
 // AWEB_PERMANENT_JOURNEY_RECEIPT.
 func TestInstalledPairAgentsUseTheRealApps(t *testing.T) {
@@ -72,19 +89,19 @@ func TestInstalledPairAgentsUseTheRealApps(t *testing.T) {
 		t.Log(name)
 	}
 
-	// Tasks is served at its own hosted origin, on this machine.
+	// Our apps are served at their own hosted origins, on this machine.
 	address := hostAddress(t)
 	servePort443(t, ctx)
-	tasksListener, err := net.Listen("tcp4", net.JoinHostPort(address, "443"))
+	appListener, err := net.Listen("tcp4", net.JoinHostPort(address, "443"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	tasks := &fixtureTLS{listener: tasksListener, origin: "https://" + realTasksHost}
+	origins := []string{realTasks.origin(), realFolio.origin()}
 	server := bindFixtureTLS(t, address, realServerHost)
 	j := startInstalledJourney(t, ctx, pair, home,
 		"AW_COMMAND_SERVER_PUBLIC_ORIGIN="+server.origin,
-		"AW_COMMAND_HOSTS="+encodedJSON(t, map[string]string{realServerHost: address, realTasksHost: address}),
-		"AWEB_APP_INTERNAL_ORIGINS="+encodedJSON(t, []string{tasks.origin}), "AWEB_APP_INTERNAL_CIDR="+address+"/32",
+		"AW_COMMAND_HOSTS="+encodedJSON(t, map[string]string{realServerHost: address, realTasks.host: address, realFolio.host: address}),
+		"AWEB_APP_INTERNAL_ORIGINS="+encodedJSON(t, origins), "AWEB_APP_INTERNAL_CIDR="+address+"/32",
 		"SSL_CERT_FILE="+filepath.Join(testRegistryTLSDirectory(t), "ca.pem"))
 	backend, err := url.Parse(j.w.stack.ServerListenerURL)
 	if err != nil {
@@ -96,9 +113,13 @@ func TestInstalledPairAgentsUseTheRealApps(t *testing.T) {
 	d := declarePermanentAgent(t, ctx, j.w, soul, j.run, "aweb.tasks")
 	j.addThisMachine(t, ctx)
 	step("a permanent agent declared and applied")
-	tasks.serve(t, startRealTasks(t, ctx, j, d.team, source, server.origin, address))
+	apps := http.NewServeMux()
+	for _, app := range []realApp{realTasks, realFolio} {
+		apps.Handle(app.host+"/", app.start(t, ctx, j, d.team, source, server.origin, address))
+	}
+	(&fixtureTLS{listener: appListener}).serve(t, apps)
 
-	// The founder installs the app. The standalone service knows its install
+	// The founder installs apps. The standalone service knows its install
 	// admins from its operator.
 	founderHome, err := awconfig.HumanRecordDir(j.selection.Domain, j.selection.ID)
 	if err != nil {
@@ -110,8 +131,11 @@ func TestInstalledPairAgentsUseTheRealApps(t *testing.T) {
 		t.Fatal(err)
 	}
 	grantInstallAdmin(t, j.w.stack.Database, d.teamID, founder.MemberDIDKey)
-	j.must(t, "install Tasks for the team", j.run(t, "plugin", "install", tasks.origin, "--team", d.teamID,
-		"--grant-scope", "tasks.read,tasks.write,tasks.override", "--json"), nil)
+	install := func(app realApp, scopes string) {
+		t.Helper()
+		j.must(t, "install "+app.id+" for the team", j.run(t, "plugin", "install", app.origin(), "--team", d.teamID, "--grant-scope", scopes, "--json"), nil)
+	}
+	install(realTasks, "tasks.read,tasks.write,tasks.override")
 	step("the founder installed Tasks for the team")
 
 	type actor struct {
@@ -170,14 +194,29 @@ func TestInstalledPairAgentsUseTheRealApps(t *testing.T) {
 	}
 
 	first := grantHome()
-	if apps := installedAppsOf(t, permanent(first, "plugin", "installed").stdout)["apps"].([]any); !slices.Equal(apps, []any{"tasks"}) {
-		t.Fatalf("the permanent agent's apps: %v", apps)
+	has := func(grant string, want ...any) {
+		t.Helper()
+		if got := installedAppsOf(t, permanent(grant, "plugin", "installed").stdout)["apps"].([]any); !slices.Equal(got, want) {
+			t.Fatalf("the permanent agent's apps: %v, want %v", got, want)
+		}
 	}
+	has(first, "tasks")
 	opened := taskOf("the permanent agent opens a task", permanent(first, "tasks", "create", "--title", "Buy oats"))
 	if opened.Status != "open" || opened.Creator.DIDAW != d.identity.StableID {
 		t.Fatalf("the task that the first run opened: %+v", opened)
 	}
 	step("the permanent agent's first run opened a task")
+
+	refused := func(what string, run awebRun) {
+		t.Helper()
+		var refusal cliErrorEnvelope
+		if run.exit == 0 || json.Unmarshal(run.stdout, &refusal) != nil || refusal.Error.Code == "" {
+			t.Fatalf("%s: exit %d\n%s%s", what, run.exit, run.stdout, run.stderr)
+		}
+		step(what + ": refused, " + refusal.Error.Code)
+	}
+	document := []string{"folio", "create", "--slug", "oats", "--title", "Oats", "--body", "Sown in March."}
+	refused("an app that the team has not installed", permanent(first, document...))
 
 	// What the first run could use is kept, as somebody who copied it would.
 	stale := copiedHome(t, first)
@@ -189,16 +228,9 @@ func TestInstalledPairAgentsUseTheRealApps(t *testing.T) {
 		t.Fatalf("the copy read %+v", seen)
 	}
 	j.must(t, "stop the agent", j.run(t, "stop", d.name, "--json"), nil)
-	refused := func(what string, run awebRun) {
-		t.Helper()
-		var refusal cliErrorEnvelope
-		if run.exit == 0 || json.Unmarshal(run.stdout, &refusal) != nil || refusal.Error.Code == "" {
-			t.Fatalf("%s: exit %d\n%s%s", what, run.exit, run.stdout, run.stderr)
-		}
-		step(what + ": refused, " + refusal.Error.Code)
-	}
 	refused("the ended run's grant", permanent(stale.Root, reads...))
 
+	install(realFolio, "folio:read,folio:write")
 	j.must(t, "start the agent again", j.run(t, "start", d.name, "--json"), nil)
 	second := grantHome()
 	if second == first {
@@ -209,6 +241,12 @@ func TestInstalledPairAgentsUseTheRealApps(t *testing.T) {
 		t.Fatalf("the task that the second run closed: %+v", closed)
 	}
 	step("its second run closed the task, as the same member")
+	has(second, "folio", "tasks")
+	j.must(t, "the second run writes a document", permanent(second, document...), nil)
+	if shown := permanent(second, "folio", "show", "--slug", "oats"); shown.exit != 0 || !strings.Contains(string(shown.stdout), "Sown in March.") {
+		t.Fatalf("the document: exit %d\n%s%s", shown.exit, shown.stdout, shown.stderr)
+	}
+	step("its second run wrote a document in Folio and read it")
 	refused("the ended run's grant, during the second run", permanent(stale.Root, reads...))
 
 	// The founder removes the app: no agent has it any more, a running one
@@ -244,9 +282,9 @@ func servePort443(t *testing.T, ctx context.Context) {
 	})
 }
 
-// startRealTasks runs Tasks from source as its image does, for team, whose
-// service is at serverOrigin, and answers with what serves it.
-func startRealTasks(t *testing.T, ctx context.Context, j installedJourney, team, source, serverOrigin, address string) http.Handler {
+// start runs the app from source as its image does, for team, whose service is
+// at serverOrigin, and answers with what serves it.
+func (a realApp) start(t *testing.T, ctx context.Context, j installedJourney, team, source, serverOrigin, address string) http.Handler {
 	t.Helper()
 	files := canonicalDir(t)
 	write := func(name, content string) string {
@@ -267,7 +305,7 @@ func startRealTasks(t *testing.T, ctx context.Context, j installedJourney, team,
 	}
 	world := &teamWorld{stack: stack, registry: registry, domain: j.w.domain, team: team, teamID: awid.BuildTeamID(j.w.domain, team), teamKey: teamKey}
 	key := newKey(t)
-	certificate := encodedJSON(t, world.admit(t, ctx, "tasks-service", key))
+	certificate := encodedJSON(t, world.admit(t, ctx, a.id+"-service", key))
 	reserved, err := reserveFixturePort()
 	if err != nil {
 		t.Fatal(err)
@@ -275,24 +313,29 @@ func startRealTasks(t *testing.T, ctx context.Context, j installedJourney, team,
 	t.Cleanup(reserved.done)
 	port := fmt.Sprint(reserved.Port)
 	ca := filepath.Join(testRegistryTLSDirectory(t), "ca.pem")
-	command := exec.Command("uv", "run", "--offline", "--frozen", "--no-dev", "--project", filepath.Join(source, "naapp", "tasks"),
-		"uvicorn", "aweb_tasks.app:serve", "--factory", "--host", "127.0.0.1", "--port", port)
+	command := exec.Command("uv", append([]string{"run", "--offline", "--frozen", "--no-dev", "--project", filepath.Join(source, "naapp", a.id),
+		"uvicorn", "--host", "127.0.0.1", "--port", port}, a.serve...)...)
 	command.Dir = files
-	command.Env = append(slices.Clone(processEnviron), "HOME="+testhome.Real, "HTTPS_PROXY=", "SSL_CERT_FILE="+ca,
-		"TASKS_DATABASE_URL="+stackDatabaseURL(stack.Database), "TASKS_DB_SCHEMA=tasks_app",
-		"TASKS_APP_ID=tasks", "TASKS_PUBLIC_ORIGIN=https://"+realTasksHost,
-		"TASKS_AWID_REGISTRY_URL="+stack.RegistryURL,
-		"TASKS_AWID_MEMBER_CREDENTIALS="+encodedJSON(t, map[string]any{world.teamID: map[string]string{
+	command.Env = append(slices.Clone(processEnviron), "HOME="+testhome.Real, "HTTPS_PROXY=", "SSL_CERT_FILE="+ca)
+	for name, value := range map[string]string{
+		"DATABASE_URL": stackDatabaseURL(stack.Database), "DB_SCHEMA": a.id + "_app",
+		"APP_ID": a.id, "PUBLIC_ORIGIN": a.origin(),
+		"AWID_REGISTRY_URL": stack.RegistryURL,
+		"AWID_MEMBER_CREDENTIALS": encodedJSON(t, map[string]any{world.teamID: map[string]string{
 			"signing_key_file": write("member.pem", "-----BEGIN ED25519 PRIVATE KEY-----\n"+base64.StdEncoding.EncodeToString(key.Seed())+"\n-----END ED25519 PRIVATE KEY-----\n"),
 			"certificate_file": write("member-cert.json", certificate),
 		}}),
-		"TASKS_APP_KEY_FILES="+encodedJSON(t, map[string]string{
-			"tasks:emit-1": write("emit", fmt.Sprintf("%x\n", newKey(t).Seed())), "tasks:grant-read-1": write("grant-read", fmt.Sprintf("%x\n", newKey(t).Seed())),
+		"APP_KEY_FILES": encodedJSON(t, map[string]string{
+			a.id + ":emit-1":       write("emit", fmt.Sprintf("%x\n", newKey(t).Seed())),
+			a.id + ":grant-read-1": write("grant-read", fmt.Sprintf("%x\n", newKey(t).Seed())),
 		}),
-		"TASKS_APP_EVENTS_ORIGIN="+serverOrigin,
-		"TASKS_TEAM_SERVER_INTERNAL_ORIGINS="+encodedJSON(t, []string{serverOrigin}),
-		"TASKS_HOOK_INTERNAL_DESTINATIONS=allowed", "TASKS_HOOK_INTERNAL_CIDR="+address+"/32", "TASKS_HOOK_CA_FILE="+ca)
-	log, err := os.Create(filepath.Join(files, "tasks.log"))
+		"APP_EVENTS_ORIGIN":            serverOrigin,
+		"TEAM_SERVER_INTERNAL_ORIGINS": encodedJSON(t, []string{serverOrigin}),
+		"HOOK_INTERNAL_DESTINATIONS":   "allowed", "HOOK_INTERNAL_CIDR": address + "/32", "HOOK_CA_FILE": ca,
+	} {
+		command.Env = append(command.Env, strings.ToUpper(a.id)+"_"+name+"="+value)
+	}
+	log, err := os.Create(filepath.Join(files, "app.log"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -313,7 +356,7 @@ func startRealTasks(t *testing.T, ctx context.Context, j installedJourney, team,
 		}
 		if t.Failed() {
 			said, _ := os.ReadFile(log.Name())
-			t.Logf("Tasks said:\n%s", said)
+			t.Logf("%s said:\n%s", a.id, said)
 		}
 	})
 	for {
@@ -326,9 +369,9 @@ func startRealTasks(t *testing.T, ctx context.Context, j installedJourney, team,
 		}
 		select {
 		case <-gone:
-			t.Fatal("Tasks ended before it served")
+			t.Fatal(a.id + " ended before it served")
 		case <-ctx.Done():
-			t.Fatal("Tasks never served")
+			t.Fatal(a.id + " never served")
 		case <-time.After(50 * time.Millisecond):
 		}
 	}
