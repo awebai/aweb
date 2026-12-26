@@ -308,6 +308,12 @@ test("an organisation's start whose outcome is not known is settled by the compu
   assert.equal((await night(fx, "2026-09-09T03:00:00Z", next))[0].action, "launched");
 });
 
+/** Record `home` as a permanent agent's, as its start does (aweb.messaging, startPermanentRun). */
+function permanent(home) {
+  const path = join(home, "instance.json"), meta = JSON.parse(readFileSync(path, "utf8"));
+  writeFileSync(path, JSON.stringify({ ...meta, capabilityMeta: { ...meta.capabilityMeta, "aweb.messaging": { kind: "permanent-run" } } }));
+}
+
 // An automation of a permanent agent (lib/org-automations.mjs): one home, by the agent's name, made at the first
 // run, started when it is stopped, and told its work as a message. The home is made here by a real spawn in place
 // of the owner's (`aweb spawn --permanent`), which the installed journey runs.
@@ -320,6 +326,7 @@ test("an organisation's automation makes, starts and tells its permanent agent, 
   const io = { makePermanentHome: (agent) => {
     assert.deepEqual(agent, permanentAgent);
     const run = startableHome(fx, "keeper", 'exec cat >> "$OATS_INSTANCE_HOME/told"');
+    permanent(run.home);
     creatingServer(() => startInstanceSession(run.home));
     made.push(run);
     return run;
@@ -349,6 +356,19 @@ test("an organisation's automation makes, starts and tells its permanent agent, 
   await waitUntil(() => told(home) === 3, "it is told in the same home");
   assert.equal(made.length, 1);
   await stopSession(fx, home);
+});
+
+test("an ordinary agent that has the permanent agent's name is told nothing and started for nothing", async () => {
+  const fx = await scheduled({ job: false });
+  const { home } = startableHome(fx, "keeper"); // stopped, and nobody's permanent agent
+  const ctx = { triggers: [], schedules: [{ ...organisationsNightly.schedules[0], definition: { kind: "wake", cron: "0 3 * * *", tz: "UTC", permanentAgent: { name: "dev-keeper", soul: "dev", team: "product" }, message: "Count the oats." } }] };
+  const io = {
+    start: () => assert.fail("the ordinary agent was started"), input: () => assert.fail("the ordinary agent was told"),
+    makePermanentHome: () => { throw Object.assign(new Error("the name dev-keeper is taken"), { code: "E_INSTANCE_NAME_TAKEN" }); },
+  };
+  const [run] = await fx.inEnv(() => tickWorkspace(fx.dep, { now: new Date("2026-09-07T03:00:00Z"), io, reg: { maxConcurrent: 5 }, wsList: [fx.dep], ctx }));
+  assert.match(run.reason, /E_INSTANCE_NAME_TAKEN\): the name dev-keeper is taken/);
+  assert.ok(existsSync(join(home, "instance.json")), "it stays as it is");
 });
 
 test("a permanent agent that cannot be made says why, and is asked for again the next night", async () => {

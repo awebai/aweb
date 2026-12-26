@@ -21,6 +21,7 @@
  *  succeeded. A launch whose side effects cannot be confirmed stays
  *  `unknown`, its job blocked until `reconcile` proves what happened; it keeps
  *  its host slot too, unless it is a command whose process exit was observed. */
+import { isPermanentRun } from "./pair-hook.mjs";
 import { hostRunAdmissionOpen, hostRunChildArgs } from "./host-run-admission.mjs";
 import { runScheduleCommand } from "./schedule-command.mjs";
 import { kernelCommand } from "./kernel-command.mjs";
@@ -948,8 +949,11 @@ function wakeHeldBy(home, io) {
   try { return (io?.waitingHold || waitingHold)(home); }
   catch { return { claimReason: null, producer: null, unreadable: "the claims could not be read" }; }
 }
-/** The one working home of the permanent agent `name` in the deployment; undefined when it has none yet. */
-export const permanentHome = (ws, name) => findHomesInScope(ws, name)[0];
+/** The one working home of the permanent agent `name` in the deployment; undefined when it has none yet. An
+ *  ordinary agent may have that name here: its home is not this one. */
+export const permanentHome = (ws, name) => findHomesInScope(ws, name).find((home) => {
+  try { return isPermanentRun(JSON.parse(readFileSync(join(home, "instance.json"), "utf8"))?.capabilityMeta); } catch { return false; }
+});
 /** What a permanent agent's home is made with. Its work comes to it as messages, the first one too. */
 const permanentTask = ({ name, team }) => `You are ${name}, a permanent agent of team ${team}. You have this home from one run to the next, with your notes and files. Your work comes to you as messages. Read your notes, and wait for the first one.`;
 /** Make the working home of a permanent agent and start it: \`aweb spawn SOUL --team TEAM --permanent NAME\`, as its

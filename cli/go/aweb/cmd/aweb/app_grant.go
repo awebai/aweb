@@ -4,10 +4,12 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"maps"
 	"os"
+	"path/filepath"
 	"slices"
 	"sort"
 	"strings"
@@ -16,6 +18,7 @@ import (
 
 	aweb "github.com/awebai/aw/aweb"
 	"github.com/awebai/aw/aweb/internal/appmanifest"
+	"github.com/awebai/aw/aweb/internal/atomicfile"
 	"github.com/awebai/aw/aweb/internal/grantapps"
 )
 
@@ -183,54 +186,98 @@ func grantAppOf(name string, resolved *appmanifest.Resolved, digest, approvedOri
 // own permanent agent's run (docs/app-installation-api.md, "Commands from the
 // team's installation"): the team's admin approved each one, and the manifest
 // is the one that the installation pins. An app that cannot be read is left
-// out and named; it stops no start.
-func teamGrantApps(ctx context.Context, client *aweb.Client, teamID string, deniedOrigins []string, reserved map[string]bool, leftOut func(string, ...any)) map[string]grantapps.App {
+// out and named; it stops no start. runApps is what the run may read of them.
+func teamGrantApps(ctx context.Context, client *aweb.Client, teamID string, deniedOrigins []string, reserved map[string]bool, leftOut func(string, ...any)) (map[string]grantapps.App, runApps) {
 	ctx, cancel := context.WithTimeout(ctx, teamGrantAppsWithin)
 	defer cancel()
-	apps := map[string]grantapps.App{}
+	apps, run := map[string]grantapps.App{}, runApps{manifests: map[string]*teamApp{}}
 	installed, err := grantapps.ActiveInstallations(ctx, client, teamID)
 	if err != nil {
 		leftOut("This run has none of the apps of %s: they could not be read: %v", teamID, err)
-		return apps
+		return apps, run
 	}
+	run.installed = &pluginInstalledOutput{TeamID: teamID, Apps: []string{}}
 	names := slices.Sorted(maps.Keys(installed))
-	snapshots, failures := make([]grantapps.App, len(names)), make([]error, len(names))
+	snapshots, read, failures := make([]grantapps.App, len(names)), make([]*teamApp, len(names)), make([]error, len(names))
 	// At once, so that one that does not answer takes no time from the others.
 	var reads sync.WaitGroup
 	for i, name := range names {
 		reads.Go(func() {
-			snapshots[i], failures[i] = teamGrantApp(ctx, teamID, name, installed[name], deniedOrigins, reserved)
+			snapshots[i], read[i], failures[i] = teamGrantApp(ctx, teamID, name, installed[name], deniedOrigins, reserved)
 		})
 	}
 	reads.Wait()
 	for i, name := range names {
 		if failures[i] != nil {
 			leftOut("This run is without %s, an app of %s: %v", name, teamID, failures[i])
+			run.installed.LeftOut = append(run.installed.LeftOut, name)
 			continue
 		}
-		apps[name] = snapshots[i]
+		apps[name], run.manifests[name] = snapshots[i], read[i]
+		run.installed.Apps = append(run.installed.Apps, name)
 	}
-	return apps
+	return apps, run
 }
 
 // teamGrantAppsWithin bounds what all of a team's apps may take of a start,
 // which gives the whole mint a minute (framework, permanent-run.mjs).
 const teamGrantAppsWithin = 10 * time.Second
 
-func teamGrantApp(ctx context.Context, teamID, name string, installation grantapps.Installation, deniedOrigins []string, reserved map[string]bool) (grantapps.App, error) {
+func teamGrantApp(ctx context.Context, teamID, name string, installation grantapps.Installation, deniedOrigins []string, reserved map[string]bool) (grantapps.App, *teamApp, error) {
 	if err := validAppName(name); err != nil {
-		return grantapps.App{}, err
+		return grantapps.App{}, nil, err
 	}
 	app, err := pinnedTeamApp(ctx, teamID, name, installation, reserved)
 	if err != nil {
-		return grantapps.App{}, err
+		return grantapps.App{}, nil, err
 	}
 	snapshot, err := grantAppOf(name, app.Resolved, installation.Digest, installation.Origin, deniedOrigins)
 	if err != nil {
-		return grantapps.App{}, err
+		return grantapps.App{}, nil, err
 	}
 	snapshot.InstallationID = installation.InstallationID
-	return snapshot, nil
+	return snapshot, app, nil
+}
+
+// seatAppsRoot is where the manifests of a run's apps are, laid out as in a
+// home. It is beside the seat: a client of an earlier release refuses a seat
+// that holds a name it does not know (internal/olderclient).
+func seatAppsRoot(seat string) string { return seat + ".apps" }
+
+// runApps is what a permanent run keeps of its team's apps for the agent: to
+// list the apps, read their help and call the tools that nobody signs. It
+// gives no authority; custody signs by the resident's snapshot alone.
+type runApps struct {
+	// installed is the run's answer to aweb plugin installed; nil when the
+	// team's apps could not be read.
+	installed *pluginInstalledOutput
+	manifests map[string]*teamApp
+}
+
+func seatInstalledPath(seat string) string {
+	return filepath.Join(seatAppsRoot(seat), "installed.json")
+}
+
+func (r runApps) save(seat string) error {
+	if r.installed == nil {
+		return nil
+	}
+	for name, app := range r.manifests {
+		if err := saveInstalledManifest(seatAppsRoot(seat), name, app.Manifest, &pluginProvenance{
+			AppName: name, AppID: name, Origin: app.Installation.Origin,
+			RegisteredInstallationID: app.Installation.InstallationID, RegisteredGeneration: app.Installation.Generation, RegisteredTeam: r.installed.TeamID,
+		}); err != nil {
+			return err
+		}
+	}
+	data, err := json.Marshal(r.installed)
+	if err != nil {
+		return err
+	}
+	if err := os.MkdirAll(seatAppsRoot(seat), 0o700); err != nil {
+		return err
+	}
+	return atomicfile.Write(seatInstalledPath(seat), data, 0o600)
 }
 
 // bindGrantInstallations is aw's (cli/go/cmd/aw/app_installation_approval.go:

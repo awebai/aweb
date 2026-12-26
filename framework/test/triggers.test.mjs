@@ -667,7 +667,7 @@ test("an organisation's trigger tells its permanent agent each pull request, onc
   const home = join(fx.dep, "agents", "reviewer", "instances", "keeper");
   let made = 0, state = "unknown"; const told = [];
   const io = {
-    makePermanentHome: () => { made += 1; mkdirSync(home, { recursive: true }); writeFileSync(join(home, "instance.json"), JSON.stringify({ instance: "keeper", agent: "reviewer" })); return { instance: "keeper", home }; },
+    makePermanentHome: () => { made += 1; mkdirSync(home, { recursive: true }); writeFileSync(join(home, "instance.json"), JSON.stringify({ instance: "keeper", agent: "reviewer", capabilityMeta: { "aweb.messaging": { kind: "permanent-run" } } })); return { instance: "keeper", home }; },
     inspect: () => ({ present: state !== "stopped", state }),
     waitingHold: () => null, // what holds a message is test/wake-hold.test.mjs's
     start: () => { state = "unknown"; return { instance: "keeper" }; },
@@ -687,4 +687,9 @@ test("an organisation's trigger tells its permanent agent each pull request, onc
   fx.gh.pulls([pr(1), pr(2), pr(3)]);
   assert.deepEqual([await run("2026-09-26T12:06:10Z"), told.length], [["held"], 2]);
   assert.deepEqual([await run("2026-09-26T12:09:10Z"), told, made], [["fired"], ["1", "2", "3"], 1]);
+  // Typed into Antigravity's input line and left there for a person's Enter: never typed twice.
+  io.input = (at, message) => { told.push(/#(\d+)/.exec(message)[1]); throw Object.assign(new Error("not submitted"), { code: "E_SESSION_PROMPT_OPEN", details: { screen: "draft", unsubmitted: true } }); };
+  fx.gh.pulls([pr(1), pr(2), pr(3), pr(4)]);
+  assert.deepEqual([await run("2026-09-26T12:12:10Z"), told.length], [["fired"], 4]);
+  assert.deepEqual([await run("2026-09-26T12:15:10Z"), told.length], [["polled"], 4]);
 });

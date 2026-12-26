@@ -3122,7 +3122,9 @@ async function spawnCmd() {
         if (canonicalFile !== found.path) verifyPermanentAgentDefinition(canonicalFile, selection, binding);
       };
       recheck();
-      permanent = { binding, client, recheck, withPermanentSelectionOrigins };
+      const { isPermanentRun } = await import("../lib/pair-hook.mjs");
+      const has = (home) => { try { return isPermanentRun(JSON.parse(readFileSync(join(home, "instance.json"), "utf8")).capabilityMeta); } catch { return false; } };
+      permanent = { binding, client, recheck, withPermanentSelectionOrigins, has };
     } catch (e) {
       if (e.code?.startsWith?.("E_")) bail(e.code, e.message);
       bail("E_PERMANENT_AGENT_UNAVAILABLE", "the exact permanent declaration or bound native client could not be read");
@@ -3140,6 +3142,7 @@ async function spawnCmd() {
   catch (e) { bail("E_NO_DEPLOYMENT", e.message || e); throw e; }
   // A permanent agent has one working home, by its own name, which stays between its runs.
   const working = permanent && findInstanceHome(root, permanent.binding.name);
+  if (working && !permanent.has(working.home ?? working)) bail("E_INSTANCE_NAME_TAKEN", `an ordinary agent here is called ${permanent.binding.name}, and permanent agent ${permanent.binding.address} needs that name for its home. Retire the other one first: aweb retire ${permanent.binding.name}.`);
   if (working) bail("E_INSTANCE_NAME_TAKEN", `${permanent.binding.name} has its working home here already, with its notes and files: ${shortPath(working.home ?? working)}. Start it with aweb start ${permanent.binding.name}.`);
   // --agents-root <abs>: the exact root the soul must live in (as inspect and
   // readiness take it) — the deployment's one agents root, or E_SOUL_UNKNOWN.
@@ -3509,7 +3512,8 @@ function failedSpawnBranchLine(r, items, { local = false, host } = {}) {
 /** Whether this process's retire (retireCmd) has returned from the kernel: set once, read by the dispatch. */
 let retireReturned = false;
 function retireCmd() {
-  const name = args[1];
+  // `retire --self`, as a scheduled run's task says it, is the calling instance.
+  const name = args[1] === "--self" && process.env.OATS_INSTANCE ? process.env.OATS_INSTANCE : args[1];
   if (!name || name.startsWith("--")) return cmdFail("E_USAGE", usageOf(RETIRE_USAGE));
   let homeFlag = flag("home");
   if (homeFlag === true) die("--home needs the instance home path");
@@ -4620,7 +4624,7 @@ async function capabilityCommand() {
         // allows now, and no other command pays a remote read for them.
         const messaging = (meta.capabilities || []).find((c) => c.layer === "messaging")?.id;
         homeMeta = { meta, messaging };
-        homeTeamCtx = (t) => teamEnv({ workspace: { key: ws.key, name: ws.name, deployment: ws.deployment }, teams: t.teams, defaultTeam: t.defaultTeam, teamsSource: t.source });
+        homeTeamCtx = (t) => teamEnv({ workspace: { key: ws.key, name: ws.name, deployment: ws.deployment, soulRepository: ws.soulRepository }, teams: t.teams, defaultTeam: t.defaultTeam, teamsSource: t.source });
         teamCtx = homeTeamCtx({ ...recordedTeams(meta), source: "recorded" });
       } else {
         // Not inside a home: a v2 deployment (oats-local.yaml in reach) resolves

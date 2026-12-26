@@ -233,6 +233,31 @@ test("aweb-local.yaml says which declared machine this is, with its two keys and
   assert.match(machine("organization: github.com/acme/org\nmachine: build-1\n").reason, /machine: names this machine as <team>\/<machine>/);
   assert.match(machine("organization: github.com/acme/other\nmachine: product/build-1\n").reason, /names organization github\.com\/acme\/other, but this directory's origin is github\.com\/acme\/org/);
   assert.match(machine("machine: product/build-1\n").reason, /organization: names the repository/);
+  // A directory that no other computer has, a repository with no origin, has no address to name.
+  execFileSync("git", ["-C", o.dir, "remote", "remove", "origin"]);
+  const alone = O.originOf(o.dir, { parseRepoRef });
+  assert.equal(alone, null);
+  assert.deepEqual(O.machineOf(o.dir, { origin: alone, parseRepoRef }), { machine: "product/build-1" });
+  // An origin that cannot be named, a directory that is no repository and a configuration that cannot be read
+  // are not that: the file still has to name the repository.
+  const refused = (dir) => {
+    const origin = O.originOf(dir, { parseRepoRef });
+    assert.equal(origin, undefined);
+    assert.match(O.machineOf(dir, { origin, parseRepoRef }).reason, /organization: names the repository/);
+  };
+  execFileSync("git", ["-C", o.dir, "config", "remote.origin.url", "../elsewhere"]);
+  refused(o.dir);
+  execFileSync("git", ["-C", o.dir, "remote", "remove", "origin"]);
+  const bare = mkdtempSync(join(tmpdir(), "no-repository-"));
+  t.after(() => rmSync(bare, { recursive: true, force: true }));
+  writeFileSync(join(bare, "aweb-local.yaml"), "machine: product/build-1\n");
+  refused(bare);
+  const config = join(o.dir, ".git", "config"), kept = readFileSync(config, "utf8");
+  writeFileSync(config, "[broken\n");
+  refused(o.dir);
+  writeFileSync(config, kept);
+  writeFileSync(join(o.dir, "aweb-local.yaml"), "organization: github.com/acme/org\nmachine: product/build-1\n");
+  assert.match(O.machineOf(o.dir, { origin: alone, parseRepoRef }).reason, /names organization github\.com\/acme\/org, but this directory's origin is not a repository/);
 });
 
 test("an organisation's automation runs on the machine it names, with no owner or trust check", async (t) => {
