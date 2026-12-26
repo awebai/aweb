@@ -44,7 +44,7 @@ func newPluginUninstallCommand() *cobra.Command {
 			if explicit && expected <= 0 {
 				return usage("generation_invalid: --expected-generation must be positive")
 			}
-			person, err := actingPerson(cmd)
+			person, err := installingPerson(cmd)
 			if err != nil {
 				return err
 			}
