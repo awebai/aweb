@@ -180,7 +180,11 @@ to add another kind of agent, or a team. To leave it running, press Ctrl-b,
 then d.
 
 `aweb status` lists your agents and says whether each one runs. `aweb stop` and
-`aweb start` stop and start one by the name `status` shows.
+`aweb start` stop and start one by the name `status` shows. After a restart of
+the computer an agent does not come back by itself: `aweb status` names the
+command that starts it. One that you made always on does come back; on Linux
+before you sign in only after `loginctl enable-linger NAME`, with your login's
+name.
 
 You can also mail an agent, by that same name:
 
