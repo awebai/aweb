@@ -96,7 +96,10 @@ func applyOrgPlan(ctx context.Context, out io.Writer, resolver awid.TXTResolver,
 		if err := confirmPlan(ctx, out, resolver, definition, plan, commit, request, asJSON); err != nil {
 			return err
 		}
-		return applyHostedOrg(ctx, out, resolver, plan, request, asJSON)
+		if err := applyHostedOrg(ctx, out, resolver, plan, request, asJSON); err != nil || asJSON {
+			return err
+		}
+		return sayToPush(ctx, out, commit)
 	}
 	if request.named {
 		return usage("--human is for a hosted organization; the key of %s signs its file", definition.Organization)
@@ -124,7 +127,50 @@ func applyOrgPlan(ctx context.Context, out io.Writer, resolver awid.TXTResolver,
 		return err
 	}
 	plan.notePermanentMembership()
-	return plan.write(out, asJSON, "applied", "Applied.")
+	if err := plan.write(out, asJSON, "applied", "Applied."); err != nil || asJSON {
+		return err
+	}
+	return sayToPush(ctx, out, commit)
+}
+
+func sayToPush(ctx context.Context, out io.Writer, commit any) error {
+	if note := pushNote(ctx, commit, "this"); note != "" {
+		_, err := fmt.Fprintln(out, note)
+		return err
+	}
+	return nil
+}
+
+// pushNote asks for a push of the applied commit, so that the organisation's
+// other computers know what, when no remote has it, as far as this computer
+// knows: they look for this very commit. Empty without a remote.
+func pushNote(ctx context.Context, commit any, what string) string {
+	applied, _ := commit.(string)
+	if applied == "" || !hasRemote(ctx) {
+		return ""
+	}
+	if there, err := exec.CommandContext(ctx, "git", "branch", "-r", "--contains", applied).Output(); err != nil || len(bytes.TrimSpace(there)) > 0 {
+		return ""
+	}
+	branch := gitBranch(ctx)
+	if branch == "" {
+		branch = "this commit"
+	}
+	return fmt.Sprintf("Push %s, so that your other computers know %s too. Don't squash it: they look for this very commit.", branch, what)
+}
+
+func hasRemote(ctx context.Context) bool {
+	remotes, err := exec.CommandContext(ctx, "git", "remote").Output()
+	return err == nil && len(bytes.TrimSpace(remotes)) > 0
+}
+
+// gitBranch is the branch that is checked out here, or empty.
+func gitBranch(ctx context.Context) string {
+	branch, err := exec.CommandContext(ctx, "git", "symbolic-ref", "--short", "-q", "HEAD").Output()
+	if err != nil {
+		return ""
+	}
+	return strings.TrimSpace(string(branch))
 }
 
 // confirmPlan shows what plan changes before any of it is signed, has the
@@ -164,11 +210,11 @@ func confirmPlan(ctx context.Context, out io.Writer, resolver awid.TXTResolver, 
 }
 
 // confirmChanges asks whether to apply what plan changes, and reports whether
-// it did. A plan that removes something is always asked about; any other only
-// at a terminal, and not for a program that reads JSON.
+// it did. A plan that removes something is always asked about; any other, also
+// one whose applied file cannot be read here, only at a terminal, and not for a program that reads JSON.
 func confirmChanges(plan *orgPlan, confirm awid.ConfirmPrompt, asJSON bool) (bool, error) {
 	present := confirm != nil || humanAtTerminal() == nil
-	if len(plan.changes) == 0 || len(plan.removes) == 0 && (asJSON || !present) {
+	if len(plan.changes) == 0 && !plan.unread || len(plan.removes) == 0 && (asJSON || !present) {
 		return false, nil
 	}
 	if confirm == nil {
@@ -177,7 +223,11 @@ func confirmChanges(plan *orgPlan, confirm awid.ConfirmPrompt, asJSON bool) (boo
 	question := fmt.Sprintf("Apply these changes to %s? [y/N] ", plan.record["domain"])
 	if asJSON || !term.IsTerminal(int(os.Stdout.Fd())) {
 		// The plan went elsewhere, or was not printed: it is not on the screen.
-		question = strings.Join(append(slices.Clone(plan.changes), question), "\n")
+		lines := slices.Clone(plan.changes)
+		if plan.unread {
+			lines = append(lines, plan.notCompared())
+		}
+		question = strings.Join(append(lines, question), "\n")
 	}
 	confirmed, err := confirm(question)
 	if err != nil && len(plan.removes) > 0 {
