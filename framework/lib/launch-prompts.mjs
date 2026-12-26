@@ -2,7 +2,7 @@ import { lstatSync, realpathSync } from "node:fs";
 import { createHash } from "node:crypto";
 import { performance } from "node:perf_hooks";
 import { DEV_CHANNEL_ENTRIES, FLAG_IGNORED_ENTRIES, devChannelEntriesFor, matchDevChannelEntry, matchFlagIgnoredEntry, devChannelDifference, normalizeScreen, showsClaudeSession } from "./launch-prompt-fixtures.mjs";
-import { hasClaudeQuestionMarker } from "./launch-prompt-completion.mjs";
+import { claudeAsks, hasClaudeQuestionMarker } from "./launch-prompt-completion.mjs";
 import { antigravitySessionScreen, antigravityTrustDifference, hasAntigravityDialog, matchAntigravityTrust } from "./antigravity-screen.mjs";
 
 const LIMIT = 30000;
@@ -53,6 +53,7 @@ function claudeDevChannelScreens({ channel, entries, flagIgnoredEntries }) {
     answered: text => hasClaudeQuestionMarker(text) ? "question" : "clean",
     difference: (text, beforeEnter) => devChannelDifference(text, beforeEnter && confirmations.length ? confirmations : entries),
     sessionShown: text => showsClaudeSession(text),
+    asks: claudeAsks,
   };
 }
 /** agy's (harness `antigravity`): its workspace-trust question for `workspace` (the directory agy
@@ -143,7 +144,7 @@ export function createLaunchPromptController({ home, startId, channel, transport
     if (result?.ok !== true) auditFailed = true;
     return result?.ok === true;
   }
-  function finish(status, reason, extra = {}) {
+  function finish(status, reason, extra = {}, asks = null) {
     if (terminal) return terminal;
     if (auditFailed) {
       status = "incomplete";
@@ -159,7 +160,8 @@ export function createLaunchPromptController({ home, startId, channel, transport
     terminal = { status, answers: answers.map(a => ({ ...a })), reason, receipt: receipts,
       ...(status === "flag-ignored" ? { signatureId: extra.signatureId } : {}),
       ...(status === "blocked" && extra.differed ? { differed: extra.differed } : {}),
-      ...(status === "blocked" && extra.claudeSessionShown ? { claudeSessionShown: true } : {}) };
+      ...(status === "blocked" && extra.claudeSessionShown ? { claudeSessionShown: true } : {}),
+      ...(status === "blocked" && asks ? { asks } : {}) };
     return terminal;
   }
   const exact = (a, b) => sameTarget(a, b) && a.width === b.width && a.height === b.height && a.text === b.text;
@@ -175,8 +177,9 @@ export function createLaunchPromptController({ home, startId, channel, transport
   // the session may already be up with the flag ignored and its notice hidden.
   function blocked(screen, reason, beforeEnter = false) {
     const sessionShown = beforeEnter && screens.sessionShown(screen.text);
+    const asks = screens.asks?.(screen.text);
     if (!retain(screen, "blocked", "unmatched")) reason += "; private launch evidence retention failed";
-    return finish("blocked", reason, { differed: screens.difference(screen.text, beforeEnter), ...(sessionShown ? { claudeSessionShown: true } : {}) });
+    return finish("blocked", reason, { differed: screens.difference(screen.text, beforeEnter), ...(sessionShown ? { claudeSessionShown: true } : {}) }, asks);
   }
   function observe(t, before) {
     if (used) return terminal ?? { status: "blocked", answers: [], reason: "blocked: launch authority already used", receipt: [] };

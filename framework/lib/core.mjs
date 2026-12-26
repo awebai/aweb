@@ -562,6 +562,8 @@ function retainedPromptError(home, instance, target, parentLineageCommitted, lau
   const message = isFrameworkPair()
     ? harness === "antigravity"
       ? `${name} did not finish starting Antigravity (${launchPrompts.reason}). Inspect its pane with tmux${socket} attach -t ${shellWord(target?.session ?? name)}. ${advice}`
+      : launchPrompts.asks
+      ? `${name} is running, but Claude waits for an answer: it asks ${launchPrompts.asks}. Answer it here: tmux${socket} attach -t ${shellWord(target?.session ?? name)}. Then start ${name} again: aweb stop ${name}, and aweb start ${name}`
       : `${name} is running, but Claude is not ready (${launchPrompts.reason}). If Claude is not set up on this computer yet, run claude once and sign in. Then start ${name} again: aweb stop ${name}, and aweb start ${name}. To see what Claude shows: tmux${socket} attach -t ${shellWord(target?.session ?? name)}`
     : `${launchPrompts.reason}; home and pane retained: inspect ${home}, then use oats session start --home ${shellWord(home)}. ${advice}${hint}`;
   return Object.assign(oatsError("E_SPAWN_INCOMPLETE", message), {
