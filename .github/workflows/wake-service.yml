@@ -113,6 +113,9 @@ jobs:
             AWEB_PERMANENT_JOURNEY_HOME="$HOME" AWEB_PERMANENT_JOURNEY_RECEIPT="$RUNNER_TEMP/receipt.json" \
             go test -count=1 -v -timeout 25m -run '^${{ matrix.journey }}$' ./aweb/cmd/aweb > "$RUNNER_TEMP/journey.log" 2>&1 || status=$?
           grep -vE '^ {20,}|INFO ' "$RUNNER_TEMP/journey.log" | tail -150
+          # Watched in every run, green ones too: its cause is not known yet.
+          echo "lock refusals: $(cat "$RUNNER_TEMP/journey.log" "$HOME"/Library/Logs/aweb*/*.log "$HOME"/.oats/schedules/log/* 2>/dev/null | grep -c 'lock is held by another process' || true)"
+          grep -n -B3 -A3 'lock is held by another process' "$RUNNER_TEMP/journey.log" || true
           cat "$RUNNER_TEMP/receipt.json" || true
-          tail -60 "$HOME"/Library/Logs/aweb*/*.log "$HOME"/.oats/schedules/*.log "$HOME"/.oats/schedules/*.err 2>/dev/null || true
+          tail -60 "$HOME"/Library/Logs/aweb*/*.log "$HOME"/.oats/schedules/log/* 2>/dev/null || true
           exit "$status"
