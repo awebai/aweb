@@ -132,7 +132,7 @@ func TestIDTeamFetchCertAdmitsAFreshSeat(t *testing.T) {
 	if _, err := executeWorkspaceConnect(ctx, resolvedHome(t, home), world.stack.ServerURL, world.teamID, world.stack.TXTResolver()); err != nil {
 		t.Fatalf("connect after admission: %v", err)
 	}
-	status, err := executeWorkspaceStatus(ctx, resolvedHome(t, home), 50)
+	status, err := executeWorkspaceStatus(ctx, resolvedHome(t, home), "", 50)
 	if err != nil || status.SelectedTeam != world.teamID || status.Workspace.Alias != "seat" {
 		t.Fatalf("status after admission %+v, %v", status, err)
 	}
@@ -473,7 +473,7 @@ func TestIDTeamFetchCertForceReplacesARenewedCertificate(t *testing.T) {
 	if _, err := standinghome.LoadSignedService(resolvedHome(t, home), world.teamID); err != nil {
 		t.Fatalf("the binding after the replacement: %v", err)
 	}
-	status, err := executeWorkspaceStatus(ctx, resolvedHome(t, home), 50)
+	status, err := executeWorkspaceStatus(ctx, resolvedHome(t, home), "", 50)
 	if err != nil || status.Workspace.Alias != "seat" {
 		t.Fatalf("status under the renewed certificate: %+v, %v", status, err)
 	}

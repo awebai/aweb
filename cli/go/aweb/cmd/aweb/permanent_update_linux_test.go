@@ -4,10 +4,12 @@ package main
 
 import (
 	"bytes"
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"syscall"
 	"testing"
@@ -112,10 +114,31 @@ func TestInstalledPairChangesItsServiceUnderPermanentAgents(t *testing.T) {
 
 	// The service and its custody die at once; systemd would start it again
 	// after ten seconds, and the change comes first.
-	kill := exec.CommandContext(p.ctx, "systemctl", "--user", "kill", "--signal=KILL", "--kill-whom=all", "ai.aweb.standing-wake.service")
-	kill.Env = p.env
-	if out, err := kill.CombinedOutput(); err != nil {
-		t.Fatalf("kill the service: %v %s", err, out)
+	shown := exec.CommandContext(p.ctx, "systemctl", "--user", "show", "--property", "ControlGroup", "--value", "ai.aweb.standing-wake.service")
+	shown.Env = p.env
+	group, err := shown.Output()
+	if err != nil {
+		t.Fatalf("the service's processes: %v", err)
+	}
+	listed, err := os.ReadFile(filepath.Join("/sys/fs/cgroup", strings.TrimSpace(string(group)), "cgroup.procs"))
+	died := strings.Fields(string(listed))
+	if err != nil || len(died) < 2 {
+		t.Fatalf("the service in %s has processes %v, want itself and its custody: %v", group, died, err)
+	}
+	for _, process := range died {
+		pid, err := strconv.Atoi(process)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := syscall.Kill(pid, syscall.SIGKILL); err != nil && !errors.Is(err, syscall.ESRCH) {
+			t.Fatalf("kill %d: %v", pid, err)
+		}
+		for syscall.Kill(pid, 0) == nil {
+			if p.ctx.Err() != nil {
+				t.Fatalf("%d of the service still lives", pid)
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
 	}
 	store, err := wakeStore("", false)
 	if err != nil || store == nil {
