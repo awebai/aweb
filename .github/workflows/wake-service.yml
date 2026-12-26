@@ -9,6 +9,9 @@ on:
       candidate:
         description: The commit whose installed pair the macOS journeys run; without it, the wake service alone
         required: false
+      journeys:
+        description: Which of the journeys, as a JSON list of test names; without it all
+        required: false
 
 permissions:
   contents: read
@@ -68,7 +71,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        journey: [TestInstalledPairMakesAPermanentAgentByOneYes, TestInstalledPairRunsAPermanentAgent, TestInstalledPairsTimerStartsAnAgentOnAMac, TestInstalledPairAgentsHearTheirMessages]
+        journey: ${{ fromJSON(inputs.journeys || '["TestInstalledPairMakesAPermanentAgentByOneYes", "TestInstalledPairRunsAPermanentAgent", "TestInstalledPairsTimerStartsAnAgentOnAMac", "TestInstalledPairAgentsHearTheirMessages"]') }}
     steps:
       - uses: actions/checkout@v7
         with:
@@ -108,10 +111,20 @@ jobs:
       - name: ${{ matrix.journey }}
         working-directory: cli/go
         run: |
-          status=0
           AWEB_TEST_REAL_HOME="$HOME" HOME="$HOME/." AWEB_PERMANENT_JOURNEY_PAIR="$HOME/permanent-pair-installed" \
             AWEB_PERMANENT_JOURNEY_HOME="$HOME" AWEB_PERMANENT_JOURNEY_RECEIPT="$RUNNER_TEMP/receipt.json" \
-            go test -count=1 -v -timeout 25m -run '^${{ matrix.journey }}$' ./aweb/cmd/aweb > "$RUNNER_TEMP/journey.log" 2>&1 || status=$?
+            go test -count=1 -v -timeout 11m -run '^${{ matrix.journey }}$' ./aweb/cmd/aweb > "$RUNNER_TEMP/journey.log" 2>&1 &
+          test=$!
+          # A test that hangs says where: its last lines each minute, and at the end what still runs.
+          for minute in $(seq 1 13); do
+            for _ in $(seq 1 12); do kill -0 $test 2>/dev/null || break 2; sleep 5; done
+            echo "minute $minute: $(grep -E '_test.go:[0-9]+:' "$RUNNER_TEMP/journey.log" | tail -1 | cut -c1-200)"
+          done
+          if kill -0 $test 2>/dev/null; then
+            echo "STILL RUNNING after 13 minutes:"; ps -axo pid,ppid,etime,stat,command | grep -vE ' (/System|/usr/libexec|/usr/sbin|/Library/Apple)' | cut -c1-220 | tail -80
+            pkill -9 -P $test || true; kill -9 $test || true
+          fi
+          status=0; wait $test || status=$?
           grep -vE '^ {20,}|INFO ' "$RUNNER_TEMP/journey.log" | tail -150
           # Watched in every run, green ones too: its cause is not known yet.
           echo "lock refusals: $(cat "$RUNNER_TEMP/journey.log" "$HOME"/Library/Logs/aweb*/*.log "$HOME"/.oats/schedules/log/* 2>/dev/null | grep -c 'lock is held by another process' || true)"
