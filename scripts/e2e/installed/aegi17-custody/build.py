@@ -60,6 +60,9 @@ def build_helper(module, helper, overlay, managed=False):
     replacements[str(private / "encryption.go")] = str(
         Path(__file__).with_name("encryption.go").resolve()
     )
+    replacements[str(private / "thread_act.go")] = str(
+        Path(__file__).with_name("thread_act.go").resolve()
+    )
     overlay.write_text(json.dumps({"Replace": replacements}, indent=2) + "\n")
     stamp = ["-ldflags", "-X main.managedCustody=true"] if managed else []
     subprocess.run(
