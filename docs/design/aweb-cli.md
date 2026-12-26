@@ -685,9 +685,17 @@ and `remove` first drain it, in the store's private `machine-custody.json`:
 `{"version":1,"drain":"<uuid>","drain_owner":"did:aw:…","drain_lease":"<dev>:<ino>","runs":{…}}`. The
 drain is authorized by the selected machine owner. While it is recorded,
 custody admission refuses with "the installed machine owner is draining
-resident custody". A recorded run that still depends on custody refuses the
-change. A change that completes clears the drain and discharges its closed
-runs. A failed change clears the drain and keeps the runs.
+resident custody". The drain keeps new runs out while the unit changes.
+
+An `install`, by an update or after a change of Node, keeps the recorded runs,
+open or closed: to a permanent agent that runs it is one more restart of the
+service. The run stands on its grant and on the agent's own key, neither of
+which the service holds. The new unit restores the custody of each open run
+on the same socket within seconds, and its entry identifies the socket that a
+killed one left. A `remove` leaves nothing that could restore them: a recorded
+run that still depends on custody refuses it, and one that completes
+discharges the closed runs. A change that fails clears the drain and keeps the
+runs.
 
 For its whole drain, the process holds an exclusive lock on the lease file
 `machine-custody.drain`, from before it records the drain until after it
@@ -715,8 +723,9 @@ and before anything is written, so an `install` cannot create the unit or
 start its job between the answer and the takeover; and it settles only the
 drain still recorded there. Likewise, `remove` deletes a
 plist only after launchd has either unloaded the job or said it has none. The
-takeover itself discharges nothing: while a run still depends on custody it
-refuses, and the earlier drain stays recorded. It is refused:
+takeover itself discharges nothing: while a run still depends on custody, a
+`remove` refuses, and the earlier drain stays recorded; an `install` goes on,
+whichever of the two was interrupted. It is refused:
 - while another process holds the lease: "a change of the machine custody unit
   is in progress: rerun once it has finished";
 - when another owner recorded the drain: "an earlier machine custody drain
@@ -2115,8 +2124,13 @@ the table above, or a member home holding a seat's entry, is refused as mixed.
 | --- | --- | --- |
 | `standing-home.json` | the marker, as above | `aweb id grant mint`, `aweb id grant seat` |
 | `grant-signing.key` | the seat's session key, in `aw`'s format, mode 0600 | `aweb id grant mint`, `aweb id grant seat` |
-| `grant-registry.json` | `{"registry_url": ..., "identity_registry_url": ...}`: the resident's own team and identity registry pins, copied from the same verified reading as `grant.yaml`'s `aweb_url` and `team_did_key`. The seat resolves senders there, as its resident does (Antares f6b7f388) | `aweb id grant mint` |
+| `grant-registry.json` | `{"registry_url": ..., "identity_registry_url": ...}`: the resident's own team and identity registry pins, copied from the same verified reading as `grant.yaml`'s `aweb_url` and `team_did_key`. The seat resolves senders there, as its resident does (Antares f6b7f388). | `aweb id grant mint` |
 | `grant.yaml` | `aw`'s grant home record, unchanged in format: the grant, its team and subject, its scopes and expiry, `aweb_url` and `team_did_key` from the binding mint verified, and the custody socket. Its presence marks the seat | `aweb id grant mint`, written last |
+
+The resident's public ID chain from the same reading is kept beside the seat
+(`standinghome.SeatChainPath`), where a client of an earlier release does not
+look: a client that speaks by the grant knows by it, against the registry's
+current status, which person the resident answers to. It goes with the grant.
 
 `grant.yaml`'s subject has `kind`: `human` when the grant is a person's, and
 absent for an agent. `aweb id grant mint` writes none; a person's seat is
@@ -2124,7 +2138,10 @@ written by `aweb id grant seat`.
 
 **A permanent agent's run hears by its seat as any agent does by its home.**
 `channel stdio`, `wake register` and the wake service take an agent's grant seat,
-and refuse a person's. The seat's own `grant.yaml` names the one team and
+and refuse a person's. So does `workspace status`, which pi's extension asks who
+the agent is before it opens the channel: the seat's record gives the team and
+the agent's name, the service lets a grant with `coord.read` read the team, and
+the agent's custody is not asked. The seat's own `grant.yaml` names the one team and
 service. The next start puts another grant in the same place: it deregisters the
 agent first, ends the old grant, and registers it again with the new one. The
 agent's custody signs what the run sends, and opens and writes encrypted mail and
