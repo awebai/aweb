@@ -69,7 +69,7 @@ func (o permanentRunOwner) mint(ctx context.Context, req permanentRunMint) (perm
 	if err := intent.checkCustodyIssuer(signed.Certificate.CertificateID); err != nil {
 		return permanentRunResult{}, err
 	}
-	if o.foregroundCustody == nil {
+	if o.custody == nil {
 		if err := checkPermanentCustody(ctx, selection, signed); err != nil {
 			return permanentRunResult{}, err
 		}
@@ -78,8 +78,8 @@ func (o permanentRunOwner) mint(ctx context.Context, req permanentRunMint) (perm
 	if err != nil {
 		return permanentRunResult{}, err
 	}
-	if o.foregroundCustody != nil {
-		if err := o.admitForegroundCustody(ctx, &selection, signed, intent); err != nil {
+	if o.custody != nil {
+		if err := o.admitCustody(ctx, &selection, signed, intent); err != nil {
 			return permanentRunResult{}, err
 		}
 	}

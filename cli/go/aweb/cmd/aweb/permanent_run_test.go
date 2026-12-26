@@ -13,6 +13,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -49,6 +50,12 @@ func TestPermanentMachineCustodyDrain(t *testing.T) {
 }
 
 // Each top-level test leases a fresh real registry rate limit allowance.
+// One run at a time, whoever starts it, and never a new grant while an old
+// one may stand (product spec section 13).
+func TestAPermanentAgentHasOneRunAtATime(t *testing.T) {
+	testPermanentRun(t, "agent")
+}
+
 func testPermanentRun(t *testing.T, mode string) {
 	t.Setenv("HOME", canonicalDir(t))
 	ctx := t.Context()
@@ -134,8 +141,8 @@ func testPermanentRun(t *testing.T, mode string) {
 	mint := func(t *testing.T, run permanentRunMint) permanentRunResult {
 		t.Helper()
 		run.GrantHome = run.grantHome()
-		var result permanentRunResult
-		if err := invokePermanentRun(ctx, lifecycle, "mint", run, &result); err != nil {
+		result, err := lifecycle.mint(ctx, run)
+		if err != nil {
 			t.Fatal(err)
 		}
 		if result.Status != "ready" || result.RunID != run.RunID || result.GrantHome != run.GrantHome ||
@@ -155,6 +162,156 @@ func testPermanentRun(t *testing.T, mode string) {
 		if got := refusalCode(err); got != code {
 			t.Fatalf("want %s, got %q (%v)", code, got, err)
 		}
+	}
+
+	if mode == "agent" {
+		home := canonicalDir(t)
+		next := 0
+		start := func(at string, bound permanentRunBinding) (permanentRunMint, permanentRunResult, error) {
+			next++
+			run := permanentRunMint{permanentRunRequest: permanentRunRequest{
+				Binding: bound, RunID: fmt.Sprintf("95f3eec0-9b4e-4874-ae72-%012d", 900+next), RuntimeHome: at,
+			}}
+			run.GrantHome = run.grantHome()
+			var result permanentRunResult
+			err := invokePermanentRun(ctx, lifecycle, "start", run, &result)
+			return run, result, err
+		}
+		active := func() []string {
+			t.Helper()
+			var ids []string
+			for _, view := range grants(t) {
+				if view.RevokedAt == "" {
+					ids = append(ids, view.GrantID)
+				}
+			}
+			return ids
+		}
+		onlyActive := func(result permanentRunResult) {
+			t.Helper()
+			if got := active(); !slices.Equal(got, []string{result.GrantID}) {
+				t.Fatalf("the grants that stand: %v, want only the last run's %s", got, result.GrantID)
+			}
+			if _, err := standinghome.LoadGrantSeat(resolvedSeat(t, result.GrantHome), binding.TeamID); err != nil {
+				t.Fatalf("the working home's grant: %v", err)
+			}
+		}
+
+		// A run that was killed left its grant: the next start ends it.
+		first, firstResult, err := start(home, binding)
+		if err != nil {
+			t.Fatal(err)
+		}
+		onlyActive(firstResult)
+		_, secondResult, err := start(home, binding)
+		if err != nil || secondResult.GrantID == firstResult.GrantID {
+			t.Fatalf("a start after a killed run: %+v, %v", secondResult, err)
+		}
+		onlyActive(secondResult)
+		if replayed, err := release(first, ""); err != nil || replayed.Status != "revoked" || replayed.GrantID != firstResult.GrantID {
+			t.Fatalf("the killed run's record: %+v, %v", replayed, err)
+		}
+
+		// The organization was applied again between two starts: the old run
+		// is ended by its own record, and the new one stands on the new file.
+		publish(true, strings.Repeat("2", 40), row)
+		if _, _, err := start(home, binding); refusalCode(err) != "permanent_declaration_changed" {
+			t.Fatalf("a start on the commit before: %v", err)
+		}
+		if got := active(); len(got) != 0 {
+			t.Fatalf("a start that was refused left a run's grant: %v", got)
+		}
+		var again struct {
+			Binding permanentRunBinding `json:"binding"`
+		}
+		if err := invokePermanentRun(ctx, lifecycle, "prepare", declaration, &again); err != nil {
+			t.Fatal(err)
+		}
+		_, applied, err := start(home, again.Binding)
+		if err != nil {
+			t.Fatal(err)
+		}
+		onlyActive(applied)
+
+		// A second working home is another run beside this one.
+		elsewhere := canonicalDir(t)
+		if _, _, err := start(elsewhere, again.Binding); refusalCode(err) != "permanent_run_elsewhere" || !strings.Contains(err.Error(), home) {
+			t.Fatalf("a run beside a run: %v", err)
+		}
+		onlyActive(applied)
+
+		// Two starts at once: one runs, and the other says why it does not.
+		lock, err := lockPermanentAgent(resolvedHome(t, selection.Home.Root), again.Binding.Address)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, _, err := start(home, again.Binding); refusalCode(err) != "permanent_agent_starting" {
+			t.Fatalf("a start beside a start: %v", err)
+		}
+		lock()
+		onlyActive(applied)
+
+		// A run that died before its request left: there is no grant to end,
+		// and the agent is not stuck behind it.
+		if _, err := release(permanentRunMint{permanentRunRequest: permanentRunRequest{Binding: again.Binding, RunID: applied.RunID, RuntimeHome: home}}, ""); err != nil {
+			t.Fatal(err)
+		}
+		if err := clearPermanentSeat(applied.GrantHome); err != nil {
+			t.Fatal(err)
+		}
+		died := permanentRunMint{permanentRunRequest: permanentRunRequest{Binding: again.Binding, RunID: "95f3eec0-9b4e-4874-ae72-000000000999", RuntimeHome: home}}
+		died.GrantHome = died.grantHome()
+		permanentRunCrashAt(t, w, selection, "mint", "permanent-run-before-mint", died)
+		_, after, err := start(home, again.Binding)
+		if err != nil {
+			t.Fatalf("a start after a run that died before its grant: %v", err)
+		}
+		onlyActive(after)
+		if closed, err := release(died, ""); err != nil || closed.Status != "absent" {
+			t.Fatalf("the record of the run that got no grant: %+v, %v", closed, err)
+		}
+
+		// The service does not answer for the old grant: nothing new is
+		// started, and the old key stays where it is.
+		key, err := os.ReadFile(awconfig.GrantHomeSigningKeyPath(after.GrantHome))
+		if err != nil {
+			t.Fatal(err)
+		}
+		unanswered, giveUp := context.WithCancel(ctx)
+		giveUp()
+		blocked := permanentRunMint{permanentRunRequest: permanentRunRequest{Binding: again.Binding, RunID: "95f3eec0-9b4e-4874-ae72-000000000998", RuntimeHome: home}}
+		blocked.GrantHome = blocked.grantHome()
+		if _, err := lifecycle.start(unanswered, blocked); refusalCode(err) != "permanent_run_not_ended" {
+			t.Fatalf("a start while the old grant may stand: %v", err)
+		}
+		if kept, err := os.ReadFile(awconfig.GrantHomeSigningKeyPath(after.GrantHome)); err != nil || !bytes.Equal(kept, key) {
+			t.Fatalf("the old run's key: %v", err)
+		}
+		onlyActive(after)
+		_, last, err := start(home, again.Binding)
+		if err != nil {
+			t.Fatal(err)
+		}
+		onlyActive(last)
+
+		// A run ends its own grant with nobody signed in, and only then is its
+		// key gone; the next start closes its record.
+		ended, err := endOwnRun(ctx, home)
+		if err != nil || ended != (permanentEndResult{Status: "ended", GrantID: last.GrantID}) || len(active()) != 0 {
+			t.Fatalf("a run that ends itself: %+v, %v", ended, err)
+		}
+		if _, err := os.Lstat(awconfig.GrantHomeSigningKeyPath(last.GrantHome)); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("the key of an ended grant: %v", err)
+		}
+		if again, err := endOwnRun(ctx, home); err != nil || again.Status != "none" {
+			t.Fatalf("nothing left to end: %+v, %v", again, err)
+		}
+		if _, following, err := start(home, again.Binding); err != nil {
+			t.Fatal(err)
+		} else {
+			onlyActive(following)
+		}
+		return
 	}
 
 	if mode == "machine-drain" {
@@ -282,7 +439,7 @@ func testPermanentRun(t *testing.T, mode string) {
 			return intent
 		}
 		var issuerID string
-		foreground.foregroundCustody = func(_ context.Context, selected standinghome.Home, signed standinghome.SignedService, request permanentRunRequest, admit func(string, string) error) (string, string, error) {
+		foreground.custody = func(_ context.Context, selected standinghome.Home, signed standinghome.SignedService, request permanentRunRequest, admit func(string, string) error) (string, string, error) {
 			staged := readIntent()
 			if selected != home || request != run.permanentRunRequest || staged.Phase != runStaged || staged.SessionDID == "" ||
 				staged.IssuerCertificateID != "" || staged.Custody != nil {
@@ -317,7 +474,7 @@ func testPermanentRun(t *testing.T, mode string) {
 		if saveErr != nil {
 			t.Fatal(saveErr)
 		}
-		foreground.foregroundCustody = func(context.Context, standinghome.Home, standinghome.SignedService, permanentRunRequest, func(string, string) error) (string, string, error) {
+		foreground.custody = func(context.Context, standinghome.Home, standinghome.SignedService, permanentRunRequest, func(string, string) error) (string, string, error) {
 			t.Fatal("the changed certificate reached custody admission")
 			return "", "", nil
 		}
@@ -1080,6 +1237,21 @@ func TestPermanentRunCrashChild(t *testing.T) {
 			return retainSelectedActor(*request.Actor, action, effect)
 		}
 	}
+	if request.Operation == "mint" {
+		// One run's own step, inside the agent's start.
+		var run permanentRunMint
+		if err := decodePermanentRun(request.Request, &run); err != nil {
+			t.Fatal(err)
+		}
+		result, err := actor.mint(t.Context(), run)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := json.NewEncoder(os.Stdout).Encode(result); err != nil {
+			t.Fatal(err)
+		}
+		return
+	}
 	if request.Operation == "test-reconcile-wake-mint" {
 		var run permanentRunMint
 		if err := decodePermanentRun(request.Request, &run); err != nil {
@@ -1099,7 +1271,12 @@ func TestPermanentRunCrashChild(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	id.AddCommand(newPermanentRunCommand(actor))
+	for _, command := range id.Commands() {
+		if command.Name() == "permanent-run" {
+			id.RemoveCommand(command)
+		}
+	}
+	id.AddCommand(newPermanentRunCommand(func(context.Context, string) (permanentRunOwner, error) { return actor, nil }))
 	root.SetIn(bytes.NewReader(request.Request))
 	root.SetArgs([]string{"id", "permanent-run", request.Operation, "--request-json", "-", "--json"})
 	if err := root.ExecuteContext(t.Context()); err != nil {

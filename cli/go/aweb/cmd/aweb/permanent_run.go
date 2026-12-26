@@ -42,9 +42,9 @@ type permanentRunOwner struct {
 	actorDID string
 	lookup   func(residentDID, teamID string) (permanentResidentSelection, error)
 
-	foregroundCustody permanentForegroundCustody
-	confirmActor      func() error
-	retainActor       func(action string, effect func() error) error
+	custody      permanentCustody
+	confirmActor func() error
+	retainActor  func(action string, effect func() error) error
 }
 
 func (o permanentRunOwner) recheckActor() error {

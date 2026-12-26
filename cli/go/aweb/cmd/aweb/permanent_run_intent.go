@@ -144,6 +144,17 @@ func (i *permanentRunIntent) save(phase, grantID string) error {
 	return nil
 }
 
+// saveUnminted closes a run whose dispatched request made no grant.
+func (i *permanentRunIntent) saveUnminted() error {
+	next := *i
+	next.IssuerCertificateID = ""
+	if err := next.save(runAbsent, ""); err != nil {
+		return err
+	}
+	*i = next
+	return nil
+}
+
 func (i *permanentRunIntent) closed() bool {
 	return i.Phase == runRevoked || i.Phase == runAbsent
 }

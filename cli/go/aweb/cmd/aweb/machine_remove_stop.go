@@ -99,7 +99,7 @@ func runFrameworkIn(ctx context.Context, dir string, args ...string) ([]byte, er
 	}
 	var stdout, stderr bytes.Buffer
 	run := exec.CommandContext(ctx, interpreter.Path, append([]string{proof.Launcher}, args...)...)
-	run.Dir, run.Env, run.Stdout, run.Stderr = dir, foregroundExecEnv(), &stdout, &stderr
+	run.Dir, run.Env, run.Stdout, run.Stderr = dir, os.Environ(), &stdout, &stderr
 	if err := run.Run(); err != nil {
 		said := strings.TrimSpace(stderr.String())
 		if said == "" {

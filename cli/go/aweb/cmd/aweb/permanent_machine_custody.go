@@ -58,7 +58,7 @@ func configureMachineCustody(ctx context.Context, cfg *wake.Config, pair framewo
 	} else if err != nil {
 		return err
 	}
-	executable, err := permanentForegroundExecutable(os.Getpid())
+	executable, err := processExecutable(os.Getpid())
 	if err != nil {
 		return err
 	}
@@ -88,7 +88,7 @@ func configureMachineCustody(ctx context.Context, cfg *wake.Config, pair framewo
 	return nil
 }
 
-func foregroundMachineCustody(ctx context.Context, home standinghome.Home, signed standinghome.SignedService,
+func attachMachineCustody(ctx context.Context, home standinghome.Home, signed standinghome.SignedService,
 	run permanentRunRequest, commit func(socket, serviceID string) error) (string, string, error) {
 	if os.Getenv(standingwake.EnvVar) != "" {
 		return "", "", errors.New("the machine custody owner uses the default wake store")
@@ -114,11 +114,11 @@ func foregroundMachineCustody(ctx context.Context, home standinghome.Home, signe
 	if err != nil {
 		return "", "", err
 	}
-	self, err := permanentForegroundExecutable(os.Getpid())
+	self, err := processExecutable(os.Getpid())
 	if err != nil {
 		return "", "", err
 	}
-	actual, err := permanentForegroundExecutable(peer)
+	actual, err := processExecutable(peer)
 	if err != nil || actual != self {
 		return "", "", errors.New("the machine unit is from a different installed pair")
 	}
@@ -169,7 +169,7 @@ func (o *machineCustodyOwner) attach(ctx context.Context, conn net.Conn, reader 
 	if err != nil {
 		return err
 	}
-	actual, err := permanentForegroundExecutable(peer)
+	actual, err := processExecutable(peer)
 	if err != nil || actual != o.executable {
 		return errors.New("resident custody requires the exact paired native foreground owner")
 	}
@@ -312,7 +312,7 @@ func (o *machineCustodyOwner) companion(ctx context.Context, home standinghome.H
 	defer companion.Close()
 	cmd := exec.Command(helper)
 	cmd.ExtraFiles = []*os.File{companion}
-	cmd.Env = foregroundExecEnv()
+	cmd.Env = os.Environ()
 	cmd.Stderr = os.Stderr
 	err = personlocal.WithRetainedSelection(o.actor, func() error {
 		if err := signed.RecheckCredentials(home); err != nil {
@@ -441,11 +441,7 @@ func replaceStoppedCustodySocket(ctx context.Context, path string, home standing
 }
 
 func (o *machineCustodyOwner) verifiedResident(ctx context.Context, home standinghome.Home, binding permanentRunBinding) (standinghome.SignedService, error) {
-	open, err := newPermanentForegroundOwner(home, foregroundMachineCustody)
-	if err != nil {
-		return standinghome.SignedService{}, err
-	}
-	authority, err := open(ctx, "mint")
+	authority, err := openPermanentOwner(ctx, "start", func(string) (standinghome.Home, error) { return home, nil }, attachMachineCustody)
 	if err != nil {
 		return standinghome.SignedService{}, err
 	}
