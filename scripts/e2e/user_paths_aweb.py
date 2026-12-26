@@ -13,13 +13,17 @@ and its name to REQUIRED_CASES in user_paths_result.py.
 
 import base64
 import contextlib
+import functools
 import json
 import os
 from pathlib import Path
+import pty
 import queue
 import re
 import secrets
+import select
 import shlex
+import signal
 import subprocess
 import tempfile
 import threading
@@ -39,6 +43,17 @@ REGISTRY = "http://awid:8010"
 SERVICE_ORIGIN = "http://server.localhost:8000"
 SERVICE = SERVICE_ORIGIN + "/api"
 WORK = Path("/work")
+# The stack's registry is private and served over http on an isolated host, so
+# a command that reads another namespace carries the environment aw's
+# user-path actors carry (main's scripts/e2e/user_paths.py, Lane.environment):
+# a reader checks another namespace at the registry DNS names, which a client
+# trusts as AWID_REGISTRY_URL and reaches over http only in isolated
+# development (cli/go/aweb/awid/registry_pin.go).
+ACROSS_NAMESPACES = dict(
+    AWID_REGISTRY_URL=REGISTRY,
+    APP_ENV="development",
+    AWEB_FEDERATION_TEST="1",
+)
 
 
 def aweb(*args, timeout=60, cwd=None, env=None):
@@ -3379,13 +3394,142 @@ def chat_history_plain_and_encrypted():
     )
 
 
+def at_terminal(*args, question, reply, env, timeout=60):
+    """aweb run by a person at a terminal of their own, who types reply when
+    the command asks question. -> its exit and what the terminal showed."""
+    pid, terminal = pty.fork()
+    if pid == 0:
+        try:
+            os.execve(AWEB, [AWEB, *args], dict(os.environ, **env))
+        finally:
+            os._exit(127)
+    shown, replied, deadline = b"", False, time.monotonic() + timeout
+    try:
+        while True:
+            left = max(0, deadline - time.monotonic())
+            if not select.select([terminal], [], [], left)[0]:
+                raise AssertionError(f"aweb {args} did not end: {shown.decode()}")
+            try:
+                chunk = os.read(terminal, 4096)
+            except OSError:  # Linux: the command closed its terminal.
+                chunk = b""
+            if not chunk:
+                break
+            shown += chunk
+            if not replied and question.encode() in shown:
+                os.write(terminal, f"{reply}\n".encode())
+                replied = True
+    except BaseException:
+        os.kill(pid, signal.SIGKILL)
+        raise
+    finally:
+        status = os.waitpid(pid, 0)[1]
+        os.close(terminal)
+    if not replied:
+        raise AssertionError(f"aweb {args} never asked {question!r}: {shown.decode()}")
+    return os.waitstatus_to_exitcode(status), shown.decode()
+
+
+@functools.cache
+def person():
+    """The person who answers for this lane's addressed agents: they found an
+    organisation at a domain of their own, which makes their ID. They are
+    another user of the machine, with a HOME of their own, so that no other
+    actor of the lane acts as them. -> id, domain and env."""
+    user = WORK / "aweb" / "person-user"
+    user.mkdir(mode=0o700, parents=True)
+    env = dict(ACROSS_NAMESPACES, HOME=str(user))
+    domain, cwd, prepared, finish = founder_prepared("person", env)
+    publish_txt(prepared["dns"]["name"], prepared["dns"]["value"])
+    created, _ = org_created(domain, cwd, finish, env)
+    return dict(id=created["founder_id"], domain=domain, env=env)
+
+
+def signed_for(flags, name, did_aw):
+    """The person signs for the registered agent did_aw, whose home flags
+    name, as aweb tells the owner of an agent nobody signed for: they invite
+    it, it asks for its certificate, they approve it at their terminal by its
+    key's fingerprint, and it imports and registers the certificate."""
+    owner = person()
+    home = flags[flags.index("--identity-home") + 1]
+    child = ["--json", "id", "child", "--human", owner["id"]]
+    child += ["--human-domain", owner["domain"]]
+    request, response = f"{home}.request.json", f"{home}.response.json"
+    invitation = answer(
+        aweb(
+            *child,
+            "invite",
+            "--kind",
+            "agent",
+            "--subject-id",
+            did_aw,
+            "--recipient",
+            name,
+            env=owner["env"],
+        ),
+        "aweb id child --human invite",
+    )
+    requested = answer(
+        aweb(
+            *flags,
+            "id",
+            "parent",
+            "request",
+            "--invitation-id",
+            invitation["invitation_id"],
+            "--parent",
+            owner["id"],
+            "--domain",
+            owner["domain"],
+            "--out",
+            request,
+            env=ACROSS_NAMESPACES,
+        ),
+        "aweb id parent request --parent",
+    )
+    received = answer(
+        aweb(*child, "receive", request, env=owner["env"]),
+        "aweb id child --human receive",
+    )
+    if (received["id"], received["request_id"]) != (did_aw, requested["request_id"]):
+        raise AssertionError(f"the person received {received}, not {requested}")
+    status, shown = at_terminal(
+        *child,
+        "approve",
+        requested["request_id"],
+        "--out",
+        response,
+        question=f"Fingerprint {requested['fingerprint']}. "
+        f"Does it match what {name} told you? [y/N] ",
+        reply="y",
+        env=owner["env"],
+    )
+    if status != 0:
+        raise AssertionError(f"aweb id child --human approve exited {status}: {shown}")
+    imported = answer(
+        aweb(
+            *flags,
+            "id",
+            "parent",
+            "import",
+            response,
+            "--domain",
+            owner["domain"],
+            env=ACROSS_NAMESPACES,
+        ),
+        "aweb id parent import",
+    )
+    if imported["id"] != did_aw or imported["registration"] != "registered":
+        raise AssertionError(f"import answered {imported}, not {did_aw} registered")
+
+
 def global_member(name):
     """A connected global identity with its own address, team and namespace on
     this stack, made through the built aweb as aw's user-path actors are
     (main's scripts/e2e/user_paths.py): the home prepares its namespace's
-    controller and creates its addressed identity there, creates team crew,
-    serves it, admits its own address as a global member and fetches the
-    certificate, then connects."""
+    controller and creates its addressed identity there, which the lane's
+    person signs for, creates team crew, serves it, admits its own address as
+    a global member and fetches the certificate, then connects."""
     domain = f"global-{secrets.token_hex(6)}.test"
     home = str(WORK / "aweb" / name)
     flags = ["--json", "--identity-home", home]
@@ -3411,6 +3555,7 @@ def global_member(name):
     address = f"{domain}/{name}"
     if (created["status"], created["address"]) != ("created", address):
         raise AssertionError(f"id create answered {created}")
+    signed_for(flags, name, created["did_aw"])
     team_id = team_created(flags, domain)["team_id"]
     serve_team(flags, team_id, domain)
     added = answer(
@@ -3427,6 +3572,7 @@ def global_member(name):
             address,
             "--registry",
             REGISTRY,
+            env=ACROSS_NAMESPACES,
         ),
         "aweb id team add-member --member",
     )
@@ -3462,17 +3608,7 @@ def global_member(name):
         address=address,
         did=created["did_key"],
         did_aw=created["did_aw"],
-        # The stack's registry is private and served over http on an isolated
-        # host, so its mail commands carry the environment aw's user-path
-        # actors carry (main's scripts/e2e/user_paths.py, Lane.environment): a
-        # reader checks another namespace's sender at the registry DNS names,
-        # which a client trusts as AWID_REGISTRY_URL and reaches over http only
-        # in isolated development (cli/go/aweb/awid/registry_pin.go).
-        env=dict(
-            AWID_REGISTRY_URL=REGISTRY,
-            APP_ENV="development",
-            AWEB_FEDERATION_TEST="1",
-        ),
+        env=ACROSS_NAMESPACES,
     )
 
 
@@ -4011,11 +4147,7 @@ def nonresident(name):
         domain=domain,
         address=f"{domain}/{name}",
         did_aw=created["did_aw"],
-        env=dict(
-            AWID_REGISTRY_URL=REGISTRY,
-            APP_ENV="development",
-            AWEB_FEDERATION_TEST="1",
-        ),
+        env=ACROSS_NAMESPACES,
     )
     return served(member)
 
@@ -5191,7 +5323,7 @@ def plugin_install_refusals():
     return dict(seat=member, listed=listed, grant=minted["grant_id"], refusals=evidence)
 
 
-def founder_prepared(label):
+def founder_prepared(label, env=None):
     """`aweb org prepare` for a fresh own domain, offline and without a terminal: the pending answer, its finish
     command as argv with the organisation's name, and the working directory create writes aweb-org.yaml into."""
     domain = f"{label}-{secrets.token_hex(6)}.test"
@@ -5210,6 +5342,7 @@ def founder_prepared(label):
             "--home",
             home,
             cwd=cwd,
+            env=env,
         ),
         "aweb org prepare",
     )
@@ -5227,6 +5360,29 @@ def founder_prepared(label):
     return domain, cwd, prepared, finish
 
 
+def org_created(domain, cwd, finish, env=None):
+    """The finish command's answer once DNS serves the published record.
+    CoreDNS reloads within a second; until it serves the record the same command answers pending, exit 0, with
+    nothing registered. Each answer is checked to be exactly that before the command runs again. -> the first other
+    answer, and how many were pending."""
+    deadline, pending = time.monotonic() + 30, 0
+    while True:
+        created = answer(
+            aweb("--json", *finish, cwd=cwd, timeout=120, env=env), "aweb org create"
+        )
+        if created["status"] != "pending":
+            return created, pending
+        if (
+            created["code"] != "dns_pending"
+            or registry_get(f"/v1/namespaces/{domain}") is not None
+        ):
+            raise AssertionError(f"org create awaiting DNS answered {created}")
+        pending += 1
+        if time.monotonic() > deadline:
+            raise AssertionError(f"DNS never served the record: {created}")
+        time.sleep(0.5)
+
+
 def org_own_domain_founding():
     """Alice founds her own domain's organisation through the published TXT. Before DNS serves it, the finish
     command answers pending with nothing registered; then it creates the organisation with the prepared founder,
@@ -5239,24 +5395,7 @@ def org_own_domain_founding():
     if registry_get(f"/v1/namespaces/{domain}") is not None:
         raise AssertionError("a create before DNS registered the namespace")
     publish_txt(prepared["dns"]["name"], prepared["dns"]["value"])
-    # CoreDNS reloads within a second; until it serves the record the same command answers pending, exit 0, with
-    # nothing registered. Each answer is checked to be exactly that before the command runs again.
-    deadline, pending = time.monotonic() + 30, 0
-    while True:
-        created = answer(
-            aweb("--json", *finish, cwd=cwd, timeout=120), "aweb org create"
-        )
-        if created["status"] != "pending":
-            break
-        if (
-            created["code"] != "dns_pending"
-            or registry_get(f"/v1/namespaces/{domain}") is not None
-        ):
-            raise AssertionError(f"org create awaiting DNS answered {created}")
-        pending += 1
-        if time.monotonic() > deadline:
-            raise AssertionError(f"DNS never served the record: {created}")
-        time.sleep(0.5)
+    created, pending = org_created(domain, cwd, finish)
     originals = (
         "founder_id",
         "founder_key",
