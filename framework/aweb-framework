@@ -38,6 +38,12 @@ if (process.argv[2] === "org-definition" && process.argv.length === 3) {
   const chunks = [];
   for await (const chunk of process.stdin) chunks.push(chunk);
   process.stdout.write(`${JSON.stringify(parseOrgDefinition(Buffer.concat(chunks)))}\n`);
+} else if (process.argv[2] === "org-definition" && process.argv[3] === "--add-permanent-agent" && process.argv.length === 8) {
+  // The file on stdin with a permanent agent's entry added: TEAM NAME SOUL OWNER (lib/org-definition-add.mjs).
+  const { addPermanentAgent } = await import("./lib/org-definition-add.mjs");
+  const chunks = [], [team, name, soul, owner] = process.argv.slice(4);
+  for await (const chunk of process.stdin) chunks.push(chunk);
+  process.stdout.write(`${JSON.stringify(addPermanentAgent(Buffer.concat(chunks), team, { name, soul, owner }))}\n`);
 } else if (process.argv[2] === "org-definition" && process.argv[3] === "--applied" && process.argv.length === 6) {
   // The file at the commit that the caller read in the organization's signed record, in the directory it runs in.
   const { appliedDefinition, fetchOrigin } = await import("./lib/org-automations.mjs");
