@@ -98,7 +98,7 @@ func TestTeamExportCert(t *testing.T) {
 		if !bytes.Equal(raw, encodeMembershipHandback(w.handback)) {
 			t.Fatalf("exported %q, want the person's member read %q", raw, encodeMembershipHandback(w.handback))
 		}
-		want := teamExportCertOutput{Status: "exported", TeamID: w.op.teamID, CertificateID: w.handback.CertificateID, CertificateSHA256: w.handback.CertificateSHA256, ExportPath: path}
+		want := teamExportCertOutput{Status: "exported", TeamID: w.op.teamID, Alias: "person", CertificateID: w.handback.CertificateID, CertificateSHA256: w.handback.CertificateSHA256, ExportPath: path}
 		if out != want {
 			t.Fatalf("output %+v, want %+v", out, want)
 		}
