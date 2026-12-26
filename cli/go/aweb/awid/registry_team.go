@@ -114,18 +114,24 @@ type certificateRevokeRequest struct {
 	CertificateID string `json:"certificate_id"`
 }
 
+type teamListResponse struct {
+	Teams      []RegistryTeam `json:"teams"`
+	HasMore    bool           `json:"has_more"`
+	NextCursor string         `json:"next_cursor"`
+}
+
 type certificateListResponse struct {
 	Certificates []RegistryCertificate `json:"certificates"`
 	HasMore      bool                  `json:"has_more"`
 	NextCursor   string                `json:"next_cursor,omitempty"`
 }
 
-// certificateListPageLimit is the registry's MAX_LIMIT, the largest page it will
-// serve. certificateListPageCap bounds the walk so a registry that never stops
+// listPageLimit is the registry's MAX_LIMIT, the largest page it will
+// serve. listPageCap bounds the walk so a registry that never stops
 // reporting more pages cannot spin here forever.
 const (
-	certificateListPageLimit = 200
-	certificateListPageCap   = 500
+	listPageLimit = 200
+	listPageCap   = 500
 )
 
 // CreateTeam registers a team under a namespace at awid.
@@ -493,48 +499,69 @@ func (c *RegistryClient) ListCertificatesWithSigner(ctx context.Context, registr
 func (c *RegistryClient) listCertificates(ctx context.Context, registryURL, domain, name string, activeOnly bool, headers func(path string) (map[string]string, error)) ([]RegistryCertificate, error) {
 	domain = canonicalizeDomain(domain)
 	name = strings.TrimSpace(name)
-	teamID := BuildTeamID(domain, name)
-	basePath := "/v1/namespaces/" + urlPathEscape(domain) + "/teams/" + urlPathEscape(name) +
-		"/certificates?limit=" + itoa(certificateListPageLimit)
+	path := "/v1/namespaces/" + urlPathEscape(domain) + "/teams/" + urlPathEscape(name) +
+		"/certificates?limit=" + itoa(listPageLimit)
 	if activeOnly {
-		basePath += "&active_only=true"
+		path += "&active_only=true"
 	}
+	return listPages(ctx, c, registryURL, path, "certificate listing for "+BuildTeamID(domain, name), headers, func(page certificateListResponse) ([]RegistryCertificate, bool, string) {
+		return page.Certificates, page.HasMore, page.NextCursor
+	})
+}
 
-	var certificates []RegistryCertificate
+// ListTeams is every team of domain that the holder of signingKey may read:
+// the public ones, and each private one they are a member of or whose key it
+// is. Like a roster, it is complete or an error.
+func (c *RegistryClient) ListTeams(ctx context.Context, registryURL, domain string, signingKey ed25519.PrivateKey) ([]RegistryTeam, error) {
+	domain = canonicalizeDomain(domain)
+	path := "/v1/namespaces/" + urlPathEscape(domain) + "/teams?limit=" + itoa(listPageLimit)
+	headers := func(path string) (map[string]string, error) {
+		return optionalSignedPathHeaders(http.MethodGet, path, signingKey), nil
+	}
+	return listPages(ctx, c, registryURL, path, "team listing for "+domain, headers, func(page teamListResponse) ([]RegistryTeam, bool, string) {
+		return page.Teams, page.HasMore, page.NextCursor
+	})
+}
+
+// listPages reads the listing at path, page by page to its end, and names it
+// listing in what it refuses. Each page is signed separately.
+func listPages[Page, Row any](ctx context.Context, c *RegistryClient, registryURL, path, listing string, headers func(path string) (map[string]string, error), read func(Page) (rows []Row, hasMore bool, next string)) ([]Row, error) {
+	var rows []Row
 	cursor := ""
-	for page := 0; page < certificateListPageCap; page++ {
-		path := basePath
+	for range listPageCap {
+		at := path
 		if cursor != "" {
-			path += "&cursor=" + urlQueryEscape(cursor)
+			at += "&cursor=" + urlQueryEscape(cursor)
 		}
-		signed, err := headers(path)
+		signed, err := headers(at)
 		if err != nil {
 			return nil, err
 		}
-		var out certificateListResponse
-		if err := c.requestJSON(ctx, http.MethodGet, registryURL, path, signed, nil, &out); err != nil {
+		var page Page
+		if err := c.requestJSON(ctx, http.MethodGet, registryURL, at, signed, nil, &page); err != nil {
 			return nil, err
 		}
-		certificates = append(certificates, out.Certificates...)
-		if !out.HasMore {
-			return certificates, nil
+		found, more, next := read(page)
+		rows = append(rows, found...)
+		if !more {
+			return rows, nil
 		}
-		next := strings.TrimSpace(out.NextCursor)
+		next = strings.TrimSpace(next)
 		if next == "" {
 			return nil, fmt.Errorf(
-				"certificate listing for %s is truncated at %d: registry reports more certificates but returned no cursor to reach them",
-				teamID, len(certificates))
+				"%s is truncated at %d: registry reports more but returned no cursor to reach them",
+				listing, len(rows))
 		}
 		if next == cursor {
 			return nil, fmt.Errorf(
-				"certificate listing for %s is truncated at %d: registry repeated cursor %q instead of advancing",
-				teamID, len(certificates), next)
+				"%s is truncated at %d: registry repeated cursor %q instead of advancing",
+				listing, len(rows), next)
 		}
 		cursor = next
 	}
 	return nil, fmt.Errorf(
-		"certificate listing for %s is truncated at %d: registry still reports more certificates after %d pages",
-		teamID, len(certificates), certificateListPageCap)
+		"%s is truncated at %d: registry still reports more after %d pages",
+		listing, len(rows), listPageCap)
 }
 
 // TeamCertificateStatus is the registry's public status of one team

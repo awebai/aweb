@@ -38,20 +38,58 @@ type machineRemoveOutput struct {
 }
 
 func newMachineRemoveCommand() *cobra.Command {
-	return &cobra.Command{
-		Use:   "remove",
-		Short: "Remove this machine, so that it can be added again: the agents started on it cannot be started again",
+	var human, humanDomain string
+	cmd := &cobra.Command{
+		Use:   "remove [did:aw | name]",
+		Short: "Remove this machine, or a lost one of yours by its ID or name",
 		Long: "Remove this machine, so that it can be added again. Its ID is revoked,\n" +
 			"and the agents started on it cannot be started again. Those running in this\n" +
 			"directory are stopped.\n\n" +
 			"The agents stay members of their teams. Remove each of them as well: run\n" +
 			"`aweb retire NAME` in its organization's directory.\n\n" +
-			"This command runs on the machine itself. When a machine is lost or stolen,\n" +
-			"on your own domain, revoke its ID and remove its agents from their teams\n" +
-			"from the machine you made your organization on: `aweb id revoke --help`\n" +
-			"says how.",
-		Args: cobra.NoArgs,
-		RunE: func(cmd *cobra.Command, _ []string) error {
+			"For a machine that is lost or stolen, run it on another machine where you\n" +
+			"are signed in, with the lost one's ID, or its name:\n\n" +
+			"  aweb machine remove did:aw:...\n\n" +
+			"It takes the agents started there out of their teams, where you may, and\n" +
+			"then revokes the machine's ID. It names each agent that it could not remove,\n" +
+			"and the command that does.",
+		Args: cobra.MaximumNArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			if len(args) == 1 {
+				person, err := selectedOrNamedPerson(cmd, human, humanDomain)
+				if err != nil {
+					return err
+				}
+				if err := person.Terminal(); err != nil {
+					return err
+				}
+				held, _, err := heldSignIn(cmd.Context(), person.ID, person.Domain, teamServiceResolver)
+				if err != nil {
+					return err
+				}
+				if held != nil {
+					held.Close()
+					return refuse("held_key_unsupported", "Your service holds your key, so it removes your computers for you: sign in on its site, and remove this one under Computers. Nothing was changed.")
+				}
+				out, err := executeMachineEnd(cmd.Context(), person, awid.TerminalConfirmPrompt(), args[0], &awid.NetTXTResolver{})
+				if err != nil && out.Status != "" {
+					// What is done already is said, whatever stopped the rest.
+					fmt.Fprint(cmd.ErrOrStderr(), out.agentLines()+out.permanentLines())
+				}
+				if err != nil {
+					return err
+				}
+				if err := printOutput(cmd, out, func(any) string { return out.lines() }); err != nil {
+					return err
+				}
+				if out.Status == removalPartial {
+					return &retainedResult{exit: 1}
+				}
+				return nil
+			}
+			if personRequested(cmd) {
+				return usage("--human is for a machine named by its ID or name: this machine is removed with its own key")
+			}
 			if flag := cmd.Flag("identity-home"); flag != nil && flag.Changed {
 				return usage("machine remove takes no --identity-home: a machine has one identity")
 			}
@@ -62,6 +100,8 @@ func newMachineRemoveCommand() *cobra.Command {
 			return printOutput(cmd, out, func(any) string { return out.lines() })
 		},
 	}
+	addPersonFlags(cmd, &human, &humanDomain, "Remove a lost machine")
+	return cmd
 }
 
 func (o machineRemoveOutput) lines() string {

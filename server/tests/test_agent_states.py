@@ -606,3 +606,29 @@ async def test_a_person_reads_which_computers_their_permanent_agent_ran_on(
         agent.did: (world.machine_id, []),
         permanent.did: (None, ["did:aw:one", "did:aw:two"]),
     }
+
+
+@pytest.mark.asyncio
+async def test_a_computer_says_the_state_of_an_agent_that_its_agent_started(
+    world,  # noqa: F811
+):
+    """At any depth it came through that computer; the agent between is none."""
+    between = SigningKey.generate()
+    registry = world.env.app.state.awid_registry_client
+    registered = await registry.register_did(_did(between), bytes(between))
+    chain = await _issue(
+        world.machine_chain, world.machine_key, identity=registered.did_aw
+    )
+    await registry.register_id_certificate(
+        chain, signer=_signer(between), expected_head=None, invitation_id=None
+    )
+    under = replace(
+        world, machine_key=between, machine_id=registered.did_aw, machine_chain=chain
+    )
+    agent = await _connect(under)
+
+    assert _code(await _report(under, _said(agent, "idle"))) == "machine_unknown"
+    taken = await _report(world, _said(agent, "idle"))
+
+    assert taken.json()["not_taken"] == [], taken.text
+    assert (await agent.live())["machine"]["id"] == world.machine_id

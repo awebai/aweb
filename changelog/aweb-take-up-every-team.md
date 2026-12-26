@@ -1,0 +1,1 @@
+- `aweb org create --root-domain` run on a new computer, from a copy of the organization's keys, puts your membership of every team of yours there, not only `admin` and `main`. Before, a team made later was missing on that computer, and nothing said so.

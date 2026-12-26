@@ -73,6 +73,9 @@ func formatAnswer(out orgcreate.Result) string {
 		if out.Selection != nil {
 			fmt.Fprintln(&b, out.Selection.Message)
 		}
+		for _, team := range out.TeamsNotTakenUp {
+			fmt.Fprintf(&b, "Your membership of %s is not on this computer: %s.\n", team.TeamID, team.Reason)
+		}
 		if out.KeysDirectory != "" && out.Holder != "" {
 			fmt.Fprintf(&b, "The keys of its teams are in %s. Back them up, and keep them private: whoever has them controls its teams.\n", out.KeysDirectory)
 			fmt.Fprintf(&b, "Its own key is kept on the server at %s. If the key of one of its people is stolen or lost, whoever runs that server ends that ID there, with: %s\n", out.Holder, endPersonCommand)
