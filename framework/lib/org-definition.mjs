@@ -157,7 +157,8 @@ function readDefinition(root, refuse) {
       return soul;
     };
     const ownerOf = (found, pointer, who, permanent = false) => {
-      if (found === undefined && everyAgentAnswersToAPerson === true) refuse(pointer, `${who} has no owner, and every agent answers to a person. Add owner:.`);
+      if (found === undefined && permanent) refuse(pointer, `${who} has no owner, and only its owner can start it. Add owner:, with that person's did:aw.`);
+      else if (found === undefined && everyAgentAnswersToAPerson === true) refuse(pointer, `${who} has no owner, and every agent answers to a person. Add owner:.`);
       return permanent
         ? text(found, `${pointer}/owner`, "a person's registered did:aw", isRegisteredDID)
         : text(found, `${pointer}/owner`, "a person");
@@ -173,7 +174,7 @@ function readDefinition(root, refuse) {
 
     const automations = [];
     for (const [id, declared, where] of entries(value.automations, `${at}/automations`)) {
-      if (!map(declared, where, ["permanent-agent", "soul", "owner", "runs", "schedule", "on", "notes"])) continue;
+      if (!map(declared, where, ["permanent-agent", "soul", "owner", "runs", "schedule", "on"])) continue;
       const who = `automation ${id}`, agent = declared["permanent-agent"];
       if ((agent === undefined) === (declared.soul === undefined)) refuse(where, `${who} must name what it runs: either permanent-agent: or soul:.`);
       const permanentAgent = text(agent, `${where}/permanent-agent`, "a permanent agent's name");
@@ -183,8 +184,6 @@ function readDefinition(root, refuse) {
       // An automation of a permanent agent answers to that agent's owner.
       if (permanent && declared.soul === undefined && declared.owner !== undefined) refuse(`${where}/owner`, `${who} names an owner, and permanent agent ${permanentAgent} has its own. Remove owner: here.`);
       const owner = permanent ? permanent.owner : soul !== null ? ownerOf(declared.owner, where, who) : text(declared.owner, `${where}/owner`, "a person");
-      if (declared.notes !== undefined && agent === undefined) refuse(`${where}/notes`, `${who} starts a new agent each time, which has no notes to keep. Remove notes:.`);
-      else if (declared.notes !== undefined && declared.notes !== "clean") refuse(`${where}/notes`, "notes must be clean, or left out: a permanent agent keeps its notes from one run to the next.");
       if (declared.runs === undefined) refuse(where, `${who} does not say where it runs. Add runs:, with a machine of team ${name}.`);
       const runs = text(declared.runs, `${where}/runs`, "a machine's name");
       if (runs !== null && !machines.some((row) => row.id === runs)) refuse(`${where}/runs`, `${who} runs on ${runs}, which is not a machine of team ${name}. Add it to ${name}'s machines, or name one of them.`);
@@ -199,7 +198,7 @@ function readDefinition(root, refuse) {
       if (schedule !== null) { try { validateCron(schedule, "UTC", "schedule"); } catch (e) { refuse(`${where}/schedule`, `${who} has schedule ${JSON.stringify(schedule)}, which the scheduler cannot run (${e.message.replace(/^schedule: /, "")}). Use five cron fields: minute hour day month weekday.`); } }
       if (on !== null && !ON_RE.test(on)) refuse(`${where}/on`, `${who} starts on ${on}, which aweb does not watch. Use pull_request.opened, pull_request.reopened, pull_request.ready_for_review, pull_request.labeled or pull_request.synchronize.`);
       if (declared.schedule !== undefined && declared.on !== undefined) refuse(where, `${who} has both schedule: and on:. Keep one: a schedule, or a trigger.`);
-      automations.push({ id, permanentAgent, soul, owner, runs, schedule, on, notes: declared.notes === "clean" ? "clean" : null });
+      automations.push({ id, permanentAgent, soul, owner, runs, schedule, on });
     }
 
     const operations = list(value.operations, `${at}/operations`, "an operation's name, like teams.rotate", (found) => OPERATION_RE.test(found));
