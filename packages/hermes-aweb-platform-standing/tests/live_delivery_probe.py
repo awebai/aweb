@@ -93,7 +93,8 @@ async def command(argv, *, cwd=None, env=None):
     )
     out, err = await asyncio.wait_for(proc.communicate(), 12)
     if proc.returncode:
-        raise RuntimeError(f"{argv[:3]}: {err.decode()}")
+        # With --json the client's refusal is on stdout.
+        raise RuntimeError(f"{argv[:3]}: {err.decode()}{out.decode()}")
     return out.decode()
 
 
@@ -187,18 +188,35 @@ async def chat_read_count(message_ids):
 PLATFORM = "aweb_standing"
 # The statuses the adapter delivers to Hermes (adapter.VERIFIED_STATUSES).
 VERIFIED = {"verified", "verified_legacy", "verified_custodial"}
-UNVERIFIED_FILE = WORLD_FILE.with_name("hermes-unverified.json")
+OUTAGE_FILE = WORLD_FILE.with_name("hermes-outage.json")
+# Written by the outage case once it has seen what a gateway does without the
+# registry: the run owner then gives the registry back.
+OUTAGE_SEEN = WORLD_FILE.with_name("hermes-outage-seen")
 
 
-async def queue_unverified():
-    """The addressless sender's ordinary signed mail, accepted by the server
-    while the registry is available and no gateway runs. The run owner then
-    makes the registry unavailable before the unverified case reads it."""
-    sent = await mail("unverified sender probe", sender=WORLD["addressless"])
-    stored = await mail_row(sent["message_id"])
-    assert stored is not None and stored["read_at"] is None, stored
-    UNVERIFIED_FILE.write_text(json.dumps(sent))
-    print(json.dumps({"case": CASE, "sent": sent, "stored": stored}, default=str))
+async def queue_for_outage():
+    """Two mails that the server accepts while the registry is available and no
+    gateway runs: one of the sender Hermes lists, one of a member it doesn't.
+    The run owner then takes the registry away before the outage case."""
+    queued = {}
+    for name, sender in (("listed", SENDER), ("unlisted", WORLD["addressless"])):
+        sent = await mail(f"waiting through the outage: {name}", sender=sender)
+        stored = await mail_row(sent["message_id"])
+        assert stored is not None and stored["read_at"] is None, stored
+        queued[name] = sent["message_id"]
+    OUTAGE_FILE.write_text(json.dumps(queued))
+    print(json.dumps({"case": CASE, "queued": queued}))
+
+
+async def refused_without_the_registry():
+    """The receiver's own read, refused by the server for want of the
+    registry's evidence. The server uses what it read before for up to 60
+    seconds (docs/id-certificates.md), so it isn't refused at once."""
+    try:
+        await client(RECEIVER, "mail", "inbox", "--count-only")
+    except Exception as refusal:
+        return "evidence_unavailable" in str(refusal)
+    return False
 
 
 async def observe_connect(original, adapter, measurements, *, is_reconnect=False):
@@ -243,9 +261,15 @@ async def main():
     upstream = (await command(["git", "rev-parse", "HEAD"], cwd=SOURCE)).strip()
     await command(["git", "diff", "--exit-code"], cwd=SOURCE)
     print(json.dumps({"upstream_hermes": upstream, "plugin": str(PLUGIN)}), flush=True)
-    if CASE == "unverified_send":
-        await queue_unverified()
+    if CASE == "outage_send":
+        await queue_for_outage()
         return
+    if CASE == "outage":
+        await until(
+            refused_without_the_registry,
+            "the server went on without the registry",
+            90,
+        )
     team_senders = (
         await prepare_team_senders() if CASE in {"team", "unauthorized"} else {}
     )
@@ -636,7 +660,7 @@ async def main():
         assert connect_measurements[0]["returned"] is True, connect_measurements
         adapter_connect_seconds = connect_measurements[0]["adapter_connect_seconds"]
         assert adapter_connect_seconds < 5.25, connect_measurements
-        if CASE != "health":
+        if CASE not in {"health", "outage"}:
             assert not adapter.send_path_degraded, (
                 "healthy server did not prove startup health"
             )
@@ -1116,33 +1140,54 @@ async def main():
                 ordinary_turn=False,
                 reply=False,
             )
-        elif CASE == "unverified":
-            queued = json.loads(UNVERIFIED_FILE.read_text())
-            target = queued["message_id"]
+        elif CASE == "outage":
+            queued = json.loads(OUTAGE_FILE.read_text())
+
+            async def unread(name):
+                return (await mail_row(queued[name]))["read_at"] is None
+
+            # Without the registry: said to be retrying, and nothing taken.
+            assert adapter.send_path_degraded, "healthy without the registry"
+            await until(
+                lambda: runtime_state() == "retrying",
+                "a stream that can't open is not exposed in Hermes status",
+            )
+            assert not ingress and not turns, (ingress, turns)
+            assert await unread("listed") and await unread("unlisted"), queued
+            OUTAGE_SEEN.touch()
+            # The registry is back: the same process recovers by itself, with
+            # at most 15 seconds between its tries, and the mail is there.
+            await until(
+                lambda: not adapter.send_path_degraded,
+                "the agent did not recover when the registry came back",
+                60,
+            )
+            await until(
+                lambda: runtime_state() == "connected",
+                "the recovery is not exposed in Hermes status",
+            )
+
+            async def handled():
+                return not await unread("listed")
+
+            await until(handled, "the mail that waited was not read", 30)
+            assert_content([queued["listed"]])
             presented = await until(
-                lambda: [entry for entry in lines if entry.get("message_id") == target],
-                "the queued mail was not presented",
+                lambda: [
+                    entry
+                    for entry in lines
+                    if entry.get("message_id") == queued["unlisted"]
+                ],
+                "the other mail that waited was not presented",
                 30,
             )
-            await asyncio.sleep(3)
-            awakening = presented[0]
-            assert not (
-                awakening.get("verified") == "true"
-                and awakening.get("trust_status") in VERIFIED
-                and awakening.get("content_withheld") != "true"
-            ), awakening
-            assert target not in ingress and not turns, (ingress, turns)
-            assert not replies, replies
-            stored = await mail_row(target)
-            assert stored["read_at"] is None, stored
-            assert not adapter.send_path_degraded, "the receiver's stream degraded"
+            assert not any(t["message_id"] == queued["unlisted"] for t in turns), turns
+            assert await unread("unlisted"), queued
             report(
-                input=queued,
+                queued=queued,
                 presented=presented,
-                stored=stored,
+                states=["retrying", "connected"],
                 stream_states=[entry for entry in lines if "stream_state" in entry],
-                ordinary_turn=False,
-                reply=False,
             )
         else:
             raise AssertionError("unknown case " + CASE)
