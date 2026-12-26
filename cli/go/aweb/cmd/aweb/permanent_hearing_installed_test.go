@@ -158,7 +158,9 @@ type hearing struct {
 	place func(name string) string
 	made  func(name string, words ...string)
 	grant func(name string) heldRun
-	hears func(name, harness, when string)
+	// writes runs a mail or chat command as scribe.
+	writes func(args ...string) []byte
+	hears  func(name, harness, when string)
 }
 
 // retires ends the agent name when the test is over: one that still runs still
@@ -202,9 +204,9 @@ func newHearing(t *testing.T, p installedPerson) hearing {
 		}
 		return record.CapabilityMeta["aweb.messaging"]
 	}
-	writes := func(args ...string) {
+	writes := func(args ...string) []byte {
 		t.Helper()
-		p.installed(place("scribe"), append([]string{"--identity-home", grant("scribe").GrantHome, "--team", team}, args...)...)
+		return p.installed(place("scribe"), append([]string{"--identity-home", grant("scribe").GrantHome, "--team", team}, args...)...)
 	}
 
 	// hears writes a mail and a chat to name, and waits until its program on
@@ -237,5 +239,5 @@ func newHearing(t *testing.T, p installedPerson) hearing {
 			}
 		}
 	}
-	return hearing{team, place, made, grant, hears}
+	return hearing{team, place, made, grant, writes, hears}
 }
