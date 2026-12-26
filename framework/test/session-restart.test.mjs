@@ -911,7 +911,8 @@ test("#778 T3: plain retire with an already idle child succeeds and leaves the c
 });
 
 test("#778 T4: a deferred --self retirement stops recorded children before it retires the caller; a refusing child fails the completion and keeps the home", async () => {
-  const selfRetire = (name, home) => spawnSync(process.execPath, [CLI, "retire", name, "--self", "--dir", repo, "--json"], { encoding: "utf8", env: { ...env(), OATS_INSTANCE: name, OATS_INSTANCE_HOME: home } });
+  // As a scheduled run's task says it: --self alone, the caller's name from its own environment.
+  const selfRetire = (name, home) => spawnSync(process.execPath, [CLI, "retire", "--self", "--dir", repo, "--json"], { encoding: "utf8", env: { ...env(), OATS_INSTANCE: name, OATS_INSTANCE_HOME: home } });
   const parent = await kidHome("c778-p4", null), kid = await kidHome("c778-k4", "c778-p4");
   await launched(parent.home, kid.home);
   const s = selfRetire("c778-p4", parent.home);
