@@ -41,7 +41,7 @@ if (event === "spawn") {
   }
   // Every launch of the agent has these: its client, the home it speaks from, and, on Claude, the
   // channel its mail comes through.
-  console.log(JSON.stringify({ env: answer.env, ...(answer.launch ? { launch: answer.launch } : {}) }));
+  console.log(JSON.stringify({ env: answer.env, ...(answer.launch ? { launch: answer.launch } : {}), ...(answer.warning ? { warning: answer.warning } : {}) }));
 } else if (event === "retire") {
   let receipt;
   try { receipt = JSON.parse(process.env.OATS_META || "{}"); } catch { receipt = null; }
