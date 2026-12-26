@@ -41,7 +41,7 @@ func newPluginCommand() *cobra.Command {
 		Use:   "plugin",
 		Short: "Install, list, update, remove and uninstall an agent's apps",
 	}
-	cmd.AddCommand(newPluginInstallCommand(), newPluginListCommand(), newPluginUpdateCommand(), newPluginRemoveCommand(), newPluginUninstallCommand())
+	cmd.AddCommand(newPluginInstallCommand(), newPluginListCommand(), newPluginInstalledCommand(), newPluginUpdateCommand(), newPluginRemoveCommand(), newPluginUninstallCommand())
 	return cmd
 }
 
