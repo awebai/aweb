@@ -23,7 +23,25 @@ type teamInstallOutput struct {
 	AlreadyInstalled bool     `json:"already_installed,omitempty"`
 }
 
+// refuseAgentSession refuses an agent that runs a person's command with their
+// sign-in: who may install an app is a person's decision. Nothing is opened or
+// asked before it. again is what the person runs instead.
+func refuseAgentSession(cmd *cobra.Command, again ...string) error {
+	marker := agentRuntimeMarker()
+	if marker == "" {
+		return nil
+	}
+	if team := selectedTeam(cmd); team != "" {
+		again = append(again, "--team", team)
+	}
+	return refuse("person_required", "Nothing was changed: an agent cannot install or uninstall an app for a team as its person (%s is set). Your person runs this in a terminal of their own:\n  %s",
+		marker, shellCommand(append([]string{"aweb", "plugin"}, again...)...))
+}
+
 func installForTeam(cmd *cobra.Command, person *personSelection, source string, selectedScopes []string) error {
+	if err := refuseAgentSession(cmd, "install", source); err != nil {
+		return err
+	}
 	app, err := fetchInstallableApp(cmd, source)
 	if err != nil {
 		return err
@@ -85,6 +103,9 @@ func installAdminRefusal(err error, team, doing string) error {
 
 // uninstallForTeam is uninstallTeamApp as person.
 func uninstallForTeam(cmd *cobra.Command, person *personSelection, appID string, expected int64) error {
+	if err := refuseAgentSession(cmd, "uninstall", appID); err != nil {
+		return err
+	}
 	m, err := personMessaging(cmd.Context(), person, selectedTeam(cmd), "uninstall an app of a team")
 	if err != nil {
 		return err

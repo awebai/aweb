@@ -30,6 +30,21 @@ func TestAPersonInstallsAnAppForTheirTeam(t *testing.T) {
 		return installedAppsOf(t, w.ownerActWorld.run(t, w.other, "plugin", "installed", "--team-id", w.teamID).must(t).stdout)["apps"].([]any)
 	}
 
+	// An agent does not act as its person, and nothing is asked of the service:
+	// the app stays, and the person gets the command.
+	t.Run("an agent's session", func(t *testing.T) {
+		t.Setenv("CLAUDECODE", "1")
+		for _, asked := range [][]string{{"install", w.appOrigin}, {"uninstall", "fixture"}} {
+			out, refused := run(append(asked, "--json")...)
+			if out.exit == 0 || refused.Code != "person_required" || !strings.HasSuffix(refused.Message, "\n  "+shellCommand("aweb", "plugin", asked[0], asked[1], "--team", w.teamID)) || len(out.stderr) != 0 {
+				t.Fatalf("%v in an agent's session: exit %d %+v\n%s", asked, out.exit, refused, out.stderr)
+			}
+		}
+		if got := teamHas(); len(got) != 1 {
+			t.Fatalf("an agent changed the team's apps: %v", got)
+		}
+	})
+
 	// The team has the app: nothing is asked of the service that a member may
 	// not do.
 	if out, _ := run("install", w.appOrigin); out.exit != 0 || !strings.HasPrefix(string(out.stdout), w.teamID+" already has the app fixture, from "+w.appOrigin+". ") {
@@ -75,5 +90,43 @@ func TestAPersonInstallsAnAppForTheirTeam(t *testing.T) {
 	}
 	if out, refused := run("install", w.appOrigin, "--identity", "--json"); out.exit == 0 || !strings.HasPrefix(refused.Message, "--identity installs for the selected home's own identity") {
 		t.Fatalf("a person's identity install: exit %d %+v", out.exit, refused)
+	}
+}
+
+// A person whose key the service holds reads the apps of their team in their
+// signed-in session. An answer without a list is no empty list.
+func TestAPersonWhoseKeyTheServiceHoldsListsTheAppsOfTheirTeam(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 4*time.Minute)
+	defer cancel()
+	w := newFoundedWorld(t, ctx)
+	team, empty, unread := "product:"+w.domain, "empty:"+w.domain, "unread:"+w.domain
+	h := &heldPersonService{t: t, person: w.person, resolver: w.stack.TXTResolver(),
+		memberships: map[string]string{team: "member", empty: "member", unread: "member"},
+		apps:        map[string][]string{team: {"secrets", "tasks"}, empty: {}}}
+	selection := signInHeld(t, ctx, h)
+	previous := teamServiceResolver
+	teamServiceResolver = h.resolver
+	t.Cleanup(func() { teamServiceResolver = previous })
+	read := func(teamID string) (commandRun, cliErrorBody) {
+		t.Helper()
+		var stdout, stderr bytes.Buffer
+		exit := runCLI([]string{"plugin", "installed", "--team-id", teamID, "--human", selection.ID, "--human-domain", selection.Domain, "--json"}, &stdout, &stderr)
+		var refused cliErrorEnvelope
+		_ = json.Unmarshal(stdout.Bytes(), &refused)
+		return commandRun{stdout: stdout.Bytes(), stderr: stderr.Bytes(), exit: exit}, refused.Error
+	}
+	for teamID, apps := range map[string][]any{team: {"secrets", "tasks"}, empty: {}} {
+		out, _ := read(teamID)
+		if out.exit != 0 {
+			t.Fatalf("read the apps of %s: exit %d %s %s", teamID, out.exit, out.stdout, out.stderr)
+		}
+		if got := installedAppsOf(t, out.stdout); got["team_id"] != teamID || !slices.Equal(got["apps"].([]any), apps) {
+			t.Fatalf("the apps of %s: %v", teamID, got)
+		}
+	}
+	for teamID, code := range map[string]string{unread: "apps_answer_invalid", "elsewhere:" + w.domain: "team_membership_missing"} {
+		if out, refused := read(teamID); out.exit == 0 || refused.Code != code {
+			t.Fatalf("read the apps of %s: exit %d %+v, want %s", teamID, out.exit, refused, code)
+		}
 	}
 }

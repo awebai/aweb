@@ -125,7 +125,9 @@ the person's active one, through the same routes and rules as from an agent's
 home. The person signs as a member of the team. Nothing is stored on the
 machine and no event subscription is made: both are an agent's own. The team's
 agents can use the app at once, a permanent agent from its next start.
-`admin_required` names who can do it.
+`admin_required` names who can do it. In an agent's session both are refused with
+`person_required` before anything is opened or asked, and the refusal gives the
+command for the person.
 
 ## Installation reads
 
