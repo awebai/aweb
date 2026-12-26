@@ -164,6 +164,9 @@ func registeredHumans(domain string) ([]string, error) {
 	return ids, nil
 }
 
+// passphraseAgain has a new passphrase typed a second time.
+const passphraseAgain = "Type the passphrase again: "
+
 // prepareHuman makes the human key, stores it in the keychain under a new
 // passphrase, then writes the record that later steps resume from.
 func prepareHuman(domain, path string, opts idHumanInitOptions) (*awconfig.HumanRecord, error) {
@@ -184,7 +187,7 @@ func prepareHuman(domain, path string, opts idHumanInitOptions) (*awconfig.Human
 	if err != nil {
 		return nil, err
 	}
-	again, err := opts.Prompt("Type the passphrase again: ")
+	again, err := opts.Prompt(passphraseAgain)
 	defer wipeBytes(again)
 	if err != nil {
 		return nil, err
