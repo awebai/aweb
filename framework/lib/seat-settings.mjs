@@ -112,7 +112,7 @@ export function namesIn(team, person) {
  *  no start. Asked as `person`, or without one as the team's member who is signed in here. A start by its owner's
  *  signed act has nobody to ask as: the act gives the machine no right to read the team. */
 export function appsOf(team, { person, ownerAct } = {}) {
-  if (ownerAct) return { why: "nobody is signed in" };
+  if (ownerAct) return { why: "a start on its owner's signed act may not read them" };
   let answer;
   try {
     const member = person ? { person } : memberIn(team);
