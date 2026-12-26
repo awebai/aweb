@@ -737,7 +737,8 @@ export async function resolveSoul(discovery, soulEntry, { local = null, lock = n
   const lacksLayer = (m) => requiredLayersOf(m.manifest).find((l) => !filled(l));
   // In an organisation, a default that keeps its files in the soul's repository (manifest `requiresRepository`)
   // is left out the same way for a soul that has none. One that the soul names itself stays, and says so itself.
-  const homeless = Boolean(workspace?.organisation) && !repositoryOfSoul(workspace, soulEntry);
+  const repositoryKey = workspace?.organisation ? repositoryOfSoul(workspace, soulEntry) : null;
+  const homeless = Boolean(workspace?.organisation) && !repositoryKey;
   const lacksRepository = (m) => homeless && m.manifest.requiresRepository === true;
   for (;;) {
     const omitted = modules.map((m) => ({ m, layer: lacksLayer(m) })).filter((x) => (x.layer || lacksRepository(x.m)) && viaOf.get(x.m.name) !== "soul");
@@ -909,7 +910,10 @@ export async function resolveSoul(discovery, soulEntry, { local = null, lock = n
   turnedOff.sort((a, b) => byCodepoint(a.name, b.name));
   // `warnings` (what preview, spawn and `doctor --soul` say about the composition: a default left out for
   // a layer it needs, no work briefing) is provenance too, outside both fingerprints.
-  return deepFreeze({ ...decl, payloads, payloadOrigins: origins, teams, defaultTeam, teamChoice, slotsFrom, capabilitiesFrom, instructionOrder: order, turnedOff, warnings, declRevision, payloadRevision, revision });
+  // `soulRepository`: in an organisation, the address of the repository that a capability keeps this soul's files
+  // in (organisation.mjs repositoryOfSoul), which its hooks and commands are handed (hook-env.mjs); else null.
+  const soulRepository = repositoryKey ? remote.parseRepoRef(memberRef(discovery, remote, repositoryKey)).url : null;
+  return deepFreeze({ ...decl, soulRepository, payloads, payloadOrigins: origins, teams, defaultTeam, teamChoice, slotsFrom, capabilitiesFrom, instructionOrder: order, turnedOff, warnings, declRevision, payloadRevision, revision });
 }
 
 /** Where a composed capability came from, as the Desktop names it (`layers.<layer>.from`): the soul's own

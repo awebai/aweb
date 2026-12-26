@@ -284,8 +284,8 @@ func heldGrant(req permanentRunMint, open []permanentRunIntent) *permanentRunRes
 	return nil
 }
 
-// clearPermanentSeat takes the ended run's key and grant out of its working
-// home, for the next one's.
+// clearPermanentSeat takes the ended run's key, grant and apps out of its
+// working home, for the next one's.
 func clearPermanentSeat(seat string) error {
 	if err := pathpreflight.RejectSymlinkedExistingComponents(seat, "permanent grant home", pathpreflight.AllowTempAmbientSymlinkPrefix()); err != nil {
 		return err
@@ -305,5 +305,5 @@ func clearPermanentSeat(seat string) error {
 			return err
 		}
 	}
-	return nil
+	return os.RemoveAll(seatAppsRoot(seat))
 }

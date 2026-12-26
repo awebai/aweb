@@ -178,7 +178,7 @@ same workspace commit hold identical locks.
   "packages": {
     "oats.okf": {
       "source": "catalog:oats.okf",
-      "url": "https://github.com/awebai/oats-okf.git",
+      "url": "https://github.com/oats-project/oats-okf.git",
       "path": "oats-package",
       "version": "6.3.0",
       "commit": "29dfd3403d06ec1f14136f81f4dfae63dafcbd9f",
@@ -430,7 +430,7 @@ A soul that names one of the package's capabilities with
 {
   "policy": "docs/official-catalog.md",
   "packages": {
-    "oats.okf":       { "url": "https://github.com/awebai/oats-okf.git", "ref": "v6.3.0", "path": "oats-package" },
+    "oats.okf":       { "url": "https://github.com/oats-project/oats-okf.git", "ref": "v6.3.0", "path": "oats-package" },
     "oats.framework": { "url": "https://github.com/awebai/aweb.git", "ref": "framework/v1.32.0", "path": "framework/oats-package" }
   }
 }
